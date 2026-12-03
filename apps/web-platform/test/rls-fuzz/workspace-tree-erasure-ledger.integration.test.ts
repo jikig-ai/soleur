@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
 import { attackAsAnon, connect, rolledBackRaw, withTransientRetry } from "./harness-fixture";
@@ -6,7 +8,10 @@ import { attackAsAnon, connect, rolledBackRaw, withTransientRetry } from "./harn
 // Live-database cases for 195_workspace_tree_erasure_ledger (#13364) and 196_workspace_tree_erasure_retained_and_paging
 // (PR #13387 review: retained rows, owner-gone + keyset list_open, owner-gone-first ages, D4 finalize refusal; fix round 2:
 // a member present now is never owner-gone (R2-1), host liveness outlives finalize (R2-2), ages in two windows; fix round 3:
-// the host heartbeat (R3-1), the invitation revoke and the finalize retain step (R3-5 a/b)). Gated like the rest of the harness
+// the host heartbeat (R3-1), the invitation revoke and the finalize retain step (R3-5 a/b)), and
+// 197_workspace_tree_erasure_hosts_and_late_members (fix round 4: the round-2/3 schema moved out of the applied 196; the
+// revoke + member read in one call (R4-2), finalize's retained count and retained-aware mismatch (R4-4/R4-5), mark_done no
+// longer writes the hosts table (R4-6), and the 197 down refusal (R4-11)). Gated like the rest of the harness
 // (a local disposable Postgres only; assertLocalDsn refuses anything else). The ledger has no foreign
 // keys, so most cases need no tenant seed. Every case runs inside a transaction that rolls back.
 // Synthetic data only (cq-test-fixtures-synthesized-only): random uuids, *.example.test emails.
@@ -54,7 +59,8 @@ const RPC_CALLS = [
   `select public.workspace_tree_erasure_owner_gone('${ANY_ID}'::uuid)`,
   `select * from public.workspace_tree_erasure_open_ages(array['web-1'], 10)`,
   `select public.touch_workspace_tree_erasure_host('web-3')`,
-  `select public.revoke_workspace_invitations_for_erasure('${ANY_ID}'::uuid)`,
+  `select * from public.revoke_invitations_and_read_members('${ANY_ID}'::uuid)`,
+  `select public.workspace_tree_erasure_user_rows_gone('${ANY_ID}'::uuid)`,
 ];
 
 const TABLES = [
@@ -166,7 +172,9 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
       const [partial] = await t<{ finalized: number }[]>`select finalized from public.finalize_workspace_tree_erasure(array['web-1','web-2'])`;
       await t`select public.mark_workspace_tree_erasure_done(${id}::uuid, 'web-2')`;
       await t`select public.mark_workspace_tree_erasure_done(${id}::uuid, 'web-9')`;
-      // CTO D4 (mig 196): a done row < 24 h from a host outside the roster makes finalize refuse.
+      // R4-6 (mig 197): mark_done no longer writes the hosts table; web-9's ticks heartbeat it.
+      await t`select public.touch_workspace_tree_erasure_host('web-9')`;
+      // CTO D4 / R2-2: a host outside the roster seen < 24 h makes finalize refuse.
       const [refused] = await t<{ finalized: number; mismatch_host_keys: string[] }[]>`
         select finalized, mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-1','web-2'])`;
       await t`reset role`;
@@ -347,7 +355,10 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
   test("R2-2: the outside host finalizes first (deleting its own done rows), then the stale inside host's finalize is refused", async () => {
     const [first, second] = [randomUUID(), randomUUID()];
     const out = await asService(async (t) => {
-      // web-4 is live with the new roster (web-3, web-4); web-3 still runs the stale roster (web-3).
+      // web-4 is live with the new roster (web-3, web-4); web-3 still runs the stale roster (web-3). Both tick (R3-1),
+      // and the heartbeat is the only host write (R4-6: mark_done writes no hosts row).
+      await t`select public.touch_workspace_tree_erasure_host('web-3')`;
+      await t`select public.touch_workspace_tree_erasure_host('web-4')`;
       await t`select public.record_workspace_tree_erasure_request(${first}::uuid)`;
       await t`select public.mark_workspace_tree_erasure_done(${first}::uuid, 'web-3')`;
       await t`select public.mark_workspace_tree_erasure_done(${first}::uuid, 'web-4')`;
@@ -372,14 +383,18 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     expect(out.left.hostRows).toBe(2);
   });
 
-  test("R2-2: mark_done records the host as seen even when the request was already finalized", async () => {
+  test("R4-6: mark_done writes NO hosts row (the heartbeat is the one host write); touch does (positive control)", async () => {
     const out = await asService(async (t) => {
       await t`select public.mark_workspace_tree_erasure_done(${randomUUID()}::uuid, 'web-5')`;
       await t`reset role`;
-      return t<{ n: number }[]>`select count(*)::int as n from public.workspace_tree_erasure_hosts
-        where host_key = 'web-5' and last_seen_at > now() - interval '1 minute'`;
+      const [afterDone] = await t<{ n: number }[]>`select count(*)::int as n from public.workspace_tree_erasure_hosts where host_key = 'web-5'`;
+      await t`set local role service_role`;
+      await t`select public.touch_workspace_tree_erasure_host('web-5')`;
+      await t`reset role`;
+      const [afterTouch] = await t<{ n: number }[]>`select count(*)::int as n from public.workspace_tree_erasure_hosts where host_key = 'web-5'`;
+      return { afterDone: afterDone.n, afterTouch: afterTouch.n };
     });
-    expect(out[0].n).toBe(1);
+    expect(out).toEqual({ afterDone: 0, afterTouch: 1 });
   });
 
   test("open_ages reads owner-gone and owner-present rows in separate windows (a gone backlog cannot hide a stale owner)", async () => {
@@ -450,7 +465,7 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     await expect(asService((t) => t`select public.touch_workspace_tree_erasure_host('hetzner-1')`)).rejects.toBeDefined();
   });
 
-  test("R3-5 (a): the revoke revokes PENDING invitations only, and an accept after it is refused", async () => {
+  test("R3-5 (a) + R4-2: one call revokes PENDING invitations only, then reads the members; an accept after it is refused", async () => {
     const out = await rolledBackRaw(sql, async (t) => {
       const { ws, member } = await goneWorkspaceWithLiveUser(t);
       const email = `wtel-${member.slice(0, 8)}@example.test`;
@@ -463,17 +478,24 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
       const [pending] = await ins("");
       const [declined] = await ins("declined_at");
       await t`set local role service_role`;
-      const [r] = await t<{ n: number }[]>`select public.revoke_workspace_invitations_for_erasure(${ws}::uuid) as n`;
-      const [again] = await t<{ n: number }[]>`select public.revoke_workspace_invitations_for_erasure(${ws}::uuid) as n`;
+      const [r] = await t<{ revoked: number; member_user_ids: string[] }[]>`select * from public.revoke_invitations_and_read_members(${ws}::uuid)`;
+      const [again] = await t<{ revoked: number; member_user_ids: string[] }[]>`select * from public.revoke_invitations_and_read_members(${ws}::uuid)`;
       const [accept] = await t<{ r: { ok: boolean; reason?: string } }[]>`select public.accept_workspace_invitation(${pending.id}::uuid, ${member}::uuid) as r`;
       await t`reset role`;
+      // the member read is the call's second statement: a member row present is returned (directly added here)
+      await t`insert into public.workspace_members (workspace_id, user_id, role) values (${ws}, ${member}, 'member')`;
+      await t`set local role service_role`;
+      const [withMember] = await t<{ revoked: number; member_user_ids: string[] }[]>`select * from public.revoke_invitations_and_read_members(${ws}::uuid)`;
+      await t`reset role`;
+      await t`delete from public.workspace_members where workspace_id = ${ws}`;
       const rows = await t<{ id: string; revoked: boolean; revoked_by: string | null }[]>`
         select id, revoked_at is not null as revoked, revoked_by from public.workspace_invitations where workspace_id = ${ws}`;
       const [members] = await t<{ n: number }[]>`select count(*)::int as n from public.workspace_members where workspace_id = ${ws}`;
-      return { revoked: r.n, again: again.n, accept: accept.r, rows, members: members.n, pending: pending.id, declined: declined.id };
+      return { r, again, withMember, member, accept: accept.r, rows, members: members.n, pending: pending.id, declined: declined.id };
     });
-    expect(out.revoked).toBe(1);
-    expect(out.again).toBe(0); // idempotent
+    expect(out.r).toEqual({ revoked: 1, member_user_ids: [] });
+    expect(out.again).toEqual({ revoked: 0, member_user_ids: [] }); // idempotent
+    expect(out.withMember).toEqual({ revoked: 0, member_user_ids: [out.member] });
     expect(out.accept).toMatchObject({ ok: false, reason: "revoked" });
     expect(out.members).toBe(0);
     const byId = new Map(out.rows.map((r) => [r.id, r]));
@@ -489,9 +511,13 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
       await t`select public.record_workspace_tree_erasure_request(${ws}::uuid)`; // solo at account-delete's read
       await t`select public.record_workspace_tree_erasure_request(${solo}::uuid)`;
       await t`reset role`;
+      // R4-11: a requested_at no other row has, so the age assertions below are about THIS workspace only
+      await t`update public.workspace_tree_erasure_requests set requested_at = '1990-01-01T00:00:00Z' where workspace_id = ${ws}`;
       await t`insert into public.workspace_members (workspace_id, user_id, role) values (${ws}, ${member}, 'member')`; // a late joiner
       await t`set local role service_role`;
-      await t`select * from public.finalize_workspace_tree_erasure(array['web-3'])`;
+      const OLD = 30 * 365 * 86_400; // older than any other request's age
+      const agesBefore = await t<{ owner_gone: boolean; age_seconds: number }[]>`select owner_gone, age_seconds from public.workspace_tree_erasure_open_ages(array['web-3'], 100)`;
+      const [fin] = await t<{ finalized: number; retained: number }[]>`select finalized, retained from public.finalize_workspace_tree_erasure(array['web-3'])`;
       const listed = await t<{ workspace_id: string }[]>`select workspace_id from public.list_workspace_tree_erasure_open('web-3', 100) where workspace_id in (${ws}, ${solo})`;
       await t`reset role`;
       const rows = await t<{ workspace_id: string; retained_reason: string | null }[]>`
@@ -499,15 +525,65 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
       await t`set local role service_role`;
       const ages = await t<{ owner_gone: boolean; age_seconds: number }[]>`select owner_gone, age_seconds from public.workspace_tree_erasure_open_ages(array['web-3'], 100)`;
       await t`reset role`;
-      const [nonRetainedLive] = await t<{ n: number }[]>`select count(*)::int as n from public.workspace_tree_erasure_requests r
-        where r.retained_reason is null and (exists (select 1 from auth.users u where u.id = r.workspace_id) or exists (select 1 from public.users pu where pu.id = r.workspace_id))`;
-      return { ws, solo, listed: listed.map((l) => l.workspace_id), rows, stalePresent: ages.filter((a) => !a.owner_gone).length, nonRetainedLive: nonRetainedLive.n };
+      const mine = (rows: { owner_gone: boolean; age_seconds: number }[]) => rows.filter((a) => Number(a.age_seconds) >= OLD);
+      return { ws, solo, listed: listed.map((l) => l.workspace_id), rows, fin, mineBefore: mine(agesBefore), mineAfter: mine(ages) };
     });
     const byId = new Map(out.rows.map((r) => [r.workspace_id, r.retained_reason]));
     expect(byId.get(out.ws)).toBe("workspace_has_members");
     expect(byId.get(out.solo)).toBeNull();
     expect(out.listed).toEqual([out.solo]);
-    // the late-joiner request no longer sits in the owner-present window (no request-stale-owner for it)
-    expect(out.stalePresent).toBe(out.nonRetainedLive);
+    // R4-5: finalize reports the retain it made
+    expect(out.fin.retained).toBeGreaterThanOrEqual(1);
+    // positive control: before finalize, THIS request sat in the owner-present window (a request-stale-owner) ...
+    expect(out.mineBefore).toEqual([{ owner_gone: false, age_seconds: expect.anything() }]);
+    // ... and after it, it is in no window at all
+    expect(out.mineAfter).toEqual([]);
+  });
+
+  // --- fix round 4 (R4-4 retained-aware mismatch, R4-11 the 197 down refusal) ---------------------------------
+
+  test("R4-4: an outside host's done row for a RETAINED request is not a roster mismatch; a non-retained one is", async () => {
+    const [kept, open] = [randomUUID(), randomUUID()];
+    const out = await asService(async (t) => {
+      await t`select public.record_workspace_tree_erasure_request(${kept}::uuid, 'workspace_has_members')`;
+      await t`select public.mark_workspace_tree_erasure_done(${kept}::uuid, 'web-6')`;
+      const [retainedOnly] = await t<{ mismatch_host_keys: string[] }[]>`
+        select mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-3'])`;
+      await t`select public.record_workspace_tree_erasure_request(${open}::uuid)`;
+      await t`select public.mark_workspace_tree_erasure_done(${open}::uuid, 'web-6')`;
+      const [withOpen] = await t<{ mismatch_host_keys: string[] }[]>`
+        select mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-3'])`;
+      return { retainedOnly: retainedOnly.mismatch_host_keys, withOpen: withOpen.mismatch_host_keys };
+    });
+    expect(out.retainedOnly).not.toContain("web-6");
+    expect(out.withOpen).toContain("web-6");
+  });
+
+  const DOWN_197 = readFileSync(
+    resolve(__dirname, "../../supabase/migrations/197_workspace_tree_erasure_hosts_and_late_members.down.sql"),
+    "utf8",
+  );
+  const DOWN_197_GUARD = DOWN_197.match(/^DO \$\$[\s\S]*?^END \$\$;/m)?.[0] ?? "";
+
+  test("R4-11: the 197 down's guard (executed) refuses while a non-retained request has a co-member, passes once retained", async () => {
+    expect(DOWN_197_GUARD).toMatch(/197 down refused/);
+    const out = await rolledBackRaw(sql, async (t) => {
+      const { ws, member } = await goneWorkspaceWithLiveUser(t);
+      await t`set local role service_role`;
+      await t`select public.record_workspace_tree_erasure_request(${ws}::uuid)`;
+      await t`reset role`;
+      await t`insert into public.workspace_members (workspace_id, user_id, role) values (${ws}, ${member}, 'member')`;
+      await t`savepoint g`;
+      const refused = await t.unsafe(DOWN_197_GUARD).then(
+        () => null,
+        (e: { message?: string }) => String(e.message),
+      );
+      await t`rollback to savepoint g`;
+      // positive control: the same state, the request retained (what finalize does) -> the guard passes
+      await t`update public.workspace_tree_erasure_requests set retained_reason = 'workspace_has_members' where workspace_id = ${ws}`;
+      await t.unsafe(DOWN_197_GUARD);
+      return { refused };
+    });
+    expect(out.refused).toMatch(/^197 down refused: a non-retained workspace_tree_erasure_requests row has a co-member/);
   });
 });

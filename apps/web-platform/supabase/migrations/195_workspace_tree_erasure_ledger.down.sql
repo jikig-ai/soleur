@@ -8,7 +8,9 @@
 -- through the DROPs, so no request can be recorded between the check and the drop. (The migration runner never
 -- runs down files; this is applied by hand.)
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 195_workspace_tree_erasure_ledger.down.sql
---   (counter override: PGOPTIONS='-c app.workspace_tree_erasure_counts_drop_ok=on' psql ...)
+--   (counter override: SET it inside the same session, on the session pooler, never through PGOPTIONS (a pooler
+--    may not forward startup options): psql "<url>" -v ON_ERROR_STOP=1
+--    -c "SET app.workspace_tree_erasure_counts_drop_ok = on" -f 195_workspace_tree_erasure_ledger.down.sql)
 BEGIN;
 
 DO $$

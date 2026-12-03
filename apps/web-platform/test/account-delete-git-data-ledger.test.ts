@@ -11,7 +11,7 @@ const mockAuth = { admin: { getUserById: vi.fn(), deleteUser: vi.fn() } };
 const mockStorageFrom = vi.fn();
 
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: () => ({ from: mockFrom, rpc: mockRpc, auth: mockAuth, storage: { from: mockStorageFrom } }),
+  createServiceClient: () => ({ from: mockFrom, rpc: routeRevokeRead(mockRpc), auth: mockAuth, storage: { from: mockStorageFrom } }),
 }));
 vi.mock("@/server/agent-runner", () => ({ abortAllUserSessions: vi.fn() }));
 vi.mock("@/server/workspace", () => ({
@@ -31,7 +31,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import { ART17_ERASURE_FEATURE, ART17_ERASURE_OP, deleteAccount } from "../server/account-delete";
 import type { GitDataErasureOutcome } from "../server/git-data-replication";
 import { GIT_DATA_ERASURE_LEDGER_FEATURE, LEDGER_WRITE_TIMEOUT_MS } from "../server/git-data-erasure-ledger";
-import { LEDGER_RPC, UID, setupAccountDeleteFakes } from "./helpers/account-delete-ledger-fakes";
+import { LEDGER_RPC, UID, routeRevokeRead, setupAccountDeleteFakes } from "./helpers/account-delete-ledger-fakes";
 
 const setup = () => setupAccountDeleteFakes({ mockFrom, mockRpc, mockAuth, mockStorageFrom });
 

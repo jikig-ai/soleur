@@ -1,4 +1,4 @@
-// Cross-host workspace-tree erasure ledger (#13364, migrations 195 + 196): RPC wrappers.
+// Cross-host workspace-tree erasure ledger (#13364, migrations 195 + 196 + 197): RPC wrappers.
 //
 // Account deletion records ONE request row per deleted workspace id (before its own local reap), and
 // the per-host reconciler (server/workspace-tree-erasure-reconciler.ts) on every web host reaps the
@@ -160,8 +160,8 @@ export interface OpenRequest {
 }
 
 /**
- * Non-retained, owner-gone (no user row, no member row) requests lacking this host's done row, oldest first,
- * strictly after the optional keyset cursor (migration 196, CTO D3). Without a cursor only (host, limit) is
+ * Non-retained, owner-gone (no user row, and since migration 197 no member row) requests lacking this host's done
+ * row, oldest first, strictly after the optional keyset cursor (migration 196, CTO D3). Without a cursor only (host, limit) is
  * sent, which also binds the 195 signature; only the FIRST page does that, so the reconciler drops its cursor
  * on any list error and starts over from the first page.
  */
@@ -185,9 +185,10 @@ export async function listWorkspaceTreeErasureOpen(
 }
 
 /**
- * R3-1 heartbeat: record this host as running ticks in `workspace_tree_erasure_hosts` (migration 196; the row is
+ * R3-1 heartbeat: record this host as running ticks in `workspace_tree_erasure_hosts` (migration 197; the row is
  * refreshed at most once an hour SQL-side). The finalize roster guard reads it, so a host that reaped nothing
- * recently still blocks a stale roster's finalize. Throws on failure; the reconciler turns that into a reason word.
+ * recently still blocks a stale roster's finalize. Throws on failure (WorkspaceTreeLedgerAbsentError when the
+ * function is missing); the reconciler turns that into a closed reason word and a throttled tick-failed event.
  */
 export async function touchWorkspaceTreeErasureHost(service: Rpc, hostKey: string): Promise<void> {
   const { error } = await service.rpc("touch_workspace_tree_erasure_host", { p_host_key: hostKey });
@@ -195,15 +196,26 @@ export async function touchWorkspaceTreeErasureHost(service: Rpc, hostKey: strin
 }
 
 /**
- * R3-5 (a): revoke every pending invitation of the deleted user's own workspace (migration 196). Run by
- * account-delete right before its last membership read: accept_workspace_invitation (mig 090) locks the invitation
- * row and refuses a revoked one, so no invitation can become a member row after that read. Returns the number
- * revoked. Throws on failure (account-delete refuses the deletion).
+ * R3-5 (a), R4-2: ONE call (migration 197) that revokes every pending invitation of the deleted user's own workspace
+ * and then reads its members, so a read failure rolls the revoke back. accept_workspace_invitation (mig 090) locks
+ * the invitation row and refuses a revoked one, so the revoke closes the invitation-accept path: an accept that
+ * committed first is in `memberUserIds`, any later accept of a revoked invitation is refused. A member added
+ * directly by an owner, or through an invitation created after this call, is caught by finalize (it marks the
+ * request retained). `memberUserIds` includes the deleted user's own row while it exists; the caller compares.
+ * Throws on any failure, a malformed result included (never read as "no member"): account-delete refuses.
  */
-export async function revokeWorkspaceInvitationsForErasure(service: Rpc, workspaceId: string): Promise<number> {
-  const { data, error } = await service.rpc("revoke_workspace_invitations_for_erasure", { p_workspace_id: workspaceId });
-  if (error) raise("revoke_workspace_invitations_for_erasure", error);
-  return typeof data === "number" ? data : 0;
+export async function revokeInvitationsAndReadMembers(
+  service: Rpc,
+  workspaceId: string,
+): Promise<{ revoked: number; memberUserIds: string[] }> {
+  const { data, error } = await service.rpc("revoke_invitations_and_read_members", { p_workspace_id: workspaceId });
+  if (error) raise("revoke_invitations_and_read_members", error);
+  const row = (Array.isArray(data) ? data[0] : data) as { revoked?: unknown; member_user_ids?: unknown } | null | undefined;
+  const ids = row?.member_user_ids;
+  if (!row || typeof row.revoked !== "number" || !Array.isArray(ids) || !ids.every((m) => typeof m === "string")) {
+    throw new WorkspaceTreeLedgerRpcError("revoke_invitations_and_read_members", "malformed");
+  }
+  return { revoked: row.revoked, memberUserIds: ids as string[] };
 }
 
 /** Insert this host's done row for an existing request (idempotent). Throws on failure. */
@@ -215,24 +227,29 @@ export async function markWorkspaceTreeErasureDone(service: Rpc, workspaceId: st
   if (error) raise("mark_workspace_tree_erasure_done", error);
 }
 
-/** Finalize every request whose every roster key is done. An empty roster finalizes nothing (SQL side too). */
+/**
+ * Finalize every request whose every roster key is done. An empty roster finalizes nothing (SQL side too).
+ * `retained` (migration 197, R4-5): how many requests this call marked retained because a member joined after
+ * account-delete's last read (0 against a 196-only database, which has no such column).
+ */
 export async function finalizeWorkspaceTreeErasure(
   service: Rpc,
   roster: readonly string[],
-): Promise<{ finalized: number; mismatchHostKeys: string[] }> {
+): Promise<{ finalized: number; mismatchHostKeys: string[]; retained: number }> {
   const { data, error } = await service.rpc("finalize_workspace_tree_erasure", { p_roster: [...roster] });
   if (error) raise("finalize_workspace_tree_erasure", error);
-  const row = (Array.isArray(data) ? data[0] : data) as { finalized?: unknown; mismatch_host_keys?: unknown } | null;
+  const row = (Array.isArray(data) ? data[0] : data) as { finalized?: unknown; mismatch_host_keys?: unknown; retained?: unknown } | null;
   return {
     finalized: typeof row?.finalized === "number" ? row.finalized : 0,
     mismatchHostKeys: Array.isArray(row?.mismatch_host_keys)
       ? (row?.mismatch_host_keys as unknown[]).filter((k): k is string => typeof k === "string")
       : [],
+    retained: typeof row?.retained === "number" ? row.retained : 0,
   };
 }
 
 /**
- * True only when the account is gone: no auth.users / public.users row and, since migration 196, no
+ * True only when the account is gone: no auth.users / public.users row and, since migration 197, no
  * workspace_members row (a member who joined after account-delete's read keeps the tree). An RPC error throws,
  * and a non-boolean result is NOT true: callers must treat both as "not gone".
  */

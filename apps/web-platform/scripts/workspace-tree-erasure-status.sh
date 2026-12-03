@@ -11,8 +11,9 @@
 #   RECONCILER_PAUSED hosts=<hosts> [reasons=<reasons>]          a latest line has paused=1 (the flag is ON,
 #                                         or unreadable with no known value: reasons=flag_unavailable)      exit 3
 #   RECONCILER_DEGRADED hosts=<hosts> reasons=<reasons>          a latest line carries reasons= (roster
-#                                         faults, identity_unverified, service_unavailable, heartbeat_failed,
-#                                         escalation_20d, escalation_28d and stale_owner included), or
+#                                         faults, identity_unverified, service_unavailable, heartbeat_absent,
+#                                         heartbeat_failed, retained_late_member, escalation_20d, escalation_28d
+#                                         and stale_owner included), or
 #                                         root=skipped unpaused                                             exit 5
 # Per host: paused=1 -> PAUSED (a paused tick prints root=skipped: the proof did not run; it still reads the ages,
 # so an escalation word can ride a PAUSED verdict); else root other than ok/skipped -> ROOT_UNVERIFIED; else any

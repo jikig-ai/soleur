@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { REVOKE_READ_RPC, REVOKE_READ_SOLO } from "../../helpers/account-delete-ledger-fakes";
 
 // PR-G (#3947) Phase 9.3 / AC5 — account-delete cascade ordering.
 //
@@ -72,6 +73,7 @@ vi.mock("@/lib/supabase/service", () => ({
       },
     },
     rpc: (name: string, args: unknown) => {
+      if (name === REVOKE_READ_RPC) return Promise.resolve(REVOKE_READ_SOLO); // step 3.0 (R4-2), not under test here
       callOrder.push(name);
       return mockRpc(name, args);
     },

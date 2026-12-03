@@ -12,13 +12,24 @@ vi.hoisted(() => {
 
 const mockFrom = vi.fn();
 const mockRpc = vi.fn();
+/**
+ * R4-2: step 3.0's ONE call (migration 197 revoke_invitations_and_read_members) is routed to its own mock, so it
+ * answers the membership the test scripted (withMemberReads) whatever the test does with mockRpc.
+ */
+const REVOKE_RPC = "revoke_invitations_and_read_members";
+const mockRevoke = vi.fn();
 const mockAuth = { admin: { getUserById: vi.fn(), deleteUser: vi.fn() } };
 const mockStorageFrom = vi.fn();
 const mockReap = vi.fn();
 const mockRoster = vi.fn(() => ({}));
 
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: () => ({ from: mockFrom, rpc: mockRpc, auth: mockAuth, storage: { from: mockStorageFrom } }),
+  createServiceClient: () => ({
+    from: mockFrom,
+    rpc: (name: string, args: unknown) => (name === REVOKE_RPC ? mockRevoke(name, args) : mockRpc(name, args)),
+    auth: mockAuth,
+    storage: { from: mockStorageFrom },
+  }),
 }));
 const mockAbortUser = vi.fn();
 const mockAbortWorkspace = vi.fn();
@@ -87,6 +98,13 @@ const RETAINED_LINE = /^workspace_tree_erasure_retained kind=retained-members-re
 import { UID, setupAccountDeleteFakes } from "./helpers/account-delete-ledger-fakes";
 
 const REQUEST_RPC = "record_workspace_tree_erasure_request";
+/** The revoke + member read's row for these members (the user's own row included, as the RPC returns it). */
+const revokeRow = (memberIds: string[], revoked = 0) => ({ data: [{ revoked, member_user_ids: memberIds }], error: null });
+const revokeCalls = () => mockRevoke.mock.calls;
+beforeEach(() => {
+  // default: solo at step 3.0 (only the user's own row), no pending invitation
+  mockRevoke.mockReset().mockResolvedValue(revokeRow([UID]));
+});
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -195,10 +213,19 @@ const memberSelectors: string[] = [];
  * Wire workspace_members STRICTLY: the membership read must be exactly `select("user_id").eq("workspace_id", UID)`;
  * any other selector answers an error (so a drifted query cannot pass on a permissive fake). The n-th read gets
  * reads[n] (the last repeats). The step-3.9 ordering-guard count probe keeps the happy fake. Every other table too.
+ * R4-2: step 3.0's re-read is the revoke_invitations_and_read_members RPC; it consumes the NEXT entry of the same
+ * sequence (logged as `rpc:revoke_invitations_and_read_members`), so reads[0] is step 1.2 and reads[1] is step 3.0.
  */
 function withMemberReads(reads: MemberRead[], calls?: string[]) {
   const base = mockFrom.getMockImplementation()!;
   let n = 0;
+  mockRevoke.mockImplementation(async () => {
+    calls?.push(`rpc:${REVOKE_RPC}`);
+    const members = reads[Math.min(n++, reads.length - 1)];
+    if (members === "throw") throw new Error(`socket hang up ${UID}`);
+    if ("error" in members) return { data: null, error: members.error };
+    return revokeRow(members.map((m) => m.user_id));
+  });
   mockFrom.mockImplementation((table: string) => {
     calls?.push(`from:${table}`);
     if (table !== "workspace_members") return base(table);
@@ -390,10 +417,11 @@ describe("deleteAccount -> the membership is re-read right before the local reap
     mockReap.mockImplementation(async () => void order.push("reap"));
     const result = await deleteAccount(UID, "t@example.test");
     expect(result.success).toBe(true);
-    const reads = order.flatMap((o, i) => (o === "read:workspace_members" ? [i] : []));
-    expect(reads).toHaveLength(2);
-    expect(reads[1]).toBeGreaterThan(order.indexOf("drain:workspace"));
-    expect(reads[1]).toBeLessThan(order.indexOf("reap"));
+    expect(order.filter((o) => o === "read:workspace_members")).toHaveLength(1); // step 1.2
+    const reRead = order.indexOf(`rpc:${REVOKE_RPC}`); // step 3.0 (R4-2: the revoke + member read, one call)
+    expect(reRead).toBeGreaterThan(order.indexOf("read:workspace_members"));
+    expect(reRead).toBeGreaterThan(order.indexOf("drain:workspace"));
+    expect(reRead).toBeLessThan(order.indexOf("reap"));
     expect(requestCalls()).toEqual([[REQUEST_RPC, { p_workspace_id: UID }]]);
   });
 
@@ -453,14 +481,13 @@ describe("deleteAccount -> the membership is re-read right before the local reap
 });
 
 // ---------------------------------------------------------------------------------------------------
-// R3-5 (a) (fix round 3): the workspace's pending invitations are revoked right before the step-3.0 re-read.
-// accept_workspace_invitation (mig 090) locks the row FOR UPDATE and refuses a revoked one, so the re-read closes
-// the join window. A revoke failure refuses the deletion, as a membership-read failure does.
+// R3-5 (a) + R4-2 (fix rounds 3-4): step 3.0 is ONE call, revoke_invitations_and_read_members (migration 197): it
+// revokes the workspace's pending invitations and THEN reads its members, in one transaction. It runs on BOTH the
+// solo and the kept path. accept_workspace_invitation (mig 090) locks the row FOR UPDATE and refuses a revoked one,
+// so the revoke closes the invitation-accept path; a direct owner add or a later invitation is caught by finalize's
+// retain mark. Any failure (error, throw, absent, malformed) refuses the deletion, as a membership-read failure does.
 // ---------------------------------------------------------------------------------------------------
-const REVOKE_RPC = "revoke_workspace_invitations_for_erasure";
-const revokeCalls = () => mockRpc.mock.calls.filter((c) => c[0] === REVOKE_RPC);
-
-describe("deleteAccount -> pending invitations are revoked before the last membership read (R3-5 a)", () => {
+describe("deleteAccount -> pending invitations are revoked and the members read in one call (R3-5 a, R4-2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockReport.mockReset();
@@ -473,57 +500,71 @@ describe("deleteAccount -> pending invitations are revoked before the last membe
     setupAccountDeleteFakes({ mockFrom, mockRpc, mockAuth, mockStorageFrom });
   });
 
-  test("solo: ONE revoke for the user's own workspace, after the drains, before the re-read and the reap", async () => {
+  test("solo: ONE call for the user's own workspace, after the step-1.2 read and the drains, before the reap", async () => {
     const order: string[] = [];
     withMemberReads([[{ user_id: UID }], [{ user_id: UID }]], order);
     mockWaitWorkspace.mockImplementation(async () => (order.push("drain:workspace"), { drained: true, waitedMs: 0 }));
-    mockRpc.mockImplementation(async (name: string) => (order.push(`rpc:${name}`), { data: 1, error: null }));
     mockReap.mockImplementation(async () => void order.push("reap"));
     const result = await deleteAccount(UID, "t@example.test");
     expect(result.success).toBe(true);
     expect(revokeCalls()).toEqual([[REVOKE_RPC, { p_workspace_id: UID }]]);
     const revoke = order.indexOf(`rpc:${REVOKE_RPC}`);
-    const reads = order.flatMap((o, i) => (o === "read:workspace_members" ? [i] : []));
-    expect(reads).toHaveLength(2);
+    expect(revoke).toBeGreaterThan(order.indexOf("read:workspace_members"));
     expect(revoke).toBeGreaterThan(order.indexOf("drain:workspace"));
-    expect(revoke).toBeGreaterThan(reads[0]);
-    expect(revoke).toBeLessThan(reads[1]);
     expect(revoke).toBeLessThan(order.indexOf("reap"));
+    // no separate revoke RPC and no second table read: the revoke and the read are one transaction
+    expect(mockRpc.mock.calls.map((c) => c[0])).not.toContain("revoke_workspace_invitations_for_erasure");
+    expect(order.filter((o) => o === "read:workspace_members")).toHaveLength(1);
   });
 
-  test("members at step 1.2: nothing is reaped, so no invitation is revoked (the co-members' invitations stay)", async () => {
-    withMembers([{ user_id: UID }, { user_id: OTHER }]);
+  test("members at step 1.2 (the kept path): the call still runs, so the retained workspace's pending invitations are revoked", async () => {
+    withMemberReads([[{ user_id: UID }, { user_id: OTHER }], [{ user_id: UID }, { user_id: OTHER }]]);
     const result = await deleteAccount(UID, "t@example.test");
     expect(result.success).toBe(true);
-    expect(revokeCalls()).toHaveLength(0);
+    expect(revokeCalls()).toEqual([[REVOKE_RPC, { p_workspace_id: UID }]]);
+    expect(mockReap).not.toHaveBeenCalled();
+    // retained once, at step 1.2 (step 3.0 adds no second request write when already retained)
+    expect(requestCalls()).toEqual([[REQUEST_RPC, { p_workspace_id: UID, p_retained_reason: "workspace_has_members" }]]);
   });
 
-  for (const [label, rpc, cause, pgCode] of [
-    ["an RPC error", async () => ({ data: null, error: { message: `permission denied ${UID}`, code: "42501" } }), "invitation_revoke_rpc_error", "42501"],
-    ["a throw", async () => Promise.reject(new Error(`socket hang up ${UID}`)), "invitation_revoke_threw", undefined],
-    ["an absent RPC (migration 196 not applied)", async () => ({ data: null, error: { message: "missing", code: "PGRST202" } }), "invitation_revoke_absent", undefined],
-  ] as const) {
-    test(`a revoke failure (${label}) refuses the deletion before the re-read and the reap`, async () => {
-      const order: string[] = [];
-      withMemberReads([[{ user_id: UID }], [{ user_id: UID }]], order);
-      mockRpc.mockImplementation(async (name: string) => (name === REVOKE_RPC ? rpc() : { data: 0, error: null }));
-      const result = await deleteAccount(UID, "t@example.test");
-      expect(result).toEqual({ success: false, error: "Account deletion failed at workspace-membership-read. Please try again." });
-      expect(order.filter((o) => o === "read:workspace_members")).toHaveLength(1); // the re-read never ran
-      expect(mockReap).not.toHaveBeenCalled();
-      expect(mockRemoveGit).not.toHaveBeenCalled();
-      expect(mockPurgeLogo).not.toHaveBeenCalled();
-      expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
-      const ev = mockReport.mock.calls.filter((c) => (c[1] as { tags?: Record<string, string> }).tags?.kind === "membership-read-failed");
-      expect(ev).toHaveLength(1);
-      expect(ev[0][1]).toMatchObject({
-        op: ART17_WORKSPACE_TREE_ERASURE_OP,
-        extra: { phase: "pre-reap", cause, workspaceIdHashPrefix: expect.stringMatching(/^[0-9a-f]{8}$/) },
+  test("solo at step 1.2, a member in the call's read: RETAINED, nothing reaped (the read follows the revoke)", async () => {
+    withMemberReads([[{ user_id: UID }], [{ user_id: UID }, { user_id: OTHER }]]);
+    const result = await deleteAccount(UID, "t@example.test");
+    expect(result.success).toBe(true);
+    expect(mockReap).not.toHaveBeenCalled();
+    expect(mockRemoveGit).not.toHaveBeenCalled();
+    expect(requestCalls()[1]).toEqual([REQUEST_RPC, { p_workspace_id: UID, p_retained_reason: "workspace_has_members" }]);
+  });
+
+  for (const path of ["solo", "kept"] as const) {
+    for (const [label, answer, cause, pgCode] of [
+      ["an RPC error", async () => ({ data: null, error: { message: `permission denied ${UID}`, code: "42501" } }), "revoke_read_rpc_error", "42501"],
+      ["a throw", async () => Promise.reject(new Error(`socket hang up ${UID}`)), "revoke_read_threw", undefined],
+      ["an absent RPC (migration 197 not applied)", async () => ({ data: null, error: { message: "missing", code: "PGRST202" } }), "revoke_read_absent", undefined],
+      ["a malformed result (never read as 'no member')", async () => ({ data: 0, error: null }), "revoke_read_malformed", undefined],
+    ] as const) {
+      test(`${path}: a failure (${label}) refuses the deletion before anything is reaped`, async () => {
+        withMemberReads([path === "solo" ? [{ user_id: UID }] : [{ user_id: UID }, { user_id: OTHER }]]);
+        mockRevoke.mockImplementation(answer);
+        const result = await deleteAccount(UID, "t@example.test");
+        expect(result).toEqual({ success: false, error: "Account deletion failed at workspace-membership-read. Please try again." });
+        expect(mockReap).not.toHaveBeenCalled();
+        expect(mockRemoveGit).not.toHaveBeenCalled();
+        expect(mockPurgeLogo).not.toHaveBeenCalled();
+        expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+        const ev = mockReport.mock.calls.filter((c) => (c[1] as { tags?: Record<string, string> }).tags?.kind === "membership-read-failed");
+        expect(ev).toHaveLength(1);
+        expect(ev[0][1]).toMatchObject({
+          op: ART17_WORKSPACE_TREE_ERASURE_OP,
+          extra: { phase: "pre-reap", cause, workspaceIdHashPrefix: expect.stringMatching(/^[0-9a-f]{8}$/) },
+        });
+        expect((ev[0][1] as { extra: Record<string, unknown> }).extra.pgCode).toBe(pgCode);
+        expect(String((ev[0][1] as { message: string }).message)).toMatch(
+          /pending invitations could not be revoked and its membership re-read \(one call, rolled back together\)/,
+        );
+        expect(JSON.stringify(ev[0][1])).not.toContain(UID);
       });
-      expect((ev[0][1] as { extra: Record<string, unknown> }).extra.pgCode).toBe(pgCode);
-      expect(String((ev[0][1] as { message: string }).message)).toMatch(/pending invitations could not be revoked/);
-      expect(JSON.stringify(ev[0][1])).not.toContain(UID);
-    });
+    }
   }
 });
 

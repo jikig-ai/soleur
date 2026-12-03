@@ -37,6 +37,10 @@ interface FakeState {
   finalizeError?: { message: string; code?: string };
   touchError?: { message: string; code?: string };
   finalized: number;
+  /** finalize's R4-5 late-member retain count (migration 197). */
+  retained?: number;
+  /** A raw finalize row overriding the default (e.g. a 196-shaped row without `retained`). */
+  finalizeRow?: Record<string, unknown>;
   mismatch: string[];
   calls: { name: string; args: Record<string, unknown> }[];
 }
@@ -72,7 +76,7 @@ function fakeService(st: FakeState) {
           return { data: null, error: null };
         case "finalize_workspace_tree_erasure":
           if (st.finalizeError) return { data: null, error: st.finalizeError };
-          return { data: [{ finalized: st.finalized, mismatch_host_keys: st.mismatch }], error: null };
+          return { data: [st.finalizeRow ?? { finalized: st.finalized, mismatch_host_keys: st.mismatch, retained: st.retained ?? 0 }], error: null };
         case "workspace_tree_erasure_open_ages":
           return {
             data: [...st.requests.entries()].map(([id, age]) => ({
@@ -193,7 +197,8 @@ describe("reconciler tick (AC-9)", () => {
       },
     });
     await reconcileTick(deps, es);
-    expect(st.calls).toEqual([]);
+    // R4-7: the only RPC is the heartbeat under the CLAIMED web-N key (it can only make finalize refuse)
+    expect(st.calls).toEqual(Array(4).fill({ name: "touch_workspace_tree_erasure_host", args: { p_host_key: "web-2" } }));
     expect(reaped).toEqual([]);
     expect(kinds()).toEqual(["identity-unverified"]);
   });
@@ -223,9 +228,9 @@ describe("reconciler tick (AC-9)", () => {
     expect(lines[0]).toMatch(/ skipped_live=1 /);
   });
 
-  test("CTO D1: no workspace_members read; after owner-gone the workspace's sessions are aborted and drained, THEN the lease check, THEN the reap", async () => {
+  test("CTO D1 + R4-3: no workspace_members read; after owner-gone the sessions are aborted and drained, owner-gone is asked AGAIN, THEN the lease check, THEN the reap", async () => {
     await reconcileTick(deps, newEmitState());
-    expect(order).toEqual([`gone:${A}`, `abort:${A}`, `drain:${A}`, `lease:${A}`, `reap:${A}`]);
+    expect(order).toEqual([`gone:${A}`, `abort:${A}`, `drain:${A}`, `gone:${A}`, `lease:${A}`, `reap:${A}`]);
     const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
     expect(src).not.toMatch(/workspace_members/);
     expect(src).toMatch(/abortSessions: \(id\) => abortAllSessionsForWorkspace\(id\),/);
@@ -601,7 +606,8 @@ describe("R2-3: the identity canary test is host-identity.ts's own, never an emp
     const r = await reconcileTick(deps, es);
     await reconcileTick(deps, es);
     expect(r.ran).toBe(false);
-    expect(st.calls).toEqual([]);
+    // R4-7: it still heartbeats under the claimed key (finalize on a stale roster must see it), and does nothing else
+    expect(st.calls).toEqual(Array(2).fill({ name: "touch_workspace_tree_erasure_host", args: { p_host_key: "web-3" } }));
     expect(kinds()).toEqual(["identity-unverified"]); // once per process
     expect(lines).toHaveLength(2); // one line per tick, so the status probe sees the host
     expect(lines[0]).toBe(
@@ -743,27 +749,110 @@ describe("R3-1: every running tick sends the host heartbeat", () => {
     }
   });
 
-  test("never sent for an unverified identity (no roster-shaped key to record)", async () => {
+  test("R4-7: an unverified identity heartbeats under the CLAIMED web-N key only (a prod run); none without a claim", async () => {
     deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }) });
     await reconcileTick(deps, newEmitState());
-    expect(rpcNames()).not.toContain("touch_workspace_tree_erasure_host");
+    expect(st.calls).toEqual([{ name: "touch_workspace_tree_erasure_host", args: { p_host_key: "web-2" } }]);
+    st.calls = [];
+    deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }), claimedHostKey: () => "hetzner-1" });
+    await reconcileTick(deps, newEmitState());
+    expect(st.calls).toEqual([]);
+    // the canary (not a prod run) never heartbeats
+    deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }), prodHostRun: () => false });
+    await reconcileTick(deps, newEmitState());
+    expect(st.calls).toEqual([]);
   });
 
-  test("a heartbeat failure is a reason word, never a tick abort: the reap, done row and finalize still run", async () => {
+  test("R4-7: an unverified identity's failed heartbeat rides its tick line and pages tick-failed (hourly)", async () => {
     st.touchError = { message: "timeout", code: "57014" };
-    await reconcileTick(deps, newEmitState());
+    deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }) });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(lines[0]).toMatch(/^workspace_tree_erasure_reconciler host=web-2 .* reasons=heartbeat_failed,identity_unverified$/);
+    const tf = events.filter((e) => e.kind === "tick-failed");
+    expect(tf).toHaveLength(1);
+    expect(tf[0].tags).toMatchObject({ host: "web-2", reason: "heartbeat_failed" });
+    expect(tf[0].extra).toEqual({ cause: "touch_workspace_tree_erasure_host:57014" });
+  });
+
+  test("R4-7: a heartbeat failure is a reason word plus a throttled tick-failed event, never a tick abort", async () => {
+    st.touchError = { message: "timeout", code: "57014" };
+    const es = newEmitState();
+    await reconcileTick(deps, es);
     expect(reaped).toEqual([A]);
     expect(st.done.has(`${A}|web-2`)).toBe(true);
     expect(rpcNames()).toContain("finalize_workspace_tree_erasure");
     expect(lines[0]).toMatch(/ root=ok paused=0 oldest_open_age_s=60 reasons=heartbeat_failed$/);
-    expect(events).toEqual([]); // a reason word only: no tick-failed page
+    expect(events).toEqual([
+      { kind: "tick-failed", tags: { kind: "tick-failed", host: "web-2", reason: "heartbeat_failed" }, op: WORKSPACE_TREE_ERASURE_RECONCILER_OP, extra: { cause: "touch_workspace_tree_erasure_host:57014" } },
+    ]);
+    nowMs += ESCALATION_REPEAT_MS - 1;
+    await reconcileTick(deps, es);
+    expect(events).toHaveLength(1); // hourly
+    expect(lines[1]).toMatch(/ reasons=heartbeat_failed$/);
   });
 
-  test("an absent heartbeat RPC (code ahead of migration 196) is the same reason word", async () => {
+  test("R4-7: an absent heartbeat function (migration 197 not applied) is its own word, heartbeat_absent", async () => {
     st.touchError = { message: "Could not find the function", code: "PGRST202" };
     await reconcileTick(deps, newEmitState());
     expect(reaped).toEqual([A]);
-    expect(lines[0]).toMatch(/ reasons=heartbeat_failed$/);
+    expect(lines[0]).toMatch(/ reasons=heartbeat_absent$/);
+    expect(events.map((e) => [e.kind, e.tags.reason, e.extra?.cause])).toEqual([["tick-failed", "heartbeat_absent", "ledger_absent"]]);
+  });
+});
+
+describe("R4-3: the owner-gone proof is asked again after the drain", () => {
+  test("a member who joins during the drain keeps this host's copy: no reap, no done row, not_gone=1", async () => {
+    deps = makeDeps({ drainSessions: async (id) => void (order.push(`drain:${id}`), st.gone.set(id, false)) });
+    await reconcileTick(deps, newEmitState());
+    expect(order).toEqual([`gone:${A}`, `abort:${A}`, `drain:${A}`, `gone:${A}`]);
+    expect(reaped).toEqual([]);
+    expect(st.done.size).toBe(0);
+    expect(lines[0]).toMatch(/ not_gone=1 /);
+  });
+
+  test("an RPC error on the second proof is proof_error (no reap)", async () => {
+    deps = makeDeps({ drainSessions: async (id) => void st.gone.set(id, new Error("connection reset")) });
+    await reconcileTick(deps, newEmitState());
+    expect(reaped).toEqual([]);
+    expect(lines[0]).toMatch(/ failed=1 /);
+    expect(lines[0]).toMatch(/ reasons=proof_error$/);
+  });
+});
+
+describe("R4-5: finalize's late-member retain count is reported", () => {
+  test("retained > 0: kind=request-retained-late-member (hourly, count only) and reasons=retained_late_member on that tick", async () => {
+    const es = newEmitState();
+    st.retained = 2;
+    await reconcileTick(deps, es);
+    expect(lines[0]).toMatch(/ reasons=retained_late_member$/);
+    const ev = events.filter((e) => e.kind === "request-retained-late-member");
+    expect(ev).toHaveLength(1);
+    expect(ev[0]).toMatchObject({ op: WORKSPACE_TREE_ERASURE_RECONCILER_OP, tags: { host: "web-2" }, extra: { retained: 2 } });
+    expect(JSON.stringify(ev[0])).not.toContain(A);
+    await reconcileTick(deps, es); // throttled
+    expect(events.filter((e) => e.kind === "request-retained-late-member")).toHaveLength(1);
+    st.retained = 0;
+    await reconcileTick(deps, es);
+    expect(lines[2]).not.toMatch(/retained_late_member/);
+  });
+
+  test("a 196-shaped finalize row (no retained column) reads as 0", async () => {
+    st.finalizeRow = { finalized: 0, mismatch_host_keys: [] };
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).not.toMatch(/reasons=/);
+  });
+});
+
+describe("R4-7: a paused tick with an invalid roster says so", () => {
+  test("paused + invalid roster -> reasons carry roster_invalid (and it rides the escalation's last_reason)", async () => {
+    st.requests.set(A, 20 * DAY + 5);
+    deps = makeDeps({ paused: async () => ({ value: true, answered: true }), roster: () => ({ keys: [], valid: false }) });
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/ paused=1 .* reasons=escalation_20d,roster_invalid$/);
+    expect(events.find((e) => e.kind === "escalation-20d")?.tags.last_reason).toBe("paused,roster_invalid");
+    expect(rpcNames()).not.toContain("finalize_workspace_tree_erasure");
   });
 });
 
@@ -926,6 +1015,28 @@ describe("tick line <-> status probe parity (the real line, parsed by the real s
     const r2 = probe([await tickAs("web-2"), unverifiedLine]);
     expect(r2.rc).toBe(5);
     expect(r2.out).toBe("RECONCILER_DEGRADED hosts=web-3 reasons=identity_unverified");
+  });
+
+  test("R4-11: a real paused tick carrying an escalation -> RECONCILER_PAUSED naming the escalation word", async () => {
+    st.requests.set(A, 28 * DAY + 5);
+    const paused = await tickAs("web-3", { paused: async () => ({ value: true, answered: true }), roster: () => ({ keys: [], valid: false }) });
+    st.requests.set(A, 60);
+    const r = probe([await tickAs("web-2"), paused]);
+    expect(r.rc).toBe(3);
+    expect(r.out).toBe("RECONCILER_PAUSED hosts=web-3 reasons=escalation_28d,roster_invalid");
+  });
+
+  test("R4-11: real heartbeat-failure, heartbeat-absent and late-member-retain ticks are DEGRADED, never OK", async () => {
+    st.touchError = { message: "timeout", code: "57014" };
+    const failed = await tickAs("web-2");
+    st.touchError = { message: "Could not find the function", code: "PGRST202" };
+    st.retained = 1;
+    const absent = await tickAs("web-3");
+    st.touchError = undefined;
+    st.retained = 0;
+    const r = probe([failed, absent]);
+    expect(r.rc).toBe(5);
+    expect(r.out).toBe("RECONCILER_DEGRADED hosts=web-2,web-3 reasons=heartbeat_absent,heartbeat_failed,retained_late_member");
   });
 });
 

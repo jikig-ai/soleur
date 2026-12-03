@@ -1,40 +1,33 @@
 -- 196_workspace_tree_erasure_retained_and_paging.down.sql
--- Reverts 196 back to the 195 shape: the 195 signatures and bodies of the six RPCs (mark_done included: 196's
--- writes workspace_tree_erasure_hosts), the single-column index, no retained_reason column, no
--- workspace_tree_erasure_hosts table, and neither 196-only RPC (the touch_workspace_tree_erasure_host heartbeat,
--- revoke_workspace_invitations_for_erasure). REFUSES (R3-5 c) while
---   - any retained row exists: dropping the column turns a request that was kept for co-members into an ordinary
---     open request, which every host's reconciler would then reap, erasing the co-members' working data; or
---   - any NON-retained request has a co-member row (a workspace_members row of another user): under 195 a request
---     row alone proves owner-gone once the owner's user rows are gone, so every host would reap that workspace too.
--- It runs as ONE transaction (BEGIN ... COMMIT): the ACCESS EXCLUSIVE lock on the requests table and the SHARE lock
--- on workspace_members (no member can be added) are taken before the checks and held through the ALTER, so neither
--- condition can start to hold between the check and the drop. (The migration runner
--- never runs down files; this is applied by hand. After a revert the file is gone from main: run it from the PR's
--- merge commit, then delete its _schema_migrations row; see the reconciler runbook's rollback section.)
+-- Reverts 196 back to the 195 shape: the 195 signatures and bodies of the five RPCs, the single-column index,
+-- and no retained_reason column. REFUSES while any retained row exists: dropping the column turns a request
+-- that was kept for co-members into an ordinary open request, which every host's reconciler would then reap,
+-- erasing the co-members' working data.
+-- It runs as ONE transaction (BEGIN ... COMMIT): the ACCESS EXCLUSIVE lock taken before the check is held
+-- through the ALTER, so no retained row can be inserted between the check and the drop. (The migration runner
+-- never runs down files; this is applied by hand.) REFUSES while migration 197 is applied (its heartbeat table or
+-- its helper exists): apply 197_workspace_tree_erasure_hosts_and_late_members.down.sql first, or 197's functions,
+-- which read retained_reason, would survive this file. After a revert the file is gone from main: run it from the
+-- PR's merge commit, then delete its _schema_migrations row (see the reconciler runbook's rollback section).
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 196_workspace_tree_erasure_retained_and_paging.down.sql
 
 BEGIN;
 
 DO $$
 BEGIN
+  IF to_regclass('public.workspace_tree_erasure_hosts') IS NOT NULL
+     OR to_regprocedure('public.workspace_tree_erasure_user_rows_gone(uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION '196 down refused: migration 197 is applied (workspace_tree_erasure_hosts or workspace_tree_erasure_user_rows_gone exists). Apply 197_workspace_tree_erasure_hosts_and_late_members.down.sql first.';
+  END IF;
   IF to_regclass('public.workspace_tree_erasure_requests') IS NOT NULL THEN
     -- Lock first: a row inserted between the check and the drop would otherwise lose its retained marker.
     LOCK TABLE public.workspace_tree_erasure_requests IN ACCESS EXCLUSIVE MODE;
-    LOCK TABLE public.workspace_members IN SHARE MODE;
     -- Nested, not AND-ed: plpgsql plans the whole IF expression, so the column read must sit behind its own IF.
     IF EXISTS (
          SELECT 1 FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = 'workspace_tree_erasure_requests' AND column_name = 'retained_reason') THEN
       IF EXISTS (SELECT 1 FROM public.workspace_tree_erasure_requests WHERE retained_reason IS NOT NULL) THEN
         RAISE EXCEPTION '196 down refused: workspace_tree_erasure_requests holds retained rows (workspaces kept for co-members); dropping retained_reason would make every host reap them.';
-      END IF;
-      -- R3-5 (c): the owner's own member row is not a co-member (it exists only while the owner's user rows do).
-      IF EXISTS (
-           SELECT 1 FROM public.workspace_tree_erasure_requests r
-            WHERE r.retained_reason IS NULL
-              AND EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.user_id <> r.workspace_id)) THEN
-        RAISE EXCEPTION '196 down refused: a non-retained workspace_tree_erasure_requests row has a co-member (workspace_members); under 195 a request row proves owner-gone, so every host would reap the co-members'' workspace.';
       END IF;
     END IF;
   END IF;
@@ -236,44 +229,6 @@ GRANT EXECUTE ON FUNCTION public.workspace_tree_erasure_open_ages(text[], int) T
 COMMENT ON FUNCTION public.workspace_tree_erasure_open_ages(text[], int) IS
   '#13364: service-role age reader: per open request (oldest first) its age in seconds, whether the owner '
   'is gone, and the roster keys still lacking a done row. Carries no workspace id.';
-
-CREATE OR REPLACE FUNCTION public.mark_workspace_tree_erasure_done(
-  p_workspace_id uuid,
-  p_host_key     text
-)
-  RETURNS void
-  LANGUAGE plpgsql
-  SECURITY DEFINER
-  SET search_path = public, pg_temp
-AS $$
-BEGIN
-  IF p_workspace_id IS NULL THEN
-    RAISE EXCEPTION 'mark_workspace_tree_erasure_done: workspace id is required';
-  END IF;
-  IF p_host_key IS NULL OR p_host_key !~ '^web-[0-9]+$' THEN
-    RAISE EXCEPTION 'mark_workspace_tree_erasure_done: host key must match ^web-[0-9]+$';
-  END IF;
-  INSERT INTO public.workspace_tree_erasure_done (workspace_id, host_key)
-  SELECT r.workspace_id, p_host_key
-    FROM public.workspace_tree_erasure_requests r
-   WHERE r.workspace_id = p_workspace_id
-  ON CONFLICT (workspace_id, host_key) DO NOTHING;
-END;
-$$;
-
-REVOKE ALL ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text)
-  FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text) TO service_role;
-
-COMMENT ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text) IS
-  '#13364: service-role insert of one host''s done row for an existing request (idempotent).';
-
--- The 196-only RPCs (R3-1 heartbeat, R3-5 a invitation revoke): 195 has neither.
-DROP FUNCTION IF EXISTS public.touch_workspace_tree_erasure_host(text);
-DROP FUNCTION IF EXISTS public.revoke_workspace_invitations_for_erasure(uuid);
-
--- Only after mark_done and the heartbeat no longer write it.
-DROP TABLE IF EXISTS public.workspace_tree_erasure_hosts;
 
 CREATE INDEX IF NOT EXISTS workspace_tree_erasure_requests_requested_at_idx
   ON public.workspace_tree_erasure_requests (requested_at);

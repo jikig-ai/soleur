@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { REVOKE_READ_RPC, REVOKE_READ_SOLO } from "../helpers/account-delete-ledger-fakes";
 
 // #4390 — account-delete cascade Sentry mirror.
 //
@@ -60,6 +61,7 @@ vi.mock("@/lib/supabase/service", () => ({
       },
     },
     rpc: (name: string, args: unknown) => {
+      if (name === REVOKE_READ_RPC) return Promise.resolve(REVOKE_READ_SOLO); // step 3.0 (R4-2), not under test here
       callOrder.push(name);
       return mockRpc(name, args);
     },

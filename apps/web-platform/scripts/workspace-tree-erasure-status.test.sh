@@ -9,7 +9,8 @@
 # an identity_unverified tick (root=skipped paused=0) reads DEGRADED; every other non-OK class prints one
 # `also: <VERDICT> hosts=... reasons=...` line under the first (the exit code is the first verdict's). Fix round 3:
 # escalation_20d/28d, stale_owner and heartbeat_failed read DEGRADED (PAUSED on a paused tick); a tick with no
-# service client prints root=skipped paused=0 reasons=service_unavailable and reads DEGRADED.
+# service client prints root=skipped paused=0 reasons=service_unavailable and reads DEGRADED. Fix round 4:
+# heartbeat_absent, retained_late_member and a paused tick's roster_invalid follow the same generic rule.
 # shellcheck disable=SC2015  # ok() and ko() always return 0, so `A && ok || ko` is an if-then-else here
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -192,5 +193,13 @@ run_hosts "web-3 web-4" q-nosvc
 [ "$OUT" = "RECONCILER_DEGRADED hosts=web-4 reasons=service_unavailable" ] && [ "$RC" -eq 5 ] \
   && ok "no service client (root=skipped, not paused) reads DEGRADED, not ROOT_UNVERIFIED (R3-7)" || ko "service unavailable (got rc=$RC '$OUT')"
 
+# --- fix round 4: R4-7 heartbeat_absent, roster_invalid on a paused tick; R4-5 retained_late_member ---
+fixture r4words "$(row web-3 abc1234 "$T1" "$HEALTHY reasons=heartbeat_absent,retained_late_member")" \
+  "$(row web-4 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=1 oldest_open_age_s=0 reasons=roster_invalid")"
+run_hosts "web-3 web-4" q-r4words
+[ "$OUT" = "RECONCILER_PAUSED hosts=web-4 reasons=roster_invalid
+also: RECONCILER_DEGRADED hosts=web-3 reasons=heartbeat_absent,retained_late_member" ] && [ "$RC" -eq 3 ] \
+  && ok "the round-4 words read DEGRADED (or PAUSED on a paused tick), never OK (R4-5, R4-7)" || ko "round-4 words (got rc=$RC '$OUT')"
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ] && [ "$pass" -eq 27 ]
+[ "$fail" -eq 0 ] && [ "$pass" -eq 28 ]

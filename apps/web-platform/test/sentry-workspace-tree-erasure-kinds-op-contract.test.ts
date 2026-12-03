@@ -78,7 +78,7 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     expect(WORKSPACE_TREE_ERASURE_OP).toBe("workspace-tree-erasure");
   });
 
-  it("the closed kind set is exactly the plan's nine plus the PR #13387 review's three", () => {
+  it("the closed kind set is exactly the plan's nine plus the PR #13387 review's four", () => {
     expect([...WORKSPACE_TREE_ERASURE_KINDS].sort()).toEqual(
       [
         "escalation-20d",
@@ -90,6 +90,8 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
         "pepper-unset",
         "tick-failed",
         "request-stale-owner",
+        // R4-5: finalize marked a request retained because a member joined after account-delete's last read
+        "request-retained-late-member",
         "roster-empty",
         "roster-mismatch",
         "root-unverified",

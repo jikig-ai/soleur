@@ -4,33 +4,37 @@
 // tick, on a host whose identity source is `web-host-key` (and whose key matches the roster shape; otherwise
 // `identity-unverified` once per process and a tick line with `reasons=identity_unverified` on a prod web run, or
 // stdout only on the deploy canary and in dev, told apart by host-identity.ts's `isProdHostRun` alone, R3-6):
-//   0. heartbeat (R3-1): `touch_workspace_tree_erasure_host` records this host as running ticks (the finalize
-//      roster guard reads it), before the pause, the roster checks and the root proof. A failure (or no service
-//      client: `service_unavailable`, then `root=skipped`, R3-7) is a reason word, never a tick abort
-//      (`reasons=heartbeat_failed`);
+//   0. heartbeat (R3-1, migration 197): `touch_workspace_tree_erasure_host` records this host as running ticks (the
+//      finalize roster guard reads it), before the pause, the roster checks and the root proof. A failure is never
+//      a tick abort: a closed reason word (`heartbeat_absent` when the function is missing, `heartbeat_failed`
+//      otherwise, R4-7) mirrored to Sentry as `tick-failed` under the hourly throttle. No service client:
+//      `service_unavailable`, then `root=skipped` (R3-7). A prod run whose identity fell back while SOLEUR_HOST_KEY
+//      claims a `web-N` key still heartbeats under that key (R4-7): a heartbeat can only make finalize refuse;
 //   1. pause flag `workspace-tree-erasure-reconciler-paused` (readRuntimeFlagDetailed, ANON_IDENTITY = the `prd`
 //      role segment) -> no reap, no done row, no finalize (`root=skipped paused=1`); the read-only age read of
-//      step 5 still runs (R3-2), so a stuck pause is caught by the 20d escalation. The last value Flagsmith
-//      ANSWERED is held; with none known and Flagsmith unanswered the tick is paused too
-//      (`reasons=flag_unavailable`, R2-4);
+//      step 5 still runs (R3-2), so a stuck pause is caught by the 20d escalation, and an invalid roster still
+//      reads `roster_invalid` (R4-7). The last value Flagsmith ANSWERED is held; with none known and Flagsmith
+//      unanswered the tick is paused too (`reasons=flag_unavailable`, R2-4);
 //   2. root proof (CTO A-P3, D2) -> on failure work on nothing, write no done row, Sentry `root-unverified`
 //      (at most hourly per reason);
 //   3. list (keyset-paged, migration 196) the non-retained, owner-gone requests lacking this host's done row;
 //      for each, through the ONE chokepoint `reapIfOwnerGone`: owner-gone proof (TRUE only; any error /
-//      non-boolean = not gone), then abort + bounded drain of the workspace's sessions (CTO D1; no
-//      workspace_members check: a request with remaining members is recorded RETAINED by account-delete and
-//      never listed), then the live-lease guard, then `reapWorkspaceTenantArtifacts`, then mark done. Any
-//      failure writes no done row;
+//      non-boolean = not gone; it includes "no workspace_members row", migration 197), then abort + bounded drain
+//      of the workspace's sessions (CTO D1), then the owner-gone proof AGAIN (R4-3: a member who joined during
+//      the drain keeps this host's copy), then the live-lease guard, then `reapWorkspaceTenantArtifacts`, then mark
+//      done. Any failure writes no done row;
 //   4. finalize against the runtime roster (empty/invalid roster -> `roster-empty`, nothing finalized,
 //      `reasons=roster_invalid`; a host outside the roster seen < 24 h ago -> `roster-mismatch`,
 //      `reasons=roster_mismatch`). SQL-side, finalize first marks RETAINED a request whose owner rows are gone while
-//      a member row exists (a member who joined after account-delete's last read, R3-5 b);
+//      a member row exists (a member who joined after account-delete's last read, R3-5 b) and returns how many
+//      (R4-5): each such tick emits `request-retained-late-member` (hourly) and `reasons=retained_late_member`;
 //   5. age read (its own try, so a list/finalize failure never suppresses it; also on a paused tick): 20d / 28d
 //      escalation (re-emitted at most hourly per tier), 24 h stale-owner warning. While one holds, the tick line's
 //      reasons= carries `escalation_20d` / `escalation_28d` / `stale_owner` every tick (R3-3), so the status probe
 //      reads DEGRADED (or PAUSED), never OK;
 //   6. `tick-failed` at most hourly per reason for rpc_error / service_unavailable / reap_failed /
-//      mark_done_failed / proof_error, with a closed `cause` (RPC name + SQLSTATE, or reap failure kinds).
+//      mark_done_failed / proof_error / heartbeat_absent / heartbeat_failed, with a closed `cause` (RPC name +
+//      SQLSTATE, or reap failure kinds).
 // Every event goes under the existing op `workspace-tree-erasure` (rule
 // art17_workspace_tree_erasure_incomplete) with a `kind` tag (CTO B-2). The tick line is plain non-JSON
 // stdout (vector.toml drops pino JSON below level 40). Never logs or tags a workspace id.
@@ -84,6 +88,7 @@ export const WORKSPACE_TREE_ERASURE_KINDS = [
   "roster-empty",
   "roster-mismatch",
   "request-stale-owner",
+  "request-retained-late-member",
   "table-absent",
   "identity-unverified",
   "root-unverified",
@@ -92,7 +97,15 @@ export const WORKSPACE_TREE_ERASURE_KINDS = [
 export type WorkspaceTreeErasureKind = (typeof WORKSPACE_TREE_ERASURE_KINDS)[number];
 
 /** The tick failure reasons that page through `tick-failed` (E7). */
-export const TICK_FAILED_REASONS = ["rpc_error", "service_unavailable", "reap_failed", "mark_done_failed", "proof_error"] as const;
+export const TICK_FAILED_REASONS = [
+  "rpc_error",
+  "service_unavailable",
+  "reap_failed",
+  "mark_done_failed",
+  "proof_error",
+  "heartbeat_absent",
+  "heartbeat_failed",
+] as const;
 type TickFailedReason = (typeof TICK_FAILED_REASONS)[number];
 
 export const RECONCILER_INTERVAL_MS = 5 * 60_000;
@@ -391,23 +404,30 @@ export interface ReapOutcome {
 /**
  * THE chokepoint (Guard 5): `reapWorkspaceTenantArtifacts` is reached from the reconciler only here,
  * only after `workspace_tree_erasure_owner_gone(id)` returned exactly TRUE in this call, the workspace's
- * sessions were aborted and drained (CTO D1), and the live-lease guard passed. Any RPC error, throw or
- * non-boolean result means no reap.
+ * sessions were aborted and drained (CTO D1), owner_gone returned exactly TRUE AGAIN after the drain (R4-3: the
+ * drain can take a while, and a member who joined during it must keep this host's copy too), and the live-lease
+ * guard passed. Any RPC error, throw or non-boolean result, on either proof, means no reap.
  */
 export async function reapIfOwnerGone(deps: ReconcilerDeps, service: Rpc, id: string): Promise<ReapOutcome> {
-  let gone: boolean;
-  try {
-    gone = (await workspaceTreeErasureOwnerGone(service, id)) === true;
-  } catch (err) {
-    return { verdict: "proof_error", cause: causeOf(err) };
-  }
-  if (!gone) return { verdict: "not_gone" };
+  const proveGone = async (): Promise<ReapOutcome | null> => {
+    let gone: boolean;
+    try {
+      gone = (await workspaceTreeErasureOwnerGone(service, id)) === true;
+    } catch (err) {
+      return { verdict: "proof_error", cause: causeOf(err) };
+    }
+    return gone ? null : { verdict: "not_gone" };
+  };
+  const before = await proveGone();
+  if (before) return before;
   try {
     deps.abortSessions(id);
   } catch {
     // abort only signals; the bounded drain below still runs
   }
   await deps.drainSessions(id);
+  const after = await proveGone();
+  if (after) return after;
   if (deps.holdsLease(id)) return { verdict: "live" };
   try {
     await deps.reap(id);
@@ -461,10 +481,27 @@ function writeLine(deps: ReconcilerDeps, line: string): void {
   }
 }
 
+/**
+ * The heartbeat (R3-1, R4-7). Never throws: a failure is a closed reason word (`heartbeat_absent` when the function
+ * is missing, i.e. migration 197 is not applied; `heartbeat_failed` otherwise) with an id-free cause.
+ */
+async function sendHeartbeat(service: Rpc, key: string): Promise<{ reason: TickFailedReason; cause: string } | null> {
+  try {
+    await touchWorkspaceTreeErasureHost(service, key);
+    return null;
+  } catch (err) {
+    return { reason: err instanceof WorkspaceTreeLedgerAbsentError ? "heartbeat_absent" : "heartbeat_failed", cause: causeOf(err) };
+  }
+}
+
+function emitTickFailed(deps: ReconcilerDeps, st: EmitState, host: string, reason: TickFailedReason, cause: string): void {
+  emitAtMostEvery(deps, st, "tick-failed:" + reason, ESCALATION_REPEAT_MS, "tick-failed", "a reconciler tick step failed; it is retried next tick", { host, reason }, { cause });
+}
+
 /** One reconciler tick. Never throws. */
 export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promise<TickResult> {
   let host: string;
-  const unverified = (source: string, message: string): TickResult => {
+  const unverified = async (source: string, message: string): Promise<TickResult> => {
     let reportable: boolean;
     try {
       reportable = deps.prodHostRun();
@@ -487,8 +524,26 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     } catch {
       /* no claim */
     }
+    const claimedKey = WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(claimed) ? claimed : "";
+    const lineReasons = ["identity_unverified"];
+    // R4-7: a prod run claiming a web-N key still heartbeats under it. This host is the one a stale roster most
+    // needs to see, and a heartbeat can only make finalize REFUSE (never a reap): it fails safe.
+    if (claimedKey) {
+      let svc: Rpc | undefined;
+      try {
+        svc = deps.service();
+      } catch (err) {
+        lineReasons.push("service_unavailable");
+        emitTickFailed(deps, st, claimedKey, "service_unavailable", causeOf(err));
+      }
+      const hb = svc ? await sendHeartbeat(svc, claimedKey) : null;
+      if (hb) {
+        lineReasons.push(hb.reason);
+        emitTickFailed(deps, st, claimedKey, hb.reason, hb.cause);
+      }
+    }
     const line = formatTickLine({
-      host: WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(claimed) ? claimed : "unverified",
+      host: claimedKey || "unverified",
       build: deps.build,
       open: 0,
       done: 0,
@@ -499,7 +554,7 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
       root: "skipped",
       paused: 0,
       oldest_open_age_s: 0,
-      reasons: ["identity_unverified"],
+      reasons: lineReasons,
     });
     writeLine(deps, line);
     return { ran: false, line };
@@ -507,11 +562,11 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
   try {
     const ident = deps.identity();
     if (ident.source !== "web-host-key" || !WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(ident.id)) {
-      return unverified(ident.source, "host identity is not a verified web-host key; the reconciler works on nothing");
+      return await unverified(ident.source, "host identity is not a verified web-host key; the reconciler works on nothing");
     }
     host = ident.id;
   } catch {
-    return unverified("unresolved", "host identity is unresolved; the reconciler works on nothing");
+    return await unverified("unresolved", "host identity is unresolved; the reconciler works on nothing");
   }
 
   const counts = { open: 0, done: 0, failed: 0, skipped_live: 0, not_gone: 0, finalized: 0 };
@@ -533,9 +588,7 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     }
   };
   const finish = (): TickResult => {
-    for (const [reason, cause] of causes) {
-      emitAtMostEvery(deps, st, "tick-failed:" + reason, ESCALATION_REPEAT_MS, "tick-failed", "a reconciler tick step failed; it is retried next tick", { host, reason }, { cause });
-    }
+    for (const [reason, cause] of causes) emitTickFailed(deps, st, host, reason, cause);
     const line = formatTickLine({ host, build: deps.build, ...counts, root: rootWord, paused, oldest_open_age_s: oldest, reasons });
     writeLine(deps, line);
     return { ran: true, line };
@@ -562,7 +615,15 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
       }
       if (ages.some((a) => !a.ownerGone && a.ageSeconds > STALE_OWNER_WARN_AFTER_SECONDS)) {
         reasons.add("stale_owner");
-        emitAtMostEvery(deps, st, "request-stale-owner", STALE_OWNER_REPEAT_MS, "request-stale-owner", "a request older than 24 h still has live user rows (aborted delete cascade?)", { host });
+        emitAtMostEvery(
+          deps,
+          st,
+          "request-stale-owner",
+          STALE_OWNER_REPEAT_MS,
+          "request-stale-owner",
+          "a request older than 24 h is not owner-gone (live user rows: an aborted delete cascade; or a member row awaiting finalize's retain mark)",
+          { host },
+        );
       }
     } catch (err) {
       ledgerFault(err);
@@ -571,7 +632,8 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
 
   // 0. Heartbeat (R3-1), before the pause, the roster checks and the root proof: the finalize roster guard must see
   //    every host that is running ticks, not only the ones that reaped something in the last 24 h. A failure is a
-  //    reason word, never a tick abort. No service client -> no heartbeat and nothing below but the pause read.
+  //    closed reason word plus a throttled tick-failed event (R4-7), never a tick abort. No service client -> no
+  //    heartbeat and nothing below but the pause read.
   let service: Rpc | undefined;
   try {
     service = deps.service();
@@ -579,11 +641,8 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     failWith("service_unavailable", causeOf(err));
   }
   if (service) {
-    try {
-      await touchWorkspaceTreeErasureHost(service, host);
-    } catch {
-      reasons.add("heartbeat_failed");
-    }
+    const hb = await sendHeartbeat(service, host);
+    if (hb) failWith(hb.reason, hb.cause);
   }
   let roster: { keys: string[]; valid: boolean };
   try {
@@ -607,6 +666,8 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     paused = 1;
     rootWord = "skipped";
     if (pausedNow === undefined) reasons.add("flag_unavailable");
+    // R4-7: the roster is checked on a paused tick too (finalize is skipped, so roster-empty is not re-emitted).
+    if (!roster.valid) reasons.add("roster_invalid");
     if (service) await readAges(service, roster.valid ? roster.keys : []);
     return finish();
   }
@@ -677,6 +738,21 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     } else {
       const fin = await finalizeWorkspaceTreeErasure(service, roster.keys);
       counts.finalized = fin.finalized;
+      if (fin.retained > 0) {
+        // R4-5: finalize marked a request retained (a member joined after account-delete's last read). Expected, but
+        // the CLO wants each one seen: one throttled event (count only, no id) and a word on this tick's line.
+        reasons.add("retained_late_member");
+        emitAtMostEvery(
+          deps,
+          st,
+          "request-retained-late-member",
+          ESCALATION_REPEAT_MS,
+          "request-retained-late-member",
+          "finalize marked a request retained: a member joined the workspace after account-delete's last membership read",
+          { host },
+          { retained: fin.retained },
+        );
+      }
       if (fin.mismatchHostKeys.length > 0) {
         reasons.add("roster_mismatch");
         emitAtMostEvery(deps, st, "roster-mismatch", ESCALATION_REPEAT_MS, "roster-mismatch", "a host outside the roster is running ticks or wrote a done row (finalize refuses while it was seen < 24 h ago)", {

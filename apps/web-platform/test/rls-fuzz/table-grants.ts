@@ -199,8 +199,8 @@ const INTERNAL: Record<string, string> = {
   workspace_tree_erasure_requests: "service-role RPC-only erasure request ledger (migration 195, #13364): no api-role table privilege, access only via record/list/finalize SECURITY DEFINER RPCs",
   workspace_tree_erasure_done: "service-role RPC-only per-host erasure confirmation (migration 195, #13364): no api-role table privilege, written only by mark_workspace_tree_erasure_done",
   workspace_tree_erasure_counts: "service-role RPC-only erasure counter (migration 195, #13364): no api-role table privilege, written only by finalize_workspace_tree_erasure",
-  // Migration 196 (PR #13387 R2-2): web-host liveness for the finalize roster guard. Same posture as the 195 tables.
-  workspace_tree_erasure_hosts: "service-role RPC-only web-host liveness (migration 196, PR #13387): no api-role table privilege, written only by touch_workspace_tree_erasure_host (the tick heartbeat) and mark_workspace_tree_erasure_done, read only by finalize_workspace_tree_erasure",
+  // Migration 197 (PR #13387 R2-2, R4-1): web-host liveness for the finalize roster guard. Same posture as the 195 tables.
+  workspace_tree_erasure_hosts: "service-role RPC-only web-host liveness (migration 197, PR #13387): no api-role table privilege, written only by touch_workspace_tree_erasure_host (the tick heartbeat), read only by finalize_workspace_tree_erasure",
   // Migration 184 (#12011): the single-use email-code challenge. RLS on, no policy, every api role revoked.
   legal_reauth_event: "service-role RPC-only single-use challenge (migration 184, #12011): no api-role table privilege, reached only via issue/claim/mark SECURITY DEFINER RPCs and record_legal_acceptance",
   // Migration 185 (#12011 PR-D): the acknowledgement marker behind the row_without_event reconciliation. RLS on, no policy, every api role revoked.
