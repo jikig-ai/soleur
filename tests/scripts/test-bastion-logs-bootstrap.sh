@@ -118,11 +118,21 @@ case "$m $url" in
   "POST https://telemetry.betterstack.com/api/v2/sources")
     cp "$data" "$STUB_D/create-request.json"
     code="$(cat "$F/create.code" 2>/dev/null || echo 201)"; body="$(cat "$F/created.json")" ;;
-  "GET https://logs.betterstack.com/api/v1/connections")
-    code=200; body="$(jq -nc --arg i "$(cat "$F/conns" 2>/dev/null || echo "1 2")" '{data: ($i | split(" ") | map(select(. != "") | {id: tonumber}))}')" ;;
+  "GET https://logs.betterstack.com/api/v1/connections"|"GET https://logs.betterstack.com/api/v1/connections?page="*)
+    # conns.code / conns.body override the answer; conns.paged splits the list: page 1 = the first two ids plus a
+    # pagination.next, page 2 = the rest (the real API pages its lists).
+    code="$(cat "$F/conns.code" 2>/dev/null || echo 200)"; all="$(cat "$F/conns" 2>/dev/null || echo "1 2")"; nx=null; ids="$all"
+    if [[ -f "$F/conns.paged" ]]; then
+      if [[ "$url" == *"?page=2" ]]; then ids="$(cut -d' ' -f3- <<<"$all")"
+      else ids="$(cut -d' ' -f1-2 <<<"$all")"; nx='"https://logs.betterstack.com/api/v1/connections?page=2"'; fi
+    fi
+    body="$(jq -nc --arg i "$ids" --argjson nx "$nx" '{data: ($i | split(" ") | map(select(. != "") | {id: tonumber})), pagination: {next: $nx}}')"
+    [[ ! -f "$F/conns.body" ]] || body="$(cat "$F/conns.body")" ;;
   "DELETE https://logs.betterstack.com/api/v1/connections/"*)
-    id="${url##*/}"; printf '%s\n' "$(tr ' ' '\n' <<<"$(cat "$F/conns" 2>/dev/null || echo "1 2")" | grep -vx "$id" | paste -sd' ' -)" > "$F/conns"
-    printf 'conn-delete %s\n' "$id" >> "$STUB_D/writes.log"; code=204 ;;
+    # del.code overrides the answer; del.keep answers without removing the id (a delete that did not take).
+    id="${url##*/}"
+    [[ -e "$F/del.keep" ]] || printf '%s\n' "$(tr ' ' '\n' <<<"$(cat "$F/conns" 2>/dev/null || echo "1 2")" | grep -vx "$id" | paste -sd' ' -)" > "$F/conns"
+    printf 'conn-delete %s\n' "$id" >> "$STUB_D/writes.log"; code="$(cat "$F/del.code" 2>/dev/null || echo 204)" ;;
   "POST https://logs.betterstack.com/api/v1/connections") code="$(cat "$F/conn.code" 2>/dev/null || echo 201)"; body="$(cat "$F/conn.json")" ;;
   "POST https://s"*".betterstackdata.com/")
     [[ "$bearer" == "$(cat "$STUB_D/doppler/BASTION_BETTERSTACK_LOGS_TOKEN" 2>/dev/null)" ]] && code=202 || code=401
@@ -159,6 +169,7 @@ printf 'table=%s pass=%s\n' "$t" "$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}
 [[ -n "${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 3
 if [[ -f "$STUB_D/fx/reader.fail.$t" ]]; then cat "$STUB_D/fx/reader.fail.$t"; exit 22; fi
 p12="$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}" | sha256sum | cut -c1-12)"
+if [[ -f "$STUB_D/fx/reader.fail.$t.$p12" ]]; then cat "$STUB_D/fx/reader.fail.$t.$p12"; exit 22; fi   # one table, one credential
 # unblind-after.<p12>: the read DELAY a fresh source shows (measured 2026-12-03): N more blind reads of the table, then it reads.
 if [[ -f "$STUB_D/fx/blind.$p12" && -f "$STUB_D/fx/unblind-after.$p12" ]] && grep -qxF "$t" "$STUB_D/fx/blind.$p12"; then
   n="$(cat "$STUB_D/fx/unblind-after.$p12")"
@@ -221,7 +232,7 @@ approve() {
   in="$(jq -nc --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c},permission_mode:"default",session_id:"s",cwd:"/",hook_event_name:"PreToolUse"}')"
   newc="$(printf '%s' "$in" | env "${UNSET_ENV[@]}" "XDG_STATE_HOME=$W/xdg" CLAUDE_CODE_ENTRYPOINT=cli bash "$HOOK" | jq -r '.hookSpecificOutput.updatedInput.command // empty')"
   [[ -n "$newc" ]] || { OUT="approve(): the hook minted nothing for: $cmd"; RC=98; return; }
-  OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" timeout 120 bash -c "$newc" </dev/null 2>&1)"; RC=$?
+  OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" timeout "${APPROVE_TO:-120}" bash -c "$newc" </dev/null 2>&1)"; RC=$?
   ALLOUT+="$OUT"$'\n'; ARGV_ALL+="$(cat "$STUB_D/argv.log")"$'\n'
 }
 has() { grep -qF -- "$1" <<<"$OUT"; }
@@ -252,7 +263,10 @@ D_CONN="$(digest)"
 run --stage connection-resync
 chk "connection-resync plan: only the three repo secrets, and a different digest" '[[ $RC -eq 0 && "$(ops)" -eq 3 && "$(digest)" != "$D_CONN" && ! -s "$STUB_D/argv.log" ]] && ! has "op=create-sql-connection"'
 run --stage connection-orphan-delete
-chk "connection-orphan-delete plan: the known orphan 607388 by its exact URL, no stub" '[[ $RC -eq 0 && "$(ops)" -eq 1 && ! -s "$STUB_D/argv.log" ]] && has "op=delete-sql-connection target=https://logs.betterstack.com/api/v1/connections/607388"'
+chk "connection-orphan-delete plan with no orphan record: zero operations (no constant re-plans a done delete), no stub" '[[ $RC -eq 0 && "$(ops)" -eq 0 && ! -s "$STUB_D/argv.log" ]]'
+(umask 077; printf 'BKM_ORPHAN_IDS=607388\n' > "$W/xdg/.env"); run --stage connection-orphan-delete; rm -f "$W/xdg/.env"
+chk "connection-orphan-delete plan: a recorded orphan by its exact URL, no stub" '[[ $RC -eq 0 && "$(ops)" -eq 1 && ! -s "$STUB_D/argv.log" ]] && has "op=delete-sql-connection target=https://logs.betterstack.com/api/v1/connections/607388"'
+chk "connection plan: says how long the apply can run and that an agent runs it in the background" 'run --stage connection; has "can run for up to 124 s (the settle wait, then the probe wait). An agent runs it in the background"'
 run --stage connection --resume
 chk "an unknown flag (the old --resume) is refused before anything runs" '[[ $RC -eq 1 && ! -s "$STUB_D/argv.log" ]] && has "Unknown argument: --resume"'
 run --stage mint
@@ -275,6 +289,12 @@ OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_PROBE_STEP_S=0 bash "$
 chk "a zero probe step is refused (64)" '[[ $RC -eq 64 ]] && has "SOLEUR_BKM_BAD_ENV"'
 OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_SETTLE_WAIT_S='a[$(touch "$STUB_D/injected")]' bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
 chk "a non-numeric settle wait is refused (64) and never evaluated" '[[ $RC -eq 64 && ! -e "$STUB_D/injected" && ! -s "$STUB_D/argv.log" ]] && has "SOLEUR_BKM_BAD_ENV"'
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_SETTLE_STEP_S=0 bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
+chk "a zero settle step is refused (64): it would spin the settle loop forever" '[[ $RC -eq 64 ]] && has "SOLEUR_BKM_BAD_ENV"'
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_SETTLE_WAIT_S=0099 bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
+chk "a leading-zero settle wait is refused (64): bash reads it as octal and the settle test reads false" '[[ $RC -eq 64 ]] && has "SOLEUR_BKM_BAD_ENV"'
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_PROBE_WAIT_S=010 bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
+chk "a leading-zero probe wait is refused (64)" '[[ $RC -eq 64 ]] && has "SOLEUR_BKM_BAD_ENV"'
 
 echo "== preflight (read) =="
 world pre-absent 0 0; run --stage preflight
@@ -318,6 +338,9 @@ chk "verify: no local rotation stamp prints repo_secrets_rotated=unknown, never 
 chk "verify: the bastion, control and git-data tables were read through the Doppler credentials" 'grep -q "table=$BKM_T " "$STUB_D/reader.log" && grep -q "table=$CONTROL_T " "$STUB_D/reader.log" && grep -q "table=$GIT_T " "$STUB_D/reader.log"'
 world verify-stale 1 1; blind_old; run --stage verify
 chk "verify right after mint: rc 0, state=minted, next=verify-again (the read delay), not a failure" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again" && has "run this verify stage again" && has "SOLEUR_BOOTSTRAP_STAGE_OK stage=verify"'
+DEFAULT_ENV=("${CHILD_ENV[@]/#SOLEUR_BKM_SETTLE_WAIT_S=*/SOLEUR_TEST_UNSET=1}")
+OUT="$(env "${UNSET_ENV[@]}" "${DEFAULT_ENV[@]}" timeout 120 bash "$S" --stage verify </dev/null 2>&1)"; RC=$?
+chk "the settle wait defaults to 600 s when SOLEUR_BKM_SETTLE_WAIT_S is unset, and verify names the next step after verify-again" '[[ $RC -eq 0 && " ${DEFAULT_ENV[*]} " != *" SOLEUR_BKM_SETTLE_WAIT_S="* ]] && has "it waits up to 600 s" && has "next=verify-again then=connection-plan-if-still-not-covering-after-600s"'
 world verify-ctl 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T"; run --stage verify
 chk "verify: a control-table read failure fails the stage through STAGE_FAILED and a failed settle line" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$CONTROL_T read_class=source-not-in-connection" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=verify rc=1" && has "Stopped during stage verify" && [[ "$(settle)" == "failed 1" ]]'
 world verify-gd 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$GIT_T"; run --stage verify
@@ -332,6 +355,7 @@ chk "connection: created, probe seen, Doppler rotated (one upload, digest-verifi
 chk "connection: the probe row carries this run nonce, never the reader marker prefix" '[[ "$(jq -r .message "$STUB_D/probe-request.json")" =~ ^SOLEUR_BOOTSTRAP_PROBE\ v=1\ source=bastion\ nonce=[0-9a-f]{16}$ ]]'
 chk "connection: the read-back used the NEW credentials, on all three tables" 'grep -q "table=$BKM_T pass=$NEWP" "$STUB_D/reader.log" && grep -q "table=$CONTROL_T pass=$NEWP" "$STUB_D/reader.log" && grep -q "table=$GIT_T pass=$NEWP" "$STUB_D/reader.log"'
 chk "connection: Doppler and the repo secrets hold the new values" '[[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$NEW_PASS" && "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_PASSWORD")" == "$NEW_PASS" && "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_USERNAME")" == "$NEW_USER" ]]'
+chk "connection: the new connection is recorded as the live one and taken off the orphan record" 'grep -qx "BKM_CONNECTION_ID=555001" "$W/xdg/.env" && ! grep -q "^BKM_ORPHAN_IDS=.*555001" "$W/xdg/.env"'
 chk "connection: exactly one Doppler upload call, then three repo-secret writes" '[[ "$(grep -c "^doppler secrets upload" "$STUB_D/argv.log")" -eq 1 && "$(grep -c "^gh-set" "$STUB_D/writes.log")" -eq 3 && "$(grep -c "^set " "$STUB_D/writes.log")" -eq 0 ]]'
 : > "$STUB_D/argv.log"; : > "$STUB_D/writes.log"; approve connection
 chk "connection re-run after success: refused already-reads-both before any create, no write" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both" && ! grep -q "^curl .*-X POST.*api/v1/connections" "$STUB_D/argv.log" && [[ ! -s "$STUB_D/writes.log" && "$(settle)" == "refused 1" ]]'
@@ -342,6 +366,20 @@ world conn-settle 1 1; blind_old; printf 1 > "$STUB_D/fx/unblind-after.$(p12 "$O
 chk "connection: a fresh-source delay on the Doppler read is waited out and refused already-reads-both, with no connection created" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION_SETTLE waiting read_class=source-not-in-connection" && has "SOLEUR_BKM_CONNECTION_SETTLE result=covering" && has "SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both" && ! grep -q "^curl .*-X POST.*api/v1/connections" "$STUB_D/argv.log" && [[ ! -s "$STUB_D/writes.log" && "$(settle)" == "refused 1" ]]'
 world conn-lag 1 1; blind_old; printf '%s\n' "$BKM_T" > "$STUB_D/fx/blind.$(p12 "$NEW_PASS")"; printf 1 > "$STUB_D/fx/unblind-after.$(p12 "$NEW_PASS")"; approve connection
 chk "connection: the same delay on the NEW connection probe read is waited out, not reported as an orphan" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_PROBE seen=yes" && has "SOLEUR_BKM_DOPPLER_ROTATED keys=3" && ! has "SOLEUR_BKM_CONNECTION_ORPHAN"'
+world conn-oldauth 1 1; printf 'Code: 516. DB::Exception: Authentication failed\n' > "$STUB_D/fx/reader.fail.$BKM_T.$(p12 "$OLD_PASS")"; approve connection
+chk "connection: only a source-not-in-connection read on the bastion table is waited out (another class creates at once)" '[[ $RC -eq 0 ]] && ! has "SOLEUR_BKM_CONNECTION_SETTLE" && has "SOLEUR_BKM_CONNECTION_PRECHECK doppler=not-ok table=$BKM_T read_class=credentials-rejected"'
+world conn-ctlonly 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T.$(p12 "$OLD_PASS")"; approve connection
+chk "connection: a not-covering read on another table is not waited out" '[[ $RC -eq 0 ]] && ! has "SOLEUR_BKM_CONNECTION_SETTLE" && has "SOLEUR_BKM_CONNECTION_PRECHECK doppler=not-ok table=$CONTROL_T read_class=source-not-in-connection"'
+world conn-blind 1 1; blind_old; printf '%s\n' "$BKM_T" > "$STUB_D/fx/blind.$(p12 "$NEW_PASS")"; approve connection
+chk "connection: a new connection still blind at the end of the probe window is an orphan, recorded, nothing rotated" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_PROBE read=failed read_class=source-not-in-connection waited_s=" && has "SOLEUR_BKM_CONNECTION_ORPHAN id=555001" && grep -qx "BKM_ORPHAN_IDS=555001" "$W/xdg/.env" && [[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]]'
+world conn-newauth 1 1; blind_old; printf 'Code: 516. DB::Exception: Authentication failed\n' > "$STUB_D/fx/reader.fail.$BKM_T.$(p12 "$NEW_PASS")"; approve connection
+chk "connection: a probe read failing with another class fails at once (no wait) and names the orphan" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_PROBE read=failed read_class=credentials-rejected" <<<"$OUT" && has "SOLEUR_BKM_CONNECTION_ORPHAN id=555001"'
+# A run killed during the probe wait (an agent tool-call timeout): the EXIT trap still runs and the id is recorded.
+world conn-term 1 1; blind_old; printf '%s\n' "$BKM_T" > "$STUB_D/fx/blind.$(p12 "$NEW_PASS")"; CHILD_ENV+=("SOLEUR_BKM_PROBE_WAIT_S=60")
+APPROVE_TO=8 approve connection
+chk "connection killed by TERM during the probe wait: STAGE_FAILED rc=143, and the created id is already recorded for the delete stage" '[[ $RC -eq 124 ]] && has "SOLEUR_BKM_CONNECTION_CREATED id=555001" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=connection rc=143" && grep -qx "BKM_ORPHAN_IDS=555001" "$W/xdg/.env"'
+run --stage connection-orphan-delete
+chk "connection killed by TERM: the orphan-delete plan names the created id" 'has "op=delete-sql-connection target=https://logs.betterstack.com/api/v1/connections/555001"'
 world conn-stale 1 1; blind_old; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T"; approve connection
 chk "connection: a control-table read that fails stops before any rotation and names the orphan" '[[ $RC -ne 0 ]] && has "read_class=source-not-in-connection" && has "Nothing was rotated." && has "SOLEUR_BKM_CONNECTION_ORPHAN id=555001" && [[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "upload\|gh-set" "$STUB_D/writes.log"'
 world conn-orphan 1 1; blind_old; touch "$STUB_D/fx/probe.drop"; approve connection
@@ -349,15 +387,26 @@ chk "connection: a probe never seen names the orphan id and its exact DELETE, ro
 chk "connection: the orphan id is recorded for the delete stage" 'grep -qx "BKM_ORPHAN_IDS=555001" "$W/xdg/.env" && has "--stage connection-orphan-delete"'
 
 echo "== connection-orphan-delete (write, its own go) =="
+sed -i 's/^BKM_ORPHAN_IDS=.*/BKM_ORPHAN_IDS=555001,777/' "$W/xdg/.env"
 printf '1 2 555001\n' > "$STUB_D/fx/conns"; approve connection-orphan-delete
 chk "orphan-delete refuses while the connection Doppler holds cannot read every table: no DELETE" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_ORPHAN_DELETE_REFUSED reason=live-reader-not-ok" && ! grep -q "^curl .*-X DELETE" "$STUB_D/argv.log" && [[ "$(settle)" == "refused 1" ]]'
 rm -f "$STUB_D"/fx/blind.*; : > "$STUB_D/argv.log"; : > "$STUB_D/writes.log"; approve connection-orphan-delete
-chk "orphan-delete: the recorded orphan is deleted and confirmed gone, the known one already gone, the live reader re-read" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_ORPHAN_DELETED id=555001" && has "SOLEUR_BKM_ORPHAN_GONE id=607388" && [[ "$(writes)" == "conn-delete 555001" && "$(cat "$STUB_D/fx/conns")" == "1 2" ]] && has "SOLEUR_BKM_CONNECTION ok"'
+chk "orphan-delete: the recorded orphan is deleted and confirmed gone, a recorded one already gone is not deleted, the live reader read before AND after" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_ORPHAN_DELETED id=555001" && has "SOLEUR_BKM_ORPHAN_GONE id=777" && [[ "$(writes)" == "conn-delete 555001" && "$(cat "$STUB_D/fx/conns")" == "1 2" && "$(grep -c "^SOLEUR_BKM_CONNECTION ok$" <<<"$OUT")" -eq 2 ]]'
 chk "orphan-delete: the Doppler query values are untouched" '[[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "^doppler secrets upload\|^gh " "$STUB_D/argv.log"'
 run --stage connection-orphan-delete
 chk "orphan-delete re-run: zero operations (idempotent, no approval needed)" '[[ $RC -eq 0 ]] && has "operations=0"'
-world orph-live 1 1; (umask 077; printf 'BKM_CONNECTION_ID=607388\n' > "$W/xdg/.env"); printf '1 2 607388\n' > "$STUB_D/fx/conns"; approve connection-orphan-delete
-chk "orphan-delete refuses an id equal to the recorded live connection, before any DELETE" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_ORPHAN_DELETE_REFUSED reason=recorded-live-connection id=607388" && ! grep -q "^curl .*-X DELETE" "$STUB_D/argv.log"'
+world orph-live 1 1; (umask 077; printf 'BKM_ORPHAN_IDS=555002,607388\nBKM_CONNECTION_ID=607388\n' > "$W/xdg/.env"); printf '1 2 555002 607388\n' > "$STUB_D/fx/conns"; approve connection-orphan-delete
+chk "orphan-delete refuses an id equal to the recorded live connection before ANY DELETE (another orphan first in order included) and names the recovery" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_ORPHAN_DELETE_REFUSED reason=recorded-live-connection id=607388 next=verify" && has "--reset BKM_ORPHAN_IDS" && ! grep -q "^curl .*-X DELETE" "$STUB_D/argv.log"'
+world orph-keep 1 1; (umask 077; printf 'BKM_ORPHAN_IDS=555002\n' > "$W/xdg/.env"); printf '1 2 555002\n' > "$STUB_D/fx/conns"; touch "$STUB_D/fx/del.keep"; approve connection-orphan-delete
+chk "orphan-delete: a DELETE that answers 204 while the connection stays listed is FAILED, stays recorded, never marked deleted" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_ORPHAN_DELETE_FAILED id=555002 http=204" && has "SOLEUR_BKM_ORPHAN_DELETE_PARTIAL left=555002" && ! has "SOLEUR_BKM_ORPHAN_DELETED" && ! grep -q "^BKM_ORPHAN_DELETED=.*555002" "$W/xdg/.env"'
+rm -f "$STUB_D/fx/del.keep"; printf 500 > "$STUB_D/fx/del.code"; approve connection-orphan-delete
+chk "orphan-delete: a DELETE answering 500 is FAILED even when the id is gone afterwards" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_ORPHAN_DELETE_FAILED id=555002 http=500" && ! grep -q "^BKM_ORPHAN_DELETED=.*555002" "$W/xdg/.env"'
+world orph-unread 1 1; (umask 077; printf 'BKM_ORPHAN_IDS=555002\n' > "$W/xdg/.env"); printf '1 2 555002\n' > "$STUB_D/fx/conns"; printf 503 > "$STUB_D/fx/conns.code"; approve connection-orphan-delete
+chk "orphan-delete: an unreadable connection list deletes nothing and names the id it could not check" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTIONS_READ failed id=555002" && has "SOLEUR_BKM_ORPHAN_DELETE_PARTIAL left=555002" && ! grep -q "^curl .*-X DELETE" "$STUB_D/argv.log"'
+rm -f "$STUB_D/fx/conns.code"; printf '{"data":{},"errors":"x"}' > "$STUB_D/fx/conns.body"; approve connection-orphan-delete
+chk "orphan-delete: a 200 list whose data is not an array (an object iterates to no ids) is unreadable, never absent (no GONE, nothing recorded deleted)" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTIONS_READ failed id=555002" && ! has "SOLEUR_BKM_ORPHAN_GONE" && ! grep -q "^BKM_ORPHAN_DELETED=.*555002" "$W/xdg/.env"'
+world orph-paged 1 1; (umask 077; printf 'BKM_ORPHAN_IDS=555002\n' > "$W/xdg/.env"); printf '1 2 555002\n' > "$STUB_D/fx/conns"; touch "$STUB_D/fx/conns.paged"; approve connection-orphan-delete
+chk "orphan-delete: an orphan listed on page 2 is deleted (every page read), not reported gone" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_ORPHAN_DELETED id=555002" && ! has "SOLEUR_BKM_ORPHAN_GONE" && [[ "$(writes)" == "conn-delete 555002" ]]'
 world conn-resume 1 1; approve connection-resync
 chk "connection-resync: re-syncs the repo secrets from Doppler, creates no connection" '[[ $RC -eq 0 && "$(grep -c "^gh-set" "$STUB_D/writes.log")" -eq 3 ]] && [[ "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "api/v1/connections" "$STUB_D/argv.log"'
 world conn-blank 1 1; touch "$STUB_D/flag.doppler-get-fail.BETTERSTACK_QUERY_HOST"; approve connection-resync
@@ -371,6 +420,6 @@ chk "no token, password or username sentinel in any recorded argv" '! grep -qE "
 chk "no token, password or username sentinel in any output" '! grep -qE "$SECRETS_RE" <<<"$ALLOUT"'
 chk "every curl call starts with --disable and carries --noproxy" '! grep "^curl " <<<"$ARGV_ALL" | grep -vqE "^curl --disable --noproxy \*"'
 
-if [[ "$PASS" -lt 68 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 68)\n' "$PASS"; exit 1; fi
+if [[ "$PASS" -lt 86 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 86)\n' "$PASS"; exit 1; fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'bastion-logs-bootstrap: FAIL (%s passed, %s failed)\n' "$PASS" "$FAIL"; exit 1; fi
 printf 'bastion-logs-bootstrap: PASS (%s)\n' "$PASS"
