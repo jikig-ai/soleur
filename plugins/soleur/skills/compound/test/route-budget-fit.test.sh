@@ -80,7 +80,8 @@ for frag in \
   'Either way, the pointer must still match exactly one learning file.'; do
   sentence "$ref" "$frag" "reference states: $frag"
 done
-sentence "$ref" "Leave at least 50 bytes under its ceiling, the margin ship's ready run requires ([ready-run-wait.md](../../ship/references/ready-run-wait.md)):" \
+# shellcheck disable=SC2016  # literal markdown backticks, not command substitution
+sentence "$ref" 'Leave at least 50 bytes under its ceiling, the margin ship'\''s ready run requires (ship'\''s `ready-run-wait.md` reference):' \
   "reference carries ship's 50-byte margin"
 # shellcheck disable=SC2016  # literal markdown backticks, not command substitution
 sentence "$ref" '`git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"`.' \
