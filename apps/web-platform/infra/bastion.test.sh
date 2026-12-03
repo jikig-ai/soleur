@@ -199,6 +199,31 @@ h1="$(passes=0; fails=0; for r in "${SET_RED[@]}"; do check x RED true "${r%%|*}
 cases=$((cases + 1))
 if [[ "${#SET_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "settle H1: all 5 RED rows fail against a comparison replaced by true"; else fail "settle H1: rows=${#SET_RED[@]} neutered=$h1"; fi
 
+# ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
+# The three scripts ride in `content: |` blocks, which keep exactly one final newline and need an
+# unindented first line: each repo file must have one final LF, no trailing blank line, no CR and an
+# unindented first line, or the installed bytes differ (hb_render_ok's byte pin catches it through the
+# render; this row names the fact even where the render rows SKIP).
+echo "SCRIPT BYTES"
+script_bytes_ok() { python3 - "$1" <<'PY'
+import sys
+b = open(sys.argv[1], "rb").read()
+for bad, fact in ((b"\r" in b, "CR"), (not b.endswith(b"\n"), "no final LF"), (b.endswith(b"\n\n"), "trailing blank line"), (b[:1] in (b" ", b"\t"), "indented first line")):
+    if bad: sys.exit("%s: %s" % (sys.argv[1].rsplit("/", 1)[-1], fact))
+PY
+}
+for s in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH"; do check "script bytes: ${s##*/} is clip-chomp safe" PASS script_bytes_ok "$s"; done
+sb_row() { # <label> <expected fact> <python transform of b>
+  local d="$WORK/sb"; mkdir -p "$d"
+  python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(eval(sys.argv[3]))' "$EGRESS_SH" "$d/bastion-egress.sh" "$3" \
+    || harness "could not build the $1 copy"
+  EXPECT="bastion-egress.sh: $2" check "script bytes mutant: $1" RED script_bytes_ok "$d/bastion-egress.sh"
+}
+sb_row "a CR line ending" "CR" 'b.replace(b"\n", b"\r\n", 1)'
+sb_row "a trailing blank line" "trailing blank line" 'b + b"\n"'
+sb_row "no final LF" "no final LF" 'b[:-1]'
+sb_row "an indented first line" "indented first line" 'b"  " + b'
+
 # ── Render (terraform templatefile) ─────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
   if [[ -n "${CI:-}" ]]; then printf 'bastion: FAIL (terraform is absent under CI; the render-based half cannot run)\n' >&2; exit 1; fi
@@ -803,13 +828,23 @@ printf 'exit 0\n' > "$WORK/hb/true.sh"; beat "$WORK/hb/true.sh" "$WORK/hb/env" 1
 cases=$((cases + 1))
 if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
 
-# The render, as the host receives it: the URL base64 in one 0600 file and nowhere else, the bytes of both
-# scripts, both heartbeat units and the refresh timer whole, the two boot commands, the order of the intervals.
+# The render, as the host receives it: the URL base64 in one 0600 file and nowhere else, the three
+# scripts as raw text byte-identical to their repo files (#13414), both heartbeat units and the refresh
+# timer whole, the two boot commands, the order of the intervals. Every assert message is one line:
+# hbr_mut reads only the last line of the output.
 hb_render_ok() { BKM_SH="$BKM_SH" LOGS_TOKEN="$LOGS_TOKEN" LOGS_HOST="$LOGS_HOST" python3 - "$1" "$BEAT_URL" "$BEAT_SH" "$EGRESS_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
 import base64, os, re, sys, yaml
 raw = open(sys.argv[1]).read(); url = sys.argv[2]
-doc = yaml.safe_load(raw)
+try:
+    doc = yaml.safe_load(raw)
+except yaml.YAMLError:
+    sys.exit("render unparseable")
 f = {w["path"]: w for w in doc["write_files"]}
+SCRIPTS = (("bastion-heartbeat.sh", sys.argv[3]), ("bastion-egress.sh", sys.argv[4]), ("bastion-kernel-marker.sh", os.environ["BKM_SH"]))
+# (#13414) The installed scripts are exactly the three this suite compares; a fourth (or a renamed one) names itself.
+want = {"/usr/local/sbin/" + p for p, _ in SCRIPTS}
+got = {p for p in f if re.fullmatch(r"/usr/local/sbin/bastion-.*\.sh", p)}
+assert got == want, "script paths: extra %s, missing %s: add it to the script list, tpl_inputs, the rehearsal render() and the parity test" % (sorted(got - want), sorted(want - got))
 # The exact path list, so no unpinned file (a unit drop-in, a second copy of the URL) joins the render.
 assert [w["path"] for w in doc["write_files"]] == """
 /etc/ssh/sshd_config.d/01-hardening.conf
@@ -831,21 +866,31 @@ assert [w["path"] for w in doc["write_files"]] == """
 /etc/systemd/system/bastion-kernel-marker.timer
 """.split(), "the written paths"
 e = f["/etc/soleur/bastion-heartbeat.env"]
-assert (e["permissions"], e["owner"], e["encoding"]) == ("0600", "root:root", "b64"), "env mode %r" % [e["permissions"], e["owner"]]
+assert (e["permissions"], e["owner"], e.get("encoding")) == ("0600", "root:root", "b64"), "heartbeat env mode %r" % [e["permissions"], e["owner"], e.get("encoding")]
 assert base64.b64decode(e["content"]).decode() == "HEARTBEAT_URL=%s\n" % url, "env bytes"
 assert url not in raw and raw.count(e["content"]) == 1, "the URL is in the render elsewhere"
 # (#13157) The kernel marker's env file: the token base64 in one 0600 file and nowhere else; the egress env
 # names the Logs ingest host for the allowlist's one optional row.
 tok, lh = os.environ["LOGS_TOKEN"], os.environ["LOGS_HOST"]
 k = f["/etc/soleur/bastion-kernel-marker.env"]
-assert (k["permissions"], k["owner"], k["encoding"]) == ("0600", "root:root", "b64"), "kernel-marker env mode %r" % [k["permissions"], k["owner"]]
+assert (k["permissions"], k["owner"], k.get("encoding")) == ("0600", "root:root", "b64"), "kernel-marker env mode %r" % [k["permissions"], k["owner"], k.get("encoding")]
 assert base64.b64decode(k["content"]).decode() == "LOGS_TOKEN=%s\nLOGS_INGEST_URL=https://%s/\n" % (tok, lh), "kernel-marker env bytes"
 assert tok not in raw and raw.count(k["content"]) == 1, "the Logs token is in the render elsewhere"
 g = f["/etc/soleur/bastion-egress.env"]
 assert g["content"] == "SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n" % lh and (g["permissions"], g["owner"]) == ("0644", "root:root"), "the egress env"
-for path, src in (("bastion-heartbeat.sh", sys.argv[3]), ("bastion-egress.sh", sys.argv[4]), ("bastion-kernel-marker.sh", os.environ["BKM_SH"])):
+# (#13414) Raw text, no encoding key, byte-identical to the repo file (read now, never a stored digest). A
+# `content: |` block keeps exactly one final newline, so a mismatch names the source fact that broke it.
+def chomp_fact(b):
+    if b"\r" in b: return "CR"
+    if not b.endswith(b"\n"): return "no final LF"
+    if b.endswith(b"\n\n"): return "trailing blank line"
+    if b[:1] in (b" ", b"\t"): return "indented first line"
+    return "differs from the repo file"
+for path, src in SCRIPTS:
     w = f["/usr/local/sbin/" + path]
-    assert base64.b64decode(w["content"]) == open(src, "rb").read(), path + " bytes"
+    assert "encoding" not in w, path + " encoding %r (the scripts are raw text; only the env files are base64)" % w.get("encoding")
+    want_b = open(src, "rb").read()
+    assert str(w.get("content", "")).encode() == want_b, path + " bytes: " + chomp_fact(want_b)
     assert (w["permissions"], w["owner"]) == ("0755", "root:root"), path + " mode"
 UNITS = {
 "bastion-egress.service": """[Unit]
@@ -1090,7 +1135,7 @@ hbr_mut "a runcmd line opens the env file" '    STAGE=heartbeat_timer
 hbr_mut "the script slot carries another file" '${bastion_heartbeat_b64}' '${bastion_egress_b64}' "bastion-heartbeat.sh bytes"
 hbr_mut "the env file group-readable" "    permissions: '0600'
   - path: /usr/local/sbin/bastion-heartbeat.sh" "    permissions: '0640'
-  - path: /usr/local/sbin/bastion-heartbeat.sh" "env mode"
+  - path: /usr/local/sbin/bastion-heartbeat.sh" "heartbeat env mode"
 hbr_mut "the metadata deny dropped" '      IPAddressDeny=169.254.169.254/32
       InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
     owner: root:root
@@ -1445,7 +1490,7 @@ test_keys = sorted(k for k in test_keys if not k.startswith(("HEARTBEAT_URL", "L
 assert tf_keys == test_keys, "template inputs differ: tf=%s test=%s" % (tf_keys, test_keys)
 # (B11) The #13157 inputs' full VALUE expressions, not only their key names: the baked emitter is the tested file,
 # its env file carries the token and the whole ingest URL, and the egress Logs host is that URL's host.
-one(r'^\s*bastion_kernel_marker_b64\s*=\s*base64encode\(file\("\$\{path\.module\}/bastion-kernel-marker\.sh"\)\)\s*$', "the kernel-marker script value")
+one(r'^\s*bastion_kernel_marker_sh\s*=\s*file\("\$\{path\.module\}/bastion-kernel-marker\.sh"\)\s*$', "the kernel-marker script value (raw, #13414)")
 one(r'^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$', "the kernel-marker env value")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$', "the egress Logs host value")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
@@ -1467,7 +1512,7 @@ tfpin_mut "a template input this suite does not render" '    bastion_betterstack
 ' '    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
     extra_input                     = "x"
 '
-tfpin_mut "the kernel-marker key bakes the collector" 'base64encode(file("${path.module}/bastion-kernel-marker.sh"))' 'base64encode(file("${path.module}/host-kernel-marker.sh"))'
+tfpin_mut "the kernel-marker key bakes the collector" 'file("${path.module}/bastion-kernel-marker.sh")' 'file("${path.module}/host-kernel-marker.sh")'
 tfpin_mut "the env file bakes the bare host" 'LOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}' 'LOGS_INGEST_URL=${local.bastion_betterstack_ingest_host}'
 tfpin_mut "the egress Logs host is the Sentry host" '    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host' '    bastion_betterstack_ingest_host = local.sentry_dsn_parts.host'
 tfpin_mut "the Logs host local reads another URL" 'local.bastion_betterstack_ingest_url)[0]' 'local.git_data_betterstack_ingest_url)[0]'
