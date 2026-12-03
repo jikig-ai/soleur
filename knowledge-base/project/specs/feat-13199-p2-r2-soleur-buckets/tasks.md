@@ -43,8 +43,8 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 
 ## Phase 6 — Follow-ups and PR body
 
-- [ ] 6.1 Re-check duplicates, then file ONE issue: Tier-B drift-scanner coverage of `CF_API_TOKEN_R2` + `CF_API_TOKEN_R2_SOLEUR`, #13086 `expires_on` AC, milestone Post-MVP / Later, "Re-evaluate by 2027-02-01".
-- [ ] 6.2 Comment on #13086 noting the 2027-03-02 expiry.
+- [x] 6.1 Re-check duplicates, then file ONE issue: Tier-B drift-scanner coverage of `CF_API_TOKEN_R2` + `CF_API_TOKEN_R2_SOLEUR`, #13086 `expires_on` AC, milestone Post-MVP / Later, "Re-evaluate by 2027-02-01". **Filed #13505 (2026-12-03).**
+- [x] 6.2 Comment on #13086 noting the 2027-03-02 expiry. **Posted 2026-12-03 (comment 7394635774).**
 - [ ] 6.3 PR body: production-mutation first line; `Ref #13199`, `Ref #12931`; Go evidence + head SHA; blast-radius line; same-names note; follow-up issue; go command `gh pr merge 13416 --squash`.
 - [ ] 6.4 `gh pr ready 13416` and stop: no `--auto`, no merge.
 
