@@ -476,3 +476,41 @@ dispatch stays an operator authorization), #13352, #13364, #13365, #13366, #1338
 
 *Recorded 2026-12-02 by the work phase of PR #13387 from the CLO agent's rulings; not a new attestation.
 The ship Counsel-Review gate re-reads it.*
+
+### Ship-time attestation — 2026-12-03
+
+**Verdict: DISCHARGED, with two in-PR conditions.** The CLO agent read the PR #13387 legal diff
+(Privacy Policy, GDPR Policy and DPD, canonical and mirror; Art. 30 PA-39, PA-36 and PA-2 and Register
+Maintenance item 18; compliance posture; DPA template). It checked that prose against migrations `195`,
+`196` and `197` (`record_workspace_tree_erasure_request`, `list_workspace_tree_erasure_open`,
+`finalize_workspace_tree_erasure`, `workspace_tree_erasure_owner_gone`,
+`revoke_invitations_and_read_members`, the `retained_reason` column and the LAWFUL_BASIS lines),
+`deleteAccount` in `server/account-delete.ts` (steps 1.2, 1.3 and 3.0, the logo purge gated on
+`membersRemain`, the fail-closed refusals), `reapIfOwnerGone` in `server/workspace-tree-erasure-reconciler.ts`,
+the report-only `server/workspace-tree-orphan-sweep.ts`, `resolveDsarWorkspaceSource`,
+`storeDisabledVerdict`, `DSAR_EXPORT_TEMP_MAX_AGE_MS` plus `DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS` (together
+2 hours) in `server/dsar-workspace-source.ts`, `renderDsarExportReadme` and `dsarFailureReasonFor` in
+`server/dsar-export.ts`, the `workspace_source_unavailable` email copy in `server/notifications.ts`,
+`isIntendedInvitee` on the accept-invite route ("no one can accept it"), and the replacement-owner
+promotion of migration `081` (PP "one of them becomes its Owner"). The CLO agent found no misstatement of
+the implementation, no missing disclosure and no lawful-basis gap beyond what Register Maintenance item 18
+already holds open. The drift-baseline, scope-block and SHA-pin gates exit 0. The "Since December 3, 2026"
+phrases agree between canonical and mirror.
+
+**In-PR conditions.** (1) The PR merges on 2026-12-03 UTC. If it does not, every "Since December 3, 2026"
+and "(added/qualified December 3, 2026" phrase, plus each `**Last Updated:**` date, is re-dated to the
+actual merge date before merge. The SHA pin is then re-pinned. (2) The deploy of the merged build follows
+the merge on the same day. If it does not, the behaviour-start date is re-dated to the deploy date in a
+follow-up docs PR.
+
+**Observation (non-blocking, P3).** `mark_workspace_tree_erasure_done` does not check
+`retained_reason`. Suppose a host reaps before a late member joins, but writes its confirmation row only
+after `finalize_workspace_tree_erasure` has marked the request retained. In that sub-second race, that row
+is also kept with the retained request. The published sentence, "confirmation records … written before
+the request was marked as kept", does not list that row. The row's fields are already disclosed and the
+window is sub-second, so this is not a misstatement that blocks the merge. It is closed in code by a
+follow-up that makes the RPC refuse a retained request, not by changing the text.
+
+*Recorded 2026-12-03 by the CLO agent as the v1 internal counsel-review attestation for PR #13387; the
+operator keeps an optional veto. External re-review follows this audit's frontmatter re-evaluation
+triggers.*
