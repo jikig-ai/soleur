@@ -143,7 +143,7 @@ The pipes in that file's prose and fenced commands are fine: it is a skill refer
 
 ````markdown
 3. **Default action (interactive and headless):** Apply the edit directly to the target skill/agent/AGENTS.md file. **Always use worktree-absolute paths** (`<worktree-root>/plugins/soleur/skills/<skill>/SKILL.md`) for Edit/Write calls — never `../../plugins/...` relatives, which escape the worktree to the bare repo root's stale synced copies. Verify after the edit with `git status --short` in the worktree: if the file is not listed as modified, the edit landed outside the worktree; re-apply it. Commit with `skill: route <basename> <summary>`. Sanitize `<basename>` and `<summary>` before interpolation — `BASENAME=$(basename "$TARGET" | tr -cd '[:alnum:]._-')` — or pass the message via a heredoc (`git commit -m "$(cat <<EOF\nskill: route ...\nEOF\n)"`) so backticks or `$(...)` in a learning-file-derived basename cannot command-substitute.
-   The edit surface is BOUNDED **per file**: each affected file gets a single bullet-point append, a single Sharp Edges entry, or a ≤3-line instruction clarification. After the append, run `lint-skill-body-budget.py --base <merge-base>` and confirm the bullet's pointer matches exactly one learning file; on FAIL, fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md). Multi-file edits are allowed when the insight is **convergent** — one rule with parallel per-skill bullets. Each file's surface is still bounded on its own. Edits that change existing bullet semantics or modify AGENTS.md rule wording remain OUT OF SCOPE for direct edit — file an issue instead.
+   The edit surface is BOUNDED **per file**: each affected file gets a single bullet-point append, a single Sharp Edges entry, or a ≤3-line instruction clarification. After the append, run `lint-skill-body-budget.py --base <merge-base>` and confirm the bullet's pointer matches exactly one learning file; on FAIL, fit it before the route commit per [route-budget-fit.md](../references/route-budget-fit.md). Multi-file edits are allowed when the insight is **convergent** — one rule with parallel per-skill bullets. Each file's surface is still bounded on its own. Edits that change existing bullet semantics or modify AGENTS.md rule wording remain OUT OF SCOPE for direct edit — file an issue instead.
 ````
 
 Convenience copies: the step text is at `/tmp/claude-1000/-data-git-repositories-jikig-ai-soleur/1bcdaf5c-841e-4b33-8af3-c0d692b397ff/scratchpad/step3-after.md` and the full-file simulation at `.../scratchpad/compound-sim2.md`. The block above is authoritative. Do not reword it at work time, because the byte margin is 6 bytes over the floor.
@@ -176,7 +176,7 @@ Lines are reflowed: each removed wrap saves 3 bytes, and the rendering is the sa
   - the slice is non-empty.
 
   A renamed anchor must go RED, not run on to EOF.
-- Normalize whitespace before matching, so a later re-wrap cannot split a phrase: `slice="$(awk '…' "$F" | tr '\n' ' ' | tr -s ' ')"`. Do the same to the reference file. Match with a here-string (`grep -qF -- "$needle" <<<"$slice"`), never `printf | grep -q`, because this repo bans that under pipefail. In the slice, assert that each of `lint-skill-body-budget.py --base`, `exactly one learning file` and `](./references/route-budget-fit.md)` occurs at least once. The link must be checked inside SKILL.md step 3: the components reachability census also counts this test file's own mention, so that census cannot vouch for SKILL.md.
+- Normalize whitespace before matching, so a later re-wrap cannot split a phrase: `slice="$(awk '…' "$F" | tr '\n' ' ' | tr -s ' ')"`. Do the same to the reference file. Match with a here-string (`grep -qF -- "$needle" <<<"$slice"`), never `printf | grep -q`, because this repo bans that under pipefail. In the slice, assert that each of `lint-skill-body-budget.py --base`, `exactly one learning file` and `](../references/route-budget-fit.md)` occurs at least once. The link must be checked inside SKILL.md step 3: the components reachability census also counts this test file's own mention, so that census cannot vouch for SKILL.md.
 - In `references/route-budget-fit.md`, assert one clause: `name the dropped one in the commit body` (the P2 operator-relevant clause; DHH review trimmed the rest).
 - End with `print_results <N>`, where N is the exact assertion count.
 - Register the suite:
@@ -353,7 +353,7 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Delete `lint-skill-body-budget.py --base` from step 3, leaving it in the reference file | RED |
-| 2 | Delete the `[route-budget-fit.md](./references/route-budget-fit.md)` link from SKILL.md; the test file still names the basename **(run)** | RED |
+| 2 | Delete the `[route-budget-fit.md](../references/route-budget-fit.md)` link from SKILL.md; the test file still names the basename **(run)** | RED |
 | 3 | Rename the `3. **Default action` anchor so the slice comes out empty (the guard's own dispatch) **(run)** | RED |
 | 4 | Rename the `4. **File-issue exception` anchor so an unbounded slice would run to EOF | RED (end-anchor count check) |
 | 5 | Move the exactly-one-learning-file phrase onto step 4's first line, a second member just outside the slice | RED |
