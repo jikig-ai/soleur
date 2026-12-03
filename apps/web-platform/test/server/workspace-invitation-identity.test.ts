@@ -42,11 +42,13 @@ vi.mock("@/lib/auth/validate-origin", () => ({
 }));
 
 // The routes' identity check is the real `isIntendedInvitee` (one helper shared
-// by accept, decline and the invite page); only the RPC wrappers are stubbed.
+// by accept, decline and the invite page) and the real `readInvitationForIdentity`
+// (one read for both routes); only the RPC wrappers are stubbed.
 vi.mock("@/server/workspace-invitations", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/workspace-invitations")>();
   return {
     isIntendedInvitee: actual.isIntendedInvitee,
+    readInvitationForIdentity: actual.readInvitationForIdentity,
     acceptWorkspaceInvitation: mockAcceptInvitation,
     declineWorkspaceInvitation: mockDeclineInvitation,
   };
@@ -64,7 +66,10 @@ vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
 
-import { isIntendedInvitee } from "@/server/workspace-invitations";
+import {
+  isIntendedInvitee,
+  readInvitationForIdentity,
+} from "@/server/workspace-invitations";
 
 function makeRequest(body: Record<string, unknown>): Request {
   return new Request("http://localhost:3000/api/workspace/accept-invite", {
@@ -107,6 +112,8 @@ const INVITATION_ROW_EMAIL_ONLY = {
   ...INVITATION_ROW,
   invitee_user_id: null,
 };
+
+const ANONYMISED_ROW = { ...INVITATION_ROW, invitee_user_id: null, invitee_email: null };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -266,6 +273,25 @@ describe("decline-invite identity check", () => {
     expect(res.status).toBe(200);
     expect(mockDeclineInvitation).toHaveBeenCalledWith(INVITATION_ID, INVITEE_USER_ID);
   });
+
+  // R8-7: the caller's email is looked up only when the email leg can decide
+  // the check (no invitee_user_id, and an invitee_email to compare against).
+  // With no request header, verifiedUserId costs one getUser; the session
+  // mock has no getSession, so an email lookup costs a second one.
+  it.each([
+    ["the invitation names a user id", INVITATION_ROW, 1],
+    ["the invitation's email was removed (anonymised)", ANONYMISED_ROW, 1],
+    ["the invitation is addressed by email only", INVITATION_ROW_EMAIL_ONLY, 2],
+  ] as const)("looks up the caller's email only when needed: %s", async (_label, row, getUserCalls) => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
+    });
+    mockServiceFrom.mockReturnValue(chainableMock(row));
+
+    const res = await declinePOST(makeRequest({ invitationId: INVITATION_ID }));
+    expect(res.status).toBe(403);
+    expect(mockGetUser).toHaveBeenCalledTimes(getUserCalls);
+  });
 });
 
 // R7-4: one table drives BOTH routes, so a read-failure skip, a missing-row
@@ -289,7 +315,6 @@ const ROUTES = [
   },
 ] as const;
 
-const ANONYMISED_ROW = { ...INVITATION_ROW, invitee_user_id: null, invitee_email: null };
 
 interface Row {
   label: string;
@@ -395,6 +420,49 @@ describe.each(ROUTES)("$name — shared identity table", (route) => {
       // Rejected before the read: caller text never reaches the database or Sentry.
       expect(mockServiceFrom).not.toHaveBeenCalled();
     }
+  });
+});
+
+// R8-7: the one read both routes make before the identity check.
+describe("readInvitationForIdentity", () => {
+  async function read(data: unknown, error: { code?: string; message: string } | null) {
+    const chain = chainableMock(data, error);
+    const service = { from: vi.fn(() => chain) };
+    const result = await readInvitationForIdentity(
+      service as never,
+      INVITATION_ID,
+      "invitee_user_id, invitee_email",
+      "decline.read-invitation",
+    );
+    return { result, service, chain };
+  }
+
+  it("reads the named columns of the one invitation", async () => {
+    const { result, service, chain } = await read(INVITATION_ROW, null);
+    expect(result).toEqual({ ok: true, row: INVITATION_ROW });
+    expect(service.from).toHaveBeenCalledWith("workspace_invitations");
+    expect(chain.select).toHaveBeenCalledWith("invitee_user_id, invitee_email");
+    expect(chain.eq).toHaveBeenCalledWith("id", INVITATION_ID);
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["PGRST116 (no rows)", { code: "PGRST116", message: "no rows" }],
+    ["an empty read", null],
+  ])("%s is 404 invitation_not_found, not reported", async (_label, error) => {
+    const { result } = await read(null, error);
+    expect(result).toEqual({ ok: false, status: 404, error: "invitation_not_found" });
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("any other error is 503 invitation_read_failed, reported under the caller's op", async () => {
+    const { result } = await read(null, { code: "57014", message: "statement timeout" });
+    expect(result).toEqual({ ok: false, status: 503, error: "invitation_read_failed" });
+    expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      { code: "57014", message: "statement timeout" },
+      expect.objectContaining({ feature: "workspace-invitations", op: "decline.read-invitation" }),
+    );
   });
 });
 

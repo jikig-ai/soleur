@@ -100,6 +100,30 @@ describe("invite page — terminal card forward CTA (J7)", () => {
   });
 });
 
+// R8-6: an invitation that can no longer be accepted shows no expiry date.
+describe("invite page — expiry line", () => {
+  it("is shown on a valid invite", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: null } });
+    mockRpc.mockResolvedValue({ data: VALID_LOOKUP, error: null });
+
+    render(await renderPage());
+
+    expect(screen.getByText(/this invitation expires on/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["signed out", null],
+    ["signed in", { id: "u1", email: "u@x.com" }],
+  ])("is hidden when the invitation's email was removed (%s)", async (_label, user) => {
+    mockGetUser.mockResolvedValue({ data: { user } });
+    mockRpc.mockResolvedValue({ data: { ...VALID_LOOKUP, invitee_email: null }, error: null });
+
+    render(await renderPage());
+
+    expect(screen.queryByText(/expires on/i)).toBeNull();
+  });
+});
+
 // R7-1: inviteeEmail is `string | null` end to end (no "" sentinel), and the
 // page gate is the shared isIntendedInvitee.
 describe("invite page — props handed to InviteActions", () => {

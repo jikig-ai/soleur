@@ -192,4 +192,42 @@ describe("InviteActions — invitation whose email was removed", () => {
       screen.getByRole("button", { name: /accept invitation/i }),
     ).toBeDisabled();
   });
+
+  // R8-6: the signed-out card is not a dead end. The forward hop is the public
+  // site, not the app's "/": that redirects to /dashboard and from there to
+  // sign-in, the very hop this card must not offer.
+  it("signed out: a neutral link to the public site", () => {
+    render(
+      <InviteActions
+        {...BASE}
+        isAuthenticated={false}
+        isIntendedInvitee={false}
+        inviteeEmail={null}
+        signedInEmail=""
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: /learn about soleur/i }),
+    ).toHaveAttribute("href", "https://soleur.ai");
+  });
+
+  it.each([true, false])(
+    "the notice is #invite-unavailable-notice and describes the disabled Accept (signed in: %s)",
+    (isAuthenticated) => {
+      render(
+        <InviteActions
+          {...BASE}
+          isAuthenticated={isAuthenticated}
+          isIntendedInvitee={false}
+          inviteeEmail={null}
+          signedInEmail=""
+        />,
+      );
+      const notice = screen.getByText(/no longer has an email address/i);
+      expect(notice).toHaveAttribute("id", "invite-unavailable-notice");
+      expect(
+        screen.getByRole("button", { name: /accept invitation/i }),
+      ).toHaveAttribute("aria-describedby", "invite-unavailable-notice");
+    },
+  );
 });

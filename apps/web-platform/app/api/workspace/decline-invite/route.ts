@@ -6,8 +6,9 @@ import { isUuid } from "@/lib/is-uuid";
 import {
   declineWorkspaceInvitation,
   isIntendedInvitee,
+  readInvitationForIdentity,
+  type InviteeIdentityRow,
 } from "@/server/workspace-invitations";
-import { reportSilentFallback } from "@/server/observability";
 import {
   verifiedUserId,
   boundedAuthGetUser,
@@ -37,38 +38,27 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
-  const service = createServiceClient();
-  const { data: invRow, error: invError } = await service
-    .from("workspace_invitations")
-    .select("invitee_user_id, invitee_email")
-    .eq("id", body.invitationId)
-    .single();
-
-  // The identity check below is the only one that holds for an anonymised
-  // invitation, so it is never skipped: a failed read refuses and an absent
-  // row is not found. PGRST116 is PostgREST's "no rows" answer to .single().
-  // Mirrors accept-invite.
-  if (invError && invError.code !== "PGRST116") {
-    reportSilentFallback(
-      { code: invError.code, message: invError.message },
-      {
-        feature: "workspace-invitations",
-        op: "decline.read-invitation",
-        message: `invitation read before decline failed: ${invError.message}`,
-      },
-    );
-    return NextResponse.json({ error: "invitation_read_failed" }, { status: 503 });
+  // The identity check below is never skipped: a failed read is 503 and an
+  // absent row 404, both before the RPC (readInvitationForIdentity).
+  const read = await readInvitationForIdentity<InviteeIdentityRow>(
+    createServiceClient(),
+    body.invitationId,
+    "invitee_user_id, invitee_email",
+    "decline.read-invitation",
+  );
+  if (!read.ok) {
+    return NextResponse.json({ error: read.error }, { status: read.status });
   }
-  if (!invRow) {
-    return NextResponse.json({ error: "invitation_not_found" }, { status: 404 });
-  }
+  const invRow = read.row;
 
-  // The email leg is needed only when the invitation has no invitee_user_id.
-  // Read the caller's email from the local session JWT (accepted only when the
-  // token's `sub` agrees with the verified id; the helper enforces it); if the
-  // JWT cannot supply it, re-verify remotely (same pattern as pending-invites).
+  // The email leg decides only when the invitation has no invitee_user_id and
+  // still has an invitee_email (an anonymised row matches no one, so its
+  // caller's email is never fetched). Read the caller's email from the local
+  // session JWT (accepted only when the token's `sub` agrees with the verified
+  // id; the helper enforces it); if the JWT cannot supply it, re-verify
+  // remotely (same pattern as pending-invites).
   let callerEmail: string | null = null;
-  if (!invRow.invitee_user_id) {
+  if (!invRow.invitee_user_id && invRow.invitee_email != null) {
     callerEmail = await sessionJwtEmailForVerifiedUser(supabase, userId);
     if (callerEmail === null) {
       const userData = await boundedAuthGetUser(supabase);

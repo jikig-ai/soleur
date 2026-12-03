@@ -64,6 +64,52 @@ export function isIntendedInvitee(
   );
 }
 
+export type InvitationIdentityRead<Row> =
+  | { ok: true; row: Row }
+  | {
+      ok: false;
+      status: 404 | 503;
+      error: "invitation_not_found" | "invitation_read_failed";
+    };
+
+/**
+ * The read accept-invite and decline-invite make before `isIntendedInvitee`.
+ * That check is the only one that holds for an anonymised invitation (the
+ * RPC's own is NULL, not true), so it is never skipped: a failed read is 503
+ * (mirrored to Sentry under `op`) and an absent row is 404, and the caller
+ * returns either before the RPC. PGRST116 is PostgREST's "no rows" answer to
+ * `.single()`. `invitationId` must already be shape-checked (isUuid), so
+ * caller text never reaches the database error path and from there Sentry.
+ */
+export async function readInvitationForIdentity<Row extends InviteeIdentityRow>(
+  service: ReturnType<typeof createServiceClient>,
+  invitationId: string,
+  columns: string,
+  op: string,
+): Promise<InvitationIdentityRead<Row>> {
+  const { data, error } = await service
+    .from("workspace_invitations")
+    .select(columns)
+    .eq("id", invitationId)
+    .single();
+
+  if (error && error.code !== "PGRST116") {
+    reportSilentFallback(
+      { code: error.code, message: error.message },
+      {
+        feature: "workspace-invitations",
+        op,
+        message: `invitation read before the identity check failed: ${error.message}`,
+      },
+    );
+    return { ok: false, status: 503, error: "invitation_read_failed" };
+  }
+  if (!data) {
+    return { ok: false, status: 404, error: "invitation_not_found" };
+  }
+  return { ok: true, row: data as unknown as Row };
+}
+
 export async function lookupInvitationByToken(
   tokenHash: string,
 ): Promise<LookupResult> {

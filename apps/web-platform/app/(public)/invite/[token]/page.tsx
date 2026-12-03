@@ -56,8 +56,9 @@ export default async function InvitePage({ params }: Props) {
 
   // Compute the invitee match on the server with the same check accept-invite
   // and decline-invite use. The lookup result carries only invitee_email (not
-  // invitee_user_id), so this gate is email-based; the routes keep the
-  // user-id leg and the RPC is the floor.
+  // invitee_user_id), so this gate is email-based. The routes keep the user-id
+  // leg and refuse before the RPC, whose own email check is NULL (not true)
+  // for an anonymised row (#13453), so it is not a floor for that case.
   const signedInEmail = user?.email ?? "";
   const intended = isIntendedInvitee(
     { invitee_email: result.invitee_email },
@@ -103,10 +104,14 @@ export default async function InvitePage({ params }: Props) {
           signedInEmail={signedInEmail}
         />
 
-        <p className="mt-6 text-center text-xs text-soleur-text-muted">
-          This invitation expires on{" "}
-          {new Date(result.expires_at).toLocaleDateString()}
-        </p>
+        {/* No expiry date for an invitation whose email was removed: it can
+            no longer be accepted at any date (InviteActions explains why). */}
+        {result.invitee_email !== null ? (
+          <p className="mt-6 text-center text-xs text-soleur-text-muted">
+            This invitation expires on{" "}
+            {new Date(result.expires_at).toLocaleDateString()}
+          </p>
+        ) : null}
       </div>
     </div>
   );

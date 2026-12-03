@@ -6,10 +6,17 @@ import { isUuid } from "@/lib/is-uuid";
 import {
   acceptWorkspaceInvitation,
   isIntendedInvitee,
+  readInvitationForIdentity,
+  type InviteeIdentityRow,
 } from "@/server/workspace-invitations";
 import { sendInviteAcceptedEmail } from "@/server/notifications";
 import { reportSilentFallback } from "@/server/observability";
 import { boundedAuthGetUser } from "@/server/request-auth";
+
+interface AcceptInvitationRow extends InviteeIdentityRow {
+  inviter_user_id: string | null;
+  workspaces: Array<{ name: string }> | null;
+}
 
 export async function POST(request: Request) {
   const { valid: originValid, origin } = validateOrigin(request);
@@ -35,31 +42,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
-  const service = createServiceClient();
-  const { data: invRow, error: invError } = await service
-    .from("workspace_invitations")
-    .select("inviter_user_id, invitee_user_id, invitee_email, workspace_id, workspaces!inner(name)")
-    .eq("id", body.invitationId)
-    .single();
-
-  // The identity check below is the only one that holds for an anonymised
-  // invitation (the RPC's own check is NULL, not true), so it is never skipped:
-  // a failed read refuses and an absent row is not found. PGRST116 is
-  // PostgREST's "no rows" answer to .single().
-  if (invError && invError.code !== "PGRST116") {
-    reportSilentFallback(
-      { code: invError.code, message: invError.message },
-      {
-        feature: "workspace-invitations",
-        op: "accept.read-invitation",
-        message: `invitation read before accept failed: ${invError.message}`,
-      },
-    );
-    return NextResponse.json({ error: "invitation_read_failed" }, { status: 503 });
+  // The identity check below is never skipped: a failed read is 503 and an
+  // absent row 404, both before the RPC (readInvitationForIdentity).
+  const read = await readInvitationForIdentity<AcceptInvitationRow>(
+    createServiceClient(),
+    body.invitationId,
+    "inviter_user_id, invitee_user_id, invitee_email, workspace_id, workspaces!inner(name)",
+    "accept.read-invitation",
+  );
+  if (!read.ok) {
+    return NextResponse.json({ error: read.error }, { status: read.status });
   }
-  if (!invRow) {
-    return NextResponse.json({ error: "invitation_not_found" }, { status: 404 });
-  }
+  const invRow = read.row;
 
   // One identity check (isIntendedInvitee: both sides of the email leg must be
   // present, so an anonymised row matches no one). Mirrors decline-invite.
@@ -110,10 +104,9 @@ export async function POST(request: Request) {
     );
   }
 
-  if (invRow?.inviter_user_id) {
+  if (invRow.inviter_user_id) {
     const accepterName = user.user_metadata?.full_name ?? user.email ?? "A user";
-    const workspaceArr = invRow.workspaces as unknown as Array<{ name: string }> | null;
-    const workspaceName = workspaceArr?.[0]?.name ?? "Workspace";
+    const workspaceName = invRow.workspaces?.[0]?.name ?? "Workspace";
     sendInviteAcceptedEmail(invRow.inviter_user_id, accepterName, workspaceName).catch(() => {});
   }
 

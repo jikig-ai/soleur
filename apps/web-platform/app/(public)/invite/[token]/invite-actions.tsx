@@ -95,13 +95,14 @@ export function InviteActions({
   // deleted their account). No account can match it and both routes refuse
   // it, so this is decided BEFORE the auth branch: a signed-out visitor is not
   // sent to sign up or sign in for an invitation that cannot be accepted. The
-  // copy names no account (the inviter is usually the deleted one). Signed in,
-  // the forward hop is the dashboard (J7); signed out there is none to give,
-  // since the dashboard itself redirects to sign-in.
+  // copy names no account (the inviter is usually the deleted one). The
+  // forward hop (J7) is the dashboard when signed in; signed out it is the
+  // public site, as on the shared-document page: the app's "/" redirects to
+  // the dashboard and from there to sign-in. page.tsx hides the expiry line.
   if (inviteeEmail === null) {
     return (
       <div className="space-y-3">
-        <p id="invite-mismatch-notice" className="text-sm text-soleur-text-secondary">
+        <p id="invite-unavailable-notice" className="text-sm text-soleur-text-secondary">
           This invitation no longer has an email address, so it can&apos;t be
           accepted. Ask an owner of this workspace to send a new one.
         </p>
@@ -109,7 +110,7 @@ export function InviteActions({
           variant="gold"
           type="button"
           disabled
-          aria-describedby="invite-mismatch-notice"
+          aria-describedby="invite-unavailable-notice"
           className="w-full"
         >
           Accept invitation
@@ -118,7 +119,11 @@ export function InviteActions({
           <NavLink href="/dashboard" className={SECONDARY_LINK_CLASS}>
             Go to your dashboard
           </NavLink>
-        ) : null}
+        ) : (
+          <NavLink href="https://soleur.ai" className={SECONDARY_LINK_CLASS}>
+            Learn about Soleur
+          </NavLink>
+        )}
       </div>
     );
   }
