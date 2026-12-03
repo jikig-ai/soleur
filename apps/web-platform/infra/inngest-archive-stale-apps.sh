@@ -82,6 +82,8 @@ M_PF=na
 
 _marker() {   # <outcome> <reason> [" rc=<n> line=<n>"]
   local outcome="$1" reason="$2" tail="${3:-}"
+  # Literal tag, not "$ARCHIVE_TAG": vector-pii-scrub AC3 derives journald tags only from
+  # `logger -t <literal>` or `LOG_TAG=`, and LOG_TAG is the sourced registry probe's readonly.
   logger -t inngest-archive-stale-apps "$MARKER_NAME mode=$OUT_MODE outcome=$outcome reason=$reason selected=$M_SELECTED archived=$M_ARCHIVED fns_before=$M_FB fns_after=$M_FA public_fns=$M_PF$tail" 2>/dev/null || true
 }
 _ids_from_pairs() {   # "<id>@<url>,..." -> IDS_OUT="<id>,..." (pure bash: ids are UUIDs, urls carry no ',' or '@')
