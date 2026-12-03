@@ -1,6 +1,6 @@
 # Tasks: fix2-nextjs-react-skill
 
-Plan: [2026-11-26-feat-nextjs-react-stack-skill-plan.md](../../plans/2026-11-26-feat-nextjs-react-stack-skill-plan.md)
+Plan: [2026-11-26-feat-nextjs-react-stack-skill-plan.md](../../../plans/2026-11-26-feat-nextjs-react-stack-skill-plan.md)
 
 ## Phase 1: Setup and detector
 
