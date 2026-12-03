@@ -264,6 +264,7 @@ row bound-find          deny:RS-PARSE:bound@time       seat     "@P find .$(prin
 row nest-xargs          deny:RS-SHELL:xargs-command@deep seat   "@P xargs$(printf ' xargs%.0s' $(seq 1 12)) echo"
 row nest-find           deny:RS-SHELL:find-command@deep seat    "@P find .$(printf ' -exec find .%.0s' $(seq 1 12)) -print \\;"
 row xargs-ph-long       deny:RS-SHELL:xargs-command@255 seat    "@P xargs -I$(head -c 300 /dev/zero | tr '\0' Z) echo < list"
+# xargs-wrap-glob is caught twice on purpose (exec_scan's wrapper branch and wrap_scan, since xargs is a wrapper): no single-line mutant reds it; M42 and M49 each pin one site.
 row xargs-wrap-glob     deny:RS-SHELL:argv0-glob        seat    '@P xargs timeout 5 ./*.sh < list'
 row find-wrap-glob      deny:RS-SHELL:argv0-glob        seat    '@P find . -name x -exec timeout 5 ./*.sh \;'
 row find-wrap-hint      deny:RS-SHELL:find-command@before seat  '@P find . -exec timeout 5 grep -l foo {} +'
@@ -633,6 +634,7 @@ mut M45 "xargs-rd-brace xargs-ra-brace xargs-rP-brace" sub '            a|d|E|L|
 mut M46 "xargs-maxa-env xargs-argf-dot" sub '          [[ "$m" == "$n"* ]] && {' '          false && {'
 mut M47 "riso-launcher riso-launcher-bare" sub '(( d + 1 >= ${#A[@]} )) || exec_scan' '(( d + 1 >= 0 )) || exec_scan'
 mut M48 "wopt-flock-c wopt-flock-nc wopt-flock-com" sub '[[ "$w" == flock ]] && flock_c "${A[$k]}"' ':'
+mut M49 "wopt-stdbuf-glob" sub '  (( ci < ${#A[@]} )) && rule_argv0 "$ci"' '  true'
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
@@ -641,7 +643,7 @@ if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_MUTANTS=49
+SEAT_GUARD_MIN_MUTANTS=50
 if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
   exit 1

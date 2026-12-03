@@ -2052,8 +2052,8 @@ PJ_FENCED_RE='^fenced[[:space:]]+#[0-9]+[[:space:]]+[^[:space:]]'   # the one wo
 PRODUCER_JOIN=(
   'apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh | doppler | exempt | arm-drain all-arms-keyed: the loop-built terraform/doppler stub (`for t in terraform doppler`) runs `[ -t 0 ] || timeout 5 cat >/dev/null` as its first statement, before any exit; the --apply row asserts both piped `doppler secrets set` writes'
   'plugins/soleur/test/review-seat-guard-hook.test.sh | ssh | exempt | not-a-command review-seat-guard.sh names the verb only as one alternative of the case pattern of its client deny list (the @list:client- arm), never as a pipe consumer; the suite reaches its stand-in only through git over the ssh transport in the AC6 runtime row'
-  'scripts/rule-audit.test.sh | AGENTS.md | exempt | not-a-command a fixture file name the suite writes; rule-audit.sh names it only inside sed replacement text and its markdown report table'
-  'scripts/rule-audit.test.sh | constitution.md | exempt | not-a-command a fixture file name the suite writes; rule-audit.sh names it only inside sed replacement text and its markdown report table'
+  'scripts/rule-audit.test.sh | AGENTS.md | exempt | not-a-command a fixture file name the suite writes; the only sites that pipe into the name are rows of the markdown report table rule-audit.sh prints'
+  'scripts/rule-audit.test.sh | constitution.md | exempt | not-a-command a fixture file name the suite writes; the only sites that pipe into the name are rows of the markdown report table rule-audit.sh prints'
   'scripts/followthroughs/ga-lb-pool-soak-6027.test.sh | jq | exempt | pass-through shim execs the real jq on every path except the JQ_BREAK fault arm, which drains its stdin with cat before it exits 5'
   'tests/scripts/test-cf-lb-overlay-gate.sh | tf_redact_random_ids | exempt | text-only the name sits in the reviewed literal of a workflow step body that the suite compares byte for byte with cf-lb-overlay.yml; the suite never runs that body'
   'apps/web-platform/infra/cf-access-deploy-token-mint.test.sh | doppler | drains | 1 | secrets set'
