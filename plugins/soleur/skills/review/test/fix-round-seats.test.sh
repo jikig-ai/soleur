@@ -95,10 +95,11 @@ assert "unmatched source names the path on stderr (unmapped-paths)" \
   'grep -q "unmapped-paths: scripts/lib/foo.py" <<<"$ERR"' "err=$ERR"
 
 # ── ARM 2b: TypeScript module extensions (.mts, .cts) are source files ────────
+# They are also TS_RE members, so the TypeScript reviewer joins the floor (ARM 15).
 for ext in mts cts; do
   run "floor-$ext" --files "scripts/lib/foo.$ext"
-  assert "unmatched .$ext source emits EXACTLY code-quality + semgrep, in order" \
-    '[[ "$RC" -eq 0 && "$OUT" == $'"'"'code-quality-analyst\nsemgrep-sast'"'"' ]]' "ext=$ext rc=$RC out=$OUT"
+  assert "unmatched .$ext source emits EXACTLY code-quality + typescript-reviewer + semgrep, in order" \
+    '[[ "$RC" -eq 0 && "$OUT" == $'"'"'code-quality-analyst\ntypescript-reviewer\nsemgrep-sast'"'"' ]]' "ext=$ext rc=$RC out=$OUT"
 done
 
 # ── ARM 3: multi-area union does not stop at the first member ─────────────────
@@ -279,8 +280,8 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-# 36 on main + 25 ARM 15 (TypeScript) rows.
-FIXSEATS_MIN_ASSERTIONS=61
+# 38 on main + 25 ARM 15 (TypeScript) rows.
+FIXSEATS_MIN_ASSERTIONS=63
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2
