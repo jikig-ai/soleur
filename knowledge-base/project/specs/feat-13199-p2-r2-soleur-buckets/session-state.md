@@ -4,7 +4,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-02-feat-r2-soleur-account-buckets-p2-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
-- cto_spawns=1 (technical-ruling gate: 13 bad-ruling-shape rows)
+- cto_spawns=2 (1: technical-ruling gate, 13 bad-ruling-shape rows; 2: apply-web-platform-infra.yml 488,000-byte ceiling, #8385 split, 2026-12-03)
 
 ### Errors
 - Write-guard hook blocked the first plan write (manual-step phrasing); reworded, no opt-out comment.
