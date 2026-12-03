@@ -20,8 +20,8 @@ The 8-seat review found no P1. It did find that the parity claim was built on th
 - **So the obvious-looking gap was not a gap.** The lane's exact match for a literal glob looked narrower than `_diff_edge_hit`, but agreed with the runner for file paths. The real gap was `glob:foo/`: a prefix in CI, dead in the lane. Citing only the hit function hid it.
 - **Three matcher arms had only positive rows.** The literal, malformed and classifier-absent arms each had a test row that wanted a hit and none that wanted a miss (or none at all). Mutants turning them into "always match" or "never match" survived 96/96. The PR body claimed "9 rows covering every matching rule".
 - **The assertion floor was not raised** (83 with 96 assertions), so deleting every new row stayed green.
-- **The exclusion-list pin could be fooled.** It extracted quoted lines from the first `=(` block, so an unquoted entry or a later `+=(…)` line passed it.
-- **A headline figure was a time-of-day artifact.** "100 of 107 commits" came from `git log --since=2026-11-26`. A bare date resolves at the current time of day. Explicit UTC day bounds give 105 of 112.
+- **The exclusion-list pin could be fooled.** It extracted quoted lines from the `KB_CONSUMERS_LANE_EXCLUDED=(` block, so an unquoted entry or a later `+=(…)` line passed it.
+- **A headline figure was a time-of-day artifact.** "100 of 107 commits" came from `git log --since=2026-11-26`. A bare date resolves at the current time of day. Explicit bounds over the finished UTC days 2026-11-26..12-02 give 102 of 109 (at `9c4d5188f6`). A first re-count, 105 of 112, ended on the unfinished day 12-03 and drifted the same way.
 
 ## Solution
 
@@ -29,7 +29,7 @@ Commit `460b5ce763` applied the CTO agent's rulings:
 
 - The literal class recurses as a plain path, as the mint does.
 - **Differential row (m4).** It extracts the runner's `_affected_add_declared_edge` (awk range, the same extraction `scripts/test-all-affected.test.sh` uses) and `_diff_edge_hit` (sed range). It runs them against `kb_input_hit` on every live `KB_CONSUMERS_INPUTS` entry, with synthesized hit and miss paths: 167 rows. Any verdict split reds. It calls the runner's functions as extracted, never a restated copy.
-- Every arm now has a hit row and a miss row. A classifier-absent row, a single-definition pin, and floor 99 were added.
+- Every arm that can miss now has a hit row and a miss row. The two fail-wide arms (malformed, classifier-absent) have a hit row, which kills the "never match" mutant; matching always is their intended behaviour. A classifier-absent row, a single-definition pin, and floor 99 were added.
 - The exclusion is an inline literal, `[[ "$f" == "knowledge-base/" ]] && continue`. With no array, there is nothing for a decoy to hide in, and test (k) pins the behaviour.
 - `source affected-glob.sh || true`. A missing classifier prints `RATCHET_LANE kb-trigger=degraded reason=no-glob-classifier`, so a fail-wide match never looks like a real hit.
 - The lane's declared-only coverage is stated in the lane header and ADR-242. The runner's traced closure and its fallbacks are CI's job.
@@ -49,4 +49,4 @@ When code claims parity with another component, the unit of parity is that compo
 5. **I looked for `fix-round-seats.sh` under `plugins/soleur/scripts/`.** It lives in `skills/review/scripts/`. Recovery: `find`. **Prevention:** one-off; resolve skill scripts relative to the skill's base directory.
 6. **The history seat declined to write its per-seat report file** (its own instructions forbid report files). Its final message was the deliverable, so nothing was lost. **Prevention:** one-off. The seat brief already makes the final message the deliverable.
 7. **Fabricated parity claim in the PR's own prose:** "matches the way the runner declares them" while citing only `_diff_edge_hit`. Recovery: the differential row and the corrected citation. **Prevention:** the Key Insight above. Name every step of the other component's verdict path, and pin parity with a differential row that calls its functions.
-8. **A bare-date `git log --since` count was published as a weekly figure** ("100 of 107"). Recovery: re-measured with explicit `00:00:00` UTC bounds (105 of 112). **Prevention:** when a commit count is quoted as a window, pass explicit time-of-day bounds and state the window in the text.
+8. **A bare-date `git log --since` count was published as a weekly figure** ("100 of 107"). Recovery: re-measured with explicit `00:00:00` UTC bounds over finished days, pinned to a commit (102 of 109 at `9c4d5188f6`). **Prevention:** when a commit count is quoted as a window, pass explicit time-of-day bounds, end the window on a finished day or pin it to a commit, and state the window in the text.

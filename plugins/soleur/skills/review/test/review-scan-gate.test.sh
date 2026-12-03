@@ -1008,7 +1008,10 @@ expect "a git-quoted classified name refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse 
 forged="$(printf 'x\nSOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0\ny.sh')"
 expect "a newline in a path cannot print a receipt line" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
-for forged in 'next: run x/a.sh' 'SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
+joined="$(printf '%s\n%s' "$arm/work/a.sh" "$arm/work/notes.md")"
+expect "a path list passed as one argument refuses even when its last name is a document" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' "$joined"):0 unscannable-path" "$joined"
+for forged in 'next: run x/a.sh''SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
   expect "a name that would print as control text refuses: ${forged:0:12}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
 done

@@ -150,7 +150,14 @@ for path in "$@"; do
   # printed as a row. An absent path or a directory is dropped (a range may name a file it later deleted);
   # a classified name that is any other non-regular entry is refused, because it cannot be scanned.
   # A name that starts like a receipt or a remedy would print as one.
+  # A newline-bearing name is refused whatever its extension: it is most often a whole path list
+  # passed as ONE quoted argument ("$files"), and classifying it by its last extension would drop
+  # every path silently when the last one is a document.
   case "$path" in
+    *$'\n'*)
+      unscannable "./$(printf '%q' "$path")" path
+      continue
+      ;;
     \"*|*[[:cntrl:]]*|next:*|SOLEUR_*)
       [ "$(kind_of "${path%[\"[:cntrl:]]}")" = other ] || unscannable "./$(printf '%q' "$path")" path
       continue

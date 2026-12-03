@@ -526,7 +526,7 @@ fi
 ASSERTED=$((ASSERTED + 1))
 
 # (k) the named exclusion: a knowledge-base/-only change on BOTH sides does not
-# fire. 105 of 112 main commits (UTC days 2026-11-26..12-03) touched
+# fire. 102 of 109 main commits (UTC days 2026-11-26..12-02, at 9c4d5188f6) touched
 # knowledge-base/, so matching it would run the 4-11 min member on nearly every push (CTO ruling,
 # option B); CI's runner still matches it.
 new_fixture a4k

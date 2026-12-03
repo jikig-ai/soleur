@@ -471,7 +471,7 @@ receipt is a `RATCHET_LANE verdict=` line, not a battery verdict.
 `AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS` entries the way the runner reads them
 (`_affected_add_declared_edge` then `_diff_edge_hit`; parity pinned by a differential row in
 `scripts/pre-push-ratchet-lane.test.sh` that calls both, extracted from `scripts/test-all.sh`). It skips
-`knowledge-base/` by name: that entry moved in 105 of 112 `main` commits (UTC days 2026-11-26..12-03), so
+`knowledge-base/` by name: that entry moved in 102 of 109 `main` commits (UTC days 2026-11-26..12-02, at `9c4d5188f6`), so
 matching it would run the 4–11 min member on nearly every push. It does not follow the runner's traced
 source closure, its runner-changed fallback, or its no-merge-base fallback. CI runs the member on every run,
 so each of these gaps narrows only the local net, never the merge gate.

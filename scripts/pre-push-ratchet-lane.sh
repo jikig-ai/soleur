@@ -454,8 +454,8 @@ conditional_reason() {
   local f bf
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
-    # `knowledge-base/` moved in 105 of 112 main commits (UTC days
-    # 2026-11-26..12-03): matching it would run the 4-11 min member on nearly
+    # `knowledge-base/` moved in 102 of 109 main commits (UTC days
+    # 2026-11-26..12-02, origin/main 9c4d5188f6): matching it would run the 4-11 min member on nearly
     # every push. CI still selects on it (CTO ruling, #13336 follow-up).
     [[ "$f" == "knowledge-base/" ]] && continue
     if kb_input_hit "$f" "$BRANCH_ALL" || kb_input_hit "$f" "$MAIN_CHANGES"; then
