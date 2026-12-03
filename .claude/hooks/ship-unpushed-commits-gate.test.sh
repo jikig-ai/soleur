@@ -570,25 +570,52 @@ t17_disarm_lookalikes_deny() {
   done
 }
 
-t1_unpushed_commits_deny
-t2_clean_state_pass
-t3_on_main_pass
-t4_detached_head_pass
-t5_no_upstream_pass
-t6_non_merge_command_pass
-t7_chained_command_deny
-t7b_rtk_prefixed_merge_deny
-t8_substring_false_positive_pass
-t9_fetch_failure_deny
-t10_settings_json_valid
-t11_hook_ordering
-t12_emit_incident_prefix_length
-t13_incidents_redirect
-t14_stdout_json_clean
-t15_commit_body_fp_pass
-t16_disarm_with_unpushed_pass
-t17_disarm_lookalikes_deny
+# --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
+# Reported with printf + exit, never through the helpers under test (ADR-193).
+_assert_selftest() {
+  local p0="$PASS" f0="$FAIL" t0="$TOTAL" d; d=$(mktemp -d)
+  assert_pass "self-test" "$d" '{"hookSpecificOutput":{"permissionDecision":"deny"}}' 0 >/dev/null
+  assert_deny "self-test" "$d" "" 0 >/dev/null
+  assert_pass "self-test" "$d" "" 0 >/dev/null
+  rm -rf "$d"
+  if [[ "$FAIL" != "$((f0 + 2))" || "$PASS" != "$((p0 + 1))" || "$TOTAL" != "$((t0 + 3))" ]]; then
+    printf 'FATAL: anti-vacuity: assert_pass/assert_deny did not move their counters (PASS %s->%s FAIL %s->%s)\n' \
+      "$p0" "$PASS" "$f0" "$FAIL" >&2
+    exit 2
+  fi
+  PASS="$p0"; FAIL="$f0"; TOTAL="$t0"
+}
+_assert_selftest
+
+# Counted at the CALL SITE (ADR-193), so deleting a case or its call trips the floor below.
+CASES=0
+for _case in t1_unpushed_commits_deny \
+             t2_clean_state_pass \
+             t3_on_main_pass \
+             t4_detached_head_pass \
+             t5_no_upstream_pass \
+             t6_non_merge_command_pass \
+             t7_chained_command_deny \
+             t7b_rtk_prefixed_merge_deny \
+             t8_substring_false_positive_pass \
+             t9_fetch_failure_deny \
+             t10_settings_json_valid \
+             t11_hook_ordering \
+             t12_emit_incident_prefix_length \
+             t13_incidents_redirect \
+             t14_stdout_json_clean \
+             t15_commit_body_fp_pass \
+             t16_disarm_with_unpushed_pass \
+             t17_disarm_lookalikes_deny; do
+  "$_case"
+  CASES=$((CASES + 1))
+done
+EXPECTED_CASES=18
+if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+  exit 1
+fi
 
 echo
-echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
+echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 [[ "$FAIL" -eq 0 ]] || exit 1

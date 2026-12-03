@@ -2910,6 +2910,12 @@ t_d2_disarm_lookalikes_still_run() {
              'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
              'gh pr merge 4242 --disable-auto "`gh pr merge 4243 --squash`"' \
              'gh pr merge 4242 --disable-auto "--squash"' \
+             $'gh pr merge 4242 --disable-auto\ngh pr merge 4242 --squash' \
+             "gh pr merge 4242 --disable-auto & sh m.sh" \
+             "gh pr merge 4242 --disable-auto -R o/r & sh m.sh" \
+             "xargs gh pr merge 4242 --disable-auto" \
+             "LANG=C gh pr merge 4242 --disable-auto" \
+             "GH_REPO=o/r&sh gh pr merge 4242 --disable-auto" \
              "gh pr merge 4242 --disable-auto 2>&1 >/dev/null"; do
     rc=0
     bash -c 'source "$1" 2>/dev/null; merge_disarm_only "$2"' _ "$lib" "$cmd" || rc=$?
@@ -2936,6 +2942,21 @@ _verdict_selftest() {
 }
 
 _verdict_selftest
+
+# --- Instrument self-test: _h_run's BOTH arms must be able to fail -------------------------------
+# A wrong expectation on each arm must move FAIL; otherwise every T-H / T-D row is vacuous.
+_h_run_selftest() {
+  local p0="$PASS" f0="$FAIL" t0="$TOTAL"
+  _h_run "self-test sync arm" "gh pr merge 4242 --disable-auto" sync >/dev/null
+  _h_run "self-test skip arm" "gh pr merge 4242 --squash" skip >/dev/null
+  if [[ "$FAIL" != "$((f0 + 2))" || "$TOTAL" != "$((t0 + 2))" ]]; then
+    printf 'FATAL: anti-vacuity: _h_run did not fail a wrong expectation (FAIL %s->%s)\n' "$f0" "$FAIL" >&2
+    exit 2
+  fi
+  PASS="$p0"; FAIL="$f0"; TOTAL="$t0"
+}
+
+_h_run_selftest
 
 # Counted at the CALL SITE, never inside a helper, so deleting a case or its call
 # cannot keep the count (ADR-193).
