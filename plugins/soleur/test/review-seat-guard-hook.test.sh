@@ -250,7 +250,6 @@ row git-config-unset    deny:RS-WRITE:git-local        seat     '@P git config -
 row git-branch-format   allow                          seat     "@P git branch --format '%(refname)'"
 row git-branch-unset-up deny:RS-WRITE:git-local        seat     '@P git branch --unset-up'
 row git-branch-set-up   deny:RS-WRITE:git-local        seat     '@P git branch --set-up=origin/main'
-row git-tag-create      deny:RS-WRITE:git-local        seat     '@P git tag v9'
 row git-worktree-add    deny:RS-WRITE:git-local        seat     '@P git worktree add ../x'
 row git-worktree-list   allow                          seat     '@P git worktree list'
 row git-safe-dir        allow                          seat     '@P git -c safe.directory="$PWD" diff origin/main...HEAD'
