@@ -217,6 +217,16 @@ fx_u1
 run_probe "U9c-cr-and-line-separator-in-a-context-are-stripped" \
   "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
   $'cla\rcheck' $'cla\xe2\x80\xa8'"$M state=hit" test
+# U9d — the same input through a lone copy of the probe with no lib/ beside it: the declare -F fallback strip runs and gives the
+# same line (an unset soleur_ctx_sanitize would print "command not found" to stderr and fail the stderr assertion).
+_probe_real="$PROBE"; _lone="$(mktemp -d "$SUITE_TMP/lone.XXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
+cp "$_probe_real" "$_lone/"; PROBE="$_lone/${_probe_real##*/}"
+if [[ -e "$_lone/lib/context-sanitize.sh" ]]; then fail "[U9d] lone probe copy still has a lib beside it"; else pass "[U9d] lone probe copy has no lib"; fi
+fx_u1
+run_probe "U9d-fallback-strip-without-the-lib" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
+  $'cla\rcheck' $'cla\xe2\x80\xa8'"$M state=hit" test
+PROBE="$_probe_real"
 
 # U9b — an author-controlled workflow path that spells a marker and an instruction is printed as <unprintable>.
 fx_u1
