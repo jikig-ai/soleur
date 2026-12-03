@@ -272,8 +272,8 @@ The `bastion` row reads, in the order a rollout passes through them:
   cannot read it yet. Within minutes of the mint this is the vendor's read delay (measured 2026-12-03): read again later.
   If it persists, run `--stage verify` of the #13157 `bootstrap.sh` and follow the `next=` token it prints (the script's
   header lists every token): `verify-again-after-<N>s` is still the delay; `verify-later` is a transient read fault; `owner`
-  means the owner decides whether to plan its connection stage (its own typed go, which waits out the delay before it
-  creates anything). Other `read_class` tokens:
+  means the owner decides whether to re-mint the query connection (betterstack-log-query runbook, §"Re-minting the query
+  connection"). Other `read_class` tokens:
   `transport` (retry later), `credentials-rejected` (the query credentials; see the `betterstack-log-query` runbook),
   `reader-refusal` or `unparseable` (the reader; nothing on the bastion), `table-not-isolated` (the helper's bastion table
   pin equals the shared or the git-data table; a repository fault in the pins, fixed by a PR, nothing on the bastion),
