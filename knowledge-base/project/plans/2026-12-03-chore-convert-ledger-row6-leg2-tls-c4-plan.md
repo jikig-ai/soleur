@@ -304,8 +304,10 @@ DISCHARGED.
   converted row that overclaims would be the basis for item 7's published wording, so a later Privacy Policy sentence
   could tell users the scheduler traffic is TLS-protected when it is not. A broken ledger JSON would red the required
   `encryption-posture` check on every PR.
-- **If this leaks, the user's data is exposed via:** no new exposure. The poll carries an HMAC-signed request and
-  public function metadata, no user content (#10538). The residual vector is Cloudflare's edge plaintext view, an
+- **If this leaks, the user's data is exposed via:** no new exposure. The poll carries an HMAC-signed request with no user content.
+  Its response was not measured; under an in-band sync the pinned SDK returns the function configuration and
+  key-derived values (`event_key_hash`, a 12-character prefix of the hashed signing key), not the keys (ADR-294; CLO
+  re-read 2026-12-03). The residual vector is Cloudflare's edge plaintext view, an
   existing disclosed processor.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** not `single-user incident`, because no user data crosses this leg and the

@@ -166,7 +166,7 @@ Filed on 2026-12-03 by a Claude Code agent, on the CLO agent's ruling of 2026-12
 advice). It is not a signature. The record above stays as filed.
 
 **(a) How the acceptance ends.** The acceptance recorded above ends on the merge of PR #13479, which converts the ledger
-row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at that commit) to `cert_verification: on` and removes its exception block. It ends by cure, because
+row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at that merge) to `cert_verification: on` and removes its exception block. It ends by cure, because
 the poll no longer travels as plain HTTP, and not by lapse on 2026-12-10. Until that merge, the acceptance above
 stands on its own terms.
 
@@ -188,10 +188,16 @@ stands on its own terms.
 
 **(c) The interval this acceptance covered at the end.** After the 2026-12-02 replace, the errored private app row
 `http://10.0.1.10:3000/api/inngest` received a signed plain-HTTP PUT on the private network on each 60 s tick while it
-errored, until the 2026-12-03T14:03Z archive (inferred from the stored row; one PUT measured, as web-1's `Rejected
-origin` row at 13:48:02Z, and web-1 logs a given rejected origin once per container start, so one row is all a running
-container shows). Each PUT is an HMAC-signed request returning public function metadata, with no user content and no
-key material (#10538). That interval falls inside the acceptance above.
+errored, until the 2026-12-03T14:03Z archive (the start inferred from the stored row, the stop inferred from the
+archive and first measured clean from the 14:51:14Z web-1 container start; one PUT measured, as web-1's `Rejected
+origin` row at 13:48:02Z, and web-1 logs a given rejected origin at most once per process unless 256 newer rejected
+origins push it out of its log cache (`resolveOrigin`, `REJECTED_ORIGIN_LOG_CAP`, #7665), so one row is normally all a
+running container shows). Each PUT is an HMAC-signed request and carries no user content. What the app returned to it was not
+measured. In an out-of-band sync the response is a short status message. In an in-band sync, once the signature
+validates, the pinned SDK (`inngest` 4.26.0, `InngestCommHandler` `introspectionBody`) returns the function
+configuration together with key-derived values (`event_key_hash`, a hash of `INNGEST_EVENT_KEY`, and the first 12
+characters of the hashed signing key), not the keys themselves (ADR-294). Which sync kind Inngest v1.45.1 sends on this
+poll is not verified. That interval falls inside the acceptance above.
 
 **(d) No further renewal.** The record's terms stand: a fallback of this leg to plain HTTP cannot be accepted again
 under A7, by any route. A rollback of `sdk_url` to a private URL would need the ledger row set back to
