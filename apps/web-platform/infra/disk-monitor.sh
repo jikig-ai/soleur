@@ -104,36 +104,39 @@ update_cooldown() {
 # Privacy-safe top-consumer summary (#13311 S3): NEVER run `du` directly on
 # `/mnt/data/workspaces/*` or `/var/lib/soleur/worktrees/*` (their direct
 # children are raw workspace UUIDs, which must never enter Resend alert emails).
-# Pipefail-safe: capture `du` output before piping into `sort | head -5`.
+# Uses `-x` (single-filesystem) and `sed -n '1,5p'` (drains stdin, zero SIGPIPE
+# under `set -euo pipefail`).
 top_consumers_for() {
   local target="$1" du_raw=""
   if [[ "$target" == "/" ]]; then
-    du_raw=$(timeout 10 du -sh /* 2>/dev/null || true)
+    du_raw=$(timeout 10 du -xsh /* 2>/dev/null || true)
   elif [[ "$target" == /mnt/data/* || "$target" == "/mnt/data" ]]; then
-    du_raw=$(timeout 10 du -sh /mnt/data/* 2>/dev/null || true)
+    du_raw=$(timeout 10 du -xsh /mnt/data/* 2>/dev/null || true)
   elif [[ "$target" == /var/lib/soleur/* || "$target" == "/var/lib/soleur" ]]; then
-    du_raw=$(timeout 10 du -sh /var/lib/soleur/* 2>/dev/null || true)
+    du_raw=$(timeout 10 du -xsh /var/lib/soleur/* 2>/dev/null || true)
   else
     local parent_dir
     parent_dir=$(dirname "$target")
-    du_raw=$(timeout 10 du -sh "${parent_dir}"/* 2>/dev/null || true)
+    du_raw=$(timeout 10 du -xsh "${parent_dir}"/* 2>/dev/null || true)
   fi
   if [[ -z "$du_raw" ]]; then
     printf '(unavailable)'
   else
-    printf '%s\n' "$du_raw" | sort -rh | head -5
+    printf '%s\n' "$du_raw" | sort -rh | sed -n '1,5p'
   fi
 }
 
 # --- Send Alert ---
 send_alert() {
-  local level="$1" threshold="$2" target="$3" usage_pct="$4" avail_gb="$5"
+  local level="$1" threshold="$2" target="$3" usage_pct="$4" avail_gb="$5" top_consumers="${6:-}"
   local server_hostname
   server_hostname=$(hostname)
 
-  # Build disk consumer report lazily (only when alerting)
-  local TOP_CONSUMERS
-  TOP_CONSUMERS=$(top_consumers_for "$target") || TOP_CONSUMERS="(timed out)"
+  # Build disk consumer report lazily (only when alerting; reusable across CRIT+WARN)
+  local TOP_CONSUMERS="$top_consumers"
+  if [[ -z "$TOP_CONSUMERS" ]]; then
+    TOP_CONSUMERS=$(top_consumers_for "$target") || TOP_CONSUMERS="(timed out)"
+  fi
 
   local SUBJECT
   if [[ "$target" == "/" ]]; then
@@ -178,7 +181,8 @@ send_alert() {
 # --- Check Disk Usage across `/` + workspace/worktree mounts (#13311) ---
 # Deduplicate by `df --output=source` so a path sharing `/` (e.g. container
 # root-layer worktrees when not separately mounted) never fires duplicate alerts.
-EXTRA_PATHS="${DISK_MONITOR_EXTRA_PATHS:-/mnt/data/workspaces /var/lib/soleur/worktrees}"
+# Uses `-` (not `:-`) so callers/tests can explicitly set DISK_MONITOR_EXTRA_PATHS="".
+EXTRA_PATHS="${DISK_MONITOR_EXTRA_PATHS-/mnt/data/workspaces /var/lib/soleur/worktrees}"
 TARGETS=("/")
 if [[ -n "$EXTRA_PATHS" ]]; then
   read -r -a _extra_arr <<< "$EXTRA_PATHS"
@@ -212,17 +216,23 @@ for target in "${TARGETS[@]}"; do
   AVAIL_GB=$(( AVAIL_KB / 1048576 ))
 
   # Both thresholds are evaluated independently (not elif) so a 96% disk triggers
-  # both CRITICAL and WARNING if neither is in cooldown.
+  # both CRITICAL and WARNING if neither is in cooldown. Compute top_consumers
+  # at most once per mount per tick.
+  cached_consumers=""
   if [[ "$USAGE_PCT" -ge "$CRIT_THRESHOLD" ]]; then
     if check_cooldown "$target" "$CRIT_THRESHOLD"; then
-      send_alert "CRITICAL" "$CRIT_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB"
+      cached_consumers=$(top_consumers_for "$target") || cached_consumers="(timed out)"
+      send_alert "CRITICAL" "$CRIT_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB" "$cached_consumers"
       update_cooldown "$target" "$CRIT_THRESHOLD"
     fi
   fi
 
   if [[ "$USAGE_PCT" -ge "$WARN_THRESHOLD" ]]; then
     if check_cooldown "$target" "$WARN_THRESHOLD"; then
-      send_alert "WARNING" "$WARN_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB"
+      if [[ -z "$cached_consumers" ]]; then
+        cached_consumers=$(top_consumers_for "$target") || cached_consumers="(timed out)"
+      fi
+      send_alert "WARNING" "$WARN_THRESHOLD" "$target" "$USAGE_PCT" "$AVAIL_GB" "$cached_consumers"
       update_cooldown "$target" "$WARN_THRESHOLD"
     fi
   fi

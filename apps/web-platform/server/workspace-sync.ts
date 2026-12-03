@@ -213,18 +213,18 @@ async function syncLocked(
     context,
     waitedMs,
   );
-  // Art. 17 incremental erasure (#13311, CTO T5): unconditionally prune deleted/archived
+  // Art. 17 incremental erasure (#13311, CTO T5, CLO L7): unconditionally prune deleted/archived
   // KB rows from index.sqlite on all 4 { ok: true } sync paths (ff-only + 3 self-heal
   // recoveries) whenever index.sqlite exists, even if kb-semantic-search was toggled OFF.
   if (result.ok) {
     try {
       const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
-      await pruneDeletedKbSemanticDocs(
-        workspacePath,
-        context.system ? context.workspaceId : undefined,
+      await pruneDeletedKbSemanticDocs(workspacePath, context.workspaceId);
+    } catch (err) {
+      log.warn(
+        { op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err },
+        "Best-effort post-sync KB semantic prune failed",
       );
-    } catch {
-      // Best-effort post-sync prune — never fail a succeeded git sync.
     }
   }
   return result;

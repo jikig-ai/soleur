@@ -1,6 +1,6 @@
 Third-Party Notices for plugins/soleur/lib/kb-semantic
 
-Runtime dependencies and model weights used by the Stage 1 local hybrid
+Runtime dependencies and model weights used by the Stage 1–3 local and hosted hybrid
 knowledge-base semantic retrieval engine:
 
 1. @huggingface/transformers (v4.x)

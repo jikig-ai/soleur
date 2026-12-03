@@ -3504,7 +3504,7 @@ KB_SEMANTIC_CANARY_PROBE_TIMEOUT="${KB_SEMANTIC_CANARY_PROBE_TIMEOUT:-15}"
 run_kb_semantic_canary_probe() {
   local ctr="soleur-web-platform-canary"
   local pre_rc=0 probe_rc=0 out=""
-  if timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" /bin/sh -c 'test -f "$1"' sh "$KB_SEMANTIC_CANARY_PROBE" >/dev/null 2>&1; then
+  if timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" /bin/sh -c 'test -f "$1"' sh "$KB_SEMANTIC_CANARY_PROBE" >/dev/null 2>&1 200>&-; then
     pre_rc=0
   else
     pre_rc=$?
@@ -3513,12 +3513,12 @@ run_kb_semantic_canary_probe() {
     logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=probe_absent pre_rc=${pre_rc} non_blocking=true" || true
     return 0
   fi
-  if out="$(timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" node "$KB_SEMANTIC_CANARY_PROBE" 2>&1)"; then
+  if out="$(timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" env -i PATH=/usr/local/bin:/usr/bin:/bin node "$KB_SEMANTIC_CANARY_PROBE" 2>&1 200>&-)"; then
     probe_rc=0
   else
     probe_rc=$?
   fi
-  out="$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)"
+  out="$(printf '%s' "$out" | tr '\r\n' '  ' | tr -cd '\040-\176' | cut -c1-240)"
   if [[ "$probe_rc" -eq 0 ]]; then
     logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 non_blocking=true detail=${out}" || true
   else

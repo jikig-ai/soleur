@@ -11,8 +11,6 @@ import { pathToFileURL } from "node:url";
 import { KB_MAX_FILE_SIZE } from "@/lib/kb-constants";
 import { MAX_KB_QUERY_LENGTH } from "@/lib/kb-search-limits";
 import {
-  KbAccessDeniedError,
-  KbNotFoundError,
   KbValidationError,
   parseFrontmatter,
   readContentRaw,
@@ -28,6 +26,7 @@ import {
 import { isPathInWorkspace } from "./sandbox";
 import { isWorkspaceBeingReaped } from "./workspace-reap-guard";
 import type {
+  HybridSearchResult,
   KbSemanticEmbedder,
   KbSemanticEmbedderModule,
   KbSemanticPathsModule,
@@ -40,11 +39,11 @@ import type {
 const HOSTED_RUNTIME_KEY = Symbol.for("soleur.kbSemantic.hostedRuntime");
 const MAX_SEARCH_RESULTS = 100;
 const MAX_SNIPPETS_PER_FILE = 3;
-const MAX_MATCHES_PER_FILE = 50;
 const DEFAULT_QUERY_EMBED_TIMEOUT_MS = 800;
-const DEFAULT_WARM_SYNC_COOLDOWN_MS = 5_000;
+const DEFAULT_WARM_SYNC_COOLDOWN_MS = 60_000;
 const DEFAULT_BG_CHUNK_BATCH_SIZE = 4;
 const DEFAULT_BG_FILE_BATCH_SIZE = 8;
+const READ_HIT_CONCURRENCY = 16;
 const CAP_BACKOFF_MS = 15 * 60_000;
 const REAP_WAIT_MS = 1_500;
 const SHUTDOWN_DISPOSE_MS = 2_000;
@@ -102,15 +101,17 @@ export interface HostedKbSemanticTestOverrides {
   queryTimeoutMs?: number;
   warmSyncCooldownMs?: number;
   bgChunkBatchSize?: number;
+  disposeTimeoutMs?: number;
 }
 
 interface HostedRuntimeState {
   embedder: KbSemanticEmbedder | null;
   embedderPromise: Promise<KbSemanticEmbedder> | null;
+  embedderWarmedUp: boolean;
   embedderInitInFlight: boolean;
   activeQueryCount: number;
-  queuedQueryCount: number;
   inFlightJobs: Map<string, InFlightJob>;
+  openStores: Map<string, Set<KbSemanticStoreHandle>>;
   bgQueueTail: Promise<void>;
   workspaceGenerations: Map<string, number>;
   lastWarmSyncAt: Map<string, number>;
@@ -129,10 +130,11 @@ function getRuntime(): HostedRuntimeState {
   g[HOSTED_RUNTIME_KEY] ??= {
     embedder: null,
     embedderPromise: null,
+    embedderWarmedUp: false,
     embedderInitInFlight: false,
     activeQueryCount: 0,
-    queuedQueryCount: 0,
     inFlightJobs: new Map(),
+    openStores: new Map(),
     bgQueueTail: Promise.resolve(),
     workspaceGenerations: new Map(),
     lastWarmSyncAt: new Map(),
@@ -152,18 +154,64 @@ function normalizeWsKey(workspacePath: string): string {
   return stripped === "" ? "/" : stripped;
 }
 
+function safeCloseStore(store: KbSemanticStoreHandle | null): void {
+  if (!store) return;
+  try {
+    store.close();
+  } catch {
+    // ignore close error on already-closed or aborted handle
+  }
+}
+
+function trackOpenStore(wsKey: string, store: KbSemanticStoreHandle): void {
+  const rt = getRuntime();
+  let set = rt.openStores.get(wsKey);
+  if (!set) {
+    set = new Set();
+    rt.openStores.set(wsKey, set);
+  }
+  set.add(store);
+}
+
+function untrackAndCloseStore(wsKey: string, store: KbSemanticStoreHandle | null): void {
+  if (!store) return;
+  const rt = getRuntime();
+  const set = rt.openStores.get(wsKey);
+  if (set) {
+    set.delete(store);
+    if (set.size === 0) rt.openStores.delete(wsKey);
+  }
+  safeCloseStore(store);
+}
+
+function closeAllStoresForKey(wsKey: string): void {
+  const rt = getRuntime();
+  const set = rt.openStores.get(wsKey);
+  if (!set) return;
+  rt.openStores.delete(wsKey);
+  for (const s of set) {
+    safeCloseStore(s);
+  }
+}
+
 function resolveKbSemanticLibDir(): string {
-  const candidates = [
-    path.join(process.cwd(), "lib", "kb-semantic"),
-    path.resolve(__dirname, "..", "lib", "kb-semantic"),
-    path.resolve(__dirname, "..", "..", "lib", "kb-semantic"),
-  ];
+  const cwdCandidate = path.join(process.cwd(), "lib", "kb-semantic");
+  if (fs.existsSync(path.join(cwdCandidate, "store.mjs"))) {
+    return cwdCandidate;
+  }
+  const candidates: string[] = [];
+  if (typeof __dirname === "string") {
+    candidates.push(
+      path.resolve(__dirname, "..", "lib", "kb-semantic"),
+      path.resolve(__dirname, "..", "..", "lib", "kb-semantic"),
+    );
+  }
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, "store.mjs"))) {
       return dir;
     }
   }
-  return candidates[0];
+  return cwdCandidate;
 }
 
 async function importNativeEsm<T>(absFilePath: string): Promise<T> {
@@ -231,50 +279,49 @@ function classifyWarningMessage(msg: string): string {
   return "E_QUERY_FAILED";
 }
 
+function emitSemanticTelemetry(
+  level: "warn" | "error",
+  op: "degraded" | "rebuild" | "corrupt" | "integrity" | "sync-error" | "timeout",
+  code: string,
+  ctx?: { workspaceId?: string; userId?: string },
+): void {
+  const safeCode = STATIC_ERROR_CODES.has(code) ? code : "E_QUERY_FAILED";
+  // In-process debounce key uses raw workspaceId (never emitted externally per observability.ts)
+  // so distinct workspaces never collapse when SENTRY_USERID_PEPPER is unset.
+  const dedupKey = ctx?.workspaceId ?? "__global__";
+  const payload = {
+    feature: "kb-semantic-search" as const,
+    op,
+    message: `kb-semantic-search ${op} (${safeCode})`,
+    tags: { code: safeCode },
+    extra: {
+      code: safeCode,
+      ...(ctx?.workspaceId ? { workspaceIdHash: hashUserId(ctx.workspaceId) } : {}),
+      ...(ctx?.userId ? { userId: ctx.userId } : {}),
+    },
+  };
+  const errorClass = `kb-semantic:${op}:${safeCode}`;
+  if (level === "error") {
+    mirrorWithDebounce(null, payload, dedupKey, errorClass);
+  } else {
+    mirrorWarnWithDebounce(null, payload, dedupKey, errorClass);
+  }
+}
+
 function reportSemanticWarning(
   op: "degraded" | "rebuild" | "corrupt" | "sync-error" | "timeout",
   code: string,
   ctx?: { workspaceId?: string; userId?: string },
 ): void {
-  const safeCode = STATIC_ERROR_CODES.has(code) ? code : "E_QUERY_FAILED";
-  const dedupKey = ctx?.workspaceId ? hashUserId(ctx.workspaceId) : "__global__";
-  mirrorWarnWithDebounce(
-    null,
-    {
-      feature: "kb-semantic-search",
-      op,
-      extra: {
-        code: safeCode,
-        ...(ctx?.workspaceId ? { workspaceIdHash: hashUserId(ctx.workspaceId) } : {}),
-        ...(ctx?.userId ? { userId: ctx.userId } : {}),
-      },
-    },
-    dedupKey,
-    `kb-semantic:${op}:${safeCode}`,
-  );
+  emitSemanticTelemetry("warn", op, code, ctx);
 }
 
 function reportSemanticError(
-  op: "integrity" | "corrupt" | "sync-error",
+  op: "integrity",
   code: string,
   ctx?: { workspaceId?: string; userId?: string },
 ): void {
-  const safeCode = STATIC_ERROR_CODES.has(code) ? code : "E_QUERY_FAILED";
-  const userKey = ctx?.workspaceId ? hashUserId(ctx.workspaceId) : "__global__";
-  mirrorWithDebounce(
-    null,
-    {
-      feature: "kb-semantic-search",
-      op,
-      extra: {
-        code: safeCode,
-        ...(ctx?.workspaceId ? { workspaceIdHash: hashUserId(ctx.workspaceId) } : {}),
-        ...(ctx?.userId ? { userId: ctx.userId } : {}),
-      },
-    },
-    userKey,
-    `kb-semantic:${op}:${safeCode}`,
-  );
+  emitSemanticTelemetry("error", op, code, ctx);
 }
 
 export function resolveHostedIntraOpNumThreads(): number {
@@ -297,25 +344,17 @@ async function getOrCreateHostedEmbedder(
   if (rt.embedder) return rt.embedder;
   if (rt.embedderPromise) return rt.embedderPromise;
 
-  rt.embedderInitInFlight = true;
   const initPromise = (async () => {
     const modelDir = resolveHostedModelDir(mods.paths);
     const modelId = mods.embedder.DEFAULT_MODEL_ID;
     const intraOpNumThreads = resolveHostedIntraOpNumThreads();
-    if (rt.testOverrides?.embedderFactory) {
-      const emb = rt.testOverrides.embedderFactory({
-        modelDir,
-        modelId,
-        intraOpNumThreads,
-      });
-      rt.embedder = emb;
+    const emb = rt.testOverrides?.embedderFactory
+      ? rt.testOverrides.embedderFactory({ modelDir, modelId, intraOpNumThreads })
+      : mods.embedder.createEmbedder({ modelDir, modelId, intraOpNumThreads });
+    if (rt.shuttingDown) {
+      void emb.dispose().catch(() => {});
       return emb;
     }
-    const emb = mods.embedder.createEmbedder({
-      modelDir,
-      modelId,
-      intraOpNumThreads,
-    });
     rt.embedder = emb;
     return emb;
   })();
@@ -328,34 +367,41 @@ async function getOrCreateHostedEmbedder(
       rt.embedderPromise = null;
     }
     throw err;
-  } finally {
-    rt.embedderInitInFlight = false;
   }
 }
 
 type IndexInspectResult =
   | { state: "absent" }
   | { state: "symlink" }
+  | { state: "error"; code: string }
   | { state: "present"; dbPath: string };
 
 /**
  * Walk and lstatSync every path segment from workspacePath down to
  * `.soleur/cache/kb-semantic/index.sqlite` plus SQLite sidecars.
- * Returns "absent" on ENOENT without creating `.soleur/`, and "symlink"
- * if ANY ancestor, index file, or sidecar is a symbolic link or escapes root.
+ * Returns "absent" on ENOENT without creating `.soleur/`, "symlink" if ANY
+ * ancestor/index/sidecar is a symlink or escapes root, and "error" on other FS errors.
  */
 function inspectIndexFileSafe(workspacePath: string): IndexInspectResult {
   let rootSt: fs.Stats;
   try {
     rootSt = fs.lstatSync(workspacePath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { state: "absent" };
-    return { state: "symlink" };
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { state: "absent" };
+    return { state: "error", code: code ?? "E_QUERY_FAILED" };
   }
   if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
     return { state: "symlink" };
   }
-  const realRoot = fs.realpathSync(workspacePath);
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(workspacePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { state: "absent" };
+    return { state: "error", code: code ?? "E_QUERY_FAILED" };
+  }
   const segments = [".soleur", "cache", "kb-semantic", "index.sqlite"];
   let cur = workspacePath;
   for (let i = 0; i < segments.length; i++) {
@@ -364,15 +410,23 @@ function inspectIndexFileSafe(workspacePath: string): IndexInspectResult {
     try {
       st = fs.lstatSync(cur);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return { state: "absent" };
-      return { state: "symlink" };
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") return { state: "absent" };
+      return { state: "error", code: code ?? "E_QUERY_FAILED" };
     }
     if (st.isSymbolicLink()) return { state: "symlink" };
     const isLast = i === segments.length - 1;
     if (isLast ? !st.isFile() : !st.isDirectory()) {
       return { state: "symlink" };
     }
-    const realCur = fs.realpathSync(cur);
+    let realCur: string;
+    try {
+      realCur = fs.realpathSync(cur);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") return { state: "absent" };
+      return { state: "error", code: code ?? "E_QUERY_FAILED" };
+    }
     if (realCur !== realRoot && !realCur.startsWith(`${realRoot}${path.sep}`)) {
       return { state: "symlink" };
     }
@@ -383,7 +437,8 @@ function inspectIndexFileSafe(workspacePath: string): IndexInspectResult {
       const st = fs.lstatSync(sidecar);
       if (st.isSymbolicLink() || !st.isFile()) return { state: "symlink" };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return { state: "symlink" };
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT") return { state: "error", code: code ?? "E_QUERY_FAILED" };
     }
   }
   return { state: "present", dbPath: cur };
@@ -401,7 +456,7 @@ function buildGuaranteedSnippets(
   const lines = raw.split("\n");
   const matches: SearchMatch[] = [];
 
-  // 1. Exact case-insensitive substring match of query
+  // 1. Exact case-insensitive substring match of query (stop at MAX_SNIPPETS_PER_FILE)
   const cleanQuery = query.split("\0").join("").trim();
   if (cleanQuery.length > 0) {
     const exactRe = new RegExp(escapeRegex(cleanQuery), "gi");
@@ -412,13 +467,13 @@ function buildGuaranteedSnippets(
         const end = start + found[0].length;
         if (end > start && end <= line.length) {
           matches.push({ line: i + 1, text: line, highlight: [start, end] });
-          if (matches.length >= MAX_MATCHES_PER_FILE) break outer;
+          if (matches.length >= MAX_SNIPPETS_PER_FILE) break outer;
         }
       }
     }
   }
   if (matches.length > 0) {
-    return matches.slice(0, MAX_SNIPPETS_PER_FILE);
+    return matches;
   }
 
   // 2. Sanitized informative query tokens matching lines in the file
@@ -493,6 +548,238 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Create a bounded query embedder wrapper that:
+ * - Preserves full runtime metadata (`dimensions`, `pooling`, `intraOpNumThreads`),
+ * - Tracks true ONNX queue depth (`activeQueryCount` decrements when the underlying
+ *   `embedQuery` settles, NOT when the timeout timer fires — closing backpressure bypass),
+ * - Attaches `.catch(() => {})` on the underlying promise so timed-out calls never produce
+ *   unhandled rejections in Node 22.
+ */
+function createBoundedQueryEmbedder(
+  base: KbSemanticEmbedder,
+  mods: KbSemanticModules,
+  timeoutMs: number,
+): KbSemanticEmbedder {
+  const rt = getRuntime();
+  return {
+    modelId: base.modelId,
+    dimensions: base.dimensions,
+    pooling: base.pooling,
+    intraOpNumThreads: base.intraOpNumThreads,
+    embedDocuments: (texts, opts) => base.embedDocuments(texts, opts),
+    dispose: () => base.dispose(),
+    async embedQuery(text: string): Promise<Float32Array> {
+      rt.activeQueryCount++;
+      const needWarmup = !rt.embedderWarmedUp;
+      if (needWarmup) rt.embedderInitInFlight = true;
+
+      const queryOp = base.embedQuery(text);
+      // Track real ONNX completion so backpressure reflects true serialized queue depth
+      // and late rejections after a timeout never escape as unhandled rejections.
+      queryOp
+        .then(
+          () => {
+            rt.embedderWarmedUp = true;
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (needWarmup) rt.embedderInitInFlight = false;
+          rt.activeQueryCount = Math.max(0, rt.activeQueryCount - 1);
+        });
+
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new mods.paths.KbSemanticError("E_EMBED_TIMEOUT", "query embedding timed out"));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      try {
+        return await Promise.race([queryOp, timeoutPromise]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+}
+
+/**
+ * Shared warm-path background backfill scheduler for both `/api/kb/search` and Concierge.
+ * Avoids the unindexed full-table `chunks WHERE embedding IS NULL` scan on steady-state warm hits.
+ */
+function maybeScheduleWarmBackfill(
+  store: KbSemanticStoreHandle,
+  workspacePath: string,
+  wsKey: string,
+  hasVectors: boolean,
+  ctx?: { workspaceId?: string; userId?: string },
+): void {
+  const rt = getRuntime();
+  if (rt.inFlightJobs.has(wsKey) || rt.shuttingDown || rt.integrityTripped) return;
+
+  const warmCooldown = rt.testOverrides?.warmSyncCooldownMs ?? DEFAULT_WARM_SYNC_COOLDOWN_MS;
+  const lastSync = rt.lastWarmSyncAt.get(wsKey);
+  const staleCooldownElapsed = lastSync === undefined || Date.now() - lastSync > warmCooldown;
+  if (staleCooldownElapsed) {
+    void scheduleBackgroundEmbedding(workspacePath, ctx);
+    return;
+  }
+
+  const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
+  if (!hasVectors && Date.now() >= capUntil) {
+    const hasDocs = Boolean(store.db?.prepare("SELECT 1 AS ok FROM documents LIMIT 1").get());
+    if (hasDocs) {
+      void scheduleBackgroundEmbedding(workspacePath, ctx);
+    }
+  }
+}
+
+/**
+ * Shared bounded hybrid query runner with embedder init handling, timeout lexical fallback,
+ * and accurate `degradedReason` tracking (shared by `/api/kb/search` and Concierge).
+ */
+async function runBoundedHybridQuery(
+  mods: KbSemanticModules,
+  store: KbSemanticStoreHandle,
+  cleanQuery: string,
+  opts: {
+    scope: KbSemanticScope;
+    limit: number;
+    hasVectors: boolean;
+    ctx?: { workspaceId?: string; userId?: string };
+  },
+): Promise<{ res: HybridSearchResult; degradedReason: string | null; integrityTripped: boolean }> {
+  const rt = getRuntime();
+  const initialLexicalOnly =
+    !opts.hasVectors ||
+    !/[\p{L}\p{N}]/u.test(cleanQuery) ||
+    rt.embedderInitInFlight ||
+    rt.activeQueryCount >= MAX_QUEUED_QUERIES;
+
+  let degradedReason: string | null = initialLexicalOnly ? "E_LEXICAL_ONLY" : null;
+  let boundedEmbedder: KbSemanticEmbedder | null = null;
+
+  if (!initialLexicalOnly) {
+    try {
+      const base = await getOrCreateHostedEmbedder(mods);
+      const timeoutMs = rt.testOverrides?.queryTimeoutMs ?? DEFAULT_QUERY_EMBED_TIMEOUT_MS;
+      boundedEmbedder = createBoundedQueryEmbedder(base, mods, timeoutMs);
+    } catch (err) {
+      const code = classifyStaticCode(err, "E_EMBEDDER_FAILED");
+      if (INTEGRITY_TRIP_CODES.has(code)) {
+        rt.integrityTripped = true;
+        reportSemanticError("integrity", code, opts.ctx);
+        return {
+          res: { results: [], degraded: true, reason: code, warnings: [] },
+          degradedReason: code,
+          integrityTripped: true,
+        };
+      }
+      reportSemanticWarning("degraded", code, opts.ctx);
+      degradedReason = code;
+      boundedEmbedder = null;
+    }
+  }
+
+  let res: HybridSearchResult;
+  try {
+    res = await mods.search.hybridSearch({
+      store,
+      query: cleanQuery,
+      scope: opts.scope,
+      limit: opts.limit,
+      embedder: boundedEmbedder,
+      lexicalOnly: initialLexicalOnly || boundedEmbedder === null,
+      onWarning: (msg) => {
+        reportSemanticWarning("degraded", classifyWarningMessage(msg), opts.ctx);
+      },
+    });
+  } catch (err) {
+    const code = classifyStaticCode(err, "E_QUERY_FAILED");
+    if (code === "E_EMBED_TIMEOUT") {
+      reportSemanticWarning("timeout", "E_EMBED_TIMEOUT", opts.ctx);
+      degradedReason = "E_EMBED_TIMEOUT";
+      res = await mods.search.hybridSearch({
+        store,
+        query: cleanQuery,
+        scope: opts.scope,
+        limit: opts.limit,
+        embedder: null,
+        lexicalOnly: true,
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  return { res, degradedReason, integrityTripped: false };
+}
+
+/**
+ * Shared outer-catch handler for warm query paths: suppresses noise during reap/shutdown,
+ * evicts vectorMatrixLru + attempts single verifyIntegrity rebuild on SQLITE_CORRUPT/NOTADB,
+ * and classifies integrity/symlink errors at error level.
+ */
+function handleWarmQueryFailure(
+  err: unknown,
+  mods: KbSemanticModules,
+  workspacePath: string,
+  wsKey: string,
+  storeRef: { current: KbSemanticStoreHandle | null },
+  fallbackDbPath: string,
+  ctx?: { workspaceId?: string; userId?: string },
+): string {
+  const rt = getRuntime();
+  const code = classifyStaticCode(err, "E_QUERY_FAILED");
+  const isReaping = Boolean(ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId));
+  if (!isReaping && !rt.shuttingDown) {
+    if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
+      const dbPath = storeRef.current?.dbPath ?? fallbackDbPath;
+      untrackAndCloseStore(wsKey, storeRef.current);
+      storeRef.current = null;
+      evictAllVectorCaches(dbPath);
+      try {
+        const rebuilt = mods.store.openStore({
+          workspaceRoot: workspacePath,
+          modelId: mods.embedder.DEFAULT_MODEL_ID,
+          verifyIntegrity: true,
+        });
+        safeCloseStore(rebuilt);
+      } catch {
+        // caller falls back to lexical / degraded empty response
+      }
+      reportSemanticWarning("corrupt", code, ctx);
+    } else if (INTEGRITY_TRIP_CODES.has(code)) {
+      rt.integrityTripped = true;
+      reportSemanticError("integrity", code, ctx);
+    } else if (code === "E_SYMLINK_REFUSED") {
+      reportSemanticError("integrity", code, ctx);
+    } else {
+      reportSemanticWarning("degraded", code, ctx);
+    }
+  }
+  return code;
+}
+
 function scheduleBackgroundEmbedding(
   workspacePath: string,
   ctx?: { workspaceId?: string; userId?: string },
@@ -522,6 +809,10 @@ function scheduleBackgroundEmbedding(
       reportSemanticError("integrity", "E_SYMLINK_REFUSED", ctx);
       return;
     }
+    if (inspected.state === "error") {
+      reportSemanticWarning("degraded", inspected.code, ctx);
+      return;
+    }
 
     const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
     const inCapBackoff = Date.now() < capUntil;
@@ -536,6 +827,7 @@ function scheduleBackgroundEmbedding(
         },
       });
       job.activeStore = store;
+      trackOpenStore(wsKey, store);
       if (store.skipped || isAborted()) return;
 
       let embedder: KbSemanticEmbedder | null = null;
@@ -578,8 +870,15 @@ function scheduleBackgroundEmbedding(
                 throw new mods.paths.KbSemanticError("E_SYNC_ABORTED", "background sync aborted");
               }
               const subBatch = texts.slice(i, i + chunkBatchSize);
-              const vecs = await embedder.embedDocuments(subBatch, { batchSize: chunkBatchSize });
-              out.push(...vecs);
+              const needWarmup = !rt.embedderWarmedUp;
+              if (needWarmup) rt.embedderInitInFlight = true;
+              try {
+                const vecs = await embedder.embedDocuments(subBatch, { batchSize: chunkBatchSize });
+                rt.embedderWarmedUp = true;
+                out.push(...vecs);
+              } finally {
+                if (needWarmup) rt.embedderInitInFlight = false;
+              }
             }
             // Final abort check right before returning to store.mjs BEGIN IMMEDIATE.
             if (isAborted()) {
@@ -624,13 +923,7 @@ function scheduleBackgroundEmbedding(
       }
     } finally {
       job.activeStore = null;
-      if (store) {
-        try {
-          store.close();
-        } catch {
-          // ignore close error
-        }
-      }
+      untrackAndCloseStore(wsKey, store);
       if (rt.inFlightJobs.get(wsKey) === job) {
         rt.inFlightJobs.delete(wsKey);
       }
@@ -670,9 +963,20 @@ export async function searchKbHybrid(
     return searchKb(kbRoot, query);
   }
 
+  // Punctuation/symbol-only queries cannot match FTS5 tokens or vectors; delegate
+  // directly to lexical searchKb() so verbatim punctuation matches on .md files are preserved.
+  const cleanQuery = query.split("\0").join("");
+  if (!/[\p{L}\p{N}]/u.test(cleanQuery)) {
+    return searchKb(kbRoot, query);
+  }
+
   const inspected = inspectIndexFileSafe(workspacePath);
   if (inspected.state === "symlink") {
     reportSemanticError("integrity", "E_SYMLINK_REFUSED", ctx);
+    return searchKb(kbRoot, query);
+  }
+  if (inspected.state === "error") {
+    reportSemanticWarning("degraded", inspected.code, ctx);
     return searchKb(kbRoot, query);
   }
 
@@ -684,37 +988,41 @@ export async function searchKbHybrid(
     return searchKb(kbRoot, query);
   }
 
+  const wsKey = normalizeWsKey(workspacePath);
+
   // Cold path: absent index.sqlite -> serve instant async lexical searchKb() and kick off
-  // single-flight background indexing only if indexable Markdown files exist.
+  // single-flight background indexing only if not already in flight and indexable .md files exist.
   if (inspected.state === "absent") {
-    try {
-      const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
-      if (indexable.length > 0) {
-        void scheduleBackgroundEmbedding(workspacePath, ctx);
-      }
-    } catch (err) {
-      const code = classifyStaticCode(err, "E_SYNC_FAILED");
-      if (code === "E_SYMLINK_REFUSED") {
-        reportSemanticError("integrity", code, ctx);
-      } else {
-        reportSemanticWarning("degraded", code, ctx);
+    if (!rt.inFlightJobs.has(wsKey)) {
+      try {
+        const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
+        if (indexable.length > 0) {
+          void scheduleBackgroundEmbedding(workspacePath, ctx);
+        }
+      } catch (err) {
+        const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_SYMLINK_REFUSED") {
+          reportSemanticError("integrity", code, ctx);
+        } else {
+          reportSemanticWarning("degraded", code, ctx);
+        }
       }
     }
     return searchKb(kbRoot, query);
   }
 
   // Warm path: index.sqlite exists.
-  const wsKey = normalizeWsKey(workspacePath);
-  const cleanQuery = query.split("\0").join("");
-  let store: KbSemanticStoreHandle | null = null;
+  const storeRef: { current: KbSemanticStoreHandle | null } = { current: null };
   try {
-    store = mods.store.openStore({
+    const store = mods.store.openStore({
       workspaceRoot: workspacePath,
       modelId: mods.embedder.DEFAULT_MODEL_ID,
       onWarning: (msg) => {
         reportSemanticWarning("rebuild", classifyWarningMessage(msg), ctx);
       },
     });
+    storeRef.current = store;
+    trackOpenStore(wsKey, store);
     if (store.skipped || !store.db) {
       return searchKb(kbRoot, query);
     }
@@ -722,18 +1030,7 @@ export async function searchKbHybrid(
     const hasVectors = Boolean(
       store.db.prepare("SELECT 1 AS ok FROM chunks WHERE embedding IS NOT NULL LIMIT 1").get(),
     );
-    const hasUnembedded = Boolean(
-      store.db
-        .prepare("SELECT 1 AS ok FROM chunks WHERE chunk_index < 6 AND embedding IS NULL LIMIT 1")
-        .get(),
-    );
-
-    const warmCooldown = rt.testOverrides?.warmSyncCooldownMs ?? DEFAULT_WARM_SYNC_COOLDOWN_MS;
-    const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-    const staleCooldownElapsed = Date.now() - (rt.lastWarmSyncAt.get(wsKey) ?? 0) > warmCooldown;
-    if (staleCooldownElapsed || (hasUnembedded && Date.now() >= capUntil)) {
-      void scheduleBackgroundEmbedding(workspacePath, ctx);
-    }
+    maybeScheduleWarmBackfill(store, workspacePath, wsKey, hasVectors, ctx);
 
     const indexedRelPaths = new Set<string>();
     const docRows = store.db.prepare("SELECT path FROM documents").all();
@@ -744,123 +1041,70 @@ export async function searchKbHybrid(
       }
     }
 
-    const lexicalOnly =
-      !hasVectors ||
-      !/[\p{L}\p{N}]/u.test(cleanQuery) ||
-      rt.embedderInitInFlight ||
-      rt.queuedQueryCount >= MAX_QUEUED_QUERIES;
+    const { res: hybridRes, integrityTripped } = await runBoundedHybridQuery(
+      mods,
+      store,
+      cleanQuery,
+      { scope: "all", limit: MAX_SEARCH_RESULTS, hasVectors, ctx },
+    );
 
-    let boundedEmbedder: KbSemanticEmbedder | null = null;
-    if (!lexicalOnly) {
-      try {
-        const baseEmbedder = await getOrCreateHostedEmbedder(mods);
-        const timeoutMs = rt.testOverrides?.queryTimeoutMs ?? DEFAULT_QUERY_EMBED_TIMEOUT_MS;
-        boundedEmbedder = {
-          modelId: baseEmbedder.modelId,
-          dims: baseEmbedder.dims,
-          embedDocuments: (texts, opts) => baseEmbedder.embedDocuments(texts, opts),
-          dispose: () => baseEmbedder.dispose(),
-          async embedQuery(text: string): Promise<Float32Array> {
-            rt.queuedQueryCount++;
-            rt.activeQueryCount++;
-            try {
-              let timer: ReturnType<typeof setTimeout> | null = null;
-              const timeoutPromise = new Promise<never>((_, reject) => {
-                timer = setTimeout(() => {
-                  reject(new mods.paths.KbSemanticError("E_EMBED_TIMEOUT", "query embedding timed out"));
-                }, timeoutMs);
-                timer.unref?.();
-              });
-              try {
-                return await Promise.race([baseEmbedder.embedQuery(text), timeoutPromise]);
-              } finally {
-                if (timer) clearTimeout(timer);
-              }
-            } finally {
-              rt.activeQueryCount = Math.max(0, rt.activeQueryCount - 1);
-              rt.queuedQueryCount = Math.max(0, rt.queuedQueryCount - 1);
-            }
-          },
-        };
-      } catch (err) {
-        const code = classifyStaticCode(err, "E_EMBEDDER_FAILED");
-        if (INTEGRITY_TRIP_CODES.has(code)) {
-          rt.integrityTripped = true;
-          reportSemanticError("integrity", code, ctx);
-          return searchKb(kbRoot, query);
-        }
-        reportSemanticWarning("degraded", code, ctx);
-        boundedEmbedder = null;
-      }
+    // Close SQLite handle immediately after hybridSearch finishes (before disk I/O & side-pass)
+    // so reapWorkspace never encounters a foreground handle held across async file reads.
+    untrackAndCloseStore(wsKey, storeRef.current);
+    storeRef.current = null;
+
+    if (integrityTripped) {
+      return searchKb(kbRoot, query);
+    }
+    if (rt.shuttingDown || (ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId))) {
+      return { results: [], total: 0 };
     }
 
-    let hybridRes;
-    try {
-      hybridRes = await mods.search.hybridSearch({
-        store,
-        query: cleanQuery,
-        scope: "all",
-        limit: MAX_SEARCH_RESULTS,
-        embedder: boundedEmbedder,
-        lexicalOnly: lexicalOnly || boundedEmbedder === null,
-        onWarning: (msg) => {
-          reportSemanticWarning("degraded", classifyWarningMessage(msg), ctx);
-        },
-      });
-    } catch (err) {
-      const code = classifyStaticCode(err, "E_QUERY_FAILED");
-      if (code === "E_EMBED_TIMEOUT") {
-        reportSemanticWarning("timeout", "E_EMBED_TIMEOUT", ctx);
-        hybridRes = await mods.search.hybridSearch({
-          store,
-          query: cleanQuery,
-          scope: "all",
-          limit: MAX_SEARCH_RESULTS,
-          embedder: null,
-          lexicalOnly: true,
-        });
-      } else {
-        throw err;
-      }
-    }
-
-    // Build SearchResult entries for hybrid .md winners
-    const hybridResults: SearchResult[] = [];
-    const seenPaths = new Set<string>();
+    // Deduplicate candidate hits before concurrent disk reads.
+    const uniqueRelPaths: string[] = [];
+    const candidateSeen = new Set<string>();
     for (const hit of hybridRes.results) {
       const relPath = hit.path.startsWith("knowledge-base/")
         ? hit.path.slice("knowledge-base/".length)
         : hit.path;
-      if (seenPaths.has(relPath)) continue;
-      try {
-        const { raw } = await readContentRaw(kbRoot, relPath);
-        const { frontmatter } = parseFrontmatter(raw);
-        const matches = buildGuaranteedSnippets(raw, query, mods.search);
-        seenPaths.add(relPath);
-        hybridResults.push({
-          path: relPath,
-          frontmatter,
-          matches,
-          kind: "content",
-        });
-      } catch (readErr) {
-        if (
-          readErr instanceof KbValidationError ||
-          readErr instanceof KbNotFoundError ||
-          readErr instanceof KbAccessDeniedError
-        ) {
-          // Skip >1 MiB, concurrently deleted, or disallowed per-hit reads cleanly (no HTTP 400).
-          continue;
-        }
-        continue;
-      }
+      if (candidateSeen.has(relPath)) continue;
+      candidateSeen.add(relPath);
+      uniqueRelPaths.push(relPath);
     }
 
-    // Side-pass lexical search covering .txt/.csv, binary filenames, archive/, INDEX.md,
-    // unindexed .md files, and .md filename-only hits (skipping content reads for indexed .md).
-    const lexicalSide = await searchKb(kbRoot, query, {
-      skipContentFor: (rel) => indexedRelPaths.has(rel),
-    });
+    // Overlap bounded-concurrency per-hit snippet reads with the lexical side-pass.
+    // When hybrid returned 0 .md winners (e.g., partial/infix substring query or fresh edit),
+    // let the side-pass scan all files without skipContentFor to preserve full lexical parity.
+    const [enrichedRaw, lexicalSide] = await Promise.all([
+      mapWithConcurrency(uniqueRelPaths, READ_HIT_CONCURRENCY, async (relPath) => {
+        try {
+          const { raw } = await readContentRaw(kbRoot, relPath);
+          const { frontmatter } = parseFrontmatter(raw);
+          const matches = buildGuaranteedSnippets(raw, query, mods.search);
+          return {
+            path: relPath,
+            frontmatter,
+            matches,
+            kind: "content" as const,
+          };
+        } catch {
+          // Skip >1 MiB, concurrently deleted, or disallowed per-hit reads cleanly (no HTTP 400).
+          return null;
+        }
+      }),
+      searchKb(kbRoot, query, {
+        skipContentFor:
+          uniqueRelPaths.length > 0 ? (rel) => indexedRelPaths.has(rel) : undefined,
+      }),
+    ]);
+
+    const hybridResults: SearchResult[] = [];
+    const seenPaths = new Set<string>();
+    for (const entry of enrichedRaw) {
+      if (!entry) continue;
+      seenPaths.add(entry.path);
+      hybridResults.push(entry);
+    }
 
     const mergedContent: SearchResult[] = [...hybridResults];
     const mergedFilename: SearchResult[] = [];
@@ -880,67 +1124,46 @@ export async function searchKbHybrid(
       total: merged.length,
     };
   } catch (err) {
-    const code = classifyStaticCode(err, "E_QUERY_FAILED");
-    const isReaping = Boolean(ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId));
-    if (!isReaping && !rt.shuttingDown) {
-      if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") {
-        const dbPath = store?.dbPath ?? inspected.dbPath;
-        if (store) {
-          try {
-            store.close();
-          } catch {
-            // ignore
-          }
-          store = null;
-        }
-        evictAllVectorCaches(dbPath);
-        try {
-          const rebuilt = mods.store.openStore({
-            workspaceRoot: workspacePath,
-            modelId: mods.embedder.DEFAULT_MODEL_ID,
-            verifyIntegrity: true,
-          });
-          rebuilt.close();
-        } catch {
-          // fallback below handles lexical serving
-        }
-        reportSemanticWarning("corrupt", code, ctx);
-      } else if (INTEGRITY_TRIP_CODES.has(code)) {
-        rt.integrityTripped = true;
-        reportSemanticError("integrity", code, ctx);
-      } else if (code === "E_SYMLINK_REFUSED") {
-        reportSemanticError("integrity", code, ctx);
-      } else {
-        reportSemanticWarning("degraded", code, ctx);
-      }
-    }
+    handleWarmQueryFailure(err, mods, workspacePath, wsKey, storeRef, inspected.dbPath, ctx);
     return searchKb(kbRoot, query);
   } finally {
-    if (store) {
-      try {
-        store.close();
-      } catch {
-        // ignore
-      }
-    }
+    untrackAndCloseStore(wsKey, storeRef.current);
+    storeRef.current = null;
   }
 }
 
+function isDisallowedMetadataCodePoint(cp: number): boolean {
+  return (
+    cp <= 0x1f || // C0 controls
+    cp === 0x7f || // DEL
+    (cp >= 0x80 && cp <= 0x9f) || // C1 controls (incl. U+0085 NEL)
+    cp === 0x061c || // Arabic Letter Mark (BiDi)
+    (cp >= 0x200b && cp <= 0x200f) || // Zero-width & directional marks
+    cp === 0x2028 ||
+    cp === 0x2029 || // Line / paragraph separators
+    (cp >= 0x202a && cp <= 0x202e) || // BiDi embeddings & overrides
+    (cp >= 0x2066 && cp <= 0x2069) || // BiDi isolates
+    cp === 0xfeff || // BOM / ZWNBSP
+    (cp >= 0xe0000 && cp <= 0xe007f) // Unicode Tag invisible prompt-injection block
+  );
+}
+
 function sanitizeMetadataText(raw: unknown, maxLen: number): string {
-  // Strip ASCII control chars, DEL, and Unicode line/paragraph separators (U+2028/U+2029)
-  // without a control-char regex (keeps ESLint no-control-regex clean).
+  // Strip C0/C1 controls, DEL, BiDi overrides/isolates, zero-width marks, U+2028/U+2029,
+  // and Unicode Tag chars by code point (surrogate-pair safe, ESLint no-control-regex clean).
   const src = String(raw ?? "");
   let buf = "";
-  for (let i = 0; i < src.length; i++) {
-    const code = src.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029) {
+  for (const ch of src) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (isDisallowedMetadataCodePoint(cp)) {
       buf += " ";
     } else {
-      buf += src[i];
+      buf += ch;
     }
   }
   const cleaned = buf.replace(/\s+/g, " ").trim();
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  const points = [...cleaned];
+  return points.length > maxLen ? points.slice(0, maxLen).join("") : cleaned;
 }
 
 export interface ConciergeSemanticHit {
@@ -955,6 +1178,15 @@ export interface ConciergeSemanticSearchResult {
   results: ConciergeSemanticHit[];
   degraded: boolean;
   reason: string | null;
+}
+
+function fileExistsRegularNoFollow(absPath: string): boolean {
+  try {
+    const st = fs.lstatSync(absPath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
 }
 
 export async function searchKbSemanticForConcierge(
@@ -994,6 +1226,15 @@ export async function searchKbSemanticForConcierge(
       reason: "E_SYMLINK_REFUSED",
     };
   }
+  if (inspected.state === "error") {
+    reportSemanticWarning("degraded", inspected.code, opts);
+    return {
+      notice: CONCIERGE_DATA_FRAMING_NOTICE,
+      results: [],
+      degraded: true,
+      reason: inspected.code,
+    };
+  }
 
   let mods: KbSemanticModules;
   try {
@@ -1008,14 +1249,41 @@ export async function searchKbSemanticForConcierge(
     };
   }
 
+  const wsKey = normalizeWsKey(workspacePath);
+
   if (inspected.state === "absent") {
-    try {
-      const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
-      if (indexable.length > 0) {
-        void scheduleBackgroundEmbedding(workspacePath, opts);
+    let hasIndexable = false;
+    if (rt.inFlightJobs.has(wsKey)) {
+      hasIndexable = true;
+    } else {
+      try {
+        const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
+        if (indexable.length > 0) {
+          hasIndexable = true;
+          void scheduleBackgroundEmbedding(workspacePath, opts);
+        }
+      } catch (err) {
+        const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_SYMLINK_REFUSED") {
+          reportSemanticError("integrity", code, opts);
+        } else {
+          reportSemanticWarning("degraded", code, opts);
+        }
+        return {
+          notice: CONCIERGE_DATA_FRAMING_NOTICE,
+          results: [],
+          degraded: true,
+          reason: code,
+        };
       }
-    } catch {
-      // ignore
+    }
+    if (!hasIndexable) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: false,
+        reason: "E_NO_INDEXABLE_DOCS",
+      };
     }
     return {
       notice: CONCIERGE_DATA_FRAMING_NOTICE,
@@ -1026,15 +1294,17 @@ export async function searchKbSemanticForConcierge(
   }
 
   const cleanQuery = query.split("\0").join("").slice(0, MAX_KB_QUERY_LENGTH);
-  let store: KbSemanticStoreHandle | null = null;
+  const storeRef: { current: KbSemanticStoreHandle | null } = { current: null };
   try {
-    store = mods.store.openStore({
+    const store = mods.store.openStore({
       workspaceRoot: workspacePath,
       modelId: mods.embedder.DEFAULT_MODEL_ID,
       onWarning: (msg) => {
         reportSemanticWarning("rebuild", classifyWarningMessage(msg), opts);
       },
     });
+    storeRef.current = store;
+    trackOpenStore(wsKey, store);
     if (store.skipped || !store.db) {
       return {
         notice: CONCIERGE_DATA_FRAMING_NOTICE,
@@ -1044,93 +1314,68 @@ export async function searchKbSemanticForConcierge(
       };
     }
 
+    const docCountRow = store.db.prepare("SELECT 1 AS ok FROM documents LIMIT 1").get();
     const hasVectors = Boolean(
       store.db.prepare("SELECT 1 AS ok FROM chunks WHERE embedding IS NOT NULL LIMIT 1").get(),
     );
-    const lexicalOnly =
-      !hasVectors ||
-      !/[\p{L}\p{N}]/u.test(cleanQuery) ||
-      rt.embedderInitInFlight ||
-      rt.queuedQueryCount >= MAX_QUEUED_QUERIES;
+    maybeScheduleWarmBackfill(store, workspacePath, wsKey, hasVectors, opts);
 
-    let embedder: KbSemanticEmbedder | null = null;
-    if (!lexicalOnly) {
-      try {
-        const base = await getOrCreateHostedEmbedder(mods);
-        const timeoutMs = rt.testOverrides?.queryTimeoutMs ?? DEFAULT_QUERY_EMBED_TIMEOUT_MS;
-        embedder = {
-          modelId: base.modelId,
-          dims: base.dims,
-          embedDocuments: (t, o) => base.embedDocuments(t, o),
-          dispose: () => base.dispose(),
-          async embedQuery(text: string): Promise<Float32Array> {
-            rt.queuedQueryCount++;
-            rt.activeQueryCount++;
-            try {
-              let timer: ReturnType<typeof setTimeout> | null = null;
-              const tp = new Promise<never>((_, reject) => {
-                timer = setTimeout(() => {
-                  reject(new mods.paths.KbSemanticError("E_EMBED_TIMEOUT", "query embedding timed out"));
-                }, timeoutMs);
-                timer.unref?.();
-              });
-              try {
-                return await Promise.race([base.embedQuery(text), tp]);
-              } finally {
-                if (timer) clearTimeout(timer);
-              }
-            } finally {
-              rt.activeQueryCount = Math.max(0, rt.activeQueryCount - 1);
-              rt.queuedQueryCount = Math.max(0, rt.queuedQueryCount - 1);
-            }
-          },
-        };
-      } catch (err) {
-        const code = classifyStaticCode(err, "E_EMBEDDER_FAILED");
-        if (INTEGRITY_TRIP_CODES.has(code)) {
-          rt.integrityTripped = true;
-          reportSemanticError("integrity", code, opts);
-        } else {
-          reportSemanticWarning("degraded", code, opts);
-        }
-        embedder = null;
-      }
+    if (!docCountRow && rt.inFlightJobs.has(wsKey)) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: true,
+        reason: "E_INDEX_BUILDING",
+      };
     }
 
-    let res;
-    try {
-      res = await mods.search.hybridSearch({
-        store,
-        query: cleanQuery,
-        scope,
-        limit,
-        embedder,
-        lexicalOnly: lexicalOnly || embedder === null,
-        onWarning: (msg) => {
-          reportSemanticWarning("degraded", classifyWarningMessage(msg), opts);
-        },
-      });
-    } catch (err) {
-      const code = classifyStaticCode(err, "E_QUERY_FAILED");
-      if (code === "E_EMBED_TIMEOUT") {
-        reportSemanticWarning("timeout", "E_EMBED_TIMEOUT", opts);
-        res = await mods.search.hybridSearch({
-          store,
-          query: cleanQuery,
-          scope,
-          limit,
-          embedder: null,
-          lexicalOnly: true,
-        });
-      } else {
-        throw err;
-      }
+    const { res, degradedReason, integrityTripped } = await runBoundedHybridQuery(
+      mods,
+      store,
+      cleanQuery,
+      { scope, limit, hasVectors, ctx: opts },
+    );
+
+    const workspaceRoot = store.workspaceRoot;
+    untrackAndCloseStore(wsKey, storeRef.current);
+    storeRef.current = null;
+
+    if (integrityTripped) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: true,
+        reason: degradedReason ?? "E_WEIGHT_SHA256_MISMATCH",
+      };
+    }
+    if (rt.shuttingDown || (opts?.workspaceId && isWorkspaceBeingReaped(opts.workspaceId))) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: true,
+        reason: "E_WORKSPACE_UNAVAILABLE",
+      };
     }
 
     const hits: ConciergeSemanticHit[] = [];
     let payloadBytes = Buffer.byteLength(CONCIERGE_DATA_FRAMING_NOTICE, "utf8");
     for (const h of res.results) {
-      const safePath = sanitizeMetadataText(h.path, 300);
+      // Defense-in-depth against tampered workspace SQLite: reject any non-KB path, traversal,
+      // or deleted/symlinked file before returning metadata to Concierge.
+      const rawPath = String(h.path ?? "");
+      if (
+        !rawPath.startsWith("knowledge-base/") ||
+        rawPath.includes("\\") ||
+        rawPath.includes("..") ||
+        !mods.paths.isIndexableKbRelativePath(rawPath, scope)
+      ) {
+        continue;
+      }
+      if (!fileExistsRegularNoFollow(path.join(workspaceRoot, rawPath))) {
+        continue;
+      }
+
+      const safePath = sanitizeMetadataText(rawPath, 300);
       const safeTitle = sanitizeMetadataText(h.title, 200);
       const rawTags = Array.isArray(h.tags) ? h.tags.join(", ") : String(h.tags ?? "");
       const joinedTags = sanitizeMetadataText(rawTags, 200);
@@ -1149,20 +1394,23 @@ export async function searchKbSemanticForConcierge(
       hits.push(item);
     }
 
+    const finalDegraded = res.degraded || degradedReason !== null;
     return {
       notice: CONCIERGE_DATA_FRAMING_NOTICE,
       results: hits,
-      degraded: res.degraded || lexicalOnly,
-      reason: res.reason ?? (lexicalOnly ? "E_LEXICAL_ONLY" : null),
+      degraded: finalDegraded,
+      reason: res.reason ?? degradedReason,
     };
   } catch (err) {
-    const code = classifyStaticCode(err, "E_QUERY_FAILED");
-    if (INTEGRITY_TRIP_CODES.has(code)) {
-      rt.integrityTripped = true;
-      reportSemanticError("integrity", code, opts);
-    } else {
-      reportSemanticWarning("degraded", code, opts);
-    }
+    const code = handleWarmQueryFailure(
+      err,
+      mods,
+      workspacePath,
+      wsKey,
+      storeRef,
+      inspected.dbPath,
+      opts,
+    );
     return {
       notice: CONCIERGE_DATA_FRAMING_NOTICE,
       results: [],
@@ -1170,21 +1418,30 @@ export async function searchKbSemanticForConcierge(
       reason: code,
     };
   } finally {
-    if (store) {
-      try {
-        store.close();
-      } catch {
-        // ignore
-      }
-    }
+    untrackAndCloseStore(wsKey, storeRef.current);
+    storeRef.current = null;
   }
 }
 
+function collectWsKeysForPath(wsPath: string): string[] {
+  const keys = new Set<string>([normalizeWsKey(wsPath)]);
+  try {
+    keys.add(normalizeWsKey(fs.realpathSync(wsPath)));
+  } catch {
+    // path may not exist or already be deleted
+  }
+  return [...keys];
+}
+
 /**
- * Unconditional Art. 17 incremental prune: purges deleted/archived KB Markdown
- * rows from `.soleur/cache/kb-semantic/index.sqlite` whenever the file exists,
- * even if `kb-semantic-search` was toggled OFF. Never creates `.soleur/` on
- * unindexed workspaces and never follows symlinks.
+ * Unconditional Art. 17 incremental delete-only prune (CTO T5, CLO L7):
+ * purges deleted/archived/non-indexable KB Markdown rows from
+ * `.soleur/cache/kb-semantic/index.sqlite` whenever the file exists, even if
+ * `kb-semantic-search` was toggled OFF.
+ *
+ * Strictly delete-only: NEVER reads Markdown content and NEVER upserts new or
+ * edited files into `index.sqlite`. Aborts and awaits any in-flight background
+ * embed job for the workspace first so deleted rows cannot be resurrected.
  */
 export async function pruneDeletedKbSemanticDocs(
   workspacePath: string,
@@ -1194,9 +1451,29 @@ export async function pruneDeletedKbSemanticDocs(
   if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
     return { pruned: false, skipped: "reaping" };
   }
-  const wsKey = normalizeWsKey(workspacePath);
-  rt.workspaceGenerations.set(wsKey, (rt.workspaceGenerations.get(wsKey) ?? 0) + 1);
-  rt.lastWarmSyncAt.delete(wsKey);
+
+  const wsKeys = collectWsKeysForPath(workspacePath);
+  const pendingJobs: Promise<void>[] = [];
+  for (const key of wsKeys) {
+    rt.workspaceGenerations.set(key, (rt.workspaceGenerations.get(key) ?? 0) + 1);
+    rt.lastWarmSyncAt.delete(key);
+    const job = rt.inFlightJobs.get(key);
+    if (job) {
+      if (job.activeStore) {
+        untrackAndCloseStore(key, job.activeStore);
+        job.activeStore = null;
+      }
+      pendingJobs.push(job.promise.catch(() => {}));
+    }
+  }
+  if (pendingJobs.length > 0) {
+    await Promise.race([Promise.all(pendingJobs), delay(REAP_WAIT_MS)]);
+  }
+
+  // Re-check reap barrier AFTER awaiting in-flight jobs (closes reap TOCTOU).
+  if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
+    return { pruned: false, skipped: "reaping" };
+  }
 
   const inspected = inspectIndexFileSafe(workspacePath);
   if (inspected.state === "absent") {
@@ -1206,44 +1483,89 @@ export async function pruneDeletedKbSemanticDocs(
     reportSemanticError("integrity", "E_SYMLINK_REFUSED", { workspaceId });
     return { pruned: false, skipped: "symlink" };
   }
+  if (inspected.state === "error") {
+    reportSemanticWarning("sync-error", inspected.code, { workspaceId });
+    return { pruned: false, skipped: inspected.code };
+  }
 
+  const primaryKey = wsKeys[0];
   let store: KbSemanticStoreHandle | null = null;
   try {
     const mods = await loadKbSemanticModules();
+    // Re-check reap barrier AFTER async ESM module load.
+    if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
+      return { pruned: false, skipped: "reaping" };
+    }
+
     store = mods.store.openStore({
       workspaceRoot: workspacePath,
       modelId: mods.embedder.DEFAULT_MODEL_ID,
     });
-    if (store.skipped) {
+    trackOpenStore(primaryKey, store);
+    if (store.skipped || !store.db) {
       return { pruned: false, skipped: store.reason ?? "skipped" };
     }
-    const res = await mods.store.syncCorpus(store, {
-      scope: "all",
-      embedDocuments: null,
-      maxFileBytes: KB_MAX_FILE_SIZE,
-    });
+
+    const existingRows = store.db.prepare("SELECT path FROM documents").all();
+    const toDelete: string[] = [];
+    for (const row of existingRows) {
+      const docPath = String(row.path ?? "");
+      if (!docPath) continue;
+      if (
+        !mods.paths.isIndexableKbRelativePath(docPath, "all") ||
+        !fileExistsRegularNoFollow(path.join(store.workspaceRoot, docPath))
+      ) {
+        toDelete.push(docPath);
+      }
+    }
+
+    if (toDelete.length > 0) {
+      const selectChunkIds = store.db.prepare("SELECT id FROM chunks WHERE path = ?");
+      const deleteFtsRow = store.db.prepare("DELETE FROM chunks_fts WHERE rowid = ?");
+      const deleteChunksByPath = store.db.prepare("DELETE FROM chunks WHERE path = ?");
+      const deleteDocByPath = store.db.prepare("DELETE FROM documents WHERE path = ?");
+      const upsertWriteGen = store.db.prepare(
+        "INSERT INTO meta (key, value) VALUES ('write_gen', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'write_gen'), 0) + 1 AS TEXT)) " +
+          "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      );
+
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const docPath of toDelete) {
+          const ids = selectChunkIds.all(docPath);
+          for (const r of ids) {
+            deleteFtsRow.run(r.id);
+          }
+          deleteChunksByPath.run(docPath);
+          deleteDocByPath.run(docPath);
+        }
+        upsertWriteGen.run();
+        store.db.exec("COMMIT");
+      } catch (txErr) {
+        if (store.db.isTransaction) {
+          store.db.exec("ROLLBACK");
+        }
+        throw txErr;
+      }
+      store.db.exec("PRAGMA incremental_vacuum;");
+    }
+
     evictAllVectorCaches(store.dbPath ?? inspected.dbPath);
-    return { pruned: true, deleted: res.deleted };
+    return { pruned: true, deleted: toDelete.length };
   } catch (err) {
     const code = classifyStaticCode(err, "E_PRUNE_FAILED");
     reportSemanticWarning("sync-error", code, { workspaceId });
     return { pruned: false, skipped: code };
   } finally {
-    if (store) {
-      try {
-        store.close();
-      } catch {
-        // ignore
-      }
-    }
+    untrackAndCloseStore(primaryKey, store);
   }
 }
 
 /**
- * Called by workspace.ts › reapWorkspace inside runExclusiveReap before rm -rf.
- * Bumps generation for every root, closes active background store handles,
- * evicts vectorMatrixLru across all module instances, and awaits in-flight
- * background jobs up to REAP_WAIT_MS.
+ * Called by workspace.ts › reapWorkspace & provisionWorkspaceWithRepo before rm -rf.
+ * Bumps generation for every root (including resolved realpath), closes ALL tracked
+ * foreground and background store handles, evicts vectorMatrixLru across all module
+ * instances, and awaits in-flight background jobs up to REAP_WAIT_MS.
  */
 export async function abortAndEvictWorkspaceSemanticIndex(
   workspaceId: string,
@@ -1251,31 +1573,27 @@ export async function abortAndEvictWorkspaceSemanticIndex(
 ): Promise<void> {
   const rt = getRuntime();
   const pending: Promise<void>[] = [];
+  const allKeys = new Set<string>();
 
   for (const root of roots) {
     const wsPath = path.join(root, workspaceId);
-    const wsKey = normalizeWsKey(wsPath);
-    rt.workspaceGenerations.set(wsKey, (rt.workspaceGenerations.get(wsKey) ?? 0) + 1);
-    rt.lastWarmSyncAt.delete(wsKey);
-    rt.capBackoffUntil.delete(wsKey);
-
-    const dbPath = path.join(wsKey, ".soleur", "cache", "kb-semantic", "index.sqlite");
-    evictAllVectorCaches(dbPath);
-    try {
-      const realWs = fs.realpathSync(wsPath);
-      evictAllVectorCaches(path.join(realWs, ".soleur", "cache", "kb-semantic", "index.sqlite"));
-    } catch {
-      // root/<id> may not exist yet or already be gone
+    for (const key of collectWsKeysForPath(wsPath)) {
+      allKeys.add(key);
     }
+  }
 
-    const job = rt.inFlightJobs.get(wsKey);
+  for (const key of allKeys) {
+    rt.workspaceGenerations.set(key, (rt.workspaceGenerations.get(key) ?? 0) + 1);
+    rt.lastWarmSyncAt.delete(key);
+    rt.capBackoffUntil.delete(key);
+
+    evictAllVectorCaches(path.join(key, ".soleur", "cache", "kb-semantic", "index.sqlite"));
+    closeAllStoresForKey(key);
+
+    const job = rt.inFlightJobs.get(key);
     if (job) {
       if (job.activeStore) {
-        try {
-          job.activeStore.close();
-        } catch {
-          // ignore
-        }
+        safeCloseStore(job.activeStore);
         job.activeStore = null;
       }
       pending.push(job.promise.catch(() => {}));
@@ -1285,36 +1603,59 @@ export async function abortAndEvictWorkspaceSemanticIndex(
   if (pending.length > 0) {
     await Promise.race([Promise.all(pending), delay(REAP_WAIT_MS)]);
   }
+
+  // Reclaim monotonic generation entries after jobs settle.
+  for (const key of allKeys) {
+    if (!rt.inFlightJobs.has(key)) {
+      rt.workspaceGenerations.delete(key);
+    }
+  }
 }
 
 /**
  * Called by server/index.ts SIGTERM handler before Sentry.flush(2_000).
- * Sets shuttingDown, closes active background stores, clears vector caches,
- * and disposes the ONNX embedder within a 2s hard bound.
+ * Sets shuttingDown, closes ALL tracked foreground & background stores,
+ * drains in-flight jobs briefly, clears vector caches, and disposes the ONNX
+ * embedder (including an in-flight init promise) within a 2s hard bound.
  */
 export async function disposeHostedKbSemanticRuntime(): Promise<void> {
   const rt = getRuntime();
   rt.shuttingDown = true;
 
+  const disposeBudgetMs = rt.testOverrides?.disposeTimeoutMs ?? SHUTDOWN_DISPOSE_MS;
+  const deadline = Date.now() + disposeBudgetMs;
+
+  const pendingJobs: Promise<void>[] = [];
   for (const job of rt.inFlightJobs.values()) {
     if (job.activeStore) {
-      try {
-        job.activeStore.close();
-      } catch {
-        // ignore
-      }
+      safeCloseStore(job.activeStore);
       job.activeStore = null;
     }
+    pendingJobs.push(job.promise.catch(() => {}));
+  }
+  for (const key of [...rt.openStores.keys()]) {
+    closeAllStoresForKey(key);
   }
   evictAllVectorCaches(null);
 
+  if (pendingJobs.length > 0) {
+    const jobWait = Math.min(Math.max(0, deadline - Date.now()), Math.min(500, disposeBudgetMs));
+    if (jobWait > 0) {
+      await Promise.race([Promise.allSettled(pendingJobs), delay(jobWait)]);
+    }
+  }
+
   const emb = rt.embedder;
+  const embPromise = rt.embedderPromise;
   rt.embedder = null;
   rt.embedderPromise = null;
+  const remaining = Math.max(0, deadline - Date.now());
   if (emb) {
+    await Promise.race([emb.dispose().catch(() => {}), delay(remaining)]);
+  } else if (embPromise) {
     await Promise.race([
-      emb.dispose().catch(() => {}),
-      delay(SHUTDOWN_DISPOSE_MS),
+      embPromise.then((e) => e.dispose().catch(() => {}), () => {}),
+      delay(remaining),
     ]);
   }
 }
@@ -1329,16 +1670,20 @@ export async function __resetHostedKbSemanticForTests(
   if (pending.length > 0) {
     await Promise.race([Promise.all(pending), delay(500)]);
   }
+  for (const key of [...rt.openStores.keys()]) {
+    closeAllStoresForKey(key);
+  }
   if (rt.embedder) {
     await rt.embedder.dispose().catch(() => {});
   }
   evictAllVectorCaches(null);
   rt.embedder = null;
   rt.embedderPromise = null;
+  rt.embedderWarmedUp = false;
   rt.embedderInitInFlight = false;
   rt.activeQueryCount = 0;
-  rt.queuedQueryCount = 0;
   rt.inFlightJobs.clear();
+  rt.openStores.clear();
   rt.bgQueueTail = Promise.resolve();
   rt.workspaceGenerations.clear();
   rt.lastWarmSyncAt.clear();

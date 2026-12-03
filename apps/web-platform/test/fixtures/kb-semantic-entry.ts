@@ -2,7 +2,7 @@
 // Proves dist/server/index.cjs (esbuild CJS bundle with production build:server flags)
 // loads server/kb-semantic-service.ts and the 4 native ESM lib/kb-semantic/*.mjs files cleanly.
 
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -14,7 +14,8 @@ async function main(): Promise<void> {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "kb-sem-bundled-"));
   try {
     mkdirSync(path.join(tmp, "knowledge-base"), { recursive: true });
-    writeFileSync(path.join(tmp, "knowledge-base", "alpha.md"), "# Alpha\nBundled CJS ESM check.\n");
+    const alphaPath = path.join(tmp, "knowledge-base", "alpha.md");
+    writeFileSync(alphaPath, "# Alpha\nBundled CJS ESM check.\n");
     const mods = await loadKbSemanticModules();
     const store = mods.store.openStore({
       workspaceRoot: tmp,
@@ -32,6 +33,8 @@ async function main(): Promise<void> {
       lexicalOnly: true,
     });
     store.close();
+    // Delete alpha.md and verify delete-only prune removes exactly 1 indexed document
+    unlinkSync(alphaPath);
     const pruneRes = await pruneDeletedKbSemanticDocs(tmp, "bundled-ws-1");
     process.stdout.write(
       `<<<RESULT_BEGIN>>>${JSON.stringify({
@@ -41,6 +44,7 @@ async function main(): Promise<void> {
         hitCount: res.results.length,
         firstPath: res.results[0]?.path ?? null,
         pruned: pruneRes.pruned,
+        deleted: pruneRes.deleted ?? 0,
       })}<<<RESULT_END>>>`,
     );
   } catch (err) {

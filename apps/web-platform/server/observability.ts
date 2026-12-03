@@ -417,8 +417,10 @@ export function infoSilentFallback(
  *   `cc-github-read-visibility-unknown`.
  * - `kb-semantic-search` family (#13311, ADR-337 Stage 3): `kb-semantic:<op>:<code>` where `op` is a closed static
  *   label (`degraded`, `rebuild`, `corrupt`, `integrity`, `sync-error`, `timeout`) and `code` is a closed static error
- *   code (`E_OFFLINE_MODEL_MISSING`, `E_WEIGHT_SHA256_MISMATCH`, `E_UNEXPECTED_MODEL_FILE`, `E_SYMLINK_REFUSED`,
- *   `E_INDEX_SIZE_CAP`, `SQLITE_BUSY`, `SQLITE_CORRUPT`, `E_EMBED_TIMEOUT`, `E_SYNC_FAILED`, `E_PRUNE_FAILED`).
+ *   code (`E_OFFLINE_MODEL_MISSING`, `E_WEIGHT_SHA256_MISMATCH`, `E_UNEXPECTED_MODEL_FILE`, `E_INVALID_MODEL_MANIFEST`,
+ *   `E_SYMLINK_REFUSED`, `E_OUTSIDE_WORKSPACE`, `E_INVALID_WORKSPACE_ROOT`, `E_GITIGNORE_UNCOVERED`, `E_INDEX_SIZE_CAP`,
+ *   `E_EMBED_TIMEOUT`, `E_EMBEDDER_FAILED`, `E_SYNC_FAILED`, `E_PRUNE_FAILED`, `E_QUERY_FAILED`, `ERR_MODULE_NOT_FOUND`,
+ *   `SQLITE_BUSY`, `SQLITE_CORRUPT`, `SQLITE_NOTADB`).
  *   Always passes `null` as the first arg (zero raw fs/sqlite paths or search queries); error-level `mirrorWithDebounce`
  *   for `integrity` / `E_SYMLINK_REFUSED`, warn-level `mirrorWarnWithDebounce` for degraded/transient fallbacks.
  * - `agent-sandbox-bash-tool-result:<errorCode>` (cc-dispatcher `onToolResult` Bash denial mirror; one slot per

@@ -319,8 +319,9 @@ else:
        "CI genuinely gained another route, the forward, the firewall and the -target lists "
        "must change FIRST, and this check with them.")
 
-# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly six
-# resources today (host_kernel_marker_install_web2 (#12007) delivers the SOLEUR_HOST_KERNEL collector and carries no credential material;
+# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly seven
+# resources today (disk_monitor_install_web2 (#13311) delivers disk-monitor.sh with zero credential material;
+# host_kernel_marker_install_web2 (#12007) delivers the SOLEUR_HOST_KERNEL collector and carries no credential material;
 # the fifth, nonlocal_bind_sysctl_web2; the fourth, web_bash_synthetic_install_web2 (#10455 b), delivers the runtime Bash synthetic to the RUNNING
 # web-2 and derives its env file on the host from the probe env file web-probe-envwrite.sh wrote at birth, so the resource itself
 # carries no credential material); the first three: deploy_pipeline_fix_web2, (#9534) egress_gateway_web2 — the latter

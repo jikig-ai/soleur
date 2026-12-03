@@ -17,7 +17,7 @@ export interface KbSemanticPathsModule {
   isBareGitRepo(workspaceRoot: string): boolean;
   resolveCachePaths(workspaceRoot: string):
     | { skipped: true; reason: string; workspaceRoot: string }
-    | { skipped: false; workspaceRoot: string; cacheDir: string; dbPath: string };
+    | { skipped: false; workspaceRoot: string; soleurDir: string; gitignorePath: string; cacheDir: string; dbPath: string };
   resolveModelDir(explicitDir?: string | null, opts?: { systemDir?: string }): string | null;
   isIndexableKbRelativePath(relPath: string, scope?: KbSemanticScope): boolean;
   readFileNoFollow(absPath: string, opts?: { maxBytes?: number | null }): Buffer;
@@ -35,6 +35,8 @@ export interface KbSemanticStoreHandle {
   readonly maxBytes?: number;
   readonly pageSize?: number;
   readonly db?: {
+    readonly isTransaction?: boolean;
+    exec(sql: string): void;
     prepare(sql: string): {
       get(...params: unknown[]): Record<string, unknown> | undefined;
       all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -60,6 +62,14 @@ export interface KbSemanticStoreModule {
   readonly SCHEMA_VERSION: number;
   readonly DEFAULT_MAX_BYTES: number;
   readonly DEFAULT_MAX_EMBEDDED_CHUNKS_PER_DOC: number;
+  chunkMarkdown(rawText: string, opts?: { chunkChars?: number; overlapChars?: number }): Array<{
+    chunkIndex: number;
+    title: string;
+    tags: string;
+    headings: string;
+    body: string;
+    embedText: string;
+  }>;
   clearVectorCache(dbPath?: string | null): void;
   openStore(opts: {
     workspaceRoot: string;
@@ -92,7 +102,9 @@ export interface KbSemanticStoreModule {
 
 export interface KbSemanticEmbedder {
   readonly modelId: string;
-  readonly dims: number;
+  readonly dimensions: number;
+  readonly pooling?: "mean" | "cls";
+  readonly intraOpNumThreads?: number;
   embedQuery(text: string): Promise<Float32Array>;
   embedDocuments(texts: string[], opts?: { batchSize?: number }): Promise<Float32Array[]>;
   dispose(): Promise<void>;
@@ -157,6 +169,11 @@ export interface KbSemanticSearchModule {
   readonly MAX_QUERY_CHARS: number;
   formatDegradedWarning(code: string): string;
   sanitizeFts5Query(query: string, opts?: { maxTokens?: number }): string;
+  rrfFuse(
+    lexicalPaths: readonly string[],
+    vectorPaths: readonly string[],
+    opts?: { k?: number; wLex?: number; wVec?: number },
+  ): Array<{ path: string; score: number; lexicalRank: number | null; vectorRank: number | null }>;
   hybridSearch(opts: {
     store: KbSemanticStoreHandle;
     query: string;

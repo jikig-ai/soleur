@@ -10,61 +10,90 @@ const DOCKERFILE = path.join(APP, "Dockerfile");
 const DOCKERIGNORE = path.join(APP, ".dockerignore");
 const CANARY_PROBE = path.join(APP, "scripts/kb-semantic-canary-probe.mjs");
 
+/** Strip `#` comments and join trailing `\` line continuations into logical instructions. */
+function parseDockerfileInstructions(text: string): string[] {
+  const out: string[] = [];
+  let buf = "";
+  for (const rawLine of text.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!buf && (trimmed === "" || trimmed.startsWith("#"))) continue;
+    if (trimmed.startsWith("#")) continue;
+    if (trimmed.endsWith("\\")) {
+      buf += trimmed.slice(0, -1).trimEnd() + " ";
+    } else {
+      buf += trimmed;
+      if (buf.trim()) out.push(buf.trim());
+      buf = "";
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
 describe("Dockerfile KB semantic weights & cache-ordering guard (Guard 2)", () => {
   const dockerfileText = readFileSync(DOCKERFILE, "utf8");
-  const lines = dockerfileText.split("\n");
-  const runnerStart = lines.findIndex((l) => /^FROM\s+\S+\s+AS\s+runner\b/.test(l));
-  const runnerLines = lines.slice(runnerStart);
+  const instructions = parseDockerfileInstructions(dockerfileText);
+  const runnerStart = instructions.findIndex((l) => /^FROM\s+\S+\s+AS\s+runner\b/.test(l));
+  const runnerInstructions = instructions.slice(runnerStart);
 
-  it("bakes weights with 2-line relative /tmp/kb-bake layout ABOVE ARG BUILD_VERSION and BUILD_SHA", () => {
+  it("bakes weights from build context ABOVE WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA (comment-stripped)", () => {
     expect(runnerStart).toBeGreaterThan(-1);
 
-    const copyScriptIdx = runnerLines.findIndex((l) =>
-      l.includes("COPY --from=builder /app/scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs"),
-    );
-    const copyLibIdx = runnerLines.findIndex(
+    const copyScriptIdx = runnerInstructions.findIndex(
       (l) =>
-        l.includes("COPY --from=builder") &&
-        l.includes("/app/lib/kb-semantic/embedder.mjs") &&
-        l.includes("/app/lib/kb-semantic/paths.mjs") &&
-        l.includes("/app/lib/kb-semantic/NOTICE") &&
-        l.includes("/tmp/kb-bake/lib/kb-semantic/"),
+        l ===
+        "COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs",
     );
-    const runBakeIdx = runnerLines.findIndex((l) =>
-      l.includes("RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake"),
+    const copyLibIdx = runnerInstructions.findIndex(
+      (l) =>
+        l ===
+        "COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/",
     );
-    const buildVersionIdx = runnerLines.findIndex((l) => /^ARG BUILD_VERSION\b/.test(l));
-    const buildShaIdx = runnerLines.findIndex((l) => /^ARG BUILD_SHA\b/.test(l));
+    const runBakeIdx = runnerInstructions.findIndex(
+      (l) =>
+        l ===
+        "RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake",
+    );
+    const workdirIdx = runnerInstructions.findIndex((l) => /^WORKDIR\s+\/app\b/.test(l));
+    const buildVersionIdx = runnerInstructions.findIndex((l) => /^ARG\s+BUILD_VERSION\b/.test(l));
+    const buildShaIdx = runnerInstructions.findIndex((l) => /^ARG\s+BUILD_SHA\b/.test(l));
 
     expect(copyScriptIdx).toBeGreaterThan(-1);
     expect(copyLibIdx).toBeGreaterThan(copyScriptIdx);
     expect(runBakeIdx).toBeGreaterThan(copyLibIdx);
-    expect(buildVersionIdx).toBeGreaterThan(runBakeIdx);
+    expect(workdirIdx).toBeGreaterThan(runBakeIdx);
+    expect(buildVersionIdx).toBeGreaterThan(workdirIdx);
     expect(buildShaIdx).toBeGreaterThan(buildVersionIdx);
   });
 
-  it("asserts @huggingface/transformers resolution in runner and copies lib/kb-semantic + canary probe without shipping baker", () => {
+  it("asserts @huggingface/transformers resolution and enforces closed-set COPY for scripts/baker in runner", () => {
     expect(
-      runnerLines.some((l) => l.includes("require.resolve('@huggingface/transformers')")),
-    ).toBe(true);
-    expect(
-      runnerLines.some((l) =>
-        l.includes("COPY --from=builder /app/lib/kb-semantic ./lib/kb-semantic"),
+      runnerInstructions.some(
+        (l) => /^RUN\b/.test(l) && l.includes("require.resolve('@huggingface/transformers')"),
       ),
     ).toBe(true);
     expect(
-      runnerLines.some((l) =>
-        l.includes("COPY --from=builder /app/scripts/kb-semantic-canary-probe.mjs ./scripts/kb-semantic-canary-probe.mjs"),
-      ),
-    ).toBe(true);
-    // bake-kb-semantic-weights.mjs must NEVER be copied into /app/scripts/
-    expect(
-      runnerLines.some(
+      runnerInstructions.some(
         (l) =>
-          l.includes("bake-kb-semantic-weights.mjs") &&
-          (l.includes("./scripts/") || l.includes("/app/scripts/bake-kb-semantic-weights.mjs ./")),
+          /^COPY\b/.test(l) &&
+          l.includes("/app/lib/kb-semantic") &&
+          l.includes("./lib/kb-semantic"),
       ),
-    ).toBe(false);
+    ).toBe(true);
+
+    // Closed-set assertion on EVERY runner COPY touching kb-semantic scripts:
+    // ONLY the temporary /tmp/kb-bake baker copy (deleted in the next RUN) and
+    // the runtime canary probe are permitted — baker can NEVER land in /app/scripts/.
+    const kbScriptCopies = runnerInstructions.filter(
+      (l) =>
+        /^COPY\b/.test(l) &&
+        (l.includes("bake-kb-semantic-weights") || l.includes("kb-semantic-canary-probe")),
+    );
+    expect(kbScriptCopies).toEqual([
+      "COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs",
+      "COPY --from=builder /app/scripts/kb-semantic-canary-probe.mjs ./scripts/kb-semantic-canary-probe.mjs",
+    ]);
+
     // kb-semantic-cli.mjs must never appear in Dockerfile
     expect(dockerfileText).not.toContain("kb-semantic-cli.mjs");
   });
@@ -79,29 +108,19 @@ describe("Dockerfile KB semantic weights & cache-ordering guard (Guard 2)", () =
     expect(ignoreLines.some((l) => l === "!scripts/")).toBe(false);
   });
 
-  it("canary probe fails closed on tampered or unmanifested model dir (and passes when NOTICE sits in parent)", async () => {
+  it("canary probe passes on valid model dir with parent NOTICE, and fails with exact codes on missing, tamper, and unmanifested files", async () => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "kb-canary-probe-"));
     try {
-      // Missing model dir -> exit non-zero
+      // 1. CLI missing model dir -> exit non-zero with E_OFFLINE_MODEL_MISSING
       const missingRes = spawnSync("node", [CANARY_PROBE, path.join(tmp, "absent")], {
         encoding: "utf8",
       });
       expect(missingRes.status).not.toBe(0);
-      expect(missingRes.stderr).toContain("fail");
+      const missingJson = JSON.parse(missingRes.stderr.trim());
+      expect(missingJson.verdict).toBe("fail");
+      expect(missingJson.code).toBe("E_OFFLINE_MODEL_MISSING");
 
-      // Unmanifested file inside model subdir -> exit non-zero
-      const badModelDir = path.join(tmp, "bad-models");
-      const sub = path.join(badModelDir, "Xenova", "all-MiniLM-L6-v2", "onnx");
-      mkdirSync(sub, { recursive: true });
-      writeFileSync(path.join(badModelDir, "Xenova", "all-MiniLM-L6-v2", "NOTICE"), "wrong place");
-      const unmanifestedRes = spawnSync("node", [CANARY_PROBE, badModelDir], {
-        encoding: "utf8",
-      });
-      expect(unmanifestedRes.status).not.toBe(0);
-
-      // Must-PASS non-canonical control: verify verifyModelDirIntegrity accepts NOTICE in parent
-      // alongside a valid synthetic manifest
-      const { verifyModelDirIntegrity } = await import("../lib/kb-semantic/embedder.mjs");
+      // Build a complete synthetic valid model dir + parent NOTICE
       const validDir = path.join(tmp, "valid-models");
       const validSub = path.join(validDir, "Xenova", "test-model");
       mkdirSync(validSub, { recursive: true });
@@ -121,10 +140,51 @@ describe("Dockerfile KB semantic weights & cache-ordering guard (Guard 2)", () =
           files: [{ path: "config.json", bytes: body.byteLength, sha256: sha }],
         },
       };
-      const verified = verifyModelDirIntegrity(validDir, "Xenova/test-model", {
-        manifest: syntheticManifest as never,
+
+      // 2. Real canary probe happy path (drives verifyModelDirIntegrity + @huggingface/transformers resolve + node:sqlite FTS5)
+      const { runCanaryProbe } = await import("../scripts/kb-semantic-canary-probe.mjs");
+      const ok = runCanaryProbe(validDir, {
+        modelId: "Xenova/test-model",
+        manifest: syntheticManifest,
       });
-      expect(verified.filesVerified).toBe(1);
+      expect(ok.verdict).toBe("ok");
+      expect(ok.files).toBe(1);
+      expect(ok.transformersResolved).toBe(true);
+      expect(ok.sqliteFts5).toBe(true);
+      expect(ok.rssMiB).toBeGreaterThan(0);
+
+      // 3. Single-fault unmanifested file inside valid model subdir -> E_UNEXPECTED_MODEL_FILE
+      writeFileSync(path.join(validSub, "NOTICE"), "stray file inside model subdir");
+      expect(() =>
+        runCanaryProbe(validDir, {
+          modelId: "Xenova/test-model",
+          manifest: syntheticManifest,
+        }),
+      ).toThrowError(/unmanifested|unexpected/i);
+      let unmanifestedCode = "";
+      try {
+        runCanaryProbe(validDir, {
+          modelId: "Xenova/test-model",
+          manifest: syntheticManifest,
+        });
+      } catch (err) {
+        unmanifestedCode = (err as { code?: string })?.code ?? "";
+      }
+      expect(unmanifestedCode).toBe("E_UNEXPECTED_MODEL_FILE");
+
+      // 4. Single-fault 1-byte tamper on valid manifest file -> E_WEIGHT_SHA256_MISMATCH
+      rmSync(path.join(validSub, "NOTICE"));
+      writeFileSync(path.join(validSub, "config.json"), Buffer.from('{"ok":flse}\n'));
+      let tamperCode = "";
+      try {
+        runCanaryProbe(validDir, {
+          modelId: "Xenova/test-model",
+          manifest: syntheticManifest,
+        });
+      } catch (err) {
+        tamperCode = (err as { code?: string })?.code ?? "";
+      }
+      expect(tamperCode).toBe("E_WEIGHT_SHA256_MISMATCH");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -752,7 +752,7 @@ fi
 # --- proposed delta --------------------------------------------------------
 echo "→ Proposed: $FLAG / role=$ROLE → $VALUE (in BOTH dev and prd envs)"
 if [[ "$ROLE" == "prd" ]]; then
-  echo "  + Doppler mirror: FLAG_${FLAG^^}=${VALUE}  in soleur/dev AND soleur/prd"
+  echo "  + Doppler mirror: ${ENV_VAR}=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)  in soleur/dev AND soleur/prd"
   echo "    (replacing $(doppler secrets get $ENV_VAR -p soleur -c prd --plain 2>/dev/null || echo unset) / $(doppler secrets get $ENV_VAR -p soleur -c dev --plain 2>/dev/null || echo unset))"
 fi
 

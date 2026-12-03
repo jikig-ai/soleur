@@ -317,7 +317,7 @@ export type ActiveWorkspaceKbAccess =
       workspacePath: string;
       kbRoot: string;
       repoStatus: string;
-      organizationId?: string | null;
+      organizationId: string | null;
     };
 
 interface WorkspaceRepoRow {

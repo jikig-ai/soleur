@@ -231,7 +231,15 @@ export async function provisionWorkspaceWithRepo(
     parsed
       ? checkRepoAccess(installationId, parsed.owner, parsed.repo)
       : Promise.resolve("degraded" as const),
-    Promise.resolve().then(() => removeWorkspaceDir(workspacePath)),
+    (async () => {
+      try {
+        const { abortAndEvictWorkspaceSemanticIndex } = await import("@/server/kb-semantic-service");
+        await abortAndEvictWorkspaceSemanticIndex(workspaceId.toLowerCase(), [getWorkspacesRoot()]);
+      } catch {
+        // best-effort abort before repo re-provision
+      }
+      removeWorkspaceDir(workspacePath);
+    })(),
   ]);
 
   if (access === "not_found") {

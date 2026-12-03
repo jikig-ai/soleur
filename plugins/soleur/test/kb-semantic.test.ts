@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -1013,14 +1014,27 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
       // Drive REAL createEmbedder() (no importTransformers injection!) against real @huggingface/transformers
       // with a synthetic verified modelDir so embedder.mjs:256's real dynamic import + env pinning runs under spy!
       // #13363: Local clean worktrees do not run `npm ci` inside plugins/soleur/lib/kb-semantic/,
-      // whereas CI=true always installs it in test-bun. Skip locally with an explicit warning when
-      // absent, and keep CI=true strictly fail-loud.
-      const hasInRepoTransformers = existsSync(
+      // whereas CI always installs it in test-bun. Skip locally with an explicit warning when
+      // absent (checking both in-repo and resolvable hydrated paths), and keep CI strictly fail-loud.
+      const isCiEnv =
+        process.env.CI === "true" ||
+        process.env.CI === "1" ||
+        process.env.GITHUB_ACTIONS === "true";
+      let hasResolvableTransformers = existsSync(
         path.join(LIB_DIR, "node_modules", "@huggingface", "transformers", "package.json"),
       );
-      if (!hasInRepoTransformers && process.env.CI !== "true") {
+      if (!hasResolvableTransformers) {
+        try {
+          const req = createRequire(import.meta.url);
+          req.resolve("@huggingface/transformers/package.json", { paths: [LIB_DIR] });
+          hasResolvableTransformers = true;
+        } catch {
+          hasResolvableTransformers = false;
+        }
+      }
+      if (!hasResolvableTransformers && !isCiEnv) {
         console.warn(
-          "[kb-semantic.test] Skipping AT4 live @huggingface/transformers probe locally (#13363): plugins/soleur/lib/kb-semantic/node_modules/@huggingface/transformers is not installed (run npm ci in plugins/soleur/lib/kb-semantic or set CI=true to enforce)",
+          "[kb-semantic.test] Skipping AT4 live @huggingface/transformers probe locally (#13363): @huggingface/transformers is not installed (run npm ci in plugins/soleur/lib/kb-semantic or set CI=true to enforce)",
         );
       } else {
         const synth = createSyntheticManifestAndDir(tmp);

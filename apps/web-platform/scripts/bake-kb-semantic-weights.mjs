@@ -1,308 +1,230 @@
 #!/usr/bin/env node
-// Build-time SHA256-verified weight baker for Stage 3 (#13311, ADR-337).
-// Executed ONLY inside Docker runner build above ARG BUILD_VERSION/BUILD_SHA,
-// then deleted from /tmp/kb-bake (never shipped into /app/scripts/).
-// Zero personal data, zero runtime egress, zero ONNX load during bake.
+// Build-time weight baker for Stage 3 KB semantic search (#13311, ADR-337, CTO T4/S1).
+// Downloads SHA256-pinned Xenova/all-MiniLM-L6-v2 weights from Hugging Face Hub
+// into /usr/local/share/soleur/models/ with full security parity against kb-semantic-cli.mjs:
+// - HTTPS port-443 strict Hugging Face host allowlist + empty userinfo
+// - redirect: "manual" (max 5 hops), credentials: "omit", AbortSignal.timeout
+// - streaming byte cap + SHA-256 verification before atomic rename
+// - O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o755 dirs / 0o644 files, zero ONNX load
+// - parent NOTICE + final verifyModelDirIntegrity()
 
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fchmodSync,
-  fdatasyncSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
 import {
   DEFAULT_MODEL_ID,
-  MAX_MODEL_BUNDLE_BYTES,
   MODEL_MANIFEST,
-  validateModelManifest,
   verifyModelDirIntegrity,
 } from "../lib/kb-semantic/embedder.mjs";
-import { KbSemanticError, stripTrailingSlashes } from "../lib/kb-semantic/paths.mjs";
+import { KbSemanticError } from "../lib/kb-semantic/paths.mjs";
 
+const ALLOWED_HF_HOSTS = new Set(["huggingface.co", "hf.co"]);
 const MAX_REDIRECTS = 5;
-const TIMEOUT_MS = 120_000;
+const FETCH_TIMEOUT_MS = 120_000;
 
-function validateDownloadUrl(rawUrl) {
+export function isAllowedHfHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  if (ALLOWED_HF_HOSTS.has(h)) return true;
+  return h.endsWith(".hf.co") || h.endsWith(".huggingface.co");
+}
+
+export function validateDownloadUrl(rawUrl) {
   let u;
   try {
     u = new URL(rawUrl);
   } catch {
-    throw new KbSemanticError("E_INVALID_URL", "invalid download URL");
+    throw new KbSemanticError("E_INVALID_DOWNLOAD_URL", `invalid URL: ${rawUrl}`);
   }
   if (u.protocol !== "https:") {
-    throw new KbSemanticError("E_INSECURE_URL", "download URL must use https");
-  }
-  if (u.username !== "" || u.password !== "") {
-    throw new KbSemanticError("E_URL_CREDENTIALS_REFUSED", "download URL must not embed credentials");
+    throw new KbSemanticError("E_INVALID_DOWNLOAD_URL", `non-HTTPS URL refused: ${u.protocol}`);
   }
   if (u.port !== "" && u.port !== "443") {
-    throw new KbSemanticError("E_DISALLOWED_PORT", "download URL must use port 443");
+    throw new KbSemanticError("E_INVALID_DOWNLOAD_URL", `non-443 port refused: ${u.port}`);
   }
-  const host = u.hostname.toLowerCase();
-  const allowed =
-    host === "huggingface.co" || host.endsWith(".huggingface.co") || host.endsWith(".hf.co");
-  if (!allowed) {
-    throw new KbSemanticError("E_DISALLOWED_HOST", "download URL host not in Hugging Face allowlist");
+  if (u.username !== "" || u.password !== "") {
+    throw new KbSemanticError("E_INVALID_DOWNLOAD_URL", "URL userinfo refused");
+  }
+  if (!isAllowedHfHost(u.hostname)) {
+    throw new KbSemanticError("E_HOST_NOT_ALLOWED", `host not in HF allowlist: ${u.hostname}`);
   }
   return u;
 }
 
-async function fetchWithValidatedRedirects(initialUrl) {
-  let currentUrl = validateDownloadUrl(initialUrl).href;
+export async function fetchWithValidatedRedirects(initialUrl, fetchImpl = fetch) {
+  let current = validateDownloadUrl(initialUrl);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetch(currentUrl, {
+    const res = await fetchImpl(current.href, {
       method: "GET",
       redirect: "manual",
       credentials: "omit",
-      headers: { "User-Agent": "soleur-kb-semantic-bake/1" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { "user-agent": "soleur-kb-semantic-bake/1.0" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
-      try {
-        await res.body?.cancel?.();
-      } catch {
-        // best-effort cancel
-      }
+      await res.body?.cancel?.().catch(() => {});
       if (!loc) {
-        throw new KbSemanticError("E_REDIRECT_MISSING_LOCATION", "redirect missing Location header");
+        throw new KbSemanticError("E_DOWNLOAD_FAILED", `redirect ${res.status} without Location`);
       }
       if (hop === MAX_REDIRECTS) {
-        throw new KbSemanticError("E_TOO_MANY_REDIRECTS", "redirect limit exceeded");
+        throw new KbSemanticError("E_TOO_MANY_REDIRECTS", `exceeded ${MAX_REDIRECTS} redirects`);
       }
-      currentUrl = validateDownloadUrl(new URL(loc, currentUrl).href).href;
+      current = validateDownloadUrl(new URL(loc, current).href);
       continue;
     }
     if (!res.ok) {
-      try {
-        await res.body?.cancel?.();
-      } catch {
-        // best-effort cancel
-      }
-      throw new KbSemanticError("E_DOWNLOAD_HTTP_ERROR", `download failed with HTTP ${res.status}`);
+      await res.body?.cancel?.().catch(() => {});
+      throw new KbSemanticError("E_DOWNLOAD_FAILED", `HTTP ${res.status} fetching ${current.pathname}`);
     }
     return res;
   }
-  throw new KbSemanticError("E_TOO_MANY_REDIRECTS", "redirect limit exceeded");
+  throw new KbSemanticError("E_TOO_MANY_REDIRECTS", "redirect loop");
 }
 
-function writeAllSync(fd, buf) {
-  let offset = 0;
-  while (offset < buf.byteLength) {
-    const written = writeSync(fd, buf, offset, buf.byteLength - offset);
-    if (written <= 0) {
-      throw new KbSemanticError("E_SHORT_WRITE", "short write while persisting weight file");
-    }
-    offset += written;
-  }
+function ensureDir0755(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o755 });
+  fs.chmodSync(dirPath, 0o755);
 }
 
-function ensureDir(dirPath) {
-  mkdirSync(dirPath, { recursive: true, mode: 0o755 });
-  const st = lstatSync(dirPath);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new KbSemanticError("E_SYMLINK_REFUSED", "target model directory is invalid or symlink");
-  }
-  chmodSync(dirPath, 0o755);
-}
-
-async function downloadAndStageFile({ targetDir, modelId, revision, fileSpec, destPath }) {
-  const url = `https://huggingface.co/${modelId}/resolve/${revision}/${fileSpec.path}`;
-  const res = await fetchWithValidatedRedirects(url);
-  const maxAllowed = Math.min(fileSpec.bytes, MAX_MODEL_BUNDLE_BYTES);
-  const tmpPath = path.join(
-    targetDir,
-    `.tmp-bake-${process.pid}-${randomBytes(8).toString("hex")}`,
-  );
-
+async function atomicWriteFile(destPath, writeStreamFn) {
+  const dir = path.dirname(destPath);
+  ensureDir0755(dir);
+  const tmpPath = path.join(dir, `.tmp-${process.pid}-${randomBytes(8).toString("hex")}`);
+  const flags =
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW;
   let fd = null;
-  let reader = null;
-  let createdTmp = false;
   try {
-    fd = openSync(
-      tmpPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o644,
-    );
-    createdTmp = true;
-    const hasher = createHash("sha256");
-    let totalWritten = 0;
-
-    if (res.body && typeof res.body.getReader === "function") {
-      reader = res.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-        totalWritten += chunk.byteLength;
-        if (totalWritten > maxAllowed) {
-          throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "stream exceeded manifest byte cap");
-        }
-        hasher.update(chunk);
-        writeAllSync(fd, chunk);
-      }
-      reader = null;
-    } else {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      totalWritten = buf.byteLength;
-      if (totalWritten > maxAllowed) {
-        throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "payload exceeded manifest byte cap");
-      }
-      hasher.update(buf);
-      writeAllSync(fd, buf);
-    }
-
-    if (totalWritten !== fileSpec.bytes) {
-      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", `byte length mismatch for ${fileSpec.path}`);
-    }
-    const digest = hasher.digest("hex");
-    if (digest !== fileSpec.sha256) {
-      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", `sha256 mismatch for ${fileSpec.path}`);
-    }
-
-    fchmodSync(fd, 0o644);
-    fdatasyncSync(fd);
-    const fdStat = fstatSync(fd);
-
-    ensureDir(path.dirname(destPath));
-    const tmpStat = lstatSync(tmpPath);
-    if (
-      tmpStat.isSymbolicLink() ||
-      !tmpStat.isFile() ||
-      tmpStat.dev !== fdStat.dev ||
-      tmpStat.ino !== fdStat.ino
-    ) {
-      createdTmp = false;
-      throw new KbSemanticError("E_STAGING_TAMPER", "staging file identity changed before rename");
-    }
-
-    renameSync(tmpPath, destPath);
-    createdTmp = false;
-  } finally {
-    if (reader) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore cancel error
-      }
-    }
+    fd = fs.openSync(tmpPath, flags, 0o644);
+    await writeStreamFn(fd);
+    fs.fchmodSync(fd, 0o644);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
     if (fd !== null) {
       try {
-        closeSync(fd);
+        fs.closeSync(fd);
       } catch {
         // ignore close error
       }
     }
-    if (createdTmp) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup error
-      }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
     }
+    throw err;
   }
 }
 
-function writeNoticeFile(targetDir) {
-  const noticeSrc = fileURLToPath(new URL("../lib/kb-semantic/NOTICE", import.meta.url));
-  const noticeBytes = readFileSync(noticeSrc);
-  const destPath = path.join(targetDir, "NOTICE");
-  const tmpPath = path.join(
-    targetDir,
-    `.tmp-notice-${process.pid}-${randomBytes(8).toString("hex")}`,
-  );
-  let fd = null;
-  let createdTmp = false;
-  try {
-    fd = openSync(
-      tmpPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o644,
-    );
-    createdTmp = true;
-    writeAllSync(fd, noticeBytes);
-    fchmodSync(fd, 0o644);
-    fdatasyncSync(fd);
-    renameSync(tmpPath, destPath);
-    createdTmp = false;
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-    if (createdTmp) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // ignore
-      }
+export async function downloadAndStageFile(modelId, revision, fileEntry, modelSubdir, fetchImpl = fetch) {
+  const url = `https://huggingface.co/${modelId}/resolve/${revision}/${fileEntry.path}`;
+  const destPath = path.join(modelSubdir, ...fileEntry.path.split("/"));
+  const res = await fetchWithValidatedRedirects(url, fetchImpl);
+  const cl = res.headers.get("content-length");
+  if (cl !== null) {
+    const parsed = Number(cl);
+    if (Number.isFinite(parsed) && parsed > fileEntry.bytes) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new KbSemanticError(
+        "E_WEIGHT_SIZE_MISMATCH",
+        `${fileEntry.path}: Content-Length ${parsed} exceeds pinned ${fileEntry.bytes}`,
+      );
     }
   }
+  if (!res.body) {
+    throw new KbSemanticError("E_DOWNLOAD_FAILED", `${fileEntry.path}: response body missing`);
+  }
+
+  await atomicWriteFile(destPath, async (fd) => {
+    const hash = createHash("sha256");
+    let totalBytes = 0;
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > fileEntry.bytes) {
+        await res.body?.cancel?.().catch(() => {});
+        throw new KbSemanticError(
+          "E_WEIGHT_SIZE_MISMATCH",
+          `${fileEntry.path}: streamed bytes ${totalBytes} exceeded pinned ${fileEntry.bytes}`,
+        );
+      }
+      hash.update(buf);
+      fs.writeSync(fd, buf, 0, buf.length);
+    }
+    if (totalBytes !== fileEntry.bytes) {
+      throw new KbSemanticError(
+        "E_WEIGHT_SIZE_MISMATCH",
+        `${fileEntry.path}: expected ${fileEntry.bytes} bytes, got ${totalBytes}`,
+      );
+    }
+    const actualSha = hash.digest("hex");
+    if (actualSha !== fileEntry.sha256) {
+      throw new KbSemanticError(
+        "E_WEIGHT_SHA256_MISMATCH",
+        `${fileEntry.path}: sha256 mismatch (expected ${fileEntry.sha256}, got ${actualSha})`,
+      );
+    }
+  });
 }
 
-async function main() {
-  const rawTarget = process.argv[2];
-  if (!rawTarget || rawTarget.trim() === "") {
-    console.error("Usage: node bake-kb-semantic-weights.mjs <target-models-dir>");
-    process.exit(2);
-  }
-  const targetDir = stripTrailingSlashes(path.resolve(rawTarget.trim()));
-  validateModelManifest(MODEL_MANIFEST);
-  const entry = MODEL_MANIFEST[DEFAULT_MODEL_ID];
+export async function bakeModelWeights(targetDir, opts = {}) {
+  const modelId = opts.modelId ?? DEFAULT_MODEL_ID;
+  const manifest = opts.manifest ?? MODEL_MANIFEST;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const noticeSourcePath =
+    opts.noticeSourcePath ?? fileURLToPath(new URL("../lib/kb-semantic/NOTICE", import.meta.url));
+
+  const entry = manifest[modelId];
   if (!entry) {
-    throw new KbSemanticError("E_UNKNOWN_MODEL", `missing manifest entry for ${DEFAULT_MODEL_ID}`);
+    throw new KbSemanticError("E_UNKNOWN_MODEL", `model ${modelId} not in MODEL_MANIFEST`);
   }
 
-  ensureDir(targetDir);
-  const modelSubdir = path.join(targetDir, ...DEFAULT_MODEL_ID.split("/"));
-  ensureDir(modelSubdir);
+  process.umask(0o022);
+  ensureDir0755(targetDir);
+  const parts = modelId.split("/");
+  let cur = targetDir;
+  for (const seg of parts) {
+    cur = path.join(cur, seg);
+    ensureDir0755(cur);
+  }
+  const modelSubdir = cur;
 
-  for (const fileSpec of entry.files) {
-    const destPath = path.join(modelSubdir, ...fileSpec.path.split("/"));
-    await downloadAndStageFile({
-      targetDir,
-      modelId: DEFAULT_MODEL_ID,
-      revision: entry.revision,
-      fileSpec,
-      destPath,
-    });
+  for (const fileEntry of entry.files) {
+    await downloadAndStageFile(modelId, entry.revision, fileEntry, modelSubdir, fetchImpl);
   }
 
-  // Place NOTICE in <targetDir>/NOTICE (outside Xenova/all-MiniLM-L6-v2/) so
-  // verifyModelDirIntegrity() sees only the 5 manifest files inside the model subdir.
-  writeNoticeFile(targetDir);
+  const noticeBytes = fs.readFileSync(noticeSourcePath);
+  await atomicWriteFile(path.join(targetDir, "NOTICE"), async (fd) => {
+    fs.writeSync(fd, noticeBytes, 0, noticeBytes.length);
+  });
 
-  verifyModelDirIntegrity(targetDir, DEFAULT_MODEL_ID, { manifest: MODEL_MANIFEST });
-  const totalBytes = entry.files.reduce((sum, f) => sum + f.bytes, 0);
-  console.log(
-    JSON.stringify({
-      ok: true,
-      modelId: DEFAULT_MODEL_ID,
-      revision: entry.revision,
-      files: entry.files.length,
-      totalBytes,
-      targetDir,
-    }),
-  );
+  return verifyModelDirIntegrity(targetDir, modelId, { manifest });
 }
 
-main().catch((err) => {
-  console.error(`bake-kb-semantic-weights FAILED: ${err?.code || "ERR"} ${err?.message || err}`);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const targetDir = process.argv[2] || "/usr/local/share/soleur/models";
+  bakeModelWeights(targetDir)
+    .then((verified) => {
+      console.log(
+        JSON.stringify({
+          status: "baked",
+          modelId: verified.modelId,
+          targetDir,
+          files: verified.filesVerified,
+          totalBytes: verified.totalBytes,
+        }),
+      );
+    })
+    .catch((err) => {
+      console.error(
+        JSON.stringify({
+          status: "error",
+          code: err?.code || "E_BAKE_FAILED",
+          message: String(err?.message || err),
+        }),
+      );
+      process.exit(1);
+    });
+}

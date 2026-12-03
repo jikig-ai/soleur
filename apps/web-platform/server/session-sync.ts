@@ -537,6 +537,14 @@ export async function syncPull(
   const budget = opts.budget ?? pullBudget(SYNC_PULL_BUDGET_MS, MERGE_START_MIN_MS);
   const none: SyncPullResult = { heldFiles: null, onRecovered: null, pullReason: null, checkedAt: null };
   if (!(await hasRemote(workspacePath))) {
+    // Art. 17 incremental erasure (#13311): even non-connected ("Start Fresh") workspaces
+    // must prune deleted KB rows whenever index.sqlite exists (<1ms lstat no-op if absent).
+    try {
+      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+      await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+    } catch (err) {
+      log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
+    }
     return none; // Empty workspace, no remote
   }
 
@@ -598,8 +606,8 @@ async function pullLocked(
       try {
         const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
         await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
-      } catch {
-        // never fail session pull on best-effort prune
+      } catch (err) {
+        log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
       }
     }
 
@@ -659,8 +667,8 @@ async function pullLocked(
         try {
           const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
           await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
-        } catch {
-          // never fail session pull on best-effort prune
+        } catch (err) {
+          log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort pull KB semantic prune failed");
         }
         // #12714 (D29(1), D39(a)(b), W1): after the merge and the adoption (up_to_date too), on this run's remote tip and
         // the HEAD those steps left, through the ONE write path (server/kb-sync-held-refresh.ts) with this pull's injected
@@ -789,6 +797,14 @@ export async function syncPush(
 ): Promise<void> {
   const budget: PushBudget = opts.budget ?? pullBudget(SYNC_PUSH_BUDGET_MS, 0);
   if (!(await hasRemote(workspacePath))) {
+    // Art. 17 incremental erasure (#13311): prune deleted KB rows on non-connected
+    // ("Start Fresh") workspaces after agent sessions (<1ms lstat no-op if absent).
+    try {
+      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+      await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+    } catch (err) {
+      log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort push KB semantic prune failed");
+    }
     return; // Empty workspace, no remote
   }
 
@@ -835,8 +851,8 @@ async function pushLocked(
     try {
       const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
       await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
-    } catch {
-      // never fail session push on best-effort prune
+    } catch (err) {
+      log.warn({ op: "kb-semantic-prune", errName: err instanceof Error ? err.name : typeof err }, "Best-effort push KB semantic prune failed");
     }
 
     if (!(await hasLocalCommits(workspacePath))) {

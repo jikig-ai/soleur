@@ -40,13 +40,26 @@ async function getHandler(request: Request, user: VerifiedUser) {
 
   try {
     // Stage 3 (#13311, ADR-337): dark-launched hybrid search evaluated with
-    // the ACTIVE workspace's organizationId (CTO T2-r). When OFF, never import
-    // kb-semantic-service or touch .soleur/.
-    const baseIdentity = await resolveIdentity(await createClient());
-    const semanticEnabled = await isKbSemanticSearchEnabled({
-      ...baseIdentity,
-      orgId: access.organizationId ?? baseIdentity.orgId,
-    });
+    // the ACTIVE workspace's organizationId (CTO T2-r). Fail closed to lexical
+    // searchKb() if identity or Flagsmith lookup throws; when OFF, never
+    // import kb-semantic-service or touch .soleur/.
+    let semanticEnabled = false;
+    const flagsmithConfigured = Boolean(process.env.FLAGSMITH_SERVER_KEY?.trim());
+    const envEnabled =
+      process.env.FLAG_KB_SEMANTIC_SEARCH === "1" ||
+      process.env.FLAG_KB_SEMANTIC_SEARCH === "true";
+    if (flagsmithConfigured || envEnabled) {
+      try {
+        const baseIdentity = await resolveIdentity(await createClient());
+        semanticEnabled = await isKbSemanticSearchEnabled({
+          ...baseIdentity,
+          // Never fall back to baseIdentity.orgId when active workspace is solo (organizationId === null).
+          orgId: access.organizationId ?? null,
+        });
+      } catch {
+        semanticEnabled = false;
+      }
+    }
     if (semanticEnabled) {
       const { searchKbHybrid } = await import("@/server/kb-semantic-service");
       const result = await searchKbHybrid(

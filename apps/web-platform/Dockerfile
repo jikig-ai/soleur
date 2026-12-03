@@ -227,12 +227,11 @@ RUN npx playwright@1.61.0-alpha-1778188671000 install --with-deps chromium
 # Stage 3 KB semantic weights (#13311, ADR-337): fetch SHA256-verified
 # Xenova/all-MiniLM-L6-v2 (~22.59 MiB, Apache-2.0) at image-build time and bake
 # read-only under /usr/local/share/soleur/models/ (inside agent-outer-wrap's
-# /usr ro-bind). Kept ABOVE ARG BUILD_VERSION/BUILD_SHA per CACHE-ORDERING
-# INVARIANT so the model layer stays cached across releases. Two COPY lines
-# preserve relative ../lib/kb-semantic/ imports; /tmp/kb-bake is deleted in the
-# same RUN layer so bake-kb-semantic-weights.mjs never ships into the runner.
-COPY --from=builder /app/scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs
-COPY --from=builder /app/lib/kb-semantic/embedder.mjs /app/lib/kb-semantic/paths.mjs /app/lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
+# /usr ro-bind). Kept ABOVE WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per
+# CACHE-ORDERING INVARIANT so the model layer stays cached across releases and
+# runner installs run in parallel with the builder stage.
+COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs
+COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
 RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
 
 WORKDIR /app

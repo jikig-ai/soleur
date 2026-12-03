@@ -560,7 +560,7 @@ at_rest:
 
 in_transit:
   - connection: "CI Docker build (reusable-release.yml) -> Hugging Face Hub (huggingface.co / *.hf.co) for public Apache-2.0 Xenova/all-MiniLM-L6-v2 weights (zero personal data, build-time only; zero runtime egress)"
-    enforced_at: "apps/web-platform/scripts/bake-kb-semantic-weights.mjs:downloadPinnedWeightFile + apps/web-platform/lib/kb-semantic/embedder.mjs:createEmbedder (allowRemoteModels=false, local_files_only=true, HF_HUB_DISABLE_TELEMETRY=1)"
+    enforced_at: "apps/web-platform/scripts/bake-kb-semantic-weights.mjs:downloadAndStageFile + apps/web-platform/lib/kb-semantic/embedder.mjs:createEmbedder (allowRemoteModels=false, local_files_only=true, HF_HUB_DISABLE_TELEMETRY=1)"
     tls: "HTTPS TLS 1.2+ (Node fetch default system CA store; redirect: manual with per-hop HTTPS host allowlist + mandatory SHA-256 verification)"
     cert_verification: "on"
     does_not_defend: "Compromise of the CI runner environment or build-time supply chain if an attacker simultaneously controlled the committed MODEL_MANIFEST SHA-256 pins in git"

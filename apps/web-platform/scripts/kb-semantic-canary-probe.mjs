@@ -4,18 +4,27 @@
 // resolution, and Node 22 built-in node:sqlite availability WITHOUT loading
 // ONNX runtime weights (<15 MiB RSS inside the 1536m canary container).
 
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_MODEL_ID,
   MODEL_MANIFEST,
   verifyModelDirIntegrity,
 } from "../lib/kb-semantic/embedder.mjs";
+import { resolveModelDir } from "../lib/kb-semantic/paths.mjs";
 
-const DEFAULT_SYSTEM_MODEL_DIR = "/usr/local/share/soleur/models";
-
-function main() {
-  const modelDir = process.argv[2] || process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR || DEFAULT_SYSTEM_MODEL_DIR;
-  const verified = verifyModelDirIntegrity(modelDir, DEFAULT_MODEL_ID, { manifest: MODEL_MANIFEST });
+/**
+ * @param {string | null} [explicitModelDir]
+ * @param {{ modelId?: string, manifest?: Record<string, unknown> }} [opts]
+ */
+export function runCanaryProbe(explicitModelDir = null, opts = {}) {
+  const modelId = opts.modelId ?? DEFAULT_MODEL_ID;
+  const manifest = opts.manifest ?? MODEL_MANIFEST;
+  const modelDir = resolveModelDir(
+    explicitModelDir ?? process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR ?? null,
+  );
+  const verified = verifyModelDirIntegrity(modelDir, modelId, { manifest });
   const resolvedTransformers = import.meta.resolve("@huggingface/transformers");
 
   const db = new DatabaseSync(":memory:");
@@ -33,27 +42,28 @@ function main() {
   }
 
   const rssMiB = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
-  console.log(
-    JSON.stringify({
-      verdict: "ok",
-      modelId: DEFAULT_MODEL_ID,
-      files: verified.filesVerified,
-      transformersResolved: Boolean(resolvedTransformers),
-      sqliteFts5: true,
-      rssMiB,
-    }),
-  );
+  return {
+    verdict: "ok",
+    modelId,
+    files: verified.filesVerified,
+    transformersResolved: Boolean(resolvedTransformers),
+    sqliteFts5: true,
+    rssMiB,
+  };
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(
-    JSON.stringify({
-      verdict: "fail",
-      code: err?.code || "E_PROBE_FAILED",
-      message: String(err?.message || err).slice(0, 200),
-    }),
-  );
-  process.exit(1);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const result = runCanaryProbe(process.argv[2] || null);
+    console.log(JSON.stringify(result));
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        verdict: "fail",
+        code: err?.code || "E_PROBE_FAILED",
+        message: String(err?.message || err).slice(0, 200),
+      }),
+    );
+    process.exit(1);
+  }
 }
