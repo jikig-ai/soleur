@@ -844,8 +844,13 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
   its exact owner-gated DELETE (`SOLEUR_BKM_CONNECTION_ORPHAN`); a failed Doppler upload is checked by digest
   (`landed=yes` names the connection live and points at `connection-resync`, never at a delete). The
   `connection-orphan-delete` stage that could have deleted the live connection after a failed local write was
-  removed (CTO ruling on the K1 amendment). Rollback if the live reader fails after a fallback run: restore the
-  previous three values with `doppler configs logs rollback`, then `connection-resync`.
+  removed (CTO ruling on the K1 amendment). Rollback if the live reader fails after a fallback run: roll back the one
+  Doppler log entry of the upload that set the three `BETTERSTACK_QUERY_*` values (the one after
+  `SOLEUR_BKM_CONNECTION_ROTATING`; `doppler configs logs rollback <log-id>` undoes only the entry it names, never "the
+  entry before this rotation"), then `connection-resync`, which copies a set that reads the control and git-data tables
+  even when it cannot read the bastion table (the previous connection does not cover it, so bastion reads stay failing
+  until the next rotation). Delete the new connection only after `--stage verify` reads through Doppler with the old
+  username (CTO ruling on W2, 2026-12-03).
 - **If this leaks, the user's workflow is exposed via:** a leaked bastion Logs token lets its holder
   write false bastion kernel rows, but only into the bastion's own source. That could make an
   unpatched bastion read `observed`, and the bastion will be the jump to git-data, where users'

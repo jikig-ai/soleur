@@ -1913,7 +1913,8 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table "
 A `CLUSTER_DOESNT_EXIST` answer (the helper's `read_class=source-not-in-connection`) means the connection cannot read
 the bastion table now, not that the source is gone. The source is 2026-12-03 and the connection Doppler holds reads it
 (§"Connection details"), so on a read today this is a vendor fault or a rotated connection: run the `verify` stage of the
-#13157 `bootstrap.sh` before creating any connection. The script is archived; find it with
+#13157 `bootstrap.sh` and follow the `next=` token it prints (its header lists them; `owner` comes before any connection
+stage) before creating any connection. The script is archived; find it with
 `git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh'`.
 
 ### Identity rules (which row counts for which host)

@@ -41,6 +41,23 @@
 # Exit codes and stdout markers: the library header ("EXIT CODES" and "STDOUT
 # MARKERS" in plugins/soleur/scripts/lib/operator-script.sh) is the single
 # source. Do not restate the table here.
+#
+# NEXT TOKENS. A SOLEUR_BKM_* line that ends a stage with a next step carries `next=<token>`; the stage's closing
+# line then says "Follow the SOLEUR_BKM line above that carries next=" instead of "run the stage again". The tokens,
+# and what an agent does with each:
+#   next=mint                     plan the mint stage (it resumes a source that has no Doppler key), then the owner's go.
+#   next=fill-pins                copy the SOLEUR_BKM_PINS line into the repository pins (a PR).
+#   next=verify                   run --stage verify (a read) and follow the next= token it prints.
+#   next=verify-later             a read failed for a transient reason (transport, or `doppler run` exiting 1): run
+#                                 --stage verify again later. Never re-run a write stage for it.
+#   next=verify-again-after-<N>s  the read delay right after a mint: run --stage verify again after N seconds; if it
+#                                 still fails then, its line says next=owner (then=owner).
+#   next=connection-resync        plan the connection-resync stage, then the owner's go. The connection the line names
+#                                 is live: never delete it.
+#   next=owner                    stop and take the line to the owner; run no write stage. reason=vendor: the source or
+#                                 the vendor is at fault, not what a connection covers.
+#   next=owner-delete             the line names an unused connection and prints its DELETE: the owner decides, with
+#                                 its own typed go; never run it unasked.
 set -euo pipefail
 
 # --- PROLOGUE (must stay ABOVE the `source` line) ----------------------------
@@ -68,6 +85,10 @@ fi
 # TLS-inspecting proxy needs them (the credential linter requires only the
 # xtrace refusal above — measured).
 unset SSLKEYLOGFILE
+# The reader runs under `doppler run --no-exit-on-missing-only-secrets`, which passes the parent environment through
+# and overrides only the keys Doppler holds: an inherited query credential would stand in for one Doppler lacks, and a
+# read would be credited to a credential Doppler does not hold.
+unset BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
 
 # No pathname expansion anywhere below: stage code loops over vendor-supplied names
 # (`for s in $SLUGS`), and a name such as `*` must stay a name, never a file glob.
@@ -84,8 +105,8 @@ set -f
 # SOLEUR-STAGE preflight|read|Nothing changes: this lists the Better Stack sources by name and checks whether the Doppler key exists, by name only.|None needed.
 # SOLEUR-STAGE mint|write|A new Better Stack Logs source named soleur-bastion-logs-prd is created (90 days of retention, in the same region as git-data) and its ingest token is stored in Doppler prd_terraform as BASTION_BETTERSTACK_LOGS_TOKEN.|Delete the source with an owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/<source_id> (the source_id the stage printed; BETTERSTACK_API_TOKEN as the bearer on curl -K - stdin, never on argv) and the key with doppler secrets delete BASTION_BETTERSTACK_LOGS_TOKEN -p soleur -c prd_terraform --yes > /dev/null (keep the redirect: that command prints every remaining secret). Once this change is merged, every plan of the web-platform infra root needs that key (var.bastion_betterstack_logs_token has no default), so never delete the key alone: rotate it instead (a new token into the same key, then the owner-gated bastion replace), and delete the source and the key only together with reverting bastion.tf and variables.tf.
 # SOLEUR-STAGE verify|read|Nothing changes: this re-reads the source, the Doppler key by name and length, the connection ids, and whether the query connection reads the bastion, main and git-data tables.|None needed.
-# SOLEUR-STAGE connection|write|A new Better Stack SQL connection is created, a probe row is posted to the bastion source and read back, and the three BETTERSTACK_QUERY values in Doppler prd_terraform and in the repository secrets are switched to the new connection.|Restore the previous three values in Doppler with doppler configs logs -p soleur -c prd_terraform (the entry before this rotation) and doppler configs logs rollback <log-id> -p soleur -c prd_terraform, then run the connection-resync stage to copy them to the repository secrets; the previous connection is left in place and keeps working. Delete the new connection (the id this stage printed) with an owner-gated DELETE https://logs.betterstack.com/api/v1/connections/<id> once nothing reads it; the stage prints SOLEUR_BKM_CONNECTION_CREATED id=<id> the moment the connection exists and, when it stops before the rotation, SOLEUR_BKM_CONNECTION_ORPHAN with the exact command.
-# SOLEUR-STAGE connection-resync|write|The three BETTERSTACK_QUERY repository secrets are set again from the values Doppler prd_terraform holds now, and the bastion, main and git-data tables are re-read; no connection is created.|Run this stage again after putting the previous three values back in Doppler; Doppler is not changed by this stage.
+# SOLEUR-STAGE connection|write|A new Better Stack SQL connection is created, a probe row is posted to the bastion source and read back, and the three BETTERSTACK_QUERY values in Doppler prd_terraform and in the repository secrets are switched to the new connection.|Restore the previous three values in Doppler: doppler configs logs -p soleur -c prd_terraform lists the changes; find the upload entry that set the three BETTERSTACK_QUERY values (the one after SOLEUR_BKM_CONNECTION_ROTATING) and roll back that one entry with doppler configs logs rollback <log-id> -p soleur -c prd_terraform (a rollback undoes the one entry it names, nothing else), then run the connection-resync stage to copy the restored values to the repository secrets. The previous connection is left in place and keeps working, but it does not cover the bastion table, so bastion reads stay failing until the next rotation. If this stage ran because the precheck said credentials-rejected, the previous values do not authenticate at all: do not roll back to them; take it to the owner. Delete the new connection (the id this stage printed) with an owner-gated DELETE https://logs.betterstack.com/api/v1/connections/<id> only after --stage verify reads through Doppler with the old username; the stage prints SOLEUR_BKM_CONNECTION_CREATED id=<id> the moment the connection exists and, when it stops before the rotation, SOLEUR_BKM_CONNECTION_ORPHAN with the exact command.
+# SOLEUR-STAGE connection-resync|write|The three BETTERSTACK_QUERY repository secrets are set again from the values Doppler prd_terraform holds now, and the bastion, main and git-data tables are re-read; no connection is created.|Doppler is not changed by this stage. To undo it, put the previous three values back in Doppler (doppler configs logs -p soleur -c prd_terraform lists the changes; roll back the upload entry that set the three BETTERSTACK_QUERY values, the one after SOLEUR_BKM_CONNECTION_ROTATING, with doppler configs logs rollback <log-id> -p soleur -c prd_terraform), then run this stage again: it copies a set that reads the control and git-data tables even when it cannot read the bastion table (SOLEUR_BKM_RESYNC note=bastion-not-covered). Delete the new connection only after --stage verify reads through Doppler with the old username.
 
 # `--list` is a STATIC read of the table above: no library, no credentials, no
 # network, so an agent can probe it first. It sits BELOW the xtrace refusal and
@@ -296,6 +317,16 @@ CURRENT_STAGE_INDEX=0
 CURRENT_STAGE_NAME=""
 STAGE_CHANGED=""
 mark_changed() { STAGE_CHANGED="${STAGE_CHANGED:+${STAGE_CHANGED}; }$1"; }
+# bkm_next <format> [args] — print a SOLEUR_BKM line that carries a next=<token> (see NEXT TOKENS in the header) and
+# tell on_exit so: the closing line then defers to it, never "run the stage again" or "revoke it", which on the
+# connection stage would create another team-wide credential or cut the live one. EVERY line that prints next=
+# goes through here.
+BKM_NEXT_GIVEN=""
+# shellcheck disable=SC2059  # the format is always a literal at the call site
+bkm_next() { BKM_NEXT_GIVEN=1; local f="$1"; shift; printf "$f" "$@"; }
+# next_for_class <read_class> — the one mapping from a failed read to the next step: a transport fault or a failed
+# `doppler run` says nothing about the credential (run verify later); anything else goes to the owner.
+next_for_class() { case "$1" in transport|reader-exit-1) printf 'verify-later' ;; *) printf 'owner' ;; esac; }
 # The code arrives as an argument from the EXIT trap below (it is `$?` when called bare).
 on_exit() {
   local rc="${1:-$?}"
@@ -310,10 +341,18 @@ on_exit() {
   # live (SOLEUR_BOOTSTRAP_SECRET_VERIFY_FAILED). The library raises a flag and
   # this sentence defers to it.
   if [[ -n "${BKM_NEXT_GIVEN:-}" ]]; then
-    # The stage printed which connection is live and the next step (a landed= line): a generic "revoke it" here
-    # would tell an agent to delete the connection Doppler now holds.
-    printf 'Stopped during stage %s. Follow the SOLEUR_BKM line above: it names which connection is live and the next step. Revoke or delete nothing it does not name.\n' \
-      "$CURRENT_STAGE_NAME"
+    # The stage printed its own next step (a next= token; see bkm_next): a generic "revoke it" or "run the stage
+    # again" here would contradict it (delete the connection Doppler now holds, or create another team-wide one).
+    if [[ -n "$STAGE_CHANGED" ]]; then
+      printf 'Stopped during stage %s AFTER it may have changed production: %s. Follow the SOLEUR_BKM line above that carries next=: it names the next step. Revoke or delete nothing it does not name.\n' \
+        "$CURRENT_STAGE_NAME" "$STAGE_CHANGED"
+    elif [[ -n "${SOLEUR_OP_WRITE_MAY_HAVE_LANDED:-}" ]]; then
+      printf 'Stopped during stage %s. A credential may already have been written. Follow the SOLEUR_BKM line above that carries next=: it names the next step. Revoke or delete nothing it does not name.\n' \
+        "$CURRENT_STAGE_NAME"
+    else
+      printf 'Stopped during stage %s. Nothing else was changed. Follow the SOLEUR_BKM line above that carries next=: it names the next step.\n' \
+        "$CURRENT_STAGE_NAME"
+    fi
   elif [[ -n "${SOLEUR_OP_WRITE_MAY_HAVE_LANDED:-}" ]]; then
     printf 'Stopped during stage %s. A credential may already have been written — check it and revoke it if you did not mean to. Run the stage again to see where it stands: bash %s --stage %s\n' \
       "$CURRENT_STAGE_NAME" "$SCRIPT_PATH" "$CURRENT_STAGE_NAME"
@@ -529,14 +568,14 @@ lib_pin_id() {
   printf '%s' "$v"
 }
 # pins_verdict <live-source-id> — sets PV to match|unfilled|drift|unreadable (the repository pins against the vendor's
-# source: the id and both tables) and PV_LIB_ID / PV_LIB_T to what the pins hold. Not a $(...) capture: it sets globals.
-PV="" PV_LIB_ID="" PV_LIB_T=""
+# source: the id and both tables) and PV_LIB_ID / PV_LIB_T / PV_LIB_T3 to what the pins hold. Not a $(...) capture:
+# it sets globals.
+PV="" PV_LIB_ID="" PV_LIB_T="" PV_LIB_T3=""
 pins_verdict() {
-  local t3
   PV_LIB_ID="$(lib_pin_id)" || { PV=unreadable; PV_LIB_ID=""; return 0; }
   [[ "$PV_LIB_ID" != 0000000 ]] || { PV=unfilled; return 0; }
-  PV_LIB_T="$(lib_table BS_BASTION_TABLE || true)"; t3="$(lib_table BS_BASTION_TABLE_S3 || true)"
-  if [[ "$PV_LIB_ID" == "$1" && "$PV_LIB_T" == "$BKM_TABLE" && "$t3" == "$BKM_TABLE_S3" ]]; then PV=match; else PV=drift; fi
+  PV_LIB_T="$(lib_table BS_BASTION_TABLE || true)"; PV_LIB_T3="$(lib_table BS_BASTION_TABLE_S3 || true)"
+  if [[ "$PV_LIB_ID" == "$1" && "$PV_LIB_T" == "$BKM_TABLE" && "$PV_LIB_T3" == "$BKM_TABLE_S3" ]]; then PV=match; else PV=drift; fi
 }
 # env_val <KEY> — the last digits-only value of KEY in the local record ($ENV_FILE), or nothing.
 env_val() { { [[ -f "$ENV_FILE" ]] && sed -n "s/^$1=\([0-9]\{1,12\}\)\$/\1/p" "$ENV_FILE" | tail -1; } || true; }
@@ -582,29 +621,57 @@ q_new() {
 # module). Prints `SOLEUR_BKM_CONNECTION ok` or `... not-ok table=<t> read_class=<token>` (silent when
 # BT_QUIET=1); rc 1 on not-ok, and BT_TABLE / BT_CLASS then name the first table that failed and why.
 BT_TABLE=""; BT_CLASS=""; BT_QUIET=""
+# lib_pairs — the control and git-data tables as `<table>:<table_s3>` in LP_CTL / LP_GD. rc 1 when either is unreadable.
+LP_CTL=""; LP_GD=""
+lib_pairs() {
+  local ctl ctl3 gd gd3
+  if ! { ctl="$(lib_table BS_CONTROL_TABLE)" && ctl3="$(lib_table BS_CONTROL_TABLE_S3)" \
+        && gd="$(lib_table BS_GIT_DATA_TABLE)" && gd3="$(lib_table BS_GIT_DATA_TABLE_S3)"; }; then return 1; fi
+  LP_CTL="${ctl}:${ctl3}"; LP_GD="${gd}:${gd3}"
+}
+# read_pair <mode new|doppler> <table:table_s3> — one count read; on failure rc 1 with BT_TABLE / BT_CLASS set.
+read_pair() {
+  local t="${2%%:*}" t3="${2#*:}" rc=0
+  # shellcheck disable=SC2016  # $BS_TABLE is the reader's own token, substituted by the reader
+  if [[ "$1" == new ]]; then q_new "$t" "$t3" 'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' "$SCR/q.rows" || rc=$?
+  else q_doppler "$t" "$t3" 'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' "$SCR/q.rows" || rc=$?; fi
+  [[ "$rc" -ne 0 ]] || return 0
+  BT_TABLE="$t"; BT_CLASS="$(classify_failed_read "$rc" "$SCR/q.rows")"
+  return 1
+}
 both_tables() {
-  local mode="$1" pair t t3 rc ctl ctl3 gd gd3
+  local mode="$1" pair
   scratch
   BT_TABLE=""; BT_CLASS=""
-  if ! { ctl="$(lib_table BS_CONTROL_TABLE)" && ctl3="$(lib_table BS_CONTROL_TABLE_S3)" \
-        && gd="$(lib_table BS_GIT_DATA_TABLE)" && gd3="$(lib_table BS_GIT_DATA_TABLE_S3)"; }; then
+  if ! lib_pairs; then
     BT_CLASS=sources-lib-unreadable
     [[ -n "$BT_QUIET" ]] || printf 'SOLEUR_BKM_CONNECTION not-ok read_class=sources-lib-unreadable path=%s\n' "$SOURCES_LIB"
     return 1
   fi
-  for pair in "${BKM_TABLE}:${BKM_TABLE_S3}" "${ctl}:${ctl3}" "${gd}:${gd3}"; do
-    t="${pair%%:*}"; t3="${pair#*:}"
-    rc=0
-    # shellcheck disable=SC2016  # $BS_TABLE is the reader's own token, substituted by the reader
-    if [[ "$mode" == new ]]; then q_new "$t" "$t3" 'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' "$SCR/q.rows" || rc=$?
-    else q_doppler "$t" "$t3" 'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' "$SCR/q.rows" || rc=$?; fi
-    if [[ "$rc" -ne 0 ]]; then
-      BT_TABLE="$t"; BT_CLASS="$(classify_failed_read "$rc" "$SCR/q.rows")"
-      [[ -n "$BT_QUIET" ]] || printf 'SOLEUR_BKM_CONNECTION not-ok table=%s read_class=%s\n' "$t" "$BT_CLASS"
-      return 1
-    fi
+  for pair in "${BKM_TABLE}:${BKM_TABLE_S3}" "$LP_CTL" "$LP_GD"; do
+    read_pair "$mode" "$pair" && continue
+    [[ -n "$BT_QUIET" ]] || printf 'SOLEUR_BKM_CONNECTION not-ok table=%s read_class=%s\n' "$BT_TABLE" "$BT_CLASS"
+    return 1
   done
   [[ -n "$BT_QUIET" ]] || printf 'SOLEUR_BKM_CONNECTION ok\n'
+}
+# doppler_serves — can the set Doppler holds serve the repository secrets' readers? Unlike both_tables (which stops at
+# the first failing table, the bastion table first), it reads the control and git-data tables, then the bastion table,
+# through Doppler. rc 0 when control and git-data read and the bastion table reads (DS_BASTION=ok) or fails only as
+# source-not-in-connection (DS_BASTION=not-covered: the previous connection a rollback restores predates the source;
+# the CTO ruling on W2, 2026-12-03). rc 1 otherwise, BT_TABLE / BT_CLASS naming the read that failed: a rejected
+# credential, a control or git-data failure, or a bastion failure of any other class (transport is indistinguishable
+# from an outage). Silent.
+DS_BASTION=""
+doppler_serves() {
+  local pair
+  scratch
+  BT_TABLE=""; BT_CLASS=""; DS_BASTION=""
+  lib_pairs || { BT_CLASS=sources-lib-unreadable; return 1; }
+  for pair in "$LP_CTL" "$LP_GD"; do read_pair doppler "$pair" || return 1; done
+  if read_pair doppler "${BKM_TABLE}:${BKM_TABLE_S3}"; then DS_BASTION=ok; return 0; fi
+  [[ "$BT_CLASS" == source-not-in-connection ]] || return 1
+  DS_BASTION=not-covered
 }
 
 # one_source — re-proves from the VENDOR (never a local marker) that exactly one SRC_NAME exists; sets the pins.
@@ -638,7 +705,7 @@ read_preflight() {
     # sentinel go green while Terraform still lacks the variable's value.
     present) pins "$(jq -c '.[0]' <<<"$(ours)")" ;;
     partial)
-      printf 'SOLEUR_BKM_PREFLIGHT next=mint reason=source-without-key\n'
+      bkm_next 'SOLEUR_BKM_PREFLIGHT next=mint reason=source-without-key\n'
       printf 'The source exists but Doppler holds no token for it, so no pin is printed. Run the mint stage (plan, then the apply): it re-reads that source'"'"'s token from Better Stack and stores it, and creates nothing. Plan it with: bash %s --stage mint\n' "$SCRIPT_PATH" ;;
   esac
 }
@@ -659,7 +726,7 @@ apply_mint() {
   list_sources || return 1
   n="$(jq 'length' <<<"$(ours)")"
   lib_id="$(lib_pin_id)" || {
-    printf 'SOLEUR_BKM_MINT_REFUSED reason=pins-unreadable next=owner\n'
+    bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=pins-unreadable next=owner\n'
     printf 'BS_BASTION_SOURCE_ID in scripts/lib/betterstack-sources.sh is missing or not of the shape BS_BASTION_SOURCE_ID="<digits>", so it is unknown whether the repository already pins a source. Nothing was written. Fix the line (a PR) first.\n'
     SOLEUR_OP_REFUSED=1; return 1; }
   [[ "$lib_id" != 0000000 ]] || lib_id=""
@@ -669,7 +736,7 @@ apply_mint() {
       id="$(jq -r '.[0].id' <<<"$(ours)")"
       [[ "$id" =~ ^[0-9]{1,12}$ ]] || { printf 'SOLEUR_BKM_PINS shape=unexpected\n'; return 1; }
       if [[ -n "$lib_id" && "$lib_id" != "$id" ]]; then
-        printf 'SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=%s live_source_id=%s next=owner\n' "$lib_id" "$id"
+        bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=%s live_source_id=%s next=owner\n' "$lib_id" "$id"
         printf 'The repository pins name source %s, not %s, so storing this source'"'"'s token would feed the bastion a token for a source nothing reads. Nothing was written. Find out why the source changed first.\n' "$lib_id" "$id"
         SOLEUR_OP_REFUSED=1; return 1
       fi
@@ -680,7 +747,8 @@ apply_mint() {
         printf 'The source'"'"'s token could not be re-read, so nothing was written. Run the stage again once the read works.\n'
         return 1
       fi
-      store_token "$SCR/created.json"
+      # The source the repository pins (lib_id == id) is live: a token refusal must never say to delete it.
+      store_token "$SCR/created.json" "$([[ "$lib_id" != "$id" ]] || printf '%s' "$id")"
       return
     fi
     case "$n:$hk" in
@@ -688,13 +756,17 @@ apply_mint() {
            printf 'A source named %s already exists and Doppler holds its key, so nothing was created. Run: bash %s --stage verify\n' "$SRC_NAME" "$SCRIPT_PATH" ;;
       1:*) printf 'SOLEUR_BKM_MINT_REFUSED reason=doppler-unreadable\n'
            printf 'A source named %s exists and Doppler could not be read, so nothing was written. Run --stage preflight once Doppler answers.\n' "$SRC_NAME" ;;
-      *)   printf 'SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=%s\n' "$n"
-           printf '%s sources are named %s; nothing was written. Delete the extra ones in Better Stack (this stage'"'"'s rollback line names the command), then run --stage preflight.\n' "$n" "$SRC_NAME" ;;
+      *)   bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=%s keep=%s next=owner\n' "$n" "${lib_id:-none-pinned}"
+           if [[ -n "$lib_id" ]]; then
+             printf '%s sources are named %s; nothing was written. Keep source %s: the repository pins it, bastion.tf posts to it and host-state.sh reads it. The owner decides which of the others to delete (this stage'"'"'s rollback line names the command), then run --stage preflight.\n' "$n" "$SRC_NAME" "$lib_id"
+           else
+             printf '%s sources are named %s and the repository pins none of them; nothing was written. Take it to the owner, who decides which one to keep, before anything is deleted.\n' "$n" "$SRC_NAME"
+           fi ;;
     esac
     SOLEUR_OP_REFUSED=1; return 1
   fi
   if [[ -n "$lib_id" ]]; then
-    printf 'SOLEUR_BKM_MINT_REFUSED reason=pins-filled lib_source_id=%s next=owner\n' "$lib_id"
+    bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=pins-filled lib_source_id=%s next=owner\n' "$lib_id"
     printf 'No source named %s exists, but the repository pins name source %s, which bastion.tf posts to and host-state.sh reads. A new source would get a new id and a new token while those still point at the old one, so nothing was created. Find out what happened to source %s first. To mint a replacement on purpose, set BS_BASTION_SOURCE_ID to 0000000 in scripts/lib/betterstack-sources.sh (a PR), mint, then fill the new pins.\n' "$SRC_NAME" "$lib_id" "$lib_id"
     SOLEUR_OP_REFUSED=1; return 1
   fi
@@ -715,13 +787,19 @@ apply_mint() {
   soleur_op_env_upsert "$ENV_FILE" BKM_MINTED_AT "$(date -u +%s)" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_MINTED_AT\n'
   store_token "$SCR/created.json"
 }
-# store_token <response-file> — the source token from a vendor answer into Doppler, digest-verified, then the
-# pins. Called as the last command of apply_mint, so errexit stays on; every refusal still returns explicitly.
+# store_token <response-file> [<pinned-source-id>] — the source token from a vendor answer into Doppler,
+# digest-verified, then the pins. Called as the last command of apply_mint, so errexit stays on; every refusal still
+# returns explicitly. The second argument is set when the source is the one the repository pins (a resume).
 store_token() {
-  local f="$1"
+  local f="$1" pinned="${2:-}"
   if ! jq -e '.data.attributes.token | type == "string" and test("^[A-Za-z0-9]+$")' "$f" >/dev/null 2>&1; then
-    printf 'SOLEUR_BKM_TOKEN_REFUSED reason=charset\n'
-    printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored. Delete %s with the command in this stage'"'"'s rollback line, then run --stage mint again.\n' "$SRC_NAME"
+    if [[ -n "$pinned" ]]; then
+      bkm_next 'SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=%s pinned=yes next=owner\n' "$pinned"
+      printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored. Source %s is the one the repository pins (bastion.tf posts to it, host-state.sh reads it, and it holds the bastion logs): never delete it. Take it to the owner.\n' "$pinned"
+    else
+      printf 'SOLEUR_BKM_TOKEN_REFUSED reason=charset\n'
+      printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored. Delete %s with the command in this stage'"'"'s rollback line, then run --stage mint again.\n' "$SRC_NAME"
+    fi
     return 1
   fi
   mark_changed "Doppler ${CFG}/${TOKEN_KEY} may have been written"
@@ -741,7 +819,7 @@ store_token() {
 
 # verify (read): the vendor again, the key by name and length, the pins, the connections, the read.
 read_verify() {
-  local len n ids line hk=0 live_id minted age
+  local len n ids line hk=0 live_id minted age shown
   soleur_op_require_bins curl jq doppler gh
   [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
   one_source || return 1
@@ -751,26 +829,27 @@ read_verify() {
   live_id="$(jq -r '.[0].id' <<<"$(ours)")"; pins_verdict "$live_id"
   case "$PV" in
     unfilled)
-      printf 'SOLEUR_BKM_VERIFY pins=unfilled next=fill-pins\n'
+      bkm_next 'SOLEUR_BKM_VERIFY pins=unfilled next=fill-pins\n'
       printf 'The repository does not pin a bastion source yet: copy the SOLEUR_BKM_PINS line above into scripts/lib/betterstack-sources.sh, host-state.sh and bastion.tf (a PR).\n' ;;
     match) printf 'SOLEUR_BKM_VERIFY pins=match source_id=%s\n' "$live_id" ;;
     unreadable)
-      printf 'SOLEUR_BKM_VERIFY pins=unreadable next=owner\n'
+      bkm_next 'SOLEUR_BKM_VERIFY pins=unreadable next=owner\n'
       printf 'BS_BASTION_SOURCE_ID in scripts/lib/betterstack-sources.sh is missing or not of its exact shape, so nothing can be compared. Fix the line (a PR) first.\n'
       return 1 ;;
     *)
-      printf 'SOLEUR_BKM_VERIFY pins=drift lib_source_id=%s live_source_id=%s lib_table=%s live_table=%s next=owner\n' "$PV_LIB_ID" "$live_id" "${PV_LIB_T:-unreadable}" "$BKM_TABLE"
+      bkm_next 'SOLEUR_BKM_VERIFY pins=drift lib_source_id=%s live_source_id=%s lib_table=%s live_table=%s lib_table_s3=%s live_table_s3=%s next=owner\n' \
+        "$PV_LIB_ID" "$live_id" "${PV_LIB_T:-unreadable}" "$BKM_TABLE" "${PV_LIB_T3:-unreadable}" "$BKM_TABLE_S3"
       printf 'The repository pins (source and tables) differ from what Better Stack holds, so host-state.sh and the bastion read and post to a source other than this one. Find out why the source changed and fix the pins (a PR) before anything else.\n'
       return 1 ;;
   esac
   has_key "$TOKEN_KEY" || hk=$?
   case "$hk" in
     0) : ;;
-    1) printf 'SOLEUR_BKM_VERIFY doppler_key=absent next=mint\n'
+    1) bkm_next 'SOLEUR_BKM_VERIFY doppler_key=absent next=mint\n'
        printf 'The source exists without its Doppler key: the mint stage resumes it (plan first): bash %s --stage mint\n' "$SCRIPT_PATH"
        return 1 ;;
-    *) printf 'SOLEUR_BKM_VERIFY doppler_key=unreadable next=retry\n'
-       printf 'Doppler could not be read, so nothing is known about the key. Run this stage again once Doppler answers.\n'
+    *) bkm_next 'SOLEUR_BKM_VERIFY doppler_key=unreadable next=verify-later\n'
+       printf 'Doppler could not be read, so nothing is known about the key. Run this stage again later, once Doppler answers.\n'
        return 1 ;;
   esac
   len="$(set -o pipefail; plain_get "$TOKEN_KEY" | wc -c | tr -d ' ')" || len=unreadable
@@ -794,18 +873,20 @@ read_verify() {
   # Right after a mint FROM THIS MACHINE (its BKM_MINTED_AT stamp, younger than the settle window) a not-covering
   # read on the bastion table is the read delay measured 2026-12-03, not a failure. Any later, it is not a delay.
   if [[ "$BT_TABLE" != "$BKM_TABLE" || "$BT_CLASS" != source-not-in-connection ]]; then
-    printf 'SOLEUR_BKM_VERIFY state=read-failed table=%s read_class=%s next=owner\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}"
-    printf 'A read through the connection Doppler holds failed (the line above names the table and the class). transport: run this stage again later. Anything else: take it to the owner, who decides whether to plan the connection stage (its own typed go).\n'
+    bkm_next 'SOLEUR_BKM_VERIFY state=read-failed table=%s read_class=%s next=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}" "$(next_for_class "$BT_CLASS")"
+    printf 'A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner, who decides whether to plan the connection stage (its own typed go).\n'
     return 1
   fi
-  minted="$(env_val BKM_MINTED_AT)"; age=""
-  [[ -z "$minted" ]] || age=$(( $(date -u +%s) - 10#$minted ))
+  minted="$(env_val BKM_MINTED_AT)"; age=""; shown=unknown
+  [[ -z "$minted" ]] || { age=$(( $(date -u +%s) - 10#$minted )); shown="$age"; }
+  # A stamp in the future (a clock stepped back, a hand edit) proves nothing about a fresh mint: like no stamp.
+  if [[ -n "$age" && "$age" -lt 0 ]]; then age=""; shown=future; fi
   if [[ -z "$age" || "$age" -ge "$SETTLE_WAIT_S" ]]; then
-    printf 'SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=%s next=owner\n' "${age:-unknown}"
+    bkm_next 'SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=%s next=owner\n' "$shown"
     printf 'The query connection Doppler holds cannot read the bastion table, and this is not a mint from this machine in the last %s s, so it is not the read delay: a vendor fault or a rotated connection. Take it to the owner; only then plan the connection stage (its own typed go): bash %s --stage connection\n' "$SETTLE_WAIT_S" "$SCRIPT_PATH"
     return 1
   fi
-  printf 'SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again-after-%ss then=owner source_age_s=%s\n' "$((SETTLE_WAIT_S - age))" "$age"
+  bkm_next 'SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again-after-%ss then=owner source_age_s=%s\n' "$((SETTLE_WAIT_S - age))" "$age"
   printf 'The source and its key are in place, but the query connection Doppler holds cannot read the new table yet. Right after a mint this is the read delay (measured 2026-12-03): run this verify stage again in %s s, when the source is %s s old. If it still fails then, it is not the delay: verify then says next=owner.\n' "$((SETTLE_WAIT_S - age))" "$SETTLE_WAIT_S"
 }
 
@@ -816,7 +897,7 @@ read_verify() {
 # Idempotent: when the connection Doppler already holds reads every table, the apply refuses before creating.
 plan_connection() {
   [[ "$APPLY" -eq 1 ]] || printf 'Note: this plan is static. The apply refuses before any write unless exactly one %s source exists and the connection Doppler holds now cannot read every table.\n' "$SRC_NAME"
-  [[ "$APPLY" -eq 1 ]] || printf 'Note: the apply waits up to %s s (the settle wait, %s s in %s s steps, then the probe wait, %s s in %s s steps; both bounded by the clock, each can overrun by one step), plus the reads themselves, each up to 60 s. An agent runs it in the background. A run killed early has printed SOLEUR_BKM_CONNECTION_CREATED id=<id> if it created a connection. With no SOLEUR_BKM_CONNECTION_ROTATING line after it, that id is unused: delete it (owner-gated). Once ROTATING has printed, Doppler may hold it: never delete it; run --stage verify and take the ids to the owner. A refusal with reason=precheck-inconclusive creates nothing. Exit 1 with SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both outcome=satisfied is the healthy result.\n' "$((SETTLE_WAIT_S + PROBE_WAIT_S))" "$SETTLE_WAIT_S" "$SETTLE_STEP_S" "$PROBE_WAIT_S" "$PROBE_STEP_S"
+  [[ "$APPLY" -eq 1 ]] || printf 'Note: the apply waits up to %s s (the settle wait, %s s in %s s steps, then the probe wait, %s s in %s s steps; both bounded by the clock, each can overrun by one step), plus the reads themselves, each up to 60 s. An agent runs it in the background. A run killed early has printed SOLEUR_BKM_CONNECTION_CREATED id=<id> if it created a connection. Once the run has ended (its SOLEUR_BOOTSTRAP_STAGE_FAILED or SOLEUR_BOOTSTRAP_STAGE_OK line printed, or its process gone) with no SOLEUR_BKM_CONNECTION_ROTATING line after CREATED, that id is unused: delete it (owner-gated). While the run is still going, it may yet rotate to that id: delete nothing. Once ROTATING has printed, Doppler may hold it: never delete it; run --stage verify and take the ids to the owner. A refusal with reason=precheck-inconclusive creates nothing. Exit 1 with SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both outcome=satisfied is the healthy result.\n' "$((SETTLE_WAIT_S + PROBE_WAIT_S))" "$SETTLE_WAIT_S" "$SETTLE_STEP_S" "$PROBE_WAIT_S" "$PROBE_STEP_S"
   soleur_op_plan_op create-sql-connection "team ${TEAM_ID} (clickhouse; the previous connection is left in place)"
   soleur_op_plan_op post-probe-row "${SRC_NAME} (SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion)"
   soleur_op_plan_op doppler-secrets-upload "${PROJ}/${CFG}/BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD (one call, stdin)"
@@ -826,15 +907,35 @@ repo_secret_ops() { local k; for k in $QKEYS; do soleur_op_plan_op gh-secret-set
 # orphan <conn-id> — a created connection that will not be rotated to: say so and print its owner-gated DELETE.
 # Nothing records it: the id is in this run's output only (the K1 amendment as ruled by the CTO agent on
 # 2026-12-03 removed the orphan record and its delete stage, which could delete the live connection).
+# With no id (a create with no usable answer, or an id of the wrong shape) it never guesses: it lists the
+# connections again and compares with the list taken before the create ($SCR/conn-ids.pre). A DELETE is printed
+# only for a concrete id: the one new id, if exactly one appeared. ORPHAN_CREATED=none when the lists prove nothing
+# was created.
+ORPHAN_CREATED=""
 orphan() {
+  local new nn
   if [[ -n "$1" ]]; then
-    printf 'SOLEUR_BKM_CONNECTION_ORPHAN id=%s next=owner-delete\n' "$1"
+    bkm_next 'SOLEUR_BKM_CONNECTION_ORPHAN id=%s next=owner-delete\n' "$1"
     printf 'Nothing was rotated. Connection %s was created and is unused, and its password is discarded with this run; it can still read every team table, so delete it (owner-gated, its own typed go): %s\n' \
       "$1" "$(del_cmd "${CONNECTIONS_URL}/$1")"
-  else
-    printf 'SOLEUR_BKM_CONNECTION_ORPHAN id=unknown\n'
-    printf 'Nothing was rotated. A connection may have been created; list them with GET %s (--stage verify prints the ids) and delete the one this run made.\n' "$CONNECTIONS_URL"
+    return 0
   fi
+  if [[ -f "$SCR/conn-ids.pre" ]] && list_connections; then
+    new="$(LC_ALL=C sort -u "$SCR/conn-ids" | LC_ALL=C comm -13 <(LC_ALL=C sort -u "$SCR/conn-ids.pre") - | paste -sd, -)"
+    rm -f "$SCR/conn-ids"
+    nn="$(tr ',' '\n' <<<"$new" | grep -c . || true)"
+    if [[ "$nn" -eq 1 ]]; then orphan "$new"; return 0; fi
+    if [[ "$nn" -eq 0 ]]; then
+      ORPHAN_CREATED=none
+      bkm_next 'SOLEUR_BKM_CONNECTION_ORPHAN id=none created=none next=owner\n'
+      printf 'Nothing was rotated, and no connection was created: the connection list is the same as before the create. Delete nothing. Take the create failure above to the owner before running the connection stage again.\n'
+      return 0
+    fi
+  else
+    new=unreadable
+  fi
+  bkm_next 'SOLEUR_BKM_CONNECTION_ORPHAN id=unknown new_ids=%s next=owner\n' "$new"
+  printf 'Nothing was rotated. Whether this run created a connection cannot be told apart from the list (new_ids names what appeared since the list taken before the create, or unreadable). Delete nothing; take it to the owner.\n'
 }
 # landed_triage <marker> — after an upload that failed or did not verify: is the new connection the live one?
 # yes: Doppler holds all three new values (record it; finish with connection-resync). no: Doppler holds a username
@@ -848,17 +949,19 @@ landed_triage() {
     elif [[ "$d" == "$(printf '%s' "${!v}" | soleur_approval_sha256)" ]]; then same=$((same + 1))
     else differ=$((differ + 1)); [[ "${k%%:*}" == HOST ]] || cred_differ=$((cred_differ + 1)); fi
   done
-  BKM_NEXT_GIVEN=1
   if [[ "$same" -eq 3 ]]; then
-    printf '%s landed=yes connection=%s next=connection-resync\n' "$1" "${conn_id:-unknown}"
+    bkm_next '%s landed=yes connection=%s next=connection-resync\n' "$1" "${conn_id:-unknown}"
     [[ -z "$conn_id" ]] || soleur_op_env_upsert "$ENV_FILE" BKM_CONNECTION_ID "$conn_id" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_CONNECTION_ID\n'
+    # Doppler holds the new set as of now: verify then compares the repository secrets against this rotation, not an
+    # older one (an old stamp would read a lagging repo sync as done).
+    soleur_op_env_upsert "$ENV_FILE" BKM_ROTATED_AT "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_ROTATED_AT\n'
     printf 'Doppler holds the new values, so connection %s is the live one now: never delete it. Finish the repository secrets with: bash %s --stage connection-resync (plan first)\n' "${conn_id:-unknown}" "$SCRIPT_PATH"
   elif [[ "$cred_differ" -eq 2 && "$unread" -eq 0 ]]; then
-    printf '%s landed=no next=owner-delete\n' "$1"
+    bkm_next '%s landed=no next=owner-delete\n' "$1"
     orphan "$conn_id"
   else
-    printf '%s landed=unknown connection=%s same=%s differ=%s unreadable=%s next=owner\n' "$1" "${conn_id:-unknown}" "$same" "$differ" "$unread"
-    printf 'Doppler holds neither the new set nor the old one in full, or could not be read, so it is unknown whether connection %s is the live one. Never delete it. Without printing a value, doppler configs logs -p %s -c %s shows whether an upload landed after SOLEUR_BKM_CONNECTION_CREATED. Take it to the owner, then run --stage verify.\n' "${conn_id:-unknown}" "$PROJ" "$CFG"
+    bkm_next '%s landed=unknown connection=%s same=%s differ=%s unreadable=%s next=owner\n' "$1" "${conn_id:-unknown}" "$same" "$differ" "$unread"
+    printf 'Doppler holds neither the new set nor the old one in full, or could not be read, so it is unknown whether connection %s is the live one. Never delete it. Without printing a value, doppler configs logs -p %s -c %s shows whether an upload of the three BETTERSTACK_QUERY values landed after the at= time of SOLEUR_BKM_CONNECTION_ROTATING above. Take it to the owner, then run --stage verify.\n' "${conn_id:-unknown}" "$PROJ" "$CFG"
   fi
 }
 # conn_creds <conn-json-file> — the new connection's three values into this process's unexported CN_* variables
@@ -871,14 +974,14 @@ conn_creds() {
   rm -f "$1"
 }
 apply_connection() {
-  local code nonce waited seen=0 rc k v nx conn_id="" cls="" start deadline ok=0 settled settle_blind=0
+  local code nonce waited seen=0 rc k v conn_id="" cls="" start deadline ok=0 settled settle_blind=0 pre
   soleur_op_require_bins curl jq doppler gh od
   [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
   one_source || { printf 'The bastion source must exist first: run --stage mint, then --stage verify.\n'; SOLEUR_OP_REFUSED=1; return 1; }
   # The probe proves the vendor's table; drifted pins would leave host-state.sh reading another one.
   pins_verdict "$(jq -r '.[0].id' <<<"$(ours)")"
   case "$PV" in drift|unreadable)
-    printf 'SOLEUR_BKM_CONNECTION_REFUSED reason=pins-%s next=owner\n' "$PV"
+    bkm_next 'SOLEUR_BKM_CONNECTION_REFUSED reason=pins-%s next=owner\n' "$PV"
     printf 'The repository pins do not name the source Better Stack holds (run --stage verify for the detail), so nothing was created. Fix the pins (a PR) first.\n'
     SOLEUR_OP_REFUSED=1; return 1 ;;
   esac
@@ -919,17 +1022,25 @@ apply_connection() {
   case "$BT_CLASS" in
     source-not-in-connection|credentials-rejected) : ;;
     *)
-      case "$BT_CLASS" in transport|reader-exit-1) nx=verify-later ;; *) nx=owner ;; esac
-      printf 'SOLEUR_BKM_CONNECTION_REFUSED reason=precheck-inconclusive table=%s read_class=%s next=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}" "$nx"
+      bkm_next 'SOLEUR_BKM_CONNECTION_REFUSED reason=precheck-inconclusive table=%s read_class=%s next=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}" "$(next_for_class "$BT_CLASS")"
       printf 'The read through the connection Doppler holds failed for a reason that says nothing about what that connection can read, so no connection was created. next=verify-later: run --stage verify again later. next=owner: a re-read will not clear it; take it to the owner.\n'
       SOLEUR_OP_REFUSED=1; return 1 ;;
   esac
+  # The connection ids before the create: a create with no usable answer is then told apart from one that landed by
+  # listing again (orphan ""), never by guessing which connection "this run made".
+  if list_connections; then mv "$SCR/conn-ids" "$SCR/conn-ids.pre"; pre="$(paste -sd, "$SCR/conn-ids.pre")"
+  else rm -f "$SCR/conn-ids" "$SCR/conn-ids.pre"; pre="unreadable why=${LC_WHY:-unknown}"; fi
+  printf 'SOLEUR_BKM_CONNECTIONS_BEFORE ids=%s\n' "${pre:-none}"
   printf '{"client_type":"clickhouse","team_ids":[%s]}' "$TEAM_ID" > "$SCR/conn-req.json"
   mark_changed "a new Better Stack SQL connection may have been created (unused until the rotation)"
   code="$(api POST "$CONNECTIONS_URL" "$SCR/conn.json" "$SCR/conn-req.json")"
   if [[ ! "$code" =~ ^20[01]$ ]]; then
     printf 'SOLEUR_BKM_CONNECTION_CREATE_FAILED http=%s body=%s\n' "$code" "$(body_note "$SCR/conn.json")"
-    case "$code" in 4[0-9][0-9]|token-unreadable|destination-refused) printf 'Nothing was created and nothing was rotated.\n' ;; *) orphan "" ;; esac
+    case "$code" in
+      # A refusal or nothing sent: no connection exists, so the closing line must not say one may have been created.
+      4[0-9][0-9]|token-unreadable|destination-refused) STAGE_CHANGED=""; printf 'Nothing was created and nothing was rotated.\n' ;;
+      *) orphan ""; [[ "$ORPHAN_CREATED" != none ]] || STAGE_CHANGED="" ;;
+    esac
     return 1
   fi
   conn_id="$(jq -r '.data.id // empty | tostring' "$SCR/conn.json" 2>/dev/null || true)"
@@ -969,7 +1080,7 @@ apply_connection() {
     if [[ -n "$cls" ]]; then printf 'SOLEUR_BKM_PROBE read=failed read_class=%s waited_s=%s\n' "$cls" "$waited"
     else printf 'SOLEUR_BKM_PROBE seen=no waited_s=%s\n' "$waited"; fi
     if [[ "$settle_blind" -eq 1 && "$cls" == source-not-in-connection ]]; then
-      printf 'SOLEUR_BKM_PROBE diagnosis=both-connections-blind next=vendor\n'
+      bkm_next 'SOLEUR_BKM_PROBE diagnosis=both-connections-blind next=owner reason=vendor\n'
       printf 'The connection Doppler holds and the one this run created both failed to read the bastion table for the whole wait, so the fault is the source or the vendor, not what a connection covers. Do not run the connection stage again (each run adds another team-wide read credential); take it to the owner.\n'
     fi
     orphan "$conn_id"; return 1
@@ -980,7 +1091,8 @@ apply_connection() {
   # environment, never argv. Doppler's stdout lists every secret, so it goes to /dev/null; the confirmation is a
   # digest comparison per key.
   mark_changed "Doppler ${CFG} BETTERSTACK_QUERY_* may have been switched to the new connection ${conn_id:-unknown}"
-  printf 'SOLEUR_BKM_CONNECTION_ROTATING id=%s\n' "${conn_id:-unknown}"
+  # Printed BEFORE the upload call: a run killed during the upload must never look like one that stopped before it.
+  printf 'SOLEUR_BKM_CONNECTION_ROTATING id=%s at=%s\n' "${conn_id:-unknown}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   ( set -o pipefail; QH="$CN_HOST" QU="$CN_USER" QP="$CN_PASS" \
       jq -nc '{BETTERSTACK_QUERY_HOST: env.QH, BETTERSTACK_QUERY_USERNAME: env.QU, BETTERSTACK_QUERY_PASSWORD: env.QP}' \
       | doppler secrets upload /dev/stdin -p "$PROJ" -c "$CFG" --silent >/dev/null 2>&1 ) || {
@@ -996,7 +1108,7 @@ apply_connection() {
   # must not stop the repository-secret sync below, which CI and the dead-man feeder read.
   [[ -z "$conn_id" ]] || soleur_op_env_upsert "$ENV_FILE" BKM_CONNECTION_ID "$conn_id" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_CONNECTION_ID\n'
   soleur_op_env_upsert "$ENV_FILE" BKM_ROTATED_AT "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_ROTATED_AT\n'
-  sync_repo_secrets
+  sync_repo_secrets "${conn_id:-unknown}" all
 }
 # connection-resync (write): finishes a half-done rotation. The repo secrets from Doppler, then the re-read.
 plan_connection_resync() { repo_secret_ops; }
@@ -1004,39 +1116,56 @@ apply_connection_resync() {
   soleur_op_require_bins curl doppler gh jq
   [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
   one_source || { printf 'The bastion source must exist first: run --stage mint, then --stage verify.\n'; SOLEUR_OP_REFUSED=1; return 1; }
-  # Never copy a set that does not read: the repository secrets may still hold a working one.
-  BT_QUIET=1
-  if ! both_tables doppler; then
-    BT_QUIET=""
-    printf 'SOLEUR_BKM_RESYNC_REFUSED reason=doppler-not-reading table=%s read_class=%s next=owner\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}"
-    printf 'The values Doppler holds do not read every table, so the repository secrets were NOT touched. Take it to the owner.\n'
+  # Never copy a set that cannot serve the repository secrets' readers (the control and git-data tables): the
+  # repository secrets may still hold a working one. A set that reads those two but not the bastion table is the
+  # state a rollback to the previous connection restores, and is copied (the CTO ruling on W2, 2026-12-03).
+  if ! doppler_serves; then
+    bkm_next 'SOLEUR_BKM_RESYNC_REFUSED reason=doppler-not-reading table=%s read_class=%s next=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}" "$(next_for_class "$BT_CLASS")"
+    printf 'The values Doppler holds cannot serve the repository secrets'"'"' readers (the line names the read that failed), so the repository secrets were NOT touched. next=verify-later: a transport fault or a failed doppler run; run --stage verify later, then plan this stage again. next=owner: take it to the owner.\n'
     SOLEUR_OP_REFUSED=1; return 1
   fi
-  BT_QUIET=""
-  sync_repo_secrets
+  if [[ "$DS_BASTION" == not-covered ]]; then
+    printf 'SOLEUR_BKM_RESYNC note=bastion-not-covered table=%s\n' "$BKM_TABLE"
+    printf 'The values Doppler holds read the control and git-data tables but not the bastion table (what a rollback to the previous connection restores): they are copied, and bastion reads stay failing until the next rotation.\n'
+  fi
+  sync_repo_secrets "" serves
 }
 
-# the repo secrets, each from Doppler, then every table re-read through Doppler. Each value is read ONCE into
-# a local, refused when empty or when it differs from a second Doppler read, and only then piped to gh: a
-# failed read never reaches `gh secret set` (which would blank the secret).
+# sync_repo_secrets <live-connection-id|""> <all|serves> — the repo secrets, each from Doppler, then the tables
+# re-read through Doppler (all: every table, as after a rotation; serves: what doppler_serves accepts, as in
+# connection-resync). Each value is read ONCE into a local, refused when empty or when it differs from a second
+# Doppler read, and only then piped to gh: a failed read never reaches `gh secret set` (which would blank the secret).
+# `local +x`: an inherited export of the same name must not carry the value into the children's environment.
 sync_repo_secrets() {
-  local k v
+  local live="${1:-}" mode="${2:-all}"
+  local +x k v
   mark_changed "repo secrets BETTERSTACK_QUERY_* may have been updated"
   for k in $QKEYS; do
     v="$(plain_get "$k")" || v=""
     if [[ -z "$v" || "$(printf '%s' "$v" | soleur_approval_sha256)" != "$(key_digest "$k" || true)" ]]; then
       v=""
-      printf 'SOLEUR_BKM_DOPPLER_READ_FAILED key=%s\n' "$k"
+      bkm_next 'SOLEUR_BKM_DOPPLER_READ_FAILED key=%s next=connection-resync\n' "$k"
       printf 'Doppler did not return a stable value for %s, so the repository secret was NOT touched. Until the three repository secrets match Doppler, CI reads of Better Stack fail and the dead-man heartbeat feeder stops beating. Finish it with: bash %s --stage connection-resync (plan first)\n' "$k" "$SCRIPT_PATH"
       return 1
     fi
     ( printf '%s' "$v" | gh secret set "$k" -R "$REPO_SLUG" >/dev/null 2>&1 ) || {
-      v=""; SOLEUR_OP_WRITE_MAY_HAVE_LANDED=1; printf 'SOLEUR_BKM_REPO_SECRET_FAILED name=%s\n' "$k"
+      v=""; SOLEUR_OP_WRITE_MAY_HAVE_LANDED=1; bkm_next 'SOLEUR_BKM_REPO_SECRET_FAILED name=%s next=connection-resync\n' "$k"
       printf 'The repository secrets may now be a mixed set: until they match Doppler, CI reads of Better Stack fail and the dead-man heartbeat feeder stops beating. Finish it with: bash %s --stage connection-resync (plan first)\n' "$SCRIPT_PATH"; return 1; }
     v=""
   done
   printf 'SOLEUR_BKM_REPO_SECRETS_SYNCED names=3\n'
-  both_tables doppler
+  if [[ "$mode" == serves ]]; then
+    if doppler_serves; then
+      if [[ "$DS_BASTION" == ok ]]; then printf 'SOLEUR_BKM_CONNECTION ok\n'
+      else printf 'SOLEUR_BKM_CONNECTION ok tables=control,git-data note=bastion-not-covered\n'; fi
+      return 0
+    fi
+    printf 'SOLEUR_BKM_CONNECTION not-ok table=%s read_class=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}"
+  elif both_tables doppler; then return 0; fi
+  # Doppler and the repository secrets hold the same set now: the connection behind it is the live one.
+  bkm_next 'SOLEUR_BKM_CONNECTION_POSTREAD not-ok live=%s next=verify\n' "${live:-doppler-held}"
+  printf 'The re-read through Doppler failed after the repository secrets were set (the line above names the table and the class). The connection Doppler and the repository secrets hold (%s) is the live one: never delete it, and never run the connection stage again for this (each run adds another team-wide read credential). Run --stage verify and follow its next= token.\n' "${live:-the one Doppler holds}"
+  return 1
 }
 
 # --- the dispatcher: one stage per invocation --------------------------------
