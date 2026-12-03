@@ -177,6 +177,16 @@ const causeWords = (() => {
   return [...set].sort();
 })();
 
+/** R6-13: the status probe's verdict words, every `RECONCILER_<WORD>` the script prints (comment lines stripped, so a
+ *  header that names a retired verdict does not count). */
+const verdictWords = (() => {
+  const code = statusProbe
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l))
+    .join("\n");
+  return [...new Set([...code.matchAll(/\bRECONCILER_[A-Z_]+\b/g)].map((m) => m[0]))].sort();
+})();
+
 const undocumented = (doc: string, words: readonly string[]): string[] => words.filter((w) => !doc.includes(`\`${w}\``));
 
 describe("the reconciler runbook documents every closed word the erasure path emits (R5-11)", () => {
@@ -192,6 +202,13 @@ describe("the reconciler runbook documents every closed word the erasure path em
     }
     expect(reasonWords.length).toBeGreaterThanOrEqual(25);
     expect(causeWords.length).toBeGreaterThanOrEqual(11);
+    expect(verdictWords).toEqual(
+      ["RECONCILER_DEGRADED", "RECONCILER_OK", "RECONCILER_PAUSED", "RECONCILER_ROOT_UNVERIFIED", "RECONCILER_STALE"].sort(),
+    );
+  });
+
+  it("every status probe verdict word appears backticked (R6-13)", () => {
+    expect(undocumented(runbook, verdictWords)).toEqual([]);
   });
 
   it("every Sentry kind appears backticked", () => {
@@ -210,5 +227,7 @@ describe("the reconciler runbook documents every closed word the erasure path em
     const word = "retained_late_member";
     expect(undocumented(runbook.split(`\`${word}\``).join(""), reasonWords)).toEqual([word]);
     expect(undocumented(runbook.split(`\`${word}\``).join(word), reasonWords)).toEqual([word]);
+    const verdict = "RECONCILER_DEGRADED";
+    expect(undocumented(runbook.split(`\`${verdict}\``).join(verdict), verdictWords)).toEqual([verdict]);
   });
 });

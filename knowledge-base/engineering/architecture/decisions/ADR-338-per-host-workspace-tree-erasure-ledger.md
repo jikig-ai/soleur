@@ -308,19 +308,27 @@ These take precedence over items 1 to 28 where they differ.
     covers every pending invitation of the workspace, so on the kept-workspace path it would cancel
     co-owners' invitations; item 24's premise that they are all the deleted owner's was false.
     - account-delete calls `revoke_invitations_and_read_members` only when the first read (step 1.2)
-      found no other member. With no other member there is no co-owner, so each pending invitation
-      is the deleting user's or one whose inviter was already anonymised.
+      found no other member. The call revokes every pending invitation of the workspace, and that is
+      correct because the workspace is being erased, not because every invitation is the deleting
+      user's. "No other member" is measured at step 1.2, so a co-owner who joins during the drain
+      loses the invitations they sent in that window, and a former co-owner's still-pending
+      invitations are revoked too (no migration revokes a removed member's invitations).
     - The kept-workspace path makes no step-3.0 call. Its request is already retained at step 1.3
       and nothing on it is reaped, so `phase=pre-reap` and the 24 h `request-stale-owner` warning
       concern solo-path deletions only.
-    - The invitations the deleting user sent to the kept workspace stay pending, with the invitee
-      email nulled by anonymisation: the pre-existing 090 bypass, #13453, whose fix closes it on
-      every path.
+    - The invitations the deleting user sent to the kept workspace stay pending, anonymised
+      (invitee email and invitee user nulled). The accept-invite route refuses such an invitation
+      (round 6), and it is the only caller of `accept_workspace_invitation`, which migration 090
+      grants to `service_role` only, so no one can accept one through the app. The function's own
+      NULL-email gap remains, and its fix (defence in depth) is #13453.
     - The co-member erasure follow-up (#13418) must require `workspace_tree_erasure_user_rows_gone`
       before it erases a retained workspace, and must also cover a retained request whose workspace
       has no member left.
-30. **Frozen text that overclaims.** Migrations 196 and 197 are applied on the shared dev project, so
-    their forward files are frozen, comments included (R5-0); a correction ships as a new migration.
+30. **Frozen text that overclaims.** Migrations 195, 196 and 197 are applied on the shared dev
+    project, so their forward files are frozen, comments included (R5-0, R6-12); a correction ships
+    as a new migration. Each migration test pins its forward file's git blob id through the
+    `blobId` test helper (`test/helpers/git-blob-id.ts`): 195 at `16f99aaa`, 196 at `a643a659`,
+    197 at `86d0e9b5`. The down and verify files are not frozen.
     - The 196 header is historical. It describes 196's own bodies of `list_open`, `open_ages`,
       `owner_gone` and finalize; 197 replaced every one of them (the inline user-row anti-joins
       became the item 27 helper, and the done-row roster guard became the hosts-table guard of item
@@ -331,21 +339,30 @@ These take precedence over items 1 to 28 where they differ.
       accepted later can add a member to a workspace being erased". It overclaims: an invitation
       created after the call, or an owner's direct add, can still add one, and finalize's retain mark
       (item 21 b) catches it. The call also runs on the solo path only (item 29).
-31. **R5-4: retiring a host does not erase its disk.** A web-N host (N >= 2) keeps `/workspaces` on
-    `hcloud_volume.workspaces["web-N"]` (`apps/web-platform/infra/server.tf`), which carries
-    `prevent_destroy`. Destroying the server leaves the volume and every tree on it. Item 4's rule
-    (a host leaves the roster only after a destruction record for its disk) therefore needs the
-    volume, not the server. Before the roster drops a host, one of these holds:
-    - every open owner-gone request has that host's done row (the `open_ages` `missing_host_keys`
-      no longer name it);
-    - the server and its volume were destroyed together in the retirement PR, and the volume is
-      confirmed gone.
+    - account-delete's step-3.0 comment and the ledger JSDoc give item 29's reason (the workspace is
+      being erased), not "every invitation is the deleting user's" (R6-10).
+31. **R5-4, R6-2: retiring a host does not erase its disk.** A web-N host (N >= 2) keeps
+    `/workspaces` on `hcloud_volume.workspaces["web-N"]` (`apps/web-platform/infra/server.tf`),
+    which carries `prevent_destroy`. Destroying the server leaves the volume and every tree on it.
+    Item 4's rule (a host leaves the roster only after a destruction record for its disk is filed)
+    therefore needs the volume, not the server, and it is the only gate for the roster drop:
+    - the server and its volume are destroyed together in the retirement change (which lifts
+      `prevent_destroy`);
+    - the volume is confirmed gone: Terraform state holds no `hcloud_volume.workspaces["web-N"]` and
+      the Hetzner project no `soleur-web-platform-data-web-N` volume;
+    - the destruction record is filed in the shape of
+      `knowledge-base/legal/audits/workspaces-plaintext-destruction-record.md`.
 
-    A detached volume, or one removed from Terraform state, is not destroyed. The runbook's
-    "Retiring a web host" section has the reads and names the apply path: `var.web_hosts`,
-    `apply-web-platform-infra.yml` and its `[ack-destroy]` steer (do not ack a scoped retirement,
-    because the merge apply's target scope reaches the server but not the volume), and Condition A
-    of `lb-weight-gate.sh` (every roster key must be a committed `var.web_hosts` key).
+    A detached volume, or one removed from Terraform state, is not destroyed. That every open
+    owner-gone request has the host's done row is no longer a gate (round 5 had made it one): the
+    volume still holds every other user's copy, so that read only goes into the record, taken
+    before the destroy. `apply-web-platform-infra.yml` has no retire target, and its per-merge apply's target
+    scope reaches the server but not the volume, so its `[ack-destroy]` steer is not acked: the
+    destroy is the operator-local full-scope plan and apply in `apps/web-platform/infra` under the
+    Doppler `prd_terraform` config. Until the record is filed the key stays on the roster, requests
+    stay open and escalate, and Condition A of `lb-weight-gate.sh` (every roster key must be a
+    committed `var.web_hosts` key) keeps every pooling flip shut with `A_roster_key_not_web_host`.
+    The runbook's "Retiring a web host" section has the reads, the expected destroys and the exit.
 
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
@@ -363,9 +380,9 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   reads the ages, so the 20-day and 28-day escalations fire and their reason words keep the probe off
   OK (R3-2, R3-3).
 - Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
-  The ledger part (destroy first, then proof that the host confirmed every open owner-gone request or
-  that its volume is gone, then the roster change, then up to 24 h of `roster_mismatch`) is the
-  runbook's "Retiring a web host" section (item 31).
+  The ledger part (a read of what the volume still owes, the server and volume destroyed together,
+  the volume confirmed gone, the record filed, then the roster change, then up to 24 h of
+  `roster_mismatch`) is the runbook's "Retiring a web host" section (item 31).
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
   until the reap is authorized.
 - The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
