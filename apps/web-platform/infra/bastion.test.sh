@@ -13,10 +13,15 @@
 #           each of its six reads begins `timeout 10 ` (FAULT-B, #12941, CTO Q29; without this a
 #           reverted site is green here and in the rehearsal's static arm, and only a ~5-min boot
 #           catches it).
+#   HEARTBEAT (#13113, Guard 5 of its plan) bastion-heartbeat.sh beats only on a stamp at most 2700 s old,
+#           sends /fail otherwise, names every other outcome with one exit code, and never puts the URL
+#           in argv or output; driven through a fake curl that accepts exactly the two modelled argvs
+#           and through the real curl against a local TLS server. The egress script writes the stamp
+#           only after a successful load. The render installs the URL base64 in a 0600 file.
 #   SETTLE  (Guard 3) the ADR-326 apt and kernel-settle blocks are cloud-init.yml's bytes.
 #   HOSTKEY (Guard 4) the only host key the render carries is the fixture Terraform key.
 #   BUDGET  (Guard 5) the render is non-empty and at most 32,768 bytes (Hetzner's user_data cap).
-#   SHAPE   zero-rule firewall, a unique in-subnet private IP, the cx23 literal and x86 precondition,
+#   SHAPE   zero-rule firewall, a unique in-subnet private IP, the cpx12 literal and x86 precondition,
 #           and no other workflow's push trigger waking on a tracked bastion file (git ls-files).
 #
 # INSTRUMENT. bastion-cloud-init.yml is a templatefile() source, so every EGRESS/HOSTKEY/BUDGET row
@@ -35,6 +40,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$DIR/../../.." && pwd)"
 TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
+BEAT_SH="$DIR/bastion-heartbeat.sh"
 TF="$DIR/bastion.tf"
 WEB_TPL="$DIR/cloud-init.yml"
 LINT="$DIR/lib/bastion-lint.py"
@@ -54,7 +60,7 @@ passes=0
 fails=0
 
 harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
-for f in "$TPL" "$EGRESS_SH" "$TF" "$WEB_TPL" "$LINT"; do [[ -s "$f" ]] || harness "missing $f"; done
+for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$TF" "$WEB_TPL" "$LINT"; do [[ -s "$f" ]] || harness "missing $f"; done
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 python3 -c 'import yaml' 2>/dev/null || harness "PyYAML is required"
 WORK="$(mktemp -d "${TMPDIR}/bastion.XXXXXXXX")" || harness "mktemp failed"
@@ -108,7 +114,7 @@ shape_row "a firewall rule block (AC5)" 'resource "hcloud_firewall" "bastion" {
 shape_row "the private IP collides with git-data (10.0.1.20)" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.1.20"'
 shape_row "the private IP collides with a web host default" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.1.11"'
 shape_row "the private IP is outside the subnet" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.2.70"'
-shape_row "the server type is a variable" 'server_type = "cx23"' 'server_type = var.git_data_server_type'
+shape_row "the server type is a variable" 'server_type = "cpx12"' 'server_type = var.git_data_server_type'
 shape_row "the x86 precondition is removed" 'data.hcloud_server_type.bastion.architecture == "x86"' 'true'
 shape_row "firewall_ids set inline" '  ssh_keys = [hcloud_ssh_key.default.id]' '  ssh_keys     = [hcloud_ssh_key.default.id]
   firewall_ids = [hcloud_firewall.bastion.id]'
@@ -199,11 +205,12 @@ mkdir -p "$WORK/tf" "$WORK/k"
 ssh-keygen -q -t ed25519 -N '' -C 'fixture' -f "$WORK/k/key" || harness "ssh-keygen failed"
 ssh-keygen -q -t ed25519 -N '' -C 'other' -f "$WORK/k/other" || harness "ssh-keygen failed"
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
+BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
 # render <template> <egress-script> <out> [private-key] [public-key]
 render() {
   local priv="${4:-$WORK/k/key}" pub="${5:-$WORK/k/key.pub}"
-  printf 'templatefile("%s", { host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")) })\n' \
-    "$1" "$DSN" "$priv" "$pub" "$2" | terraform -chdir="$WORK/tf" console > "$3" 2> "$3.err" \
+  printf 'templatefile("%s", { host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")) })\n' \
+    "$1" "$DSN" "$priv" "$pub" "$2" "$BEAT_URL" "$BEAT_SH" | terraform -chdir="$WORK/tf" console > "$3" 2> "$3.err" \
     || harness "terraform render failed: $(head -c 400 "$3.err")"
 }
 render "$TPL" "$EGRESS_SH" "$WORK/real.raw"
@@ -245,6 +252,8 @@ egress_row "6: an accept-all row with a valid-looking citation" RED tpl "$NTP_RO
 egress_row "8: the refresh timer removed while hostname rows remain" RED tpl '  - path: /etc/systemd/system/bastion-egress.timer' '  - path: /etc/systemd/system/bastion-egress.timer.off' "refresh timer is not installed"
 egress_row "9: a resolver hostname without a citation" RED sh 'security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/ubuntu.sources' 'security.ubuntu.com' "without a soleur-egress citation"
 egress_row "9: a resolver hostname citing an uninstalled consumer" RED sh 'security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/ubuntu.sources' 'security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/extra.sources' "does not install"
+egress_row "9: the heartbeat row without a citation" RED sh 'uptime.betterstack.com  soleur-egress: bastion-heartbeat.service' 'uptime.betterstack.com' "without a soleur-egress citation"
+egress_row "9: the heartbeat unit removed while its row remains" RED tpl '  - path: /etc/systemd/system/bastion-heartbeat.service' '  - path: /etc/systemd/system/bastion-heartbeat.service.off' "does not install"
 egress_row "10: the input chain policy is accept" RED tpl 'add chain inet soleur_bastion input { type filter hook input priority 0; policy drop; }' 'add chain inet soleur_bastion input { type filter hook input priority 0; policy accept; }' "policy is not drop"
 egress_row "10: the input chain is absent" RED tpl '      add chain inet soleur_bastion input { type filter hook input priority 0; policy drop; }
 ' '' "declared 0 times"
@@ -261,6 +270,8 @@ egress_row "15: tcp/22 to any destination with a valid citation" RED tpl "$NTP_R
 egress_row "15: a root-only row with no destination (root reaches git-data:22)" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output meta skuid 0 tcp dport 22 accept comment "soleur-egress: cloud-init"')" "names no destination"
 egress_row "15: the NTP row without its user pin" RED tpl "$NTP_ROW" 'add rule inet soleur_bastion output udp dport 123 accept comment "soleur-egress: systemd-timesyncd"' "names no destination"
 egress_row "16: a full port range" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 tcp dport 1-65535 accept comment "soleur-egress: cloud-init"')" "a port range"
+egress_row "16: a port set" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 tcp dport { 22, 443 } accept comment "soleur-egress: cloud-init"')" "a port set"
+egress_row "16: a port set with no space" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 tcp dport{ 22, 443 } accept comment "soleur-egress: cloud-init"')" "a port set"
 egress_row "16: a transport-header match" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 th sport 0-65535 accept comment "soleur-egress: cloud-init"')" "transport-header"
 egress_row "16: a negated port" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 udp dport != 0 accept comment "soleur-egress: cloud-init"')" "a negation"
 egress_row "16: an IPv6 match" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output meta nfproto ipv6 tcp dport 443 accept comment "soleur-egress: cloud-init"')" "an IPv6 match"
@@ -291,7 +302,7 @@ egress_row "23g: the only apt_install line is commented out" RED tpl '    n=0; u
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#EG_RED[@]}" -eq 39 && "$h1" == "0 39" ]]; then pass "egress H1: all 39 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
+if [[ "${#EG_RED[@]}" -eq 43 && "$h1" == "0 43" ]]; then pass "egress H1: all 43 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
 # Zero-item floors: a check that examined nothing must fail, never pass vacuously.
 python3 - "$WORK/real.yml" "$WORK/zero.yml" <<'PY' || harness "could not build the zero-rule render"
 import base64, re, sys, yaml
@@ -314,7 +325,7 @@ f = {w["path"]: w for w in doc["write_files"]}
 base = f["/etc/soleur/bastion-nftables.conf"]["content"]
 sh = base64.b64decode(f["/usr/local/sbin/bastion-egress.sh"]["content"]).decode()
 rows = [l.replace('\\"', '"') for l in sh.splitlines() if re.match(r"^add (set|element|rule) ", l)]
-rows = [r.replace("${ips}", "192.0.2.10, 192.0.2.11") for r in rows]
+rows = [r.replace("${ips}", "192.0.2.10, 192.0.2.11").replace("${beat_ips}", "192.0.2.12") for r in rows]
 # nft resolves `meta skuid <name>` against THIS host's passwd at parse time; a user the bastion has
 # (Ubuntu's _apt) may be absent here (a non-Debian dev box), so only absent names become root.
 import pwd
@@ -361,29 +372,75 @@ case "$2" in
   archive.ubuntu.com) echo "192.0.2.1 STREAM archive.ubuntu.com" ;;
   security.ubuntu.com) echo "192.0.2.2 STREAM security.ubuntu.com" ;;
   o1.ingest.de.sentry.io) echo "192.0.2.3 STREAM o1.ingest.de.sentry.io" ;;
+  o2.ingest.us.sentry.io) echo "192.0.2.9 STREAM o2.ingest.us.sentry.io" ;;
+  uptime.betterstack.com) for a in 192.0.2.4 192.0.2.5; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;  # getent's real shape
   *) exit 2 ;;
 esac
 STUB
+# The stamp's state when nft runs, so a stamp written before the load is visible in the log.
 cat > "$WORK/egbin/nft" <<'STUB'
 #!/bin/sh
-{ echo "ARGV $*"; cat; echo; } >> "$EG_NFT_LOG"
+{ echo "ARGV $* STAMP=$(cat "$BASTION_EGRESS_STAMP" 2>/dev/null)"; cat; echo; } >> "$EG_NFT_LOG"
+[ "$1 $EG_FAIL_LOAD" != "-f 1" ] || exit 1
 STUB
 chmod +x "$WORK/egbin/getent" "$WORK/egbin/nft"
 printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\n' > "$WORK/eg.env"
 cp "$WORK/base.nft" "$WORK/eg-base.nft"
+printf 'SENTRY_INGEST_HOST=o2.ingest.us.sentry.io\n' > "$WORK/eg2.env"
+EG_STAMP="$WORK/egress.ok"
+EG_FAIL_LOAD=""
+EG_ENV="$WORK/eg.env"
+EG_PATH=""
 run_egress() { # <script> <fail-host> [private-answer-host] -> sets EG_RC and EG_LOG
   : > "$WORK/nft.log"
   EG_RC=0
-  env -i PATH="$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
-    BASTION_EGRESS_ENV="$WORK/eg.env" BASTION_EGRESS_BASELINE="$WORK/eg-base.nft" \
-    bash "$1" > "$WORK/eg.out" 2>&1 || EG_RC=$?
+  # The script's stamp path is a constant (no env seam on a write); the run uses a copy pointed at $EG_STAMP.
+  sed "s|^STAMP=/run/bastion-egress.ok\$|STAMP=$EG_STAMP|" "$1" > "$WORK/eg-run.sh"
+  grep -qxF "STAMP=$EG_STAMP" "$WORK/eg-run.sh" || { EG_RC=99; EG_LOG="the stamp path did not land"; return; }
+  env -i PATH="${EG_PATH:+$EG_PATH:}$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
+    EG_FAIL_LOAD="$EG_FAIL_LOAD" BASTION_EGRESS_STAMP="$EG_STAMP" BASTION_EGRESS_ENV="$EG_ENV" BASTION_EGRESS_BASELINE="$WORK/eg-base.nft" \
+    bash "$WORK/eg-run.sh" > "$WORK/eg.out" 2>&1 || EG_RC=$?
   EG_LOG="$(cat "$WORK/nft.log")"
 }
-run_egress "$EGRESS_SH" none
+# The whole batch, exactly: the baseline, two sets, two element lines, two rules, nothing else. Checked, then
+# loaded, once each. So an extra rule, element, port or user is red here whatever its spelling.
+eg_want() { # <allow addresses>
+  local b="include \"$WORK/eg-base.nft\"
+add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
+add element inet soleur_bastion soleur_egress_allow { $1 }
+add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }
+add element inet soleur_bastion soleur_egress_beat { 192.0.2.4, 192.0.2.5 }
+add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
+add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\""
+  printf 'ARGV -c -f - STAMP=\n%s\n\nARGV -f - STAMP=\n%s' "$b" "$b"
+}
+EG_ALLOWED="192.0.2.1, 192.0.2.2, 192.0.2.3"
+rm -f "$EG_STAMP"; run_egress "$EGRESS_SH" none
 cases=$((cases + 1))
-if [[ "$EG_RC" -eq 0 && "$EG_LOG" == *"ARGV -c -f -"* && "$EG_LOG" == *"ARGV -f -"* && "$EG_LOG" == *"192.0.2.1, 192.0.2.2, 192.0.2.3"* ]]; then
-  pass "egress 13: all lookups succeed -> one checked batch with every address"
+if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED")" ]]; then
+  pass "egress 13: all lookups succeed -> exactly one checked and loaded batch, the heartbeat address in the root-only set"
 else fail "egress 13: the happy run (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+rm -f "$EG_STAMP"; EG_ENV="$WORK/eg2.env"; run_egress "$EGRESS_SH" none; EG_ENV="$WORK/eg.env"
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "192.0.2.1, 192.0.2.2, 192.0.2.9")" ]]; then
+  pass "egress 13: the Sentry address follows the env file, not a literal in the script"
+else fail "egress 13: the second ingest host (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+eg13_mut() { # <label> <from> <to>: the mutant still loads, and its batch is not the expected one
+  rm -f "$WORK/eg-b.sh" "$EG_STAMP"; cases=$((cases + 1))
+  mutate "$EGRESS_SH" "$WORK/eg-b.sh" "$2" "$3" > "$WORK/m.out"
+  [[ -s "$WORK/eg-b.sh" ]] || { fail "egress 13 mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; }
+  run_egress "$WORK/eg-b.sh" none
+  if [[ "$EG_RC" -eq 0 && -n "$EG_LOG" && "$EG_LOG" != "$(eg_want "$EG_ALLOWED")" ]]; then pass "egress 13 mutant: $1 is caught"
+  else fail "egress 13 mutant: $1 is NOT caught (rc=$EG_RC)" "$EG_LOG"; fi
+}
+eg13_mut "a port set on the batch rule" '@soleur_egress_allow tcp dport 443 ' '@soleur_egress_allow tcp dport { 22, 443 } '
+eg13_mut "an extra user on the batch rule" 'meta skuid { root, _apt }' 'meta skuid { root, _apt, systemd-network }'
+eg13_mut "_apt admitted to the heartbeat set" '@soleur_egress_beat tcp dport 443 meta skuid root ' '@soleur_egress_beat tcp dport 443 meta skuid { root, _apt } '
+eg13_mut "only the first answer of a host" "| sort -u || true" "| sort -u | sed -n 1p || true"
+eg13_mut "only the last heartbeat answer" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' 'beat_ips="$ip"'
+eg13_mut "answers loaded once per socket type" "| sort -u || true" "|| true"
+eg13_mut "a second heartbeat answer also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ [[ -z "$beat_ips" ]] || ips="$ips, $ip"; beat_ips="${beat_ips:+$beat_ips, }$ip"; }'
+eg13_mut "the heartbeat address also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ beat_ips="${beat_ips:+$beat_ips, }$ip"; ips="${ips:+$ips, }$ip"; }'
 egress13() { # <label> <script> -> RED when nft ran after a failed lookup
   run_egress "$2" security.ubuntu.com
   [[ "$EG_RC" -ne 0 && -z "$EG_LOG" ]]
@@ -407,6 +464,546 @@ cases=$((cases + 1))
 if [[ ! -s "$WORK/eg-priv.sh" ]]; then fail "egress 21: mutation did not land" "$(cat "$WORK/m.out")"
 elif [[ "$EG_RC" -eq 0 && "$EG_LOG" == *"10.0.1.20"* ]]; then pass "egress 21: a script without the 10/8 refusal is caught (10.0.1.20 reached the set)"
 else fail "egress 21: the mutant did not load 10.0.1.20 (rc=$EG_RC), so the row proves nothing" "$EG_LOG"; fi
+
+# Row 24: the stamp (#13113). Written after a successful load, in /proc/uptime seconds; a failed lookup
+# or load leaves it as it was; a stamp that cannot be written never fails the refresh.
+stamp_case() { # <label> <condition already evaluated: 0|1> [detail]
+  cases=$((cases + 1))
+  if [[ "$2" -eq 0 ]]; then pass "egress 24: $1"; else fail "egress 24: $1" "${3:-}"; fi
+}
+up_s() { local u; read -r u _ < /proc/uptime; printf '%s' "${u%%.*}"; }
+stamp_fresh() { # <before> <after>: the stamp is one integer line inside the window
+  local v; v="$(cat "$EG_STAMP" 2>/dev/null)"
+  [[ "$v" =~ ^[0-9]+$ && "$v" -ge "$1" && "$v" -le "$2" ]]
+}
+rm -f "$EG_STAMP"; b="$(up_s)"; run_egress "$EGRESS_SH" none; a="$(up_s)"
+stamp_fresh "$b" "$a" && [[ "$EG_RC" -eq 0 ]]; stamp_case "a successful load writes the uptime seconds" $? "rc=$EG_RC stamp=$(cat "$EG_STAMP" 2>/dev/null)"
+[[ "$EG_LOG" == *"ARGV -f - STAMP="$'\n'* ]]; stamp_case "the stamp did not exist while nft -f ran" $? "$EG_LOG"
+rm -f "$EG_STAMP"; run_egress "$EGRESS_SH" uptime.betterstack.com
+[[ "$EG_RC" -ne 0 && ! -e "$EG_STAMP" && -z "$EG_LOG" && "$(cat "$WORK/eg.out")" == *"lookup failed for uptime.betterstack.com"* ]]
+stamp_case "a failed heartbeat-host lookup writes no stamp and never runs nft (the row is mandatory)" $? "rc=$EG_RC"
+printf '7\n' > "$EG_STAMP"; EG_FAIL_LOAD=1; run_egress "$EGRESS_SH" none; EG_FAIL_LOAD=""
+[[ "$EG_RC" -ne 0 && "$(cat "$EG_STAMP")" == 7 && "$EG_LOG" == *"ARGV -f -"* ]]
+stamp_case "a failed nft -f leaves the old stamp" $? "rc=$EG_RC stamp=$(cat "$EG_STAMP")"
+EG_STAMP="$WORK/no-such-dir/egress.ok"; run_egress "$EGRESS_SH" none
+[[ "$EG_RC" -eq 0 && "$(cat "$WORK/eg.out")" == *"was not written"* && "$(cat "$WORK/eg.out")" == *"OK: baseline"* ]]
+stamp_case "an unwritable stamp is logged and the refresh still succeeds" $? "rc=$EG_RC $(cat "$WORK/eg.out")"
+mutate "$EGRESS_SH" "$WORK/eg-stamp1.sh" "write_stamp || log \"the egress stamp \${STAMP} was not written; the heartbeat keeps the previous stamp, if any\"" 'write_stamp' > "$WORK/m.out"
+[[ -s "$WORK/eg-stamp1.sh" ]] && run_egress "$WORK/eg-stamp1.sh" none && [[ "$EG_RC" -ne 0 ]]
+stamp_case "mutant: without its failure guard the stamp write kills the refresh" $? "$(cat "$WORK/m.out") rc=$EG_RC"
+EG_STAMP="$WORK/egress.ok"; printf '7\n' > "$EG_STAMP"
+mutate "$EGRESS_SH" "$WORK/eg-stamp2a.sh" "printf '%s' \"\$BATCH\" | nft -f - || die \"nft -f failed\"
+" '' > "$WORK/m.out"
+mutate "$WORK/eg-stamp2a.sh" "$WORK/eg-stamp2.sh" 'log "OK: baseline' "printf '%s' \"\$BATCH\" | nft -f - || die \"nft -f failed\"
+log \"OK: baseline" >> "$WORK/m.out"
+EG_FAIL_LOAD=1
+[[ -s "$WORK/eg-stamp2.sh" ]] && run_egress "$WORK/eg-stamp2.sh" none && [[ "$EG_RC" -ne 0 && "$(cat "$EG_STAMP")" != 7 ]]
+stamp_case "mutant: a stamp written before nft -f survives a failed load (the failed-load row sees it)" $? "$(cat "$WORK/m.out") rc=$EG_RC stamp=$(cat "$EG_STAMP")"
+EG_FAIL_LOAD=""
+mutate "$EGRESS_SH" "$WORK/eg-stamp3.sh" 'uptime.betterstack.com  soleur-egress: bastion-heartbeat.service
+' '' > "$WORK/m.out"
+rm -f "$EG_STAMP"; [[ -s "$WORK/eg-stamp3.sh" ]] && run_egress "$WORK/eg-stamp3.sh" none && [[ "$EG_RC" -ne 0 && -z "$EG_LOG" ]]
+stamp_case "mutant: without its ALLOW row the refresh dies before nft (row 13 sees it)" $? "$(cat "$WORK/m.out") rc=$EG_RC"
+# The stamp is published by a rename only: with mv refused, the old one stays and the refresh succeeds.
+mkdir -p "$WORK/egmv"; printf '#!/bin/sh\nexit 1\n' > "$WORK/egmv/mv"; chmod +x "$WORK/egmv/mv"
+printf '7\n' > "$EG_STAMP"; EG_PATH="$WORK/egmv"; run_egress "$EGRESS_SH" none
+[[ "$EG_RC" -eq 0 && "$(cat "$EG_STAMP")" == 7 && "$(cat "$WORK/eg.out")" == *"was not written"* && -z "$(compgen -G "$EG_STAMP.*")" ]]
+stamp_case "a refused rename leaves the old stamp and no temporary file (the final path is only ever a rename target)" $? "rc=$EG_RC stamp=$(cat "$EG_STAMP")"
+# The needles are source text, not commands: held in quoted heredocs so fixture-scan.py does not read them as a redirect or mv.
+STAMP_RENAME_NEEDLE=$(cat <<'NEEDLE'
+> "${STAMP}.$$" && mv -f "${STAMP}.$$" "$STAMP"; then
+NEEDLE
+)
+STAMP_INPLACE_NEEDLE=$(cat <<'NEEDLE'
+> "$STAMP"; then
+NEEDLE
+)
+mutate "$EGRESS_SH" "$WORK/eg-stamp4.sh" "$STAMP_RENAME_NEEDLE" "$STAMP_INPLACE_NEEDLE" > "$WORK/m.out"
+printf '7\n' > "$EG_STAMP"; [[ -s "$WORK/eg-stamp4.sh" ]] && run_egress "$WORK/eg-stamp4.sh" none && [[ "$EG_RC" -eq 0 && "$(cat "$EG_STAMP")" != 7 ]]
+stamp_case "mutant: a stamp written in place is caught by that row" $? "$(cat "$WORK/m.out") rc=$EG_RC"
+mutate "$EGRESS_SH" "$WORK/eg-stamp5.sh" '  rm -f "${STAMP}.$$"
+' '' > "$WORK/m.out"
+[[ -s "$WORK/eg-stamp5.sh" ]] && run_egress "$WORK/eg-stamp5.sh" none && [[ -n "$(compgen -G "$EG_STAMP.*")" ]]
+stamp_case "mutant: a kept temporary file is caught by that row" $? "$(cat "$WORK/m.out") rc=$EG_RC"
+rm -f "$EG_STAMP".*
+EG_PATH=""
+d_w="$(sed -n 's/^STAMP=//p' "$EGRESS_SH")"
+d_r="$(sed -n 's/^STAMP="\${BASTION_EGRESS_STAMP:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+[[ "$d_w" == /run/bastion-egress.ok && "$d_w" == "$d_r" ]]; stamp_case "the writer's and the reader's default stamp paths are equal" $? "w=$d_w r=$d_r"
+
+# ── HEARTBEAT: bastion-heartbeat.sh (#13113) ────────────────────────────────────────────────
+echo "HEARTBEAT"
+# The fake accepts exactly the two argvs the script may send and exits 64 on anything else, so a dropped
+# option or a swapped target is a refusal, never a silent pass. The URL must arrive on stdin only.
+mkdir -p "$WORK/hb" "$WORK/hbbin"
+cat > "$WORK/hbbin/curl" <<'STUB'
+#!/bin/bash
+refuse() { printf 'REFUSED %s: %s\n' "$1" "$*" >> "$HB_REFUSED"; exit 64; }
+cfg="$(cat)"
+head=(--disable --noproxy '*' --proto =https --tlsv1.2 -g -sS --connect-timeout 5 -m 10)
+tail=(-o /dev/null -w '%{http_code}' --config -)
+kind=beat; body=()
+if [[ "$#" -eq $(( ${#head[@]} + ${#tail[@]} + 2 )) ]]; then
+  kind=fail; body=(-d "${@:$(( ${#head[@]} + 2 )):1}")
+  [[ "${body[1]}" =~ ^reason=egress_refresh_stale\ age_s=([0-9]+|unknown)$ ]] || refuse "body" "$@"
+fi
+want=("${head[@]}" "${body[@]}" "${tail[@]}")
+[[ "$#" -eq "${#want[@]}" ]] || refuse "argc" "$@"
+i=0; for a in "$@"; do [[ "$a" == "${want[$i]}" ]] || refuse "argv $i" "$@"; i=$((i + 1)); done
+target="$HB_URL"; [[ "$kind" == beat ]] || target="$HB_URL/fail"
+[[ "$cfg" == "url = \"$target\"" ]] || refuse "target" "$kind"
+printf '%s %s\n' "$kind" "${body[1]:-}" >> "$HB_LOG"
+printf '%s' "${HB_CODE:-200}"
+exit "${HB_CURL_RC:-0}"
+STUB
+chmod +x "$WORK/hbbin/curl"
+HB_FAKE="$WORK/hbbin/curl"
+printf 'HEARTBEAT_URL=%s\n' "$BEAT_URL" > "$WORK/hb/env"
+printf 'HEARTBEAT_URL=%s?x=1\n' "$BEAT_URL" > "$WORK/hb/q.env"
+: > "$WORK/hb/refused"
+# beat <script> <env-file> <stamp|-> <uptime> [code] [curl-rc] -> HB_RC, HB_OUT, HB_SENT. Runs under env -i.
+beat() {
+  local stamp="$WORK/hb/stamp"
+  rm -f "$stamp"
+  case "$3" in -) ;; ZERO) : > "$stamp" ;; *) printf '%s\n' "$3" > "$stamp" ;; esac
+  printf '%s 99.00\n' "$4" > "$WORK/hb/uptime"
+  : > "$WORK/hb/log"
+  HB_RC=0
+  env -i PATH="${HB_PATH_EXTRA:+$HB_PATH_EXTRA:}$WORK/hbbin:/usr/bin:/bin" HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/log" HB_REFUSED="$WORK/hb/refused" \
+    HB_CODE="${5:-200}" HB_CURL_RC="${6:-0}" BASTION_HEARTBEAT_ENV="$2" BASTION_EGRESS_STAMP="$stamp" \
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
+  HB_OUT="$(cat "$WORK/hb/out")"; HB_SENT="$(cat "$WORK/hb/log")"
+}
+# hb_ok <want-rc> <want-sent>: the last beat matches, nothing was refused and the URL is in no output.
+hb_ok() { [[ "$HB_RC" -eq "$1" && "$HB_SENT" == "$2" && ! -s "$WORK/hb/refused" && "$HB_OUT" != *Fixture_Token* ]]; }
+hb_row() { # <label> <want-rc> <want-sent> <env|-> <stamp|-> <uptime> [code] [curl-rc]
+  local env="$4"; [[ "$env" != "-" ]] || env="$WORK/hb/env"
+  beat "$BEAT_SH" "$env" "$5" "$6" "${7:-200}" "${8:-0}"
+  cases=$((cases + 1))
+  if hb_ok "$2" "$3"; then pass "heartbeat: $1"
+  else fail "heartbeat: $1 (want rc=$2 sent='$3', got rc=$HB_RC sent='$HB_SENT')" "$HB_OUT $(cat "$WORK/hb/refused")"; fi
+  : > "$WORK/hb/refused"
+}
+STALE='fail reason=egress_refresh_stale age_s='
+hb_row "a stamp equal to now beats" 0 "beat " - 5000 5000.42
+hb_row "a stamp 2700 s old beats" 0 "beat " - 1000 3700.01
+hb_row "a stamp 2701 s old sends /fail with its age" 0 "${STALE}2701" - 1000 3701.01
+hb_row "no stamp at uptime 2700 sends nothing and exits 106" 106 "" - - 2700.99
+hb_row "no stamp at uptime 2701 sends /fail unknown" 0 "${STALE}unknown" - - 2701.00
+hb_row "a malformed stamp sends /fail unknown at once" 0 "${STALE}unknown" - "12x" 100.00
+hb_row "an empty stamp sends /fail unknown at once" 0 "${STALE}unknown" - "" 100.00
+hb_row "a zero-byte stamp sends /fail unknown at once" 0 "${STALE}unknown" - ZERO 100.00
+hb_row "a zero-padded stamp is malformed" 0 "${STALE}unknown" - "0100" 200.00
+hb_row "a stamp from the future sends /fail unknown at once" 0 "${STALE}unknown" - 101 100.00
+hb_row "an unreadable uptime never beats" 0 "${STALE}unknown" - 5 "not-a-number"
+hb_row "an unreadable uptime with no stamp never goes silent" 0 "${STALE}unknown" - - "not-a-number"
+# A refresh that publishes between the two reads (the shim rewrites the stamp when the uptime is read).
+mkdir -p "$WORK/hbrace"
+printf '#!/bin/sh\nprintf "1001\\n" > "$BASTION_EGRESS_STAMP"\nexec /usr/bin/head "$@"\n' > "$WORK/hbrace/head"; chmod +x "$WORK/hbrace/head"
+HB_PATH_EXTRA="$WORK/hbrace"
+hb_row "a refresh landing between the two reads is no false /fail" 0 "beat " - 100 1000.99
+cases=$((cases + 1))
+if [[ "$(cat "$WORK/hb/stamp")" == 1001 ]]; then pass "heartbeat: the interleave shim fired during that row"
+else fail "heartbeat: the interleave shim never fired, so the row above proved nothing" "stamp=$(cat "$WORK/hb/stamp")"; fi
+HB_PATH_EXTRA=""
+hb_row "a 3xx answer exits 103" 103 "beat " - 10 20.00 302
+hb_row "a 4xx answer exits 104" 104 "beat " - 10 20.00 404
+hb_row "a 5xx answer exits 105" 105 "beat " - 10 20.00 503
+hb_row "an answer outside 2xx-5xx with curl rc 0 exits 107" 107 "beat " - 10 20.00 600
+hb_row "a failed request exits with curl's rc" 28 "beat " - 10 20.00 000 28
+hb_row "a 2xx with a failed curl is a failed beat" 18 "beat " - 10 20.00 200 18
+hb_row "a refused /fail is a failure too" 104 "${STALE}2701" - 1000 3701.00 404
+hb_row "an unreadable env file exits 101 and sends nothing" 101 "" "$WORK/hb/absent" 10 20.00
+hb_n=0
+for bad in "${BEAT_URL}?x=1" "${BEAT_URL}#x" "${BEAT_URL}/" "${BEAT_URL}\"" \
+  "https://u@uptime.betterstack.com/api/v1/heartbeat/T" "https://uptime.betterstack.com.evil.test/api/v1/heartbeat/T" \
+  "https://uptime.betterstack.com/api/v1/heartbeat/" "http://uptime.betterstack.com/api/v1/heartbeat/T" "" "x${BEAT_URL}" \
+  "${BEAT_URL}"$'\n'"HEARTBEAT_URL=${BEAT_URL}" "${BEAT_URL}"$'\n'"HEARTBEAT_URL="; do
+  hb_n=$((hb_n + 1)); printf 'HEARTBEAT_URL=%s\n' "$bad" > "$WORK/hb/bad.env"
+  hb_row "bad URL $hb_n is refused with 102 and no request" 102 "" "$WORK/hb/bad.env" 10 20.00
+done
+printf '#HEARTBEAT_URL=%s\n' "$BEAT_URL" > "$WORK/hb/commented.env"
+hb_row "a commented HEARTBEAT_URL line is no URL" 102 "" "$WORK/hb/commented.env" 10 20.00
+d_e="$(sed -n 's/^ENV_FILE="\${BASTION_HEARTBEAT_ENV:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+d_u="$(sed -n 's/^UPTIME_FILE="\${BASTION_HEARTBEAT_UPTIME:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+cases=$((cases + 1))
+if [[ "$d_e" == /etc/soleur/bastion-heartbeat.env && "$d_u" == /proc/uptime ]]; then pass "heartbeat: the default env and uptime paths are the installed ones"
+else fail "heartbeat: default paths" "env=$d_e uptime=$d_u"; fi
+printf 'HEARTBEAT_URL=%s\nOTHER=x\n' "$BEAT_URL" > "$WORK/hb/extra.env"
+hb_row "a line that is not HEARTBEAT_URL= is ignored" 0 "beat " "$WORK/hb/extra.env" 10 20.00
+cases=$((cases + 1))
+HB_X=0; env -i PATH="$WORK/hbbin:/usr/bin:/bin" HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/xlog" HB_REFUSED="$WORK/hb/refused" \
+  BASTION_HEARTBEAT_ENV="$WORK/hb/env" bash -x "$BEAT_SH" > "$WORK/hb/out" 2>&1 || HB_X=$?
+if [[ "$HB_X" -eq 78 && ! -e "$WORK/hb/xlog" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat: xtrace is refused with 78 before the URL is read"
+else fail "heartbeat: xtrace (rc=$HB_X)" "$(cat "$WORK/hb/out")"; fi
+
+# Mutants (plan Guard 5): each must break the row that names its property.
+hb_mut() { # <label> <want-rc> <want-sent> <stamp> <uptime> <from> <to> [env]
+  local m="$WORK/hb/mut.sh"
+  rm -f "$m"; cases=$((cases + 1))
+  if ! mutate "$BEAT_SH" "$m" "$6" "$7" > "$WORK/m.out"; then fail "heartbeat mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if ! bash -n "$m" 2> "$WORK/m.out"; then fail "heartbeat mutant: $1 (a syntax error is not a kill)" "$(cat "$WORK/m.out")"; return; fi
+  beat "$m" "${8:-$WORK/hb/env}" "$4" "$5"
+  if hb_ok "$2" "$3"; then fail "heartbeat mutant: $1 is NOT caught"; else pass "heartbeat mutant: $1 is caught"; fi
+  : > "$WORK/hb/refused"
+}
+hb_mut "2700 becomes 2701" 0 "${STALE}2701" 1000 3701.00 'MAX_AGE_S=2700' 'MAX_AGE_S=2701'
+hb_mut "2700 becomes 2699" 0 "beat " 1000 3700.00 'MAX_AGE_S=2700' 'MAX_AGE_S=2699'
+hb_mut "/fail goes to the beat URL" 0 "${STALE}2701" 1000 3701.00 'target="$URL/fail"' 'target="$URL"'
+hb_mut "the beat goes to /fail" 0 "beat " 10 20.00 'target="$URL"
+what=beat' 'target="$URL/fail"
+what=beat'
+hb_mut "the URL regex loses its end anchor" 102 "" 10 20.00 "[A-Za-z0-9_-]+\$'" "[A-Za-z0-9_-]+'" "$WORK/hb/q.env"
+hb_mut "a second HEARTBEAT_URL line is accepted" 102 "" 10 20.00 '[[ "${#urls[@]}" -ne 1 ]] || ! url_ok' '! url_ok' "$WORK/hb/bad.env"
+hb_mut "the integer regex loses its end anchor" 0 "${STALE}unknown" 0100 200.00 '[0-9]{0,9})$ ]]' '[0-9]{0,9}) ]]'
+hb_mut "the future check is dropped" 0 "${STALE}unknown" 101 100.00 ' && "$at" -le "$now" ]]' ' ]]'
+hb_mut "the missing-stamp silence is dropped" 106 "" - 100.00 'no beat sent"
+  exit 106' 'no beat sent"'
+hb_mut "a zero-byte stamp counts as missing" 0 "${STALE}unknown" ZERO 100.00 'if [[ -e "$STAMP" ]]' 'if [[ -s "$STAMP" ]]'
+hb_mut "an unreadable uptime counts as a fresh boot" 0 "${STALE}unknown" - "not-a-number" 'elif [[ -n "$now" && ' 'elif [[ '
+hb_mut "the URL line loses its start anchor" 102 "" 10 20.00 's/^HEARTBEAT_URL=//p' 's/.*HEARTBEAT_URL=//p' "$WORK/hb/commented.env"
+HB_PATH_EXTRA="$WORK/hbrace"
+hb_mut "the uptime is read before the stamp" 0 "beat " 100 1000.99 'have_stamp=1; at=' 'have_stamp=1; now="$(head -n 1 "$UPTIME_FILE")"; at='
+HB_PATH_EXTRA=""
+for opt in "--disable " "--noproxy '*' " "--proto =https " "--tlsv1.2 " "-g " "-m 10 "; do
+  hb_mut "curl loses ${opt% }" 0 "beat " 10 20.00 "$opt" ""
+done
+hb_mut "the script exits 0 before its request" 0 "beat " 10 20.00 'rc=0
+code=' 'exit 0
+code='
+hb_mut "the URL rides argv" 0 "beat " 10 20.00 '--config - 2>/dev/null' '--config - "$target" 2>/dev/null'
+# The instrument: with the fake's argv model emptied a mutant above must survive (so the model is what
+# catches it), and with the script replaced by `exit 0` no beat row may pass.
+cp "$HB_FAKE" "$WORK/hb/curl.keep"
+sed 's/ || refuse "argc" "\$@"/ || :/; s/ || refuse "argv \$i" "\$@"/ || :/' "$WORK/hb/curl.keep" > "$HB_FAKE"
+mutate "$BEAT_SH" "$WORK/hb/mut.sh" "--proto =https " "" > "$WORK/m.out"
+cases=$((cases + 1))
+if cmp -s "$HB_FAKE" "$WORK/hb/curl.keep"; then fail "heartbeat H1: the blinding edit did not land"
+else
+  beat "$WORK/hb/mut.sh" "$WORK/hb/env" 10 20.00
+  if hb_ok 0 "beat "; then pass "heartbeat H1: with the argv model emptied the --proto mutant survives, so the model is the check"
+  else fail "heartbeat H1: the --proto mutant failed for another reason (rc=$HB_RC)" "$HB_OUT $(cat "$WORK/hb/refused")"; fi
+fi
+cp "$WORK/hb/curl.keep" "$HB_FAKE"
+: > "$WORK/hb/refused"
+printf 'exit 0\n' > "$WORK/hb/true.sh"; beat "$WORK/hb/true.sh" "$WORK/hb/env" 10 20.00
+cases=$((cases + 1))
+if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
+
+# The render, as the host receives it: the URL base64 in one 0600 file and nowhere else, the bytes of both
+# scripts, both heartbeat units and the refresh timer whole, the two boot commands, the order of the intervals.
+hb_render_ok() { python3 - "$1" "$BEAT_URL" "$BEAT_SH" "$EGRESS_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
+import base64, re, sys, yaml
+raw = open(sys.argv[1]).read(); url = sys.argv[2]
+doc = yaml.safe_load(raw)
+f = {w["path"]: w for w in doc["write_files"]}
+# The exact path list, so no unpinned file (a unit drop-in, a second copy of the URL) joins the render.
+assert [w["path"] for w in doc["write_files"]] == """
+/etc/ssh/sshd_config.d/01-hardening.conf
+/etc/systemd/network/99-soleur-private-fallback.network
+/etc/apt/sources.list.d/ubuntu.sources
+/etc/soleur/bastion-nftables.conf
+/etc/soleur/bastion-egress.env
+/usr/local/sbin/bastion-egress.sh
+/etc/systemd/system/bastion-egress.service
+/etc/systemd/system/bastion-egress-refresh.service
+/etc/systemd/system/bastion-egress.timer
+/etc/soleur/bastion-heartbeat.env
+/usr/local/sbin/bastion-heartbeat.sh
+/etc/systemd/system/bastion-heartbeat.service
+/etc/systemd/system/bastion-heartbeat.timer
+""".split(), "the written paths"
+e = f["/etc/soleur/bastion-heartbeat.env"]
+assert (e["permissions"], e["owner"], e["encoding"]) == ("0600", "root:root", "b64"), "env mode %r" % [e["permissions"], e["owner"]]
+assert base64.b64decode(e["content"]).decode() == "HEARTBEAT_URL=%s\n" % url, "env bytes"
+assert url not in raw and raw.count(e["content"]) == 1, "the URL is in the render elsewhere"
+for path, src in (("bastion-heartbeat.sh", sys.argv[3]), ("bastion-egress.sh", sys.argv[4])):
+    w = f["/usr/local/sbin/" + path]
+    assert base64.b64decode(w["content"]) == open(src, "rb").read(), path + " bytes"
+    assert (w["permissions"], w["owner"]) == ("0755", "root:root"), path + " mode"
+UNITS = {
+"bastion-egress.service": """[Unit]
+Description=soleur-bastion egress allowlist (#12866)
+Requires=nftables.service
+PartOf=nftables.service
+After=nftables.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/bastion-egress.sh
+[Install]
+WantedBy=multi-user.target
+""",
+"bastion-egress-refresh.service": """[Unit]
+Description=Refresh the soleur-bastion egress allowlist (#12866)
+Requires=nftables.service
+After=nftables.service bastion-egress.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bastion-egress.sh
+""",
+"bastion-heartbeat.service": """[Unit]
+Description=soleur-bastion Better Stack heartbeat (#13113)
+After=bastion-egress.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bastion-heartbeat.sh
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+""",
+"bastion-heartbeat.timer": """[Unit]
+Description=soleur-bastion Better Stack heartbeat
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
+""",
+"bastion-egress.timer": """[Unit]
+Description=Refresh the soleur-bastion egress allowlist
+[Timer]
+Unit=bastion-egress-refresh.service
+OnBootSec=2min
+OnUnitActiveSec=15min
+[Install]
+WantedBy=timers.target
+""",
+}
+# The whole baseline ruleset: an extra user, rule, set or element is red whatever its spelling.
+n = f["/etc/soleur/bastion-nftables.conf"]
+assert (n["permissions"], n["owner"]) == ("0644", "root:root") and n["content"] == """#!/usr/sbin/nft -f
+flush ruleset
+add table inet soleur_bastion
+add chain inet soleur_bastion input { type filter hook input priority 0; policy drop; }
+add chain inet soleur_bastion output { type filter hook output priority 0; policy drop; }
+add rule inet soleur_bastion input iif "lo" accept comment "soleur-egress: nftables.service"
+add rule inet soleur_bastion input ct state established,related accept comment "soleur-egress: nftables.service"
+add rule inet soleur_bastion input udp sport 67 udp dport 68 accept comment "soleur-egress: systemd-networkd"
+add rule inet soleur_bastion output oif "lo" accept comment "soleur-egress: nftables.service"
+add rule inet soleur_bastion output ct state established,related accept comment "soleur-egress: nftables.service"
+add rule inet soleur_bastion output meta skuid 0 ip daddr 169.254.169.254 tcp dport 80 accept comment "soleur-egress: cloud-init"
+add rule inet soleur_bastion output ip daddr 169.254.169.254 drop
+add rule inet soleur_bastion output meta skuid systemd-network udp sport 68 udp dport 67 accept comment "soleur-egress: systemd-networkd"
+add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } udp dport 53 accept comment "soleur-egress: systemd-resolved"
+add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } tcp dport 53 accept comment "soleur-egress: systemd-resolved"
+add rule inet soleur_bastion output meta skuid systemd-timesync udp dport 123 accept comment "soleur-egress: systemd-timesyncd"
+""", "the nftables baseline"
+for name, want in UNITS.items():
+    w = f["/etc/systemd/system/" + name]
+    assert (w["permissions"], w["owner"]) == ("0644", "root:root"), name + " mode"
+    assert w["content"] == want, name + " text"
+BOOT = """STAGE=heartbeat_timer
+systemctl enable --now bastion-heartbeat.timer || {
+  timeout 10 systemctl show -p LoadState -p Result bastion-heartbeat.timer 2>&1 | tr '\\n' ' ' > $D || :; exit 1; }
+timeout 45 systemctl start bastion-heartbeat.service || {
+  timeout 10 systemctl show -p Result -p ExecMainStatus bastion-heartbeat.service 2>&1 | tr '\\n' ' ' > $D || :
+  _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+  rm -f $D
+}
+"""
+live = "\n".join(l for l in "\n".join(doc["runcmd"]).splitlines() if not l.lstrip().startswith("#")) + "\n"
+assert live.count("\n" + BOOT) == 1, "the heartbeat boot stage"
+assert live.count("bastion-heartbeat") == BOOT.count("bastion-heartbeat"), "another runcmd line names a heartbeat unit"
+# The only runcmd lines that name nft or the soleur files. Reads literal runcmd text only: a line that spells
+# neither `nft <lowercase word>` nor `/etc/soleur`, and every bootcmd line, is not seen.
+assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/soleur", l)] == [
+    'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
+    "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
+    "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur"
+# One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
+# inside the unit's timeout, the timeout inside the beat period.
+def one(rx, text):
+    m = re.findall(rx, text, re.M)
+    assert len(m) == 1, "not exactly one %s" % rx
+    return int(m[0])
+beat = open(sys.argv[3]).read()
+max_age, curl_m = one(r"^MAX_AGE_S=(\d+)$", beat), one(r" -m (\d+) ", beat)
+refresh = 60 * one(r"^OnUnitActiveSec=(\d+)min$", UNITS["bastion-egress.timer"])
+tf = re.search(r'^resource "betteruptime_heartbeat" "bastion" \{\n(.*?)^\}', open(sys.argv[5]).read(), re.M | re.S).group(1)
+grace, period = one(r"^\s*grace\s*=\s*(\d+)", tf), one(r"^\s*period\s*=\s*(\d+)", tf)
+t_start = one(r"^TimeoutStartSec=(\d+)$", UNITS["bastion-heartbeat.service"])
+assert 2 * refresh <= max_age and refresh < grace and curl_m < t_start < 60 == period, "interval order"
+PY
+}
+cases=$((cases + 1))
+if hb_render_ok "$WORK/real.yml" > "$WORK/m.out" 2>&1; then pass "heartbeat render: files, units, boot stage and intervals are exactly the pinned ones"
+else fail "heartbeat render" "$(tail -3 "$WORK/m.out")"; fi
+hbr_mut() { # <label> <from> <to> <expected assertion>: a template edit the pins must name
+  local n; cases=$((cases + 1)); n="$cases"
+  if ! mutate "$TPL" "$WORK/hbr$n.yml" "$2" "$3" > "$WORK/m.out"; then fail "heartbeat render mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  render "$WORK/hbr$n.yml" "$EGRESS_SH" "$WORK/hbr$n.raw"; body "$WORK/hbr$n.raw" > "$WORK/hbr$n.out"
+  if hb_render_ok "$WORK/hbr$n.out" > "$WORK/m.out" 2>&1; then fail "heartbeat render mutant: $1 is NOT caught"
+  elif [[ "$(tail -1 "$WORK/m.out")" == *"$4"* ]]; then pass "heartbeat render mutant: $1 is caught"
+  else fail "heartbeat render mutant: $1 is red for another reason" "$(tail -2 "$WORK/m.out")"; fi
+}
+# The interval order, driven through its two other sources.
+hbr_src() { # <label> <render> <beat script> <tf>
+  cases=$((cases + 1))
+  if BEAT_SH="$3" HBR_TF="$4" hb_render_ok "$2" > "$WORK/m.out" 2>&1; then fail "heartbeat render mutant: $1 is NOT caught"
+  elif [[ "$(tail -1 "$WORK/m.out")" == *"interval order"* ]]; then pass "heartbeat render mutant: $1 is caught"
+  else fail "heartbeat render mutant: $1 is red for another reason" "$(tail -2 "$WORK/m.out")"; fi
+}
+mutate "$DIR/uptime-alerts.tf" "$WORK/hbr.tf" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 1200" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 600" > "$WORK/m.out" || harness "the grace mutation did not land"
+hbr_src "a grace below one refresh" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
+mutate "$BEAT_SH" "$WORK/hbr-beat.sh" 'MAX_AGE_S=2700' 'MAX_AGE_S=1700' > "$WORK/m.out" || harness "the max-age mutation did not land"
+BEAT_SH="$WORK/hbr-beat.sh" render "$TPL" "$EGRESS_SH" "$WORK/hbr-beat.raw"; body "$WORK/hbr-beat.raw" > "$WORK/hbr-beat.yml"
+hbr_src "a max age below two refreshes" "$WORK/hbr-beat.yml" "$WORK/hbr-beat.sh" "$DIR/uptime-alerts.tf"
+hbr_mut "the refresh unit runs nothing" '      After=nftables.service bastion-egress.service
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/bastion-egress.sh' '      After=nftables.service bastion-egress.service
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/true' "bastion-egress-refresh.service text"
+hbr_mut "the boot unit adds a rule" '      RemainAfterExit=yes
+' '      RemainAfterExit=yes
+      ExecStartPost=/usr/sbin/nft add rule inet soleur_bastion output meta skuid 0 accept
+' "bastion-egress.service text"
+hbr_mut "the egress slot carries another file" '${bastion_egress_b64}' '${bastion_heartbeat_b64}' "bastion-egress.sh bytes"
+hbr_mut "a unit file world-writable" "      WantedBy=timers.target
+    owner: root:root
+    permissions: '0644'
+
+runcmd" "      WantedBy=timers.target
+    owner: root:root
+    permissions: '0666'
+
+runcmd" "bastion-heartbeat.timer mode"
+hbr_mut "the beat script not executable" "    permissions: '0755'
+  # Root with no capability" "    permissions: '0644'
+  # Root with no capability" "bastion-heartbeat.sh mode"
+hbr_mut "a runcmd line adds a rule" '    STAGE=heartbeat_timer
+' '    nft insert rule inet soleur_bastion output meta skuid 0 accept
+    STAGE=heartbeat_timer
+' "a runcmd line touches nft"
+hbr_mut "a runcmd line opens the env file" '    STAGE=heartbeat_timer
+' '    chmod 0644 /etc/soleur/*.env
+    STAGE=heartbeat_timer
+' "a runcmd line touches nft"
+hbr_mut "the script slot carries another file" '${bastion_heartbeat_b64}' '${bastion_egress_b64}' "bastion-heartbeat.sh bytes"
+hbr_mut "the env file group-readable" "    permissions: '0600'
+  - path: /usr/local/sbin/bastion-heartbeat.sh" "    permissions: '0640'
+  - path: /usr/local/sbin/bastion-heartbeat.sh" "env mode"
+hbr_mut "the metadata deny dropped" '      IPAddressDeny=169.254.169.254/32
+' '' "bastion-heartbeat.service text"
+hbr_mut "a drop-in that resets the denies" '  # The beat (#13113). The URL is a credential' '  - path: /etc/systemd/system/service.d/x.conf
+    content: |
+      [Service]
+      IPAddressDeny=
+    owner: root:root
+    permissions: "0644"
+  # The beat (#13113). The URL is a credential' "the written paths"
+hbr_mut "the encoded URL in the runcmd" '    STAGE=heartbeat_timer
+' '    : ${bastion_heartbeat_env_b64}
+    STAGE=heartbeat_timer
+' "the URL is in the render elsewhere"
+hbr_mut "the capability drop removed" '      CapabilityBoundingSet=
+' '' "bastion-heartbeat.service text"
+hbr_mut "an added unit user" '      TimeoutStartSec=30
+' '      TimeoutStartSec=30
+      DynamicUser=yes
+' "bastion-heartbeat.service text"
+hbr_mut "the beat timer loses OnBootSec" '      OnBootSec=60
+' '' "bastion-heartbeat.timer text"
+hbr_mut "the refresh every 30 minutes" 'OnUnitActiveSec=15min' 'OnUnitActiveSec=30min' "bastion-egress.timer text"
+hbr_mut "the timer enable made non-fatal" '> $D || :; exit 1; }
+    # One first beat' '> $D || :; }
+    # One first beat' "the heartbeat boot stage"
+hbr_mut "the timer never enabled" 'systemctl enable --now bastion-heartbeat.timer' 'systemctl start bastion-heartbeat.timer' "the heartbeat boot stage"
+hbr_mut "the first beat made fatal" '      rm -f $D
+    }
+    _emit "soleur-cloud-init boot stage" cloud_init_complete' '      rm -f $D; exit 1
+    }
+    _emit "soleur-cloud-init boot stage" cloud_init_complete' "the heartbeat boot stage"
+hbr_mut "a baseline row gains a user" "meta skuid systemd-timesync udp" "meta skuid { systemd-timesync, nobody } udp" "the nftables baseline"
+hbr_mut "a baseline element line" "$NTP_ROW" "$NTP_ROW
+      add element inet soleur_bastion soleur_egress_allow { 192.0.2.99 }" "the nftables baseline"
+hbr_mut "a later line stops the timer" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+' '    systemctl disable bastion-heartbeat.timer
+    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+' "another runcmd line names a heartbeat unit"
+
+# The real curl, through a wrapper that only appends a connect-to and a CA, against a local TLS server.
+command -v openssl >/dev/null 2>&1 || harness "openssl is required for the real-curl rows"
+command -v curl >/dev/null 2>&1 || harness "curl is required for the real-curl rows"
+T="$WORK/hb/tls"; mkdir -p "$T" "$WORK/hbreal"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=uptime.betterstack.com \
+  -addext 'subjectAltName=DNS:uptime.betterstack.com' -keyout "$T/key" -out "$T/crt" >/dev/null 2>&1 \
+  || harness "openssl could not build the fixture certificate"
+cat > "$T/srv.py" <<'PY'
+import http.server, os, ssl, sys, time
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def _go(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n).decode()
+        mode = open(d + "/mode").read().strip()
+        with open(d + "/seen", "a") as f:
+            f.write("%s %s %s\n" % (self.command, self.path, body))
+        if mode == "stall":
+            time.sleep(30); return
+        self.send_response(int(mode))
+        if mode == "302": self.send_header("Location", "https://uptime.betterstack.com/elsewhere")
+        self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"OK")
+    do_GET = do_POST = _go
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+s.daemon_threads = True
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(d + "/crt", d + "/key")
+s.socket = c.wrap_socket(s.socket, server_side=True)
+open(d + "/port.tmp", "w").write(str(s.server_address[1]))
+os.rename(d + "/port.tmp", d + "/port")
+s.serve_forever()
+PY
+echo 200 > "$T/mode"; : > "$T/seen"
+python3 "$T/srv.py" "$T" > "$T/srv.log" 2>&1 &
+HB_SRV=$!
+trap 'kill "$HB_SRV" 2>/dev/null; rm -rf "${WORK:?}"' EXIT
+for _ in $(seq 1 100); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+[[ -s "$T/port" ]] || harness "the fixture TLS server did not start: $(head -c 300 "$T/srv.log")"
+printf '#!/bin/sh\nexec %s "$@" --connect-to uptime.betterstack.com:443:127.0.0.1:%s --cacert %s\n' "$(type -P curl)" "$(cat "$T/port")" "$T/crt" > "$WORK/hbreal/curl"
+mkdir -p "$WORK/hbnoca"; sed 's| --cacert .*||' "$WORK/hbreal/curl" > "$WORK/hbnoca/curl"
+chmod +x "$WORK/hbreal/curl" "$WORK/hbnoca/curl"
+BEAT_PATH="${BEAT_URL#https://uptime.betterstack.com}"
+real_row() { # <label> <mode> <want-rc> <stamp> <uptime> <want-seen> [curl dir]
+  local rc=0
+  echo "$2" > "$T/mode"; : > "$T/seen"; printf '%s\n' "$4" > "$WORK/hb/stamp"; printf '%s 1.0\n' "$5" > "$WORK/hb/uptime"
+  env -i PATH="${7:-$WORK/hbreal}:/usr/bin:/bin" BASTION_HEARTBEAT_ENV="$WORK/hb/env" BASTION_EGRESS_STAMP="$WORK/hb/stamp" \
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
+  cases=$((cases + 1))
+  if [[ "$rc" -eq "$3" && "$(cat "$T/seen")" == "$6" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat (real curl): $1"
+  else fail "heartbeat (real curl): $1 (want rc=$3, got $rc; seen='$(cat "$T/seen")')" "$(cat "$WORK/hb/out")"; fi
+}
+real_row "200 is one GET of the beat path" 200 0 10 20.00 "GET $BEAT_PATH "
+real_row "a stale stamp is one POST of /fail with the reason body" 200 0 10 3000.00 "POST $BEAT_PATH/fail reason=egress_refresh_stale age_s=2990"
+real_row "a 302 is not followed and exits 103" 302 103 10 20.00 "GET $BEAT_PATH "
+real_row "404 exits 104" 404 104 10 20.00 "GET $BEAT_PATH "
+real_row "429 exits 104" 429 104 10 20.00 "GET $BEAT_PATH "
+real_row "a stalled server exits with curl's timeout (28)" stall 28 10 20.00 "GET $BEAT_PATH "
+real_row "an untrusted certificate exits with curl's 60 and sends nothing" 200 60 10 20.00 "" "$WORK/hbnoca"
+kill "$HB_SRV" 2>/dev/null
 
 # ── EMITTER: the ready verdict is a live call after every check stage ──────────────────────
 echo "EMITTER"
@@ -534,11 +1131,11 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 105 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
+# 223 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((105 + 2 * NFT_RAN))
+MIN_CASES=$((223 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

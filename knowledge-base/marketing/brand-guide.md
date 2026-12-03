@@ -480,7 +480,7 @@ Same guardrails as X/Twitter apply (see above), with these Bluesky-specific addi
 - When discussing Soleur, focus on the technical architecture and specific capabilities, not positioning or branding.
 - Example story title: "Soleur -- AI agents that run the non-engineering 70% of a solo founder's company"
 - Blog posts are written for non-technical founders, so do not submit one here as-is. Submit its technical write-up (the pull request, architecture decision record, or README) instead, or skip HN for that post (see `### Blog`).
-- Example comment reply: "The knowledge base is a git-tracked directory of markdown files. Agents read and write to it like a shared filesystem. No vector DB, no embeddings -- just files the founder can read and edit directly."
+- Example comment reply: "The knowledge base is a git-tracked directory of markdown files. Agents read and write to it like a shared filesystem. No hosted vector DB -- markdown stays canonical, with an optional disposable local SQLite index for semantic lookup, and the founder reads and edits the source files directly."
 
 ### Website / Landing Page
 

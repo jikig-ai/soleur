@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-29T00:54:23Z
+# generated-at=2026-12-02T10:32:51Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -167,6 +167,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	3059	measured
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	1775	measured
@@ -201,6 +203,7 @@ plugins/soleur/test/ci-head-verdict.test.sh	308872	measured
 plugins/soleur/test/ci-path-gating.test.sh	134	measured
 plugins/soleur/test/ci-shard-totality-skip.test.sh	1780	measured
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	2165	measured
+plugins/soleur/test/ci-webplat-mutations-skip.test.sh	1539	floor
 plugins/soleur/test/claude-code-action-auth.test.sh	938	measured
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	3434	measured
 plugins/soleur/test/cloudflare-readonly.test.sh	304104	measured
@@ -260,6 +263,8 @@ plugins/soleur/test/issue-flow-measure.test.sh	89	measured
 plugins/soleur/test/kb-caches-untracked.test.sh	65	measured
 plugins/soleur/test/kb-search-lockstep.test.sh	9	measured
 plugins/soleur/test/kb-search-support-path.test.sh	40	measured
+plugins/soleur/test/kb-semantic-guards.test.sh	1539	floor
+plugins/soleur/test/kb-semantic-stage2.test.sh	8138	measured
 plugins/soleur/test/lane-frontmatter.test.sh	29	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	56	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	52	measured
@@ -437,11 +442,12 @@ scripts/followthrough-exec-bit	17	measured
 scripts/followthrough-predicate-parity	3295	measured
 scripts/followthrough-varq-ban	90641	measured
 scripts/followthrough-varq-ban-live	2466	measured
+scripts/followthroughs/archive-kb-staged-rename-9136	1539	floor
 scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	13773	measured
-scripts/followthroughs/inngest-cli-apply-window-7463	1230	measured
+scripts/followthroughs/inngest-cli-version-12787	1535	floor
 scripts/followthroughs/inngest-hostmetrics-trim-11602	3272	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	57425	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
@@ -455,6 +461,7 @@ scripts/followthroughs/registry-clientip-alert-7530	40902	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1253	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
+scripts/ga-lb-pool-soak-6027	1539	floor
 scripts/generate-kb-index-live	2052	measured
 scripts/ghcr-read-retired-8036	1745	measured
 scripts/git-data-boot-poll-8178	2086	measured
@@ -479,6 +486,7 @@ scripts/infra-credentials-loader	2232	measured
 scripts/infra-drift-autoclose	11075	measured
 scripts/inngest-a5-a6-owner-ask-10136	7440	measured
 scripts/inngest-cutover-flip-rollout-7761	8954	measured
+scripts/inngest-flip-canary-retired-12878	1535	floor
 scripts/inngest-host-not-serving-7674	293	measured
 scripts/inngest-host-state	1561	measured
 scripts/inngest-liveness-classify	143	measured
@@ -487,15 +495,16 @@ scripts/inngest-probe-heartbeat-feeder	15464	measured
 scripts/inngest-provision-unit-8562	847	measured
 scripts/inngest-restart-age-gate	57	measured
 scripts/inngest-restart-poll-classify	95	measured
-scripts/inngest-soak-6178	22267	measured
 scripts/inngest-tls-soak-10136	8189	measured
 scripts/inngest-write-token-revisit-12738	801	measured
 scripts/inngest-zot-boot-7462	327	measured
 scripts/inngest-zot-client-authz-6500	479	measured
 scripts/jobs1-stopgap-7432	50757	measured
 scripts/learning-retrieval-bench	1116	measured
+scripts/legacy-cf-final-charge-13198	1535	floor
 scripts/legal-acceptance-counts	17618	measured
 scripts/lib/bearer-curl.test.sh	3136	measured
+scripts/lib/doppler-read.test.sh	1535	floor
 scripts/lib/frontmatter-strip.test.sh	216	measured
 scripts/lib/git-data-rotate-stamp.test.sh	539	measured
 scripts/lib/git-data-store-dirty-scan.test.sh	9365	measured
@@ -612,6 +621,7 @@ scripts/secret-scan-smoke-gate	10620	measured
 scripts/send-failed-alert-probe-8097	1829	measured
 scripts/sentry-issue	254	measured
 scripts/sentry-issue-discover	238	measured
+scripts/sentry-uptime-billing-12911	1539	floor
 scripts/ship-incident-pir-gate-mutations	1685	measured
 scripts/ship-merge-mergebase-verdict-8151	172	measured
 scripts/skill-freshness-aggregate	458	measured
@@ -692,8 +702,6 @@ tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured
 tests/scripts/betterstack-read-classify	153	measured
 tests/scripts/betterstack-roundtrip-latency	166287	measured
-tests/scripts/cf-account-migrate-gate	29859	measured
-tests/scripts/cf-account-migration-bootstrap	126739	measured
 tests/scripts/cf-account-migration-runbook	17687	measured
 tests/scripts/cf-account-migration-scope	27136	measured
 tests/scripts/cf-lb-overlay-gate	4568	measured
@@ -779,6 +787,7 @@ tests/scripts/vendor-pin-gate-verdict	40	measured
 tests/scripts/weakness-miner	6827	measured
 tests/scripts/web-host-birth-gate	2382	measured
 tests/scripts/web-host-replace-gate	6278	measured
+tests/scripts/web-platform-plan-time-data	1532	floor
 tests/scripts/workspaces-luks-cutover-gate	1173	measured
 tests/scripts/workspaces-luks-recut-gate	1123	measured
 tests/scripts/write-known-hosts	482	measured

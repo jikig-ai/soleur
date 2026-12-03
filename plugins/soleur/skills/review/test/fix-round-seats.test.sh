@@ -94,6 +94,13 @@ assert "unmatched source emits EXACTLY code-quality + semgrep, in order" \
 assert "unmatched source names the path on stderr (unmapped-paths)" \
   'grep -q "unmapped-paths: scripts/lib/foo.py" <<<"$ERR"' "err=$ERR"
 
+# ── ARM 2b: TypeScript module extensions (.mts, .cts) are source files ────────
+for ext in mts cts; do
+  run "floor-$ext" --files "scripts/lib/foo.$ext"
+  assert "unmatched .$ext source emits EXACTLY code-quality + semgrep, in order" \
+    '[[ "$RC" -eq 0 && "$OUT" == $'"'"'code-quality-analyst\nsemgrep-sast'"'"' ]]' "ext=$ext rc=$RC out=$OUT"
+done
+
 # ── ARM 3: multi-area union does not stop at the first member ─────────────────
 run multi --files $'plugins/soleur/skills/review/test/fix-round-seats.test.sh\napps/web-platform/supabase/migrations/20990101000000_x.sql'
 assert "test file + migration yields BOTH test-design and data-integrity" \

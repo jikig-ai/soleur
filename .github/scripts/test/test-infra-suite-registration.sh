@@ -46,11 +46,16 @@
 #      workflow level `defaults:`. Every `${{ }}` in the job and the workflow env it
 #      inherits is on an exact, case-insensitive allowlist; the `secrets` context in any
 #      spelling, `github.token`, `github[`, `toJSON(github)` are refused; the workflow env
-#      is held to its key allowlist. The suite's stem appears on exactly ONE
-#      comment-stripped line of .github/workflows/** and .github/actions/** — that step.
+#      is held to its key allowlist. The job may be COPIED into the workflows DED_CALLEES lists
+#      (#12942: the two bastion dispatch callees, whose apply jobs need it); each copy equals the
+#      canonical job byte for byte, comments aside, minus the canonical needs:/if:. The suite's
+#      stem appears on exactly ONE comment-stripped line of each of those files and on none
+#      elsewhere in .github/workflows/** and .github/actions/**.
 #      Under that shape, a green gate means: the suite runs, unmasked, as CI hands it
-#      over, in that job only, on a hosted runner, with no credential bound and no
-#      persisted token. The runner's never-execute BEHAVIOUR is pinned by
+#      over, in that job and its listed copies only, on a hosted runner, with no credential bound
+#      and no persisted token. (What a copy's workflow env, top level and apply job hold is the
+#      workflow suite's, tests/scripts/test-bastion-host-replace-workflow.sh S9/S10, which
+#      compares the jobs PARSED.) The runner's never-execute BEHAVIOUR is pinned by
 #      apps/web-platform/infra/run-registered-suites.test.sh (T11k), which executes the
 #      runner; this gate reads only the runner's derive-only `--list`.
 #      RESIDUALS of item 5 (outside the allowlisted subset by construction, so a later
@@ -61,8 +66,8 @@
 #          never reads. Pin review and the suite's own refusals own those.
 #        - The suite's BODY: an `exit 0` committed into the suite itself. Its own self-tests
 #          and code review own that; this gate certifies the wiring, not the suite.
-#        - Callers: infra-validation.yml has no `workflow_call` trigger today; if one is
-#          added, a caller chooses triggers and inputs/`secrets: inherit` (the job still
+#        - Callers: infra-validation.yml has no `workflow_call` trigger today (the DED_CALLEES
+#          do, and have one caller); if one is added, a caller chooses triggers and inputs/`secrets: inherit` (the job still
 #          references none). Triggers and paths filters are the existing asymmetry below.
 #        - Constructed paths: a mention assembled at runtime (a glob over infra/*.test.sh,
 #          string concatenation, `find`) in another job carries no stem token to count.
@@ -130,12 +135,12 @@ fi
 # header-shape match (`^  name:$`) let a following job whose header carried a trailing
 # comment be read as part of this one (#12941 review round 2, row H25). No line inside a job
 # sits at indent 2: its keys are at 4 and block-scalar content is deeper than its key.
-slice_job() {  # slice_job <job-name>
+slice_job() {  # slice_job <job-name> [workflow file, default the canonical one]
   awk -v job="  $1:" '
     $0 == job { injob = 1; next }
     injob && (/^  [^[:space:]#]/ || /^[^[:space:]#]/) { injob = 0 }
     injob { print }
-  ' "$WF" | grep -vE '^[[:space:]]*#' || true
+  ' "${2:-$WF}" | grep -vE '^[[:space:]]*#' || true
 }
 
 JOB_RAW=$(slice_job "$JOB")
@@ -593,6 +598,9 @@ WF_ENV_RAW=$(awk '/^env:/ { inenv = 1; print; next } inenv && /^[^[:space:]#]/ {
 # deliberate edit to this file, reviewed as such; nothing else may appear.
 DED_WF_ENV_KEYS=" TERRAFORM_VERSION TF_VAR_terraform_version "
 DED_EXPR_RE='\$\{\{[[:space:]]*(env\.terraform_version|runner\.temp)[[:space:]]*\}\}'   # lowercased text
+# The workflows that carry a COPY of the dedicated job (one dedicated suite today, so one list). A closed
+# literal list: dropping an entry makes that file's mention an unexpected one.
+DED_CALLEES=(.github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml)
 # The structural allowlist, one violation per output line. Job keys: needs, if, runs-on,
 # permissions, timeout-minutes, steps. Steps at indent 6 (`      - `), their keys at 8, `with:`
 # children at 10 — any other indentation is refused, never re-read (records split on the
@@ -717,9 +725,10 @@ while IFS= read -r base; do
   # The step is selected by THAT anchor, never by a looser pattern a decoy line matches first.
   mask_check "$DJOB_RAW" "(^|\n)[[:space:]]*run: bash ${drel_re}[[:space:]]*(\n|$)" "the \`$djob\` step for $base"
 
-  # SINGLE MENTION across every workflow and local action (CTO Q25): the suite's stem appears on
-  # exactly ONE comment-stripped line of .github/workflows/** and .github/actions/** — the step
-  # above. Matching the stem, not a `bash <path>` spelling, covers `./<path>`, a bare path,
+  # SINGLE MENTION per expected file, across every workflow and local action (CTO Q25): the suite's
+  # stem appears on exactly ONE comment-stripped line of the canonical workflow and of each
+  # DED_CALLEES file — the step above — and on none elsewhere in .github/workflows/** and
+  # .github/actions/**. Matching the stem, not a `bash <path>` spelling, covers `./<path>`, a bare path,
   # `bash -x`, quotes, `${{ github.workspace }}/<path>`, `cd … && bash <basename>` and composite
   # actions alike. Trailing comments are NOT stripped here: ` #` inside a quoted string is not a
   # comment, so stripping could hide a real invocation, and a mention in a comment fails closed.
@@ -730,12 +739,34 @@ while IFS= read -r base; do
       done
     done)
   _all_n=$(grep -c . <<< "$_mentions" || true)
-  if (( _all_n != 1 )); then
+  _want_files=$(printf '%s\n' "$WF_REL" ${DED_CALLEES[@]+"${DED_CALLEES[@]}"} | LC_ALL=C sort)
+  _got_files=$(sed 's/: .*//' <<< "$_mentions" | LC_ALL=C sort)
+  if [[ "$_got_files" != "$_want_files" ]]; then
     err "\`$stem\` is mentioned on ${_all_n} comment-stripped line(s) across .github/workflows and"
-    err "  .github/actions (expected exactly 1, the \`$djob\` step): $(head -3 <<< "$_mentions" | tr '\n' '|')"
-    err "  — any other mention can run it outside the job whose posture this gate checks."
+    err "  .github/actions (expected exactly one in each of: $(tr '\n' ' ' <<< "$_want_files")— the \`$djob\`"
+    err "  step and its copies): $(head -6 <<< "$_mentions" | tr '\n' '|') — any other mention can run"
+    err "  it outside the job whose posture this gate checks."
     fails=$((fails + 1))
   fi
+
+  # THE COPIES (#12942): each DED_CALLEES file's job equals the canonical one, comments stripped,
+  # with needs:/if: removed from the CANONICAL side only, so a copy that gains either is red. The
+  # canonical job is held to the allowlist below, so identity inherits it.
+  _canon=$(slice_job "$djob" | sed -E 's/[[:space:]]+#.*$//' | grep -vE '^    (needs|if):' || true)
+  for _callee in ${DED_CALLEES[@]+"${DED_CALLEES[@]}"}; do
+    _copy=""
+    if [[ -f "$REPO_ROOT/$_callee" ]]; then
+      _copy=$(slice_job "$djob" "$REPO_ROOT/$_callee" | sed -E 's/[[:space:]]+#.*$//')
+    fi
+    if [[ -z "${_copy//[[:space:]]/}" ]]; then
+      err "$_callee has no \`$djob\` job — its apply job would run with no first-boot rehearsal."
+      fails=$((fails + 1))
+    elif [[ "$_copy" != "$_canon" ]]; then
+      err "the \`$djob\` job in $_callee differs from the canonical one in $WF_REL (comments,"
+      err "  needs: and if: aside): $(diff <(printf '%s\n' "$_canon") <(printf '%s\n' "$_copy") | grep -E '^[<>]' | head -4 | tr '\n' '|' || true)"
+      fails=$((fails + 1))
+    fi
+  done
 
   # The structural allowlist (above).
   while IFS= read -r _v; do
@@ -842,7 +873,7 @@ while IFS= read -r base; do
     err "  — the token would sit in .git/config on a disk its privileged containers can read."
     fails=$((fails + 1))
   fi
-  unset _perm _all_n _inv_n _anc_n _posture _posture_lc _knob _ck_open _mentions _refused _ghfile _expr_left _wfe_bad _v
+  unset _perm _all_n _inv_n _anc_n _posture _posture_lc _knob _ck_open _mentions _refused _ghfile _expr_left _wfe_bad _v _want_files _got_files _canon _callee _copy
 done < <(printf '%s\n' "${!DEDICATED[@]}" | LC_ALL=C sort)
 unset drel drel_re anchor_re djob DJOB_RAW stem WF_NC
 
