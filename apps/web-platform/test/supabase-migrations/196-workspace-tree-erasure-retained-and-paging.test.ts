@@ -30,6 +30,8 @@ const FUNCS = [
   ["workspace_tree_erasure_owner_gone", "uuid"],
   ["workspace_tree_erasure_open_ages", "text\\[\\], int"],
   ["mark_workspace_tree_erasure_done", "uuid, text"],
+  ["touch_workspace_tree_erasure_host", "text"],
+  ["revoke_workspace_invitations_for_erasure", "uuid"],
 ] as const;
 
 const fnBlock = (name: string, src = up): string =>
@@ -227,6 +229,41 @@ describe("migration 196_workspace_tree_erasure_retained_and_paging", () => {
       expect(b).not.toMatch(/RETURNS TABLE \([^)]*workspace_id/i);
     });
 
+    it("R3-1: the heartbeat refreshes a host row at most hourly (plain UPDATE, then INSERT ... DO NOTHING; never DO UPDATE ... WHERE)", () => {
+      const b = squash(fnBlock("touch_workspace_tree_erasure_host"));
+      expect(b).toMatch(/\(p_host_key text\) RETURNS void/i);
+      expect(b).toMatch(/IF p_host_key IS NULL OR p_host_key !~ '\^web-\[0-9\]\+\$' THEN RAISE EXCEPTION/i);
+      expect(b).toMatch(
+        /UPDATE public\.workspace_tree_erasure_hosts SET last_seen_at = now\(\) WHERE host_key = p_host_key AND last_seen_at < now\(\) - interval '1 hour'; INSERT INTO public\.workspace_tree_erasure_hosts \(host_key, last_seen_at\) VALUES \(p_host_key, now\(\)\) ON CONFLICT \(host_key\) DO NOTHING;/i,
+      );
+      expect(b).not.toMatch(/DO UPDATE/i);
+      expect(b.indexOf("p_host_key !~")).toBeLessThan(b.indexOf("UPDATE public.workspace_tree_erasure_hosts"));
+      // the guard window stays 24 h
+      expect(squash(fnBlock("finalize_workspace_tree_erasure"))).toMatch(/h\.last_seen_at > now\(\) - interval '24 hours'/i);
+    });
+
+    it("R3-5 (a): the invitation revoke sets revoked_at on PENDING invitations of the one workspace only", () => {
+      const b = squash(fnBlock("revoke_workspace_invitations_for_erasure"));
+      expect(b).toMatch(/\(p_workspace_id uuid\) RETURNS integer/i);
+      expect(b).toMatch(/IF p_workspace_id IS NULL THEN RAISE EXCEPTION/i);
+      expect(b).toMatch(
+        /UPDATE public\.workspace_invitations i SET revoked_at = now\(\) WHERE i\.workspace_id = p_workspace_id AND i\.accepted_at IS NULL AND i\.declined_at IS NULL AND i\.revoked_at IS NULL; GET DIAGNOSTICS v_count = ROW_COUNT; RETURN v_count;/i,
+      );
+      // only the one column the WORM trigger allows to go NULL -> NOT NULL here; no PII column is written
+      expect(b).not.toMatch(/revoked_by\s*=|invitee_|inviter_|accepted_at\s*=|DELETE/i);
+    });
+
+    it("R3-5 (b): finalize marks RETAINED a non-retained request whose owner rows are gone while a member row exists, before the guard", () => {
+      const b = squash(fnBlock("finalize_workspace_tree_erasure"));
+      expect(b).toMatch(
+        /UPDATE public\.workspace_tree_erasure_requests r SET retained_reason = 'workspace_has_members' WHERE r\.retained_reason IS NULL AND NOT EXISTS \(SELECT 1 FROM auth\.users u WHERE u\.id = r\.workspace_id\) AND NOT EXISTS \(SELECT 1 FROM public\.users pu WHERE pu\.id = r\.workspace_id\) AND EXISTS \(SELECT 1 FROM public\.workspace_members m WHERE m\.workspace_id = r\.workspace_id\);/i,
+      );
+      const retain = b.search(/SET retained_reason = 'workspace_has_members'/i);
+      expect(retain).toBeGreaterThan(b.search(/every roster key must match/i)); // after the roster validation
+      expect(retain).toBeLessThan(b.search(/interval '24 hours'\) THEN RETURN QUERY/i)); // before the stale-roster refusal
+      expect(retain).toBeLessThan(b.search(/WITH fin AS/i));
+    });
+
     it("no function purges the ledger on a timer", () => {
       expect(up).not.toMatch(/cron\./i);
       const deletes = [...up.matchAll(/DELETE\s+FROM\s+public\.workspace_tree_erasure_\w+[\s\S]*?(RETURNING|;)/gi)].map((m) => m[0]);
@@ -245,6 +282,12 @@ describe("migration 196_workspace_tree_erasure_retained_and_paging", () => {
       expect(g).toMatch(/LOCK TABLE public\.workspace_tree_erasure_requests IN ACCESS EXCLUSIVE MODE;/i);
       expect(g).toMatch(/IF EXISTS \(SELECT 1 FROM public\.workspace_tree_erasure_requests WHERE retained_reason IS NOT NULL\) THEN RAISE EXCEPTION/i);
       expect(g.indexOf("LOCK TABLE")).toBeLessThan(g.indexOf("RAISE EXCEPTION"));
+      // R3-5 (c): also refuses while a non-retained request has a CO-member row; workspace_members is SHARE-locked first
+      expect(g).toMatch(/LOCK TABLE public\.workspace_members IN SHARE MODE;/i);
+      expect(g).toMatch(
+        /IF EXISTS \( SELECT 1 FROM public\.workspace_tree_erasure_requests r WHERE r\.retained_reason IS NULL AND EXISTS \(SELECT 1 FROM public\.workspace_members m WHERE m\.workspace_id = r\.workspace_id AND m\.user_id <> r\.workspace_id\)\) THEN RAISE EXCEPTION/i,
+      );
+      expect(g.indexOf("workspace_members IN SHARE MODE")).toBeLessThan(g.search(/m\.user_id <> r\.workspace_id/));
       const s = squash(down);
       expect(s).toMatch(/DROP FUNCTION IF EXISTS public\.record_workspace_tree_erasure_request\(uuid, text\);/i);
       expect(s).toMatch(/DROP FUNCTION IF EXISTS public\.list_workspace_tree_erasure_open\(text, int, timestamptz, uuid\);/i);
@@ -259,6 +302,12 @@ describe("migration 196_workspace_tree_erasure_retained_and_paging", () => {
       expect(s.search(/CREATE OR REPLACE FUNCTION public\.mark_workspace_tree_erasure_done\(/i)).toBeLessThan(s.search(/DROP TABLE IF EXISTS public\.workspace_tree_erasure_hosts;/i));
       expect(squash(fnBlock("mark_workspace_tree_erasure_done", down))).not.toMatch(/workspace_tree_erasure_hosts/i);
       expect(s).toMatch(/CREATE INDEX IF NOT EXISTS workspace_tree_erasure_requests_requested_at_idx ON public\.workspace_tree_erasure_requests \(requested_at\);/i);
+      // R3-1 / R3-5 (a): the 196-only RPCs go, before the hosts table
+      for (const sig of ["touch_workspace_tree_erasure_host\\(text\\)", "revoke_workspace_invitations_for_erasure\\(uuid\\)"]) {
+        const drop = s.search(new RegExp(`DROP FUNCTION IF EXISTS public\\.${sig};`, "i"));
+        expect(drop, sig).toBeGreaterThan(-1);
+        expect(drop).toBeLessThan(s.search(/DROP TABLE IF EXISTS public\.workspace_tree_erasure_hosts;/i));
+      }
       for (const fn of ["record_workspace_tree_erasure_request", "list_workspace_tree_erasure_open", "finalize_workspace_tree_erasure", "workspace_tree_erasure_owner_gone", "workspace_tree_erasure_open_ages", "mark_workspace_tree_erasure_done"]) {
         const b = fnBlock(fn, down);
         expect(b, `${fn} restored`).not.toBe("");
@@ -297,6 +346,8 @@ describe("migration 196_workspace_tree_erasure_retained_and_paging", () => {
         "public.finalize_workspace_tree_erasure(text[])",
         "public.workspace_tree_erasure_owner_gone(uuid)",
         "public.workspace_tree_erasure_open_ages(text[], int)",
+        "public.touch_workspace_tree_erasure_host(text)",
+        "public.revoke_workspace_invitations_for_erasure(uuid)",
       ]) {
         expect(verify).toContain(`'${sig}'`);
       }

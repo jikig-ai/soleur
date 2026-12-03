@@ -10,6 +10,8 @@ import {
   listWorkspaceTreeErasureOpen,
   markWorkspaceTreeErasureDone,
   recordWorkspaceTreeErasureRequest,
+  revokeWorkspaceInvitationsForErasure,
+  touchWorkspaceTreeErasureHost,
   WORKSPACE_TREE_ERASURE_HOST_KEY_RE,
   workspaceTreeErasureOpenAges,
   workspaceTreeErasureOwnerGone,
@@ -52,13 +54,15 @@ async function capture(): Promise<{ name: string; keys: string[] }[]> {
   await finalizeWorkspaceTreeErasure(svc, ["web-3"]);
   await workspaceTreeErasureOwnerGone(svc, ID);
   await workspaceTreeErasureOpenAges(svc, ["web-3"], 10);
+  await touchWorkspaceTreeErasureHost(svc, "web-3");
+  await revokeWorkspaceInvitationsForErasure(svc, ID);
   return calls;
 }
 
 describe("ledger SQL <-> TS parity", () => {
   test("every RPC a wrapper calls exists in 195/196 and every arg set binds its latest signature", async () => {
     const calls = await capture();
-    expect(new Set(calls.map((c) => c.name)).size).toBe(6);
+    expect(new Set(calls.map((c) => c.name)).size).toBe(8);
     for (const c of calls) {
       const p = latestParams(c.name);
       expect(p, `${c.name} defined in 195/196`).not.toBeNull();

@@ -2,11 +2,17 @@
 //
 // Runs in-process on EVERY web host (Inngest calls one SDK URL, so no cron reaches each host). Each
 // tick, on a host whose identity source is `web-host-key` (and whose key matches the roster shape; otherwise
-// `identity-unverified` once per process and a tick line with `reasons=identity_unverified`, or stdout only on
-// the deploy canary, told apart by host-identity.ts's own boot-report test):
+// `identity-unverified` once per process and a tick line with `reasons=identity_unverified` on a prod web run, or
+// stdout only on the deploy canary and in dev, told apart by host-identity.ts's `isProdHostRun` alone, R3-6):
+//   0. heartbeat (R3-1): `touch_workspace_tree_erasure_host` records this host as running ticks (the finalize
+//      roster guard reads it), before the pause, the roster checks and the root proof. A failure (or no service
+//      client: `service_unavailable`, then `root=skipped`, R3-7) is a reason word, never a tick abort
+//      (`reasons=heartbeat_failed`);
 //   1. pause flag `workspace-tree-erasure-reconciler-paused` (readRuntimeFlagDetailed, ANON_IDENTITY = the `prd`
-//      role segment) -> do nothing (`root=skipped paused=1`). The last value Flagsmith ANSWERED is held; with
-//      none known and Flagsmith unanswered the tick is paused too (`reasons=flag_unavailable`, R2-4);
+//      role segment) -> no reap, no done row, no finalize (`root=skipped paused=1`); the read-only age read of
+//      step 5 still runs (R3-2), so a stuck pause is caught by the 20d escalation. The last value Flagsmith
+//      ANSWERED is held; with none known and Flagsmith unanswered the tick is paused too
+//      (`reasons=flag_unavailable`, R2-4);
 //   2. root proof (CTO A-P3, D2) -> on failure work on nothing, write no done row, Sentry `root-unverified`
 //      (at most hourly per reason);
 //   3. list (keyset-paged, migration 196) the non-retained, owner-gone requests lacking this host's done row;
@@ -16,9 +22,13 @@
 //      never listed), then the live-lease guard, then `reapWorkspaceTenantArtifacts`, then mark done. Any
 //      failure writes no done row;
 //   4. finalize against the runtime roster (empty/invalid roster -> `roster-empty`, nothing finalized,
-//      `reasons=roster_invalid`; a host outside the roster -> `roster-mismatch`, `reasons=roster_mismatch`);
-//   5. age read (its own try, so a list/finalize failure never suppresses it): 20d / 28d escalation
-//      (re-emitted at most hourly per tier), 24 h stale-owner warning;
+//      `reasons=roster_invalid`; a host outside the roster seen < 24 h ago -> `roster-mismatch`,
+//      `reasons=roster_mismatch`). SQL-side, finalize first marks RETAINED a request whose owner rows are gone while
+//      a member row exists (a member who joined after account-delete's last read, R3-5 b);
+//   5. age read (its own try, so a list/finalize failure never suppresses it; also on a paused tick): 20d / 28d
+//      escalation (re-emitted at most hourly per tier), 24 h stale-owner warning. While one holds, the tick line's
+//      reasons= carries `escalation_20d` / `escalation_28d` / `stale_owner` every tick (R3-3), so the status probe
+//      reads DEGRADED (or PAUSED), never OK;
 //   6. `tick-failed` at most hourly per reason for rpc_error / service_unavailable / reap_failed /
 //      mark_done_failed / proof_error, with a closed `cause` (RPC name + SQLSTATE, or reap failure kinds).
 // Every event goes under the existing op `workspace-tree-erasure` (rule
@@ -32,7 +42,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { ANON_IDENTITY, readRuntimeFlagDetailed } from "@/lib/feature-flags/server";
 import { reportSilentFallback } from "./observability";
 import { createChildLogger } from "./logger";
-import { describeHostIdentity, hostIdentityBootReport } from "./host-identity";
+import { describeHostIdentity, isProdHostRun } from "./host-identity";
 import { loadHostRoster } from "./host-roster";
 import { holdsWorktreeLeaseFor } from "./worktree-write-lease";
 import { abortAllSessionsForWorkspace, drainBeforeReap, waitForWorkspaceSessionsToDeregister } from "./agent-session-registry";
@@ -43,6 +53,7 @@ import {
   idHashPrefix,
   listWorkspaceTreeErasureOpen,
   markWorkspaceTreeErasureDone,
+  touchWorkspaceTreeErasureHost,
   WORKSPACE_TREE_ERASURE_HOST_KEY_RE,
   WorkspaceTreeLedgerAbsentError,
   WorkspaceTreeLedgerRpcError,
@@ -264,11 +275,12 @@ export interface ReconcilerDeps {
   drainSessions: (id: string) => Promise<void>;
   holdsLease: (id: string) => boolean;
   /**
-   * host-identity.ts's own test for "a production web host run that must report an identity fallback"
-   * (`hostIdentityBootReport(env).reportFallback`, keyed on the PROD docker run's SOLEUR_PROXY_BIND). FALSE on the
-   * deploy canary and in dev: stdout only. NEVER an empty private IP: that is the #12910 late-NIC prod shape.
+   * host-identity.ts's one "is this the production web run" predicate (`isProdHostRun(env)`, keyed on the PROD
+   * docker run's SOLEUR_PROXY_BIND), used ALONE (R3-6): a prod run whose identity is unusable here pages, whatever
+   * host-identity's own verdict (a VERIFIED key that is not `web-<n>` included). FALSE on the deploy canary and in
+   * dev: stdout only. NEVER an empty private IP: that is the #12910 late-NIC prod shape.
    */
-  reportIdentityFallback: () => boolean;
+  prodHostRun: () => boolean;
   /** SOLEUR_HOST_KEY as configured (unverified): the host= word of an identity_unverified tick line. */
   claimedHostKey: () => string;
   now: () => number;
@@ -292,7 +304,7 @@ export function defaultReconcilerDeps(env: NodeJS.ProcessEnv = process.env): Rec
     drainSessions: (id) =>
       drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(id), log, { workspaceIdHashPrefix: idHashPrefix(id) }),
     holdsLease: (id) => holdsWorktreeLeaseFor(id),
-    reportIdentityFallback: () => hostIdentityBootReport(env).reportFallback,
+    prodHostRun: () => isProdHostRun(env),
     claimedHostKey: () => (env.SOLEUR_HOST_KEY ?? "").trim(),
     now: () => Date.now(),
     emitLine: (line) => process.stdout.write(`${line}\n`),
@@ -420,7 +432,7 @@ export interface TickLineFields {
   skipped_live: number;
   not_gone: number;
   finalized: number;
-  /** ok | unverified (root proof failed) | skipped (the proof did not run: paused, identity unverified). */
+  /** ok | unverified (root proof failed) | skipped (the proof did not run: paused, identity unverified, no service). */
   root: "ok" | "unverified" | "skipped";
   paused: 0 | 1;
   oldest_open_age_s: number;
@@ -455,7 +467,7 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
   const unverified = (source: string, message: string): TickResult => {
     let reportable: boolean;
     try {
-      reportable = deps.reportIdentityFallback();
+      reportable = deps.prodHostRun();
     } catch {
       reportable = true; // fail loud: an unknown run is treated as a prod host
     }
@@ -529,9 +541,60 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     return { ran: true, line };
   };
 
+  // 5. Ages + escalation: read-only, its own try (E7), run on paused ticks too (R3-2). `last_reason` names what the
+  //    tick knew before the read (the pause included). While a tier or the stale-owner warning holds, its reason word
+  //    rides the tick line EVERY tick (R3-3; the Sentry event itself is throttled), so the probe never reads OK.
+  const readAges = async (svc: Rpc, keys: string[]): Promise<void> => {
+    const lastReason =
+      [...reasons, ...(paused ? ["paused"] : [])].sort().join(",") || (rootWord === "ok" ? "none" : `root_${rootWord}`);
+    try {
+      const ages = await workspaceTreeErasureOpenAges(svc, keys, AGES_LIMIT);
+      oldest = ages.reduce((m, a) => Math.max(m, a.ageSeconds), 0);
+      const gone = ages.filter((a) => a.ownerGone).sort((a, b) => b.ageSeconds - a.ageSeconds)[0];
+      if (gone && gone.ageSeconds >= ESCALATION_20D_SECONDS) {
+        const tier: WorkspaceTreeErasureKind = gone.ageSeconds >= ESCALATION_28D_SECONDS ? "escalation-28d" : "escalation-20d";
+        reasons.add(tier === "escalation-28d" ? "escalation_28d" : "escalation_20d");
+        emitAtMostEvery(deps, st, tier, ESCALATION_REPEAT_MS, tier, "an erasure request is still open on at least one roster host", {
+          host,
+          missing_hosts: gone.missingHostKeys.join(",") || "none",
+          last_reason: lastReason,
+        });
+      }
+      if (ages.some((a) => !a.ownerGone && a.ageSeconds > STALE_OWNER_WARN_AFTER_SECONDS)) {
+        reasons.add("stale_owner");
+        emitAtMostEvery(deps, st, "request-stale-owner", STALE_OWNER_REPEAT_MS, "request-stale-owner", "a request older than 24 h still has live user rows (aborted delete cascade?)", { host });
+      }
+    } catch (err) {
+      ledgerFault(err);
+    }
+  };
+
+  // 0. Heartbeat (R3-1), before the pause, the roster checks and the root proof: the finalize roster guard must see
+  //    every host that is running ticks, not only the ones that reaped something in the last 24 h. A failure is a
+  //    reason word, never a tick abort. No service client -> no heartbeat and nothing below but the pause read.
+  let service: Rpc | undefined;
+  try {
+    service = deps.service();
+  } catch (err) {
+    failWith("service_unavailable", causeOf(err));
+  }
+  if (service) {
+    try {
+      await touchWorkspaceTreeErasureHost(service, host);
+    } catch {
+      reasons.add("heartbeat_failed");
+    }
+  }
+  let roster: { keys: string[]; valid: boolean };
+  try {
+    roster = deps.roster();
+  } catch {
+    roster = { keys: [], valid: false };
+  }
+
   // 1. Pause (R2-4). Only a value Flagsmith ANSWERED counts, and it is held across blips: the env-mirror value an
   //    unanswered read carries is baked at deploy and can be OFF while the emergency stop is ON. Nothing known and
-  //    no answer -> paused: deferring a reap is safe, the 20d escalation catches a stuck one.
+  //    no answer -> paused: deferring a reap is safe, the 20d escalation (step 5, still run) catches a stuck one.
   let read: PauseRead | null = null;
   try {
     read = await deps.paused();
@@ -544,14 +607,12 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     paused = 1;
     rootWord = "skipped";
     if (pausedNow === undefined) reasons.add("flag_unavailable");
+    if (service) await readAges(service, roster.valid ? roster.keys : []);
     return finish();
   }
 
-  let service: Rpc;
-  try {
-    service = deps.service();
-  } catch (err) {
-    failWith("service_unavailable", causeOf(err));
+  if (!service) {
+    rootWord = "skipped"; // R3-7: the root proof never ran
     return finish();
   }
 
@@ -562,7 +623,6 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
       return { ok: false, reason: "proof_threw" } as RootProof;
     }
   })();
-  const roster = deps.roster();
 
   // 3. List + reap. Its own try: a failure here never suppresses finalize or the age read.
   try {
@@ -619,7 +679,7 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
       counts.finalized = fin.finalized;
       if (fin.mismatchHostKeys.length > 0) {
         reasons.add("roster_mismatch");
-        emitAtMostEvery(deps, st, "roster-mismatch", ESCALATION_REPEAT_MS, "roster-mismatch", "a host outside the roster wrote a done row (finalize refuses while it was seen < 24 h ago)", {
+        emitAtMostEvery(deps, st, "roster-mismatch", ESCALATION_REPEAT_MS, "roster-mismatch", "a host outside the roster is running ticks or wrote a done row (finalize refuses while it was seen < 24 h ago)", {
           host,
           mismatch_hosts: fin.mismatchHostKeys.join(","),
         });
@@ -629,25 +689,7 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     ledgerFault(err);
   }
 
-  // 5. Ages + escalation (its own try, E7).
-  try {
-    const ages = await workspaceTreeErasureOpenAges(service, roster.valid ? roster.keys : [], AGES_LIMIT);
-    oldest = ages.reduce((m, a) => Math.max(m, a.ageSeconds), 0);
-    const gone = ages.filter((a) => a.ownerGone).sort((a, b) => b.ageSeconds - a.ageSeconds)[0];
-    if (gone && gone.ageSeconds >= ESCALATION_20D_SECONDS) {
-      const tier: WorkspaceTreeErasureKind = gone.ageSeconds >= ESCALATION_28D_SECONDS ? "escalation-28d" : "escalation-20d";
-      emitAtMostEvery(deps, st, tier, ESCALATION_REPEAT_MS, tier, "an erasure request is still open on at least one roster host", {
-        host,
-        missing_hosts: gone.missingHostKeys.join(",") || "none",
-        last_reason: [...reasons].sort().join(",") || (rootWord === "ok" ? "none" : "root_unverified"),
-      });
-    }
-    if (ages.some((a) => !a.ownerGone && a.ageSeconds > STALE_OWNER_WARN_AFTER_SECONDS)) {
-      emitAtMostEvery(deps, st, "request-stale-owner", STALE_OWNER_REPEAT_MS, "request-stale-owner", "a request older than 24 h still has live user rows (aborted delete cascade?)", { host });
-    }
-  } catch (err) {
-    ledgerFault(err);
-  }
+  await readAges(service, roster.valid ? roster.keys : []);
   return finish();
 }
 

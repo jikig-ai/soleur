@@ -35,6 +35,7 @@ interface FakeState {
   listError?: { message: string; code?: string };
   markError?: { message: string; code?: string };
   finalizeError?: { message: string; code?: string };
+  touchError?: { message: string; code?: string };
   finalized: number;
   mismatch: string[];
   calls: { name: string; args: Record<string, unknown> }[];
@@ -62,6 +63,9 @@ function fakeService(st: FakeState) {
           if (v instanceof Error) return { data: null, error: { message: v.message } };
           return { data: v, error: null };
         }
+        case "touch_workspace_tree_erasure_host":
+          if (st.touchError) return { data: null, error: st.touchError };
+          return { data: null, error: null };
         case "mark_workspace_tree_erasure_done":
           if (st.markError) return { data: null, error: st.markError };
           st.done.add(`${args.p_workspace_id}|${args.p_host_key}`);
@@ -117,7 +121,7 @@ function makeDeps(over: Partial<ReconcilerDeps> = {}): ReconcilerDeps {
     abortSessions: (id) => void order.push(`abort:${id}`),
     drainSessions: async (id) => void order.push(`drain:${id}`),
     holdsLease: (id) => (order.push(`lease:${id}`), false),
-    reportIdentityFallback: () => true,
+    prodHostRun: () => true,
     claimedHostKey: () => "web-2",
     now: () => nowMs,
     emitLine: (l) => lines.push(l),
@@ -165,14 +169,15 @@ describe("reconciler tick (AC-9)", () => {
     expect(reaped).toEqual([B]);
   });
 
-  test("pause flag: the tick does nothing and logs paused=1 with root=skipped (the root proof did not run)", async () => {
+  test("pause flag: no reap, no done row, no finalize; logs paused=1 with root=skipped (the root proof did not run)", async () => {
     let proofs = 0;
     deps = makeDeps({ paused: async () => ({ value: true, answered: true }), rootProof: () => (proofs++, { ok: true }) });
     await reconcileTick(deps, newEmitState());
-    expect(st.calls).toEqual([]);
+    // R3-1 heartbeat + R3-2 read-only age read only
+    expect(rpcNames()).toEqual(["touch_workspace_tree_erasure_host", "workspace_tree_erasure_open_ages"]);
     expect(reaped).toEqual([]);
     expect(proofs).toBe(0);
-    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=0$/);
+    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=60$/);
   });
 
   test("identity gate: a non web-host-key source (or a throw) works on nothing; one identity-unverified event per process", async () => {
@@ -475,14 +480,18 @@ describe("tick-failed (E7)", () => {
     expect(JSON.stringify(events)).not.toContain(B);
   });
 
-  test("service_unavailable emits tick-failed", async () => {
+  test("service_unavailable emits tick-failed and prints root=skipped (R3-7: the root proof never ran)", async () => {
+    let proofs = 0;
     deps = makeDeps({
       service: () => {
         throw new Error("no service key");
       },
+      rootProof: () => (proofs++, { ok: true }),
     });
     await reconcileTick(deps, newEmitState());
-    expect(lines[0]).toMatch(/ reasons=service_unavailable$/);
+    expect(proofs).toBe(0);
+    expect(lines[0]).toMatch(/ root=skipped paused=0 oldest_open_age_s=0 reasons=service_unavailable$/);
+    expect(lines[0]).not.toMatch(/ root=ok /);
     expect(tickFailed().map((e) => e.tags.reason)).toEqual(["service_unavailable"]);
   });
 
@@ -492,7 +501,7 @@ describe("tick-failed (E7)", () => {
     st.requests.set(A, 20 * DAY + 5);
     await reconcileTick(deps, newEmitState());
     expect(kinds()).toContain("escalation-20d");
-    expect(lines[0]).toMatch(new RegExp(` oldest_open_age_s=${20 * DAY + 5} reasons=rpc_error$`));
+    expect(lines[0]).toMatch(new RegExp(` oldest_open_age_s=${20 * DAY + 5} reasons=escalation_20d,rpc_error$`));
   });
 });
 
@@ -534,7 +543,7 @@ describe("throttles and survivors (E7, E10)", () => {
   });
 
   test("identity-unverified is stdout-only (no Sentry) when the host-identity canary test says this is not a prod host run", async () => {
-    deps = makeDeps({ identity: () => ({ id: "dev-local", source: "dev-sentinel" }), reportIdentityFallback: () => false });
+    deps = makeDeps({ identity: () => ({ id: "dev-local", source: "dev-sentinel" }), prodHostRun: () => false });
     const es = newEmitState();
     await reconcileTick(deps, es);
     await reconcileTick(deps, es);
@@ -583,7 +592,7 @@ describe("R2-3: the identity canary test is host-identity.ts's own, never an emp
 
   const fromEnv = (env: NodeJS.ProcessEnv) => {
     const d = defaultReconcilerDeps(env);
-    return makeDeps({ identity: d.identity, reportIdentityFallback: d.reportIdentityFallback, claimedHostKey: d.claimedHostKey });
+    return makeDeps({ identity: d.identity, prodHostRun: d.prodHostRun, claimedHostKey: d.claimedHostKey });
   };
 
   test("a prod host with an EMPTY private IP (no canary marker) pages identity-unverified and prints a DEGRADED tick line", async () => {
@@ -616,7 +625,9 @@ describe("R2-3: the identity canary test is host-identity.ts's own, never an emp
   test("the reconciler no longer reads SOLEUR_HOST_PRIVATE_IP itself", () => {
     const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
     expect(src).not.toMatch(/SOLEUR_HOST_PRIVATE_IP|hostPrivateIp/);
-    expect(src).toMatch(/hostIdentityBootReport\(env\)\.reportFallback/);
+    // R3-6: the one prod-run predicate, used alone (never reportFallback, which also folds in the identity verdict)
+    expect(src).toMatch(/prodHostRun: \(\) => isProdHostRun\(env\)/);
+    expect(src).not.toMatch(/reportFallback|hostIdentityBootReport/);
   });
 });
 
@@ -633,9 +644,9 @@ describe("R2-4: the pause read holds the last value Flagsmith answered", () => {
   test("no answer yet and Flagsmith unanswered: paused, and the tick line says why", async () => {
     deps = makeDeps({ paused: read({ value: false, answered: false }) });
     await reconcileTick(deps, newEmitState());
-    expect(st.calls).toEqual([]);
+    expect(rpcNames()).toEqual(["touch_workspace_tree_erasure_host", "workspace_tree_erasure_open_ages"]);
     expect(reaped).toEqual([]);
-    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=0 reasons=flag_unavailable$/);
+    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=60 reasons=flag_unavailable$/);
   });
 
   test("a read that throws with nothing known is also paused", async () => {
@@ -695,6 +706,175 @@ describe("keyset cursor: cleared on a list error", () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------------
+// Fix round 3 (PR #13387): R3-1 heartbeat, R3-2 paused ticks still read the ages, R3-3 escalation reason words,
+// R3-6 the prod-run predicate alone, R3-7 (service_unavailable -> root=skipped, above).
+// ---------------------------------------------------------------------------------------------------
+describe("R3-1: every running tick sends the host heartbeat", () => {
+  test("first RPC of the tick, for THIS host, before the pause read, the roster and the root proof", async () => {
+    const seq: string[] = [];
+    deps = makeDeps({
+      paused: async () => (seq.push("pause"), { value: false, answered: true }),
+      roster: () => (seq.push("roster"), { keys: ["web-3", "web-2"], valid: true }),
+      rootProof: () => (seq.push("proof"), { ok: true }),
+    });
+    const base = deps.service;
+    deps.service = () => {
+      const svc = base() as unknown as { rpc: (n: string, a: Record<string, unknown>) => Promise<unknown> };
+      return { rpc: (n: string, a: Record<string, unknown>) => (seq.push(`rpc:${n}`), svc.rpc(n, a)) } as never;
+    };
+    await reconcileTick(deps, newEmitState());
+    expect(st.calls[0]).toEqual({ name: "touch_workspace_tree_erasure_host", args: { p_host_key: "web-2" } });
+    const hb = seq.indexOf("rpc:touch_workspace_tree_erasure_host");
+    expect(hb).toBe(0);
+    for (const later of ["pause", "roster", "proof"]) expect(seq.indexOf(later), later).toBeGreaterThan(hb);
+    expect(rpcNames().filter((n) => n === "touch_workspace_tree_erasure_host")).toHaveLength(1);
+  });
+
+  test("sent on a paused tick, a root-unverified tick and an invalid-roster tick too", async () => {
+    for (const over of [
+      { paused: async () => ({ value: true, answered: true }) },
+      { rootProof: () => ({ ok: false, reason: "workspaces_root_empty_unmapped" }) },
+      { roster: () => ({ keys: [], valid: false }) },
+    ] as Partial<ReconcilerDeps>[]) {
+      st.calls = [];
+      await reconcileTick(makeDeps(over), newEmitState());
+      expect(st.calls[0]?.name).toBe("touch_workspace_tree_erasure_host");
+    }
+  });
+
+  test("never sent for an unverified identity (no roster-shaped key to record)", async () => {
+    deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }) });
+    await reconcileTick(deps, newEmitState());
+    expect(rpcNames()).not.toContain("touch_workspace_tree_erasure_host");
+  });
+
+  test("a heartbeat failure is a reason word, never a tick abort: the reap, done row and finalize still run", async () => {
+    st.touchError = { message: "timeout", code: "57014" };
+    await reconcileTick(deps, newEmitState());
+    expect(reaped).toEqual([A]);
+    expect(st.done.has(`${A}|web-2`)).toBe(true);
+    expect(rpcNames()).toContain("finalize_workspace_tree_erasure");
+    expect(lines[0]).toMatch(/ root=ok paused=0 oldest_open_age_s=60 reasons=heartbeat_failed$/);
+    expect(events).toEqual([]); // a reason word only: no tick-failed page
+  });
+
+  test("an absent heartbeat RPC (code ahead of migration 196) is the same reason word", async () => {
+    st.touchError = { message: "Could not find the function", code: "PGRST202" };
+    await reconcileTick(deps, newEmitState());
+    expect(reaped).toEqual([A]);
+    expect(lines[0]).toMatch(/ reasons=heartbeat_failed$/);
+  });
+});
+
+describe("R3-2: a paused tick still reads the ages (read-only) and escalates", () => {
+  test("paused + an owner-gone request older than 20 days sends escalation-20d with the pause as last_reason", async () => {
+    st.requests.set(A, 20 * DAY + 5);
+    deps = makeDeps({ paused: async () => ({ value: true, answered: true }) });
+    await reconcileTick(deps, newEmitState());
+    const e = events.find((x) => x.kind === "escalation-20d");
+    expect(e).toBeDefined();
+    expect(e?.tags.last_reason).toBe("paused");
+    expect(e?.tags.missing_hosts).toBe("web-3,web-2");
+    // read-only: nothing listed, proven, reaped, marked or finalized
+    for (const n of ["list_workspace_tree_erasure_open", "workspace_tree_erasure_owner_gone", "mark_workspace_tree_erasure_done", "finalize_workspace_tree_erasure"]) {
+      expect(rpcNames(), n).not.toContain(n);
+    }
+    expect(reaped).toEqual([]);
+    expect(lines[0]).toMatch(new RegExp(` root=skipped paused=1 oldest_open_age_s=${20 * DAY + 5} reasons=escalation_20d$`));
+  });
+
+  test("a pause forced by an unanswered flag names both in last_reason", async () => {
+    st.requests.set(A, 28 * DAY + 5);
+    deps = makeDeps({ paused: async () => ({ value: false, answered: false }) });
+    await reconcileTick(deps, newEmitState());
+    expect(events.find((x) => x.kind === "escalation-28d")?.tags.last_reason).toBe("flag_unavailable,paused");
+    expect(lines[0]).toMatch(/ paused=1 .* reasons=escalation_28d,flag_unavailable$/);
+  });
+
+  test("paused with no service client: no age read, the tick line still prints", async () => {
+    deps = makeDeps({
+      paused: async () => ({ value: true, answered: true }),
+      service: () => {
+        throw new Error("no service key");
+      },
+    });
+    await reconcileTick(deps, newEmitState());
+    expect(st.calls).toEqual([]);
+    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=0 reasons=service_unavailable$/);
+  });
+});
+
+describe("R3-3: escalation and stale-owner ride the tick line's reasons= every tick", () => {
+  test("escalation_20d on every tick while it holds, even when the Sentry event is throttled", async () => {
+    st.requests.set(A, 20 * DAY + 5);
+    deps = makeDeps({ rootProof: () => ({ ok: false, reason: "x" }) }); // keep the request open
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(kinds().filter((k) => k === "escalation-20d")).toHaveLength(1);
+    expect(lines.map((l) => / reasons=[^ ]*\bescalation_20d\b/.test(l))).toEqual([true, true]);
+  });
+
+  test("a 28-day request carries escalation_28d (not also escalation_20d)", async () => {
+    st.requests.set(A, 28 * DAY + 5);
+    deps = makeDeps({ rootProof: () => ({ ok: false, reason: "x" }) });
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/ reasons=escalation_28d,x$/);
+  });
+
+  test("a stale-owner request carries stale_owner", async () => {
+    st.gone.set(A, false);
+    st.requests.set(A, DAY + 60);
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/ reasons=stale_owner$/);
+  });
+
+  test("a young owner-gone request adds no reason word (the healthy line stays OK)", async () => {
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).not.toMatch(/ reasons=/);
+  });
+});
+
+describe("R3-6: the reconciler decides 'prod web run' from isProdHostRun alone", () => {
+  test("prod env, a VERIFIED web-host-key whose id is hetzner-3: identity-unverified and a DEGRADED tick line", async () => {
+    const env = {
+      NODE_ENV: "production",
+      SOLEUR_PROXY_BIND: "0.0.0.0",
+      SOLEUR_HOST_KEY: "hetzner-3",
+      SOLEUR_HOST_ROSTER: JSON.stringify({ "hetzner-3": "10.0.1.3" }),
+      SOLEUR_HOST_PRIVATE_IP: "10.0.1.3",
+    } as unknown as NodeJS.ProcessEnv;
+    const d = defaultReconcilerDeps(env);
+    expect(d.identity()).toEqual({ id: "hetzner-3", source: "web-host-key" }); // host-identity verifies it
+    deps = makeDeps({ identity: d.identity, prodHostRun: d.prodHostRun, claimedHostKey: d.claimedHostKey });
+    const r = await reconcileTick(deps, newEmitState());
+    expect(r.ran).toBe(false);
+    expect(st.calls).toEqual([]);
+    expect(kinds()).toEqual(["identity-unverified"]);
+    expect(events[0].tags.source).toBe("web-host-key");
+    expect(lines).toEqual([
+      "workspace_tree_erasure_reconciler host=unverified build=abc1234 open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=0 oldest_open_age_s=0 reasons=identity_unverified",
+    ]);
+  });
+
+  test("the same env on the canary (empty bind) stays stdout-only", async () => {
+    const env = {
+      NODE_ENV: "production",
+      SOLEUR_PROXY_BIND: "",
+      SOLEUR_HOST_KEY: "hetzner-3",
+      SOLEUR_HOST_ROSTER: JSON.stringify({ "hetzner-3": "10.0.1.3" }),
+      SOLEUR_HOST_PRIVATE_IP: "10.0.1.3",
+      SOLEUR_HOST_ID: "hetzner-3",
+    } as unknown as NodeJS.ProcessEnv;
+    const d = defaultReconcilerDeps(env);
+    deps = makeDeps({ identity: d.identity, prodHostRun: d.prodHostRun, claimedHostKey: d.claimedHostKey });
+    await reconcileTick(deps, newEmitState());
+    expect(events).toEqual([]);
+    expect(lines).toEqual(["workspace_tree_erasure_reconciler identity=unverified source=web-host-key sentry=skipped"]);
+  });
+});
+
 describe("tick line <-> status probe parity (the real line, parsed by the real script)", () => {
   const SCRIPT = resolve(__dirname, "../scripts/workspace-tree-erasure-status.sh");
   const probe = (tickLines: string[]): { out: string; rc: number } => {
@@ -706,7 +886,7 @@ describe("tick line <-> status probe parity (the real line, parsed by the real s
       writeFileSync(stub, `#!/usr/bin/env bash\ncat "${join(dir, "rows.jsonl")}"\n`);
       chmodSync(stub, 0o755);
       const r = spawnSync("bash", [SCRIPT], {
-        env: { PATH: process.env.PATH ?? "", BETTERSTACK_QUERY_SH: stub, WORKSPACE_TREE_ERASURE_HOSTS: "web-2 web-3" },
+        env: { NODE_ENV: "test", PATH: process.env.PATH ?? "", BETTERSTACK_QUERY_SH: stub, WORKSPACE_TREE_ERASURE_HOSTS: "web-2 web-3" },
         encoding: "utf8",
       });
       return { out: r.stdout.trim(), rc: r.status ?? -1 };

@@ -7,7 +7,9 @@
 # > PAUSED > DEGRADED. Each row also runs a mutation sanity check so a stub that prints nothing cannot make
 # the OK row pass. Fix round 2: a paused tick prints root=skipped and still reads PAUSED (with its reasons);
 # an identity_unverified tick (root=skipped paused=0) reads DEGRADED; every other non-OK class prints one
-# `also: <VERDICT> hosts=... reasons=...` line under the first (the exit code is the first verdict's).
+# `also: <VERDICT> hosts=... reasons=...` line under the first (the exit code is the first verdict's). Fix round 3:
+# escalation_20d/28d, stale_owner and heartbeat_failed read DEGRADED (PAUSED on a paused tick); a tick with no
+# service client prints root=skipped paused=0 reasons=service_unavailable and reads DEGRADED.
 # shellcheck disable=SC2015  # ok() and ko() always return 0, so `A && ok || ko` is an if-then-else here
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -167,5 +169,28 @@ also: RECONCILER_DEGRADED hosts=web-5 reasons=roster_mismatch"
 run_hosts "web-3" q-alsos
 [ "$OUT" = "RECONCILER_ROOT_UNVERIFIED hosts=web-3 reasons=workspaces_root_not_writable" ] && ok "a single non-OK class prints no also: line" || ko "no also (got '$OUT')"
 
+# --- fix round 3: the new reason words (R3-1 heartbeat_failed, R3-3 escalation/stale-owner, R3-7 root=skipped) ---
+fixture escal "$(row web-3 abc1234)" \
+  "$(row web-4 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=0 oldest_open_age_s=1728005 reasons=escalation_20d,stale_owner")"
+run_hosts "web-3 web-4" q-escal
+[ "$OUT" = "RECONCILER_DEGRADED hosts=web-4 reasons=escalation_20d,stale_owner" ] && [ "$RC" -eq 5 ] \
+  && ok "an open escalation or a stale-owner request reads DEGRADED, never OK (R3-3)" || ko "escalation degraded (got rc=$RC '$OUT')"
+
+fixture pausedescal "$(row web-3 abc1234)" "$(row web-4 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=1 oldest_open_age_s=2419205 reasons=escalation_28d")"
+run_hosts "web-3 web-4" q-pausedescal
+[ "$OUT" = "RECONCILER_PAUSED hosts=web-4 reasons=escalation_28d" ] && [ "$RC" -eq 3 ] \
+  && ok "a paused tick that escalates reads PAUSED and names the tier (R3-2)" || ko "paused escalation (got rc=$RC '$OUT')"
+
+fixture heartbeat "$(row web-3 abc1234)" "$(row web-4 abc1234 "$T1" "$HEALTHY reasons=heartbeat_failed")"
+run_hosts "web-3 web-4" q-heartbeat
+[ "$OUT" = "RECONCILER_DEGRADED hosts=web-4 reasons=heartbeat_failed" ] && [ "$RC" -eq 5 ] \
+  && ok "a failed heartbeat reads DEGRADED (R3-1)" || ko "heartbeat degraded (got rc=$RC '$OUT')"
+
+fixture nosvc "$(row web-3 abc1234)" \
+  "$(row web-4 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=0 oldest_open_age_s=0 reasons=service_unavailable")"
+run_hosts "web-3 web-4" q-nosvc
+[ "$OUT" = "RECONCILER_DEGRADED hosts=web-4 reasons=service_unavailable" ] && [ "$RC" -eq 5 ] \
+  && ok "no service client (root=skipped, not paused) reads DEGRADED, not ROOT_UNVERIFIED (R3-7)" || ko "service unavailable (got rc=$RC '$OUT')"
+
 printf '%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ] && [ "$pass" -eq 23 ]
+[ "$fail" -eq 0 ] && [ "$pass" -eq 27 ]

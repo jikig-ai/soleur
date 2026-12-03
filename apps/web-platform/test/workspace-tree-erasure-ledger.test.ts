@@ -23,6 +23,8 @@ import {
   markWorkspaceTreeErasureDone,
   recordWorkspaceTreeErasureRequest,
   recordWorkspaceTreeErasureRequestWithRetry,
+  revokeWorkspaceInvitationsForErasure,
+  touchWorkspaceTreeErasureHost,
   WORKSPACE_TREE_REQUEST_WRITE_ATTEMPTS,
   WORKSPACE_TREE_REQUEST_WRITE_TIMEOUT_MS,
   WorkspaceTreeLedgerAbsentError,
@@ -50,6 +52,8 @@ describe("absent-ledger code map", () => {
       await expect(finalizeWorkspaceTreeErasure(svc as never, ["web-3"])).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
       await expect(workspaceTreeErasureOwnerGone(svc as never, ID)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
       await expect(workspaceTreeErasureOpenAges(svc as never, ["web-3"], 5)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(touchWorkspaceTreeErasureHost(svc as never, "web-3")).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(revokeWorkspaceInvitationsForErasure(svc as never, ID)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
     });
   }
 
@@ -113,6 +117,29 @@ describe("request write (CTO B-10)", () => {
     for (const c of svc.rpc.mock.calls as unknown as [string, Record<string, unknown>][]) {
       expect(c[1]).toEqual({ p_workspace_id: ID, p_retained_reason: "workspace_has_members" });
     }
+  });
+});
+
+describe("fix round 3 wrappers (R3-1 heartbeat, R3-5 a invitation revoke)", () => {
+  test("the heartbeat sends only the host key and resolves on success", async () => {
+    const svc = { rpc: vi.fn(async () => ok()) };
+    await expect(touchWorkspaceTreeErasureHost(svc as never, "web-3")).resolves.toBeUndefined();
+    expect(svc.rpc).toHaveBeenCalledWith("touch_workspace_tree_erasure_host", { p_host_key: "web-3" });
+  });
+
+  test("the revoke sends only the workspace id and returns the revoked count (0 on a non-number)", async () => {
+    const svc = { rpc: vi.fn(async () => ok(2)) };
+    await expect(revokeWorkspaceInvitationsForErasure(svc as never, ID)).resolves.toBe(2);
+    expect(svc.rpc).toHaveBeenCalledWith("revoke_workspace_invitations_for_erasure", { p_workspace_id: ID });
+    await expect(revokeWorkspaceInvitationsForErasure({ rpc: vi.fn(async () => ok(null)) } as never, ID)).resolves.toBe(0);
+  });
+
+  test("an RPC error throws a WorkspaceTreeLedgerRpcError naming the RPC, never the message", async () => {
+    const svc = { rpc: vi.fn(async () => ({ data: null, error: { message: `boom ${ID}`, code: "57014" } })) };
+    const err = await revokeWorkspaceInvitationsForErasure(svc as never, ID).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WorkspaceTreeLedgerRpcError);
+    expect((err as WorkspaceTreeLedgerRpcError).rpc).toBe("revoke_workspace_invitations_for_erasure");
+    expect((err as Error).message).not.toContain(ID);
   });
 });
 

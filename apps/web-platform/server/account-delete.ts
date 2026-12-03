@@ -15,7 +15,13 @@ import {
   type ReapFailure,
 } from "@/server/workspace-reap-error";
 import { recordGitDataErasurePendingBestEffort } from "@/server/git-data-erasure-ledger";
-import { idHashPrefix, recordWorkspaceTreeErasureRequestWithRetry } from "@/server/workspace-tree-erasure-ledger";
+import {
+  idHashPrefix,
+  recordWorkspaceTreeErasureRequestWithRetry,
+  revokeWorkspaceInvitationsForErasure,
+  WorkspaceTreeLedgerAbsentError,
+  WorkspaceTreeLedgerRpcError,
+} from "@/server/workspace-tree-erasure-ledger";
 import { createChildLogger } from "./logger";
 import { hashUserId, reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
@@ -90,8 +96,9 @@ export interface DeleteAccountResult {
  *                         remain) BEFORE anything is deleted; either failing refuses the deletion.
  *   2. abort            — abort any active agent session.
  *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only). The
- *                         membership is re-read right before (R2-1): a member who joined meanwhile turns the
- *                         request RETAINED and skips every reap; a failed re-read refuses the deletion.
+ *                         workspace's pending invitations are revoked (R3-5 a) and the membership is re-read
+ *                         right before (R2-1): a member who joined meanwhile turns the request RETAINED and
+ *                         skips every reap; a failed revoke or re-read refuses the deletion.
  *   4. storage-purge    — purge chat-attachments/<userId>/ AND
  *                         dsar-exports/<userId>/ Storage blobs.
  *   5. anonymise-dsar-audit — anonymise_dsar_export_audit_pii RPC.
@@ -219,6 +226,26 @@ async function readOtherMembers(service: SupabaseClient, userId: string): Promis
   }
 }
 
+/**
+ * R3-5 (a): revoke the pending invitations of the deleted user's own workspace before the last membership read.
+ * Never throws; a failure is `ok: false` with a closed cause word (`invitation_revoke_*`) and the SQLSTATE only.
+ */
+async function revokePendingInvitations(
+  service: SupabaseClient,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; cause: string; pgCode?: string }> {
+  try {
+    await revokeWorkspaceInvitationsForErasure(service, userId);
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof WorkspaceTreeLedgerAbsentError) return { ok: false, cause: "invitation_revoke_absent" };
+    if (err instanceof WorkspaceTreeLedgerRpcError) {
+      return { ok: false, cause: "invitation_revoke_rpc_error", ...(err.code ? { pgCode: err.code } : {}) };
+    }
+    return { ok: false, cause: "invitation_revoke_threw" };
+  }
+}
+
 /** The membership-read refusal: one Sentry event (hash prefix + closed words), and the refusal result. */
 function refuseOnMembershipRead(
   userId: string,
@@ -239,7 +266,9 @@ function refuseOnMembershipRead(
     message:
       phase === "pre-delete"
         ? "workspace membership could not be read before Art. 17 deletion; the deletion was refused before anything was deleted"
-        : "workspace membership could not be re-read before the Art. 17 local reap; the deletion was refused before anything was reaped",
+        : read.cause.startsWith("invitation_revoke_")
+          ? "the workspace's pending invitations could not be revoked before the Art. 17 local reap; the deletion was refused before anything was reaped"
+          : "workspace membership could not be re-read before the Art. 17 local reap; the deletion was refused before anything was reaped",
   });
   return { success: false, error: "Account deletion failed at workspace-membership-read. Please try again." };
 }
@@ -302,7 +331,14 @@ export async function deleteAccount(
   const firstRead = await readOtherMembers(service, userId);
   if (!firstRead.ok) return refuseOnMembershipRead(userId, firstRead, "pre-delete");
   let membersRemain = firstRead.membersRemain;
-  // The ONLY id-derived value the erasure-path warn lines below carry (CLO L1, Art. 30 PA-39 (c)).
+  // R3-11 (CLO L1, Art. 30 PA-39 (c)): the 8-hex HMAC prefix of the workspace id (= userId, mig 053 N2). It is
+  // the ONLY id-derived value the warn lines of the workspace-tree erasure path carry, from here through the logo
+  // purge: step 1.5's DSAR-job abort, step 2's user- and workspace-session aborts, step 3's two session drains,
+  // step 3.6's logo purge. Every other log line of this cascade keeps the ADR-029 pseudonym, the FULL userIdHash:
+  // the lines that pass `userId` (step 1's user-not-found, step 3.5's attachment and dsar-exports purges, 3.75 and
+  // the later cascade warns, the final success info) have it renamed to userIdHash by pino's formatters.log hook,
+  // and step 3.92's organization-membership info/warn pass userIdHash directly. Never the raw id. The Sentry
+  // events of the workspace-tree-erasure op carry this prefix.
   const workspaceIdHashPrefix = idHashPrefix(userId);
 
   // 1.3 #13364 (CTO B-10): record ONE cross-host erasure request BEFORE anything is deleted. It is the
@@ -338,13 +374,13 @@ export async function deleteAccount(
       .in("status", ["pending", "running"]);
     if (abortDsarErr) {
       log.warn(
-        { userId, err: abortDsarErr },
+        { workspaceIdHashPrefix, err: abortDsarErr },
         "Failed to abort in-flight DSAR jobs (non-fatal)",
       );
     }
   } catch (err) {
     log.warn(
-      { userId, err },
+      { workspaceIdHashPrefix, err },
       "abort-dsar-jobs threw during deletion (non-fatal)",
     );
   }
@@ -355,7 +391,7 @@ export async function deleteAccount(
   try {
     abortAllUserSessions(userId);
   } catch (err) {
-    log.warn({ userId, err }, "Failed to abort session during deletion (non-fatal)");
+    log.warn({ workspaceIdHashPrefix, err }, "Failed to abort session during deletion (non-fatal)");
   }
   if (!membersRemain) {
     try {
@@ -379,8 +415,7 @@ export async function deleteAccount(
   //
   // Abort only SIGNALS: wait (bounded) for the sessions to deregister before the rm. The user's own
   // sessions first, then (solo) every session bound to the workspace (CTO D1, the reconciler's drain).
-  const userIdHash = hashUserId(userId);
-  await drainBeforeReap(() => waitForUserSessionsToDeregister(userId), log, { userIdHash });
+  await drainBeforeReap(() => waitForUserSessionsToDeregister(userId), log, { workspaceIdHashPrefix });
   if (!membersRemain) {
     await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(userId), log, { workspaceIdHashPrefix });
   }
@@ -391,7 +426,15 @@ export async function deleteAccount(
   //     peers are protected regardless, because owner_gone requires no workspace_members row (migration 196). A
   //     read failure refuses the deletion, as at step 1.2; nothing has been reaped or erased yet. (The workspace's
   //     sessions were already aborted in step 2: a joiner's session in that window restarts.)
+  //     R3-5 (a): FIRST revoke every pending invitation of the workspace (migration 196). accept_workspace_invitation
+  //     (mig 090) locks the invitation row FOR UPDATE and refuses a revoked one, so the revoke and an accept
+  //     serialise: an accept that committed first shows in the re-read, any later accept is refused. The re-read
+  //     therefore closes the join window instead of narrowing it. A revoke failure refuses the deletion, as a
+  //     read failure does (nothing reaped or erased yet). A member who still joins later (a NEW invitation created
+  //     and accepted after the re-read) is caught by finalize, which marks the request RETAINED (R3-5 b).
   if (!membersRemain) {
+    const revoke = await revokePendingInvitations(service, userId);
+    if (!revoke.ok) return refuseOnMembershipRead(userId, revoke, "pre-reap");
     const reRead = await readOtherMembers(service, userId);
     if (!reRead.ok) return refuseOnMembershipRead(userId, reRead, "pre-reap");
     if (reRead.membersRemain) {

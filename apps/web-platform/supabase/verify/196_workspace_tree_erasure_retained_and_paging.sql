@@ -1,7 +1,8 @@
 -- verify/196_workspace_tree_erasure_retained_and_paging.sql
 -- Runtime sentinel for migration 196 (PR #13387 review on the #13364 ledger). Each row returns bad=1 on drift;
 -- run-verify.sh fails the deploy if any bad=1. Asserts the LIVE state:
---   - EXACTLY one pg_proc per ledger RPC name (a leftover overload makes a PostgREST call ambiguous);
+--   - EXACTLY one pg_proc per ledger RPC name (a leftover overload makes a PostgREST call ambiguous), the R3-1
+--     heartbeat (touch_workspace_tree_erasure_host) and the R3-5 (a) invitation revoke included;
 --   - only service_role may execute each signature 196 (re)created, each SECURITY DEFINER with search_path
 --     pinned incl. pg_temp (these rows supersede verify/195's rows for the two dropped signatures);
 --   - the four primary keys, the partial composite (requested_at, workspace_id) index, the single-column index gone;
@@ -27,6 +28,12 @@ UNION ALL
 SELECT 'workspace_tree_erasure_open_ages_exactly_one_overload',
        CASE WHEN (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'workspace_tree_erasure_open_ages') = 1 THEN 0 ELSE 1 END::int
 UNION ALL
+SELECT 'touch_workspace_tree_erasure_host_exactly_one_overload',
+       CASE WHEN (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'touch_workspace_tree_erasure_host') = 1 THEN 0 ELSE 1 END::int
+UNION ALL
+SELECT 'revoke_workspace_invitations_for_erasure_exactly_one_overload',
+       CASE WHEN (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'revoke_workspace_invitations_for_erasure') = 1 THEN 0 ELSE 1 END::int
+UNION ALL
 -- Per-signature grants and definer pin. to_regprocedure returns NULL (never raises) for a missing signature,
 -- so a missing function reads as bad=1 instead of aborting the whole file.
 SELECT 'fn_' || s.sig || '_present_and_service_role_only_and_pinned',
@@ -43,7 +50,9 @@ SELECT 'fn_' || s.sig || '_present_and_service_role_only_and_pinned',
           ('public.list_workspace_tree_erasure_open(text, int, timestamptz, uuid)'),
           ('public.finalize_workspace_tree_erasure(text[])'),
           ('public.workspace_tree_erasure_owner_gone(uuid)'),
-          ('public.workspace_tree_erasure_open_ages(text[], int)')
+          ('public.workspace_tree_erasure_open_ages(text[], int)'),
+          ('public.touch_workspace_tree_erasure_host(text)'),
+          ('public.revoke_workspace_invitations_for_erasure(uuid)')
        ) AS s(sig)
 UNION ALL
 SELECT 'workspace_tree_erasure_requests_pk_exact',

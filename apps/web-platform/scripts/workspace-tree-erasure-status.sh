@@ -11,9 +11,13 @@
 #   RECONCILER_PAUSED hosts=<hosts> [reasons=<reasons>]          a latest line has paused=1 (the flag is ON,
 #                                         or unreadable with no known value: reasons=flag_unavailable)      exit 3
 #   RECONCILER_DEGRADED hosts=<hosts> reasons=<reasons>          a latest line carries reasons= (roster
-#                                         faults and identity_unverified included), or root=skipped unpaused exit 5
-# Per host: paused=1 -> PAUSED (a paused tick prints root=skipped: the proof did not run); else root other than
-# ok/skipped -> ROOT_UNVERIFIED; else any reasons= (or root=skipped) -> DEGRADED.
+#                                         faults, identity_unverified, service_unavailable, heartbeat_failed,
+#                                         escalation_20d, escalation_28d and stale_owner included), or
+#                                         root=skipped unpaused                                             exit 5
+# Per host: paused=1 -> PAUSED (a paused tick prints root=skipped: the proof did not run; it still reads the ages,
+# so an escalation word can ride a PAUSED verdict); else root other than ok/skipped -> ROOT_UNVERIFIED; else any
+# reasons= (or root=skipped: identity unverified, no service client) -> DEGRADED. The escalation and stale-owner
+# words stay on every tick while the condition holds, so OK means no request is past 20 days nor stale-owner.
 # Precedence when several apply: STALE > ROOT_UNVERIFIED > PAUSED > DEGRADED. The first line is the top verdict
 # (and sets the exit code); every other non-OK class follows as one `also: <VERDICT> hosts=... reasons=...` line.
 # Expected hosts: $WORKSPACE_TREE_ERASURE_HOSTS (space-separated, default "web-1 web-2").

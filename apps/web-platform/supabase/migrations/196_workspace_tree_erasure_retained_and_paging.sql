@@ -2,7 +2,7 @@
 -- PR #13387 review (CTO D3/D4, CLO co-member erasure ruling 2026-12-02) on top of migration 195 (#13364).
 --
 -- Why a new migration: 195 is already applied to the shared dev database, so it is never edited in place.
--- This migration changes the 195 ledger in six ways:
+-- This migration changes the 195 ledger in eight ways:
 --
 --   1. retained_reason (CLO, overriding CTO D1 when members remain): when an account is deleted while OTHER
 --      members still belong to the deleted user's workspace (workspace_id = the user's id, mig 053 N2), the
@@ -19,11 +19,12 @@
 --      (CTO D3, fix-round R2): the 20d/28d escalation's window can never be filled by requests whose owner still
 --      exists, and the 24 h request-stale-owner warning can never be starved by a backlog of owner-gone ones.
 --   4. finalize refuses (finalizes nothing, still reports the mismatch) while a host outside the caller's roster
---      was seen in the last 24 hours (CTO D4): that host is live and this host's roster is stale, so finalizing
---      now would close a request the missing host has not been asked about. Liveness is read from a new table,
---      workspace_tree_erasure_hosts (host_key, last_seen_at), written by mark_workspace_tree_erasure_done and
---      never deleted by finalize (R2-2): done rows are not evidence, because finalize deletes them, so the
---      outside host finalizing first would erase the very rows that prove it is live.
+--      was seen in the last 24 hours (CTO D4): that host is running ticks and this host's roster is stale, so
+--      finalizing now would close a request the missing host has not been asked about. Liveness is read from a new
+--      table, workspace_tree_erasure_hosts (host_key, last_seen_at), refreshed by every running tick's heartbeat
+--      (touch_workspace_tree_erasure_host, R3-1: written at most once an hour per host) and by
+--      mark_workspace_tree_erasure_done, and never deleted by finalize (R2-2): done rows are not evidence, because
+--      finalize deletes them, and a host that reaped nothing recently is still a live host that was never asked.
 --   5. A member present NOW keeps a workspace from being reaped (R2-1). owner_gone, the list_open anti-joins and
 --      open_ages' owner-gone flag all require that no workspace_members row keys on the workspace. account-delete
 --      read the membership once before deleting; a member who joins after that read (an invitation accepted
@@ -31,11 +32,19 @@
 --      .user_id references public.users ON DELETE RESTRICT, so it is gone before public.users is (mig 053), and
 --      every owner-gone check already requires that public.users row to be gone.
 --   6. The keyset filter is written without an OR, so a generic plan can still use the index (performance review).
+--   7. finalize first marks RETAINED ('workspace_has_members') every non-retained request whose owner's user rows
+--      are gone while a workspace_members row exists (R3-5 b): a member who joined after account-delete's last
+--      membership read. Such a request can never be owner-gone, so without this it would stay open forever and
+--      warn request-stale-owner on every host. The hosts that already reaped keep their done rows as the record.
+--   8. revoke_workspace_invitations_for_erasure (R3-5 a): account-delete revokes the pending invitations of the
+--      deleted user's own workspace before its last membership read. accept_workspace_invitation (mig 090) locks
+--      the invitation row FOR UPDATE and refuses a revoked one, so after the revoke no invitation can turn into a
+--      member row: an accept that committed first shows in that read, any later accept is refused.
 -- The composite index (requested_at, workspace_id), partial on non-retained rows, serves list_open's keyset and
 -- replaces the single-column one. open_ages sorts in memory (it orders by a computed flag), finalize scans.
 --
--- LAWFUL_BASIS: legal obligation, Art. 6(1)(c) (completing on every web host the Art. 17 erasure the subject requested), unchanged from migration 195; a retained row (retained_reason set) records that the deleted user's workspace was kept because co-members still use it, ruled by the CLO agent 2026-12-02 (co-member erasure, PR #13387). The disclosure (PP 4.16, PP 4.11, DPD 10.3(b), GDPR Policy 3.18, Art. 30 PA-39) lands in the same PR. workspace_tree_erasure_hosts holds no personal data (a web host roster key and the time that host last confirmed a reap); it exists so that the same erasure cannot be closed while a live host was never asked. Nothing here edits any legal document.
--- RETENTION: unchanged from migration 195 for a non-retained request (kept until every roster host has a done row, then deleted with its done rows; never removed on a timer); a retained row (retained_reason set) holds only the workspace id, the request time and one closed reason word, is never removed on a timer, and is kept until the co-member erasure follow-up (F1) erases the retained workspace; the monthly counter holds no identifier and never counts a retained row; workspace_tree_erasure_hosts keeps one row per web host key (no identifier of a person), overwritten in place, never deleted by finalize nor on a timer; a retired host's row ages out of the 24-hour guard on its own and may be deleted with that host's destruction record.
+-- LAWFUL_BASIS: legal obligation, Art. 6(1)(c) (completing on every web host the Art. 17 erasure the subject requested), unchanged from migration 195; a retained row (retained_reason set) records that the deleted user's workspace was kept because co-members still use it, ruled by the CLO agent 2026-12-02 (co-member erasure, PR #13387). The disclosure (PP 4.16, PP 4.11, DPD 10.3(b), GDPR Policy 3.18, Art. 30 PA-39) lands in the same PR. workspace_tree_erasure_hosts holds no personal data (a web host roster key and the time that host last ran a tick or confirmed a reap); it exists so that the same erasure cannot be closed while a live host was never asked. revoke_workspace_invitations_for_erasure only sets revoked_at on the deleted user's own workspace's pending invitations as a step of that same erasure; it adds no personal data. Nothing here edits any legal document.
+-- RETENTION: unchanged from migration 195 for a non-retained request (kept until every roster host has a done row, then deleted with its done rows; never removed on a timer); a retained row (retained_reason set) holds only the workspace id, the request time and one closed reason word, is never removed on a timer, and is kept until the co-member erasure follow-up (F1) erases the retained workspace; the monthly counter holds no identifier and never counts a retained row; workspace_tree_erasure_hosts keeps one row per web host key (no identifier of a person), refreshed in place by each running tick (at most hourly), never deleted by finalize nor on a timer; a retired host's row ages out of the 24-hour guard on its own and may be deleted with that host's destruction record.
 
 DO $$
 BEGIN
@@ -66,8 +75,9 @@ CREATE INDEX IF NOT EXISTS workspace_tree_erasure_requests_requested_at_ws_idx
 DROP INDEX IF EXISTS public.workspace_tree_erasure_requests_requested_at_idx;
 
 -- ---------------------------------------------------------------------------
--- workspace_tree_erasure_hosts (R2-2): the last time each web host confirmed a reap. Read by finalize's roster
--- guard; written only by mark_workspace_tree_erasure_done; never deleted by finalize. Same posture as the 195
+-- workspace_tree_erasure_hosts (R2-2, R3-1): the last time each web host ran a tick (the heartbeat, at most hourly)
+-- or confirmed a reap. Read by finalize's roster guard; written only by touch_workspace_tree_erasure_host and
+-- mark_workspace_tree_erasure_done; never deleted by finalize. Same posture as the 195
 -- tables: RLS on, NO policy, every table privilege revoked, reached only through the SECURITY DEFINER RPCs.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.workspace_tree_erasure_hosts (
@@ -82,7 +92,8 @@ ALTER TABLE public.workspace_tree_erasure_hosts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.workspace_tree_erasure_hosts FROM PUBLIC, anon, authenticated, service_role;
 
 COMMENT ON TABLE public.workspace_tree_erasure_hosts IS
-  'PR #13387 (R2-2): one row per web host key with the last time that host wrote a done row. Written only by '
+  'PR #13387 (R2-2, R3-1): one row per web host key with the last time that host ran a tick (heartbeat, at most '
+  'hourly) or wrote a done row. Written only by touch_workspace_tree_erasure_host and '
   'mark_workspace_tree_erasure_done, read by finalize_workspace_tree_erasure (a host outside the roster seen '
   '< 24 h ago makes finalize refuse). No identifier of a person. RLS on, no policy. Never deleted by finalize.';
 
@@ -224,9 +235,89 @@ COMMENT ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text) IS
   'also records the host as seen now in workspace_tree_erasure_hosts (the finalize roster guard).';
 
 -- ---------------------------------------------------------------------------
+-- touch_workspace_tree_erasure_host(host_key) (R3-1): the heartbeat every running tick sends once its host
+-- identity is verified, before the pause, the roster checks and the root proof. Without it a host that reaped
+-- nothing in 24 h (a new host, a paused or root-unverified one, or simply no deletions) would be invisible to the
+-- finalize guard. Written cheaply: a plain UPDATE that only touches a row older than one hour (so at most one write
+-- per host per hour), then an INSERT that only adds a missing row. Never ON CONFLICT DO UPDATE ... WHERE.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.touch_workspace_tree_erasure_host(p_host_key text)
+  RETURNS void
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_host_key IS NULL OR p_host_key !~ '^web-[0-9]+$' THEN
+    RAISE EXCEPTION 'touch_workspace_tree_erasure_host: host key must match ^web-[0-9]+$';
+  END IF;
+  UPDATE public.workspace_tree_erasure_hosts
+     SET last_seen_at = now()
+   WHERE host_key = p_host_key
+     AND last_seen_at < now() - interval '1 hour';
+  INSERT INTO public.workspace_tree_erasure_hosts (host_key, last_seen_at)
+  VALUES (p_host_key, now())
+  ON CONFLICT (host_key) DO NOTHING;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.touch_workspace_tree_erasure_host(text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.touch_workspace_tree_erasure_host(text) TO service_role;
+
+COMMENT ON FUNCTION public.touch_workspace_tree_erasure_host(text) IS
+  'PR #13387 (R3-1): service-role heartbeat of one web host into workspace_tree_erasure_hosts, refreshed at most '
+  'once an hour (a row older than 1 h is updated, a missing row inserted). Read by the finalize roster guard.';
+
+-- ---------------------------------------------------------------------------
+-- revoke_workspace_invitations_for_erasure(workspace) -> revoked count (R3-5 a). account-delete calls it for the
+-- deleted user's own workspace (workspace_id = the user's id, mig 053 N2) right before its last membership read.
+-- Sets revoked_at on every PENDING invitation (not accepted, declined nor revoked); the mig 085 WORM trigger allows
+-- exactly that transition. revoked_by stays NULL: the revocation is the erasure's, not a person's, and the
+-- anonymise cascade (mig 085) nulls revoked_by anyway. accept_workspace_invitation (mig 090) reads the row FOR
+-- UPDATE and returns 'revoked' for a revoked one, so this UPDATE and an accept serialise on the row lock: an accept
+-- that commits first leaves accepted_at set (skipped here) and its member row visible to the following read; an
+-- accept that comes later is refused. Expired invitations are revoked too (harmless, and no clock edge to race).
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.revoke_workspace_invitations_for_erasure(p_workspace_id uuid)
+  RETURNS integer
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_count integer;
+BEGIN
+  IF p_workspace_id IS NULL THEN
+    RAISE EXCEPTION 'revoke_workspace_invitations_for_erasure: workspace id is required';
+  END IF;
+  UPDATE public.workspace_invitations i
+     SET revoked_at = now()
+   WHERE i.workspace_id = p_workspace_id
+     AND i.accepted_at IS NULL
+     AND i.declined_at IS NULL
+     AND i.revoked_at IS NULL;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.revoke_workspace_invitations_for_erasure(uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_workspace_invitations_for_erasure(uuid) TO service_role;
+
+COMMENT ON FUNCTION public.revoke_workspace_invitations_for_erasure(uuid) IS
+  'PR #13387 (R3-5 a): service-role revocation of every pending invitation of one workspace (revoked_at = now(), '
+  'revoked_by NULL), run by account-delete before its last membership read so no invitation accepted later can add '
+  'a member to a workspace being erased. Returns the number revoked.';
+
+-- ---------------------------------------------------------------------------
 -- finalize_workspace_tree_erasure(roster) -> (finalized, mismatch_host_keys). Same signature as 195.
 -- Adds: a retained row is never finalized nor counted; a host outside p_roster seen < 24 h ago (hosts table,
 -- R2-2) makes the call finalize NOTHING (the mismatch is still returned, the caller emits roster-mismatch).
+-- R3-5 (b): before the guard, a non-retained request whose owner's user rows are gone while a workspace_members
+-- row exists is marked RETAINED (a member joined after account-delete's last membership read); it could never be
+-- owner-gone, so it would otherwise stay open forever and warn request-stale-owner on every host.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.finalize_workspace_tree_erasure(p_roster text[])
   RETURNS TABLE (finalized int, mismatch_host_keys text[])
@@ -245,6 +336,15 @@ BEGIN
   IF EXISTS (SELECT 1 FROM unnest(p_roster) k WHERE k IS NULL OR k !~ '^web-[0-9]+$') THEN
     RAISE EXCEPTION 'finalize_workspace_tree_erasure: every roster key must match ^web-[0-9]+$';
   END IF;
+
+  -- R3-5 (b): owner rows gone + a member row = a member who joined after account-delete's last read. Retained, so
+  -- it leaves the open set (never listed, aged, finalized or counted) like a request retained at deletion time.
+  UPDATE public.workspace_tree_erasure_requests r
+     SET retained_reason = 'workspace_has_members'
+   WHERE r.retained_reason IS NULL
+     AND NOT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = r.workspace_id)
+     AND NOT EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = r.workspace_id)
+     AND EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id);
 
   -- The outside hosts: any done row outside the roster, plus any outside host seen in the last 24 hours (whose
   -- done rows a finalize of its own may already have deleted).
@@ -304,7 +404,8 @@ COMMENT ON FUNCTION public.finalize_workspace_tree_erasure(text[]) IS
   '#13364 / PR #13387: service-role finalize. Deletes each non-retained request whose every roster key has a '
   'done row, its done rows, and bumps workspace_tree_erasure_counts in one statement. An empty roster, or a '
   'host outside the roster seen < 24 h ago (workspace_tree_erasure_hosts), finalizes nothing. Returns the count '
-  'and the outside host keys. Never deletes a host row.';
+  'and the outside host keys. Never deletes a host row. A valid roster first marks retained (workspace_has_members) '
+  'every non-retained request whose owner rows are gone while a workspace_members row exists.';
 
 -- ---------------------------------------------------------------------------
 -- workspace_tree_erasure_owner_gone(workspace). Same signature as 195. TRUE only when no auth.users / public.users

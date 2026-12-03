@@ -184,6 +184,28 @@ export async function listWorkspaceTreeErasureOpen(
     .map((r) => ({ workspaceId: r.workspace_id as string, requestedAt: String(r.requested_at) }));
 }
 
+/**
+ * R3-1 heartbeat: record this host as running ticks in `workspace_tree_erasure_hosts` (migration 196; the row is
+ * refreshed at most once an hour SQL-side). The finalize roster guard reads it, so a host that reaped nothing
+ * recently still blocks a stale roster's finalize. Throws on failure; the reconciler turns that into a reason word.
+ */
+export async function touchWorkspaceTreeErasureHost(service: Rpc, hostKey: string): Promise<void> {
+  const { error } = await service.rpc("touch_workspace_tree_erasure_host", { p_host_key: hostKey });
+  if (error) raise("touch_workspace_tree_erasure_host", error);
+}
+
+/**
+ * R3-5 (a): revoke every pending invitation of the deleted user's own workspace (migration 196). Run by
+ * account-delete right before its last membership read: accept_workspace_invitation (mig 090) locks the invitation
+ * row and refuses a revoked one, so no invitation can become a member row after that read. Returns the number
+ * revoked. Throws on failure (account-delete refuses the deletion).
+ */
+export async function revokeWorkspaceInvitationsForErasure(service: Rpc, workspaceId: string): Promise<number> {
+  const { data, error } = await service.rpc("revoke_workspace_invitations_for_erasure", { p_workspace_id: workspaceId });
+  if (error) raise("revoke_workspace_invitations_for_erasure", error);
+  return typeof data === "number" ? data : 0;
+}
+
 /** Insert this host's done row for an existing request (idempotent). Throws on failure. */
 export async function markWorkspaceTreeErasureDone(service: Rpc, workspaceId: string, hostKey: string): Promise<void> {
   const { error } = await service.rpc("mark_workspace_tree_erasure_done", {
