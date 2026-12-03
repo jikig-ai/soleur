@@ -2908,7 +2908,9 @@ t_d2_disarm_lookalikes_still_run() {
              $'gh pr merge 4242 --disable-auto\r# ; gh pr merge 4242 --squash' \
              $'gh pr merge 4242 --disable-auto # note \\\ngh pr merge 4242 --squash' \
              $'gh pr merge 4242 --disable-auto -R x\\\\\n./merge.sh' \
-             $'gh pr merge 4242 --disable-auto "<<gh"\ncommand gh pr merge 4242 --squash\ngh pr merge 4242 --disable-auto' \
+             "gh pr merge 4242 --disable-auto \"<<\"\"gh\"
+command gh pr merge 4242 --squash
+gh pr merge 4242 --disable-auto" \
              "PATH=./bin:/usr/bin gh pr merge 4242 --disable-auto" \
              "gh pr merge 4242 --disable-auto >.git/hooks/pre-push" \
              'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
