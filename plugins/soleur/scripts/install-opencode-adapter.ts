@@ -139,6 +139,7 @@ export function walkPayloadFiles(root: string, dir: string): Array<[string, Payl
         throw new Error(`Refusing symbolic link in payload tree: ${join(root, path)}`);
       }
       if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
         visit(path);
         continue;
       }

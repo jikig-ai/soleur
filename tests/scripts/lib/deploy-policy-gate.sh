@@ -31,8 +31,9 @@
 # .registry_push_service_token), each policy judged against its OWN committed token reference. On this ROUTINE path
 # only a no-op or an acknowledged in-place update in the committed shape passes. A create, delete, forget or replace
 # of a gated address, a second include block, a wrong id, an app off its pinned zone-scoped shape, and any Access
-# app/policy change outside the filter's access_family_table are unsafe: the first create belongs to the `tunnel`
-# phase of cf-account-migrate (ADR-329), which runs under its own gate and never calls this function. The deploy
+# app/policy change outside the filter's access_family_table are unsafe: their one-time create ran in the #12931
+# migration's `tunnel` phase (ADR-329, PR #12958), under that migration's own gate, which never called this function;
+# any later create or replace is a reviewed PR with a CTO ruling, never an ack or an apply override. The deploy
 # policy needs the id list committed in tunnel.tf, which plan JSON does not carry, so the workflow feeds this gate
 # from deploy_policy_counts (below), never from the destroy guard's own id-less `counts`.
 UUID_ERE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -75,7 +76,7 @@ deploy_policy_counts() { # <tfplan.json> <tunnel.tf> <filter.jq>
   printf '%s\n' "$out"
 }
 
-DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids in tunnel.tf (it must hold the LIVE token id); if the plan creates or replaces a gated Access address, run the cf-account-migrate tunnel phase (ADR-329) instead of this apply; or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
+DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids in tunnel.tf (it must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
 deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
   local counts="$1" msg="${2-}" k v
   local -A n=()
@@ -88,7 +89,7 @@ deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
     n[$k]="$v"
   done
   if [[ "${n[deploy_policy_unsafe]}" -gt 0 || "${n[access_token_stray_forgets]}" -gt 0 ]]; then
-    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their first create belongs to the cf-account-migrate tunnel phase), leave an include other than ONE service_token-only block bound to its own committed token (the deploy one: exactly local.deploy_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than the deploy token (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
+    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their one-time create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling), leave an include other than ONE service_token-only block bound to its own committed token (the deploy one: exactly local.deploy_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than the deploy token (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
     echo "::error::${DEPLOY_POLICY_UNWEDGE}" >&2
     return 1
   fi

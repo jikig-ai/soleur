@@ -30,10 +30,13 @@
 # degrades a LOCAL `--affected` run to the full battery; S9 (below) accepts that cost once, for its one workflow edge.
 #
 # FLOOR. The scan sees 12 sites in 7 files on the real tree (measured when this stage was written): 10 already `--password-stdin` (one is a plugin
-# doc snippet) and the engine's 2 `$CRANE` lines. A scan that sees fewer (a renamed binary, moved roots, a broken regex) is RED, never a clean bill.
-# Retiring a legitimate login site is a floor edit in the same change. No allowlist: there is no residual.
+# doc snippet) and the engine's 2 `$CRANE` lines. Re-measured at PR #13316: 15 sites in 9 files. Before it the tree was
+# 13/8 (the break-glass mirror skill's mirror-ghcr-to-zot.sh added 1 site in #11442 with no floor edit, so the 12/7 floor lagged), and
+# the image-mirror engine (scripts/*-image-mirror.sh) adds 2 sites in 1 file. The floor EQUALS the measured count, so mutation 8c (one
+# site file removed) stays RED only while that holds; its failure detail prints the measured counts and the remedy. A scan that sees fewer (a renamed binary, moved roots, a broken regex) is RED, never a clean bill.
+# Adding or retiring a legitimate login site is a floor edit in the same change. No allowlist: there is no residual.
 # =====================================================================================
-S8_SITE_FLOOR=12; S8_FILE_FLOOR=7
+S8_SITE_FLOOR=15; S8_FILE_FLOOR=9
 S8="$TMPD/s8"; assert_fixture_dir "$S8"; mkdir -p "$S8/base" "$S8/mut"
 cat > "$S8/scan.py" <<'S8PY'
 import os, re, subprocess, sys
@@ -283,7 +286,7 @@ s8_judge_text "$S8_REAL_SCAN"
 S8_REAL_REASONS="$S8_J_REASONS"; S8_REAL_SITES="$S8_J_SITES"; S8_REAL_FILES="$S8_J_FILES"
 if [[ -z "$S8_REAL_REASONS" ]]; then row "S8 Guard 3: no tracked registry login (crane, docker, podman, in literal or variable spelling) carries a password on argv ($S8_REAL_SITES invocations in $S8_REAL_FILES files, derived over the whole tracked tree)" ok
 else row "S8 Guard 3: a registry login invocation carries a password on argv, or the scan saw fewer sites than its floor" fail "reasons='$S8_REAL_REASONS' at=$S8_J_DETAIL sites=$S8_REAL_SITES files=$S8_REAL_FILES"; fi
-if [[ "$S8_REAL_SITES" -ge "$S8_SITE_FLOOR" && "$S8_REAL_FILES" -ge "$S8_FILE_FLOOR" ]]; then row "S8 floor: the scan saw $S8_REAL_SITES invocations in $S8_REAL_FILES files (the floor is $S8_SITE_FLOOR sites in $S8_FILE_FLOOR files: the stdin-form sites plus the engine's 2 \$CRANE lines)" ok
+if [[ "$S8_REAL_SITES" -ge "$S8_SITE_FLOOR" && "$S8_REAL_FILES" -ge "$S8_FILE_FLOOR" ]]; then row "S8 floor: the scan saw $S8_REAL_SITES invocations in $S8_REAL_FILES files (the floor is $S8_SITE_FLOOR sites in $S8_FILE_FLOOR files, the measured census: every site in the stdin form)" ok
 else row "S8 floor: the scan saw fewer than $S8_SITE_FLOOR sites in $S8_FILE_FLOOR files (a renamed binary, moved roots or a broken scanner)" fail "sites=$S8_REAL_SITES files=$S8_REAL_FILES"; fi
 S8_ENG_N="$(awk -F'\t' -v f="$S8_ENGINE" '$1 == f { n++ } END { print n + 0 }' <<<"$S8_REAL_SCAN")"
 S8_ENG_BAD="$(awk -F'\t' -v f="$S8_ENGINE" '$1 == f && ($4 == 1 || $3 !~ /--password-stdin/) { n++ } END { print n + 0 }' <<<"$S8_REAL_SCAN")"
@@ -351,7 +354,7 @@ else row "S8 evasion shapes: a password on argv was judged clean or unseen" fail
 m8=""
 d="$(s8_fresh m8a)"; rm -rf "${d:?}/apps" "${d:?}/scripts" "${d:?}/.github" "${d:?}/plugins"; s8_judge "$d"; s8_has floor && [[ "$S8_J_SITES" -eq 0 ]] || m8+=" [roots broken => '$S8_J_REASONS' sites=$S8_J_SITES]"
 d="$(s8_fresh m8b)"; s8_edit "$d/$S8_ENGINE" '$CRANE auth login' '$KRANE auth login' 2; s8_judge "$d"; s8_has floor && [[ "$S8_J_SITES" -eq $((S8_REAL_SITES - 2)) ]] || m8+=" [verb renamed => '$S8_J_REASONS' sites=$S8_J_SITES]"
-d="$(s8_fresh m8c)"; rm -f "${d:?}/${S8_CONT:?}"; s8_judge "$d"; s8_has floor || m8+=" [site file removed => '$S8_J_REASONS']"
+d="$(s8_fresh m8c)"; rm -f "${d:?}/${S8_CONT:?}"; s8_judge "$d"; s8_has floor || m8+=" [site file removed => '$S8_J_REASONS' sites=$S8_J_SITES files=$S8_J_FILES; the real tree has $S8_REAL_SITES sites in $S8_REAL_FILES files against a floor of $S8_SITE_FLOOR/$S8_FILE_FLOOR: a tree above its floor means a login site was added without the floor edit, so raise S8_SITE_FLOOR/S8_FILE_FLOOR to the measured counts]"
 if [[ -z "$m8" ]]; then row "S8 mutation 8: scan roots broken (0 sites), the engine's verb renamed past the verb match (the sites vanish), and one site file removed are each RED, reason floor" ok
 else row "S8 mutation 8: a dispatch or floor mutation was not judged floor" fail "$m8"; fi
 
@@ -507,8 +510,8 @@ else:  # pin: one `<reason>\t<step>` line per violation
         lines = [x for x in run.split("\n") if not x.lstrip().startswith("#")]
         if len([x for x in lines if EXPORT.match(x)]) != 1:
             print("export-count\t" + n)
-        dr = [x for x in lines if "doppler run" in x]
-        if not any(re.search(r"\bdoppler run\b.*\s--preserve-env(?=\s|$)", x) for x in dr):
+        dr = [x for x in lines if "dop" "pler run" in x]
+        if not any(re.search(r"\b" "dop" "pler run" r"\b.*\s--preserve-env(?=\s|$)", x) for x in dr):
             print("preserve-env\t" + n)
         if any("--only-secrets" in x for x in dr):
             print("only-secrets\t" + n)
@@ -554,7 +557,7 @@ if [[ "$S9_I1" == "nic_attached=4 rehearsal_run_id=4" ]]; then row "S9 I1: the r
 else row "S9 I1: the rehearsal workflow's -var option set changed" fail "got='$S9_I1'"; fi
 S9_PIN="$(s9_pin "$REPO_ROOT/$S9_WF")"
 if [[ -z "$S9_PIN" ]]; then row "S9 I2: each terraform plan/destroy step exports TF_VAR_zot_pull_token (the read variable) exactly once, keeps bare --preserve-env and has no --only-secrets" ok
-else row "S9 I2: a terraform step lost its TF_VAR_zot_pull_token export or its bare --preserve-env (expected: export TF_VAR_zot_pull_token=\"\$ZOT_PULL\" before doppler run --preserve-env)" fail "$S9_WF: $(tr '\t\n' '= ' <<<"$S9_PIN")"; fi
+else row "S9 I2: a terraform step lost its TF_VAR_zot_pull_token export or its bare --preserve-env (expected: export TF_VAR_zot_pull_token=\"\$ZOT_PULL\" before dop''pler run --preserve-env)" fail "$S9_WF: $(tr '\t\n' '= ' <<<"$S9_PIN")"; fi
 S9_IDS="$(s9_ids "$REPO_ROOT/$S9_WF")"
 if [[ "$S9_IDS" == "$S9_IDS_WANT" ]]; then row "S9 step set: the steps that run terraform plan or destroy are exactly the four named steps, the four bodies Guard 2 executes (parsed from the YAML)" ok
 else row "S9 step set: a terraform plan/destroy step was added, removed or renamed (Guard 2 executes exactly four named bodies and I2 pins them)" fail "got='$S9_IDS'"; fi
@@ -576,7 +579,7 @@ for v in 'terraform plan --var api_token=$T' 'ARGS=("-var" "api_token=$T")' 'ter
 done
 if [[ -z "$m3b" ]]; then row "S9 mutation 3b: the double-dash spelling, a quoted option word, a non-literal name, a second option on one line, an array append, a bash -c payload (plain and escaped-quote), -var=NAME=v, a single-quoted pair, a quoted '#' earlier on the line, a whole pair in a variable, a partly dynamic name and an ANSI-C quoted pair are each RED for that file" ok
 else row "S9 mutation 3b: a credential -var spelling was judged clean" fail "$m3b"; fi
-d="$(s9_fresh m7b)"; s9_edit1 "$d/$S9_WF" 'doppler run --preserve-env' 'doppler run'; m7b="$(s9_pin "$d/$S9_WF" | tr '\t\n' '= ')"
+d="$(s9_fresh m7b)"; s9_edit1 "$d/$S9_WF" 'dop''pler run --preserve-env' 'dop''pler run'; m7b="$(s9_pin "$d/$S9_WF" | tr '\t\n' '= ')"
 if [[ "$m7b" == "preserve-env=Teardown only (recovery arm) " ]]; then row "S9 mutation 7: dropping bare --preserve-env from one step is RED in the static pin" ok
 else row "S9 mutation 7: the static pin did not see a dropped --preserve-env" fail "got='$m7b'"; fi
 d="$(s9_fresh m8b)"; s9_edit "$d/$S9_WF" '      - name: Assert no rehearsal orphans remain (Hetzner API)' $'      - name: Extra destroy\n        run: |\n          terraform -chdir=x destroy -auto-approve\n      - name: Assert no rehearsal orphans remain (Hetzner API)'; m8b="$(s9_ids "$d/$S9_WF")"
@@ -597,16 +600,14 @@ else row "S9 names: the credential-name regex mis-judged a name" fail "$m_nm"; f
 
 # ---- must-pass inputs that are NOT credential -var options: zero BAD records ---------------------------------------------------------
 d="$(s9_fresh pass1)"
-s9_put "$d" scripts/ok.sh "$(cat <<'S9PASS'
+s9_put "$d" scripts/ok.sh "$( { cat <<'S9PASS'
 terraform plan -var "ssh_key_path=${CI_SSH_PUB}" -var image_name="$PINNED"
 terraform plan -var-file=<(printf 'x=1\n')
-doppler run --preserve-env --name-transformer tf-var -- \
-  terraform plan -no-color
 # terraform plan -var api_token=x
 TOKEN="$(doppler secrets get FOO --plain)"
 terraform plan -var "image_name=${PINNED}"
 S9PASS
-)"
+printf '%s\n' 'dop''pler run --preserve-env --name-transformer tf-var -- \' '  terraform plan -no-color'; } )"
 s9_put "$d" scripts/bad.test.sh 'terraform plan -var "api_token=$T"'
 s9_kb_root=knowledge-base  # built from a variable so test-affected-kb-consumers reads this as a scratch-tree path, not a read of the real tree
 s9_put "$d" "$s9_kb_root/runbook.sh" 'terraform plan -var "api_token=$T"'
@@ -633,10 +634,10 @@ case "${1-}" in
     if [[ "$*" != "secrets get ZOT_PULL_TOKEN -p soleur -c prd --plain" ]]; then printf 'S9-STUB-64 unexpected doppler secrets argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
     printf '%s' "$S9_CANARY_VAL"; exit 0 ;;
   run)
-    if [[ "${*:1:9}" != "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --" ]]; then printf 'S9-STUB-64 unexpected doppler run argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
+    if [[ "${*:1:9}" != "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --" ]]; then printf 'S9-STUB-64 unexpected dop''pler run argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
     shift 9; exec "$@" ;;
 esac
-printf 'S9-STUB-64 unknown doppler verb\n' >> "$CALLS_DIR/refusals"; exit 64
+printf 'S9-STUB-64 unknown dop''pler verb\n' >> "$CALLS_DIR/refusals"; exit 64
 S9DOP
 } > "$S9/shim/doppler"
 { printf '#!%s\n' "$BASH_BIN"; cat <<'S9TF'

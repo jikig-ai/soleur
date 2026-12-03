@@ -624,28 +624,29 @@ watched_field() { # key field-index (1-based)
 
 # shellcheck disable=SC2016 # backticks in the printf formats are literal markdown
 render_body() {
-  local body="$WORK/body.md" shown total row_key id sha class mins lid llabel ce wf key cmd sname row
+  local body="$WORK/body.md" shown total row_key id sha class mins lid llabel ce wf key sname row cmds="" notes=""
   sort -t$'\t' -k8,8nr -k2,2nr "$ROWS" >"$WORK/rows.sorted"
   head -n 40 "$WORK/rows.sorted" >"$WORK/rows.shown"
   total="$(wc -l <"$ROWS")"
   shown="$(wc -l <"$WORK/rows.shown")"
   {
     printf '## Do this\n\n'
-    printf 'A dispatch from main applies the current head of main, which covers every listed push of that workflow. Run the printed command(s):\n\n```\n'
     for row in "${WATCHED[@]}"; do
       IFS='|' read -r key wf _ <<<"$row"
       sname="$(awk -F'\t' -v k="$key" '$1 == k { print substr($3, 1, 7); exit }' "$WORK/rows.sorted")"
       if [[ -z "$sname" ]]; then continue; fi
       if [[ "$key" == "infra" ]]; then
-        cmd="gh workflow run ${wf} --ref main -f apply_target=manual-rerun -f reason='apply-delivery-gap ${sname}'"
+        notes+="- ${wf} (${sname}): no command is printed, because a dispatch changes live servers unreviewed. Do not press any Re-run button. Follow Re-running in \`${RUNBOOK}\`, also after reading a cancelled-mid-run row's run."$'\n'
       elif [[ "${REDRIVE_DEPLOY_FIX:-false}" == true ]]; then
-        cmd="# auto-redrive in flight: follower run ${GITHUB_RUN_ID:-?} is dispatching ${wf} on main - do NOT run a manual dispatch (a second one only churns the shared group's pending slot)"
+        notes+="- auto-redrive in flight: follower run ${GITHUB_RUN_ID:-?} is dispatching ${wf} on main - do NOT run a manual dispatch (a second one only churns the shared group's pending slot)"$'\n'
       else
-        cmd="gh workflow run ${wf} --ref main -f reason='apply-delivery-gap ${sname}'"
+        cmds+="gh workflow run ${wf} --ref main -f reason='apply-delivery-gap ${sname}'"$'\n'
       fi
-      printf '%s\n' "$cmd"
     done
-    printf '```\n\n'
+    if [[ -n "$cmds" ]]; then
+      printf 'A dispatch from main applies the current head of main, which covers every listed push of that workflow. Run the printed command(s):\n\n```\n%s```\n\n' "$cmds"
+    fi
+    printf '%s' "$notes"
     printf -- '- The issue resolves itself when the next reconcile sees the push delivered.\n'
     if [[ "$N_MID" -gt 0 ]]; then
       printf -- '- For any `cancelled-mid-run` row: do NOT dispatch before reading the run - state is possibly partial.\n'

@@ -27,7 +27,7 @@
       "change": {
         "actions": ["create"],
         "before": null,
-        "after": { "name": "soleur-bastion", "server_type": "cx23", "location": "hel1" }
+        "after": { "name": "soleur-bastion", "server_type": "cpx12", "location": "hel1" }
       }
     },
     {

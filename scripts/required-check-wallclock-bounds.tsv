@@ -62,12 +62,23 @@
 # Seed = next-minute ceiling of measured p90 -> 960 (next-minute of
 # 915) / 180 (unchanged MQ bound); margin 0.30 unchanged.
 #
+# ROW RE-SEED (test, #13104): post-#12964 K=12 calibration. Probe
+# `--print-report --dry-run` reported 2026-11-30T12:05:35Z over the last 30
+# completed+success `ci.yml` runs per surface (830 qualifying samples, 0
+# failed/empty check-runs reads): PR n=30 p50=1685 s p90=2192 s
+# duration_p90=4 s / merge_group n=30 p50=1702 s p90=2091 s duration_p90=4 s.
+# Sample windows: PR 2026-11-28T22:48:44Z through 2026-11-30T11:02:34Z;
+# merge_group 2026-11-28T12:00:29Z through 2026-11-30T11:20:48Z. Seed =
+# next-minute ceiling of measured p90 -> 2220/2100; margin 0.30 unchanged.
+# The umbrella's own execution stays seconds; the bound prices queue plus
+# the serialized predecessor wall clock.
+#
 # Blank lines and #-comments are ignored. A row with an unparsable number or a
 # wrong column count is a cannot-establish error in the probe, never a silent
 # skip.
 #
 # check_name	pr_bound_s	mq_bound_s	margin_frac
-test	3300	2820	0.30
+test	2220	2100	0.30
 dependency-review	360	180	0.30
 e2e	720	480	0.30
 skill-security-scan PR gate	300	120	0.30

@@ -22,6 +22,7 @@
 #   M13 kernel column shape check dropped  M14 age column shape check dropped
 #   M15 field-count floor lowered to 3     M16 kernel_age shape check dropped
 #   M17-M19 marker_state / kernel_state / uptime shape checks dropped (graded on an ignored role's row)
+#   M20 bastion dropped from IGNORED_ROLES  M21 bastion moved to REQUIRED_ROLES
 # Floors: the case count, the mutant count and the assertion count are reported with printf + exit.
 
 set -uo pipefail
@@ -31,6 +32,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 PROBE="$HERE/host-kernel-cadence-12008.sh"
 RUNBOOK="$ROOT/knowledge-base/engineering/operations/runbooks/host-kernel-patch-cadence.md"
 REAL_TF="$ROOT/apps/web-platform/infra"
+CENSUS_SUITE="$ROOT/plugins/soleur/skills/cve-exposure/test/host-state.test.sh"   # km_census lives here; the tie case reads its bastion arm
 
 pass=0; fail=0
 FAILURES=()
@@ -194,6 +196,12 @@ case_census() {
   expect "the reader's default-off dogfood row is skipped, so the all-clear stays reachable against the real row set" "$PROBE" ign 2 "$LINE_CLEAR"
   build ign2 0; row grok-dogfood fresh observed "$((900 * SEC))" >> "$D/ign2/rows"
   expect "an ignored role is never graded, even with an old uptime" "$PROBE" ign2 2 "$LINE_CLEAR"
+  build ign_b 0; printf 'bastion\tunknown\tunknown\tunknown\tunknown\tunknown\tunknown\tnone\n' >> "$D/ign_b/rows"
+  expect "the reader's bastion row (no emitter until #13157) is skipped, so it alone never blocks the all-clear" "$PROBE" ign_b 2 "$LINE_CLEAR"
+  build ign_b2 0; row bastion fresh observed "$((900 * SEC))" >> "$D/ign_b2/rows"
+  expect "the bastion row is never graded, even with an old uptime" "$PROBE" ign_b2 2 "$LINE_CLEAR"
+  build ign_b3 0; row bastion-2 fresh observed 5 >> "$D/ign_b3/rows"
+  expect "a near-miss of an ignored role (bastion-2) is an unknown role, not ignored" "$PROBE" ign_b3 3 "$LINE_CANNOT"
 }
 case_non_canonical() {
   CASES=$((CASES + 1))
@@ -244,6 +252,64 @@ case_reader_contract() {
   tfkeys="$(awk '/^variable "web_hosts"/ { b = 1 } b && /^}/ { b = 0 } b' "$REAL_TF/variables.tf" | grep -oE '"?web-[0-9]+"?[[:space:]]*=[[:space:]]*\{' | grep -oE 'web-[0-9]+' | sort -u | tr '\n' ' ')"
   rdkeys="$(printf '%s\n' "$roles" | grep -E '^web-[0-9]+$' | sort -u | tr '\n' ' ')"
   [ -n "$tfkeys" ] && [ "$tfkeys" = "$rdkeys" ] && ok "contract: the reader's web roles equal the Terraform web_hosts keys" || bad "contract: web roles differ (terraform: '$tfkeys' reader: '$rdkeys')"
+}
+# ---- tie (#13113 Guard 4): bastion is ignored exactly while the reader suite's km_census holds it exempt ----------
+role_set() { sed -n "s/^$2='\(.*\)'\$/\1/p" "$1"; } # probe, variable name -> its words; empty when the line is not in the one readable shape
+bastion_arms() { # census-suite -> the km_census case arms whose pattern names bastion, comments stripped, one arm per "ARM <pattern>" header
+  sed -n '/^km_census() {/,/^}/p' "$1" | sed -E 's/(^|[[:space:]])#.*$//' | awk '
+    !inarm && /^[[:space:]]*[a-z_]+([[:space:]]*\|[[:space:]]*[a-z_]+)*\)/ {
+      pat = $0; sub(/\).*/, "", pat); gsub(/[[:space:]]/, "", pat)
+      if (("|" pat "|") ~ /\|bastion\|/) { inarm = 1; print "ARM " pat } }
+    inarm { print; if (/;;/) inarm = 0 }'
+}
+tie() { # probe census-suite -> findings, one per line; empty means the probe and the census agree
+  local req ign arms n in_req=0 in_ign=0 standing=0
+  req="$(role_set "$1" REQUIRED_ROLES)"; ign="$(role_set "$1" IGNORED_ROLES)"
+  if [ -z "$req" ] || [ -z "$ign" ]; then echo UNREADABLE-ROLES; return; fi
+  if [ "$(grep -c '^km_census() {' "$2")" -ne 1 ]; then echo NO-CENSUS; return; fi
+  arms="$(bastion_arms "$2")"; n="$(grep -c '^ARM ' <<<"$arms")"
+  if [ "$n" -gt 1 ]; then echo AMBIGUOUS-ARMS; return; fi
+  case " $req " in *" bastion "*) in_req=1 ;; esac
+  case " $ign " in *" bastion "*) in_ign=1 ;; esac
+  # exempt = the arm names bastion alone AND still carries the ratchet that ends the exemption; an arm without it is not an exemption
+  if [ "$(head -1 <<<"$arms")" = 'ARM bastion' ] && [ "$(grep -cF 'echo "STALE-BASTION-EXEMPTION"' <<<"$arms")" -eq 1 ]; then standing=1; fi
+  if [ "$in_req$in_ign" = 00 ]; then echo IN-NEITHER-SET; return; fi
+  if [ "$in_req$in_ign" = 11 ]; then echo IN-BOTH-SETS; return; fi
+  if [ "$standing$in_req" = 11 ]; then echo REQUIRED-WHILE-EXEMPT; fi
+  if [ "$standing$in_ign" = 01 ]; then echo IGNORED-WITHOUT-EXEMPTION; fi
+}
+tie_row() { # label want probe-sed census-sed ('' leaves that copy untouched) : both copies are fresh, each non-empty edit must land
+  local lbl="$1" want="$2" pe="$3" ce="$4" got
+  cp "$PROBE" "$D/tie-probe.sh"; cp "$CENSUS_SUITE" "$D/tie-census.sh"
+  if [ -n "$pe" ]; then sed -E -i "$pe" "$D/tie-probe.sh"; if cmp -s "$PROBE" "$D/tie-probe.sh"; then bad "tie: $lbl: the probe edit did not land"; return; fi; fi
+  if [ -n "$ce" ]; then sed -E -i "$ce" "$D/tie-census.sh"; if cmp -s "$CENSUS_SUITE" "$D/tie-census.sh"; then bad "tie: $lbl: the census edit did not land"; return; fi; fi
+  got="$(tie "$D/tie-probe.sh" "$D/tie-census.sh")"
+  if [ "$got" = "$want" ]; then ok "tie: $lbl -> ${want:-clean}"; else bad "tie: $lbl -> '$got' (want '$want')"; fi
+}
+case_tie() {
+  CASES=$((CASES + 1))
+  local del_i="/^IGNORED_ROLES=/ s/\bbastion\b//" add_r="/^REQUIRED_ROLES=/ s/='/='bastion /" k rev
+  local arm='/^km_census\(\) \{/,/^}/'
+  local no_arm="$arm { /^[[:space:]]*bastion\)/,/;;[[:space:]]*\$/d }"
+  local flip="$arm { /^[[:space:]]*bastion\)/,/;;[[:space:]]*\$/d; s/^([[:space:]]*)web \| inngest\)/\1web | inngest | bastion)/ }"
+  k="$(tie "$PROBE" "$CENSUS_SUITE")"
+  [ -z "$k" ] && ok "tie: the probe and the census agree about the bastion" || bad "tie: the probe and the census disagree about the bastion: $k"
+  [ "$(head -1 <<<"$(bastion_arms "$CENSUS_SUITE")")" = 'ARM bastion' ] && ok "tie: the census bastion arm was read (the exemption stands today)" || bad "tie: the census bastion arm was not read"
+  [ "$(grep -c '#13157' <<<"$(sed -n '/^km_census() {/,/^}/p' "$CENSUS_SUITE")")" -ge 1 ] && [ "$(grep -c '^#.*#13157' "$PROBE")" -ge 1 ] \
+    && ok "tie: the census and the probe header both name the issue that ends the exemption" || bad "tie: the census or the probe header does not name #13157"
+  tie_row "untouched copies" "" "" ""
+  rev="$(role_set "$PROBE" IGNORED_ROLES | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')"
+  tie_row "IGNORED_ROLES reordered" "" "s/^IGNORED_ROLES='.*'\$/IGNORED_ROLES='$rev'/" ""
+  tie_row "the marker shipped: bastion emits and is required" "" "$del_i; $add_r" "$flip"
+  tie_row "bastion required while the exemption stands" REQUIRED-WHILE-EXEMPT "$del_i; $add_r" ""
+  tie_row "bastion in neither set" IN-NEITHER-SET "$del_i" ""
+  tie_row "bastion in both sets" IN-BOTH-SETS "$add_r" ""
+  tie_row "the exemption arm removed while bastion stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$no_arm"
+  tie_row "bastion flipped to emits while it stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$flip"
+  tie_row "the ratchet commented out while bastion stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$arm s/^([[:space:]]*)(.*echo \"STALE-BASTION-EXEMPTION\".*)\$/\1: ;; # \2/"
+  tie_row "bastion emits in an earlier arm, the exempt arm left dead below it" AMBIGUOUS-ARMS "" "$arm s/^([[:space:]]*)web \| inngest\)/\1web | inngest | bastion)/"
+  tie_row "the census function renamed (the tie would go blind)" NO-CENSUS "" 's/^km_census\(\) \{/km_census2() {/'
+  tie_row "a role list in a shape the tie cannot read" UNREADABLE-ROLES "s/^IGNORED_ROLES='(.*)'\$/IGNORED_ROLES=\"\1\"/" ""
 }
 case_units() { # the two decision functions, extracted from the probe and driven directly
   CASES=$((CASES + 1))
@@ -353,7 +419,7 @@ if [ ! -f "$PROBE" ]; then
   bad "probe missing: $PROBE"
 else
   case_decision; case_precedence; case_boundary; case_reader_problems; case_census; case_non_canonical
-  case_output_contract; case_reader_contract; case_units; case_override_gate; case_invocation; case_env_i
+  case_output_contract; case_reader_contract; case_tie; case_units; case_override_gate; case_invocation; case_env_i
 fi
 case_hygiene
 
@@ -362,7 +428,7 @@ grade() { # probe-copy -> prints KILLED:<case> for the first discriminating case
   local mp="$1" killed="" spec n wrc
   for spec in "all_within:2" "over_web-1:5" "over_git-data:5" "unk_silent:3" "unk_stale:3" "unk_ks:3" "unk_ks2:3" "unk_ms:3" "unk_ms2:3" "prec_a:5" "prec_b:5" \
               "b_eq_web-1:2" "b_plus_web-1:5" "rd4:3" "zero:3" "extra_role:3" "drop_row:3" "dup:3" "nan:3" \
-              "sh2:3" "sh3:3" "sh4:3" "sh5:3" "sh6:3" "sh7:3" "sh_nf:3" "junk:3" "ign3:3" "ign_c2:3" "ign_c3:3" "ign_c6:3" "b_big:3"; do
+              "sh2:3" "sh3:3" "sh4:3" "sh5:3" "sh6:3" "sh7:3" "sh_nf:3" "junk:3" "ign3:3" "ign_b:2" "ign_c2:3" "ign_c3:3" "ign_c6:3" "b_big:3"; do
     n="${spec%%:*}"; wrc="${spec##*:}"
     run_probe "$mp" "$n"
     [ "$RC" -eq "$wrc" ] || killed="$n"
@@ -408,20 +474,22 @@ if [ -f "$PROBE" ]; then
   mutate M17 's# && \$2 ~ /\^\(fresh\|stale\|silent\|unknown\)\$/##'
   mutate M18 's# && \$3 ~ /\^\(observed\|stale\|unknown\)\$/##'
   mutate M19 's# && \$6 ~ /\^\(\[0-9\]\+\|unknown\)\$/##'
+  mutate M20 '/^IGNORED_ROLES=/ s/\bbastion\b//'
+  mutate M21 "/^IGNORED_ROLES=/ s/\bbastion\b//; /^REQUIRED_ROLES=/ s/='/='bastion /"
 fi
 
 # ---- anti-vacuity floors (reported with printf + exit, not through the helpers) ------------------
-EXPECTED_CASES=13
+EXPECTED_CASES=14
 if [ "$CASES" -lt "$EXPECTED_CASES" ]; then
   printf '[FATAL] case-count floor: ran %s cases, want >= %s (a case was deleted or the list was emptied)\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
 fi
-EXPECTED_MUTANTS=19
+EXPECTED_MUTANTS=21
 if [ "$MUTANTS" -lt "$EXPECTED_MUTANTS" ]; then
   printf '[FATAL] mutant-count floor: ran %s mutants, want >= %s\n' "$MUTANTS" "$EXPECTED_MUTANTS" >&2
   exit 1
 fi
-MIN_ASSERTIONS=114
+MIN_ASSERTIONS=134
 if [ "$pass" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: %s passed, want >= %s (an assertion was deleted)\n' "$pass" "$MIN_ASSERTIONS" >&2
   exit 1

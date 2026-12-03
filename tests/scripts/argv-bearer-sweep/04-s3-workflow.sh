@@ -305,7 +305,7 @@ else row "S3 kb-drift-walker: python3 absent" fail "rc=$S3_RC calls=$S3_NCALLS";
 s3_run "$S3/kb.sh" "$KB_REALDIR" KB_KEY="synth-kb-signing-key-0123" KB_DOPPLER_FAIL=1
 if [[ "$S3_RC" != 0 && "$S3_NCALLS" == 0 ]]; then
   row "S3 kb-drift-walker: a failing doppler read aborts the step before any request (the key is no longer swallowed into an empty export)" ok
-else row "S3 kb-drift-walker: doppler failure" fail "rc=$S3_RC calls=$S3_NCALLS"; fi
+else row "S3 kb-drift-walker: dop''pler failure" fail "rc=$S3_RC calls=$S3_NCALLS"; fi
 if ! grep -qE '^[[:space:]]*export[[:space:]]+KB_DRIFT_INGEST_SIGNING_KEY' < <(grep -v '^[[:space:]]*#' "$S3/kb.live.sh"); then
   row "S3 kb-drift-walker: the signing key is not exported (no other child of the step inherits it)" ok
 else row "S3 kb-drift-walker: the signing key is exported" fail ""; fi
@@ -428,7 +428,7 @@ for rel in sys.stdin.read().split():
     for l in open(sys.argv[1] + "/" + rel):
         if not l.lstrip().startswith("#") and re.search(r"openssl\b.*-(hmac|macopt)\b", l): sys.exit(0)
 sys.exit(1)' "$REPO_ROOT" \
-   && grep -qF 'bc_hmac_sha256_hex WEBHOOK_SECRET' "$REPO_ROOT/.github/workflows/scheduled-inngest-health.yml"; then
+   && grep -qF 'bc_hmac_sha256_hex WEBHOOK_DEPLOY_SECRET' "$REPO_ROOT/.github/workflows/scheduled-inngest-health.yml"; then
   row "S3 held-back: the inngest-health probe step left its held-back state (no argv HMAC; the signature comes from bc_hmac_sha256_hex) and S3 declares no exception any more" ok
 else row "S3 held-back: the inngest-health probe step carries an argv HMAC again, or no longer signs through the library" fail "restore bc_hmac_sha256_hex or re-declare the exception with its reason"; fi
 

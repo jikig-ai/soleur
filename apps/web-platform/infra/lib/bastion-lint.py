@@ -49,6 +49,7 @@ INPUT_OPEN = {"udp sport 67 udp dport 68"}
 # Output accepts must name WHERE (ip daddr) or WHO (meta skuid); these shapes widen a row past what
 # its qualifier says and are refused outright.
 WIDENERS = [(re.compile(r"\b\d+\s*-\s*\d+\b"), "a port range"), (re.compile(r"!="), "a negation"),
+            (re.compile(r"\b[sd]port\s*\{"), "a port set"),
             (re.compile(r"\bth\b"), "a transport-header (th) match"),
             (re.compile(r"\bnfproto\b|\bip6\b"), "an IPv6 match"), (re.compile(r"\bl4proto\b"), "an l4proto match")]
 PRIVATE = [ipaddress.ip_network(n) for n in
@@ -443,6 +444,7 @@ BASTION_FILES = [
     "apps/web-platform/infra/bastion.tf",
     "apps/web-platform/infra/bastion-cloud-init.yml",
     "apps/web-platform/infra/bastion-egress.sh",
+    "apps/web-platform/infra/bastion-heartbeat.sh",
     "apps/web-platform/infra/bastion.test.sh",
     "apps/web-platform/infra/lib/bastion-lint.py",
     "tests/scripts/lib/bastion-resources.txt",
@@ -464,8 +466,8 @@ def shape(infra, root):
     srv = tf_block(tf, "hcloud_server", "bastion") or ""
     if not srv:
         bad.append("hcloud_server.bastion is absent")
-    if not re.search(r'^\s*server_type\s*=\s*"cx23"\s*$', srv, re.M):
-        bad.append('hcloud_server.bastion server_type is not the literal "cx23" (F4)')
+    if not re.search(r'^\s*server_type\s*=\s*"cpx12"\s*$', srv, re.M):
+        bad.append('hcloud_server.bastion server_type is not the literal "cpx12" (F4)')
     if not re.search(r'architecture\s*==\s*"x86"', srv):
         bad.append("hcloud_server.bastion carries no x86 architecture precondition")
     if re.search(r"firewall_ids", srv):

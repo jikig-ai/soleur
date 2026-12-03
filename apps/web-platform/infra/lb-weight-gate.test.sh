@@ -75,6 +75,15 @@ run_with_def() {
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); }
 fail() { echo "  FAIL: $1 (rc=${GATE_RC})"; FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); }
 
+# INSTRUMENT SELF-TEST (#12659): drive both verdict helpers once; refuse to continue unless all three counters moved.
+ST="$PASS $FAIL $TOTAL"
+{ pass "self-test"; GATE_RC="${GATE_RC:-0}" fail "self-test"; } > /dev/null 2>&1
+if [[ "$PASS $FAIL $TOTAL" != "1 1 2" || "$ST" != "0 0 0" ]]; then
+  printf 'GUARD FAIL: INSTRUMENT BROKEN: self-test left PASS FAIL TOTAL = %s (from %s), expected 1 1 2 (from 0 0 0)\n' "$PASS $FAIL $TOTAL" "$ST" >&2
+  exit 2
+fi
+PASS=0; FAIL=0; TOTAL=0
+
 assert_zero()    { if [[ "$GATE_RC" -eq 0 ]]; then pass "$1"; else fail "$1"; fi; }
 assert_nonzero() { if [[ "$GATE_RC" -ne 0 ]]; then pass "$1"; else fail "$1"; fi; }
 assert_stdout_contains() {
@@ -647,7 +656,7 @@ c3_fixture nested_hot 'resource "cloudflare_load_balancer_pool" "web_1" {
 }'
 assert_c3 "C.3-fixture: nested block + hot web-2 member still → red" "1 1 0"
 # Gated-variable weight term (serve-arm prep): web-2's weight may be the literal 0 OR exactly
-# var.web2_lb_weight (whose default is 1 = live and whose explicit-0 feeders are the drain arm and ga-overlay — C.4 below).
+# var.web2_lb_weight (whose default is 0 = drained and whose explicit-0 feeders are the drain arm and ga-overlay — C.4 below).
 # Any other expression is not a drained member.
 c3_fixture varok 'resource "cloudflare_load_balancer_pool" "web_1" {
   origins {
@@ -689,11 +698,11 @@ rm -rf "$C3_TMP"
 # cloudflare-lb.tf feeds web-2's origin weight from var.web2_lb_weight so the cf-lb-overlay.yml
 # `ga-pool-update mode=serve` arm CAN succeed (a hard-coded 0 made the arm structurally unable to
 # flip). The invariants that keep this exactly as safe as the literal 0 was:
-#   V   the variable's DEFAULT is 1 (the live serving shape; the default plan is a no-op against live) and it admits only {0,1};
+#   V   the variable's DEFAULT is 0 (drained: the shape the fresh create on the Soleur account lands, #12983) and it admits only {0,1};
 #   F   the only feeders in the whole tree are the two plan steps of cf-lb-overlay.yml: ga_pool_update
 #       (1 only when mode=serve, else an explicit 0) and ga_overlay (an explicit literal 0, so a fresh
 #       GA3 create stays drained); every other path (routine apply, drift plan, laptop plan) rides the
-#       default, which equals live (1);
+#       default (0 until a serve; a serve ends with a PR that sets it to 1);
 #   O   the serve value can only be planned AFTER the §(c) gate chain step passed (fail-closed
 #       step, `if: serve`, no continue-on-error), and the gate is evaluated on the SAME number
 #       that is planned (SOLEUR_WEB2_SERVING_WEIGHT=$WEB2_LB_WEIGHT);
@@ -703,6 +712,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WF="$REPO_ROOT/.github/workflows/cf-lb-overlay.yml"
 c4_ok()  { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); echo "  PASS: $1"; }
 c4_bad() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); echo "  FAIL: $1"; }
+# Self-test of c4_ok/c4_bad (#12659): they move the counters themselves, so the pass/fail self-test cannot see them.
+ST="$PASS $FAIL $TOTAL"; ST_WANT="$((PASS + 1)) $((FAIL + 1)) $((TOTAL + 2))"
+{ c4_ok "self-test"; c4_bad "self-test"; } > /dev/null
+if [[ "$PASS $FAIL $TOTAL" != "$ST_WANT" ]]; then
+  printf 'GUARD FAIL: INSTRUMENT BROKEN: c4 self-test left PASS FAIL TOTAL = %s, expected %s\n' "$PASS $FAIL $TOTAL" "$ST_WANT" >&2
+  exit 2
+fi
+read -r PASS FAIL TOTAL <<<"$ST"
 c4_assert() { # $1=desc $2=0|1 (1 = condition holds)
   if [[ "$2" == "1" ]]; then c4_ok "$1"; else c4_bad "$1"; fi
 }
@@ -718,12 +735,12 @@ V_BLOCK=""
   on && /^\}/ { exit }
 ' "$VARS_TF")"
 c4_assert "C.4-V1: variables.tf declares variable \"web2_lb_weight\"" "$([[ -n "$V_BLOCK" ]] && echo 1 || echo 0)"
-v2_guard() { # $1 = the variable block text -> 0 iff type number AND exactly one top-level default attribute AND it is 1
+v2_guard() { # $1 = the variable block text -> 0 iff type number AND exactly one top-level default attribute AND it is 0
   grep -qE '^[[:space:]]*type[[:space:]]*=[[:space:]]*number[[:space:]]*$' <<<"$1" || return 1
   [[ "$(grep -cE '^[[:space:]]*default[[:space:]]*=' <<<"$1" || true)" -eq 1 ]] || return 1
-  grep -qE '^[[:space:]]*default[[:space:]]*=[[:space:]]*1[[:space:]]*$' <<<"$1"
+  grep -qE '^[[:space:]]*default[[:space:]]*=[[:space:]]*0[[:space:]]*$' <<<"$1"
 }
-c4_assert "C.4-V2: web2_lb_weight is type = number with exactly ONE default attribute, equal to 1 (the live serving shape; a duplicate or heredoc 'default = 1' line cannot stand in for it)" \
+c4_assert "C.4-V2: web2_lb_weight is type = number with exactly ONE default attribute, equal to 0 (the drained shape a fresh create lands; a duplicate or heredoc 'default = 0' line cannot stand in for it)" \
   "$(v2_guard "$V_BLOCK" && echo 1 || echo 0)"
 c4_assert "C.4-V3: web2_lb_weight has a validation admitting ONLY 0 or 1" \
   "$(grep -qE 'validation[[:space:]]*\{' <<<"$V_BLOCK" && grep -qE 'condition[[:space:]]*=[[:space:]]*var\.web2_lb_weight[[:space:]]*==[[:space:]]*0[[:space:]]*\|\|[[:space:]]*var\.web2_lb_weight[[:space:]]*==[[:space:]]*1[[:space:]]*$' <<<"$V_BLOCK" && echo 1 || echo 0)"
@@ -769,11 +786,12 @@ c4_assert "C.4-F5: the plan step passes -var=web2_lb_weight from WEB2_LB_WEIGHT,
 f6_guard() { [[ "$(c4_nocomment "$1" | grep -o 'web2_lb_weight' | wc -l)" -eq 2 ]]; }
 c4_assert "C.4-F6: web2_lb_weight appears TWICE in the non-comment text of cf-lb-overlay.yml: the ga_pool_update plan step (\${WEB2_LB_WEIGHT}) and the ga_overlay plan step (literal 0); no other arm / job feeds it" \
   "$(f6_guard "$WF" && echo 1 || echo 0)"
-c4_assert "C.4-F7: no other workflow names web2_lb_weight (routine apply, drift and validation plans ride the default, 1 = live)" \
+c4_assert "C.4-F7: no other workflow names web2_lb_weight (routine apply, drift and validation plans ride the default, 0 = drained)" \
   "$([[ -z "$(cd "$REPO_ROOT" && grep -lE 'web2_lb_weight|WEB2_LB_WEIGHT' .github/workflows/*.yml | grep -v 'cf-lb-overlay.yml')" ]] && echo 1 || echo 0)"
 
 # --- F8: ga_overlay (GA3 fresh create) passes an EXPLICIT web2_lb_weight=0 (#12363) ---------------------
-# The default is 1, so without this line a fresh ga-overlay create would plan web-2 at weight 1 and its own
+# The default is 0 since #12983, so the line is the second of two independent pins: the PR that ends a serve
+# sets the default to 1, and from then on a GA3 re-create that omitted the line would plan web-2 hot and its own
 # grader (cf_lb_gate_ga, which pins the drained two-member shape) would refuse the plan. F8 reads the ga_overlay
 # plan step through its OWN extractor (the ga_pool_update helpers above are keyed on a different job) and
 # pins a literal 0, exactly once, on a non-comment line.
@@ -797,7 +815,7 @@ gao_guard() { # $1 = workflow file -> 0 iff the token -var="web2_lb_weight=0" si
   [[ "$(grep -o 'web2_lb_weight' <<<"$nc" | wc -l)" -eq 1 ]] || return 1
   return 0
 }
-c4_assert "C.4-F8: the ga_overlay plan command carries -var=\"web2_lb_weight=0\" exactly once inside its terraform-plan argument chain, and nothing else in the step names the variable: a fresh GA3 create stays drained under default 1" \
+c4_assert "C.4-F8: the ga_overlay plan command carries -var=\"web2_lb_weight=0\" exactly once inside its terraform-plan argument chain, and nothing else in the step names the variable: a fresh GA3 create stays drained whatever the default says (0 today, 1 after a serve)" \
   "$(gao_guard "$WF" && echo 1 || echo 0)"
 F8_WORK="$(mktemp -d)"
 f8mut() { # f8mut <label> <awk-program> — mutate a copy of the workflow; it must LAND and F8's guard must go red
@@ -807,7 +825,7 @@ f8mut() { # f8mut <label> <awk-program> — mutate a copy of the workflow; it mu
   if gao_guard "$f"; then c4_bad "$label stayed GREEN: F8 cannot see this defect"; else c4_ok "$label -> RED"; fi
 }
 f8mut "C.4-F8m1 mutant: the ga_overlay -var carries weight 1 (a fresh create would pool web-2 hot)" '/^  ga_overlay:/ {job=1} job && /-var="web2_lb_weight=0"/ {sub(/web2_lb_weight=0/, "web2_lb_weight=1")} {print}'
-f8mut "C.4-F8m2 mutant: the ga_overlay -var line is deleted (default 1 would apply)" '/^  ga_overlay:/ {job=1} job && /-var="web2_lb_weight=0"/ {next} {print}'
+f8mut "C.4-F8m2 mutant: the ga_overlay -var line is deleted (the default alone would decide; it is 0 today and becomes 1 after a serve)" '/^  ga_overlay:/ {job=1} job && /-var="web2_lb_weight=0"/ {next} {print}'
 f8mut "C.4-F8m3 mutant: the real -var is deleted and the literal moves to an echo BEFORE the plan (token present in the step, absent from the chain)" '/^  ga_overlay:/ {job=1} job && /-var="web2_lb_weight=0"/ {next} job && /^          doppler run --preserve-env/ && !done {print "          echo -var=\"web2_lb_weight=0\""; done=1} {print}'
 f8mut "C.4-F8m4 mutant: a second -var=1 follows the 0 (the last value wins, one line per -var)" '/^  ga_overlay:/ {job=1} {print} job && /-var="web2_lb_weight=0"/ {print "              -var=\"web2_lb_weight=1\" \\"}'
 f8mut "C.4-F8m5 mutant: the real -var is deleted and the literal rides the redactor AFTER the pipe (terraform itself gets no -var)" '/^  ga_overlay:/ {job=1} job && /^ *-var="web2_lb_weight=0"/ {next} job && /tf_redact_random_ids/ && !done {sub(/tf_redact_random_ids/, "tf_redact_random_ids -var=\"web2_lb_weight=0\""); done=1} {print}'
@@ -819,12 +837,12 @@ rm -rf "$F8_WORK"
 F6_WORK="$(mktemp -d)"
 awk '/^ *-var="web2_lb_weight=0"/ {sub(/-var="web2_lb_weight=0"/, "-var=\"web2_lb_weight=0\" -var=\"web2_lb_weight=1\"")} {print}' "$WF" > "$F6_WORK/wf.yml"
 if cmp -s "$WF" "$F6_WORK/wf.yml"; then c4_bad "C.4-F6m1: the mutation did not land"; elif f6_guard "$F6_WORK/wf.yml"; then c4_bad "C.4-F6m1 stayed GREEN: a same-line duplicate -var escapes the occurrence count"; else c4_ok "C.4-F6m1 mutant: a same-line duplicate -var=1 -> RED"; fi
-V2_BAD1="$V_BLOCK"$'\n''  description = <<EOT'$'\n''  default = 1'$'\n''EOT'
-V2_BAD2="$(sed -E 's/^([[:space:]]*)default([[:space:]]*)=([[:space:]]*)1/\1default\2=\31\n\1default = 1/' <<<"$V_BLOCK")"
-V2_BAD3="$(sed -E 's/^([[:space:]]*)default([[:space:]]*)=([[:space:]]*)1[[:space:]]*$/\1default\2=\30\n\1# default = 1/' <<<"$V_BLOCK")"
+V2_BAD1="$(sed -E 's/^([[:space:]]*)default([[:space:]]*)=([[:space:]]*)0[[:space:]]*$/\1default\2=\31/' <<<"$V_BLOCK")"$'\n''  description = <<EOT'$'\n''  default = 0'$'\n''EOT'
+V2_BAD2="$(sed -E 's/^([[:space:]]*)default([[:space:]]*)=([[:space:]]*)0/\1default\2=\30\n\1default = 1/' <<<"$V_BLOCK")"
+V2_BAD3="$(sed -E 's/^([[:space:]]*)default([[:space:]]*)=([[:space:]]*)0[[:space:]]*$/\1default\2=\31\n\1# default = 0/' <<<"$V_BLOCK")"
 for tag in 1 2 3; do
   v="V2_BAD$tag"
-  if [[ "${!v}" == "$V_BLOCK" ]]; then c4_bad "C.4-V2m$tag: the mutation did not land"; elif v2_guard "${!v}"; then c4_bad "C.4-V2m$tag stayed GREEN: the single-default guard cannot see this variant"; else c4_ok "C.4-V2m$tag mutant (heredoc default / duplicate default / default 0 with a commented 1) -> RED"; fi
+  if [[ "${!v}" == "$V_BLOCK" ]]; then c4_bad "C.4-V2m$tag: the mutation did not land"; elif v2_guard "${!v}"; then c4_bad "C.4-V2m$tag stayed GREEN: the single-default guard cannot see this variant"; else c4_ok "C.4-V2m$tag mutant (default 1 with a heredoc 0 / duplicate default / default 1 with a commented 0) -> RED"; fi
 done
 rm -rf "$F6_WORK"
 
@@ -2093,6 +2111,13 @@ sk_check "R8 executed: a grade_text line that is not verdict-shaped and a malfor
 sec_close
 
 # --- Minimum-cardinality guard (an empty loop must not GREEN with zero coverage) ---
+# Accounting identity (#12659, ADR-193 section 4: before the floor). The FAIL test below reads FAIL alone, so a helper
+# that counts a case and drops its verdict would print FAIL and still exit 0. A helper that drops both is caught by the
+# self-tests above and by the floor, not here: TOTAL moves inside the helpers.
+if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
+  printf 'GUARD FAIL: accounting: PASS + FAIL = %d != TOTAL %d (a verdict helper stopped counting)\n' "$((PASS + FAIL))" "$TOTAL" >&2
+  exit 2
+fi
 # #12910 Guard 1: +27 (G1-1..G1-8, the six malformed SOLEUR_WEB_HOSTS shapes, the must-PASS three-key row, the G1-2 mutant).
 MIN_CASES=685 # 330 -> 658 (#12849 §SK rows, #12934 review fixes and fix rounds) + 27 (#12910 Guard 1); summed at the #12918 merge, measured
 echo ""

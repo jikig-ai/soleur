@@ -3,21 +3,22 @@ title: "Individual Contributor License Agreement"
 type: individual-cla
 jurisdiction: FR, EU
 generated-date: 2026-02-26
+last-updated: 2026-12-01
 ---
 
 # Individual Contributor License Agreement
 
 **Soleur -- Contributor License Agreement (Individual)**
 
-**Version:** 1.0
+**Version:** 1.1
 
-**Effective Date:** February 26, 2026
+**Effective Date:** December 1, 2026
 
 ---
 
 Thank you for your interest in contributing to the Soleur project ("Project"), maintained by Jikigai ("We" or "Us"), a company incorporated in France with its registered office at 25 rue de Ponthieu, 75008 Paris, France.
 
-This Contributor License Agreement ("Agreement") defines the terms under which You submit Contributions to the Project. By signing this Agreement, You accept and agree to the following terms and conditions for Your present and future Contributions submitted to the Project.
+This Contributor License Agreement ("Agreement") defines the standing terms under which You submit Contributions to the Project. By signing this Agreement, You accept and agree that each Contribution You intentionally submit to the Project (whether present or future) is governed by the following terms and conditions at the time of its submission.
 
 ## 0. Legal Nature of This Agreement
 
@@ -41,17 +42,17 @@ See the [Privacy Policy](privacy-policy.md) Sections 4.5, 5.11 and 10, and the [
 
 ## 1. Definitions
 
-- **"You" (or "Your")** means the individual who submits a Contribution to the Project. If Your employer(s) has rights to intellectual property that You create that includes Your Contributions, You represent that You have received permission to make Contributions on behalf of that employer, that Your employer has waived such rights for Your Contributions to the Project, or that Your employer has signed a Corporate Contributor License Agreement with Us and has designated You as an Authorized Representative under it.
+- **"You" (or "Your")** means the individual who submits a Contribution to the Project. If Your employer(s), academic institution, university, or other contracting party has rights to intellectual property that You create that includes Your Contributions, You represent that You have received permission to make Contributions on behalf of that organization, that such organization has waived such rights for Your Contributions to the Project, or that such organization has signed a Corporate Contributor License Agreement with Us and has designated You as an Authorized Representative under it.
 
 - **"Contribution"** means any original work of authorship, including any modifications or additions to an existing work, that is intentionally submitted by You to the Project for inclusion in, or documentation of, the Project. For the purposes of this definition, "submitted" means any form of electronic, verbal, or written communication sent to the Project or its representatives, including but not limited to communication on mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Project, but excluding communication that is conspicuously marked or otherwise designated in writing by You as "Not a Contribution."
 
 ## 2. Grant of Copyright License
 
-Subject to the terms and conditions of this Agreement, You hereby grant to Us and to recipients of software distributed by Us a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute Your Contributions and such derivative works. You further grant to Us the right to sublicense these rights through multiple tiers of sublicensees, and the right to relicense Your Contributions under any license terms selected by Us, including proprietary and commercial license terms.
+Subject to the terms and conditions of this Agreement, You hereby grant to Us and to recipients of software distributed by Us a worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license, for the entire legal duration of the applicable intellectual property rights and any extensions or renewals thereof (and perpetual to the maximum extent permitted by applicable law), to reproduce, modify, adapt, translate, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute Your Contributions and such derivative works, in any format and by any means, for any commercial or non-commercial purpose. You further grant to Us the right to sublicense these rights through multiple tiers of sublicensees, and the right to relicense Your Contributions under any license terms selected by Us, including proprietary and commercial license terms.
 
 ## 3. Grant of Patent License
 
-Subject to the terms and conditions of this Agreement, You hereby grant to Us and to recipients of software distributed by Us a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer Your Contributions, where such license applies only to those patent claims licensable by You that are necessarily infringed by Your Contribution(s) alone or by combination of Your Contribution(s) with the Project to which such Contribution(s) was submitted.
+Subject to the terms and conditions of this Agreement, You hereby grant to Us and to recipients of software distributed by Us a worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license, for the entire legal duration of the applicable patent rights (and perpetual to the maximum extent permitted by applicable law), to make, have made, use, offer to sell, sell, import, and otherwise transfer Your Contributions, where such license applies only to those patent claims licensable by You that are necessarily infringed by Your Contribution(s) alone or by combination of Your Contribution(s) with the Project to which such Contribution(s) was submitted.
 
 This patent license grant does not extend to patents that would be infringed only as a consequence of further modification of the Project after Your Contribution is incorporated.
 
@@ -61,13 +62,15 @@ This patent license grant does not extend to patents that would be infringed onl
 
 You represent that:
 
-(a) You are legally entitled to grant the above licenses. If Your employer(s) has rights to intellectual property that You create that includes Your Contributions, You represent that You have received permission to make Contributions on behalf of that employer, that Your employer has waived such rights for Your Contributions to the Project, or that Your employer has signed a Corporate Contributor License Agreement with Us and has designated You as an Authorized Representative under it.
+(a) You have full legal capacity to enter into this Agreement (including being of legal age of majority in Your jurisdiction, or acting with valid parent or legal-guardian authorization) and are legally entitled to grant the above licenses. If Your employer(s), academic institution, university, or other contracting party has rights to intellectual property that You create that includes Your Contributions, You represent that You have received permission to make Contributions on behalf of that organization, that such organization has waived such rights for Your Contributions to the Project, or that such organization has signed a Corporate Contributor License Agreement with Us and has designated You as an Authorized Representative under it.
 
-(b) Each of Your Contributions is Your original creation (see Section 6 for submissions on behalf of others).
+(b) Each of Your Contributions is Your original creation (see Section 6 for submissions on behalf of others) and does not include confidential information, trade secrets, or proprietary code belonging to any current or former employer, academic institution, or other third party without authorization.
 
 (c) Your Contribution submissions include complete details of any third-party license or other restriction (including, but not limited to, related patents and trademarks) of which You are personally aware and which are associated with any part of Your Contributions.
 
 (d) You understand that the Project and Your Contributions are public, and that a record of the Contribution (including all personal information You submit with it, such as Your GitHub username) is maintained indefinitely and may be redistributed consistent with this Agreement and the license(s) involved.
+
+(e) You submit Contributions voluntarily on a best-effort basis without obligation or subordination. You understand and agree that signing this Agreement and submitting Contributions do not create any employment, internship, agency, partnership, or joint-venture relationship between You and Us, and do not entitle You to any compensation, reimbursement, or equity unless separately agreed in writing.
 
 ## 5. Support and Warranty Disclaimer
 
