@@ -312,7 +312,8 @@ const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#13157) The bastion's whole render is now stored base64gzip'd (bastion.tf). The byte authority is
-// terraform's own base64gzip, measured by bastion.test.sh's BUDGET row (26,508 B stored on 2026-12-02,
+// terraform's own base64gzip, measured by bastion.test.sh's BUDGET row (26,512 B stored on 2026-12-03 with the minted
+// ingest URL; 26,508 B on 2026-12-02 with the placeholder,
 // after the #13376 review round; 24,912 B before it); this node-zlib model is the terraform-free arm the
 // #7695 walker below requires. ~1.5 KB of slack under the budget; the cap itself is enforced by bastion.tf's
 // precondition.

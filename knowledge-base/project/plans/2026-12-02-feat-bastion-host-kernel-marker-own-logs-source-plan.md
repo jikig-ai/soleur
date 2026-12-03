@@ -156,7 +156,9 @@ move this by tens of bytes.
   `CLUSTER_DOESNT_EXIST` means the connection does not cover the source, classified
   `source-not-in-connection` (`scripts/lib/betterstack-read-classify.sh`, #7867; ADR-192's
   2026-09-18 addendum retires the "no row yet" reading). Adding a source is not complete until the
-  connection is re-provisioned (`betterstack-log-query.md` §"Connection details"; K1).
+  connection is re-provisioned (`betterstack-log-query.md` §"Connection details"; K1). **Amended 2026-12-03 (K1
+  amendment):** measured on the real mint, the existing connection answered `CLUSTER_DOESNT_EXIST` seconds after the
+  mint and read the bastion table minutes later, so that read was a delay, not a scope gap. No connection was rotated.
 - `plugins/soleur/skills/cve-exposure/scripts/host-state.sh`:
   - `ROLE_TABLE` has `bastion|-`.
   - `run_query` turns any non-zero rc into `degraded`, which makes every host unknown.
@@ -249,7 +251,8 @@ None. Checked against 98 open `code-review` issues on 2026-12-02. None names a f
 ## Operator Holds
 
 - Hold: Operator-authorizes: running the mint script's write stage (the Better Stack Logs source create plus the Doppler `prd_terraform` write), `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage mint --apply --plan-digest <D>` (or its archived path, re-resolved at ask time), only after the owner's typed go naming the exact command.
-- Hold: Operator-authorizes: running the connection stage, `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection --apply --plan-digest <D>` (a new SQL API connection, then rotation of `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in Doppler `prd_terraform` and in the repo secrets), only after the owner's typed go naming that exact command. It is separate from the mint go (K1-b).
+- Hold: Operator-authorizes: running the connection stage, `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection --apply --plan-digest <D>` (a new SQL API connection, then rotation of `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in Doppler `prd_terraform` and in the repo secrets), only after the owner's typed go naming that exact command. It is separate from the mint go (K1-b). Not needed (2026-12-03): `--stage verify` reports the existing connection reads every table, so the stage would refuse `already-reads-both`; its one run, before the settle wait existed, left orphan 607388 and rotated nothing.
+- Hold: Operator-authorizes: running `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection-orphan-delete --apply --plan-digest <D>` (deletes the unused orphan SQL connection 607388, which can read every team table; the Doppler-held connection is untouched), only after the owner's typed go naming that exact command.
 - Hold: Operator-authorizes: any workflow dispatch or bastion replace for A, `plan_only` included, in the `confirm=REPLACE-bastion@<sha>` form for the bastion, one typed go per exact command.
 - Hold: The merge of A waits on D5 (`arming_pending` gone, #13113 closed) and on the heartbeat monitor `soleur-bastion-prd` reading `paused=false status=up`. The PR stays a draft until then. [Gate to add (added by the plan's author): `pr-merged <D5 PR>` once that PR number exists.]
 
@@ -343,7 +346,7 @@ test before its code (`cq-write-failing-tests-before`).
   - `verify` (read). It lists the vendor again (a local marker is no proof) and checks that exactly
     one `soleur-bastion-logs-prd` exists with `logs_retention=90`. It reads the Doppler key name, and the
     key's length only, without printing the value. It prints the pins again, and reports
-    `connection ok` once the new connection reads both tables (a merge gate, re-run immediately
+    `connection ok` once the connection Doppler holds reads both tables (a merge gate, re-run immediately
     before un-drafting; K1).
   - `connection` (write, its own typed go; K1). It runs after `mint` and `verify`, before the PR
     leaves draft:
@@ -676,7 +679,7 @@ test before its code (`cq-write-failing-tests-before`).
   - :236 "two more refreshes (30 minutes)" becomes 10 minutes;
   - :238;
   - a new "Kernel marker" section: where the row lands, the host-state read, `source-unreadable`
-    (`read_class=source-not-in-connection`) until the connection stage runs, then `silent` until
+    (`read_class=source-not-in-connection`) for the few minutes after the mint the vendor needs before a new source reads, then `silent` until
     the replace's first ingest, and the Sentry stage `kernel_marker_first_post`.
 - `knowledge-base/operations/expenses.md` :54: a dated note in the #7772 style. The third Logs
   source is `soleur-bastion-logs-prd`, region `eu-central-1a`, team 520508, about 4 rows a day, and the
@@ -861,7 +864,7 @@ failure_modes:
   - mode: ingest rejects the POST (402 quota, 401 token, 413 payload; the line is about 150 B, so 413 is not expected)
     detection: the unit exits 75; no new row, so host-state ages the row to stale
     alert_route: "first boot: the Sentry boot-stage event kernel_marker_first_post, in the workflow run log. After boot: no layer, accepted residual T7, dead-man #13401; a manual host-state read shows stale"
-  - mode: the SQL API connection does not cover the bastion source (connection stage not run, or a stale credential holder)
+  - mode: the SQL API connection cannot read the bastion source (minutes after the mint: the vendor's read delay, measured 2026-12-03; persisting: a connection that does not cover it, or a stale credential holder)
     detection: the bastion read returns HTTP 500 CLUSTER_DOESNT_EXIST, classified source-not-in-connection
     alert_route: "no push layer: read on demand, where host-state prints the bastion unknown with source_marker=source-unreadable read_class=source-not-in-connection, and the bootstrap's --stage verify prints SOLEUR_BKM_CONNECTION not-ok with the same read_class (the merge gate runs it); every other host is unaffected"
   - mode: emitter builds a line outside the grammar
@@ -945,7 +948,7 @@ probe POST - never SSH.
 | --- | --- | --- |
 | L3 cloud firewall | verified from code | `hcloud_firewall.bastion` in `bastion.tf` has zero rule blocks, so Hetzner applies no outbound filter; the real gate is the host nft. |
 | L3 host nft | designed, rehearsal-tested | output policy drop plus the root-only `soleur_egress_logs` set (tcp/443); the egress rows run under a `getent` stub in `bastion.test.sh` and the rehearsal. |
-| L3 DNS and IP churn | not verified live | the ingest host is a `.invalid` placeholder until the mint. Work phase, after the mint: `dig +short <ingest host>` a few times with its TTL, and `getent ahostsv4 <host>` from the operator machine; every address must be public. The 5-minute egress refresh and the 6-hour post bound a churn miss to one slot inside a 48 h freshness window. |
+| L3 DNS and IP churn | not verified live | the ingest host is a `.invalid` placeholder until the mint. Work phase, after the mint: `dig +short <ingest host>` a few times with its TTL, and `getent ahostsv4 <host>` from the operator machine; every address must be public. **Measured 2026-12-03** (`getent ahostsv4`, three reads; `dig` is not installed on the operator machine): `s2868384.eu-central-1a.betterstackdata.com` resolves to `195.63.225.120` each time, a public address in the same /24 as git-data's ingest host (`195.63.225.81`). The 5-minute egress refresh and the 6-hour post bound a churn miss to one slot inside a 48 h freshness window. |
 | L3 IPv6 | not applicable | `bastion.tf` sets `ipv6_enabled = false`, so an AAAA attempt fails at once. |
 | L7 TLS | verified by precedent | `--proto =https --tlsv1.2` with cert verification on; `bastion-heartbeat.sh`'s HTTPS curl already works on the same image, so the CA bundle is present (N3). The connection stage's probe POST to the minted host is the live check. |
 | L7 application | covered | 2xx delivered; 401, 402, 413 and others exit 75 (failure modes above). The connection stage's probe POST, read back by nonce, proves the real token, source and region end to end. |
@@ -1288,8 +1291,9 @@ Not relevant. The change has no user-facing surface.
 - [ ] `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --list`
   prints `preflight`, `mint`, `verify` and `connection`. `--stage mint` without `--apply` prints a
   `SOLEUR_BOOTSTRAP_PLAN` that contains no token.
-- [ ] No `pending-mint` or `0000000` placeholder remains in the tree, and every pin (source id, two
-  tables, the `bastion.tf` URL) equals the create response.
+- [x] No `pending-mint` or `0000000` placeholder remains in the tree, and every pin (source id, two
+  tables, the `bastion.tf` URL) equals the create response. (2026-12-03: source 2868384, from the
+  `--stage preflight` `SOLEUR_BKM_PINS` line; ingest-parity, host-state and bastion suites green.)
 - [ ] `grep -rnE 'OnUnitActiveSec=15min|MAX_AGE_S=2700' apps/web-platform/infra/bastion*` finds
   nothing (a bare `15min` would match the marker timer's `RandomizedDelaySec=15min`).
   `grep -n 'grace *= *1200' apps/web-platform/infra/uptime-alerts.tf` still matches.
@@ -1307,18 +1311,18 @@ Not relevant. The change has no user-facing surface.
 - [ ] A follow-up issue for the bastion marker's dead-man heartbeat is filed and milestoned with
   #12867 (T7). It filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a
   `SOLEUR_BOOTSTRAP_PROBE` row as liveness (S5).
-- [ ] After the connection stage, a follow-up issue to delete the superseded SQL API connections
-  (424104 and its pre-#7867 predecessor) is filed and milestoned with #12867. Its condition is a soak:
-  one green run of each of the 16 workflows reading `secrets.BETTERSTACK_QUERY_*` on the new
-  credentials (S3).
+- [x] ~~After the connection stage, a follow-up issue to delete the superseded SQL API connections
+  (424104 and its pre-#7867 predecessor) is filed and milestoned with #12867.~~ Not needed (2026-12-03): no
+  rotation happened, so nothing was superseded (S3). The only connection to delete is orphan 607388, by the
+  `connection-orphan-delete` stage on its own owner go.
 - [ ] The re-mint snippet in `betterstack-log-query.md` (~:760-763) no longer puts the token on argv;
   it uses the `-K -` process-substitution form (S2).
 
 ### Merge gates (owner holds; the PR stays a draft until all hold)
 
-- [ ] The connection stage has run after its own typed go naming the exact `--stage connection
-  --apply` command, and `--stage verify` reports `connection ok`, re-run immediately before
-  un-drafting (K1).
+- [ ] `--stage verify` reports `connection ok`, re-run immediately before un-drafting (K1). The connection
+  stage itself is not needed (K1 amendment, 2026-12-03); orphan 607388 is deleted by
+  `--stage connection-orphan-delete` on the owner's typed go naming that exact command.
 - [ ] The mint has run after the owner's typed go naming the exact `--stage mint --apply` command.
   `--stage verify` then shows one `soleur-bastion-logs-prd` with `logs_retention=90` and the Doppler key
   present.

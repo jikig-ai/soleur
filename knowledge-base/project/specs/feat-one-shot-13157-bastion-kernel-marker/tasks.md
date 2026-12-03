@@ -5,7 +5,7 @@ Lane: cross-domain (spec lacks `lane:`, defaulted fail-closed).
 Ref #12867, Ref #9421, Ref #12008 (never Closes); Closes #13157.
 
 Holds (each needs the owner's typed go naming the exact command): the mint write stage (O1); the
-connection stage (O4, a separate go); any dispatch or replace, `plan_only` included (O2). The merge waits on D5 and a `paused=false status=up`
+connection stage (O4, a separate go; not needed after the 2026-12-03 measurement, K1 amendment); the orphan delete of 607388 (O5, its own go); any dispatch or replace, `plan_only` included (O2). The merge waits on D5 and a `paused=false status=up`
 read (O3). The PR stays a draft until then.
 
 ## Phase 1: Setup
@@ -49,12 +49,13 @@ read (O3). The PR stays a draft until then.
 - [x] 4.4 Runbooks (`bastion-host.md`, `host-kernel-patch-cadence.md` with the exit-3 window, `workspaces-luks-cutover-6604.md`, `betterstack-log-query.md` with the new-connection paragraph), cve-exposure `SKILL.md` and component map. Fix the `betterstack-log-query.md` re-mint snippet (its "Re-minting the query connection" section) to `-K -`. The new connection id is written back in 5.2, once it exists.
 - [x] 4.5 `expenses.md` dated note (amount unchanged).
 - [x] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7); it filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a probe row. Filed as #13401 (code-simplicity CONCUR; net flow 0).
-- [ ] 4.7 After the connection stage, file the soak-gated deletion follow-up for connection 424104 and its predecessor, milestoned with #12867 (S3).
+- [x] 4.7 ~~After the connection stage, file the soak-gated deletion follow-up for connection 424104 and its predecessor (S3).~~ Not needed: no rotation happened (K1 amendment, 2026-12-03).
+- [ ] 4.8 Orphan 607388: the `connection-orphan-delete` stage on the owner's typed go (O5), then `--stage verify`.
 
 ## Phase 5: Hold, fill, merge gates, owner-gated replace
 
 - [ ] 5.1 STOP at the mint hold: one plain sentence asking for the typed goes on the exact `--stage mint --apply --plan-digest <D>` and `--stage connection --apply --plan-digest <D>` commands (path re-resolved if archived). PR stays draft; the placeholder sentinel row is the one expected red.
-- [ ] 5.2 After the mint go: write stage, `--stage verify`, fill every pin (id, two tables, `bastion.tf` URL), rerun suites, put stored and raw sizes in the PR body. After the connection go: the connection stage, then `--stage verify` reports `connection ok`; then write the new connection id (the stage's `SOLEUR_BKM_CONNECTION_CREATED id=` line) beside 424104 in `betterstack-log-query.md`'s "(#13157) A new connection covers the bastion source" paragraph, in this PR.
+- [ ] 5.2 After the mint go: write stage, `--stage verify`, fill every pin (id, two tables, `bastion.tf` URL), rerun suites, put stored and raw sizes in the PR body. Connection: not needed (K1 amendment, 2026-12-03); `--stage verify` reports `connection ok` through the unchanged Doppler connection, and `betterstack-log-query.md`'s "(#13157) No new connection for the bastion source" paragraph records it and orphan 607388.
 - [ ] 5.3 Merge gates: Doppler key present (names only), `connection ok`, #13113 closed and `arming_pending` gone, fresh `paused=false status=up` on the heartbeat monitor `soleur-bastion-prd`, CI green.
 - [ ] 5.4 After merge, re-check D5, the monitor, the key and the pins right before each dispatch, and confirm no `apply-web-platform-infra.yml` run is queued or in progress; `plan_only` then the real replace (the dispatch lines from bastion-host-replace.yml with `expected_bastion_server_id`, real run at the plan_only run's sha), each on its own typed go, each with an armed watch. The heartbeat monitor stays armed through the replace (one possible self-resolving email; Downtime & Cutover).
 - [ ] 5.5 Done: host-state shows the bastion `fresh observed` with `age_hours=0` and an `uptime_s` no larger than the seconds since the replace reported READY (bastion-host.md, "Replacing the bastion" step 4); status `paused=false status=up`; headroom recorded on #12867.

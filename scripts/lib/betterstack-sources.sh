@@ -62,8 +62,8 @@ BS_GIT_DATA_INGEST_URL="https://s${BS_GIT_DATA_SOURCE_ID}.eu-central-1a.betterst
 # a direct POST: the bastion ships no Vector), and its one reader is
 # plugins/soleur/skills/cve-exposure/scripts/host-state.sh's isolated bastion read. The ingest URL
 # lives only as the bastion.tf local (no script reads it); the ingest-parity host scan ties that
-# literal to this id. Minted by the #13157 bootstrap.sh mint stage; until then all three values are
-# shape-valid placeholders and scripts/betterstack-ingest-parity.test.sh's sentinel row is red.
-BS_BASTION_SOURCE_ID="0000000"
-BS_BASTION_TABLE="t520508_pending_mint_logs"
-BS_BASTION_TABLE_S3="t520508_pending_mint_s3"
+# literal to this id. Minted 2026-12-03 by the #13157 bootstrap.sh mint stage (source 2868384); the values
+# are its SOLEUR_BKM_PINS line, and scripts/betterstack-ingest-parity.test.sh's sentinel row keeps a placeholder out.
+BS_BASTION_SOURCE_ID="2868384"
+BS_BASTION_TABLE="t520508_soleur_bastion_logs_prd_logs"
+BS_BASTION_TABLE_S3="t520508_soleur_bastion_logs_prd_s3"

@@ -382,8 +382,10 @@ marker is live only once the owner-approved bastion replace boots from this temp
   `eu-central-1a`, 90 days) has one writer, the emitter, so the source is the identity. It is minted by the staged
   `bootstrap.sh` in the #13157 spec directory after the owner's typed go, per ADR-198's 2026-12-02 addendum; the token
   is the sensitive variable `bastion_betterstack_logs_token`, baked into a 0600 root file.
-- **The bootstrap probe row.** The source carries one more writer, once: the connection stage's single
-  `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` row, which proves the new SQL connection reads the table. The
+- **The bootstrap probe row.** The source carries one more writer, at most once per connection-stage run: the stage's
+  `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` row, which proves a new SQL connection reads the table (one was
+  posted on 2026-12-03 by the run that left orphan 607388; no connection was rotated to, see the #13157 note in
+  `betterstack-log-query.md`). The
   reader's prefix filter (`SOLEUR_HOST_KERNEL v=1 role=bastion` and a space) ignores it.
 - **Egress: the AS10922 family and the single optional row.** "Egress rows land with the consumer they serve" (2026-11-18)
   gains one optional row: the Logs ingest host, cited to `bastion-kernel-marker.service`, resolved into a third root-only set

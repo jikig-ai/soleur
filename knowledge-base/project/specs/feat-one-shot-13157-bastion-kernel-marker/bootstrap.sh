@@ -8,7 +8,8 @@
 # its ingest token in Doppler soleur/prd_terraform as BASTION_BETTERSTACK_LOGS_TOKEN (stage mint), check it
 # (stage verify), then re-provision the SQL API connection so the reader can see the new table and rotate the
 # three BETTERSTACK_QUERY_* values to it (stage connection, its own go), and finish a half-done repo-secret
-# sync from Doppler (stage connection-resync). Each write stage runs only after the owner's typed go naming
+# sync from Doppler (stage connection-resync), and delete the unused connections a failed connection run
+# created and recorded (stage connection-orphan-delete). Each write stage runs only after the owner's typed go naming
 # the exact apply command. There is no Terraform route for a Logs source (ADR-198 addendum 2026-12-02), which
 # is why this is a staged script.
 # Suite: tests/scripts/test-bastion-logs-bootstrap.sh (stub curl, doppler and gh that record their argv; the
@@ -82,6 +83,7 @@ set -f
 # SOLEUR-STAGE mint|write|A new Better Stack Logs source named soleur-bastion-logs-prd is created (90 days of retention, in the same region as git-data) and its ingest token is stored in Doppler prd_terraform as BASTION_BETTERSTACK_LOGS_TOKEN.|Delete the source with an owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/<source_id> (the source_id the stage printed; BETTERSTACK_API_TOKEN as the bearer on curl -K - stdin, never on argv) and the key with doppler secrets delete BASTION_BETTERSTACK_LOGS_TOKEN -p soleur -c prd_terraform --yes > /dev/null (keep the redirect: that command prints every remaining secret); nothing reads either until the bastion is replaced.
 # SOLEUR-STAGE verify|read|Nothing changes: this re-reads the source, the Doppler key by name and length, the connection ids, and whether the query connection reads the bastion, main and git-data tables.|None needed.
 # SOLEUR-STAGE connection|write|A new Better Stack SQL connection is created, a probe row is posted to the bastion source and read back, and the three BETTERSTACK_QUERY values in Doppler prd_terraform and in the repository secrets are switched to the new connection.|Restore the previous three values in Doppler with doppler configs logs -p soleur -c prd_terraform (the entry before this rotation) and doppler configs logs rollback <log-id> -p soleur -c prd_terraform, then run the connection-resync stage to copy them to the repository secrets; the previous connection is left in place and keeps working. Delete the new connection (the id this stage printed) with an owner-gated DELETE https://logs.betterstack.com/api/v1/connections/<id> once nothing reads it; a run that stopped before the rotation prints SOLEUR_BKM_CONNECTION_ORPHAN with that exact command.
+# SOLEUR-STAGE connection-orphan-delete|write|The unused Better Stack SQL connections that an earlier connection run created, recorded as orphans and never rotated to are deleted; the connection Doppler holds is not touched, and every table is re-read through it afterwards.|None needed: an orphan has no consumer and its password was discarded when it was created. If the live reader fails afterwards, run the verify stage and then the connection stage.
 # SOLEUR-STAGE connection-resync|write|The three BETTERSTACK_QUERY repository secrets are set again from the values Doppler prd_terraform holds now, and the bastion, main and git-data tables are re-read; no connection is created.|Run this stage again after putting the previous three values back in Doppler; Doppler is not changed by this stage.
 
 # `--list` is a STATIC read of the table above: no library, no credentials, no
@@ -358,11 +360,18 @@ readonly TOKEN_KEY=BASTION_BETTERSTACK_LOGS_TOKEN API_KEY=BETTERSTACK_API_TOKEN
 readonly QKEYS="BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD"
 readonly SOURCES_URL=https://telemetry.betterstack.com/api/v2/sources
 readonly CONNECTIONS_URL=https://logs.betterstack.com/api/v1/connections
-readonly PROBE_WAIT_S="${SOLEUR_BKM_PROBE_WAIT_S:-120}" PROBE_STEP_S="${SOLEUR_BKM_PROBE_STEP_S:-10}"
-# Both reach bash arithmetic and `[[ -le ]]`, which evaluate an array subscript as code: digits only.
-if [[ ! "$PROBE_WAIT_S" =~ ^[0-9]{1,4}$ || ! "$PROBE_STEP_S" =~ ^[1-9][0-9]{0,3}$ ]]; then
-  printf 'SOLEUR_BKM_BAD_ENV names=SOLEUR_BKM_PROBE_WAIT_S,SOLEUR_BKM_PROBE_STEP_S\n'
-  printf 'The probe timing variables take whole seconds only (wait 0-9999, step 1-9999). Unset them or fix them; nothing was run.\n'
+readonly PROBE_WAIT_S="${SOLEUR_BKM_PROBE_WAIT_S:-600}" PROBE_STEP_S="${SOLEUR_BKM_PROBE_STEP_S:-10}"
+# SETTLE: how long the connection stage re-reads through the connection Doppler holds before it creates a new
+# one. Measured 2026-12-03 on the real mint (source 2868384): a read seconds after the mint answered
+# CLUSTER_DOESNT_EXIST (read_class=source-not-in-connection), and the SAME connection read the bastion table a
+# few minutes later. A new source is queryable only after a short delay; an immediate not-covering read is not
+# proof that the connection cannot see it.
+readonly SETTLE_WAIT_S="${SOLEUR_BKM_SETTLE_WAIT_S:-600}" SETTLE_STEP_S="${SOLEUR_BKM_SETTLE_STEP_S:-30}"
+# All four reach bash arithmetic and `[[ -le ]]`, which evaluate an array subscript as code: digits only.
+if [[ ! "$PROBE_WAIT_S" =~ ^[0-9]{1,4}$ || ! "$PROBE_STEP_S" =~ ^[1-9][0-9]{0,3}$ \
+   || ! "$SETTLE_WAIT_S" =~ ^[0-9]{1,4}$ || ! "$SETTLE_STEP_S" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  printf 'SOLEUR_BKM_BAD_ENV names=SOLEUR_BKM_PROBE_WAIT_S,SOLEUR_BKM_PROBE_STEP_S,SOLEUR_BKM_SETTLE_WAIT_S,SOLEUR_BKM_SETTLE_STEP_S\n'
+  printf 'The probe and settle timing variables take whole seconds only (wait 0-9999, step 1-9999). Unset them or fix them; nothing was run.\n'
   exit 64
 fi
 REPO_TOP="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
@@ -414,6 +423,7 @@ api() {
   case "$url" in
     "$SOURCES_URL"|"$SOURCES_URL"\?*|"$CONNECTIONS_URL") : ;;
     "$SOURCES_URL"/*) [[ "${url#"$SOURCES_URL"/}" =~ ^[0-9]{1,12}$ ]] || { printf 'destination-refused'; return 0; } ;;
+    "$CONNECTIONS_URL"/*) [[ "${url#"$CONNECTIONS_URL"/}" =~ ^[0-9]{1,12}$ ]] || { printf 'destination-refused'; return 0; } ;;
     *) printf 'destination-refused'; return 0 ;;
   esac
   : > "$out"
@@ -684,10 +694,11 @@ read_verify() {
     printf 'SOLEUR_BKM_VERIFY repo_secrets_rotated=unknown reason=no-local-rotation-stamp\n'
   fi
   if both_tables doppler; then return 0; fi
-  # The expected state between mint and connection: the connection Doppler holds predates the new source.
+  # Between mint and a covering read: either the new source is not queryable yet (a short delay, measured
+  # 2026-12-03) or the connection Doppler holds really does not cover it. Not a failure either way.
   if [[ "$BT_TABLE" == "$BKM_TABLE" && "$BT_CLASS" == source-not-in-connection ]]; then
-    printf 'SOLEUR_BKM_VERIFY state=minted connection=not-covering next=connection\n'
-    printf 'The source and its key are in place; the query connection Doppler holds does not cover the new table yet. That is the expected state after mint. Next: bash %s --stage connection (plan first).\n' "$SCRIPT_PATH"
+    printf 'SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again\n'
+    printf 'The source and its key are in place, but the query connection Doppler holds cannot read the new table yet. Right after a mint this is usually a delay of a few minutes: run this verify stage again in about five minutes. If it still fails then, plan the connection stage (it waits up to %s s for the delay to pass before it creates anything): bash %s --stage connection\n' "$SETTLE_WAIT_S" "$SCRIPT_PATH"
     return 0
   fi
   return 1
@@ -706,26 +717,63 @@ plan_connection() {
   repo_secret_ops
 }
 repo_secret_ops() { local k; for k in $QKEYS; do soleur_op_plan_op gh-secret-set "${REPO_SLUG}/${k} (from Doppler, stdin)"; done; }
-# orphan <conn-id> — a created connection that will not be rotated to: say so, and name its delete.
+# KNOWN_ORPHAN_IDS: orphans printed by a run that predates the BKM_ORPHAN_IDS record. 607388 is the
+# connection the 2026-12-03 connection run created right after the mint (SOLEUR_BKM_CONNECTION_ORPHAN
+# id=607388; probe read_class=source-not-in-connection, nothing rotated).
+readonly KNOWN_ORPHAN_IDS="607388"
+# env_ids <KEY> — the comma list a local record holds under KEY, one id per line (digits only).
+env_ids() {
+  local line
+  [[ -f "$ENV_FILE" ]] || return 0
+  line="$(grep -a "^$1=" "$ENV_FILE" | tail -1 || true)"
+  tr ',' '\n' <<<"${line#"$1"=}" | grep -xE '[0-9]{1,12}' | sort -u || true
+}
+# orphan_ids — the orphans still to delete: (recorded + known) minus the ones already deleted or gone.
+orphan_ids() {
+  # shellcheck disable=SC2046,SC2086  # digits only
+  comm -23 <(printf '%s\n' $KNOWN_ORPHAN_IDS $(env_ids BKM_ORPHAN_IDS) | grep -xE '[0-9]{1,12}' | sort -u) \
+           <(env_ids BKM_ORPHAN_DELETED | sort -u)
+}
+# set_ids <KEY> <id>... — rewrite one record (an empty list keeps the key with an empty value).
+set_ids() {
+  local key="$1" v; shift
+  v="$(printf '%s\n' "$@" | grep -xE '[0-9]{1,12}' | sort -u | paste -sd, - || true)"
+  soleur_op_env_upsert "$ENV_FILE" "$key" "$v" >/dev/null || printf 'SOLEUR_BKM_ORPHAN_RECORD failed key=%s\n' "$key"
+}
+# orphan <conn-id> — a created connection that will not be rotated to: record it, say so, and name its delete.
 orphan() {
   if [[ -n "$1" ]]; then
     printf 'SOLEUR_BKM_CONNECTION_ORPHAN id=%s\n' "$1"
-    printf 'Nothing was rotated. Connection %s was created and is unused, and its password is discarded with this run; it can still read every team table, so delete it (owner-gated, like this stage): %s\n' \
-      "$1" "$(del_cmd "${CONNECTIONS_URL}/$1")"
+    # shellcheck disable=SC2046  # orphan_ids prints digits only
+    set_ids BKM_ORPHAN_IDS $(env_ids BKM_ORPHAN_IDS) "$1"
+    printf 'Nothing was rotated. Connection %s was created and is unused, and its password is discarded with this run; it can still read every team table, so delete it (owner-gated, like this stage) with the connection-orphan-delete stage, which reads this recorded id: bash %s --stage connection-orphan-delete (plan first). The same delete by hand: %s\n' \
+      "$1" "$SCRIPT_PATH" "$(del_cmd "${CONNECTIONS_URL}/$1")"
   else
     printf 'SOLEUR_BKM_CONNECTION_ORPHAN id=unknown\n'
     printf 'Nothing was rotated. A connection may have been created; list them with GET %s (--stage verify prints the ids) and delete the one this run made.\n' "$CONNECTIONS_URL"
   fi
 }
 apply_connection() {
-  local code nonce waited=0 seen=0 rc k conn_id=""
+  local code nonce waited=0 seen=0 rc k conn_id="" cls=""
   soleur_op_require_bins curl jq doppler gh od
   [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
   one_source || { printf 'The bastion source must exist first: run --stage mint, then --stage verify.\n'; SOLEUR_OP_REFUSED=1; return 1; }
   # Idempotence: a connection that already reads every table makes a new one pointless, and each one is a
   # live team-wide read credential.
   BT_QUIET=1
-  if both_tables doppler; then
+  local ok=0 settled=0
+  both_tables doppler && ok=1
+  # SETTLE: a freshly minted source is not queryable at once (measured 2026-12-03), so an immediate
+  # not-covering read on the bastion table is re-read before a new team-wide credential is created.
+  if [[ "$ok" -eq 0 && "$BT_TABLE" == "$BKM_TABLE" && "$BT_CLASS" == source-not-in-connection && "$SETTLE_WAIT_S" -gt 0 ]]; then
+    printf 'SOLEUR_BKM_CONNECTION_SETTLE waiting read_class=source-not-in-connection up_to_s=%s\n' "$SETTLE_WAIT_S"
+    while [[ "$ok" -eq 0 && "$settled" -lt "$SETTLE_WAIT_S" && "$BT_TABLE" == "$BKM_TABLE" && "$BT_CLASS" == source-not-in-connection ]]; do
+      sleep "$SETTLE_STEP_S"; settled=$((settled + SETTLE_STEP_S))
+      both_tables doppler && ok=1
+    done
+    printf 'SOLEUR_BKM_CONNECTION_SETTLE result=%s waited_s=%s\n' "$([[ "$ok" -eq 1 ]] && echo covering || echo not-covering)" "$settled"
+  fi
+  if [[ "$ok" -eq 1 ]]; then
     BT_QUIET=""
     printf 'SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both\n'
     printf 'The connection Doppler holds already reads every table, so nothing was created. If the repository secrets lag Doppler, run: bash %s --stage connection-resync (plan first)\n' "$SCRIPT_PATH"
@@ -759,14 +807,21 @@ apply_connection() {
       -H 'Content-Type: application/json' --data-binary "@${SCR}/probe.json" -o /dev/null -w '%{http_code}' -K - --url "$BKM_INGEST_URL" 2>/dev/null)" || code=000
   [[ "$code" =~ ^2[0-9][0-9]$ ]] || { printf 'SOLEUR_BKM_PROBE post=failed http=%s\n' "${code:-000}"; orphan "$conn_id"; return 1; }
   while [[ "$waited" -le "$PROBE_WAIT_S" ]]; do
-    rc=0
+    rc=0; cls=""
     # shellcheck disable=SC2016  # $BS_TABLE is the reader's own token
     q_new "$SCR/conn.json" "$BKM_TABLE" "$BKM_TABLE_S3" "SELECT count() AS n FROM remote(\$BS_TABLE) WHERE position(raw,'nonce=${nonce}')>0 FORMAT JSONEachRow" "$SCR/probe.rows" || rc=$?
-    if [[ "$rc" -ne 0 ]]; then printf 'SOLEUR_BKM_PROBE read=failed read_class=%s\n' "$(classify_failed_read "$rc" "$SCR/probe.rows")"; orphan "$conn_id"; return 1; fi
-    if jq -se 'any(.[]; (.n | tonumber? // 0) > 0)' "$SCR/probe.rows" >/dev/null 2>&1; then seen=1; break; fi
+    if [[ "$rc" -ne 0 ]]; then
+      cls="$(classify_failed_read "$rc" "$SCR/probe.rows")"
+      # The same short delay as the settle above: keep waiting inside the probe window, fail on anything else.
+      [[ "$cls" == source-not-in-connection ]] || { printf 'SOLEUR_BKM_PROBE read=failed read_class=%s\n' "$cls"; orphan "$conn_id"; return 1; }
+    elif jq -se 'any(.[]; (.n | tonumber? // 0) > 0)' "$SCR/probe.rows" >/dev/null 2>&1; then seen=1; break; fi
     sleep "$PROBE_STEP_S"; waited=$((waited + PROBE_STEP_S))
   done
-  [[ "$seen" -eq 1 ]] || { printf 'SOLEUR_BKM_PROBE seen=no waited_s=%s\n' "$waited"; orphan "$conn_id"; return 1; }
+  if [[ "$seen" -ne 1 ]]; then
+    if [[ -n "$cls" ]]; then printf 'SOLEUR_BKM_PROBE read=failed read_class=%s waited_s=%s\n' "$cls" "$waited"
+    else printf 'SOLEUR_BKM_PROBE seen=no waited_s=%s\n' "$waited"; fi
+    orphan "$conn_id"; return 1
+  fi
   printf 'SOLEUR_BKM_PROBE seen=yes\n'
   both_tables new "$SCR/conn.json" || { orphan "$conn_id"; return 1; }
   # ONE Doppler call for all three values: Doppler never holds a mixed set. Its stdout lists every secret, so
@@ -785,6 +840,54 @@ apply_connection() {
   soleur_op_env_upsert "$ENV_FILE" BKM_ROTATED_AT "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   [[ -z "$conn_id" ]] || soleur_op_env_upsert "$ENV_FILE" BKM_CONNECTION_ID "$conn_id"
   sync_repo_secrets
+}
+
+# connection-orphan-delete (write): deletes the connections orphan() recorded. Each id is in the plan, so the
+# approved digest names exactly which connections go. An orphan was never rotated to (orphan() only runs before
+# the Doppler upload), and the stage refuses an id equal to the recorded live connection, refuses unless the
+# connection Doppler holds reads every table BEFORE the delete, and re-reads every table AFTER it.
+plan_connection_orphan_delete() {
+  local id
+  for id in $(orphan_ids); do soleur_op_plan_op delete-sql-connection "${CONNECTIONS_URL}/${id} (recorded orphan, never rotated to)"; done
+}
+conn_listed() { # conn_listed <id> — rc 0 listed, 1 absent, 2 unreadable
+  local code
+  code="$(api GET "$CONNECTIONS_URL" "$SCR/conns.json")"
+  [[ "$code" == 200 ]] || { rm -f "$SCR/conns.json"; return 2; }
+  jq -e --arg i "$1" '[.data[]? | .id | tostring] | index($i) != null' "$SCR/conns.json" >/dev/null 2>&1; local r=$?
+  rm -f "$SCR/conns.json"; [[ "$r" -le 1 ]] || r=2; return "$r"
+}
+apply_connection_orphan_delete() {
+  local id rec code r left=() done_ids=()
+  soleur_op_require_bins curl jq doppler
+  [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
+  one_source || { printf 'The bastion source must exist first: run --stage mint, then --stage verify.\n'; SOLEUR_OP_REFUSED=1; return 1; }
+  rec="$( { [[ -f "$ENV_FILE" ]] && grep -a '^BKM_CONNECTION_ID=' "$ENV_FILE" | tail -1; } || true)"; rec="${rec#BKM_CONNECTION_ID=}"
+  if ! both_tables doppler; then
+    printf 'SOLEUR_BKM_ORPHAN_DELETE_REFUSED reason=live-reader-not-ok\n'
+    printf 'The connection Doppler holds does not read every table, so no connection was deleted. Run --stage verify first.\n'
+    SOLEUR_OP_REFUSED=1; return 1
+  fi
+  for id in $(orphan_ids); do
+    if [[ -n "$rec" && "$id" == "$rec" ]]; then
+      printf 'SOLEUR_BKM_ORPHAN_DELETE_REFUSED reason=recorded-live-connection id=%s\n' "$id"
+      SOLEUR_OP_REFUSED=1; return 1
+    fi
+    r=0; conn_listed "$id" || r=$?
+    case "$r" in
+      1) printf 'SOLEUR_BKM_ORPHAN_GONE id=%s\n' "$id"; done_ids+=("$id"); continue ;;
+      2) printf 'SOLEUR_BKM_CONNECTIONS_READ failed\n'; left+=("$id"); continue ;;
+    esac
+    mark_changed "the Better Stack SQL connection ${id} may have been deleted"
+    code="$(api DELETE "${CONNECTIONS_URL}/${id}" "$SCR/del.json")"; rm -f "$SCR/del.json"
+    r=0; conn_listed "$id" || r=$?
+    if [[ "$code" =~ ^(200|202|204|404)$ && "$r" -eq 1 ]]; then printf 'SOLEUR_BKM_ORPHAN_DELETED id=%s\n' "$id"; done_ids+=("$id")
+    else printf 'SOLEUR_BKM_ORPHAN_DELETE_FAILED id=%s http=%s\n' "$id" "$code"; left+=("$id"); fi
+  done
+  # shellcheck disable=SC2046  # digits only
+  set_ids BKM_ORPHAN_DELETED $(env_ids BKM_ORPHAN_DELETED) ${done_ids[@]+"${done_ids[@]}"}
+  [[ "${#left[@]}" -eq 0 ]] || { printf 'Not every orphan was deleted; the ones left stay recorded. Run this stage again (plan first).\n'; return 1; }
+  both_tables doppler
 }
 
 # connection-resync (write): finishes a half-done rotation. The repo secrets from Doppler, then the re-read.

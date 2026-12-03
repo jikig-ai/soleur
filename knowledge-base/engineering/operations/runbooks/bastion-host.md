@@ -268,7 +268,9 @@ doppler run -p soleur -c prd_terraform -- bash plugins/soleur/skills/cve-exposur
 The `bastion` row reads, in the order a rollout passes through them:
 
 - `unknown source_marker=source-unreadable read_class=source-not-in-connection`: the source exists but the query connection
-  does not cover it. Run the connection stage of the #13157 `bootstrap.sh` (its own typed go). Other `read_class` tokens:
+  cannot read it yet. Within minutes of the mint this is the vendor's read delay (measured 2026-12-03): read again later.
+  If it persists, run `--stage verify` of the #13157 `bootstrap.sh`, then plan its connection stage (its own typed go),
+  which waits out the delay before it creates anything. Other `read_class` tokens:
   `transport` (retry later), `credentials-rejected` (the query credentials; see the `betterstack-log-query` runbook),
   `reader-refusal` or `unparseable` (the reader; nothing on the bastion), `table-not-isolated` (the helper's bastion table
   pin equals the shared or the git-data table; a repository fault in the pins, fixed by a PR, nothing on the bastion),

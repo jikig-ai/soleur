@@ -31,10 +31,10 @@ locals {
   # (#13157) The bastion's OWN Better Stack Logs source (soleur-bastion-logs-prd, team 520508,
   # eu-central-1a, 90 d): the ingest URL copied from the POST /api/v2/sources create response, the
   # git-data.tf precedent (local.git_data_betterstack_ingest_url). Not Terraform-managed (ADR-198
-  # addendum). PENDING MINT: the value below is a shape-valid placeholder until bootstrap.sh's mint
-  # stage runs; scripts/betterstack-ingest-parity.test.sh carries the sentinel row that stays red
-  # while it remains.
-  bastion_betterstack_ingest_url  = "https://s0000000.pending-mint.invalid/"
+  # addendum). Minted 2026-12-03 (source 2868384, bootstrap.sh mint stage SOLEUR_BKM_PINS line);
+  # scripts/betterstack-ingest-parity.test.sh carries the sentinel row that goes red if a
+  # placeholder comes back.
+  bastion_betterstack_ingest_url  = "https://s2868384.eu-central-1a.betterstackdata.com/"
   bastion_betterstack_ingest_host = regex("^https://([a-z0-9.-]+)/$", local.bastion_betterstack_ingest_url)[0]
 
   # (#13157) The whole render, stored base64gzip'd (git-data.tf and ADR-080's decode chain: cloud-init
