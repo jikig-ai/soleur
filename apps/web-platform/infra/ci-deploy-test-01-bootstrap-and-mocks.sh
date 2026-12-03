@@ -932,6 +932,9 @@ if [[ "${1:-}" == "run" ]]; then
           echo "Error: expected GitHub Workflow Ref not found in certificate" >&2; exit 1
         fi
         if [[ -n "$_cs_repo" && "$_cs_repo" != "${MOCK_COSIGN_WF_REPO:-jikig-ai/soleur}" ]]; then
+          if [[ "${MOCK_COSIGN_V3_STDERR:-}" == "1" ]]; then
+            echo "Error: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected GithubWorkflowRepository to be \"$_cs_repo\", got \"${MOCK_COSIGN_WF_REPO:-jikig-ai/soleur}\"" >&2; exit 1
+          fi
           echo "Error: expected GitHub Workflow Repository not found in certificate" >&2; exit 1
         fi
       fi

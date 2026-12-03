@@ -766,8 +766,8 @@ grep -q 'detail=other' "$FX/markers.log" && grep -q 'detail=tlog' "$FX/markers.l
   && pass || fail "F16: stamp rows missing expected detail= tokens"
 
 # F17 (#13471): rendered IDENTITY_REGEXP accepts both jikig-ai/soleur and soleur-ai/soleur on
-# refs/heads/main and rejects foreign prefixes/suffixes and tag refs.
-_rendered_re="$(bash -c 'set -e; eval "$(grep -m1 "^IDENTITY_REGEXP=" "$1")"; printf "%s" "$IDENTITY_REGEXP"' _ "$WORK/refresh.sh")"
+# refs/heads/main and rejects foreign orgs, prefix/suffix spoofs, other repos, and non-main refs.
+_rendered_re="$(bash -c 'set -e; unset REFRESH_IDENTITY_REGEXP; eval "$(grep -m1 "^IDENTITY_REGEXP=" "$1")"; printf "%s" "$IDENTITY_REGEXP"' _ "$WORK/refresh.sh")"
 python3 - "$_rendered_re" <<'PYEOF'
 import re, sys
 pat = sys.argv[1]
@@ -777,9 +777,13 @@ must_match = [
     "https://github.com/soleur-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
 ]
 must_reject = [
+    "https://github.com/evil-org/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
     "https://github.com/evil-jikig-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
     "https://github.com/jikig-ai-evil/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+    "https://github.com/soleur-ai-evil/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+    "https://github.com/jikig-ai/other-repo/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
     "https://github.com/soleur-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/tags/v1.0.0",
+    "https://github.com/soleur-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main-evil",
 ]
 for u in must_match:
     if not rx.search(u):

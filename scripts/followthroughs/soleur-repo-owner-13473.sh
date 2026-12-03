@@ -42,6 +42,7 @@ case "$-" in
     ;;
 esac
 target_err=""
+# shellcheck disable=SC2329  # invoked via EXIT trap
 _on_exit() {
   local rc=$?
   [[ -n "${target_err:-}" ]] && rm -f "$target_err"
@@ -65,9 +66,10 @@ HELPER_FILE="${REPO_ROOT}/apps/web-platform/server/github/soleur-repo-owner.ts"
 [[ -r "$HELPER_FILE" ]] || cannot "apps/web-platform/server/github/soleur-repo-owner.ts is missing from checkout"
 
 origin_url="$(git -C "$REPO_ROOT" remote get-url origin 2>/dev/null || true)"
+origin_url="${origin_url%/}"
 REPO="jikig-ai/soleur"
-if [[ "$origin_url" =~ github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(\.git)?$ ]]; then
-  REPO="${BASH_REMATCH[1]%.git}"
+if [[ "$origin_url" =~ github\.com(:[0-9]+)?[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+  REPO="${BASH_REMATCH[2]%.git}"
 fi
 
 # Arm 1: Wave 1 cutover issue #13473 state.
@@ -89,7 +91,7 @@ target_err_txt="$(cat "$target_err" 2>/dev/null || true)"
 target_live=0
 if (( target_rc == 0 )) && [[ "$target_name" == "soleur-ai/soleur" ]]; then
   target_live=1
-elif (( target_rc != 0 )) && grep -qF "404" <<<"$target_err_txt"; then
+elif (( target_rc != 0 )) && grep -qE 'HTTP 404\b' <<<"$target_err_txt"; then
   target_live=0
 else
   cannot "failed to probe repos/soleur-ai/soleur (rc=${target_rc})"

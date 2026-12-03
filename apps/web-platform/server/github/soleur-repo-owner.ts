@@ -10,7 +10,17 @@
  * (`PORTABLE_SAFE_SHARED_EXPORTS`), `watchdog-dispatch-clock.test.ts`, and `_cron-shared`
  * test mocks stay untouched.
  */
+const ALLOWED_SOLEUR_REPO_OWNERS = new Set(["jikig-ai", "soleur-ai"]);
+
 export function getSoleurRepoOwner(): string {
   const raw = process.env.SOLEUR_REPO_OWNER?.trim();
-  return raw && raw.length > 0 ? raw : "jikig-ai";
+  if (!raw || raw.length === 0) {
+    return "jikig-ai";
+  }
+  if (!ALLOWED_SOLEUR_REPO_OWNERS.has(raw)) {
+    throw new Error(
+      `Invalid SOLEUR_REPO_OWNER "${raw}": expected one of ${[...ALLOWED_SOLEUR_REPO_OWNERS].join(", ")}`,
+    );
+  }
+  return raw;
 }

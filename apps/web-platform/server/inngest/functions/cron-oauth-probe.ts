@@ -477,6 +477,8 @@ function buildIssueBody(args: {
 
 // Issue-file-or-comment-or-close branch. Caller supplies the constructed
 // octokit and the probe result. Mirrors GHA workflow lines 424-526.
+const TRACKING_ISSUE_OWNER = getSoleurRepoOwner();
+
 async function handleTrackingIssue(args: {
   octokit: Octokit;
   result: ProbeResult;
@@ -485,7 +487,7 @@ async function handleTrackingIssue(args: {
   runbookUrl: string;
 }): Promise<void> {
   const { octokit, result } = args;
-  const owner = getSoleurRepoOwner();
+  const owner = TRACKING_ISSUE_OWNER;
   const repo = "soleur";
 
   // Search for an open tracking issue by literal title. Each call is wrapped
