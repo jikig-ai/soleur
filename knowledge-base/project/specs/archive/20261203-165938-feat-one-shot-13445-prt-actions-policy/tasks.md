@@ -55,5 +55,5 @@ Plan: `knowledge-base/project/plans/2026-12-03-fix-pull-request-target-actions-p
 
 ## Phase 5: Ship-time follow-through
 
-- [ ] 5.1 File a `deferred-scope-out` follow-up to migrate off `pull_request_target` (R3), with revisit triggers. Note `workflow_run` in it as a sibling revisit item.
-- [ ] 5.2 Put `Closes #13445` in the PR body, and render the decision-challenges table.
+- [x] 5.1 (#13480) File a `deferred-scope-out` follow-up to migrate off `pull_request_target` (R3), with revisit triggers. Note `workflow_run` in it as a sibling revisit item.
+- [x] 5.2 Put `Closes #13445` in the PR body, and render the decision-challenges table.
