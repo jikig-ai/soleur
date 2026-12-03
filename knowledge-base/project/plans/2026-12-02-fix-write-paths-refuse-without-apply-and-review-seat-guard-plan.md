@@ -165,7 +165,7 @@ customer hosts, so `GIT_CONFIG_NOSYSTEM=1` closes the system file too. `GIT_CONF
 sourced by every `bash x.sh` the rules allow; `GIT_ASKPASS` and `GITHUB_ENTERPRISE_TOKEN` are further
 login channels (deepen security pass, finding 7). Plan-review: DHH 1, simplicity 1.
 
-Residual, recorded in ADR-339 rather than closed: `~/.netrc` (git over https reads it; present and
+Residual, recorded in ADR-339 rather than closed: the netrc file (git over https reads it; present and
 EMPTY on this host, measured 2026-12-02; no env var disables it short of moving `HOME`); credential
 env vars outside the unset list (none on this host's session matched `TOKEN|KEY|SECRET|PAT|AUTH`
 for GitHub or Doppler, names-only listing 2026-12-02); network that goes through no named client

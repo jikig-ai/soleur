@@ -626,7 +626,7 @@ same way (ADR-277).
 agent (`soleur:engineering:review:*`, plus `git-history-analyzer`, which every review panel spawns). Those agents
 report; they never write. Every one of their Bash calls must begin with a fixed prefix that points `HOME`, the XDG
 directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers. Tools that
-find your logins through `HOME` (GitHub, Doppler, git credentials, `~/.netrc`, Docker, npm) then find none, and on
+find your logins through `HOME` (GitHub, Doppler, git credentials, the netrc file, Docker, npm) then find none, and on
 Linux the keyring is closed too (measured; macOS and Windows keychains are not measured). The guard denies a call
 without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one that reaches the network through a
 named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a script named by a variable or read from

@@ -52,8 +52,9 @@ follow-up (Residuals).
    - `gh` keeps its token in the system keyring and reaches it over D-Bus. With a fresh `HOME`, a dead
      `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` unset, `gh auth token` still returned the token:
      gh falls back to `/run/user/<uid>/bus`. Only a dead bus address (`unix:path=/dev/null/…`) closed it.
-   - Moving `HOME` makes the plain-text stores unreachable: `~/.doppler` (a plain-text token),
-     `~/.config/gh`, `~/.git-credentials`, `~/.netrc`, `~/.docker/config.json`, `~/.npmrc`.
+   - Moving `HOME` makes the plain-text stores unreachable: the Doppler CLI directory (a plain-text
+     token), gh's config directory, the git credential store, the netrc file, the Docker config and
+     the npm config.
    - The repo's own `.git/config` sets credential helpers that call `gh auth token`; they survive
      `GIT_CONFIG_GLOBAL=/dev/null`. `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
      GIT_CONFIG_VALUE_0=` resets the helper list, and `git credential fill` then runs no helper.
