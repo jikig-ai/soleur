@@ -584,6 +584,11 @@ interface FixtureRule {
 // (also Added / Updated / Changed / Removed) describes what a document USED to say, so it is stripped (paren-depth
 // aware) before matching. A present-tense note such as the Last Updated line's "*(Section 11 now says …)*" is a live
 // claim and is matched like body text (verifier round).
+// Since #12742 the same rollback must ALSO set the ledger's sdk_url poll row (leg 2) back to cert_verification off,
+// which the lint then requires to carry an exception block. No such acceptance can be granted again on that leg: the
+// 2026-11-17 A7 record says a fallback to plaintext cannot be re-accepted. Guard 1 below (sdkPollRowViolations) fails
+// a row that claims verification while sdk_url is not a literal public https URL, and a label that does not name the
+// declared sdk_url.
 const CERT_CLAIM =
   /verif(?:ies|ying) (?:our|the) (?:servers'|web hosts' origin ca) certificate|fulfilled as to the cloudflare-to-origin connection/g;
 const TLS_CLAIM =
@@ -665,6 +670,40 @@ function rollbackCouplingViolations(input: {
   }
   if (input.row7Cert === "on") v.push(`ledger row (${LEDGER_DISCLOSED_AS}): cert_verification=on while mode=${input.mode}`);
   if (input.sdkUrl !== null && sdkUrlIsPublic(input.sdkUrl)) v.push(`inngest-host.tf sdk_url=${input.sdkUrl} while mode=${input.mode}`);
+  return v;
+}
+
+// Guard 1 (#12742 items 5 and 6). The ledger row for the dedicated host's sdk_url poll is selected by this label
+// prefix, never by index (other open PRs add ledger rows). Rewording the prefix reds this guard by design: the ACs'
+// jq selectors use the same string.
+const SDK_POLL_ROW_PREFIX = "dedicated inngest host -> web-platform app sdk_url poll";
+type LedgerConnection = { connection: string; in_transit?: { cert_verification?: string; disclosed_as?: string } };
+
+function selectSdkPollRow(connections: LedgerConnection[]): LedgerConnection {
+  const hits = connections.filter((c) => c.connection.startsWith(SDK_POLL_ROW_PREFIX));
+  if (hits.length !== 1) throw new Error(`expected exactly one ledger row starting "${SDK_POLL_ROW_PREFIX}", found ${hits.length}`);
+  return hits[0];
+}
+
+/**
+ * A row claiming cert_verification on needs a literal, parseable, public https sdk_url (sdkUrlIsPublic alone fails
+ * open on interpolated and unparseable values and accepts http). The label must name the declared sdk_url whatever
+ * the row's cert value, so it can never name a stale private target. A plaintext row is the lint's business.
+ */
+function sdkPollRowViolations(input: { rowCert: string | null; rowLabel: string; sdkUrl: string }): string[] {
+  const v: string[] = [];
+  if (input.rowCert === "on") {
+    let scheme: string | null = null;
+    try {
+      scheme = new URL(input.sdkUrl).protocol;
+    } catch {
+      scheme = null;
+    }
+    if (input.sdkUrl.includes("${") || scheme !== "https:" || !sdkUrlIsPublic(input.sdkUrl)) {
+      v.push(`sdk_url poll row: cert_verification=on while inngest-host.tf sdk_url=${input.sdkUrl} is not a literal public https URL`);
+    }
+  }
+  if (!input.rowLabel.includes(input.sdkUrl)) v.push(`sdk_url poll row label does not name the declared sdk_url ${input.sdkUrl}`);
   return v;
 }
 
@@ -766,5 +805,46 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
         sdkUrl: "https://app.soleur.ai/api/inngest",
       }),
     ).toEqual([]);
+  });
+
+  test("Guard 1: the REAL ledger's sdk_url poll row matches inngest-host.tf", () => {
+    const ledger = JSON.parse(read("scripts/encryption-posture-ledger.json")) as { connections: LedgerConnection[] };
+    const row = selectSdkPollRow(ledger.connections);
+    const sdk = [...stripHclComments(read("apps/web-platform/infra/inngest-host.tf")).matchAll(/^\s*sdk_url\s*=\s*"([^"]*)"/gm)];
+    expect(sdk, "exactly one sdk_url in inngest-host.tf").toHaveLength(1);
+    expect(sdkPollRowViolations({ rowCert: row.in_transit?.cert_verification ?? null, rowLabel: row.connection, sdkUrl: sdk[0][1] })).toEqual([]);
+  });
+
+  const PUBLIC = "https://app.soleur.ai/api/inngest";
+  const onRow = (sdkUrl: string) => ({ rowCert: "on", rowLabel: `${SDK_POLL_ROW_PREFIX} (${sdkUrl}; leg 2)`, sdkUrl });
+  test.each([
+    ["1: private http sdk_url, row on", onRow("http://10.0.1.10:3000/api/inngest")],
+    ["1b: public host over http, row on", onRow("http://app.soleur.ai/api/inngest")],
+    ["1c: interpolated sdk_url, row on", onRow("https://${local.app_host}/api/inngest")],
+    ["1d: unparseable sdk_url, row on", onRow("not a url")],
+    ["2: label names the private target while sdk_url is public", { rowCert: "on", rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.10:3000/api/inngest; leg 2)`, sdkUrl: PUBLIC }],
+    ["2: label drift with the row off", { rowCert: "off", rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)`, sdkUrl: "http://10.0.1.10:3000/api/inngest" }],
+  ])("Guard 1 matrix %s -> exactly one violation", (_label, input) => {
+    expect(sdkPollRowViolations(input)).toHaveLength(1);
+  });
+
+  test.each([
+    ["row on, public https sdk_url named in the label", onRow(PUBLIC)],
+    ["row on, uppercase host with trailing dot", onRow("https://APP.soleur.ai./api/inngest")],
+    ["row off, private sdk_url named in the label", { rowCert: "off", rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.10:3000/api/inngest)`, sdkUrl: "http://10.0.1.10:3000/api/inngest" }],
+  ])("Guard 1 must-PASS: %s", (_label, input) => {
+    expect(sdkPollRowViolations(input)).toEqual([]);
+  });
+
+  test("Guard 1 selector: two rows carrying the prefix throw (matrix 3)", () => {
+    const rows = [
+      { connection: `${SDK_POLL_ROW_PREFIX} (${PUBLIC})`, in_transit: { cert_verification: "on" } },
+      { connection: `${SDK_POLL_ROW_PREFIX} (10.0.1.10:3000/api/inngest)`, in_transit: { cert_verification: "on" } },
+    ];
+    expect(() => selectSdkPollRow(rows)).toThrow(/found 2/);
+  });
+
+  test("Guard 1 selector: zero rows carrying the prefix throw (matrix 4)", () => {
+    expect(() => selectSdkPollRow([{ connection: "Cloudflare edge -> web hosts origin", in_transit: { cert_verification: "on" } }])).toThrow(/found 0/);
   });
 });
