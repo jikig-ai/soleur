@@ -135,7 +135,15 @@ assert_eq "$n_bad" "$n_hint" "arity: every bad-class line carries the whole pros
 assert_eq "1" "$(( n_bad >= 1 ? 1 : 0 ))" "arity: the fixture produced at least one bad-class line"
 # source: no gate line emitting the arity text lacks the remedy (a second branch the fixture never fires).
 # Per line, not two whole-file counts, so a comment quoting the remedy cannot balance a bare printf.
-assert_eq "0" "$( { grep -F 'bad-class - the row must have exactly three cells' "$GATE" || true; } | grep -vcF -- "${remedy//\\|/\\\\|}" || true)" "arity: every arity printf in the gate carries the whole remedy"
+# The gate's printf source escapes each \| as \\| (single-quoted printf format). A second literal, not a
+# ${remedy//...} rewrite: pattern-substitution backslash handling differs across bash versions (3.2 / 4.2 compat).
+remedy_src='(in prose write a literal pipe as \\|; inside a command or regex, rewrite it with no pipe, because a copied \\| is a literal pipe under grep -E, not alternation)'
+# Keyed on the shorter 'bad-class - the row must have' (a reworded or %s-split arity text is still swept), and
+# the remedy must sit INSIDE the format string, right after the header and before its \n' close, so a
+# trailing `# ...` comment quoting it cannot satisfy the check. Residual (stated): a comment that copies the
+# whole format tail verbatim, `Item | Class | Ruling (...)\n'`, on an unfired printf's line still passes.
+remedy_fmt="Item | Class | Ruling ${remedy_src}\\n'"
+assert_eq "0" "$( { grep -F 'bad-class - the row must have' "$GATE" || true; } | grep -vcF -- "$remedy_fmt" || true)" "arity: every arity printf in the gate carries the whole remedy inside its format string"
 # Row 2 remedy text names the CTO spawn and the two-attempt cap.
 run "$GATE" "$FIXTURES/unruled-technical.md"
 assert_eq "1" "$(grep -cE 'soleur:engineering:cto.*two' "$TMP/last.err" || true)" "row2: remedy names the CTO and the two-attempt cap"
