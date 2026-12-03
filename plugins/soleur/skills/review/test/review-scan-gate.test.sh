@@ -897,7 +897,7 @@ for code in 2 3 4 99 125 126 127 137 124 143; do
   write_shellcheck "$arm" bad-first
   write_timeout "$arm"
   for name in a b c; do printf 'echo %s\n' "$name" >"$arm/work/$name.sh"; done
-  case "$code" in 124|137) reason="timeout" ;; *) reason="scanner-status-rc$code" ;; esac
+  case "$code" in 124) reason="timeout" ;; 137) reason="killed" ;; *) reason="scanner-status-rc$code" ;; esac
   expect "scanner status $code refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=3 rules=0 findings=0 scanned=2 unscannable=1
 $arm/work/a.sh:0 unscannable-$reason" "$arm/work/a.sh" "$arm/work/b.sh" "$arm/work/c.sh"
   if [ "$(cut -d' ' -f5 "$arm/shellcheck.args")" = "$arm/work/a.sh
@@ -1059,11 +1059,11 @@ fi
 
 # --- remedy lines ---
 remedies="$(sed -n 's/^ *[a-z*-]*) echo "\(next: .*\)" ;;$/\1/p' "$SUT")"
-if [ "$(grep -c . <<<"$remedies")" -eq 15 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 15 ] \
+if [ "$(grep -c . <<<"$remedies")" -eq 16 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 16 ] \
   && ! LC_ALL=C grep -qE '^.{201}|[^ -~]|[$`]|SOLEUR_|:[0-9]+ ' <<<"$remedies"; then
-  ok "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+  ok "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
 else
-  no "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+  no "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
 fi
 n_reasons=0
 while IFS= read -r reason; do

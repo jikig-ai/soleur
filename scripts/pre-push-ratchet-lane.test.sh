@@ -475,7 +475,8 @@ if cmp -s "$SUT" "$MUT"; then
   exit 2
 fi
 mkdir -p "$FD/lib"
-cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$REPO_ROOT/scripts/lib/affected-glob.sh" "$FD/lib/"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/lib/scratch-root.sh"
+cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$FD/lib/affected-glob.sh"
 MRC=0
 ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" bash "$MUT" ) \
   > "$TESTROOT/mut-l.out" 2>&1 || MRC=$?

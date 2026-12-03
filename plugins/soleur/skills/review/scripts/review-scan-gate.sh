@@ -50,7 +50,7 @@ next_step() {
     shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
     timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
     timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound" ;;
-    killed) echo "next: the scanner was killed from outside before its 30s bound (an out-of-memory or host killer, not a long scan); free memory or rerun on another host, and do not split the file for this" ;;
+    killed) echo "next: the scanner was killed from outside before its 30s bound (an out-of-memory or host killer, not a long scan); free memory or rerun on another host; the file size is not the cause" ;;
     scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
     malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
     parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error or the shebang, then rerun the gate" ;;
