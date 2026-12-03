@@ -175,8 +175,9 @@ stands on its own terms.
 - Comment 7317031018 (2026-12-01): hop 1 measured. Both the poll client and the step client refused an empty trust
   store, a different CA and a wrong-name certificate. Scope: Inngest v1.45.1 amd64 only.
 - Comment 7317174349 (2026-12-01): the CLO agent's read accepting that measurement.
-- Comment 7342490880 (2026-12-02): the `inngest-host-replace` ran and the scheduler served again, on a host built
-  with the public `sdk_url` `https://app.soleur.ai/api/inngest` that PR #12737 declared; comment 7343424983
+- Comment 7342490880 (2026-12-02): the `inngest-host-replace` ran from main a1677013c7 and the scheduler served
+  again. That commit contains PR #12737, and its `inngest-host.tf` declares the public `sdk_url`
+  `https://app.soleur.ai/api/inngest` (a configuration read, not a read of the live host's unit). Comment 7343424983
   (2026-12-02) reads the new host as `hetzner-178644626`, `cli_version=1.45.1-9059f14a7`.
 - Comment 7380826902 (2026-12-03): the two stale private app rows were archived at 14:03Z (run 47121247807,
   `functions_total` 77 before and after).
@@ -187,7 +188,8 @@ stands on its own terms.
 
 **(c) The interval this acceptance covered at the end.** After the 2026-12-02 replace, the errored private app row
 `http://10.0.1.10:3000/api/inngest` kept a signed plain-HTTP PUT alive on the private network until the
-2026-12-03T14:03Z archive. That interval falls inside the acceptance above.
+2026-12-03T14:03Z archive (inferred from the stored row; one PUT measured, as web-1's `Rejected origin` row at
+13:48:02Z). That interval falls inside the acceptance above.
 
 **(d) No further renewal.** The record's terms stand: a fallback of this leg to plain HTTP cannot be accepted again
 under A7, by any route. A rollback of `sdk_url` to a private URL would need the ledger row set back to
