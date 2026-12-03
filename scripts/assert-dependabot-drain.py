@@ -354,6 +354,17 @@ def entry_name(key, meta):
     return meta.get("name") or key.split("node_modules/")[-1]
 
 
+def registry_url_package(url):
+    """Package name encoded in an npmjs tarball URL, or None."""
+    if not isinstance(url, str) or not url.startswith("https://registry.npmjs.org/"):
+        return None
+    rest = url[len("https://registry.npmjs.org/"):]
+    marker = "/-/" 
+    if marker not in rest:
+        return None
+    return rest.split(marker, 1)[0] or None
+
+
 def npm_alias_target(spec):
     """Return (package, exact-version-or-None) for an npm: alias spec.
 
@@ -640,6 +651,9 @@ def main():
                 all_names = {path_name}
                 if meta_name:
                     all_names.add(meta_name)
+            resolved_pkg = registry_url_package(meta.get("resolved"))
+            if resolved_pkg:
+                all_names.add(resolved_pkg)
             hit = all_names & watched
             version_for_provenance = meta.get("version")
             if (hit or legitimate_alias) and version_for_provenance:

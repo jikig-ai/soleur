@@ -761,6 +761,16 @@ else
   fail "could not rebuild the fixture with a laundering reverse alias"
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then fail "an unaliased watched tarball behind an innocent name exited 0"; else pass "an unaliased watched tarball behind an innocent name is seen"; fi
+else fail "could not build unaliased watched-tarball fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil": {"version":"1.0.0","dependencies":{"minimatch":"npm:innocent"}}, "node_modules/evil/node_modules/minimatch": {"name":"innocent","resolved":"https://registry.npmjs.org/minimatch/-/minimatch-3.0.4.tgz","integrity":"sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then fail "a versionless reverse alias laundering a watched tarball exited 0"; else pass "a versionless reverse alias laundering a watched tarball is seen"; fi
+else fail "could not build versionless reverse-alias fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
@@ -779,7 +789,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=72
+MIN_ASSERTIONS=74
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
