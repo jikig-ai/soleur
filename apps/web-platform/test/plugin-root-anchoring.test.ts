@@ -1477,7 +1477,7 @@ const RATCHET_FORMS: readonly { form: RatchetSite["form"]; re: RegExp }[] = [
 const ROOT_CD_RE = /^\s*cd "\$\(git rev-parse --show-toplevel\)"\s*(&&|\|\|\s*exit\b[^;&|]*;)/;
 const ROOT_CD_MOVED_RE = /\b(?:cd|pushd|popd)\b|\)|\benv\b[^;&|]*\s(?:-[A-Za-z]*C|--ch)|-execdir\b|-okdir\b/;
 const ROOT_CD_AND_BROKEN_RE = /;|\|\||(?:^|[^&])&(?!&)/;
-const ROOT_SCRIPTS_OPERAND_RE = /\s['"]?scripts\/[A-Za-z0-9._/-]+$/;
+const ROOT_SCRIPTS_OPERAND_RE = /\s['"]?scripts\/(?![^\s]*\.\.)[A-Za-z0-9._/-]+$/;
 function rootAnchored(seg: string, at: number, text: string): boolean {
   if (!ROOT_SCRIPTS_OPERAND_RE.test(text)) return false;
   const m = seg.match(ROOT_CD_RE);
@@ -1695,6 +1695,7 @@ describe("plugin-root anchoring — skills ratchet (#8570, forms b-e; #6222)", (
       "`bash scripts/x.sh`",
       '`cd "$(git rev-parse --show-toplevel)" && bash plugins/soleur/scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)" && bash skills/x/scripts/y.sh`',
+      '`cd "$(git rev-parse --show-toplevel)" && bash scripts/../plugins/soleur/x.sh`',
       '`[ -n "$X" ] || cd "$(git rev-parse --show-toplevel)" && bash scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)" && env -C /usr bash scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)" && find . -execdir bash scripts/x.sh {} ;`',

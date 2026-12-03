@@ -262,7 +262,10 @@ isolated_scan() { # <index of a script word>: the sandbox's run-isolated verb an
   local k=$1 d
   case "${A[$k]##*/}" in
     soleur-sandbox.sh) [[ "${A[$((k + 1))]-}" == run-isolated ]] || return 0 ;;
-    run-in-pid-namespace.sh) : ;;
+    run-in-pid-namespace.sh)   # its -- is optional: the command starts at the next word, after one --
+      d=$((k + 1)); [[ "${A[$d]-}" == -- ]] || d=$k
+      (( d + 1 >= ${#A[@]} )) || exec_scan $((d + 1)) "${#A[@]}" "" run-isolated
+      return 0 ;;
     *) return 0 ;;
   esac
   for ((d = k + 1; d < ${#A[@]}; d++)); do [[ "${A[$d]}" == -- ]] && break; done
@@ -282,29 +285,58 @@ rule_interp() { # <index of the interpreter>: its first non-option word must not
     return 0
   done
 }
-wopt_val() { # <wrapper> <option word>: true when the option takes the NEXT word as its value
-  case "$1 $2" in
-    "timeout -s"|"timeout -k"|"timeout --signal"|"timeout --kill-after"|"nice -n"|"nice --adjustment"|\
-    "ionice -c"|"ionice -n"|"ionice -p"|"ionice --class"|"ionice --classdata"|"ionice --pid"|\
-    "stdbuf -i"|"stdbuf -o"|"stdbuf -e"|"stdbuf --input"|"stdbuf --output"|"stdbuf --error"|\
-    "flock -w"|"flock -E"|"flock --wait"|"flock --timeout"|"flock --conflict-exit-code"|\
-    "time -f"|"time -o"|"time --format"|"time --output"|"exec -a"|\
-    "env -u"|"env -C"|"env -a"|"env -P"|"env --unset"|"env --chdir"|"env --argv0") return 0 ;;
+wopt_val() { # <wrapper> <option word>: true when the option takes the NEXT word as its value. Short
+  # options are walked letter by letter (a value letter that is not last takes the rest of the word);
+  # long options match by any prefix, as getopt_long accepts.
+  local s l c m n
+  case "$1" in
+    timeout) s=sk; l="signal kill-after" ;;
+    nice) s=n; l="adjustment" ;;
+    ionice) s=cnpPu; l="class classdata pid pgid uid" ;;
+    stdbuf) s=ioe; l="input output error" ;;
+    flock) s=wE; l="wait timeout conflict-exit-code" ;;
+    time) s=fo; l="format output" ;;
+    exec) s=a; l="" ;;
+    env) s=uCaP; l="unset chdir argv0" ;;
+    *) return 1 ;;
+  esac
+  case "$2" in
+    --*=*) return 1 ;;
+    --?*) n="${2#--}"; for m in $l; do [[ "$m" == "$n"* ]] && return 0; done; return 1 ;;
+    -?*)
+      c="${2#-}"
+      while [[ -n "$c" ]]; do
+        [[ "$s" == *"${c:0:1}"* ]] && { [[ -z "${c:1}" ]]; return; }
+        c="${c:1}"
+      done ;;
   esac
   return 1
+}
+flock_c() { # <word>: deny flock's -c/--command in any spelling (a short cluster, a long prefix)
+  local c n
+  case "$1" in
+    --?*) n="${1#--}"; n="${n%%=*}"; [[ ${#n} -ge 3 && command == "$n"* ]] || return 0 ;;
+    -?*) c="${1#-}"
+      while [[ -n "$c" ]]; do
+        case "${c:0:1}" in c) break ;; w|E) return 0 ;; esac
+        c="${c:1}"
+      done
+      [[ -n "$c" ]] || return 0 ;;
+    *) return 0 ;;
+  esac
+  deny RS-SHELL:shell-c "flock -c runs a string through a shell, not a script file. Run: flock <file> bash path/to/script.sh"
 }
 wrap_skip() { # <wrapper name> <first word> <end> -> WK: the wrapper's command word (== end when none)
   local w=$1 k=$2 e=$3 lock=0
   while (( k < e )); do
     tick
-    case "${A[$k]}" in
-      -c|--command) [[ "$w" == flock ]] && deny RS-SHELL:shell-c "flock -c runs a string through a shell, not a script file. Run: flock <file> bash path/to/script.sh" ;;
-    esac
+    [[ "$w" == flock ]] && flock_c "${A[$k]}"
     case "${A[$k]}" in
       -?*) if wopt_val "$w" "${A[$k]}"; then k=$((k + 2)); else k=$((k + 1)); fi; continue ;;
     esac
+    # flock <file> <command>: the lock file comes first, whatever it looks like (a number, a NAME=value).
+    if [[ "$w" == flock && "$lock" == 0 ]]; then lock=1; k=$((k + 1)); continue; fi
     if is_assign "${A[$k]}" || is_duration "${A[$k]}"; then k=$((k + 1)); continue; fi
-    if [[ "$w" == flock && "$lock" == 0 ]]; then lock=1; k=$((k + 1)); continue; fi   # flock <file> <command>
     break
   done
   WK=$k
@@ -485,7 +517,7 @@ rule_git() { # <index of git>: the subcommand is the first word after git's glob
       for ((k = k + 1; k < ${#A[@]}; k++)); do
         case "${A[$k]}" in
           --) break ;;
-          -O*|--op*) deny RS-SHELL:git-exec "git grep ${A[$k]} opens the matches in a program. Run git grep without it." ;;
+          -O*|--op*|-[!-]*O*) deny RS-SHELL:git-exec "git grep ${A[$k]} opens the matches in a program. Run git grep without it." ;;
         esac
       done ;;
   esac

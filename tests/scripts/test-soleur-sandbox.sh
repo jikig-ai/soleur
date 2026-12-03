@@ -571,9 +571,9 @@ GOUT="$(env HOME=/dev/null/soleur-seat GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NO
 if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- log --format=%ae -1 2>/dev/null)" == "sandbox@invalid" ]]; then pass "git: a commit works under the seat prefix's empty identity"; else fail "git commit identity (rc=$rc out='$GOUT')"; fi
 # An inherited GIT_DIR/GIT_WORK_TREE naming another repository is overridden by the pin, never used.
 cases=$((cases + 1)); rc=0
-GN_BEFORE="$(bash "$CLI" git "$GS" -- rev-list --count HEAD 2>/dev/null)"
+GN_BEFORE="$(bash "$CLI" git "$GS" -- log --format=%H 2>/dev/null | wc -l)"
 GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_DIR="$GV/.git" GIT_WORK_TREE="$GV" bash "$CLI" git "$GS" -- commit -q --allow-empty -m pinned 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- rev-list --count HEAD 2>/dev/null)" == "$((GN_BEFORE + 1))" ]]; then pass "git: an inherited GIT_DIR naming another repository is overridden (the commit lands in the sandbox)"; else fail "git GIT_DIR pin (rc=$rc out='$GOUT')"; fi
+if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- log --format=%H 2>/dev/null | wc -l)" -eq $((GN_BEFORE + 1)) && "$(bash "$CLI" git "$GS" -- log -1 --format=%s 2>/dev/null)" == pinned && GN_BEFORE -ge 1 ]]; then pass "git: an inherited GIT_DIR naming another repository is overridden (the commit lands in the sandbox)"; else fail "git GIT_DIR pin (rc=$rc out='$GOUT')"; fi
 cases=$((cases + 1))
 if [[ "$(find "$GV" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)" == "$GV_BEFORE" && ! -e "$GV/w" && ! -e "$GV/z" ]]; then pass "git: the victim repository is unchanged after every refused form"; else fail "git victim repository changed"; fi
 bash "$CLI" rm "$GI" >/dev/null 2>&1 || true

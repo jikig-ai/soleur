@@ -65,15 +65,19 @@ soleur_run_isolated() {
 # allowlist of local subcommands, the sandbox's own `.git` pinned by GIT_DIR/GIT_WORK_TREE (a gitfile,
 # a symlinked `.git`, a symlink anywhere inside `.git` or a linked-worktree `commondir` is refused),
 # no protocol (no fetch or push, not even to a local path), no hooks, no fsmonitor, no option that
-# names an output path or moves git (refused in every abbreviation git accepts), a fixed identity and
-# no signing, and no inherited git location or exec variables. Review measured each of these as a
+# names an output path or moves git (refused in every abbreviation git accepts, except an exact name
+# such as `diff --text`), a fixed identity and no signing (every signing program is `false`, so an
+# explicit -S fails), and no inherited git location or exec variables. Review measured each of these as a
 # write outside the sandbox when it was left open. Repository config the seat writes into its own
 # `.git/config` can still make git run a program (filters, diff drivers); that grants nothing a seat
 # cannot already do by running a script in its sandbox (ADR-339 residuals).
 SANDBOX_GIT_SUBCOMMANDS=" init add commit status diff log show rev-parse ls-files restore checkout reset rm mv apply stash branch tag switch cat-file "
 # Long options that name an output path or move git out of the sandbox. `apply --unsafe-paths`,
 # `--directory` and `--build-fake-ancestor` were each measured writing another repository.
-SANDBOX_GIT_REFUSED_LONG="output output-directory exec-path git-dir work-tree separate-git-dir template ext-diff textconv filters unsafe-paths directory build-fake-ancestor"
+SANDBOX_GIT_REFUSED_LONG="output output-directory exec-path git-dir work-tree separate-git-dir template ext-diff textconv filters"
+SANDBOX_GIT_APPLY_REFUSED="unsafe-paths directory build-fake-ancestor"
+# Real options whose full name is a prefix of a refused one: allowed when written exactly.
+SANDBOX_GIT_EXACT_OK=" text "
 soleur_sandbox_git() {
   local p="$1" a; shift
   [[ $# -ge 1 && "$1" != -* ]] || { echo "git: the first word after -- must be a git subcommand, not an option: ${1-}" >&2; return 2; }
@@ -86,7 +90,8 @@ soleur_sandbox_git() {
   for a in "${@:2}"; do
     [[ "$a" == --?* ]] || continue
     n="${a#--}"; n="${n%%=*}"
-    for f in $SANDBOX_GIT_REFUSED_LONG; do
+    [[ "$SANDBOX_GIT_EXACT_OK" == *" $n "* ]] && continue
+    for f in $SANDBOX_GIT_REFUSED_LONG $( [[ "$1" == apply ]] && echo "$SANDBOX_GIT_APPLY_REFUSED" ); do
       # git accepts any unambiguous prefix of a long option, so refuse every prefix of a refused name.
       [[ "$f" == "$n"* && ${#n} -ge 2 ]] && { echo "git: option not allowed in a sandbox: $a (--$f)" >&2; return 2; }
     done
@@ -105,7 +110,8 @@ soleur_sandbox_git() {
     -u GIT_PAGER -u GIT_EDITOR -u GIT_SEQUENCE_EDITOR -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_PROXY_COMMAND \
     GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" GIT_CEILING_DIRECTORIES="${PWD%/*}" GIT_PAGER=cat GIT_EDITOR=false \
     git -c protocol.allow=never -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat \
-      -c user.name=soleur-sandbox -c user.email=sandbox@invalid -c commit.gpgSign=false -c tag.gpgSign=false "$@"
+      -c user.name=soleur-sandbox -c user.email=sandbox@invalid -c commit.gpgSign=false -c tag.gpgSign=false \
+      -c gpg.program=false -c gpg.ssh.program=false -c gpg.x509.program=false "$@"
 }
 
 case "${1:-}" in

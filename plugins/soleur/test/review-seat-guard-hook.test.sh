@@ -20,7 +20,7 @@
 # fast or a loaded host; a row may also pin its deny reason text with "@<text>".
 #
 # HARNESS: a row asserts the decision AND the rule id in the reason, never exit 0 alone. Each
-# Guard Contract mutation (M0-M42) is applied to a COPY of the hook by exact-once substitution,
+# Guard Contract mutation (M0-M48) is applied to a COPY of the hook by exact-once substitution,
 # proven to land (md5 differs), and must turn at least one of its target rows red with a decision
 # (a crash does not count, and an RS-PARSE:bound red counts only on a row that expects it). The wrapper list is checked against destructive-command-guard.sh's
 # decide_walk arm (superset), and that parity check must fail on the M6 mutant.
@@ -291,6 +291,14 @@ row wopt-env-u          deny:RS-SHELL:argv0-variable   seat     '@P env -u FOO "
 row wopt-chain          deny:RS-SHELL:argv0-variable   seat     '@P timeout 5 nice "$L"'
 row wopt-stdbuf-glob    deny:RS-SHELL:argv0-glob       seat     '@P stdbuf -o L ./*.sh'
 row wopt-flock-c        deny:RS-SHELL:shell-c          seat     "@P flock /tmp/l -c 'ls'"
+row wopt-flock-nc       deny:RS-SHELL:shell-c          seat     "@P flock /tmp/l -nc 'ls'"
+row wopt-flock-com      deny:RS-SHELL:shell-c          seat     "@P flock /tmp/l --com 'ls'"
+row wopt-flock-fd       deny:RS-SHELL:argv0-variable   seat     '@P flock 10 "$L"'
+row wopt-flock-assign   deny:RS-SHELL:argv0-variable   seat     '@P flock X=1 "$L"'
+row wopt-timeout-sig    deny:RS-SHELL:argv0-variable   seat     '@P timeout --sig KILL 5 "$L"'
+row wopt-env-vu         deny:RS-SHELL:argv0-variable   seat     '@P env -vu FOO "$L"'
+row wopt-exec-la        deny:RS-SHELL:argv0-variable   seat     '@P exec -la name "$L"'
+row wopt-nice-attached  allow                          seat     '@P nice -n5 grep -c x f'
 row wopt-nice-make      allow                          seat     '@P nice -n 5 make test'
 row wopt-timeout-k      allow                          seat     '@P timeout -k 5 120 bash scripts/x.test.sh'
 row xargs-rd-brace      deny:RS-SHELL:xargs-command    seat     '@P xargs -rd "\n" -I{} {} < list'
@@ -304,10 +312,12 @@ row xargs-argf-dot      deny:RS-SHELL:xargs-command    seat     '@P xargs --arg-
 row xargs-n1-grep       allow                          seat     '@P xargs -n 1 grep -c x < list'
 row riso-direct         deny:RS-NET:client             seat     '@P scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
 row riso-source         deny:RS-NET:client             seat     '@P source scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
+row riso-launcher-bare  deny:RS-NET:client             seat     '@P bash plugins/soleur/scripts/run-in-pid-namespace.sh gh api user'
 row riso-launcher       deny:RS-NET:client             seat     '@P bash plugins/soleur/scripts/run-in-pid-namespace.sh -- gh api user'
 row riso-brace-path     allow                          seat     '@P timeout -k 5 120 bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- bash t/{}.test.sh'
 row git-exec-path       deny:RS-SHELL:git-exec         seat     '@P git --exec-path=/tmp foo'
 row git-grep-O          deny:RS-SHELL:git-exec         seat     '@P git grep -Ofoo x'
+row git-grep-nO         deny:RS-SHELL:git-exec         seat     '@P git grep -nO foo'
 row git-grep-n          allow                          seat     '@P git grep -n foo'
 row shell-rcfile        deny:RS-SHELL:shell-login      seat     '@P bash --rcfile x.sh y.sh'
 row shell-init-file     deny:RS-SHELL:shell-login      seat     '@P bash --init-file x.sh y.sh'
@@ -612,7 +622,7 @@ mutate sub 'sudo|su|doas)  # @list:user-' 'sudo|su|doas|pkexec)  # @list:user-' 
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a member appended to the user arm"; else pass "the completeness check fails on a member appended to the last arm position"; fi
 mutate sub '  # @list:git-ref-' '' >/dev/null 2>&1 || true
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a list marker removed"; else pass "the completeness check fails when a list loses its marker"; fi
-mut M39 "riso-gh riso-env-i riso-direct riso-source riso-launcher" sub '  (( d + 1 < ${#A[@]} )) && exec_scan' '  false && exec_scan'
+mut M39 "riso-gh riso-env-i riso-direct riso-source" sub '  (( d + 1 < ${#A[@]} )) && exec_scan' '  false && exec_scan'
 mut M40 "nest-xargs nest-find" sub '  (( EXEC_DEPTH <= 8 )) ||' '  true ||'
 mut M41 "env-P-i" sub '            C|a|P) [[ -z' '            C|a) [[ -z'
 mut M42 "xargs-wrap-glob" sub "    rule_argv0 \"\$ci\"${NL}" ''
@@ -620,15 +630,17 @@ mut M43 "deadline-zero" sub '(( SECONDS < DEADLINE_S && ( MAX_TICKS' '(( ( MAX_T
 mut M44 "wopt-timeout-s wopt-stdbuf-o wopt-env-C wopt-env-u" sub '      -?*) if wopt_val "$w" "${A[$k]}"; then k=$((k + 2)); else k=$((k + 1)); fi; continue ;;' '      -?*) k=$((k + 1)); continue ;;'
 mut M45 "xargs-rd-brace xargs-ra-brace xargs-rP-brace" sub '            a|d|E|L|n|P|s) [[ -z' '            q) [[ -z'
 mut M46 "xargs-maxa-env xargs-argf-dot" sub '          [[ "$m" == "$n"* ]] && {' '          false && {'
+mut M47 "riso-launcher riso-launcher-bare" sub '(( d + 1 >= ${#A[@]} )) || exec_scan' '(( d + 1 >= 0 )) || exec_scan'
+mut M48 "wopt-flock-c wopt-flock-nc wopt-flock-com" sub '[[ "$w" == flock ]] && flock_c "${A[$k]}"' ':'
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
-SEAT_GUARD_MIN_DENY_ROWS=304
+SEAT_GUARD_MIN_DENY_ROWS=313
 if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_MUTANTS=47
+SEAT_GUARD_MIN_MUTANTS=49
 if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
   exit 1

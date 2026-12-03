@@ -199,7 +199,7 @@ its `git` verb, `${CLAUDE_PLUGIN_ROOT}` scripts, git config and branch reads); o
 of every marked name list (unmarked ones, such as shell long options, get hand rows), with a completeness check over every `# @list:<prefix>` case arm that reds when
 the hook gains a member without a row or a list loses its marker;
 bound rows on a step budget (a test-only CLI-environment seam), so they decide alike on a fast or a
-loaded host, with cap rows pinned to their reason text; mutants M0-M42, each proven to land and to
+loaded host, with cap rows pinned to their reason text; mutants M0-M48, each proven to land and to
 turn a target row red with a decision (a time-bound red counts only where expected); and runtime rows for the
 prefix, each paired with a positive control that differs only in the mechanism, on a synthesized
 home where the host may lack a login (credential files, a global helper, the dead paths, a
