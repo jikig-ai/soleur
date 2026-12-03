@@ -1076,6 +1076,7 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/affected-glob.sh"
   "scripts/lint-trap-tempfile-ownership.py"
   "scripts/lint-supabase-deprecated-endpoints.sh"
   "scripts/lint-diagnosis-claims.sh"

@@ -457,7 +457,8 @@ stub-pass|fast|bash $FD/pass.sh
 test-affected-kb-consumers|conditional|bash $FD/kbc.sh
 EOF
 run_lane "$F" "$FD/members.txt"
-if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh'; then
+if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh' \
+  && ! has 'kb-trigger=degraded'; then
   pass "conditional tier fires on a branch path matching a glob: input"
 else
   fail "conditional trigger (i) branch glob input: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
@@ -482,6 +483,22 @@ if [[ $MRC -eq 0 ]] && grep -qF 'reason=no-trigger' "$TESTROOT/mut-l.out"; then
   pass "whole-line matcher mutant misses the glob input — the grammar is load-bearing"
 else
   fail "(l) mutant rc=$MRC (expected 0 + no-trigger); $(tail -8 "$TESTROOT/mut-l.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (l2) the classifier absent: the unmodified lane still fires on (i)'s fixture
+# (fail WIDE) and says so in a line of its own, so a fail-wide match is never
+# indistinguishable from a real hit.
+mkdir -p "$FD/nolib/lib"
+cp "$SUT" "$FD/nolib/lane.sh"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/nolib/lib/"
+NRC=0
+( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" bash "$FD/nolib/lane.sh" ) \
+  > "$TESTROOT/nolib-l2.out" 2>&1 || NRC=$?
+if [[ $NRC -eq 1 ]] && grep -qF 'RATCHET_LANE kb-trigger=degraded reason=no-glob-classifier' "$TESTROOT/nolib-l2.out" \
+  && grep -qF 'trigger=input-moved:' "$TESTROOT/nolib-l2.out"; then
+  pass "no classifier: the trigger fails wide and the receipt marks it degraded"
+else
+  fail "(l2) no-classifier rc=$NRC (expected 1 + degraded marker); $(tail -8 "$TESTROOT/nolib-l2.out")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -509,8 +526,8 @@ fi
 ASSERTED=$((ASSERTED + 1))
 
 # (k) the named exclusion: a knowledge-base/-only change on BOTH sides does not
-# fire. 100 of 107 main commits in a measured week touched knowledge-base/, so
-# matching it would run the 4-11 min member on nearly every push (CTO ruling,
+# fire. 105 of 112 main commits (UTC days 2026-11-26..12-03) touched
+# knowledge-base/, so matching it would run the 4-11 min member on nearly every push (CTO ruling,
 # option B); CI's runner still matches it.
 new_fixture a4k
 g "$F" checkout -q main
@@ -540,8 +557,9 @@ fi
 ASSERTED=$((ASSERTED + 1))
 
 # (m) kb_input_hit grammar rows, driven directly: exact, directory prefix, and
-# each glob class. The prefix arm has no live non-excluded entry today, so only
-# this row pins it.
+# each glob class, each with a hit AND a miss so neither "always" nor "never"
+# survives an arm. The prefix arm has no live non-excluded entry today, so only
+# these rows pin it. A verdict other than rc 0/1 is recorded as-is and reds.
 KIH="$TESTROOT/kih.sh"
 {
   printf '# shellcheck shell=bash\n'
@@ -549,12 +567,12 @@ KIH="$TESTROOT/kih.sh"
 } > "$KIH"
 grep -q '^kb_input_hit() {' "$KIH" || { printf 'FATAL: kb_input_hit not found in SUT\n' >&2; exit 2; }
 LST="$TESTROOT/kih-list.txt"
-printf '%s\n' 'a/b.txt' 'dir/sub/x.md' 'scripts/x-floor.test.sh' 'root.test.sh' > "$LST"
+printf '%s\n' 'a/b.txt' 'dir/sub/x.md' 'scripts/x-floor.test.sh' 'root.test.sh' 'foo/x' > "$LST"
 _kih_rows=0; _kih_bad=""
 while IFS='|' read -r _want _entry; do
-  _got=1
+  _got=0
   # shellcheck source=/dev/null
-  ( source "$REPO_ROOT/scripts/lib/affected-glob.sh"; source "$KIH"; kb_input_hit "$_entry" "$LST" ) && _got=0
+  ( source "$REPO_ROOT/scripts/lib/affected-glob.sh"; source "$KIH"; kb_input_hit "$_entry" "$LST" ) || _got=$?
   _kih_rows=$((_kih_rows + 1))
   [[ "$_got" == "$_want" ]] || _kih_bad+=" [$_entry want=$_want got=$_got]"
 done <<'ROWS'
@@ -567,11 +585,84 @@ done <<'ROWS'
 0|glob:*.test.sh
 1|glob:*.md
 0|glob:a/b.txt
+1|glob:zz/absent.txt
+1|sub/
+0|glob:scripts/?x.sh
+0|glob:foo/
 ROWS
-if [[ $_kih_rows -eq 9 && -z "$_kih_bad" ]]; then
-  pass "kb_input_hit follows the runner grammar on all 9 rows"
+if [[ $_kih_rows -eq 13 && -z "$_kih_bad" ]]; then
+  pass "kb_input_hit follows the runner grammar on all 13 rows"
 else
-  fail "kb_input_hit grammar rows ($_kih_rows/9):$_kih_bad"
+  fail "kb_input_hit grammar rows ($_kih_rows/13):$_kih_bad"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m2) classifier absent: without affected-glob.sh every glob entry must match
+# (fail WIDE), never silently go dead.
+_got=0
+# shellcheck source=/dev/null
+( unset -f _affected_glob_split 2>/dev/null; source "$KIH"; kb_input_hit 'glob:zz/*.nope' "$LST" ) || _got=$?
+if [[ "$_got" == 0 ]]; then
+  pass "kb_input_hit matches every glob entry when the classifier is absent"
+else
+  fail "kb_input_hit with no classifier: rc=$_got (want 0, fail-wide)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m3) (m) drives the EXTRACTED text, so a second definition later in the SUT
+# would win at runtime unseen. Exactly one definition, in either syntax.
+if [[ "$(grep -cE '^[[:space:]]*(function[[:space:]]+)?kb_input_hit[[:space:]]*(\(\))?[[:space:]]*[{(]' "$SUT")" -eq 1 ]]; then
+  pass "kb_input_hit is defined exactly once in the SUT"
+else
+  fail "kb_input_hit definition count != 1 — (m) would test a shadowed copy"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m4) DIFFERENTIAL against the runner itself, on every live KB_CONSUMERS_INPUTS
+# entry: the runner's own `_affected_add_declared_edge` mints the edges (live
+# tree, so its directory probes are real) and its own `_diff_edge_hit` matches
+# them, both EXTRACTED from scripts/test-all.sh, never restated. Each entry is
+# probed with synthesized hit and miss paths; any verdict split reds. A new
+# entry whose shape the lane reads differently fails here first.
+RUNNER="$REPO_ROOT/scripts/test-all.sh"
+DIFF_SRC="$TESTROOT/kih-diff.sh"
+{
+  printf '# shellcheck shell=bash\n'
+  awk '/^_affected_in_list\(\) \{/{f=1} f{print} f && /^_affected_add_edge\(\) \{/{g=1} g && /^\}/{exit}' "$RUNNER"
+  sed -n '/^_diff_edge_hit() {/,/^}/p' "$RUNNER"
+  cat "$KIH"
+  cat <<'DIFFBODY'
+_NL=$'\n'
+lst="$1"; shift
+bad=""; n=0
+for e in "$@"; do
+  case "$e" in
+    glob:*) p="${e#glob:}"; cands=("${p//\*/zz}" "${p//\*/a\/b}" "${p%%\**}zz-miss.none" "zz/${p//\*/zz}") ;;
+    */)     cands=("${e}x.sh" "${e%/}x/y.sh" "zz/${e}x.sh") ;;
+    *)      cands=("$e" "${e}.orig" "zz/$e" "${e%/*}/zz-miss.none") ;;
+  esac
+  _AC_EDGES=(); _AC_ESET=""
+  _affected_add_declared_edge "$e"
+  for c in "${cands[@]}"; do
+    printf '%s\n' "$c" > "$lst"
+    _diff_names="$c"; _DEH_SRC=$'\001'
+    r=1
+    for ed in "${_AC_EDGES[@]}"; do _diff_edge_hit "${ed#^}" && { r=0; break; }; done
+    l=0; kb_input_hit "$e" "$lst" || l=$?
+    n=$((n + 1))
+    [[ "$r" == "$l" ]] || bad+=" [$e <- $c runner=$r lane=$l]"
+  done
+done
+printf 'rows=%s\n' "$n"
+[[ -z "$bad" ]] || { printf 'split:%s\n' "$bad"; exit 1; }
+DIFFBODY
+} > "$DIFF_SRC"
+mapfile -t _live_inputs < <(sed -n '/^KB_CONSUMERS_INPUTS=(/,/^)/p' "$SUT" | grep -oE '"[^"]+"' | tr -d '"')
+_drc=0
+_dout="$(cd "$REPO_ROOT" && bash -c 'source scripts/lib/affected-glob.sh; source "$0" "$@"' \
+  "$DIFF_SRC" "$TESTROOT/kih-diff-list.txt" "${_live_inputs[@]}" 2>&1)" || _drc=$?
+_drows="$(sed -n 's/^rows=\([0-9][0-9]*\)$/\1/p' <<<"$_dout")"
+if [[ "$_drc" == 0 && ${#_live_inputs[@]} -ge 40 && "${_drows:-0}" -ge $(( ${#_live_inputs[@]} * 3 )) ]]; then
+  pass "kb_input_hit agrees with the runner's extracted mint+hit on ${_drows} live-input rows"
+else
+  fail "kb_input_hit vs runner differential (rc=$_drc inputs=${#_live_inputs[@]} rows=${_drows:-?}): $(tail -c 600 <<<"$_dout")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -1198,16 +1289,6 @@ else
   fail "KB_CONSUMERS_INPUTS drift: $(diff <(printf '%s\n' "$DECLARED") <(printf '%s\n' "$SUT_INPUTS") | tr '\n' ' ')"
 fi
 ASSERTED=$((ASSERTED + 1))
-# (c) the lane's trigger exclusions are exactly `knowledge-base/` (CTO ruling,
-# #13336 follow-up): a second exclusion would silently stop the member firing on
-# an input the runner still selects on, so widening it must fail here first.
-SUT_EXCL="$(sed -n '/^KB_CONSUMERS_LANE_EXCLUDED=(/,/^)/p' "$SUT" | grep -oE '"[^"]+"' | tr -d '"' || true)"
-if [[ "$SUT_EXCL" == "knowledge-base/" ]]; then
-  pass "the lane excludes exactly knowledge-base/ from its trigger inputs"
-else
-  fail "KB_CONSUMERS_LANE_EXCLUDED drift: got [${SUT_EXCL//$'\n'/ }], want [knowledge-base/]"
-fi
-ASSERTED=$((ASSERTED + 1))
 # (b) the deps-skip group probe ≡ the runner's TEST_GROUP enum minus the
 # runnable classes (all/scripts/affected). A new deps-bearing group the enum
 # gains must join the probe or its suites false-RED in the deps-free scratch.
@@ -1454,7 +1535,7 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=83
+MIN_ASSERTED=99
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

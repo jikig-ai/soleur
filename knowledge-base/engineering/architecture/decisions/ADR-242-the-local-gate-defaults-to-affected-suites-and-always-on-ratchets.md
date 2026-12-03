@@ -467,6 +467,15 @@ merge conflict exits 2 with `verdict=MERGE_CONFLICT`; the receipt never reads `a
 context on the PR head remains the only merge gate; the lane is the cheap local net in front of it, and its
 receipt is a `RATCHET_LANE verdict=` line, not a battery verdict.
 
+**The kb-consumers trigger covers declared inputs only (#13443).** The lane matches the declared
+`AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS` entries the way the runner reads them
+(`_affected_add_declared_edge` then `_diff_edge_hit`; parity pinned by a differential row in
+`scripts/pre-push-ratchet-lane.test.sh` that calls both, extracted from `scripts/test-all.sh`). It skips
+`knowledge-base/` by name: that entry moved in 105 of 112 `main` commits (UTC days 2026-11-26..12-03), so
+matching it would run the 4–11 min member on nearly every push. It does not follow the runner's traced
+source closure, its runner-changed fallback, or its no-merge-base fallback. CI runs the member on every run,
+so each of these gaps narrows only the local net, never the merge gate.
+
 ## Amendment — 2026-10-04 (section 2 of #9307)
 
 19. **The recorder runs suites as the invoking user, and a suite whose recorded read set no short declaration can bound is hedged, not declared.** The
