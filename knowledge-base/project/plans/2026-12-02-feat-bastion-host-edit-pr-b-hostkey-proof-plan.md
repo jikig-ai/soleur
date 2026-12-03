@@ -1182,19 +1182,19 @@ ordering recorded by the rehearsal.
 
 ### Phase 0 (this draft, before PR A merges)
 
-- [ ] `apps/web-platform/infra/bastion-hostkey-proof.sh` exists; `bastion_hostkey_proof()` starts at
+- [x] `apps/web-platform/infra/bastion-hostkey-proof.sh` exists; `bastion_hostkey_proof()` starts at
       column 0; `shellcheck -s sh` clean.
-- [ ] `bash apps/web-platform/infra/bastion-hostkey-proof.suite.sh` exits 0, run detached with its
+- [x] `bash apps/web-platform/infra/bastion-hostkey-proof.suite.sh` exits 0, run detached with its
       exit-code file quoted in the PR body; each mutation row of Guard 1 rows 1-6 and the gate rows is
       present and was red before the script existed (RED run's rc file quoted too).
-- [ ] `bash apps/web-platform/infra/bastion-hostkey-proof-parity.suite.sh` exits 0; Guard 2 rows 1-5
+- [x] `bash apps/web-platform/infra/bastion-hostkey-proof-parity.suite.sh` exits 0; Guard 2 rows 1-5
       present.
-- [ ] At PR A's recorded head SHA: `comm -12 <(git diff --name-only origin/main...HEAD | sort) <(gh pr view 13376 --json files --jq '.files[].path' | sort)`
+- [x] At PR A's recorded head SHA: `comm -12 <(git diff --name-only origin/main...HEAD | sort) <(gh pr view 13376 --json files --jq '.files[].path' | sort)`
       prints only `plugins/soleur/test/preflight-discoverability-test.test.ts` (the Phase 0 baseline
       bump, the one-line conflict Phase 1's rebase resolves), and `git diff --name-only origin/main...HEAD | grep -vE '^(apps/web-platform/infra/bastion-hostkey-proof(-parity)?(\.suite)?\.sh|apps/web-platform/infra/fixtures/bastion-hostkey-proof/.*|knowledge-base/project/plans/2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan\.md|knowledge-base/project/specs/feat-one-shot-12867-host-edit-pr-b/.*|knowledge-base/INDEX\.md|plugins/soleur/test/preflight-discoverability-test\.test\.ts)$'`
       prints nothing. (Amended 2026-12-03: the first draft of this AC predates the Phase 0 baseline
       bump and named no file for it.)
-- [ ] `bash apps/web-platform/infra/bastion.test.sh` (SHAPE) and
+- [x] `bash apps/web-platform/infra/bastion.test.sh` (SHAPE) and
       `bash apps/web-platform/infra/web-hosts-generic.test.sh` exit 0 with the new files tracked.
 
 ### Before ready (after Phases 1-6)

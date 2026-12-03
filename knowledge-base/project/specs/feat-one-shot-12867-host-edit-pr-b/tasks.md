@@ -19,9 +19,9 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
       `chain_absent`, `chain_not_drop`, `connector_row_absent`, `gate_env_invalid`, line-not-substring must-FAILs, real nft capture fixture, pass, second-member, verdict written
       with `/run/soleur` absent)
 - [x] 0.4 Parity suite rows: Guard 2 rows 1-5, the indent must-PASS
-- [ ] 0.5 GREEN: both suites exit 0 (detached, rc files); shellcheck clean; `bastion.test.sh` (this
+- [x] 0.5 GREEN: both suites exit 0 (detached, rc files); shellcheck clean; `bastion.test.sh` (this
       branch and PR A's head, read-only) and `web-hosts-generic.test.sh` green with the files tracked
-- [ ] 0.6 Confirm no file in `gh pr view 13376 --json files` is in B's diff
+- [x] 0.6 Confirm no file in `gh pr view 13376 --json files` is in B's diff (only the discoverability baseline, by design)
 
 ## Phase 1: After #13376 and #13414 merge
 
