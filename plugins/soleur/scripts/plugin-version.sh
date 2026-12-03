@@ -440,7 +440,7 @@ compute_relation() { # needs INST_*, F_TAG, F_SHA
       local body status
       # page=2000 keeps the body ~20 KB instead of ~1.3 MB (the file list is paged); the
       # top-level status is unaffected. -q ignores any ~/.curlrc.
-      body="$(cd / 2>/dev/null; run_bounded curl -q -fsS --proto =https --compressed -m "$FETCH_TIMEOUT" \
+      body="$(cd / 2>/dev/null; run_bounded curl -q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m "$FETCH_TIMEOUT" \
         -H 'Accept: application/vnd.github+json' \
         "$COMPARE_API/$INST_COMMIT...$F_TAG?per_page=1&page=2000" 2>/dev/null)" || { REL_REASON=compare-failed; return 0; }
       # First "status" is the top-level one; later ones belong to the per-file entries.
