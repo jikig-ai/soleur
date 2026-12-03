@@ -154,3 +154,9 @@ task-design questions at design time (factory-map §The six task-design question
 
 _Avoid_: "cron job" — name the substrate; the two creation paths carry different secret
 access.
+
+**ci-is-the-gate token**:
+The one machine-read operator constraint that stands down the local test battery. Defined in
+`plugins/soleur/skills/one-shot/references/operator-constraints.md` item 3 (writers: items 1 and 5);
+read by `plugins/soleur/skills/ship/scripts/battery-owed.sh` (OPERATOR INTENT header).
+_Avoid_: treating a typed "rely on CI" sentence as in force before its token line is printed.
