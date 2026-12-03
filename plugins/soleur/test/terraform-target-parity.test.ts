@@ -190,7 +190,8 @@ const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KER
 // #10455 b: raised 20 -> 22 for terraform_data.web_bash_synthetic_install and terraform_data.web_bash_synthetic_install_web2 (server.tf).
 // #12167 PR-G: raised 22 -> 24 for terraform_data.nonlocal_bind_sysctl and terraform_data.nonlocal_bind_sysctl_web2 (server.tf).
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
-const MIN_SSH_PROVISIONED = 26;
+// #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
+const MIN_SSH_PROVISIONED = 27;
 
 /** Strip `#` and `//` line comments, quote-aware, leaving string contents intact. */
 function stripLineComment(line: string): string {

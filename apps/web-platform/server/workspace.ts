@@ -401,6 +401,20 @@ async function reapWorkspace(id: string): Promise<void> {
     fail("resolver", "error", err);
   }
 
+  // Abort any in-flight KB semantic background indexing and evict cached
+  // Float32 vector matrices across both module bundles before rm -rf (#13311, CTO T2-r/T5).
+  if (roots.length > 0) {
+    try {
+      const { abortAndEvictWorkspaceSemanticIndex } = await import("./kb-semantic-service");
+      await abortAndEvictWorkspaceSemanticIndex(
+        id,
+        roots.map((r) => r.root),
+      );
+    } catch {
+      // Best-effort abort/eviction; reap must continue.
+    }
+  }
+
   // Each unit is one path to erase: the tree itself, plus any `<id>.orphaned-<ts>` sibling a
   // PROVISION-time move-aside left behind (that caller ignores the outcome, and nothing sweeps
   // a WORKTREE_ROOT orphan). Orphans are listed BEFORE the tree is touched, so the orphan this

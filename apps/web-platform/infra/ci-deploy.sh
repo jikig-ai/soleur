@@ -3496,6 +3496,37 @@ sdk_bash_smoke_stale_event() {
   return 0
 }
 
+# run_kb_semantic_canary_probe: NON-BLOCKING dark-launch (#13311, ADR-337; wg-dark-launch-deploy-gates).
+# Runs weight-free integrity, module-resolve, and node:sqlite verification inside the canary container
+# without loading ONNX weights (<15 MiB RSS within 1536m canary cap). Never gates or rolls back deploys.
+KB_SEMANTIC_CANARY_PROBE="${KB_SEMANTIC_CANARY_PROBE:-/app/scripts/kb-semantic-canary-probe.mjs}"
+KB_SEMANTIC_CANARY_PROBE_TIMEOUT="${KB_SEMANTIC_CANARY_PROBE_TIMEOUT:-15}"
+run_kb_semantic_canary_probe() {
+  local ctr="soleur-web-platform-canary"
+  local pre_rc=0 probe_rc=0 out=""
+  if timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" /bin/sh -c 'test -f "$1"' sh "$KB_SEMANTIC_CANARY_PROBE" >/dev/null 2>&1; then
+    pre_rc=0
+  else
+    pre_rc=$?
+  fi
+  if [[ "$pre_rc" -ne 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=probe_absent pre_rc=${pre_rc} non_blocking=true" || true
+    return 0
+  fi
+  if out="$(timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" node "$KB_SEMANTIC_CANARY_PROBE" 2>&1)"; then
+    probe_rc=0
+  else
+    probe_rc=$?
+  fi
+  out="$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)"
+  if [[ "$probe_rc" -eq 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 non_blocking=true detail=${out}" || true
+  else
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${probe_rc} non_blocking=true detail=${out}" || true
+  fi
+  return 0
+}
+
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
 # canary's replay ends in `-- true` and never runs the process the Agent SDK wraps around every sandboxed Bash command, so a
 # green canary over a total Bash outage was possible (#10445, ten days). This runs ONE real Bash call end to end (the real
@@ -5937,6 +5968,7 @@ case "$COMPONENT" in
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
+      run_kb_semantic_canary_probe || true
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then

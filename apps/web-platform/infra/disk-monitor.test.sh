@@ -51,22 +51,43 @@ setup_mocks_and_run() {
   fi
   export ENV_FILE="$env_file"
 
-  # Mock df
+  # Mock df (supports per-mount overrides for Guard 4 multi-mount tests)
   cat > "$mock_dir/df" << 'MOCK'
 #!/bin/bash
 if [[ "${MOCK_DF_FAIL:-}" == "1" ]]; then exit 1; fi
+mode=""
+target="/"
 for arg in "$@"; do
-  if [[ "$arg" == "--output=pcent" ]]; then
-    echo "Use%"
-    printf ' %s%%\n' "${MOCK_DF_USAGE:-50}"
-    exit 0
-  fi
-  if [[ "$arg" == "--output=avail" ]]; then
-    echo "Avail"
-    echo "${MOCK_DF_AVAIL:-20000000}"
-    exit 0
-  fi
+  case "$arg" in
+    --output=pcent|--output=avail|--output=source) mode="$arg" ;;
+    /*) target="$arg" ;;
+  esac
 done
+if [[ "$mode" == "--output=source" ]]; then
+  echo "Filesystem"
+  if [[ "$target" == "/" ]]; then
+    echo "${MOCK_DF_ROOT_SOURCE:-/dev/sda1}"
+  elif [[ -n "${MOCK_DF_EXTRA_SOURCE:-}" ]]; then
+    echo "$MOCK_DF_EXTRA_SOURCE"
+  else
+    echo "/dev/mapper/workspaces"
+  fi
+  exit 0
+fi
+if [[ "$mode" == "--output=pcent" ]]; then
+  echo "Use%"
+  if [[ "$target" == "/" ]]; then
+    printf ' %s%%\n' "${MOCK_DF_USAGE:-50}"
+  else
+    printf ' %s%%\n' "${MOCK_DF_EXTRA_USAGE:-${MOCK_DF_USAGE:-50}}"
+  fi
+  exit 0
+fi
+if [[ "$mode" == "--output=avail" ]]; then
+  echo "Avail"
+  echo "${MOCK_DF_AVAIL:-20000000}"
+  exit 0
+fi
 MOCK
   chmod +x "$mock_dir/df"
 
@@ -147,9 +168,17 @@ echo "test-server-cx33"
 MOCK
   chmod +x "$mock_dir/hostname"
 
-  # Mock du
-  cat > "$mock_dir/du" << 'MOCK'
+  # Mock du (records args & prints children if MOCK_DU_REAL=1 so Guard 4 UUID tests are non-vacuous)
+  cat > "$mock_dir/du" << MOCK
 #!/bin/bash
+echo "\$*" >> "$mock_dir/du_args"
+if [[ "\${MOCK_DU_REAL:-}" == "1" ]]; then
+  shift
+  for p in "\$@"; do
+    printf '1.2G\t%s\n' "\$p"
+  done
+  exit 0
+fi
 echo "5.0G	/var"
 echo "3.0G	/usr"
 echo "1.0G	/home"
@@ -721,14 +750,158 @@ assert_token_refused "key with a double quote: curl not invoked, REFUSED token_s
 assert_token_refused "key with a space: curl not invoked, REFUSED token_shape (pages), exit 0" 'synthetic fixture token 0003' 'fixture token'
 
 echo ""
+echo "--- (#13311 Guard 4) multi-mount, device dedupe & zero-UUID privacy ---"
+
+test_extra_mount_alerts_when_root_compliant() {
+  TOTAL=$((TOTAL + 1))
+  local description="second distinct mount at 92% alerts when / is compliant at 30%"
+  local mock_dir extra_ws
+  mock_dir=$(mktemp -d)
+  extra_ws="$mock_dir/mnt/data/workspaces"
+  mkdir -p "$extra_ws"
+  local output actual_exit
+  output=$(
+    export MOCK_DF_USAGE=30 MOCK_DF_EXTRA_USAGE=92 MOCK_DF_EXTRA_SOURCE="/dev/mapper/workspaces"
+    export DISK_MONITOR_EXTRA_PATHS="$extra_ws"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && actual_exit=0 || actual_exit=$?
+  local curl_count=0
+  [[ -f "$mock_dir/curl_args" ]] && curl_count=$(grep -c '^--disable --noproxy \* --proto =https -g -s -o /dev/null' "$mock_dir/curl_args" || true)
+  if [[ "$actual_exit" -eq 0 && "$curl_count" -eq 1 ]] \
+     && grep -qF "WARNING" "$mock_dir/curl_args" \
+     && grep -qF "$extra_ws" "$mock_dir/curl_args"; then
+    PASS=$((PASS + 1)); echo "  PASS: $description"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (exit=$actual_exit, curl_count=$curl_count)"
+    echo "        output: $output"
+  fi
+  rm -rf "$mock_dir"
+}
+test_extra_mount_alerts_when_root_compliant
+
+test_same_device_dedupes_to_single_alert() {
+  TOTAL=$((TOTAL + 1))
+  local description="same df source device on / and extra mount fires exactly 1 alert (deduped)"
+  local mock_dir extra_wt
+  mock_dir=$(mktemp -d)
+  extra_wt="$mock_dir/var/lib/soleur/worktrees"
+  mkdir -p "$extra_wt"
+  local output actual_exit
+  output=$(
+    export MOCK_DF_USAGE=88 MOCK_DF_EXTRA_USAGE=88 MOCK_DF_ROOT_SOURCE="/dev/sda1" MOCK_DF_EXTRA_SOURCE="/dev/sda1"
+    export DISK_MONITOR_EXTRA_PATHS="$extra_wt"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && actual_exit=0 || actual_exit=$?
+  local curl_count=0
+  [[ -f "$mock_dir/curl_args" ]] && curl_count=$(grep -c '^--disable --noproxy \* --proto =https -g -s -o /dev/null' "$mock_dir/curl_args" || true)
+  if [[ "$actual_exit" -eq 0 && "$curl_count" -eq 1 ]]; then
+    PASS=$((PASS + 1)); echo "  PASS: $description"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (exit=$actual_exit, curl_count=$curl_count)"
+  fi
+  rm -rf "$mock_dir"
+}
+test_same_device_dedupes_to_single_alert
+
+test_absent_extra_mount_skips_cleanly() {
+  TOTAL=$((TOTAL + 1))
+  local description="absent extra mount skips cleanly and still alerts on / at 85%"
+  local mock_dir
+  mock_dir=$(mktemp -d)
+  local output actual_exit
+  output=$(
+    export MOCK_DF_USAGE=85
+    export DISK_MONITOR_EXTRA_PATHS="$mock_dir/does-not-exist-workspaces"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && actual_exit=0 || actual_exit=$?
+  local curl_count=0
+  [[ -f "$mock_dir/curl_args" ]] && curl_count=$(grep -c '^--disable --noproxy \* --proto =https -g -s -o /dev/null' "$mock_dir/curl_args" || true)
+  if [[ "$actual_exit" -eq 0 && "$curl_count" -eq 1 ]]; then
+    PASS=$((PASS + 1)); echo "  PASS: $description"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (exit=$actual_exit, curl_count=$curl_count)"
+  fi
+  rm -rf "$mock_dir"
+}
+test_absent_extra_mount_skips_cleanly
+
+test_extra_mount_independent_cooldown() {
+  TOTAL=$((TOTAL + 1))
+  local description="extra mount fires independently when / 80% cooldown is active"
+  local mock_dir extra_ws
+  mock_dir=$(mktemp -d)
+  extra_ws="$mock_dir/mnt/data/workspaces"
+  mkdir -p "$extra_ws"
+  echo "1699998200" > "$mock_dir/disk-monitor-alert-80"
+  local output actual_exit
+  output=$(
+    export MOCK_DF_USAGE=85 MOCK_DF_EXTRA_USAGE=85 MOCK_DF_EXTRA_SOURCE="/dev/mapper/workspaces"
+    export MOCK_DATE_EPOCH=1700000000
+    export DISK_MONITOR_EXTRA_PATHS="$extra_ws"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && actual_exit=0 || actual_exit=$?
+  local curl_count=0
+  [[ -f "$mock_dir/curl_args" ]] && curl_count=$(grep -c '^--disable --noproxy \* --proto =https -g -s -o /dev/null' "$mock_dir/curl_args" || true)
+  if [[ "$actual_exit" -eq 0 && "$curl_count" -eq 1 ]] \
+     && grep -qF "$extra_ws" "$mock_dir/curl_args"; then
+    PASS=$((PASS + 1)); echo "  PASS: $description"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (exit=$actual_exit, curl_count=$curl_count)"
+  fi
+  rm -rf "$mock_dir"
+}
+test_extra_mount_independent_cooldown
+
+test_zero_workspace_uuids_in_email_payload() {
+  TOTAL=$((TOTAL + 1))
+  local description="zero workspace UUIDs leak into Resend email for both workspaces and worktrees mounts"
+  local mock_dir ws_dir wt_dir ws_uuid wt_uuid
+  mock_dir=$(mktemp -d)
+  ws_uuid="0b53517b-1234-4567-89ab-cdef01234567"
+  wt_uuid="1a2b3c4d-1234-4567-89ab-cdef01234567"
+  ws_dir="$mock_dir/mnt/data/workspaces"
+  wt_dir="$mock_dir/var/lib/soleur/worktrees"
+  mkdir -p "$ws_dir/$ws_uuid" "$wt_dir/$wt_uuid"
+
+  # Run once for workspaces mount and once for worktrees mount with MOCK_DU_REAL=1
+  local out1 rc1 out2 rc2
+  out1=$(
+    export MOCK_DF_USAGE=30 MOCK_DF_EXTRA_USAGE=90 MOCK_DF_EXTRA_SOURCE="/dev/mapper/workspaces"
+    export MOCK_DU_REAL=1 DISK_MONITOR_EXTRA_PATHS="$ws_dir"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && rc1=0 || rc1=$?
+  out2=$(
+    export MOCK_DF_USAGE=30 MOCK_DF_EXTRA_USAGE=90 MOCK_DF_EXTRA_SOURCE="/dev/mapper/worktrees"
+    export MOCK_DU_REAL=1 DISK_MONITOR_EXTRA_PATHS="$wt_dir"
+    setup_mocks_and_run "$mock_dir" 2>&1
+  ) && rc2=0 || rc2=$?
+
+  local ok=1
+  [[ "$rc1" -eq 0 && "$rc2" -eq 0 ]] || ok=0
+  [[ -f "$mock_dir/curl_args" ]] || ok=0
+  grep -qF "$ws_uuid" "$mock_dir/curl_args" && ok=0
+  grep -qF "$wt_uuid" "$mock_dir/curl_args" && ok=0
+  # Also verify real static script scopes /mnt/data/* and /var/lib/soleur/*, never workspaces/* or worktrees/*
+  grep -qE 'du -sh /mnt/data/workspaces/\*|du -sh /var/lib/soleur/worktrees/\*' "$MONITOR_SCRIPT" && ok=0
+  if [[ "$ok" -eq 1 ]]; then
+    PASS=$((PASS + 1)); echo "  PASS: $description"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL: $description (rc1=$rc1 rc2=$rc2)"
+    [[ -f "$mock_dir/curl_args" ]] && echo "        curl_args: $(cat "$mock_dir/curl_args")"
+  fi
+  rm -rf "$mock_dir"
+}
+test_zero_workspace_uuids_in_email_payload
+
+echo ""
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 
 # Anti-vacuity floor (ADR-193): the results line above is a human convention;
 # CI reads only the exit status, so a deleted row-dispatch line would vanish
 # green. Read the INDEPENDENT total and report directly — never through the
 # PASS/FAIL accounting this backstops. Ratchet when adding rows.
-if [[ "$TOTAL" -lt 19 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= 19. A row was deleted or its dispatch line removed.\n' "$TOTAL" >&2
+if [[ "$TOTAL" -lt 24 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= 24. A row was deleted or its dispatch line removed.\n' "$TOTAL" >&2
   exit 1
 fi
 

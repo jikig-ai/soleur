@@ -590,7 +590,18 @@ async function pullLocked(
 
     // Auto-commit any uncommitted changes before pulling to avoid conflicts.
     // Path-scoped to `knowledge-base/` — see #2905.
-    await autoCommit(workspacePath, allowlisted(status), "pull", userId);
+    const pullAllowlisted = allowlisted(status);
+    await autoCommit(workspacePath, pullAllowlisted, "pull", userId);
+    // Art. 17 incremental erasure (#13311, CTO T5): prune if local KB files changed
+    // even when the remote merge below is skipped or held.
+    if (pullAllowlisted.length > 0) {
+      try {
+        const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+        await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+      } catch {
+        // never fail session pull on best-effort prune
+      }
+    }
 
     const head = readWorkspaceHeadRef(workspacePath);
     let result: KbPullStep;
@@ -642,6 +653,14 @@ async function pullLocked(
             ...limits,
           });
           if (side) result = side;
+        }
+        // Art. 17 incremental erasure (#13311, CTO T5): unconditionally prune deleted/archived
+        // KB rows after remote pull/merge/adoption whenever index.sqlite exists.
+        try {
+          const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+          await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+        } catch {
+          // never fail session pull on best-effort prune
         }
         // #12714 (D29(1), D39(a)(b), W1): after the merge and the adoption (up_to_date too), on this run's remote tip and
         // the HEAD those steps left, through the ONE write path (server/kb-sync-held-refresh.ts) with this pull's injected
@@ -811,6 +830,14 @@ async function pushLocked(
     // Auto-commit any uncommitted changes before pushing.
     // Path-scoped to `knowledge-base/` — see #2905.
     await autoCommit(workspacePath, allowlisted(status), "push", userId);
+    // Art. 17 incremental erasure (#13311, CTO T5): prune deleted KB rows immediately
+    // after autoCommit and BEFORE the early `hasLocalCommits` return.
+    try {
+      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+      await pruneDeletedKbSemanticDocs(workspacePath, workspaceId);
+    } catch {
+      // never fail session push on best-effort prune
+    }
 
     if (!(await hasLocalCommits(workspacePath))) {
       log.debug({ userId }, "No local commits to push");

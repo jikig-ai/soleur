@@ -415,6 +415,12 @@ export function infoSilentFallback(
  *   class; tool is one of six fixed names, errName a class name, status an HTTP code, cause a class name or `-`),
  *   `cc-github-read-visibility-resolve` (error level) and, via `mirrorWarnWithDebounce`, `cc-github-read-unavailable` and
  *   `cc-github-read-visibility-unknown`.
+ * - `kb-semantic-search` family (#13311, ADR-337 Stage 3): `kb-semantic:<op>:<code>` where `op` is a closed static
+ *   label (`degraded`, `rebuild`, `corrupt`, `integrity`, `sync-error`, `timeout`) and `code` is a closed static error
+ *   code (`E_OFFLINE_MODEL_MISSING`, `E_WEIGHT_SHA256_MISMATCH`, `E_UNEXPECTED_MODEL_FILE`, `E_SYMLINK_REFUSED`,
+ *   `E_INDEX_SIZE_CAP`, `SQLITE_BUSY`, `SQLITE_CORRUPT`, `E_EMBED_TIMEOUT`, `E_SYNC_FAILED`, `E_PRUNE_FAILED`).
+ *   Always passes `null` as the first arg (zero raw fs/sqlite paths or search queries); error-level `mirrorWithDebounce`
+ *   for `integrity` / `E_SYMLINK_REFUSED`, warn-level `mirrorWarnWithDebounce` for degraded/transient fallbacks.
  * - `agent-sandbox-bash-tool-result:<errorCode>` (cc-dispatcher `onToolResult` Bash denial mirror; one slot per
  *   classified code, so a code that fires does not mask another one for the same user, #10445).
  * - `session-sync` family (#12600): `kb-sync-push-held:<reason>` (warn-level via `mirrorWarnWithDebounce`, op

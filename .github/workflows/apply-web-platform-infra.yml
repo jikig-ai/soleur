@@ -1217,6 +1217,7 @@ jobs:
               -target=terraform_data.egress_gateway \
               -target=terraform_data.nonlocal_bind_sysctl \
               -target=terraform_data.nonlocal_bind_sysctl_web2 \
+              -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
 
       # --- #7539: the green-skip needs a CHANNEL, not a ::warning:: -------------------------

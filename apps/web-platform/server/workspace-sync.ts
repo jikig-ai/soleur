@@ -206,6 +206,37 @@ async function syncLocked(
   context: SyncWorkspaceContext,
   waitedMs: number,
 ): Promise<SyncWorkspaceResult> {
+  const result = await syncLockedInner(
+    installationId,
+    workspacePath,
+    log,
+    context,
+    waitedMs,
+  );
+  // Art. 17 incremental erasure (#13311, CTO T5): unconditionally prune deleted/archived
+  // KB rows from index.sqlite on all 4 { ok: true } sync paths (ff-only + 3 self-heal
+  // recoveries) whenever index.sqlite exists, even if kb-semantic-search was toggled OFF.
+  if (result.ok) {
+    try {
+      const { pruneDeletedKbSemanticDocs } = await import("@/server/kb-semantic-service");
+      await pruneDeletedKbSemanticDocs(
+        workspacePath,
+        context.system ? context.workspaceId : undefined,
+      );
+    } catch {
+      // Best-effort post-sync prune — never fail a succeeded git sync.
+    }
+  }
+  return result;
+}
+
+async function syncLockedInner(
+  installationId: number,
+  workspacePath: string,
+  log: Logger,
+  context: SyncWorkspaceContext,
+  waitedMs: number,
+): Promise<SyncWorkspaceResult> {
   const { gitWithInstallationAuth } = await import("@/server/git-auth");
   const who = actor(context);
   try {

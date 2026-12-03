@@ -1,0 +1,52 @@
+Third-Party Notices for plugins/soleur/lib/kb-semantic
+
+Runtime dependencies and model weights used by the Stage 1 local hybrid
+knowledge-base semantic retrieval engine:
+
+1. @huggingface/transformers (v4.x)
+   License: Apache-2.0
+   Source:  https://github.com/huggingface/transformers.js
+
+2. @huggingface/tokenizers
+   License: Apache-2.0
+   Source:  https://github.com/huggingface/tokenizers
+
+3. onnxruntime-node & onnxruntime-web
+   License: MIT
+   Source:  https://github.com/microsoft/onnxruntime
+
+4. protobufjs (transitive dependency of onnxruntime-node)
+   License: BSD-3-Clause
+   Source:  https://github.com/protobufjs/protobuf.js
+
+5. sharp (direct dependency of apps/web-platform and transitive optional image
+   backend of @huggingface/transformers; unused by text-only embeddings)
+   License: Apache-2.0
+   Source:  https://github.com/lovell/sharp
+   Note:    sharp declares optional prebuilt native image binaries
+            (@img/sharp-libvips-*) licensed under LGPL-3.0-or-later (weak
+            copyleft). Text-only embedding inference does not load sharp or
+            libvips. In apps/web-platform, sharp and @img/sharp-libvips-linux-x64
+            are pre-existing production dependencies actively used for workspace
+            logo re-encoding (handlePost) and KB image previews
+            (readImageMetadata). Because the soleur-web-platform container image
+            is private on GHCR and operated solely as Jikigai-hosted SaaS on
+            Jikigai-controlled EU infrastructure with zero external conveyance,
+            LGPL-3.0 §4 distribution/relinking obligations do not attach
+            (CLO ruling #13311, 2026-12-03). RE-EVALUATION GATE: before any
+            external conveyance or distribution of the container image or binary
+            bundle (including making GHCR visibility public or shipping a
+            self-hosted/on-prem image), re-open CLO review under
+            knowledge-base/legal/recommended-tools.md#oss-license-classification
+            and satisfy LGPL-3.0 §§4(a)-(e) (notices, LGPLv3/GPLv3 license texts,
+            relinking compliance, and Corresponding Source).
+
+6. Model weights (downloaded explicitly on demand by CLI users in Stage 1/2, or
+   fetched at CI Docker image build time and baked read-only into
+   /usr/local/share/soleur/models/ in Stage 3; never committed to git):
+   - Xenova/all-MiniLM-L6-v2 (default)
+     License:  Apache-2.0
+     Revision: 751bff37182d3f1213fa05d7196b954e230abad9
+   - Xenova/bge-small-en-v1.5 (pinned secondary option; CLI only)
+     License:  MIT
+     Revision: ea104dacec62c0de699686887e3f920caeb4f3e3

@@ -1012,42 +1012,54 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
 
       // Drive REAL createEmbedder() (no importTransformers injection!) against real @huggingface/transformers
       // with a synthetic verified modelDir so embedder.mjs:256's real dynamic import + env pinning runs under spy!
-      const synth = createSyntheticManifestAndDir(tmp);
-      const probeScript = path.join(tmp, "probe-transformers.mjs");
-      writeFileSync(
-        probeScript,
-        [
-          `import { createEmbedder } from ${JSON.stringify(path.join(LIB_DIR, "embedder.mjs"))};`,
-          `const manifest = ${JSON.stringify(synth.manifest)};`,
-          `const emb = createEmbedder({ modelDir: ${JSON.stringify(synth.modelDir)}, modelId: ${JSON.stringify(synth.modelId)}, manifest });`,
-          'let errMsg = "";',
-          'try {',
-          '  await emb.embedQuery("probe");',
-          '} catch (e) {',
-          '  errMsg = String(e?.message || e);',
-          '}',
-          'if (errMsg.includes("EGRESS_VIOLATION")) { console.error(errMsg); process.exit(3); }',
-          'if (errMsg.includes("ERR_MODULE_NOT_FOUND") || errMsg.includes("E_OFFLINE_MODEL_MISSING")) { console.error(errMsg); process.exit(5); }',
-          'if (process.env.HF_HUB_DISABLE_TELEMETRY !== "1") { console.error("telemetry not disabled"); process.exit(4); }',
-          'await emb.dispose();',
-          'console.log(JSON.stringify({ ok: true, sawExpectedLocalParseFailure: errMsg.length > 0 }));',
-        ].join("\n"),
-        "utf8",
+      // #13363: Local clean worktrees do not run `npm ci` inside plugins/soleur/lib/kb-semantic/,
+      // whereas CI=true always installs it in test-bun. Skip locally with an explicit warning when
+      // absent, and keep CI=true strictly fail-loud.
+      const hasInRepoTransformers = existsSync(
+        path.join(LIB_DIR, "node_modules", "@huggingface", "transformers", "package.json"),
       );
-      const probeRun = spawnSync("node", [probeScript], {
-        cwd: LIB_DIR,
-        env: {
-          PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-          HOME: sentinelHome,
-          NODE_OPTIONS: `--import=${spyPath}`,
-        },
-        encoding: "utf8",
-      });
-      expect(probeRun.status).toBe(0);
-      const probeOut = JSON.parse(probeRun.stdout);
-      expect(probeOut.ok).toBe(true);
-      expect(probeOut.sawExpectedLocalParseFailure).toBe(true);
-      expect(readdirSync(sentinelHome)).toEqual([]);
+      if (!hasInRepoTransformers && process.env.CI !== "true") {
+        console.warn(
+          "[kb-semantic.test] Skipping AT4 live @huggingface/transformers probe locally (#13363): plugins/soleur/lib/kb-semantic/node_modules/@huggingface/transformers is not installed (run npm ci in plugins/soleur/lib/kb-semantic or set CI=true to enforce)",
+        );
+      } else {
+        const synth = createSyntheticManifestAndDir(tmp);
+        const probeScript = path.join(tmp, "probe-transformers.mjs");
+        writeFileSync(
+          probeScript,
+          [
+            `import { createEmbedder } from ${JSON.stringify(path.join(LIB_DIR, "embedder.mjs"))};`,
+            `const manifest = ${JSON.stringify(synth.manifest)};`,
+            `const emb = createEmbedder({ modelDir: ${JSON.stringify(synth.modelDir)}, modelId: ${JSON.stringify(synth.modelId)}, manifest });`,
+            'let errMsg = "";',
+            'try {',
+            '  await emb.embedQuery("probe");',
+            '} catch (e) {',
+            '  errMsg = String(e?.message || e);',
+            '}',
+            'if (errMsg.includes("EGRESS_VIOLATION")) { console.error(errMsg); process.exit(3); }',
+            'if (errMsg.includes("ERR_MODULE_NOT_FOUND") || errMsg.includes("E_OFFLINE_MODEL_MISSING")) { console.error(errMsg); process.exit(5); }',
+            'if (process.env.HF_HUB_DISABLE_TELEMETRY !== "1") { console.error("telemetry not disabled"); process.exit(4); }',
+            'await emb.dispose();',
+            'console.log(JSON.stringify({ ok: true, sawExpectedLocalParseFailure: errMsg.length > 0 }));',
+          ].join("\n"),
+          "utf8",
+        );
+        const probeRun = spawnSync("node", [probeScript], {
+          cwd: LIB_DIR,
+          env: {
+            PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+            HOME: sentinelHome,
+            NODE_OPTIONS: `--import=${spyPath}`,
+          },
+          encoding: "utf8",
+        });
+        expect(probeRun.status).toBe(0);
+        const probeOut = JSON.parse(probeRun.stdout);
+        expect(probeOut.ok).toBe(true);
+        expect(probeOut.sawExpectedLocalParseFailure).toBe(true);
+        expect(readdirSync(sentinelHome)).toEqual([]);
+      }
     } finally {
       chmodSync(sentinelHome, 0o700);
     }

@@ -317,6 +317,7 @@ export type ActiveWorkspaceKbAccess =
       workspacePath: string;
       kbRoot: string;
       repoStatus: string;
+      organizationId?: string | null;
     };
 
 interface WorkspaceRepoRow {
@@ -552,6 +553,7 @@ export async function resolveActiveWorkspaceKbRoot(
     workspacePath,
     kbRoot: join(workspacePath, "knowledge-base"),
     repoStatus,
+    organizationId: wsResult.data?.organization_id ?? null,
   };
 }
 
