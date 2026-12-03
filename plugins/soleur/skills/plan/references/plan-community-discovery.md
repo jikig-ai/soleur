@@ -8,12 +8,14 @@ Run this part on every plan, before the community check below and regardless of 
 It loads the skills Soleur ships for the project's stack, so the plan and the `soleur:work` run that
 executes it follow that stack's guidance.
 
-**Step 0: Detect built-in stack skills.** Check each row:
+**Step 0: Detect built-in stack skills.** Check every row, with Glob and Grep over `package.json`
+files or with the detector the row names (ignore anything under `node_modules/`):
 
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
-| `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
+| a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
 | `detect-mastra.sh` (below) prints `stack=mastra`, or the feature description says the work adds or uses Mastra | `soleur:mastra` |
+| `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
 
 For the Mastra row, run the detector from the repository root on every plan, and the privacy
 preflight only when the row matches. Both read files only and make no network call. The preflight
@@ -32,13 +34,15 @@ never as "not Mastra". For the preflight, no `mastra-privacy:` line or an exit o
 For each matched skill:
 
 1. Load it (`soleur:<name>`) and apply it to the plan: its conventions, its testing guidance, and
-   the formatter/linter commands the plan's verification steps should run.
-2. Write a `## Stack Skills` section into the plan with one bullet per matched skill, using the
+   the formatter/linter commands the plan's verification steps should run (the skill's own
+   precedence rule applies — the project's existing tooling wins).
+2. Write a `## Stack Skills` section into the plan, one bullet per matched skill, using the
    `soleur:` prefix (a bare `mastra` could resolve to a same-named third-party skill):
 
    ```markdown
    ## Stack Skills
 
+   - soleur:typescript-node
    - soleur:mastra (stack=mastra; dirs=apps/agent)
    ```
 
@@ -47,7 +51,9 @@ For each matched skill:
    on `risk:` and `notice:` lines (for example `privacy: vendor-skill-feedback, telemetry-on`), never
    their paths. Omit the section when no row matches.
 
-`soleur:work` loads every skill listed in that section before writing code.
+`soleur:work` loads every skill listed there before writing code, and passes the list to any
+subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+name.
 
 ## Community discovery (conditional)
 

@@ -50,6 +50,7 @@ const SKILL_CATEGORIES = {
   "pencil-setup": "Development",
   "skill-creator": "Development",
   "spec-templates": "Development",
+  "typescript-node": "Development",
   "user-story-writer": "Development",
 
   // Review & Planning (16)
