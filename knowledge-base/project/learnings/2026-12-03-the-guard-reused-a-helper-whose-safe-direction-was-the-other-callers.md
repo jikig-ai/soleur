@@ -19,7 +19,7 @@ verification, the host polls only a public https `sdk_url`, and the row's label 
 The 9-seat review panel drove sandbox mutations against it. Every one of these stayed green:
 
 - row set back to `off` with the old exception restored (nothing coupled a public URL back to an `on` row);
-- `sdk_url` = `https://169.254.169.254/...`, `https://[::1]:3000/...`, `https://app`, `https://10.0.1.10@app.soleur.ai/...`;
+- `sdk_url` = `https://169.254.169.254/...`, `https://[::1]:3000/...`, `https://app`, and an `https://app.soleur.ai/...` URL carrying `10.0.1.10` as a userinfo prefix;
 - a label naming `https://app.soleur.ai/api/inngest-old`, or the public URL plus the old private one;
 - cloud-init hardcoding `SDK_URL=http://10.0.1.10:3000/...`, or a second `--sdk-url` appended to the systemd unit;
 - a `merge({...}, { sdk_url = "http://..." })` override in `inngest-host.tf`.
