@@ -750,7 +750,10 @@ SELFTEST_PASSES=0
 #   remaining groups were re-pinned in place (no row count change from the trio rename or the de-shaped trim): measured pre-split (825 passed, 0 failed).
 # 825 -> 826 at the #13006/#13101 merge: the split contributes the one structural row; the branch's 825 semantic rows are carried in the ten sourced fragments. Measured post-merge (826 passed, 0 failed).
 # 826 -> 827 at #12911 (sentry-uptime-billing-12911 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (827 passed, 0 failed).
-EXPECTED_TESTS=827
+# 827 -> 829 at #12742 (op=archive-stale-apps: the 20th canonical HMAC copy, in `_archive_call`): one per-copy parity row and one per-copy
+#   drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 20`). Measured (829 passed, 0 failed).
+# 829 -> 830 at #13311 (kb-semantic-oom-soak-13311 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (830 passed, 0 failed).
+EXPECTED_TESTS=830
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2

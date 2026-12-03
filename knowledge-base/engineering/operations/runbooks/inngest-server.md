@@ -2806,7 +2806,8 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   only while that row carries an error, plus the boot pings per `--sdk-url` (1 PUT on v1.45.1, 2 on v1.53.0; #12787), so a surviving
   private-URL row would send a plaintext poll after the replace whenever it errors. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
-  means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
+  means the private row survives. This is read, not paged; the fix is
+  [Stale app rows: `op=archive-stale-apps` (#12742)](#stale-app-rows-oparchive-stale-apps-12742). Truncation residual: `logger` cuts the row's
   tail past 1024 B, and a row whose `redis_key_patterns` is near its 400 B cap can exceed that; a cut at an entry boundary
   can mimic the single-entry pass. Before trusting a single-entry pass, read `redis_key_patterns` in the same row and confirm
   it is well under 400 B.
@@ -2832,6 +2833,174 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 
 The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-located web-platform") was refreshed by
 #12742, which changes that file for a real reason (the schema-10 emitter), so no comment-only image release was minted.
+
+## Stale app rows: `op=archive-stale-apps` (#12742)
+
+**Why the rows exist and persist.** The dedicated host keeps one app row per URL it has ever synced, in its Supabase
+Postgres backend, not in Redis, so a host replace never removes them and they never clear by themselves. Two placeholders
+from the private-URL era were measured beside the public row on 2026-12-02 (before this op ran):
+`http://10.0.1.10:3000/api/inngest` and `http://localhost:3000/api/inngest`, both named `""`, owning no functions, both
+`error`. Under `inngest start` (Poll=false) v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on every 60 s
+tick, so while such a row is stored the host sends a signed plaintext `PUT` to its URL every minute; the dry-run shows
+whether they are still there. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). It is
+forward-only: there is no restore op (CTO ruling, 2026-12-02). Decision: ADR-100 addendum
+2026-12-02. Rulings and guard design: `knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
+("Technical Rulings"). The hook is `apps/web-platform/infra/inngest-archive-stale-apps.sh`; its header holds the contract.
+
+**Never `deleteAppByName`.** It deletes the first row whose name matches, and every placeholder is named `""`, so it can hit
+the wrong row. No code calls it (`inngest-archive-stale-apps.test.sh` pins its absence); do not add a call, not even for a
+one-off.
+
+**What the merge itself does on web-1 and web-2 (no dispatch needed).** The PR that added this op restarts services on
+both web hosts when it merges. The infra-config push (`apply-deploy-pipeline-fix.yml`) delivers the hook and its
+`hooks.json` entry, and `webhook.service` restarts: the handler restarts itself after a `hooks.json` change, and
+`infra_config_handler_bootstrap` re-runs because `infra-config-apply.sh` and `infra-config-install.sh` changed. The push
+apply of `apply-web-platform-infra.yml` re-fires `terraform_data.journald_persistent` and `journald_persistent_web2` for
+`vector.toml`, which restarts `systemd-journald` and `vector.service`. Guards: the `hooks.json` parse gate in
+`infra-config-apply.sh` (`HOOKS_PARSE_OK=0`) keeps the previous hook table and skips the self-restart when the render
+does not parse, and the `vector validate` step in `server.tf` restores `vector.toml.prev` when the new config fails.
+Known race (77a219ef32, the nonce-1 note in `apps/web-platform/infra/push-infra-config.sh`): the webhook restart and the
+push can land in the same apply, and the push then gets a 202 from a restarting webhook with no files written. The run
+first retries once by itself (#7104): its verify step prints `::warning::STALE FRAME ... Deferring the verdict to a single
+bounded re-push` and re-pushes in the same run, so a still-running run with that warning needs nothing yet. Only a red
+conclusion (for example `files_total` below the expected count, or `RE-PUSH DID NOT DELIVER`) needs the nonce PR. Do NOT
+re-run it or dispatch it by hand: it pushes only when its plan replaces `terraform_data.deploy_pipeline_fix`, so a plain
+re-run or a `workflow_dispatch` with no repo change plans no replacement and pushes nothing. Bump the `redeploy-nonce`
+line in `push-infra-config.sh` (the `#   redeploy-nonce: <tag>` comment at the end of its REDEPLOY NONCE block) through a
+PR; `deploy_pipeline_fix` hashes that file, so the merge re-fires only the push, with no webhook restart. "The nonce PR"
+below means this.
+
+**Reading a run (every step below).** Find the run, then print its notices and errors:
+
+```bash
+gh run list --workflow cutover-inngest.yml -L 3
+gh run view <id> --log | grep -E '(::|##\[)(notice|error|warning)(::|\])'
+```
+
+`gh run view <id> --json url` is the link to hand the owner for the write's approval. The marker carries no run id: the
+marker row of a run is the one whose time falls inside that run's `createdAt`/`updatedAt` (`gh run view <id> --json
+createdAt,updatedAt`); the shared concurrency group means no two archive runs overlap.
+
+**1. Dry-run (ungated, reads only).** It runs in `deploy-channel` and writes nothing:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run
+```
+
+Expected output, word for word (the hook's JSON body; the run's `::notice::` carries the same fields). `<uuid-*>` are the
+row ids, `<N>` the function count:
+
+```text
+{"mode":"dry-run","outcome":"would_archive","selected":[{"id":"<uuid-a>","url":"http://10.0.1.10:3000/api/inngest"},{"id":"<uuid-b>","url":"http://localhost:3000/api/inngest"}],"public":{"id":"<uuid-p>","function_count":<N>},"functions_total":<N>}
+```
+
+It matches only when: `outcome` is `would_archive`; `selected` holds exactly those two URLs (either order) and nothing else;
+`function_count` equals `functions_total`; and both equal `registry_fns` in the newest dedicated `SOLEUR_INNGEST_SERVER_PROBE`
+row. **Approve the write only if it matches.** `outcome=nothing_to_archive` with an empty `selected` means the rows are
+already archived: there is nothing to dispatch. A `REFUSED` line is read in the reason table below.
+
+Before approving the write, also confirm that this dry-run's own marker reached Better Stack:
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+must show a `SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=dry-run` row from this run. That proves the vector.toml allowlist for
+the `inngest-archive-stale-apps` tag is live on web-1, so the write's own marker will arrive too. If the row is absent, do
+not approve: the vector.toml change has not reached the hosts yet. It reaches them through the push apply of
+`apply-web-platform-infra.yml` (`terraform_data.journald_persistent` and `journald_persistent_web2` hash vector.toml;
+`deploy_pipeline_fix` does not). Wait for that apply to finish
+(`gh run list --workflow apply-web-platform-infra.yml -L 3 --json databaseId,status,conclusion,headSha`, success on the
+merge SHA), then run the dry-run again.
+
+**2. Write (reviewer-gated).** The owner's typed go comes first; then:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps
+```
+
+The run waits in the `inngest-cutover` environment for the reviewer approval; that approval is the production-write
+authorization (`hr-menu-option-ack-not-prod-write-auth`). Approve it only right after a matching dry-run. Success prints the
+archived ids and URLs (the hook's JSON, printed once) and the verification read below.
+
+Dispatch the write only when the approver is ready to approve it at once. While it waits for approval the run holds the
+`deploy-inngest-restart` concurrency group, which blocks `deploy-inngest-image`, `restart-inngest-server` (including the
+watchdog's automatic restart of a wedged scheduler) and `inngest-key-rotate`; a second arrival in the group cancels the
+earlier pending one. If it will not be approved within minutes, reject it in the environment review, or cancel it
+(`gh run cancel <id>`).
+
+**HTTP 000 on the write op means the state is unknown.** The orchestrator's 60 s request timed out, and the hook may still
+be running or may have written. Do not re-dispatch `op=archive-stale-apps` straight away:
+
+1. Wait at least the hook's worst-case runtime plus a margin, about 2 minutes (the hook's worst case is 40 s; the
+   arithmetic is at the `_sig_curl` call in `_archive_call`).
+2. Run the dry-run. Any stale row it still lists was not archived; a fresh apply (the same reviewer gate) archives it.
+   `nothing_to_archive` means the timed-out run finished the job.
+3. What could have been archived: the pre-write dry-run's `selected` ids are the upper bound (`deleteApp` only touches
+   those ids). The hook's marker is the second source,
+   `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+   (field `archived=`).
+4. Confirm no function moved: the next hourly probe row's `registry_fns` must equal the pre-write dry-run's
+   `functions_total` (the verification read in step 3 below).
+
+**3. Verification (read-only).**
+
+- After the next hourly probe:
+  `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE`.
+  On the newest `host_role=dedicated` row, pass is `sdk_sync=ok` and `sdk_app_url=https://app.soleur.ai/api/inngest!ok`
+  only (one entry, no `+<n>` suffix), with `registry_fns` unchanged from the dry-run's `functions_total`. Apply the
+  truncation check under [Post-replace checks](#public-sdk_url-poll-10538-remedy-c) before trusting a single-entry pass.
+- After the next web-1 container start (the next web deploy): zero rows in its first 5 minutes from
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin:' --limit 500 \
+    | jq -R -r 'fromjson? | .raw? | fromjson? | tostring | select(contains("Rejected origin:") and contains("10.0.1.10:3000"))'
+  ```
+
+  read 5 to 10 minutes after the start so the window covers it. A row counts only when its decoded text carries BOTH
+  `Rejected origin:` and the IP: `webhook.service` runs `-verbose` and journals each hook's command output, and this op's
+  own dry-run, apply and `archived=` lines carry `http://10.0.1.10:3000/api/inngest`, so a match on the IP alone reads
+  red whenever an archive run falls inside the window. Match the IP without a scheme: the logged origin's scheme depends
+  on `x-forwarded-proto`, so `http://` is not guaranteed. `apps/web-platform/lib/auth/resolve-origin.ts` logs
+  `[resolve-origin] Rejected origin:` once per process ("repeats suppressed until restart"), so a long-running process proves
+  nothing either way. A surviving row pings within 60 s, so a fresh process would log it within its first minutes.
+  Positive control, before the write: the same query and filter over the PREVIOUS container start
+  (`--since <start> --until <start + 10m>`, ISO-8601 UTC) must return at least one row (a `Rejected origin:` row naming
+  the IP, never a webhook output row). Take the start
+  from that deploy's `CRON_DRAIN: waited` row on web-1, logged just before the prod stop (the swap anchor the Link TLS
+  section uses). If the control returns zero rows, this leg proves nothing; rely on the probe leg above.
+
+**4. No restore op.** The archived rows are inert. Recovery is dry-run then apply; a lost public row is fixed by the SDK
+re-sync. The predicates and the postcheck prove an archived row owned no function and the public row did not move, so there
+is nothing to roll back; re-creating a placeholder would only bring the per-minute ping back. If the public row is ever
+missing (`public_missing`, `sdk_sync=no_apps`, or `registry_fns` falls to 0), the fix is the SDK re-sync: the next web
+deploy, or the explicit `PUT` in step 4 of [Registry-empty alert (#10538)](#registry-empty-alert-10538), under the same go.
+
+**Reason table.** Every non-success prints one line
+`inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<reason> [postcheck=<token>] [rc=<n> line=<n>] [archived=<id>@<url>,...]`;
+the run's `::error::` repeats the status, the reason and those fields, and points here. This table is the only place the
+next actions are written. Refusals happen before any write. "The dry-run" is
+`gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run`; "the marker read" is
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`.
+
+| reason | meaning | next action |
+|---|---|---|
+| `bad_mode` | the request was refused before any read. The dispatcher cannot choose `mode` (`_archive_call` derives it from the op) or `hook` (a literal), so from a real dispatch it means the hook script or its `hooks.json` entry on the host has drifted from the repo | re-deliver through the nonce PR (bump the `redeploy-nonce` line in `apps/web-platform/infra/push-infra-config.sh`; see the merge paragraph above). A manual `apply-deploy-pipeline-fix.yml` dispatch with no repo change plans no replacement and pushes nothing. After the merge, wait for that run's success (`gh run list --workflow apply-deploy-pipeline-fix.yml -L 3`), then the dry-run |
+| `link_env_invalid` | the host's link env file (`/mnt/data/inngest-link/inngest-link.env`) is neither valid shape; the probes fall back to plaintext http there, the write path refuses. Nothing was read | the next web deploy's resolver (`resolve_inngest_link` in `ci-deploy.sh`, [Link TLS (#10136)](#link-tls-10136)) rewrites it; after that deploy, the dry-run. If it repeats, stop and hand it to the owner |
+| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-deliver through the nonce PR, as for `bad_mode` (a manual dispatch pushes nothing); after its `apply-deploy-pipeline-fix.yml` run succeeds, the dry-run |
+| `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `gh workflow run cutover-inngest.yml --ref main -f op=inventory`, then the dry-run |
+| `duplicate_id` | two rows in the read share an id (impossible in Postgres, where the id is the key), or a selected row has the public row's id: the response is not what the database holds | stop; never archive. An engineer reads the dry-run output and the link state |
+| `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
+| `public_row_error`, `public_row_empty` | the public row is unhealthy | fix the SDK sync first (next web deploy, or the `PUT` re-sync above) |
+| `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
+| `delete_failed` (`PARTIAL`, or `FAILED` when nothing was archived) | a `deleteApp` failed. `PARTIAL` lists the selected rows the re-read no longer shows (else the confirmed deletes). `FAILED` means no archived row to report: with a readable re-read nothing was archived; with `postcheck=postcheck_unreadable` no delete was confirmed and the failed row's state is unknown (its delete may have landed with the answer lost). `postcheck=` compares the re-read with the pre-write read (`none` means no function count moved), or is `postcheck_unreadable` when the re-read failed | read `postcheck=`: anything but `none` is handled as the row of that token below. Then the dry-run, then apply for what it still lists |
+| `stale_remaining` | a stale row is still listed after the deletes | the dry-run, then apply for what it still lists |
+| `postcheck_unexpected_rows` | after the deletes the read lists a row that is neither the public row nor a stale row, or a second public row | stop; an engineer reads the dry-run output |
+| `public_row_changed` | after the deletes the public row is missing or has another id | the SDK re-sync (step 4), then the dry-run; confirm `registry_fns` in the next probe row (step 3) |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web deploy overlapped the run: list both deploying arms (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5 --json databaseId,createdAt,updatedAt` and the same with `--event workflow_dispatch`), then count a run only if its own deploy job succeeded (`gh run view <id> --json jobs -q '.jobs[]\|select(.name=="deploy")\|[.conclusion,.startedAt,.completedAt]\|@tsv'`; a run-level `success` with `skipped` deployed nothing); the dry-run after it |
+| `postcheck_unreadable` | the re-read failed | the dry-run |
+| `internal` (`FAILED`) | the script died before writing an outcome; `rc=`/`line=` locate it and `archived=` lists the confirmed deletes | the marker read (same fields); then the dry-run |
+
+**Re-appearance (#13371).** `inngest-bootstrap.sh` defaults `SDK_URL` to `http://127.0.0.1:3000/api/inngest` (stored as
+`http://localhost:3000/api/inngest`). A boot without the rendered `sdk_url` upserts that row again and un-archives it; the
+hourly probe then shows `http://localhost:3000/api/inngest!error` in `sdk_app_url`. Read it after every host replace or
+birth (the post-replace checks above); if it is back, confirm the boot rendered `sdk_url`, then run steps 1 to 3 again.
 
 ## Arming the probe heartbeat (#9703)
 

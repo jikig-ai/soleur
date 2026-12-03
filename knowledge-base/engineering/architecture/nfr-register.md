@@ -625,13 +625,13 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-048: Local Semantic Retrieval & Index Integrity
 
-**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Not Implemented
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Implemented
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
 | Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic-cli.mjs` + `kb-semantic-recall.sh` + `hydrate-kb-semantic-deps.sh` + `kb-semantic.test.ts` + `kb-semantic-stage2.test.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 (`#13310`, PR `#13344`) wired `kb-search --semantic`, `--deps-dir` standalone hydration, and passive phase-boundary recall hooks (`--no-embed-sync`, hosted `ENOENT` silence, fail-loud integrity) |
-| API Routes | Not Implemented | Flagsmith + Stage 3 mirror (Planned) | Zero `apps/web-platform` kb-semantic runtime wiring in Stages 1–2; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in `#13311` (`#12525`, `#1715`) |
+| API Routes | Implemented (Dark-Launched behind kb-semantic-search) | `apps/web-platform/server/kb-semantic-service.ts` + `lib/kb-semantic/{paths,store,embedder,search}.mjs` + `lib/feature-flags/server.ts` + `Dockerfile` + `kb-semantic-mirror.test.ts` + `kb-semantic-service.test.ts` + `kb-semantic-oom-soak-13311.sh` | Stage 3 (`#13311`, PR `#13450`) dark-launched behind Flagsmith `"kb-semantic-search"` (default OFF): byte-identical 4-file mirror, build-time SHA256-verified weights under `/usr/local/share/soleur/models/`, non-blocking canary probe, `/api/kb/search` hybrid routing + `command_center`-only Concierge `kb_semantic_search`, unconditional Art. 17 prune + reap abort + SIGTERM dispose, debounced Sentry static-code warnings, multi-mount `disk-monitor.sh` + `web-2` twin, and 72h OOM soak follow-through |
 
 ---
 
@@ -647,5 +647,5 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 1 | 0 | 4 |
-| **Total** | **10** | **10** | **25** | **4** | **49** |
+| Data Quality | 1 | 3 | 0 | 0 | 4 |
+| **Total** | **11** | **10** | **24** | **4** | **49** |

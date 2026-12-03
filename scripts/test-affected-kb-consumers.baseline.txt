@@ -96,6 +96,7 @@ plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-b
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/product
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/project/learnings/2026-05-15-fail-closed-redaction-enables-committed-default-output.md
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	knowledge-base/project/learnings
 plugins/soleur/skills/cve-exposure/test/host-state.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh	knowledge-base/project
 plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh	knowledge-base/project/brainstorms
@@ -157,6 +158,7 @@ plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/brainsto
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/plans
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/specs
+plugins/soleur/test/gitleaks-rules.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/plans
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-session-gates.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
@@ -326,6 +328,7 @@ scripts/measure-plan-sharp-edges-turns	knowledge-base/project/plans
 scripts/merge-bypass-audit	knowledge-base/engineering/operations/post-mortems/2026-11-12-pr-12565-red-required-check-bypass-audit-postmortem.md
 scripts/pre-push-ratchet-lane	knowledge-base
 scripts/pre-push-ratchet-lane	knowledge-base/legal
+scripts/pre-push-ratchet-lane	knowledge-base/project
 scripts/registry-htpasswd-stdin-10119	knowledge-base/engineering/operations/runbooks/registry-host-replace-dispatch.md
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base

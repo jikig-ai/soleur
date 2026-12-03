@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-02T13:49:14Z
+# generated-at=2026-12-03T18:12:48Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -125,6 +125,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	12
 plugins/soleur/skills/community/test/community-argv.test.sh	7
 plugins/soleur/skills/community/test/github-community.test.sh	11
 plugins/soleur/skills/compound/test/phase-16.test.sh	11
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	2
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	5
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	1
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	2
@@ -453,6 +454,7 @@ scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
+scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
@@ -721,6 +723,7 @@ tests/scripts/dev-suite-mutex	8
 tests/scripts/dev-suite-mutex-wiring	5
 tests/scripts/dispatch-web-redeploy	3
 tests/scripts/eu-location-allowset-parity	8
+tests/scripts/git-data-birth-disclosure-wiring	2
 tests/scripts/git-data-birth-readiness-gate	7
 tests/scripts/git-data-boot-signal-poll	6
 tests/scripts/git-data-host-birth-gate	11
