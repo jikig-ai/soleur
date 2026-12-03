@@ -22,3 +22,10 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; CTO, terraform-architect, s
 
 ## Live state (operator-authorized 2026-12-03)
 - Policy 20687 allow-pull_request_target-cla and policy 20709 allow-pull_request_target-dev-ledger-reconcile were created around 10:00Z; CLA checks verified green.
+
+### Work phase (2026-12-03)
+
+- Implemented via 3 parallel subagents; commits e0153448c1 (docs), 2c9eb06c16 (CI wiring), 2ba4eaf5be (scripts + tests).
+- Verified by lead: lint OK (3 declare pull_request_target, 2 policies), no-arg exit 64, live read-only `--check` verdict=clean, CODEOWNERS count 4, orphan lint rc 0.
+- Local affected gate: REFUSED rc=4 (apps/web-platform node_modules absent; `npm ci` OOM-killed, rc 137). Operator directed: rely on CI instead of local tests. Local runs stopped.
+- Deviation: the policy-drift issue body points to the README for rollback instead of printing `gh api -X DELETE` (ADR-282 rule enforced by token-drift-workflow-causes.test.sh).
