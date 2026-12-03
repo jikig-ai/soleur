@@ -6,7 +6,7 @@
 # knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md ("Technical Rulings").
 #
 # WHY. The dedicated Inngest host keeps three app rows in its durable Postgres: the public
-# https://app.soleur.ai/api/inngest row and two dead placeholders (http://10.0.1.10:3000/api/inngest and
+# https://app.soleur.ai/api/inngest row and two dead placeholders (the old private-net URL, see STALE_URLS, and
 # http://localhost:3000/api/inngest). Under `inngest start` every errored row is pinged on every tick, so
 # the placeholders cause a signed plaintext PUT to web-1 each minute. They never clear by themselves.
 #

@@ -4858,7 +4858,7 @@ _g2a_drv() {
 }
 _g2a_said() { grep -qF -- "$1" <<<"$DRV_TXT"; }
 G2A_ID1="11111111-1111-4111-8111-111111111111"; G2A_ID2="22222222-2222-4222-8222-222222222222"
-G2A_U1="http://10.0.1.10:3000/api/inngest"; G2A_U2="http://localhost:3000/api/inngest"
+G2A_U1="http://10.0.1.12:3000/api/inngest"; G2A_U2="http://localhost:3000/api/inngest"
 G2A_RB="the runbook reason table, knowledge-base/engineering/operations/runbooks/inngest-server.md, section \"Stale app rows\"."
 _g2a_drv archive-stale-apps-force 200 0 '{}'
 _g2a_row "#12742 _archive_call (own dispatch): an op the table does not name refuses with no mode, exit 1, ZERO requests" \
