@@ -6,13 +6,17 @@ import { usePendingAction } from "@/hooks/use-pending-action";
 import { usePendingRouter } from "@/hooks/use-pending-router";
 import { reasonToMessage } from "./invite-reason-messages";
 
+// The secondary forward hop under a disabled Accept (dashboard / switch account).
+const SECONDARY_LINK_CLASS =
+  "block w-full rounded-md border border-soleur-border-default px-4 py-3 text-center font-medium text-soleur-text-secondary hover:border-soleur-border-emphasized hover:text-soleur-text-primary transition-colors";
+
 interface Props {
   invitationId: string;
   token: string;
   isAuthenticated: boolean;
-  /** Email the invitation was addressed to (lower-cased server-side); "" once
+  /** Email the invitation was addressed to (lower-cased server-side); null once
    *  anonymisation (085) has removed it. */
-  inviteeEmail: string;
+  inviteeEmail: string | null;
   /** True when the signed-in account matches the invited email. Computed in page.tsx. */
   isIntendedInvitee: boolean;
   /** Email of the currently signed-in account (for the mismatch notice). */
@@ -87,6 +91,38 @@ export function InviteActions({
   const busy = accept.pending || decline.pending;
   const actionError = accept.error ?? decline.error;
 
+  // The address was removed (anonymisation, 085: the inviter or the invitee
+  // deleted their account). No account can match it and both routes refuse
+  // it, so this is decided BEFORE the auth branch: a signed-out visitor is not
+  // sent to sign up or sign in for an invitation that cannot be accepted. The
+  // copy names no account (the inviter is usually the deleted one). Signed in,
+  // the forward hop is the dashboard (J7); signed out there is none to give,
+  // since the dashboard itself redirects to sign-in.
+  if (inviteeEmail === null) {
+    return (
+      <div className="space-y-3">
+        <p id="invite-mismatch-notice" className="text-sm text-soleur-text-secondary">
+          This invitation no longer has an email address, so it can&apos;t be
+          accepted. Ask an owner of this workspace to send a new one.
+        </p>
+        <Button
+          variant="gold"
+          type="button"
+          disabled
+          aria-describedby="invite-mismatch-notice"
+          className="w-full"
+        >
+          Accept invitation
+        </Button>
+        {isAuthenticated ? (
+          <NavLink href="/dashboard" className={SECONDARY_LINK_CLASS}>
+            Go to your dashboard
+          </NavLink>
+        ) : null}
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <div className="space-y-3">
@@ -105,35 +141,6 @@ export function InviteActions({
             Sign in
           </NavLink>
         </p>
-      </div>
-    );
-  }
-
-  // The address was removed (anonymisation, 085: the inviter or the invitee
-  // deleted their account). No account can match it and accept-invite refuses
-  // it, so name no account to switch to; offer a forward hop instead (J7).
-  if (!isIntendedInvitee && !inviteeEmail) {
-    return (
-      <div className="space-y-3">
-        <p id="invite-mismatch-notice" className="text-sm text-soleur-text-secondary">
-          This invitation no longer has an email address, so it can&apos;t be
-          accepted. Ask the person who invited you to send a new one.
-        </p>
-        <Button
-          variant="gold"
-          type="button"
-          disabled
-          aria-describedby="invite-mismatch-notice"
-          className="w-full"
-        >
-          Accept invitation
-        </Button>
-        <NavLink
-          href="/dashboard"
-          className="block w-full rounded-md border border-soleur-border-default px-4 py-3 text-center font-medium text-soleur-text-secondary hover:border-soleur-border-emphasized hover:text-soleur-text-primary transition-colors"
-        >
-          Go to your dashboard
-        </NavLink>
       </div>
     );
   }
@@ -171,7 +178,7 @@ export function InviteActions({
         </Button>
         <NavLink
           href={`/login?redirectTo=/invite/${token}`}
-          className="block w-full rounded-md border border-soleur-border-default px-4 py-3 text-center font-medium text-soleur-text-secondary hover:border-soleur-border-emphasized hover:text-soleur-text-primary transition-colors"
+          className={SECONDARY_LINK_CLASS}
         >
           Sign in with a different account
         </NavLink>

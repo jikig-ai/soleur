@@ -41,18 +41,30 @@ vi.mock("@/lib/auth/validate-origin", () => ({
   rejectCsrf: vi.fn(),
 }));
 
-vi.mock("@/server/workspace-invitations", () => ({
-  acceptWorkspaceInvitation: mockAcceptInvitation,
-  declineWorkspaceInvitation: mockDeclineInvitation,
-}));
+// The routes' identity check is the real `isIntendedInvitee` (one helper shared
+// by accept, decline and the invite page); only the RPC wrappers are stubbed.
+vi.mock("@/server/workspace-invitations", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/workspace-invitations")>();
+  return {
+    isIntendedInvitee: actual.isIntendedInvitee,
+    acceptWorkspaceInvitation: mockAcceptInvitation,
+    declineWorkspaceInvitation: mockDeclineInvitation,
+  };
+});
 
 vi.mock("@/server/notifications", () => ({
   sendInviteAcceptedEmail: mockSendEmail,
 }));
 
-vi.mock("@/server/observability", () => ({
-  reportSilentFallback: vi.fn(),
+const { mockReportSilentFallback } = vi.hoisted(() => ({
+  mockReportSilentFallback: vi.fn(),
 }));
+
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: mockReportSilentFallback,
+}));
+
+import { isIntendedInvitee } from "@/server/workspace-invitations";
 
 function makeRequest(body: Record<string, unknown>): Request {
   return new Request("http://localhost:3000/api/workspace/accept-invite", {
@@ -203,62 +215,6 @@ describe("accept-invite identity check", () => {
     const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
     expect(res.status).toBe(403);
   });
-
-  // R6-1: an anonymised invitation (085) has invitee_user_id AND invitee_email
-  // NULL. For an account with no email, `undefined === undefined` matched, and
-  // the RPC's `LOWER(NULL) <> ...` is NULL (not true), so the accept went
-  // through. Both sides must be present, as in decline-invite.
-  it("returns 403 on an anonymised invitation (both invitee fields NULL) for an account with no email", async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: ATTACKER_USER_ID } },
-    });
-    mockServiceFrom.mockReturnValue(
-      chainableMock({ ...INVITATION_ROW, invitee_user_id: null, invitee_email: null }),
-    );
-    mockAcceptInvitation.mockResolvedValue({ ok: true, workspaceId: "ws-001", attestationId: "att-1" });
-
-    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
-    expect(res.status).toBe(403);
-    expect((await res.json()).error).toBe("not_intended_invitee");
-    expect(mockAcceptInvitation).not.toHaveBeenCalled();
-  });
-
-  it("returns 403 on an anonymised invitation for an account with an email", async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
-    });
-    mockServiceFrom.mockReturnValue(
-      chainableMock({ ...INVITATION_ROW, invitee_user_id: null, invitee_email: null }),
-    );
-
-    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
-    expect(res.status).toBe(403);
-    expect(mockAcceptInvitation).not.toHaveBeenCalled();
-  });
-
-  // The identity check must never be skipped: the RPC's own email check is NULL (not true) for an
-  // anonymised invitation, so a failed or empty read must not fall through to it.
-  it("returns 404 and never calls the RPC when the invitation row is not found", async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
-    });
-    mockServiceFrom.mockReturnValue(chainableMock(null, { code: "PGRST116", message: "no rows" }));
-
-    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
-    expect(res.status).toBe(404);
-    expect(mockAcceptInvitation).not.toHaveBeenCalled();
-  });
-
-  it("returns 503 and never calls the RPC when the invitation read fails", async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
-    });
-    mockServiceFrom.mockReturnValue(chainableMock(null, { code: "57014", message: "statement timeout" }));
-
-    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
-    expect(res.status).toBe(503);
-    expect(mockAcceptInvitation).not.toHaveBeenCalled();
-  });
 });
 
 describe("decline-invite identity check", () => {
@@ -310,16 +266,149 @@ describe("decline-invite identity check", () => {
     expect(res.status).toBe(200);
     expect(mockDeclineInvitation).toHaveBeenCalledWith(INVITATION_ID, INVITEE_USER_ID);
   });
+});
 
-  it("falls through to RPC when invitation not found (invRow null)", async () => {
-    mockGetUser.mockResolvedValue({
-      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
-    });
-    mockServiceFrom.mockReturnValue(chainableMock(null));
-    mockDeclineInvitation.mockResolvedValue({ ok: false, reason: "invitation_not_found" });
+// R7-4: one table drives BOTH routes, so a read-failure skip, a missing-row
+// fall-through or an anonymised-row match cannot come back on one route only.
+// The identity check is the only one that holds for an anonymised invitation
+// (the RPC's own `LOWER(NULL) <> ...` is NULL, not true), so it is never
+// skipped: a failed read is 503 (mirrored to Sentry), a missing row 404, and
+// the RPC is reached in neither case.
+const ROUTES = [
+  {
+    name: "accept-invite",
+    path: "@/app/api/workspace/accept-invite/route",
+    op: "accept.read-invitation",
+    rpc: mockAcceptInvitation,
+  },
+  {
+    name: "decline-invite",
+    path: "@/app/api/workspace/decline-invite/route",
+    op: "decline.read-invitation",
+    rpc: mockDeclineInvitation,
+  },
+] as const;
 
-    const res = await declinePOST(makeRequest({ invitationId: INVITATION_ID }));
-    expect(res.status).toBe(404);
-    expect(mockDeclineInvitation).toHaveBeenCalled();
+const ANONYMISED_ROW = { ...INVITATION_ROW, invitee_user_id: null, invitee_email: null };
+
+interface Row {
+  label: string;
+  user: { id: string; email?: string };
+  body: Record<string, unknown>;
+  read: { data: unknown; error: { code?: string; message: string } | null };
+  status: number;
+  error: string;
+  /** true: reportSilentFallback called with the route's read op; false: not called. */
+  reported: boolean;
+}
+
+const SHARED_ROWS: Row[] = [
+  {
+    label: "a failed invitation read refuses with 503 and is mirrored to Sentry",
+    user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL },
+    body: { invitationId: INVITATION_ID },
+    read: { data: null, error: { code: "57014", message: "statement timeout" } },
+    status: 503,
+    error: "invitation_read_failed",
+    reported: true,
+  },
+  {
+    label: "a missing row (PGRST116) is 404 and is not reported",
+    user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL },
+    body: { invitationId: INVITATION_ID },
+    read: { data: null, error: { code: "PGRST116", message: "no rows" } },
+    status: 404,
+    error: "invitation_not_found",
+    reported: false,
+  },
+  // Was decline's "falls through to RPC when invitation not found (invRow null)":
+  // an empty read no longer reaches the RPC on either route.
+  {
+    label: "an empty read (no row, no error) is 404 and never reaches the RPC",
+    user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL },
+    body: { invitationId: INVITATION_ID },
+    read: { data: null, error: null },
+    status: 404,
+    error: "invitation_not_found",
+    reported: false,
+  },
+  {
+    label: "a non-UUID invitationId is 400 invalid_body before any read",
+    user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL },
+    body: { invitationId: "'; select pg_sleep(10); --" },
+    read: { data: null, error: { code: "22P02", message: "invalid input syntax for type uuid" } },
+    status: 400,
+    error: "invalid_body",
+    reported: false,
+  },
+  // R6-1: for an account with no email, `undefined === undefined` used to match
+  // an anonymised row (both invitee fields NULL).
+  {
+    label: "an anonymised invitation (both invitee fields NULL) is 403 for an account with no email",
+    user: { id: ATTACKER_USER_ID },
+    body: { invitationId: INVITATION_ID },
+    read: { data: ANONYMISED_ROW, error: null },
+    status: 403,
+    error: "not_intended_invitee",
+    reported: false,
+  },
+  // Control: an account WITH an email never matched a NULL invitee_email, before
+  // or after R6-1; this row pins that the no-email row above is the one under test.
+  {
+    label: "control: an anonymised invitation is 403 for an account with an email",
+    user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL },
+    body: { invitationId: INVITATION_ID },
+    read: { data: ANONYMISED_ROW, error: null },
+    status: 403,
+    error: "not_intended_invitee",
+    reported: false,
+  },
+];
+
+describe.each(ROUTES)("$name — shared identity table", (route) => {
+  let POST: (req: Request) => Promise<Response>;
+
+  beforeEach(async () => {
+    POST = (await import(route.path)).POST;
+    mockAcceptInvitation.mockResolvedValue({ ok: true, workspaceId: "ws-001", attestationId: "att-1" });
+    mockDeclineInvitation.mockResolvedValue({ ok: true });
+  });
+
+  it.each(SHARED_ROWS)("$label", async (row) => {
+    mockGetUser.mockResolvedValue({ data: { user: row.user } });
+    mockServiceFrom.mockReturnValue(chainableMock(row.read.data, row.read.error));
+
+    const res = await POST(makeRequest(row.body));
+    expect(res.status).toBe(row.status);
+    expect((await res.json()).error).toBe(row.error);
+    expect(route.rpc).not.toHaveBeenCalled();
+
+    if (row.reported) {
+      expect(mockReportSilentFallback).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ feature: "workspace-invitations", op: route.op }),
+      );
+    } else {
+      expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    }
+    if (row.error === "invalid_body") {
+      // Rejected before the read: caller text never reaches the database or Sentry.
+      expect(mockServiceFrom).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("isIntendedInvitee", () => {
+  it.each([
+    ["user id match", { invitee_user_id: INVITEE_USER_ID, invitee_email: INVITEE_EMAIL }, INVITEE_USER_ID, null, true],
+    ["user id mismatch, email ignored when a user id is set", { invitee_user_id: INVITEE_USER_ID, invitee_email: INVITEE_EMAIL }, ATTACKER_USER_ID, INVITEE_EMAIL, false],
+    ["email match, case-insensitive", { invitee_user_id: null, invitee_email: INVITEE_EMAIL }, ATTACKER_USER_ID, "Alice@Example.COM", true],
+    ["email mismatch", { invitee_user_id: null, invitee_email: INVITEE_EMAIL }, ATTACKER_USER_ID, ATTACKER_EMAIL, false],
+    ["anonymised row, caller has no email", { invitee_user_id: null, invitee_email: null }, ATTACKER_USER_ID, null, false],
+    ["anonymised row, caller has an email", { invitee_user_id: null, invitee_email: null }, ATTACKER_USER_ID, ATTACKER_EMAIL, false],
+    ["signed out (no user id, no email)", { invitee_user_id: null, invitee_email: INVITEE_EMAIL }, null, null, false],
+    ["no user id on the row (the invite page's lookup), email match", { invitee_email: INVITEE_EMAIL }, INVITEE_USER_ID, INVITEE_EMAIL, true],
+  ] as const)("%s", (_label, row, userId, email, expected) => {
+    expect(isIntendedInvitee(row, userId, email)).toBe(expected);
   });
 });

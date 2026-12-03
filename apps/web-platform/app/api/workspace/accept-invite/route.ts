@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { acceptWorkspaceInvitation } from "@/server/workspace-invitations";
+import { isUuid } from "@/lib/is-uuid";
+import {
+  acceptWorkspaceInvitation,
+  isIntendedInvitee,
+} from "@/server/workspace-invitations";
 import { sendInviteAcceptedEmail } from "@/server/notifications";
 import { reportSilentFallback } from "@/server/observability";
 import { boundedAuthGetUser } from "@/server/request-auth";
@@ -25,7 +29,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
 
-  if (typeof body.invitationId !== "string") {
+  // Shape-checked before the read, so caller text never reaches the database
+  // error path (and from there Sentry).
+  if (!isUuid(body.invitationId)) {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
@@ -55,19 +61,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invitation_not_found" }, { status: 404 });
   }
 
-  // BOTH sides of the email leg must be present: anonymisation (085) NULLs
-  // invitee_user_id and invitee_email, and an account with no email would
-  // otherwise match it through `undefined === undefined`. The RPC's own
-  // `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
-  // either. Mirrors decline-invite.
-  const isInvitee =
-    invRow.invitee_user_id === user.id ||
-    (!invRow.invitee_user_id &&
-      invRow.invitee_email != null &&
-      !!user.email &&
-      invRow.invitee_email.toLowerCase() === user.email.toLowerCase());
-
-  if (!isInvitee) {
+  // One identity check (isIntendedInvitee: both sides of the email leg must be
+  // present, so an anonymised row matches no one). Mirrors decline-invite.
+  if (!isIntendedInvitee(invRow, user.id, user.email)) {
     return NextResponse.json(
       { error: "not_intended_invitee" },
       { status: 403 },

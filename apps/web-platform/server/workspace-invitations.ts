@@ -31,6 +31,39 @@ export type LookupResult =
   | InvitationDetails
   | { ok: false; reason: string };
 
+/** The invitation columns the identity check reads. `invitee_user_id` is
+ *  absent on the invite page: lookup_invitation_by_token returns only the
+ *  email, so the page gate is email-only and the routes keep the user-id leg. */
+export interface InviteeIdentityRow {
+  invitee_user_id?: string | null;
+  invitee_email: string | null;
+}
+
+/**
+ * Is the caller the account this invitation was sent to? One check for
+ * accept-invite, decline-invite and the invite page.
+ *
+ * An invitation with an `invitee_user_id` matches only that user. Otherwise
+ * the email leg needs BOTH sides present: anonymisation (085) NULLs
+ * `invitee_user_id` and `invitee_email`, and an account with no email would
+ * otherwise match it through `undefined === undefined`. The RPC's own
+ * `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
+ * either; the routes must never skip this check (a failed or empty read
+ * refuses before the RPC).
+ */
+export function isIntendedInvitee(
+  row: InviteeIdentityRow,
+  userId: string | null,
+  email: string | null | undefined,
+): boolean {
+  if (row.invitee_user_id) return !!userId && row.invitee_user_id === userId;
+  return (
+    row.invitee_email != null &&
+    !!email &&
+    row.invitee_email.toLowerCase() === email.toLowerCase()
+  );
+}
+
 export async function lookupInvitationByToken(
   tokenHash: string,
 ): Promise<LookupResult> {

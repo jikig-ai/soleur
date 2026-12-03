@@ -9,9 +9,10 @@ import "@testing-library/jest-dom/vitest";
 //  - spec-flow J7: the terminal "Invitation not available" card offers a
 //    forward hop instead of a hard dead-end.
 
-const { mockGetUser, mockRpc } = vi.hoisted(() => ({
+const { mockGetUser, mockRpc, mockInviteActions } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockRpc: vi.fn(),
+  mockInviteActions: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -22,14 +23,24 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ rpc: mockRpc }),
 }));
 
-vi.mock("@/server/workspace-invitations", () => ({
-  hashToken: (t: string) => `hash:${t}`,
-}));
+// The page gate uses the real `isIntendedInvitee` (the helper accept and
+// decline also use); only the token hash is stubbed.
+vi.mock("@/server/workspace-invitations", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/workspace-invitations")>();
+  return {
+    hashToken: (t: string) => `hash:${t}`,
+    isIntendedInvitee: actual.isIntendedInvitee,
+  };
+});
 
 // InviteActions is a "use client" component with its own fetch wiring; stub it
-// so this test focuses on the server page's disclosure + CTA.
+// so this test focuses on the server page's disclosure + CTA (and the props
+// the page hands it).
 vi.mock("@/app/(public)/invite/[token]/invite-actions", () => ({
-  InviteActions: () => <div data-testid="invite-actions" />,
+  InviteActions: (props: Record<string, unknown>) => {
+    mockInviteActions(props);
+    return <div data-testid="invite-actions" />;
+  },
 }));
 
 import InvitePage from "@/app/(public)/invite/[token]/page";
@@ -86,5 +97,50 @@ describe("invite page — terminal card forward CTA (J7)", () => {
 
     const cta = screen.getByRole("link", { name: /Sign in/i });
     expect(cta).toHaveAttribute("href", "/login");
+  });
+});
+
+// R7-1: inviteeEmail is `string | null` end to end (no "" sentinel), and the
+// page gate is the shared isIntendedInvitee.
+describe("invite page — props handed to InviteActions", () => {
+  it("an anonymised invitation passes inviteeEmail null, not intended, for a signed-out visitor", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: null } });
+    mockRpc.mockResolvedValue({ data: { ...VALID_LOOKUP, invitee_email: null }, error: null });
+
+    render(await renderPage());
+
+    expect(mockInviteActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inviteeEmail: null,
+        isAuthenticated: false,
+        isIntendedInvitee: false,
+      }),
+    );
+  });
+
+  it("an anonymised invitation is never intended for a signed-in account with no email", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: "u1" } } });
+    mockRpc.mockResolvedValue({ data: { ...VALID_LOOKUP, invitee_email: null }, error: null });
+
+    render(await renderPage());
+
+    expect(mockInviteActions).toHaveBeenCalledWith(
+      expect.objectContaining({ inviteeEmail: null, isIntendedInvitee: false }),
+    );
+  });
+
+  it("the invited account (email differs only in case) is the intended invitee", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: "u1", email: "Joiner@Example.com" } } });
+    mockRpc.mockResolvedValue({ data: VALID_LOOKUP, error: null });
+
+    render(await renderPage());
+
+    expect(mockInviteActions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inviteeEmail: "joiner@example.com",
+        isIntendedInvitee: true,
+        signedInEmail: "Joiner@Example.com",
+      }),
+    );
   });
 });

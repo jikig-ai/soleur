@@ -133,17 +133,19 @@ describe("InviteActions — invitee-email gating", () => {
   });
 });
 
-// R6-1: anonymisation (085) NULLs invitee_email; page.tsx passes "" through.
-// The mismatch notice must not render "This invitation was sent to ." with
-// an empty address, and Accept stays disabled.
+// R6-1 / R7-1: anonymisation (085) NULLs invitee_email and page.tsx passes
+// null through. The email-removed state is decided BEFORE the auth branch: a
+// signed-out visitor must not be asked to create an account for an invitation
+// that cannot be accepted. The notice names no account (the inviter is usually
+// the deleted one) and Accept stays disabled.
 describe("InviteActions — invitation whose email was removed", () => {
-  it("shows neutral copy, no empty 'sent to' sentence, Accept disabled", () => {
+  it("signed in: neutral copy, no empty 'sent to' sentence, Accept disabled, dashboard hop", () => {
     render(
       <InviteActions
         {...BASE}
         isAuthenticated={true}
         isIntendedInvitee={false}
-        inviteeEmail=""
+        inviteeEmail={null}
         signedInEmail="someone@jikigai.com"
       />,
     );
@@ -152,8 +154,42 @@ describe("InviteActions — invitation whose email was removed", () => {
       screen.getByText(/no longer has an email address/i),
     ).toBeInTheDocument();
     expect(
+      screen.getByText(/ask an owner of this workspace to send a new one\./i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/person who invited you/i)).toBeNull();
+    expect(
       screen.getByRole("button", { name: /accept invitation/i }),
     ).toBeDisabled();
+    expect(
+      screen.getByRole("link", { name: /go to your dashboard/i }),
+    ).toHaveAttribute("href", "/dashboard");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("signed out: the notice, no signup or sign-in link", () => {
+    render(
+      <InviteActions
+        {...BASE}
+        isAuthenticated={false}
+        isIntendedInvitee={false}
+        inviteeEmail={null}
+        signedInEmail=""
+      />,
+    );
+    expect(
+      screen.getByText(/no longer has an email address/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/ask an owner of this workspace to send a new one\./i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/create an account/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: /sign in/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: /dashboard/i })).toBeNull();
+    for (const link of screen.queryAllByRole("link")) {
+      expect(link.getAttribute("href") ?? "").not.toMatch(/\/(signup|login)/);
+    }
+    expect(
+      screen.getByRole("button", { name: /accept invitation/i }),
+    ).toBeDisabled();
   });
 });

@@ -2,7 +2,11 @@ import Image from "next/image";
 import { NavLink } from "@/components/ui/nav-link";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { hashToken, type LookupResult } from "@/server/workspace-invitations";
+import {
+  hashToken,
+  isIntendedInvitee,
+  type LookupResult,
+} from "@/server/workspace-invitations";
 import { InviteActions } from "./invite-actions";
 
 interface Props {
@@ -50,15 +54,16 @@ export default async function InvitePage({ params }: Props) {
     );
   }
 
-  // Compute the invitee match on the server. The lookup result carries only
-  // invitee_email (not invitee_user_id), so the client gate is email-based;
-  // the route + RPC retain the stronger user_id-OR-email check as the
-  // security floor. Lower-cased comparison mirrors accept-invite/route.ts.
+  // Compute the invitee match on the server with the same check accept-invite
+  // and decline-invite use. The lookup result carries only invitee_email (not
+  // invitee_user_id), so this gate is email-based; the routes keep the
+  // user-id leg and the RPC is the floor.
   const signedInEmail = user?.email ?? "";
-  const isIntendedInvitee =
-    !!user &&
-    !!result.invitee_email &&
-    result.invitee_email.toLowerCase() === signedInEmail.toLowerCase();
+  const intended = isIntendedInvitee(
+    { invitee_email: result.invitee_email },
+    user?.id ?? null,
+    user?.email,
+  );
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-soleur-bg-base p-4">
@@ -93,8 +98,8 @@ export default async function InvitePage({ params }: Props) {
           invitationId={result.invitation_id}
           token={token}
           isAuthenticated={!!user}
-          inviteeEmail={result.invitee_email ?? ""}
-          isIntendedInvitee={isIntendedInvitee}
+          inviteeEmail={result.invitee_email}
+          isIntendedInvitee={intended}
           signedInEmail={signedInEmail}
         />
 
