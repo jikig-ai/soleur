@@ -276,20 +276,26 @@ r=1; [[ "$RC" -eq 78 && ! -s "$D/argv.log" ]] && r=0
 check "$r" "xtrace refuses (78) before any call"
 
 printf '\n[readers] the deploy pair in GitHub workflows\n'
-# #9294 PR-B (#13006, acceptance criterion 1) moved every workflow reader of the pair off the repository secrets and onto the
-# narrow infra-credentials loader of the soleur-deploy-channel Doppler project (the deploy-channel carrier, main-only). The
-# repository secret pair this script still writes now serves no workflow; the readers' holder is soleur-deploy-channel/prd,
-# which this script does not write yet: #13187 owns that holder and its row. These rows pin the reader topology.
-D=""
+# #13006 (#9294 PR-B, acceptance criterion 1) moved every reader of the pair off the repository secrets onto the
+# infra-credentials Doppler loader, so the repository secret pair this script still writes serves no workflow. Readers that
+# load soleur-infra-privileged (apply-deploy-pipeline-fix, apply-web-platform-infra, git-data-cutover) read a holder this
+# script writes. Readers that load soleur-deploy-channel/prd read a holder it does not write yet: #13187 owns that holder.
+# These rows pin the reader topology per workflow file (per-job binding and holder coverage stay with #13187).
+D=""  # no case directory: a FAIL here must not print the previous case's output (see no())
 WF="$REPO/.github/workflows"
-ids="$(grep -lF 'secrets.CF_ACCESS_CLIENT_ID' "$WF"/*.yml | sort)"
-secs="$(grep -lF 'secrets.CF_ACCESS_CLIENT_SECRET' "$WF"/*.yml | sort)"
-r=1; [[ -z "$ids" && -z "$secs" ]] && r=0
-check "$r" "no workflow binds the repository secret pair (every reader moved to the deploy-channel carrier, #13006)${ids:+ (id:${ids//$'\n'/ })}${secs:+ (secret:${secs//$'\n'/ })}"
-loaders="$(grep -lE '^[[:space:]]*doppler-project:[[:space:]]*soleur-deploy-channel[[:space:]]*$' "$WF"/*.yml | sort)"
-tokens="$(grep -lE '^[[:space:]]*doppler-token-deploy-channel:[[:space:]]*[$][{][{][[:space:]]*secrets[.][A-Z_]+[[:space:]]*[}][}][[:space:]]*$' "$WF"/*.yml | sort)"
-r=1; [[ -n "$loaders" && "$loaders" == "$tokens" && "$(grep -c . <<<"$loaders")" -ge 10 ]] && r=0
-check "$r" "every workflow loading the soleur-deploy-channel carrier passes its token, at least 10 of them (one Doppler pair serves all)"
+# Any repository-secret bind of the pair, in either expression form, in any workflow or composite action.
+binds="$(grep -rlsE --include='*.yml' --include='*.yaml' \
+  "secrets([.]|\[[[:space:]]*['\"])CF_ACCESS_CLIENT_(ID|SECRET)" "$WF" "$REPO/.github/actions" | sort)"
+r=1; [[ -z "$binds" ]] && r=0
+check "$r" "no workflow or action binds the repository secret pair (every reader moved to the infra-credentials loader, #13006)${binds:+ (binds:${binds//$'\n'/ })}"
+readers="$(grep -lE 'CF_ACCESS_CLIENT_ID|bash[[:space:]]+\.github/actions/dispatch-web-redeploy/track\.sh|uses:[[:space:]]*\./\.github/actions/dispatch-web-redeploy' "$WF"/*.yml | sort)"
+noload=""
+while IFS= read -r f; do
+  [[ -n "$f" ]] || continue
+  grep -qE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*\./\.github/actions/infra-credentials[[:space:]]*$' "$f" || noload+=" ${f##*/}"
+done <<<"$readers"
+r=1; [[ -n "$readers" && -z "$noload" && "$(grep -c . <<<"$readers")" -ge 8 ]] && r=0
+check "$r" "every workflow reading the pair (directly or via dispatch-web-redeploy) loads it through infra-credentials, at least 8 (readers: $(grep -c . <<<"$readers"))${noload:+ (no loader:$noload)}"
 
 printf '\n[no secret anywhere]\n'
 leaks=""
@@ -306,7 +312,7 @@ r=1; [[ -z "$bad" ]] && r=0
 check "$r" "no stub refused an unmodeled call in any run${bad:+ (in:${bad##*/})}"
 
 printf '\ncf-access-deploy-token-mint: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=41
+MIN_CASES=42
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

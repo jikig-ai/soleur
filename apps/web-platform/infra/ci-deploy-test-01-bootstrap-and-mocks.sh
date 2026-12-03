@@ -1289,6 +1289,11 @@ if [[ "${1:-}" == "exec" && "$*" == *"/app/shared/plugins/soleur"* ]]; then
     exit "$MOCK_PLUGIN_MOUNT_RC"
   fi
 fi
+#   MOCK_DOCKER_STOPRM_LOG append every `docker stop` / `docker rm` argv, one space-joined line, so a row can pin WHICH
+#                          container a stop/rm hit (the trace records only the verb). Falls through: the mode case answers.
+if [[ ( "${1:-}" == "stop" || "${1:-}" == "rm" ) && -n "${MOCK_DOCKER_STOPRM_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$MOCK_DOCKER_STOPRM_LOG"
+fi
 
 case "$mode" in
   trace)
