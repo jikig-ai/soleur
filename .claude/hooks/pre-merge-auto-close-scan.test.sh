@@ -799,6 +799,29 @@ run_case "T50m GH_REPO=\"o\"/r gh pr merge 1 (only the encoded copy matches) →
 OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
 run_case "T50c gh -R o/r pr merge 5 (gh global flags) → the gate opens, ref 5, deny" deny \
   "gh -R o/r pr merge 5 --squash" "$_PROSE_COMMIT" ""
+# An UNQUOTED substitution in an assignment value or a launcher argument is one word to bash and
+# several to the anchor, so no plain copy matched these (#13387 R5-2). The lib's substitution copy
+# (gh_merge_subst_copy) reads each as one placeholder word; either copy opens the gate.
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50n GH_TOKEN=\$(gh auth token) gh pr merge 5 → the gate opens, ref 5, deny" deny \
+  "GH_TOKEN=\$(gh auth token) gh pr merge 5 --squash" "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50o env GH_TOKEN=\$(gh auth token) gh pr merge 5 → the gate opens, ref 5, deny" deny \
+  "env GH_TOKEN=\$(gh auth token) gh pr merge 5" "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50p timeout \$((60)) gh pr merge 5 → the gate opens, ref 5, deny" deny \
+  "timeout \$((60)) gh pr merge 5" "$_PROSE_COMMIT" ""
+# The substitution copy cannot hide a merge the plain copy sees: a body holding `merge` is kept.
+OPT_EXPECT_REF="5" OPT_NOTICES=0 \
+run_case "T50q out=\$(gh pr merge 5) && x=\$(date) → still ref 5, no notice" allow \
+  "out=\$(gh pr merge 5 --squash) && x=\$(date)" "fix: thing" "clean body"
+# Only the FIRST merge of a command is scanned; a command holding more says so (R5-3).
+OPT_EXPECT_REF="5" OPT_NOTICES=1 OPT_SYSMSG="holds 2 gh pr merge invocations" \
+run_case "T50r gh pr merge 5 && gh pr merge 6 → PR 5 scanned, multi-merge notice" allow \
+  "gh pr merge 5 --squash && gh pr merge 6 --squash" "fix: thing" "clean body"
+OPT_EXPECT_REF="5" OPT_NOTICES=1 OPT_SYSMSG="holds 2 gh pr merge invocations" \
+run_case "T50s gh pr merge 5 && GH_TOKEN=\$(…) gh pr merge 6 → the copy counts the second, notice" allow \
+  "gh pr merge 5 --squash && GH_TOKEN=\$(gh auth token) gh pr merge 6" "fix: thing" "clean body"
 
 # PR_REF is the first positional argument of the flag walk, wherever it sits: a number after
 # flags, after a value-taking flag's value, or quoted. From another branch (feat-x) the old
@@ -966,6 +989,42 @@ run_case "T15b scanner unresolvable → allow + one notice" allow \
 OPT_MODE="nopr" OPT_REASON="reason=commit_bodies_unreadable" \
 run_case "T16 no PR for the ref → deny (commit bodies unreadable)" deny \
   "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
+
+# T51 (#13387 R5-3): the anchor lib missing. A copy of the hook runs from a tmp tree whose lib/
+# lacks gh-merge-anchor.sh: it must exit 0 without a verdict, AND say so where someone looks — a
+# `systemMessage` on stdout (stderr is discarded on exit 0) and a `degraded` incident row. The
+# control is the same tree WITH the lib, which must not print that message.
+_lh_run() { # <tree> -> rc, systemMessage, decision, degraded rule_ids (\037-separated: IFS whitespace would merge empty fields)
+  local t="$1" rc=0 out
+  rm -rf "$t/inc"; mkdir -p "$t/inc"
+  out=$(make_input "gh pr merge 5 --squash" "$t" \
+    | INCIDENTS_REPO_ROOT="$t/inc" bash "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?
+  printf '%s\037%s\037%s\037%s\n' "$rc" \
+    "$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)" \
+    "$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)" \
+    "$(jq -r 'select(.event_type == "degraded") | .rule_id' "$t/inc/.claude/.rule-incidents.jsonl" 2>/dev/null | paste -sd, - || true)"
+}
+_lh=$(mktemp -d); _TMP_ARTIFACTS+=("$_lh")
+mkdir -p "$_lh/.claude/hooks/lib"
+cp "$HOOK" "$_lh/.claude/hooks/"
+cp "$SCRIPT_DIR"/lib/*.sh "$_lh/.claude/hooks/lib/"
+_LH_MSG="gh-merge-anchor lib missing or sourced before lib/incidents.sh"
+TOTAL=$((TOTAL+1))
+IFS=$'\037' read -r _rc _msg _dec _inc < <(_lh_run "$_lh")
+if [[ "$_rc" == 0 && "$_msg" != *"$_LH_MSG"* ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51a control — the copied tree WITH the lib prints no anchor notice"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51a control — rc=$_rc msg='$_msg'"
+fi
+rm -f "$_lh/.claude/hooks/lib/gh-merge-anchor.sh"
+TOTAL=$((TOTAL+1))
+IFS=$'\037' read -r _rc _msg _dec _inc < <(_lh_run "$_lh")
+if [[ "$_rc" == 0 && "$_msg" == *"$_LH_MSG"* && "$_msg" == *"guards did NOT run"* && -z "$_dec" \
+      && "$_inc" == "pre-merge-auto-close-scan" ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51b lib hidden → exit 0, systemMessage + degraded incident row, no verdict"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51b lib hidden — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc'"
+fi
 
 # ---------------------------------------------------------------------------
 # Static assertions on the hook SOURCE.

@@ -27,6 +27,7 @@
 # it does not model the shell. Residuals of the text read: a merge spelled so the
 # shared anchor (lib/gh-merge-anchor.sh) cannot see it — its header lists them,
 # and ship-kb-archive-gate.sh's header says which of the two hooks misses what;
+# every merge after the first in one command (only the first is scanned, announced);
 # a relative body file sent from a directory the command moves to (the payload
 # cwd's same-named file is scanned instead, announced; see SCAN SURFACES); a PR
 # argument carrying an unexpanded `$VAR` (the current branch's PR is scanned,
@@ -86,17 +87,20 @@ if ! declare -f hook_parse_input >/dev/null 2>&1; then
   exit 0
 fi
 
-# _MERGE_BOUNDARY, _MERGE_PREFIX and _GH_GFLAGS: the command-position anchor shared with
-# ship-kb-archive-gate.sh (#13387 R4-8). Sourced after lib/incidents.sh, whose SOLEUR_RTK_RE the
-# prefix reads. Missing, the anchor is undefined: say so, as for the hook-input helper above.
+# _MERGE_BOUNDARY, _MERGE_PREFIX, _GH_GFLAGS and gh_merge_subst_copy: the command-position anchor
+# shared with ship-kb-archive-gate.sh (#13387 R4-8, R5-2). Sourced after lib/incidents.sh, whose
+# SOLEUR_RTK_RE the prefix reads. gh_merge_anchor_ready (the lib's own check; undefined when the lib
+# is missing) fails on a missing lib or a wrong source order. Then the hook stands down, and says so
+# on the channels someone reads: an incident row and a `systemMessage` (stderr is discarded on
+# exit 0, see NOTICES below).
 # shellcheck source=lib/gh-merge-anchor.sh
 source "$_LIB_DIR/gh-merge-anchor.sh" 2>/dev/null || true
-# The prefix must carry the rtk atom incidents.sh provisioned (SOLEUR_RTK_RE, or the same
-# never-matching default when wrapper-boundary.sh is absent): a lib sourced BEFORE incidents.sh
-# would bake in the default while the fragment is live, and rtk-prefixed merges would slip.
-if [[ -z "${_MERGE_BOUNDARY:-}" || -z "${_MERGE_PREFIX:-}" || -z "${_GH_GFLAGS:-}" \
-      || "$_MERGE_PREFIX" != *"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"* ]]; then
-  echo "[pre-merge-auto-close-scan] gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call" >&2
+if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
+  _anchor_msg="pre-merge-auto-close-scan: gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call"
+  printf '%s\n' "$_anchor_msg" >&2
+  declare -F emit_incident >/dev/null 2>&1 && \
+    { emit_incident pre-merge-auto-close-scan degraded "gh-merge-anchor lib missing" "" 2>/dev/null || true; }
+  jq -n --arg m "$_anchor_msg" '{systemMessage:$m}' 2>/dev/null
   exit 0
 fi
 
@@ -149,14 +153,25 @@ _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_EN
 # A `gh pr merge` in COMMAND position (lib/gh-merge-anchor.sh): line start or a separator, then any
 # run of keyword, assignment and launcher prefix words (the launcher's own arguments included, so
 # `env -C sub gh pr merge` matches), then `gh`, its global flags (`gh -R o/r pr merge`), `pr merge`.
-# The gate opens when EITHER copy matches: $SCAN_J blanks a quoted assignment value to spaces (the
-# anchor admits an empty value for it), and $_SCAN_Q keeps it as one token.
+# The gate opens when ANY copy matches: $SCAN_J blanks a quoted assignment value to spaces (the
+# anchor admits an empty value for it), and $_SCAN_Q keeps it as one token. $_SCAN_N and $_SCAN_QN
+# are those two with each unquoted `$(...)`/`$((...))` read as one placeholder word
+# (gh_merge_subst_copy, #13387 R5-2): `GH_TOKEN=$(gh auth token) gh pr merge 5` and
+# `timeout $((60)) gh pr merge 5` match only there. The substitution copies are ADDITIVE: they open
+# the gate and are read below only where the plain copies found no merge, so they cannot clear
+# anything the plain copies see (and the commit bodies are scanned on every path regardless).
 _MERGE_AT="${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}"
 _MERGE_RE="${_MERGE_AT}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge"
-if ! grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$SCAN_J" \
-   && ! grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$_SCAN_Q"; then
-  exit 0
-fi
+_SCAN_N=$(printf '%s' "$SCAN_J" | gh_merge_subst_copy)
+_SCAN_QN=$(printf '%s' "$_SCAN_Q" | gh_merge_subst_copy)
+# _n_merges <text>: how many command-position merges the text holds.
+_n_merges() { { grep -oE "${_MERGE_RE}([[:space:]]|\$)" <<<"$1" || true; } | wc -l | tr -d '[:space:]'; }
+_N_MERGES=0
+for _copy in "$SCAN_J" "$_SCAN_Q" "$_SCAN_N" "$_SCAN_QN"; do
+  _n=$(_n_merges "$_copy")
+  [[ "$_n" =~ ^[0-9]+$ ]] && (( _n > _N_MERGES )) && _N_MERGES=$_n
+done
+(( _N_MERGES > 0 )) || exit 0
 
 # Notices accumulate and are reported on the allow path. stderr alone is NOT
 # sufficient: Claude Code discards a PreToolUse hook's stderr on exit 0 (the
@@ -296,10 +311,18 @@ _merge_seg() {
 }
 MERGE_SEG=$(_merge_seg "$SCAN_J")
 MERGE_SEG_Q=$(_merge_seg "$_SCAN_Q")
+# A merge only the substitution copies see (its prefix holds an unquoted `$(...)`): read it there.
+[[ -n "$MERGE_SEG" ]] || MERGE_SEG=$(_merge_seg "$_SCAN_N")
+[[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q=$(_merge_seg "$_SCAN_QN")
 # No merge on the placeholder copy (perl failed, or the two copies disagree): read $SCAN_J's segment.
 # Quoted values are then blanks — announced as unreadable, never cleared.
 [[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q="$MERGE_SEG"
 [[ -n "$MERGE_SEG_Q" ]] || notice "could not isolate the gh pr merge segment — its overrides and PR argument were not read; scanned the current branch's PR"
+# One merge per command is scanned: the first command-position one. A command holding more merges
+# the rest with no scan of their PRs, so say so (#13387 R5-3). The count is the largest any copy
+# sees (the substitution copies keep every merge the plain ones have).
+(( _N_MERGES > 1 )) && \
+  notice "this command holds ${_N_MERGES} gh pr merge invocations — only the first was scanned; the other PRs' commit bodies, title and body were NOT. Merge one PR per command."
 # Command text before the merge's `gh` means gh may run in another directory (see SCAN SURFACES).
 _LEAD_RE="^[[:space:]]*gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|\$)"
 _TEXT_BEFORE_GH=1

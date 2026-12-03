@@ -1846,6 +1846,72 @@ t98_help_flag_value() {
     'gh pr merge 5 -h > "merge.log" --auto'
 }
 
+t99_subst_prefix_rows() {
+  # #13387 R5-2: an UNQUOTED substitution in an assignment value or a launcher argument is one
+  # word to bash and several to the anchor, so the plain copy saw no merge and the gate exited 0.
+  # lib/gh-merge-anchor.sh's gh_merge_subst_copy reads each as one placeholder word; when that
+  # copy holds more merges than the plain one, the hook re-runs itself on it and keeps its deny.
+  g1_deny "T99 GH_TOKEN=\$(gh auth token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash' "lands KB artifacts at live paths"
+  g1_deny "T99 env GH_TOKEN=\$(gh auth token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'env GH_TOKEN=$(gh auth token) gh pr merge 5' "lands KB artifacts at live paths"
+  g1_deny "T99 timeout \$((60)) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'timeout $((60)) gh pr merge 5' "lands KB artifacts at live paths"
+  # Twin: the archived head passes the census through the same copy.
+  g1_pass "T99 GH_TOKEN=\$(gh auth token) gh pr merge 5 on the archived head passes" "$G1_ARCH" \
+    'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash'
+  # The copy ADDS a merge the plain copy missed: PR 5 alone is clean, PR 6 is live.
+  g1_deny "T99 gh pr merge 5 && GH_TOKEN=\$(…) gh pr merge 6 → the hidden second merge denies" "$G1_ARCH" \
+    'gh pr merge 5 --squash && GH_TOKEN=$(gh auth token) gh pr merge 6 --squash' "BLOCKED"
+  # The copy cannot CLEAR a deny the plain copy raises: its re-run allows (PR 5 is clean), and
+  # the plain copy's quoted-subcommand deny still fires.
+  g1_deny "T99 a clean copy re-run does not clear the plain copy's deny" "$G1_ARCH" \
+    "gh pr 'merge' 5 --squash && GH_TOKEN=\$(gh auth token) gh pr merge 5 --squash" \
+    "unparseable gh pr merge spelling"
+}
+
+t100_anchor_lib_missing() {
+  # #13387 R5-3: a copy of the hook runs from a tmp tree whose lib/ lacks gh-merge-anchor.sh. It
+  # must exit 0 without a verdict and say so where someone looks: a `systemMessage` on stdout
+  # (stderr is discarded on exit 0) and a `degraded` incident row. Control: the same tree WITH
+  # the lib prints no such message.
+  local tmp tree inc out rc msg dec deg want="gh-merge-anchor lib missing or sourced before lib/incidents.sh"
+  local work origin incidents
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-nolib" specdir)
+  assert_fixture_dir "$work"
+  tree="$tmp/tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  local pass_n
+  for pass_n in control hidden; do
+    [[ "$pass_n" == hidden ]] && rm -f "$tree/.claude/hooks/lib/gh-merge-anchor.sh"
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(printf '%s' "$(make_payload "$work" "gh pr merge --squash --auto")" \
+      | CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" INCIDENTS_REPO_ROOT="$inc" \
+        bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null) || rc=$?
+    msg=$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)
+    dec=$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)
+    deg=$(jq -r 'select(.event_type == "degraded") | .rule_id' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    if [[ "$pass_n" == control ]]; then
+      # The live spec dir denies through the copied tree: the copy is a working hook.
+      if [[ "$rc" == 0 && "$dec" == deny && "$msg" != *"$want"* ]]; then
+        pass "T100a control — the copied tree WITH the lib censuses (deny), no anchor notice"
+      else
+        fail "T100a control — rc=$rc decision=$dec msg=$msg"
+      fi
+    elif [[ "$rc" == 0 && -z "$dec" && "$msg" == *"$want"* && "$msg" == *"guards did NOT run"* \
+            && "$deg" == "wg-kb-artifacts-archived-in-pr" ]]; then
+      pass "T100b lib hidden → exit 0, systemMessage + degraded incident row, no verdict"
+    else
+      fail "T100b lib hidden — rc=$rc decision=$dec msg=$msg degraded=$deg"
+    fi
+    TOTAL=$((TOTAL + 1))
+  done
+  rm -rf "$tmp"
+}
+
 t93_net_timeouts() {
   # The census network reads are bounded: a hung origin times out into the
   # deny instead of holding the hook (a killed hook lets the merge through).
@@ -2145,6 +2211,8 @@ t95_deny_reason_text
 t96_assert_pass_control
 t97_body_file_spellings
 t98_help_flag_value
+t99_subst_prefix_rows
+t100_anchor_lib_missing
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -2168,9 +2236,11 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # row-count pin). #13387 adds T98 9 (3 flag-value `-h` denies, archived
 # and real-help twins, placeholder-fallback deny, the untrusted-residue
 # `-b ""` deny, and the untrusted-residue real `-h` deny + archived twin).
-# The floor is the exact measured total (258) — a dropped row is a FATAL,
-# not a quiet shrink.
-MIN_ASSERTIONS=258
+# #13387 R5-2/R5-3 add T99 6 (3 substitution-prefix denies, the archived
+# twin, the hidden second merge, the no-clear row) and T100 2 (lib-hidden
+# control + row). The floor is the exact measured total (269) — a dropped
+# row is a FATAL, not a quiet shrink.
+MIN_ASSERTIONS=269
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

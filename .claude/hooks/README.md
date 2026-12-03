@@ -997,6 +997,20 @@ the current branch's PR, announced. The command-position anchor
 header says which of the two misses which spelling. Added in #7516; widened to
 always scan both surfaces in #13373.
 
+**The shared anchor lib (#13387 R5-2, R5-3).** `lib/gh-merge-anchor.sh` carries
+the anchor fragments, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for
+these two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
+`guardrails.sh` keep their own anchor for now; #13456 moves them).
+`gh_merge_subst_copy` reads each unquoted `$(...)` or `$((...))` as one
+placeholder word, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
+`env GH_TOKEN=$(…) gh pr merge 5` and `timeout $((60)) gh pr merge 5` are seen.
+That copy only adds: either copy opens the gate, and neither hook lets it clear
+what the plain copy would block (the archive gate re-runs itself on the copy and
+keeps its deny). When the lib is missing or was sourced before
+`lib/incidents.sh`, each hook stands down with exit 0, an incident row and a
+`systemMessage`, not a stderr line nobody sees. Only the first merge of a
+command is scanned here; a command holding more says so in a `systemMessage`.
+
 **Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
 pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This
 hook and the canonical scanner do not parse negation either; they flag the line.

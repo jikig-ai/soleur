@@ -171,6 +171,10 @@ SCAN=$(strip_command_bodies "$CMD")
 # site (`f() { gh pr merge; }; f` — the body fires; only the `f`
 # invocation slips, unprovable without executing the shell), UI merges,
 # and the Monitor matcher (the whole merge-gate family is unbound there).
+# An unquoted `$(...)`/`$((...))` in a prefix word (`GH_TOKEN=$(gh auth
+# token) gh pr merge 5`, `timeout $((60)) gh pr merge 5`) is read through
+# the lib's substitution copy in BOTH hooks (#13387 R5-2); one whose body
+# holds a parenthesis or a backtick stays a shared miss.
 # THIS gate alone misses tokens split by a line continuation (`gh pr` +
 # backslash-newline + `merge`): the scan hook joins continuations before
 # it matches, this gate does not. The SCAN hook alone misses a whole-WORD
@@ -193,18 +197,21 @@ SCAN=$(strip_command_bodies "$CMD")
 # a stacked feature branch rather than main inherits the parent branch's
 # live-path rows into the deny — fail-closed (the hatch covers), because
 # this repo's pipeline never ships a non-main base.
-# _MERGE_BOUNDARY, _MERGE_PREFIX and _GH_GFLAGS live in lib/gh-merge-anchor.sh, shared with
-# pre-merge-auto-close-scan.sh (#13387 R4-8). Sourced after lib/incidents.sh, whose
-# SOLEUR_RTK_RE the prefix reads (#10248). A missing lib leaves the anchor undefined: say so
-# and stand down, as for a missing hook-input helper above.
+# _MERGE_BOUNDARY, _MERGE_PREFIX, _GH_GFLAGS and gh_merge_subst_copy live in
+# lib/gh-merge-anchor.sh, shared with pre-merge-auto-close-scan.sh (#13387 R4-8, R5-2). Sourced
+# after lib/incidents.sh, whose SOLEUR_RTK_RE the prefix reads (#10248). gh_merge_anchor_ready
+# (the lib's own check; undefined when the lib is missing) fails on a missing lib or a wrong
+# source order. Then the gate stands down and says so on the channels someone reads: an incident
+# row and a `systemMessage` (stderr alone is discarded on exit 0).
 # shellcheck source=lib/gh-merge-anchor.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/gh-merge-anchor.sh" 2>/dev/null || true
-# The prefix must carry the rtk atom incidents.sh provisioned (SOLEUR_RTK_RE, or the same
-# never-matching default when wrapper-boundary.sh is absent): a lib sourced BEFORE incidents.sh
-# would bake in the default while the fragment is live, and rtk-prefixed merges would slip.
-if [[ -z "${_MERGE_BOUNDARY:-}" || -z "${_MERGE_PREFIX:-}" || -z "${_GH_GFLAGS:-}" \
-      || "$_MERGE_PREFIX" != *"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"* ]]; then
-  echo "[ship-kb-archive-gate] gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call" >&2
+if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
+  _anchor_msg="ship-kb-archive-gate: gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call"
+  printf '%s\n' "$_anchor_msg" >&2
+  declare -F emit_incident >/dev/null 2>&1 && \
+    { emit_incident "wg-kb-artifacts-archived-in-pr" degraded "gh-merge-anchor lib missing" "$CMD" 2>/dev/null || true; }
+  jq -n --arg m "$_anchor_msg" '{systemMessage:$m}' 2>/dev/null \
+    || printf '{"systemMessage":"ship-kb-archive-gate: gh-merge-anchor lib missing, guards did NOT run for this call"}\n'
   exit 0
 fi
 
@@ -223,6 +230,33 @@ _deny() {
   }'
   exit 0
 }
+
+# The substitution copy (#13387 R5-2). An unquoted `$(...)`/`$((...))` is one word to bash and
+# several to the anchor, so `GH_TOKEN=$(gh auth token) gh pr merge 5`, `env GH_TOKEN=$(…) gh pr
+# merge 5` and `timeout $((60)) gh pr merge 5` match nothing on $SCAN. gh_merge_subst_copy reads
+# each as one placeholder word, keeping every merge $SCAN has. When that copy holds MORE merges,
+# this hook re-runs itself on it (once: _SOLEUR_KB_GATE_SUBST_COPY) and keeps a deny it returns,
+# then goes on with the plain command as before — so the copy can add a deny and never clear one.
+# A re-run that cannot be built or does not finish denies: an unchecked merge is not a clean one.
+if [[ -z "${_SOLEUR_KB_GATE_SUBST_COPY:-}" ]]; then
+  _cmd_n=$(printf '%s' "$CMD" | gh_merge_subst_copy) || _cmd_n="$CMD"
+  if [[ "$_cmd_n" != "$CMD" ]]; then
+    _n_plain=$({ grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)" <<<"$SCAN" || true; } | wc -l | tr -d ' ')
+    _n_subst=$({ grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)" <<<"$(strip_command_bodies "$_cmd_n")" || true; } | wc -l | tr -d ' ')
+    if (( _n_subst > _n_plain )); then
+      _subst_why="a gh pr merge behind an unquoted \$(...) or \$((...)) could not be checked"
+      _payload_n=$(jq -c --arg c "$_cmd_n" '.tool_input.command = $c' <<<"$INPUT" 2>/dev/null) || _payload_n=""
+      [[ -n "$_payload_n" ]] || _deny "BLOCKED: ${_subst_why} (the re-check payload could not be built). Hoist the substitution into a variable on its own line, then re-run the merge. Escape hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 (audited)."
+      _rc_n=0
+      _out_n=$(printf '%s' "$_payload_n" | _SOLEUR_KB_GATE_SUBST_COPY=1 bash "${BASH_SOURCE[0]}") || _rc_n=$?
+      (( _rc_n == 0 )) || _deny "BLOCKED: ${_subst_why} (the re-check exited ${_rc_n}). Hoist the substitution into a variable on its own line, then re-run the merge. Escape hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 (audited)."
+      if [[ "$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$_out_n" 2>/dev/null || true)" == "deny" ]]; then
+        printf '%s\n' "$_out_n"
+        exit 0
+      fi
+    fi
+  fi
+fi
 
 if ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)" <<<"$SCAN"; then
   # Quoted or IFS-joined subcommand spellings — `gh pr 'merge'`,
@@ -612,8 +646,12 @@ fi
 # Leading-token only — a `>$f` redirect target or `--subject=$(date)`
 # inside a flag value does not trip it; `$(…)` still surfaces as its own
 # invocation via the `(` boundary. Checked on the RAW match text — the
-# residue class itself drops the `$`.
-_operand_hits=$(grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?" <<<"$SCAN_NOCOMMENT" || true)
+# residue class itself drops the `$`. Only the text AFTER `pr merge` is an
+# operand: a `$` in a launcher argument (`timeout $T gh pr merge 5`, or the
+# substitution copy's `timeout $SOLEUR_SUBST gh pr merge 5`, #13387 R5-2) is
+# not, and the census of PR 5 runs.
+_operand_hits=$( { grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?" <<<"$SCAN_NOCOMMENT" || true; } \
+  | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, RSTART+RLENGTH) }')
 if [[ -z "$MERGE_TARGET_WHY" ]] \
    && grep -qE '[[:space:]][$~]' <<<"$_operand_hits"; then
   MERGE_TARGET_WHY="the merge operand is a variable or home path the hook cannot resolve; spell the PR number literally ('gh pr merge <N>')"
