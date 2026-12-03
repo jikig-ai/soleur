@@ -34,8 +34,8 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 
 ## Phase 4 — Go evidence (read-only)
 
-- [ ] 4.1 Push first; run the Phase 4 script as one invocation with the scratchpad path (set -euo pipefail, `timeout 480` + tool timeout >= 600000 ms, TF_LOG* unset, `doppler run --no-fallback`, EXIT-trap deletion, boxed-error filter, plan exit code, jq-only extraction, evidenced head SHA).
-- [ ] 4.2 Record `Plan: 3 to add, 0 to change, 0 to destroy`, three `create` on `cloudflare.r2_soleur`, account `66d4f93f` — or `fallback evidence: <reason>`.
+- [x] 4.1 Push first; run the Phase 4 script as one invocation with the scratchpad path (set -euo pipefail, `timeout 480` + tool timeout >= 600000 ms, TF_LOG* unset, `doppler run --no-fallback`, EXIT-trap deletion, boxed-error filter, plan exit code, jq-only extraction, evidenced head SHA).
+- [x] 4.2 Record `Plan: 3 to add, 0 to change, 0 to destroy`, three `create` on `cloudflare.r2_soleur`, account `66d4f93f` — or `fallback evidence: <reason>`. **Result (2026-12-03T09:13Z, evidenced head ebb07d2671b6090f17d1c94b8035dc77bab8497b, Terraform v1.10.5):** `Plan: 3 to add, 0 to change, 0 to destroy`; three `create` (`soleur-terraform-state-privileged`, `soleur-workspaces-luks-header`, `soleur-workspaces-luks-header-web`), `acct` `66d4f93f`, `location` `WEUR`, `provider_config_key` `cloudflare.r2_soleur` on all three. Deviations: inert placeholders added for the deploy-channel trio (`TF_VAR_webhook_deploy_secret`, `TF_VAR_cf_access_client_id`, `TF_VAR_cf_access_client_secret`: Tier B since #9294, absent from `prd_terraform`, so the as-written run failed `No value for required variable`); the filter also keeps unboxed `Error:` headings and the `variable "<name>"` line (with `-no-color` Terraform does not box diagnostics, so the as-written filter hid the error); `TF_PLUGIN_CACHE_DIR` pointed at a local provider cache and `timeout 1500` instead of 480 (host load ~60 timed out two runs; the EXIT trap removed the plan file every time).
 
 ## Phase 5 — Blast-radius read
 
