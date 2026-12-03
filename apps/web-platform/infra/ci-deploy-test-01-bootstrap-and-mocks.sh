@@ -1276,6 +1276,25 @@ if [[ "${1:-}" == "run" && "$*" == *":/plugin-mount"* ]]; then
   fi
 fi
 
+# #12857 (#13227): the cron plugin-mount readiness gate is ONE `docker exec soleur-web-platform-canary /bin/sh -c '<checks>'`
+# whose script names the in-container plugin root; no other exec in the script carries that path. Answered BEFORE the mode
+# case so the recorder and the rc arm work in every mode. The gate's exec IS part of the canary's exact-order trace, so when
+# the rc arm answers it still emits DOCKER_TRACE:exec in trace mode; unarmed, it falls through (trace: the marker, rc 0).
+#   MOCK_PLUGIN_MOUNT_LOG  append the gate exec's raw argv, one space-joined line (target container + check script rows).
+#   MOCK_PLUGIN_MOUNT_RC   the in-container check's exit code (ci-deploy.sh: 11 manifest missing, 12 seed incomplete, 13 writable).
+if [[ "${1:-}" == "exec" && "$*" == *"/app/shared/plugins/soleur"* ]]; then
+  if [[ -n "${MOCK_PLUGIN_MOUNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_PLUGIN_MOUNT_LOG"; fi
+  if [[ -n "${MOCK_PLUGIN_MOUNT_RC:-}" ]]; then
+    [[ "${MOCK_DOCKER_MODE:-}" == "trace" ]] && echo "DOCKER_TRACE:exec"
+    exit "$MOCK_PLUGIN_MOUNT_RC"
+  fi
+fi
+#   MOCK_DOCKER_STOPRM_LOG append every `docker stop` / `docker rm` argv, one space-joined line, so a row can pin WHICH
+#                          container a stop/rm hit (the trace records only the verb). Falls through: the mode case answers.
+if [[ ( "${1:-}" == "stop" || "${1:-}" == "rm" ) && -n "${MOCK_DOCKER_STOPRM_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$MOCK_DOCKER_STOPRM_LOG"
+fi
+
 case "$mode" in
   trace)
     # `ps` is read by the ADR-027 pre-run assertion; the script greps stdout

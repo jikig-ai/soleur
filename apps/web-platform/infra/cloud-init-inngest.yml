@@ -2025,7 +2025,7 @@ write_files:
       # throttled on the same fail-open 300 s window — a persisting seam env emits
       # once per window, not ~1,440 rows/day. Bare logger, the registered shape.
       if [ "$${SEAM_REFUSED_COUNT:-0}" -gt 0 ] && emit_due "$SEAM_STAMP"; then
-        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seam names present without --fixture-seams argv; unset and ignored (#7761)" 2>/dev/null || true
+        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seams without --fixture-seams, unset (#7761)" 2>/dev/null || true
         touch "$SEAM_STAMP" 2>/dev/null || true
       fi
 
