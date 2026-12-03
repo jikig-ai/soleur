@@ -1090,7 +1090,7 @@ _archive_call() {
   # ---- any other status: classify by the fixed-token line (one anchored parse, the first matching line) ----
   local re line status reason fields
   re='^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=([a-z_]+)( postcheck=[a-z_]+)?( rc=[0-9]+ line=[0-9]+)?( archived=[A-Za-z0-9@:/._,-]+)?$'
-  line=$(printf '%s\n' "$BODY" | grep -m1 -E "$re" || true)
+  line=$(grep -m1 -E "$re" <<<"$BODY" || true)
   if [[ -z "$line" || ! "$line" =~ $re ]]; then
     if [[ "$CODE" == 404 ]]; then
       echo "::error::op=$OP: HTTP 404 without the hook's fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")): the hook is not delivered to the host yet, nothing ran. Check the delivery run for the merge commit: gh run list --workflow apply-deploy-pipeline-fix.yml -L 3; wait for success, then re-run the dry-run ($dryrun_cmd). Runbook: $runbook"

@@ -82,7 +82,7 @@ M_PF=na
 
 _marker() {   # <outcome> <reason> [" rc=<n> line=<n>"]
   local outcome="$1" reason="$2" tail="${3:-}"
-  logger -t "$ARCHIVE_TAG" "$MARKER_NAME mode=$OUT_MODE outcome=$outcome reason=$reason selected=$M_SELECTED archived=$M_ARCHIVED fns_before=$M_FB fns_after=$M_FA public_fns=$M_PF$tail" 2>/dev/null || true
+  logger -t inngest-archive-stale-apps "$MARKER_NAME mode=$OUT_MODE outcome=$outcome reason=$reason selected=$M_SELECTED archived=$M_ARCHIVED fns_before=$M_FB fns_after=$M_FA public_fns=$M_PF$tail" 2>/dev/null || true
 }
 _ids_from_pairs() {   # "<id>@<url>,..." -> IDS_OUT="<id>,..." (pure bash: ids are UUIDs, urls carry no ',' or '@')
   local rest="$1" p ids=""

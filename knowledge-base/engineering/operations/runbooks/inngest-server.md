@@ -2993,7 +2993,7 @@ next actions are written. Refusals happen before any write. "The dry-run" is
 | `stale_remaining` | a stale row is still listed after the deletes | the dry-run, then apply for what it still lists |
 | `postcheck_unexpected_rows` | after the deletes the read lists a row that is neither the public row nor a stale row, or a second public row | stop; an engineer reads the dry-run output |
 | `public_row_changed` | after the deletes the public row is missing or has another id | the SDK re-sync (step 4), then the dry-run; confirm `registry_fns` in the next probe row (step 3) |
-| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran (`gh run list --workflow web-platform-release.yml -L 3 --json databaseId,createdAt,conclusion`); the dry-run after it |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran (`gh run list --workflow web-platform-release.yml --event workflow_run -L 3 --json databaseId,createdAt,conclusion`); the dry-run after it |
 | `postcheck_unreadable` | the re-read failed | the dry-run |
 | `internal` (`FAILED`) | the script died before writing an outcome; `rc=`/`line=` locate it and `archived=` lists the confirmed deletes | the marker read (same fields); then the dry-run |
 
