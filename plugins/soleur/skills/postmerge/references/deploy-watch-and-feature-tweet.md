@@ -12,7 +12,7 @@ Enforces `wg-dark-launch-deploy-gates`. A change to deploy-*gating* logic cannot
 # Did this PR change a gate that can roll back / block a deploy?
 gh pr diff <number> --name-only | grep -qE 'apps/web-platform/infra/ci-deploy\.sh|apps/web-platform/infra/ci-deploy-wrapper\.sh' && PIPELINE_GATE_CHANGE=1
 # Also treat changes to the gating phases of the ship/postmerge skills as pipeline-gate changes.
-gh pr diff <number> --name-only | grep -qE 'plugins/soleur/skills/(ship|postmerge)/SKILL\.md|plugins/soleur/scripts/deploy-arm\.sh' && PIPELINE_GATE_CHANGE=1
+gh pr diff <number> --name-only | grep -qE 'plugins/soleur/skills/(ship|postmerge)/SKILL\.md|plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet\.md|plugins/soleur/scripts/deploy-arm\.sh' && PIPELINE_GATE_CHANGE=1
 ```
 
 If `PIPELINE_GATE_CHANGE` is unset, skip to Phase 4.
