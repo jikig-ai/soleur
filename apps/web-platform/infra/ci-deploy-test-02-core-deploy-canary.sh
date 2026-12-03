@@ -101,12 +101,12 @@ h443_deploy unavailable MOCK_SS_FAIL=1
   || h443_check "ss unavailable: fails CLOSED (host_443_check_unavailable), canary never started, old container untouched" bad
 
 h443_deploy owned MOCK_SS_443=1 MOCK_DOCKER_PORT_RC=0
-[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run" ]] \
+[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
   && h443_check "the running prod container already owns :443 (docker port succeeds): a redeploy proceeds" ok \
   || h443_check "the running prod container already owns :443 (docker port succeeds): a redeploy proceeds" bad
 
 h443_deploy free
-[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run" ]] \
+[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
   && h443_check "nothing on :443: the deploy proceeds" ok \
   || h443_check "nothing on :443: the deploy proceeds" bad
 
@@ -258,7 +258,8 @@ assert_canary_trace_order() {
 
 # Canary success: prune → pull → stop(stale canary) → rm(stale canary) →
 #   run(#8743 plugin-mount seed, container-side) → run(canary) →
-#   bwrap sandbox check (docker exec) → stop(canary) → rm(canary) [#5669 memory-dwell:
+#   bwrap sandbox check (docker exec) → #12857 cron plugin-mount readiness gate (docker exec into the
+#   canary, #13227) → stop(canary) → rm(canary) [#5669 memory-dwell:
 #   torn down BEFORE the drain] → stop(old) → rm(old) →
 #   ps(ADR-027 single-replica assertion) → run(prod)
 # (#5669/ADR-078: the post-success canary teardown was removed — the canary is now
@@ -267,7 +268,7 @@ assert_canary_trace_order() {
 #  visible because the run's stdout carries PLUGIN_SEED_PROBE to journald.)
 assert_canary_trace_order "canary success: correct docker trace order" \
   "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0" \
-  "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run"
+  "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run"
 
 # Canary failure / rollback: prune → pull → stop(stale) → rm(stale) → run(canary) →
 #   logs(canary) → stop(canary) → rm(canary)
@@ -481,10 +482,11 @@ assert_prod_start_failure() {
 
   # prune, pull, stale cleanup (stop, rm), #8743 seed run, canary run (ok),
   # canary health ok,
-  # bwrap sandbox check, #5669 pre-drain canary teardown (stop, rm), old stop,
+  # bwrap sandbox check, #12857 cron plugin-mount readiness exec (#13227),
+  # #5669 pre-drain canary teardown (stop, rm), old stop,
   # old rm, ADR-027 ps assertion (empty in this mock mode), prod run (fails),
   # production_start_failed defensive canary teardown (stop, rm)
-  local expected="image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run|stop|rm"
+  local expected="image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run|stop|rm"
 
   if [[ "$actual_exit" -ne 0 ]] && [[ "$traces" == "$expected" ]]; then
     PASS=$((PASS + 1))
@@ -498,6 +500,63 @@ assert_prod_start_failure() {
 }
 
 assert_prod_start_failure
+
+echo ""
+echo "--- #12857: cron plugin-mount canary readiness gate (#13227) ---"
+# The gate is the second canary exec in the success trace above. These rows pin what the trace cannot: it runs in the
+# CANARY (never the live prod container), checks the three resolveCronPluginRoot() invariants, logs PLUGIN_MOUNT_OK on a
+# pass, and on any non-zero check refuses promotion with reason canary_plugin_mount_untrusted, the old container untouched.
+pm_deploy() {
+  # $@ = VAR=value pairs exported for the mocks. Sets PM_RC, PM_REASON, PM_TRACE, PM_EXECS (gate argv lines), PM_LOG (journald).
+  local d; d="$(mktemp -d)"
+  local out
+  out="$(
+    export CI_DEPLOY_STATE="$d/state" MOCK_PLUGIN_MOUNT_LOG="$d/pm.log" MOCK_LOGGER_CAPTURE_FILE="$d/logger.txt"
+    # shellcheck disable=SC2163 # each kv is a VAR=value pair, exported as such
+    for kv in "$@"; do export "$kv"; done
+    run_deploy_traced "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0" 2>&1
+  )" && PM_RC=0 || PM_RC=$?
+  PM_REASON="$(jq -r '.reason' "$d/state" 2>/dev/null)"
+  PM_TRACE="$(printf '%s\n' "$out" | { grep '^DOCKER_TRACE:' || true; } | sed 's/DOCKER_TRACE://' | tr '\n' '|' | sed 's/|$//')"
+  PM_EXECS="$(cat "$d/pm.log" 2>/dev/null || true)"
+  PM_LOG="$(cat "$d/logger.txt" 2>/dev/null || true)"
+  rm -rf "$d"
+}
+pm_check() {
+  TOTAL=$((TOTAL + 1))
+  if [[ "$2" == ok ]]; then PASS=$((PASS + 1)); echo "  PASS: $1"; else FAIL=$((FAIL + 1)); echo "  FAIL: $1 (rc=$PM_RC reason=$PM_REASON trace=$PM_TRACE execs=$(grep -c . <<<"$PM_EXECS"))"; fi
+}
+
+pm_deploy MOCK_PLUGIN_MOUNT_RC=0
+_pm_cmd="$(head -n 1 <<<"$PM_EXECS")"
+if [[ "$PM_RC" -eq 0 && "$PM_REASON" == ok && "$(grep -c . <<<"$PM_EXECS")" -eq 1 \
+   && "$_pm_cmd" == "exec soleur-web-platform-canary /bin/sh -c "* \
+   && "$_pm_cmd" == *'R=/app/shared/plugins/soleur;'* \
+   && "$_pm_cmd" == *'[ -f "$R/.claude-plugin/plugin.json" ] || exit 11;'* \
+   && "$_pm_cmd" == *'[ -f "$R/.seed-complete" ] || exit 12;'* \
+   && "$_pm_cmd" == *'if [ -w "$R" ] || [ -w "$R/hooks" ]; then exit 13; fi'* \
+   && "$PM_LOG" == *"PLUGIN_MOUNT_OK: cron plugin mount verified in "* \
+   && "$PM_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]]; then
+  pm_check "PM-1 a passing check: ONE exec into the canary (never prod) checks manifest, seed sentinel and non-writable root/hooks, logs PLUGIN_MOUNT_OK, the deploy promotes" ok
+else
+  pm_check "PM-1 a passing check: ONE exec into the canary (never prod) checks manifest, seed sentinel and non-writable root/hooks, logs PLUGIN_MOUNT_OK, the deploy promotes" bad
+fi
+unset _pm_cmd
+
+# Each failing check rolls back: canary torn down (stop, rm), the old container never stopped, no prod run, state reason
+# canary_plugin_mount_untrusted, and the DEPLOY_ROLLBACK line names the rc.
+for _pm_rc in 11 12 13; do
+  pm_deploy "MOCK_PLUGIN_MOUNT_RC=$_pm_rc"
+  if [[ "$PM_RC" -eq 1 && "$PM_REASON" == canary_plugin_mount_untrusted \
+     && "$PM_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm" \
+     && "$PM_LOG" == *"DEPLOY_ROLLBACK: cron plugin mount unusable in "*" rc=$_pm_rc "* \
+     && "$PM_LOG" != *"PLUGIN_MOUNT_OK"* ]]; then
+    pm_check "PM-2 check rc=$_pm_rc: no promotion (canary_plugin_mount_untrusted), canary torn down, old container untouched" ok
+  else
+    pm_check "PM-2 check rc=$_pm_rc: no promotion (canary_plugin_mount_untrusted), canary torn down, old container untouched" bad
+  fi
+done
+unset _pm_rc
 
 echo ""
 echo "--- #8743: container-side plugin-mount seed ---"

@@ -276,11 +276,20 @@ r=1; [[ "$RC" -eq 78 && ! -s "$D/argv.log" ]] && r=0
 check "$r" "xtrace refuses (78) before any call"
 
 printf '\n[readers] the deploy pair in GitHub workflows\n'
+# #9294 PR-B (#13006, acceptance criterion 1) moved every workflow reader of the pair off the repository secrets and onto the
+# narrow infra-credentials loader of the soleur-deploy-channel Doppler project (the deploy-channel carrier, main-only). The
+# repository secret pair this script still writes now serves no workflow; the readers' holder is soleur-deploy-channel/prd,
+# which this script does not write yet: #13187 owns that holder and its row. These rows pin the reader topology.
+D=""
 WF="$REPO/.github/workflows"
 ids="$(grep -lF 'secrets.CF_ACCESS_CLIENT_ID' "$WF"/*.yml | sort)"
 secs="$(grep -lF 'secrets.CF_ACCESS_CLIENT_SECRET' "$WF"/*.yml | sort)"
-r=1; [[ -n "$ids" && "$ids" == "$secs" && "$(grep -c . <<<"$ids")" -ge 10 ]] && r=0
-check "$r" "every workflow reading the id also reads the secret, at least 10 of them (one repository secret pair serves all)"
+r=1; [[ -z "$ids" && -z "$secs" ]] && r=0
+check "$r" "no workflow binds the repository secret pair (every reader moved to the deploy-channel carrier, #13006)${ids:+ (id:${ids//$'\n'/ })}${secs:+ (secret:${secs//$'\n'/ })}"
+loaders="$(grep -lE '^[[:space:]]*doppler-project:[[:space:]]*soleur-deploy-channel[[:space:]]*$' "$WF"/*.yml | sort)"
+tokens="$(grep -lE '^[[:space:]]*doppler-token-deploy-channel:[[:space:]]*[$][{][{][[:space:]]*secrets[.][A-Z_]+[[:space:]]*[}][}][[:space:]]*$' "$WF"/*.yml | sort)"
+r=1; [[ -n "$loaders" && "$loaders" == "$tokens" && "$(grep -c . <<<"$loaders")" -ge 10 ]] && r=0
+check "$r" "every workflow loading the soleur-deploy-channel carrier passes its token, at least 10 of them (one Doppler pair serves all)"
 
 printf '\n[no secret anywhere]\n'
 leaks=""
