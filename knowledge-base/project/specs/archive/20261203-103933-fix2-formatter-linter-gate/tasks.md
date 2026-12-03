@@ -1,6 +1,6 @@
 # Tasks: fix2-formatter-linter-gate
 
-Plan: [2026-11-26-fix-formatter-linter-gate-plan.md](../../plans/2026-11-26-fix-formatter-linter-gate-plan.md) (v3, deepened)
+Plan: [2026-11-26-fix-formatter-linter-gate-plan.md](../../../plans/archive/20261203-103933-2026-11-26-fix-formatter-linter-gate-plan.md) (v3, deepened)
 
 ## Phase 1: Setup
 
