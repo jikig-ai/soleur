@@ -440,6 +440,141 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# (i)-(l) the declared inputs follow the RUNNER's entry grammar (a trailing `/`
+# is a directory prefix, `glob:` a pattern through scripts/lib/affected-glob.sh,
+# anything else an exact path). The lane once matched every entry by whole line
+# (`grep -qxF`), so no `glob:` entry could ever fire (#13336 follow-up).
+# (i) branch side: a path matching a `glob:` entry fires input-moved.
+new_fixture a4i
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\necho floor\n' > "$F/scripts/guard-vacuity-floor.test.sh"
+g "$F" add scripts/guard-vacuity-floor.test.sh
+g "$F" commit -qm glob-input-on-branch
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh'; then
+  pass "conditional tier fires on a branch path matching a glob: input"
+else
+  fail "conditional trigger (i) branch glob input: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (l) mutant: the whole-line matcher this replaced must MISS (i)'s fixture, or
+# (i) never tested the grammar. Same fixture and members as (i).
+MUT="$FD/lane-mutant.sh"
+# shellcheck disable=SC2016 # the $f/$BRANCH_ALL text is the literal call site, not an expansion
+sed -e 's/kb_input_hit "\$f" "\$BRANCH_ALL" || kb_input_hit "\$f" "\$MAIN_CHANGES"/grep -qxF "$f" "$BRANCH_ALL" || grep -qxF "$f" "$MAIN_CHANGES"/' \
+  "$SUT" > "$MUT"
+if cmp -s "$SUT" "$MUT"; then
+  printf 'FATAL: matcher call site not found — the (l) mutant cannot splice\n' >&2
+  exit 2
+fi
+mkdir -p "$FD/lib"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$REPO_ROOT/scripts/lib/affected-glob.sh" "$FD/lib/"
+MRC=0
+( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" bash "$MUT" ) \
+  > "$TESTROOT/mut-l.out" 2>&1 || MRC=$?
+if [[ $MRC -eq 0 ]] && grep -qF 'reason=no-trigger' "$TESTROOT/mut-l.out"; then
+  pass "whole-line matcher mutant misses the glob input — the grammar is load-bearing"
+else
+  fail "(l) mutant rc=$MRC (expected 0 + no-trigger); $(tail -8 "$TESTROOT/mut-l.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (j) main side: the same glob-matching path arriving on main fires too.
+new_fixture a4j
+g "$F" checkout -q main
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\necho floor\n' > "$F/scripts/guard-vacuity-floor.test.sh"
+g "$F" add scripts/guard-vacuity-floor.test.sh
+g "$F" commit -qm glob-input-on-main
+g "$F" push -q origin main
+g "$F" checkout -q feat-x
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh'; then
+  pass "conditional tier fires on a main-side path matching a glob: input"
+else
+  fail "conditional trigger (j) main glob input: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (k) the named exclusion: a knowledge-base/-only change on BOTH sides does not
+# fire. 100 of 107 main commits in a measured week touched knowledge-base/, so
+# matching it would run the 4-11 min member on nearly every push (CTO ruling,
+# option B); CI's runner still matches it.
+new_fixture a4k
+g "$F" checkout -q main
+mkdir -p "$F/knowledge-base/project"
+printf '# main note\n' > "$F/knowledge-base/project/main-note.md"
+g "$F" add knowledge-base/project/main-note.md
+g "$F" commit -qm kb-on-main
+g "$F" push -q origin main
+g "$F" checkout -q feat-x
+mkdir -p "$F/knowledge-base/project"
+printf '# branch note\n' > "$F/knowledge-base/project/branch-note.md"
+g "$F" add knowledge-base/project/branch-note.md
+g "$F" commit -qm kb-on-branch
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=test-affected-kb-consumers' && has 'reason=no-trigger' \
+   && has 'verdict=PASS'; then
+  pass "a knowledge-base/-only change does not fire the conditional tier (named exclusion)"
+else
+  fail "conditional trigger (k) kb exclusion: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (m) kb_input_hit grammar rows, driven directly: exact, directory prefix, and
+# each glob class. The prefix arm has no live non-excluded entry today, so only
+# this row pins it.
+KIH="$TESTROOT/kih.sh"
+{
+  printf '# shellcheck shell=bash\n'
+  sed -n '/^kb_input_hit() {/,/^}/p' "$SUT"
+} > "$KIH"
+grep -q '^kb_input_hit() {' "$KIH" || { printf 'FATAL: kb_input_hit not found in SUT\n' >&2; exit 2; }
+LST="$TESTROOT/kih-list.txt"
+printf '%s\n' 'a/b.txt' 'dir/sub/x.md' 'scripts/x-floor.test.sh' 'root.test.sh' > "$LST"
+_kih_rows=0; _kih_bad=""
+while IFS='|' read -r _want _entry; do
+  _got=1
+  # shellcheck source=/dev/null
+  ( source "$REPO_ROOT/scripts/lib/affected-glob.sh"; source "$KIH"; kb_input_hit "$_entry" "$LST" ) && _got=0
+  _kih_rows=$((_kih_rows + 1))
+  [[ "$_got" == "$_want" ]] || _kih_bad+=" [$_entry want=$_want got=$_got]"
+done <<'ROWS'
+0|a/b.txt
+1|a/b
+0|dir/
+1|di/
+0|glob:scripts/*floor.test*.sh
+1|glob:scripts/*nope*.sh
+0|glob:*.test.sh
+1|glob:*.md
+0|glob:a/b.txt
+ROWS
+if [[ $_kih_rows -eq 9 && -z "$_kih_bad" ]]; then
+  pass "kb_input_hit follows the runner grammar on all 9 rows"
+else
+  fail "kb_input_hit grammar rows ($_kih_rows/9):$_kih_bad"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 # --- Arm 5: dispatch vacuity ----------------------------------------------------
 printf '== arm 5: dispatch vacuity\n'
 new_fixture a5
@@ -1061,6 +1196,16 @@ if [[ -n "$DECLARED" && "$DECLARED" == "$SUT_INPUTS" ]]; then
   pass "parity: KB_CONSUMERS_INPUTS matches the runner's declared-inputs array"
 else
   fail "KB_CONSUMERS_INPUTS drift: $(diff <(printf '%s\n' "$DECLARED") <(printf '%s\n' "$SUT_INPUTS") | tr '\n' ' ')"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (c) the lane's trigger exclusions are exactly `knowledge-base/` (CTO ruling,
+# #13336 follow-up): a second exclusion would silently stop the member firing on
+# an input the runner still selects on, so widening it must fail here first.
+SUT_EXCL="$(sed -n '/^KB_CONSUMERS_LANE_EXCLUDED=(/,/^)/p' "$SUT" | grep -oE '"[^"]+"' | tr -d '"' || true)"
+if [[ "$SUT_EXCL" == "knowledge-base/" ]]; then
+  pass "the lane excludes exactly knowledge-base/ from its trigger inputs"
+else
+  fail "KB_CONSUMERS_LANE_EXCLUDED drift: got [${SUT_EXCL//$'\n'/ }], want [knowledge-base/]"
 fi
 ASSERTED=$((ASSERTED + 1))
 # (b) the deps-skip group probe ≡ the runner's TEST_GROUP enum minus the

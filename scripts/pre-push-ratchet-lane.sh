@@ -146,6 +146,15 @@ KB_CONSUMERS_INPUTS=(
   "tests/scripts/test-registry-restore-from-ghcr.sh"
 )
 
+# Inputs the LANE does not trigger on, though the runner (CI) still selects on
+# them. `knowledge-base/` moved in 100 of 107 main commits in a measured week
+# (2026-11-26..12-03), so matching it here would run the 4-11 min member on
+# nearly every push and break the lane's 1-2 min budget. CI covers the gap (CTO
+# ruling, #13336 follow-up). Pinned to exactly this list by the suite's arm 21.
+KB_CONSUMERS_LANE_EXCLUDED=(
+  "knowledge-base/"
+)
+
 MEMBERS=()
 if [[ -n "${PREPUSH_LANE_MEMBERS_FILE:-}" ]]; then
   while IFS= read -r _line; do
@@ -266,6 +275,13 @@ if [[ ! -f "$SCRIPT_DIR/lib/scratch-root.sh" ]]; then
 fi
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/lib/scratch-root.sh"
+# The runner's `glob:` classifier, so the trigger reads KB_CONSUMERS_INPUTS with
+# the grammar the runner declared them in. Absent, kb_input_hit fails WIDE (a
+# glob entry matches), as the runner's own hit arm does.
+if [[ -f "$SCRIPT_DIR/lib/affected-glob.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/lib/affected-glob.sh"
+fi
 LANE_BASE=""
 if ! LANE_BASE="$(soleur_scratch_root)"; then
   abort "skipped:no-scratch-root" "no-scratch-root"
@@ -386,12 +402,58 @@ is_suite_file() {
 # means no trigger (member is skipped with a receipt reason). Defined ahead of
 # the marked blocks because the suite's reorder arm splices those two regions —
 # everything the dispatch block calls must already exist above them.
+# kb_input_hit <entry> <path-list-file> — rc 0 when a listed path matches the
+# entry under the runner's grammar (scripts/lib/test-affected-paths.sh header;
+# hit arm `_diff_edge_hit` in scripts/test-all.sh): a trailing `/` is a
+# directory prefix, `glob:` a pattern classified by `_affected_glob_split`
+# (`*` crosses `/`; a root-anchored pattern matches only dir-less paths), and
+# anything else an exact path. A malformed or unclassifiable glob matches
+# (widen-only). A whole-line match here once left every `glob:` entry dead.
+kb_input_hit() {
+  local e="$1" list="$2" g line
+  case "$e" in
+    glob:*)
+      g="${e#glob:}"
+      declare -F _affected_glob_split >/dev/null || return 0
+      _affected_glob_split "$g"
+      case "$_AGS_CLASS" in
+        literal) grep -qxF -- "$g" "$list" ;;
+        dir)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" == "$_AGS_HEAD"* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        root)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" != */* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        malformed|*) return 0 ;;
+      esac
+      ;;
+    */)
+      while IFS= read -r line; do
+        [[ "$line" == "$e"* ]] && return 0
+      done < "$list"
+      return 1
+      ;;
+    *) grep -qxF -- "$e" "$list" ;;
+  esac
+}
+
 conditional_reason() {
   [[ -z "$BASE" ]] && return 1
-  local f bf
+  local f bf x skip
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
-    if grep -qxF "$f" "$BRANCH_ALL" || grep -qxF "$f" "$MAIN_CHANGES"; then
+    skip=0
+    for x in "${KB_CONSUMERS_LANE_EXCLUDED[@]}"; do [[ "$f" == "$x" ]] && skip=1; done
+    (( skip )) && continue
+    if kb_input_hit "$f" "$BRANCH_ALL" || kb_input_hit "$f" "$MAIN_CHANGES"; then
       printf 'input-moved:%s' "$f"; return 0
     fi
   done
