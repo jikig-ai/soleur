@@ -231,7 +231,19 @@ export async function provisionWorkspaceWithRepo(
     parsed
       ? checkRepoAccess(installationId, parsed.owner, parsed.repo)
       : Promise.resolve("degraded" as const),
-    Promise.resolve().then(() => removeWorkspaceDir(workspacePath)),
+    (async () => {
+      if ((globalThis as Record<symbol, unknown>)[Symbol.for("soleur.kbSemantic.hostedRuntime")]) {
+        try {
+          const { abortAndEvictWorkspaceSemanticIndex } = await import("@/server/kb-semantic-service");
+          await abortAndEvictWorkspaceSemanticIndex(workspaceId.toLowerCase(), [getWorkspacesRoot()]);
+        } catch {
+          // best-effort abort before repo re-provision
+        }
+        // Re-check reap barrier after async abort/evict wait before touching workspacePath.
+        assertWorkspaceNotBeingReaped(workspaceId);
+      }
+      removeWorkspaceDir(workspacePath);
+    })(),
   ]);
 
   if (access === "not_found") {
@@ -399,6 +411,21 @@ async function reapWorkspace(id: string): Promise<void> {
   } catch (err) {
     resolverFaults += 1;
     fail("resolver", "error", err);
+  }
+
+  // Abort any in-flight KB semantic background indexing and evict cached
+  // Float32 vector matrices across both module bundles before rm -rf (#13311, CTO T2-r/T5).
+  // Fast-path: skip cold dynamic import when hosted semantic runtime has never initialized in this process.
+  if (roots.length > 0 && (globalThis as Record<symbol, unknown>)[Symbol.for("soleur.kbSemantic.hostedRuntime")]) {
+    try {
+      const { abortAndEvictWorkspaceSemanticIndex } = await import("./kb-semantic-service");
+      await abortAndEvictWorkspaceSemanticIndex(
+        id,
+        roots.map((r) => r.root),
+      );
+    } catch {
+      // Best-effort abort/eviction; reap must continue.
+    }
   }
 
   // Each unit is one path to erase: the tree itself, plus any `<id>.orphaned-<ts>` sibling a
