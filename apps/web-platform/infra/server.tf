@@ -655,7 +655,7 @@ resource "hcloud_server" "web" {
   # Guarded by plugins/soleur/test/terraform-target-parity.test.ts so it is not
   # dropped silently.
   #
-  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the anti-pooling LB-weight gate) — the deferred cutover
+  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the serving-weight gate, named the anti-pooling gate before 2026-12-02) — the deferred cutover
   # orchestrator must NOT remove this entry or shift web-2's Cloudflare LB weight above 0 until the
   # programmatic gate (REBUILT 2026-07-24 with ADR-143 D3 / #6459 as `lb-weight-gate.sh`, after
   # #6575 deleted the original 2026-07-20 — see ADR-068 §(c) CORRECTION + ADR-143) exits 0 AND its
@@ -665,10 +665,10 @@ resource "hcloud_server" "web" {
   # FAILS unless (1) owner-side relay config-shape holds (SOLEUR_PROXY_PEER_ALLOWLIST /
   # SOLEUR_HOST_ROSTER; the bind is a literal in ci-deploy.sh, not a gate input), (2) git-data store cut over (GIT_DATA_STORE_ENABLED==true + GIT_DATA_LUKS
   # soak marker), AND (3) web-2 /workspaces LUKS-backed (WORKSPACES_LUKS soak marker — ADR-143 D3
-  # coupling #2, so a plaintext web-2 cannot be pooled). Pooling web-2 before all three = a request
+  # coupling #2, so a plaintext web-2 cannot serve). Putting web-2 into serving before all three = a request
   # lands on a host without that user's /workspaces → empty workspace → "workspace-gone" single-user
   # incident. SHAPE-ONLY (prints requires_runtime_bind_probe=true) so exit 0 is NOT weight authorization.
-  # Committed-config serving-weight assertion (dns.tf web-1-only, no LB origin weights web-2 above 0 by default) is
+  # Committed-config serving-weight assertion (dns.tf web-1-only; as of 2026-12-02 no LB origin weights web-2 above 0 by default) is
   # Condition C in lb-weight-gate.test.sh. The tunnel connector on web-2
   # (web_tunnel_connector above) is management-plane ingress for deploy./ssh./registry.
   # only — it proxies to the origin-relative private IPs and puts NO app.soleur.ai

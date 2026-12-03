@@ -38,7 +38,7 @@
 #
 # The COMMITTED-CONFIG serving-weight assertion (dns.tf resolves to exactly one web-1 app record; the
 # single tunnel connector is web-2's and carries management-plane ingress only, no app.soleur.ai weight;
-# every cloudflare_load_balancer origin for web-2 is weighted 0 or by the gated web-2 weight variable, default 0) is
+# every cloudflare_load_balancer origin for web-2 is weighted 0 or by the gated web-2 weight variable, default 0 as of 2026-12-02) is
 # Condition C in lb-weight-gate.test.sh — the regression guard over the committed tree, kept out of
 # this env-driven runtime gate so the two never drift (ADR-143 D3 / CTO ruling 2b). SCOPE CAVEATS:
 # (1) it covers only LITERAL committed HCL — it cannot observe a manual Cloudflare-dashboard LB-weight
