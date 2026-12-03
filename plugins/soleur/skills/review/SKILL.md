@@ -543,7 +543,10 @@ fresh-build-required claim by default.
 
 <critical_requirement>
 Each finding's default action is to FIX IT INLINE on the PR branch: make the edit,
-commit with a message `review: <summary> (P<N>)`, and push. Apply to P1, P2, P3
+commit with a message `review: <summary> (P<N>)`, and push. Every review push (fix, pre-panel,
+§6 step 2) starts CI: arm a Monitor on it in the same turn (`hr-dispatch-async-must-arm-watch`) and
+keep working. On a draft PR a red `test` is the light battery only if its log says `draft: full
+battery owed at ready`; other red jobs are real. **Why:** #13446 — a fix push went unwatched. Apply to P1, P2, P3
 equally. Post-panel fix commits get a targeted round (cap 2 + one verification
 pass) — [risk-tier-and-fix-rounds.md](references/risk-tier-and-fix-rounds.md).
 
@@ -1067,9 +1070,7 @@ After the marker, control returns to one-shot step 5 / work Phase 4 in the SAME 
 
    If there are no local changes, skip the commit (this is the expected case — review's
    primary output is GitHub issues, which are remote-only). If push fails (no network),
-   warn and continue. Every push here starts a CI cycle: arm a watch on it in the same turn
-   (`hr-dispatch-async-must-arm-watch`), and on a draft PR read `test` red as the light battery
-   ("full battery owed at ready"), not a verdict. **Why:** #13446 — the fix push went unwatched until the operator asked.
+   warn and continue. Arm a Monitor on the push (§5).
 3. **Emit the review-evidence trailer (ALWAYS — not conditional on step 2)**, via
    [emit-review-trailer.sh](./scripts/emit-review-trailer.sh). `--fix-round` rounds attest via `--fix-round` only.
 
