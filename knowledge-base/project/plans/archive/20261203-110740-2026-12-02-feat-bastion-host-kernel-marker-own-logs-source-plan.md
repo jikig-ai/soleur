@@ -835,6 +835,17 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
   and registry hosts read nothing in that window. Doppler readers are unaffected (one upload call).
   Mitigation: the `connection-resync` stage re-syncs the three secrets from Doppler with no new
   connection, and connection 424104 stays alive, so a rollback works.
+- **If the connection fallback runs, a team-wide read credential can be created or the live one cut:** the
+  artifact is the Better Stack SQL connection behind Doppler `prd_terraform` and the three repository secrets.
+  The vectors: a transient read failure taken as "cannot read" (a new connection and a production rotation for a
+  blip), and a created connection left unused (it can read every team table). Mitigation: the stage creates only
+  when the held connection's read fails as `source-not-in-connection` (after the settle wait) or
+  `credentials-rejected`, and refuses `precheck-inconclusive` otherwise; every unused connection is printed with
+  its exact owner-gated DELETE (`SOLEUR_BKM_CONNECTION_ORPHAN`); a failed Doppler upload is checked by digest
+  (`landed=yes` names the connection live and points at `connection-resync`, never at a delete). The
+  `connection-orphan-delete` stage that could have deleted the live connection after a failed local write was
+  removed (CTO ruling on the K1 amendment). Rollback if the live reader fails after a fallback run: restore the
+  previous three values with `doppler configs logs rollback`, then `connection-resync`.
 - **If this leaks, the user's workflow is exposed via:** a leaked bastion Logs token lets its holder
   write false bastion kernel rows, but only into the bastion's own source. That could make an
   unpatched bastion read `observed`, and the bastion will be the jump to git-data, where users'
@@ -1314,7 +1325,7 @@ Not relevant. The change has no user-facing surface.
 - [x] ~~After the connection stage, a follow-up issue to delete the superseded SQL API connections
   (424104 and its pre-#7867 predecessor) is filed and milestoned with #12867.~~ Not needed (2026-12-03): no
   rotation happened, so nothing was superseded (S3). The only connection to delete is orphan 607388, by the
-  `connection-orphan-delete` stage on its own owner go.
+  `connection-orphan-delete` stage on its own owner go (done 2026-12-03). The stage was removed afterwards (CTO ruling on the K1 amendment, review round 3, 2026-12-03): a connection run that stops before the rotation now prints the exact owner-gated DELETE for the connection it created, and nothing records it.
 - [ ] The re-mint snippet in `betterstack-log-query.md` (~:760-763) no longer puts the token on argv;
   it uses the `-K -` process-substitution form (S2).
 
@@ -1322,7 +1333,8 @@ Not relevant. The change has no user-facing surface.
 
 - [ ] `--stage verify` reports `connection ok`, re-run immediately before un-drafting (K1). The connection
   stage itself is not needed (K1 amendment, 2026-12-03); orphan 607388 is deleted by
-  `--stage connection-orphan-delete` on the owner's typed go naming that exact command.
+  `--stage connection-orphan-delete` on the owner's typed go naming that exact command (done 2026-12-03; the
+  stage was then removed by the CTO ruling on the K1 amendment).
 - [ ] The mint has run after the owner's typed go naming the exact `--stage mint --apply` command.
   `--stage verify` then shows one `soleur-bastion-logs-prd` with `logs_retention=90` and the Doppler key
   present.

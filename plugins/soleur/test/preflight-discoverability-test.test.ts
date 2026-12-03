@@ -3179,7 +3179,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // soleur/prd_terraform, read-only). NO SUBSTITUTE: the marker is a journald row shipped off the web host by Vector; no
   // unauthenticated read reaches it. Genuine.
   // 105 -> 106 on 2026-12-03 (#13157, merged over #12742's 105, template PR A, the bastion kernel marker): the new entry is
-  // `2026-12-02-feat-bastion-host-kernel-marker-own-logs-source-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `2026-12-02-feat-bastion-host-kernel-marker-own-logs-source-plan.md` (archived under plans/archive/20261203-110740-). PLACEMENT: a correctly-indented child of its
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`host-state.sh`) reads the bastion's own
   // Logs table through the Better Stack SQL API under the Doppler prd_terraform read credentials. NO SUBSTITUTE: the
   // marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them. Genuine.

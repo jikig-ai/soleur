@@ -91,6 +91,7 @@ The replace destroys `soleur-bastion` and creates it again from the same templat
    - Check first that `gh api repos/{owner}/{repo}/commits/main --jq .sha` still prints `<sha>`. If it does not, rehearse again: the run would be refused, but only after its own boot rehearsal, the owner's approval and the credential load.
    - The tie is checked against the commit the run was dispatched at. A merge to `main` AFTER the dispatch does not stop the run, however long it waits for its approval: approve promptly, or cancel and rehearse again.
    - The TOCTOU step re-reads the API and the bastion firewall just before the apply. If the server's id, name, role label, status or private network changed since the plan, or the firewall's live `applied_to` holds a label selector or a server other than the pin, it aborts and nothing is applied.
+   - The heartbeat monitor stays armed through the replace (D1 of #13157). If the new host is not beating about 21 minutes after the destroy, the owner gets one email; it resolves itself once the beats resume. Say so in the go request for this step.
    - A green run means the gated plan applied and the new server reported `fresh_boot_ready` after the run's anchor. The summary prints the new server id, the host key fingerprint and the private IP.
 4. **Delivery read (kernel marker).** About 5 minutes after the run reported READY, run the host-state read of "Kernel marker" below. Done is a `bastion` row reading `fresh` with `kernel_state=observed`, `age_hours=0`, and an `uptime_s` no larger than the seconds since the run reported READY (a larger uptime is the destroyed host's last row, not the new host's). Anything else: read the `kernel_marker_first_post` stage of this boot (read 3 of "Triage of a page") and the row's meaning in "Kernel marker".
 
@@ -275,7 +276,8 @@ The `bastion` row reads, in the order a rollout passes through them:
   `reader-refusal` or `unparseable` (the reader; nothing on the bastion), `table-not-isolated` (the helper's bastion table
   pin equals the shared or the git-data table; a repository fault in the pins, fixed by a PR, nothing on the bastion),
   `error-row` (the read returned error objects instead of rows; a vendor or reader fault, retry, then treat as
-  `unparseable`). None of them changes another host's row.
+  `unparseable`). Any other token (`other`, `reader-exit-1`, `source-under-maintenance`, `unclassified`): read again once,
+  then take it to the owner. None of them changes another host's row.
 - `source_marker=kern,invalid-marker` (on a `stale` row): the NEWEST bastion row fails the grammar while an older one
   passes, so the reading is capped at `stale` and never reads `fresh` from the older row. Treat it like `invalid-marker`
   below: an emitter/reader grammar drift, fixed by a PR.

@@ -23,6 +23,15 @@ that enumerates every artifact of a kind and fails closed on one it cannot class
 | `credential-persist-home-guard.test.sh` | every sandboxed (`ProtectHome=`) unit | the marker unit was UNCLASSIFIED |
 | `lint-shell-trace-credential-refusal.py` | every credentialed `curl` | a rollback command *printed* via `printf` contained `curl … -K -` with variable operands |
 
+Four more went red after the fix round (e784a3eaef), from the same cause:
+
+| Guard | What it enumerates | Why it went red |
+|---|---|---|
+| `.claude/hooks/grep-q-pipe-guard.test.sh` | every `grep -q` fed by a pipe | new `producer \| grep -q` triples in this PR's files |
+| `plugins/soleur/test/fixture-env-adoption.test.sh` | every test that builds a git fixture | a new fixture repo without `git_fixture_env` |
+| `plugins/soleur/test/fixture-relative-assert.test.sh` | fixture-relative asserts, against a baseline | seven new sites, all in this PR's files |
+| `scripts/test-affected-kb-consumers.test.sh` | runbook reads from test files, against a baseline | one new one-hop false positive, three stale rows |
+
 None of them is selected by the changed paths' own test list, so the local targeted runs were green and only the
 full CI matrix found them. One of the four was introduced by the review fix round itself.
 
@@ -47,8 +56,9 @@ drove a failing stage to assert those lines.
 
 A PR that adds a new *kind member* (a host, a unit, a credentialed call, a syslog tag) is graded by every census of
 that kind, and those censuses live in suites the PR's path-selected tests never run. Before the first push, list
-the censuses that enumerate what you added (`git grep -lE 'UNCLASSIFIED|census|walker|enumerat' -- '*test*'`
-filtered by the artifact's kind) and run each. And an operator script's failure path is its most important output:
+the censuses that enumerate what you added and run each. A keyword grep is not that list: it matches hundreds of
+files and still misses `vector-pii-scrub.test.sh` and `fixture-relative-assert.test.sh`. Run the eight suites in the
+two tables above (each is cheap), then push early and read the required `test` check, which runs every census. And an operator script's failure path is its most important output:
 drive at least one failing stage per exit class and assert the failure marker, or the trap can be dead with every
 row green.
 
