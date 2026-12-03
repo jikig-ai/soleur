@@ -1312,7 +1312,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor is born paused, and the host carries the beat only after the next owner-gated replace. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; TARGET state until the source is minted and the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; TARGET state until the source is minted and the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -2050,17 +2050,6 @@
 },
 "id": "1vx5fvizmnn4r",
 "title": "deploy. → http://10.0.1.10:9000 (webhook) and ssh. → ssh://10.0.1.10:22 — ORIGIN-RELATIVE to web-1's private IP since #6594/PR-A (was localhost:, the ADR-114 I2 anti-pattern). Whichever connector replica CF selects now proxies to web-1, the only host that serves these routes — so the edge is deterministic BY CONSTRUCTION (I2 discharged), not merely 'inert while one connector holds'. Matches the registry. edge, already origin-relative (10.0.1.30). /hooks/deploy still fans out to peers over the private net (ADR-068 Option B); deploy-status, inngest-liveness and infra-config do NOT fan out — with the origin-relative pin they no longer need to, since they answer from web-1 regardless of colo. DELIVERY IS NOT ACTIVATION (ADR-161, #7103): the infra-config route WRITES files, and systemd reads a drop-in only when its unit is (re)started — so until #7146 this edge delivered corrected vector/inngest-heartbeat drop-ins, reported ok, and left both units running the revoked credential they had been started with. The handler now restarts the units it configures and reports a per-unit verdict the CI gate adjudicates, graded on effect (ActiveState + an advanced ExecMainStartTimestamp) because try-restart exits 0 on a failed unit and, on Type=simple, means 'forked' rather than 'running'. THE DELIVERY↔ACTIVATION BOUNDARY IS infra-config-install.sh's drop-in shape gate, and it is load-bearing rather than hygienic: systemd merges drop-ins AFTER the unit body and vector.service runs User=deploy, so once anything on this route can root-restart a unit, an unvalidated *.service.d/*.conf becomes arbitrary execution (User=root, a replaced ExecStart=). The gate ships before the DROPIN_TRY_RESTART grant for that reason; the ordering is an invariant, not a preference. #7220 CORRECTS TWO THINGS HERE. (a) 'The handler now restarts the units it configures' was only half-true from #7146 until #7220: the handler's own `systemctl daemon-reload` ran as User=deploy with NO sudoers grant, returned 'Interactive authentication required', and set -e aborted AFTER all 19 files were written but BEFORE any unit was reconciled — so this edge delivered 19/19 files, published a frame of HARDCODED ZEROS naming nothing (files_total=0, restarts:[] — the EXIT trap's constants, not measurements), and activated nothing, for ~3 months. It did NOT report per-unit verdicts: the handler died before the reconciliation loop, so there was never a verdict to report — that absence is PR-A's whole narrative and the reason the CI gate read files_total=0 as 'delivered nothing'. The two drop-in-only units carry drop-ins in FILE_MAP and are absent from RESTART_MAP, so THIS channel never restarted them — but 'neither RESTART_MAP nor the grant set' was wrong: inngest-server IS in the grant set (INNGEST_RESTART/START/STOP/QUIESCE/ENABLE). The honest claim, and it is no softer: the HANDLER's reload never ran, so activation VIA THE CONFIG CHANNEL never happened for either unit. A second, co-located channel exists — ci-deploy.sh's `case inngest)` runs inngest-bootstrap.sh as root, which itself does daemon-reload plus `systemctl restart inngest-server.service` and the heartbeat units — so incidental reconciliation may have covered some units on some deploys, and the config channel had no way to know which. Unknown coverage, not proven staleness. (b) The boundary is now TWO gates, not one: the drop-in shape gate PLUS a *.service CONTENT PIN (exact sha256), because a reload grant lets systemd adopt a rewritten FULL unit and a permitted-directive grammar cannot bound a file whose job is to carry ExecStart=. Generalised invariant: every content gate ships before the grant that makes its file class ADOPTABLE — not merely before the grant that restarts it."
-},
-"1x9k0q8e1vvqt": {
-"technology": "curl (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "1x9k0q8e1vvqt",
-"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 900 s of uptime (refresh every 5 min) on a host born from the #13157 template; a host born earlier refreshes every 15 min and allows 2700 s until that replace; it posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 21 minutes. TARGET state: the monitor is born paused and is armed only after a replace delivers the beat (runbook bastion-host.md, D1-D4)"
 },
 "1x9puneosvswd": {
 "technology": "CLI (doppler run soleur-inngest; the cutover-flip unit bounded --only-secrets, the rest not yet)",
@@ -3320,6 +3309,17 @@
 },
 "id": "8p9oloc4osac",
 "title": "Phase 0.5 assessment"
+},
+"9see6o8off9z": {
+"technology": "curl (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "9see6o8off9z",
+"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 900 s of uptime (refresh every 5 min) on a host born from the #13157 template; a host born earlier refreshes every 15 min and allows 2700 s until that replace; it posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 21 minutes. Armed 2026-12-02 (runbook bastion-host.md, D4): born paused, armed after the replace delivered the beat"
 },
 "ajv7s70947f": {
 "technology": "Slack push",
@@ -8090,10 +8090,10 @@
 "relations": [
 "195jq17ovy2dn",
 "1eiqdhwmybug3",
-"1x9k0q8e1vvqt",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
-"3nyflh3akdjpo"
+"3nyflh3akdjpo",
+"9see6o8off9z"
 ],
 "color": "gray",
 "line": "dashed",
@@ -19110,7 +19110,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor is born paused, and the host carries the beat only after the next owner-gated replace. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; TARGET state until the source is minted and the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; TARGET state until the source is minted and the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "tags": [],
 "notation": "Container",
@@ -26507,8 +26507,8 @@
 },
 "parent": null,
 "relations": [
-"1x9k0q8e1vvqt",
-"3nyflh3akdjpo"
+"3nyflh3akdjpo",
+"9see6o8off9z"
 ],
 "color": "gray",
 "line": "dashed",
