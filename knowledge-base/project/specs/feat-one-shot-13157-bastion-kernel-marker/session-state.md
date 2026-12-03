@@ -29,3 +29,10 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, fun
 - constraint: Do not touch PRs 13154 or 13169; Ref (never Closes) #12867, #9421, #12008.
 - constraint: Keep the PR draft; merge waits on D5 (arming_pending gone, #13113 closed) and monitor paused=false status=up.
 - ci-is-the-gate: shall we rely on CI in stead?
+
+## Ship Phase (2026-12-03)
+
+- Review full 14/14, QA skipped (prose scenarios; lint-guard-contract rc=0), compound learning committed.
+- Merged origin/main at 1e387660ec (#13417: heartbeat armed, D5 done). PR #13376 retitled, body set, labels semver:minor + app:web-platform; closingIssuesReferences = [13157]; net-issue-flow +0 PASS.
+- Stopped at the draft exit: hold-gate-eval rc=3 (4 holds standing, no delegation). Spec-dir archival deferred: bootstrap.sh is still read live by O1/O4.
+- Plan digests at 1e387660ec: mint 41f377ff590d668852104c5edeeaefff4976e567a67b15096a8c1e583b6dff6e, connection 9277cac649793cc72d2ec50cb6999959ba6a1e2a330e04d743c7db1846487242. Re-read before asking; any bootstrap.sh edit changes them.
