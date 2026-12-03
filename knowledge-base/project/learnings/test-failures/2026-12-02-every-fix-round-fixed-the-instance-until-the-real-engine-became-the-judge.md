@@ -109,51 +109,69 @@ the whole population. Keep the stand-in only as a fast pre-filter whose limits a
     - **Prevention:** delegate fix rounds to implementers with a written spec file (done from round 1),
       and continue in a fresh session after merge.
 
-## Ship Segment (captured after merge, 2026-12-02)
+## Ship Segment (captured after merge, 2026-12-03)
 
-No transcript of the ship segment survives. Evidence: the squash commit message of e8f3a49b99, the PR
-timeline and the CI run list. Causes that could not be measured are marked as such.
+No transcript of the ship segment survives. Evidence for items 1–3: the squash commit message of e8f3a49b99, the
+PR timeline and the CI run list. Items 4–5 come from the operator's resume brief, not from those sources. Causes
+that could not be measured are marked as such.
 
 1. **The trio census went red on the ready run, because a routed doc bullet named a CLI command in prose.**
    - The `plan-sharp-edges.md` bullet routed by this learning wrote the Doppler download subcommand in
      inline code. `tests/scripts/test-trio-baseline-census.sh` scans `.md` files outside `knowledge-base/`
-     and `docs/`. That file already has a `sink` row in `trio-baseline.tsv`, and any Doppler read shape in
-     it, prose included, makes the scanner compute `tier-a`. T5c then failed (CI failure at 17:10:55Z,
-     head a74d0b33).
-   - Measured after merge: appending one such prose line to the file turns T5c red, and restoring it turns
-     the suite green again. The full census takes about 50 s locally.
-   - The bullet landed in the compound commit, after the last local battery, so no local gate saw it.
+     and `docs/`. That file already has a `sink` row in `trio-baseline.tsv` and names a trio secret, so a
+     Doppler read shape in it, prose included, makes the scanner compute `tier-a`. T5c then failed (ci.yml run
+     created 17:10:55Z, failed 17:36:51Z, head a74d0b33). The same run also failed on the KB-consumer ratchet
+     (item 2).
+   - Measured after merge: appending one such prose line to the file turns T5c red, and restoring it turns the
+     suite green again. The census took 25 s on a CI runner and 44 s to 275 s locally, depending on host load.
+   - The bullet landed in the compound commit (a45a5a826a). The draft runs skipped `test-scripts`; whether any
+     local gate ran on a head containing it is unmeasured.
    - Recovery: named the command in words.
-   - **Prevention:** the census joins the pre-ready guard list in ship `ready-run-wait.md`, which runs on
-     the head you ready, after the last commit.
+   - **Prevention:** the census joins the pre-ready guard list in ship `ready-run-wait.md`, which runs on the
+     head you ready, after the last commit, with a Bash timeout of at least 300000.
 2. **The KB-consumer baseline needed a row for the gitleaks suite's synthesized `knowledge-base/` fixture
    path, and CI's ratchet diff asked for it.**
-   - The pre-push ratchet lane's `test-affected-kb-consumers` member fires when `.gitignore` or
-     `knowledge-base/` moves. Both moved in this PR, so the member should have run. Why it did not catch the
-     row is unmeasured; item 4 is a plausible cause.
+   - The pre-push ratchet lane's `test-affected-kb-consumers` member fires when `.gitignore` moves, and this PR
+     moved it, so the member should have run. Why it did not catch the row is unmeasured; item 4 is a plausible
+     cause.
+   - Found while checking this: the lane compares each `KB_CONSUMERS_INPUTS` entry to changed paths by whole
+     line (`grep -qxF` in `conditional_reason`), so the `knowledge-base/` entry and every `glob:` entry can never
+     match. Only exact file paths trigger the member. Fixed in a separate PR.
    - Recovery: added the row the CI diff named.
-   - **Prevention:** read the `RATCHET_LANE` receipt at push time. A missing or `ABORT` verdict means the
-     lane did not judge the push.
-3. **Readied at 16:35:57Z, but no ci.yml run followed.**
-   - Recovered with `gh pr ready --undo` and a re-ready at 16:51:01Z/16:51:04Z.
-   - This is the `no-run` row of ship `ready-run-wait.md`. Whether the wait block ran is unmeasured.
-   - **Prevention:** already covered. Run the ready block as one command and act on its `no-run` exit.
-4. **Under host memory pressure, local suite runs were killed and an outside process deleted their
+   - **Prevention:** read the `RATCHET_LANE` receipt at push time. A missing or `ABORT` terminal verdict, or a
+     `member=test-affected-kb-consumers` line with `verdict=SKIP`, means the lane did not judge that ratchet.
+3. **Readied at 16:35:57Z; no ci.yml run appeared within the wait's 300 s budget, but runs on head a74d0b33
+   were created at 16:44:35Z, 16:52:15Z and 17:10:55Z.**
+   - Converted to draft at 16:51:01Z and re-readied at 16:51:04Z, 6.5 minutes after a run already existed.
+     Late event delivery by GitHub is the likely reading; it is unmeasured. Whether the wait block ran is
+     unmeasured.
+   - **Prevention:** the `no-run` row of ship `ready-run-wait.md` now says to list ci.yml runs for the head
+     before undoing. A run created after the ready event means the budget expired, not that no run exists.
+4. **Local suite runs were killed (memory pressure suspected, unmeasured), and an outside process deleted their
    `/var/tmp` temp dir.** This repeats Session Error 6 above, in ship.
-   - On 2026-12-02 the host had about 6 GB available of 31 GB, with about 160 worktrees.
-   - **Prevention:** already covered. Ship's battery guidance treats a reaped run as unresolved. Run heavy
-     suites one at a time after `free -g`.
+   - At capture time the host had a few GB available and about 160 worktrees. Memory at the time of the kills
+     is unmeasured.
+   - **Prevention:** partly covered. Ship `SKILL.md` ("A reaped run is UNRESOLVED — never ship on it") covers a
+     run killed with no rc file. A run that hangs after its temp dir is deleted is not that signature: treat it
+     as unresolved too. "Run heavy suites one at a time after `free -g`" is not in ship; it lives only in Session
+     Error 6 above.
 5. **Another session's `cleanup-merged` removed the merged feature worktree while post-merge work was
    running in it.**
    - The worktree lease layer exists. Why it did not protect this worktree is unmeasured.
-   - **Prevention:** already covered. Ship "Monitor hygiene" runs POST-merge Monitors from a detached
-     `origin/main` worktree or `/var/tmp`.
-6. **Capture session (one-off):**
+   - **Prevention:** covered only if the work was a Monitor: ship "Monitor hygiene" runs POST-merge Monitors
+     from a detached `origin/main` worktree or `/var/tmp`. Which post-merge work was running is unmeasured; any
+     other work in a feature worktree after merge needs an active lease. `/var/tmp` is not immune either: item 4
+     and Session Error 6 record an outside process deleting a temp dir there.
+6. **Capture and review session (one-off):**
    - The session scratchpad dir did not exist, so the first redirect failed. Recovery: `mkdir -p`.
    - `/usr/bin/time` is not installed (rc=127). Recovery: timed with `date +%s`.
    - The session-start reaper was skipped on purpose: the brief said to leave other sessions' worktrees
      alone.
-   - **Prevention:** none needed.
+   - `ci-head-verdict.test.sh` and `ship-phase-7-poll-fixtures.test.sh` hit their timeout (rc=124) under host
+     load, twice. Recorded as not measured; CI runs them.
+   - The first draft of this section stated three things the review refuted: "no ci.yml run followed" (one
+     did, late), "about 50 s" for the census, and "already covered" for items 4 and 5.
+   - **Prevention:** none needed beyond the fixes above; the last one is the class this learning is about.
 
 ## Tags
 category: test-failures
