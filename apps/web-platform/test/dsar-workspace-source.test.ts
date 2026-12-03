@@ -85,18 +85,28 @@ let memberError: unknown = null;
 /** Every read the fake answered or refused, as `<table>.<column>=<value>`. */
 const dbReads: string[] = [];
 /**
- * Strict (test-design P2): a read is answered only for the exact (table, column, value) the resolver is meant to make,
- * keyed on the subject's workspace id. Any other argument set (a wrong column, a wrong id) gets a PostgREST error, so a
- * resolver that filtered membership or leases on the wrong column lands on its fail-closed arm and reddens a row.
+ * Strict (test-design P2): a read is answered only for the exact (table, select list, column, value) the resolver is
+ * meant to make, keyed on the subject's workspace id. Any other argument set (a wrong or shortened select list, a wrong
+ * column, a wrong id) gets a PostgREST error, so a resolver that read membership or leases wrongly lands on its
+ * fail-closed arm and reddens a row. The select list matters: a lease read without `heartbeat_at` would parse as NaN,
+ * and a membership read without `user_id` would count the subject as a co-member.
  */
+const SELECT_LISTS: Record<string, string> = {
+  worktree_write_lease: "worktree_id, host_id, heartbeat_at",
+  workspace_members: "user_id",
+  workspaces: "id",
+};
 const unmodelled = (table: string, column: string) => ({ data: null, error: { message: `fake: unmodelled read ${table}.${column}` } });
 const db: DsarSourceDb = {
   from(table: string) {
     return {
-      select() {
+      select(columns?: string) {
         return {
           eq: async (column: string, value: string) => {
             dbReads.push(`${table}.${column}=${value}`);
+            if (columns !== SELECT_LISTS[table]) {
+              return { data: null, error: { message: `fake: unmodelled select ${table}(${String(columns)})` } };
+            }
             if (value !== SUBJECT) return unmodelled(table, column);
             if (table === "worktree_write_lease" && column === "workspace_id") {
               return { data: leaseError ? null : leaseRows, error: leaseError };
@@ -112,6 +122,13 @@ const db: DsarSourceDb = {
     };
   },
 };
+/** The fake with one table's select list rewritten: a resolver that dropped or renamed a selected column. */
+const withWrongSelect = (target: string, wrongColumns: string): DsarSourceDb => ({
+  from(table: string) {
+    const sel = db.from(table);
+    return { select: (columns: string) => sel.select(table === target ? wrongColumns : columns) };
+  },
+});
 /** The fake with one table's filter column rewritten: a resolver that read that table on the wrong column. */
 const withWrongColumn = (target: string, wrongColumn: string): DsarSourceDb => ({
   from(table: string) {
@@ -295,6 +312,20 @@ describe("resolveDsarWorkspaceSource — which copy is complete", () => {
     expect(dbReads).toEqual([`worktree_write_lease.workspace_id=${SUBJECT}`, `workspace_members.workspace_id=${SUBJECT}`]);
     const r = await db.from("workspace_members").select("user_id").eq("user_id", SUBJECT);
     expect(r.error).toEqual({ message: "fake: unmodelled read workspace_members.user_id" });
+    const s = await db.from("worktree_write_lease").select("worktree_id, host_id").eq("workspace_id", SUBJECT);
+    expect(s.error).toEqual({ message: "fake: unmodelled select worktree_write_lease(worktree_id, host_id)" });
+  });
+
+  it("(test-design P3) a read with the wrong select list is caught: the local copy is not read", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST)];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "local", path: expect.any(String) });
+    // A lease read without heartbeat_at: the lease set is unknown, so the store is read and the co-member count is unknown.
+    expect(
+      await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongSelect("worktree_write_lease", "worktree_id, host_id") })),
+    ).toEqual(store(null));
+    // A membership read without user_id: membership is unknown, so the local copy is not read.
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongSelect("workspace_members", "id") }))).toEqual(store(0));
   });
 
   it("(test-design P2) a membership read on the wrong column is caught: the local copy is not read", async () => {

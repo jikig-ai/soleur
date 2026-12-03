@@ -11,6 +11,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 
 const updates: Record<string, unknown>[] = [];
+/** Another worker's claim token (after another process's orphan reset and a new claim). */
+const OTHER_CLAIM = "2026-12-03T10:00:00.999999Z";
 /** Every UPDATE on dsar_export_jobs with the filters it carried (X6: complete/failed are conditional on running). */
 const jobUpdates: { payload: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
 /** The job row's status as the worker's re-reads see it; null = the row is gone. */
@@ -21,6 +23,14 @@ let jobStartedAt: string | null = "claimed-by-rpc";
 let completeUpdateMatchesNothing = false;
 /** Make the Nth status read of dsar_export_jobs (1-based) answer a PostgREST error. */
 let failStatusReadNumber = 0;
+/** R3-4: the claim-token stamp answers an error (a client abort) while ANOTHER worker's token is on the row. */
+let stampThrowsUnderOtherClaim = false;
+/** R3-8: the `completed` UPDATE commits on the server, then the client sees an error (its 15 s abort fired late). */
+let completeUpdateCommitsThenErrors = false;
+/** R3-8: the `completed` UPDATE answers an error without committing. */
+let completeUpdateErrors = false;
+/** The catch-path `failed` UPDATE answers an error without committing. */
+let failedUpdateErrors = false;
 let statusReads = 0;
 let claimRows: unknown[] = [];
 let claimCalls = 0;
@@ -58,18 +68,38 @@ function makeChain(table?: string) {
     let data: unknown[] = [];
     let error: unknown = null;
     const claimMatches = filters.started_at === undefined || filters.started_at === jobStartedAt;
-    if (table === "dsar_export_jobs" && payload) {
+    // Strict (test-design P3): only the select lists the worker is meant to send are answered. An UPDATE selects `id`
+    // (or nothing: the startup orphan reset), a read selects `status`; anything else is a PostgREST error.
+    const unexpectedSelect =
+      table === "dsar_export_jobs" && (payload ? selected !== null && selected !== "id" : selected !== "status");
+    if (unexpectedSelect) {
+      error = { message: `fake: unmodelled select dsar_export_jobs(${String(selected)})`, code: "42703" };
+    } else if (table === "dsar_export_jobs" && payload) {
       jobCalls.push({ kind: "update", payload, signal });
       jobUpdates.push({ payload, filters: { ...filters } });
-      const forced = payload.status === "completed" && completeUpdateMatchesNothing;
-      // The cascade failed the row between the re-read and this UPDATE.
-      if (forced) jobStatus = "failed";
-      const matches =
-        !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus);
-      if (matches && filters.id !== undefined) {
-        if (payload.status !== undefined) jobStatus = String(payload.status);
-        if (payload.started_at !== undefined) jobStartedAt = payload.started_at as string | null;
-        data = [{ id: filters.id }];
+      const isStamp = payload.status === undefined && payload.started_at !== undefined;
+      if (isStamp && stampThrowsUnderOtherClaim) {
+        jobStartedAt = OTHER_CLAIM;
+        error = { message: "canceling statement due to user request", code: "57014" };
+      } else if (
+        (payload.status === "completed" && completeUpdateErrors) ||
+        (payload.status === "failed" && failedUpdateErrors)
+      ) {
+        error = { message: "upstream timeout", code: "57014" };
+      } else {
+        const forced = payload.status === "completed" && completeUpdateMatchesNothing;
+        // The cascade failed the row between the re-read and this UPDATE.
+        if (forced) jobStatus = "failed";
+        const matches =
+          !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus);
+        if (matches && filters.id !== undefined) {
+          if (payload.status !== undefined) jobStatus = String(payload.status);
+          if (payload.started_at !== undefined) jobStartedAt = payload.started_at as string | null;
+          data = [{ id: filters.id }];
+        }
+        if (payload.status === "completed" && completeUpdateCommitsThenErrors) {
+          error = { message: "The operation was aborted due to timeout", code: "" };
+        }
       }
     } else if (table === "dsar_export_jobs" && selected === "status") {
       jobCalls.push({ kind: "read", payload: null, signal });
@@ -115,6 +145,13 @@ vi.mock("@/server/notifications", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications")>()),
   sendDsarExportReadyEmail: (...a: unknown[]) => sendReady(...(a as [])),
   sendDsarExportFailedEmail: (...a: unknown[]) => sendFailed(...(a as [])),
+}));
+const reportSilentFallback = vi.fn();
+const warnSilentFallback = vi.fn();
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
+  reportSilentFallback: (...a: unknown[]) => reportSilentFallback(...a),
+  warnSilentFallback: (...a: unknown[]) => warnSilentFallback(...a),
 }));
 const withSource = vi.fn();
 vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
@@ -167,14 +204,20 @@ beforeEach(() => {
   jobStartedAt = "claimed-by-rpc";
   completeUpdateMatchesNothing = false;
   failStatusReadNumber = 0;
+  stampThrowsUnderOtherClaim = false;
+  completeUpdateCommitsThenErrors = false;
+  completeUpdateErrors = false;
+  failedUpdateErrors = false;
+  reportSilentFallback.mockReset();
+  warnSilentFallback.mockReset();
   statusReads = 0;
   storageRemoveHangs = false;
   onStorageRemove = () => {};
   jobCalls.length = 0;
   claimRows = [];
   claimCalls = 0;
-  sendReady.mockClear();
-  sendFailed.mockClear();
+  sendReady.mockReset().mockImplementation(async () => true);
+  sendFailed.mockReset().mockImplementation(async () => true);
   withSource.mockReset();
 });
 afterEach(() => {
@@ -257,6 +300,9 @@ describe("buildArchiveToDisk — the workspace source verdict in the manifest an
     expect(manifest.co_member_worktrees_excluded).toBeNull();
     expect(manifest.excluded_files).toContainEqual({ path: "workspace/", included: false, reason: "shared_with_members" });
     expect(renderDsarExportReadme(ws)).toMatch(/shared with other members/i);
+    // user-impact P3: no "may not be included" hedge after a paragraph that says the export holds no workspace files.
+    expect(renderDsarExportReadme(ws)).not.toMatch(/other members of your workspace/i);
+    expect(renderDsarExportReadme({ ...ws, coMemberWorktreesExcluded: 2 })).not.toMatch(/other members of your workspace/i);
   });
 
   it("(X1) the manifest records co_member_worktrees_excluded (a count, 0 by default) and the README says other members' files are left out", async () => {
@@ -421,7 +467,7 @@ describe("runExport — the job row is re-read before upload and before complete
   /** Another process's startup orphan reset, then another worker's claim (the rolling-deploy race). */
   const reclaimedByAnotherWorker = () => {
     jobStatus = "running";
-    jobStartedAt = "2026-12-03T10:00:00.999999Z";
+    jobStartedAt = OTHER_CLAIM;
   };
 
   it("the happy path: the claim is stamped, then upload, then a completed UPDATE bound to that claim, then the ready email", async () => {
@@ -561,6 +607,179 @@ describe("runExport — the job row is re-read before upload and before complete
     expect(storageRemoves).toEqual([[objectPath]]);
     expect(sendFailed).toHaveBeenCalledTimes(1);
     expect(sendReady).not.toHaveBeenCalled();
+  });
+
+  it("(R3-4) the claim stamp throws while another worker's token is on the row: nothing is written, no email, Sentry told", async () => {
+    stampThrowsUnderOtherClaim = true;
+    buildNone();
+    const fetchSpy = okUpload();
+    await runExport(job);
+    expect(withSource).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(statusUpdates()).toEqual([]);
+    expect(jobStatus).toBe("running");
+    expect(jobStartedAt).toBe(OTHER_CLAIM);
+    expect(sendFailed).not.toHaveBeenCalled();
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(storageRemoves).toEqual([]);
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({
+      feature: "dsar-export",
+      op: "dsar-export-claim-stamp",
+      extra: { jobId: job.id },
+    });
+  });
+
+  describe("(R3-8) the completed UPDATE answers an error", () => {
+    it("it committed before the client gave up: the re-read under this claim sees completed, the ready email goes out", async () => {
+      buildNone();
+      okUpload();
+      completeUpdateCommitsThenErrors = true;
+      await runExport(job);
+      expect(jobStatus).toBe("completed");
+      expect(statusUpdates().map((u) => u.payload.status)).toEqual(["completed"]);
+      expect(sendReady).toHaveBeenCalledTimes(1);
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(storageRemoves).toEqual([]);
+      const reads = jobCalls.filter((c) => c.kind === "read");
+      expect(reads).toHaveLength(3); // pre-upload, post-upload, then the re-read after the error
+    });
+
+    it("it did not commit: the job fails under this claim, the failure email goes out and the bundle is removed", async () => {
+      buildNone();
+      okUpload();
+      completeUpdateErrors = true;
+      await runExport(job);
+      expect(jobStatus).toBe("failed");
+      expect(jobUpdates.find((u) => u.payload.status === "failed")?.filters.started_at).toBe(stampedToken());
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(sendFailed).toHaveBeenCalledWith(USER, job.id, "archive_error");
+      expect(storageRemoves).toEqual([[objectPath]]);
+    });
+  });
+
+  describe("(R3-8) which uploaded bundles are kept", () => {
+    it("catch path, re-claimed during the upload: the failed UPDATE matches nothing, so the other claim's object is kept", async () => {
+      buildNone();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        reclaimedByAnotherWorker();
+        return new Response("", { status: 200 });
+      });
+      failStatusReadNumber = 2; // the post-upload re-check throws
+      await runExport(job);
+      expect(jobUpdates.find((u) => u.payload.status === "failed")?.filters.started_at).toBe(stampedToken());
+      expect(jobStatus).toBe("running");
+      expect(jobStartedAt).toBe(OTHER_CLAIM);
+      expect(storageRemoves).toEqual([]);
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+
+    it("the held-elsewhere read errors: the object is kept", async () => {
+      buildNone();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        jobStatus = "failed";
+        return new Response("", { status: 200 });
+      });
+      failStatusReadNumber = 3; // 1 = before upload, 2 = after upload, 3 = the held-elsewhere read
+      await runExport(job);
+      expect(statusReads).toBe(3);
+      expect(storageRemoves).toEqual([]);
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["delivered", "removed"],
+      ["expired", "removed"],
+      ["failed", "removed"],
+      ["pending", "removed"],
+      ["completed", "kept"],
+    ] as const)("the row turned %s (another claim) during the upload: the object is %s", async (st, outcome) => {
+      buildNone();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        jobStatus = st;
+        jobStartedAt = OTHER_CLAIM;
+        return new Response("", { status: 200 });
+      });
+      await runExport(job);
+      expect(storageRemoves).toEqual(outcome === "removed" ? [[objectPath]] : []);
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+
+    it("the failed UPDATE errors while the row is still running under this worker's claim: the object is this worker's, removed", async () => {
+      buildNone();
+      okUpload();
+      failStatusReadNumber = 2; // the post-upload re-check throws
+      failedUpdateErrors = true;
+      await runExport(job);
+      expect(jobStatus).toBe("running");
+      expect(jobStartedAt).toBe(stampedToken());
+      expect(sendFailed).toHaveBeenCalledTimes(1);
+      expect(storageRemoves).toEqual([[objectPath]]);
+    });
+  });
+
+  it("(test-design P3) the fake refuses a job-row read or UPDATE with an unexpected select list", async () => {
+    const { createServiceClient } = await import("@/lib/supabase/service");
+    const svc = createServiceClient() as unknown as {
+      from: (t: string) => { select: (c: string) => { eq: (k: string, v: string) => PromiseLike<{ error: unknown }> } };
+    };
+    const r = await svc.from("dsar_export_jobs").select("status, started_at").eq("id", job.id);
+    expect(r.error).toMatchObject({ message: "fake: unmodelled select dsar_export_jobs(status, started_at)" });
+    expect((await svc.from("dsar_export_jobs").select("status").eq("id", job.id)).error).toBeNull();
+  });
+
+  describe("(R3-8) the ready and failed emails are bounded at 15 s", () => {
+    it("a ready email that never answers: the export still ends, completed, and the timeout is reported", async () => {
+      buildNone();
+      okUpload();
+      sendReady.mockImplementation(() => new Promise<boolean>(() => {}));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = runExport(job);
+        await vi.waitFor(() => expect(sendReady).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(15_000);
+        await run;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(jobStatus).toBe("completed");
+      expect(warnSilentFallback).toHaveBeenCalledTimes(1);
+      expect(warnSilentFallback.mock.calls[0][1]).toMatchObject({
+        op: "dsar-export-email-timeout",
+        extra: { jobId: job.id, kind: "ready" },
+      });
+    });
+
+    it("a failed email that never answers: the export still ends, failed, and the timeout is reported", async () => {
+      withSource.mockImplementation(async () => {
+        throw new WorkspaceSourceUnavailableError("transient", 3);
+      });
+      sendFailed.mockImplementation(() => new Promise<boolean>(() => {}));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = runExport(job);
+        await vi.waitFor(() => expect(sendFailed).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(15_000);
+        await run;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(jobStatus).toBe("failed");
+      expect(warnSilentFallback.mock.calls[0][1]).toMatchObject({ extra: { jobId: job.id, kind: "failed" } });
+    });
+
+    it("an email send that throws never fails a completed job", async () => {
+      buildNone();
+      okUpload();
+      sendReady.mockImplementation(async () => {
+        throw new Error("resend down");
+      });
+      await runExport(job);
+      expect(jobStatus).toBe("completed");
+      expect(statusUpdates().map((u) => u.payload.status)).toEqual(["completed"]);
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
   });
 
   it("(performance P3) every job-row read and UPDATE carries its own 15 s timeout signal, never the job's signal", async () => {
