@@ -13,7 +13,7 @@ Operator constraint: do NOT run `inngest-host-replace` or any `op=resume` withou
 
 ### 2.1 compound route budget fit (plan 1a to 1c)
 
-- [ ] 2.1.1 Write the RED test first: `plugins/soleur/skills/compound/test/route-budget-fit.test.sh`, using an exclusive-end awk slice, the anchor-count checks, three step-3 pins, one reference pin, and `print_results N`.
+- [ ] 2.1.1 Write the RED test first: `plugins/soleur/skills/compound/test/route-budget-fit.test.sh`. It uses an exclusive-end awk slice with whitespace normalized (`tr '\n' ' ' | tr -s ' '`), the anchor-count checks, three step-3 pins, one reference pin, here-string matching (`grep -qF -- "$n" <<<"$s"`), and `print_results N`.
 - [ ] 2.1.2 Create `plugins/soleur/skills/compound/references/route-budget-fit.md` with the plan 1a text.
 - [ ] 2.1.3 Replace compound step 3 with the plan 1b block, verbatim and keeping the trailing blank line. Verify the file is 56944 bytes (at most 56950).
 - [ ] 2.1.4 Register the suite: `python3 scripts/regenerate-shard-manifest.py --incremental --write`, plus the `AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS` array in `scripts/lib/test-affected-paths.sh`.
@@ -21,14 +21,21 @@ Operator constraint: do NOT run `inngest-host-replace` or any `op=resume` withou
 
 ### 2.2 affected-gate contract receipt (plan 2a to 2d)
 
-- [ ] 2.2.1 Write the RED pins first: F4n1/F4n2 in `plugins/soleur/scripts/affected-tests.test.sh` after F4l2, and raise the `print_results` floor.
+- [ ] 2.2.1 Write the RED pins first: F4n1/F4n2 in `plugins/soleur/scripts/affected-tests.test.sh` after F4l2.
+  - Resolve the contract from `$REPO_ROOT`.
+  - Match with a normalized here-string.
+  - F4n2 needs 11 needles, including `no red was printed` and `rc 1 stays stop-and-fix`.
+  - Raise the `print_results` floor to `:-512`.
 - [ ] 2.2.2 Add the rc 1 cell clause (2a) and the `### rc 1 runner-signal under contention` subsection (2b).
 - [ ] 2.2.3 Add the contract path to `AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS`.
 - [ ] 2.2.4 Confirm `battery-owed.sh` and `ship-battery-owed.test.sh` are untouched against the merge base.
 
 ### 2.3 ruling-gate pipe hint (plan 3a, 3b)
 
-- [ ] 2.3.1 Add the 3b assertion block (RED against the old printf) and raise `pr_exp`.
+- [ ] 2.3.1 Add the 3b assertion block, which must be RED against the old printf.
+  - The filter is narrowed to `bad-class - the row must have exactly three cells`.
+  - Add the source-parity assertion.
+  - Raise `pr_exp` to 506, and the value without `timeout` to 503.
 - [ ] 2.3.2 Replace the arity printf with the approved line (3a).
 
 ### 2.4 Learning capture (plan 4)

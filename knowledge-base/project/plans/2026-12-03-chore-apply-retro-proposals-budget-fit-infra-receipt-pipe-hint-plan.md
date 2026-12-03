@@ -27,6 +27,31 @@ Proposal sources are records `compound-route-budget-fit`, `infra-shard-killed-ci
 
 **Operator hard constraint.** The inngest host replace belongs to another session. Do NOT run `inngest-host-replace`, and do NOT run any `op=resume`, without the operator's explicit go. Nothing in this plan needs either.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-03
+
+**Passes:**
+
+- Halt gates 4.6, 4.7, 4.8, 4.11 and 4.12 passed. Gates 4.55, 4.9, 4.10 and 4.13 did not trigger.
+- Verify-the-negative and attribution sweep: the cited rule ids exist, and the commits cited in the learning are from the squash-merged #13353 branch, so they are not on main by design.
+- Consumer census of the contract text.
+- `soleur:engineering:review:test-design-reviewer` reviewed the prescribed pins.
+
+The full all-agents fan-out was not run. This is a three-file prose-and-pin change, and the operator asked for a proportionate plan.
+
+### Key Improvements
+
+1. Pins normalize whitespace and match with here-strings, so a re-wrap cannot split a phrase and none of the checks uses the banned `printf | grep -q` under pipefail.
+2. Guard 2 now pins "no red was printed" and "rc 1 stays stop-and-fix", the two clauses that keep a real failure from being paid with a CI run and keep the path out of repos that lack the workflow.
+3. The 3b filter is narrowed to the arity message, and a source-parity assertion makes a second arity branch go RED. Floors are exact: `pr_exp` 506 (503 without `timeout`) and `:-512`.
+4. The contract path resolves from `$REPO_ROOT`, not from `$SUT`.
+
+### New Considerations Discovered
+
+- `ship-battery-owed.test.sh` T19h keeps a CLOSED census of files naming `gate-or-skip` or `--token-only` under `plugins/soleur/skills`. The new compound reference file and the contract section must not name either token. The 2b text and the 1a text satisfy this.
+- The backtick-file-reference rule (`components.test.ts`) applies to SKILL.md bodies only, so `references/route-budget-fit.md` may name `scripts/lint-skill-body-budget.py` in backticks.
+
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 ## Research Insights
@@ -151,7 +176,7 @@ Lines are reflowed: each removed wrap saves 3 bytes, and the rendering is the sa
   - the slice is non-empty.
 
   A renamed anchor must go RED, not run on to EOF.
-- In the slice, assert that each of `lint-skill-body-budget.py --base`, `exactly one learning file` and `](./references/route-budget-fit.md)` occurs at least once. The link must be checked inside SKILL.md step 3: the components reachability census also counts this test file's own mention, so that census cannot vouch for SKILL.md.
+- Normalize whitespace before matching, so a later re-wrap cannot split a phrase: `slice="$(awk '…' "$F" | tr '\n' ' ' | tr -s ' ')"`. Do the same to the reference file. Match with a here-string (`grep -qF -- "$needle" <<<"$slice"`), never `printf | grep -q`, because this repo bans that under pipefail. In the slice, assert that each of `lint-skill-body-budget.py --base`, `exactly one learning file` and `](./references/route-budget-fit.md)` occurs at least once. The link must be checked inside SKILL.md step 3: the components reachability census also counts this test file's own mention, so that census cannot vouch for SKILL.md.
 - In `references/route-budget-fit.md`, assert one clause: `name the dropped one in the commit body` (the P2 operator-relevant clause; DHH review trimmed the rest).
 - End with `print_results <N>`, where N is the exact assertion count.
 - Register the suite:
@@ -191,12 +216,13 @@ The record phrase keeps the operator-approved verbatim form ("receipt = Infra Va
 
 **2b-check.** Run `bash scripts/markdown-lint.sh plugins/soleur/skills/ship/references/affected-gate-contract.md plugins/soleur/skills/compound/references/route-budget-fit.md`. This is the repo's pinned markdownlint-cli runner; do not use an unpinned `npx` runner. The heading slugs to `#rc-1-runner-signal-under-contention`.
 
-**2c. Pin rows** in `plugins/soleur/scripts/affected-tests.test.sh`, directly after the F4l2 line (CTO F3). Resolve the contract as `$(dirname "$SUT")/../skills/ship/references/affected-gate-contract.md`, matching F4l2's convention. Then:
+**2c. Pin rows** in `plugins/soleur/scripts/affected-tests.test.sh`, directly after the F4l2 line (CTO F3). Resolve the contract as `$REPO_ROOT/plugins/soleur/skills/ship/references/affected-gate-contract.md`. It is a repo document, not part of the gate, so do not derive it from `$SUT`, which `AFFECTED_TESTS_SUT` can relocate. Normalize each extracted section's whitespace (`tr '\n' ' ' | tr -s ' '`), and match with a here-string, `grep -qF -- "$needle" <<<"$sec"`. Never use `printf | grep -q`: the suite header bans it under pipefail. Then:
 
 - **F4n1.** Extract the `## Exit contract` section (awk, up to the next level-2 heading). Inside it, anchor the rc 1 row with `^\| 1 \|`, which avoids the runner table's own `| 1 |` row, and use `grep -F` to check for `#rc-1-runner-signal-under-contention`.
 - **F4n2.** Extract the `### rc 1 runner-signal under contention` section (awk, from that heading up to the next level-2 heading) and assert it is non-empty. Then run one loop over a needle array, printing one pass or fail line per needle:
   - `reason=runner-signal`
   - `137/143`
+  - `no red was printed`
   - `CAPACITY_CONTENDED`
   - `only for suites it actually ran`
   - `stays owed`
@@ -204,8 +230,11 @@ The record phrase keeps the operator-approved verbatim form ("receipt = Infra Va
   - `local infra shard not completed (signal-killed under contention)`
   - `receipt = Infra Validation run <id> on <sha>`
   - `not also red on main stops the pipeline`
+  - `rc 1 stays stop-and-fix`
+
+  The loop runs even when the section is empty, so a missing section reds every needle and the assertion count stays fixed.
 - Add `plugins/soleur/skills/ship/references/affected-gate-contract.md` to `AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS` in `scripts/lib/test-affected-paths.sh`, with a one-line comment, so that a contract edit selects this suite.
-- Raise the `print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-499}"` floor by the number of new assertions.
+- Raise the `print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-499}"` floor to `:-512`, which is +13: 1 for F4n1, plus 1 non-empty check and 11 needles for F4n2. Recount against a live run.
 
 **2d. No edits** to `plugins/soleur/skills/ship/scripts/battery-owed.sh` or `plugins/soleur/test/ship-battery-owed.test.sh`. Rows T18e to T18i stay green unchanged.
 
@@ -222,13 +251,15 @@ The record phrase keeps the operator-approved verbatim form ("receipt = Infra Va
 ```bash
 # arity remedy: every bad-class line separates the prose escape from the command/regex rewrite.
 run "$GATE" "$FIXTURES/arity.md"
-n_bad="$(grep -cE '^\[FAIL\] .*: bad-class - ' "$TMP/last.err" || true)"
-n_hint="$( { grep -E '^\[FAIL\] .*: bad-class - ' "$TMP/last.err" || true; } | grep -cF 'inside a command or regex, rewrite it with no pipe' || true)"
+n_bad="$(grep -cE '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true)"
+n_hint="$( { grep -E '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true; } | grep -cF 'inside a command or regex, rewrite it with no pipe' || true)"
 assert_eq "$n_bad" "$n_hint" "arity: every bad-class line carries the command/regex rewrite clause"
 assert_eq "1" "$(( n_bad >= 1 ? 1 : 0 ))" "arity: the fixture produced at least one bad-class line"
+# source parity: every arity printf in the gate carries the clause (a second branch the fixture never fires).
+assert_eq "$(grep -cF 'bad-class - the row must have exactly three cells' "$GATE" || true)" "$(grep -cF 'inside a command or regex, rewrite it with no pipe' "$GATE" || true)" "arity: every arity printf in the gate carries the rewrite clause"
 ```
 
-Raise `pr_exp=503` to 505 (and its `timeout`-less 500 to 502), and extend its comment with `+ arity remedy clause and floor`. Verify the exact delta against a live run, because the harness counts `assert_eq` calls. The mutation control (`killed_count ctrl "$pristine" bad-class 0 "$FIXTURES/pass-mixed.md"`) must stay green.
+Raise `pr_exp=503` to 506, and the value without `timeout` from 500 to 503. Extend its comment with `+ arity remedy clause, floor and source parity`. Verify the exact delta against a live run, because the harness counts `assert_eq` calls. The mutation control (`killed_count ctrl "$pristine" bad-class 0 "$FIXTURES/pass-mixed.md"`) must stay green.
 
 ### 4. Learning capture
 
@@ -344,6 +375,8 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 | 3 | Remove the link from the Exit contract rc 1 row while the runner table's rc 1 row stays intact | RED (F4n1) |
 | 4 | Delete "not also red on main stops the pipeline" | RED (F4n2) |
 | 5 | Delete the owed-debt payment sentence ("ship does not mark the PR ready") | RED (F4n2) |
+| 6 | Delete "no red was printed", so a real failure could be paid with a CI run | RED (F4n2) |
+| 7 | Delete "rc 1 stays stop-and-fix", so the path would apply in repos without the workflow | RED (F4n2) |
 
 **Harness rows.** Point the contract path at a nonexistent file: the empty-section check must report RED, not skip. A must-PASS row: reorder the section's numbered steps, and the suite stays green.
 
@@ -359,7 +392,7 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 |---|---|---|
 | 1 | Revert the printf to the old `(write a literal pipe as \\|)` remedy **(run)** | RED |
 | 2 | Keep "in prose write a literal pipe as \\|" and drop the "inside a command or regex" clause **(run)** | RED |
-| 3 | Add a second arity printf branch without the clause, a second member after a compliant first | RED (n_bad differs from n_hint) |
+| 3 | Add a second arity printf branch without the clause, a second member after a compliant first that the fixture never fires | RED (source-parity assertion) |
 | 4 | Make the arity fixture produce no bad-class line (the guard's dispatch) | RED (floor at least 1) |
 
 **Harness rows.** The existing mutation control row (`killed_count ctrl ... bad-class 0 pass-mixed.md`) stays green, and the `pr_exp` floor catches a deleted assertion. A must-PASS row: the fixture's FAIL line number changes and the assertion still holds, because it anchors on content, not on a line number.
@@ -425,7 +458,7 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 
 - Given the new step 3, when `route-budget-fit.test.sh` runs, then all clause pins pass (unit).
 - Given step 3 with the budget-lint phrase removed, when the suite runs, then it is RED even though the reference file still names the lint (unit, Guard 1 row 1).
-- Given the contract section without the "stays owed" sentence, when `affected-tests.test.sh` runs, then F4n3 is RED (unit).
+- Given the contract section without the "stays owed" sentence, when `affected-tests.test.sh` runs, then F4n2 is RED (unit).
 - Given `arity.md`, when the gate runs, then every bad-class FAIL line carries the prose-vs-command clause (integration: the real gate on a fixture).
 - Given the old printf restored, when `technical-ruling-gate.test.sh` runs, then the arity assertion is RED and the mutation control stays green (unit).
 - Regression: `ship-battery-owed.test.sh` T18e to T18i stay green with `battery-owed.sh` untouched (integration).
