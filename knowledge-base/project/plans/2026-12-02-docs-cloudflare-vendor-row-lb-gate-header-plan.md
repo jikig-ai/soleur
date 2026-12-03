@@ -407,9 +407,9 @@ skip: the plan records ADR-329 and does not change it).
       and that one hit is the line-2 alias.
 - [x] AC6. `bash apps/web-platform/infra/lb-weight-gate.test.sh` and
       `bash apps/web-platform/infra/lb-weight-gate-with-marker.test.sh` both exit 0.
-- [ ] AC7. The PR body contains `Ref #12931` and none of `Closes #12931`, `Fixes #12931` or `Resolves #12931`.
+- [x] AC7. The PR body contains `Ref #12931` and none of `Closes #12931`, `Fixes #12931` or `Resolves #12931`.
       Its first line is the `## Merge Effect` answer. No commit on the branch has a `[skip-web-platform-apply]` line.
-- [ ] AC8. Phase 4 outcome is in the PR body: either the read-only evidence, or the filed follow-up issue number.
+- [x] AC8. Phase 4 outcome is in the PR body: either the read-only evidence, or the filed follow-up issue number.
 
 ## Test Scenarios
 
