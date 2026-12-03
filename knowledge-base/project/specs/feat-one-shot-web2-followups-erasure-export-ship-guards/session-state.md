@@ -28,7 +28,7 @@
 
 ## Work Phase
 - Initial fan-out (historical): 5 write-only agents (P1-2 hooks/ledgers, P3 erasure, P4 export, P5 serve gate, P6-7 legal/ADR); lead commits. Review fix rounds 1-7 followed (review-fix-*.md).
-- Migrations 195, 196 and 197 are applied on shared dev and frozen (R5-0, R6-12); 198 is the next free number.
+- Migrations 195, 196 and 197 are applied on shared dev; their forward .sql files are frozen (blob ids pinned in their tests, R5-0, R6-12) and their down and verify files stay editable; 198 is the next free number.
 - Session restart interrupted all 5 agents; partial output checkpointed in WIP f8748070d3, agents resumed.
 - P6-7 committed 7c520665c4. Review-gate items for CLO: transcript exposure start <T0> = 2026-03-18 (no prod `docker run` ever bound $HOME), wider than Finding A's 2026-11-05; legal text dated 2026-12-02 — re-date L1/L3/L7 + Last Updated and re-pin SHAs if merge slips.
 - #13366 count read (prod, counts only): dsar_export_jobs = 0 rows ever → #13390 re-offer population is 0.
