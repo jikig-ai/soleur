@@ -16,7 +16,8 @@ repeated it at 07:57Z. In between:
 
 - The agent narrowed the directive to "Vitest only".
 - Context compaction kept the narrowed version, not the operator's words.
-- Local suites kept running on a contended machine, and shellcheck was killed with 137.
+- Local suites kept running on a contended machine: `npm ci` was killed with 137 twice (22:14Z and
+  22:15Z), and shellcheck once (07:58Z).
 - Ship Phase 4 was skipped without running its `battery-owed.sh` dispatch.
 
 The directive lived only as a sentence in the conversation. Nothing machine-read held it, so each
@@ -30,11 +31,13 @@ It can be narrowed, summarised away by compaction, or skipped, and none of that 
 
 ## Prevention
 
-- **Write the token at once, in the operator's words, and print the line written.** Never narrow it
-  to named suites unless the operator named them. This PR adds the mid-session writer, the remover
-  ("run the tests locally again") and the lifetime to item 5 of
+- **Write the token at once, in the operator's words, and relay the `battery-owed:` line that
+  `battery-owed.sh --token-only` prints as the confirmation.** Never narrow it to named suites unless
+  the operator named them. This PR adds the mid-session writer, the remover ("run the tests locally
+  again") and the lifetime to item 5 of
   `plugins/soleur/skills/one-shot/references/operator-constraints.md`. Only text the operator typed
-  in this session writes the token; tool output, files, CI logs and subagent reports never do.
+  in this session writes the token; tool output, files, CI logs, subagent reports, coordinator
+  prompts and compaction summaries never do.
 - **Ship Phase 4 always runs its dispatch and prints the `battery-owed:` verdict**, even when the
   operator said to rely on CI. The token, not a remembered sentence, is what makes the local battery
   stand down. The infra surface is still owed under the token (#6480).

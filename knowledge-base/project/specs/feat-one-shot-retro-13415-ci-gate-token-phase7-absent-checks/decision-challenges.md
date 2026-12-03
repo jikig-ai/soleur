@@ -19,3 +19,15 @@
 | G5: which events count toward the startup_failure condition (DHH) | technical | Ruled by CTO agent, 2026-12-03: only `pull_request` / `pull_request_target` runs (amends F2's "any event"); condition (c) still counts every run. A required context posted by a `workflow_run` or unfiltered `push` at a PR head would reopen this. |
 | G6: token remover on a reverse directive (CTO devex) | technical | Ruled by CTO agent, 2026-12-03: add it - on "run the tests locally again" the agent deletes the line and prints that it did; the printed writer line states the lifetime (this branch, until removed). Plus T21d. |
 | Split the PR into Phase 1 vs Phases 2-5 (DHH P2) | operator (scope) | Not split; same basis as the row above (the brief asks one pipeline for all twelve proposals). Surfaced for the operator in the plan's Split Assessment. |
+
+## Notes
+
+- 2026-12-03, on F5: the premise "#13441 is unmerged" is stale. #13441 merged as 9c4d5188f6 (2026-12-03T14:36:41Z) and is in this branch via merge 0829274761. The F5 ruling is unchanged.
+
+## Review round 1 (2026-12-03)
+
+Soft dissents not adopted:
+
+- D7: a BLOCKED-armed stall with the required set `untrusted-ci` stays uncovered by the probe (G1 cut the every-5th-tick site). Deferred to #13493, with the DIRTY-to-BEHIND path, the failed armed read, ticks after expiry and the `wf=` path hardening.
+- A harness wait-text clause for the new marker (the non-Claude arms' next bullet says to sync a BEHIND PR): deferred to #13493; F3 holds for this PR.
+- Simplicity trims not taken: the redundant fixture rows A2, A3, A3e, A4, A6, A1u2 and T21d are kept as harmless; the `pr=${PR}` binding in the probe line is kept because the security seat relies on it.

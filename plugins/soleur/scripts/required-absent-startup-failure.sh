@@ -3,8 +3,9 @@
 # workflow failed at startup? (#13415 retro, proposals 1 and 8.)
 #
 # The Phase 7 poll (ship) and its merge-pr mirror call this ONCE, at queue-wait expiry, just before they would fall back to the
-# BEHIND auto-sync. A sync cannot re-run a workflow that failed at startup (pull_request_target workflows that never start leave
-# `cla-check` / `cla-evidence` absent forever), so on a hit the poll stops instead of pushing. Parsing lives HERE; the fences only
+# BEHIND auto-sync. A failed-at-startup run cannot itself be re-run, and a blind sync fires new runs that fail the same way while
+# the cause persists (pull_request_target workflows that never start leave `cla-check` / `cla-evidence` absent), so on a hit the
+# poll stops instead of pushing and the recovery is ready-run-wait.md's startup_failure bullet. Parsing lives HERE; the fences only
 # dispatch on the marker line this prints.
 #
 # READ-ONLY. Four GitHub reads, in order, each stdout-only (`2>/dev/null`: `gh pr view` prints a hint on stderr for an open PR) and
@@ -12,19 +13,22 @@
 #   1. gh pr view <PR> --json headRefOid                                  → the head sha
 #   2. commits/<sha>/check-runs (paginated)                               → check-run names, one @json string per name
 #   3. commits/<sha>/status (paginated)                                   → commit-status contexts, one @json string per context
-#   4. actions/runs?head_sha=<sha> (paginated)                            → event, status, conclusion, path per run
+#   4. actions/runs?head_sha=<sha> (paginated)                            → event, status, conclusion, id, path per run
 # The required set is NOT re-read: the fence passes its own REQUIRED_CHECKS (read once at loop entry) as trailing args.
 #
 # state=hit only when ALL THREE hold:
 #   (a) a required context has no check run and no commit status on the head (names compared exactly, as JSON strings, so a
 #       name carrying a newline cannot split into two "present" names);
-#   (b) at least one pull_request / pull_request_target run at that head ended startup_failure (other events do not count);
+#   (b) for at least one workflow path, the LATEST pull_request / pull_request_target run of that path at the head (highest run
+#       id) ended startup_failure (other events do not count; a later run of the same path supersedes an earlier failure);
 #   (c) no run at that head, of any event, is still running (any status other than `completed`).
 # Contexts and workflows are LISTED, not paired: a startup_failure run creates no check runs, so a pairing cannot be proven.
 #
 # Output: exactly ONE line, exit 0 on every path (the marker is the answer, never the exit code):
 #   SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<a, b|-> wf=<p, q|->
-# Every non-hit (none, error) means "carry on as today" — the fence falls toward the sync, never toward a stop.
+# reason= is one of: hit → startup-failure; none → all-present | run-in-flight | no-startup-failure; error → usage |
+# no-required-set | no-jq | pr-view | check-runs | status | runs | parse. ctx= and wf= are plain text (not JSON), each item joined
+# with ", "; `-` when empty. Every non-hit (none, error) means "carry on as today" — the fence falls toward the sync, never a stop.
 #
 # ctx= and wf= are UNTRUSTED PR data: printed, never executed, never passed to eval or a command substitution. ctx comes from the
 # ruleset (the fence's args) and goes through soleur_ctx_sanitize. wf is AUTHOR-CONTROLLED (a pull_request run's workflow file comes
@@ -34,7 +38,7 @@ set -uo pipefail
 
 M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  printf 'usage: required-absent-startup-failure.sh <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N> sha=<sha|unknown> reason=<word> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
+  printf 'usage: required-absent-startup-failure.sh <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
   exit 0
 fi
 
@@ -78,27 +82,36 @@ rc=0; names="$(gh api --paginate "repos/{owner}/{repo}/commits/$sha/check-runs?p
 rc=0; ctxs="$(gh api --paginate "repos/{owner}/{repo}/commits/$sha/status?per_page=100" --jq '.statuses[].context | @json' 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" status - -
 rc=0; runs="$(gh api --paginate "repos/{owner}/{repo}/actions/runs?head_sha=$sha&per_page=100" \
-  --jq '.workflow_runs[] | [.event, .status, (.conclusion // ""), .path] | @tsv' 2>/dev/null)" || rc=$?
+  --jq '.workflow_runs[] | [(.event // "-"), (.status // "-"), (.conclusion // "-"), (.id // 0 | tostring), (.path // "")] | @tsv' 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" runs - -
 
-# (a) absent required contexts, in the fence's order; exact JSON-string comparison against every present name.
+# (a) absent required contexts, in the fence's order; exact JSON-string comparison against every present name. Each arg carries an
+# `x` prefix (stripped in jq) so a context named `-e` is never read as a jq option (`--` after --args needs jq >= 1.7).
 rc=0; absent="$(printf '%s\n%s\n' "$names" "$ctxs" \
-  | jq -rs --args '. as $p | [$ARGS.positional[] | select(. as $r | ($p | any(.[]; . == $r)) | not)] | join(", ")' "$@" 2>/dev/null)" || rc=$?
+  | jq -rs --args '. as $p | [$ARGS.positional[] | .[1:] | select(. as $r | ($p | any(.[]; . == $r)) | not)] | join(", ")' "${@/#/x}" 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" parse - -
 [[ -n "$absent" ]] || say none "$PR" "$sha" all-present - -
 
-# (b) pull_request / pull_request_target startup failures, (c) anything still running.
-inflight=0; wf=""
-while IFS=$'\t' read -r ev st co path; do
-  [[ -z "$ev$st$co$path" ]] && continue
+# (b) pull_request / pull_request_target startup failures of each path's latest run, (c) anything still running. Every field is
+# non-empty (`-` / 0 defaults above), so the tab IFS never collapses a field; @tsv escapes a newline, so a path is one line.
+inflight=0; wf=""; p_path=(); p_id=(); p_co=()
+while IFS=$'\t' read -r ev st co id path; do
+  [[ -z "$ev$st$co$id$path" ]] && continue
   [[ "$st" != completed ]] && inflight=1
-  if [[ "$co" == startup_failure && ( "$ev" == pull_request || "$ev" == pull_request_target ) ]]; then
-    if ! LC_ALL=C grep -qE '^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$' <<<"$path" || [[ "$path" == *$'\n'* ]]; then
-      path='<unprintable>'
-    fi
-    case ", $wf, " in *", $path, "*) ;; *) wf="${wf:+$wf, }$path" ;; esac
-  fi
+  [[ "$ev" == pull_request || "$ev" == pull_request_target ]] || continue
+  [[ "$id" =~ ^(0|[123456789][0123456789]{0,17})$ ]] || id=0   # decimal, no leading zero (octal), fits int64
+  p_path+=("$path"); p_id+=("$id"); p_co+=("$co")
 done <<<"$runs"
+for j in "${!p_path[@]}"; do
+  [[ "${p_co[$j]}" == startup_failure ]] || continue
+  path="${p_path[$j]}"; latest=1
+  for k in "${!p_path[@]}"; do
+    [[ "${p_path[$k]}" == "$path" ]] && (( p_id[k] > p_id[j] )) && { latest=0; break; }
+  done
+  (( latest == 1 )) || continue
+  LC_ALL=C grep -qE '^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$' <<<"$path" || path='<unprintable>'
+  case ", $wf, " in *", $path, "*) ;; *) wf="${wf:+$wf, }$path" ;; esac
+done
 (( inflight == 0 )) || say none "$PR" "$sha" run-in-flight "$absent" -
 [[ -n "$wf" ]] || say none "$PR" "$sha" no-startup-failure "$absent" -
 say hit "$PR" "$sha" startup-failure "$absent" "$wf"

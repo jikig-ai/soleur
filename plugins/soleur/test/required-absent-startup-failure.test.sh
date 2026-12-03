@@ -92,11 +92,12 @@ fx_new() {
 # fx_checks <page> <name>... — a check-runs page; fx_status <page> <context>... — a combined-status page.
 fx_checks() { local p="$1"; shift; jq -n '{total_count: ($ARGS.positional | length), check_runs: [$ARGS.positional[] | {name: ., status: "completed", conclusion: "success"}]}' --args "$@" > "$FX/check-runs.$p.json"; }
 fx_status() { local p="$1"; shift; jq -n '{state: "success", statuses: [$ARGS.positional[] | {context: ., state: "success"}]}' --args "$@" > "$FX/status.$p.json"; }
-# fx_runs <page> "<event>|<status>|<conclusion>|<path>"... — an actions/runs page (an empty conclusion is JSON null, as the API sends
-# for a run that has not completed).
+# fx_runs <page> "<event>|<status>|<conclusion>|<path>[|<id>]"... — an actions/runs page (an empty conclusion is JSON null, as the API
+# sends for a run that has not completed). The run id defaults to page*1000 + position, so listing order is creation order; a row
+# that gives ids lists them newest first, as the API does.
 fx_runs() {
   local p="$1"; shift
-  jq -n '{total_count: ($ARGS.positional | length), workflow_runs: [$ARGS.positional[] | split("|") | {event: .[0], status: .[1], conclusion: (if .[2] == "" then null else .[2] end), path: .[3], head_sha: "x"}]}' --args "$@" > "$FX/runs.$p.json"
+  jq -n --argjson pg "$p" '{total_count: ($ARGS.positional | length), workflow_runs: [$ARGS.positional | to_entries[] | (.key as $k | .value | split("|") | {id: ((.[4] // "") | if . == "" then $pg * 1000 + $k else tonumber end), event: .[0], status: .[1], conclusion: (if .[2] == "" then null else .[2] end), path: .[3], head_sha: "x"})]}' --args "$@" > "$FX/runs.$p.json"
 }
 # The U1 shape: test reported, both CLA workflows ended startup_failure on pull_request_target, ci.yml succeeded.
 fx_u1() {
@@ -134,6 +135,15 @@ echo "=== required-absent-startup-failure.sh ==="
 if [[ ! -f "$PROBE" ]]; then
   fail "probe script missing: $PROBE"
 fi
+
+# run_probe self-test: a deliberately wrong want-line must raise FAIL by exactly 1 (the line assertion is live), then the counters
+# are unwound. Reported via printf+exit on failure, like the fail() control above.
+fx_u1
+_p0=$PASS; _f0=$FAIL
+run_probe "self-test (expected, unwound)" "$M state=none pr=0 sha=wrong reason=wrong ctx=- wf=-" 4 cla-check cla-evidence test >/dev/null
+if [[ "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'FATAL: run_probe did not fail exactly once on a wrong want-line (FAIL %s -> %s)\n' "$_f0" "$FAIL" >&2; exit 1; fi
+PASS=$_p0; FAIL=$_f0
+pass "[run_probe-self-test] a wrong want-line fails exactly one assertion"
 
 # U1 — two required CLA contexts absent, both CLA workflows ended startup_failure on pull_request_target, nothing running.
 fx_u1
@@ -246,6 +256,37 @@ fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_tar
 run_probe "U15-a-repeated-path-is-named-once" \
   "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
 
+# U17 — only the LATEST pull_request / pull_request_target run of a workflow path counts (ordered by run id, never by listing order):
+# a later run of the same path that did not end startup_failure supersedes the earlier startup_failure.
+fx_new; fx_checks 1 test
+fx_runs 1 "pull_request_target|completed|success|$CLA|102" "pull_request_target|completed|startup_failure|$CLA|101"
+run_probe "U17a-a-later-success-supersedes-the-startup-failure" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+fx_new; fx_checks 1 test
+fx_runs 1 "pull_request_target|completed|startup_failure|$CLA|101" "pull_request_target|completed|success|$CLA|102"
+run_probe "U17b-superseded-in-oldest-first-listing-order-too" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+fx_new; fx_checks 1 test
+fx_runs 1 "pull_request_target|completed|startup_failure|$CLA|102" "pull_request_target|completed|success|$CLA|101" \
+  "pull_request_target|completed|startup_failure|$CLAE|103"
+run_probe "U17c-a-later-startup-failure-after-a-success-counts" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA, $CLAE" 4 cla-check test
+
+# U18 — a required context whose name starts with `-` is a context, never a jq option (a `-e` would otherwise vanish into jq's argv).
+fx_u1
+run_probe "U18-a-dash-led-context-is-named" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=-e, --arg wf=$CLA, $CLAE" 4 -e --arg test
+
+# U19 — the status read is paginated too: the required context reported only on status page 2 is present.
+fx_u1; fx_status 2 cla-check
+run_probe "U19-status-page-two-is-read" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+
+# U20 — zero runs at the head and an absent context: none (nothing failed at startup).
+fx_new; fx_checks 1 test
+run_probe "U20-no-runs-at-all-is-none" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+
 # U16 — ctx is capped at 200 bytes, cut on a character boundary (multi-byte names).
 fx_u1
 args=(); for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do args+=("ctx-éééé-$n"); done
@@ -262,8 +303,8 @@ fi
 # --help names the marker, exits 0 and reads nothing.
 fx_u1
 env -u GH_TOKEN -u GH_HOST -u GITHUB_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" bash "$PROBE" --help >"$FX/out" 2>"$FX/err"; rc=$?
-if [[ "$rc" -eq 0 ]] && grep -qF "$M state=<hit|none|error>" "$FX/out" && [[ ! -e "$FX/calls" ]]; then
-  pass "[help] --help names the marker, exits 0, no gh call"
+if [[ "$rc" -eq 0 ]] && grep -qF "$M state=<hit|none|error> pr=<N|-> " "$FX/out" && [[ ! -e "$FX/calls" ]]; then
+  pass "[help] --help names the marker (pr=<N|-> as the header), exits 0, no gh call"
 else
   fail "[help] rc=$rc out=$(head -c 200 "$FX/out" | tr '\n' '|') calls=$(cat "$FX/calls" 2>/dev/null | head -1)"
 fi
@@ -283,7 +324,7 @@ echo
 echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
 # Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
 # through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
-MIN_VERDICTS=171
+MIN_VERDICTS=208
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

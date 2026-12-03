@@ -1733,7 +1733,8 @@ FAIL=$(( FAIL - 2 ))
 # skipped on a remembered sentence. Item 5 now tells the agent to write the line itself. These rows take that line FROM
 # THE DOC (content anchor, exactly one match), put real words in place of its placeholder, append it after a
 # one-shot-template body (uncommitted, as a mid-session write is) and run the real gate. T18p covers the fenced example;
-# this is the inline line, a different input. T21c is the renamed-heading control, T21d the remover.
+# this is the inline line, a different input. T21c is the renamed-heading control, T21d the remover, T21e the insert into
+# an existing section, T21f the remover on a doubled line.
 # =============================================================================
 OC_ITEM5="$(grep -E '^5\. ' "$REF18" 2>/dev/null || true)"
 assert_eq "1" "$(grep -cE '^5\. ' "$REF18" 2>/dev/null || true)" "T21 the writer reference has exactly one item 5"
@@ -1756,7 +1757,15 @@ T21_HEAD="$(grep -oE -- '`## [^`]+`' <<<"$OC_ITEM5" | head -n 1 | tr -d '`' || t
 assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'one blank line')" "T21 item 5's writer puts one blank line after a heading it creates"
 assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never a second section')" "T21 item 5's writer keeps one section (never a second section)"
 assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never tool output')" "T21 item 5 excludes tool output and other non-operator text from the writer's input"
-assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'deletes the `- ci-is-the-gate:` line')" "T21 item 5 states the remover (reverse directive deletes the token line)"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'deletes every `- ci-is-the-gate:` line')" "T21 item 5 states the remover deletes EVERY token line (the reader takes the first, so deleting one of two leaves the token live)"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'replacing any existing `- ci-is-the-gate:` line')" "T21 item 5's writer replaces an existing token line instead of adding a second"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'directly after the last bullet')" "T21 item 5's writer inserts into an existing section directly after its last bullet"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'battery-owed.sh" --token-only')" "T21 item 5 confirms the write by running the reader itself (--token-only)"
+assert_lacks "$OC_ITEM5" "battery-owed: OWED" "T21 item 5 never has the agent print a line in the script's own verdict format"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'A subagent never writes or removes the token')" "T21 item 5 bars subagents from writing or removing the token"
+# CONTROL: t21_count counts occurrences, so the exactly-once rows above can fail in both directions.
+assert_eq "0" "$(t21_count "abc" -F 'zzz')" "T21 control: t21_count returns 0 for an absent needle"
+assert_eq "2" "$(t21_count "x ab y ab" -F 'ab')" "T21 control: t21_count returns 2 for a doubled needle"
 assert_eq "1" "$(awk '/^```/{n++; next} n>=2' "$REF18" 2>/dev/null | grep -cF 'No printed line means it did not take effect.' || true)" "T21 the operator phrasing line sits after the example fence"
 
 T21_TEMPLATE='# Session State\n\n## Plan Phase\n- Plan file: knowledge-base/project/plans/fixture-plan.md\n- Status: complete\n- run_health_dir: /var/tmp/fixture-run\n\n### Errors\nNone\n\n### Decisions\n- none\n\n### Components Invoked\n- soleur:plan\n'
@@ -1803,7 +1812,49 @@ assert_eq "0" "$(grep -cxF -- "$T21_LINE" "$W21d/$T21_SS" 2>/dev/null || true)" 
 assert_eq "$OWED" "$(run_gate_args "$W21d" "$S21d" "$TOKFLAG")" "T21d after the remover deletes the token line -> OWED (the local battery is owed again)"
 reason_args "$W21d" "$S21d" "no operator ci-is-the-gate token" "T21d the reason is the missing token" "$TOKFLAG"
 
+# --- T21e: an existing section (one-shot wrote it) ending in a `- constraint:` bullet, another heading after it ---------
+# Item 5 inserts the token directly after the section's last bullet. The control appends it at end of file instead,
+# which lands it under the later heading: no token, so the insertion point is what the row measures.
+T21E_BODY="${T21_TEMPLATE}\n${T21_HEAD}\n\n- constraint: Ship the fix.\n\n## Work Phase\n- Status: started\n"
+t21_insert_after_last_bullet() { # <work> <heading> <line>
+  in_fixture "$1" bash -c 'awk -v h="$2" -v t="$3" '"'"'{ a[NR] = $0 }
+    END { for (i = 1; i <= NR; i++) if (a[i] == h) { hi = i; break }
+          j = hi + 1; while (j <= NR && a[j] ~ /^[[:space:]]*$/) j++
+          last = 0; while (hi && j <= NR && a[j] ~ /^- /) { last = j; j++ }
+          for (i = 1; i <= NR; i++) { print a[i]; if (i == last) print t } }'"'"' "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$T21_SS" "$2" "$3" || true
+  return 0
+}
+new_fixture_root R21e; W21e="$(build_fixture "$R21e")"; S21e="$R21e/stub"
+ss18_write "$W21e" "$T21E_BODY" commit
+t21_insert_after_last_bullet "$W21e" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21e" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "1" "$(grep -cxF -- "$T21_LINE" "$W21e/$T21_SS" 2>/dev/null || true)" "T21e (precondition) the token line was inserted once"
+assert_eq "- constraint: Ship the fix." "$(grep -B1 -xF -- "$T21_LINE" "$W21e/$T21_SS" 2>/dev/null | head -n 1 || true)" "T21e (precondition) the token sits directly after the constraint bullet, no blank line between"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21e" "$S21e" "$TOKFLAG")" "T21e --token-only + the token inserted after an existing section's last bullet -> SKIPPABLE"
+new_fixture_root R21e2; W21e2="$(build_fixture "$R21e2")"; S21e2="$R21e2/stub"
+ss18_write "$W21e2" "$T21E_BODY" commit
+in_fixture "$W21e2" bash -c 'printf "%s\n" "$2" >> "$1"' _ "$T21_SS" "$T21_LINE" || true
+make_stub "$S21e2" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21e2" "$S21e2" "$TOKFLAG")" "T21e control: the same line appended at end of file lands under the later heading -> OWED"
+reason_args "$W21e2" "$S21e2" "no operator ci-is-the-gate token" "T21e control: the reason is the missing token" "$TOKFLAG"
+
+# --- T21f: two token lines; the remover deletes EVERY one --------------------------------------------------------------
+# The reader takes the first token line, so deleting only one of two leaves the token live (the control).
+T21F_BODY="${T21_TEMPLATE}\n${T21_HEAD}\n\n- constraint: Ship the fix.\n${T21_LINE}\n${T21_LINE}\n"
+new_fixture_root R21f; W21f="$(build_fixture "$R21f")"; S21f="$R21f/stub"
+ss18_write "$W21f" "$T21F_BODY"
+make_stub "$S21f" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "2" "$(t21_count "$(cat "$W21f/$T21_SS" 2>/dev/null || true)" -F "$T21_LINE")" "T21f (precondition) the file holds the token line twice"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f (precondition) the doubled token reads -> SKIPPABLE"
+in_fixture "$W21f" bash -c 'awk -v t="$2" '"'"'!d && $0 == t { d = 1; next } { print }'"'"' "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$T21_SS" "$T21_LINE" || true
+assert_eq "1" "$(grep -cxF -- "$T21_LINE" "$W21f/$T21_SS" 2>/dev/null || true)" "T21f control (precondition) deleting one line leaves one"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f control: deleting ONE of two token lines leaves the token live -> SKIPPABLE"
+in_fixture "$W21f" bash -c 'grep -v "^- ci-is-the-gate:" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' _ "$T21_SS" || true
+assert_eq "0" "$(grep -c '^- ci-is-the-gate:' "$W21f/$T21_SS" 2>/dev/null || true)" "T21f (precondition) every token line is gone"
+assert_eq "$OWED" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f after the remover deletes every token line -> OWED"
+reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason is the missing token" "$TOKFLAG"
+
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 454
+print_results 473

@@ -12,13 +12,16 @@ issues: ["#13415", "#13445"]
 ## Problem
 
 PR #13415 was armed for auto-merge at 08:58Z on 2026-12-03 and merged at 12:14Z. The required
-`cla-check` and `cla-evidence` contexts never reported on its head, because every
-`pull_request_target` workflow in the repository had failed at startup since about 07:54Z (#13445).
+`cla-check` and `cla-evidence` contexts never reported on its head, because their workflows
+(`cla.yml`, `cla-evidence.yml`, both `pull_request_target`) had ended `startup_failure` on every PR
+since 2026-12-03T07:54:05Z (#13445). `dev-ledger-reconcile.yml` (also `pull_request_target`) had
+done the same since 2026-12-02T23:14:35Z.
 
 The Phase 7 poll saw an armed PR with nothing pending and no queue entry. Its queue wait expired and
-pushed a sync in the middle of the outage. A sync cannot re-run a startup failure, so it only cost a
-CI cycle. The agent then read the logs of checks that are not required. The missing CLA contexts were
-found at 10:27Z, and the close/reopen at 10:31Z re-ran all CI on the head.
+pushed a sync in the middle of the outage. A sync re-fires the workflows but cannot fix a startup
+failure whose cause persists (#13415's 09:14:57Z sync re-ran the CLA pair, which failed again at
+09:15:22Z), so it only cost a CI cycle. The agent then read the logs of checks that are not
+required. The missing CLA contexts were found at 10:27Z, and the close/reopen at 10:31Z re-ran all CI on the head.
 
 ## Key insight
 

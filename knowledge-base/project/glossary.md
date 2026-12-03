@@ -159,4 +159,5 @@ access.
 The one machine-read operator constraint that stands down the local test battery. Defined in
 `plugins/soleur/skills/one-shot/references/operator-constraints.md` item 3 (writers: items 1 and 5);
 read by `plugins/soleur/skills/ship/scripts/battery-owed.sh` (OPERATOR INTENT header).
-_Avoid_: treating a typed "rely on CI" sentence as in force before its token line is printed.
+_Avoid_: treating a typed "rely on CI" sentence as in force before `battery-owed.sh --token-only`
+reads the written line as SKIPPABLE.

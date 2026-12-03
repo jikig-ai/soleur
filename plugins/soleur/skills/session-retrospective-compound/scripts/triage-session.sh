@@ -13,14 +13,17 @@
 # Callers: hooks/stop-hook.sh (Claude Code JSONL transcript) and
 # session-retrospective-compound/SKILL.md step 2 (any harness's transcript).
 # Transcript arm: on Claude Code JSONL, operator_correction is matched only in
-# operator-authored records (non-meta type=user text, attachment.type=queued_command
-# prompts, queue-operation enqueue content; task-notification and cross-session-message
-# content and tagged harness blocks excluded) and abandoned_approach only in the agent's
-# own Bash tool_use commands (git reset --hard) and assistant text (ABANDONED_APPROACH:).
-# Injected skill bodies (isMeta), tool results and attachments never count. Lines that do
-# not parse (the tail read cuts the first one) are skipped. A non-Claude transcript falls
-# back to the whole-text match and prints TRANSCRIPT_FORMAT: unrecognized. tool_failure
-# always matches the whole text.
+# operator-authored records: type=user text (not isMeta skill bodies, not isCompactSummary
+# or isVisibleInTranscriptOnly summaries), attachment.type=queued_command prompts, and
+# queue-operation enqueue content. A record whose origin.kind (record or attachment level)
+# is set and is not "human" never counts; <task-notification>, <cross-session-message> and
+# <agent-message> content never counts (the fallback when origin is absent); tagged harness
+# blocks are stripped. abandoned_approach counts only the agent's own Bash/Monitor tool_use
+# commands (git reset --hard) and assistant text (ABANDONED_APPROACH:). tool_failure counts
+# decoded tool_result content. Injected skill bodies (isMeta) and other attachments never
+# count. Lines that do not parse (the tail read cuts the first one) are skipped. A
+# non-Claude transcript falls back to the whole-text match for every signal and prints
+# TRANSCRIPT_FORMAT: unrecognized.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -204,16 +207,41 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         ]
         # No trailing \b after the colon: it would need a word character next and never match.
         abandoned_marker = r"(?i)\bABANDONED_APPROACH:"
-        reset_pattern = r"\bgit\b(?:\s+-C\s+\S+)*\s+reset\b[^\n;&|]*\s--hard\b"
+        # Bounded gaps: an unbounded one is quadratic on many openers in one line.
+        reset_pattern = r"\bgit\b(?:\s+-C\s+\S+)*\s+reset\b[^\n;&|]{0,200}\s--hard\b"
+        # A record is Claude Code JSONL when its type is one of these or it carries a
+        # sessionId key (newer harness-only record types all do).
         claude_types = {
             "user", "assistant", "system", "attachment", "queue-operation",
             "summary", "file-history-snapshot", "progress",
+            "api-request-blob", "last-prompt", "pr-link", "mode",
         }
-        excluded_prefixes = ("<task-notification", "<cross-session-message")
+        excluded_prefixes = ("<task-notification", "<cross-session-message", "<agent-message")
         harness_block = re.compile(
             r"(?is)<(system-reminder|bash-stdout|bash-stderr|local-command-stdout|"
-            r"task-notification|cross-session-message)\b[^>]*>.*?(?:</\1\s*>|\Z)"
+            r"local-command-stderr|task-notification|cross-session-message)\b[^>\n]{0,256}>"
+            r".*?(?:</\1\s*>|\Z)"
         )
+        command_tools = ("Bash", "Monitor")
+
+        def non_human_origin(*objs):
+            # origin.kind is the harness's author tag (human, peer, coordinator,
+            # task-notification). Only a set kind other than "human" excludes.
+            for o in objs:
+                org = o.get("origin") if isinstance(o, dict) else None
+                if isinstance(org, dict) and "kind" in org and org.get("kind") != "human":
+                    return True
+            return False
+
+        def block_text(c):
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                return "\n".join(
+                    b["text"] for b in c
+                    if isinstance(b, dict) and isinstance(b.get("text"), str)
+                )
+            return ""
 
         def operator_text(raw):
             if not isinstance(raw, str):
@@ -225,8 +253,10 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         operator_texts = []
         assistant_texts = []
         bash_commands = []
+        tool_results = []
         claude_records = 0
-        for line in tr_text.splitlines():
+        # split("\n"), not splitlines(): U+2028/U+0085 may sit inside a JSON string.
+        for line in tr_text.split("\n"):
             line = line.strip()
             if not line.startswith("{"):
                 continue
@@ -237,17 +267,27 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             if not isinstance(rec, dict):
                 continue
             rtype = rec.get("type")
-            if rtype not in claude_types:
+            if not isinstance(rtype, str):
+                rtype = ""
+            if rtype not in claude_types and "sessionId" not in rec:
                 continue
             claude_records += 1
             if rtype == "user":
-                if rec.get("isMeta") is True:
-                    continue
                 msg = rec.get("message")
                 content = msg.get("content") if isinstance(msg, dict) else None
                 if isinstance(content, str):
                     content = [{"type": "text", "text": content}]
                 if not isinstance(content, list):
+                    continue
+                for blk in content:
+                    if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                        tool_results.append(block_text(blk.get("content")))
+                if (
+                    rec.get("isMeta") is True
+                    or rec.get("isCompactSummary") is True
+                    or rec.get("isVisibleInTranscriptOnly") is True
+                    or non_human_origin(rec)
+                ):
                     continue
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "text":
@@ -261,12 +301,13 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                     and att.get("type") == "queued_command"
                     and rec.get("isMeta") is not True
                     and att.get("isMeta") is not True
+                    and not non_human_origin(rec, att)
                 ):
                     t = operator_text(att.get("prompt"))
                     if t:
                         operator_texts.append(t)
             elif rtype == "queue-operation":
-                if rec.get("operation") == "enqueue":
+                if rec.get("operation") == "enqueue" and not non_human_origin(rec):
                     t = operator_text(rec.get("content"))
                     if t:
                         operator_texts.append(t)
@@ -282,7 +323,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                         continue
                     if blk.get("type") == "text" and isinstance(blk.get("text"), str):
                         assistant_texts.append(blk["text"])
-                    elif blk.get("type") == "tool_use" and blk.get("name") == "Bash":
+                    elif blk.get("type") == "tool_use" and blk.get("name") in command_tools:
                         inp = blk.get("input")
                         cmd = inp.get("command") if isinstance(inp, dict) else None
                         if isinstance(cmd, str):
@@ -295,6 +336,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             operator_texts = [tr_text]
             assistant_texts = [tr_text]
             bash_commands = [tr_text]
+            tool_results = [tr_text]
 
         corr_hits = sum(len(re.findall(p, t)) for t in operator_texts for p in corr_patterns)
         if corr_hits >= 1:
@@ -308,7 +350,9 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             r"\bSOLEUR_FLOOR_HALT\b",
             r"(?m)^[ \t]*\[FAIL\][ \t]+",
         ]
-        tf_hits = sum(len(re.findall(p, tr_text)) for p in tf_patterns)
+        # Line-anchored patterns cannot match a JSONL physical line, so a Claude
+        # transcript is matched over its decoded tool_result content.
+        tf_hits = sum(len(re.findall(p, t)) for t in tool_results for p in tf_patterns)
         if tf_hits >= tf_thresh:
             signals.append("tool_failure")
             details.append(f"tool_failures={tf_hits}>={tf_thresh}")

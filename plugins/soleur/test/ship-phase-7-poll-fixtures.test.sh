@@ -62,7 +62,8 @@
 #   A1..A11 (#13415 retro) absent required context + startup_failure: at queue-wait expiry only, a probe `hit` prints
 #       [ship.phase7.required_absent_startup_failure] and exits with no sync (A1/A9 real probe, A1u/A1u2 untrusted-ci with and
 #       without the verdict script, A10 the accepted false stop, A11 multi-word + ci.yml); none / error / in flight / no script /
-#       another PR's line keep today's expiry and sync (A2-A5, A3e, A8); A6 no probe off the expiry path. Pinned by WANTA.
+#       another PR's line keep today's expiry and sync (A2-A5, A3e, A8; each prints the probe's state/reason or no-answer); A5f an
+#       identity-failed root never probes; A6 no probe off the expiry path. Pinned by WANTA.
 #
 # Every run_scenario row also asserts: no git call fell through to the mock catch-all, and no
 # temp file (the per-poll snapshot) outlived the block. CLAUDE_PLUGIN_ROOT is a
@@ -286,8 +287,12 @@ else
                'read budget spent' 'reason=untrusted-ci' 'rs_state=""; rs_reason=""; rs_own=0' '[[ -z "$rs_state" && "$rs_own" -eq 0 ]]' \
                'if (( rs_reads < RS_MAX )); then echo "$rs_t' 'rs_hold=$((rs_hold+1)); else rs_hold=0' \
                '[ship.phase7.required_absent_startup_failure]' 'AF_SH="$SYNC_ROOT/scripts/required-absent-startup-failure.sh"' \
-               'af_probe && break' '[[ "$AF_OK" -eq 1 ]] || return 1' '"${REQUIRED_CHECKS[@]}" 2>/dev/null)" || af_out=""' \
-               '"^SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=hit pr=${PR} "'; do
+               'af_probe && break' '[[ "$AF_OK" -eq 1 ]] || { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.startup_failure_probe]' \
+               'the queue-wait expiry runs as usual"; return 1; }' '"${REQUIRED_CHECKS[@]}" 2>/dev/null)" || af_out=""' \
+               '"^SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=hit pr=${PR} "' '[ship.phase7.startup_failure_probe]' \
+               '(up to ~65s; this poll is alive, do not stop or re-arm it)"' 'reason=[a-z-]+" <<<"$af_out")" || af_st=""' \
+               '${af_st:-no-answer (timeout or no marker line)}' 'no-answer (no usable probe in this plugin root)' \
+               '(its step 1 is a sanctioned re-fire)'; do
     for qf in "$BLOCK_FILE" "$MIRROR_FILE"; do
       if ! grep -qF -- "$token" "$qf"; then
         fail "queue-mode token missing from $([[ "$qf" == "$BLOCK_FILE" ]] && echo ship || echo merge-pr): $token"
@@ -2819,6 +2824,12 @@ a_both() { RANA+=("$1"); run_scenario_both "$@"; }
 A_MARK='\[ship\.phase7\.required_absent_startup_failure\]'
 A_HIT="\[6/90\] $A_MARK PR 4387: ctx=cla-check wf=\.github/workflows/cla\.yml — required context\(s\) absent on the head"
 A_NOSYNC="queue_wait_expired|BEHIND detected|auto-sync|Merge made by|MOCK: git merge|\[7/90\]|Merge poll timed out|$Q_FORBID"
+# The probe's own lines (#13467 review): a liveness line before every call, and on every non-hit one line carrying the probe's
+# state/reason, or no-answer when nothing usable answered (timeout, no marker for this PR, or AF_OK=0).
+A_INFO='\[6/90\] \[ship\.phase7\.startup_failure_probe\] PR 4387: '
+A_LIVE="${A_INFO}reading whether an absent required context failed at startup, before the fallback sync \(up to ~65s; this poll is alive, do not stop or re-arm it\)"
+A_NOTSTOP=' — no startup_failure stop; the queue-wait expiry runs as usual$'
+A_REFIRE="Exiting poll: the poll's blind sync is skipped; follow the startup_failure bullet \(its step 1 is a sanctioned re-fire\)\. Recovery: "
 
 # A1 — the #13415 shape behind the REAL probe: queue rule, armed, BEHIND, required {test, cla-check}, `test` green, cla-check absent,
 # cla.yml ended startup_failure on pull_request_target, nothing running. Tick 6 (the expiry tick) prints the marker, the poll exits,
@@ -2827,6 +2838,8 @@ af_root "$RROOT" real
 q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=startup
 SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 X_FILE=af-calls X_FILE_RE='^4387 test cla-check$' a_both "A1-cla-absent-startup-failure-stops-the-expiry-sync" "$QF" \
   "$A_HIT
+$A_LIVE
+$A_REFIRE
 Recovery: .*/skills/ship/references/ready-run-wait\.md \(the startup_failure bullet\)
 \[scenario exit rc=0\]" \
   "$A_NOSYNC"
@@ -2856,10 +2869,16 @@ rm -f "$QF"
 # page) or none (a run still in flight): today's expiry and sync on tick 6, no marker.
 af_root "$RROOT" real
 for v in none error startup_inprogress; do
-  case "$v" in none) an="A2-no-startup-failure-syncs-as-today" ;; error) an="A3-a-failed-probe-read-syncs-as-today" ;; *) an="A4-a-run-in-flight-syncs-as-today" ;; esac
+  case "$v" in
+    none)  an="A2-no-startup-failure-syncs-as-today"; ar="state=none pr=4387 sha=[0-9a-f]+ reason=no-startup-failure" ;;
+    error) an="A3-a-failed-probe-read-syncs-as-today"; ar="state=error pr=4387 sha=[0-9a-f]+ reason=runs" ;;
+    *)     an="A4-a-run-in-flight-syncs-as-today"; ar="state=none pr=4387 sha=[0-9a-f]+ reason=run-in-flight" ;;
+  esac
   q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_RUNS=$v
   SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' X_AF_CALLS=1 a_both "$an" "$QF" \
     "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+$A_LIVE
+$A_INFO$ar$A_NOTSTOP
 \[6/90\] $Q_SYNCED" \
     "$A_MARK|$Q_FORBID"
   if [[ "$v" == error ]]; then
@@ -2876,8 +2895,20 @@ af_root "$RROOT" gone
 q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit
 SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' a_both "A5-no-probe-script-syncs-as-today" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+${A_INFO}no-answer \(no usable probe in this plugin root\)$A_NOTSTOP
 \[6/90\] $Q_SYNCED" \
-  "$A_MARK|required-absent-startup-failure\.sh|No such file|$Q_FORBID"
+  "$A_MARK|required-absent-startup-failure\.sh|No such file|this poll is alive|$Q_FORBID"
+rm -f "$QF"
+# A5f — a root whose plugin.json does not name soleur, carrying a probe that would answer hit: never called, never a stop; today's
+# named behind_no_sync stop on the first BEHIND tick. Pinned end to end only: the same identity check disables the sync snapshot,
+# so QUEUE_RULE stays 0 and the expiry is unreachable on such a root (AF_OK's own identity clause is shadowed by that gate; a
+# mutant removing only that clause is not observable from any row).
+af_root "$RFOREIGN" stub
+q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit
+SCEN_ROOT="$RFOREIGN" a_both "A5f-an-identity-failed-root-never-probes" "$QF" \
+  "\[ship\.phase7\.precondition\].*does not name soleur
+\[1/90\] \[ship\.phase7\.behind_no_sync\] PR 4387 is BEHIND" \
+  "$A_MARK|startup_failure_probe|queue_wait|$Q_FORBID"
 rm -f "$QF"
 
 # A6 — one dispatch site (CTO G1): OPEN BLOCKED, armed and not queued for 12 ticks, then MERGED, with a probe that would answer hit:
@@ -2894,6 +2925,7 @@ rm -f "$QF"
 q_mocks MOCK_RULES=queue_cla MOCK_ARMED=true MOCK_CHECKS=green MOCK_AF_STATE=hit MOCK_AF_PR=43877
 SCEN_ROOT="$RROOT" ONCE='queue_wait_expired\]' X_AF_CALLS=1 a_both "A8-a-hit-for-a-prefix-extended-pr-does-not-stop" "$QF" \
   "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+${A_INFO}no-answer \(timeout or no marker line\)$A_NOTSTOP
 \[6/90\] $Q_SYNCED" \
   "$A_MARK|$Q_FORBID"
 rm -f "$QF"
@@ -2917,7 +2949,7 @@ SCEN_ROOT="$RROOT" ONCE="$A_MARK" X_AF_CALLS=1 X_FILE=af-calls X_FILE_RE='^4387 
   "$A_NOSYNC"
 rm -f "$QF"
 af_root "$RROOT" stub
-WANTA="A1-cla-absent-startup-failure-stops-the-expiry-sync A9-the-stop-under-errexit A1u-untrusted-ci-without-the-verdict-script-still-stops A1u2-untrusted-ci-with-the-verdict-script-still-stops A2-no-startup-failure-syncs-as-today A3-a-failed-probe-read-syncs-as-today A3e-a-failed-probe-read-under-errexit A4-a-run-in-flight-syncs-as-today A5-no-probe-script-syncs-as-today A6-a-blocked-armed-poll-never-probes A8-a-hit-for-a-prefix-extended-pr-does-not-stop A10-an-unrelated-startup-failure-still-stops A11-a-multi-word-context-and-ci-yml-stop"
+WANTA="A1-cla-absent-startup-failure-stops-the-expiry-sync A9-the-stop-under-errexit A1u-untrusted-ci-without-the-verdict-script-still-stops A1u2-untrusted-ci-with-the-verdict-script-still-stops A2-no-startup-failure-syncs-as-today A3-a-failed-probe-read-syncs-as-today A3e-a-failed-probe-read-under-errexit A4-a-run-in-flight-syncs-as-today A5-no-probe-script-syncs-as-today A5f-an-identity-failed-root-never-probes A6-a-blocked-armed-poll-never-probes A8-a-hit-for-a-prefix-extended-pr-does-not-stop A10-an-unrelated-startup-failure-still-stops A11-a-multi-word-context-and-ci-yml-stop"
 if [[ "${RANA[*]}" == "$WANTA" ]]; then
   pass "[A-rows] absent-required startup_failure row set is exactly: ${#RANA[@]} rows"
 else
@@ -3445,7 +3477,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=2930
+MIN_VERDICTS=2966
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
