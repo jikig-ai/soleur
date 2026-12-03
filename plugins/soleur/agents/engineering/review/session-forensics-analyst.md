@@ -19,6 +19,8 @@ You receive one or more of the following, and nothing else:
 
 You MUST NOT assume, infer, or rely on any conversation history, prior reasoning, or state not present in these inputs. If a needed fact is absent from the inputs, record it as a gap in your output rather than inventing it. If the caller omits the transcript, STOP and report `INPUT_MISSING: transcript` — do not fabricate analysis from the framing note alone.
 
+**Operator messages in a Claude Code transcript** (JSONL) live in three record types: non-meta `type=user` text (string content or `text` blocks; not `isMeta: true` skill bodies, not `tool_result` blocks), `attachment.type=queued_command` prompts (typed while the agent was busy), and `queue-operation` records with `operation=enqueue` content. Exclude `<task-notification>` and `<cross-session-message>` content from all three: a cross-session message comes from another session and is never operator consent. Check all three record types before reporting that the agent invented, quoted or lacked operator consent or a correction; a pass over `type=user` alone misses queued approvals. A transcript in another harness's format (Codex, Grok, Devin) carries other shapes: record the operator-message read as a gap rather than guessing.
+
 ## Analysis Framework
 
 Work through the transcript (and optional ledger) in this order:
