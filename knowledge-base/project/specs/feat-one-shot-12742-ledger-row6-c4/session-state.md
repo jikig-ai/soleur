@@ -21,7 +21,6 @@
 ### Components Invoked
 soleur:plan, soleur:plan-review, soleur:deepen-plan; cto, clo, learnings-researcher, dhh/kieran/simplicity/test-design reviewers.
 
-run_health_dir: .soleur/runs/feat-one-shot-12742-ledger-row6-c4-20261203T154209Z
 
 ## Operator Constraints
 

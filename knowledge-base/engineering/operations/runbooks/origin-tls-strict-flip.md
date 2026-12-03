@@ -818,6 +818,14 @@ to `flexible` (each suite run once); the file list below is what that run needed
    DPD, DPA template and Article 30 register, canonical and mirror), ledger row 7 and `sdk_url` (any host other than loopback or 10.0.1.0/24, any scheme, or an interpolated value, with a
    non-`strict` mode is RED; a present-tense note such as the Last Updated line counts, a past-tense *(Corrected …)* note does not); there is no row-6 escape in the guard. The ADR and addendum corrections are on the author.
 
+   *Added 2026-12-03 (#12742, PR #13479):* ledger row 6 ('dedicated inngest host -> web-platform app sdk_url poll') is now `cert_verification: on` with no
+   exception, and the SDK POLL ROW guard in the same test file couples it to `sdk_url` in both directions: a row `on` with any `sdk_url` other than
+   `https://app.soleur.ai/api/inngest` is RED, and so is a label whose `(…)` slot does not name the declared `sdk_url`. The forward PR therefore also sets row 6
+   to `cert_verification: off`, puts the new private URL in its label's `(…)` slot, and adds the `exception` block the lint requires (`tracking_issue`,
+   `expires_on`). No A7 acceptance is available for that block: the 2026-11-17 record's Addendum 2026-12-03 (d) bars any renewal or new acceptance on this leg,
+   so a CLO ruling is a precondition of the forward PR. Correct `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md` by a new
+   addendum, not only the 2026-11-13 record.
+
 **No `[ack-destroy]`.** Measured offline on 2026-11-13 (Terraform 1.9.8, cloudflare 4.52.7 from the plugin cache, prior state = the cleanup's 3 rules): `Plan: 0 to add,
 1 to change, 0 to destroy`, the only diff `ssl = "strict" -> "flexible"`; through the real filter `resource_deletes` 0, `nested_deletes` 0. `ssl-full-mitigation.test.sh` and
 the T65 suite stay green unchanged.
@@ -851,6 +859,9 @@ until the forward PR lands.
   the edit makes that poll unverified under Full and plaintext under Flexible at once, and voids ledger row 6 (A7 leg 2) from that moment: the forward PR carries Rollback item 6 (`sdk_url` re-pointed,
   Guard 4, the ADR-100 amendment and A7 addendum) the same day. Until the forward PR lands, do not dispatch `inngest-host-replace` or an `inngest-host` birth
   (both boot the public `sdk_url`; the dispatch-time re-read in `inngest-server.md` would show the edit).
+
+  > *Superseded 2026-12-03 (#12742), as to "voids ledger row 6 (A7 leg 2)":* row 6 is verified TLS since PR #13479 and no A7 acceptance remains to void. The edit
+  > downgrades it, and the forward PR's Rollback item 6 now also covers row 6 (see the note under item 6).
 
 ## Cleanup (ADR-321 item 13, #10479, 2026-11-13)
 

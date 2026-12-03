@@ -5,7 +5,7 @@ date: 2026-11-17
 related: [10136, 10538, 12742, 12887, 10479, 10205]
 renews: "2026-11-13-a7-leg2-owner-extension-inngest-sdk-url-poll.md"
 outer_limit: 2026-12-10
-addenda: ["2026-12-03 closure addendum (the acceptance ends on the merge of PR #13479, which converts ledger row 6 to verified TLS): see 'Addendum — 2026-12-03 (closure on conversion, PR #13479)'"]
+addenda: ["2026-12-03 closure addendum (the acceptance ends on the merge of PR #13479, which converts the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' to verified TLS): see 'Addendum — 2026-12-03 (closure on conversion, PR #13479)'"]
 ---
 
 # A7 ledger: owner renewal before expiry, leg-2 Inngest `sdk_url` poll
@@ -165,15 +165,15 @@ On GitHub: #12742 item 8, a marker added to the issue body (2026-11-18).
 Filed on 2026-12-03 by a Claude Code agent, on the CLO agent's ruling of 2026-12-03 (agent ruling, not counsel
 advice). It is not a signature. The record above stays as filed.
 
-**(a) How the acceptance ends.** The acceptance recorded above ends on the merge of PR #13479, which converts ledger
-row 6 (the `sdk_url` poll, leg 2) to `cert_verification: on` and removes its exception block. It ends by cure, because
+**(a) How the acceptance ends.** The acceptance recorded above ends on the merge of PR #13479, which converts the ledger
+row 'dedicated inngest host -> web-platform app sdk_url poll' (leg 2; row 6 at that commit) to `cert_verification: on` and removes its exception block. It ends by cure, because
 the poll no longer travels as plain HTTP, and not by lapse on 2026-12-10. Until that merge, the acceptance above
 stands on its own terms.
 
 **(b) Evidence, with dates and scope** (all on #12742):
 
 - Comment 7317031018 (2026-12-01): hop 1 measured. Both the poll client and the step client refused an empty trust
-  store, a different CA and a wrong-name certificate. Scope: Inngest v1.45.1 amd64 only.
+  store, a different CA and a wrong-name certificate. Scope: Inngest v1.45.1 linux amd64 only.
 - Comment 7317174349 (2026-12-01): the CLO agent's read accepting that measurement.
 - Comment 7342490880 (2026-12-02): the `inngest-host-replace` ran from main a1677013c7 and the scheduler served
   again. That commit contains PR #12737, and its `inngest-host.tf` declares the public `sdk_url`
@@ -187,9 +187,11 @@ stands on its own terms.
   control of 1 row for the 13:47:29Z start.
 
 **(c) The interval this acceptance covered at the end.** After the 2026-12-02 replace, the errored private app row
-`http://10.0.1.10:3000/api/inngest` kept a signed plain-HTTP PUT alive on the private network until the
-2026-12-03T14:03Z archive (inferred from the stored row; one PUT measured, as web-1's `Rejected origin` row at
-13:48:02Z). That interval falls inside the acceptance above.
+`http://10.0.1.10:3000/api/inngest` received a signed plain-HTTP PUT on the private network on each 60 s tick while it
+errored, until the 2026-12-03T14:03Z archive (inferred from the stored row; one PUT measured, as web-1's `Rejected
+origin` row at 13:48:02Z, and web-1 logs a given rejected origin once per container start, so one row is all a running
+container shows). Each PUT is an HMAC-signed request returning public function metadata, with no user content and no
+key material (#10538). That interval falls inside the acceptance above.
 
 **(d) No further renewal.** The record's terms stand: a fallback of this leg to plain HTTP cannot be accepted again
 under A7, by any route. A rollback of `sdk_url` to a private URL would need the ledger row set back to

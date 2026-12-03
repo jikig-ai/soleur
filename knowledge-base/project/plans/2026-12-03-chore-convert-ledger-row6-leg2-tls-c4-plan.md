@@ -89,7 +89,7 @@ re-render of `model.likec4.json` may be needed if one merges first.
 - P1: the ledger states the live posture of leg 2 (verified TLS, both hops) with dated, scoped evidence.
 - P2: the encryption-posture required check stays green after 2026-12-10 without any acceptance.
 - P3: the C4 model no longer names the private URL as the live poll target.
-- P4: the A7 legal record says how and when the acceptance ended (CLO item 1).
+- P4: the A7 legal record says how and when the acceptance ends (CLO item 1).
 - P5: a later rollback of `sdk_url` to a private URL cannot leave row 6 claiming verification unnoticed (CTO item 6).
 - P6: the #13203 v1.53.0 replace cannot silently make row 6 false (CTO item 2, CLO item 3).
 
@@ -196,7 +196,8 @@ the existing test), and `sdkPollRowViolations(...)` must be empty. Add `test.eac
 RED run: the real-tree case must fail today with the label violation (the label names `10.0.1.10:3000/api/inngest`
 while `sdk_url` is `https://app.soleur.ai/api/inngest`). A failure for any other reason (selector count, JSON shape)
 is not the RED this step needs. Only the label clause can red on today's tree (row 6 is `off`); the `on` clauses are
-proven by matrix rows 1, 1b, 1c and 1d.
+proven by matrix rows 1, 1b, 1c and 1d. *(Review 2026-12-03: row 1 never reached the private-host clause; see
+[Review amendments](#review-amendments-2026-12-03).)*
 
 ### Phase 2 — Convert row 6
 
@@ -215,7 +216,8 @@ labelled by its kind (measured / policy / inherited); "measured" only where a ru
      origin" row).
   2. Cadence (policy, from source read): under `inngest start` the server sends one PUT per `--sdk-url` at boot and
      re-pings a stored app row on the 60 s tick only while that row carries an error; a healthy row is not re-pinged.
-     Do not state a boot-PUT count (1 on v1.45.1, 2 on v1.53.0).
+     Do not state a boot-PUT count (1 on v1.45.1, 2 on v1.53.0). *(Superseded by CLO B1, 2de6f761df: the row states
+     both counts, scoped to their builds.)*
   3. Hop 1 (measured 2026-12-01, #12742 comments 7317031018 and 7317174349): both the poll and the step client refused
      untrusted, other-CA and wrong-name certificates; verified for Inngest v1.45.1 linux amd64 only.
   4. Live since the 2026-12-02 `inngest-host-replace` (host `hetzner-178644626`, `cli_version=1.45.1-9059f14a7`,
@@ -308,6 +310,17 @@ DISCHARGED.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** not `single-user incident`, because no user data crosses this leg and the
   change adds no new path; not `none`, because a false posture claim compounds across the legal documents built on it.
+- **Added at review (2026-12-03):**
+  - The diff also edits the 'Cloudflare edge -> web hosts origin' row's hop-1 sentences. That row's step-call leg does
+    carry user content (inbound email, billing and GitHub events) under the published "Encryption in transit" claim.
+    This PR does not change that leg's posture, but its hop 1 is measured for v1.45.1 linux amd64 only, so a v1.53.0
+    host makes both rows' hop-1 claims unmeasured. Mitigation: the #13203 pre-dispatch item re-takes hop 1 for both
+    the poll client and the step client, and the hop-1 scope test reds when the `inngest.tf` pin moves again without
+    the row naming it.
+  - The v1.53.0 build can go live without a replace: a `deploy-inngest-image.yml` in-place deploy runs the bootstrap
+    with the pinned version. The #13203 item covers that path too (comment posted at review).
+  - A strict-flip rollback now has to set this row off, and no A7 acceptance is available; the rollback runbook
+    (`origin-tls-strict-flip.md` item 6) says so and makes a CLO ruling a precondition.
 
 ## Observability
 
@@ -410,6 +423,28 @@ real-tree test), judged by `sdkPollRowViolations()`.
 **Anchor.** Both inputs are repo files edited in the same diff, so this guard proves consistency, not truth. Truth is
 anchored outside the commit by the live probe row (`sdk_app_url`) and the Better Stack read in Phase 5, and by the CLO
 read.
+
+### Review amendments (2026-12-03)
+
+The review panel found the guard narrower than its property: matrix row 1 was caught by the scheme check before the
+private-host clause, `sdkUrlIsPublic` treats an unknown host as public (safe for the rollback test, unsafe here), the
+label check was a substring test, nothing coupled a public `sdk_url` back to the row being `on`, and only
+`inngest-host.tf` was read. It is renamed the **SDK POLL ROW guard** (the file already had a "Guard 1") and now checks:
+
+- row `on` requires `sdk_url` to equal the measured `https://app.soleur.ai/api/inngest`, and that URL requires the row
+  `on` with no exception (both directions);
+- the label's `(…)` slot equals the declared `sdk_url`, and the label names no second target;
+- the wiring: exactly one `sdk_url` token in `inngest-host.tf`, exactly one `"SDK_URL=${sdk_url}"` in
+  `cloud-init-inngest.yml`, exactly one `--sdk-url @@SDK_URL@@` in `inngest-bootstrap.sh`, no `-u` on the launch path,
+  and every bootstrap `SDK_URL=` assignment loopback;
+- the hop-1 scope: the row's "verified for Inngest vX linux <arch> only" must match the `inngest.tf` pin and the arch
+  derived from `inngest_server_type`, or `does_not_defend` must name the pinned version with a tracker (an unmeasured
+  arch always reds).
+
+Each check has must-FAIL rows asserting the violation message and must-PASS rows. Real-tree mutations in a sandbox (row
+off with an exception, a hardcoded cloud-init `SDK_URL`, a second `--sdk-url`, a pin bump, a metadata-IP `sdk_url`)
+all red; the unmutated tree is green. Runtime routes stay out of reach of any static guard (Doppler `INNGEST_SDK_URL`
+or `INNGEST_SERVE_ORIGIN`, a second `serve()` handler, a hand-run `createApp`); the row's `does_not_defend` names them.
 
 ## Domain Review
 
@@ -524,8 +559,9 @@ None (checked the 5 planned paths against open `code-review` issues on 2026-12-0
   false: stop, post on #12742, and get a CTO ruling before 2026-12-10.
 - #10538 is still OPEN. Per the CLO ruling of 2026-11-17 it closes only as "not planned, superseded by #12742" once the
   live poll moves. That close is not part of this PR: the PR body names neither `Closes #10538` nor `Closes #12742`.
-- Risk: the #13203 replace lands v1.53.0 without the hop-1 re-take. Mitigation: the #13203 comment (Phase 5.3) and
-  row 6's `does_not_defend` scope sentence.
+- Risk: the #13203 replace, or a `deploy-inngest-image.yml` in-place deploy, lands v1.53.0 without the hop-1 re-take.
+  Mitigation: the #13203 comments (Phase 5.3, and the review comment naming the in-place path) and row 6's
+  `does_not_defend` scope sentence, which the hop-1 scope test ties to the `inngest.tf` pin.
 
 ## Sharp Edges
 
