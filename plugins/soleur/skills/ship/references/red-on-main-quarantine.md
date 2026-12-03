@@ -122,7 +122,7 @@ line in the issue body:
   - **Any PR line not on main, or on it more often** (including every PR line
     when main's job was cancelled, timed out or never started): branch-caused.
     Handle the check as a `green-on-main` verdict scoped to those lines; done
-    means the first case holds or the check passes, never "job green".
+    means the first case holds or the check passes; never require "job green".
   - **This PR's job has no assertion line while main's has some** (it failed
     before or outside its assertions here): branch-caused. Handle the whole
     check as a `green-on-main` verdict (classify the failing step); done means
@@ -131,7 +131,8 @@ line in the issue body:
   - **Both sides empty, or the log of a job that ran steps still unreadable
     after one retry:** apply the
     `red-on-main` row and report the check as "red on main; assertion
-    unverified", never as pre-existing.
+    unverified", never as pre-existing. If this PR's job never ran, handle it
+    under the normal Phase 7 rules (rerun) instead.
 
   In both branch-caused cases, never edit, skip or loosen the tests behind
   main's lines: they belong to the tracker, which stays open. After a
