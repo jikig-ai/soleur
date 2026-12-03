@@ -158,6 +158,6 @@ and the `Dockerfile` are not touched; they belong to #13365.
 - 9.2 PR body:
   - 9.2.1 The first line says merging deploys both hosts, applies migrations 195, 196 and 197 and turns on the ledger write.
   - 9.2.2 `Closes #13373`, `Closes #13384`, and `Ref` for #13364, #13366, #13365, #13351 and #12986.
-  - 9.2.3 The per-slice revert recipe.
+  - 9.2.3 The per-slice revert recipe. The app slice names migrations 195-197 with their down files and verify/195-197.
   - 9.2.4 The user-challenge rows: #13389 has no bypass, and ask 17 is deferred.
-- 9.3 After merge (read-only, recorded on issues): AC-P1 to AC-P5.
+- 9.3 After merge (read-only, recorded on issues): AC-P1 to AC-P6. AC-P1 needs `RECONCILER_OK` from the status probe on the merge build; AC-P6 reads the hosts-table freshness through `ro_query`.

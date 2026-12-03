@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { WORKSPACE_TREE_ERASURE_KINDS } from "../server/workspace-tree-erasure-reconciler";
+import { TICK_FAILED_REASONS, WORKSPACE_TREE_ERASURE_KINDS } from "../server/workspace-tree-erasure-reconciler";
 import { WORKSPACE_TREE_ERASURE_OP } from "../server/workspace-reap-error";
 
 // Cross-artifact contract (#13364, CTO B-2): every `kind` the cross-host workspace-tree erasure path emits
@@ -137,5 +137,78 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     expect(routesEveryKindOf(withKind, WORKSPACE_TREE_ERASURE_OP)).toBe(false);
     expect(routesEveryKindOf(block, "workspace-tree-erasure-x")).toBe(false);
     expect(routesEveryKindOf(block.replace(/\{ event_frequency_count[^\n]*\n/, ""), WORKSPACE_TREE_ERASURE_OP)).toBe(false);
+  });
+});
+
+// R5-11 (PR #13387 review round 5): the reconciler runbook is the operator's only key to a tick line, a Sentry event
+// and its `extra.cause`. Every closed word the code can emit must appear backticked there, so a new reason, kind or
+// cause cannot ship undocumented. The exported sets are imported; the rest are DERIVED from the emitters' source.
+const runbookPath = join(root, "..", "..", "knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md");
+const runbook = readFileSync(runbookPath, "utf8");
+const statusProbe = read("scripts/workspace-tree-erasure-status.sh");
+const quoted = (t: string): string[] => [...t.matchAll(/"([a-z0-9_-]+)"/g)].map((m) => m[1]);
+
+/** `reasons=` words: the tick-failed set, every `reasons.add("<w>")`, the escalation pair, the unverified line's
+ *  literal list, every quoted word of a root-proof `{ ok: false, reason: ... }` (ternaries included; added through
+ *  `reasons.add(proof.reason)`), and the probe's own `${reasons:-<w>}` defaults. */
+const reasonWords = (() => {
+  const set = new Set<string>(TICK_FAILED_REASONS);
+  for (const m of reconciler.matchAll(/reasons\.add\(\s*"([a-z0-9_]+)"\s*\)/g)) set.add(m[1]);
+  for (const m of reconciler.matchAll(/\?\s*"(escalation_\d+d)"\s*:\s*"(escalation_\d+d)"/g)) {
+    set.add(m[1]);
+    set.add(m[2]);
+  }
+  for (const m of reconciler.matchAll(/lineReasons\s*=\s*\[([^\]]*)\]/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of reconciler.matchAll(/\{\s*ok:\s*false,\s*reason:\s*([^}]+)\}/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of statusProbe.matchAll(/\$\{reasons:-([a-z0-9_]+)\}/g)) set.add(m[1]);
+  return [...set].sort();
+})();
+
+/** Closed `extra.cause` / `extra.phase` words: account-delete's membership-read causes and phases, the ledger's
+ *  request-write causes, and causeOf's one fixed word. */
+const causeWords = (() => {
+  const set = new Set<string>();
+  for (const m of accountDelete.matchAll(/\bcause:\s*([^,}\n]+)/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of accountDelete.matchAll(/(?:refuseOnMembershipRead|logRetained)\(\s*userId,\s*(?:[a-zA-Z]+,\s*)?"([a-z-]+)"\s*\)/g)) {
+    set.add(m[1]);
+  }
+  for (const m of ledger.matchAll(/\bcause:\s*("[a-z_]+"(?:\s*\|\s*"[a-z_]+")+)/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of reconciler.matchAll(/WorkspaceTreeLedgerAbsentError\)\s*return\s*"([a-z_]+)"/g)) set.add(m[1]);
+  return [...set].sort();
+})();
+
+const undocumented = (doc: string, words: readonly string[]): string[] => words.filter((w) => !doc.includes(`\`${w}\``));
+
+describe("the reconciler runbook documents every closed word the erasure path emits (R5-11)", () => {
+  it("the derivations see the words they must (non-vacuity)", () => {
+    for (const w of ["retained_late_member", "identity_unverified", "escalation_20d", "escalation_28d", "stale_owner"]) {
+      expect(reasonWords).toContain(w);
+    }
+    for (const w of ["workspaces_root_empty_unmapped", "workspaces_root_mountinfo_unreadable", "proof_threw", "root_skipped", "unknown"]) {
+      expect(reasonWords).toContain(w);
+    }
+    for (const w of ["revoke_read_absent", "revoke_read_threw", "malformed", "threw", "pre-delete", "pre-reap", "timeout", "ledger_absent"]) {
+      expect(causeWords).toContain(w);
+    }
+    expect(reasonWords.length).toBeGreaterThanOrEqual(25);
+    expect(causeWords.length).toBeGreaterThanOrEqual(11);
+  });
+
+  it("every Sentry kind appears backticked", () => {
+    expect(undocumented(runbook, WORKSPACE_TREE_ERASURE_KINDS)).toEqual([]);
+  });
+
+  it("every reasons= word appears backticked", () => {
+    expect(undocumented(runbook, reasonWords)).toEqual([]);
+  });
+
+  it("every closed cause and phase word appears backticked", () => {
+    expect(undocumented(runbook, causeWords)).toEqual([]);
+  });
+
+  it("negative control: a runbook missing one word, or naming it unbackticked, fails the check", () => {
+    const word = "retained_late_member";
+    expect(undocumented(runbook.split(`\`${word}\``).join(""), reasonWords)).toEqual([word]);
+    expect(undocumented(runbook.split(`\`${word}\``).join(word), reasonWords)).toEqual([word]);
   });
 });

@@ -69,12 +69,13 @@ Each `reasons=` word on a tick line, and the Sentry `kind` that carries its deta
 | `table_absent` | `table-absent` | a ledger function the tick calls is missing: migration 195 or 196 is not applied on this database. A database with 195 and 196 but not 197 reads `heartbeat_absent` instead |
 | `roster_invalid` | `roster-empty` | `SOLEUR_HOST_ROSTER` is empty or holds a key that is not `web-N`; finalize is not called, so nothing is finalized (done rows are still written). A paused tick carries the word too, without the `roster-empty` event (a paused tick does not finalize) |
 | `roster_mismatch` | `roster-mismatch` | a host outside the roster ran a tick (its heartbeat, refreshed at most hourly) in the last 24 h (`workspace_tree_erasure_hosts.last_seen_at`): finalize finalizes nothing until that host is back on the roster or 24 h pass after its last heartbeat. A done row of an outside host on a request that is not retained is reported too, but does not stop finalize; the word stays until each such request finalizes. After a host retirement, see [Retiring a web host](#retiring-a-web-host) |
-| `retained_late_member` | `request-retained-late-member` (hourly; `extra.retained` is the count) | finalize marked at least one request retained (`workspace_has_members`): the owner's user rows are gone and a member joined after account-delete's last membership read. Expected, not a fault: the workspace is kept for that member, like a deletion that found members at the start, and the request now counts in [Retained counts](#retained-counts). The word is on the tick that marked it only. No action beyond the record |
+| `retained_late_member` | `request-retained-late-member` (hourly; `extra.retained` is the count) | finalize marked at least one request retained (`workspace_has_members`): the owner's user rows are gone and a member joined after account-delete's last membership read. The workspace is kept for that member, like a deletion that found members at the start, and the request now counts in [Retained counts](#retained-counts). The word is on the tick that marked it only. Action: see [Late-member retain](#late-member-retain) |
 | `identity_unverified` | `identity-unverified` | the host could not prove which roster key it is, or its verified key is not `web-N` (a key such as `hetzner-3`). It works on nothing. Its line carries the key it claims in `SOLEUR_HOST_KEY` when that is `web-N`, otherwise `host=unverified` (read as STALE). A production web run that claims a `web-N` key still sends the heartbeat under that key (a heartbeat can only make finalize refuse, never cause a reap), so its line can also carry `service_unavailable`, `heartbeat_absent` or `heartbeat_failed` |
 | `escalation_20d`, `escalation_28d` | `escalation-20d`, `escalation-28d` | an owner-gone request is still open after 20 or 28 days (only the higher word is set). The word is on every tick while the condition holds, even when the Sentry event is throttled. The event's `missing_hosts` tag names the roster hosts with no done row |
 | `stale_owner` | `request-stale-owner` | a request older than 24 h is not owner-gone; see `request-stale-owner` in [Sentry kinds](#sentry-kinds) for the causes. On every tick while it holds |
 | `flag_unavailable` | none (the flag reader's own `feature-flags` warning) | see `RECONCILER_PAUSED` |
 | `root_skipped` | none | written by the probe, not by a host: an unpaused line with `root=skipped` and no `reasons=`. This build never writes one (every skipped path adds a word), so the line came from another build: check that host's build with `--build` |
+| `unknown` | none | written by the probe, not by a host: an unpaused line whose root is neither `ok` nor `skipped` (such as `root=unverified`) with no `reasons=`, read as `RECONCILER_ROOT_UNVERIFIED`. This build always adds the root-proof word, so the line came from another build: check that host's build with `--build` |
 | any root-proof word below | `root-unverified` (hourly per reason) | see [Root-proof reasons](#root-proof-reasons) |
 
 #### `tick-failed` causes
@@ -183,9 +184,9 @@ at most an 8-hex peppered prefix of the workspace id, never the id itself.
 | `root-unverified` | see [Root-proof reasons](#root-proof-reasons) (hourly per reason) |
 | `roster-empty`, `roster-mismatch` | see `roster_invalid` and `roster_mismatch` in [Reasons and Sentry kinds](#reasons-and-sentry-kinds). The `roster-mismatch` message is "a host outside the roster is running ticks or wrote a done row"; its `mismatch_hosts` tag names them |
 | `identity-unverified` | the host could not prove which roster key it is, or its verified key is not `web-N` (once per process). Only a production web run (`NODE_ENV=production` and `SOLEUR_PROXY_BIND=0.0.0.0`) sends it; the deploy canary and dev print one stdout line instead |
-| `ledger-write-failed`, `membership-read-failed` | account deletion refused. `membership-read-failed` carries `extra.phase` and `extra.cause`; see below |
+| `ledger-write-failed`, `membership-read-failed` | account deletion refused. `ledger-write-failed` carries `extra.attempts` and `extra.cause`: `timeout` (an attempt hit the write timeout), `ledger_absent` (the request function is missing: migration 195 or 196 is not applied) or `rpc_error`. `membership-read-failed` carries `extra.phase` and `extra.cause`; see below |
 | `request-stale-owner` | a request older than 24 h is still not owner-gone. The message names both causes ("live user rows: an aborted delete cascade; or a member row awaiting finalize's retain mark"); tell them apart with the [stale-owner query](#stale-owner-query) |
-| `request-retained-late-member` | finalize marked a request retained because a member joined after account-delete's last membership read (hourly; `extra.retained` is the count, no id). See `retained_late_member` in [Reasons and Sentry kinds](#reasons-and-sentry-kinds) |
+| `request-retained-late-member` | finalize marked a request retained because a member joined after account-delete's last membership read (hourly; `extra.retained` is the count, no id). Action: [Late-member retain](#late-member-retain) |
 | `table-absent` | migration 195 or 196 is not applied on this database (197 alone missing shows as `heartbeat_absent`; see `table_absent` above) |
 | `pepper-unset` | the HMAC pepper is missing, so id prefixes cannot be correlated |
 
@@ -195,17 +196,26 @@ at most an 8-hex peppered prefix of the workspace id, never the id itself.
   `malformed` or `threw`). Nothing was deleted.
 - `pre-reap`: the one call right before the reap point failed. It revokes the workspace's pending
   invitations and reads its members in one transaction (`revoke_invitations_and_read_members`,
-  migration 197), on both the solo and the kept-workspace path. A database error rolls the revoke
-  back, so the invitations stay pending; after `revoke_read_malformed` or `revoke_read_threw` the call
-  may have committed, so they may already be revoked. The user's sessions and export jobs were
-  aborted, nothing was deleted or reaped, and the account still exists. The open request row is followed by
-  `request-stale-owner` after 24 h unless the user retries. `extra.cause`:
+  migration 197). Account-delete makes it on the solo path only (no other member at the first read).
+  The kept-workspace path makes no such call: a workspace can have several owners, the call revokes
+  every pending invitation of the workspace, co-owners' included, and that request is already
+  retained, with nothing to reap. So this phase never comes from a kept-workspace deletion. A
+  database error rolls the revoke back, so the invitations stay pending; after
+  `revoke_read_malformed` or `revoke_read_threw` the call may have committed, so they may already be
+  revoked. The user's sessions and export jobs were aborted, nothing was deleted or reaped, and the
+  account still exists. The open request row is followed by `request-stale-owner` after 24 h unless
+  the user retries. `extra.cause`:
   - `revoke_read_absent`: the function is missing, so migration 197 is not applied;
   - `revoke_read_rpc_error` (with `extra.pgCode`): the call returned a database error;
   - `revoke_read_malformed`: the call answered without a revoked count and a member list;
   - `revoke_read_threw`: the call threw (for example a network failure).
 
-`request-stale-owner` causes:
+`request-stale-owner` causes. The warning covers solo-path deletions only: it reads requests that
+are not retained, and a kept-workspace deletion records its request retained at the start (before
+anything is deleted). A kept-workspace deletion that fails later leaves that retained row for a
+live account, with no warning. The row is harmless while the owner's user rows exist: it is never
+listed, reaped or aged, and the co-member erasure follow-up (#13418) must require the owner's user
+rows to be gone (`workspace_tree_erasure_user_rows_gone`) before it erases a retained workspace.
 
 - **The owner's user rows still exist.** The deletion did not finish (an aborted cascade, or a
   `membership-read-failed` with `phase=pre-reap`). The account is still live. The warning stops once
@@ -244,17 +254,56 @@ ro_query "select f.reader_bypasses_rls, s.owner_rows_present, s.member_row_prese
 `member_row_present = true` the second. When `reader_bypasses_rls` is `false`, `requests = 0` is
 unknown, not none.
 
+### Late-member retain
+
+`retained_late_member` on a tick line, or a `request-retained-late-member` event: finalize found a
+request whose owner's user rows are gone while a `workspace_members` row exists, and marked it
+retained. The member joined after account-delete's last membership read, through an owner's direct
+add (`invite_workspace_member` is granted to `authenticated`, so it can be called over PostgREST) or
+through an invitation created after the revoke.
+
+1. **Count the last 30 days.** Each tick line that carries the word marked at least one request:
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30d --grep 'retained_late_member'
+   gh issue view 13453 --json state --jq .state
+   ```
+
+   If more than one request was marked in 30 days, or #13453 (the migration 090 NULL-email accept
+   bypass) is still `OPEN`, investigate how the members joined and record the finding on #13453 or a
+   new issue. One mark with #13453 closed needs no more than the record.
+2. **Check the per-host divergence.** Hosts that reaped the workspace before the member joined no
+   longer hold its tree; their done rows stay with the retained row. The member's working copy is
+   missing on those hosts: restore it or re-clone it there. Counts only, per host:
+
+   ```bash
+   ro_query "select f.reader_bypasses_rls, s.host_key, coalesce(s.requests, 0) as requests
+     from (select rolbypassrls as reader_bypasses_rls from pg_roles where rolname = current_user) f
+     left join (
+       select d.host_key, count(*) as requests
+         from public.workspace_tree_erasure_done d
+         join public.workspace_tree_erasure_requests r on r.workspace_id = d.workspace_id
+        where r.retained_reason is not null
+        group by d.host_key) s on true
+    order by s.host_key"
+   ```
+
+   A done row on a retained request comes only from a host that reaped before finalize's retain
+   mark. When `reader_bypasses_rls` is `false`, `requests = 0` is unknown, not none.
+
 ## Retained counts
 
 A deletion whose workspace still has another member is an expected outcome (CLO ruling,
 2026-12-02): the tree, store copy, transcripts and logo are kept, and the request is recorded with
 `retained_reason = 'workspace_has_members'`. Account-delete checks membership at the start. Then,
-on the solo and the kept-workspace path alike, right before the reap point, one call revokes the
-workspace's pending invitations and reads membership again (migration 197). An invitation accepted
-before the revoke shows in that read (`phase=pre-reap`); a later accept of a revoked invitation is
-refused. Since migration 197 the reconciler and the orphan sweep also treat any workspace with a
-`workspace_members` row as not owner-gone, and finalize marks retained a request whose owner rows are
-gone while a member row exists. Account-delete sends no Sentry event for a retained deletion; a
+on the solo path only, right before the reap point, one call revokes the workspace's pending
+invitations and reads membership again (migration 197). An invitation accepted before the revoke
+shows in that read (`phase=pre-reap`); a later accept of a revoked invitation is refused. A
+kept-workspace deletion makes no such call, so co-owners' invitations stay pending; the
+invitations the deleted user sent to it stay pending too, with the invitee email nulled by
+anonymisation (the pre-existing migration 090 bypass, #13453). Since migration 197 the reconciler
+and the orphan sweep also treat any workspace with a `workspace_members` row as not owner-gone,
+and finalize marks retained a request whose owner rows are gone while a member row exists. Account-delete sends no Sentry event for a retained deletion; a
 finalize retain mark sends `request-retained-late-member` (hourly, a count only).
 
 Per event at account deletion, from Better Stack (one plain stdout line,
@@ -298,24 +347,75 @@ ro_query "select (select rolbypassrls from pg_roles where rolname = current_user
 ## Retiring a web host
 
 This covers only the erasure ledger's part of taking a web host out of service; the traffic, relay
-and Terraform steps of a retirement are their own. Finalize refuses while a host outside its roster
-ran a tick in the last 24 h (`workspace_tree_erasure_hosts.last_seen_at`), and nothing deletes that
-row on its own. Order matters:
+and other Terraform steps of a retirement are their own. Finalize refuses while a host outside its
+roster ran a tick in the last 24 h (`workspace_tree_erasure_hosts.last_seen_at`), and nothing deletes
+that row on its own. Finalize closes a request once every host on the roster has a done row, so after
+the roster drops a host, nothing reaps what is left on that host's disk.
 
-1. **Destroy the host first**, through its Terraform root on the operator's go (no SSH). If the
-   roster drops the host while it still runs, its heartbeat keeps finalize refusing on every other
-   host (`roster_mismatch`). If the host is destroyed while the roster still names it, no request
-   gets its done row, nothing finalizes, and the 20-day escalation follows.
-2. **Remove its key from the Doppler `prd` `SOLEUR_HOST_ROSTER`** (an operator-gated production
+**Destroying the server does not erase its copy.** A web-N host (N >= 2) keeps `/workspaces` on its
+own block volume, `hcloud_volume.workspaces["web-N"]` (`apps/web-platform/infra/server.tf`,
+`for_each` over the `var.web_hosts` keys other than web-1, volume name
+`soleur-web-platform-data-web-N`). That resource carries `lifecycle { prevent_destroy = true }`, so
+a plan that drops the key from `var.web_hosts` fails until the retirement PR lifts it. web-1's
+`/workspaces` is `hcloud_volume.workspaces_luks` (`workspaces-luks.tf`), with `prevent_destroy` and
+Hetzner `delete_protection`. A volume that is detached, or removed from Terraform state with
+`terraform state rm`, is not destroyed: it still holds every tree the host had not reaped.
+
+Order matters:
+
+1. **Destroy the host first**, through `var.web_hosts` and `apply-web-platform-infra.yml`, on the
+   operator's go (no SSH). If the roster drops the host while it still runs, its heartbeat keeps
+   finalize refusing on every other host (`roster_mismatch`). If the host is destroyed while the
+   roster still names it, no request gets its done row, nothing finalizes, and the 20-day
+   escalation follows. Do not ack the merge apply's destroy guard: its `[ack-destroy]` steer says a
+   scoped host retirement must not be acked, because the per-merge apply's `-target` scope reaches
+   `hcloud_server.web["web-N"]` but not `hcloud_volume.workspaces["web-N"]`, so an ack destroys the
+   server and strands the volume. Add `[skip-web-platform-apply]` to the merge commit message, and
+   let the supervised full-scope apply complete the retirement
+   (`apply-web-platform-infra-job-rationale.md`, section `ack-destroy-steer`).
+2. **Before the roster drop, prove the copy is gone or confirmed.** One of these must hold:
+   - **(a) the retiring host confirmed every open owner-gone request.** No open owner-gone request
+     lacks its done row (the reconciler's `open_ages` would no longer name the host in
+     `missing_host_keys`). Run this after the host stopped ticking, so no later deletion slips past
+     it; expect `owner_gone_missing = 0`:
+
+     ```bash
+     ro_query "select (select rolbypassrls from pg_roles where rolname = current_user) as reader_bypasses_rls,
+            count(*) filter (where q.gone) as owner_gone_missing, count(*) filter (where not q.gone) as owner_present_missing
+       from (select (not exists (select 1 from auth.users u where u.id = r.workspace_id)
+                     and not exists (select 1 from public.users pu where pu.id = r.workspace_id)
+                     and not exists (select 1 from public.workspace_members m where m.workspace_id = r.workspace_id)) as gone
+               from public.workspace_tree_erasure_requests r
+              where r.retained_reason is null
+                and not exists (select 1 from public.workspace_tree_erasure_done d
+                                 where d.workspace_id = r.workspace_id and d.host_key = 'web-<N>')) q"
+     ```
+
+     When `reader_bypasses_rls` is `false`, a zero is unknown, not none. `owner_present_missing`
+     counts requests whose owner rows still exist; they do not block the roster drop, but their
+     trees stay on the volume. The volume still holds every other user's copy, and no later
+     deletion reaches it, so the destruction record of ADR-338 item 4 is still owed.
+   - **(b) the server and its volume were destroyed together** in the retirement PR (which lifts
+     `prevent_destroy` on `hcloud_volume.workspaces`), and the volume is confirmed gone: no
+     `hcloud_volume.workspaces["web-N"]` in Terraform state and no `soleur-web-platform-data-web-N`
+     volume in the Hetzner project.
+
+   If neither holds, keep the key on the roster: open requests stay open (the 20-day escalation
+   names the host in `missing_hosts`) rather than finalize closing them with a copy left behind.
+3. **Remove its key from the Doppler `prd` `SOLEUR_HOST_ROSTER`** (an operator-gated production
    write) and redeploy the remaining hosts on the operator's go
-   (`gh workflow run web-platform-release.yml -f bump_type=patch`).
-3. **Expect `roster_mismatch` on the remaining hosts.** Finalize refuses until 24 h after the
+   (`gh workflow run web-platform-release.yml -f bump_type=patch`). Make this write soon after the
+   `var.web_hosts` change: Condition A of `apps/web-platform/infra/lb-weight-gate.sh` (it runs only
+   when web-2 is being pooled) requires every `SOLEUR_HOST_ROSTER` key to be a committed
+   `var.web_hosts` key, so it refuses any pooling flip with `A_roster_key_not_web_host` until the
+   roster matches.
+4. **Expect `roster_mismatch` on the remaining hosts.** Finalize refuses until 24 h after the
    retired host's `last_seen_at`. The heartbeat refreshes that time at most hourly, so the stall ends
    within 24 h of the host's last tick, and earlier when its last refresh came before its last tick.
    Done rows the retired host wrote on open requests keep its key in `mismatch_hosts` after that,
    without stopping finalize, until each such request finalizes. Confirm with the
    [status probe](#status-probe) and the [retained counts](#retained-counts) `open` count.
-4. **Optional: end the stall early** by deleting the retired host's row. This is a production write:
+5. **Optional: end the stall early** by deleting the retired host's row. This is a production write:
    run it only on the operator's explicit go in this session, and only after the destroy of step 1
    is confirmed in Terraform state. A host that still runs puts its row back on its next tick, so a
    premature delete leaves at most one 5-minute tick in which finalize does not see it. The
@@ -329,8 +429,9 @@ row on its own. Order matters:
 ## Rollback
 
 Leaving the schema in place is the default, because it is inert under the old code. Migrations 195,
-196 and 197 ship in the same PR as the code, so a revert removes the reconciler, the status probe and
-all three down files from `main`.
+196 and 197 ship in the same PR as the code, so a revert of the app slice removes the reconciler,
+the status probe, the three migration files with their down files, and their verify files
+(`apps/web-platform/supabase/verify/195_*.sql`, `196_*.sql` and `197_*.sql`) from `main`.
 
 1. **Export the open counts and open the revert-period record** (agent; read-only).
    - Run the [retained counts](#retained-counts) query, then
@@ -359,8 +460,12 @@ all three down files from `main`.
    197, 196, 195, and each refuses while the migration after it is still applied. In practice they
    can rarely all complete, and each refusal is correct:
    - `197.down.sql` refuses while a request that is not retained has a co-member row (a
-     `workspace_members` row of a user other than the deleted owner). After the revert nothing
-     finalizes, so nothing marks such a request retained: it blocks until that member leaves.
+     `workspace_members` row of a user other than the deleted owner). Wait until the member leaves
+     or the reconciler marks the request retained, then run the file again. After the revert no
+     reconciler runs, so only the member leaving (or a re-land, whose finalize marks it) clears it.
+     Never call finalize by hand: it is a production write with no runbook step, it also finalizes
+     every request whose done rows are complete, and the retained row it writes blocks
+     `196.down.sql` for good.
    - `196.down.sql` refuses while 197 is applied, and while any retained row exists. Retained rows are
      kept until the co-member erasure follow-up (#13418) erases those workspaces, so one co-member
      deletion since the merge blocks it.
@@ -368,6 +473,10 @@ all three down files from `main`.
      nothing finalizes, so a request still open at the revert blocks it for good.
 
    If any of them holds, the schema from that migration down stays: re-land the code instead.
+   Run a down file only after the revert has removed the three migration files and verify/195-197
+   from `main` (the release shows the revert commit, step 2). While a verify file is still on
+   `main`, the next release's `verify-migrations` job fails against the dropped functions, and every
+   later deploy waits on it.
 4. **Down migrations: operator-authorized production write.** No SSH is needed. They run with `psql`
    against the Doppler `prd` database, and only after the operator says go in this session. Use the
    session-mode pooler (`:5432`): the Doppler URL is the transaction-mode pooler (`:6543`), which
@@ -404,7 +513,9 @@ all three down files from `main`.
    - A refusal exits non-zero and changes nothing.
 
 5. **Delete the tracking row of each down file that exited 0, and only those**, or
-   `run-migrations.sh --verify` reports drift against files that are no longer on disk. There are
+   `run-migrations.sh --verify` reports drift against files that are no longer on disk. Delete one
+   only when the revert removed that migration file from `main`: with the file still there, the next
+   release's migrate job applies it again and undoes the down. There are
    three rows, one per migration. A row whose down refused (or did not run) stays: its tables and
    functions still exist, and deleting the row would make a re-land apply it again over live objects.
    A remaining row is reported as drift by `--verify`, and that report is true until the schema goes

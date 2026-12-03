@@ -110,8 +110,12 @@ the schema changes of rounds 2 to 4 ship as migration 197 (item 23).
      whose dm name is `workspaces`.
 
    An idle or fresh host can therefore confirm. `root-unverified` is throttled hourly.
-9. **Paging (CTO D3).** `list_workspace_tree_erasure_open` filters owner-gone with inline anti-joins
-   and pages by a keyset cursor `(requested_at, workspace_id)`. The cursor is held in process memory and
+9. **Paging (CTO D3).** `list_workspace_tree_erasure_open` filters owner-gone itself and pages by a
+   keyset cursor `(requested_at, workspace_id)`. 196 wrote the user-row check as inline anti-joins.
+   Since 197 it is the helper `workspace_tree_erasure_user_rows_gone` (item 27) plus a
+   `workspace_members` anti-join. Postgres does not inline that helper (it is SECURITY DEFINER, has a
+   `SET search_path` clause and is STRICT), so it runs once per row in `list_open`, `open_ages` and
+   finalize's retain mark: a per-row call, cheap at the ledger's size. The cursor is held in process memory and
    reset on a short page, so stuck rows cannot starve newer ones. `open_ages` puts owner-gone rows
    first. The old signatures are dropped before the new ones are created, and verify/196 asserts
    exactly one function per name.
@@ -209,8 +213,9 @@ These take precedence over items 1 to 17 where they differ. Their schema changes
     - (a) Migration 090's `accept_workspace_invitation` locks the invitation row and returns `revoked`
       for a revoked one. Round 3 added a separate revoke RPC, called in the solo case only, right
       before the item 13 re-read. Round 4 (item 24) replaced it with one call that revokes and reads
-      in the same transaction, on both paths: `revoke_invitations_and_read_members`. An accept that
-      committed first shows in the read; a later accept of a revoked invitation is refused.
+      in the same transaction, `revoke_invitations_and_read_members`; round 5 (item 29) keeps it on
+      the solo path only. An accept that committed first shows in the read; a later accept of a
+      revoked invitation is refused.
     - The residue: a member an owner adds directly (migrations 058/063), or an invitation created and
       accepted after the call. Only an owner can do either, and in the solo case that is the person
       being deleted. (b) catches it.
@@ -252,16 +257,23 @@ These take precedence over items 1 to 22 where they differ.
       one per down that exited 0. Each down refuses while the next migration is applied, so 196's
       down refuses while 197 is applied. The co-member refusal of item 21 (c) is in 197's down. The
       195 down header sets its counter override inside the session, never through `PGOPTIONS`.
-24. **R4-2: one call revokes and reads, on both paths.** `revoke_invitations_and_read_members(
-    p_workspace_id) RETURNS TABLE (revoked integer, member_user_ids uuid[])`, SECURITY DEFINER,
-    service role only. account-delete calls it at step 3.0 on the solo and the kept-workspace path:
-    on the kept path the pending invitations are still the deleted owner's, and anonymisation nulls
-    their invitee email, which disables migration 090's intended-invitee check. A database error rolls
-    the revoke back. A failure refuses the deletion (`membership-read-failed`, `phase=pre-reap`,
-    `cause` one of `revoke_read_absent`, `revoke_read_malformed`, `revoke_read_rpc_error`,
-    `revoke_read_threw`). A sentinel test fails on any caller of `invite_workspace_member` or
-    `add_workspace_member_attestation` under `server/`, `app/` or `lib/` other than their wrappers.
-    The NULL-email accept bypass in 090 predates this PR and has its own issue (#13453).
+24. **R4-2: one call revokes and reads** (solo path only since round 5, item 29).
+    `revoke_invitations_and_read_members(p_workspace_id) RETURNS TABLE (revoked integer,
+    member_user_ids uuid[])`, SECURITY DEFINER, service role only. account-delete calls it at step
+    3.0. A database error rolls the revoke back. A failure refuses the deletion
+    (`membership-read-failed`, `phase=pre-reap`, `cause` one of `revoke_read_absent`,
+    `revoke_read_malformed`, `revoke_read_rpc_error`, `revoke_read_threw`). The NULL-email accept
+    bypass in 090 predates this PR and has its own issue (#13453).
+    - The direct-add path is `invite_workspace_member` (migration 058, redefined in 063). It is
+      granted to `authenticated`, so a browser can call it over PostgREST with no server caller; its
+      SQL check that the caller holds `role = 'owner'` is what keeps that path narrow.
+    - The sentinel `workspace-direct-member-add-sentinel.test.ts` (round 5) requires each RPC it names
+      to exist as a `CREATE FUNCTION` in the migrations. It allows the name only in its wrapper
+      (`server/workspace-membership.ts`, which has no caller yet) and forbids
+      `.from("workspace_members").insert|upsert` in every source root. It also pins the owner check
+      in the latest `invite_workspace_member`. The source scan covers new server-side callers only.
+      Round 4's sentinel named a function no migration defines (`add_workspace_member_attestation`);
+      round 5 dropped it.
 25. **R4-3: the owner-gone proof runs again after the drain.** `reapIfOwnerGone` re-checks
     `owner_gone` after aborting and draining the workspace's sessions and before the lease check and
     the reap, so a member who joins during a peer's drain keeps that peer's copy.
@@ -287,6 +299,54 @@ These take precedence over items 1 to 22 where they differ.
     - The `request-stale-owner` message names both causes: live user rows, or a member row awaiting
       finalize's retain mark.
 
+### Review amendments, round 5 (PR #13387, 2026-12-03)
+
+These take precedence over items 1 to 28 where they differ.
+
+29. **R5-1: the revoke runs on the solo path only.** A workspace can have several owners (ADR-073,
+    migration 117), and migration 075 lets any owner invite, role `owner` included. 197's revoke
+    covers every pending invitation of the workspace, so on the kept-workspace path it would cancel
+    co-owners' invitations; item 24's premise that they are all the deleted owner's was false.
+    - account-delete calls `revoke_invitations_and_read_members` only when the first read (step 1.2)
+      found no other member. With no other member there is no co-owner, so each pending invitation
+      is the deleting user's or one whose inviter was already anonymised.
+    - The kept-workspace path makes no step-3.0 call. Its request is already retained at step 1.3
+      and nothing on it is reaped, so `phase=pre-reap` and the 24 h `request-stale-owner` warning
+      concern solo-path deletions only.
+    - The invitations the deleting user sent to the kept workspace stay pending, with the invitee
+      email nulled by anonymisation: the pre-existing 090 bypass, #13453, whose fix closes it on
+      every path.
+    - The co-member erasure follow-up (#13418) must require `workspace_tree_erasure_user_rows_gone`
+      before it erases a retained workspace, and must also cover a retained request whose workspace
+      has no member left.
+30. **Frozen text that overclaims.** Migrations 196 and 197 are applied on the shared dev project, so
+    their forward files are frozen, comments included (R5-0); a correction ships as a new migration.
+    - The 196 header is historical. It describes 196's own bodies of `list_open`, `open_ages`,
+      `owner_gone` and finalize; 197 replaced every one of them (the inline user-row anti-joins
+      became the item 27 helper, and the done-row roster guard became the hosts-table guard of item
+      14). The 197 header and this ADR describe the live objects.
+    - 197's header item 8 says account-delete calls the revoke on the kept-workspace path too. Item 29
+      supersedes that.
+    - The database COMMENT on `revoke_invitations_and_read_members` says it runs "so no invitation
+      accepted later can add a member to a workspace being erased". It overclaims: an invitation
+      created after the call, or an owner's direct add, can still add one, and finalize's retain mark
+      (item 21 b) catches it. The call also runs on the solo path only (item 29).
+31. **R5-4: retiring a host does not erase its disk.** A web-N host (N >= 2) keeps `/workspaces` on
+    `hcloud_volume.workspaces["web-N"]` (`apps/web-platform/infra/server.tf`), which carries
+    `prevent_destroy`. Destroying the server leaves the volume and every tree on it. Item 4's rule
+    (a host leaves the roster only after a destruction record for its disk) therefore needs the
+    volume, not the server. Before the roster drops a host, one of these holds:
+    - every open owner-gone request has that host's done row (the `open_ages` `missing_host_keys`
+      no longer name it);
+    - the server and its volume were destroyed together in the retirement PR, and the volume is
+      confirmed gone.
+
+    A detached volume, or one removed from Terraform state, is not destroyed. The runbook's
+    "Retiring a web host" section has the reads and names the apply path: `var.web_hosts`,
+    `apply-web-platform-infra.yml` and its `[ack-destroy]` steer (do not ack a scoped retirement,
+    because the merge apply's target scope reaches the server but not the volume), and Condition A
+    of `lb-weight-gate.sh` (every roster key must be a committed `var.web_hosts` key).
+
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
 
@@ -303,8 +363,9 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   reads the ages, so the 20-day and 28-day escalations fire and their reason words keep the probe off
   OK (R3-2, R3-3).
 - Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
-  The ledger part (destroy first, then the roster change, then up to 24 h of `roster_mismatch`) is the
-  runbook's "Retiring a web host" section.
+  The ledger part (destroy first, then proof that the host confirmed every open owner-gone request or
+  that its volume is gone, then the roster change, then up to 24 h of `roster_mismatch`) is the
+  runbook's "Retiring a web host" section (item 31).
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
   until the reap is authorized.
 - The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
