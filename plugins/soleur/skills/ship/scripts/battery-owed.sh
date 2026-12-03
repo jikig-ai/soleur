@@ -45,7 +45,10 @@
 # tree only, never origin/*) now makes this return 42 without CI evidence: conditions 1 (dirty tree), 2 (behind main) and 4
 # (CI state) stand down for it. It NEVER overrides the infra surface (committed, staged or untracked; the local infra shard
 # is its only blocking gate, #6480), an unmeasurable diff or a merge in progress, and `/ship --full` outranks it (the
-# caller checks that first). Standalone runs (no one-shot): the operator may add the bullet by hand; nothing else should.
+# caller checks that first). WRITERS: one-shot (from the brief) and, mid-session, the agent transcribing the operator's own
+# typed directive (operator-constraints.md item 5); the operator may also add it by hand; nothing else writes it.
+# Accepted residual risk: session-state.md is committed, so on a branch an outside contributor authored, a token they
+# committed is honored as written; CI's required `test` context still gates the merge and the infra surface is never waived.
 # TRUST: the token is a hint the same commit can write. What bounds a planted or wrong token is outside the commit: the live
 # branch ruleset (required `test` context, merge queue) still gates every merge, the arm's infra refusal, and the verdict
 # line printing the words, so a planted token is visible in the transcript and the PR Test plan. The words are untrusted
