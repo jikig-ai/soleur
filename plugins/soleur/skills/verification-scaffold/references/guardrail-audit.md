@@ -16,7 +16,7 @@ CI failure):
 | `soleur-coupled` | The guard's *purpose* is Soleur's: it enforces a Soleur rule id, a Soleur corpus path, a vendor in Soleur's stack, or Soleur telemetry/workflow machinery. Not shipped. |
 
 **Counts:** hooks — 0 generic / 10 generic-after-extraction / 48 soleur-coupled.
-lints — 9 generic / 8 generic-after-extraction / 31 soleur-coupled.
+lints — 9 generic / 8 generic-after-extraction / 32 soleur-coupled.
 
 The canonical emit pair `plugins/soleur/scripts/precommit-guard.sh` +
 `plugins/soleur/scripts/lib/wrapper-boundary.sh` is NOT in the census set (it
@@ -94,6 +94,7 @@ template rather than shipping the monolith.
 
 | File | Verdict | Rationale |
 |---|---|---|
+| `lint-actions-event-policy.py` | soleur-coupled | `pull_request_target` allowlist lint: workflow triggers vs Soleur's `scripts/actions-event-policy-canonical.json` (#13445). |
 | `lint-agents-compound-sync.sh` | soleur-coupled | AGENTS budget contract across the plugin corpus. |
 | `lint-agents-enforcement-tags.py` | soleur-coupled | AGENTS `[hook-enforced:]`/`[skill-enforced:]` tag registry. |
 | `lint-agents-rule-budget.py` | soleur-coupled | `AGENTS.{md,rules.md}` byte budgets. |

@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-03T09:50:30Z
+# generated-at=2026-12-03T16:56:12Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -373,6 +373,7 @@ plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1496	measured
 plugins/soleur/test/zot-bridge-marker-emission.test.sh	1539	floor
 plugins/soleur/test/zot-http-deadlines-required.test.sh	174	measured
 plugins/soleur/test/zot-image-mirror-publish.test.sh	290	measured
+scripts/actions-event-policy	1535	floor
 scripts/actions-queue-health	2593	measured
 scripts/actions-queue-tail-8450	2039	measured
 scripts/alarm-issue-filing-guard	1563	measured

@@ -212,10 +212,25 @@ mut_canon() {
   mv "$ROW/canon.next" "$ROW/canon.json"
 }
 
+# The body below is a COPY. The canonical definition lives in
+# plugins/soleur/test/test-helpers.sh; plugins/soleur/test/fixture-dir-operand-assert.test.sh
+# asserts this copy is byte-equal to it. Do not reword it in one file only. #7652
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 # add_trigger <workflow-file> <event> — add a bare `<event>:` trigger as the last key of the on:
 # mapping (the baseline files all have `jobs:` right after it) and prove the edit landed.
 add_trigger() {
   local f="$1"
+  assert_fixture_dir "$f"
   if ! sed "s/^jobs:\$/  $2:\njobs:/" "$f" > "$f.next" 2> "$ROW/sederr.txt"; then
     ROW_SETUP_ERR="mutate: sed failed: $(squash "$ROW/sederr.txt")"; return 0
   fi
