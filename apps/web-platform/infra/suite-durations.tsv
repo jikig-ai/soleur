@@ -84,6 +84,7 @@ apps/web-platform/infra/infra-config-handler-bootstrap.test.sh	0	measured
 apps/web-platform/infra/infra-config-install.test.sh	2000	measured
 apps/web-platform/infra/infra-config-repush-mutation.test.sh	406000	measured
 apps/web-platform/infra/infra-config-verify.test.sh	14000	measured
+apps/web-platform/infra/inngest-archive-stale-apps.test.sh	4000	floor
 apps/web-platform/infra/inngest-boot-emitter.test.sh	3000	measured
 apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh	0	measured
 apps/web-platform/infra/inngest-carrier-vocabulary.test.sh	29000	measured

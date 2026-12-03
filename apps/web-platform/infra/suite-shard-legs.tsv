@@ -86,6 +86,7 @@ apps/web-platform/infra/infra-config-handler-bootstrap.test.sh	1
 apps/web-platform/infra/infra-config-install.test.sh	2
 apps/web-platform/infra/infra-config-repush-mutation.test.sh	4
 apps/web-platform/infra/infra-config-verify.test.sh	4
+apps/web-platform/infra/inngest-archive-stale-apps.test.sh	2
 apps/web-platform/infra/inngest-boot-emitter.test.sh	1
 apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh	3
 apps/web-platform/infra/inngest-carrier-vocabulary.test.sh	4
