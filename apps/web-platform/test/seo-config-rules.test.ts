@@ -914,7 +914,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
   const offRow = (sdkUrl: string) => ({ rowCert: "off", rowHasException: true, rowLabel: `${SDK_POLL_ROW_PREFIX} (${sdkUrl})`, sdkUrl });
   const NOT_MEASURED = /is not the measured/;
   const LABEL = /label names/;
-  test.each([
+  test.each<[string, Parameters<typeof sdkPollRowViolations>[0], RegExp]>([
     ["private http sdk_url, row on", onRow("http://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
     ["private https sdk_url, row on", onRow("https://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
     ["public host over http, row on", onRow("http://app.soleur.ai/api/inngest"), NOT_MEASURED],
@@ -935,7 +935,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
       ["a scheme on a public host", "https://example.com/api/inngest"],
       ["a bare loopback address", "127.0.0.1:3000/api/inngest"],
       ["a bare localhost", "localhost:3000/api/inngest"],
-    ].map(([what, extra]) => [`label adds ${what} as a second target`, { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly ${extra})` }, /second target/] as const),
+    ].map(([what, extra]) => [`label adds ${what} as a second target`, { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly ${extra})` }, /second target/] as [string, Parameters<typeof sdkPollRowViolations>[0], RegExp]),
     ["label drift with the row off", { ...offRow("http://10.0.1.12:3000/api/inngest"), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)` }, LABEL],
     ["empty sdk_url with the row off", { ...offRow(""), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.12:3000/api/inngest)` }, LABEL],
   ])("SDK POLL ROW guard must-FAIL: %s", (_label, input, expected) => {
