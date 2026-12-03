@@ -14,6 +14,25 @@ lane: cross-domain
 
 # fix(ci): codify the pull_request_target Actions event policies and guard them
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-03
+**Sections enhanced:** 9 (Canonical, Apply/check script, Static guard, Wiring, Guard Contract, Observability, Acceptance Criteria, Test Scenarios, Dependencies & Risks)
+**Research and review agents used:** framework-docs-researcher (GitHub Actions policies REST, with a read-only live GET), security-sentinel, observability-coverage-reviewer, test-design-reviewer, a verify-the-negative and citation sweep (general-purpose). Plan review before it: DHH, Kieran, code-simplicity, CTO (devex).
+
+### Key Improvements
+
+1. **Two measured guard bypasses closed.** PyYAML keeps the last of two duplicate `on` keys, and a quoted `"on"` key coexists with the bare `on` (`True`) key. The lint now uses a duplicate-key-rejecting loader and exits 2 when both spellings appear. It enumerates with `os.scandir` because `glob` skips dotfiles.
+2. **API facts settled from live data.** `target: "actions"` is part of each live policy and is now in the canonical. `PUT` is the only update verb and is sent with the full body. `source_type` is `Repository`, `Organization` or `Enterprise`, and `per_page` max is 100.
+3. **The alerting cannot be skipped by a hang.** The probe has `timeout-minutes: 3`, and the Sentry `ok` branch requires `outcome == 'success'` on the infra/github leg. The issue and email steps report each other's outcome, and the token goes through a 0600 file rather than argv.
+4. **Tests that can actually fail.** The `gh` stub is strict (refuses unmodeled argv and catches a hidden POST). The `--apply` destructive paths have rows. The probe's `run:` block is executed against a fake script. The reporter `if:`s are checked as top-level disjuncts.
+
+### New Considerations Discovered
+
+- Guard 2 detects but cannot prevent a canonical-only widening under the repo-wide lift. The same-diff residual covers the guard's own files, not only the canonical.
+- `workflow_run` is a sibling privileged trigger that is out of scope, and is carried into the R3 follow-up issue body.
+- Whether a repo-level detail GET works on an org-inherited id is undocumented, so the plan classifies `parent` from the LIST response.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -37,7 +56,7 @@ This plan turns those live policies into committed, checked configuration:
 
 - **The error.** The `startup_failure` annotation on run 47079195740 reads: *"GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy."* GitHub began enforcing this default on public repos on 2026-12-02 ([docs §default policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)).
 - **No policy existed.** At diagnosis time the repo had zero Actions policies (`GET repos/jikig-ai/soleur/actions/policies?has_parents=true`, `X-GitHub-Api-Version: 2026-03-10` → `total_count: 0`).
-- **The API.** REST `POST|GET|PUT/PATCH|DELETE /repos/{owner}/{repo}/actions/policies[/{id}]`, API version `2026-03-10`. Writes need repo Administration write; GET needs Administration read.
+- **The API.** REST `POST|GET|PUT|DELETE /repos/{owner}/{repo}/actions/policies[/{id}]` (deepen: `PUT` is the only documented update verb), API version `2026-03-10`. Writes need repo Administration write; GET needs Administration read.
 - **Affected workflows.** Only three files declare the event. Verified by YAML-parsing every workflow's `on:` keys: `cla.yml {issue_comment, pull_request_target}`, `cla-evidence.yml {pull_request_target, issue_comment}`, `dev-ledger-reconcile.yml {workflow_dispatch, pull_request_target}`. Four other files (`apply-rundevoo-infra.yml`, `apply-sentry-infra.yml`, `merge-queue-cla-synthetics.yml`, `secret-scan.yml`) mention the token only in comments.
 - **No Terraform path.** The `integrations/github` provider has no Actions-policy resource. It is locked at 6.12.1 in `infra/github/.terraform.lock.hcl` (`~> 6.10` in `versions.tf`); the latest is 6.13.0. The upstream PR integrations/terraform-provider-github#3725 closed unmerged on 2026-11-25.
 
@@ -122,7 +141,7 @@ This plan turns those live policies into committed, checked configuration:
 
 ### Canonical — `scripts/actions-event-policy-canonical.json`
 
-One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `conditions` and `rules` to live ids 20687 and 20709:
+One object. The policy bodies are byte-equivalent on `name`, `target`, `enforcement`, `conditions` and `rules` to live ids 20687 and 20709 (deepen: a read-only live GET returned `target: "actions"`, `source_type: "Repository"` on both):
 
 ```json
 {
@@ -130,12 +149,14 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
   "policies": [
     {
       "name": "allow-pull_request_target-cla",
+      "target": "actions",
       "enforcement": "active",
       "conditions": { "workflow_path": { "include": [".github/workflows/cla.yml", ".github/workflows/cla-evidence.yml"], "exclude": [] } },
       "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target", "issue_comment"] } } ]
     },
     {
       "name": "allow-pull_request_target-dev-ledger-reconcile",
+      "target": "actions",
       "enforcement": "active",
       "conditions": { "workflow_path": { "include": [".github/workflows/dev-ledger-reconcile.yml"], "exclude": [] } },
       "rules": [ { "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target", "workflow_dispatch"] } } ]
@@ -152,7 +173,8 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 - **Dependencies and requests.**
   - Uses `gh` and `jq`, with one `readonly API_VERSION=2026-03-10` constant sent as `-H "X-GitHub-Api-Version: …"` on every request.
   - `REPO` is read from the canonical's `repository` field.
-  - Auth is `GH_TOKEN` from env (argv-bearer rule). An empty `GH_TOKEN` is exit 2 before any call, which also stops `gh` falling back to an ambient credential.
+  - Auth is `GH_TOKEN` from env, or `GH_TOKEN_FILE` (a mode-0600 file the script reads and exports, used by the workflow so the token never appears on any argv; security deepen P2). An empty token is exit 2 before any call, which also stops `gh` falling back to an ambient credential.
+  - An `unverifiable` result prints one classified line, `actions-event-policy: unverifiable <class>` with class `token-empty`, `http=<code>`, `non-json`, `count-mismatch` or `internal`. It never echoes response bytes, because the line lands in a public issue (observability deepen P2).
 - **Exit-code integrity (SpecFlow 1).** Exit 1 means drift and nothing else.
   - Every `gh` and `jq` invocation is checked explicitly, and any failure maps to exit 2.
   - An `EXIT` trap plus a `finish <verdict>` helper that sets a completion flag. Any exit without the flag prints `verdict=unverifiable` and exits 2. An `ERR` trap is not enough: a `set -u` unbound-variable abort exits 1 without firing it (Kieran, measured with `bash -c 'set -Eeuo pipefail; trap … ERR; f(){ echo "$nope"; }; f'` → 1).
@@ -166,7 +188,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
   - `exclude` absent or `null` equals `[]`.
   - Arrays are sorted, NOT de-duplicated, so a repeated event is a `mismatch`.
   - Ignored fields: `id`, `node_id`, `created_at`, `updated_at`, `_links`, `source`, `source_type` (used only for `parent`).
-  - `target` is compared as part of the whole object when present. The canonical records `"target": "actions"` after the work phase confirms the field's meaning from the REST reference; if unconfirmed, it is compared, never silently ignored.
+  - `target` is compared. The canonical records `"target": "actions"`, the value both live policies return (deepen, live GET). The REST reference documents no other value.
 - **Verdicts.** Exit 0 `clean`, 1 `drift`, 2 `unverifiable`. The last line is `verdict=<v>`, and each finding is one `actions-event-policy: <class> <name>: <detail>` line.
   - **`drift` classes:**
     - `missing`: a canonical name is absent live.
@@ -178,7 +200,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
   - **`unverifiable`:** non-2xx, non-JSON, count mismatch, empty token, or any internal error.
 - **`--apply` (SpecFlow 9).**
   - `missing` → `POST` the canonical body (`--input` tempfile under a `trap` cleanup).
-  - `mismatch` → the documented update verb on the matching id.
+  - `mismatch` → `PUT …/actions/policies/{id}` with the FULL canonical body. PUT is the only documented update verb (deepen, REST reference). Whether it replaces or merges is undocumented, so sending every field makes the answer irrelevant; the post-apply re-check proves the result.
   - A name in `duplicate-name` is **never written**.
   - `unmanaged` and `parent` are **never deleted automatically**. They are printed, and the run ends `drift`.
   - A write that fails partway stops immediately, prints the writes that already landed, and exits 2. Because the apply is idempotent, the fix is to rerun it.
@@ -192,9 +214,11 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 ### Static guard — `scripts/lint-actions-event-policy.py` (Python, PyYAML)
 
 - **Inputs.** `--canonical` (default `scripts/actions-event-policy-canonical.json`) and `--workflows-dir` (default `.github/workflows`). Both can be overridden for fixtures.
-- **Parsing (SpecFlow 10).**
-  - Parses every top-level `*.yml`/`*.yaml` in the workflows dir with `yaml.safe_load`.
-  - `on = doc.get("on", doc.get(True))`, normalized from str, list or dict to a set of event names. A missing `on` is the empty event set.
+- **Enumeration (security deepen P0).** `os.scandir` over the workflows dir, never `glob` (which skips dotfiles: measured, `glob('*.yml')` misses `.evil.yml`). It keeps every entry whose name ends in `.yml`/`.yaml` case-insensitively, dotfiles included. A symlink, or a subdirectory that contains any YAML file, exits 2 (fail closed; none exist today).
+- **Parsing (SpecFlow 10, security deepen P0).**
+  - Parses each file with a `yaml.SafeLoader` subclass whose mapping constructor raises on a duplicate key at any depth. Plain `safe_load` silently keeps the last value: measured, `on: pull_request_target` followed by `on: push` yields `{True: 'push'}`.
+  - A document carrying both a `"on"` string key and a `True` key exits 2. Measured: `"on": push` plus `on: pull_request_target` yields `{'on': 'push', True: 'pull_request_target'}`, and `doc.get("on", doc.get(True))` alone would see only `push`.
+  - Otherwise `on` is the single present key of the two, normalized from str, list or dict to a set of event names. A missing `on` is the empty event set.
   - A file that fails to parse, is empty, or whose top level is not a mapping exits 2 (fail closed, a named message, never a traceback).
 - **Canonical schema checks** (exit 1):
   - `repository` is present.
@@ -203,7 +227,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
   - `conditions.workflow_path.include` is a non-empty list of exact `.github/workflows/<name>.ya?ml` paths: no `*`, `?`, `[`, `~ALL` or `**`.
   - `exclude == []`.
   - `rules` is exactly one `{type: "restrict_action_events", parameters: {allowed_events: [...]}}`, and `allowed_events` contains `pull_request_target`.
-  - No unknown keys.
+  - No unknown keys. The allowed keys are exactly: top level `repository`, `policies`; policy `name`, `target`, `enforcement`, `conditions`, `rules`; `conditions.workflow_path` with `include`, `exclude`; rule `type`, `parameters`; `parameters.allowed_events`. `target` must equal `"actions"`.
   - A path appears in at most one policy.
 - **Cross checks** (exit 1):
   - The set of files whose parsed events include `pull_request_target` **equals** the union of `include`. Both directions are checked, each with its own message.
@@ -215,7 +239,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
   - See `infra/github/README.md#actions-event-policies`.
   - The equality-mismatch message prints both sets and their symmetric difference.
 - **Anti-vacuity.**
-  - Parsed workflow count must be ≥ 1 and equal the globbed count.
+  - Parsed workflow count must be ≥ 1 and equal the scandir-enumerated count.
   - The `pull_request_target` file count must be ≥ 1.
   - It prints `OK: <N> workflow file(s) parsed, <M> declare pull_request_target, <P> polic(ies) checked`.
 
@@ -229,15 +253,16 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 - **`scheduled-terraform-drift.yml` `drift-check`.** The new steps sit **directly before** "Ensure infra-drift label exists" (SpecFlow 12), after the token-drift and tunnel-zone steps.
   - `id: actions_event_policy_token`, `if: always() && matrix.directory == 'infra/github'`, `continue-on-error: true` (the probe below turns a failed mint into `unverifiable`). It uses `./.github/actions/mint-infra-app-token` with `doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}`, `installation-id: "166065653"`, `permissions: '{"administration":"read"}'`, `repositories: soleur` (narrow shape, no `doppler-project`).
   - `id: actions_event_policy`, `if: always() && matrix.directory == 'infra/github'`.
+    - `timeout-minutes: 3`, like the `tunnel_zone` step, so a hang becomes a step `failure` rather than a job-level cancel that leaves the outcome `cancelled` (observability deepen P1).
     - Step env: `POLICY_TOKEN: ${{ steps.actions_event_policy_token.outputs.token }}`.
-    - It runs `env -i PATH="$PATH" HOME="$HOME" GH_TOKEN="$POLICY_TOKEN" bash "${GITHUB_WORKSPACE}/scripts/apply-actions-event-policy.sh" --check > "${RUNNER_TEMP}/actions-event-policy.txt"` (SpecFlow 8: the job env holds the AWS, App and Doppler values; the probe sees only these three).
+    - It writes the token to a mode-0600 file under `$RUNNER_TEMP` (`umask 077`) and runs `env -i PATH="$PATH" HOME="$HOME" GH_TOKEN_FILE="$tf" bash "${GITHUB_WORKSPACE}/scripts/apply-actions-event-policy.sh" --check > "${RUNNER_TEMP}/actions-event-policy.txt"`, then deletes the file. SpecFlow 8: the job env holds the AWS, App and Doppler values, and the probe sees only these three. Security deepen P2: the token never sits on the `env` argv. The token is masked by the composite and expires in 1 h, so no revoke call is added (cut: one more write path for a read-only token).
     - It captures rc, prints the report, writes `verdict` to `$GITHUB_OUTPUT` from rc alone (0 `clean`, 1 `drift`, anything else `unverifiable`), and exits with rc. An empty token is `unverifiable`, so a failed mint is a failure, never a pass (CTO R7).
-  - **Own issue (SpecFlow 4/5).** A new step "Create or update Actions event policy issue", `if: always() && steps.actions_event_policy.outcome == 'failure'`, `continue-on-error: true`. It sits after "Ensure infra-drift label exists" and before "Enforce token-drift result", which stays last.
+  - **Own issue (SpecFlow 4/5).** A new step "Create or update Actions event policy issue", `id: actions_event_policy_issue`, `if: always() && steps.actions_event_policy.outcome == 'failure'`, `continue-on-error: true`. It sits after "Ensure infra-drift label exists" and before "Enforce token-drift result", which stays last.
     - Title `infra: Actions event policy drift (jikig-ai/soleur)` under label `infra-drift`. The exact-title dedupe is copied from the existing filer's `gh issue list … select(.title == …)` shape, and the issue text never says "terraform apply". Ruled by the CTO in plan review (R11); DHH and simplicity dissent (they would fold it into the existing filer), recorded as taste.
-    - Body: the verdict, the report file (or "report unavailable" when absent), and policy-specific next steps: `--check` locally; `--apply` if the canonical is right; revert the canonical PR if live is right; rollback by DELETE. Never `terraform apply`.
+    - Body: the verdict, the mint step's outcome (`steps.actions_event_policy_token.outcome`), the report file (or "report unavailable" when absent), and policy-specific next steps: `--check` locally; `--apply` if the canonical is right; revert the canonical PR if live is right; rollback by DELETE. Never `terraform apply`.
     - The terraform drift issue title and body stay untouched. The "Ensure infra-drift label exists" `if:` gains `|| steps.actions_event_policy.outcome == 'failure'`.
-  - **Email (SpecFlow 6).** "Prepare email content" and "Email notification (drift/error)" gain the same fold. `ALERT_TYPE` and the subject are built from every cause present (DNS probe, terraform exit code, policy verdict), joined with ` + `, never a single-cause `elif`. The HTML-escaped report is added to the body.
-  - **Sentry (CTO R12, plan review).** `&& steps.actions_event_policy.outcome != 'failure'` is added to the `ok` branch of the status expression, so ANY probe failure (drift or unverifiable) is `error`. This is exactly the `dns_equality` model R7 names, and a drift here can mean a widened policy, which reopens the pwn-request surface. Known limitation, recorded in Observability: three legs share the `scheduled-terraform-drift` slug, so a sibling leg's `ok` can resolve this leg's `error`. The issue and email are the durable channels.
+  - **Email (SpecFlow 6).** "Prepare email content" and "Email notification (drift/error)" gain the same fold. `ALERT_TYPE` and the subject are built from every cause present (DNS probe, terraform exit code, policy verdict), joined with ` + `, never a single-cause `elif`. The HTML-escaped report, the mint step's outcome and the policy-issue step's outcome are added to the body, so an unreachable issue channel is visible in the email (the workflow's existing "issue channel is unreachable" pattern).
+  - **Sentry (CTO R12, plan review; tightened at deepen).** `&& (matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success')` is added to the `ok` branch of the status expression, so ANY non-success of the probe on this leg (drift, unverifiable, or a cancelled/skipped probe) is `error`, while the other two legs, where the step does not run, stay unaffected. The comment above the check-in that says findings are not folded into `error` is amended to name `dns_equality` and this probe as the deliberate exceptions. This is exactly the `dns_equality` model R7 names, and a drift here can mean a widened policy, which reopens the pwn-request surface. Known limitation, recorded in Observability: three legs share the `scheduled-terraform-drift` slug, so a sibling leg's `ok` can resolve this leg's `error`. The issue and email are the durable channels.
 
 ### Docs and records
 
@@ -269,7 +294,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 
 1. Create `scripts/actions-event-policy-canonical.json` (above).
 2. Create `scripts/lint-actions-event-policy.py`. First confirm `python3 -I -c 'import yaml'` succeeds on `ubuntu-24.04`; the sibling `tests/scripts` suites already import yaml on that runner without a pip step.
-3. Create `scripts/apply-actions-event-policy.sh`. Confirm the update verb from the REST reference first.
+3. Create `scripts/apply-actions-event-policy.sh`. The update verb is `PUT` with the full canonical body (confirmed at deepen).
 4. Run the suite GREEN. Run `python3 -I scripts/lint-actions-event-policy.py` on the live tree (OK, 3 files, 2 policies). Run the read-only live `--check` (`verdict=clean`).
 
 ### Phase 3 — CI wiring
@@ -279,9 +304,11 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 3. `tests/scripts/test-infra-privileged-tier-census.sh`: G7f `4 → 5`, with a dated comment line naming `scheduled-terraform-drift.yml::drift-check` (infra/github leg, narrow shape, #13445). Update the "live tree has exactly four callers" prose.
 4. Extend `plugins/soleur/test/terraform-drift-step-order.test.sh` with an arm that loads the `drift-check` job with PyYAML (not `grep -A`, which a reflowed multi-line `if:` defeats). It asserts:
    - (a) the `actions_event_policy` step sits directly before "Ensure infra-drift label exists", its `if:` contains `always()` and `matrix.directory == 'infra/github'`, and its `run:` starts the script under `env -i`;
-   - (b) the full clause `steps.actions_event_policy.outcome == 'failure'` is in the label, policy-issue, email-prepare and email `if:`s, and `steps.actions_event_policy.outcome != 'failure'` is in the Sentry `ok` branch;
-   - (c) "Create or update Actions event policy issue" is added as a fifth name to the suite's existing reporters-before-"Enforce token-drift result" loop.
-   Mutation-check each Guard 2 row 9–10 variant RED.
+   - (b) the full clause `steps.actions_event_policy.outcome == 'failure'` is in the label, policy-issue, email-prepare and email `if:`s, and `(matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success')` is in the Sentry `ok` branch, and the probe step has `timeout-minutes`;
+   - (c) "Create or update Actions event policy issue" is added as a fifth name to the suite's existing reporters-before-"Enforce token-drift result" loop;
+   - (d) each reporter `if:` is split on its top-level `||`, and the full clause must be one disjunct (row 9);
+   - (e) the probe's `run:` block is extracted and executed against a fake script exiting 0/1/2/127 (row 13).
+   Mutation-check each Guard 2 row 9, 10 and 13 variant RED.
 5. Run `bash tests/scripts/test-infra-privileged-tier-census.sh`, `bash plugins/soleur/test/terraform-drift-step-order.test.sh`, `bash plugins/soleur/test/terraform-drift-sentry-leg.test.sh`, `bash tests/scripts/argv-bearer-sweep/04-s3-workflow.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts` and `bash scripts/lint-workflows.sh` (actionlint).
 
 ### Phase 4 — Docs, ADR, C4, learnings
@@ -289,7 +316,7 @@ One object. The policy bodies are byte-equivalent on `name`, `enforcement`, `con
 1. One-line comments in the three workflow files. Re-run the lint: comments don't change the triggers.
 2. `infra/github/README.md` section. ADR-032 addendum via `soleur:architecture`.
 3. `model.c4` L771/L866 description edits. Regenerate `model.likec4.json`. Run `bun test apps/web-platform/test/c4-code-syntax.test.ts apps/web-platform/test/c4-render.test.ts` and `bash plugins/soleur/test/c4-count-parity.test.sh`.
-4. Learnings note covering the repo-wide lift, the PyYAML `on` → `True` trap, and why the guard is the sole control.
+4. Learnings note covering the repo-wide lift, the PyYAML `on` → `True` trap (plus the silent last-duplicate-key and quoted-`"on"` coexistence bypasses, and `glob` skipping dotfiles), and why the guard is the sole control.
 
 ### Phase 5 — Ship-time follow-through (by `soleur:ship`, not this plan)
 
@@ -427,10 +454,19 @@ failure_modes:
     alert_route: Actions event policy infra-drift issue + ops email + Sentry monitor error
   - mode: a workflow gains or loses pull_request_target, or its trigger set diverges from its policy's allowed_events
     detection: lint-actions-event-policy.py in the required guards-ruleset context on every pull_request and merge_group
-    alert_route: red required check blocks the merge (PR author sees it)
+    alert_route: red required check blocks the merge; workflow run log (layer 6) of ci.yml guards-ruleset prints the named violation and its remedy block
   - mode: the pull_request_target workflows stop starting again (policy deleted / GitHub semantics change)
     detection: live --check reports missing; independently, required cla-check/cla-evidence contexts go missing on every PR
-    alert_route: infra-drift issue + ops email; blocked PRs
+    alert_route: Actions event policy infra-drift issue + ops email + Sentry monitor error (layer 5); the startup_failure annotation in the workflow run log (layer 6); blocked PRs
+  - mode: the probe hangs or is cancelled
+    detection: probe step timeout-minutes 3 turns a hang into a step failure; the Sentry ok branch requires outcome == 'success' on the infra/github leg, so a cancelled or skipped probe is error too
+    alert_route: Sentry monitor error (layer 5) + workflow run log (layer 6); issue + email on a timeout failure
+  - mode: the policy-issue step fails (continue-on-error)
+    detection: its outcome (id actions_event_policy_issue) is printed in the ops email body
+    alert_route: ops email + Sentry monitor error (layer 5) + workflow run log (layer 6)
+  - mode: the ops email step fails
+    detection: the email step fails the run
+    alert_route: the policy infra-drift issue + Sentry monitor error (layer 5) + red run in the workflow run log (layer 6)
 
 logs:
   where: GitHub Actions run logs of scheduled-terraform-drift.yml (drift-check, infra/github leg) and ci.yml (guards-ruleset); the probe report is appended to the infra-drift issue body
@@ -465,7 +501,7 @@ in_transit:
 
 ## Task Design
 
-Not applicable: no new autonomous-task surface. The live check is a new **step** in the existing `scheduled-terraform-drift.yml` `drift-check` job, with no new workflow file, Inngest function, cron or daemon. Its dedupe is the existing infra-drift issue title dedupe (`gh issue list --label infra-drift` title match).
+Not applicable: no new autonomous-task surface. The live check is a new **step** in the existing `scheduled-terraform-drift.yml` `drift-check` job, with no new workflow file, Inngest function, cron or daemon. Its issue dedupe reuses the existing exact-title shape (`gh issue list --label infra-drift` with `select(.title == …)`) under its own title, `infra: Actions event policy drift (jikig-ai/soleur)` (R11).
 
 ## Guard Contract
 
@@ -475,7 +511,7 @@ Not applicable: no new autonomous-task surface. The live check is a new **step**
 
 **Assembly.** Two producers meet at one chokepoint:
 
-- (a) every `*.yml`/`*.yaml` directly under `.github/workflows/`. GitHub reads only that directory, so it is the complete workflow population. Enumerated by glob, not a list, and parsed with PyYAML (`on` or `True` key; str, list or dict forms).
+- (a) every `*.yml`/`*.yaml` directly under `.github/workflows/`. GitHub reads only that directory, so it is the complete workflow population. Enumerated by `os.scandir` (dotfiles and any extension case included), not a list and not `glob`, and parsed with a duplicate-key-rejecting PyYAML loader (`on` or `True` key; str, list or dict forms).
 - (b) every element of `policies[].conditions.workflow_path.include` and `policies[].rules[].parameters.allowed_events` in `scripts/actions-event-policy-canonical.json`.
 
 The guard is the only reader of both. The live side is Guard 2's assembly.
@@ -485,7 +521,7 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Add `.github/workflows/new.yml` with `on: { pull_request_target: {} }` not in the canonical | RED (uncovered) |
-| 2 | Empty workflows dir, or a glob that matches 0 files (guard's own dispatch: "0 parsed") | RED (anti-vacuity) |
+| 2 | Empty workflows dir, or an enumeration that yields 0 files (guard's own dispatch: "0 parsed") | RED (anti-vacuity) |
 | 3 | A compliant canonical-covered file plus a SECOND new uncovered `pull_request_target` file, listed after it | RED (names the second file) |
 | 4 | Remove `cla-evidence.yml` from P1's include (file still declares the trigger) | RED (uncovered) |
 | 5 | Canonical includes `.github/workflows/ci.yml` (declares no `pull_request_target`) | RED (covers non-declarer) |
@@ -502,6 +538,10 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 | 16 | Include path for a file that does not exist | RED |
 | 17 | An empty workflow file, and a workflow whose top level is a YAML list | RED exit 2 with a named message, no traceback (2 rows) |
 | 18 | A workflow with no `on:` key at all (must-PASS when uncovered) | GREEN (empty event set) |
+| 19 | Uncovered `"on": pull_request_target` (quoted key) | RED (uncovered) |
+| 20 | `"on": push` plus `on: pull_request_target` in one file; and `on: pull_request_target` followed by a second `on: push` | RED exit 2 (2 rows; security deepen P0) |
+| 21 | Uncovered `.evil.yml` (dotfile); uncovered `x.YML`; a symlink in the dir; a subdirectory holding a `.yml` | RED (2 rows uncovered, 2 rows exit 2) |
+| 22 | Canonical: unknown key; `repository` missing; empty policy name; `allowed_events` without `pull_request_target`; `target` not `"actions"` | RED (5 rows) |
 
 **Harness rows:**
 
@@ -519,7 +559,7 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 
 **Property.** The repository's live Actions policy set (with parents) equals the canonical by name and by normalized value, with no extra, parent-sourced or duplicate policy. Any inability to establish this is a failure, never a pass.
 
-**Assembly.** The single chokepoint is the `GET /repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100` list, checked for completeness by `total_count == len(policies)`, plus one detail GET per listed id. The canonical side is Guard 1's file (b). Reporters: the `actions_event_policy` step's outcome and `verdict` output feed the label step, the policy-issue step, the email-prepare and email steps, and the Sentry status (`unverifiable` only) in `drift-check`.
+**Assembly.** The single chokepoint is the `GET /repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100` list, checked for completeness by `total_count == len(policies)`, plus one detail GET per listed id. The canonical side is Guard 1's file (b). Reporters: the `actions_event_policy` step's outcome feeds the label step, the policy-issue step, the email-prepare and email steps, and the Sentry status (any non-success on the infra/github leg, R12) in `drift-check`.
 
 **Mutation matrix:**
 
@@ -534,19 +574,22 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 | 6 | Two live policies named `allow-pull_request_target-cla` | exit 1 `duplicate-name` |
 | 7 | `--check` run: the stub's calls.log contains any non-GET | suite FAILS (read-only property) |
 | 8 | Any stub call missing `-H X-GitHub-Api-Version: 2026-03-10` | stub prints `STUB-UNEXPECTED` → suite FAILS |
-| 9 | Workflow edit: drop the full `steps.actions_event_policy.outcome == 'failure'` clause from the label `if:`, the policy-issue `if:`, the email-prepare `if:` or the email `if:`; or drop `steps.actions_event_policy.outcome != 'failure'` from the Sentry status | step-order/fold-in arm RED (5 rows, each asserting the full clause, not the bare step name) |
-| 10 | Workflow edit: probe step `if:` loses `always()`, or the probe is moved after "Ensure infra-drift label exists" (REORDER row), or the probe drops `env -i` | step-order arm RED (3 rows) |
+| 9 | Workflow edit: drop the full `steps.actions_event_policy.outcome == 'failure'` clause from the label `if:`, the policy-issue `if:`, the email-prepare `if:` or the email `if:`; or drop the `outcome == 'success'` term from the Sentry `ok` branch; or turn the joining `||` into `&&` in any reporter `if:` | step-order/fold-in arm RED (6 rows). The arm splits each `if:` on its top-level `||` and asserts the full clause is one disjunct, so a substring that survives an `&&` rewrite does not pass (test-design deepen P1) |
+| 10 | Workflow edit: probe step `if:` loses `always()`, or the probe is moved after "Ensure infra-drift label exists" (REORDER row), or the probe drops `env -i`, or drops `timeout-minutes` | step-order arm RED (4 rows) |
+| 11 | Stub contract: the script drops `has_parents=true` or `per_page=100`, or sends `--input`/`-f`/`-F`/`--field`/`--raw-field` without `-X GET` during `--check` (a hidden POST) | the strict stub refuses unmodeled argv (exit 64 + `refusals.log`, asserted empty) → suite FAILS (3 rows) |
+| 12 | `--apply` destructive paths: mismatch → exactly one `PUT` on the Repository-sourced id with the full canonical body; duplicate-name → zero writes, exit 1; unmanaged and parent present → zero DELETEs, exit 1; the P2 POST returns 500 → exit 2 and no later write | as stated (4 rows) |
+| 13 | Probe `run:` block, extracted from the workflow and run against a fake script exiting 0 / 1 / 2 / 127 | step rc mirrors the script; `$GITHUB_OUTPUT` gets `verdict=clean` / `drift` / `unverifiable` / `unverifiable` (4 rows; a block rewritten to end `exit 0` goes RED) — test-design deepen P0 |
 
 **Harness rows:**
 
 | # | Suite edit / must-PASS input | Expected |
 |---|---|---|
-| H1 | Must-PASS, not the canonical byte-form: live returns the policies in reverse order with reordered arrays and extra `id`/`node_id`/`_links`/timestamps | exit 0 `clean` |
-| H2 | `--apply` against "P2 missing": exactly one POST whose `--input` body equals the canonical P2 body (compared after `jq -S`), then a re-check | exit 0 |
+| H1 | Must-PASS, not the canonical byte-form: live returns the policies in reverse order with reordered arrays, `exclude: null`, and extra `id`/`node_id`/`_links`/timestamps/`source`/`source_type` | exit 0 `clean` |
+| H2 | `--apply` against "P2 missing": exactly one POST whose `--input` body equals the canonical P2 body (compared after `jq -S`), then a re-check. The stub is stateful: a recorded POST makes the next LIST include P2 | exit 0 |
 | H3 | `--apply` against clean: zero writes (idempotent); `--check` against missing prints `would POST allow-pull_request_target-dev-ledger-reconcile` and makes zero writes | calls.log has no POST/PUT/PATCH/DELETE |
 | H4 | Flags: no argument, `--check --apply`, `--bogus` | exit 64, zero `gh` calls (3 rows) |
 | H5 | Suite edit: 0 rows executed | suite FAILS (row-count floor) |
-| H6 | Fault injection: a test-only env hook references an unset variable mid-run under `set -u` | exit 2 `verdict=unverifiable`, never exit 1 |
+| H6 | Fault injection: a sandbox COPY of the script with one unset-variable reference injected after the LIST call (no test-only hook ships in the production script) | exit 2 `verdict=unverifiable`, never exit 1 |
 
 **Anchor.** The live set is changed only by an Administration-write holder outside any commit. The canonical changes only through a reviewed PR that Guard 1 also checks. Neither side can move alone without one of the two guards going red.
 
@@ -603,14 +646,14 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 
 **Pre-merge:**
 
-- [ ] AC1: `bash scripts/actions-event-policy.test.sh` exits 0 and reports every Guard 1 row (1–18, H1–H3, H5, H6) and every Guard 2 row 1–8 plus H1–H6 executed. The suite declares its own row total and fails on a mismatch or on `0 passed`. Guard 2 rows 9–10 live in `terraform-drift-step-order.test.sh` (AC8), which declares its own count.
+- [ ] AC1: `bash scripts/actions-event-policy.test.sh` exits 0 and reports every Guard 1 row (1–22, H1–H3, H5, H6) and every Guard 2 row 1–8, 11, 12 plus H1–H6 executed. The suite declares its own row total and fails on a mismatch or on `0 passed`. Guard 2 rows 9, 10 and 13 live in `terraform-drift-step-order.test.sh` (AC8), which declares its own count.
 - [ ] AC2: `python3 -I scripts/lint-actions-event-policy.py` on the branch tree prints `OK: <N> workflow file(s) parsed, 3 declare pull_request_target, 2 polic(ies) checked` and exits 0.
 - [ ] AC3 (precondition check, not a code property): `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` against live jikig-ai/soleur prints `verdict=clean` and exits 0. It is read-only and shows the committed canonical matches live ids 20687/20709 at merge time. A live edit by any admin can flip it with no diff change, so the script's behaviour itself is proven only by the stubbed rows in AC1 (cq-ac-must-not-depend-on-concurrent-sessions).
 - [ ] AC4: `bash scripts/apply-actions-event-policy.sh` with no argument exits 64 and issues no `gh` call.
 - [ ] AC5: `ci.yml` `guards-ruleset` contains steps `actions-event-policy` and `actions-event-policy-selftest`, each with `if: ${{ !cancelled() }}`, and the aggregate has exactly one `member actions-event-policy '*' …` line naming both ids. `bash scripts/lint-umbrella-aggregate.sh` and `bash plugins/soleur/test/required-checks-canonical-parity.test.sh` exit 0.
-- [ ] AC6: `scheduled-terraform-drift.yml` has the narrow-shape mint step (`permissions: '{"administration":"read"}'`, `repositories: soleur`, `secrets.DOPPLER_TOKEN_INFRA_APP`, no `doppler-project`) and the probe step, both `if: always() && matrix.directory == 'infra/github'`. The full clause `steps.actions_event_policy.outcome == 'failure'` appears in the label, policy-issue, email-prepare and email `if:`s. `steps.actions_event_policy.outcome != 'failure'` is in the `ok` branch of the Sentry `status`. The probe runs under `env -i` and sits directly before "Ensure infra-drift label exists". The terraform "Create or update drift issue" step is unchanged.
+- [ ] AC6: `scheduled-terraform-drift.yml` has the narrow-shape mint step (`permissions: '{"administration":"read"}'`, `repositories: soleur`, `secrets.DOPPLER_TOKEN_INFRA_APP`, no `doppler-project`) and the probe step, both `if: always() && matrix.directory == 'infra/github'`. The full clause `steps.actions_event_policy.outcome == 'failure'` appears in the label, policy-issue, email-prepare and email `if:`s. `(matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success')` is in the `ok` branch of the Sentry `status`. The probe runs under `env -i` with `GH_TOKEN_FILE` (no token on any argv), has `timeout-minutes: 3`, and sits directly before "Ensure infra-drift label exists". The terraform "Create or update drift issue" step is unchanged.
 - [ ] AC7: `bash tests/scripts/test-infra-privileged-tier-census.sh` exits 0 with G7f reporting 5 callers, and the dated comment names #13445.
-- [ ] AC8: `bash plugins/soleur/test/terraform-drift-step-order.test.sh`, `bash plugins/soleur/test/terraform-drift-sentry-leg.test.sh`, `bash tests/scripts/argv-bearer-sweep/04-s3-workflow.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts` and `bash scripts/lint-workflows.sh` all exit 0. The new step-order arm was mutation-verified RED for each Guard 2 row 9–10 variant (a dropped full clause per reporter, a dropped `always()`, the probe moved after the label step, a dropped `env -i`).
+- [ ] AC8: `bash plugins/soleur/test/terraform-drift-step-order.test.sh`, `bash plugins/soleur/test/terraform-drift-sentry-leg.test.sh`, `bash tests/scripts/argv-bearer-sweep/04-s3-workflow.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts` and `bash scripts/lint-workflows.sh` all exit 0. The new step-order arm was mutation-verified RED for each Guard 2 row 9, 10 and 13 variant (a dropped full clause per reporter, a dropped `always()`, the probe moved after the label step, a dropped `env -i`).
 - [ ] AC9: `scripts/test-all.sh` carries the `run_suite "scripts/actions-event-policy" bash scripts/actions-event-policy.test.sh` line, and `bash scripts/lint-orphan-test-suites.sh` exits 0.
 - [ ] AC10: `cla.yml`, `cla-evidence.yml` and `dev-ledger-reconcile.yml` each carry the one-line canonical pointer. `git diff origin/main -- <file>` shows only that added comment line in each, so no trigger change.
 - [ ] AC11: `infra/github/README.md` has the `## Actions event policies` section with the live ids, why not Terraform, the repo-wide-lift finding, the apply, check and rollback commands, and the revisit trigger. ADR-032 has the dated 2026-12-03 addendum. `bash scripts/check-adr-ordinals.sh` exits 0.
@@ -628,11 +671,11 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 
 - **Guard 1 (unit, fixtures):** given a fixture tree with an uncovered `pull_request_target` workflow, when the lint runs, then it exits 1 and names the file. Every Guard 1 row counted in AC1 runs as a table row in `actions-event-policy.test.sh`.
 - **Property (unit):** for any set of trigger forms (str, list, dict, `.yml`/`.yaml`, comment-only mention), the guard's `pull_request_target` detection equals the PyYAML-parsed key set. Never a text match.
-- **Guard 2 (integration, stubbed `gh`):**
+- **Guard 2 (unit, stubbed `gh`; no network, no server):**
   - Given stub fixtures for clean, missing, mismatch, unmanaged, parent, duplicate, 403, non-JSON and truncated responses, when `--check` runs, then exit codes and verdicts match the matrix, and the calls log holds only GETs carrying the pinned API-version header.
   - Given "P2 missing", when `--apply` runs, then exactly one POST with the canonical body and a clean re-check.
   - Given clean, when `--apply` runs, then zero writes.
-- **Workflow wiring (unit, static):** the step-order arm asserts ordering and the reporter fold-in. Mutation rows 9–10.
+- **Workflow wiring (unit, static):** the step-order arm asserts ordering and the reporter fold-in (rows 9–10). The probe `run:` block is executed against a fake script (row 13).
 - **Regression for #13445 (live, read-only, pre-merge):** `--check` → `verdict=clean`. On PR #13446, `cla-check` and `cla-evidence` start and succeed on `pull_request_target`, already observed by the parent session.
 
 ## Domain Review
@@ -649,11 +692,14 @@ The guard is the only reader of both. The live side is Guard 2's assembly.
 - **Precondition:** live P1 and P2 (met). Without them this PR's own required CLA checks cannot run.
 - **GitHub semantics drift:** the default "runs in evaluate mode". If GitHub later scopes the lift per workflow, P2 already covers dev-ledger-reconcile (R4). If GitHub changes the API shape, `--check` goes `unverifiable` loudly.
 - **Unverified at plan time:**
-  - the update verb (PUT vs PATCH), confirmed in Phase 2.3;
+  - the update verb is now CONFIRMED as `PUT` (deepen, REST reference); full-replace vs merge stays undocumented, which the full-body PUT and the re-check make moot;
   - `administration:read` sufficiency and the installation grant (the composite's grant check fails the first run loudly, AC15);
   - PyYAML under `python3 -I` on the runner, confirmed in Phase 2.2.
 - **Admin bypass** of the required guard is residual (CTO R5 dissent).
-- **Same-diff approval (advisor, Phase 4.5).** A PR can add a `pull_request_target` workflow and its canonical entry together, and Guard 1 passes. That is the intended "reviewed policy change" path, so its only control is human review of a diff that visibly touches the canonical. The CODEOWNERS rows make the owner a requested reviewer. **Code-owner review is NOT ruleset-enforced on `jikig-ai/soleur`** (no `require_code_owner_review` in `infra/github/ruleset-*.tf`), so this stays a residual, recorded in the ADR-032 addendum. Turning on code-owner enforcement is a repo-wide governance change, out of scope here. The live check does not close this gap: a canonical entry that matches a live write is, by definition, not drift.
+- **The guard runs from the PR's own tree (security deepen P1).** One diff can edit the canonical, `lint-actions-event-policy.py`, its test suite, or the `ci.yml` step. All four are in the same-diff residual below, the CODEOWNERS rows and the ADR-032 addendum. Guard 2 **detects** a canonical entry that is not live (`missing`, within 12 h) but does not **prevent** it: under the measured repo-wide lift the new workflow can already run by then.
+- **Covered files are not content-checked (security deepen P2).** A later edit to `cla.yml` (for example checking out and running the PR head) passes Guard 1, because Guard 1 checks triggers, not steps. Recorded as a residual; a content guard is a separate control.
+- **`workflow_run` (security deepen, advisory).** It runs in a similar privileged base-branch context, and `deploy-docs.yml`, `apply-delivery-gap-follower.yml`, `web-platform-release.yml` and `post-merge-monitor.yml` use it. It is out of the R1/R5 scope. At ship, mention it in the R3 follow-up issue body as a sibling revisit item (a `workflow_run` census guard checking `branches:` or `head_repository`); no separate issue is filed by this plan.
+- **Same-diff approval (advisor, Phase 4.5).** A PR can add a `pull_request_target` workflow and its canonical entry together (or edit the guard, its test or its CI step in the same diff), and Guard 1 passes. That is the intended "reviewed policy change" path, so its only control is human review of a diff that visibly touches the canonical. The CODEOWNERS rows make the owner a requested reviewer. **Code-owner review is NOT ruleset-enforced on `jikig-ai/soleur`** (no `require_code_owner_review` in `infra/github/ruleset-*.tf`), so this stays a residual, recorded in the ADR-032 addendum. Turning on code-owner enforcement is a repo-wide governance change, out of scope here. The live check does not close this gap: a canonical entry that matches a live write is, by definition, not drift.
 - **Equality vs subset (advisor, Phase 4.5).** The advisor proposed checking per-file events as a *subset* of `allowed_events` (with union equality per policy). CTO R2 explicitly rules equality ("a file's trigger set differs from its policy's allowed_events"), and that is kept. The consequence is narrower policies: two files with different event sets need separate policies. Today P1's two files have identical sets, so nothing changes now.
 - **Token permission for this endpoint.** The root cause records "Administration read for GET". The work phase confirms it against GitHub's per-endpoint "Permissions required for GitHub Apps" table, per scoped call, before writing the mint step. The App manifest grants `administration` (write ⊇ read), so the composite's grant check passes. `infra-privileged` is main-only, so no pre-merge live run of the mint is possible. The first post-merge run (AC15) is the live proof, and a failure there is loud (`verdict=unverifiable` files the issue and sends the email).
 
