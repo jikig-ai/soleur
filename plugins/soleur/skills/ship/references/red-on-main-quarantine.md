@@ -61,7 +61,8 @@ shares.** Before applying its row, run the failure-line comparison in Sharp
 edges ("`red-on-main` covers the job"): a line only on this PR or on it more
 often, or a PR job with no assertion line while main's has some, sends the
 check to the `green-on-main` handling, and only a comparison with both sides
-empty or a log still unreadable after one retry applies the row unverified. `green-on-main`,
+empty or a log of a job that ran steps still unreadable after one retry
+applies the row unverified. `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
@@ -112,20 +113,23 @@ line in the issue body:
   progress ([ci-run-diagnosis.md](./ci-run-diagnosis.md)). Assertion lines are
   test names, `FAIL` lines and `##[error]<message>` lines (how a `::error::`
   annotation is logged), compared without timestamps or per-run timings; drop
-  the bare `##[error]Process completed with exit code N.` line. Then:
+  the bare `##[error]Process completed with exit code N.` line. A job whose
+  entry in `…/runs/<id>/jobs` has no steps (`.steps | length == 0`) never ran:
+  its side is empty, not unreadable. Then:
   - **This PR's job has assertion lines, and every one is also on main, no
     more often** (a failure-count summary may be lower or equal): apply the
     `red-on-main` row.
   - **Any PR line not on main, or on it more often** (including every PR line
     when main's job was cancelled, timed out or never started): branch-caused.
     Handle the check as a `green-on-main` verdict scoped to those lines; done
-    means "no PR-only line", never "job green".
+    means the first case holds or the check passes, never "job green".
   - **This PR's job has no assertion line while main's has some** (it failed
     before or outside its assertions here): branch-caused. Handle the whole
     check as a `green-on-main` verdict (classify the failing step); done means
     this PR's job reaches its assertions and the first case holds, or the
     check passes.
-  - **Both sides empty, or a log still unreadable after one retry:** apply the
+  - **Both sides empty, or the log of a job that ran steps still unreadable
+    after one retry:** apply the
     `red-on-main` row and report the check as "red on main; assertion
     unverified", never as pre-existing.
 
