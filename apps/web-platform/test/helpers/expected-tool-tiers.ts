@@ -18,6 +18,7 @@ export const EXPECTED_AUTO_APPROVE: readonly string[] = [
   "github_list_pull_requests",
   "kb_share_list",
   "kb_share_preview",
+  "kb_semantic_search",
   "auth_revocation_status",
   "workspace_get_autonomous",
   "email_triage_list",
