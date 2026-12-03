@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -21,6 +22,13 @@ const down = exec(read(DOWN));
 const up196 = exec(read(UP_196));
 const verify = exec(read(VERIFY));
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+// The body shared dev applied (CI run 47097347601 at 1d7414dd8e). An applied migration is immutable, comments
+// included: a later change ships as a new file (dev-ledger-parity.sh).
+const APPLIED_BLOB = "86d0e9b57a3ec00c4633f5665072011e1506c85c";
+const blobId = (p: string): string => {
+  const bytes = existsSync(p) ? readFileSync(p) : Buffer.alloc(0);
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+};
 
 // Every function 197 (re)creates, with its signature.
 const FUNCS = [
@@ -38,6 +46,10 @@ const fnBlock = (name: string, src = up): string =>
 const HELPER = "public.workspace_tree_erasure_user_rows_gone(r.workspace_id)";
 
 describe("migration 197_workspace_tree_erasure_hosts_and_late_members", () => {
+  it("the forward file is exactly the body shared dev applied", () => {
+    expect(blobId(UP)).toBe(APPLIED_BLOB);
+  });
+
   it("ships with a paired down migration and a verify sentinel", () => {
     expect(existsSync(UP)).toBe(true);
     expect(existsSync(DOWN)).toBe(true);
