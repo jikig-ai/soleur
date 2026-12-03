@@ -443,8 +443,11 @@ export async function deleteAccount(
   //     any owner invite, role `owner` included), and 197 revokes every pending invitation of the workspace, so the
   //     call would cancel co-owners' invitations. That path is already RETAINED at step 1.3 and nothing on it is
   //     reaped. The invitations the deleting user sent to the kept workspace stay pending; anonymisation nulls
-  //     their invitee email, which disables 090's intended-invitee check: the pre-existing 090 NULL-email bypass,
-  //     tracked in #13453 (its fix closes it for every path).
+  //     their invitee email, which turns 090's intended-invitee check NULL instead of false (the pre-existing 090
+  //     NULL-email bypass). The RPC is granted to service_role only, and its one caller, the accept-invite route,
+  //     refuses an invitation whose invitee email is NULL unless the caller is its invitee_user_id (anonymisation
+  //     nulls both), and never calls it on a failed or empty invitation read.
+  //     #13453 closes the bypass in the database itself.
   if (!membersRemain) {
     const reRead = await revokeInvitationsAndReadOtherMembers(service, userId);
     if (!reRead.ok) return refuseOnMembershipRead(userId, reRead, "pre-reap");

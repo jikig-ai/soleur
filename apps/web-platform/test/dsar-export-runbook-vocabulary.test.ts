@@ -1,12 +1,14 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
+import { DSAR_ACCOUNT_DELETED_FAILURE_REASON, DSAR_EXPORT_FAILURE_REASONS } from "@/server/dsar-failure-reason";
 
 // R6-9 (PR #13387 review): the DSAR export runbooks name what the code emits. Every Sentry op the export path
 // sends under a `dsar-export-*` name and every `dsar_export_jobs.failure_reason` value appears backticked in
-// `dsar-export-failed-job.md`, so an on-call reader who has only the Sentry event or the row finds its row. Both
-// sets are DERIVED from source, not restated: a new op or reason fails here until the runbook names it. The reverse
-// direction catches a stale name (an op the code no longer emits). The guarded production writes keep their guards.
+// `dsar-export-failed-job.md`, so an on-call reader who has only the Sentry event or the row finds its row. Neither
+// set is restated here: the ops are scanned from server source, and the reasons are the tuple the type is derived
+// from (R7-11), so a new op or reason fails here until the runbook names it. The reverse direction catches a stale
+// name (an op the code no longer emits). The guarded production writes keep their guards.
 
 const appRoot = join(__dirname, "..");
 const repoRoot = join(appRoot, "..", "..");
@@ -43,16 +45,6 @@ function dsarExportOpsIn(code: string): string[] {
 const quotedDsarExportLiterals = (code: string): string[] =>
   [...code.matchAll(/["'`](dsar-export-[a-z0-9-]+)["'`]/g)].map((m) => m[1]);
 
-/** The members of `export type DsarExportFailureReason = | "a" | "b" ...;` and the account-deletion constant. */
-function failureReasonsIn(code: string): string[] {
-  const reasons = new Set<string>();
-  const union = code.match(/export type DsarExportFailureReason\s*=([^;]+);/);
-  if (union) for (const m of union[1].matchAll(/"([a-z_]+)"/g)) reasons.add(m[1]);
-  const cascade = code.match(/export const DSAR_ACCOUNT_DELETED_FAILURE_REASON\b[^=]*=\s*"([a-z_]+)"/);
-  if (cascade) reasons.add(cascade[1]);
-  return [...reasons];
-}
-
 /** The token appears as a whole backtick code span (`token`), not only as plain text or inside a longer span. */
 const backticked = (md: string, token: string): boolean =>
   new RegExp("`" + token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "`").test(md);
@@ -67,16 +59,15 @@ function dsarExportNamesInCodeSpans(md: string): string[] {
 }
 
 const ops = [...new Set(serverSources.flatMap((s) => dsarExportOpsIn(s.code)))].sort();
-/** Wherever the union is declared (it moved out of dsar-export.ts to break an import cycle), not a pinned path. */
-const reasons = [...new Set(serverSources.flatMap((s) => failureReasonsIn(s.code)))].sort();
+/** The type `DsarExportFailureReason` is derived from this tuple, so it is every value the column can hold. */
+const reasons: readonly string[] = DSAR_EXPORT_FAILURE_REASONS;
 
 describe("DSAR export runbook vocabulary (R6-9)", () => {
-  it("derives a non-vacuous op set and reason set from source", () => {
-    // Floors: the four ops and five reasons at the time of writing; a parser that silently matches nothing fails here.
+  it("derives a non-vacuous op set from source; the reason tuple holds the cascade's reason", () => {
+    // Floor: the four ops at the time of writing; a parser that silently matches nothing fails here.
     expect(ops.length).toBeGreaterThanOrEqual(4);
     expect(ops).toEqual(expect.arrayContaining(["dsar-export-claim-stamp", "dsar-export-failed-update-unknown"]));
-    expect(reasons.length).toBeGreaterThanOrEqual(5);
-    expect(reasons).toEqual(expect.arrayContaining(["archive_error", "account_deleted_during_export"]));
+    expect(reasons).toContain(DSAR_ACCOUNT_DELETED_FAILURE_REASON);
   });
 
   it("every quoted dsar-export-* literal in server code is a Sentry op the scan sees (no indirection hides one)", () => {
@@ -134,17 +125,6 @@ describe("DSAR export runbook vocabulary (R6-9)", () => {
       );
       expect(dsarExportOpsIn(src).sort()).toEqual(["dsar-export-alpha", "dsar-export-beta"]);
       expect(quotedDsarExportLiterals(src)).toContain("dsar-export-gamma");
-    });
-
-    it("reason scan: union members and the cascade constant", () => {
-      const src = [
-        'export type DsarExportFailureReason =\n  | "one_reason"\n  | "two_reason";',
-        'export const DSAR_ACCOUNT_DELETED_FAILURE_REASON: DsarExportFailureReason = "three_reason";',
-      ].join("\n");
-      expect(failureReasonsIn(src).sort()).toEqual(["one_reason", "three_reason", "two_reason"]);
-      const satisfiesForm = 'export const DSAR_ACCOUNT_DELETED_FAILURE_REASON = "four_reason" satisfies DsarExportFailureReason;';
-      expect(failureReasonsIn(satisfiesForm)).toEqual(["four_reason"]);
-      expect(failureReasonsIn("export type Other = \"x\";")).toEqual([]);
     });
 
     it("backticked: plain text and a longer code span do not count", () => {

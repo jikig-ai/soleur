@@ -193,7 +193,6 @@ vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
 
 import {
   BundleTooLargeError,
-  DSAR_ACCOUNT_DELETED_FAILURE_REASON,
   JOB_HARD_TIMEOUT_MS,
   __resetDsarReaperForTests,
   buildArchiveToDisk,
@@ -202,6 +201,7 @@ import {
   runExport,
   startDsarExportReaper,
 } from "@/server/dsar-export";
+import { DSAR_ACCOUNT_DELETED_FAILURE_REASON } from "@/server/dsar-failure-reason";
 import { WorkspaceSourceUnavailableError, type DsarWorkspaceInput } from "@/server/dsar-workspace-source";
 import { dsarFailureCopy } from "@/server/notifications";
 

@@ -218,11 +218,14 @@ describe("migration 195_workspace_tree_erasure_ledger", () => {
     expect(down.indexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+FUNCTION/i));
   });
 
-  it("R6-12: the open-request refusal says re-land the code (nothing finalizes while it is reverted), never finalize or export", () => {
+  it("R6-12, R7-14: the open-request refusal names both ways out (re-land, or clear abandoned deletions), never finalize or export", () => {
     const guard = squash(down.match(/DO\s+\$\$[\s\S]*?END\s+\$\$;/i)?.[0] ?? "");
     const msg = guard.match(/RAISE EXCEPTION '(Refusing to drop workspace_tree_erasure_requests: (?:[^']|'')*)'/i)?.[1] ?? "";
     expect(msg).toMatch(/^Refusing to drop workspace_tree_erasure_requests: /);
-    expect(msg).toMatch(/[Rr]e-land the code; nothing finalizes while it is reverted\./);
+    // R7-14: an abandoned deletion (the owner never left auth.users / public.users) blocks the revert forever if
+    // re-landing is the only way out; the runbook's Blocking requests section clears it under a guarded delete.
+    expect(msg).toMatch(/[Rr]e-land the code, or clear abandoned deletions \(runbook: Blocking requests\)/);
+    expect(msg).toMatch(/[Nn]othing finalizes while it is reverted\./);
     expect(msg).not.toMatch(/Finalize or export/i);
   });
 

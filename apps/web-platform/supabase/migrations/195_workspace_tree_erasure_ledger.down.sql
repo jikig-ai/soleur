@@ -25,7 +25,7 @@ BEGIN
       RAISE EXCEPTION '195 down refused: migration 196 is applied (retained_reason exists). Apply 196_workspace_tree_erasure_retained_and_paging.down.sql first.';
     END IF;
     IF EXISTS (SELECT 1 FROM public.workspace_tree_erasure_requests) THEN
-      RAISE EXCEPTION 'Refusing to drop workspace_tree_erasure_requests: it holds open erasure requests. Re-land the code; nothing finalizes while it is reverted.';
+      RAISE EXCEPTION 'Refusing to drop workspace_tree_erasure_requests: it holds open erasure requests. Re-land the code, or clear abandoned deletions (runbook: Blocking requests). Nothing finalizes while it is reverted.';
     END IF;
     IF EXISTS (SELECT 1 FROM public.workspace_tree_erasure_counts) AND COALESCE(current_setting('app.workspace_tree_erasure_counts_drop_ok', true), '') <> 'on' THEN
       RAISE EXCEPTION 'Refusing to drop workspace_tree_erasure_counts: it holds the monthly erasure counts. Export them, then set app.workspace_tree_erasure_counts_drop_ok = on to proceed.';

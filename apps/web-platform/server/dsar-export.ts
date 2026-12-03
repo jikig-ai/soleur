@@ -2250,10 +2250,6 @@ export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
   return lines.join("\n");
 }
 
-// The failure_reason vocabulary lives in dsar-failure-reason.ts (account-delete.ts imports the constant from there:
-// importing this module would close an import cycle). Re-exported for this module's callers and tests.
-export { DSAR_ACCOUNT_DELETED_FAILURE_REASON, type DsarExportFailureReason };
-
 /**
  * Distinct failure_reason values so the failure email picks the right user-facing copy (user-impact-reviewer P1 on
  * PR #3634):

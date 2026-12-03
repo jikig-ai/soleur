@@ -32,7 +32,6 @@ const TABLE_WRITERS: string[] = [];
 const TABLE_WRITE = /\.from\(\s*["'`]workspace_members["'`]\s*\)\s*\.\s*(?:insert|upsert|update)\s*\(/;
 /** Build and report output the git walk must never read: gitignored (dist, out, test-results, .next) or skipped. */
 const BUILD_DIRS = ["dist", "out", "coverage", "test-results", ".next"];
-const IGNORED_BUILD_DIRS = ["dist", "out", "test-results", ".next"];
 
 const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
 
@@ -74,11 +73,15 @@ describe("R4-2, R5-7: direct member-add paths are called only through their wrap
     for (const r of SKIP_DIRS) expect(roots, r).not.toContain(r);
     // R6-11: build output is never tracked, so no path under it is read (checked at every depth, not just the root)
     for (const d of BUILD_DIRS) expect(files.filter((f) => f.path.split("/").includes(d)).map((f) => f.path), d).toEqual([]);
-    // teeth for the above when no build has run: git itself excludes a build file from the listing
-    for (const d of IGNORED_BUILD_DIRS) {
-      const out = execFileSync("git", ["-C", ROOT, "check-ignore", "--no-index", `${d}/probe.cjs`], { encoding: "utf8" });
-      expect(out.trim(), d).toBe(`${d}/probe.cjs`);
-    }
+    // R7-12: the walk reads nothing git does not list (tracked, or untracked and not ignored), so an ignored build
+    // file is never read whether or not a build has run. Listed here on its own, not through trackedPaths().
+    const listed = new Set(
+      execFileSync("git", ["-C", ROOT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      }).split("\0"),
+    );
+    expect(files.map((f) => f.path).filter((p) => !listed.has(p))).toEqual([]);
     expect(files.map((f) => f.path)).toContain("middleware.ts");
     const wrapper = files.find((f) => f.path === "server/workspace-membership.ts");
     expect(wrapper?.code).toMatch(/\.rpc\(\s*["'`]invite_workspace_member["'`]/);
