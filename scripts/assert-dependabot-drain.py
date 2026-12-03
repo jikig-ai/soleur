@@ -564,12 +564,20 @@ def main():
         aliases = npm_aliases(pkgs)
         for key, meta in pkgs.items():
             if "node_modules/" not in key:
-                # A file:/link: spec's vendor TARGET sits at a bare path key with a
-                # real name+version -- a watched package vendored that way used to
-                # exit the census at this line. Evaluate it like any other entry;
-                # a versionless or rowless one REDs below.
+                # A file:/link: spec's vendor TARGET sits at a bare path key. Even when
+                # it carries a plausible name+version, that version is only the local
+                # directory's own package.json claim: there is no registry/integrity
+                # provenance a CVE floor can trust. Fail closed for watched packages
+                # rather than letting a same-major below-floor copy bypass the version
+                # comparison (which intentionally scans resolved node_modules entries).
                 if meta.get("name") not in watched or key == "":
                     continue
+                failures.append(
+                    f"{manifest}: {key} is a file/link vendor target for watched package "
+                    f"{meta.get('name')}@{meta.get('version', '<unknown version>')}. Out-of-registry "
+                    f"code has no trustworthy semver provenance; vendor through normal lockfile "
+                    f"resolution.")
+                continue
             path_name = key.split("node_modules/")[-1]
             meta_name = meta.get("name")
             legitimate_alias = bool(

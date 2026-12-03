@@ -596,13 +596,31 @@ asserted=$((asserted + 1))
 if build_fixture '{"vendor/min": {"name": "minimatch", "version": "9.0.0"}, "node_modules/helper": {"resolved": "vendor/min", "link": true}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
     fail "a vendored watched package behind a file: spec exited 0 — vendor targets escape the census"
-  elif ! grep -qE "no row covers|carries no 'version'|name disagreement" "$SANDBOX/last.out"; then
+  elif ! grep -qE "file/link vendor target|no row covers|carries no 'version'|name disagreement" "$SANDBOX/last.out"; then
     fail "reddened, but not via coverage/versionless/disagreement check"
   else
     pass "a file:-vendored watched package is seen and flagged"
   fi
 else
   fail "could not rebuild the fixture with a vendor-target entry"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# The vendor-target arm above uses a nested path, whose slash-containing key already
+# disagrees with meta.name. This sharper arm uses a root directory named exactly like the
+# package: the key and meta.name agree, the major has a row, and only a fail-closed
+# file:/link: rule can catch the below-floor out-of-registry copy.
+asserted=$((asserted + 1))
+if build_fixture '{"minimatch": {"name": "minimatch", "version": "11.0.7"}, "node_modules/helper": {"resolved": "minimatch", "link": true}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a covered-major file: vendor target below the floor exited 0 — a named root path bypasses the version comparison"
+  elif ! grep -qF "file/link vendor target" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the file/link vendor-target check"
+  else
+    pass "a covered-major file: vendor target below the floor is seen and flagged"
+  fi
+else
+  fail "could not rebuild the fixture with a named vendor-target entry"
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
@@ -623,7 +641,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=63
+MIN_ASSERTIONS=64
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
