@@ -3242,6 +3242,45 @@ resource "terraform_data" "nonlocal_bind_sysctl_web2" {
   }
 }
 
+# Multi-mount disk-monitor.sh delivery to the RUNNING web-2 (#13311, CTO T6).
+# Credential-free: updates /usr/local/bin/disk-monitor.sh and refreshes the
+# systemd unit without touching /etc/default/disk-monitor (birth-provisioned)
+# and with zero W2_CRED_RE references.
+resource "terraform_data" "disk_monitor_install_web2" {
+  triggers_replace = {
+    config_hash = sha256(file("${path.module}/disk-monitor.sh"))
+    server_id   = hcloud_server.web["web-2"].id
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_2_ssh_host_key
+    # #8706 rule: %RAND% in script_path prevents replaying stale commands.
+    script_path = "/root/tf-disk-monitor-install-web2-%RAND%.sh"
+    # web-2's SSH route is slow (~70s per dial); two dials here.
+    timeout = "10m"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/disk-monitor.sh"
+    destination = "/usr/local/bin/disk-monitor.sh"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /usr/local/bin/disk-monitor.sh",
+      "chmod 0755 /usr/local/bin/disk-monitor.sh",
+      "systemctl daemon-reload",
+      "systemctl enable --now disk-monitor.timer",
+    ]
+  }
+}
+
 # Egress gateway delivery to the RUNNING web-1 (#9534). Fresh hosts get the
 # gateway via the baked set + cloud-init runcmd; web-1's cloud-init is frozen
 # (ignore_changes = [user_data]), so this provisioner is the sanctioned path.
@@ -3330,6 +3369,8 @@ resource "terraform_data" "egress_gateway" {
 #   terraform_data.host_kernel_marker_install_web2 — host-kernel-marker.{sh,service,timer}
 #     + enable the timer and start the oneshot once (#12007; no credential material;
 #     OPERATOR_APPLIED_EXCLUSIONS, so a merge does not run it, a dispatched run does)
+#   terraform_data.disk_monitor_install_web2 — /usr/local/bin/disk-monitor.sh (#13311;
+#     credential-free script update preserving existing /etc/default/disk-monitor)
 # Everything else reaches a running web-2 only via -replace (birth set) or
 # not at all by role. web-host-provisioner-parity.test.sh forces every new
 # web-1 SSH provisioner through this classification — add the twin here or

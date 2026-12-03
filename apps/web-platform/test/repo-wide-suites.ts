@@ -79,6 +79,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-reader.test.ts",
   "test/kb-rename.test.ts",
   "test/kb-route-helpers.test.ts",
+  "test/kb-semantic-mirror.test.ts",
   "test/kb-serve.test.ts",
   "test/kb-upload.test.ts",
   "test/leader-document-resolver.test.ts",

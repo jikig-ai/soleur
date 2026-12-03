@@ -543,6 +543,15 @@ app.prepare().then(() => {
       }
     }
 
+    // Stage 3 KB semantic (#13311, CTO T2-r): abort background indexing, close active
+    // SQLite handles, clear vectorMatrixLru, and dispose ONNX embedder within 2s bound.
+    try {
+      const { disposeHostedKbSemanticRuntime } = await import("./kb-semantic-service");
+      await disposeHostedKbSemanticRuntime();
+    } catch {
+      // Never block graceful shutdown.
+    }
+
     await Sentry.flush(2_000);
 
     log.info("Graceful shutdown complete");

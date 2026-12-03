@@ -3,7 +3,7 @@ title: "Your Alarm Passed Every Rehearsal. In Real Life It Never Rings."
 type: pillar
 publish_date: 2026-12-03
 channels: x, bluesky, discord, linkedin-personal
-status: scheduled
+status: published
 issue_reference: "#11364"
 ---
 

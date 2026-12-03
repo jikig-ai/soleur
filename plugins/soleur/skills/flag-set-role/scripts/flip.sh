@@ -120,6 +120,7 @@ declare -A FLAG_ENV_VARS=(
   ["agent-sandbox-unix-deny"]="FLAG_AGENT_SANDBOX_UNIX_DENY"
   ["new-sessions-paused"]="FLAG_NEW_SESSIONS_PAUSED"
   ["workspace-tree-erasure-reconciler-paused"]="FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED"
+  ["kb-semantic-search"]="FLAG_KB_SEMANTIC_SEARCH"
 )
 
 # --- arg parsing ------------------------------------------------------------
@@ -752,7 +753,7 @@ fi
 # --- proposed delta --------------------------------------------------------
 echo "→ Proposed: $FLAG / role=$ROLE → $VALUE (in BOTH dev and prd envs)"
 if [[ "$ROLE" == "prd" ]]; then
-  echo "  + Doppler mirror: FLAG_${FLAG^^}=${VALUE}  in soleur/dev AND soleur/prd"
+  echo "  + Doppler mirror: ${ENV_VAR}=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)  in soleur/dev AND soleur/prd"
   echo "    (replacing $(doppler secrets get $ENV_VAR -p soleur -c prd --plain 2>/dev/null || echo unset) / $(doppler secrets get $ENV_VAR -p soleur -c dev --plain 2>/dev/null || echo unset))"
 fi
 
