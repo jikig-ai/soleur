@@ -20,8 +20,8 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 - [x] 2.8 `terraform-target-parity.test.ts`: key/value regexes, `SCRIPT_VALUE`/`KM_SCRIPT_VALUE`, mutant rows incl. new "a script key bakes base64" row plus Guard 2 rows 4-6 as parity rows; move `expect(rows.length).toBe(53)` in the same change (no new `test(`).
 - [x] 2.9 `host-state.test.sh` `km_census`: `-E` whitespace-class grep on the full fmt-aligned assignment; mutants re-keyed; wrong-value mutant.
 - [x] 2.10 `scripts/lib/test-affected-paths.sh`: add `apps/web-platform/infra/bastion.tf` to the host-state path list.
-- [ ] 2.11 `cloud-init-user-data-size.test.ts`: re-base `BASTION_GZIP_BUDGET` (model + ~1.5 KB) and `BASTION_GZIP_FLOOR` (model - ~2 KB); failure message on the budget `expect`; comment with measured figure and date.
-- [ ] 2.12 ADR-327 "The stored budget." bullet: #13414 sentence with post-rebase figures.
+- [x] 2.11 `cloud-init-user-data-size.test.ts`: re-base `BASTION_GZIP_BUDGET` (model + ~1.5 KB) and `BASTION_GZIP_FLOOR` (model - ~2 KB); failure message on the budget `expect`; comment with measured figure and date.
+- [x] 2.12 ADR-327 "The stored budget." bullet: #13414 sentence with post-rebase figures.
 
 ## Phase 3: Testing
 

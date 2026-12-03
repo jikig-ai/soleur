@@ -312,13 +312,16 @@ const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#13157) The bastion's whole render is now stored base64gzip'd (bastion.tf). The byte authority is
-// terraform's own base64gzip. bastion.test.sh's BUDGET row renders a FIXTURE ingest host and measures 26,508 B
+// terraform's own base64gzip. bastion.test.sh's BUDGET row renders a FIXTURE ingest host and measured 26,508 B
 // stored; the real render with the minted ingest URL measured 26,512 B on 2026-12-03 (task 5.2 of #13157;
 // 24,912 B before the #13376 review round); this node-zlib model is the terraform-free arm the
-// #7695 walker below requires. ~1.5 KB of slack under the budget; the cap itself is enforced by bastion.tf's
-// precondition.
-const BASTION_GZIP_BUDGET = 28_000;
-const BASTION_GZIP_FLOOR = 15_000;
+// #7695 walker below requires. The cap itself is enforced by bastion.tf's precondition.
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,128 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-03; was 26,512 B in the same run shape), and this model reads
+// 19,300 B. The bracket is an early warning, not the cap: model +1.5 KB / -2 KB. Re-encoding the egress script
+// as base64 models 23,108 B (over), and dropping its slot 15,648 B (under).
+const BASTION_GZIP_BUDGET = 20_800;
+const BASTION_GZIP_FLOOR = 17_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -1463,7 +1466,10 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
   test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
     const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
     expect(size).toBeLessThan(HETZNER_CAP);
-    expect(size).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(
+      size,
+      "early-warning bracket, not the cap: re-base BASTION_GZIP_BUDGET/FLOOR from bastion.test.sh's BUDGET line (model +1.5 KB / -2 KB)",
+    ).toBeLessThan(BASTION_GZIP_BUDGET);
     expect(size).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
   });
 

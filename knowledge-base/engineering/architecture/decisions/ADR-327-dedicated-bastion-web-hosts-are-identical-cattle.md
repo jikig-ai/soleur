@@ -401,3 +401,7 @@ marker is live only once the owner-approved bastion replace boots from this temp
   precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 49.3 KB raw, 26.5 KB stored
   (after the #13376 review round; 45.9 KB / 24.9 KB before it).
   `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.
+  Since #13414 the three repo scripts (egress, heartbeat, kernel marker) are embedded as raw `content: |` text, not
+  base64 (the env files stay base64), because base64 inside the gzip hid their repetition: measured 2026-12-03
+  (terraform 1.10.5, fixture inputs) at 45.9 KB raw and 20.1 KB stored, from 49.3 KB and 26.5 KB, leaving
+  12.6 KB under the cap.
