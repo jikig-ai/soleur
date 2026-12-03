@@ -374,7 +374,8 @@ on_err (any fatal stage, before or after ssh_listen)
 One root-only file, written by `write_files` as raw `content: |` (the #13414 mechanism) to
 `/usr/local/sbin/bastion-hostkey-proof.sh`, mode 0700, `root:root`. POSIX `sh` (dash), no `set -e`.
 The file defines functions and dispatches on `$1` only when `$1` is `proof` or `gate`; sourced with
-no argument it runs nothing, which is how the suites load it.
+no argument it runs nothing, which is how the suites load it. Any other argument exits 64, so a typo
+in the unit's `ExecStartPre` fails closed (added at Phase 0 implementation, 2026-12-03).
 
 - `bastion_hostkey_proof()`: the body of `git_data_hostkey_proof` with only the name changed, at
   column 0 (so the G6 extraction `awk` works unchanged). Prints one word and returns `0 ok`,
@@ -414,7 +415,8 @@ no argument it runs nothing, which is how the suites load it.
   Ubuntu's ssh.service carries `EnvironmentFile=-/etc/default/ssh` and that environment reaches
   ExecStartPre. The suites call the functions with their own arguments.
 - The verdict file's owner and mode are set so the heartbeat's sandboxed `User=` can read it (the
-  Phase 0 spike measures which; root-only 0600 is not assumed).
+  Phase 0 spike measures which; root-only 0600 is not assumed). Phase 0 writes it root:root 0644 (one
+  non-secret word, under `umask 022`); the sandboxed read itself is measured at Phase 4.
 - No `producer | grep -q` anywhere (pipefail early-exit pattern): outputs are captured first.
 
 ### Template, Terraform and lint (Phases 2-3)
@@ -527,6 +529,12 @@ that one-line conflict to one over main's value after PR A.
    bootcmd on the pinned image (`cloud-init-network.service` on cloud-init 24.3+, or
    `cloud-init.service`), which anchors row ORD. If a sandboxed read fails, the plan is amended
    before Phase 4, not pre-designed now.
+   **Findings (2026-12-03):** measured in `ubuntu:24.04` with `--cap-add NET_ADMIN` (no systemd as
+   PID 1), nftables v1.0.9: the header prints as `type filter hook input priority filter; policy drop;`
+   (the template's `priority 0` is printed as `filter`) and the connector row prints byte-for-byte as
+   written. That capture is the committed fixture. NOT measured in Phase 0: the sandboxed
+   `systemd-run` read and the bootcmd unit for ORD; both need systemd as PID 1 and move to Phase 4
+   and the rehearsal's ORD fact line respectively.
 1. **RED first** (cq-write-failing-tests-before): write both suites against an absent script; run them
    detached and read the exit-code file (`bash <suite> > "$S/p0-<name>.log" 2>&1; echo $? > "$S/p0-<name>.rc"`
    in the background, `$S` the session scratchpad). Both must exit non-zero with the extraction
@@ -1182,8 +1190,10 @@ ordering recorded by the rehearsal.
 - [ ] `bash apps/web-platform/infra/bastion-hostkey-proof-parity.suite.sh` exits 0; Guard 2 rows 1-5
       present.
 - [ ] At PR A's recorded head SHA: `comm -12 <(git diff --name-only origin/main...HEAD | sort) <(gh pr view 13376 --json files --jq '.files[].path' | sort)`
-      prints nothing, and `git diff --name-only origin/main...HEAD | grep -vE '^(apps/web-platform/infra/bastion-hostkey-proof(-parity)?(\.suite)?\.sh|apps/web-platform/infra/fixtures/bastion-hostkey-proof/.*|knowledge-base/project/plans/2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan\.md|knowledge-base/project/specs/feat-one-shot-12867-host-edit-pr-b/.*|knowledge-base/INDEX\.md)$'`
-      prints nothing.
+      prints only `plugins/soleur/test/preflight-discoverability-test.test.ts` (the Phase 0 baseline
+      bump, the one-line conflict Phase 1's rebase resolves), and `git diff --name-only origin/main...HEAD | grep -vE '^(apps/web-platform/infra/bastion-hostkey-proof(-parity)?(\.suite)?\.sh|apps/web-platform/infra/fixtures/bastion-hostkey-proof/.*|knowledge-base/project/plans/2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan\.md|knowledge-base/project/specs/feat-one-shot-12867-host-edit-pr-b/.*|knowledge-base/INDEX\.md|plugins/soleur/test/preflight-discoverability-test\.test\.ts)$'`
+      prints nothing. (Amended 2026-12-03: the first draft of this AC predates the Phase 0 baseline
+      bump and named no file for it.)
 - [ ] `bash apps/web-platform/infra/bastion.test.sh` (SHAPE) and
       `bash apps/web-platform/infra/web-hosts-generic.test.sh` exit 0 with the new files tracked.
 
