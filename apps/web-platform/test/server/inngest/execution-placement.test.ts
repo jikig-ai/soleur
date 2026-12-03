@@ -114,11 +114,6 @@ const DYNAMIC_IMPORT_EXEMPTIONS: DynamicImportExemptions = {
     reason:
       "loads plugins/soleur/skills/ux-audit/scripts/bot-{fixture,signin}.ts by a runtime path (turbopackIgnore); outside the walked closure — a known gap in the ADR-033 amendment",
   },
-  "server/kb-semantic-service.ts": {
-    counts: { specifier: 1 },
-    reason:
-      "loads the 4 static mirrored lib/kb-semantic/*.mjs offline-core modules via native Node ESM pathToFileURL (webpackIgnore, #13311 / ADR-337); never references workflow files",
-  },
 };
 
 const LEAF_PATH = "server/inngest/execution-placement.ts";

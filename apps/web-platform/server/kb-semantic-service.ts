@@ -1,14 +1,13 @@
 // Hosted KB semantic search runtime (Stage 3, #13311, ADR-337).
 // Pure Node leaf module (zero next/headers, @/lib/supabase/server, or gray-matter imports).
 // Anchored on globalThis so dist/server/index.cjs (esbuild) and .next/server/** (Next.js)
-// share ONE lazy serialized embedder singleton (~211 MiB RSS), ONE 64 MiB vectorMatrixLru
-// (via native Node ESM import(pathToFileURL)), and ONE Art. 17 generation/reap barrier.
+// share ONE lazy serialized embedder singleton (~211 MiB RSS), ONE cross-bundle vector
+// cache eviction registry, and ONE Art. 17 generation/reap barrier.
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { KB_MAX_FILE_SIZE } from "@/lib/kb-constants";
 import { MAX_KB_QUERY_LENGTH } from "@/lib/kb-search-limits";
 import {
@@ -195,41 +194,15 @@ function closeAllStoresForKey(wsKey: string): void {
   }
 }
 
-function resolveKbSemanticLibDir(): string {
-  const cwdCandidate = path.join(process.cwd(), "lib", "kb-semantic");
-  if (fs.existsSync(path.join(cwdCandidate, "store.mjs"))) {
-    return cwdCandidate;
-  }
-  const candidates: string[] = [];
-  if (typeof __dirname === "string") {
-    candidates.push(
-      path.resolve(__dirname, "..", "lib", "kb-semantic"),
-      path.resolve(__dirname, "..", "..", "lib", "kb-semantic"),
-    );
-  }
-  for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, "store.mjs"))) {
-      return dir;
-    }
-  }
-  return cwdCandidate;
-}
-
-async function importNativeEsm<T>(absFilePath: string): Promise<T> {
-  const specifier = pathToFileURL(absFilePath).href;
-  return (await import(/* webpackIgnore: true */ specifier)) as T;
-}
-
 export async function loadKbSemanticModules(): Promise<KbSemanticModules> {
   const rt = getRuntime();
   if (rt.modulesPromise) return rt.modulesPromise;
   const loadPromise = (async () => {
-    const libDir = resolveKbSemanticLibDir();
     const [pathsMod, storeMod, embedderMod, searchMod] = await Promise.all([
-      importNativeEsm<KbSemanticPathsModule>(path.join(libDir, "paths.mjs")),
-      importNativeEsm<KbSemanticStoreModule>(path.join(libDir, "store.mjs")),
-      importNativeEsm<KbSemanticEmbedderModule>(path.join(libDir, "embedder.mjs")),
-      importNativeEsm<KbSemanticSearchModule>(path.join(libDir, "search.mjs")),
+      import("@/lib/kb-semantic/paths.mjs") as Promise<KbSemanticPathsModule>,
+      import("@/lib/kb-semantic/store.mjs") as Promise<KbSemanticStoreModule>,
+      import("@/lib/kb-semantic/embedder.mjs") as Promise<KbSemanticEmbedderModule>,
+      import("@/lib/kb-semantic/search.mjs") as Promise<KbSemanticSearchModule>,
     ]);
     rt.vectorCacheClearers.add(storeMod.clearVectorCache);
     return {

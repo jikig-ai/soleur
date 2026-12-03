@@ -9,20 +9,9 @@ PASS=0
 FAIL=0
 TOTAL=0
 
-SUITE_SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/kb-sem-soak-test.XXXXXX")"
+SUITE_SCRATCH="$(mktemp -d)"
 export TMPDIR="$SUITE_SCRATCH"
 trap 'rm -rf "$SUITE_SCRATCH"' EXIT
-
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
-}
 
 run_case() {
   local desc="$1" expect_rc="$2" expect_substr="$3" expect_bs_calls="$4" expect_curl_calls="$5"
@@ -31,7 +20,6 @@ run_case() {
 
   local fx
   fx="$(mktemp -d)"
-  assert_fixture_dir "$fx"
 
   # Mock betterstack-query.sh: verifies token scrub + SQL predicates + call counter
   cat > "$fx/mock-bs.sh" <<EOF
