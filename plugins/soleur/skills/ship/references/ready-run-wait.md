@@ -6,8 +6,9 @@ Read this when a draft PR is readied (ship Phase 6.5 CI Status Check, merge-pr 5
 
 ## Before `gh pr ready`: the repo-wide guards
 
-When the local battery was deferred or refused (rc 4 or 6) and CI is draft-light, no full battery has run before ready. Some guards walk every tracked file rather than the diff, so a PR that adds a new file family (a new test tree, probe directory or script language) trips them first on the ready run, each costing a CI cycle. Before readying:
+When the local battery was deferred, refused (rc 4 or 6), or stopped before it finished (including at the operator's direction) and CI is draft-light, no full battery has run before ready. Some guards walk every tracked file rather than the diff, so a PR that adds a new file family (a new test tree, probe directory or script language) trips them first on the ready run, each costing a CI cycle. Before readying:
 
+- An instruction to rely on CI defers the full battery, not this list: these run one suite each. If the host cannot run even these, say so in chat before readying. **Why:** PR #13441 — "rely on CI" on a contended host also skipped these, and `plugin-root-anchoring` then went red in CI.
 - Read every red job on the draft run other than `test`. `lint-bot-statuses` runs on drafts and carries the orphan-suite lint (`scripts/lint-orphan-test-suites.sh`) and the Supabase-endpoint lint (`scripts/lint-supabase-deprecated-endpoints.sh`); its red is easy to miss next to a `test` that is red by design.
 - Run the heavy guards by name from the repo root (in a worktree without `node_modules`, use `bunx`):
 
@@ -21,6 +22,8 @@ When the local battery was deferred or refused (rc 4 or 6) and CI is draft-light
   bash "$(git rev-parse --show-toplevel)/tests/scripts/test-trio-baseline-census.sh"
   ```
 
+- When the diff adds, registers or edits a `*.test.sh` (or a script one names), also run `bash "$(git rev-parse --show-toplevel)/scripts/test-affected-kb-consumers.test.sh"` in the background or with a Bash timeout of 600000: it takes about 200 s on a CI runner and longer on a loaded host. Its rows 2 and b1 charge a literal `knowledge-base/` path on any non-comment line of the suite file to that suite, a quoted prose pin included. **Why:** PR #13441 — a prose pin in a new suite failed rows 2/b1 in CI.
+- After a guard goes red in CI, re-run that guard locally (`bunx` for a JS guard, `bash` for a shell one) before pushing each fix commit.
 - Run the guards above on the head you ready, after the last commit (review fixes and the compound/learning commit included), even when the battery ran and passed on an earlier head. A pass taken earlier says nothing about a row added since; `grep-q-pipe-guard.test.sh` sweeps every extension in its `SWEEP_EXTS`, not only test files. **Why:** PR #12645 — a review-fix commit the night before ready added a `producer | grep -q` row, and the ready run's CI was the first thing to fail on it (learning `knowledge-base/project/learnings/2026-11-11-a-census-keyed-on-the-client-name-missed-every-call-split-across-lines.md`, error 15).
 - Give the trio census (`test-trio-baseline-census.sh`) a Bash timeout of at least 300000: it took 25 s on a CI runner and 44 s to 275 s locally, depending on host load. It scans every `.md` outside `knowledge-base/` and `docs/`. A Doppler read command added to a doc that already names the deploy trio, even in inline code, turns that doc's baseline row `tier-a` and fails T5c. In a repo without the script, this guard does not apply. **Why:** PR #13336 — the compound commit's doc bullet did exactly that, after the last local battery.
 - On every ready, battery run or not: a pass from the `lint-skill-body-budget.py` line above is not enough for a budgeted SKILL.md your diff grows. Leave at least 50 bytes under its ceiling (`ceiling - wc -c` on the head you ready), because the merge-queue build adds whatever lands on main first (#12821).
