@@ -95,9 +95,9 @@ if ! grep -qE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh\s+p
   exit 0
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
-# requires it BEFORE pushing a CI fix, i.e. exactly while commits are unpushed. Only when EVERY invocation is a
-# disarm (lib/incidents.sh merge_disarm_only); a merge flag beside it or a second real merge keeps the gate live.
-if merge_disarm_only "$SCAN"; then
+# requires it BEFORE pushing a CI fix, i.e. exactly while commits are unpushed. Judged on the RAW $CMD, and only
+# when the WHOLE command is disarms (lib/incidents.sh merge_disarm_only); anything else keeps the gate live.
+if merge_disarm_only "$CMD"; then
   exit 0
 fi
 

@@ -557,6 +557,9 @@ t17_disarm_lookalikes_deny() {
              "gh pr merge 123 --disable-auto & gh pr merge 123 --squash" \
              "gh pr merge 123 --disable-auto; (gh pr merge 123 --squash)" \
              "gh pr merge 123 --disable-auto; bash -c 'gh pr merge 123 --squash'" \
+             "gh pr merge 123 '--squash' '--subject' --disable-auto" \
+             'gh pr merge 123 --disable-auto "$(gh pr merge 124 --squash)"' \
+             "gh pr merge 123 --disable-auto -R a&gh pr merge 123 --squash" \
              "git status && gh pr merge 123 --disable-auto"; do
     local tmp work incidents out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")

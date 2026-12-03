@@ -2796,6 +2796,12 @@ t_h2_mixed_and_quoted_still_run() {
              "gh pr merge 4242 --squash # --help"; do
     _h_run "T-H2 quoted" "$cmd" sync
   done
+  # `--help`/`-h` as the VALUE of a value-taking flag is a subject, not a help flag: gh merges (pflag).
+  for cmd in "gh pr merge 4242 --squash --subject --help" \
+             "gh pr merge 4242 --squash -t -h" \
+             "gh pr merge 4242 --squash --body -h"; do
+    _h_run "T-H2 flag-value" "$cmd" sync
+  done
   # Control: a plain merge syncs, so every skip row above is not satisfied by an earlier exit.
   _h_run "T-H2 control" "gh pr merge 4242 --squash" sync
 }
@@ -2827,10 +2833,27 @@ gh pr merge 4243 --disable-auto"; do
   init_git_repo "$work"
   git -C "$work" commit -q --allow-empty -m "init"
   git -C "$work" checkout -q -b feat-no-review
-  git -C "$work" commit -q --allow-empty -m "feature work"
+  printf 'v1\n' > "$work/ci-fix.txt"
+  git -C "$work" add ci-fix.txt
+  git -C "$work" commit -q -m "feature work"
+  # Tracked AND modified: the uncommitted-changes check reads `git diff HEAD`, which ignores untracked files.
   printf 'wip\n' > "$work/ci-fix.txt"
   out=$(make_payload "$work" "gh pr merge 123 --disable-auto" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || rc=$?
   assert_no_intercept "T-D1 disarm on an unreviewed, dirty branch: no deny, no incident" "$incidents" "$out" "$rc"
+  # REVIEWED branch, tracked file dirty (T2's fixture): the review-evidence deny cannot mask the
+  # uncommitted-changes deny here, so this row alone pins that the pass-through precedes it.
+  local work2="$tmp/work2" inc2="$tmp/inc2" out2 rc2=0
+  mkdir -p "$work2" "$inc2"
+  init_git_repo "$work2"
+  echo "initial" > "$work2/file.txt"
+  git -C "$work2" add file.txt
+  git -C "$work2" commit -q -m "init"
+  attach_origin "$work2" "$tmp/origin2.git"
+  git -C "$work2" checkout -q -b feat-dirty
+  seed_review_evidence "$work2"
+  echo "dirty" > "$work2/file.txt"
+  out2=$(make_payload "$work2" "gh pr merge 124 --disable-auto" | INCIDENTS_REPO_ROOT="$inc2" "$HOOK" 2>/dev/null) || rc2=$?
+  assert_no_intercept "T-D1 disarm on a reviewed branch with a dirty tracked file: no uncommitted-changes deny" "$inc2" "$out2" "$rc2"
 }
 
 t_d2_disarm_lookalikes_still_run() {
@@ -2841,6 +2864,8 @@ t_d2_disarm_lookalikes_still_run() {
              "gh pr merge 4242 --disable-auto --admin" \
              "gh pr merge 4242 --disable-auto && gh pr merge 4242 --squash" \
              "gh pr merge 4242 --squash # --disable-auto" \
+             "gh pr merge 4242 '--squash' '--subject' --disable-auto" \
+             'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
              'gh pr merge 4242 --squash --body "--disable-auto"' \
              "gh pr merge 4242 --disable-auto \\
   --squash" \
@@ -2867,10 +2892,28 @@ t_d2_disarm_lookalikes_still_run() {
   for cmd in "gh pr merge 4242 --disable-auto" \
              'X=$(gh pr merge 4242 --squash) gh pr merge 4242 --disable-auto' \
              "gh pr merge 4242 --disable-auto & gh pr merge 4242 --squash" \
-             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge"; do
+             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge" \
+             "gh pr merge 4242 '--squash' '--subject' --disable-auto" \
+             "gh pr merge 4242 --disable-auto'=false' \"--squash\"" \
+             'gh pr merge 4242 "--auto" "-t" --disable-auto' \
+             'gh pr merge 4242 --disable-auto -R a&gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash' \
+             'gh pr merge 4242 --disable-auto -R $(gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash)' \
+             'gh pr merge 4242 --disable-auto -R {o,gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash}' \
+             'gh pr merge 4242 --disable-auto --repo x|bash' \
+             $'gh pr merge 4242 --disable-auto\f# ; gh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto\r# ; gh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto # note \\\ngh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto -R x\\\\\n./merge.sh' \
+             $'gh pr merge 4242 --disable-auto "<<gh"\ncommand gh pr merge 4242 --squash\ngh pr merge 4242 --disable-auto' \
+             "PATH=./bin:/usr/bin gh pr merge 4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto >.git/hooks/pre-push" \
+             'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
+             'gh pr merge 4242 --disable-auto "`gh pr merge 4243 --squash`"' \
+             'gh pr merge 4242 --disable-auto "--squash"' \
+             "gh pr merge 4242 --disable-auto 2>&1 >/dev/null"; do
     rc=0
-    bash -c 'source "$1" 2>/dev/null; merge_disarm_only "$(strip_command_bodies "$2")"' _ "$lib" "$cmd" || rc=$?
-    if [[ "$cmd" == "gh pr merge 4242 --disable-auto" ]]; then
+    bash -c 'source "$1" 2>/dev/null; merge_disarm_only "$2"' _ "$lib" "$cmd" || rc=$?
+    if [[ "$cmd" == "gh pr merge 4242 --disable-auto" || "$cmd" == "gh pr merge 4242 --disable-auto 2>&1 >/dev/null" ]]; then
       _verdict "T-D2 helper accepts the bare disarm [$cmd]" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)" "rc=$rc"
     else
       _verdict "T-D2 helper refuses a piggybacked merge [$cmd]" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc"

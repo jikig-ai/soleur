@@ -155,16 +155,22 @@ _scan_args=$(_merge_args "$SCAN")
 # quote-stripped $SCAN carries an argument token exactly `--help` or `-h`, exit 0 now — no sync, no push, no
 # review-evidence deny. Quoted text is blanked in $SCAN, so `--body "--help"` is not a help form; a single real
 # merge anywhere (`gh pr merge --help && gh pr merge 5`) keeps the hook running. No invocation parsed → no skip.
-# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge).
+# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
+# value-taking flag is its value, never a help flag (`--squash --subject --help` merges with subject "--help").
 if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+   && awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
+            for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+              if (sk) { sk = 0; continue }
+              if (x ~ /^(-t|--subject|-b|--body|-F|--body-file|--match-head-commit|-A|--author-email|-R|--repo)$/) { sk = 1; continue }
+              if (x == "--help" || x == "-h") h = 1 }
+            if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
   exit 0
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
-# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Only when EVERY
-# invocation is a disarm (lib/incidents.sh merge_disarm_only: `--disable-auto` the sole flag, never a value,
-# never beside a merge flag); one real merge anywhere keeps the hook running.
-if merge_disarm_only "$SCAN"; then
+# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Judged on the RAW
+# $CMD (never $SCAN, whose blanked quotes would hide a quoted flag or `"$(...)"`), and only when the WHOLE
+# command is disarms (lib/incidents.sh merge_disarm_only); anything else keeps the hook running.
+if merge_disarm_only "$CMD"; then
   exit 0
 fi
 # Note: the `\s--\s` alternative catches the with_lock wrapped form

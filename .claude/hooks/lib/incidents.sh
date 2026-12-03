@@ -415,52 +415,60 @@ strip_heredocs() {
   printf '%s' "$cmd" | perl -0777 -pe "${_incidents_heredoc_re}" 2>/dev/null || printf '%s' "$cmd"
 }
 
-# --- merge_disarm_only <scan> ----------------------------------------------
-# Returns 0 only when the WHOLE command in <scan> (the strip_command_bodies output)
-# is nothing but `gh pr merge` disarms, 1 otherwise. Disarming merges nothing, and
-# review-evidence-comment.md requires it BEFORE a CI-fix push, so the merge gates
-# (pre-merge-rebase.sh, ship-unpushed-commits-gate.sh) must not refuse it on a
-# dirty tree or unpushed commits (#13441).
-# A whole-command allowlist, not a per-invocation one: the callers' detectors only
-# see a merge at a `;`/`&&`/`||` boundary, so a real merge riding beside a disarm
-# behind `&`, `|`, `( )`, `{ }`, `if`, `!`, `xargs`, `eval`, `bash -c`, `$(...)` or
-# `gh api .../merge` is invisible to them and would pass with it. So: join line
-# continuations, cut each line's `#` comment, split on newline / `;` / `&&` / `||`,
-# and require EVERY non-empty segment to be `[VAR=value|command|env|nice|sudo|rtk]...
-# gh pr merge` + tokens whose sole flag is `--disable-auto` (the FLAG — `--subject
-# --disable-auto` is a merge with a subject), optionally `-R/--repo <value>`, the
-# rest PR targets or `>` redirections, all from a charset with no `&|()$`"'<{}!`.
-# Any other segment (even `git status`) keeps the caller's gate live: the gate
-# then runs as it always did, which is the fail-closed direction.
+# --- merge_disarm_only <raw-command> ---------------------------------------
+# Returns 0 only when the WHOLE raw command is nothing but `gh pr merge` disarms,
+# 1 otherwise. Disarming merges nothing, and review-evidence-comment.md requires it
+# BEFORE a CI-fix push, so the merge gates (pre-merge-rebase.sh, ship-unpushed-
+# commits-gate.sh) must not refuse it on a dirty tree or unpushed commits (#13441).
+# Judged on the RAW command, never the strip_command_bodies scan: the scan blanks
+# quoted spans, so `'--subject' --disable-auto` or `"--squash"` would vanish from
+# what is judged while bash still hands them to gh. Hence, before tokenising:
+#   - any quote, backslash, `$` or backtick -> 1 (a real disarm never needs one,
+#     and none of them can then hide a flag, a substitution or a line join);
+#   - any byte outside printable ASCII, tab and newline -> 1 (awk's whitespace is
+#     wider than bash's blanks: `\f#` is a comment to awk and a word to bash).
+# Then split on newline / `;` / `&&` / `||` and require EVERY non-empty segment to
+# be `[GH_REPO|GH_HOST|GH_PROMPT_DISABLED|NO_COLOR=value|command|env|nice|sudo|rtk]...
+# gh pr merge` (a hand-written list, deliberately NARROWER than SOLEUR_BOUNDARY_PFX: no xargs,
+# no rtk subwords, no other env names; a spelling it lacks keeps the gate live) + tokens whose sole flag is
+# `--disable-auto` (the FLAG — `--subject
+# --disable-auto` is a merge with a subject), optionally `-R/--repo <owner/repo>`,
+# the rest PR targets or a `>/dev/null` / `2>&1` redirection, all from a charset
+# with no `&|()<>{}!` beyond those redirections. A real merge beside a disarm behind
+# `&`, `|`, `( )`, `if`, `xargs`, `eval`, `bash -c`, `$(...)` or `gh api .../merge`
+# is invisible to the callers' boundary detectors, which is why the whole command,
+# not each detected invocation, is judged. Any other segment (even `git status`)
+# keeps the caller's gate live: the fail-closed direction.
 merge_disarm_only() {
-  local scan
-  scan=$(printf '%s' "$1" | perl -0777 -pe 's/\\\n/ /g' 2>/dev/null) || return 1
-  [[ -n "${scan//[[:space:]]/}" ]] || return 1
-  awk '
+  local raw="$1"
+  [[ -n "${raw//[[:space:]]/}" ]] || return 1
+  case "$raw" in *[\'\"\\\$\`]*) return 1 ;; esac
+  [[ -z "$(printf '%s' "$raw" | LC_ALL=C tr -d '\t\n -~')" ]] || return 1
+  LC_ALL=C awk '
     function chk(seg,   t, n, i, x, dis, skip, g) {
-      n = split(seg, t, /[[:space:]]+/); dis = 0; skip = 0; g = 0
+      n = split(seg, t, /[ \t]+/); dis = 0; skip = 0; g = 0
       for (i = 1; i <= n; i++) {
         x = t[i]; if (x == "") continue
         if (g < 3) {
-          if (g == 0 && (x ~ /^[A-Za-z_][A-Za-z_0-9]*=[A-Za-z0-9#:\/._+,@=-]*$/ || x == "command" || x == "env" || x == "nice" || x == "sudo" || x == "rtk")) continue
+          if (g == 0 && (x ~ /^(GH_REPO|GH_HOST|GH_PROMPT_DISABLED|NO_COLOR)=[A-Za-z0-9:\/._-]*$/ || x == "command" || x == "env" || x == "nice" || x == "sudo" || x == "rtk")) continue
           if (x == (g == 0 ? "gh" : (g == 1 ? "pr" : "merge"))) { g++; continue }
           return 0
         }
-        if (skip) { skip = 0; continue }
+        if (skip) { if (x !~ /^[A-Za-z0-9._\/-]+$/) return 0; skip = 0; continue }
         if (x == "-R" || x == "--repo") { skip = 1; continue }
         if (x == "--disable-auto") { dis = 1; continue }
         if (x ~ /^--repo=[A-Za-z0-9._\/-]+$/) continue
         if (x ~ /^-/) return 0
-        if (x ~ /^[0-9]*>>?[A-Za-z0-9\/._-]*$/ || x ~ /^[0-9]*>&[0-9]+$/ || x ~ /^[A-Za-z0-9#:\/._+-]+$/) continue
+        if (x ~ /^[0-9]*>(\/dev\/null|&[12])$/ || x ~ /^[A-Za-z0-9#:\/._+-]+$/) continue
         return 0
       }
       return (g == 3 && dis && !skip)
     }
-    { line = $0; sub(/(^|[[:space:]])#.*$/, "", line); gsub(/&&|\|\|/, ";", line)
+    { line = $0; sub(/(^|[ \t])#.*$/, "", line); gsub(/&&|\|\|/, ";", line)
       m = split(line, segs, ";")
       for (j = 1; j <= m; j++) {
-        if (segs[j] ~ /^[[:space:]]*$/) continue
+        if (segs[j] ~ /^[ \t]*$/) continue
         seen = 1; if (!chk(segs[j])) bad = 1
       } }
-    END { exit (bad || !seen) }' <<<"$scan"
+    END { exit (bad || !seen) }' <<<"$raw"
 }
