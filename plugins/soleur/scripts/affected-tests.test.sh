@@ -2480,21 +2480,33 @@ if grep -q 'failed-before-budget' "$(dirname "$SUT")/lib/affected-tests/common.s
 # normalized and matched with here-strings (never `producer | grep -q` under pipefail).
 _contract="$REPO_ROOT/plugins/soleur/skills/ship/references/affected-gate-contract.md"
 _exit_sec="$(awk '/^## Exit contract/{f=1; print; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | grep -E '^\| 1 \|' | tr '\n' ' ' | tr -s ' ' || true)"
-if grep -qF -- '#rc-1-runner-signal-under-contention' <<<"$_exit_sec"; then pass "F4n1: the Exit contract rc 1 row links the contended runner-signal path"; else fail "F4n1: the Exit contract rc 1 row lacks the #rc-1-runner-signal-under-contention link"; fi
-_rs_sec="$(awk '/^### rc 1 runner-signal under contention/{f=1; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | tr '\n' ' ' | tr -s ' ' || true)"
+if grep -qF -- '](#rc-1-runner-signal-under-contention)' <<<"$_exit_sec"; then pass "F4n: the Exit contract rc 1 row links the contended runner-signal path"; else fail "F4n: the Exit contract rc 1 row lacks the #rc-1-runner-signal-under-contention link"; fi
+# The link above resolves only while the heading is exactly this text: a suffixed heading changes the slug.
+if [[ "$(grep -cxF '### rc 1 runner-signal under contention' "$_contract" 2>/dev/null || true)" == "1" ]]; then pass "F4n2: the link target heading exists exactly once, unsuffixed"; else fail "F4n2: the heading '### rc 1 runner-signal under contention' is missing, renamed or duplicated (dead anchor)"; fi
+# Slice ends at the next level-2 OR level-3 heading, so a later sibling section cannot supply a needle.
+_rs_sec="$(awk '/^### rc 1 runner-signal under contention$/{f=1; next} f && /^##+ /{exit} f' "$_contract" 2>/dev/null | tr '\n' ' ' | tr -s ' ' || true)"
 if [[ -n "${_rs_sec// /}" ]]; then pass "F4n2: the rc 1 runner-signal under contention section exists"; else fail "F4n2: the rc 1 runner-signal under contention section is missing or empty"; fi
+# Whole clauses, not words: a reversed or weakened sentence (any-one-of, retry locally, every selected
+# suite, gate passed, per-leg comparison, #6480 waiver) must go RED (cq-assert-anchor-not-bare-token).
 for _needle in \
   'reason=runner-signal' \
   '137/143' \
-  'no red was printed' \
   'CAPACITY_CONTENDED' \
-  'only for suites it actually ran' \
-  'stays owed' \
-  'ship does not mark the PR ready' \
-  'local infra shard not completed (signal-killed under contention)' \
-  'receipt = Infra Validation run <id> on <sha>' \
-  'not also red on main stops the pipeline' \
-  'rc 1 stays stop-and-fix'; do
+  'This path applies only when all three hold' \
+  'no red was printed' \
+  'Do not retry locally on the same box, and do not ask the operator to free memory' \
+  'The run'\''s `headSha` must equal `git rev-parse HEAD`; a later push needs a new run' \
+  'counts only while `origin/main` is an ancestor of HEAD' \
+  'The run is a receipt only for suites it actually ran' \
+  'Any selected suite the run skipped, cancelled or does not include stays owed' \
+  'until then the gate is not passed and ship does not mark the PR ready' \
+  'Compare each red suite, never a whole leg,' \
+  'A red suite stops the pipeline, the same as a local red, unless main'\''s run shows the same suite red with the same failing lines' \
+  'pre-existing only after a tracking issue is filed and linked in the PR Test plan' \
+  'local infra shard not completed (signal-killed under contention); receipt = <workflow> run <id> on <sha>' \
+  'rc 1 stays stop-and-fix' \
+  'This path does not change `battery-owed.sh`' \
+  'an operator `ci-is-the-gate` token still does not waive the infra surface while #6480 is open'; do
   if grep -qF -- "$_needle" <<<"$_rs_sec"; then pass "F4n2: the section names: $_needle"; else fail "F4n2: the section lacks: $_needle"; fi
 done
 unset _contract _exit_sec _rs_sec _needle
@@ -2536,7 +2548,7 @@ unset _kind _rc _of _xfail _badword
 
 # Floor = the full count less a little slack for the rows that
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
-# +13 for F4n1/F4n2 (the contended runner-signal contract section, #13353 retro).
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-512}"
+# +21 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-520}"
 
 

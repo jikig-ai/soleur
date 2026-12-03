@@ -68,10 +68,10 @@ A runner killed by the host is a missing measurement, not a verdict. This path a
 
 1. Do not retry locally on the same box, and do not ask the operator to free memory (`hr-technical-fork-is-not-an-operator-question`).
 2. Push the branch to its draft PR.
-3. Read the CI workflow run that runs the same suites on that exact SHA (in this repo: Infra Validation, `.github/workflows/infra-validation.yml`). If the push did not trigger one, dispatch it on the branch and arm a watch on the run (`hr-dispatch-async-must-arm-watch`).
+3. Read the CI workflow run that runs the same suites on that exact SHA (in this repo: Infra Validation, `.github/workflows/infra-validation.yml`). If the push did not trigger one, dispatch it on the branch and arm a watch on the run (`hr-dispatch-async-must-arm-watch`). The run's `headSha` must equal `git rev-parse HEAD`; a later push needs a new run. A `pull_request` run tests the merge ref, so it counts only while `origin/main` is an ancestor of HEAD.
 4. The run is a receipt only for suites it actually ran: a suite the local shard selected counts only if that run's logs show it ran (in this repo: the `deploy-script-tests` legs, `deploy-script-tests-fixed`, `bastion-boot-rehearsal`). Any selected suite the run skipped, cancelled or does not include stays owed. Pay each owed suite with a CI run that includes it, or run it alone once the contention banner clears; until then the gate is not passed and ship does not mark the PR ready.
-5. Compare each red leg to main's latest run by suite name. A red leg not also red on main stops the pipeline, the same as a local red.
-6. Record in session-state and the PR Test plan: "local infra shard not completed (signal-killed under contention); receipt = <workflow> run <id> on <sha>" (in this repo: "receipt = Infra Validation run <id> on <sha>").
+5. Compare each red suite, never a whole leg, to main's latest run by suite name. A red suite stops the pipeline, the same as a local red, unless main's run shows the same suite red with the same failing lines; then it is pre-existing only after a tracking issue is filed and linked in the PR Test plan (`wg-when-tests-fail-and-are-confirmed-pre`).
+6. Record in session-state and the PR Test plan: "local infra shard not completed (signal-killed under contention); receipt = <workflow> run <id> on <sha>".
 
 If the repo has no such workflow, rc 1 stays stop-and-fix. This path does not change `battery-owed.sh`: an operator `ci-is-the-gate` token still does not waive the infra surface while #6480 is open.
 
