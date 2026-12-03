@@ -30,31 +30,48 @@ export async function POST(request: Request) {
   }
 
   const service = createServiceClient();
-  const { data: invRow } = await service
+  const { data: invRow, error: invError } = await service
     .from("workspace_invitations")
     .select("inviter_user_id, invitee_user_id, invitee_email, workspace_id, workspaces!inner(name)")
     .eq("id", body.invitationId)
     .single();
 
-  if (invRow) {
-    // BOTH sides of the email leg must be present: anonymisation (085) NULLs
-    // invitee_user_id and invitee_email, and an account with no email would
-    // otherwise match it through `undefined === undefined`. The RPC's own
-    // `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
-    // either. Mirrors decline-invite.
-    const isInvitee =
-      invRow.invitee_user_id === user.id ||
-      (!invRow.invitee_user_id &&
-        invRow.invitee_email != null &&
-        !!user.email &&
-        invRow.invitee_email.toLowerCase() === user.email.toLowerCase());
+  // The identity check below is the only one that holds for an anonymised
+  // invitation (the RPC's own check is NULL, not true), so it is never skipped:
+  // a failed read refuses and an absent row is not found. PGRST116 is
+  // PostgREST's "no rows" answer to .single().
+  if (invError && invError.code !== "PGRST116") {
+    reportSilentFallback(
+      { code: invError.code, message: invError.message },
+      {
+        feature: "workspace-invitations",
+        op: "accept.read-invitation",
+        message: `invitation read before accept failed: ${invError.message}`,
+      },
+    );
+    return NextResponse.json({ error: "invitation_read_failed" }, { status: 503 });
+  }
+  if (!invRow) {
+    return NextResponse.json({ error: "invitation_not_found" }, { status: 404 });
+  }
 
-    if (!isInvitee) {
-      return NextResponse.json(
-        { error: "not_intended_invitee" },
-        { status: 403 },
-      );
-    }
+  // BOTH sides of the email leg must be present: anonymisation (085) NULLs
+  // invitee_user_id and invitee_email, and an account with no email would
+  // otherwise match it through `undefined === undefined`. The RPC's own
+  // `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
+  // either. Mirrors decline-invite.
+  const isInvitee =
+    invRow.invitee_user_id === user.id ||
+    (!invRow.invitee_user_id &&
+      invRow.invitee_email != null &&
+      !!user.email &&
+      invRow.invitee_email.toLowerCase() === user.email.toLowerCase());
+
+  if (!isInvitee) {
+    return NextResponse.json(
+      { error: "not_intended_invitee" },
+      { status: 403 },
+    );
   }
 
   const result = await acceptWorkspaceInvitation(body.invitationId, user.id);

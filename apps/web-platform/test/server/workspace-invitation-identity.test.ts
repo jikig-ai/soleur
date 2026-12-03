@@ -62,7 +62,7 @@ function makeRequest(body: Record<string, unknown>): Request {
   });
 }
 
-function chainableMock(data: unknown) {
+function chainableMock(data: unknown, error: { code?: string; message: string } | null = null) {
   const chain: Record<string, unknown> = {};
   const methods = ["select", "eq", "neq", "in", "is", "gt", "gte", "lt", "lte", "order", "limit"];
   for (const m of methods) {
@@ -70,7 +70,7 @@ function chainableMock(data: unknown) {
   }
   chain.single = vi.fn(() => ({
     then: (fn?: (v: unknown) => unknown) =>
-      Promise.resolve({ data, error: null }).then(fn),
+      Promise.resolve({ data, error }).then(fn),
   }));
   chain.then = (fn?: (v: unknown) => unknown) =>
     Promise.resolve({ data, error: null }).then(fn);
@@ -233,6 +233,30 @@ describe("accept-invite identity check", () => {
 
     const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
     expect(res.status).toBe(403);
+    expect(mockAcceptInvitation).not.toHaveBeenCalled();
+  });
+
+  // The identity check must never be skipped: the RPC's own email check is NULL (not true) for an
+  // anonymised invitation, so a failed or empty read must not fall through to it.
+  it("returns 404 and never calls the RPC when the invitation row is not found", async () => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
+    });
+    mockServiceFrom.mockReturnValue(chainableMock(null, { code: "PGRST116", message: "no rows" }));
+
+    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
+    expect(res.status).toBe(404);
+    expect(mockAcceptInvitation).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 and never calls the RPC when the invitation read fails", async () => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
+    });
+    mockServiceFrom.mockReturnValue(chainableMock(null, { code: "57014", message: "statement timeout" }));
+
+    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
+    expect(res.status).toBe(503);
     expect(mockAcceptInvitation).not.toHaveBeenCalled();
   });
 });
