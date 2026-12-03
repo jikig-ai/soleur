@@ -231,3 +231,91 @@ describe("the reconciler runbook documents every closed word the erasure path em
     expect(undocumented(runbook.split(`\`${verdict}\``).join(verdict), verdictWords)).toEqual([verdict]);
   });
 });
+
+// R8-10 (PR #13387 review round 8): every DELETE the runbook prescribes against production carries its guard. A
+// request row is removed only while its owner's rows still exist (the deletion did not complete) and, before
+// 196.down, only while it is not retained; nothing else of the ledger is deleted on prd. The one unguarded,
+// whole-table delete is the shared-dev cleanup, and it must run with `-c dev`.
+const OWNER_ROWS_PRESENT = [
+  "EXISTS (SELECT 1 FROM auth.users u WHERE u.id = r.workspace_id)",
+  "EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = r.workspace_id)",
+];
+type RunbookDelete = { config: string; table: string; stmt: string };
+
+function runbookDeletes(doc: string): RunbookDelete[] {
+  const out: RunbookDelete[] = [];
+  let fenced = false;
+  for (const line of doc.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced) continue;
+    const config = /doppler run -p soleur -c ([a-z_]+)/.exec(line)?.[1] ?? "";
+    for (const m of line.matchAll(/DELETE FROM ([\w.]+)([^"]*)/g)) out.push({ config, table: m[1], stmt: m[0] });
+  }
+  return out;
+}
+
+function deleteGuardViolations(doc: string): string[] {
+  const bad: string[] = [];
+  for (const d of runbookDeletes(doc)) {
+    const where = /\sWHERE\s/.test(d.stmt);
+    if (d.config === "dev") continue; // the shared-dev block: dev's own test rows
+    if (d.config !== "prd") bad.push(`not run against a named config: ${d.stmt}`);
+    if (!where) bad.push(`unguarded: ${d.stmt}`);
+    if (d.table === "public.workspace_tree_erasure_requests") {
+      for (const g of OWNER_ROWS_PRESENT) if (!d.stmt.includes(g)) bad.push(`missing owner-rows-present check ${g}`);
+      if (!d.stmt.includes("r.retained_reason IS NULL")) bad.push("missing r.retained_reason IS NULL");
+      if (d.stmt.includes("workspace_members")) bad.push("co-member condition (R8-10 dropped it)");
+    } else if (d.table === "public.workspace_tree_erasure_hosts") {
+      if (!/WHERE host_key = '[^']+'/.test(d.stmt)) bad.push(`hosts delete not keyed by host: ${d.stmt}`);
+    } else if (d.table === "public._schema_migrations") {
+      if (!/WHERE filename = '\d+_[a-z_]+\.sql'/.test(d.stmt)) bad.push(`tracking-row delete not keyed by file: ${d.stmt}`);
+    } else {
+      bad.push(`no prd delete is prescribed for ${d.table}`);
+    }
+  }
+  return bad;
+}
+
+describe("the runbook's production deletes carry their guards (R8-10)", () => {
+  const deletes = runbookDeletes(runbook);
+
+  it("non-vacuity: the derivation sees the prd request delete and the dev-only cleanup", () => {
+    expect(deletes.some((d) => d.config === "prd" && d.table === "public.workspace_tree_erasure_requests")).toBe(true);
+    expect(deletes.filter((d) => !/\sWHERE\s/.test(d.stmt)).map((d) => d.table).sort()).toEqual(
+      ["public.workspace_tree_erasure_counts", "public.workspace_tree_erasure_done", "public.workspace_tree_erasure_requests"].sort(),
+    );
+  });
+
+  it("every prd DELETE carries its guard conjuncts", () => {
+    expect(deleteGuardViolations(runbook)).toEqual([]);
+  });
+
+  it("the whole-table cleanup runs only with -c dev", () => {
+    for (const d of deletes.filter((x) => !/\sWHERE\s/.test(x.stmt))) expect(d.config).toBe("dev");
+  });
+
+  it("negative controls: a dropped guard, a co-member condition or the dev cleanup on prd fails the check", () => {
+    const req = deletes.find((d) => d.config === "prd" && d.table === "public.workspace_tree_erasure_requests")!.stmt;
+    expect(deleteGuardViolations(runbook.replace(req, req.replace("r.retained_reason IS NULL AND ", "")))).toEqual([
+      "missing r.retained_reason IS NULL",
+    ]);
+    expect(deleteGuardViolations(runbook.replace(req, req.replace(`${OWNER_ROWS_PRESENT[0]} OR `, "")))).toEqual([
+      `missing owner-rows-present check ${OWNER_ROWS_PRESENT[0]}`,
+    ]);
+    const withMember = req.replace(
+      "r.retained_reason IS NULL AND ",
+      "r.retained_reason IS NULL AND NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id) AND ",
+    );
+    expect(deleteGuardViolations(runbook.replace(req, withMember))).toEqual(["co-member condition (R8-10 dropped it)"]);
+    const devLine = runbook.split("\n").find((l) => l.includes('-c "DELETE FROM public.workspace_tree_erasure_done"'))!;
+    expect(deleteGuardViolations(runbook.replace(devLine, devLine.replace("-c dev", "-c prd")))).toEqual(
+      expect.arrayContaining([
+        "unguarded: DELETE FROM public.workspace_tree_erasure_done",
+        "unguarded: DELETE FROM public.workspace_tree_erasure_counts",
+      ]),
+    );
+  });
+});

@@ -364,17 +364,13 @@ These take precedence over items 1 to 28 where they differ.
     A detached volume, or one removed from Terraform state, is not destroyed. That every open
     owner-gone request has the host's done row is no longer a gate (round 5 had made it one): the
     volume still holds every other user's copy, so that read only goes into the record, taken
-    before the destroy. `apply-web-platform-infra.yml` has no retire target, and its per-merge apply's target
-    scope reaches the server but not the volume, so its `[ack-destroy]` steer is not acked: the
-    destroy is the operator-local full-scope plan and apply in `apps/web-platform/infra` under the
-    Doppler `prd_terraform` config. Until the record is filed the key stays on the roster, requests
-    stay open and escalate, and Condition A of `lb-weight-gate.sh` (every roster key must be a
-    committed `var.web_hosts` key) keeps every pooling flip shut with `A_roster_key_not_web_host`.
-    The full-scope plan runs on the retirement PR's head before the merge. Besides the host's
-    destroys it always replaces the proxy certificate (its SANs cover every host) and the Inngest
-    host (its `user_data` lists every host's private IP), and the Inngest replace runs in a
-    maintenance window through its own dispatch (R7-2). The runbook's "Retiring a web host" section
-    has the reads, the expected destroys and replaces, the web-2 pins and the exit.
+    before the destroy. Retiring a web host is not supported until #13458 ships a reviewed dispatch
+    target that plans on the PR head before the merge, derives the destroy and replace set from that
+    plan, handles the tunnel connector, runs the confirm reads and files the record (R8-1); until then
+    the key stays on the roster, requests stay open and escalate, and Condition A of `lb-weight-gate.sh`
+    (every roster key must be a committed `var.web_hosts` key) keeps every pooling flip shut with
+    `A_roster_key_not_web_host`. The runbook's "Retiring a web host" section states the invariant and
+    holds the record's ledger read and the roster edit, the last step.
 
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
@@ -392,9 +388,11 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   reads the ages, so the 20-day and 28-day escalations fire and their reason words keep the probe off
   OK (R3-2, R3-3).
 - Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
-  The ledger part (a read of what the volume still owes, the server and volume destroyed together,
-  the volume confirmed gone, the record filed, then the roster change, then up to 24 h of
-  `roster_mismatch`) is the runbook's "Retiring a web host" section (item 31).
+  The order (a read of what the volume still owes, the server and volume destroyed together, the
+  volume confirmed gone, the record filed, then the roster change, then up to 24 h of
+  `roster_mismatch`) is item 31; the destroy, the confirm reads and the record wait for the #13458
+  dispatch target, and the runbook's "Retiring a web host" section holds the ledger read and the
+  roster change.
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
   until the reap is authorized.
 - The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
