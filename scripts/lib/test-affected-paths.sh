@@ -553,6 +553,8 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
   "plugins/soleur/skills/compound/SKILL.md"
   "plugins/soleur/skills/compound/references/route-budget-fit.md"
   "plugins/soleur/skills/compound/test/route-budget-fit.test.sh"
+  "plugins/soleur/skills/compound-capture/SKILL.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
