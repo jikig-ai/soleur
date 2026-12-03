@@ -29,8 +29,9 @@ reported as pre-existing. This branch had caused all three:
 
 PR #13369's pre-squash commit 074260dc83 (`review: close three branch-caused CI reds the
 panel missed (P2)`) fixed all three, one line each. It is not on main; its fixes reached
-main through the squash. The CI run on 074260dc83 itself was superseded before it
-completed, so the fixes were verified at the code level and on later runs.
+main through the squash. On 074260dc83 the CI and Infra Validation runs were cancelled
+as superseded; its `validate-vector-config` run (47074378222) passed, which verifies the
+AC3 fix. G8 and grep-q-pipe were verified on later runs.
 
 ## Solution
 
@@ -49,39 +50,51 @@ reason. That happens often: on 2026-12-03, `deploy-script-tests` shards 2/4 and 
 on every main run (#13329, #13335). A branch-caused failure inside such a job looks just
 like the old one unless the failure lines are compared.
 
-The comparison needs the failure lines with the job, step, timestamp and per-run timing
-columns stripped, or every line differs. The bare `##[error]Process completed with exit
-code 1.` line is in every red job and proves nothing. This extraction was checked against
-the #13369 PR logs (it returns the AC3, G8 and grep-q-pipe lines) and against main run
-47117129763:
+The comparison must be scoped to the one job (a run's `--log-failed` holds every failed
+job) and needs the job, step, timestamp and per-run timing columns stripped, or every line
+differs. The bare `##[error]Process completed with exit code 1.` line is in every red job
+and proves nothing; other `##[error]` lines (inline workflow guards report only through
+`::error::`) are kept. This repo's suites also print self-test control lines (`… EXPECTED
+…`, `… discounted below`) even when green, so those are dropped. The extraction below was
+run against the #13369 PR logs (it returns exactly the AC3, G8 and grep-q-pipe lines) and
+against `deploy-script-tests` on main run 47117129763:
 
 ```bash
-fl() { gh run view "$1" --log-failed | cut -f3- \
-  | sed -E 's/^[^ ]*[0-9]Z //; s/ \([0-9]+ms\).*//' \
-  | grep -E '^(SOLEUR\| )?[[:space:]]*(RED  |\[FAIL\]|[A-Z-]*FAIL[: -]|not ok)|\(fail\)|❯.* [1-9][0-9]* failed' \
-  | sort -u; }
-fl <pr-run-id> > pr.txt; fl <main_run-id> > main.txt
-comm -23 pr.txt main.txt | head -n 200
+fl() {  # fl <run-id> "<check-name>" — this repo's runner/bun/vitest/::error:: shapes
+  local log
+  log=$(gh run view "$1" --log-failed) || { echo "fl: no logs for run $1" >&2; return 3; }
+  printf '%s\n' "$log" | awk -F'\t' -v j="$2" '$1==j' | cut -f3- \
+    | sed -E 's/^[^ ]*[0-9]Z //; s/ \([0-9]+ms\).*//; s/ \[[0-9.]+m?s\]$//; s/ [0-9.]+m?s$//' \
+    | grep -E '^(SOLEUR\| )?[[:space:]]*(RED  |UNACCOUNTED  |\[FAIL\]|[A-Z-]*FAIL[: -]|not ok)|\(fail\)|❯.* [1-9][0-9]* failed|^##\[error\]' \
+    | grep -v '^##\[error\]Process completed with exit code' \
+    | grep -viE 'expected|discounted|positive control' | sort -u
+}
+d=$(mktemp -d)
+fl <pr-run-id> "<check-name>" > "$d/pr.txt" && fl <main_run> "<check-name>" > "$d/main.txt" \
+  && comm -23 "$d/pr.txt" "$d/main.txt" | head -n 200
 ```
 
-Use the `main_run=<id>` the red-on-main probe printed: it is the main run where the job
-actually concluded. Main's latest push run often skips the job (push-dedupe skips
-`test-scripts` when the merge queue already passed the SHA), and a skipped job has no
-lines. A line only on the PR is branch-caused. Count-summary lines (`FAIL: 1 test(s)
-failed`) differ whenever the count does, so read past them. No assertion line on either
-side is no evidence, not "pre-existing".
+`<main_run>` is the value of `main_run=` in the probe's `SOLEUR_RED_ON_MAIN` marker: the
+main run where the job actually concluded. Main's push runs skip `test-scripts` (push-dedupe;
+observed on main push runs 47117129757, 47108779244, 46997643497 and 46992760796), and a
+skipped job has no lines. A line only on the PR is branch-caused. Count-summary lines
+(`FAIL: 1 test(s) failed`) differ whenever the count does, so read past them. If `fl` fails
+or neither side has an assertion line, the result is "unverified", never "pre-existing".
 
 None of the three #13369 reds needed this comparison to be caught. `validate-vector-config`
 is path-filtered and green on main, so the probe would have said `green-on-main`. G8 and
-grep-q-pipe are `test-scripts` suites that main's push runs skip; their latest baseline was
-the green merge-queue run 47103714956. The error was calling them pre-existing without
-looking at any baseline.
+grep-q-pipe are `test-scripts` suites that main's push runs skip, so the probe would have said
+`no-evidence`; the merge-queue baseline at the time, run 46992763132 (2026-12-02T23:14Z), was
+green. The error was calling them pre-existing without looking at any baseline.
 
-This session applied the comparison to bot PR #13460. Its four reds were the two
-`deploy-script-tests` shards tracked in #13329 and #13335, their `deploy-script-tests-done`
-aggregator, and the PR-only `plan` job tracked in #13461 (it failed on 4 of the 5 recent PR
-runs checked; the fifth was cancelled). Shard 4/4 was red on main (GuardA `drifted:
-vector.toml`) and passes on the PR, which is the effect the pin bump should have.
+This session applied the comparison to bot PR #13460 at head 7a3ad8b8ea (Infra Validation
+run 47117887383). Its four reds were the two `deploy-script-tests` shards tracked in #13329
+and #13335 (2/4 and 3/4, same lines as main), their `deploy-script-tests-done` aggregator,
+and the PR-only `plan` job tracked in #13461 (in the 5 recent PR runs that ran it, it failed
+in 4; the fifth was cancelled). Shard 4/4 is red on main (GuardA `drifted: vector.toml` and
+the two pin-match assertions) and passes at that head, which is the effect the pin bump
+should have. An earlier run on the PR (08:22Z) still showed GuardA, so compare against the
+PR's current head, not the first log at hand.
 
 ## Session Errors
 
@@ -108,7 +121,8 @@ vector.toml`) and passes on the PR, which is the effect the pin bump should have
 4. **The CLA workflows' outage (#13445) blocked every merge.** `CLA Assistant` and
    `cla-evidence` hit `startup_failure` on `pull_request_target` from about
    2026-12-03T07:54Z, and `cla-check` and `cla-evidence` are required. Recovery:
-   `cla-evidence` ran green again at 2026-12-03T13:55:42Z. **Prevention:** none in this
+   `cla-evidence` ran green on `pull_request_target` again from 2026-12-03T10:00:36Z (on
+   #13369's branch at 10:09:31Z). **Prevention:** none in this
    repo; it is a platform-side startup failure, tracked in #13445. When every PR is blocked
    on the same required check, check the same workflow's runs on other branches first, then
    wait on the tracker instead of retrying.
@@ -122,10 +136,12 @@ vector.toml`) and passes on the PR, which is the effect the pin bump should have
    exclusive. **Prevention:** one-off. Use `--json comments` alone.
 8. **(This session) the first draft of this learning prescribed a failure-line grep that
    missed all three failures it was written about.** It matched only `SOLEUR|   FAIL`,
-   `##[error]` and `not ok`, and the #13369 failures print `FAIL:` and `[FAIL]`; nothing in
-   the repo prints `not ok`. Review caught it. **Prevention:** run any extraction a learning
-   or skill prescribes against the real failing logs it claims to cover before writing it
-   down.
+   `##[error]` and `not ok`, and the #13369 failures print `FAIL:` and `[FAIL]`; no suite
+   here emits a TAP `not ok <n>` line. The second draft fixed that but read the whole run
+   (mixing jobs), dropped every `##[error]` line, and kept bun/vitest timings. Review caught
+   each. **Prevention:** run any extraction a learning or skill prescribes against the real
+   failing logs it claims to cover, one job at a time, before writing it down; keep the
+   skill's rule format-free and the repo-specific command in the learning.
 
 ## Tags
 

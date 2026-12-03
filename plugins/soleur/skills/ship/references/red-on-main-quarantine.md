@@ -56,7 +56,8 @@ Every invocation emits exactly one stdout marker:
 
 ## Dispositions
 
-**Fail-closed: only `red-on-main` changes behavior.** `green-on-main`,
+**Fail-closed: only `red-on-main` changes behavior**, and only after the
+failure-line comparison in Sharp edges ("Masking is accepted"). `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
@@ -97,14 +98,18 @@ line in the issue body:
 
 - **Masking is accepted, not ignored — and `red-on-main` covers the job, never
   the assertion.** A check red on main can ALSO be freshly broken by this diff.
-  Before applying the table, compare this run's failure lines with the probe's
-  `main_run=<id>`, stripped of job/step/timestamp/timing columns (extraction in
-  `knowledge-base/project/learnings/2026-12-03-a-red-on-main-job-is-not-a-pre-existing-assertion.md`).
-  A line only on this PR is branch-caused: handle the check as `green-on-main`.
-  No assertion line on either side is no evidence, not "pre-existing"; the bare
-  `##[error]Process completed…` line is in every red job. Quarantine suppresses
-  only the rerun/fix loop — the tracking issue records the check and the merge
-  gate is unchanged. **Why:** #13369 — three branch-caused reds were called
+  On `red-on-main`, before applying its row, compare this job's failing
+  assertion lines (test names, `FAIL`/`::error::` messages; never the bare
+  `##[error]Process completed…` exit line) with the same job's lines in the run
+  the marker names as `main_run=`, ignoring timestamps and per-run timings. A
+  line only on this PR is branch-caused: fix it under the normal Phase 7
+  handling (the tracker `--report` filed stays open; main is still red), then
+  compare again, and apply the `red-on-main` row once only main's lines remain.
+  If neither side yields an assertion line, or `main_run`'s logs cannot be
+  read, apply the `red-on-main` row but report the check as "red on main;
+  assertion unverified", never as pre-existing. Quarantine suppresses only the
+  rerun/fix loop — the tracking issue records the check and the merge gate is
+  unchanged. **Why:** #13369 — three branch-caused reds were called
   pre-existing without comparing against any baseline.
 - **`cancelled` counts as red** on main (the same `!= 'success'` convention
   `notify-main-failure` uses), and `startup_failure` is red (the runner never
