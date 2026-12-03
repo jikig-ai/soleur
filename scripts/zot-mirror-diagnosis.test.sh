@@ -292,7 +292,8 @@ assert_not_contains "unmeasured never names a most-likely cause" "most likely" "
 assert_not_contains "unmeasured does not assert the token is dead" "MEASURED DEAD" "$UNMEAS_TXT"
 
 # ACTIONABLE STANDALONE — this is a contract, not a nicety, and it is what makes the
-# cross-consumer answer defensible. cf-tunnel-registry-bridge has THREE callers and only
+# cross-consumer answer defensible. cf-tunnel-registry-bridge has several callers (the exact set is pinned by
+# registry-zot-inventory-workflow-guard.test.sh) and only
 # reusable-release.yml runs a token preflight; build-inngest-config-bundle.yml and
 # build-inngest-bootstrap-image.yml therefore sit on `unmeasured` PERMANENTLY. If this arm
 # were merely a degraded placeholder, those two workflows would have been handed a worse

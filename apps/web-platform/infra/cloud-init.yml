@@ -466,7 +466,7 @@ runcmd:
     rm /tmp/doppler.tar.gz
   # Create dedicated env file for webhook systemd service (chmod 600, deploy:deploy).
   # Token is NOT written to /etc/environment (world-readable) -- only this restricted file.
-  - printf 'DOPPLER_TOKEN=%s\nDOPPLER_CONFIG_DIR=/tmp/.doppler\nDOPPLER_ENABLE_VERSION_CHECK=false\n' '${doppler_token}' > /etc/default/webhook-deploy
+  - printf 'DOPPLER_TOKEN=%s\nDOPPLER_CONFIG_DIR=%s\nDOPPLER_ENABLE_VERSION_CHECK=false\n' '${doppler_token}' '/tmp/.doppler' > /etc/default/webhook-deploy
   - chmod 600 /etc/default/webhook-deploy
   - chown deploy:deploy /etc/default/webhook-deploy
   # (#7095) Fresh-host parity for the re-deliverable credential. Rationale: server.tf at
@@ -744,11 +744,11 @@ runcmd:
   # fresh hosts.
   - |
     set -e
-    IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.74@sha256:872dc77ac4e6cbe1f3c57bea1e1465b43b51a516f1d9f664aa7f09171f392a79
+    IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.75@sha256:c66c914d4f1eb27f939aa5ab2e7d41b2c48c0324390d04d071a1011231ce974b
     # #8036 1d: IREF above is the pin carrier (bump bot + AC6), never pulled. zot is the only
     # source (the seed item's zot login is reused); a miss is fatal, no second registry.
     ZURL='${registry_endpoint}'  # baked (#8651/#6985)
-    ZIREF="$ZURL/jikig-ai/soleur-inngest-bootstrap:v1.1.74@sha256:872dc77ac4e6cbe1f3c57bea1e1465b43b51a516f1d9f664aa7f09171f392a79"
+    ZIREF="$ZURL/jikig-ai/soleur-inngest-bootstrap:v1.1.75@sha256:c66c914d4f1eb27f939aa5ab2e7d41b2c48c0324390d04d071a1011231ce974b"
     if timeout 180 docker pull "$ZIREF"; then IREF="$ZIREF"; soleur-boot-emit inngest_zot info; else soleur-boot-emit inngest_pull_fatal fatal; exit 1; fi
     EXTRACT_DIR=$(mktemp -d)
     cleanup() { docker rm -f soleur-inngest-bootstrap-extract >/dev/null 2>&1 || true; rm -rf "$EXTRACT_DIR"; }

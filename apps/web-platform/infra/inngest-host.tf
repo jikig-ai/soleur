@@ -1,7 +1,7 @@
 # #6178 (ADR-100) — the dedicated single-host Inngest singleton control plane.
 #
 # One dedicated Hetzner host running the self-hosted OSS Inngest server
-# (inngest v1.45.1, `inngest start`) as a systemd unit with host-local Redis (AOF
+# (inngest v1.53.0, `inngest start`) as a systemd unit with host-local Redis (AOF
 # on a block volume) + a Postgres backend, on the existing
 # private network (network.tf) at 10.0.1.40. EXTRACTED from the co-located web
 # host so exactly-one-instance is enforced by TOPOLOGY, not a runtime role-guard:
@@ -390,7 +390,7 @@ locals {
     # throwaway host never resolves the real prd. Mirroring git-data's doppler_config_name.
     inngest_doppler_config = "prd"
     # Single stable --sdk-url = the PUBLIC serve URL (= the route's serveOrigin + servePath), polled
-    # every 60 s through the Cloudflare edge to whichever web host the LB steers it to (ADR-100
+    # (errored rows, every 60 s) through the Cloudflare edge to whichever web host the LB steers it to (ADR-100
     # Decision 1 as amended 2026-11-13, #10538). Live only at the owner's gated inngest-host-replace
     # (not a push-apply target). Pinned by Guard 4 of exec-placement-forward.test.ts.
     sdk_url = "https://app.soleur.ai/api/inngest"

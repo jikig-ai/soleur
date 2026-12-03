@@ -131,10 +131,13 @@ describe("ship/SKILL.md Deploy Pipeline Fix Drift Gate — structure", () => {
 
 describe("ship/SKILL.md gate — verbatim canonical command + verification", () => {
   test("emits the canonical terraform apply command verbatim", () => {
+    // The canonical form is the R2-anchored invocation — a plain `bash scripts/lib/...`
+    // relative anchor is what the anchoring ratchet reds, so the verbatim pin names the
+    // anchored shape (#13006).
     expect(GATE_SECTION).toContain(
-      "terraform apply -target=terraform_data.deploy_pipeline_fix -input=true",
+      'bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true',
     );
-    expect(GATE_SECTION).toContain("doppler run -p soleur -c prd_terraform");
+    expect(GATE_SECTION).toContain("knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md");
   });
 
   test("emits the file+systemd verification contract", () => {
@@ -716,8 +719,8 @@ describe("deploy_pipeline_fix orders after the handler bridge (#5515)", () => {
 //   * making the apply re-plan with its own targets      -> the saved-plan assertion fails
 // which is strictly stronger than comparing two command lines that could always drift apart.
 function assertPlannedAndAppliedTogether(yml: string, targets: string[]): void {
-  const planIdx = yml.indexOf("terraform plan -target=");
-  const applyIdx = yml.indexOf("terraform apply ");
+  const planIdx = yml.indexOf('doppler-read.sh" tf plan -target=');
+  const applyIdx = yml.indexOf('doppler-read.sh" tf apply ');
   expect(planIdx).toBeGreaterThanOrEqual(0);
   expect(applyIdx).toBeGreaterThan(planIdx);
   // Bound PRECISELY at the step boundary, not by a fixed char window (#5875's finding:

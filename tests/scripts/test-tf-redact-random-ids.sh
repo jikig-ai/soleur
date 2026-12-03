@@ -420,10 +420,34 @@ absent "$HMAC_CLEAR_OUT" "$HEX64" && contains "$HMAC_CLEAR_OUT" 'hex    = "<reda
 [ "$HMAC_SENS_OUT" = "$HMAC_SENS" ]; check "counted random_bytes[0] block: the (sensitive value) form passes through byte-identical (nothing to lose, nothing over-redacted)" "$?"
 [ "$(nlines "$HMAC_CLEAR_OUT")" = "$(nlines "$HMAC_CLEAR")" ] && contains "$HMAC_CLEAR_OUT" 'random_bytes.proxy_hello_hmac[0] will be created'; check "counted random_bytes[0] block: address and line count preserved" "$?"
 
+# --- Better Stack heartbeat URL (#13113): the URL is a credential and is not Sensitive in the provider, so a plan that
+# replaces or destroys any betteruptime_heartbeat prints it. Exact-output comparisons: a partly blanked token also fails.
+HB1='SynthBeat_0000-aZ19'; HB2='SynthBeat_1111-bY28'
+HBU='https://uptime.betterstack.com/api/v1/heartbeat/'; HBU2='https://uptime.betteruptime.com/api/v1/heartbeat/'
+hb_want() { local s="${1//"$HB1"/"<redacted>"}"; printf '%s' "${s//"$HB2"/"<redacted>"}"; }
+HBD="  # betteruptime_heartbeat.k will be destroyed
+  - resource \"betteruptime_heartbeat\" \"k\" {
+      - id     = \"123456\" -> null
+      - period = 60 -> null
+      - url    = \"${HBU}${HB1}\" -> null
+    }
+  ~ url = \"${HBU2}${HB1}\" -> \"${HBU}${HB2}\""
+contains "$HBD" "${HBU}${HB1}" && contains "$HBD" "${HBU2}${HB1}" && contains "$HBD" "${HBU}${HB2}"; check "heartbeat-url: the raw destroy block carries every token (live positive control)" "$?"
+[ "$(tf_redact_random_ids <<<"$HBD")" = "$(hb_want "$HBD")" ]; check "heartbeat-url: destroy block, both vendor hosts and two URLs on one line: every token blanked, all else byte-identical" "$?"
+HBC="${ESC}[31m-${ESC}[0m url = \"${HBU}${HB1}\" -> null"
+contains "$HBC" "${HBU}${HB1}" && contains "$HBC" "$ESC"; check "heartbeat-url: the raw coloured line carries the token (live positive control)" "$?"
+[ "$(tf_redact_random_ids <<<"$HBC")" = "- url = \"${HBU}<redacted>\" -> null" ]; check "heartbeat-url: the coloured line is stripped and its token blanked" "$?"
+HBS="url = \"${HBU}${HB1%-aZ19}${ESC}[0m-aZ19\""
+[ "$(tf_redact_random_ids <<<"$HBS")" = "url = \"${HBU}<redacted>\"" ]; check "heartbeat-url: a colour reset inside the token leaks no tail (the rule runs after the ANSI strip)" "$?"
+HBK="GET https://uptime.betterstack.com/api/v1/incidents
+GET https://uptime.betterstack.com/api/v2/heartbeats/123"
+[ "$(tf_redact_random_ids <<<"$HBK")" = "$HBK" ]; check "heartbeat-url retention: /api/v1/incidents and /api/v2/heartbeats/123 are byte-identical" "$?"
+[ "$(tf_redact_random_ids <<<"POST ${HBU}${HB1}/fail reason=x")" = "POST ${HBU}<redacted>/fail reason=x" ]; check "heartbeat-url retention: a trailing /fail survives" "$?"
+
 printf '\n%s passed, %s failed\n' "$PASSES" "$FAILS"
 # Gate. Conservation first, WITHOUT routing through pass()/fail() (neutering either must not disarm it): every check()
 # lands in exactly one bucket. MIN_ASSERTIONS is a FLOOR (never -eq), raised deliberately with the suite.
-MIN_ASSERTIONS=331
+MIN_ASSERTIONS=338
 if [ "$((PASSES + FAILS))" -ne "$CHECKS" ]; then printf 'FATAL: assertion conservation broken: passes+fails=%s checks=%s\n' "$((PASSES + FAILS))" "$CHECKS" >&2; exit 1; fi
 if [ "$CHECKS" -lt "$MIN_ASSERTIONS" ]; then printf 'FATAL: only %s assertions ran, floor is %s\n' "$CHECKS" "$MIN_ASSERTIONS" >&2; exit 1; fi
 [ "$FAILS" -eq 0 ] || exit 1

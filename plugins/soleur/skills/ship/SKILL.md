@@ -1065,11 +1065,9 @@ The PR's diff will produce drift on `terraform_data.deploy_pipeline_fix` by desi
 
 ```bash
 if [[ -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" ]] && ssh-add -l >/dev/null 2>&1; then
-  cd apps/web-platform/infra
   # Bridge target only (NOT deploy_pipeline_fix): this fallback lands a handler/helper/
   # sudoers change now; the webhook push is covered by the CI auto-apply. Never widen it.
-  doppler run -p soleur -c prd_terraform -- \
-    terraform apply -target=terraform_data.infra_config_handler_bootstrap -input=true
+  bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.infra_config_handler_bootstrap -input=true
   # The Terraform "yes" prompt is the load-bearing authorization
   # (hr-menu-option-ack-not-prod-write-auth). Do NOT pass -auto-approve.
 fi
@@ -1078,12 +1076,12 @@ fi
 Verify via the no-host-login status hook (`hr-no-ssh-fallback-in-runbooks`; `files_written == files_total` at `/hooks/infra-config-status`, never an SSH hash compare):
 
 ```bash
-WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET -p soleur -c prd_terraform --plain)
-CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID -p soleur -c prd_terraform --plain)
-CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET -p soleur -c prd_terraform --plain)
+WEBHOOK_SECRET=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd WEBHOOK_DEPLOY_SECRET)
+CF_ACCESS_ID=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd CF_ACCESS_CLIENT_ID)
+CF_ACCESS_SECRET=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET)
 HMAC=$(printf '' | HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())')
 # headers ride curl's stdin config, not argv
-APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE -p soleur -c prd_terraform --plain)
+APP_DOMAIN_BASE="$(bash "$(git rev-parse --show-toplevel)/scripts/derive-app-domain-base.sh")"  # derived from committed variables.tf — planted-value redirector (#13006)
 (LC_ALL=C; for n in HMAC CF_ACCESS_ID CF_ACCESS_SECRET APP_DOMAIN_BASE; do case "${!n}" in ''|*[!A-Za-z0-9._~+/=-]*) echo "$n unset or not [A-Za-z0-9._~+/=-] (refused, not sent)" >&2; exit 1;; esac; done) || exit 1
 curl --disable --proto '=https' -m 30 -fsS --config - \
   "https://deploy.${APP_DOMAIN_BASE}/hooks/infra-config-status" \
@@ -1102,9 +1100,7 @@ This PR edits `terraform_data.deploy_pipeline_fix` trigger files. Drift will be
 detected on the next 12h cron tick. To prevent the drift-issue cycle, run the
 apply as part of the merge ritual:
 
-  cd apps/web-platform/infra
-  doppler run -p soleur -c prd_terraform -- \
-    terraform apply -target=terraform_data.deploy_pipeline_fix -input=true
+  bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true
 
 You will be prompted for "yes" by Terraform — that prompt is the load-bearing
 authorization per `hr-menu-option-ack-not-prod-write-auth`. Do NOT pass
@@ -1149,7 +1145,7 @@ Inform the operator: "PR touches `terraform_data.deploy_pipeline_fix` trigger fi
 Same as interactive — surface a tracking comment on the PR noting the auto-apply will fire on merge, then proceed. The comment also names the kill-switch and the fallback terminal command for the rare auto-apply failure case.
 
 ```bash
-TRACKING_MSG=$'[deploy_pipeline_fix-drift-gate] This PR touches a trigger file. `apply-deploy-pipeline-fix.yml` will auto-apply on merge — no action required. To skip the auto-apply, add `[skip-deploy-fix-apply]` to a commit message. If the auto-apply fails (transient outage), run the workflow manually from the Actions tab, or as a last resort the canonical Tier-B apply from `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` §Local Terraform invocation — export `AWS_*` from `TF_STATE_AWS_*` (soleur-infra-privileged/prd; the `prd_terraform` pair is read-only post-O5b and a bare `doppler run -c prd_terraform -- terraform apply` 403s the state PutObject mid-run) then `doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var -- doppler run -p soleur -c prd_terraform --name-transformer tf-var --preserve-env -- terraform apply -target=terraform_data.deploy_pipeline_fix -input=true`.'
+TRACKING_MSG=$'[deploy_pipeline_fix-drift-gate] This PR touches a trigger file. `apply-deploy-pipeline-fix.yml` will auto-apply on merge — no action required. To skip the auto-apply, add `[skip-deploy-fix-apply]` to a commit message. If the auto-apply fails (transient outage), run the workflow manually from the Actions tab, or as a last resort the canonical Tier-B apply from `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` §Local Terraform invocation — export `AWS_*` from `TF_STATE_AWS_*` (soleur-infra-privileged/prd; the `prd_terraform` pair is read-only post-O5b and a bare apply against it 403s the state PutObject mid-run) then the nested Tier-B tf-var apply it spells out there, targeted at `terraform_data.deploy_pipeline_fix` with `-input=true`.'
 if ! gh pr comment "$PR_NUMBER" --body "$TRACKING_MSG" 2>/dev/null; then
   echo "$TRACKING_MSG" >&2
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -1579,7 +1575,7 @@ for n in $REFS; do
 done
 ```
 
-**Rule.** A soak signal fired AND `${#UNENROLLED[@]} > 0` → gate triggers. (Closed trackers, and OPEN trackers already enrolled with an on-disk verification script, pass silently.)
+**Rule.** A soak signal fired AND (`${#UNENROLLED[@]} > 0` OR the hook voids the override with no OPEN enrolled tracker) → gate triggers.
 
 **If not triggered:** Skip silently.
 
@@ -1587,7 +1583,7 @@ done
 
 1. **Enroll now.** Scaffold a verification script from [followthrough-stub-template.sh](references/followthrough-stub-template.sh) into scripts/followthroughs/&lt;short-name&gt;-&lt;issue&gt;.sh (fill the soak probe — for a Sentry-rate soak, mirror [reconcile-ff-only-sentry-4977.sh](../../../../scripts/followthroughs/reconcile-ff-only-sentry-4977.sh): exit 0 when the rate is 0, exit 2 on API failure), add the `follow-through` label + the `<!-- soleur:followthrough script=... earliest=<deploy+Nd> secrets=... -->` directive to the tracker body, land the script in this PR (or a sibling chore PR), then re-run detection. Wire any new secret into `.github/workflows/scheduled-followthrough-sweeper.yml`.
 2. **Cite existing enrollment.** If the tracker is already enrolled via a sibling PR/issue, point at it; re-run detection.
-3. **Override with operator-attestation** (rare — the close criterion is genuinely not mechanically verifiable, e.g. a qualitative judgment). Append `<!-- gate-override: soak-followthrough-enrollment -->` + a one-sentence justification to the PR body, then proceed.
+3. **Override with operator-attestation** (rare — the close criterion is not mechanically verifiable, e.g. a qualitative judgment). Append `<!-- gate-override: soak-followthrough-enrollment -->` + a one-sentence justification to the PR body, then proceed. A session-held executor is no override. Human-gated decisions get an exit-5 probe.
 
 **Headless mode.** Abort with the structured error. No auto-scaffold / auto-override in headless — the probe authorship + verifiable-vs-qualitative judgment require an interactive run.
 
@@ -2988,7 +2984,7 @@ Note: The DIRTY (merge conflict) exit is already handled inside the poll block �
 
    **Step 4:** Report: "Migration verification: N/N columns confirmed in production" or "Migration verification: FAILED — <details>."
 
-   **Why this matters:** In the 2026-03-28 session, migration `010_tag_and_route.sql` was committed and deployed but never applied, causing `NOT NULL` constraint failures on every Command Center session start. In the 2026-04-03 session (#1375), migration verification was left as a manual "post-merge todo" instead of being executed — violating the "execute, don't list" rule. This step ensures migrations are verified automatically.
+   **Why:** 2026-03-28 (`010_tag_and_route.sql` unapplied) and #1375 (left as manual todo).
 
 3.7. **Terraform provisioner gate.** If the PR modified `.tf` files, grep for `remote-exec` provisioner blocks. If found, warn: "This PR contains remote-exec provisioners that cannot run in CI. Run `terraform apply` now to prevent drift." Block the session from ending until apply is confirmed or explicitly deferred.
 
@@ -3024,6 +3020,8 @@ Note: The DIRTY (merge conflict) exit is already handled inside the poll block �
    **Do NOT skip this step.** Do NOT proceed to Step 4 (cleanup) without invoking postmerge. The rationalization "the PR merged, we're done" is exactly the failure mode this gate prevents — a merged PR is not a deployed PR, and a deployed PR is not a healthy deployment. **Why:** PR #4512 — the agent jumped from merge confirmation directly to cleanup, skipping release workflow monitoring (Step 2) and postmerge verification (Step 3.8). The release was still in progress and could have failed silently.
 
 3.9. **Epic-Close Domain-Leader Sweep (conditional — reconcile before cleanup).** Phase 5.5's CMO gate is PR-scoped; aggregate claims, cross-child meta-findings, and deadline-shaped timing exist only at epic scope. **Trigger:** this merge completed a tracked epic — an issue it closed is a child of an epic whose other children are all CLOSED. When the trigger may hold, load [epic-close-sweep.md](./references/epic-close-sweep.md) for detection, the per-child Phase 5.5 disposition census, the arc-level CMO assessment, and the inconclusive-report rule. **If not triggered:** skip to Step 4. **Why:** epic #10397 closed 5/7 briefed with no arc-level assessment — the synthesis surfaced only because the operator asked; the two missed children were partial-ship tails a per-PR gate cannot cover.
+
+3.95. **Session-end retrospective (#12532).** Invoke `soleur:session-retrospective-compound` before cleanup (runs cheap triage first; deep forensics only when warranted; pending-operator proposals only, never auto-applied).
 
 4. Clean up worktree and local branch:
 

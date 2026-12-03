@@ -222,6 +222,10 @@ locals {
     # large (~6.8 KB) for cloud-init user_data (32,768-byte cap; already ~29.6 KB). The
     # running host gets it byte-for-byte from terraform_data.cosign_trusted_root below.
     "cosign-trusted-root.json",
+    # The bulk prd env-file fetch soleur-doppler-download calls (#9294 PR-B, D-2): split out of
+    # the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel
+    # credential. Installed suffix-less as /usr/local/bin/soleur-doppler-fetch.
+    "soleur-doppler-fetch.sh",
     # Vector shipper config (#6396) — baked so the ungated web-host Vector install
     # (soleur-host-bootstrap.sh authors /usr/local/bin/soleur-vector-install, run fail-open
     # at end-of-cloud-init) can render + install it to /etc/vector/vector.toml. Carries the
@@ -482,7 +486,7 @@ resource "hcloud_server" "web" {
     # coupling concern was about the connector following the A record — it does not have
     # to, once ingress is origin-relative. (No load balancer exists yet — ADR-068 §(c)'s
     # LB weight is future-tense, so it is NOT part of this coupling today. Fold it in
-    # when the LB actually lands.)
+    # when the LB actually lands. 2026-11-29, #12983: in the configuration now, created by dispatch only.)
     #
     # `tunnel_token` above stays in this map unconditionally and is NOT ternary'd to "":
     # templatefile pre-checks expr.Variables() across BOTH branches of the `if` directive, so
