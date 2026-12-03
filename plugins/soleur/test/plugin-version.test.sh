@@ -27,7 +27,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 
 # An ambient value from the operator's shell must not rewrite the suite's meaning.
 unset SOLEUR_FETCH_TIMEOUT CODEX_THREAD_ID XDG_CACHE_HOME CLAUDE_PLUGIN_ROOT PLUGIN_ROOT \
-      SOLEUR_UPDATE_CHECK SOLEUR_DISABLE_VERSION_BANNER
+      SOLEUR_UPDATE_CHECK SOLEUR_DISABLE_VERSION_BANNER STUB_CURL_301
 
 DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -P "$DIR/../../.." && pwd -P)"
@@ -217,7 +217,7 @@ run() {
   OUT="$(cd "${X_CWD:-$SANDBOX/cwd}" && "${e[@]}" PATH="${X_PATH:-$STUBS:$PATH}" HOME="${X_HOME-$SANDBOX/home}" \
     STUB_CALLS="$CALLS" STUB_GITLOG="$GITLOG" STUB_CURLARGS="$CURLARGS" \
     STUB_LSREMOTE="$LSR" STUB_COMPARE_BODY="$CMP" \
-    STUB_GIT_RC="${STUB_GIT_RC:-0}" STUB_CURL_RC="${STUB_CURL_RC:-0}" STUB_GIT_SLEEP="${STUB_GIT_SLEEP:-}" \
+    STUB_GIT_RC="${STUB_GIT_RC:-0}" STUB_CURL_RC="${STUB_CURL_RC:-0}" STUB_CURL_301="${STUB_CURL_301:-0}" STUB_GIT_SLEEP="${STUB_GIT_SLEEP:-}" \
     ${ex[@]+"${ex[@]}"} ${tm[@]+"${tm[@]}"} "$REAL_BASH" "${X_SUT:-$SUT}" "$@" 2>&1)"
   RC=$?
 }
