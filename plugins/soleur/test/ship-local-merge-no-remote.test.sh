@@ -151,6 +151,7 @@ git --git-dir="$BD/b.git" symbolic-ref HEAD refs/heads/master
 run_in "$BD/wt" bash "$SUT" detect
 assert_eq "SHIP_REMOTE=none base=master" "$OUT" "detect: a bare root HEAD of master -> base=master"
 git --git-dir="$BD/b.git" symbolic-ref HEAD refs/heads/main
+# repo-boundary-tag-exempt: a tag named like a branch, created inside this suite's own mktemp fixture repo (never the live repo); the subject is how the script resolves that name.
 git -C "$BD/b.git" tag main
 git -C "$BD/b.git" branch heads/main refs/heads/main
 run_in "$BD/wt" bash "$SUT" detect
@@ -318,6 +319,7 @@ echo "=== merge: names and environment that must not redirect the write ==="
 TG="$TEST_DIR/tagged"
 mk_bare "$TG"
 FEAT="$(tip "$TG/b.git" feat)"
+# repo-boundary-tag-exempt: a tag named like a branch, created inside this suite's own mktemp fixture repo (never the live repo); the subject is how the script resolves that name.
 git -C "$TG/wt" tag feat
 UNREV="$(git -C "$TG/wt" commit-tree -p "$FEAT" -m "feat: unreviewed" "$(git -C "$TG/wt" rev-parse "$FEAT^{tree}")")"
 git -C "$TG/wt" branch heads/feat "$UNREV"
@@ -488,14 +490,14 @@ git init -q --bare "$UP/up.git"
 git -C "$UP/repo" remote add upstream "$UP/up.git"
 : > "$GH_STUB_LOG"
 run_in "$UP/wt" bash "$WTM" draft-pr
-assert_eq "no" "$(printf '%s\n' "$OUT" | grep -q 'SKIPPED (no git remote)' && echo yes || echo no)" "draft-pr with a remote: no skip line"
+assert_eq "no" "$(grep -q 'SKIPPED (no git remote)' <<<"$OUT" && echo yes || echo no)" "draft-pr with a remote: no skip line"
 assert_eq "yes" "$([[ "$(gh_calls)" -ge 1 ]] && echo yes || echo no)" "draft-pr with a remote: reaches gh"
 : > "$GH_STUB_LOG"
 run_in "$UP/wt" bash "$OVERLAP" --mode merge --vehicle 123
-assert_eq "no" "$(printf '%s\n' "$OUT" | grep -q 'skipped=no-remote' && echo yes || echo no)" "overlap with a remote: not skipped"
+assert_eq "no" "$(grep -q 'skipped=no-remote' <<<"$OUT" && echo yes || echo no)" "overlap with a remote: not skipped"
 assert_eq "yes" "$([[ "$(gh_calls)" -ge 1 ]] && echo yes || echo no)" "overlap with a remote: reaches gh"
 run_in "$UP/wt" bash "$FLOOR" --phase work
-assert_eq "no" "$(printf '%s\n' "$OUT" | grep -qE 'base-unresolved|detect-failed|local-merge' && echo yes || echo no)" "floor with a remote: the no-remote arm does not fire"
+assert_eq "no" "$(grep -qE 'base-unresolved|detect-failed|local-merge' <<<"$OUT" && echo yes || echo no)" "floor with a remote: the no-remote arm does not fire"
 
 echo "=== completion floor, zero remotes ==="
 FL="$TEST_DIR/floor"
@@ -530,7 +532,7 @@ run_in "$FA/wt" bash "$FLOOR" --phase ship
 assert_eq "2" "$RC" "ship floor with an undecidable base: exit 2"
 assert_eq "SOLEUR_FLOOR_GATE phase=ship status=fail missing=base-unresolved" "$OUT" "ship floor with an undecidable base: says so"
 run_in "$FA/wt" bash "$FLOOR" --phase review
-assert_eq "no" "$(printf '%s\n' "$OUT" | grep -q 'base-unresolved' && echo yes || echo no)" "review floor reads no base: an undecidable base does not block it"
+assert_eq "no" "$(grep -q 'base-unresolved' <<<"$OUT" && echo yes || echo no)" "review floor reads no base: an undecidable base does not block it"
 
 
 echo "=== wiring: SKILL.md section and the reference ==="
