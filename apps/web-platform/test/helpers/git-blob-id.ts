@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 
-/** git's blob id of some bytes: sha1 of "blob <len>\0<bytes>", the value `git hash-object` prints. The one copy in test/. */
+/**
+ * git's blob id of some bytes: sha1 of "blob <len>\0<bytes>", the value `git hash-object` prints. Test fakes and pins
+ * import it from here. The server keeps its own `gitBlobSha` (server/c4-stage-sources.ts) on purpose: a fake that
+ * shared the formula of the code under test would agree with a wrong formula instead of catching it.
+ */
 export function gitBlobSha(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }

@@ -186,4 +186,9 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-sync-pull.test.ts",
   "test/session-sync-pull-isolated-real-git.test.ts",
   "test/workspace-sync-self-heal-real-git.test.ts",
+  // PR #13387 review (R8-11): the direct-add sentinel's temp-repo walk takes gitFixtureEnv from the same re-export
+  "test/workspace-direct-member-add-sentinel.test.ts",
+  // PR #13387 review: both read runbooks under knowledge-base/ (vocabulary and guard contracts)
+  "test/dsar-export-runbook-vocabulary.test.ts",
+  "test/sentry-workspace-tree-erasure-kinds-op-contract.test.ts",
 ];

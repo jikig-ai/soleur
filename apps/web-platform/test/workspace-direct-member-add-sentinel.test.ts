@@ -11,12 +11,15 @@
 //   - the latest invite_workspace_member still requires the caller to hold role = 'owner'.
 // The walk reads the files git tracks under apps/web-platform (plus untracked ones that are not ignored, so a new file
 // counts before it is committed), so build output (dist/, out/, .next/, coverage/) never counts. It skips node_modules,
-// test, e2e and .next (positive control below). A new caller must be reviewed against the erasure race before it is
-// allow-listed here.
+// test, e2e and .next (positive control below). R8-11: the walk takes its root, and a temporary git repo proves an
+// ignored file naming the RPC is not read while an un-ignored one is. A new caller must be reviewed against the erasure
+// race before it is allow-listed here.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
+import { gitFixtureEnv } from "./helpers/git-fixture-env";
 
 const ROOT = resolve(__dirname, "..");
 const MIGRATIONS = join(ROOT, "supabase", "migrations");
@@ -36,23 +39,31 @@ const BUILD_DIRS = ["dist", "out", "coverage", "test-results", ".next"];
 const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
 
 /**
- * Paths relative to apps/web-platform, from git: `git -C <ROOT>` anchors the listing to this app whatever the test's
- * cwd is (the repo root or apps/web-platform). A file deleted in the working tree but still tracked is dropped.
+ * Paths relative to `root`, from git: `git -C <root>` anchors the listing to that directory whatever the test's cwd is
+ * (the repo root or apps/web-platform). A file deleted in the working tree but still tracked is dropped. `env` is the
+ * git child's environment (a fixture repo passes a constructed one; the real repo inherits the test's).
  */
-function trackedPaths(): string[] {
-  const listed = execFileSync("git", ["-C", ROOT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+function trackedPaths(root: string, env?: NodeJS.ProcessEnv): string[] {
+  const listed = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
+    env,
   });
-  return [...new Set(listed.split("\0").filter(Boolean))].filter((p) => existsSync(join(ROOT, p)));
+  return [...new Set(listed.split("\0").filter(Boolean))].filter((p) => existsSync(join(root, p)));
 }
 
-function sources(): { path: string; code: string }[] {
-  return trackedPaths()
+function sources(root: string = ROOT, env?: NodeJS.ProcessEnv): { path: string; code: string }[] {
+  return trackedPaths(root, env)
     .filter((p) => !p.split("/").some((seg) => SKIP_DIRS.has(seg)))
     .filter((p) => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(p) && !/\.test\.[cm]?[jt]sx?$/.test(p))
-    .map((p) => ({ path: p, code: strip(readFileSync(join(ROOT, p), "utf8")) }));
+    .map((p) => ({ path: p, code: strip(readFileSync(join(root, p), "utf8")) }));
 }
+
+/** Source files whose code names `rpc` as a string literal (the caller check below). */
+const callersOf = (files: { path: string; code: string }[], rpc: string) => {
+  const re = new RegExp(`["'\`]${rpc}["'\`]`);
+  return files.filter((f) => re.test(f.code)).map((f) => f.path);
+};
 
 /** Forward migrations (never the .down.sql), in number order. */
 const forwardMigrations = () =>
@@ -99,11 +110,30 @@ describe("R4-2, R5-7: direct member-add paths are called only through their wrap
 
   for (const [rpc, allowed] of Object.entries(WRAPPERS)) {
     test(`${rpc} appears only in ${allowed.length ? allowed.join(", ") : "no source file"}`, () => {
-      const re = new RegExp(`["'\`]${rpc}["'\`]`);
-      const callers = files.filter((f) => re.test(f.code)).map((f) => f.path);
-      expect(callers.sort()).toEqual([...allowed].sort());
+      expect(callersOf(files, rpc).sort()).toEqual([...allowed].sort());
     });
   }
+
+  test("R8-11: the walk skips a gitignored file naming the RPC and reads an un-ignored one (temporary git repo)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "direct-add-sentinel-"));
+    try {
+      const env = gitFixtureEnv(dir);
+      execFileSync("git", ["init", "-q"], { cwd: dir, env });
+      const call = `export const add = (s: any) => s.rpc("invite_workspace_member", {});\n`;
+      writeFileSync(join(dir, ".gitignore"), "dist/\n");
+      mkdirSync(join(dir, "dist"));
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "dist", "x.ts"), call);
+      writeFileSync(join(dir, "src", "y.ts"), call);
+      // x.ts is on disk: what keeps it out is the ignore rule, not its absence
+      expect(existsSync(join(dir, "dist", "x.ts"))).toBe(true);
+      const walked = sources(dir, env);
+      expect(walked.map((f) => f.path).sort()).toEqual(["src/y.ts"]);
+      expect(callersOf(walked, "invite_workspace_member")).toEqual(["src/y.ts"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("inviteWorkspaceMember has no caller outside its own module (a new one is reviewed against the erasure race)", () => {
     const callers = files
