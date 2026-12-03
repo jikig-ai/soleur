@@ -14,6 +14,12 @@
 # required `test` context remains the merge gate (ADR-183) — this lane is the
 # cheap local net, not a claimed equivalent.
 #
+# KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
+# selection also follows the suite's traced source closure (every file under
+# scripts/lib/, the libs test-all.sh sources), its runner-changed substring
+# fallback, and its no-merge-base fallback; the lane matches none of those, and
+# skips `knowledge-base/` by name. CI runs the member on every run regardless.
+#
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
 # `RATCHET_LANE verdict=PASS|RED|MERGE_CONFLICT|ABORT` line.
@@ -266,6 +272,15 @@ if [[ ! -f "$SCRIPT_DIR/lib/scratch-root.sh" ]]; then
 fi
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/lib/scratch-root.sh"
+# The runner's `glob:` classifier, so the trigger reads KB_CONSUMERS_INPUTS with
+# the grammar the runner declared them in. Absent or unsourceable, kb_input_hit
+# fails WIDE (a glob entry matches) and the receipt says so. `|| true` as the
+# runner does: a source failure here would exit before the EXIT trap is armed,
+# with no verdict line.
+if [[ -f "$SCRIPT_DIR/lib/affected-glob.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/lib/affected-glob.sh" || true
+fi
 LANE_BASE=""
 if ! LANE_BASE="$(soleur_scratch_root)"; then
   abort "skipped:no-scratch-root" "no-scratch-root"
@@ -359,7 +374,8 @@ if [[ -n "$BASE" ]]; then
   # NUL-delimited, rename-free, submodule-honest (the converted-reader form):
   # a renamed-away path stays visible by its OLD name, a non-ASCII/tab name
   # reaches the suite loop as raw bytes, and a hidden gitlink is listed. The
-  # pipeline status (set -o pipefail) reaches the abort arm.
+  # pipeline status (set -o pipefail) reaches the abort arm. A path containing a
+  # newline splits into two lines here, so the trigger can miss it; CI covers it.
   git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --name-only "$BASE" HEAD \
     | tr '\0' '\n' > "$BRANCH_ALL" || abort - "branch-diff-failed"
   git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --name-only "$BASE" origin/main \
@@ -382,6 +398,53 @@ is_suite_file() {
   esac
 }
 
+# kb_input_hit <entry> <path-list-file> — rc 0 when a listed path matches the
+# entry as the runner reads a DECLARED entry: `_affected_add_declared_edge`
+# mints the edge, `_diff_edge_hit` matches it (scripts/test-all.sh; grammar in
+# the scripts/lib/test-affected-paths.sh header). A trailing `/` is a directory
+# prefix; a `glob:` is classified by `_affected_glob_split` (`*` crosses `/`; a
+# root-anchored pattern matches only dir-less paths), a metachar-free one being
+# re-read as a plain path, as the mint does; anything else is an exact path. A
+# malformed or unclassifiable glob matches (widen-only). Not mirrored, so the
+# lane is NARROWER there: a slash-less entry naming a directory (the mint makes
+# it a prefix) and a dir glob whose head is absent (the mint falls back to
+# `^head/`). The suite's differential rows pin parity on the live inputs.
+kb_input_hit() {
+  local e="$1" list="$2" g line
+  case "$e" in
+    glob:*)
+      g="${e#glob:}"
+      declare -F _affected_glob_split >/dev/null || return 0
+      _affected_glob_split "$g"
+      case "$_AGS_CLASS" in
+        literal) kb_input_hit "$g" "$list" ;;
+        dir)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" == "$_AGS_HEAD"* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        root)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" != */* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        malformed|*) return 0 ;;
+      esac
+      ;;
+    */)
+      while IFS= read -r line; do
+        [[ "$line" == "$e"* ]] && return 0
+      done < "$list"
+      return 1
+      ;;
+    *) grep -qxF -- "$e" "$list" ;;
+  esac
+}
+
 # conditional_reason — prints WHY the conditional member fires; empty + rc 1
 # means no trigger (member is skipped with a receipt reason). Defined ahead of
 # the marked blocks because the suite's reorder arm splices those two regions —
@@ -391,7 +454,11 @@ conditional_reason() {
   local f bf
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
-    if grep -qxF "$f" "$BRANCH_ALL" || grep -qxF "$f" "$MAIN_CHANGES"; then
+    # `knowledge-base/` moved in 102 of 109 main commits (UTC days
+    # 2026-11-26..12-02, origin/main 9c4d5188f6): matching it would run the 4-11 min member on nearly
+    # every push. CI still selects on it (CTO ruling, #13336 follow-up).
+    [[ "$f" == "knowledge-base/" ]] && continue
+    if kb_input_hit "$f" "$BRANCH_ALL" || kb_input_hit "$f" "$MAIN_CHANGES"; then
       printf 'input-moved:%s' "$f"; return 0
     fi
   done
@@ -493,6 +560,8 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
       # into a benign no-trigger skip. Distinguish the codes.
       _crc=0
       _reason="$(conditional_reason)" || _crc=$?
+      declare -F _affected_glob_split >/dev/null \
+        || say "kb-trigger=degraded reason=no-glob-classifier"
       if (( _crc == 2 )); then
         abort - "trigger-guard"
       elif (( _crc != 0 )); then

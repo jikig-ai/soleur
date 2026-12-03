@@ -326,6 +326,7 @@ scripts/measure-plan-sharp-edges-turns	knowledge-base/project/plans
 scripts/merge-bypass-audit	knowledge-base/engineering/operations/post-mortems/2026-11-12-pr-12565-red-required-check-bypass-audit-postmortem.md
 scripts/pre-push-ratchet-lane	knowledge-base
 scripts/pre-push-ratchet-lane	knowledge-base/legal
+scripts/pre-push-ratchet-lane	knowledge-base/project
 scripts/registry-htpasswd-stdin-10119	knowledge-base/engineering/operations/runbooks/registry-host-replace-dispatch.md
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base
