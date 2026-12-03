@@ -734,7 +734,7 @@ HB_EXTRA_ENV="URL=https://inherited.invalid/x target=https://inherited.invalid/y
 rm -f "$WORK/hb/curlenv"; hb_row "an inherited URL and target still beat the env file's URL" 0 "beat " - 10 20.00
 HB_EXTRA_ENV=""
 cases=$((cases + 1))
-if [[ -s "$WORK/hb/curlenv" ]] && ! grep -qE '^(URL|target)=' "$WORK/hb/curlenv" && ! grep -v '^HB_URL=' "$WORK/hb/curlenv" | grep -q Fixture_Token; then
+if [[ -s "$WORK/hb/curlenv" ]] && ! grep -qE '^(URL|target)=' "$WORK/hb/curlenv" && [[ -z "$(grep -v '^HB_URL=' "$WORK/hb/curlenv" | grep Fixture_Token)" ]]; then
   pass "heartbeat: an inherited exported URL/target never carries the heartbeat URL into curl's environment"
 else fail "heartbeat: the heartbeat URL reached curl's environment" "$(grep -E '^(URL|target)=' "$WORK/hb/curlenv" 2>/dev/null)"; fi
 d_e="$(sed -n 's/^ENV_FILE="\${BASTION_HEARTBEAT_ENV:-\(.*\)}"$/\1/p' "$BEAT_SH")"

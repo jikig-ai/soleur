@@ -185,7 +185,8 @@ esac
 RD
   chmod +x "$r/scripts/betterstack-query.sh"
   printf '.env\n.env.tmp.*\nbootstrap-runs.jsonl\n' > "$r/.gitignore"
-  ( git_fixture_env "$r" || exit 1
+  (
+    git_fixture_env "$r" || exit 1
     cd "$r" && git init -q . && git add -A && git commit -qm fixture ) >/dev/null 2>&1 || { printf 'HARNESS: fixture repo failed\n' >&2; exit 2; }
 }
 
@@ -418,7 +419,7 @@ echo "== hygiene (S2): no credential in any argv or any output =="
 chk "the stubs recorded calls (the property is not vacuous)" '[[ "$(grep -c "^curl " <<<"$ARGV_ALL")" -ge 10 && "$(grep -c "^doppler " <<<"$ARGV_ALL")" -ge 10 && "$(grep -c "^gh " <<<"$ARGV_ALL")" -ge 3 ]]'
 chk "no token, password or username sentinel in any recorded argv" '! grep -qE "$SECRETS_RE" <<<"$ARGV_ALL"'
 chk "no token, password or username sentinel in any output" '! grep -qE "$SECRETS_RE" <<<"$ALLOUT"'
-chk "every curl call starts with --disable and carries --noproxy" '! grep "^curl " <<<"$ARGV_ALL" | grep -vqE "^curl --disable --noproxy \*"'
+chk "every curl call starts with --disable and carries --noproxy" '[[ -z "$(grep "^curl " <<<"$ARGV_ALL" | grep -vE "^curl --disable --noproxy \*")" ]]'
 
 if [[ "$PASS" -lt 86 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 86)\n' "$PASS"; exit 1; fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'bastion-logs-bootstrap: FAIL (%s passed, %s failed)\n' "$PASS" "$FAIL"; exit 1; fi
