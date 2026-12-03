@@ -62,7 +62,8 @@ edges ("`red-on-main` covers the job"): a line only on this PR or on it more
 often, or a PR job with no assertion line while main's has some, sends the
 check to the `green-on-main` handling, and only a comparison with both sides
 empty or a log of a job that ran steps still unreadable after one retry
-applies the row unverified. `green-on-main`,
+applies the row unverified (unless this PR's job never ran: rerun it under the
+normal Phase 7 handling). `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
