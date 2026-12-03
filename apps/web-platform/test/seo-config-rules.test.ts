@@ -900,30 +900,30 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
   const NOT_MEASURED = /is not the measured/;
   const LABEL = /label names/;
   test.each([
-    ["private http sdk_url, row on", onRow("http://10.0.1.10:3000/api/inngest"), NOT_MEASURED],
-    ["private https sdk_url, row on", onRow("https://10.0.1.10:3000/api/inngest"), NOT_MEASURED],
+    ["private http sdk_url, row on", onRow("http://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
+    ["private https sdk_url, row on", onRow("https://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
     ["public host over http, row on", onRow("http://app.soleur.ai/api/inngest"), NOT_MEASURED],
     ["interpolated sdk_url, row on", onRow("https://${local.app_host}/api/inngest"), NOT_MEASURED],
     ["unparseable sdk_url, row on", onRow("not-a-url"), NOT_MEASURED],
     ["IPv6 loopback, row on", onRow("https://[::1]:3000/api/inngest"), NOT_MEASURED],
     ["metadata IP, row on", onRow("https://169.254.169.254/api/inngest"), NOT_MEASURED],
     ["bare intranet name, row on", onRow("https://app"), NOT_MEASURED],
-    ["userinfo in front of the public host, row on", onRow("https://10.0.1.10@app.soleur.ai/api/inngest"), NOT_MEASURED],
+    ["userinfo in front of the public host, row on", onRow("https://10.0.1.12@app.soleur.ai/api/inngest"), NOT_MEASURED],
     ["a prefix of the measured URL, row on", onRow("https://app.soleur.ai/api"), NOT_MEASURED],
     ["row off with an exception while sdk_url is the measured URL", offRow(SDK_URL_MEASURED), /set it on with no exception/],
     ["row on but still carrying an exception", { ...onRow(SDK_URL_MEASURED), rowHasException: true }, /set it on with no exception/],
-    ["label names the private target while sdk_url is public", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.10:3000/api/inngest; leg 2)` }, LABEL],
+    ["label names the private target while sdk_url is public", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.12:3000/api/inngest; leg 2)` }, LABEL],
     ["label names a longer URL", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}-old; leg 2)` }, LABEL],
-    ["label names the public URL and the old private one", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly http://10.0.1.10:3000/api/inngest)` }, /second target/],
-    ["label drift with the row off", { ...offRow("http://10.0.1.10:3000/api/inngest"), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)` }, LABEL],
-    ["empty sdk_url with the row off", { ...offRow(""), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.10:3000/api/inngest)` }, LABEL],
+    ["label names the public URL and the old private one", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly http://10.0.1.12:3000/api/inngest)` }, /second target/],
+    ["label drift with the row off", { ...offRow("http://10.0.1.12:3000/api/inngest"), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)` }, LABEL],
+    ["empty sdk_url with the row off", { ...offRow(""), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.12:3000/api/inngest)` }, LABEL],
   ])("SDK POLL ROW guard must-FAIL: %s", (_label, input, expected) => {
     expect(sdkPollRowViolations(input)).toEqual([expect.stringMatching(expected)]);
   });
 
   test.each([
     ["row on, the measured URL named in the label", onRow(SDK_URL_MEASURED)],
-    ["row off with an exception, private sdk_url named in the label", offRow("http://10.0.1.10:3000/api/inngest")],
+    ["row off with an exception, private sdk_url named in the label", offRow("http://10.0.1.12:3000/api/inngest")],
   ])("SDK POLL ROW guard must-PASS: %s", (_label, input) => {
     expect(sdkPollRowViolations(input)).toEqual([]);
   });
@@ -945,15 +945,15 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
 
   const UNIT = "--poll-interval 60 --sdk-url @@SDK_URL@@";
   test.each([
-    ["a merge() override adds a second sdk_url", (w: ReturnType<typeof wiring>) => ({ ...w, hostTf: w.hostTf.replace('sdk_url = "https://app.soleur.ai/api/inngest"', 'sdk_url = "https://app.soleur.ai/api/inngest"\n  }, { sdk_url = "http://10.0.1.10:3000/api/inngest"') }), /exactly one sdk_url token/],
-    ["cloud-init hardcodes a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, cloudInit: w.cloudInit.replace('"SDK_URL=${sdk_url}"', '"SDK_URL=http://10.0.1.10:3000/api/inngest"') }), /SDK_URL=\$\{sdk_url\}/],
+    ["a merge() override adds a second sdk_url", (w: ReturnType<typeof wiring>) => ({ ...w, hostTf: w.hostTf.replace('sdk_url = "https://app.soleur.ai/api/inngest"', 'sdk_url = "https://app.soleur.ai/api/inngest"\n  }, { sdk_url = "http://10.0.1.12:3000/api/inngest"') }), /exactly one sdk_url token/],
+    ["cloud-init hardcodes a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, cloudInit: w.cloudInit.replace('"SDK_URL=${sdk_url}"', '"SDK_URL=http://10.0.1.12:3000/api/inngest"') }), /SDK_URL=\$\{sdk_url\}/],
     ["cloud-init drops the pass-through", (w: ReturnType<typeof wiring>) => ({ ...w, cloudInit: w.cloudInit.replace('"SDK_URL=${sdk_url}" ', "") }), /SDK_URL=\$\{sdk_url\}/],
     ["the unit gains a second --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace(UNIT, `${UNIT} --sdk-url http://10.0.1.11:3000/api/inngest`) }), /exactly one --sdk-url/],
-    ["the launch line gains --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest --sdk-url http://10.0.1.10:3000/api/inngest "$@"') }), /exactly one --sdk-url/],
-    ["the launch line gains -u", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest -u http://10.0.1.10:3000/api/inngest "$@"') }), /-u \(sdk-url short flag\)/],
-    ["an export form sets a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"\nexport SDK_URL=http://10.0.1.10:3000/api/inngest') }), /not a loopback default/],
-    ["a decoy loopback in the query string", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.10:3000/?127.0.0.1}"') }), /not a loopback default/],
-    ["the bootstrap default leaves loopback", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.10:3000/api/inngest}"') }), /not a loopback default/],
+    ["the launch line gains --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest --sdk-url http://10.0.1.12:3000/api/inngest "$@"') }), /exactly one --sdk-url/],
+    ["the launch line gains -u", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest -u http://10.0.1.12:3000/api/inngest "$@"') }), /-u \(sdk-url short flag\)/],
+    ["an export form sets a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"\nexport SDK_URL=http://10.0.1.12:3000/api/inngest') }), /not a loopback default/],
+    ["a decoy loopback in the query string", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/?127.0.0.1}"') }), /not a loopback default/],
+    ["the bootstrap default leaves loopback", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/api/inngest}"') }), /not a loopback default/],
   ])("sdk_url wiring must-FAIL: %s", (_label, mutate, expected) => {
     const w = wiring();
     const mutated = mutate(w);
@@ -964,6 +964,6 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
   test("SDK POLL ROW selector throws unless exactly one row carries the prefix", () => {
     const row = (t: string) => ({ connection: `${SDK_POLL_ROW_PREFIX} (${t})` });
     expect(() => selectSdkPollRow([{ connection: "Cloudflare edge -> web hosts origin" }])).toThrow(/found 0/);
-    expect(() => selectSdkPollRow([row(SDK_URL_MEASURED), row("10.0.1.10:3000/api/inngest")])).toThrow(/found 2/);
+    expect(() => selectSdkPollRow([row(SDK_URL_MEASURED), row("10.0.1.12:3000/api/inngest")])).toThrow(/found 2/);
   });
 });
