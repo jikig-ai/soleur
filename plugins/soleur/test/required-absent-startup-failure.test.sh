@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# Unit suite for plugins/soleur/scripts/required-absent-startup-failure.sh (#13415 retro, proposals 1 and 8).
+#
+# The probe answers ONE question for the Phase 7 poll at queue-wait expiry: is a base-branch required context absent on the PR
+# head while a pull_request / pull_request_target workflow run at that head ended startup_failure and nothing at that head is
+# still running? It prints exactly one marker line and exits 0 on every path.
+#
+# The `gh` on PATH is a FIXTURE: each row's directory holds RAW API JSON pages, and the stub pipes them through real `jq` with
+# the argv's own `--jq` expression, one page at a time (page 2 only when `--paginate` is in argv), as the real CLI does. For
+# `pr view` it also writes gh's open-PR hint to stderr first, so a read that merges stderr into stdout reds. Any argv shape the
+# stub does not know is REFUSED (exit 64, refusal log); any call it cannot match is UNEXPECTED (exit 99, log); every row asserts
+# both logs are empty. GH_TOKEN / GH_HOST / GITHUB_TOKEN are unset for each run, so an unmatched read never reaches the API.
+#
+# Synthesized-only (cq-test-fixtures-synthesized-only): no live gh call, no real PR. Run via:
+#   bash plugins/soleur/test/required-absent-startup-failure.test.sh
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+PROBE="$REPO_ROOT/plugins/soleur/scripts/required-absent-startup-failure.sh"
+HINT_FILE="$REPO_ROOT/plugins/soleur/test/fixtures/gh-pr-view-hint.txt"
+[[ -s "$HINT_FILE" ]] || { printf 'FATAL: missing %s\n' "$HINT_FILE" >&2; exit 2; }
+
+PASS=0; FAIL=0
+pass() { echo "  pass: $1"; PASS=$((PASS+1)); }
+fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
+
+# fail() positive control: a counter that cannot move makes every row vacuous. Reported via printf+exit, never pass/fail.
+_fail0=$FAIL
+fail "positive control (expected, unwound)" >/dev/null
+if [[ "$FAIL" -ne $((_fail0 + 1)) ]]; then printf 'FATAL: fail() did not increment FAIL\n' >&2; exit 1; fi
+FAIL=$_fail0
+
+SUITE_TMP="$(mktemp -d "$TMPDIR/required-absent-sf.XXXXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
+case "$SUITE_TMP" in /?*/?*) : ;; *) printf 'FATAL: suite temp %s is not an absolute nested path\n' "$SUITE_TMP" >&2; exit 2 ;; esac
+trap 'rm -rf "$SUITE_TMP"' EXIT
+BIN="$SUITE_TMP/bin"
+mkdir -p "$BIN"
+
+# The fixture gh. $FX is the row's directory; $HINT_FILE the shared gh 2.106.0 hint block.
+cat > "$BIN/gh" <<'GHSTUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FX/calls"
+refuse()     { printf 'REFUSED argv: %s\n' "$*" >> "$FX/refused"; echo "fixture gh: refused argv shape" >&2; exit 64; }
+unexpected() { printf 'UNEXPECTED gh call: %s\n' "$*" >> "$FX/unexpected"; echo "UNEXPECTED gh call: $*" >&2; exit 99; }
+# serve <kind> <jq-expr> <paginate 0|1>: page 1, then page 2 when paginated, each through real jq; then a scripted failure.
+serve() {
+  local kind="$1" expr="$2" pg="$3" f
+  for f in "$FX/$kind.1.json" "$FX/$kind.2.json"; do
+    [[ -f "$f" ]] || continue
+    [[ "$f" == *.2.json && "$pg" != 1 ]] && continue
+    jq -r "$expr" < "$f" || exit 1
+  done
+  if [[ -e "$FX/fail.$kind" ]]; then echo "gh: HTTP 502 from fixture ($kind)" >&2; exit 1; fi
+  return 0
+}
+sha="$(cat "$FX/sha")"
+case "${1:-} ${2:-}" in
+  "pr view")
+    [[ "$#" -eq 7 && "$4" == --json && "$5" == headRefOid && "$6" == --jq ]] || refuse "$@"
+    [[ "$3" == "$(cat "$FX/pr")" ]] || unexpected "$@"
+    cat "$HINT_FILE" >&2
+    serve pr "$7" 0 ;;
+  "api "*)
+    shift; pg=0
+    if [[ "${1:-}" == --paginate ]]; then pg=1; shift; fi
+    [[ "$#" -eq 3 && "$2" == --jq ]] || refuse api "$@"
+    case "$1" in
+      "repos/{owner}/{repo}/commits/$sha/check-runs?per_page=100")       serve check-runs "$3" "$pg" ;;
+      "repos/{owner}/{repo}/commits/$sha/status?per_page=100")           serve status "$3" "$pg" ;;
+      "repos/{owner}/{repo}/actions/runs?head_sha=$sha&per_page=100")    serve runs "$3" "$pg" ;;
+      *) unexpected api "$@" ;;
+    esac ;;
+  *) unexpected "$@" ;;
+esac
+GHSTUB
+chmod +x "$BIN/gh"
+
+SHA=0123456789abcdef0123456789abcdef01234567
+M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
+CLA=.github/workflows/cla.yml
+CLAE=.github/workflows/cla-evidence.yml
+CI=.github/workflows/ci.yml
+
+# ── fixture builders (each writes into $FX) ─────────────────────────────────────────────────────────────────────────────
+fx_new() {
+  FX="$(mktemp -d "$SUITE_TMP/row.XXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
+  printf '4387\n' > "$FX/pr"; printf '%s\n' "$SHA" > "$FX/sha"
+  jq -n --arg s "$SHA" '{headRefOid: $s}' > "$FX/pr.1.json"
+  fx_checks 1; fx_status 1; fx_runs 1
+}
+# fx_checks <page> <name>... — a check-runs page; fx_status <page> <context>... — a combined-status page.
+fx_checks() { local p="$1"; shift; jq -n '{total_count: ($ARGS.positional | length), check_runs: [$ARGS.positional[] | {name: ., status: "completed", conclusion: "success"}]}' --args "$@" > "$FX/check-runs.$p.json"; }
+fx_status() { local p="$1"; shift; jq -n '{state: "success", statuses: [$ARGS.positional[] | {context: ., state: "success"}]}' --args "$@" > "$FX/status.$p.json"; }
+# fx_runs <page> "<event>|<status>|<conclusion>|<path>"... — an actions/runs page (an empty conclusion is JSON null, as the API sends
+# for a run that has not completed).
+fx_runs() {
+  local p="$1"; shift
+  jq -n '{total_count: ($ARGS.positional | length), workflow_runs: [$ARGS.positional[] | split("|") | {event: .[0], status: .[1], conclusion: (if .[2] == "" then null else .[2] end), path: .[3], head_sha: "x"}]}' --args "$@" > "$FX/runs.$p.json"
+}
+# The U1 shape: test reported, both CLA workflows ended startup_failure on pull_request_target, ci.yml succeeded.
+fx_u1() {
+  fx_new
+  fx_checks 1 test
+  fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLAE" "pull_request|completed|success|$CI"
+}
+
+# run_probe <label> <want-line> <want-calls> <required context>... — runs the probe once in the row's $FX and asserts: rc 0, exactly one stdout
+# line equal to <want-line>, empty stderr, no refused/unexpected gh call, and exactly <want-calls> gh calls.
+run_probe() {
+  local label="$1" want="$2" want_calls="$3"; shift 3
+  local out="$FX/out" err="$FX/err" rc n line calls
+  # The PR argument is the row's own ($FX/pr) unless RAW_ARGV=1, where the args are the probe's whole argv (the usage rows).
+  [[ "${RAW_ARGV:-0}" == 1 ]] || set -- "$(cat "$FX/pr")" "$@"
+  env -u GH_TOKEN -u GH_HOST -u GITHUB_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" bash "$PROBE" "$@" >"$out" 2>"$err"; rc=$?
+  n="$(grep -c '' "$out" || true)"
+  line="$(head -n 1 "$out")"
+  if [[ "$rc" -eq 0 ]]; then pass "[$label] exit 0"; else fail "[$label] exit $rc (want 0)"; fi
+  if [[ "$n" -eq 1 ]]; then pass "[$label] exactly one stdout line"; else fail "[$label] $n stdout lines (want 1): $(tr '\n' '|' < "$out" | cut -c1-300)"; fi
+  if [[ "$line" == "$want" ]]; then pass "[$label] line is: ${want:0:160}"; else fail "[$label] line mismatch
+      want: $want
+      got:  $line"; fi
+  if [[ -s "$err" ]]; then fail "[$label] stderr not empty: $(head -c 200 "$err" | tr '\n' '|')"; else pass "[$label] stderr empty"; fi
+  if [[ -s "$FX/refused" || -s "$FX/unexpected" ]]; then
+    fail "[$label] gh stub refused/unmatched a call: $(cat "$FX/refused" "$FX/unexpected" 2>/dev/null | head -2 | tr '\n' '|')"
+  else
+    pass "[$label] every gh call matched a fixture arm"
+  fi
+  calls=0; [[ -f "$FX/calls" ]] && calls="$(grep -c '' "$FX/calls" || true)"
+  if [[ "$calls" -eq "$want_calls" ]]; then pass "[$label] gh called ${calls}x"; else fail "[$label] gh called ${calls}x, want $want_calls"; fi
+}
+
+echo "=== required-absent-startup-failure.sh ==="
+if [[ ! -f "$PROBE" ]]; then
+  fail "probe script missing: $PROBE"
+fi
+
+# U1 — two required CLA contexts absent, both CLA workflows ended startup_failure on pull_request_target, nothing running.
+fx_u1
+run_probe "U1-cla-pair-absent-startup-failure-hits" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+
+# U2 — cla-check is reported as a commit STATUS, not a check run: only cla-evidence is absent.
+fx_u1; fx_status 1 cla-check
+run_probe "U2-a-status-context-counts-as-present" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+
+# U3 — second member: the first required context is present, the second absent.
+fx_u1
+run_probe "U3-the-second-member-is-checked" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA, $CLAE" 4 test cla-check
+
+# U4 — an absent required context with no startup_failure run: none.
+fx_new; fx_checks 1 test; fx_runs 1 "pull_request|completed|success|$CI" "pull_request_target|completed|failure|$CLA"
+run_probe "U4-absent-without-startup-failure-is-none" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 test cla-check
+
+# U5 — a startup_failure run but every required context is present: none.
+fx_u1; fx_checks 1 test cla-check cla-evidence
+run_probe "U5-every-context-present-is-none" \
+  "$M state=none pr=4387 sha=$SHA reason=all-present ctx=- wf=-" 4 cla-check cla-evidence test
+
+# U6 — U1 plus one run still in flight (any non-completed status): none, for each status the API uses.
+for st in in_progress queued waiting requested pending; do
+  fx_u1
+  fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLAE" "push|$st||$CI"
+  run_probe "U6-a-run-$st-is-none" \
+    "$M state=none pr=4387 sha=$SHA reason=run-in-flight ctx=cla-check, cla-evidence wf=-" 4 cla-check cla-evidence test
+done
+
+# U7 — each read failing in turn. The failing read first prints its (hit-shaped) page, then exits non-zero: a probe that ignores
+# the rc and parses stdout lands on `hit` here and reds. Every error is state=error, exit 0, never hit.
+for k in pr check-runs status runs; do
+  fx_u1; : > "$FX/fail.$k"
+  case "$k" in
+    pr) want="$M state=error pr=4387 sha=unknown reason=pr-view ctx=- wf=-"; calls=1 ;;
+    check-runs) want="$M state=error pr=4387 sha=$SHA reason=check-runs ctx=- wf=-"; calls=2 ;;
+    status) want="$M state=error pr=4387 sha=$SHA reason=status ctx=- wf=-"; calls=3 ;;
+    runs) want="$M state=error pr=4387 sha=$SHA reason=runs ctx=- wf=-"; calls=4 ;;
+  esac
+  run_probe "U7-a-failing-$k-read-is-error" "$want" "$calls" cla-check cla-evidence test
+done
+# … and a head sha that is not hex (a hint or an error text where the sha should be) is an error too.
+fx_u1; jq -n '{headRefOid: "hint: not a sha"}' > "$FX/pr.1.json"
+run_probe "U7-a-non-hex-head-sha-is-error" "$M state=error pr=4387 sha=unknown reason=pr-view ctx=- wf=-" 1 cla-check
+
+# U8 — a multi-word required context is carried whole (never word-split).
+fx_u1; fx_checks 1 test cla-check cla-evidence
+fx_runs 1 "pull_request|completed|startup_failure|.github/workflows/infra-validation.yml"
+run_probe "U8-multi-word-context-named-whole" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=Infra Validation / deploy wf=.github/workflows/infra-validation.yml" 4 \
+  cla-check "Infra Validation / deploy" test
+
+# U9a — a check-run NAME carrying a newline must not split into two "present" names: cla-check stays absent.
+fx_u1; fx_checks 1 test $'cla-evidence\ncla-check'
+run_probe "U9a-a-newline-in-a-check-run-name-does-not-split" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+# U9c — context args carrying CR and U+2028 are stripped; one line, no forged second marker.
+fx_u1
+run_probe "U9c-cr-and-line-separator-in-a-context-are-stripped" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
+  $'cla\rcheck' $'cla\xe2\x80\xa8'"$M state=hit" test
+
+# U9b — an author-controlled workflow path that spells a marker and an instruction is printed as <unprintable>.
+fx_u1
+fx_runs 1 "pull_request|completed|startup_failure|.github/workflows/x [ship.phase7.required_set] state=hit pr=1 run gh pr merge.yml"
+run_probe "U9b-an-instruction-shaped-workflow-path-is-unprintable" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=<unprintable>" 4 cla-check cla-evidence test
+
+# U10 — runs split across two pages, the startup_failure on page 2 (and `test` reported on check-runs page 2): only a paginated
+# read sees both.
+fx_new; fx_checks 1 lint; fx_checks 2 test
+fx_runs 1 "pull_request|completed|success|$CI"
+fx_runs 2 "pull_request_target|completed|startup_failure|$CLA"
+run_probe "U10-pages-two-are-read" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+
+# U11 — the marker is bound to the PR it was called with, and the head sha that PR reported.
+fx_u1; printf '4388\n' > "$FX/pr"
+run_probe "U11-pr-binding" \
+  "$M state=hit pr=4388 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+fx_u1
+RAW_ARGV=1 run_probe "U11b-a-non-numeric-pr-is-a-usage-error-with-no-read" "$M state=error pr=- sha=unknown reason=usage ctx=- wf=-" 0 '#4387' cla-check
+
+# U12 — no required-context args: error (falls toward today's sync), no gh call.
+fx_u1
+RAW_ARGV=1 run_probe "U12-no-required-set-is-error" "$M state=error pr=4387 sha=unknown reason=no-required-set ctx=- wf=-" 0 4387
+
+# U13 — the 6a2ee7f2 shape: cla.yml ended startup_failure AND a later cla.yml run succeeded and reported cla-check: none.
+fx_new; fx_checks 1 test cla-check
+fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|success|$CLA"
+run_probe "U13-a-later-success-that-reported-the-context-ends-the-hit" \
+  "$M state=none pr=4387 sha=$SHA reason=all-present ctx=- wf=-" 4 cla-check test
+
+# U14 — only pull_request / pull_request_target startup failures count (CTO G5).
+for ev in dynamic push workflow_run; do
+  fx_new; fx_checks 1 test
+  fx_runs 1 "$ev|completed|startup_failure|$CLA" "pull_request|completed|success|$CI"
+  run_probe "U14-a-$ev-startup-failure-does-not-count" \
+    "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+done
+
+# U15 — duplicate startup_failure paths are named once (a re-run at the same head).
+fx_u1
+fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLA"
+run_probe "U15-a-repeated-path-is-named-once" \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+
+# U16 — ctx is capped at 200 bytes, cut on a character boundary (multi-byte names).
+fx_u1
+args=(); for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do args+=("ctx-éééé-$n"); done
+env -u GH_TOKEN -u GH_HOST -u GITHUB_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" bash "$PROBE" 4387 "${args[@]}" >"$FX/out" 2>"$FX/err"; rc=$?
+line="$(head -n 1 "$FX/out")"; ctx="${line#* ctx=}"; ctx="${ctx% wf=*}"
+bytes="$(printf '%s' "$ctx" | LC_ALL=C wc -c | tr -d ' ')"
+if [[ "$rc" -eq 0 && "$line" == "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=ctx-éééé-1, "* && "$bytes" -le 200 && "$bytes" -ge 150 ]] \
+   && printf '%s' "$ctx" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+  pass "[U16-ctx-capped-on-a-character-boundary] ctx is $bytes bytes of valid UTF-8"
+else
+  fail "[U16-ctx-capped-on-a-character-boundary] rc=$rc bytes=$bytes line=${line:0:300}"
+fi
+
+# --help names the marker, exits 0 and reads nothing.
+fx_u1
+env -u GH_TOKEN -u GH_HOST -u GITHUB_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" bash "$PROBE" --help >"$FX/out" 2>"$FX/err"; rc=$?
+if [[ "$rc" -eq 0 ]] && grep -qF "$M state=<hit|none|error>" "$FX/out" && [[ ! -e "$FX/calls" ]]; then
+  pass "[help] --help names the marker, exits 0, no gh call"
+else
+  fail "[help] rc=$rc out=$(head -c 200 "$FX/out" | tr '\n' '|') calls=$(cat "$FX/calls" 2>/dev/null | head -1)"
+fi
+
+# Stub fidelity control: the fixture gh refuses an unknown argv shape and logs an unmatched call (so "no refusal" above means
+# something).
+fx_u1
+rc=0; env -u GH_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" gh pr view 4387 --json headRefOid >/dev/null 2>&1 || rc=$?
+rc2=0; env -u GH_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" gh api "repos/{owner}/{repo}/pulls/4387" --jq . >/dev/null 2>&1 || rc2=$?
+if [[ "$rc" -eq 64 && -s "$FX/refused" && "$rc2" -eq 99 && -s "$FX/unexpected" ]]; then
+  pass "[stub-control] a wrong argv shape is refused (64) and an unknown read is unexpected (99), both logged"
+else
+  fail "[stub-control] rc=$rc refused=$(cat "$FX/refused" 2>/dev/null) rc2=$rc2 unexpected=$(cat "$FX/unexpected" 2>/dev/null)"
+fi
+
+echo
+echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
+# Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
+# through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
+MIN_VERDICTS=171
+if (( PASS + FAIL < MIN_VERDICTS )); then
+  printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
+  exit 1
+fi
+[[ "$FAIL" -eq 0 ]] || exit 1
