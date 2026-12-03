@@ -47,7 +47,10 @@ verification is the second targeted round.
   refuse before the RPC, whose email check is NULL for an anonymised row (#13453).
 - R8-6 (P3 user-impact, pattern). The signed-out email-removed card gets a neutral link to `/` and hides
   the expiry line; its element id is `invite-unavailable-notice`. The gating test keeps its check that no
-  link points to sign-up or sign-in.
+  link points to sign-up or sign-in. As implemented the link goes to `https://soleur.ai` ("Learn about
+  Soleur", as the shared-document error card does): `/` redirects a signed-out visitor to `/login`.
+  R8-2's first row: once joined, `echo \<NL>gh pr merge 1` is an echo, so PR 2 is the only real merge;
+  the row asserts the archive gate checks PR 2 (it checked PR 1 at HEAD) rather than a hidden-merge deny.
 - R8-7 (P3 simplicity, pattern, performance). One `readInvitationForIdentity` in
   `server/workspace-invitations.ts` does the read, the PGRST116 split, the Sentry report and the 503/404
   for both routes; decline looks up the caller's email only when the invitation has one. The shared table
@@ -84,3 +87,18 @@ verification is the second targeted round.
 - C8 (hooks): R8-2, R8-3, R8-4.
 - M8 (code and tests): R8-8, R8-9, R8-11.
 - D8 (docs and the reconciler contract test): R8-1, R8-10.
+
+## Verification (second targeted round, 697af05cc1..241232d6c8, 15 seats)
+
+Scan gate: `ok engine=mixed files=21 rules=219 findings=104 scanned=6 unscannable=0`; the SAST seat found the 10
+findings on added lines to be test fixtures or intentional shellcheck codes. Every ruling landed (git-history
+seat). No P1 or P2 from any seat, so the review closes here; a fix now would be a third targeted round and
+escalate to the full panel again, for P3s only. The P3s are filed:
+
+- #13486: the accept-invite email's workspace name (pre-existing on `main`; R8-7 made the wrong shape a declared
+  type), `readInvitationForIdentity` column typing, the accessible-description assertion, the
+  `repo-wide-suites.ts` comment.
+- #13487: the rollback cleanup's earliest safe point, the public hashed ids (CLO to rule), the re-land follow-up
+  step, an exact-WHERE contract test, and conditional wording for the pooling gate.
+- #13456 (comments 7385241914, 7385248629): the continuation join's quote, heredoc and split-word residuals in the
+  archive gate, the unused replacement parameter, and `gh pr merge>log 5` losing its PR number.
