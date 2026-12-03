@@ -7,10 +7,15 @@
 #   RECONCILER_OK open=<sum> failed=<sum> oldest_open_age_s=<max>
 #                                         every host's latest line is root=ok paused=0 with no reasons=     exit 0
 #   RECONCILER_STALE missing=<hosts>      at least one expected host has no line (or none on --build)       exit 1
-#   RECONCILER_ROOT_UNVERIFIED hosts=<hosts> reasons=<reasons>   a latest line has root!=ok                 exit 4
-#   RECONCILER_PAUSED hosts=<hosts>       a latest line has paused=1 (the emergency-stop flag is ON)        exit 3
-#   RECONCILER_DEGRADED hosts=<hosts> reasons=<reasons>          a latest line carries reasons=            exit 5
-# Precedence when several apply: STALE > ROOT_UNVERIFIED > PAUSED > DEGRADED.
+#   RECONCILER_ROOT_UNVERIFIED hosts=<hosts> reasons=<reasons>   a latest line has root=unverified          exit 4
+#   RECONCILER_PAUSED hosts=<hosts> [reasons=<reasons>]          a latest line has paused=1 (the flag is ON,
+#                                         or unreadable with no known value: reasons=flag_unavailable)      exit 3
+#   RECONCILER_DEGRADED hosts=<hosts> reasons=<reasons>          a latest line carries reasons= (roster
+#                                         faults and identity_unverified included), or root=skipped unpaused exit 5
+# Per host: paused=1 -> PAUSED (a paused tick prints root=skipped: the proof did not run); else root other than
+# ok/skipped -> ROOT_UNVERIFIED; else any reasons= (or root=skipped) -> DEGRADED.
+# Precedence when several apply: STALE > ROOT_UNVERIFIED > PAUSED > DEGRADED. The first line is the top verdict
+# (and sets the exit code); every other non-OK class follows as one `also: <VERDICT> hosts=... reasons=...` line.
 # Expected hosts: $WORKSPACE_TREE_ERASURE_HOSTS (space-separated, default "web-1 web-2").
 # Exit 2 = usage, 6 = the query failed (not a verdict). Counts, host keys and reason words only.
 set -uo pipefail
@@ -46,7 +51,7 @@ csv_add() { # csv_add <csv> <items-csv> -> union, sorted, comma-joined
 
 missing=""
 root_hosts=""; root_reasons=""
-paused_hosts=""
+paused_hosts=""; paused_reasons=""
 degraded_hosts=""; degraded_reasons=""
 sum_open=0; sum_failed=0; max_age=0
 for h in $HOSTS; do
@@ -63,32 +68,30 @@ for h in $HOSTS; do
   [[ "$open" =~ ^[0-9]+$ ]] && sum_open=$((sum_open + open))
   [[ "$failed" =~ ^[0-9]+$ ]] && sum_failed=$((sum_failed + failed))
   [[ "$age" =~ ^[0-9]+$ ]] && [ "$age" -gt "$max_age" ] && max_age="$age"
-  if [ "$root" != "ok" ]; then
+  if [ "$paused" != "0" ]; then
+    paused_hosts="${paused_hosts:+$paused_hosts,}$h"
+    [ -z "$reasons" ] || paused_reasons="$(csv_add "$paused_reasons" "$reasons")"
+  elif [ "$root" != "ok" ] && [ "$root" != "skipped" ]; then
     root_hosts="${root_hosts:+$root_hosts,}$h"
     root_reasons="$(csv_add "$root_reasons" "${reasons:-unknown}")"
-  elif [ "$paused" != "0" ]; then
-    paused_hosts="${paused_hosts:+$paused_hosts,}$h"
-  elif [ -n "$reasons" ]; then
+  elif [ -n "$reasons" ] || [ "$root" != "ok" ]; then
     degraded_hosts="${degraded_hosts:+$degraded_hosts,}$h"
-    degraded_reasons="$(csv_add "$degraded_reasons" "$reasons")"
+    degraded_reasons="$(csv_add "$degraded_reasons" "${reasons:-root_skipped}")"
   fi
 done
 
-if [ -n "$missing" ]; then
-  echo "RECONCILER_STALE missing=$missing"
-  exit 1
+# Every non-OK class, in precedence order; the first is the verdict, the rest are `also:` lines.
+verdicts=()
+[ -z "$missing" ] || verdicts+=("1|RECONCILER_STALE missing=$missing")
+[ -z "$root_hosts" ] || verdicts+=("4|RECONCILER_ROOT_UNVERIFIED hosts=$root_hosts reasons=$root_reasons")
+[ -z "$paused_hosts" ] || verdicts+=("3|RECONCILER_PAUSED hosts=$paused_hosts${paused_reasons:+ reasons=$paused_reasons}")
+[ -z "$degraded_hosts" ] || verdicts+=("5|RECONCILER_DEGRADED hosts=$degraded_hosts reasons=$degraded_reasons")
+if [ "${#verdicts[@]}" -eq 0 ]; then
+  echo "RECONCILER_OK open=$sum_open failed=$sum_failed oldest_open_age_s=$max_age"
+  exit 0
 fi
-if [ -n "$root_hosts" ]; then
-  echo "RECONCILER_ROOT_UNVERIFIED hosts=$root_hosts reasons=$root_reasons"
-  exit 4
-fi
-if [ -n "$paused_hosts" ]; then
-  echo "RECONCILER_PAUSED hosts=$paused_hosts"
-  exit 3
-fi
-if [ -n "$degraded_hosts" ]; then
-  echo "RECONCILER_DEGRADED hosts=$degraded_hosts reasons=$degraded_reasons"
-  exit 5
-fi
-echo "RECONCILER_OK open=$sum_open failed=$sum_failed oldest_open_age_s=$max_age"
-exit 0
+echo "${verdicts[0]#*|}"
+for v in "${verdicts[@]:1}"; do
+  echo "also: ${v#*|}"
+done
+exit "${verdicts[0]%%|*}"

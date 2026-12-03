@@ -4,7 +4,8 @@ import type postgres from "postgres";
 import { attackAsAnon, connect, rolledBackRaw, withTransientRetry } from "./harness-fixture";
 
 // Live-database cases for 195_workspace_tree_erasure_ledger (#13364) and 196_workspace_tree_erasure_retained_and_paging
-// (PR #13387 review: retained rows, owner-gone + keyset list_open, owner-gone-first ages, D4 finalize refusal). Gated like the rest of the harness
+// (PR #13387 review: retained rows, owner-gone + keyset list_open, owner-gone-first ages, D4 finalize refusal; fix round 2:
+// a member present now is never owner-gone (R2-1), host liveness outlives finalize (R2-2), ages in two windows). Gated like the rest of the harness
 // (a local disposable Postgres only; assertLocalDsn refuses anything else). The ledger has no foreign
 // keys, so most cases need no tenant seed. Every case runs inside a transaction that rolls back.
 // Synthetic data only (cq-test-fixtures-synthesized-only): random uuids, *.example.test emails.
@@ -53,7 +54,12 @@ const RPC_CALLS = [
   `select * from public.workspace_tree_erasure_open_ages(array['web-1'], 10)`,
 ];
 
-const TABLES = ["workspace_tree_erasure_requests", "workspace_tree_erasure_done", "workspace_tree_erasure_counts"] as const;
+const TABLES = [
+  "workspace_tree_erasure_requests",
+  "workspace_tree_erasure_done",
+  "workspace_tree_erasure_counts",
+  "workspace_tree_erasure_hosts",
+] as const;
 const DML: Record<(typeof TABLES)[number], string[]> = {
   workspace_tree_erasure_requests: [
     "select count(*) from public.workspace_tree_erasure_requests",
@@ -73,6 +79,12 @@ const DML: Record<(typeof TABLES)[number], string[]> = {
     "update public.workspace_tree_erasure_counts set count = 1",
     "delete from public.workspace_tree_erasure_counts",
   ],
+  workspace_tree_erasure_hosts: [
+    "select count(*) from public.workspace_tree_erasure_hosts",
+    "insert into public.workspace_tree_erasure_hosts (host_key) values ('web-3')",
+    "update public.workspace_tree_erasure_hosts set last_seen_at = now()",
+    "delete from public.workspace_tree_erasure_hosts",
+  ],
 };
 
 describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)", () => {
@@ -80,6 +92,7 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     sql = connect(DSN);
     await q`delete from public.workspace_tree_erasure_done`;
     await q`delete from public.workspace_tree_erasure_requests`;
+    await q`delete from public.workspace_tree_erasure_hosts`;
   });
   afterAll(async () => {
     if (sql) await sql.end({ timeout: 5 });
@@ -93,7 +106,7 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     }
   });
 
-  test("no role has any direct SELECT/INSERT/UPDATE/DELETE on any of the three tables", async () => {
+  test("no role has any direct SELECT/INSERT/UPDATE/DELETE on any of the four tables", async () => {
     for (const role of ["anon", "authenticated", "service_role"] as const) {
       for (const table of TABLES) {
         for (const stmt of DML[table]) {
@@ -154,7 +167,8 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
       const [refused] = await t<{ finalized: number; mismatch_host_keys: string[] }[]>`
         select finalized, mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-1','web-2'])`;
       await t`reset role`;
-      await t`update public.workspace_tree_erasure_done set done_at = now() - interval '25 hours' where host_key = 'web-9'`;
+      // R2-2: liveness is read from the hosts table (finalize deletes done rows, so they are not evidence)
+      await t`update public.workspace_tree_erasure_hosts set last_seen_at = now() - interval '25 hours' where host_key = 'web-9'`;
       await t`set local role service_role`;
       const [full] = await t<{ finalized: number; mismatch_host_keys: string[] }[]>`
         select finalized, mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-1','web-2'])`;
@@ -185,7 +199,7 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     expect(out).toBe(false);
   });
 
-  test("owner_gone is TRUE for a request row with no user rows (no membership needed)", async () => {
+  test("owner_gone is TRUE for a request row with no user rows and no member rows", async () => {
     const id = randomUUID();
     const out = await asService(async (t) => {
       await t`select public.record_workspace_tree_erasure_request(${id}::uuid)`;
@@ -289,5 +303,97 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
     expect(firstLive).toBeGreaterThan(-1);
     expect(out.slice(0, firstLive).every((r) => r.owner_gone)).toBe(true);
     expect(out.slice(firstLive).every((r) => !r.owner_gone)).toBe(true);
+  });
+  // --- fix round 2 (R2-1, R2-2, split age windows) -----------------------------------------------------
+
+  /** A workspace whose owner is gone (no user rows), owned in organizations by a live member-to-be. */
+  const goneWorkspaceWithLiveUser = async (t: Txn): Promise<{ ws: string; member: string }> => {
+    const ws = randomUUID();
+    const member = randomUUID();
+    const org = randomUUID();
+    await t`insert into auth.users (id, email) values (${member}, ${`wtel-${member.slice(0, 8)}@example.test`})`;
+    await t`insert into public.organizations (id, owner_user_id) values (${org}, ${member})`;
+    await t`insert into public.workspaces (id, organization_id) values (${ws}, ${org})`;
+    return { ws, member };
+  };
+
+  test("R2-1: a member who joins after the deletion's membership read flips owner_gone, list_open and open_ages to NOT gone", async () => {
+    const out = await rolledBackRaw(sql, async (t) => {
+      const { ws, member } = await goneWorkspaceWithLiveUser(t);
+      const probe = async () => {
+        await t`set local role service_role`;
+        const [g] = await t<{ g: boolean }[]>`select public.workspace_tree_erasure_owner_gone(${ws}::uuid) as g`;
+        const listed = await t`select 1 from public.list_workspace_tree_erasure_open('web-3', 100) where workspace_id = ${ws}`;
+        const ages = await t<{ owner_gone: boolean }[]>`select owner_gone from public.workspace_tree_erasure_open_ages(array['web-3'], 100)`;
+        await t`reset role`;
+        return { gone: g.g, listed: listed.length, agesGone: ages.filter((a) => a.owner_gone).length };
+      };
+      await t`set local role service_role`;
+      await t`select public.record_workspace_tree_erasure_request(${ws}::uuid)`; // solo at the read: NOT retained
+      await t`reset role`;
+      const before = await probe();
+      await t`insert into public.workspace_members (workspace_id, user_id, role) values (${ws}, ${member}, 'member')`;
+      const after = await probe();
+      return { before, after };
+    });
+    expect(out.before).toMatchObject({ gone: true, listed: 1 });
+    expect(out.before.agesGone).toBeGreaterThanOrEqual(1);
+    expect(out.after).toEqual({ gone: false, listed: 0, agesGone: out.before.agesGone - 1 });
+  });
+
+  test("R2-2: the outside host finalizes first (deleting its own done rows), then the stale inside host's finalize is refused", async () => {
+    const [first, second] = [randomUUID(), randomUUID()];
+    const out = await asService(async (t) => {
+      // web-4 is live with the new roster (web-3, web-4); web-3 still runs the stale roster (web-3).
+      await t`select public.record_workspace_tree_erasure_request(${first}::uuid)`;
+      await t`select public.mark_workspace_tree_erasure_done(${first}::uuid, 'web-3')`;
+      await t`select public.mark_workspace_tree_erasure_done(${first}::uuid, 'web-4')`;
+      const [outside] = await t<{ finalized: number }[]>`select finalized from public.finalize_workspace_tree_erasure(array['web-3','web-4'])`;
+      await t`select public.record_workspace_tree_erasure_request(${second}::uuid)`;
+      await t`select public.mark_workspace_tree_erasure_done(${second}::uuid, 'web-3')`;
+      const [inside] = await t<{ finalized: number; mismatch_host_keys: string[] }[]>`
+        select finalized, mismatch_host_keys from public.finalize_workspace_tree_erasure(array['web-3'])`;
+      await t`reset role`;
+      const [left] = await t<{ doneOutside: number; secondKept: number; hostRows: number }[]>`select
+        (select count(*)::int from public.workspace_tree_erasure_done where host_key = 'web-4') as "doneOutside",
+        (select count(*)::int from public.workspace_tree_erasure_requests where workspace_id = ${second}) as "secondKept",
+        (select count(*)::int from public.workspace_tree_erasure_hosts where host_key in ('web-3', 'web-4')) as "hostRows"`;
+      return { outside: outside.finalized, inside, left };
+    });
+    expect(out.outside).toBeGreaterThanOrEqual(1);
+    // web-4's done rows are gone (finalize deleted them): only the hosts table still proves web-4 is live
+    expect(out.left.doneOutside).toBe(0);
+    expect(out.inside.finalized).toBe(0);
+    expect(out.inside.mismatch_host_keys).toEqual(["web-4"]);
+    expect(out.left.secondKept).toBe(1);
+    expect(out.left.hostRows).toBe(2);
+  });
+
+  test("R2-2: mark_done records the host as seen even when the request was already finalized", async () => {
+    const out = await asService(async (t) => {
+      await t`select public.mark_workspace_tree_erasure_done(${randomUUID()}::uuid, 'web-5')`;
+      await t`reset role`;
+      return t<{ n: number }[]>`select count(*)::int as n from public.workspace_tree_erasure_hosts
+        where host_key = 'web-5' and last_seen_at > now() - interval '1 minute'`;
+    });
+    expect(out[0].n).toBe(1);
+  });
+
+  test("open_ages reads owner-gone and owner-present rows in separate windows (a gone backlog cannot hide a stale owner)", async () => {
+    const out = await rolledBackRaw(sql, async (t) => {
+      const live = randomUUID();
+      await t`insert into auth.users (id, email) values (${live}, ${`wtel-${live.slice(0, 8)}@example.test`})`;
+      await t`set local role service_role`;
+      await t`select public.record_workspace_tree_erasure_request(${live}::uuid)`;
+      for (let i = 0; i < 3; i++) await t`select public.record_workspace_tree_erasure_request(${randomUUID()}::uuid)`;
+      await t`reset role`;
+      await t`update public.workspace_tree_erasure_requests set requested_at = now() - interval '30 days' where workspace_id = ${live}`;
+      await t`set local role service_role`;
+      // limit 2: plain gone-first ordering would return 2 gone rows and never the live owner's 30-day request
+      return t<{ owner_gone: boolean; age_seconds: number }[]>`select owner_gone, age_seconds from public.workspace_tree_erasure_open_ages(array['web-3'], 2)`;
+    });
+    expect(out.filter((r) => r.owner_gone)).toHaveLength(2);
+    expect(out.filter((r) => !r.owner_gone).map((r) => Number(r.age_seconds) >= 30 * 86_400)).toContain(true);
+    expect(out.findIndex((r) => !r.owner_gone)).toBe(2); // owner-gone listed first
   });
 });

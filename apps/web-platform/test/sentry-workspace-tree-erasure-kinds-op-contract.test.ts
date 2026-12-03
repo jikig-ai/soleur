@@ -114,12 +114,17 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     expect(accountDelete).toMatch(/export const ART17_WORKSPACE_TREE_ERASURE_OP = WORKSPACE_TREE_ERASURE_OP;/);
   });
 
-  it("retained-members-remain is an expected outcome: an info log line only, never a kind under the paging op", () => {
+  it("retained-members-remain is an expected outcome: one plain stdout line only, never a kind under the paging op", () => {
     // The op-only rule emails on EVERY event under the op, so a Sentry event here would page an Art. 17 alarm on
     // every shared-workspace deletion.
     expect(WORKSPACE_TREE_ERASURE_KINDS as readonly string[]).not.toContain("retained-members-remain");
     expect(accountDelete).not.toMatch(/kind:\s*"retained-members-remain"\s*\}/);
-    expect(accountDelete).toMatch(/log\.info\(\s*\{\s*kind:\s*"retained-members-remain",\s*workspaceIdHashPrefix:/);
+    // A plain non-JSON stdout line: vector.toml drops pino JSON below level 40, so a log.info line never reached
+    // Better Stack (review round 2).
+    expect(accountDelete).toMatch(
+      /process\.stdout\.write\(\s*`workspace_tree_erasure_retained kind=retained-members-remain workspace_hash_prefix=\$\{idHashPrefix\(userId\)\} phase=\$\{phase\}\\n`/,
+    );
+    expect(accountDelete).not.toMatch(/log\.info\(\s*\{\s*kind:\s*"retained-members-remain"/);
   });
 
   it("negative controls: an added kind/feature filter, a wrong op or a dropped re-page trigger fail the helper", () => {

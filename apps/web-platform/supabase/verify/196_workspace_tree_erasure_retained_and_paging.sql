@@ -4,8 +4,9 @@
 --   - EXACTLY one pg_proc per ledger RPC name (a leftover overload makes a PostgREST call ambiguous);
 --   - only service_role may execute each signature 196 (re)created, each SECURITY DEFINER with search_path
 --     pinned incl. pg_temp (these rows supersede verify/195's rows for the two dropped signatures);
---   - the three primary keys, the composite (requested_at, workspace_id) index, the single-column index gone;
+--   - the four primary keys, the partial composite (requested_at, workspace_id) index, the single-column index gone;
 --   - the requests table's exact column set and the retained_reason CHECK text;
+--   - workspace_tree_erasure_hosts (R2-2): its exact column set, RLS on with no policy;
 --   - no api role (nor service_role) holds ANY table privilege, TRUNCATE / REFERENCES / TRIGGER included.
 
 SELECT 'record_workspace_tree_erasure_request_exactly_one_overload' AS check_name,
@@ -38,6 +39,7 @@ SELECT 'fn_' || s.sig || '_present_and_service_role_only_and_pinned',
             THEN 0 ELSE 1 END::int
   FROM (VALUES
           ('public.record_workspace_tree_erasure_request(uuid, text)'),
+          ('public.mark_workspace_tree_erasure_done(uuid, text)'),
           ('public.list_workspace_tree_erasure_open(text, int, timestamptz, uuid)'),
           ('public.finalize_workspace_tree_erasure(text[])'),
           ('public.workspace_tree_erasure_owner_gone(uuid)'),
@@ -60,7 +62,7 @@ SELECT 'workspace_tree_erasure_requests_requested_at_ws_idx_exact',
        CASE WHEN (SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                    WHERE i.indrelid = 'public.workspace_tree_erasure_requests'::regclass
                      AND c.relname = 'workspace_tree_erasure_requests_requested_at_ws_idx')
-                 = 'CREATE INDEX workspace_tree_erasure_requests_requested_at_ws_idx ON public.workspace_tree_erasure_requests USING btree (requested_at, workspace_id)' THEN 0 ELSE 1 END::int
+                 = 'CREATE INDEX workspace_tree_erasure_requests_requested_at_ws_idx ON public.workspace_tree_erasure_requests USING btree (requested_at, workspace_id) WHERE (retained_reason IS NULL)' THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'workspace_tree_erasure_requests_requested_at_idx_gone',
        CASE WHEN to_regclass('public.workspace_tree_erasure_requests_requested_at_idx') IS NULL THEN 0 ELSE 1 END::int
@@ -77,6 +79,21 @@ SELECT 'check_workspace_tree_erasure_requests_retained_reason_check_exact',
                      AND k.conname = 'workspace_tree_erasure_requests_retained_reason_check' AND k.contype = 'c')
                  = 'CHECK ((retained_reason = ''workspace_has_members''::text))' THEN 0 ELSE 1 END::int
 UNION ALL
+SELECT 'workspace_tree_erasure_hosts_pk_exact',
+       CASE WHEN (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k
+                   WHERE k.conrelid = to_regclass('public.workspace_tree_erasure_hosts') AND k.contype = 'p') = 'PRIMARY KEY (host_key)' THEN 0 ELSE 1 END::int
+UNION ALL
+SELECT 'workspace_tree_erasure_hosts_exact_column_set',
+       CASE WHEN (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY column_name)
+                     FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'workspace_tree_erasure_hosts')
+                 = 'host_key:text:NO,last_seen_at:timestamp with time zone:NO' THEN 0 ELSE 1 END::int
+UNION ALL
+SELECT 'workspace_tree_erasure_hosts_rls_enabled_no_policy',
+       CASE WHEN EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.workspace_tree_erasure_hosts') AND c.relrowsecurity)
+                 AND NOT EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = 'workspace_tree_erasure_hosts')
+            THEN 0 ELSE 1 END::int
+UNION ALL
 SELECT t.tbl || '_no_table_privilege_any_role',
        CASE WHEN has_table_privilege('anon', t.tbl, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
               OR has_table_privilege('authenticated', t.tbl, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -85,5 +102,6 @@ SELECT t.tbl || '_no_table_privilege_any_role',
   FROM (VALUES
           ('public.workspace_tree_erasure_requests'),
           ('public.workspace_tree_erasure_done'),
-          ('public.workspace_tree_erasure_counts')
+          ('public.workspace_tree_erasure_counts'),
+          ('public.workspace_tree_erasure_hosts')
        ) AS t(tbl);

@@ -114,13 +114,57 @@ to the shared dev project, so every schema change ships as migration
    reset on a short page, so stuck rows cannot starve newer ones. `open_ages` puts owner-gone rows
    first. The old signatures are dropped before the new ones are created, and verify/196 asserts
    exactly one function per name.
-10. **Roster drift (CTO D4).** Finalize finalizes nothing while a done row from the last 24 h names a
-    host outside the roster. A host registry is #13421.
+10. **Roster drift (CTO D4, amended by R2-2 below).** Finalize finalizes nothing while a host outside
+    the roster was seen in the last 24 h.
 11. **Hash prefix (CTO D4).** `idHashPrefix` is the first 8 hex of the peppered `hashUserId`, never
     an unkeyed sha256. Without a pepper it reports `pepper-unset` once and returns `pepper_unset`.
 12. **Failure visibility.** Whole-tick and per-row failures page through `kind=tick-failed`, hourly
-    per reason. A retained deletion is an info log line, not a Sentry event, because the rule filters
-    on the op alone.
+    per reason. A retained deletion is one plain stdout line, not a Sentry event, because the rule
+    filters on the op alone. It is not a pino INFO line either: Vector drops pino JSON below level 40,
+    so an INFO line would never reach Better Stack.
+
+### Review amendments, round 2 (PR #13387, 2026-12-03)
+
+These take precedence over items 1 to 12 where they differ. All schema changes stay in migration 196.
+
+13. **R2-1: a member who joins mid-deletion keeps the tree.** Item 7's intent is that a workspace
+    with a live member is never reaped. A member that a peer host sees can only have joined after
+    account-delete's first read.
+    - Migration 196 adds `NOT EXISTS (workspace_members)` to the non-retained branch of `owner_gone`,
+      to the `list_open` anti-joins and to `open_ages`' owner-gone flag. Item 3's request-row
+      provenance shortcut is gone: owner-gone now means no user row and no member row.
+    - Account-delete re-reads membership right before its own local reap and store removal. If
+      members are now present, it re-records the request as retained and reaps nothing. If the
+      re-read fails, it refuses the deletion (`membership-read-failed`, `phase=pre-reap`); nothing
+      has been deleted at that point.
+    - The re-read only moves solo to retained, never back.
+14. **R2-2: roster-drift evidence outlives finalize.** Item 10 read done rows, which finalize deletes.
+    - New table `workspace_tree_erasure_hosts(host_key, last_seen_at)`: RLS on, no policy, every
+      privilege revoked. `mark_workspace_tree_erasure_done` upserts it, finalize never deletes it,
+      and it is seeded from the existing done rows.
+    - Finalize refuses while a host outside the roster has `last_seen_at` in the last 24 h. This
+      holds even when that host's own requests were already finalized.
+    - The 196 down migration drops the table.
+15. **R2-3: canary detection.** The reconciler decides "deploy canary, stay quiet" through the
+    host-identity module's own test (`hostIdentityBootReport(env).reportFallback`), never through an
+    empty `SOLEUR_HOST_PRIVATE_IP`. A production host with an empty IP and no canary marker pages
+    `identity-unverified`.
+16. **R2-4: pause read on a Flagsmith blip.** The reconciler holds the last value Flagsmith answered.
+    If no value is known and Flagsmith does not answer, the tick is paused and the line says
+    `paused=1 reasons=flag_unavailable`. A paused tick prints `root=skipped`, because the root proof
+    did not run.
+17. **R2-5: `RECONCILER_OK` cannot hide a fault.**
+    - `roster_invalid`, `roster_mismatch` and `identity_unverified` appear in the tick line's
+      `reasons=`.
+    - An unverified host still writes a tick line every tick, under the key it claims.
+    - The status probe prints every other non-OK verdict as an `also:` line under the top verdict.
+
+Smaller round-2 changes:
+
+- The list cursor is dropped on a list error.
+- `open_ages` reads owner-gone and owner-present rows in two separate bounded windows.
+- The keyset filter uses the index-usable `COALESCE` row comparison.
+- The `(requested_at, workspace_id)` index is partial: `WHERE retained_reason IS NULL`.
 
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.

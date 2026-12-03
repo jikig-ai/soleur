@@ -106,7 +106,9 @@ function raise(rpc: string, error: RpcError): never {
  * Upsert the request row (keeps the first requested_at; migration 196 records the latest attempt's
  * `retained_reason`). Throws on any failure. The uuid column itself rejects a malformed id (an RPC error, so
  * account-delete fails closed); no client-side pre-check. A solo deletion sends ONLY `p_workspace_id`, so it
- * still binds the 195 one-arg signature while a rolling deploy runs ahead of migration 196.
+ * still binds the 195 one-arg signature while code runs ahead of migration 196. The RETAINED arm needs 196 (no
+ * 195 signature takes `p_retained_reason`): against a 195-only database it reads as `ledger_absent` and
+ * account-delete refuses the deletion (fail closed, nothing deleted).
  */
 export async function recordWorkspaceTreeErasureRequest(
   service: Rpc,
@@ -158,9 +160,10 @@ export interface OpenRequest {
 }
 
 /**
- * Non-retained, owner-gone requests lacking this host's done row, oldest first, strictly after the optional
- * keyset cursor (migration 196, CTO D3). Without a cursor only (host, limit) is sent, which also binds the
- * 195 signature during a rolling deploy.
+ * Non-retained, owner-gone (no user row, no member row) requests lacking this host's done row, oldest first,
+ * strictly after the optional keyset cursor (migration 196, CTO D3). Without a cursor only (host, limit) is
+ * sent, which also binds the 195 signature; only the FIRST page does that, so the reconciler drops its cursor
+ * on any list error and starts over from the first page.
  */
 export async function listWorkspaceTreeErasureOpen(
   service: Rpc,
@@ -207,8 +210,9 @@ export async function finalizeWorkspaceTreeErasure(
 }
 
 /**
- * True only when the account is gone (migration 195 header; 196 ignores a retained request row). An RPC error throws, and a non-boolean
- * result is NOT true: callers must treat both as "not gone".
+ * True only when the account is gone: no auth.users / public.users row and, since migration 196, no
+ * workspace_members row (a member who joined after account-delete's read keeps the tree). An RPC error throws,
+ * and a non-boolean result is NOT true: callers must treat both as "not gone".
  */
 export async function workspaceTreeErasureOwnerGone(service: Rpc, workspaceId: string): Promise<boolean> {
   const { data, error } = await service.rpc("workspace_tree_erasure_owner_gone", { p_workspace_id: workspaceId });

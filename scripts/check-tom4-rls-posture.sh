@@ -215,6 +215,7 @@ NOT_CUSTOMER_DATA = {
     "statutory_repin_send", "tool_attempts",
     "git_data_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 182, #8211)
     "workspace_tree_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 195, #13364)
+    "workspace_tree_erasure_hosts",  # web-host roster key -> last reap confirmation time, no person identifier (migration 196, PR #13387 R2-2)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
 }
 WORKSPACE_KEYED = {

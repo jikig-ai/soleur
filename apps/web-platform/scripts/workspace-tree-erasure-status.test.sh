@@ -5,7 +5,9 @@
 # STALE. The LATEST line per host decides: paused=1 -> RECONCILER_PAUSED (3); root!=ok ->
 # RECONCILER_ROOT_UNVERIFIED (4); any reasons= -> RECONCILER_DEGRADED (5). Precedence STALE > ROOT_UNVERIFIED
 # > PAUSED > DEGRADED. Each row also runs a mutation sanity check so a stub that prints nothing cannot make
-# the OK row pass.
+# the OK row pass. Fix round 2: a paused tick prints root=skipped and still reads PAUSED (with its reasons);
+# an identity_unverified tick (root=skipped paused=0) reads DEGRADED; every other non-OK class prints one
+# `also: <VERDICT> hosts=... reasons=...` line under the first (the exit code is the first verdict's).
 # shellcheck disable=SC2015  # ok() and ko() always return 0, so `A && ok || ko` is an if-then-else here
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,7 +124,48 @@ fixture mixed \
 run q-mixed
 [ "$RC" -eq 4 ] && ok "ROOT_UNVERIFIED outranks PAUSED" || ko "precedence root>paused (got rc=$RC '$OUT')"
 OUT="$(WORKSPACE_TREE_ERASURE_HOSTS="web-1 web-2 web-3" BETTERSTACK_QUERY_SH="$TMP/q-mixed" bash "$SUT" 2>/dev/null)"; RC=$?
-[ "$OUT" = "RECONCILER_STALE missing=web-3" ] && [ "$RC" -eq 1 ] && ok "STALE outranks every other verdict" || ko "precedence stale (got rc=$RC '$OUT')"
+[ "$(printf '%s\n' "$OUT" | head -n1)" = "RECONCILER_STALE missing=web-3" ] && [ "$RC" -eq 1 ] && ok "STALE outranks every other verdict" || ko "precedence stale (got rc=$RC '$OUT')"
+
+# --- fix round 2: root=skipped, the also: lines ---
+SKIPPED_PAUSED="open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=1 oldest_open_age_s=0"
+run_hosts() { # run_hosts <hosts> <stub> -> sets OUT RC
+  OUT="$(WORKSPACE_TREE_ERASURE_HOSTS="$1" BETTERSTACK_QUERY_SH="$TMP/$2" bash "$SUT" 2>/dev/null)"
+  RC=$?
+}
+fixture skipped "$(row web-3 abc1234)" "$(row web-4 abc1234 "$T1" "$SKIPPED_PAUSED")"
+run_hosts "web-3 web-4" q-skipped
+[ "$OUT" = "RECONCILER_PAUSED hosts=web-4" ] && [ "$RC" -eq 3 ] \
+  && ok "a paused tick's root=skipped reads PAUSED (3), not ROOT_UNVERIFIED" || ko "paused root=skipped (got rc=$RC '$OUT')"
+
+fixture flagdown "$(row web-3 abc1234)" "$(row web-4 abc1234 "$T1" "$SKIPPED_PAUSED reasons=flag_unavailable")"
+run_hosts "web-3 web-4" q-flagdown
+[ "$OUT" = "RECONCILER_PAUSED hosts=web-4 reasons=flag_unavailable" ] && [ "$RC" -eq 3 ] \
+  && ok "a pause forced by an unanswered flag read names flag_unavailable" || ko "paused flag_unavailable (got rc=$RC '$OUT')"
+
+fixture identity "$(row web-3 abc1234)" \
+  "$(row web-4 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=0 oldest_open_age_s=0 reasons=identity_unverified")"
+run_hosts "web-3 web-4" q-identity
+[ "$OUT" = "RECONCILER_DEGRADED hosts=web-4 reasons=identity_unverified" ] && [ "$RC" -eq 5 ] \
+  && ok "an unverified identity (root=skipped, not paused) reads DEGRADED (5)" || ko "identity degraded (got rc=$RC '$OUT')"
+
+fixture alsos \
+  "$(row web-3 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=unverified paused=0 oldest_open_age_s=0 reasons=workspaces_root_not_writable")" \
+  "$(row web-4 abc1234 "$T1" "$SKIPPED_PAUSED")" \
+  "$(row web-5 abc1234 "$T1" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=0 oldest_open_age_s=0 reasons=roster_mismatch")"
+run_hosts "web-3 web-4 web-5" q-alsos
+EXPECT="RECONCILER_ROOT_UNVERIFIED hosts=web-3 reasons=workspaces_root_not_writable
+also: RECONCILER_PAUSED hosts=web-4
+also: RECONCILER_DEGRADED hosts=web-5 reasons=roster_mismatch"
+[ "$OUT" = "$EXPECT" ] && [ "$RC" -eq 4 ] \
+  && ok "one also: line per other non-OK class; the exit code is the first verdict's" || ko "also lines (got rc=$RC '$OUT')"
+run_hosts "web-3 web-4 web-5 web-6" q-alsos
+EXPECT="RECONCILER_STALE missing=web-6
+also: RECONCILER_ROOT_UNVERIFIED hosts=web-3 reasons=workspaces_root_not_writable
+also: RECONCILER_PAUSED hosts=web-4
+also: RECONCILER_DEGRADED hosts=web-5 reasons=roster_mismatch"
+[ "$OUT" = "$EXPECT" ] && [ "$RC" -eq 1 ] && ok "STALE still prints the other classes as also: lines" || ko "stale + also (got rc=$RC '$OUT')"
+run_hosts "web-3" q-alsos
+[ "$OUT" = "RECONCILER_ROOT_UNVERIFIED hosts=web-3 reasons=workspaces_root_not_writable" ] && ok "a single non-OK class prints no also: line" || ko "no also (got '$OUT')"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ] && [ "$pass" -eq 17 ]
+[ "$fail" -eq 0 ] && [ "$pass" -eq 23 ]

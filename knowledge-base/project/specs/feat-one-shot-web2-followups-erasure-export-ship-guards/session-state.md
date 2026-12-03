@@ -33,3 +33,7 @@
 - P6-7 committed 7c520665c4. Review-gate items for CLO: transcript exposure start <T0> = 2026-03-18 (no prod `docker run` ever bound $HOME), wider than Finding A's 2026-11-05; legal text dated 2026-12-02 — re-date L1/L3/L7 + Last Updated and re-pin SHAs if merge slips.
 - #13366 count read (prod, counts only): dsar_export_jobs = 0 rows ever → #13390 re-offer population is 0.
 - Cross-scope forwards: TOM4 SHAPE_IV/NOT_CUSTOMER_DATA + DPA template → P3; runbook L6/#13389/(c) widening → P5.
+
+## Ship checklist additions (fix round 2, 2026-12-03)
+- L9 (CLO): set every "Since December 2, 2026" behaviour-start phrase (PP 4.16; GDPR 3.18, 8.4, Section 9, item 14; DPD 10.3(k)) and each byline's "Last Updated" date (canonical + mirror hero) to the merge date (UTC); re-pin legal-doc-shas.ts; rerun legal lints + legal-doc-shas guard/consistency tests. Must land before the merge commit, so pick the date the merge will happen.
+- Create the Flagsmith pause flag before merge (operator, typed yes): runbook workspace-tree-erasure-reconciler.md §Emergency stop.

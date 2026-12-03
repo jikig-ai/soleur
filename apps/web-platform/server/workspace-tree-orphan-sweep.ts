@@ -3,8 +3,8 @@
 // Covers the backfill since 2026-11-08, for which no list of deleted ids exists: on every web host whose
 // identity source is `web-host-key`, every 6 h (first run 10 min after boot), enumerate the UUID-named
 // directories under each raw reap root, and for each one older than 1 h ask
-// `workspace_tree_erasure_owner_gone` (its conservative arm: with no request row, a tree is "gone" only
-// when no workspace_members row keys on it). Emit ONE plain non-JSON count line per root to stdout
+// `workspace_tree_erasure_owner_gone` (since migration 196 one rule for every tree: no user row and no
+// workspace_members row keys on it, request row or not). Emit ONE plain non-JSON count line per root to stdout
 // (Better Stack) and a Sentry breadcrumb. Hash prefixes only, never an id or a path.
 //
 // THIS MODULE REMOVES NOTHING. It contains no removal code and its import graph reaches no removal

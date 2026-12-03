@@ -1,11 +1,13 @@
 -- 196_workspace_tree_erasure_retained_and_paging.down.sql
--- Reverts 196 back to the 195 shape: the 195 signatures and bodies of the five RPCs, the single-column index,
--- and no retained_reason column. REFUSES while any retained row exists: dropping the column turns a request
+-- Reverts 196 back to the 195 shape: the 195 signatures and bodies of the six RPCs (mark_done included: 196's
+-- writes workspace_tree_erasure_hosts), the single-column index, no retained_reason column and no
+-- workspace_tree_erasure_hosts table. REFUSES while any retained row exists: dropping the column turns a request
 -- that was kept for co-members into an ordinary open request, which every host's reconciler would then reap,
 -- erasing the co-members' working data.
 -- It runs as ONE transaction (BEGIN ... COMMIT): the ACCESS EXCLUSIVE lock taken before the check is held
 -- through the ALTER, so no retained row can be inserted between the check and the drop. (The migration runner
--- never runs down files; this is applied by hand.)
+-- never runs down files; this is applied by hand. After a revert the file is gone from main: run it from the PR's
+-- merge commit, then delete its _schema_migrations row; see the reconciler runbook's rollback section.)
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 196_workspace_tree_erasure_retained_and_paging.down.sql
 
 BEGIN;
@@ -222,6 +224,40 @@ GRANT EXECUTE ON FUNCTION public.workspace_tree_erasure_open_ages(text[], int) T
 COMMENT ON FUNCTION public.workspace_tree_erasure_open_ages(text[], int) IS
   '#13364: service-role age reader: per open request (oldest first) its age in seconds, whether the owner '
   'is gone, and the roster keys still lacking a done row. Carries no workspace id.';
+
+CREATE OR REPLACE FUNCTION public.mark_workspace_tree_erasure_done(
+  p_workspace_id uuid,
+  p_host_key     text
+)
+  RETURNS void
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_workspace_id IS NULL THEN
+    RAISE EXCEPTION 'mark_workspace_tree_erasure_done: workspace id is required';
+  END IF;
+  IF p_host_key IS NULL OR p_host_key !~ '^web-[0-9]+$' THEN
+    RAISE EXCEPTION 'mark_workspace_tree_erasure_done: host key must match ^web-[0-9]+$';
+  END IF;
+  INSERT INTO public.workspace_tree_erasure_done (workspace_id, host_key)
+  SELECT r.workspace_id, p_host_key
+    FROM public.workspace_tree_erasure_requests r
+   WHERE r.workspace_id = p_workspace_id
+  ON CONFLICT (workspace_id, host_key) DO NOTHING;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text) TO service_role;
+
+COMMENT ON FUNCTION public.mark_workspace_tree_erasure_done(uuid, text) IS
+  '#13364: service-role insert of one host''s done row for an existing request (idempotent).';
+
+-- Only after mark_done no longer writes it.
+DROP TABLE IF EXISTS public.workspace_tree_erasure_hosts;
 
 CREATE INDEX IF NOT EXISTS workspace_tree_erasure_requests_requested_at_idx
   ON public.workspace_tree_erasure_requests (requested_at);

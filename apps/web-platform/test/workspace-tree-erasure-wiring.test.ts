@@ -8,11 +8,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const flagReads: { name: string; identity: unknown }[] = [];
+let detailed = { value: true, fellBack: false };
 vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
-  getRuntimeFlag: async (name: string, identity: unknown) => {
+  readRuntimeFlagDetailed: async (name: string, identity: unknown) => {
     flagReads.push({ name, identity });
-    return true;
+    return detailed;
   },
 }));
 
@@ -39,11 +40,18 @@ describe("pause flag wiring (RUNTIME_FLAGS <-> flip map <-> reconciler)", () => 
     expect(map).toContain(`["${WORKSPACE_TREE_ERASURE_PAUSE_FLAG}"]="${ENV_MIRROR}"`);
   });
 
-  test("the reconciler's default paused dep reads exactly that flag, fleet-wide (anonymous identity)", async () => {
+  test("the reconciler's default paused dep reads exactly that flag, fleet-wide (anonymous identity = the prd role segment)", async () => {
     flagReads.length = 0;
-    expect(await defaultReconcilerDeps().paused()).toBe(true);
+    detailed = { value: true, fellBack: false };
+    expect(await defaultReconcilerDeps().paused()).toEqual({ value: true, answered: true });
     expect(flagReads).toEqual([{ name: "workspace-tree-erasure-reconciler-paused", identity: ANON_IDENTITY }]);
+    expect(ANON_IDENTITY.role).toBe("prd");
     expect(WORKSPACE_TREE_ERASURE_PAUSE_FLAG).toBe("workspace-tree-erasure-reconciler-paused");
+  });
+
+  test("R2-4: an env-mirror fallback (Flagsmith did not answer) is reported as NOT answered", async () => {
+    detailed = { value: false, fellBack: true };
+    expect(await defaultReconcilerDeps().paused()).toEqual({ value: false, answered: false });
   });
 });
 

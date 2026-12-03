@@ -7,10 +7,12 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 vi.hoisted(() => {
   process.env.SENTRY_USERID_PEPPER = "test-pepper-reconciler";
 });
+import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import {
+  defaultReconcilerDeps,
   ESCALATION_REPEAT_MS,
   newEmitState,
   proveReapRoots,
@@ -106,7 +108,7 @@ function makeDeps(over: Partial<ReconcilerDeps> = {}): ReconcilerDeps {
     },
     identity: () => ({ id: "web-2", source: "web-host-key" }),
     roster: () => ({ keys: ["web-3", "web-2"], valid: true }),
-    paused: async () => false,
+    paused: async () => ({ value: false, answered: true }),
     rootProof: () => ({ ok: true }),
     reap: async (id) => {
       order.push(`reap:${id}`);
@@ -115,7 +117,8 @@ function makeDeps(over: Partial<ReconcilerDeps> = {}): ReconcilerDeps {
     abortSessions: (id) => void order.push(`abort:${id}`),
     drainSessions: async (id) => void order.push(`drain:${id}`),
     holdsLease: (id) => (order.push(`lease:${id}`), false),
-    hostPrivateIp: () => "10.0.1.2",
+    reportIdentityFallback: () => true,
+    claimedHostKey: () => "web-2",
     now: () => nowMs,
     emitLine: (l) => lines.push(l),
     report: ((_e: unknown, o: { tags?: Record<string, string>; op?: string; extra?: Record<string, unknown> }) =>
@@ -162,12 +165,14 @@ describe("reconciler tick (AC-9)", () => {
     expect(reaped).toEqual([B]);
   });
 
-  test("pause flag: the tick does nothing and logs paused=1", async () => {
-    deps = makeDeps({ paused: async () => true });
+  test("pause flag: the tick does nothing and logs paused=1 with root=skipped (the root proof did not run)", async () => {
+    let proofs = 0;
+    deps = makeDeps({ paused: async () => ({ value: true, answered: true }), rootProof: () => (proofs++, { ok: true }) });
     await reconcileTick(deps, newEmitState());
     expect(st.calls).toEqual([]);
     expect(reaped).toEqual([]);
-    expect(lines[0]).toMatch(/ paused=1 /);
+    expect(proofs).toBe(0);
+    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=0$/);
   });
 
   test("identity gate: a non web-host-key source (or a throw) works on nothing; one identity-unverified event per process", async () => {
@@ -240,19 +245,21 @@ describe("reconciler tick (AC-9)", () => {
     expect(lines[0]).toMatch(/ reasons=reap_failed$/);
   });
 
-  test("empty or invalid roster: finalize is NOT called, kind=roster-empty, done rows still written", async () => {
+  test("empty or invalid roster: finalize is NOT called, kind=roster-empty, done rows still written, reasons=roster_invalid (R2-5)", async () => {
     deps = makeDeps({ roster: () => ({ keys: [], valid: false }) });
     await reconcileTick(deps, newEmitState());
     expect(rpcNames()).not.toContain("finalize_workspace_tree_erasure");
     expect(st.done.has(`${A}|web-2`)).toBe(true);
     expect(kinds()).toContain("roster-empty");
+    expect(lines[0]).toMatch(/ root=ok paused=0 oldest_open_age_s=60 reasons=roster_invalid$/);
   });
 
-  test("a done row from a host outside the roster emits kind=roster-mismatch naming it", async () => {
+  test("a done row from a host outside the roster emits kind=roster-mismatch naming it, and reasons=roster_mismatch (R2-5)", async () => {
     st.mismatch = ["web-9"];
     await reconcileTick(deps, newEmitState());
     const e = events.find((x) => x.kind === "roster-mismatch");
     expect(e?.tags.mismatch_hosts).toBe("web-9");
+    expect(lines[0]).toMatch(/ reasons=roster_mismatch$/);
   });
 
   test("absent table: tick skipped, never throws, kind=table-absent once per process", async () => {
@@ -526,8 +533,8 @@ describe("throttles and survivors (E7, E10)", () => {
     ]);
   });
 
-  test("identity-unverified is stdout-only (no Sentry) when SOLEUR_HOST_PRIVATE_IP is empty (deploy canary)", async () => {
-    deps = makeDeps({ identity: () => ({ id: "dev-local", source: "dev-sentinel" }), hostPrivateIp: () => "" });
+  test("identity-unverified is stdout-only (no Sentry) when the host-identity canary test says this is not a prod host run", async () => {
+    deps = makeDeps({ identity: () => ({ id: "dev-local", source: "dev-sentinel" }), reportIdentityFallback: () => false });
     const es = newEmitState();
     await reconcileTick(deps, es);
     await reconcileTick(deps, es);
@@ -556,6 +563,189 @@ describe("throttles and survivors (E7, E10)", () => {
     st.finalized = 2;
     await reconcileTick(deps, newEmitState());
     expect(lines[0]).toMatch(/ finalized=2 /);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Fix round 2 (PR #13387): R2-3 canary detection, R2-4 held pause value, R2-5 roster/identity reasons,
+// the cursor cleared on a list error.
+// ---------------------------------------------------------------------------------------------------
+describe("R2-3: the identity canary test is host-identity.ts's own, never an empty private IP", () => {
+  const ROSTER = JSON.stringify({ "web-3": "10.0.1.3" });
+  const prodNicLate = {
+    NODE_ENV: "production",
+    SOLEUR_PROXY_BIND: "0.0.0.0", // only the ci-deploy PROD docker run sets this literal
+    SOLEUR_HOST_KEY: "web-3",
+    SOLEUR_HOST_ROSTER: ROSTER,
+    SOLEUR_HOST_PRIVATE_IP: "", // the #12910 incident shape: private NIC late at deploy
+  } as unknown as NodeJS.ProcessEnv;
+  const canary = { ...prodNicLate, SOLEUR_PROXY_BIND: "" } as unknown as NodeJS.ProcessEnv;
+
+  const fromEnv = (env: NodeJS.ProcessEnv) => {
+    const d = defaultReconcilerDeps(env);
+    return makeDeps({ identity: d.identity, reportIdentityFallback: d.reportIdentityFallback, claimedHostKey: d.claimedHostKey });
+  };
+
+  test("a prod host with an EMPTY private IP (no canary marker) pages identity-unverified and prints a DEGRADED tick line", async () => {
+    deps = fromEnv(prodNicLate);
+    const es = newEmitState();
+    const r = await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(r.ran).toBe(false);
+    expect(st.calls).toEqual([]);
+    expect(kinds()).toEqual(["identity-unverified"]); // once per process
+    expect(lines).toHaveLength(2); // one line per tick, so the status probe sees the host
+    expect(lines[0]).toBe(
+      "workspace_tree_erasure_reconciler host=web-3 build=abc1234 open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=skipped paused=0 oldest_open_age_s=0 reasons=identity_unverified",
+    );
+  });
+
+  test("the deploy canary (SOLEUR_PROXY_BIND empty) stays stdout-only, with no tick line", async () => {
+    deps = fromEnv(canary);
+    await reconcileTick(deps, newEmitState());
+    expect(events).toEqual([]);
+    expect(lines).toEqual([expect.stringMatching(/^workspace_tree_erasure_reconciler identity=unverified source=\S+ sentry=skipped$/)]);
+  });
+
+  test("a claimed key that is not roster-shaped is reported as host=unverified", async () => {
+    deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }), claimedHostKey: () => "" });
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/^workspace_tree_erasure_reconciler host=unverified build=abc1234 .* reasons=identity_unverified$/);
+  });
+
+  test("the reconciler no longer reads SOLEUR_HOST_PRIVATE_IP itself", () => {
+    const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+    expect(src).not.toMatch(/SOLEUR_HOST_PRIVATE_IP|hostPrivateIp/);
+    expect(src).toMatch(/hostIdentityBootReport\(env\)\.reportFallback/);
+  });
+});
+
+describe("R2-4: the pause read holds the last value Flagsmith answered", () => {
+  const read = (...seq: ({ value: boolean; answered: boolean } | "throw")[]) => {
+    let i = 0;
+    return async () => {
+      const r = seq[Math.min(i++, seq.length - 1)];
+      if (r === "throw") throw new Error("flagsmith down");
+      return r;
+    };
+  };
+
+  test("no answer yet and Flagsmith unanswered: paused, and the tick line says why", async () => {
+    deps = makeDeps({ paused: read({ value: false, answered: false }) });
+    await reconcileTick(deps, newEmitState());
+    expect(st.calls).toEqual([]);
+    expect(reaped).toEqual([]);
+    expect(lines[0]).toMatch(/ root=skipped paused=1 oldest_open_age_s=0 reasons=flag_unavailable$/);
+  });
+
+  test("a read that throws with nothing known is also paused", async () => {
+    deps = makeDeps({ paused: read("throw") });
+    await reconcileTick(deps, newEmitState());
+    expect(reaped).toEqual([]);
+    expect(lines[0]).toMatch(/ paused=1 .*reasons=flag_unavailable$/);
+  });
+
+  test("Flagsmith said ON, then a blip whose env-mirror value is OFF: still paused (no reap on a blip)", async () => {
+    deps = makeDeps({ paused: read({ value: true, answered: true }, { value: false, answered: false }) });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(reaped).toEqual([]);
+    expect(lines.map((l) => / paused=1 /.test(l))).toEqual([true, true]);
+    expect(lines[1]).not.toMatch(/flag_unavailable/);
+  });
+
+  test("Flagsmith said OFF, then a blip (or a throw): the held OFF keeps the reconciler running", async () => {
+    deps = makeDeps({ paused: read({ value: false, answered: true }, { value: true, answered: false }, "throw") });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    st.done.clear();
+    await reconcileTick(deps, es);
+    st.done.clear();
+    await reconcileTick(deps, es);
+    expect(reaped).toEqual([A, A, A]);
+    expect(lines.every((l) => / paused=0 /.test(l))).toBe(true);
+  });
+
+  test("the default read uses the detailed flag read (answered = Flagsmith answered, or no Flagsmith is configured)", () => {
+    const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8");
+    expect(src).toMatch(/readRuntimeFlagDetailed\(WORKSPACE_TREE_ERASURE_PAUSE_FLAG, ANON_IDENTITY\)/);
+    expect(src).not.toMatch(/getRuntimeFlag\(WORKSPACE_TREE_ERASURE_PAUSE_FLAG/);
+  });
+});
+
+describe("keyset cursor: cleared on a list error", () => {
+  test("full page, then a list error, then the next call is sent WITHOUT a cursor", async () => {
+    st.requests = new Map(Array.from({ length: RECONCILER_BATCH + 5 }, (_, i) => [uuidN(i + 1), 60] as [string, number]));
+    deps = makeDeps({
+      reap: async () => {
+        throw new Error("rm failed");
+      },
+    });
+    const es = newEmitState();
+    await reconcileTick(deps, es); // full page -> cursor set
+    st.listError = { message: "Could not find the function", code: "PGRST202" }; // e.g. code ahead of migration 196
+    await reconcileTick(deps, es);
+    st.listError = undefined;
+    await reconcileTick(deps, es);
+    const calls = listCalls();
+    expect(calls).toHaveLength(3);
+    expect(calls[1]).toHaveProperty("p_after_workspace_id");
+    expect(calls[2]).toEqual({ p_host_key: "web-2", p_limit: RECONCILER_BATCH });
+  });
+});
+
+describe("tick line <-> status probe parity (the real line, parsed by the real script)", () => {
+  const SCRIPT = resolve(__dirname, "../scripts/workspace-tree-erasure-status.sh");
+  const probe = (tickLines: string[]): { out: string; rc: number } => {
+    const dir = mkdtempSync(join(tmpdir(), "soleur-wtes-parity-"));
+    try {
+      const rows = tickLines.map((m, i) => JSON.stringify({ dt: `2026-12-02 10:0${i}:00`, raw: JSON.stringify({ host_name: "soleur-x", message: m }) }));
+      writeFileSync(join(dir, "rows.jsonl"), rows.join("\n") + "\n");
+      const stub = join(dir, "q.sh");
+      writeFileSync(stub, `#!/usr/bin/env bash\ncat "${join(dir, "rows.jsonl")}"\n`);
+      chmodSync(stub, 0o755);
+      const r = spawnSync("bash", [SCRIPT], {
+        env: { PATH: process.env.PATH ?? "", BETTERSTACK_QUERY_SH: stub, WORKSPACE_TREE_ERASURE_HOSTS: "web-2 web-3" },
+        encoding: "utf8",
+      });
+      return { out: r.stdout.trim(), rc: r.status ?? -1 };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const tickAs = async (host: string, over: Partial<ReconcilerDeps> = {}): Promise<string> => {
+    lines = [];
+    await reconcileTick(makeDeps({ identity: () => ({ id: host, source: "web-host-key" }), ...over }), newEmitState());
+    return lines[lines.length - 1];
+  };
+
+  test("healthy ticks from both hosts -> RECONCILER_OK with the summed counts", async () => {
+    const r = probe([await tickAs("web-2"), await tickAs("web-3")]);
+    expect(r.rc).toBe(0);
+    expect(r.out).toMatch(/^RECONCILER_OK open=\d+ failed=0 oldest_open_age_s=60$/);
+  });
+
+  test("a paused tick -> RECONCILER_PAUSED (not ROOT_UNVERIFIED), with the flag_unavailable reason when it applies", async () => {
+    const r = probe([await tickAs("web-2"), await tickAs("web-3", { paused: async () => ({ value: false, answered: false }) })]);
+    expect(r.rc).toBe(3);
+    expect(r.out).toBe("RECONCILER_PAUSED hosts=web-3 reasons=flag_unavailable");
+  });
+
+  test("roster faults and an unverified identity are DEGRADED, never OK (R2-5)", async () => {
+    const invalid = await tickAs("web-2", { roster: () => ({ keys: [], valid: false }) });
+    st.mismatch = ["web-9"];
+    const mismatch = await tickAs("web-3");
+    const r = probe([invalid, mismatch]);
+    expect(r.rc).toBe(5);
+    expect(r.out).toBe("RECONCILER_DEGRADED hosts=web-2,web-3 reasons=roster_invalid,roster_mismatch");
+    st.mismatch = [];
+    lines = [];
+    await reconcileTick(makeDeps({ identity: () => ({ id: "hetzner-3", source: "key-unverified" }), claimedHostKey: () => "web-3" }), newEmitState());
+    const unverifiedLine = lines[0];
+    const r2 = probe([await tickAs("web-2"), unverifiedLine]);
+    expect(r2.rc).toBe(5);
+    expect(r2.out).toBe("RECONCILER_DEGRADED hosts=web-3 reasons=identity_unverified");
   });
 });
 
@@ -633,6 +823,14 @@ describe("proveReapRoots", () => {
           reason: "workspaces_root_empty_unmapped",
         });
       }
+    });
+    test("stacked mounts: /dev/mapper/workspaces, then a tmpfs over the SAME mount point -> the last entry wins, not proven", () => {
+      const mp = emptyWs();
+      const mi = line(mp, "253:0", "/dev/mapper/workspaces") + `37 36 0:52 / ${mp} rw,nosuid shared:2 - tmpfs tmpfs rw\n`;
+      expect(proveReapRoots(env(), { mountinfo: () => mi, dmName: () => "workspaces" })).toEqual({
+        ok: false,
+        reason: "workspaces_root_empty_unmapped",
+      });
     });
     test("an unreadable mountinfo with an empty root fails workspaces_root_mountinfo_unreadable", () => {
       emptyWs();

@@ -1,8 +1,12 @@
 // Per-host workspace-tree erasure reconciler (#13364, ADR: request ledger + per-host done rows).
 //
 // Runs in-process on EVERY web host (Inngest calls one SDK URL, so no cron reaches each host). Each
-// tick, on a host whose identity source is `web-host-key` (and whose key matches the roster shape):
-//   1. pause flag `workspace-tree-erasure-reconciler-paused` (getRuntimeFlag, ANON_IDENTITY) -> do nothing;
+// tick, on a host whose identity source is `web-host-key` (and whose key matches the roster shape; otherwise
+// `identity-unverified` once per process and a tick line with `reasons=identity_unverified`, or stdout only on
+// the deploy canary, told apart by host-identity.ts's own boot-report test):
+//   1. pause flag `workspace-tree-erasure-reconciler-paused` (readRuntimeFlagDetailed, ANON_IDENTITY = the `prd`
+//      role segment) -> do nothing (`root=skipped paused=1`). The last value Flagsmith ANSWERED is held; with
+//      none known and Flagsmith unanswered the tick is paused too (`reasons=flag_unavailable`, R2-4);
 //   2. root proof (CTO A-P3, D2) -> on failure work on nothing, write no done row, Sentry `root-unverified`
 //      (at most hourly per reason);
 //   3. list (keyset-paged, migration 196) the non-retained, owner-gone requests lacking this host's done row;
@@ -11,7 +15,8 @@
 //      workspace_members check: a request with remaining members is recorded RETAINED by account-delete and
 //      never listed), then the live-lease guard, then `reapWorkspaceTenantArtifacts`, then mark done. Any
 //      failure writes no done row;
-//   4. finalize against the runtime roster (empty/invalid roster -> `roster-empty`, nothing finalized);
+//   4. finalize against the runtime roster (empty/invalid roster -> `roster-empty`, nothing finalized,
+//      `reasons=roster_invalid`; a host outside the roster -> `roster-mismatch`, `reasons=roster_mismatch`);
 //   5. age read (its own try, so a list/finalize failure never suppresses it): 20d / 28d escalation
 //      (re-emitted at most hourly per tier), 24 h stale-owner warning;
 //   6. `tick-failed` at most hourly per reason for rpc_error / service_unavailable / reap_failed /
@@ -24,10 +29,10 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, opendirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServiceClient } from "@/lib/supabase/service";
-import { ANON_IDENTITY, getRuntimeFlag } from "@/lib/feature-flags/server";
+import { ANON_IDENTITY, readRuntimeFlagDetailed } from "@/lib/feature-flags/server";
 import { reportSilentFallback } from "./observability";
 import { createChildLogger } from "./logger";
-import { describeHostIdentity } from "./host-identity";
+import { describeHostIdentity, hostIdentityBootReport } from "./host-identity";
 import { loadHostRoster } from "./host-roster";
 import { holdsWorktreeLeaseFor } from "./worktree-write-lease";
 import { abortAllSessionsForWorkspace, drainBeforeReap, waitForWorkspaceSessionsToDeregister } from "./agent-session-registry";
@@ -57,7 +62,7 @@ export const WORKSPACE_TREE_ERASURE_PAUSE_FLAG = "workspace-tree-erasure-reconci
 /**
  * Every `kind` tag value emitted under the op: the reconciler's, account-delete's (`ledger-write-failed`,
  * `membership-read-failed`) and the ledger's (`pepper-unset`). `retained-members-remain` is deliberately NOT
- * here: it is an expected outcome, logged as an info line only, because every event under the op pages.
+ * here: it is an expected outcome, written as one plain stdout line only, because every event under the op pages.
  */
 export const WORKSPACE_TREE_ERASURE_KINDS = [
   "escalation-20d",
@@ -237,11 +242,20 @@ export function rosterKeys(env: NodeJS.ProcessEnv = process.env): { keys: string
   return { keys, valid };
 }
 
+/**
+ * One read of the pause flag. `answered` = Flagsmith answered, or no Flagsmith is configured (then the env mirror
+ * IS the authority). An unanswered read's `value` is the deploy-baked env mirror and is never acted on (R2-4).
+ */
+export interface PauseRead {
+  value: boolean;
+  answered: boolean;
+}
+
 export interface ReconcilerDeps {
   service: () => Rpc;
   identity: () => { id: string; source: string };
   roster: () => { keys: string[]; valid: boolean };
-  paused: () => Promise<boolean>;
+  paused: () => Promise<PauseRead>;
   rootProof: () => RootProof;
   reap: (id: string) => Promise<void>;
   /** Abort (signal) every live session bound to the workspace (CTO D1). */
@@ -249,40 +263,52 @@ export interface ReconcilerDeps {
   /** Bounded wait for the aborted sessions to deregister; never throws. */
   drainSessions: (id: string) => Promise<void>;
   holdsLease: (id: string) => boolean;
-  /** SOLEUR_HOST_PRIVATE_IP: empty on the deploy canary, which must not page identity-unverified. */
-  hostPrivateIp: () => string;
+  /**
+   * host-identity.ts's own test for "a production web host run that must report an identity fallback"
+   * (`hostIdentityBootReport(env).reportFallback`, keyed on the PROD docker run's SOLEUR_PROXY_BIND). FALSE on the
+   * deploy canary and in dev: stdout only. NEVER an empty private IP: that is the #12910 late-NIC prod shape.
+   */
+  reportIdentityFallback: () => boolean;
+  /** SOLEUR_HOST_KEY as configured (unverified): the host= word of an identity_unverified tick line. */
+  claimedHostKey: () => string;
   now: () => number;
   emitLine: (line: string) => void;
   report: typeof reportSilentFallback;
   build: string;
 }
 
-export function defaultReconcilerDeps(): ReconcilerDeps {
+export function defaultReconcilerDeps(env: NodeJS.ProcessEnv = process.env): ReconcilerDeps {
   return {
     service: () => createServiceClient(),
-    identity: () => describeHostIdentity(),
-    roster: () => rosterKeys(),
-    paused: () => getRuntimeFlag(WORKSPACE_TREE_ERASURE_PAUSE_FLAG, ANON_IDENTITY),
+    identity: () => describeHostIdentity(env),
+    roster: () => rosterKeys(env),
+    paused: async () => {
+      const r = await readRuntimeFlagDetailed(WORKSPACE_TREE_ERASURE_PAUSE_FLAG, ANON_IDENTITY);
+      return { value: r.value, answered: !r.fellBack };
+    },
     rootProof: () => proveReapRoots(),
     reap: (id) => reapWorkspaceTenantArtifacts(id),
     abortSessions: (id) => abortAllSessionsForWorkspace(id),
     drainSessions: (id) =>
       drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(id), log, { workspaceIdHashPrefix: idHashPrefix(id) }),
     holdsLease: (id) => holdsWorktreeLeaseFor(id),
-    hostPrivateIp: () => (process.env.SOLEUR_HOST_PRIVATE_IP ?? "").trim(),
+    reportIdentityFallback: () => hostIdentityBootReport(env).reportFallback,
+    claimedHostKey: () => (env.SOLEUR_HOST_KEY ?? "").trim(),
     now: () => Date.now(),
     emitLine: (line) => process.stdout.write(`${line}\n`),
     report: reportSilentFallback,
-    build: process.env.BUILD_SHA || "dev",
+    build: env.BUILD_SHA || "dev",
   };
 }
 
-/** Process-local reconciler state (one reconciler per process): emit windows and the keyset cursor. */
+/** Process-local reconciler state (one reconciler per process): emit windows, the keyset cursor, the held pause. */
 interface EmitState {
   once: Set<string>;
   lastAt: Map<string, number>;
-  /** The last row of the previous FULL page; reset on a short page (CTO D3). */
+  /** The last row of the previous FULL page; reset on a short page and on a list error (CTO D3). */
   cursor?: OpenRequest;
+  /** The last pause value Flagsmith answered (R2-4); undefined until the first answer. */
+  pausedLastKnown?: boolean;
 }
 
 export function newEmitState(): EmitState {
@@ -384,24 +410,87 @@ export interface TickResult {
   line?: string;
 }
 
+/** The tick line's fields. `reasons` are closed words (TICK_FAILED_REASONS, root-proof reasons, the R2 words). */
+export interface TickLineFields {
+  host: string;
+  build: string;
+  open: number;
+  done: number;
+  failed: number;
+  skipped_live: number;
+  not_gone: number;
+  finalized: number;
+  /** ok | unverified (root proof failed) | skipped (the proof did not run: paused, identity unverified). */
+  root: "ok" | "unverified" | "skipped";
+  paused: 0 | 1;
+  oldest_open_age_s: number;
+  reasons: Iterable<string>;
+}
+
+/**
+ * THE tick line (plain non-JSON stdout; vector.toml drops pino JSON below level 40). The status probe
+ * (scripts/workspace-tree-erasure-status.sh) parses exactly this shape; the parity test feeds real lines to it.
+ */
+export function formatTickLine(f: TickLineFields): string {
+  const reasons = [...new Set(f.reasons)].sort();
+  return (
+    `workspace_tree_erasure_reconciler host=${f.host} build=${f.build} open=${f.open} done=${f.done} ` +
+    `failed=${f.failed} skipped_live=${f.skipped_live} not_gone=${f.not_gone} finalized=${f.finalized} ` +
+    `root=${f.root} paused=${f.paused} oldest_open_age_s=${f.oldest_open_age_s}` +
+    (reasons.length ? ` reasons=${reasons.join(",")}` : "")
+  );
+}
+
+function writeLine(deps: ReconcilerDeps, line: string): void {
+  try {
+    deps.emitLine(line);
+  } catch {
+    /* stdout gone: nothing to do */
+  }
+}
+
 /** One reconciler tick. Never throws. */
 export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promise<TickResult> {
   let host: string;
   const unverified = (source: string, message: string): TickResult => {
-    if (!deps.hostPrivateIp()) {
-      // The deploy canary runs without SOLEUR_HOST_PRIVATE_IP and is never a roster host: stdout only.
+    let reportable: boolean;
+    try {
+      reportable = deps.reportIdentityFallback();
+    } catch {
+      reportable = true; // fail loud: an unknown run is treated as a prod host
+    }
+    if (!reportable) {
+      // The deploy canary (and dev) is never a roster host: one stdout line, no Sentry, no tick line.
       if (!st.once.has("identity-unverified-stdout")) {
         st.once.add("identity-unverified-stdout");
-        try {
-          deps.emitLine(`workspace_tree_erasure_reconciler identity=unverified source=${source} sentry=skipped`);
-        } catch {
-          /* stdout gone */
-        }
+        writeLine(deps, `workspace_tree_erasure_reconciler identity=unverified source=${source} sentry=skipped`);
       }
       return { ran: false };
     }
     emitOncePerProcess(deps, st, "identity-unverified", message, { source });
-    return { ran: false };
+    // R2-5: a tick line every tick under the CLAIMED key, so the status probe reads DEGRADED, not OK or STALE.
+    let claimed = "";
+    try {
+      claimed = deps.claimedHostKey();
+    } catch {
+      /* no claim */
+    }
+    const line = formatTickLine({
+      host: WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(claimed) ? claimed : "unverified",
+      build: deps.build,
+      open: 0,
+      done: 0,
+      failed: 0,
+      skipped_live: 0,
+      not_gone: 0,
+      finalized: 0,
+      root: "skipped",
+      paused: 0,
+      oldest_open_age_s: 0,
+      reasons: ["identity_unverified"],
+    });
+    writeLine(deps, line);
+    return { ran: false, line };
   };
   try {
     const ident = deps.identity();
@@ -414,8 +503,8 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
   }
 
   const counts = { open: 0, done: 0, failed: 0, skipped_live: 0, not_gone: 0, finalized: 0 };
-  let rootWord = "ok";
-  let paused = 0;
+  let rootWord: TickLineFields["root"] = "ok";
+  let paused: 0 | 1 = 0;
   let oldest = 0;
   const reasons = new Set<string>();
   const causes = new Map<TickFailedReason, string>();
@@ -435,26 +524,27 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
     for (const [reason, cause] of causes) {
       emitAtMostEvery(deps, st, "tick-failed:" + reason, ESCALATION_REPEAT_MS, "tick-failed", "a reconciler tick step failed; it is retried next tick", { host, reason }, { cause });
     }
-    const line =
-      `workspace_tree_erasure_reconciler host=${host} build=${deps.build} open=${counts.open} done=${counts.done} ` +
-      `failed=${counts.failed} skipped_live=${counts.skipped_live} not_gone=${counts.not_gone} finalized=${counts.finalized} ` +
-      `root=${rootWord} paused=${paused} oldest_open_age_s=${oldest}` +
-      (reasons.size ? ` reasons=${[...reasons].sort().join(",")}` : "");
-    try {
-      deps.emitLine(line);
-    } catch {
-      /* stdout gone: nothing to do */
-    }
+    const line = formatTickLine({ host, build: deps.build, ...counts, root: rootWord, paused, oldest_open_age_s: oldest, reasons });
+    writeLine(deps, line);
     return { ran: true, line };
   };
 
+  // 1. Pause (R2-4). Only a value Flagsmith ANSWERED counts, and it is held across blips: the env-mirror value an
+  //    unanswered read carries is baked at deploy and can be OFF while the emergency stop is ON. Nothing known and
+  //    no answer -> paused: deferring a reap is safe, the 20d escalation catches a stuck one.
+  let read: PauseRead | null = null;
   try {
-    if (await deps.paused()) {
-      paused = 1;
-      return finish();
-    }
+    read = await deps.paused();
   } catch {
-    // a flag read failure is treated as not paused (the flag defaults false)
+    read = null;
+  }
+  if (read?.answered) st.pausedLastKnown = read.value === true;
+  const pausedNow = read?.answered ? read.value === true : st.pausedLastKnown;
+  if (pausedNow !== false) {
+    paused = 1;
+    rootWord = "skipped";
+    if (pausedNow === undefined) reasons.add("flag_unavailable");
+    return finish();
   }
 
   let service: Rpc;
@@ -484,7 +574,15 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
         reason: proof.reason,
       });
     } else {
-      const open = await listWorkspaceTreeErasureOpen(service, host, RECONCILER_BATCH, st.cursor);
+      let open: OpenRequest[];
+      try {
+        open = await listWorkspaceTreeErasureOpen(service, host, RECONCILER_BATCH, st.cursor);
+      } catch (err) {
+        // A failing cursor call must not stick: the next tick starts from the first page (which also binds the
+        // 195 two-arg signature if code runs ahead of migration 196).
+        st.cursor = undefined;
+        throw err;
+      }
       st.cursor = open.length < RECONCILER_BATCH ? undefined : open[open.length - 1];
       counts.open = open.length;
       for (const req of open) {
@@ -514,12 +612,14 @@ export async function reconcileTick(deps: ReconcilerDeps, st: EmitState): Promis
   // 4. Finalize.
   try {
     if (!roster.valid) {
+      reasons.add("roster_invalid");
       emitAtMostEvery(deps, st, "roster-empty", ESCALATION_REPEAT_MS, "roster-empty", "host roster is empty or invalid; nothing finalized (done rows still written)", { host });
     } else {
       const fin = await finalizeWorkspaceTreeErasure(service, roster.keys);
       counts.finalized = fin.finalized;
       if (fin.mismatchHostKeys.length > 0) {
-        emitAtMostEvery(deps, st, "roster-mismatch", ESCALATION_REPEAT_MS, "roster-mismatch", "a done row names a host outside the roster", {
+        reasons.add("roster_mismatch");
+        emitAtMostEvery(deps, st, "roster-mismatch", ESCALATION_REPEAT_MS, "roster-mismatch", "a host outside the roster wrote a done row (finalize refuses while it was seen < 24 h ago)", {
           host,
           mismatch_hosts: fin.mismatchHostKeys.join(","),
         });

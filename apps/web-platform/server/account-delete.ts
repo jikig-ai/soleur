@@ -89,7 +89,9 @@ export interface DeleteAccountResult {
  *                         workspace and record the cross-host erasure request (RETAINED when other members
  *                         remain) BEFORE anything is deleted; either failing refuses the deletion.
  *   2. abort            — abort any active agent session.
- *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only).
+ *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only). The
+ *                         membership is re-read right before (R2-1): a member who joined meanwhile turns the
+ *                         request RETAINED and skips every reap; a failed re-read refuses the deletion.
  *   4. storage-purge    — purge chat-attachments/<userId>/ AND
  *                         dsar-exports/<userId>/ Storage blobs.
  *   5. anonymise-dsar-audit — anonymise_dsar_export_audit_pii RPC.
@@ -192,6 +194,88 @@ export interface DeleteAccountResult {
  *
  * GDPR Article 17 — Right to Erasure
  */
+type MembershipRead = { ok: true; membersRemain: boolean } | { ok: false; cause: string; pgCode?: string };
+
+/**
+ * #13364 / PR #13387: does anyone other than `userId` belong to the deleted user's workspace (workspace_id ===
+ * userId, mig 053 N2)? Never throws; a failed or malformed read is `ok: false` with closed, id-free words only.
+ */
+async function readOtherMembers(service: SupabaseClient, userId: string): Promise<MembershipRead> {
+  try {
+    const { data: memberRows, error: membersErr } = await service
+      .from("workspace_members")
+      .select("user_id")
+      .eq("workspace_id", userId);
+    if (membersErr || !Array.isArray(memberRows)) {
+      return {
+        ok: false,
+        cause: membersErr ? "rpc_error" : "malformed",
+        ...(typeof membersErr?.code === "string" ? { pgCode: membersErr.code } : {}),
+      };
+    }
+    return { ok: true, membersRemain: memberRows.some((r) => (r as { user_id?: unknown }).user_id !== userId) };
+  } catch {
+    return { ok: false, cause: "threw" };
+  }
+}
+
+/** The membership-read refusal: one Sentry event (hash prefix + closed words), and the refusal result. */
+function refuseOnMembershipRead(
+  userId: string,
+  read: { cause: string; pgCode?: string },
+  phase: "pre-delete" | "pre-reap",
+): DeleteAccountResult {
+  reportSilentFallback(null, {
+    feature: ART17_ERASURE_FEATURE,
+    op: ART17_WORKSPACE_TREE_ERASURE_OP,
+    tags: { kind: "membership-read-failed" },
+    // 8-hex hash prefix and closed words only, never the id nor the raw error (it can echo the id).
+    extra: {
+      workspaceIdHashPrefix: idHashPrefix(userId),
+      phase,
+      cause: read.cause,
+      ...(read.pgCode ? { pgCode: read.pgCode } : {}),
+    },
+    message:
+      phase === "pre-delete"
+        ? "workspace membership could not be read before Art. 17 deletion; the deletion was refused before anything was deleted"
+        : "workspace membership could not be re-read before the Art. 17 local reap; the deletion was refused before anything was reaped",
+  });
+  return { success: false, error: "Account deletion failed at workspace-membership-read. Please try again." };
+}
+
+/** The request-write refusal (CTO B-10): one Sentry event, and the refusal result. */
+function refuseOnRequestWrite(userId: string, treeRequest: { attempts: number; cause: string }): DeleteAccountResult {
+  reportSilentFallback(null, {
+    feature: ART17_ERASURE_FEATURE,
+    op: ART17_WORKSPACE_TREE_ERASURE_OP,
+    tags: { kind: "ledger-write-failed" },
+    // 8-hex hash prefix only, never the id (CLO L1; Art. 30 PA-39 (c)); `cause` is a closed word.
+    extra: { workspaceIdHashPrefix: idHashPrefix(userId), attempts: treeRequest.attempts, cause: treeRequest.cause },
+    message:
+      "workspace tree erasure request could not be recorded after every attempt; the deletion was refused before anything was deleted",
+  });
+  return { success: false, error: "Account deletion failed at workspace-erasure-record. Please try again." };
+}
+
+/**
+ * An EXPECTED outcome (other members remain, so the tree, git-data store, transcripts and logo are kept; CLO
+ * co-member ruling): one plain non-JSON stdout line, never Sentry. Every event under
+ * ART17_WORKSPACE_TREE_ERASURE_OP emails the op-only art17_workspace_tree_erasure_incomplete rule, so this is not
+ * one. NOT a pino INFO line: vector.toml ships non-JSON stdout lines but drops pino JSON below level 40, so an INFO
+ * line would never reach Better Stack (the reconciler's tick line uses the same channel). 8-hex hash prefix and
+ * closed words only: no id, no co-member id, no count.
+ */
+function logRetained(userId: string, phase: "pre-delete" | "pre-reap"): void {
+  try {
+    process.stdout.write(
+      `workspace_tree_erasure_retained kind=retained-members-remain workspace_hash_prefix=${idHashPrefix(userId)} phase=${phase}\n`,
+    );
+  } catch {
+    /* stdout gone: the retained request row is the record */
+  }
+}
+
 export async function deleteAccount(
   userId: string,
   confirmEmail: string,
@@ -214,36 +298,12 @@ export async function deleteAccount(
   //     workspace (workspace_id === userId, mig 053 N2)? Read BEFORE anything is deleted. A read failure
   //     REFUSES the deletion (the B-10 fail-closed pattern): guessing "solo" would reap the co-members'
   //     working data, guessing "members remain" would keep the subject's. The user's own row does not count.
-  let membersRemain: boolean;
-  try {
-    const { data: memberRows, error: membersErr } = await service
-      .from("workspace_members")
-      .select("user_id")
-      .eq("workspace_id", userId);
-    if (membersErr || !Array.isArray(memberRows)) {
-      throw Object.assign(new Error("workspace_members read failed"), {
-        cause: membersErr ? "rpc_error" : "malformed",
-        pgCode: typeof membersErr?.code === "string" ? membersErr.code : undefined,
-      });
-    }
-    membersRemain = memberRows.some((r) => (r as { user_id?: unknown }).user_id !== userId);
-  } catch (err) {
-    const e = err as { cause?: unknown; pgCode?: unknown };
-    reportSilentFallback(null, {
-      feature: ART17_ERASURE_FEATURE,
-      op: ART17_WORKSPACE_TREE_ERASURE_OP,
-      tags: { kind: "membership-read-failed" },
-      // 8-hex hash prefix and closed words only, never the id nor the raw error (it can echo the id).
-      extra: {
-        workspaceIdHashPrefix: idHashPrefix(userId),
-        cause: typeof e?.cause === "string" ? e.cause : "threw",
-        ...(typeof e?.pgCode === "string" ? { pgCode: e.pgCode } : {}),
-      },
-      message:
-        "workspace membership could not be read before Art. 17 deletion; the deletion was refused before anything was deleted",
-    });
-    return { success: false, error: "Account deletion failed at workspace-membership-read. Please try again." };
-  }
+  //     Re-read once more right before the local reap (step 3, R2-1).
+  const firstRead = await readOtherMembers(service, userId);
+  if (!firstRead.ok) return refuseOnMembershipRead(userId, firstRead, "pre-delete");
+  let membersRemain = firstRead.membersRemain;
+  // The ONLY id-derived value the erasure-path warn lines below carry (CLO L1, Art. 30 PA-39 (c)).
+  const workspaceIdHashPrefix = idHashPrefix(userId);
 
   // 1.3 #13364 (CTO B-10): record ONE cross-host erasure request BEFORE anything is deleted. It is the
   //     only way this deletion reaches the other web hosts (each host's reconciler reaps the requests that
@@ -258,28 +318,8 @@ export async function deleteAccount(
     userId,
     membersRemain ? { retainedReason: "workspace_has_members" } : {},
   );
-  if (!treeRequest.recorded) {
-    reportSilentFallback(null, {
-      feature: ART17_ERASURE_FEATURE,
-      op: ART17_WORKSPACE_TREE_ERASURE_OP,
-      tags: { kind: "ledger-write-failed" },
-      // 8-hex hash prefix only, never the id (CLO L1; Art. 30 PA-39 (c)); `cause` is a closed word.
-      extra: { workspaceIdHashPrefix: idHashPrefix(userId), attempts: treeRequest.attempts, cause: treeRequest.cause },
-      message:
-        "workspace tree erasure request could not be recorded after every attempt; the deletion was refused before anything was deleted",
-    });
-    return { success: false, error: "Account deletion failed at workspace-erasure-record. Please try again." };
-  }
-  if (membersRemain) {
-    // An EXPECTED outcome, so a structured info line (Better Stack), never Sentry: every event under
-    // ART17_WORKSPACE_TREE_ERASURE_OP emails the op-only art17_workspace_tree_erasure_incomplete rule.
-    // 8-hex hash prefix only: no id, no co-member id, no count.
-    log.info(
-      { kind: "retained-members-remain", workspaceIdHashPrefix: idHashPrefix(userId) },
-      "workspace tree erasure retained: other members remain in the deleted user's workspace, so its tree, " +
-        "git-data store, transcripts and logo were kept (CLO co-member ruling); the request is recorded as retained",
-    );
-  }
+  if (!treeRequest.recorded) return refuseOnRequestWrite(userId, treeRequest);
+  if (membersRemain) logRetained(userId, "pre-delete");
 
   // 1.5 Abort in-flight DSAR export jobs FIRST per plan rev-2 AC25.
   // An in-flight worker reading against a soon-to-be-tombstoned user_id
@@ -321,16 +361,16 @@ export async function deleteAccount(
     try {
       abortAllSessionsForWorkspace(userId);
     } catch (err) {
-      log.warn({ userIdHash: hashUserId(userId), err }, "Failed to abort workspace sessions during deletion (non-fatal)");
+      log.warn({ workspaceIdHashPrefix, err }, "Failed to abort workspace sessions during deletion (non-fatal)");
     }
   }
 
   // 3. Delete the workspace's host-local tenant artifacts: SOLO workspaces only.
   //
-  // `userId` === `workspaces.id` per migration 053 §1.1.7 N2 invariant. The membership read of step 1.2
-  // decided whether the user is the ONLY member left: when other members remain, nothing below is reaped
-  // (the tree, the git-data store and the transcripts are the co-members' working data too; CLO co-member
-  // ruling, PR #13387) and the request was recorded RETAINED in step 1.3.
+  // `userId` === `workspaces.id` per migration 053 §1.1.7 N2 invariant. The membership reads of step 1.2 and
+  // step 3.0 (below, right before the reap) decide whether the user is the ONLY member left: when other members
+  // remain, nothing below is reaped (the tree, the git-data store and the transcripts are the co-members' working
+  // data too; CLO co-member ruling, PR #13387) and the request is recorded RETAINED.
   //
   // #5275 erasure cascade: in-flight checkpoint refs (`refs/checkpoints/*`) live
   // ON this clone, so removing the directory reaps them with no extra step. The
@@ -342,9 +382,24 @@ export async function deleteAccount(
   const userIdHash = hashUserId(userId);
   await drainBeforeReap(() => waitForUserSessionsToDeregister(userId), log, { userIdHash });
   if (!membersRemain) {
-    await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(userId), log, {
-      workspaceIdHashPrefix: idHashPrefix(userId),
-    });
+    await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(userId), log, { workspaceIdHashPrefix });
+  }
+
+  // 3.0 R2-1: re-read the membership immediately before the local reap and store removal. A member present now
+  //     joined after step 1.2 (an invitation accepted mid-deletion): their working data must not be reaped. The
+  //     request is re-recorded RETAINED (the upsert keeps the first requested_at) and every reap below is skipped;
+  //     peers are protected regardless, because owner_gone requires no workspace_members row (migration 196). A
+  //     read failure refuses the deletion, as at step 1.2; nothing has been reaped or erased yet. (The workspace's
+  //     sessions were already aborted in step 2: a joiner's session in that window restarts.)
+  if (!membersRemain) {
+    const reRead = await readOtherMembers(service, userId);
+    if (!reRead.ok) return refuseOnMembershipRead(userId, reRead, "pre-reap");
+    if (reRead.membersRemain) {
+      const retained = await recordWorkspaceTreeErasureRequestWithRetry(service, userId, { retainedReason: "workspace_has_members" });
+      if (!retained.recorded) return refuseOnRequestWrite(userId, retained);
+      membersRemain = true;
+      logRetained(userId, "pre-reap");
+    }
   }
 
   // Members remain -> the git-data store is the co-members' too: kept, so nothing is pending for this user.
@@ -498,7 +553,7 @@ export async function deleteAccount(
     try {
       await purgeWorkspaceLogoObjects(userId, service);
     } catch (err) {
-      log.warn({ userIdHash: hashUserId(userId), err }, "Failed to purge workspace logo during deletion (non-fatal)");
+      log.warn({ workspaceIdHashPrefix, err }, "Failed to purge workspace logo during deletion (non-fatal)");
     }
   }
 
