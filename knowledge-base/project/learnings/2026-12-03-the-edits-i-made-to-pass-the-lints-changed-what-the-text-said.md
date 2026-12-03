@@ -46,3 +46,7 @@ These are not in the 2026-12-02 learning.
 - `knowledge-base/project/learnings/2026-12-02-my-self-test-held-one-spelling-of-seven-and-the-narrower-exemption-reopened-the-hole.md`
 - `knowledge-base/project/learnings/2026-03-15-skill-description-budget-prevents-context-compaction-loss.md`
 - #9829 (split review and ship into on-demand references), #12852 (warn when a SKILL.md is left under 50 bytes of headroom), #6480 (make Infra Validation a required check)
+
+## Addendum — 2026-12-03 (#13441 review)
+
+> **Superseded 2026-12-03 (#13441):** the Solution bullet on a killed runner is narrower in the contract that implements it. The CI run is a receipt only for the suites it actually ran, on a run whose `headSha` is HEAD; any selected suite it skipped stays owed. Reds are compared per suite, never per leg, and a suite red on main too is pre-existing only with the same `FAIL` lines and a linked tracking issue. Follow `plugins/soleur/skills/ship/references/affected-gate-contract.md#rc-1-runner-signal-under-contention`, not the bullet's summary.

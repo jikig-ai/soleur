@@ -450,7 +450,7 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 - [ ] `git diff --quiet "$(git merge-base HEAD origin/main)" -- plugins/soleur/skills/ship/scripts/battery-owed.sh plugins/soleur/test/ship-battery-owed.test.sh` exits 0, and `bash plugins/soleur/test/ship-battery-owed.test.sh` passes.
 - [ ] `bash plugins/soleur/test/technical-ruling-gate.test.sh` passes with the mutation control green, and Guard 3 rows 1 and 2 each turn the new assertion RED.
 - [ ] `grep -c 'write a literal pipe as \\\\|)' plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh` prints `0`, meaning the old remedy is gone.
-- [ ] `sha256sum knowledge-base/project/learnings/2026-12-03-the-edits-i-made-to-pass-the-lints-changed-what-the-text-said.md` matches `f3284278cbe8c57b21fdf58a0e21d0eef244e8e9e494f1c4524bbf02301566aa`, and the staged spec copy no longer exists.
+- [ ] `sha256sum knowledge-base/project/learnings/2026-12-03-the-edits-i-made-to-pass-the-lints-changed-what-the-text-said.md` matches `f3284278cbe8c57b21fdf58a0e21d0eef244e8e9e494f1c4524bbf02301566aa` over its first 5402 bytes (the approved text, unchanged; review appended a dated addendum after it, #13441), and the staged spec copy no longer exists.
 - [ ] `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` passes.
 - [ ] `bash scripts/markdown-lint.sh` is clean on every touched `.md`.
 
@@ -498,3 +498,7 @@ No cross-domain implications were found. This is an internal tooling change to p
 - Keep every pipe out of `decision-challenges.md` rows (the gate counts cells). The reference file and the contract section are prose, so a pipe inside their fenced commands is fine.
 - The components reachability census is satisfied by the new test file's own mention of `route-budget-fit.md`. That is why Guard 1 pins the link inside the SKILL.md slice.
 - Host contention: other worktrees are running `test-all.sh`. Run touched suites individually.
+
+## Addendum — 2026-12-03 (#13441 review)
+
+> **Superseded 2026-12-03 (#13441):** review changed three things this plan fixed in place. (1) The contract section's text is now the reviewed version in `affected-gate-contract.md`: SHA binding, per-suite comparison against a main run at or after the merge base using full per-suite logs, a tracking issue for a pre-existing red, no local retry only while the contention banner holds, and commands for each step. The record phrase is generic only; the "receipt = Infra Validation run …" parenthetical (line 215's verbatim instance) was dropped. (2) The pins assert whole sentence fragments, exactly once, on comment-stripped text, not words (route-budget-fit 13 rows; F4n/F4n2 28 rows, floor 527). (3) The learning keeps its approved 5402 bytes (sha256 prefix `f3284278cbe8c57b`) and gains an appended addendum, because its Solution bullet stated the per-leg rule review rejected.
