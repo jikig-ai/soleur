@@ -208,7 +208,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         # No trailing \b after the colon: it would need a word character next and never match.
         abandoned_marker = r"(?i)\bABANDONED_APPROACH:"
         # Bounded gaps: an unbounded one is quadratic on many openers in one line.
-        reset_pattern = r"\bgit\b(?:\s+-C\s+\S+)*\s+reset\b[^\n;&|]{0,200}\s--hard\b"
+        reset_pattern = r"\bgit\b(?:\s+-C\s+\S+){0,8}\s+reset\b[^\n;&|]{0,200}\s--hard\b"
         # A record is Claude Code JSONL when its type is one of these or it carries a
         # sessionId key (newer harness-only record types all do).
         claude_types = {
@@ -219,7 +219,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         excluded_prefixes = ("<task-notification", "<cross-session-message", "<agent-message")
         harness_block = re.compile(
             r"(?is)<(system-reminder|bash-stdout|bash-stderr|local-command-stdout|"
-            r"local-command-stderr|task-notification|cross-session-message)\b[^>\n]{0,256}>"
+            r"local-command-stderr|task-notification|cross-session-message|agent-message)\b[^>\n]{0,256}>"
             r".*?(?:</\1\s*>|\Z)"
         )
         command_tools = ("Bash", "Monitor")
@@ -286,6 +286,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                     rec.get("isMeta") is True
                     or rec.get("isCompactSummary") is True
                     or rec.get("isVisibleInTranscriptOnly") is True
+                    or rec.get("isSidechain") is True  # a subagent transcript: its prompt is the parent's
                     or non_human_origin(rec)
                 ):
                     continue
@@ -352,7 +353,12 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         ]
         # Line-anchored patterns cannot match a JSONL physical line, so a Claude
         # transcript is matched over its decoded tool_result content.
-        tf_hits = sum(len(re.findall(p, t)) for t in tool_results for p in tf_patterns)
+        # One per failed tool call on Claude records; the whole-text fallback counts matches.
+        tf_hits = sum(
+            (1 if any(re.search(p, t) for p in tf_patterns) else 0) if transcript_format != "unrecognized"
+            else sum(len(re.findall(p, t)) for p in tf_patterns)
+            for t in tool_results
+        )
         if tf_hits >= tf_thresh:
             signals.append("tool_failure")
             details.append(f"tool_failures={tf_hits}>={tf_thresh}")

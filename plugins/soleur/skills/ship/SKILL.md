@@ -439,7 +439,7 @@ has no check-runs for its sha and returns OWED.
 `battery-owed:` verdict, even when the operator said to rely on CI; the token never waives the infra
 surface (#6480). On OWED for the infra surface alone, follow the "is NOT covered above" branch of "Do
 NOT unconditionally run" below: run the infra runner detached (rc-file pattern below), only after any
-running `test-all.sh` here has exited. Never mark the PR ready on an infra shard that was not run.
+running `test-all.sh` here has exited; if it is signal-killed, see [rc 1 under contention](./references/affected-gate-contract.md#rc-1-runner-signal-under-contention). Never mark the PR ready on an infra shard that was not run.
 
 The conditions, what makes each load-bearing, and the mutation rows that pin them
 live in the script and in
@@ -2598,7 +2598,7 @@ This complements the PreToolUse hook [`.claude/hooks/pre-merge-rebase.sh`](../..
 
 **If the poll loop exits due to a required-check failure (PR still OPEN), `[ship.phase7.required_set]` or `[ship.phase7.required_absent_startup_failure]` (recover first, see the next paragraph) or CLOSED state:**
 
-For either marker skip the numbered fix steps below: recover per ready-run-wait.md (its `startup_failure` bullet for the second), then re-invoke this poll (never re-arm for `absent`; each startup_failure step disarms, so re-arm through the arm check after it).
+For either marker skip the numbered fix steps below: recover per ready-run-wait.md (its `startup_failure` bullet for the second), then re-invoke this poll (never re-arm for `absent` unless a startup_failure step ran: each disarms, so re-arm through the arm check after it).
 
 First, check the PR state. If CLOSED (manual close), skip directly to escalation — auto-fix cannot proceed on a closed PR. A merge-queue rejection leaves the PR OPEN and dequeued: read the `merge_group` run per ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md. The autonomous fix path below applies only when the PR is still OPEN (the primary required-check-failure case).
 

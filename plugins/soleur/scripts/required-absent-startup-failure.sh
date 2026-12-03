@@ -82,7 +82,7 @@ rc=0; names="$(gh api --paginate "repos/{owner}/{repo}/commits/$sha/check-runs?p
 rc=0; ctxs="$(gh api --paginate "repos/{owner}/{repo}/commits/$sha/status?per_page=100" --jq '.statuses[].context | @json' 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" status - -
 rc=0; runs="$(gh api --paginate "repos/{owner}/{repo}/actions/runs?head_sha=$sha&per_page=100" \
-  --jq '.workflow_runs[] | [(.event // "-"), (.status // "-"), (.conclusion // "-"), (.id // 0 | tostring), (.path // "")] | @tsv' 2>/dev/null)" || rc=$?
+  --jq '.workflow_runs[] | [(.event // "-"), (.status // "-"), (.conclusion // "-"), (.id // 0 | tostring), (.path // "-")] | @tsv' 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" runs - -
 
 # (a) absent required contexts, in the fence's order; exact JSON-string comparison against every present name. Each arg carries an
@@ -92,8 +92,9 @@ rc=0; absent="$(printf '%s\n%s\n' "$names" "$ctxs" \
 (( rc == 0 )) || say error "$PR" "$sha" parse - -
 [[ -n "$absent" ]] || say none "$PR" "$sha" all-present - -
 
-# (b) pull_request / pull_request_target startup failures of each path's latest run, (c) anything still running. Every field is
-# non-empty (`-` / 0 defaults above), so the tab IFS never collapses a field; @tsv escapes a newline, so a path is one line.
+# (b) pull_request / pull_request_target startup failures of each path's latest run, (c) anything still running. A null field
+# reads `-` / 0 (jq's `//` replaces null only; the API sends no empty strings), so the tab IFS never collapses a field; @tsv
+# escapes a newline, so a path is one line.
 inflight=0; wf=""; p_path=(); p_id=(); p_co=()
 while IFS=$'\t' read -r ev st co id path; do
   [[ -z "$ev$st$co$id$path" ]] && continue

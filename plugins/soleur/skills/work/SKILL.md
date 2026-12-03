@@ -1039,7 +1039,7 @@ State plainly which axes your battery did NOT edit. Two mechanical companions: r
    Before entering Phase 3, run the affected gate — **once, and not the whole battery**:
 
    ```bash
-   # wraps affected-tests.sh; skips only on a brief's ci-is-the-gate token
+   # wraps affected-tests.sh; skips only on a ci-is-the-gate token
    bash "${CLAUDE_PLUGIN_ROOT}/scripts/gate-or-skip.sh"
    ```
 

@@ -14,8 +14,8 @@ issues: ["#13415", "#13445"]
 PR #13415 was armed for auto-merge at 08:58Z on 2026-12-03 and merged at 12:14Z. The required
 `cla-check` and `cla-evidence` contexts never reported on its head, because their workflows
 (`cla.yml`, `cla-evidence.yml`, both `pull_request_target`) had ended `startup_failure` on every PR
-since 2026-12-03T07:54:05Z (#13445). `dev-ledger-reconcile.yml` (also `pull_request_target`) had
-done the same since 2026-12-02T23:14:35Z.
+in a streak from 2026-12-03T07:54:05Z (#13445). `dev-ledger-reconcile.yml` (also `pull_request_target`) had
+done the same from 2026-12-02T23:14:35Z. All three also failed this way in earlier clusters (2026-11-09, 2026-11-16).
 
 The Phase 7 poll saw an armed PR with nothing pending and no queue entry. Its queue wait expired and
 pushed a sync in the middle of the outage. A sync re-fires the workflows but cannot fix a startup

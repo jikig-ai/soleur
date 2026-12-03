@@ -838,6 +838,46 @@ else
   fail "T17 two tool_result records starting Exit code: N fire tool_failure" "rc=$TR_RC out=$TR_OUT"
 fi
 
+# T19a: a subagent transcript (isSidechain) carries the parent's prompt as a user record: not operator text.
+triage_tr t19a <<'EOF'
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"Parent prompt: the operator said that's wrong, revert that."}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19a an isSidechain user record does not fire operator_correction"
+else
+  fail "T19a an isSidechain user record does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19b: an agent-message after a harness block (no origin) is stripped, not counted.
+triage_tr t19b <<'EOF'
+{"type":"user","message":{"role":"user","content":"<system-reminder>fixture</system-reminder><agent-message from=\"seat\">revert that</agent-message>"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19b an agent-message after a harness block does not fire operator_correction"
+else
+  fail "T19b an agent-message after a harness block does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19c: a long git -C chain on one command line stays fast (bounded -C prefix).
+T19C_TR="$TMP/t19c.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture19c","name":"Bash","input":{"command":"git -C " * 40000}}]}}))' > "$T19C_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T19C_TR" 2>"$TMP/t19c.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T19c 40k git -C repeats on one command line finish within 20s"
+else
+  fail "T19c 40k git -C repeats on one command line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19d: one failed tool call printing two [FAIL] lines is one tool failure, not two.
+triage_tr t19d <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19d","is_error":true,"content":"[FAIL] fixture row one\n[FAIL] fixture row two"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && ! has_fmt; then
+  pass "T19d one tool_result with two [FAIL] lines does not fire tool_failure"
+else
+  fail "T19d one tool_result with two [FAIL] lines does not fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
 # T18a: assistant text holding a correction phrase is not operator text.
 triage_tr t18a <<'EOF'
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"That's wrong of me; I will revert that and stop and re-check. You missed nothing."}]}}
@@ -935,5 +975,5 @@ else
 fi
 
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 68 ]]
+[[ "$passes" -eq 72 ]]
 [[ "$fails" -eq 0 ]]
