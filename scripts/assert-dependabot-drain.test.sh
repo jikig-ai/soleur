@@ -704,7 +704,7 @@ asserted=$((asserted + 1))
 if build_fixture '{"node_modules/minimatch": {"version": "11.999.999", "resolved": "file:vendor/minimatch.tgz", "integrity": "sha512-fixture"}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
     fail "a file: tarball watched package exited 0 — out-of-registry provenance is trusted"
-  elif ! grep -qF "registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
     fail "reddened, but not via the registry-provenance check"
   else
     pass "a file: tarball watched package fails closed"
@@ -720,13 +720,45 @@ asserted=$((asserted + 1))
 if build_fixture '{"node_modules/minimatch": {"version": "11.999.999", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.999.999.tgz"}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
     fail "an integrity-less registry entry exited 0 — URL text alone is treated as provenance"
-  elif ! grep -qF "registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
     fail "reddened, but not via the registry-provenance check"
   else
     pass "an integrity-less registry entry fails closed"
   fi
 else
   fail "could not rebuild the fixture with an integrity-less entry"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# A registry URL must be exact provenance for the VERSION claimed in metadata: a real
+# integrity hash binds the tarball npm installs, not the hand-edited version field.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/minimatch": {"version": "11.999.999", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real-3.0.4"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a registry URL/version mismatch exited 0 — integrity binds the wrong tarball"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a registry URL/version mismatch fails closed"
+  fi
+else
+  fail "could not rebuild the fixture with a URL/version mismatch"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Reverse aliases are validated under their TARGET identity too: otherwise a fabricated
+# parent edge can launder a watched tarball behind an unwatched name.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil": {"version": "1.0.0", "dependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real-3.0.4"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a reverse alias pointing at the watched tarball exited 0 — alias provenance is laundered"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a reverse alias pointing at the watched tarball fails closed"
+  fi
+else
+  fail "could not rebuild the fixture with a laundering reverse alias"
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
@@ -747,7 +779,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=70
+MIN_ASSERTIONS=72
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1

@@ -378,8 +378,8 @@ def npm_aliases(pkgs):
     """Map alias keys to the npm: edges that can install them.
 
     Values are (target, exact-version-or-None, declaring-entry-key). Peer edges
-    are deliberately absent: peerDependencies never install a copy, so treating
-    one as provenance would let a hand-edit launder a mismatched entry through a
+    are deliberately absent: peerDependencies are host-environment declarations rather than
+    dependable install provenance for this entry, so treating one as provenance would let a hand-edit launder a mismatched entry through a
     declaration that cannot produce it.
     """
     aliases = {}
@@ -641,6 +641,20 @@ def main():
                 if meta_name:
                     all_names.add(meta_name)
             hit = all_names & watched
+            version_for_provenance = meta.get("version")
+            if (hit or legitimate_alias) and version_for_provenance:
+                identity = meta_name if legitimate_alias else entry_name(key, meta)
+                leaf = identity.split("/")[-1]
+                expected = (f"https://registry.npmjs.org/{identity}/-/"
+                            f"{leaf}-{version_for_provenance}.tgz")
+                if meta.get("resolved") != expected or not meta.get("integrity"):
+                    failures.append(
+                        f"{manifest}: {key} (name {identity})@{version_for_provenance} lacks "
+                        f"exact registry.npmjs.org tarball plus integrity provenance for that "
+                        f"name and version. file:, git:, mirrors, and URL/metadata mismatches "
+                        f"carry only their own version claim; vendor through normal lockfile "
+                        f"resolution.")
+                    continue
             if not hit:
                 continue
             if len(all_names) > 1:
@@ -664,16 +678,6 @@ def main():
                     f"{manifest}: {key} (name {name}) carries no 'version' -- a "
                     f"file:/link:/workspace: spec installs code no floor or sweep can "
                     f"see; vendor through normal lockfile resolution.")
-                continue
-            resolved_url = meta.get("resolved")
-            if not (isinstance(resolved_url, str)
-                    and resolved_url.startswith("https://registry.npmjs.org/")
-                    and meta.get("integrity")):
-                failures.append(
-                    f"{manifest}: {key} (name {name})@{version} is watched code without "
-                    f"registry.npmjs.org tarball plus integrity provenance. file:, git:, "
-                    f"and other out-of-registry code carries only its own version claim; "
-                    f"vendor through normal lockfile resolution.")
                 continue
             major = ver(version)[0]
             if (manifest, name, major) not in covered:
