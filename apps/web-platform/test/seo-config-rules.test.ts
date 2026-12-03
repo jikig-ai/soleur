@@ -738,6 +738,18 @@ const stripHashCommentLines = (src: string) => src.split("\n").filter((l) => !/^
  * `--sdk-url` (the unit's `@@SDK_URL@@`), no `-u` short flag on the launch line, and every bootstrap SDK_URL
  * assignment is a loopback default (the web-host default and the diagnostic arm's closed port).
  */
+/** A bootstrap SDK_URL value (quoted, optionally a ${SDK_URL:-default}) that parses to plain http on 127.0.0.1 with no userinfo; unparseable is not loopback. */
+function isLoopbackSdkUrl(raw: string): boolean {
+  const s = raw.replace(/^(["'])(.*)\1$/, "$2").replace(/^\$\{SDK_URL:-(.*)\}$/, "$1");
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.username === "" && u.password === "";
+}
+
 function sdkUrlWiringViolations(input: { hostTf: string; cloudInit: string; bootstrap: string }): string[] {
   const v: string[] = [];
   const tf = stripHclComments(input.hostTf);
@@ -754,8 +766,11 @@ function sdkUrlWiringViolations(input: { hostTf: string; cloudInit: string; boot
   if (bs.some((l) => /inngest start|@@BACKEND_FLAGS@@|BACKEND_FLAGS=/.test(l) && /(?:^|[\s'"])-u(?:[\s=]|$)/.test(l))) v.push("inngest-bootstrap.sh: a -u (sdk-url short flag) on the launch path");
   for (const l of bs) {
     // \b, not ^: an export/local/declare form reaches @@SDK_URL@@ too (INNGEST_SDK_URL= has no \b before SDK_).
-    const a = /\bSDK_URL=(.*)$/.exec(l);
-    if (a && !/^["']?(?:\$\{SDK_URL:-)?http:\/\/127\.0\.0\.1[:/]/.test(a[1])) v.push(`inngest-bootstrap.sh: SDK_URL assignment ${a[1]} is not a loopback default`);
+    // Every assignment on the line (a `; SDK_URL=...` tail is a second one), each parsed, not prefix-matched: a URL that
+    // starts with the loopback address can still name another host through its userinfo.
+    for (const a of l.matchAll(/\bSDK_URL=("[^"]*"|'[^']*'|\S+)/g)) {
+      if (!isLoopbackSdkUrl(a[1])) v.push(`inngest-bootstrap.sh: SDK_URL assignment ${a[1]} is not a loopback default`);
+    }
   }
   return v;
 }
@@ -912,9 +927,15 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["a prefix of the measured URL, row on", onRow("https://app.soleur.ai/api"), NOT_MEASURED],
     ["row off with an exception while sdk_url is the measured URL", offRow(SDK_URL_MEASURED), /set it on with no exception/],
     ["row on but still carrying an exception", { ...onRow(SDK_URL_MEASURED), rowHasException: true }, /set it on with no exception/],
-    ["label names the private target while sdk_url is public", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.12:3000/api/inngest; leg 2)` }, LABEL],
+    ["label names a private target while sdk_url is public", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.12:3000/api/inngest; leg 2)` }, LABEL],
     ["label names a longer URL", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}-old; leg 2)` }, LABEL],
-    ["label names the public URL and the old private one", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly http://10.0.1.12:3000/api/inngest)` }, /second target/],
+    ["label names the public URL and a former private target", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly http://10.0.1.12:3000/api/inngest)` }, /second target/],
+    ...[
+      ["a bare private address", "10.0.1.12:3000/api/inngest"],
+      ["a scheme on a public host", "https://example.com/api/inngest"],
+      ["a bare loopback address", "127.0.0.1:3000/api/inngest"],
+      ["a bare localhost", "localhost:3000/api/inngest"],
+    ].map(([what, extra]) => [`label adds ${what} as a second target`, { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly ${extra})` }, /second target/] as const),
     ["label drift with the row off", { ...offRow("http://10.0.1.12:3000/api/inngest"), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)` }, LABEL],
     ["empty sdk_url with the row off", { ...offRow(""), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.12:3000/api/inngest)` }, LABEL],
   ])("SDK POLL ROW guard must-FAIL: %s", (_label, input, expected) => {
@@ -953,6 +974,8 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["the launch line gains -u", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest -u http://10.0.1.12:3000/api/inngest "$@"') }), /-u \(sdk-url short flag\)/],
     ["an export form sets a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"\nexport SDK_URL=http://10.0.1.12:3000/api/inngest') }), /not a loopback default/],
     ["a decoy loopback in the query string", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/?127.0.0.1}"') }), /not a loopback default/],
+    ["a loopback userinfo in front of a private host", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000@10.0.1.12:3000/api/inngest}"') }), /not a loopback default/],
+    ["a second assignment on the default's line", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"; SDK_URL=http://10.0.1.12:3000/api/inngest') }), /not a loopback default/],
     ["the bootstrap default leaves loopback", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/api/inngest}"') }), /not a loopback default/],
   ])("sdk_url wiring must-FAIL: %s", (_label, mutate, expected) => {
     const w = wiring();
