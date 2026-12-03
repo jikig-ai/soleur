@@ -148,7 +148,7 @@ EOF
   [[ "$expect_bs_calls" == "-" || "$actual_bs" -eq "$expect_bs_calls" ]] || calls_ok=0
   [[ "$expect_curl_calls" == "-" || "$actual_curl" -eq "$expect_curl_calls" ]] || calls_ok=0
 
-  if [[ "$rc" -eq "$expect_rc" && "$calls_ok" -eq 1 ]] && printf '%s\n' "$out" | grep -qF -- "$expect_substr"; then
+  if [[ "$rc" -eq "$expect_rc" && "$calls_ok" -eq 1 ]] && grep -qF -- "$expect_substr" <<<"$out"; then
     PASS=$((PASS + 1))
     echo "  PASS: $desc"
   else
@@ -185,7 +185,7 @@ TOTAL=$((TOTAL + 1))
 x_out=""
 x_rc=0
 x_out=$(SENTRY_ACTIONS_RO_TOKEN="sntrys_xtrace_test" BETTERSTACK_QUERY_PASSWORD="p" bash -x "$PROBE" 2>&1) || x_rc=$?
-if [[ "$x_rc" -eq 78 ]] && printf '%s\n' "$x_out" | grep -qF "refusing to run under xtrace"; then
+if [[ "$x_rc" -eq 78 ]] && grep -qF "refusing to run under xtrace" <<<"$x_out"; then
   PASS=$((PASS + 1))
   echo "  PASS: xtrace with bound credential refuses with exit 78"
 else

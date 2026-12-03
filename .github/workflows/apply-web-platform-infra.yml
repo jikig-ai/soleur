@@ -879,7 +879,7 @@ jobs:
             echo "::endgroup::"
           fi
 
-      # --- #6767: fail-closed PRE-APPLY ENTRYPOINT GATE ---------------------------
+      # --- #6767: fail-closed PRE-APPLY ENTRYPOINT GATE ---
       # A `kind = "zone"` / `kind = "root"` cloudflare_ruleset OWNS its phase
       # entrypoint as a WHOLE-LIST replacement. `terraform plan` reports "1 to
       # add" for a create-from-absent-state ruleset — and that line is correct —
@@ -1220,7 +1220,7 @@ jobs:
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
 
-      # --- #7539: the green-skip needs a CHANNEL, not a ::warning:: -------------------------
+      # --- #7539: the green-skip needs a CHANNEL, not a ::warning:: ---
       # When CI_SSH_ACCESS_TOKEN_ID is absent, `ssh_token_gate` sets ssh_apply_skip=true and the
       # bridge, the post-bridge apply AND the ARM gate below all skip. The run is GREEN, nothing
       # is delivered, no heartbeat arms, and the only artifact was a ::warning:: on a green run.
@@ -1259,7 +1259,7 @@ jobs:
             first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
-      # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ------------------------------
+      # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ---
       # The brand-critical step (#6400 shape prevention): a heartbeat that ships GREEN-but-inert is
       # the very failure this bundle exists to catch, so acceptance is a REAL measured beat, never a
       # passing unit test. The ADR-117 sequence, the per-monitor deadlines and the rollback all live
@@ -1326,7 +1326,7 @@ jobs:
           ARMED_UNCONFIRMED="$RUNNER_TEMP/armed-unconfirmed" \
             bash "$GITHUB_WORKSPACE/apps/web-platform/infra/arm-heartbeats.sh" --arm
 
-      # --- #7587: the rollback that survives a cancellation ------------------------------------
+      # --- #7587: the rollback that survives a cancellation ---
       # `arm_one` rolls a monitor back to `paused` on its own terminal branch. That line is
       # unreachable on an EXTERNALLY-IMPOSED cut — a step timeout, a job timeout, a cancel — and on
       # those paths a heartbeat is left unpaused with nothing feeding it, so it pages on absence at
@@ -1441,7 +1441,7 @@ jobs:
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # --- #7586: a non-green apply run reaches a channel ----------------------------------------
+  # --- #7586: a non-green apply run reaches a channel ---
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §notify-apply-failure (test-anchored lines kept below)
   # Asserted by `describe("apply-web-platform-infra has a failure channel")` in
   # `plugins/soleur/test/terraform-target-parity.test.ts`, which EVALUATES the predicate below

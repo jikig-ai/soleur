@@ -5,7 +5,7 @@
 // (via native Node ESM import(pathToFileURL)), and ONE Art. 17 generation/reap barrier.
 
 import { randomUUID } from "node:crypto";
-import fs from "node:fs";
+import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
