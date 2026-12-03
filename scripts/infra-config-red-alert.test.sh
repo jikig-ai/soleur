@@ -791,7 +791,7 @@ direct -- --bogus
 CASES=$((CASES + 1))
 if [[ $DRC -eq 64 ]] && stubs_empty; then ok "unknown flag: exit 64, no gh/curl call"
 else bad "unknown flag did not refuse cleanly (rc=$DRC)"; fi
-for args in "--apply" "--apply --dry-run" "--apply d reachable extra" "--help extra"; do
+for args in "--apply" "--apply --dry-run" "--apply d reachable extra" "--help extra" "--apply d bogus" "--apply d --dry-run"; do
   # shellcheck disable=SC2086  # word-split on purpose: each string is one argv
   direct -- $args
   CASES=$((CASES + 1))

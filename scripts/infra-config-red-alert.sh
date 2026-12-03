@@ -284,7 +284,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
   nothing and exits 64 (--help alone prints this and exits 0). The workflow sources this file;
   direct execution is for a person only."
-  if [[ "${1:-}" == --apply && $# -ge 2 && $# -le 3 && -n "${2}" && "${2}" != -* ]]; then
+  if [[ "${1:-}" == --apply && $# -ge 2 && $# -le 3 && -n "${2}" && "${2}" != -* \
+        && " reachable unreachable ungraded recovered repush_failed " == *" ${3:-reachable} "* ]]; then
     infra_config_red_alert "${2}" "${3:-reachable}"
   elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then
     printf '%s\n' "$USAGE"; exit 0

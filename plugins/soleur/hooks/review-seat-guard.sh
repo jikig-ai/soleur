@@ -37,11 +37,13 @@
 #   RS-CD       every command after the prefix is cd/pushd/popd (a seat's shell does not keep cd).
 #   RS-PARSE    the lexer could not read the command, it is over the size or time bound, or jq or
 #               perl is unusable inside a seat (a scoped exception to ADR-157, like ADR-256).
-# Wrappers (is_wrapper) are not parsed: every later word is judged as a command name, which can
-# over-deny (`timeout 10 grep gh f`, `timeout 5 grep -- gh f`), and a `{}` anywhere behind a wrapper
-# that xargs/find runs is denied. `.` and `source` are judged only in command position. The bounds
-# (envelope 256 KB, command 64 KB, 2,000 commands, 20,000 words, 6 s) are checked inside every loop
-# that grows with the input, so no input reaches the 10 s hook timeout. The wrapper list is a superset of
+# Wrappers (is_wrapper): the options that take a value are skipped (wopt_val) to find the command word,
+# which must not come from a variable or a glob; every later word is still judged as a command name,
+# which can over-deny (`timeout 10 grep gh f`), and a `{}` anywhere behind a wrapper that xargs/find runs
+# is denied. `.` and `source` are judged only in command position. The bounds (envelope 256 KB, command
+# 64 KB, 2,000 commands, 20,000 words, 6 s) are checked between commands and in the loops that grow with
+# the input: ordinary and accidental input decides in about 6 seconds, under the 10 s hook timeout;
+# crafted input on a heavily loaded host can still reach it (ADR-339). The wrapper list is a superset of
 # destructive-command-guard.sh's decide_walk arm; review-seat-guard-hook.test.sh fails when they drift.
 #
 # NON-GOAL: an adversarial seat. This is a seatbelt against the incident shapes, not a sandbox: a name
@@ -57,8 +59,9 @@ SCOPE_RE='^(soleur:engineering:review:|soleur:engineering:research:git-history-a
 PREFIX='unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS BASH_ENV ENV; export HOME=/dev/null/soleur-seat XDG_CONFIG_HOME=/dev/null/soleur-seat XDG_CACHE_HOME=/dev/null/soleur-seat XDG_RUNTIME_DIR=/dev/null/soleur-seat DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null/soleur-seat GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=;'
 WS=$' \t\n'
 MAX_ENVELOPE=262144; MAX_CMD_BYTES=65536; MAX_RECORDS=2000; MAX_WORDS=20000; MAX_NAME=4096; DEADLINE_S=6
-# Test seam: the CLI process environment (never the seat's command) may LOWER the deadline to 1-5 s.
-case "${SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S-}" in [1-5]) DEADLINE_S="$SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S" ;; esac
+# Test seam: the CLI process environment (never the seat's command) may LOWER the deadline to 0-5 s
+# (0 trips the clock at the first step, which is how the suite proves the clock arm is live).
+case "${SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S-}" in [0-5]) DEADLINE_S="$SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S" ;; esac
 # Test seam, same source: a step budget (1-9999 ticks), so a bound row decides the same way on a fast or a
 # loaded host. Production has no step budget; the deadline above is the bound.
 MAX_TICKS=0; TICKS=0
@@ -96,11 +99,13 @@ case "$INPUT" in
   *) exit 0 ;;
 esac
 # An oversized envelope is not handed to jq. It is scoped from the raw text with SCOPE_RE (as when jq is
-# missing): a review seat's is denied, and so is one with a \u escape (which could spell agent_type);
-# any other envelope is not decided.
+# missing): a review seat's is denied, and so is one with a \u escape that could spell a letter of
+# agent_type or of a scope name (an unescaped backslash, then \u0020-\u007f). Text such as \u2014 or
+# an ESC byte (\u001b) cannot, so any other envelope is not decided.
+KEY_ESC_RE='(^|[^\\])(\\\\)*\\u00[2-7][0-9A-Fa-f]'
 if (( ${#INPUT} > MAX_ENVELOPE )); then
   if { [[ "$INPUT" =~ \"agent_type\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && [[ "${BASH_REMATCH[1]}" =~ $SCOPE_RE ]]; } \
-     || [[ "$INPUT" == *'\u'* ]]; then
+     || [[ "$INPUT" =~ $KEY_ESC_RE ]]; then
     deny RS-PARSE:bound "the hook input is over ${MAX_ENVELOPE} bytes. ${BOUND_HOW}"
   fi
   exit 0
@@ -242,6 +247,7 @@ rule_shell() { # <index of the shell word>
           *c*) deny RS-SHELL:shell-c "a shell with -c runs a string, not a script file. Run the commands directly, or bash path/to/script.sh" ;;
           *s*) deny RS-SHELL:shell-stdin "a shell with -s reads its commands from stdin or a pipe. ${NOEXEC}" ;;
           *l*|*i*) deny RS-SHELL:shell-login "a login or interactive shell reads files you did not name. Run: bash path/to/script.sh" ;;
+          *o|*O) k=$((k + 2)); continue ;;   # -euo pipefail: the cluster's last letter takes the next word
         esac
         k=$((k + 1)); continue ;;
     esac
@@ -249,24 +255,59 @@ rule_shell() { # <index of the shell word>
   done
   (( k < ${#A[@]} )) || deny RS-SHELL:shell-stdin "a shell with no script operand reads its commands from stdin or a pipe. ${NOEXEC}"
   operand_ok "$k" "the shell"
-  # The sandbox's run-isolated verb runs the words after its -- as a command: judge them like one.
-  if [[ "${A[$k]##*/}" == soleur-sandbox.sh && "${A[$((k + 1))]-}" == run-isolated ]]; then
-    local d
-    for ((d = k + 2; d < ${#A[@]}; d++)); do [[ "${A[$d]}" == -- ]] && break; done
-    (( d + 1 < ${#A[@]} )) && exec_scan $((d + 1)) "${#A[@]}" "" run-isolated
-  fi
+  isolated_scan "$k"
+}
+isolated_scan() { # <index of a script word>: the sandbox's run-isolated verb and the pid-namespace launcher run
+  # the words after their -- as a command, however the script is reached (a shell, source, direct exec).
+  local k=$1 d
+  case "${A[$k]##*/}" in
+    soleur-sandbox.sh) [[ "${A[$((k + 1))]-}" == run-isolated ]] || return 0 ;;
+    run-in-pid-namespace.sh) : ;;
+    *) return 0 ;;
+  esac
+  for ((d = k + 1; d < ${#A[@]}; d++)); do [[ "${A[$d]}" == -- ]] && break; done
+  (( d + 1 < ${#A[@]} )) && exec_scan $((d + 1)) "${#A[@]}" "" run-isolated
+  return 0
 }
 rule_source() { # <index of source/.>
   (( $1 + 1 < ${#A[@]} )) || deny RS-SHELL:shell-stdin "source with no file. ${NOEXEC}"
   operand_ok $(( $1 + 1 )) "source"
+  isolated_scan $(( $1 + 1 ))
 }
 rule_interp() { # <index of the interpreter>: its first non-option word must not be an expansion
   local k
   for ((k = $1 + 1; k < ${#A[@]}; k++)); do
     [[ "${A[$k]}" == -* ]] && continue
-    [[ "${AF[$k]}" == *x* ]] && deny RS-SHELL:interp-variable "an interpreter runs a script named by a variable, a substitution or a file read. ${NOEXEC}"
+    [[ "${AF[$k]}" == *x* ]] && deny RS-SHELL:interp-variable "an interpreter runs a script or code string built from a variable, a substitution or a file read. ${NOEXEC} For a value in -c/-e code, pass it as an argument instead: python3 -c '…sys.argv[1]…' \"\$F\"."
     return 0
   done
+}
+wopt_val() { # <wrapper> <option word>: true when the option takes the NEXT word as its value
+  case "$1 $2" in
+    "timeout -s"|"timeout -k"|"timeout --signal"|"timeout --kill-after"|"nice -n"|"nice --adjustment"|\
+    "ionice -c"|"ionice -n"|"ionice -p"|"ionice --class"|"ionice --classdata"|"ionice --pid"|\
+    "stdbuf -i"|"stdbuf -o"|"stdbuf -e"|"stdbuf --input"|"stdbuf --output"|"stdbuf --error"|\
+    "flock -w"|"flock -E"|"flock --wait"|"flock --timeout"|"flock --conflict-exit-code"|\
+    "time -f"|"time -o"|"time --format"|"time --output"|"exec -a"|\
+    "env -u"|"env -C"|"env -a"|"env -P"|"env --unset"|"env --chdir"|"env --argv0") return 0 ;;
+  esac
+  return 1
+}
+wrap_skip() { # <wrapper name> <first word> <end> -> WK: the wrapper's command word (== end when none)
+  local w=$1 k=$2 e=$3 lock=0
+  while (( k < e )); do
+    tick
+    case "${A[$k]}" in
+      -c|--command) [[ "$w" == flock ]] && deny RS-SHELL:shell-c "flock -c runs a string through a shell, not a script file. Run: flock <file> bash path/to/script.sh" ;;
+    esac
+    case "${A[$k]}" in
+      -?*) if wopt_val "$w" "${A[$k]}"; then k=$((k + 2)); else k=$((k + 1)); fi; continue ;;
+    esac
+    if is_assign "${A[$k]}" || is_duration "${A[$k]}"; then k=$((k + 1)); continue; fi
+    if [[ "$w" == flock && "$lock" == 0 ]]; then lock=1; k=$((k + 1)); continue; fi   # flock <file> <command>
+    break
+  done
+  WK=$k
 }
 real_cmd() { # <index> <end> -> RC: the command a chain of wrappers starting there runs (== end when none)
   local k=$1 e=$2
@@ -274,10 +315,7 @@ real_cmd() { # <index> <end> -> RC: the command a chain of wrappers starting the
     tick
     nm "${A[$k]}"
     is_wrapper "$NM" || break
-    k=$((k + 1))
-    while (( k < e )) && { [[ "${A[$k]}" == -* ]] || is_assign "${A[$k]}" || is_duration "${A[$k]}"; }; do
-      k=$((k + 1))
-    done
+    wrap_skip "$NM" $((k + 1)) "$e"; k=$WK
   done
   RC=$k
 }
@@ -289,46 +327,71 @@ exec_scan() { # <start> <end> <placeholder> <what>: judge the command xargs/find
   EXEC_DEPTH=$((EXEC_DEPTH - 1))
 }
 exec_scan_body() { # <start> <end> <placeholder> <what> (words start..end-1)
-  local s=$1 e=$2 ph=$3 what=$4 k ci
+  local s=$1 e=$2 ph=$3 what=$4 k ci XEND=$2 how="each input line becomes the command"
+  local wrap_how="Put the wrapper before ${what} instead (timeout 60 ${what} …), or name the script literally."
+  [[ "$what" == run-isolated ]] && { how="it has nothing to run"; wrap_how="Drop the inner wrapper (the timeout -k around run-isolated already bounds it), or name the script literally."; }
   real_cmd "$s" "$e"; ci=$RC
   if (( ci > s )); then
     # A wrapper chain: its operands are not parsed, so every word may be the command.
-    (( ci < e )) || deny "RS-SHELL:${what}-command" "${what} runs a wrapper with no command, so each input line becomes the command. ${NOEXEC}"
+    (( ci < e )) || deny "RS-SHELL:${what}-command" "${what} runs a wrapper with no command, so ${how}. ${NOEXEC}"
     rule_argv0 "$ci"
     for ((k = s; k < e; k++)); do
       tick
-      is_placeholder "${A[$k]}" "$ph" && deny "RS-SHELL:${what}-command" "${what} runs a wrapper with a {} placeholder, which can become the command. Put the wrapper before ${what} instead: timeout 60 ${what} … {}"
-      [[ "${AF[$k]}" == *x* ]] && deny "RS-SHELL:${what}-command" "${what} runs a wrapper with a word from a variable or substitution. ${NOEXEC}"
+      [[ "$what" != run-isolated ]] && is_placeholder "${A[$k]}" "$ph" && deny "RS-SHELL:${what}-command" "${what} runs a wrapper with a {} placeholder, which can become the command. Put the wrapper before ${what} instead: timeout 60 ${what} … {}"
+      [[ "${AF[$k]}" == *x* ]] && deny "RS-SHELL:${what}-command" "${what} runs a wrapper with a word from a variable or substitution, which this guard cannot read. ${wrap_how}"
       case "${A[$k]}" in .|source) (( k == ci )) || continue ;; esac
       nm "${A[$k]}"; [[ "$what" != run-isolated ]] && is_shell "$NM" && deny "RS-SHELL:${what}-command" "${what} runs a shell. ${NOEXEC}"
       judge "$k"; rule_reassign "$k"
     done
     return 0
   fi
-  is_placeholder "${A[$ci]}" "$ph" && deny "RS-SHELL:${what}-command" "${what} runs each input line as a command ({} placeholder). ${NOEXEC}"
+  [[ "$what" != run-isolated ]] && is_placeholder "${A[$ci]}" "$ph" && deny "RS-SHELL:${what}-command" "${what} runs each input line as a command ({} placeholder). ${NOEXEC}"
   [[ "${AF[$ci]}" == *x* ]] && deny "RS-SHELL:${what}-command" "${what} runs a command named by a variable. ${NOEXEC}"
   nm "${A[$ci]}"; [[ "$what" != run-isolated ]] && is_shell "$NM" && deny "RS-SHELL:${what}-command" "${what} runs a shell on its input. ${NOEXEC}"
   rule_argv0 "$ci"; judge "$ci"; rule_reassign "$ci"
 }
+# GNU xargs (getopt "+0a:E:e::i::I:l::L:n:prs:txP:d:"): these long options take the NEXT word when no
+# value is attached; --replace, --eof and --max-lines take only an attached value. Any unambiguous prefix
+# of a long option is accepted, so a long option is matched by prefix.
+XARGS_LONG_VAL=" arg-file delimiter max-args max-procs max-chars process-slot-var "
+XARGS_LONG_ALL=" arg-file delimiter max-args max-procs max-chars process-slot-var replace eof max-lines null no-run-if-empty open-tty interactive show-limits exit verbose version help "
 rule_xargs() { # <index of xargs>: no command word runs echo, which is harmless
-  local k=$(( $1 + 1 )) w ph=""
-  while (( k < ${#A[@]} )); do
+  local k=$(( $1 + 1 )) w ph="" n c full m e=${XEND:-${#A[@]}}
+  while (( k < e )); do
+    tick
     w="${A[$k]}"
     case "$w" in
-      --replace) ph="{}"; k=$((k + 1)); continue ;;          # GNU: the optional value must be attached
-      --replace=*) ph="${w#--replace=}"; k=$((k + 1)); continue ;;
-      -n|-L|-P|-s|-d|-E|-a|--max-args|--max-lines|--max-procs|--max-chars|--delimiter|--arg-file|--eof) k=$((k + 2)); continue ;;
       --) k=$((k + 1)); break ;;
-      --*) k=$((k + 1)); continue ;;
-      -*I*) ph="${w#*I}"; if [[ -z "$ph" ]]; then ph="${A[$((k + 1))]-}"; k=$((k + 2)); else k=$((k + 1)); fi; continue ;;
-      -*i*) ph="${w#*i}"; [[ -z "$ph" ]] && ph="{}"; k=$((k + 1)); continue ;;
-      -*) k=$((k + 1)); continue ;;
+      --?*)
+        n="${w#--}"; n="${n%%=*}"; full=""
+        for m in $XARGS_LONG_ALL; do
+          [[ "$m" == "$n" ]] && { full=$m; break; }
+          [[ "$m" == "$n"* ]] && { [[ -z "$full" ]] && full=$m || full="?"; }
+        done
+        if [[ "$full" == replace ]]; then
+          if [[ "$w" == *=* ]]; then ph="${w#*=}"; else ph="{}"; fi
+        elif [[ "$w" != *=* && "$XARGS_LONG_VAL" == *" $full "* ]]; then
+          k=$((k + 1))
+        fi
+        k=$((k + 1)); continue ;;
+      -?*)
+        c="${w#-}"
+        while [[ -n "$c" ]]; do
+          case "${c:0:1}" in
+            I) ph="${c:1}"; [[ -z "$ph" ]] && { ph="${A[$((k + 1))]-}"; k=$((k + 1)); }; break ;;
+            i) ph="${c:1}"; [[ -z "$ph" ]] && ph="{}"; break ;;
+            e|l) break ;;                                       # optional value, attached only
+            a|d|E|L|n|P|s) [[ -z "${c:1}" ]] && k=$((k + 1)); break ;;
+          esac
+          c="${c:1}"
+        done
+        k=$((k + 1)); continue ;;
     esac
     break
   done
   (( ${#ph} <= 255 )) || deny RS-SHELL:xargs-command "xargs has a placeholder over 255 bytes. ${NOEXEC}"
-  (( k < ${#A[@]} )) || return 0
-  exec_scan "$k" "${#A[@]}" "$ph" xargs
+  (( k < e )) || return 0
+  exec_scan "$k" "$e" "$ph" xargs
 }
 rule_find() { # <index of find> [end]: each -exec/-ok command, up to its ; or +
   local k e lim=${2:-${#A[@]}}
@@ -386,6 +449,7 @@ rule_git() { # <index of git>: the subcommand is the first word after git's glob
   while (( k < ${#A[@]} )); do
     w="${A[$k]}"
     case "$w" in
+      --exec-path=*) deny RS-SHELL:git-exec "git --exec-path=<dir> runs git commands from that directory. Run git without it." ;;
       -C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env|--super-prefix) k=$((k + 2)); continue ;;
       -*) k=$((k + 1)); continue ;;
     esac
@@ -393,7 +457,7 @@ rule_git() { # <index of git>: the subcommand is the first word after git's glob
   done
   sub="${A[$k]-}"
   case "$sub" in
-    push|fetch|pull|clone|ls-remote|submodule|lfs)  # @list:git-net-
+    push|fetch|pull|clone|ls-remote|submodule|lfs|send-pack|receive-pack|fetch-pack|http-push)  # @list:git-net-
       deny RS-NET:git-remote "git ${sub} reaches a remote. Review the local diff instead." ;;
     remote)
       for ((k = k + 1; k < ${#A[@]}; k++)); do
@@ -407,7 +471,7 @@ rule_git() { # <index of git>: the subcommand is the first word after git's glob
         esac
       done
       return 0 ;;
-    init|add|stage|commit|reset|checkout|switch|restore|clean|rebase|merge|cherry-pick|revert|am|apply|rm|mv|gc|prune|update-ref|update-index|symbolic-ref|notes|replace|filter-branch|filter-repo|commit-tree|read-tree|checkout-index|sparse-checkout|bisect|mergetool|maintenance|pack-refs|reflog)  # @list:git-write-
+    init|add|stage|commit|reset|checkout|switch|restore|clean|rebase|merge|cherry-pick|revert|am|apply|rm|mv|gc|prune|update-ref|update-index|symbolic-ref|notes|replace|filter-branch|filter-repo|commit-tree|read-tree|checkout-index|sparse-checkout|bisect|mergetool|maintenance|pack-refs|reflog|replay|merge-file|fast-import|refs|repack|commit-graph|pack-objects|rerere|backfill|prune-packed|index-pack|unpack-objects|multi-pack-index)  # @list:git-write-
       [[ "$sub" == reflog && ( -z "${A[$((k + 1))]-}" || "${A[$((k + 1))]}" == show || "${A[$((k + 1))]}" == -* ) ]] && return 0
       deny RS-WRITE:git-local "git ${sub} writes the repository or the working tree. ${GIT_WRITE_HINT}" ;;
     stash) case "${A[$((k + 1))]-}" in list|show) : ;; *) deny RS-WRITE:git-local "git stash writes the repository. ${GIT_WRITE_HINT}" ;; esac ;;
@@ -415,6 +479,15 @@ rule_git() { # <index of git>: the subcommand is the first word after git's glob
     branch|tag)  # @list:git-ref-
       git_list_form $((k + 1)) || deny RS-WRITE:git-local "git ${sub} with these arguments creates, moves, deletes or edits a ref. List with git ${sub} --list. ${GIT_WRITE_HINT}" ;;
     config) rule_git_config $((k + 1)) ;;
+    hook|difftool)  # @list:git-exec-
+      deny RS-SHELL:git-exec "git ${sub} runs a program named in the repository's configuration. Read with git diff instead." ;;
+    grep)
+      for ((k = k + 1; k < ${#A[@]}; k++)); do
+        case "${A[$k]}" in
+          --) break ;;
+          -O*|--op*) deny RS-SHELL:git-exec "git grep ${A[$k]} opens the matches in a program. Run git grep without it." ;;
+        esac
+      done ;;
   esac
   return 0
 }
@@ -423,7 +496,7 @@ judge() { # <index>: the rules keyed on a command name
   if is_shell "$NM"; then rule_shell "$1"; return 0; fi
   case "$NM" in
     gh|doppler|curl|wget|nc|ncat|ssh|scp|sftp|terraform|tofu)  # @list:client-
-      deny RS-NET:client "${NM} is a network or credential client. Read what the brief gave you (for the diff, run git diff origin/<base>...HEAD); if it is missing, say \"not provided\" in your report." ;;
+      deny RS-NET:client "${NM} is a network or credential client. Read what the brief gave you (for the diff, run the git diff command your brief names); if it is missing, say \"not provided\" in your report. Behind a wrapper (timeout, nice, xargs) every word is read as a command name, so a search for the word ${NM} is denied there: run the search without the wrapper." ;;
     git) rule_git "$1" ;;
     source|.) rule_source "$1" ;;
     python|python[0-9]*|node|perl|ruby|bun|deno|tsx) rule_interp "$1" ;;  # @list:interp-
@@ -431,12 +504,16 @@ judge() { # <index>: the rules keyed on a command name
     sudo|su|doas)  # @list:user-
       deny RS-SHELL:sudo "${NM} changes user. A review seat never needs it." ;;
     xargs) rule_xargs "$1" ;;
-    find) rule_find "$1" ;;
+    find) rule_find "$1" "${XEND-}" ;;
+    soleur-sandbox.sh|run-in-pid-namespace.sh) isolated_scan "$1" ;;
   esac
   return 0
 }
 REASSIGN_HOW="Run it under the prefix unchanged; if it fails without a login, report that."
-deny_reassign() { deny RS-REASSIGN "this call changes ${1}, which the guard relies on to keep logins out of a review seat. ${REASSIGN_HOW}"; }
+deny_reassign() {
+  [[ "$1" == CLAUDE_PLUGIN_ROOT ]] && deny RS-REASSIGN "a review seat may not set CLAUDE_PLUGIN_ROOT: the guard trusts a literal \"\${CLAUDE_PLUGIN_ROOT}/<path>.sh\". If it is empty in your shell, run the script by the literal absolute path your brief gives, or report \"could not run\"."
+  deny RS-REASSIGN "this call changes ${1}, which the guard relies on to keep logins out of a review seat. ${REASSIGN_HOW}"
+}
 deny_env_reset() { deny RS-REASSIGN:env-reset "${1} starts the command with an empty environment, which drops every prefix variable. ${REASSIGN_HOW}"; }
 deny_env_split() { deny RS-SHELL:env-split "env -S splits a string into a command, which this guard cannot read. Run the command directly."; }
 rule_env() { # <index of env>: its options and assignments, up to the command word (GNU accepts any unique long-option prefix)
@@ -503,14 +580,13 @@ rule_reassign() { # <index of the command word>
     [[ -n "$v" ]] && is_prefix_var "$v" && deny_reassign "$v"
   done
 }
-wrap_scan() { # <index of the wrapper>: judge every later word; the first operand-shaped word is the command name
-  local k w ci=-1
+wrap_scan() { # <index of the wrapper>: the chain's command word is a command name; every later word is judged
+  local k w ci
+  real_cmd "$1" "${#A[@]}"; ci=$RC
+  (( ci < ${#A[@]} )) && rule_argv0 "$ci"
   for ((k = $1 + 1; k < ${#A[@]}; k++)); do
     tick
     w="${A[$k]}"
-    if (( ci < 0 )) && [[ "$w" != -* ]] && ! is_assign "$w" && ! is_duration "$w"; then
-      ci=$k; rule_argv0 "$k"
-    fi
     case "$w" in .|source) (( k == ci )) || continue ;; esac
     judge "$k"
     rule_reassign "$k"

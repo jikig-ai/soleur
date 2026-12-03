@@ -1463,28 +1463,28 @@ const RATCHET_FORMS: readonly { form: RatchetSite["form"]; re: RegExp }[] = [
 ];
 
 /**
- * A repo-relative operand is ANCHORED when, earlier in the same segment, the command
- * first changed into the git top level and stopped on failure:
- * `cd "$(git rev-parse --show-toplevel)" && …` or `… || exit N; …`. That pins the CWD
- * exactly as `"$ROOT/…"` does (ROOT is the same top level), and it is the only anchored
- * spelling a report-only review seat may use: the seat guard (ADR-339) denies a script
- * operand built from a variable or a substitution, which is the 2026-12-02 incident shape.
- * The text between the `cd` and the operand must not undo the pin: no later
- * `cd`/`pushd`/`popd`, no subshell close, and after the `&&` form no `;`, `||` or lone `&`,
- * any of which runs the operand when the `cd` failed or from another directory.
+ * One narrow exemption. A repo-root `scripts/<name>` operand (not `./scripts`, not `plugins/soleur/…`,
+ * `skills/`, `lib/` or `hooks/`) is not a NEW site when its segment OPENS by changing into the git top
+ * level and stopping on failure: `cd "$(git rev-parse --show-toplevel)" && …` or `… || exit N; …`.
+ * That is the same code root as the `"$ROOT/scripts/…"` form this ratchet already passes (both are
+ * ADR-179 code roots, #6222); it exists because the review-seat guard (ADR-339) denies a script operand
+ * built from a variable or a substitution, so a report-only seat cannot use `"$ROOT/…"`. It is not a
+ * plugin anchor: in a consumer repository the git top level is that repository, so a plugin path must
+ * still use `${CLAUDE_PLUGIN_ROOT}`. The text between the `cd` and the operand must not undo the pin:
+ * no later `cd`/`pushd`/`popd`, `env -C`/`--chdir`, `find -execdir`/`-okdir`, subshell close, and after
+ * the `&&` form no `;`, `||` or lone `&`.
  */
-const ROOT_CD_RE = /\bcd "\$\(git rev-parse --show-toplevel\)"\s*(&&|\|\|\s*exit\b[^;&|]*;)/g;
-const ROOT_CD_MOVED_RE = /\b(?:cd|pushd|popd)\b|\)/;
+const ROOT_CD_RE = /^\s*cd "\$\(git rev-parse --show-toplevel\)"\s*(&&|\|\|\s*exit\b[^;&|]*;)/;
+const ROOT_CD_MOVED_RE = /\b(?:cd|pushd|popd)\b|\)|\benv\b[^;&|]*\s(?:-[A-Za-z]*C|--ch)|-execdir\b|-okdir\b/;
 const ROOT_CD_AND_BROKEN_RE = /;|\|\||(?:^|[^&])&(?!&)/;
-function rootAnchored(seg: string, at: number): boolean {
-  let last: RegExpMatchArray | undefined;
-  for (const m of seg.matchAll(ROOT_CD_RE)) {
-    if ((m.index ?? 0) + m[0].length <= at) last = m;
-  }
-  if (!last) return false;
-  const gap = seg.slice((last.index ?? 0) + last[0].length, at);
+const ROOT_SCRIPTS_OPERAND_RE = /\s['"]?scripts\/[A-Za-z0-9._/-]+$/;
+function rootAnchored(seg: string, at: number, text: string): boolean {
+  if (!ROOT_SCRIPTS_OPERAND_RE.test(text)) return false;
+  const m = seg.match(ROOT_CD_RE);
+  if (!m || m[0].length > at) return false;
+  const gap = seg.slice(m[0].length, at);
   if (ROOT_CD_MOVED_RE.test(gap)) return false;
-  return last[1] !== "&&" || !ROOT_CD_AND_BROKEN_RE.test(gap);
+  return m[1] !== "&&" || !ROOT_CD_AND_BROKEN_RE.test(gap);
 }
 
 /** Code context only — fence bodies and inline spans, mirroring `gateRefsIn`. */
@@ -1498,7 +1498,7 @@ function ratchetSitesIn(rel: string, src: string): RatchetSite[] {
     for (const seg of segments) {
       for (const { form, re } of RATCHET_FORMS) {
         for (const m of seg.matchAll(re)) {
-          if (rootAnchored(seg, m.index ?? 0)) continue;
+          if (rootAnchored(seg, m.index ?? 0, m[0])) continue;
           out.push({ file: rel, text: m[0].replace(/\s+/g, " ").trim(), form });
         }
       }
@@ -1683,8 +1683,9 @@ describe("plugin-root anchoring — skills ratchet (#8570, forms b-e; #6222)", (
   });
 
   it("R5b: a root-cd anchor exempts only what it actually pins (both directions)", () => {
-    // Synthetic segments through the real extractor. The first three are anchored
-    // and must yield no site; each later one breaks the pin one way and must yield one.
+    // Synthetic segments through the real extractor. The anchored ones must yield no site;
+    // each broken one leaves the exemption one way (wrong operand root, text before the
+    // cd, a later directory change, a separator that runs on cd failure) and must yield one.
     const anchored = [
       '`cd "$(git rev-parse --show-toplevel)" && SBX=$(bash scripts/x.sh new s)`',
       '`cd "$(git rev-parse --show-toplevel)" && bash scripts/x.sh a && bash scripts/x.sh b`',
@@ -1692,6 +1693,13 @@ describe("plugin-root anchoring — skills ratchet (#8570, forms b-e; #6222)", (
     ];
     const broken = [
       "`bash scripts/x.sh`",
+      '`cd "$(git rev-parse --show-toplevel)" && bash plugins/soleur/scripts/x.sh`',
+      '`cd "$(git rev-parse --show-toplevel)" && bash skills/x/scripts/y.sh`',
+      '`[ -n "$X" ] || cd "$(git rev-parse --show-toplevel)" && bash scripts/x.sh`',
+      '`cd "$(git rev-parse --show-toplevel)" && env -C /usr bash scripts/x.sh`',
+      '`cd "$(git rev-parse --show-toplevel)" && find . -execdir bash scripts/x.sh {} ;`',
+      '`cd "$(git rev-parse --show-toplevel)" && a & bash scripts/x.sh`',
+      '`cd "$(git rev-parse --show-toplevel)" || exit 1; cd sub; bash scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)"; bash scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)" && a; bash scripts/x.sh`',
       '`cd "$(git rev-parse --show-toplevel)" && a || bash scripts/x.sh`',

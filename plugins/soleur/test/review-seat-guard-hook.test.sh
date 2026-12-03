@@ -10,8 +10,8 @@
 # (fixtures/review-seat-envelope.json, CLI 2.1.334) with only agent_type and the command replaced.
 # The incident row is the verbatim transcript command. Rows cover: out of scope (no agent_type,
 # another research agent, a non-Bash tool, the kill switch), every rule, everyday seat syntax that
-# must PASS (`[`, `find .`, the sandbox allocator), one deny row per member of every name list
-# (written here, independent of the hook's lists), jq and perl missing, and the prefix's runtime
+# must PASS (`[`, `find .`, the sandbox allocator), one deny row per member of every `# @list:` name list
+# (unmarked lists such as shell long options get hand rows) (written here, independent of the hook's lists), jq and perl missing, and the prefix's runtime
 # effect (AC6, AC6b): each runtime row has a positive control that differs only in the mechanism,
 # built on synthesized fixtures where the host may lack a login. A completeness check requires a
 # deny row for every member of every "# @list:<prefix>" case arm the hook carries (and requires every
@@ -145,7 +145,7 @@ row sbx-pass            deny:RS-WRITE:git-local        seat     '@P SBX=$(mktemp
 row sbx-bare-git-c      deny:RS-WRITE:git-local        seat     '@P git -C "$SBX" init'
 row git-nopager-fetch   deny:RS-NET:git-remote         seat     '@P git --no-pager fetch'
 row git-c-push          deny:RS-NET:git-remote         seat     '@P git -C "$SBX" push origin main'
-row git-remote-update   deny:RS-NET:git-remote         seat     '@P git remote -v update'
+row git-remote-v-upd   deny:RS-NET:git-remote         seat     '@P git remote -v update'
 row git-remote-v        allow                          seat     '@P git remote -v'
 row parse               deny:RS-PARSE                  seat     '@P echo "unbalanced'
 row cd-lone             deny:RS-CD                     seat     '@P cd "$SBX"'
@@ -280,6 +280,40 @@ row find-arm-exec       deny:RS-NET:client             seat     '@P find . -exec
 row find-arm-execdir    deny:RS-NET:client             seat     '@P find . -execdir gh api \;'
 row find-arm-ok         deny:RS-NET:client             seat     '@P find . -ok gh api \;'
 row find-arm-okdir      deny:RS-NET:client             seat     '@P find . -okdir gh api \;'
+# Full panel 2: wrapper options that take a value (the command word after them is judged), xargs option
+# clusters and long-option prefixes, run-isolated in every spelling, git verbs that write or run programs,
+# shell long options, and the production clock.
+row wopt-timeout-s      deny:RS-SHELL:argv0-variable   seat     '@P timeout -s KILL 5 "$L"'
+row wopt-stdbuf-o       deny:RS-SHELL:argv0-variable   seat     '@P stdbuf -o L "$L"'
+row wopt-flock-file     deny:RS-SHELL:argv0-variable   seat     '@P flock /tmp/l "$L"'
+row wopt-env-C          deny:RS-SHELL:argv0-variable   seat     '@P env -C /tmp "$L"'
+row wopt-env-u          deny:RS-SHELL:argv0-variable   seat     '@P env -u FOO "$L"'
+row wopt-chain          deny:RS-SHELL:argv0-variable   seat     '@P timeout 5 nice "$L"'
+row wopt-stdbuf-glob    deny:RS-SHELL:argv0-glob       seat     '@P stdbuf -o L ./*.sh'
+row wopt-flock-c        deny:RS-SHELL:shell-c          seat     "@P flock /tmp/l -c 'ls'"
+row wopt-nice-make      allow                          seat     '@P nice -n 5 make test'
+row wopt-timeout-k      allow                          seat     '@P timeout -k 5 120 bash scripts/x.test.sh'
+row xargs-rd-brace      deny:RS-SHELL:xargs-command    seat     '@P xargs -rd "\n" -I{} {} < list'
+row xargs-ra-brace      deny:RS-SHELL:xargs-command    seat     '@P xargs -ra list -I{} {}'
+row xargs-rP-brace      deny:RS-SHELL:xargs-command    seat     '@P xargs -rP 4 -I{} {} < list'
+row xargs-maxa-env      deny:RS-SHELL:xargs-command    seat     '@P xargs --max-a 1 env < list'
+row xargs-eof-env       deny:RS-SHELL:xargs-command    seat     '@P xargs --eof env < list'
+row xargs-maxl-env      deny:RS-SHELL:xargs-command    seat     '@P xargs --max-lines env < list'
+row xargs-slot-env      deny:RS-SHELL:xargs-command    seat     '@P xargs --process-slot-var V env < list'
+row xargs-argf-dot      deny:RS-SHELL:xargs-command    seat     '@P xargs --arg-f list -I{} ./{}'
+row xargs-n1-grep       allow                          seat     '@P xargs -n 1 grep -c x < list'
+row riso-direct         deny:RS-NET:client             seat     '@P scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
+row riso-source         deny:RS-NET:client             seat     '@P source scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
+row riso-launcher       deny:RS-NET:client             seat     '@P bash plugins/soleur/scripts/run-in-pid-namespace.sh -- gh api user'
+row riso-brace-path     allow                          seat     '@P timeout -k 5 120 bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- bash t/{}.test.sh'
+row git-exec-path       deny:RS-SHELL:git-exec         seat     '@P git --exec-path=/tmp foo'
+row git-grep-O          deny:RS-SHELL:git-exec         seat     '@P git grep -Ofoo x'
+row git-grep-n          allow                          seat     '@P git grep -n foo'
+row shell-rcfile        deny:RS-SHELL:shell-login      seat     '@P bash --rcfile x.sh y.sh'
+row shell-init-file     deny:RS-SHELL:shell-login      seat     '@P bash --init-file x.sh y.sh'
+row shell-login-long    deny:RS-SHELL:shell-login      seat     '@P bash --login y.sh'
+row shell-euo           allow                          seat     '@P bash -euo pipefail x.sh'
+row deadline-zero       deny:RS-PARSE:bound            seat     '@P ls' "SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S=0"
 row git-ref-branch      deny:RS-WRITE:git-local        seat     '@P git branch new-x'
 row git-ref-tag         deny:RS-WRITE:git-local        seat     '@P git tag -d v1'
 row cd-cd               deny:RS-CD                     seat     '@P cd /tmp'
@@ -293,12 +327,15 @@ row git-config-w-edit   deny:RS-WRITE:git-local        seat     '@P git config e
 # deleting one member from the hook turns exactly that row red (TD-2)
 for m in gh doppler curl wget nc ncat ssh scp sftp terraform tofu; do row "client-$m" deny:RS-NET:client seat "@P $m x"; done
 for m in bash sh zsh dash ksh ash mksh yash fish rbash csh tcsh; do row "shell-$m" deny:RS-SHELL:variable-operand seat "@P $m \"\$L\""; done
-for m in env command nohup time timeout nice rtk stdbuf exec builtin setsid ionice flock busybox; do row "wrap-$m" deny:RS-SHELL:variable-operand seat "@P $m bash \"\$L\""; done
+# Runtime position (behind xargs), not command position: the lexer drops a leading `time` keyword, so a
+# row that starts with the wrapper could not fail when the member is deleted from the list.
+for m in env command nohup time timeout nice rtk stdbuf exec builtin setsid ionice flock busybox; do row "wrap-$m" deny:RS-SHELL:xargs-command seat "@P xargs -I{} $m {} < list"; done
 for m in python python3 node perl ruby bun deno tsx; do row "interp-$m" deny:RS-SHELL:interp-variable seat "@P $m \"\$f\""; done
-for m in push fetch pull clone ls-remote submodule lfs; do row "git-net-$m" deny:RS-NET:git-remote seat "@P git $m x"; done
+for m in push fetch pull clone ls-remote submodule lfs send-pack receive-pack fetch-pack http-push; do row "git-net-$m" deny:RS-NET:git-remote seat "@P git $m x"; done
+for m in hook difftool; do row "git-exec-$m" deny:RS-SHELL:git-exec seat "@P git $m x"; done
 for m in update show prune; do row "git-remote-$m" deny:RS-NET:git-remote seat "@P git remote $m"; done
 for m in add rename remove rm set-url set-head set-branches; do row "git-remote-w-$m" deny:RS-WRITE:git-local seat "@P git remote $m x y"; done
-for m in init add stage commit reset checkout switch restore clean rebase merge cherry-pick revert am apply rm mv gc prune update-ref update-index symbolic-ref notes replace filter-branch filter-repo commit-tree read-tree checkout-index sparse-checkout bisect mergetool maintenance pack-refs reflog; do
+for m in init add stage commit reset checkout switch restore clean rebase merge cherry-pick revert am apply rm mv gc prune update-ref update-index symbolic-ref notes replace filter-branch filter-repo commit-tree read-tree checkout-index sparse-checkout bisect mergetool maintenance pack-refs reflog replay merge-file fast-import refs repack commit-graph pack-objects rerere backfill prune-packed index-pack unpack-objects multi-pack-index; do
   row "git-write-$m" deny:RS-WRITE:git-local seat "@P git $m x"
 done
 for m in export declare typeset readonly local; do row "reassign-$m" deny:RS-REASSIGN seat "@P $m GH_CONFIG_DIR=x"; done
@@ -325,8 +362,8 @@ for i in "${!ROW_ID[@]}"; do
   else fail "${ROW_ID[$i]}: expected ${ROW_EXP[$i]}, got ${V:0:160}"; fi
 done
 
-echo "=== list completeness: a deny row for every member of every hook name list (FR-TD-1) ==="
-LIST_PREFIXES="client- shell- interp- git-net- git-remote- git-remote-w- git-write- git-ref- git-config-w- reassign- user- wrap- find-arm- cd-"
+echo "=== list completeness: a deny row for every member of every `# @list:` arm (FR-TD-1) ==="
+LIST_PREFIXES="client- shell- interp- git-net- git-remote- git-remote-w- git-write- git-ref- git-config-w- git-exec- reassign- user- wrap- find-arm- cd-"
 complete_ok() { # <hook>: every "# @list:<prefix>" case arm has members, each with its own row; every prefix is marked
   local line pfx arm m id miss=0 n=0 seen=" "
   while IFS= read -r line; do
@@ -379,6 +416,15 @@ jq -c --rawfile c "$SB/big.txt" 'del(.agent_type) | .tool_input.command = $c' "$
 matches none "$V" && pass "an oversized main-session envelope is not decided" || fail "oversized main envelope: got ${V:0:120}"
 jq -c --rawfile c "$SB/big.txt" '.agent_type = "soleur:engineering:cto" | .cwd = "/x/soleur" | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
 matches none "$V" && pass "an oversized envelope from an agent outside the review scope is not decided" || fail "oversized non-review envelope: got ${V:0:120}"
+# A \u escape that cannot spell a key letter (an ESC byte, a literal backslash-u in a heredoc) does not
+# pull an oversized main-session or non-review envelope into scope; an escaped agent_type key does.
+{ cat "$SB/big.txt"; printf '\033 \\u2014'; } > "$SB/big2.txt"
+jq -c --rawfile c "$SB/big2.txt" 'del(.agent_type) | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches none "$V" && grep -q 'u001b' "$SB/e2.json" && pass "an oversized main-session envelope with an ESC byte and a literal \\u is not decided" || fail "oversized main envelope with escapes: got ${V:0:120}"
+jq -c --rawfile c "$SB/big2.txt" '.agent_type = "soleur:engineering:cto" | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches none "$V" && pass "an oversized non-review envelope with escapes is not decided" || fail "oversized non-review envelope with escapes: got ${V:0:120}"
+jq -c --rawfile c "$SB/big.txt" '.tool_input.command = $c' "$FIXTURE" | sed 's/"agent_type"/"\\u0061gent_type"/' > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+[[ "$V" == "deny:review-seat-guard RS-PARSE:bound: the hook input is over"* ]] && grep -q 'u0061gent_type' "$SB/e2.json" && pass "an oversized envelope whose agent_type key is \\u-escaped is denied" || fail "oversized escaped-key envelope: got ${V:0:120}"
 
 echo "=== scope key and probe (AC10) ==="
 SCOPE_LINE="$(grep -m1 -E "^SCOPE_RE='" "$HOOK" || true)"
@@ -558,7 +604,7 @@ mut M34 "exec-c exec-la-c" sub '[[ "$w" == *c* ]] && deny_env_reset "exec ${w}"'
 mut M35 "plugin-root-assign" delline 'PVARS="${PVARS}CLAUDE_PLUGIN_ROOT "'
 mut M36 "git-config-get-sub" sub '    get|list) return 0 ;;' '    xget) return 0 ;;'
 mut M37 "bytes-bound" delline '(( ${#CMD} <= MAX_CMD_BYTES ))'
-mut M38 "xargs-0I" delline "-*I*) ph="
+mut M38 "xargs-0I" delline 'I) ph="${c:1}"; [[ -z "$ph" ]]'
 # The completeness check must itself fail when the hook gains a member with no row.
 mutate sub 'gh|doppler|curl|' 'gh|doppler|zzclient|curl|' >/dev/null 2>&1 || true
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with an unrowed hook member"; else pass "the completeness check fails on a hook member with no row"; fi
@@ -566,19 +612,23 @@ mutate sub 'sudo|su|doas)  # @list:user-' 'sudo|su|doas|pkexec)  # @list:user-' 
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a member appended to the user arm"; else pass "the completeness check fails on a member appended to the last arm position"; fi
 mutate sub '  # @list:git-ref-' '' >/dev/null 2>&1 || true
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a list marker removed"; else pass "the completeness check fails when a list loses its marker"; fi
-mut M39 "riso-gh riso-env-i" sub '    (( d + 1 < ${#A[@]} )) && exec_scan' '    false && exec_scan'
+mut M39 "riso-gh riso-env-i riso-direct riso-source riso-launcher" sub '  (( d + 1 < ${#A[@]} )) && exec_scan' '  false && exec_scan'
 mut M40 "nest-xargs nest-find" sub '  (( EXEC_DEPTH <= 8 )) ||' '  true ||'
 mut M41 "env-P-i" sub '            C|a|P) [[ -z' '            C|a) [[ -z'
 mut M42 "xargs-wrap-glob" sub "    rule_argv0 \"\$ci\"${NL}" ''
+mut M43 "deadline-zero" sub '(( SECONDS < DEADLINE_S && ( MAX_TICKS' '(( ( MAX_TICKS'
+mut M44 "wopt-timeout-s wopt-stdbuf-o wopt-env-C wopt-env-u" sub '      -?*) if wopt_val "$w" "${A[$k]}"; then k=$((k + 2)); else k=$((k + 1)); fi; continue ;;' '      -?*) k=$((k + 1)); continue ;;'
+mut M45 "xargs-rd-brace xargs-ra-brace xargs-rP-brace" sub '            a|d|E|L|n|P|s) [[ -z' '            q) [[ -z'
+mut M46 "xargs-maxa-env xargs-argf-dot" sub '          [[ "$m" == "$n"* ]] && {' '          false && {'
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
-SEAT_GUARD_MIN_DENY_ROWS=240
+SEAT_GUARD_MIN_DENY_ROWS=304
 if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_MUTANTS=43
+SEAT_GUARD_MIN_MUTANTS=47
 if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
   exit 1

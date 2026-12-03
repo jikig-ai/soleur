@@ -18,14 +18,14 @@ makes it small, stamps an owner marker at creation, and removes it with one comm
 `scripts/soleur-sandbox.sh` exists only in this repo's checkout: not in a plugin consumer's repo, and a bare
 `scripts/...` path breaks from a subdirectory. Anchor it to the live tree's root: `cd "$(git rev-parse --show-toplevel)" &&`
 at the start of the same Bash call (a review seat's guard denies `bash "$ROOT/…"`, a script path held in a variable; `ROOT` below is
-that root, for read-only operands only), in every Bash call (it must be taken from the LIVE tree: a sandbox has no `.git`, so `git rev-parse` fails inside one), and
-treat an allocation failure as a stop:
+that root, for read-only operands only), in every Bash call (start the call in the LIVE tree: after the `git` verb runs `init -q` the sandbox has its own `.git`, so `git rev-parse` inside it names the sandbox; never `cd` into the sandbox earlier in the same call), and
+treat an allocation failure as a stop. A review seat starts every one of these calls with the credential-strip prefix its brief gives (the review-seat guard denies a call without it, ADR-339):
 
 ```bash
 cd "$(git rev-parse --show-toplevel)" && SBX=$(bash scripts/soleur-sandbox.sh new <seat>) && [ -d "$SBX" ] || { echo ALLOC-FAILED >&2; exit 2; }
 echo "SBX=$SBX"                                      # the path is the only state that survives; keep it in your notes
 # ... run the battery / experiment with the sandbox as the working tree ...
-cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh rm "$SBX"   # BEFORE the seat returns, on the failure path too
+cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh rm "<the printed path>"   # BEFORE the seat returns, on the failure path too
 ```
 
 - **Allocation failure rule.** On `ALLOC-FAILED` stop and report it. Never mutate the live tree instead, and
@@ -84,11 +84,11 @@ A sandbox copy bounds file removal, not signals. A mutant of a line inside a hel
 - The DIRTY working tree: `git ls-files --cached --others --exclude-standard`, so uncommitted fixes the seat is
   mutating are present. Tracked files deleted in the tree are absent. Gitignored files (`.env`, `__pycache__`,
   build output) are NOT copied.
-- NO `.git`, so `git diff` / `git status` do not work inside the sandbox. This is deliberate: with no `.git` it can
+- NO `.git` when allocated (until the `git` verb runs `init`), so `git diff` / `git status` do not work inside the sandbox. This is deliberate: with no `.git` it can
   never enter the worktree registry (a detached worktree is a REGISTERED worktree that the classifier retains
   forever when unmerged), so a seat must not "pin a SHA" with `git worktree add --detach` either. A suite that
   needs a repo inside the sandbox gets its own throwaway one, through the allocator's `git` verb, which checks the
-  path is an allocated sandbox and confines git to it (a review seat's guard allows no other git write):
+  path is an allocated sandbox and confines git to it (a review seat's guard denies every other git write the seat types; a script it runs is not read, ADR-339):
   `cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh git "<sandbox path>" -- init -q && bash scripts/soleur-sandbox.sh git "<sandbox path>" -- add -A`.
   Otherwise diff against the live tree: `ROOT=$(git rev-parse --show-toplevel); diff -r -x .git -x .soleur-owned -x knowledge-base -x node_modules "$ROOT" "<sandbox path>"`, or
   `md5sum` before/after per mutation.
@@ -109,7 +109,7 @@ A sandbox copy bounds file removal, not signals. A mutant of a line inside a hel
     writes THROUGH to the real tree: tool caches (`node_modules/.cache`, `.vite`) land in the live checkout (the
     #8800 hazard). `rm` removes the link, never the target.
   - **Containing the write-through:** never run an install (`npm`, `bun`, `pnpm`) inside a linked sandbox;
-    `touch "$SBX/.t0"` before the battery, and afterwards report anything it created in the live tree with
+    `touch "<sandbox path>/.t0"` before the battery, and afterwards report anything it created in the live tree with
     `ROOT=$(git rev-parse --show-toplevel); find "$ROOT/node_modules" "$ROOT"/apps/*/node_modules -maxdepth 3 -newer "<sandbox path>/.t0" 2>/dev/null | head`.
     Tool caches in that list are expected and harmless; a changed package is not.
 - Base: forced disk-backed. The first of `/var/tmp`, `$HOME/.cache` that is writable and not tmpfs/ramfs. If none

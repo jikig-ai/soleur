@@ -154,8 +154,8 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
   `strace`; `rsync`, `socat`, `openssl s_client`, `/dev/tcp`; `docker push`; package managers and
   inline interpreter code (`npx`, `npm`, `node -e fetch(…)`, `python3 -c`); `awk`/`perl` `system()`.
   With the prefix most of these reach the network without a host login, except over ssh (above).
-- **git spellings:** `git -c alias.x='!…'`, `-c include.path=…`, `remote add -f`, `archive --remote`,
-  `send-pack`; arithmetic in `[[ ]]` or `let` runs a substitution. Follow-up for these and the two
+- **git spellings:** `git -c alias.x='!…'`, `-c include.path=…`, `remote add -f`, `archive --remote`;
+  arithmetic in `[[ ]]` or `let` runs a substitution. Follow-up for these and the two
   items below: #13436.
 - **Reassignment forms the guard does not parse:** `printf -v`, `read`, `mapfile`, `declare -n`,
   `unset $(…)`.
@@ -164,6 +164,29 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
 - **A script that resets its own environment** (`env -i HOME=…` inside a repo script) runs its
   children with whatever `HOME` it names; under the prefix that is the dead path unless the script
   hard-codes another.
+- **Repository config runs programs.** git honours commands named in a repository's own config:
+  `filter.<x>.clean`, `gpg.program` with `commit.gpgSign`, `diff.external`, textconv and merge
+  drivers, `trailer.<t>.command`. A seat can write a sandbox's `.git/config`, and the sandbox `git`
+  verb then runs those programs (measured: a clean filter on `add`, a gpg program on `commit`). The
+  verb pins hooks, fsmonitor and signing on the command line, not every driver. The guard denies
+  `git grep -O`, `difftool` and `hook`. Follow-up: an allowlist of the config the verb accepts (#13436).
+- **The sandbox verb is loaded from the tree under review.** Seats run `scripts/soleur-sandbox.sh`
+  from the checkout, so a PR that edits it edits the confinement its own review runs under, and in a
+  consumer repository a file of that name is that repository's script, not this one. The
+  plugin-root ratchet exempts a root-anchored `scripts/` operand for this reason. Follow-up: ship the
+  verb inside the plugin and drop the exemption (#13435).
+- **Server-side plugin-loading agents keep the guard on.** `SOLEUR_DISABLE_REVIEW_SEAT_GUARD` is set
+  only for Concierge sessions. A scheduled agent spawned with the plugin loaded keeps the guard, and if
+  it spawns a review seat, the prefix's `GIT_CONFIG_COUNT=1` replaces the command-scope git hardening
+  (`core.hooksPath`, `core.fsmonitor`, `safe.bareRepository`) in that seat's calls: the reason D4 gives
+  for turning the guard off in hosted sessions, here with the opposite result. Whether any of those
+  agents spawns a review seat today is not measured. Follow-up: reset the helper through
+  `GIT_CONFIG_PARAMETERS` so the pin survives (#13434).
+- **A checkout's persisted token.** `actions/checkout` defaults to `persist-credentials: true`, which
+  stores the workflow token in the checkout's own `.git/config` (`http.<url>.extraheader`). The prefix
+  does not touch repo-local config, so a repo script a seat runs by its literal path can fetch or push
+  with that token; the guard denies `git push` only as the seat's own command. Follow-up:
+  `persist-credentials: false` in the `soleur:schedule` templates (#13442).
 - **Scripts that write production on no arguments** beyond the five gated here (at least eight
   ungated, about fourteen that depend on repo state). Follow-up: `--apply` on each plus a lint that
   fails CI on a new ungated writer (AP-025), #13433.
@@ -173,7 +196,7 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
 `plugins/soleur/test/review-seat-guard-hook.test.sh`: the captured envelope with the verbatim
 incident command; must-pass rows for everyday seat syntax (`[`, `find .`, the sandbox allocator and
 its `git` verb, `${CLAUDE_PLUGIN_ROOT}` scripts, git config and branch reads); one deny row per member
-of every name list, with a completeness check over every `# @list:<prefix>` case arm that reds when
+of every marked name list (unmarked ones, such as shell long options, get hand rows), with a completeness check over every `# @list:<prefix>` case arm that reds when
 the hook gains a member without a row or a list loses its marker;
 bound rows on a step budget (a test-only CLI-environment seam), so they decide alike on a fast or a
 loaded host, with cap rows pinned to their reason text; mutants M0-M42, each proven to land and to
