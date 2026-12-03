@@ -682,6 +682,22 @@ else
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# The alias TARGET is package identity. A reachable edge for another target must not
+# explain metadata naming innocent.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil": {"version": "1.0.0", "dependencies": {"minimatch": "npm:other@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a wrong-target reverse-alias edge exited 0 — the target half of npm: semantics is decorative"
+  elif ! grep -qF "path/meta name disagreement" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the name-disagreement check"
+  else
+    pass "a wrong-target reverse-alias edge is not accepted as provenance"
+  fi
+else
+  fail "could not rebuild the fixture with a wrong-target alias edge"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # A watched tarball installed from file:/git:/another host carries only the tarball's
 # own version claim. It must fail closed even when that claim sits above the floor.
 asserted=$((asserted + 1))
@@ -731,7 +747,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=69
+MIN_ASSERTIONS=70
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
