@@ -13,6 +13,39 @@ requires_cpo_signoff: false
 lane: cross-domain
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-03
+**Gates run:** 4.6 User-Brand Impact (pass, `aggregate pattern`), 4.7 Observability (pass; `jq` probe prints `off`
+today, `on` after Phase 2), 4.8 PAT (no match), 4.9 UI (no UI surface), 4.10 Encryption Posture (pass, no exception),
+4.11 Guard Contract (`lint-guard-contract.py` green, assembly names the two chokepoints), 4.12 Scope Check (one live
+section, no unmapped or unjustified rows), 4.13 Task Design (no new autonomous task).
+**Agents used:** soleur:engineering:cto, soleur:legal:clo, soleur:engineering:research:learnings-researcher,
+soleur:engineering:review:dhh-rails-reviewer, soleur:engineering:review:kieran-rails-reviewer,
+soleur:engineering:review:code-simplicity-reviewer, soleur:engineering:review:test-design-reviewer.
+
+### Key Improvements
+
+1. Guard 1 requires a literal, parseable `https:` URL on a public host (`sdkUrlIsPublic` alone fails open on
+   interpolated or unparseable values and accepts `http://app.soleur.ai`), ties the row label to the declared
+   `sdk_url`, and selects the row through a shared `selectSdkPollRow()` that throws on 0 or 2+ matches, so the
+   exactly-one harness row can actually red (test-design review).
+2. Every AC and the discoverability probe select ledger rows by label prefix, never by index (open PRs #13376 and #8626
+   also edit the ledger).
+3. Row 7's second stale sentence (`does_not_defend`: "Hop 1 of the step-call leg is unmeasured.") is now in scope and
+   checked by AC 4.
+4. Merge gate moved out of the ACs into Phase 5; AC 10 now also covers `apply-web-platform-infra.yml` dispatches.
+
+### New Considerations Discovered
+
+- The CLO requires a closure addendum and a pre-merge CLO read; the CTO had said no CLO gate. The plan follows the CLO
+  on this legal-risk item (`decision-challenges.md`).
+- Hop 1 covers v1.45.1 amd64 only, while main already pins v1.53.0 for the next replace: #13203 needs a hop-1 re-take
+  before that replace serves.
+- Cited PRs and issues verified live on 2026-12-03 (`gh pr view` / `gh issue view`): #12737, #12884, #13153, #13369,
+  #13393 merged; #13376, #13479, #8626 open; #12742, #13203, #12743, #10538 open; #9139, #10479 closed. Commits
+  233c690996 (#12737) and bb03ea88ad (#13369) are ancestors of this branch.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -140,19 +173,30 @@ None.
 
 ### Phase 1 — Guard 1 first (RED)
 
-In `apps/web-platform/test/seo-config-rules.test.ts`, inside the existing "rollback coupling" describe block, add a
-pure function (for example `sdkPollRowViolations({ rowCert, rowLabel, sdkUrl })`) kept separate from
-`rollbackCouplingViolations()` so the existing exact counts (36 for flexible, 21 for full) do not move. It returns a
-violation when `rowCert === "on"` and the `sdk_url` is not both `https:` and public (`new URL(sdkUrl).protocol === "https:"`
-AND `sdkUrlIsPublic(sdkUrl)`; `sdkUrlIsPublic` alone accepts `http://app.soleur.ai/...`, a plaintext hop 1), and when
-`rowLabel` contains `10.0.1.10:3000`.
+In `apps/web-platform/test/seo-config-rules.test.ts`, inside the existing "rollback coupling" describe block, add:
+
+- a named constant `SDK_POLL_ROW_PREFIX = "dedicated inngest host -> web-platform app sdk_url poll"` (the same string the
+  ACs' `jq` selectors use; a comment notes the known cost: rewording the label prefix reds the guard, by design);
+- `selectSdkPollRow(connections)`, which returns the single row whose `connection` starts with the prefix and throws on
+  0 or 2+ matches. Both the real-tree case and the fixture cases call it;
+- a pure `sdkPollRowViolations({ rowCert, rowLabel, sdkUrl })`, kept separate from `rollbackCouplingViolations()` so the
+  existing exact counts (36 for flexible, 21 for full) do not move. When `rowCert === "on"` it returns a violation if
+  the `sdk_url` is interpolated (contains `${`), does not parse as a URL, is not `https:`, or fails `sdkUrlIsPublic`
+  (`sdkUrlIsPublic` fails open on interpolated and unparseable values and accepts `http://app.soleur.ai/...`, so it
+  cannot be the whole predicate here). Independently of `rowCert`, it returns a violation when `rowLabel` does not
+  contain the declared `sdk_url` (this ties the label to the `.tf` target and catches `10.0.1.10:3000`, `10.0.1.11` or
+  any other drift).
+
 Also extend the `ROLLBACK COUPLING` header comment in the same file: a rollback PR must now also set the sdk_url poll
 row off, which needs an exception block, and the A7 record says no acceptance can ever be granted again on this leg.
-Real-tree test: select the leg-2 row by its label prefix `"dedicated inngest host -> web-platform app sdk_url poll"`
-(never by index), assert exactly one such row, and assert `sdkPollRowViolations(...)` is empty. Add `test.each` rows
-from the Guard Contract matrix. Run it: the real-tree case must fail today on the `10.0.1.10:3000` label (RED). Only
-the label clause can red on today's tree (row 6 is `off` and `sdk_url` is already public); the `on`-while-not-https
-clause is proven by matrix rows 1 and 1b, which are the guard's real protection of P5.
+
+Real-tree test: `selectSdkPollRow` over the real ledger, `sdk_url` from `inngest-host.tf` (already asserted unique by
+the existing test), and `sdkPollRowViolations(...)` must be empty. Add `test.each` rows from the Guard Contract matrix.
+
+RED run: the real-tree case must fail today with the label violation (the label names `10.0.1.10:3000/api/inngest`
+while `sdk_url` is `https://app.soleur.ai/api/inngest`). A failure for any other reason (selector count, JSON shape)
+is not the RED this step needs. Only the label clause can red on today's tree (row 6 is `off`); the `on` clauses are
+proven by matrix rows 1, 1b, 1c and 1d.
 
 ### Phase 2 — Convert row 6
 
@@ -335,31 +379,33 @@ None needed: the state is live today.
 ### Guard 1 — leg-2 row claims verification only while sdk_url is public
 
 **Property.** The ledger row for the dedicated host's sdk_url poll never reads `cert_verification: on` while
-`inngest-host.tf` declares a non-public `sdk_url`, and its label never names the private `10.0.1.10:3000` target.
+`inngest-host.tf` declares an `sdk_url` that is not a parseable, literal, public `https:` URL, and its label always names
+the declared `sdk_url` (so it can never name the private `10.0.1.10:3000` target while the declaration is public).
 
-**Assembly.** Chokepoints: the single `connections[]` row whose `connection` starts with
-`dedicated inngest host -> web-platform app sdk_url poll` in `scripts/encryption-posture-ledger.json` (selected by
-prefix, exactly one), and the single `sdk_url = "..."` assignment in `apps/web-platform/infra/inngest-host.tf` (already
-asserted unique by the existing real-tree test), judged by the existing `sdkUrlIsPublic()`.
+**Assembly.** Chokepoints: `selectSdkPollRow()` over `connections[]` in `scripts/encryption-posture-ledger.json` (the
+single row whose `connection` starts with `SDK_POLL_ROW_PREFIX`; 0 or 2+ matches throw), and the single
+`sdk_url = "..."` assignment in `apps/web-platform/infra/inngest-host.tf` (already asserted unique by the existing
+real-tree test), judged by `sdkPollRowViolations()`.
 
 **Mutation matrix.**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | `sdk_url` `http://10.0.1.10:3000/api/inngest` with the row `on` | Guard 1's own `test.each` row expects exactly one violation (the pre-existing strict-mode `sdkUrlIsPublic` assertion also reds on the real tree; that red is not counted as Guard 1's) |
-| 1b | `sdk_url` `http://app.soleur.ai/api/inngest` (public host, plaintext scheme) with the row `on` | Guard 1's `test.each` row expects one violation; no existing assertion catches this one |
-| 2 | row 6 label re-gains `10.0.1.10:3000` | RED |
-| 3 | a second ledger row with the same label prefix is added after a compliant first | RED (exactly-one assertion) |
-| 4 | row 6's label prefix renamed so the selector matches nothing (guard dispatch) | RED (exactly-one assertion, never a vacuous pass) |
-| 5 | `sdkPollRowViolations` body replaced by `return []` | RED via the `test.each` fixture rows that expect violations |
+| 1 | `sdk_url` `http://10.0.1.10:3000/api/inngest` with the row `on` | Guard 1's own `test.each` row expects the cert violation (the pre-existing strict-mode `sdkUrlIsPublic` assertion also reds on the real tree; that red is not counted as Guard 1's) |
+| 1b | `sdk_url` `http://app.soleur.ai/api/inngest` (public host, plaintext scheme) with the row `on` | one violation; no existing assertion catches this |
+| 1c | `sdk_url` `https://${local.app_host}/api/inngest` (interpolated) with the row `on` | one violation (`sdkUrlIsPublic` fails open here) |
+| 1d | `sdk_url` `not a url` with the row `on` | one violation |
+| 2 | row label names `10.0.1.10:3000/api/inngest` (or any target other than the declared `sdk_url`) | one label violation |
+| 3 | fixture `connections` with two rows carrying the prefix, the second `on` with a private label | `selectSdkPollRow` throws |
+| 4 | fixture `connections` with zero rows carrying the prefix (guard dispatch) | `selectSdkPollRow` throws, never a vacuous pass |
+| 5 | `sdkPollRowViolations` body replaced by `return []` | rows 1, 1b, 1c, 1d and 2 red |
 
 **Harness rows.**
-- Suite mutation that must red: delete the `toHaveLength(1)` selector assertion and run against an in-test fixture
-  ledger holding two rows with the sdk_url-poll prefix (the second `on` with a private label); the fixture case must
-  then pass when it should not, proving the exactly-one assertion carries matrix row 3.
-- Must-PASS non-canonical input: row `on` with `sdkUrl` `https://APP.soleur.ai./api/inngest` (uppercase, trailing dot;
-  `sdkUrlIsPublic` accepts it) returns no violation; row `off` with a private `sdkUrl` returns no violation (a plaintext
-  row is the lint's business, not this guard's).
+- Suite mutation that must red: delete the count check inside `selectSdkPollRow` (return the first match); fixture
+  rows 3 and 4 then fail their `toThrow` expectation.
+- Must-PASS non-canonical input: row `on`, `sdkUrl` `https://APP.soleur.ai./api/inngest` (uppercase, trailing dot)
+  and a label containing that exact string returns no violation; row `off` with a private `sdkUrl` and a label naming
+  it returns no violation (a plaintext row is the lint's business, not this guard's).
 
 **Anchor.** Both inputs are repo files edited in the same diff, so this guard proves consistency, not truth. Truth is
 anchored outside the commit by the live probe row (`sdk_app_url`) and the Better Stack read in Phase 5, and by the CLO
@@ -476,6 +522,8 @@ None (checked the 5 planned paths against open `code-review` issues on 2026-12-0
   `bash scripts/regenerate-c4-model.sh` after the rebase; never hand-merge the JSON.
 - Risk: the Phase 5 re-read shows a second `sdk_app_url` entry or a new `Rejected origin` row. Then the conversion is
   false: stop, post on #12742, and get a CTO ruling before 2026-12-10.
+- #10538 is still OPEN. Per the CLO ruling of 2026-11-17 it closes only as "not planned, superseded by #12742" once the
+  live poll moves. That close is not part of this PR: the PR body names neither `Closes #10538` nor `Closes #12742`.
 - Risk: the #13203 replace lands v1.53.0 without the hop-1 re-take. Mitigation: the #13203 comment (Phase 5.3) and
   row 6's `does_not_defend` scope sentence.
 

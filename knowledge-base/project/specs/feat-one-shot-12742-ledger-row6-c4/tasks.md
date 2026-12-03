@@ -11,10 +11,11 @@ Hard constraint: no `inngest-host-replace`, `inngest-host` or `cutover-inngest.y
 ## Phase 2: Core Implementation
 
 - [ ] 2.1 Guard 1 in `apps/web-platform/test/seo-config-rules.test.ts` (RED first)
-  - [ ] 2.1.1 Pure `sdkPollRowViolations({ rowCert, rowLabel, sdkUrl })`, separate from `rollbackCouplingViolations()`; violation when `on` and sdk_url not (`https:` AND `sdkUrlIsPublic`), and when the label contains `10.0.1.10:3000`
-  - [ ] 2.1.2 Real-tree case: select by label prefix, exactly one row, no violations; `test.each` rows for matrix 1, 1b, 2, 3, 4, 5 and the must-PASS rows
+  - [ ] 2.1.1 `SDK_POLL_ROW_PREFIX` constant and `selectSdkPollRow(connections)` that throws on 0 or 2+ matches
+  - [ ] 2.1.2 Pure `sdkPollRowViolations({ rowCert, rowLabel, sdkUrl })`, separate from `rollbackCouplingViolations()`; when `on`, violation if sdk_url is interpolated, unparseable, not `https:`, or not `sdkUrlIsPublic`; always, violation if the label does not contain the declared sdk_url
+  - [ ] 2.1.2b Real-tree case via `selectSdkPollRow` with no violations; `test.each` rows for matrix 1, 1b, 1c, 1d, 2, 3, 4 and the must-PASS rows
   - [ ] 2.1.3 Extend the `ROLLBACK COUPLING` header comment (row 6 must go off on a rollback; no new acceptance possible)
-  - [ ] 2.1.4 Run: real-tree case RED on the `10.0.1.10:3000` label
+  - [ ] 2.1.4 Run: real-tree case RED with the label violation (any other failure reason is not the RED)
 - [ ] 2.2 Convert row 6 in `scripts/encryption-posture-ledger.json` per plan Phase 2 (label, enforced_at with four paths, seven-part tls, cert_verification on, does_not_defend list, disclosed_as unchanged, exception deleted)
 - [ ] 2.3 Correct row 7's two hop-1 sentences (tls and does_not_defend); nothing else in row 7
 - [ ] 2.4 Guard 1 GREEN; lint PASS with zero `::warning::` lines
