@@ -216,6 +216,8 @@ assert_eq "$repo_sha" "$installed_sha" "--auto re-copy: installed sha now matche
 npm_log3=$(cat "$home3/npm.log" 2>/dev/null || true)
 assert_contains "$npm_log3" "CWD=$case3_dir.new" "--auto drift: adapter dependencies installed in the staging dir beside the adapter dir"
 assert_contains "$npm_log3" "CWD=$home3/.local/share/pen-cli" "--auto drift: the engine is installed after the adapter copy"
+assert_file_exists "$home3/.local/share/pen-cli/.npmrc" "--auto drift: the engine prefix receives pen-cli/.npmrc"
+assert_eq "3" "$(sed -n 's/^min-release-age=//p' "$home3/.local/share/pen-cli/.npmrc")" "--auto drift: the installed engine npmrc carries the 3-day release-age floor"
 assert_eq "2" "$(printf '%s\n' "$npm_log3" | grep -c 'ARGS=ci --ignore-scripts')" "--auto drift: exactly two npm ci --ignore-scripts runs (adapter deps, engine)"
 assert_eq "0" "$(printf '%s\n' "$npm_log3" | grep -c -v 'CRED_VARS=0' || true)" "--auto drift: neither credential name reaches either npm ci"
 assert_eq "accept" "$(verdict_of "$(in_home "$home3" detect_headless_cli)")" "--auto drift: the engine installed by the repair passes the identity rule"
@@ -343,6 +345,8 @@ assert_eq "0.3.13" "$pin" "check_deps.sh declares PEN_CLI_VERSION=0.3.13"
 lock_pair="$scripts_dir/pen-cli"
 assert_file_exists "$lock_pair/package.json" "pen-cli/package.json is committed"
 assert_file_exists "$lock_pair/package-lock.json" "pen-cli/package-lock.json is committed"
+assert_file_exists "$lock_pair/.npmrc" "pen-cli/.npmrc is committed"
+assert_eq "3" "$(sed -n 's/^min-release-age=//p' "$lock_pair/.npmrc")" "pen-cli/.npmrc carries the 3-day release-age floor"
 lock_facts=$(node -e '
   const d = process.argv[1];
   const pj = JSON.parse(require("fs").readFileSync(d + "/package.json", "utf8"));

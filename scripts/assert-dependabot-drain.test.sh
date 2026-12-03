@@ -94,6 +94,7 @@ web = [("nanoid", 3), ("js-yaml", 3), ("hono", 4), ("@hono/node-server", 2),
        ("@sentry/nextjs", 10), ("body-parser", 2), ("zod", 4),
        ("next", 16), ("minimatch", 11), ("glob", 14), ("@vitest/mocker", 4),
        ("browserslist", 4), ("postcss", 8), ("postcss-selector-parser", 7), ("sharp", 0),
+       ("@babel/generator", 7),
        ("cross-spawn", 7), ("ws", 8), ("terser", 5),
        ("@opentelemetry/instrumentation-http", 0), ("qs", 6)]
 w = pkgs(web)
@@ -114,7 +115,11 @@ w["node_modules/c/node_modules/brace-expansion"] = {"version": "5.999.999"}
 # floor row), so the covering REQUIRED row is load-bearing for MIN_RESOLVED —
 # remove this fixture entry and the row resolves `(absent)`.
 if extra:
-    w.update(json.loads(extra))
+    x = json.loads(extra)
+    root_extra = x.pop("", None)
+    w.update(x)
+    if root_extra:
+        w[""].update(root_extra)
 
 rt = pkgs([("js-yaml", 3), ("brace-expansion", 1), ("liquidjs", 10), ("minimatch", 11), ("ws", 8)])
 rt["node_modules/e/node_modules/js-yaml"] = {"version": "5.999.999"}
@@ -219,7 +224,7 @@ fi
 # per the cross-file-drift convention (work/SKILL.md): the first version used `head -1`,
 # and a shadowing `MIN_ROWS = 0` added later inside main() was reported "[ok] MIN_ROWS is
 # 19" while the effective floor was 0.
-for spec in "MIN_ROWS:59" "MIN_RESOLVED:56" "MIN_LOCKS:6"; do
+for spec in "MIN_ROWS:60" "MIN_RESOLVED:57" "MIN_LOCKS:6"; do
   name="${spec%%:*}"; floor="${spec##*:}"
   asserted=$((asserted + 1))
   n="$(grep -cE "^ *${name} = [0-9]+" "$GUARD" || true)"
@@ -245,7 +250,7 @@ done
 
 # The anchors are the floor under the CVE thresholds. Source-grepped here so that lowering
 # a threshold AND its anchor together is a three-file edit rather than a two-line one.
-for spec in "brace-expansion:1:1.1.22" "brace-expansion:2:2.1.8" "brace-expansion:5:5.0.13" "js-yaml:3:3.15.2" "js-yaml:4:4.3.2" "liquidjs:10:10.27.2" "undici:7:7.30.2" "undici:8:8.12.4" "@hono/node-server:2:2.1.6" "@sentry/nextjs:10:10.75.2" "body-parser:2:2.4.0" "zod:4:4.6.6" "next:16:16.4.5" "hono:4:4.13.16" "ip-address:10:10.7.4" "fast-uri:3:3.1.9" "minimatch:11:11.0.8" "glob:14:14.0.6" "@vitest/mocker:4:4.1.12" "browserslist:4:4.28.7" "postcss:8:8.5.23" "postcss-selector-parser:7:7.1.6" "sharp:0:0.35.5" "cross-spawn:7:7.1.0" "ws:8:8.23.0" "terser:5:5.51.3" "@opentelemetry/instrumentation-http:0:0.222.0" "qs:6:6.16.2"; do
+for spec in "brace-expansion:1:1.1.22" "brace-expansion:2:2.1.8" "brace-expansion:5:5.0.13" "js-yaml:3:3.15.2" "js-yaml:4:4.3.2" "liquidjs:10:10.27.2" "undici:7:7.30.2" "undici:8:8.12.4" "nanoid:3:3.3.18" "@opentelemetry/propagator-jaeger:2:2.9.0" "@hono/node-server:2:2.1.11" "@sentry/nextjs:10:10.77.1" "body-parser:2:2.4.0" "zod:4:4.6.6" "next:16:16.4.5" "hono:4:4.13.23" "ip-address:10:10.7.4" "fast-uri:3:3.1.9" "minimatch:11:11.0.10" "glob:14:14.0.6" "@vitest/mocker:4:4.1.12" "browserslist:4:4.28.7" "postcss:8:8.5.23" "postcss-selector-parser:7:7.1.8" "@babel/generator:7:7.29.15" "sharp:0:0.35.5" "cross-spawn:7:7.1.1" "ws:8:8.23.0" "terser:5:5.51.3" "@opentelemetry/instrumentation-http:0:0.222.0" "qs:6:6.16.2"; do
   IFS=: read -r pkg major want <<< "$spec"
   asserted=$((asserted + 1))
   n="$(grep -cE "^ *\(\"${pkg}\", ${major}\): \"[0-9.]+\"," "$GUARD" || true)"
@@ -264,7 +269,8 @@ mutate "every CVE threshold zeroed to 0.0.0 REDs" "was zeroed or retargeted" '
 import re, sys
 Q = chr(34)
 s = sys.stdin.read()
-i, j = s.index("REQUIRED = ["), s.index("]", s.index("(" + Q + "pencil-setup" + Q))
+i = s.index("REQUIRED = [")
+j = s.index("\n]\n\n# THE FLOOR UNDER THE FLOOR.", i) + 1
 body = re.sub(r"(\(" + Q + r"[^" + Q + r"]+" + Q + r", " + Q + r"[^" + Q + r"]+" + Q + r", \d+, )" + Q + r"[^" + Q + r"]+" + Q,
               lambda m: m.group(1) + Q + "0.0.0" + Q, s[i:j])
 sys.stdout.write(s[:i] + body + s[j:])
@@ -290,7 +296,8 @@ mutate "every threshold lowered to a real <major>.0.1 REDs" "was LOWERED to" '
 import re, sys
 Q = chr(34)
 s = sys.stdin.read()
-i, j = s.index("REQUIRED = ["), s.index("]", s.index("(" + Q + "pencil-setup" + Q))
+i = s.index("REQUIRED = [")
+j = s.index("\n]\n\n# THE FLOOR UNDER THE FLOOR.", i) + 1
 body = re.sub(r"(\(" + Q + r"[^" + Q + r"]+" + Q + r", " + Q + r"[^" + Q + r"]+" + Q + r", (\d+), )" + Q + r"[^" + Q + r"]+" + Q,
               lambda m: m.group(1) + Q + m.group(2) + ".0.1" + Q, s[i:j])
 sys.stdout.write(s[:i] + body + s[j:])
@@ -301,7 +308,8 @@ sys.stdout.write(s[:i] + body + s[j:])
 mutate "a threshold reverted to the stale-but-real 1.1.16 REDs" "was LOWERED to" '
 import sys
 s = sys.stdin.read()
-i, j = s.index("REQUIRED = ["), s.index("]", s.index("(\"pencil-setup\", \"fast-uri\""))
+i = s.index("REQUIRED = [")
+j = s.index("\n]\n\n# THE FLOOR UNDER THE FLOOR.", i) + 1
 sys.stdout.write(s[:i] + s[i:j].replace(chr(34) + "1.1.22" + chr(34), chr(34) + "1.1.16" + chr(34)) + s[j:])
 '
 
@@ -319,7 +327,7 @@ sys.stdout.write(s.replace(
     chr(34) + "chalk" + chr(34) + ", 4, " + chr(34) + "4.999.0" + chr(34), 1))
 '
 
-mutate "deleting rows from the table REDs" "below the TABLE-SIZE floor of 59" '
+mutate "deleting rows from the table REDs" "below the TABLE-SIZE floor of 60" '
 import re, sys
 s = sys.stdin.read()
 sys.stdout.write(re.sub(
@@ -435,7 +443,7 @@ sys.stdout.write(s.replace("(\"web-platform\", \"node_modules/next\")",
 # already live (node_modules/string-width-cjs carries name=string-width), so a
 # brace-expansion alias pinned below the floor is a real, reachable state.
 asserted=$((asserted + 1))
-if build_fixture '{"node_modules/brace-expansion-cjs": {"name": "brace-expansion", "version": "1.1.11"}}'; then
+if build_fixture '{"": {"dependencies": {"brace-expansion-cjs": "npm:brace-expansion@1.1.11"}}, "node_modules/brace-expansion-cjs": {"name": "brace-expansion", "version": "1.1.11"}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
     fail "an npm-aliased vulnerable copy exited 0 — the matchers key on the install path, not the package name"
   elif grep -qF "1.1.11" "$SANDBOX/last.out"; then
@@ -448,16 +456,63 @@ else
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
-# --- Fixture-mirror population check. All 59 REQUIRED rows resolve inside the fixture
+# npm aliases also run in the reverse direction: the install path may be a watched
+# package name while metadata names the real target. With a matching npm: edge that is
+# not a watched-package installation and must not false-positive as a path/meta edit.
+asserted=$((asserted + 1))
+if build_fixture '{"": {"dependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    pass "a reverse npm alias whose target is unwatched is not misread as a watched copy"
+  else
+    fail "a legitimate reverse npm alias REDDENED the guard — npm: alias semantics are still path-keyed"
+  fi
+else
+  fail "could not rebuild the fixture with a reverse alias entry"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# The core vulnerable-floor comparison, isolated: one watched copy plainly below its
+# row's floor must RED even though every other row resolves clean.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/minimatch": {"version": "11.0.7"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a lone minimatch@11.0.7 below the 11.0.10 floor exited 0 — the floor comparison is inert"
+  elif ! grep -qF "minimatch@11.0.7 < 11.0.10" "$SANDBOX/last.out"; then
+    fail "reddened, but not by the direct below-floor comparison"
+  else
+    pass "a lone below-floor watched copy is seen by the version comparison"
+  fi
+else
+  fail "could not rebuild the fixture with a below-floor minimatch"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Same major, mixed patch levels: a patched copy must not mask a vulnerable sibling.
+# This is the exact min-vs-max/min-vs-any failure mode the summary's sorted list hides.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil/node_modules/minimatch": {"version": "11.0.7"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a vulnerable minimatch sibling beside patched 11.x copies exited 0 — patched copies mask vulnerable ones"
+  elif ! grep -qF "minimatch@11.0.7 < 11.0.10" "$SANDBOX/last.out"; then
+    fail "reddened, but not by the mixed patched+vulnerable comparison"
+  else
+    pass "a vulnerable same-major sibling is not masked by patched copies"
+  fi
+else
+  fail "could not rebuild the fixture with a mixed minimatch population"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# --- Fixture-mirror population check. All 60 REQUIRED rows resolve inside the fixture
 # (the evacuated brace-expansion majors are retained deliberately), so the control's
 # summary must report the fixture's own population. An unmirrored table addition drops
 # the fixture's resolved count and this arm reds -- restoring the per-row mirror
 # guarantee the header contract states. ---
 asserted=$((asserted + 1))
-if run_mutant "$SANDBOX/pristine.py" && grep -qF "59 rows evaluated, 59 resolved" "$SANDBOX/last.out"; then
-  pass "fixture mirror: all 59 REQUIRED rows evaluate AND resolve in the fixture"
+if run_mutant "$SANDBOX/pristine.py" && grep -qF "60 rows evaluated, 60 resolved" "$SANDBOX/last.out"; then
+  pass "fixture mirror: all 60 REQUIRED rows evaluate AND resolve in the fixture"
 else
-  fail "control did not report '59 rows evaluated, 59 resolved' -- a REQUIRED row has no fixture entry or the summary text drifted"
+  fail "control did not report '60 rows evaluated, 60 resolved' -- a REQUIRED row has no fixture entry or the summary text drifted"
 fi
 
 # REQUIRED-loop manifest-membership check: a row naming a manifest not in LOCKS is a
@@ -501,9 +556,9 @@ else
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
-# Tree-side: a path/meta name disagreement -- the path names a watched package while the
-# entry's meta `name` does not -- must RED (npm never emits this; a hand-edit would hide
-# a watched package under a foreign name).
+# Tree-side: a path/meta name disagreement with no matching npm: alias edge -- the
+# path names a watched package while the entry's meta `name` does not -- must RED;
+# a hand-edit would otherwise hide a watched package under a foreign name.
 asserted=$((asserted + 1))
 if build_fixture '{"node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "11.0.3"}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
@@ -568,7 +623,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=57
+MIN_ASSERTIONS=63
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1

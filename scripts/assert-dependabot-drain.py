@@ -56,6 +56,7 @@ WATCHED_PACKAGES = {
     "@hono/node-server",
     "@opentelemetry/instrumentation-http",
     "@opentelemetry/propagator-jaeger",
+    "@babel/generator",
     "@sentry/nextjs",
     "@vitest/mocker",
     "body-parser",
@@ -86,15 +87,15 @@ REQUIRED = [
     ("web-platform", "nanoid", 3, "3.3.18"),
     ("web-platform", "js-yaml", 3, "3.15.2"),
     ("web-platform", "js-yaml", 4, "4.3.2"),
-    ("web-platform", "hono", 4, "4.13.16"),
+    ("web-platform", "hono", 4, "4.13.23"),
     # @hono/node-server was retargeted from major line 1 to major line 2 in the
     # 2026-11-01 medium/low batch: GHSA-rmxm-3fg6-px4f (serveStatic double-decode)
-    # patches only 2.1.3+ -- no patched 1.x exists, so the line is EVACUATED, not
-    # patched. The MCP SDK's own range (`^1.19.9 || ^2.0.5`) admits the crossing
-    # and Dependabot's PR #11468 made the same move; the blanket completeness
-    # sweep would otherwise demand a 1.x row that could only sit at a vulnerable
-    # floor. Its former FLOOR_ANCHORS entry is deleted alongside (below).
-    ("web-platform", "@hono/node-server", 2, "2.1.6"),
+    # initially patched only 2.1.3+, so the line was EVACUATED rather than patched.
+    # Later 1.x backports do not reintroduce a row here: the MCP SDK's own range
+    # (`^1.19.9 || ^2.0.5`) admits the crossing, Dependabot's PR #11468 made the
+    # same move, and no 1.x copies remain. The completeness sweep covers any
+    # reintroduction; until then a 1.x row would be an intentionally absent row.
+    ("web-platform", "@hono/node-server", 2, "2.1.11"),
     ("web-platform", "ip-address", 10, "10.7.4"),
     ("web-platform", "fast-uri", 3, "3.1.9"),
     ("web-platform", "undici", 7, "7.30.2"),
@@ -104,8 +105,10 @@ REQUIRED = [
     # 2026-11-01: the minimatch@11 consolidation EVACUATED major lines 1 and 2 here
     # -- every minimatch is 11.x now and needs ^5, so the 1.x/2.x rows read
     # '(absent)' and stand as reintroduction ratchets, not resolved rows.
-    # Floors are the UNION of the seven historical advisories and GHSA-6jwq-xf8q-xcwh
-    # (HIGH, unbounded parsing/expansion CPU DoS). The 2026-11 advisory is fixed in
+    # Floors are the UNION of the maintainer advisory set mirrored in
+    # apps/web-platform/test/eslint-config.test.ts. GHSA-6jwq-xf8q-xcwh
+    # (HIGH, unbounded parsing/expansion CPU DoS) is the strictest 2026-11 advisory:
+    # it is fixed in
     # 1.1.22, 2.1.8, 3.0.10 and 5.0.13, but the older GHSA-3jxr range still swallows every
     # 3.x/4.x release, so neither line is encodable here. The mirror of this table in
     # apps/web-platform/test/eslint-config.test.ts carries the historical advisories;
@@ -140,8 +143,8 @@ REQUIRED = [
     # 5.0.13 vulnerable, so the floor is the first patched 5.x release rather than a
     # bare 5.0.0 the structural check would not catch.
     ("root", "brace-expansion", 5, "5.0.13"),
-    ("pencil-setup", "hono", 4, "4.13.16"),
-    ("pencil-setup", "@hono/node-server", 2, "2.1.6"),
+    ("pencil-setup", "hono", 4, "4.13.23"),
+    ("pencil-setup", "@hono/node-server", 2, "2.1.11"),
     ("pencil-setup", "ip-address", 10, "10.7.4"),
     ("pencil-setup", "fast-uri", 3, "3.1.9"),
     # pen-cli resolves a DIFFERENT major line of several watched packages than the adapter does,
@@ -152,8 +155,8 @@ REQUIRED = [
     # (@earendil-works/pi-coding-agent) pins undici 8.10.2 EXACTLY, so `npm update` cannot move it and
     # pen-cli/package.json carries `"overrides": {"undici": "8.12.4"}`. Drop the override when the
     # engine's dependency range itself reaches 8.12.4; bump it only after a green engine-contract-probe.sh.
-    ("pen-cli", "hono", 4, "4.13.16"),
-    ("pen-cli", "@hono/node-server", 2, "2.1.6"),
+    ("pen-cli", "hono", 4, "4.13.23"),
+    ("pen-cli", "@hono/node-server", 2, "2.1.11"),
     ("pen-cli", "ip-address", 10, "10.7.4"),
     ("pen-cli", "fast-uri", 3, "3.1.9"),
     ("pen-cli", "brace-expansion", 5, "5.0.13"),
@@ -165,8 +168,9 @@ REQUIRED = [
     # the ADR-062 fatal contract — classified non-fatal in
     # apps/web-platform/server/crash-handlers.ts › isBenignClientAbort and the
     # bump re-applied here in the same PR.
-    # GHSA-mchm-gjx6-7h55 (CRITICAL): middleware bypass via tunnel route.
-    ("web-platform", "@sentry/nextjs", 10, "10.75.2"),
+    # GHSA-fvxq-xq4h-rqgm (moderate): first-party cookies forwarded through the
+    # Next.js tunnelRoute; <=10.77.0 is vulnerable, so 10.77.1 is the floor.
+    ("web-platform", "@sentry/nextjs", 10, "10.77.1"),
     ("web-platform", "next", 16, "16.4.5"),
     # GHSA-27r3-jxmh-p828 (HIGH): DoS via trailing bytes after compressed body.
     # Three manifests carry body-parser on the same major-2 floor.
@@ -196,23 +200,26 @@ REQUIRED = [
     # postcss: GHSA-fxqj-rqcc-2cmp (HIGH, <=8.5.22) is stricter than
     # GHSA-r28c-9q8g-f849 (<8.5.18) -- floor is the union's max.
     ("web-platform", "postcss", 8, "8.5.23"),
-    # postcss-selector-parser: GHSA-rj75-hqrm-r3gf (moderate, >=7.0.0 <7.1.6)
-    # is stricter than GHSA-w9m9-85wc-3x92's 7.x arm (<7.1.3).
-    ("web-platform", "postcss-selector-parser", 7, "7.1.6"),
+    # postcss-selector-parser: GHSA-rj75-hqrm-r3gf is fixed in 7.1.6 and
+    # GHSA-67xj-gfww-g738 in 7.1.8. @babel/generator: maintainer advisory
+    # GHSA-3fx7-qvcv-cffr covers 7.0.0-7.29.14 and is fixed in 7.29.15.
+    ("web-platform", "postcss-selector-parser", 7, "7.1.8"),
+    ("web-platform", "@babel/generator", 7, "7.29.15"),
     ("pencil-setup", "zod", 4, "4.6.6"),
     ("pen-cli", "zod", 4, "4.6.6"),
     ("spike", "zod", 4, "4.6.6"),
     # 2026-11-01 medium/low batch (the #11646 grouped-bump shape). Five new rows --
     # each is the only major line of its package present after the batch, so the
     # completeness sweep admits no smaller set:
-    # minimatch's 11.0.8 floor is the strictest first patched version across the
-    # 2026-11 Dependabot advisories (GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75,
-    # GHSA-c859-jr93-m5j4). No legitimately-vulnerable-free old line exists, which
+    # minimatch's 11.0.10 floor clears the strict 2026-11 Dependabot advisories
+    # (GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4) and the
+    # later low-severity GHSA-3924-r96c-gp9w cache-key advisory. No
+    # legitimately-vulnerable-free old line exists, which
     # is why web-platform carries a BLANKET override rather than the zod scoped
     # idiom; root + pen-cli stay scoped/exact per their file's own idiom.
-    ("web-platform", "minimatch", 11, "11.0.8"),
-    ("root", "minimatch", 11, "11.0.8"),
-    ("pen-cli", "minimatch", 11, "11.0.8"),
+    ("web-platform", "minimatch", 11, "11.0.10"),
+    ("root", "minimatch", 11, "11.0.10"),
+    ("pen-cli", "minimatch", 11, "11.0.10"),
     # glob's 14.0.6 floor is GHSA-qxr8-q827-836c (the 2026-12 advisory covering
     # 13.0.5 through 14.0.5), stricter than the earlier GHSA-3g3m-2fjr-6pw4 floor;
     # scoped overrides sit under rimraf + @sentry/bundler-plugins.
@@ -224,15 +231,16 @@ REQUIRED = [
     ("web-platform", "sharp", 0, "0.35.5"),
     ("pen-cli", "sharp", 0, "0.35.5"),
     ("kb-semantic", "sharp", 0, "0.35.5"),
-    # 2026-12-02 consolidated Dependabot/security drain. cross-spawn's 7.1.0 floor is
-    # GHSA-ghv9-86vm-4v8m (critical); ws's 8.23.0 floor is GHSA-37g9-w4hg-h9qr (high);
+    # 2026-12-02 consolidated Dependabot/security drain. cross-spawn 7.1.0 fixed
+    # GHSA-ghv9-86vm-4v8m and GHSA-m6qr-m48x-3xhh, but GHSA-w3gc-668g-rf8f was
+    # first fixed in 7.1.1; ws's 8.23.0 floor is GHSA-37g9-w4hg-h9qr (high);
     # terser 5.51.3, @opentelemetry/instrumentation-http 0.222.0, and qs 6.16.2 are the
     # first patched versions for their respectively published npm advisories. Rows are
     # per manifest because the completeness sweep requires coverage wherever each major
     # line is installed.
-    ("web-platform", "cross-spawn", 7, "7.1.0"),
-    ("pencil-setup", "cross-spawn", 7, "7.1.0"),
-    ("pen-cli", "cross-spawn", 7, "7.1.0"),
+    ("web-platform", "cross-spawn", 7, "7.1.1"),
+    ("pencil-setup", "cross-spawn", 7, "7.1.1"),
+    ("pen-cli", "cross-spawn", 7, "7.1.1"),
     ("web-platform", "ws", 8, "8.23.0"),
     ("root", "ws", 8, "8.23.0"),
     ("pen-cli", "ws", 8, "8.23.0"),
@@ -268,25 +276,22 @@ FLOOR_ANCHORS = {
     ("next", 16): "16.4.5",      # union floor incl. the seven 2026-12 <=16.4.4 advisories
     ("ip-address", 10): "10.7.4",   # GHSA-rxp7-6hxx-x8q5 (medium; Address6 zone-id ReDoS)
     ("fast-uri", 3): "3.1.9",       # GHSA-333x-w4r6-6crp + GHSA-wjr9-j795-jxcr + GHSA-xhq7-xmqj-769h + GHSA-w74x-v6f9-j3xg
-    ("hono", 4): "4.13.16",         # union floor incl. the five 2026-12 <=4.13.15 advisories
-    # ("@hono/node-server", 1) deliberately DELETED with the row's retarget above:
-    # GHSA-rmxm-3fg6-px4f has no patched 1.x release, so a 1.x anchor could only
-    # point at a vulnerable floor. The anchor's own no-covering-row check REDs on
-    # a retarget half-done, so this removal is recorded here rather than silent.
-    ("@hono/node-server", 2): "2.1.6",  # union floor incl. GHSA-jpvv-r467-5p4w + GHSA-qv5m-9pm6-hqp3
-    ("minimatch", 11): "11.0.8",    # strictest 2026-11 Dependabot floor (GHSA-cf2h/hqmv/c859)
+    ("hono", 4): "4.13.23",         # union floor incl. GHSA-586x/656w/mhwf (fixed in 4.13.23)
+    ("@hono/node-server", 2): "2.1.11",  # union floor incl. GHSA-8wcc-wqxr-28qp + GHSA-qhm2-7mpr-ghjp
+    ("minimatch", 11): "11.0.10",   # union incl. GHSA-3924-r96c-gp9w (<=11.0.9)
     ("glob", 14): "14.0.6",         # GHSA-qxr8-q827-836c (medium; <=14.0.5)
     ("@vitest/mocker", 4): "4.1.12",  # GHSA-xp26-3454-mjgp + GHSA-qxg6-89mg-rqv8 (medium)
     ("undici", 8): "8.12.4",          # CVE-2026-116592 / GHSA-mqg3-3v4r-cm32; pen-cli override
     ("@opentelemetry/propagator-jaeger", 2): "2.9.0",
-    ("@sentry/nextjs", 10): "10.75.2",  # GHSA-mchm-gjx6-7h55 (CRITICAL)
+    ("@sentry/nextjs", 10): "10.77.1",  # GHSA-fvxq-xq4h-rqgm (moderate; <=10.77.0)
     ("body-parser", 2): "2.4.0",      # GHSA-27r3-jxmh-p828 (HIGH)
     ("zod", 4): "4.6.6",              # GHSA-mrhx-c7xc-m3w5 (HIGH; CVE-2023-54404)
     ("browserslist", 4): "4.28.7",    # GHSA-c83g-rgw3-j3cx + GHSA-73wf-gq98-2v4g (HIGH x2; likec4-1.60 @pandacss tree)
     ("postcss", 8): "8.5.23",         # GHSA-fxqj-rqcc-2cmp (HIGH) + GHSA-r28c-9q8g-f849 (HIGH; likec4-1.60 @pandacss tree)
-    ("postcss-selector-parser", 7): "7.1.6",  # GHSA-rj75-hqrm-r3gf + GHSA-w9m9-85wc-3x92 (moderate; likec4-1.60 @pandacss tree)
+    ("postcss-selector-parser", 7): "7.1.8",  # GHSA-rj75-hqrm-r3gf + GHSA-67xj-gfww-g738 (moderate)
+    ("@babel/generator", 7): "7.29.15",  # GHSA-3fx7-qvcv-cffr (high; 7.0.0-7.29.14)
     ("sharp", 0): "0.35.5",           # GHSA-wq5f-xc86-pv6w (web-platform, pen-cli, kb-semantic)
-    ("cross-spawn", 7): "7.1.0",        # GHSA-ghv9-86vm-4v8m (critical)
+    ("cross-spawn", 7): "7.1.1",        # GHSA-w3gc-668g-rf8f first fixed in 7.1.1
     ("ws", 8): "8.23.0",                # GHSA-37g9-w4hg-h9qr (high)
     ("terser", 5): "5.51.3",            # GHSA-6jpm-p5cq-9q44 (medium)
     ("@opentelemetry/instrumentation-http", 0): "0.222.0",  # GHSA-3v2p-hm54-8qcq (medium)
@@ -337,13 +342,49 @@ def ver(s):
 def entry_name(key, meta):
     """The package a lock entry actually installs.
 
-    npm aliases put a DIFFERENT name at a path: this very lockfile carries
-    node_modules/string-width-cjs whose `name` is string-width. Keying on the path alone
-    -- which all three matchers used to do -- means an aliased copy is invisible to every
-    guard here. A node_modules/brace-expansion-cjs pinned at 1.1.11 matched nothing and
-    was reported clean. npm itself resolves the `name` field first; so does this.
+    An npm alias installs the target package at the alias's path: the entry at
+    node_modules/@openai/codex-darwin-arm64, for example, carries `name`:
+    `@openai/codex` because that is the package tarball npm installed. The metadata
+    name is therefore the package identity for version-floor purposes; the path leaf
+    is only the install location. A path/metadata mismatch is not inherently invalid --
+    it is exactly the lockfile shape of `npm:` aliases -- and the completeness sweep
+    validates the mismatch against the dependency edges before treating it as a
+    hand-edit.
     """
     return meta.get("name") or key.split("node_modules/")[-1]
+
+
+def npm_alias_target(spec):
+    """Return the package an `npm:` dependency spec installs, or None.
+
+    The dependency KEY is the alias/install path leaf; the target after `npm:` is
+    the real package identity. Examples: `npm:string-width@4.2.3` ->
+    `string-width`, `npm:@openai/codex@0.159.3-linux-x64` -> `@openai/codex`.
+    """
+    if not isinstance(spec, str) or not spec.startswith("npm:"):
+        return None
+    body = spec[len("npm:"):]
+    if not body:
+        return None
+    if body.startswith("@"):
+        cut = body.rfind("@")
+        return body[:cut] if cut > 0 else body
+    cut = body.find("@")
+    return body[:cut] if cut >= 0 else body
+
+
+def npm_aliases(pkgs):
+    """Map dependency alias keys to the real package names their npm: specs install."""
+    aliases = {}
+    for meta in pkgs.values():
+        if not isinstance(meta, dict):
+            continue
+        for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+            for alias, spec in (meta.get(section) or {}).items():
+                target = npm_alias_target(spec)
+                if target:
+                    aliases.setdefault(alias, set()).add(target)
+    return aliases
 
 
 def tracked_lockfiles():
@@ -432,7 +473,7 @@ def main():
     # evaluated count against the table's own length is a tautology that cannot fail, so
     # deleting the table would report "0 rows clear" and exit 0. (Measured -- that mutation
     # survived the first version of this check.)
-    MIN_ROWS = 59  # prior 47 + twelve rows for the 2026-12-02 dependency-security drain
+    MIN_ROWS = 60  # prior 47 + thirteen rows for the 2026-12-02 dependency-security drain
     if len(REQUIRED) < MIN_ROWS:
         failures.append(
             f"the reconciliation table has {len(REQUIRED)} rows, below the TABLE-SIZE floor of {MIN_ROWS}. "
@@ -440,7 +481,7 @@ def main():
     # The floor that matters sits on rows that RESOLVED to a real installed version --
     # the only set that is non-empty in the passing state. `checked` and `len(REQUIRED)`
     # are both populated by construction and cannot detect a row that matches nothing.
-    MIN_RESOLVED = 56  # prior 44 + twelve 2026-12-02 rows (all resolved)
+    MIN_RESOLVED = 57  # prior 44 + thirteen 2026-12-02 rows (all resolved)
     if resolved < MIN_RESOLVED:
         failures.append(
             f"only {resolved} of {len(REQUIRED)} rows resolved to an installed version, "
@@ -520,6 +561,7 @@ def main():
     watched = WATCHED_PACKAGES
     covered = {(m, pkg, major) for m, pkg, major, _ in REQUIRED}
     for manifest, pkgs in packages.items():
+        aliases = npm_aliases(pkgs)
         for key, meta in pkgs.items():
             if "node_modules/" not in key:
                 # A file:/link: spec's vendor TARGET sits at a bare path key with a
@@ -528,32 +570,40 @@ def main():
                 # a versionless or rowless one REDs below.
                 if meta.get("name") not in watched or key == "":
                     continue
-            all_names = {key.split("node_modules/")[-1]}
-            if meta.get("name"):
-                all_names.add(meta["name"])
+            path_name = key.split("node_modules/")[-1]
+            meta_name = meta.get("name")
+            legitimate_alias = bool(
+                meta_name and meta_name != path_name
+                and meta_name in aliases.get(path_name, set()))
+            if legitimate_alias:
+                # npm's alias shape: the path leaf is the dependency key chosen by the
+                # importer, while metadata `name` is the target package tarball. Only the
+                # target identity is relevant here. In particular, a reverse alias such as
+                # `"minimatch": "npm:unrelated@x"` is not a minimatch installation merely
+                # because its install path is named minimatch.
+                all_names = {meta_name}
+            else:
+                all_names = {path_name}
+                if meta_name:
+                    all_names.add(meta_name)
             hit = all_names & watched
             if not hit:
                 continue
             if len(all_names) > 1:
-                # path name and meta `name` disagree while at least one is watched --
-                # a foreign `name` field hides a watched package from the census either
-                # way (npm never emits this; a hand-edit could, including a
-                # watched-name disguised as ANOTHER watched name).
+                # A mismatch that no npm: edge explains is not alias semantics. npm's
+                # lockfile format carries the real package in metadata `name`, so this
+                # shape means a malformed or hand-edited entry; it can hide a watched
+                # package behind either a foreign or another watched name.
                 failures.append(
                     f"{manifest}: {key} has path/meta name disagreement "
-                    f"{sorted(all_names)} -- a hand-edit can hide a watched package "
-                    f"from the census behind either a foreign or a covered name.")
+                    f"{sorted(all_names)} with no matching npm: alias edge -- a hand-edit "
+                    f"can hide a watched package from the census.")
                 continue
+            # At this point the entry has exactly one candidate identity. A legitimate
+            # npm: alias was reduced to its metadata target above; every other
+            # path/meta disagreement already failed closed, so there is no separate
+            # path-vs-entry-name branch left to reach.
             name = entry_name(key, meta)
-            if name not in hit:
-                # path name and meta `name` disagree on whether this entry is a
-                # watched package -- a foreign `name` field would hide a watched
-                # package from the census (npm never emits this; a hand-edit could).
-                failures.append(
-                    f"{manifest}: {key} resolves as {name!r} but names "
-                    f"{sorted(all_names)} -- a path/meta name disagreement hides a "
-                    f"watched package from the census.")
-                continue
             version = meta.get("version")
             if not version:
                 failures.append(

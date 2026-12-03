@@ -26,7 +26,7 @@
       "brace-expansion": "^5.0.13",
       "smol-toml": "1.9.1",
       "minimatch": {
-        ".": "^11.0.8",
+        ".": "^11.0.10",
         "brace-expansion": "^5.0.13"
       }
     },
@@ -35,7 +35,7 @@
     },
     "@11ty/recursive-copy": {
       "minimatch": {
-        ".": "^11.0.8",
+        ".": "^11.0.10",
         "brace-expansion": "^5.0.13"
       }
     }

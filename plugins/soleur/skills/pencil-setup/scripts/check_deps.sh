@@ -25,8 +25,8 @@ done
 # Headless engine: @pen.dev/cli at an EXACT pin, installed from the committed lockfile pair in
 # ./pen-cli/ into its own prefix. A separate prefix (not ~/.local) means the deprecated
 # engine's old `pencil` bin link can never be reached through the new engine's bin names, and an
-# old adapter copy can never find the new engine. The pin below, pen-cli/package.json and
-# pen-cli/package-lock.json move together; bumping it requires a green engine-contract-probe.sh
+# old adapter copy can never find the new engine. The pin below, pen-cli/package.json,
+# pen-cli/package-lock.json and pen-cli/.npmrc move together; bumping it requires a green engine-contract-probe.sh
 # run first (see SKILL.md) and re-capturing the transcript fixture (a test pins its header to this).
 PEN_CLI_VERSION="0.3.13"
 PEN_CLI_PACKAGE="@pen.dev/cli"
@@ -770,8 +770,8 @@ attempt_headless_install() {
   local src_dir
   src_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pen-cli"
   [[ "$src_dir" == /* && "$PEN_CLI_PREFIX" == /* ]] || { echo "  [FAILED] install paths are not absolute"; return 1; }
-  if [[ ! -f "$src_dir/package.json" || ! -f "$src_dir/package-lock.json" ]]; then
-    echo "  [FAILED] Missing committed lockfile pair in $src_dir (package.json, package-lock.json)"
+  if [[ ! -f "$src_dir/package.json" || ! -f "$src_dir/package-lock.json" || ! -f "$src_dir/.npmrc" ]]; then
+    echo "  [FAILED] Missing committed install manifest set in $src_dir (package.json, package-lock.json, .npmrc)"
     return 1
   fi
   echo "  [installing] Headless CLI $PEN_CLI_PACKAGE@$PEN_CLI_VERSION to $PEN_CLI_PREFIX (lockfile, scripts ignored; ~1 GB, up to a few minutes on a cold cache)..."
@@ -785,7 +785,7 @@ attempt_headless_install() {
   rm -rf -- "$stage"
   (umask 022; mkdir -p "$stage") || { echo "  [FAILED] cannot create $stage"; return 1; }
   local f
-  for f in package.json package-lock.json; do
+  for f in package.json package-lock.json .npmrc; do
     install -m 0644 -- "$src_dir/$f" "$stage/$f" || { echo "  [FAILED] cannot copy $f"; rm -rf -- "$stage"; return 1; }
   done
   # `npm ci` from the pinned lockfile: every transitive version and integrity hash is fixed, and

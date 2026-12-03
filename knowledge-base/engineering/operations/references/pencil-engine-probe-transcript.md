@@ -1,15 +1,22 @@
 # Engine contract probe transcript
 
-engine: @pen.dev/cli@0.3.13 probed 2026-11-01
+engine: @pen.dev/cli@0.3.13 probed 2026-12-02
 scope: engine and adapter cases
-result: all cases passed (145 passed)
+result: 2 case(s) FAILED (141 passed)
 
 Credential, `$HOME`, absolute paths, UUIDs (including a document `fileToken`) and account lines are scrubbed by `plugins/soleur/test/lib/scrub-transcript.mjs`; `pen status` output is never recorded.
 
 ```text
 PASS pen status reports Active for the credential (fail-open engine guard)
 PASS installed @pen.dev/cli version equals the check_deps.sh pin
-RECORD undici version in the engine tree under test: 8.12.2
+RECORD @anthropic-ai/claude-agent-sdk overridden version(s) in committed pen-cli lockfile: 0.3.321
+RECORD brace-expansion overridden version(s) in committed pen-cli lockfile: 5.0.13
+RECORD cross-spawn overridden version(s) in committed pen-cli lockfile: 7.1.2
+RECORD minimatch overridden version(s) in committed pen-cli lockfile: 11.0.9
+RECORD qs overridden version(s) in committed pen-cli lockfile: 6.17.1
+RECORD sharp overridden version(s) in committed pen-cli lockfile: 0.35.5
+RECORD undici overridden version(s) in committed pen-cli lockfile: 8.12.4
+RECORD undici version in the engine tree under test: 8.12.4
 PASS parsed tool signatures from --help
 PASS every REPL_SURFACE tool has exactly the signature the CLI prints
 PASS none of the 9 removed tools is listed in --help
@@ -133,12 +140,10 @@ RECORD files the engine wrote under HOME in a session: none
 PASS no file the engine wrote under HOME contains a form of the canary credential
 PASS positive control: this probe's own redactor removes the canary in all three forms
 RECORD lockfile packages declaring an install script (skipped by --ignore-scripts): @google/genai, protobufjs
-RECORD install method: npm 11.20.0 ci --ignore-scripts rc=0 in 8 s; node v26.12.1
-PASS npm ci --ignore-scripts from the committed lockfile succeeds
+RECORD install method: npm 11.21.3 ci --ignore-scripts rc=null in 39 s; node v26.12.0
+FAIL npm ci --ignore-scripts from the committed lockfile succeeds: npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
 PASS npm ci left the lockfile byte-identical
 PASS the --ignore-scripts install holds the pinned engine version
-PASS an engine installed with --ignore-scripts starts, applies an edit and saves
-PASS pen status reports Active from the --ignore-scripts install
 PASS adapter: open_document on a new path
 PASS adapter: batch_design with I(...) aliases
 PASS adapter: second consecutive batch_design
@@ -174,120 +179,235 @@ PASS adapter: the refused open did not modify the file
 PASS adapter: a canary credential appears nowhere in adapter stderr or any tool result (raw, base64, urlencoded)
 PASS adapter: the saved .pen holds no form of the canary credential
 PASS acceptance: the committed design .pen set was enumerated
-RECORD acceptance agent engine selection workspace default engine.pen: disk=1 loaded=1
-RECORD acceptance analytics activation funnel.pen: disk=1 loaded=1
-RECORD acceptance app ui concierge activity trail.pen: disk=4 loaded=4
-RECORD acceptance app ui inbox bulk archive.pen: disk=2 loaded=2
-RECORD acceptance app ui session completion inline.pen: disk=2 loaded=2
-RECORD acceptance approvals approval request.pen: disk=9 loaded=9
-RECORD acceptance auth otp code step wireframe.pen: disk=2 loaded=2
-RECORD acceptance billing subscription management.pen: disk=4 loaded=4
-RECORD acceptance billing upgrade modal at capacity.pen: disk=3 loaded=3
-RECORD acceptance brand brand linkedin cover.pen: disk=1 loaded=1
-RECORD acceptance brand brand visual identity brainstorm.pen: disk=6 loaded=6
-RECORD acceptance brand brand x banner.pen: disk=1 loaded=1
-RECORD acceptance brand solar radiance 2026 05 05 solar radiance mockups.pen: disk=1 loaded=1
-RECORD acceptance byok cost tracking cost tracking wireframes.pen: disk=5 loaded=5
-RECORD acceptance byok cost tracking workflow cost breakdown.pen: disk=7 loaded=7
-RECORD acceptance chat new conversation rail affordance.pen: disk=5 loaded=5
-RECORD acceptance chat reasoning narration.pen: disk=3 loaded=3
-RECORD acceptance chat reconnect resume states.pen: disk=1 loaded=1
-RECORD acceptance chat workflow ended copy states.pen: disk=1 loaded=1
-RECORD acceptance command center cc embedded skill surfaces.pen: disk=6 loaded=6
-RECORD acceptance command center chat ux redesign.pen: disk=5 loaded=5
-RECORD acceptance command center concierge streamed commands.pen: disk=1 loaded=1
-RECORD acceptance command center team workspace collaboration.pen: disk=3 loaded=3
-RECORD acceptance command center workspace invite acceptance.pen: disk=7 loaded=7
-RECORD acceptance command palette command shortcuts wireframes.pen: disk=2 loaded=2
-RECORD acceptance command palette super key accelerators.pen: disk=10 loaded=10
-RECORD acceptance concierge chat composer repo setup states.pen: disk=3 loaded=3
-RECORD acceptance concierge concierge confirm scope single card.pen: disk=1 loaded=1
-RECORD acceptance crm beta crm pipeline.pen: disk=7 loaded=7
-RECORD acceptance crm crm new lead chat.pen: disk=3 loaded=3
-RECORD acceptance dashboard nav inbox attention badge.pen: disk=3 loaded=3
-RECORD acceptance dashboard nav sidebar float collapse toggle.pen: disk=1 loaded=1
-RECORD acceptance dashboard acknowledged pill states.pen: disk=1 loaded=1
-RECORD acceptance dashboard action feedback variant a forge restraint.pen: disk=4 loaded=4
-RECORD acceptance dashboard action feedback variant b instrumented spec.pen: disk=4 loaded=4
-RECORD acceptance dashboard action feedback variant c ember glow.pen: disk=4 loaded=4
-RECORD acceptance dashboard blueprint cards variant a two zones.pen: disk=3 loaded=3
-RECORD acceptance dashboard blueprint cards variant b enriched chips.pen: disk=2 loaded=2
-RECORD acceptance dashboard dashboard load states.pen: disk=6 loaded=6
-RECORD acceptance dashboard releases nav relocation.pen: disk=2 loaded=2
-RECORD acceptance dashboard sidebar resizer gold doubleclick.pen: disk=6 loaded=6
-RECORD acceptance debug mode debug mode stream.pen: disk=4 loaded=4
-RECORD acceptance domain leaders agent identity badges.pen: disk=7 loaded=7
-RECORD acceptance domain leaders named domain leaders.pen: disk=7 loaded=7
-RECORD acceptance engineering c4 code viewer zoom syntax.pen: disk=1 loaded=1
-RECORD acceptance engineering c4 stale banner resurrection.pen: disk=1 loaded=1
-RECORD acceptance inbox command center.pen: disk=4 loaded=4
-RECORD acceptance inbox conversation state status badge interactions.pen: disk=6 loaded=6
-RECORD acceptance inbox dashboard inbox.pen: disk=5 loaded=5
-RECORD acceptance inbox operator email triage.pen: disk=4 loaded=4
-RECORD acceptance inbox severity ranked inbox.pen: disk=10 loaded=10
-RECORD acceptance kb file upload kb file upload flows.pen: disk=14 loaded=14
-RECORD acceptance kb mobile chat kb mobile fullscreen chat.pen: disk=11 loaded=11
-RECORD acceptance kb viewer c4 concierge header consistency.pen: disk=3 loaded=3
-RECORD acceptance kb viewer c4 diagram fullscreen expand.pen: disk=2 loaded=2
-RECORD acceptance kb viewer c4 viewer no code panel gated edit.pen: disk=6 loaded=6
-RECORD acceptance kb viewer kb doc viewer share chat fixes.pen: disk=3 loaded=3
-RECORD acceptance kb viewer kb viewer wireframes.pen: disk=3 loaded=3
-RECORD acceptance kb viewer shared document diagram render.pen: disk=5 loaded=5
-RECORD acceptance kb kb sidebar resize handle bar.pen: disk=5 loaded=5
-RECORD acceptance marketing homepage fanout demo 9577.pen: disk=4 loaded=4
-RECORD acceptance marketing homepage hero trust 9579.pen: disk=12 loaded=12
-RECORD acceptance marketing learn nav go deeper rail.pen: disk=2 loaded=2
-RECORD acceptance mobile chat tour revision mobile chat and tour revision.pen: disk=10 loaded=10
-RECORD acceptance mobile kanban mobile kanban board phase 3.pen: disk=17 loaded=17
-RECORD acceptance mobile phase 3 mobile phase 3 tables and sheets.pen: disk=7 loaded=7
-RECORD acceptance mobile pwa mobile chat surface phase 1.pen: disk=2 loaded=2
-RECORD acceptance navigation kb mobile drill in nav.pen: disk=11 loaded=11
-RECORD acceptance navigation kb mobile nav redesign wireframes.pen: disk=36 loaded=36
-RECORD acceptance navigation kb nav d4 bolder drilled.pen: disk=2 loaded=2
-RECORD acceptance navigation kb nav d4 bolder variant.pen: disk=1 loaded=1
-RECORD acceptance navigation nav rail position resume.pen: disk=4 loaded=4
-RECORD acceptance navigation sidebar band reorder fold.pen: disk=6 loaded=6
-RECORD acceptance navigation single nav rail.pen: disk=7 loaded=7
-RECORD acceptance navigation workspace logo upload.pen: disk=4 loaded=4
-RECORD acceptance notifications notification permission prompt.pen: disk=4 loaded=4
-RECORD acceptance onboarding connect repo.pen: disk=2 loaded=2
-RECORD acceptance onboarding guided tour.pen: disk=9 loaded=9
-RECORD acceptance onboarding onboarding walkthrough.pen: disk=3 loaded=3
-RECORD acceptance post connect sync post connect sync wireframes.pen: disk=3 loaded=3
-RECORD acceptance pricing pricing page v2 wireframes.pen: disk=0 loaded=0
-RECORD acceptance product concierge autonomous toggle.pen: disk=1 loaded=1
-RECORD acceptance releases releases page.pen: disk=4 loaded=4
-RECORD acceptance routines routines management.pen: disk=13 loaded=13
-RECORD acceptance routines run status lifecycle.pen: disk=3 loaded=3
-RECORD acceptance runaway guard l5 runaway guard surfaces.pen: disk=5 loaded=5
-RECORD acceptance scope grants pr g cohort onboarding.pen: disk=7 loaded=7
-RECORD acceptance settings agent web access.pen: disk=3 loaded=3
-RECORD acceptance settings concierge command execution.pen: disk=4 loaded=4
-RECORD acceptance settings connected services.pen: disk=3 loaded=3
-RECORD acceptance settings egress audit log.pen: disk=25 loaded=25
-RECORD acceptance settings general workspace identity relocation.pen: disk=1 loaded=1
-RECORD acceptance settings kb reconnect affordance.pen: disk=2 loaded=2
-RECORD acceptance settings subscription token removal and key invalid chat.pen: disk=7 loaded=7
-RECORD acceptance shared document cta banner visibility states.pen: disk=8 loaded=8
-RECORD acceptance shared document cta banner waitlist.pen: disk=5 loaded=5
-RECORD acceptance support support chat interface.pen: disk=6 loaded=6
-RECORD acceptance support support handoff repo connected prefill.pen: disk=2 loaded=2
-RECORD acceptance tab content cache swr loading states.pen: disk=10 loaded=10
-RECORD acceptance team workspace team workspace flows.pen: disk=4 loaded=4
-RECORD acceptance theme toggle theme toggle iteration.pen: disk=2 loaded=2
-RECORD acceptance upgrade modal at capacity.pen: disk=5 loaded=5
-RECORD acceptance web platform super key shortcuts help overlay.pen: disk=3 loaded=3
-RECORD acceptance website homepage getting started wireframes.pen: disk=2 loaded=2
-RECORD acceptance website homepage kiss declutter.pen: disk=2 loaded=2
-RECORD acceptance workspace connection member owner repo states.pen: disk=1 loaded=1
-RECORD acceptance workspace connection repo connect block states.pen: disk=4 loaded=4
-RECORD acceptance workstream creator attribution.pen: disk=2 loaded=2
-RECORD acceptance workstream workstream filter bar.pen: disk=3 loaded=3
-RECORD acceptance workstream workstream issue crud.pen: disk=29 loaded=29
-RECORD acceptance workstream workstream kanban.pen: disk=5 loaded=5
-RECORD load-fidelity acceptance summary: 111 committed design .pen files, 111 parse as documents, 111 load faithfully, 0 refused by the engine, 0 load with fewer top-level nodes, 89 s
+RECORD acceptance agent engine selection workspace default engine.pen: disk=1 loaded=REFUSED
+RECORD acceptance analytics activation funnel.pen: disk=1 loaded=REFUSED
+RECORD acceptance app ui concierge activity trail.pen: disk=4 loaded=REFUSED
+RECORD acceptance app ui inbox bulk archive.pen: disk=2 loaded=REFUSED
+RECORD acceptance app ui session completion inline.pen: disk=2 loaded=REFUSED
+RECORD acceptance approvals approval request.pen: disk=14 loaded=REFUSED
+RECORD acceptance approvals founder approval cards.pen: disk=9 loaded=REFUSED
+RECORD acceptance auth otp code step wireframe.pen: disk=2 loaded=REFUSED
+RECORD acceptance billing subscription management.pen: disk=4 loaded=REFUSED
+RECORD acceptance billing upgrade modal at capacity.pen: disk=3 loaded=REFUSED
+RECORD acceptance brand brand linkedin cover.pen: disk=1 loaded=REFUSED
+RECORD acceptance brand brand visual identity brainstorm.pen: disk=6 loaded=REFUSED
+RECORD acceptance brand brand x banner.pen: disk=1 loaded=REFUSED
+RECORD acceptance brand solar radiance 2026 05 05 solar radiance mockups.pen: disk=1 loaded=REFUSED
+RECORD acceptance byok cost tracking cost tracking wireframes.pen: disk=5 loaded=REFUSED
+RECORD acceptance byok cost tracking workflow cost breakdown.pen: disk=7 loaded=REFUSED
+RECORD acceptance chat new conversation rail affordance.pen: disk=5 loaded=REFUSED
+RECORD acceptance chat reasoning narration.pen: disk=3 loaded=REFUSED
+RECORD acceptance chat reconnect resume states.pen: disk=1 loaded=REFUSED
+RECORD acceptance chat workflow ended copy states.pen: disk=1 loaded=REFUSED
+RECORD acceptance command center cc embedded skill surfaces.pen: disk=6 loaded=REFUSED
+RECORD acceptance command center chat ux redesign.pen: disk=5 loaded=REFUSED
+RECORD acceptance command center concierge streamed commands.pen: disk=1 loaded=REFUSED
+RECORD acceptance command center team workspace collaboration.pen: disk=3 loaded=REFUSED
+RECORD acceptance command center workspace invite acceptance.pen: disk=7 loaded=REFUSED
+RECORD acceptance command palette command shortcuts wireframes.pen: disk=2 loaded=REFUSED
+RECORD acceptance command palette super key accelerators.pen: disk=10 loaded=REFUSED
+RECORD acceptance concierge chat composer repo setup states.pen: disk=3 loaded=REFUSED
+RECORD acceptance concierge concierge confirm scope single card.pen: disk=1 loaded=REFUSED
+RECORD acceptance crm beta crm pipeline.pen: disk=7 loaded=REFUSED
+RECORD acceptance crm crm new lead chat.pen: disk=3 loaded=REFUSED
+RECORD acceptance dashboard nav inbox attention badge.pen: disk=3 loaded=REFUSED
+RECORD acceptance dashboard nav sidebar float collapse toggle.pen: disk=1 loaded=REFUSED
+RECORD acceptance dashboard acknowledged pill states.pen: disk=1 loaded=REFUSED
+RECORD acceptance dashboard action feedback variant a forge restraint.pen: disk=4 loaded=REFUSED
+RECORD acceptance dashboard action feedback variant b instrumented spec.pen: disk=4 loaded=REFUSED
+RECORD acceptance dashboard action feedback variant c ember glow.pen: disk=4 loaded=REFUSED
+RECORD acceptance dashboard blueprint cards variant a two zones.pen: disk=3 loaded=REFUSED
+RECORD acceptance dashboard blueprint cards variant b enriched chips.pen: disk=2 loaded=REFUSED
+RECORD acceptance dashboard dashboard load states.pen: disk=6 loaded=REFUSED
+RECORD acceptance dashboard releases nav relocation.pen: disk=2 loaded=REFUSED
+RECORD acceptance dashboard sidebar resizer gold doubleclick.pen: disk=6 loaded=REFUSED
+RECORD acceptance debug mode debug mode stream.pen: disk=4 loaded=REFUSED
+RECORD acceptance domain leaders agent identity badges.pen: disk=7 loaded=REFUSED
+RECORD acceptance domain leaders named domain leaders.pen: disk=7 loaded=REFUSED
+RECORD acceptance engineering c4 code viewer zoom syntax.pen: disk=1 loaded=REFUSED
+RECORD acceptance engineering c4 stale banner resurrection.pen: disk=1 loaded=REFUSED
+RECORD acceptance inbox command center.pen: disk=4 loaded=REFUSED
+RECORD acceptance inbox conversation state status badge interactions.pen: disk=6 loaded=REFUSED
+RECORD acceptance inbox dashboard inbox.pen: disk=5 loaded=REFUSED
+RECORD acceptance inbox operator email triage.pen: disk=4 loaded=REFUSED
+RECORD acceptance inbox severity ranked inbox.pen: disk=10 loaded=REFUSED
+RECORD acceptance kb file upload kb file upload flows.pen: disk=14 loaded=REFUSED
+RECORD acceptance kb mobile chat kb mobile fullscreen chat.pen: disk=11 loaded=REFUSED
+RECORD acceptance kb viewer c4 concierge header consistency.pen: disk=3 loaded=REFUSED
+RECORD acceptance kb viewer c4 diagram fullscreen expand.pen: disk=2 loaded=REFUSED
+RECORD acceptance kb viewer c4 viewer no code panel gated edit.pen: disk=6 loaded=REFUSED
+RECORD acceptance kb viewer kb doc viewer share chat fixes.pen: disk=3 loaded=REFUSED
+RECORD acceptance kb viewer kb viewer wireframes.pen: disk=3 loaded=REFUSED
+RECORD acceptance kb viewer shared document diagram render.pen: disk=5 loaded=REFUSED
+RECORD acceptance kb kb sidebar resize handle bar.pen: disk=5 loaded=REFUSED
+RECORD acceptance marketing homepage fanout demo 9577.pen: disk=4 loaded=REFUSED
+RECORD acceptance marketing homepage hero trust 9579.pen: disk=12 loaded=REFUSED
+RECORD acceptance marketing learn nav go deeper rail.pen: disk=2 loaded=REFUSED
+RECORD acceptance mobile chat tour revision mobile chat and tour revision.pen: disk=10 loaded=REFUSED
+RECORD acceptance mobile kanban mobile kanban board phase 3.pen: disk=17 loaded=REFUSED
+RECORD acceptance mobile phase 3 mobile phase 3 tables and sheets.pen: disk=7 loaded=REFUSED
+RECORD acceptance mobile pwa mobile chat surface phase 1.pen: disk=2 loaded=REFUSED
+RECORD acceptance navigation kb mobile drill in nav.pen: disk=11 loaded=REFUSED
+RECORD acceptance navigation kb mobile nav redesign wireframes.pen: disk=36 loaded=REFUSED
+RECORD acceptance navigation kb nav d4 bolder drilled.pen: disk=2 loaded=REFUSED
+RECORD acceptance navigation kb nav d4 bolder variant.pen: disk=1 loaded=REFUSED
+RECORD acceptance navigation nav rail position resume.pen: disk=4 loaded=REFUSED
+RECORD acceptance navigation sidebar band reorder fold.pen: disk=6 loaded=REFUSED
+RECORD acceptance navigation single nav rail.pen: disk=7 loaded=REFUSED
+RECORD acceptance navigation workspace logo upload.pen: disk=4 loaded=REFUSED
+RECORD acceptance notifications notification permission prompt.pen: disk=4 loaded=REFUSED
+RECORD acceptance onboarding connect repo.pen: disk=2 loaded=REFUSED
+RECORD acceptance onboarding guided tour.pen: disk=9 loaded=REFUSED
+RECORD acceptance onboarding onboarding walkthrough.pen: disk=3 loaded=REFUSED
+RECORD acceptance post connect sync post connect sync wireframes.pen: disk=3 loaded=REFUSED
+RECORD acceptance pricing pricing page v2 wireframes.pen: disk=0 loaded=REFUSED
+RECORD acceptance product concierge autonomous toggle.pen: disk=1 loaded=REFUSED
+RECORD acceptance releases releases page.pen: disk=4 loaded=REFUSED
+RECORD acceptance routines routines management.pen: disk=13 loaded=REFUSED
+RECORD acceptance routines run status lifecycle.pen: disk=3 loaded=REFUSED
+RECORD acceptance runaway guard l5 runaway guard surfaces.pen: disk=5 loaded=REFUSED
+RECORD acceptance scope grants pr g cohort onboarding.pen: disk=7 loaded=REFUSED
+RECORD acceptance settings agent web access.pen: disk=3 loaded=REFUSED
+RECORD acceptance settings concierge command execution.pen: disk=4 loaded=REFUSED
+RECORD acceptance settings connected services.pen: disk=3 loaded=REFUSED
+RECORD acceptance settings egress audit log.pen: disk=29 loaded=REFUSED
+RECORD acceptance settings general workspace identity relocation.pen: disk=1 loaded=REFUSED
+RECORD acceptance settings kb reconnect affordance.pen: disk=2 loaded=REFUSED
+RECORD acceptance settings kb sync held commits.pen: disk=16 loaded=REFUSED
+RECORD acceptance settings subscription token removal and key invalid chat.pen: disk=7 loaded=REFUSED
+RECORD acceptance shared document cta banner visibility states.pen: disk=8 loaded=REFUSED
+RECORD acceptance shared document cta banner waitlist.pen: disk=5 loaded=REFUSED
+RECORD acceptance support support chat interface.pen: disk=6 loaded=REFUSED
+RECORD acceptance support support handoff repo connected prefill.pen: disk=2 loaded=REFUSED
+RECORD acceptance tab content cache swr loading states.pen: disk=10 loaded=REFUSED
+RECORD acceptance team workspace team workspace flows.pen: disk=4 loaded=REFUSED
+RECORD acceptance theme toggle theme toggle iteration.pen: disk=2 loaded=REFUSED
+RECORD acceptance upgrade modal at capacity.pen: disk=5 loaded=REFUSED
+RECORD acceptance web platform super key shortcuts help overlay.pen: disk=3 loaded=REFUSED
+RECORD acceptance website homepage getting started wireframes.pen: disk=2 loaded=REFUSED
+RECORD acceptance website homepage kiss declutter.pen: disk=2 loaded=REFUSED
+RECORD acceptance workspace connection member owner repo states.pen: disk=1 loaded=REFUSED
+RECORD acceptance workspace connection repo connect block states.pen: disk=4 loaded=REFUSED
+RECORD acceptance workstream creator attribution.pen: disk=2 loaded=REFUSED
+RECORD acceptance workstream workstream filter bar.pen: disk=3 loaded=REFUSED
+RECORD acceptance workstream workstream issue crud.pen: disk=29 loaded=REFUSED
+RECORD acceptance workstream workstream kanban.pen: disk=5 loaded=REFUSED
+RECORD acceptance REFUSED agent engine selection workspace default engine.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED analytics activation funnel.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED app ui concierge activity trail.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED app ui inbox bulk archive.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED app ui session completion inline.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED approvals approval request.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED approvals founder approval cards.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED auth otp code step wireframe.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED billing subscription management.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED billing upgrade modal at capacity.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED brand brand linkedin cover.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED brand brand visual identity brainstorm.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED brand brand x banner.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED brand solar radiance 2026 05 05 solar radiance mockups.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED byok cost tracking cost tracking wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED byok cost tracking workflow cost breakdown.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED chat new conversation rail affordance.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED chat reasoning narration.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED chat reconnect resume states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED chat workflow ended copy states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command center cc embedded skill surfaces.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command center chat ux redesign.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command center concierge streamed commands.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command center team workspace collaboration.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command center workspace invite acceptance.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command palette command shortcuts wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED command palette super key accelerators.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED concierge chat composer repo setup states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED concierge concierge confirm scope single card.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED crm beta crm pipeline.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED crm crm new lead chat.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard nav inbox attention badge.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard nav sidebar float collapse toggle.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard acknowledged pill states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard action feedback variant a forge restraint.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard action feedback variant b instrumented spec.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard action feedback variant c ember glow.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard blueprint cards variant a two zones.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard blueprint cards variant b enriched chips.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard dashboard load states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard releases nav relocation.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED dashboard sidebar resizer gold doubleclick.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED debug mode debug mode stream.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED domain leaders agent identity badges.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED domain leaders named domain leaders.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED engineering c4 code viewer zoom syntax.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED engineering c4 stale banner resurrection.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED inbox command center.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED inbox conversation state status badge interactions.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED inbox dashboard inbox.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED inbox operator email triage.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED inbox severity ranked inbox.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb file upload kb file upload flows.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb mobile chat kb mobile fullscreen chat.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer c4 concierge header consistency.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer c4 diagram fullscreen expand.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer c4 viewer no code panel gated edit.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer kb doc viewer share chat fixes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer kb viewer wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb viewer shared document diagram render.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED kb kb sidebar resize handle bar.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED marketing homepage fanout demo 9577.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED marketing homepage hero trust 9579.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED marketing learn nav go deeper rail.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED mobile chat tour revision mobile chat and tour revision.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED mobile kanban mobile kanban board phase 3.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED mobile phase 3 mobile phase 3 tables and sheets.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED mobile pwa mobile chat surface phase 1.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation kb mobile drill in nav.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation kb mobile nav redesign wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation kb nav d4 bolder drilled.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation kb nav d4 bolder variant.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation nav rail position resume.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation sidebar band reorder fold.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation single nav rail.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED navigation workspace logo upload.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED notifications notification permission prompt.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED onboarding connect repo.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED onboarding guided tour.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED onboarding onboarding walkthrough.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED post connect sync post connect sync wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED pricing pricing page v2 wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED product concierge autonomous toggle.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED releases releases page.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED routines routines management.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED routines run status lifecycle.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED runaway guard l5 runaway guard surfaces.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED scope grants pr g cohort onboarding.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings agent web access.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings concierge command execution.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings connected services.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings egress audit log.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings general workspace identity relocation.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings kb reconnect affordance.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings kb sync held commits.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED settings subscription token removal and key invalid chat.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED shared document cta banner visibility states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED shared document cta banner waitlist.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED support support chat interface.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED support support handoff repo connected prefill.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED tab content cache swr loading states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED team workspace team workspace flows.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED theme toggle theme toggle iteration.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED upgrade modal at capacity.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED web platform super key shortcuts help overlay.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED website homepage getting started wireframes.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED website homepage kiss declutter.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workspace connection member owner repo states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workspace connection repo connect block states.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workstream creator attribution.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workstream workstream filter bar.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workstream workstream issue crud.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD acceptance REFUSED workstream workstream kanban.pen: open failed: [pencil-adapter] Timed out waiting for prompt after 30000ms No other tool runs until open_document succeeds. Next step: open_document a different .pen path (the failed file was not modified), or restore it from version control. Do not delete it to bypass this. The original file is untou
+RECORD load-fidelity acceptance summary: 113 committed design .pen files, 113 parse as documents, 0 load faithfully, 113 refused by the engine, 0 load with fewer top-level nodes, 660 s
 PASS acceptance: every committed file was evaluated
 PASS acceptance (ruling 6): no committed design .pen loads with fewer top-level nodes than on disk
-PASS acceptance: the committed files the engine refuses to open are exactly the pinned set
+FAIL acceptance: the committed files the engine refuses to open are exactly the pinned set: observed=knowledge-base/product/design/agent-engine-selection/workspace-default-engine.pen,knowledge-base/product/design/analytics/activation-funnel.pen,knowledge-base/product/design/app-ui/concierge-activity-trail.pen,knowledge-base/product/design/app-ui/inbox-bulk-archive.pen,knowledge-base/produc
 PASS acceptance: opening every file left every copy byte-identical
 ```
