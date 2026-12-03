@@ -241,6 +241,27 @@ describe("migration 197_workspace_tree_erasure_hosts_and_late_members", () => {
       expect(b).toMatch(/RETURN NOT EXISTS \(SELECT 1 FROM public\.workspace_members m WHERE m\.workspace_id = p_workspace_id\); END;/i);
     });
 
+    // R5-9: 197 is frozen, so owner-gone's member half lives in three copies (list_open, owner_gone, open_ages) and
+    // finalize's retain step holds its complement. Pin them textually identical up to the workspace-id expression
+    // (`r.workspace_id` in the row-scoped functions, `p_workspace_id` in owner_gone), one copy each.
+    it("R5-9: the member half of owner-gone is textually identical in list_open, owner_gone and open_ages (and finalize's complement)", () => {
+      const MEMBER = /(NOT )?EXISTS \(SELECT 1 FROM public\.workspace_members m WHERE [^)]*\)/gi;
+      const norm = (x: string) => x.replace(/\b(?:r\.workspace_id|p_workspace_id)\b/g, "<ws>");
+      const copies = (fn: string) => [...squash(fnBlock(fn)).matchAll(MEMBER)].map((m) => norm(m[0]));
+      const want = "NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = <ws>)";
+      for (const fn of ["list_workspace_tree_erasure_open", "workspace_tree_erasure_owner_gone", "workspace_tree_erasure_open_ages"]) {
+        expect(copies(fn), fn).toEqual([want]);
+      }
+      expect(copies("finalize_workspace_tree_erasure")).toEqual([want.replace(/^NOT /, "")]);
+      // negative control: a drifted copy (an extra condition, another alias) does not normalise to the same text
+      for (const drift of [
+        "NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.role = 'member')",
+        "NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.user_id = r.workspace_id)",
+      ]) {
+        expect([...drift.matchAll(MEMBER)].map((m) => norm(m[0]))).not.toEqual([want]);
+      }
+    });
+
     it("open_ages: non-retained only, owner_gone = the list_open filter, each class in its OWN bounded window", () => {
       const b = squash(fnBlock("workspace_tree_erasure_open_ages"));
       expect(b).toMatch(/RETURNS TABLE \(age_seconds bigint, owner_gone boolean, missing_host_keys text\[\]\)/i);
@@ -305,6 +326,13 @@ describe("migration 197_workspace_tree_erasure_hosts_and_late_members", () => {
       );
       expect(guard.indexOf("workspace_members IN SHARE MODE")).toBeLessThan(guard.indexOf("RAISE EXCEPTION"));
       expect(s.indexOf("RAISE EXCEPTION")).toBeLessThan(s.search(/DROP FUNCTION/i));
+    });
+
+    it("R5-10: the refusal tells the operator to wait (member leaves, or the reconciler marks it retained), never to run finalize", () => {
+      const msg = guard.match(/RAISE EXCEPTION '((?:[^']|'')*)'/i)?.[1] ?? "";
+      expect(msg).toMatch(/^197 down refused: /);
+      expect(msg).toMatch(/Wait until the member leaves or the reconciler marks the request retained/);
+      expect(msg).not.toMatch(/run finalize/i);
     });
 
     it("restores the four 196 function bodies VERBATIM (finalize dropped first: two-column return type)", () => {

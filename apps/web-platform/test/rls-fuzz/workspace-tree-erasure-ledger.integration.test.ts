@@ -565,25 +565,57 @@ describe.skipIf(!ENABLED)("workspace_tree_erasure ledger (local, live database)"
   );
   const DOWN_197_GUARD = DOWN_197.match(/^DO \$\$[\s\S]*?^END \$\$;/m)?.[0] ?? "";
 
-  test("R4-11: the 197 down's guard (executed) refuses while a non-retained request has a co-member, passes once retained", async () => {
+  /** Run the 197 down's guard in a savepoint: null when it passes, else the refusal message. */
+  const runDownGuard = async (t: Txn): Promise<string | null> => {
+    await t`savepoint g`;
+    const refused = await t.unsafe(DOWN_197_GUARD).then(
+      () => null,
+      (e: { message?: string }) => String(e.message),
+    );
+    await t`rollback to savepoint g`;
+    return refused;
+  };
+
+  test("R4-11, R5-8: the 197 down's guard (executed) refuses only while a NON-retained request has a co-member", async (ctx) => {
     expect(DOWN_197_GUARD).toMatch(/197 down refused/);
     const out = await rolledBackRaw(sql, async (t) => {
+      // R5-8 precondition, inside the transaction: no OTHER non-retained request with a co-member exists. Such a row
+      // would make the guard refuse for its own reason, so every arm below would read nothing about this setup.
+      const [residue] = await t<{ n: number }[]>`
+        select count(*)::int as n from public.workspace_tree_erasure_requests r
+         where r.retained_reason is null
+           and exists (select 1 from public.workspace_members m where m.workspace_id = r.workspace_id and m.user_id <> r.workspace_id)`;
+      if (residue.n > 0) return { residue: residue.n };
       const { ws, member } = await goneWorkspaceWithLiveUser(t);
       await t`set local role service_role`;
       await t`select public.record_workspace_tree_erasure_request(${ws}::uuid)`;
       await t`reset role`;
+      // a non-retained request with NO member row: owner-gone under 196 too, nothing for a host to wrongly reap
+      const noMember = await runDownGuard(t);
       await t`insert into public.workspace_members (workspace_id, user_id, role) values (${ws}, ${member}, 'member')`;
-      await t`savepoint g`;
-      const refused = await t.unsafe(DOWN_197_GUARD).then(
-        () => null,
-        (e: { message?: string }) => String(e.message),
-      );
-      await t`rollback to savepoint g`;
-      // positive control: the same state, the request retained (what finalize does) -> the guard passes
+      const coMember = await runDownGuard(t);
+      // the same state, the request retained (what finalize does) -> the guard passes
       await t`update public.workspace_tree_erasure_requests set retained_reason = 'workspace_has_members' where workspace_id = ${ws}`;
-      await t.unsafe(DOWN_197_GUARD);
-      return { refused };
+      const retained = await runDownGuard(t);
+      // the owner's OWN member row only (handle_new_user: workspace id = user id, the owner row) is not a co-member
+      const owner = randomUUID();
+      await t`insert into auth.users (id, email) values (${owner}, ${`wtel-${owner.slice(0, 8)}@example.test`})`;
+      const ownRows = await t<{ user_id: string }[]>`select user_id from public.workspace_members where workspace_id = ${owner}`;
+      await t`set local role service_role`;
+      await t`select public.record_workspace_tree_erasure_request(${owner}::uuid)`;
+      await t`reset role`;
+      const ownerRowOnly = await runDownGuard(t);
+      return { residue: 0, noMember, coMember, retained, ownRows: ownRows.map((r) => r.user_id), owner, ownerRowOnly };
     });
-    expect(out.refused).toMatch(/^197 down refused: a non-retained workspace_tree_erasure_requests row has a co-member/);
+    if (out.residue > 0) {
+      ctx.skip(
+        `R5-8: ${out.residue} other non-retained workspace_tree_erasure_requests row(s) with a co-member already exist in this database (residue); the guard would refuse for them, so this case cannot assert anything`,
+      );
+    }
+    expect(out.noMember).toBeNull();
+    expect(out.coMember).toMatch(/^197 down refused: a non-retained workspace_tree_erasure_requests row has a co-member/);
+    expect(out.retained).toBeNull();
+    expect(out.ownRows).toEqual([out.owner]); // non-vacuity: the owner's own row is there, and only it
+    expect(out.ownerRowOnly).toBeNull();
   });
 });

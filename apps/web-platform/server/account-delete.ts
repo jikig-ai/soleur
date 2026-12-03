@@ -97,8 +97,9 @@ export interface DeleteAccountResult {
  *   2. abort            — abort any active agent session.
  *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only). Right
  *                         before, ONE call revokes the workspace's pending invitations and re-reads its members
- *                         (R3-5 a, R4-2; on the kept-workspace path too): a member who joined meanwhile turns the
- *                         request RETAINED and skips every reap; a failure refuses the deletion.
+ *                         (R3-5 a, R4-2; solo path only, R5-1): a member who joined meanwhile turns the request
+ *                         RETAINED and skips every reap; a failure refuses the deletion. The kept path makes no
+ *                         call (co-owners' invitations stay; it is already RETAINED and reaps nothing).
  *   4. storage-purge    — purge chat-attachments/<userId>/ AND
  *                         dsar-exports/<userId>/ Storage blobs.
  *   5. anonymise-dsar-audit — anonymise_dsar_export_audit_pii RPC.
@@ -228,7 +229,8 @@ async function readOtherMembers(service: SupabaseClient, userId: string): Promis
 
 /**
  * R3-5 (a), R4-2: revoke the pending invitations of the deleted user's own workspace AND read its members in one
- * database call (migration 197), so a read failure rolls the revoke back. Never throws; a failure is `ok: false`
+ * database call (migration 197), so a read failure rolls the revoke back. Called on the SOLO path only (R5-1: the
+ * revoke covers every pending invitation of the workspace, co-owners' included). Never throws; a failure is `ok: false`
  * with a closed cause word (`revoke_read_*`) and the SQLSTATE only. The user's own row does not count.
  */
 async function revokeInvitationsAndReadOtherMembers(service: SupabaseClient, userId: string): Promise<MembershipRead> {
@@ -324,7 +326,7 @@ export async function deleteAccount(
   //     workspace (workspace_id === userId, mig 053 N2)? Read BEFORE anything is deleted. A read failure
   //     REFUSES the deletion (the B-10 fail-closed pattern): guessing "solo" would reap the co-members'
   //     working data, guessing "members remain" would keep the subject's. The user's own row does not count.
-  //     Re-read once more right before the local reap (step 3, R2-1).
+  //     Solo: re-read once more right before the local reap (step 3.0, R2-1, R5-1).
   const firstRead = await readOtherMembers(service, userId);
   if (!firstRead.ok) return refuseOnMembershipRead(userId, firstRead, "pre-delete");
   let membersRemain = firstRead.membersRemain;
@@ -400,8 +402,8 @@ export async function deleteAccount(
 
   // 3. Delete the workspace's host-local tenant artifacts: SOLO workspaces only.
   //
-  // `userId` === `workspaces.id` per migration 053 §1.1.7 N2 invariant. The membership reads of step 1.2 and
-  // step 3.0 (below, right before the reap) decide whether the user is the ONLY member left: when other members
+  // `userId` === `workspaces.id` per migration 053 §1.1.7 N2 invariant. The membership reads of step 1.2 and (solo
+  // only) step 3.0 (below, right before the reap) decide whether the user is the ONLY member left: when other members
   // remain, nothing below is reaped (the tree, the git-data store and the transcripts are the co-members' working
   // data too; CLO co-member ruling, PR #13387) and the request is recorded RETAINED.
   //
@@ -417,26 +419,34 @@ export async function deleteAccount(
     await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(userId), log, { workspaceIdHashPrefix });
   }
 
-  // 3.0 R2-1, R3-5 (a), R4-2: immediately before the local reap and store removal, ONE call (migration 197) revokes
-  //     every pending invitation of the workspace and re-reads its members; a read failure rolls the revoke back.
+  // 3.0 R2-1, R3-5 (a), R4-2, R5-1: SOLO path only (no other member at step 1.2). Immediately before the local reap
+  //     and store removal, ONE call (migration 197) revokes every pending invitation of the workspace and re-reads
+  //     its members; a read failure rolls the revoke back. With no other member there is no co-owner, so every
+  //     pending invitation is the deleting user's or one whose inviter was already anonymised.
   //     accept_workspace_invitation (mig 090) locks the invitation row FOR UPDATE and refuses a revoked one, so the
   //     revoke closes the invitation-accept path: an accept that committed first shows in the re-read, any later
   //     accept of a revoked invitation is refused. A member added directly by an owner (migrations 058/063), or
   //     through an invitation created after this call, is caught by finalize, which marks the request RETAINED.
-  //     Run on BOTH paths: on the kept-workspace path the invitations are still the deleted owner's (only an owner
-  //     creates one), and anonymisation nulls their invitee email, which disables 090's intended-invitee check.
-  //     Solo path: a member present now joined after step 1.2; their working data must not be reaped. The request
-  //     is re-recorded RETAINED (the upsert keeps the first requested_at) and every reap below is skipped; peers are
+  //     A member present now joined after step 1.2; their working data must not be reaped. The request is
+  //     re-recorded RETAINED (the upsert keeps the first requested_at) and every reap below is skipped; peers are
   //     protected regardless (owner_gone requires no workspace_members row, migration 197). A failure refuses the
-  //     deletion on either path; nothing has been reaped or erased yet. (The workspace's sessions were already
-  //     aborted in step 2: a joiner's session in that window restarts.)
-  const reRead = await revokeInvitationsAndReadOtherMembers(service, userId);
-  if (!reRead.ok) return refuseOnMembershipRead(userId, reRead, "pre-reap");
-  if (!membersRemain && reRead.membersRemain) {
-    const retained = await recordWorkspaceTreeErasureRequestWithRetry(service, userId, { retainedReason: "workspace_has_members" });
-    if (!retained.recorded) return refuseOnRequestWrite(userId, retained);
-    membersRemain = true;
-    logRetained(userId, "pre-reap");
+  //     deletion; nothing has been reaped or erased yet. (The workspace's sessions were already aborted in step 2:
+  //     a joiner's session in that window restarts.)
+  //     The kept-workspace path makes NO call. A workspace can have several owners (ADR-073, mig 117; mig 075 lets
+  //     any owner invite, role `owner` included), and 197 revokes every pending invitation of the workspace, so the
+  //     call would cancel co-owners' invitations. That path is already RETAINED at step 1.3 and nothing on it is
+  //     reaped. The invitations the deleting user sent to the kept workspace stay pending; anonymisation nulls
+  //     their invitee email, which disables 090's intended-invitee check: the pre-existing 090 NULL-email bypass,
+  //     tracked in #13453 (its fix closes it for every path).
+  if (!membersRemain) {
+    const reRead = await revokeInvitationsAndReadOtherMembers(service, userId);
+    if (!reRead.ok) return refuseOnMembershipRead(userId, reRead, "pre-reap");
+    if (reRead.membersRemain) {
+      const retained = await recordWorkspaceTreeErasureRequestWithRetry(service, userId, { retainedReason: "workspace_has_members" });
+      if (!retained.recorded) return refuseOnRequestWrite(userId, retained);
+      membersRemain = true;
+      logRetained(userId, "pre-reap");
+    }
   }
 
   // Members remain -> the git-data store is the co-members' too: kept, so nothing is pending for this user.

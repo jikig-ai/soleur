@@ -202,6 +202,9 @@ export async function touchWorkspaceTreeErasureHost(service: Rpc, hostKey: strin
  * committed first is in `memberUserIds`, any later accept of a revoked invitation is refused. A member added
  * directly by an owner, or through an invitation created after this call, is caught by finalize (it marks the
  * request retained). `memberUserIds` includes the deleted user's own row while it exists; the caller compares.
+ * The revoke covers EVERY pending invitation of the workspace, whoever sent it: a workspace can have several owners
+ * (ADR-073, mig 117), so account-delete calls this only when no other member remains (R5-1); never on a workspace
+ * that is kept, where it would cancel co-owners' invitations.
  * Throws on any failure, a malformed result included (never read as "no member"): account-delete refuses.
  */
 export async function revokeInvitationsAndReadMembers(
