@@ -762,22 +762,6 @@ STUB
   else bad "#9597 (7b): the parseable frame without the refusal alerted as '${STEP_OUT//$'\n'/ }'"; fi
 fi
 
-# --- ACCOUNTING CONSERVATION (from #7575, kept through this merge) ------------------------
-# Every counted case must have recorded exactly one verdict. This is what catches a neutered
-# ok()/bad(): the helper stops recording while CASES, incremented at the call site, does not.
-# Reported DIRECTLY rather than through FAIL — routing it through the counter a neutered verdict
-# helper is corrupting is the vacuity one level up.
-if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
-  printf '\n[FATAL] accounting: %d verdict(s) recorded across %d counted case(s).\n' \
-    "$((PASS + FAIL))" "$CASES" >&2
-  if [[ $((PASS + FAIL)) -lt "$CASES" ]]; then
-    printf '  An assertion was counted but its verdict was not recorded — that is what a neutered ok()/bad() looks like.\n' >&2
-  else
-    printf '  A verdict was recorded at a call site with no `CASES=$((CASES + 1))` before it. This is a harness bug, not a product failure: add the increment at that call site.\n' >&2
-  fi
-  echo "=== Results: $PASS passed, $FAIL failed ($CASES assertions) ==="
-  exit 1
-fi
 
 # --- #13331: the DIRECT-EXEC form writes only with --apply; the sourced function is unchanged ----
 # A refusal must leave BOTH stub logs empty: rc 64 alone is not the property (a gate that wrote
@@ -807,6 +791,13 @@ direct -- --bogus
 CASES=$((CASES + 1))
 if [[ $DRC -eq 64 ]] && stubs_empty; then ok "unknown flag: exit 64, no gh/curl call"
 else bad "unknown flag did not refuse cleanly (rc=$DRC)"; fi
+for args in "--apply" "--apply --dry-run" "--apply d reachable extra" "--help extra"; do
+  # shellcheck disable=SC2086  # word-split on purpose: each string is one argv
+  direct -- $args
+  CASES=$((CASES + 1))
+  if [[ $DRC -eq 64 ]] && stubs_empty; then ok "'$args': exit 64, no gh/curl call (a detail is required, extra words refuse)"
+  else bad "'$args' did not refuse cleanly (rc=$DRC)"; fi
+done
 direct -- --help
 CASES=$((CASES + 1))
 if [[ $DRC -eq 0 ]] && grep -qi usage "$T/out" && stubs_empty; then ok "--help: exit 0, usage on stdout, no gh/curl call"
@@ -894,7 +885,24 @@ else
   bad "action-required routing is wrong:$ar_problems — a p1 without it reaches neither the operator digest nor the SLA clock, and the issue body's own 'reply on this issue' promise is addressed to a surface nobody reads"
 fi
 
-ALERT_MIN_ASSERTIONS=92
+# --- ACCOUNTING CONSERVATION (from #7575, kept through this merge) ------------------------
+# Every counted case must have recorded exactly one verdict. This is what catches a neutered
+# ok()/bad(): the helper stops recording while CASES, incremented at the call site, does not.
+# Reported DIRECTLY rather than through FAIL — routing it through the counter a neutered verdict
+# helper is corrupting is the vacuity one level up.
+if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
+  printf '\n[FATAL] accounting: %d verdict(s) recorded across %d counted case(s).\n' \
+    "$((PASS + FAIL))" "$CASES" >&2
+  if [[ $((PASS + FAIL)) -lt "$CASES" ]]; then
+    printf '  An assertion was counted but its verdict was not recorded — that is what a neutered ok()/bad() looks like.\n' >&2
+  else
+    printf '  A verdict was recorded at a call site with no `CASES=$((CASES + 1))` before it. This is a harness bug, not a product failure: add the increment at that call site.\n' >&2
+  fi
+  echo "=== Results: $PASS passed, $FAIL failed ($CASES assertions) ==="
+  exit 1
+fi
+
+ALERT_MIN_ASSERTIONS=96
 if [[ "$CASES" -lt "$ALERT_MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$ALERT_MIN_ASSERTIONS" >&2

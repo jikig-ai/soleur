@@ -8,7 +8,7 @@ closes: [13331]
 type: bug
 lane: single-domain
 domain: engineering
-brand_survival_threshold: aggregate pattern
+brand_survival_threshold: single-user incident
 ---
 
 # fix: write paths refuse without --apply; review-seat guard
@@ -422,11 +422,16 @@ All in this PR.
 empty review), or an alert script that no longer files its plain-language issue on a red deploy.
 **If this leaks, the user's workflow is exposed via:** a review seat that still runs a production
 write (a copied secret, a stray issue comment) on the founder's own account.
-**Brand-survival threshold:** aggregate pattern
-**Reason:** the guard ships in the plugin, so it also runs in customers' CLI review seats (hosted
-sessions: no-op, like ADR-277 D8). There it only removes `gh`/`doppler`/network from report-only
-review seats, which protects the customer the same way; a false deny degrades a review, it exposes
-no data. No customer data path. Sourced alert behaviour is pinned by its existing suites.
+**Brand-survival threshold:** single-user incident (raised from `aggregate pattern` in review round 1,
+CTO ruling F10, 2026-12-02)
+**Reason:** the incident and the hosted exposure each reach one founder's account, and the stricter
+default applies where user data is involved. The guard ships in the plugin, so it also runs in
+customers' CLI review seats; a false deny degrades a review and exposes no data.
+**Scoped out, with follow-ups:** (1) hosted sessions keep the guard off (its prefix would overwrite
+the hosted `GIT_CONFIG_COUNT` hardening) while their seats hold the founder's write-capable
+installation token; (2) a self-hosted customer's cloud, payment and database credentials held outside
+`HOME`'s usual stores stay usable in a review seat. Both are ADR-339 residuals. Sourced alert
+behaviour is pinned by its existing suites.
 
 ## Open Code-Review Overlap
 

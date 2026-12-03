@@ -25,8 +25,8 @@
 # SENTRY_PUBLIC_KEY (Sentry emit skipped if any is unset); SECCOMP_ALERT_RUN_URL /
 # SECCOMP_ALERT_SHA (context woven into the issue body / recurrence comment); GH_TOKEN for `gh`.
 
-# Refuse under xtrace (#7797): SENTRY_PUBLIC_KEY and GH_TOKEN are in the environment and -x would
-# print the commands that carry them. `return` ends a `source` without killing the workflow step;
+# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands SENTRY_PUBLIC_KEY
+# (GH_TOKEN is only read by gh from the environment and is not expanded here). `return` ends a `source` without killing the workflow step;
 # `exit` covers direct execution.
 case "$-" in
   *x*)
@@ -113,9 +113,14 @@ EOF
 # workflow SOURCES this file and calls seccomp_unenforced_alert directly, so the gate lives here, outside the
 # function, and the sourced path is unchanged.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  case "${1:-}" in
-    --apply) seccomp_unenforced_alert "${2:-}" ;;
-    -h|--help) echo "usage: seccomp-unenforced-alert.sh --apply <detail>"; exit 0 ;;
-    *) echo "usage: seccomp-unenforced-alert.sh --apply <detail>" >&2; exit 64 ;;
-  esac
+  USAGE="usage: seccomp-unenforced-alert.sh --apply <detail>
+  Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
+  nothing and exits 64. The workflow sources this file; direct execution is for a person only."
+  if [[ "${1:-}" == --apply && $# -ge 2 && $# -le 2 && -n "${2}" && "${2}" != -* ]]; then
+    seccomp_unenforced_alert "${2}"
+  elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then
+    printf '%s\n' "$USAGE"; exit 0
+  else
+    printf '%s\n' "$USAGE" >&2; exit 64
+  fi
 fi

@@ -30,8 +30,8 @@
 # Env: SENTRY_INGEST_DOMAIN / SENTRY_PROJECT_ID / SENTRY_PUBLIC_KEY (Sentry emit skipped if any
 # is unset); INFRA_CONFIG_ALERT_RUN_URL / INFRA_CONFIG_ALERT_SHA (context); GH_TOKEN for `gh`.
 
-# Refuse under xtrace (#7797): SENTRY_PUBLIC_KEY and GH_TOKEN are in the environment and -x would
-# print the commands that carry them. `return` ends a `source` without killing the workflow step;
+# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands SENTRY_PUBLIC_KEY
+# (GH_TOKEN is only read by gh from the environment and is not expanded here). `return` ends a `source` without killing the workflow step;
 # `exit` covers direct execution.
 case "$-" in
   *x*)
@@ -280,9 +280,14 @@ EOF
 # workflow SOURCES this file and calls infra_config_red_alert directly, so the gate lives here, outside the
 # function, and the sourced path is unchanged.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  case "${1:-}" in
-    --apply) infra_config_red_alert "${2:-}" "${3:-reachable}" ;;
-    -h|--help) echo "usage: infra-config-red-alert.sh --apply <detail> [reachable|unreachable|ungraded|recovered|repush_failed]"; exit 0 ;;
-    *) echo "usage: infra-config-red-alert.sh --apply <detail> [reachable|unreachable|ungraded|recovered|repush_failed]" >&2; exit 64 ;;
-  esac
+  USAGE="usage: infra-config-red-alert.sh --apply <detail> [reachable|unreachable|ungraded|recovered|repush_failed]
+  Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
+  nothing and exits 64. The workflow sources this file; direct execution is for a person only."
+  if [[ "${1:-}" == --apply && $# -ge 2 && $# -le 3 && -n "${2}" && "${2}" != -* ]]; then
+    infra_config_red_alert "${2}" "${3:-reachable}"
+  elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then
+    printf '%s\n' "$USAGE"; exit 0
+  else
+    printf '%s\n' "$USAGE" >&2; exit 64
+  fi
 fi

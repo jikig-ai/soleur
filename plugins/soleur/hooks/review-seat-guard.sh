@@ -2,15 +2,19 @@
 # review-seat-guard.sh — PreToolUse `^Bash$` hook for report-only review seats (ADR-339, #13331).
 [[ "${SOLEUR_DISABLE_REVIEW_SEAT_GUARD-}" == "1" ]] && exit 0
 #
-# PROPERTY. No Bash call made by a `soleur:engineering:review:*` seat runs with a usable GitHub or
-# Doppler login, reaches the network through a named client, executes a shell on a non-literal,
-# non-`.sh` or stdin operand, or consists only of `cd`. On 2026-12-02 a security-sentinel seat ran
-# `L=$(ls … | head -1); bash "$L"`; `$L` was a baseline DATA file listing script paths, and bash ran
-# each one under the operator's live logins. Three of them wrote to production.
+# PROPERTY. A Bash call made by a report-only review seat runs under a prefix that moves HOME, the
+# XDG directories, the D-Bus session bus and every gh/Doppler/git credential source to a dead path,
+# so no login on the host is readable by a command that keeps that environment. The guard then
+# denies the call shapes that drop or rewrite that environment, reach the network through a named
+# client, run a shell or a file named by data, write the live repository, or consist only of `cd`.
+# On 2026-12-02 a security-sentinel seat ran `L=$(ls … | head -1); bash "$L"`; `$L` was a baseline
+# DATA file listing script paths, and bash ran each one under the operator's live logins. Three of
+# them wrote to production.
 #
-# SCOPE is the envelope's `agent_type` alone (measured on a real seat, CLI 2.1.334: a plugin agent
-# arrives as `soleur:engineering:review:<name>`; the main session sends no `agent_type`). Anything
-# else exits 0 with no output, before jq or perl is needed.
+# SCOPE is the envelope's `agent_type` (measured on a real seat, CLI 2.1.334: a plugin agent arrives
+# as `soleur:engineering:review:<name>`; the main session sends no `agent_type`): every review agent,
+# plus git-history-analyzer, which every review panel spawns. Anything else exits 0 with no output.
+# An envelope with no `agent_type` text exits before jq or perl runs.
 #
 # DECISIONS inside scope are `deny` with a rule id, or no output. Never `ask`/`defer`: a deferred
 # call silently ends a subagent, while a deny returns the reason and the seat continues (measured
@@ -18,29 +22,37 @@
 #   RS-PREFIX   the command does not begin with $PREFIX followed by a space, tab or newline.
 #   RS-NET      a named network or credential client (gh, doppler, curl, …) or a remote git verb.
 #   RS-SHELL    a command name or shell/interpreter operand from a variable, substitution or file
-#               read; an unquoted glob as command name or shell operand; a shell on stdin, `-c`,
-#               a login/interactive shell or a non-`.sh` operand; eval, sudo, su, doas; xargs or
-#               find -exec with no command, a `{}` placeholder or a shell as the command.
-#   RS-REASSIGN an assignment, export, unset, `env NAME=` or `env -u NAME` naming a prefix variable.
+#               read (a literal `${CLAUDE_PLUGIN_ROOT}/<path>.sh` excepted); an unquoted glob as the
+#               command name or shell operand; a shell on stdin (no operand, or -s), `-c`, a
+#               login/interactive shell or a non-`.sh` operand; eval, sudo, su, doas; xargs or find
+#               -exec running a `{}` placeholder, a shell, or a wrapper with no command; env -S.
+#   RS-REASSIGN an assignment, export, unset, `env NAME=`, `env -u NAME` naming a prefix variable,
+#               or `env -i` / `env -` (which drop every prefix variable at once).
+#   RS-WRITE    a git verb that writes the repository or working tree, unless the same call targets
+#               the mutation sandbox: `git -C "${SBX:?}" …` or `cd "${SBX:?}" && git …`.
 #   RS-CD       every command after the prefix is cd/pushd/popd (a seat's shell does not keep cd).
-#   RS-PARSE    the lexer could not read the command, or jq/perl is unusable inside a seat
-#               (a scoped exception to ADR-157, like ADR-256: only seats are denied).
-# Wrappers (is_wrapper) are not parsed: every later word is judged as if it were a command name,
-# which can over-deny (`timeout 10 grep gh f`), never under-deny. Words after `--` are never
-# re-read as a command. The wrapper list is a superset of destructive-command-guard.sh's
-# decide_walk arm; review-seat-guard-hook.test.sh fails when they drift.
+#   RS-PARSE    the lexer could not read the command, it is over the size or time bound, or jq or
+#               perl is unusable inside a seat (a scoped exception to ADR-157, like ADR-256).
+# Wrappers (is_wrapper) are not parsed: every later word is judged as a command name, which can
+# over-deny (`timeout 10 grep gh f`). `.` and `source` are judged only in command position. Words
+# after `--` are never re-read as a command. The wrapper list is a superset of
+# destructive-command-guard.sh's decide_walk arm; review-seat-guard-hook.test.sh fails when they drift.
 #
-# NON-GOAL: an adversarial seat. This is a seatbelt against accidental credentialed or networked
-# execution, not a sandbox. Residuals (~/.netrc, unlisted credential variables, network through
-# no named client such as `npx`) are recorded in ADR-339.
+# NON-GOAL: an adversarial seat. This is a seatbelt against the incident shapes, not a sandbox: a name
+# list cannot cover every client or launcher. Residuals are listed in ADR-339.
 #
 # KILL SWITCH: SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1 (exactly 1), checked first.
 # DEPENDENCIES: jq and perl (lib/shell-argv.pl); bash 3.2 compatible (no ${x,,}, no assoc arrays).
+set -f
+export LC_ALL=C
+SECONDS=0
 
-SCOPE_RE='^soleur:engineering:review:'
-PREFIX='unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT BASH_ENV ENV; export GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1;'
+SCOPE_RE='^(soleur:engineering:review:|soleur:engineering:research:git-history-analyzer$)'
+PREFIX='unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS BASH_ENV ENV; export HOME=/dev/null/soleur-seat XDG_CONFIG_HOME=/dev/null/soleur-seat XDG_CACHE_HOME=/dev/null/soleur-seat XDG_RUNTIME_DIR=/dev/null/soleur-seat DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null/soleur-seat GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=;'
 WS=$' \t\n'
-TAIL=' This is a report-only review seat (ADR-339): report what you could not check instead of working around this guard.'
+MAX_CMD_BYTES=65536; MAX_RECORDS=2000; MAX_WORDS=20000; DEADLINE_S=6
+ISSUES_URL='https://github.com/jikig-ai/soleur/issues'
+TAIL=" If the retry named above does not apply, report what you could not check instead of working around this guard (ADR-339). A wrong deny can be reported at ${ISSUES_URL}."
 
 emit() { # <ask|deny> <reason>
   local out
@@ -48,13 +60,14 @@ emit() { # <ask|deny> <reason>
       '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}' 2>/dev/null)"; then
     printf '%s\n' "$out"
   else
-    # jq unusable: the reason is our own text plus the prefix; strip what JSON would need escaped
-    out="${2//\\/}"; out="${out//\"/\'}"
+    # jq unusable: a reason can quote a word of the command, so strip what JSON would need escaped
+    out="${2//\\/}"; out="${out//\"/\'}"; out="${out//[$'\001'-$'\037']/ }"
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$1" "$out"
   fi
   exit 0
 }
 deny() { emit deny "review-seat-guard ${1}: ${2}${TAIL}"; }
+OPT_OUT="install it, or have the operator set SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1 and restart the session"
 
 INPUT="$(cat 2>/dev/null)" || INPUT=""
 
@@ -79,9 +92,9 @@ if (( JQ_RC != 0 )); then
   JQ_PROBE="$(printf '{"a":1}' | jq -r '.a' 2>/dev/null)" || JQ_PROBE=""
   # A working jq that rejected the envelope: ADR-157 (an unreadable hook input asks).
   [[ "$JQ_PROBE" == 1 ]] && emit ask "review-seat-guard: the hook input is not valid JSON, so the guard could not check this call."
-  # jq missing or unusable: scope from the raw text; a seat is denied, anything else passes.
-  if [[ "$INPUT" =~ \"agent_type\"[[:space:]]*:[[:space:]]*\"soleur:engineering:review: ]]; then
-    deny RS-PARSE:jq "jq is missing or unusable, so the guard cannot read this call."
+  # jq missing or unusable: scope from the raw text with the same SCOPE_RE; a seat is denied.
+  if [[ "$INPUT" =~ \"agent_type\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && [[ "${BASH_REMATCH[1]}" =~ $SCOPE_RE ]]; then
+    deny RS-PARSE:jq "jq is missing or unusable, so the guard cannot read this call: ${OPT_OUT}."
   fi
   exit 0
 fi
@@ -97,11 +110,12 @@ if [[ -n "$TOOL" ]]; then [[ "$TOOL" == Bash ]] || exit 0; fi
 [[ "$HAS_NUL" == false ]] || deny RS-PARSE:nul "the command contains a NUL byte."
 CMD="$(printf '%s' "$INPUT" | jq -j '.tool_input.command' 2>/dev/null)" \
   || deny RS-PARSE:jq "jq could not read the command."
+(( ${#CMD} <= MAX_CMD_BYTES )) || deny RS-PARSE:bound "the command is over ${MAX_CMD_BYTES} bytes. Split it into separate calls."
 
 # ---- RS-PREFIX -------------------------------------------------------------------------------
 case "$CMD" in
   "$PREFIX"[$WS]*) : ;;
-  *) deny RS-PREFIX "every Bash call from a review seat must begin with this exact prefix, then a space or newline, then your command: ${PREFIX}" ;;
+  *) deny RS-PREFIX "every Bash call from a review seat must begin with this exact prefix (between the backticks), then a space, tab or newline, then your command: \`${PREFIX}\`." ;;
 esac
 REST="${CMD#"$PREFIX"}"
 
@@ -115,6 +129,7 @@ done
 is_prefix_var() { [[ "$PVARS" == *" $1 "* ]]; }
 
 # ---- lex the remainder -----------------------------------------------------------------------
+command -v perl >/dev/null 2>&1 || deny RS-PARSE:perl "perl is missing, so the guard cannot read this call: ${OPT_OUT}."
 HOOK_SRC="${BASH_SOURCE[0]}"
 HOOK_DIR="${HOOK_SRC%/*}"; [[ "$HOOK_DIR" == "$HOOK_SRC" ]] && HOOK_DIR=.
 LEXER="$HOOK_DIR/lib/shell-argv.pl"
@@ -135,35 +150,49 @@ while IFS= read -r -d '' x; do
   esac
 done < <(printf '%s' "$REST" | perl "$LEXER" 2>/dev/null)
 (( SAW_OK == 1 && BAD == 0 )) || deny RS-PARSE:lexer "the command could not be parsed (unbalanced quote, unterminated substitution, or too large). Simplify it into separate calls."
+(( ${#RN[@]} <= MAX_RECORDS && NW <= MAX_WORDS )) || deny RS-PARSE:bound "the command has more than ${MAX_RECORDS} commands or ${MAX_WORDS} words. Split it into separate calls."
 
 # ---- rules -----------------------------------------------------------------------------------
 is_assign() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]]; }
 has_glob() { [[ "$2" != *q* && "$1" == *[\*\?\[]* ]]; }   # <word> <flags>: an unquoted glob
+is_duration() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?[smhd]?$ ]]; }
+UC=ABCDEFGHIJKLMNOPQRSTUVWXYZ; LCS=abcdefghijklmnopqrstuvwxyz
 nm() { # <word> -> NM: the command name, lower case (a case-insensitive filesystem runs GH as gh)
   NM="${1##*/}"
-  case "$NM" in *[A-Z]*) NM="$(printf '%s' "$NM" | tr '[:upper:]' '[:lower:]')" ;; esac
+  case "$NM" in *[A-Z]*) : ;; *) return 0 ;; esac
+  (( ${#NM} <= 16 )) || return 0   # longer than every listed name: no fork, no loop
+  local i c p o=""
+  for ((i = 0; i < ${#NM}; i++)); do
+    c="${NM:i:1}"
+    case "$c" in [A-Z]) p="${UC%%"$c"*}"; c="${LCS:${#p}:1}" ;; esac
+    o="$o$c"
+  done
+  NM="$o"
 }
 is_wrapper() {
   case "$1" in
-    sudo|doas|env|command|nohup|time|timeout|nice|rtk|xargs|find|stdbuf|exec|builtin|setsid|ionice|flock) return 0 ;;
+    sudo|doas|env|command|nohup|time|timeout|nice|rtk|xargs|stdbuf|exec|builtin|setsid|ionice|flock|busybox) return 0 ;;
   esac
   return 1
 }
-is_shell() { case "$1" in bash|sh|zsh|dash|ksh) return 0 ;; esac; return 1; }
-is_placeholder() { [[ "$1" == "{}" ]] || [[ -n "$2" && "$1" == "$2" ]]; }
+is_shell() { case "$1" in bash|sh|zsh|dash|ksh|ash|mksh|yash|fish) return 0 ;; esac; return 1; }
+is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]] || [[ -n "$2" && ( "$1" == "$2"* || "$1" == */"$2"* ) ]]; }
+plugin_script() { [[ "$1" =~ ^(\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT)/[A-Za-z0-9._/-]+\.sh$ && "$1" != *..* ]]; }
 
-NOEXEC="Never execute a path read from a file or a variable: name the script literally, one call per script."
+NOEXEC="Never execute a path read from a file or a variable: name the script literally, one call per script. For a script under a directory held in a variable, use ONE call: cd \"\${DIR:?}\" && bash relative/path.sh."
 
 rule_argv0() { # <index>: the word in command position
   local w="${A[$1]-}" f="${AF[$1]-}"
-  [[ "$f" == *x* ]] && deny RS-SHELL:argv0-variable "the command name comes from a variable, a substitution or a file read. ${NOEXEC}"
+  case "$w" in '['|'[['|test) [[ "$f" == - ]] && return 0 ;; esac
+  [[ "$f" == *x* ]] && ! plugin_script "$w" && deny RS-SHELL:argv0-variable "the command name comes from a variable, a substitution or a file read. ${NOEXEC}"
   has_glob "$w" "$f" && deny RS-SHELL:argv0-glob "the command name is an unquoted glob. ${NOEXEC}"
 }
 operand_ok() { # <index> <what>: a shell's script operand
   local w="${A[$1]-}" f="${AF[$1]-}"
-  [[ "$f" == *x* ]] && deny RS-SHELL:variable-operand "${2} runs a script named by a variable, a substitution or a file read. ${NOEXEC}"
-  has_glob "$w" "$f" && deny RS-SHELL:glob-operand "${2} runs an unquoted glob, which executes whichever file sorts first. ${NOEXEC}"
-  [[ "$w" == *.sh ]] || deny RS-SHELL:not-sh-operand "${2} runs a file that does not end in .sh (${w}). ${NOEXEC}"
+  [[ "$f" == *x* ]] && ! plugin_script "$w" && deny RS-SHELL:variable-operand "${2} runs a script named by a variable, a substitution or a file read. ${NOEXEC}"
+  # Any glob character, quoted or not: the lexer's q flag covers the whole word, so "x"*.sh is a glob.
+  [[ "$w" == *[\*\?\[]* ]] && deny RS-SHELL:glob-operand "${2} runs a glob, which executes whichever file sorts first. ${NOEXEC}"
+  [[ "$w" == *.sh ]] || deny RS-SHELL:not-sh-operand "${2} would run ${w}, which does not end in .sh. Only a literal .sh path may follow a shell or source."
 }
 rule_shell() { # <index of the shell word>
   local k=$(( $1 + 1 )) w
@@ -177,6 +206,7 @@ rule_shell() { # <index of the shell word>
       -*|+*)
         case "${w#[-+]}" in
           *c*) deny RS-SHELL:shell-c "a shell with -c runs a string, not a script file. Run the commands directly, or bash path/to/script.sh" ;;
+          *s*) deny RS-SHELL:shell-stdin "a shell with -s reads its commands from stdin or a pipe. ${NOEXEC}" ;;
           *l*|*i*) deny RS-SHELL:shell-login "a login or interactive shell reads files you did not name. Run: bash path/to/script.sh" ;;
         esac
         k=$((k + 1)); continue ;;
@@ -198,12 +228,31 @@ rule_interp() { # <index of the interpreter>: its first non-option word must not
     return 0
   done
 }
-command_word_ok() { # <word> <flags> <placeholder> <what>
-  is_placeholder "$1" "$3" && deny "RS-SHELL:${4}-command" "${4} runs each input line as a command ({} placeholder). ${NOEXEC}"
-  [[ "$2" == *x* ]] && deny "RS-SHELL:${4}-command" "${4} runs a command named by a variable. ${NOEXEC}"
-  nm "$1"; is_shell "$NM" && deny "RS-SHELL:${4}-command" "${4} runs a shell on its input. ${NOEXEC}"
+real_cmd() { # <index> -> RC: the command a chain of wrappers starting there runs (== ${#A[@]} when none)
+  local k=$1
+  while (( k < ${#A[@]} )); do
+    nm "${A[$k]}"
+    is_wrapper "$NM" || break
+    k=$((k + 1))
+    while (( k < ${#A[@]} )) && { [[ "${A[$k]}" == -* ]] || is_assign "${A[$k]}" || is_duration "${A[$k]}"; }; do
+      k=$((k + 1))
+    done
+  done
+  RC=$k
 }
-rule_xargs() { # <index of xargs>
+command_word_ok() { # <index> <placeholder> <what> [end-token]: the command xargs/find runs
+  local k
+  real_cmd "$1"; k=$RC
+  if (( k >= ${#A[@]} )) || [[ -n "${4-}" && ( "${A[$k]}" == ";" || "${A[$k]}" == "+" ) ]]; then
+    (( k > $1 )) && deny "RS-SHELL:${3}-command" "${3} runs a wrapper with no command, so each input line becomes the command. ${NOEXEC}"
+    return 0
+  fi
+  is_placeholder "${A[$k]}" "$2" && deny "RS-SHELL:${3}-command" "${3} runs each input line as a command ({} placeholder). ${NOEXEC}"
+  [[ "${AF[$k]}" == *x* ]] && deny "RS-SHELL:${3}-command" "${3} runs a command named by a variable. ${NOEXEC}"
+  nm "${A[$k]}"; is_shell "$NM" && deny "RS-SHELL:${3}-command" "${3} runs a shell on its input. ${NOEXEC}"
+  return 0
+}
+rule_xargs() { # <index of xargs>: no command word runs echo, which is harmless
   local k=$(( $1 + 1 )) w ph=""
   while (( k < ${#A[@]} )); do
     w="${A[$k]}"
@@ -217,8 +266,8 @@ rule_xargs() { # <index of xargs>
     esac
     break
   done
-  (( k < ${#A[@]} )) || deny RS-SHELL:xargs-command "xargs with no command. ${NOEXEC}"
-  command_word_ok "${A[$k]}" "${AF[$k]}" "$ph" xargs
+  (( k < ${#A[@]} )) || return 0
+  command_word_ok "$k" "$ph" xargs
 }
 rule_find() { # <index of find>
   local k
@@ -226,39 +275,77 @@ rule_find() { # <index of find>
     case "${A[$k]}" in
       -exec|-execdir|-ok|-okdir)
         (( k + 1 < ${#A[@]} )) || deny RS-SHELL:find-command "find ${A[$k]} with no command. ${NOEXEC}"
-        command_word_ok "${A[$((k + 1))]}" "${AF[$((k + 1))]}" "" find ;;
+        command_word_ok $((k + 1)) "" find end ;;
     esac
   done
 }
+GIT_WRITE_HINT="Read with git show <sha>:<path>, git diff or git log. In a mutation sandbox use ONE call: git -C \"\${SBX:?}\" <verb> …, or cd \"\${SBX:?}\" && git <verb> …"
+git_list_form() { # <first arg index>: branch/tag only list, never create, move or delete
+  local k w nonopt=0
+  for ((k = $1; k < ${#A[@]}; k++)); do
+    w="${A[$k]}"
+    case "$w" in
+      -l|--list|--show-current|--contains*|--merged*|--no-merged*|--points-at*) return 0 ;;
+      -d|-D|-m|-M|-c|-C|-f|-s|-u|--delete|--move|--copy|--force|--edit-description|--set-upstream-to*|--unset-upstream|--track*) return 1 ;;
+      -*) : ;;
+      *) nonopt=1 ;;
+    esac
+  done
+  (( nonopt == 0 ))
+}
 rule_git() { # <index of git>: the subcommand is the first word after git's global options
-  local k=$(( $1 + 1 )) w
+  local k=$(( $1 + 1 )) w sbx=$SBX_CD sub nonopt=0
   while (( k < ${#A[@]} )); do
     w="${A[$k]}"
     case "$w" in
-      -C|-c|--git-dir|--work-tree|--namespace) k=$((k + 2)); continue ;;
+      -C) [[ "${A[$((k + 1))]-}" == '${SBX:?}'* ]] && sbx=1; k=$((k + 2)); continue ;;
+      -c|--git-dir|--work-tree|--namespace) k=$((k + 2)); continue ;;
       -*) k=$((k + 1)); continue ;;
     esac
     break
   done
-  case "${A[$k]-}" in
-    push|fetch|pull|clone|ls-remote|submodule|lfs) deny RS-NET:git-remote "git ${A[$k]} reaches a remote. Review the local diff instead." ;;
+  sub="${A[$k]-}"
+  case "$sub" in
+    push|fetch|pull|clone|ls-remote|submodule|lfs) deny RS-NET:git-remote "git ${sub} reaches a remote. Review the local diff instead." ;;
     remote)
       for ((k = k + 1; k < ${#A[@]}; k++)); do
         case "${A[$k]}" in
           -*) continue ;;
           update|show|prune) deny RS-NET:git-remote "git remote ${A[$k]} reaches a remote. Review the local diff instead." ;;
+          add|rename|remove|rm|set-url|set-head|set-branches) (( sbx )) || deny RS-WRITE:git-local "git remote ${A[$k]} writes the repository configuration. ${GIT_WRITE_HINT}" ;;
           *) break ;;
         esac
-      done ;;
+      done
+      return 0 ;;
   esac
+  (( sbx )) && return 0
+  case "$sub" in
+    init|add|commit|reset|checkout|switch|restore|clean|rebase|merge|cherry-pick|revert|am|apply|rm|mv|gc|prune|update-ref|update-index|symbolic-ref|notes|replace|filter-branch|filter-repo|commit-tree|read-tree|checkout-index|sparse-checkout|bisect|mergetool|maintenance|pack-refs|reflog)
+      [[ "$sub" == reflog && ( -z "${A[$((k + 1))]-}" || "${A[$((k + 1))]}" == show || "${A[$((k + 1))]}" == -* ) ]] && return 0
+      deny RS-WRITE:git-local "git ${sub} writes the repository or the working tree. ${GIT_WRITE_HINT}" ;;
+    stash) case "${A[$((k + 1))]-}" in list|show) : ;; *) deny RS-WRITE:git-local "git stash writes the repository. ${GIT_WRITE_HINT}" ;; esac ;;
+    worktree) case "${A[$((k + 1))]-}" in list) : ;; *) deny RS-WRITE:git-local "git worktree ${A[$((k + 1))]-} writes the repository. ${GIT_WRITE_HINT}" ;; esac ;;
+    branch|tag) git_list_form $((k + 1)) || deny RS-WRITE:git-local "git ${sub} with these arguments creates, moves or deletes a ref. List with git ${sub} --list. ${GIT_WRITE_HINT}" ;;
+    config)
+      for ((k = k + 1; k < ${#A[@]}; k++)); do
+        case "${A[$k]}" in
+          set|unset|rename-section|remove-section|edit|--unset*|--add|--replace-all|--rename-section|--remove-section|-e|--edit)
+            deny RS-WRITE:git-local "git config ${A[$k]} writes the repository configuration. Read with git config --get <key>." ;;
+          -*) : ;;
+          *) nonopt=$((nonopt + 1)) ;;
+        esac
+      done
+      (( nonopt >= 2 )) && deny RS-WRITE:git-local "git config <key> <value> writes the repository configuration. Read with git config --get <key>." ;;
+  esac
+  return 0
 }
 judge() { # <index>: the rules keyed on a command name
   nm "${A[$1]-}"
+  if is_shell "$NM"; then rule_shell "$1"; return 0; fi
   case "$NM" in
     gh|doppler|curl|wget|nc|ncat|ssh|scp|sftp|terraform|tofu)
-      deny RS-NET:client "${NM} is a network or credential client. Read what the brief gave you; if it is missing, say \"not provided\" in your report." ;;
+      deny RS-NET:client "${NM} is a network or credential client. Read what the brief gave you (for the diff, run git diff origin/<base>...HEAD); if it is missing, say \"not provided\" in your report." ;;
     git) rule_git "$1" ;;
-    bash|sh|zsh|dash|ksh) rule_shell "$1" ;;
     source|.) rule_source "$1" ;;
     python|python[0-9]*|node|perl|ruby|bun|deno|tsx) rule_interp "$1" ;;
     eval) deny RS-SHELL:eval "eval runs a string as a command. ${NOEXEC}" ;;
@@ -266,59 +353,90 @@ judge() { # <index>: the rules keyed on a command name
     xargs) rule_xargs "$1" ;;
     find) rule_find "$1" ;;
   esac
+  return 0
+}
+REASSIGN_HOW="Run it under the prefix unchanged; if it fails without a login, report that."
+deny_reassign() { deny RS-REASSIGN "this call changes ${1}, which the prefix set to keep logins out of a review seat. ${REASSIGN_HOW}"; }
+rule_env() { # <index of env>: its options and assignments, up to the command word
+  local k w v c
+  for ((k = $1 + 1; k < ${#A[@]}; k++)); do
+    w="${A[$k]}"
+    case "$w" in
+      -i|-|--ignore-environment) deny RS-REASSIGN:env-reset "env ${w} starts the command with an empty environment, which drops every prefix variable. ${REASSIGN_HOW}" ;;
+      -S*|--split-string|--split-string=*) deny RS-SHELL:env-split "env -S splits a string into a command, which this guard cannot read. Run the command directly." ;;
+      -u|--unset) v="${A[$((k + 1))]-}"; is_prefix_var "$v" && deny_reassign "$v"; k=$((k + 1)) ;;
+      --unset=*) v="${w#--unset=}"; is_prefix_var "$v" && deny_reassign "$v" ;;
+      -C|--chdir) k=$((k + 1)) ;;
+      --) : ;;
+      --*) : ;;
+      -*)
+        c="${w#-}"
+        [[ "$c" == *i* ]] && deny RS-REASSIGN:env-reset "env ${w} starts the command with an empty environment, which drops every prefix variable. ${REASSIGN_HOW}"
+        [[ "$c" == *S* ]] && deny RS-SHELL:env-split "env -S splits a string into a command, which this guard cannot read. Run the command directly."
+        if [[ "$c" == *u* ]]; then
+          v="${c#*u}"; [[ -z "$v" ]] && { v="${A[$((k + 1))]-}"; k=$((k + 1)); }
+          is_prefix_var "$v" && deny_reassign "$v"
+        fi ;;
+      *) if is_assign "$w"; then is_prefix_var "${w%%[+=]*}" && deny_reassign "${w%%[+=]*}"; else return 0; fi ;;
+    esac
+  done
 }
 rule_reassign() { # <index of the command word>
   local k w v
   nm "${A[$1]}"
   case "$NM" in
-    export|unset|declare|typeset|readonly|local|env) : ;;
+    env) rule_env "$1"; return 0 ;;
+    export|unset|declare|typeset|readonly|local) : ;;
     *) return 0 ;;
   esac
   for ((k = $1 + 1; k < ${#A[@]}; k++)); do
     w="${A[$k]}"; v=""
     case "$w" in
-      -u) v="${A[$((k + 1))]-}" ;;
-      --unset=*) v="${w#--unset=}" ;;
-      -u*) [[ "$NM" == env ]] && v="${w#-u}" ;;
       -*) continue ;;
       *) v="${w%%[+=]*}" ;;
     esac
-    [[ -n "$v" ]] && is_prefix_var "$v" \
-      && deny RS-REASSIGN "this call changes ${v}, which the prefix set to keep logins out of a review seat. Run it under the prefix unchanged; if it fails without a login, report that."
+    [[ -n "$v" ]] && is_prefix_var "$v" && deny_reassign "$v"
   done
 }
 wrap_scan() { # <index of the wrapper>: judge every later word; the first operand-shaped word is the command name
-  local k w cand=0
+  local k w ci=-1
   for ((k = $1 + 1; k < ${#A[@]}; k++)); do
     w="${A[$k]}"
-    if (( cand == 0 )) && [[ "$w" != -* ]] && ! is_assign "$w" && ! [[ "$w" =~ ^[0-9.]+[smhd]?$ ]]; then
-      cand=1; rule_argv0 "$k"
+    if (( ci < 0 )) && [[ "$w" != -* ]] && ! is_assign "$w" && ! is_duration "$w"; then
+      ci=$k; rule_argv0 "$k"
     fi
+    case "$w" in .|source) (( k == ci )) || continue ;; esac
     judge "$k"
+    rule_reassign "$k"
   done
 }
 check_record() { # <record number>
-  local o="${RO[$1]}" n="${RN[$1]}" i=0
-  A=("${T[@]:$o:$n}"); AF=("${FL[@]:$o:$n}")
+  local o="${RO[$1]}" n="${RN[$1]}" i=0 j
+  A=(); AF=()
+  for ((j = 0; j < n; j++)); do A[j]="${T[o + j]}"; AF[j]="${FL[o + j]}"; done
   while (( i < n )) && is_assign "${A[$i]}"; do
-    is_prefix_var "${A[$i]%%[+=]*}" \
-      && deny RS-REASSIGN "this call changes ${A[$i]%%[+=]*}, which the prefix set to keep logins out of a review seat. Run it under the prefix unchanged; if it fails without a login, report that."
+    is_prefix_var "${A[$i]%%[+=]*}" && deny_reassign "${A[$i]%%[+=]*}"
     i=$((i + 1))
   done
   (( i < n )) || return 0   # assignments only
   NCMD=$((NCMD + 1))
   nm "${A[$i]}"
-  case "$NM" in cd|pushd|popd) NCD=$((NCD + 1)) ;; esac
+  local name="$NM"
+  case "$name" in
+    cd|pushd|popd)
+      NCD=$((NCD + 1))
+      [[ "$name" == cd && "${A[$((i + 1))]-}" == '${SBX:?}'* ]] && SBX_CD=1 ;;
+  esac
   rule_argv0 "$i"
   judge "$i"
   rule_reassign "$i"
-  nm "${A[$i]}"
-  if is_wrapper "$NM"; then wrap_scan "$i"; fi
+  if is_wrapper "$name"; then wrap_scan "$i"; fi
 }
 
-NCMD=0; NCD=0
+NCMD=0; NCD=0; SBX_CD=0
 for ((r = 0; r < ${#RN[@]}; r++)); do
+  (( SECONDS < DEADLINE_S )) || deny RS-PARSE:bound "the guard ran out of time reading this command. Split it into separate calls."
   check_record "$r"
 done
-(( NCMD > 0 && NCD == NCMD )) && deny RS-CD "your shell does not keep cd between calls. Use ONE call: cd \"\$SBX\" && <command>, or git -C \"\$SBX\" <command>."
+(( NCMD > 0 && NCD == NCMD )) && deny RS-CD "your shell does not keep cd between calls. Use ONE call: cd \"\${SBX:?}\" && <command>, or git -C \"\${SBX:?}\" <command>."
 exit 0

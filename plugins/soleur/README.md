@@ -611,20 +611,6 @@ The guard also asks, rather than allows, when it cannot read a command it was gi
 harness reads it at startup, so a running session needs a restart. Any other value, including `0` and empty, leaves
 the guard on.
 
-## Review-Seat Guard
-
-`plugins/soleur/hooks/review-seat-guard.sh` is a `PreToolUse` hook on the Bash tool that acts only inside a
-`soleur:engineering:review:*` review agent. Those agents report; they never write. The guard denies any of their Bash
-calls that does not begin with a fixed prefix that removes your GitHub, Doppler and SSH logins for that call, and any
-call that reaches the network through a named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a
-script named by a variable or read from a file, or is only a `cd`. The deny tells the agent the exact prefix, so it
-retries correctly. Your own commands and every other agent are not affected.
-
-It is a seatbelt, not a sandbox (ADR-339): `~/.netrc` and network through tools it does not name (`npx`, `node -e`)
-are not covered. Not active in Soleur-hosted sessions, which carry no personal login.
-
-`SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` turns it off, set the same way as the destructive guard's switch.
-
 It needs `bash`, `jq`, `perl` and `git`. Without `jq` or `perl` it scans with a narrower set of patterns and prints a
 notice on stderr, which a person may never see, and a command that scan misses runs without a prompt. That scan cannot see the branch or the quoting, so it also asks on a force push to any branch (a routine `git push --force-with-lease` of a feature branch) and on text that only names a destroy, such as a commit message. It also needs `/dev/fd`
 (standard on Linux and macOS); in a minimal sandbox without it the guard asks with a "could not parse" reason instead of denying.
@@ -633,6 +619,28 @@ Headless and CI: under `claude -p` an ask blocks the call and the agent is told 
 no per-rule allow, and the kill switch is all-or-nothing and is read when the process starts. Soleur's own server-side scheduled
 agents that load this plugin outside the hosted session environment are covered by the guard too, and an ask there blocks the
 same way (ADR-277).
+
+## Review-Seat Guard
+
+`plugins/soleur/hooks/review-seat-guard.sh` is a `PreToolUse` hook on the Bash tool that acts only inside a review
+agent (`soleur:engineering:review:*`, plus `git-history-analyzer`, which every review panel spawns). Those agents
+report; they never write. Every one of their Bash calls must begin with a fixed prefix that points `HOME`, the XDG
+directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers, so none of
+your logins under `HOME` (GitHub, Doppler, git credentials, `~/.netrc`, Docker, npm) or in the keyring is readable by
+that call. The guard denies a call without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one
+that reaches the network through a named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a
+script named by a variable or read from a file, writes your repository outside the agent's scratch sandbox, or is
+only a `cd`. Each deny names the retry. Your own commands and every other agent are not affected.
+
+It is a seatbelt, not a sandbox (ADR-339 lists what it does not cover): credentials held in environment variables or
+files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable, and tools it does not name
+(`npx`, `node -e`, `rsync`) can still reach the network. It is off in Soleur-hosted sessions, where its prefix
+would overwrite the hosted git hardening.
+
+It needs `bash`, `jq` and `perl`; without `jq` or `perl` it denies every review-agent call and says so.
+`SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` turns it off, set the same way as the destructive guard's switch (read when the
+session starts). If git refuses the repository as "dubious ownership" inside a review agent (a checkout trusted only
+through a global `safe.directory`), the agent retries with `git -c safe.directory="$PWD" …`.
 
 ## Known Issues
 

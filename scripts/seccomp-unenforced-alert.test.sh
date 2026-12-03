@@ -147,6 +147,11 @@ direct -- "image_pull_failed on v1"
 row "legacy bare-detail form (no --apply): exit 64, no gh/curl call" '[[ $DRC -eq 64 ]] && stubs_empty'
 direct -- --bogus
 row "unknown flag: exit 64, no gh/curl call" '[[ $DRC -eq 64 ]] && stubs_empty'
+for args in "--apply" "--apply --dry-run" "--apply d extra" "--help extra"; do
+  # shellcheck disable=SC2086  # word-split on purpose: each string is one argv
+  direct -- $args
+  row "'$args': exit 64, no gh/curl call (a detail is required, extra words refuse)" '[[ $DRC -eq 64 ]] && stubs_empty'
+done
 direct -- --help
 row "--help: exit 0, usage on stdout, no gh/curl call" '[[ $DRC -eq 0 ]] && grep -qi usage "$T/out" && stubs_empty'
 direct -- --apply "image_pull_failed on v1"
@@ -164,7 +169,17 @@ DRC=0; T=$(mktemp -d -p "$SUITE_TMP"); : > "$T/err"; MOCK_GH_FILE=/dev/null; MOC
 row "sourced under xtrace: source returns 78 and defines no function" '[[ "$SRC_OUT" == "RC:78" ]]'
 
 # The appended block above is floored on its own call-site count, so deleting rows cannot pass silently.
-GATE_MIN_ROWS=10
+# Known-negative self-test: drive the REAL row() with a false check and assert WHICH counter moved.
+# A swapped or neutered row() is invisible to every count; only this sees it (as in
+# infra-config-red-alert.test.sh). Subshell, so the tally is untouched.
+if ( _p0="$PASS"; _f0="$FAIL"; DRC=0; T=$(mktemp -d -p "$SUITE_TMP"); : > "$T/err"; MOCK_GH_FILE=/dev/null; MOCK_CURL_FILE=/dev/null
+     row "self-test (expected -- proves row() records a FAILURE)" 'false' >/dev/null 2>&1
+     [[ "$FAIL" -eq $((_f0 + 1)) && "$PASS" -eq "$_p0" ]] ); then :
+else
+  echo "harness self-test: row() does not record a failing check into FAIL; every gate verdict above is unverifiable." >&2
+  exit 1
+fi
+GATE_MIN_ROWS=14
 if [[ "$CASES" -lt "$GATE_MIN_ROWS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d gate row(s) ran, expected >= %d.\n' "$CASES" "$GATE_MIN_ROWS" >&2
   exit 1

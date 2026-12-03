@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-# Refuse under xtrace: GH_TOKEN is in the environment and -x would print the gh calls that use it.
+# Refuse under xtrace: -x would print GH_TOKEN where the mode test expands it ("${GH_TOKEN:-}").
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac

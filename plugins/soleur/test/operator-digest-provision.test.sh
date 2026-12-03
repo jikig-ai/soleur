@@ -117,7 +117,7 @@ gate() {  # <label> <expected-rc|any> <calls: empty|nonempty> [args...]
   local label="$1" want="$2" calls="$3" d rc=0; shift 3
   gate_rows=$((gate_rows+1))
   d="${tmproot}/gate${gate_rows}"; make_logbin "$d"
-  PATH="${d}:$PATH" bash ${XFLAG:-} "$PROVISION" "$@" </dev/null >"${d}/out" 2>"${d}/err" || rc=$?
+  env -u OPERATOR_GH_LOGIN PATH="${d}:$PATH" bash ${XFLAG:-} "$PROVISION" "$@" </dev/null >"${d}/out" 2>"${d}/err" || rc=$?
   if [[ "$want" != any && "$rc" -ne "$want" ]]; then bad "${label}: rc=${rc}, want ${want}"; return; fi
   if [[ "$want" == any ]] && [[ "$rc" -eq 64 || "$rc" -eq 78 ]]; then bad "${label}: refused (rc=${rc})"; return; fi
   if [[ "$calls" == empty && -s "${d}/calls" ]]; then bad "${label}: called $(head -1 "${d}/calls")"; return; fi

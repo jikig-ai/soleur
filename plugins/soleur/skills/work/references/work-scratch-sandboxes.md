@@ -16,16 +16,16 @@ makes it small, stamps an owner marker at creation, and removes it with one comm
 ## Allocate, use, remove
 
 `scripts/soleur-sandbox.sh` exists only in this repo's checkout: not in a plugin consumer's repo, and a bare
-`scripts/...` path breaks from a subdirectory. Anchor it to the live tree's root, compute `ROOT` in every Bash
-call (it must be taken from the LIVE tree: a sandbox has no `.git`, so `git rev-parse` fails inside one), and
+`scripts/...` path breaks from a subdirectory. Anchor it to the live tree's root: `cd "$(git rev-parse --show-toplevel)" &&`
+at the start of the same Bash call (a review seat's guard denies `bash "$ROOT/…"`, a script path held in a variable; `ROOT` below is
+that root, for read-only operands only), in every Bash call (it must be taken from the LIVE tree: a sandbox has no `.git`, so `git rev-parse` fails inside one), and
 treat an allocation failure as a stop:
 
 ```bash
-ROOT=$(git rev-parse --show-toplevel)
-SBX=$(bash "$ROOT/scripts/soleur-sandbox.sh" new <seat>) && [ -d "$SBX" ] || { echo ALLOC-FAILED >&2; exit 2; }
+cd "$(git rev-parse --show-toplevel)" && SBX=$(bash scripts/soleur-sandbox.sh new <seat>) && [ -d "$SBX" ] || { echo ALLOC-FAILED >&2; exit 2; }
 echo "SBX=$SBX"                                      # the path is the only state that survives; keep it in your notes
 # ... run the battery / experiment with the sandbox as the working tree ...
-bash "$ROOT/scripts/soleur-sandbox.sh" rm "$SBX"     # BEFORE the seat returns, on the failure path too
+cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh rm "$SBX"   # BEFORE the seat returns, on the failure path too
 ```
 
 - **Allocation failure rule.** On `ALLOC-FAILED` stop and report it. Never mutate the live tree instead, and
@@ -65,7 +65,7 @@ A sandbox copy bounds file removal, not signals. A mutant of a line inside a hel
 - **List the sites in a suite.** `python3 "<plugin-root>/scripts/scan-ancestor-signal-helpers.py" --list <suite-path>` prints every signalling site in that file as `class TAB bounded TAB path TAB text` (no line number). Without `--baseline` it only lists, so `0 findings` or `skipped > 0` is not a safety signal; with no `python3`, skip the listing and say so. Class L (`pkill`, `killall`, a targeted group signal) is listed but never gated, and a mutant of its pattern reaches the user's processes the same way, so a listed L site still takes the verb.
 - **The seat brief** (the full statement; other surfaces carry only the trigger, the command and the refusal rule). Two branches, because the allocator exists only in this repo:
 
-  > If a mutation touches a line inside a helper that sends signals (`kill`, `pkill`, a `$PPID` walk), run every mutant ONLY inside a PID namespace, bounded by `timeout -k` (use 120 seconds unless the row needs more), with stderr captured apart from the exit code so the first line can be read (the recipe is the code block after this paragraph; read the whole error file before the `rm` if the mutant's own diagnostics matter). `<form>` is, in a checkout that has `$ROOT/scripts/soleur-sandbox.sh` (`ROOT` is the live checkout, `git rev-parse --show-toplevel` run from the live checkout, never from inside `$SBX`, which has no `.git`; `SBX` is your allocated sandbox path): `bash "$ROOT/scripts/soleur-sandbox.sh" run-isolated "$SBX" -- <command>`; in a repo without the allocator: `cd "$SBX" && bash "<plugin-root>/scripts/run-in-pid-namespace.sh" -- <command>` (the `cd` is part of the form, so the mutant never runs with the live checkout as its working directory; `<plugin-root>` is written into this brief by the lead). Exit 125 with `RUN_IN_PID_NAMESPACE_REFUSED` as the first stderr line means no namespace is available. Any other outcome where the command did not start (a missing script or verb, exit 127, a verb refusal with exit 2) means the same: do not run the mutant, report the row as `UNVERIFIED-NO-NAMESPACE` with the first stderr line quoted (the lead reads it as neither green nor a survivor), still remove your sandbox, and never retry on the host. A timeout (exit 124 or 137) is inconclusive, not a kill. If neither form can be resolved, do not run the mutant. For a helper that only removes files (`rm -r`, `unlink`) the sandbox copy is the bound: run it in the sandbox, with the namespace as extra containment when available. The namespace bounds signals, not writes, network, desktop IPC or the session manager.
+  > If a mutation touches a line inside a helper that sends signals (`kill`, `pkill`, a `$PPID` walk), run every mutant ONLY inside a PID namespace, bounded by `timeout -k` (use 120 seconds unless the row needs more), with stderr captured apart from the exit code so the first line can be read (the recipe is the code block after this paragraph; read the whole error file before the `rm` if the mutant's own diagnostics matter). `<form>` is, in a checkout that has `$ROOT/scripts/soleur-sandbox.sh` (`ROOT` is the live checkout, `git rev-parse --show-toplevel` run from the live checkout, never from inside `$SBX`, which has no `.git`; `SBX` is your allocated sandbox path): `cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh run-isolated "$SBX" -- <command>`; in a repo without the allocator: `cd "$SBX" && bash "<plugin-root>/scripts/run-in-pid-namespace.sh" -- <command>` (the `cd` is part of the form, so the mutant never runs with the live checkout as its working directory; `<plugin-root>` is written into this brief by the lead). Exit 125 with `RUN_IN_PID_NAMESPACE_REFUSED` as the first stderr line means no namespace is available. Any other outcome where the command did not start (a missing script or verb, exit 127, a verb refusal with exit 2) means the same: do not run the mutant, report the row as `UNVERIFIED-NO-NAMESPACE` with the first stderr line quoted (the lead reads it as neither green nor a survivor), still remove your sandbox, and never retry on the host. A timeout (exit 124 or 137) is inconclusive, not a kill. If neither form can be resolved, do not run the mutant. For a helper that only removes files (`rm -r`, `unlink`) the sandbox copy is the bound: run it in the sandbox, with the namespace as extra containment when available. The namespace bounds signals, not writes, network, desktop IPC or the session manager.
   >
   > ```bash
   > E=$(mktemp /var/tmp/ns-err.XXXXXX); timeout -k 5 120 <form> 2>"$E"; rc=$?; echo "rc=$rc"; head -n 1 "$E"; rm -f "$E"
@@ -87,7 +87,7 @@ A sandbox copy bounds file removal, not signals. A mutant of a line inside a hel
 - NO `.git`, so `git diff` / `git status` do not work inside the sandbox. This is deliberate: with no `.git` it can
   never enter the worktree registry (a detached worktree is a REGISTERED worktree that the classifier retains
   forever when unmerged), so a seat must not "pin a SHA" with `git worktree add --detach` either. A suite that
-  needs a repo inside the sandbox gets its own throwaway one: `(cd "$SBX" && git init -q && git add -A)`.
+  needs a repo inside the sandbox gets its own throwaway one: `(cd "${SBX:?}" && git init -q && git add -A)` (one call; a review seat's guard allows git writes only behind `"${SBX:?}"`).
   Otherwise diff against the live tree: `diff -r -x .git -x .soleur-owned -x knowledge-base -x node_modules "$ROOT" "$SBX"`, or
   `md5sum` before/after per mutation.
 - Run `TEST_GROUP=affected` (and any gate runner) from the LIVE tree only, never from inside the sandbox: it has
@@ -122,15 +122,15 @@ Create them separately on disk, outside the sandbox, and mark them so a dead own
 
 ```bash
 OUT=$(mktemp -d /var/tmp/<seat>-out.XXXXXXXX)         # or a path inside the worktree
-source "$ROOT/scripts/lib/scratch-root.sh" && soleur_scratch_mark_owned "$OUT"
+cd "$(git rev-parse --show-toplevel)" && source scripts/lib/scratch-root.sh && soleur_scratch_mark_owned "$OUT"
 ```
 
 A literal `/var/tmp/<seat>-out.*` directory carries no owner declaration, so no reaper will ever touch it:
 without the `soleur_scratch_mark_owned` line (or in a repo without the script) the lead must remove it by hand.
 Never `/tmp`: it is actively reaped here and the reap takes restore sources and rc files, not just logs. A monitor
 over such files must test `-s` on an rc file (empty rc is truncation, not a verdict). Remove the output dir when
-the lead has consumed it. To check headroom before a big battery, run `bash "$ROOT/scripts/soleur-tmp-purge.sh" --report`
-(strictly read-only; `ROOT` as above).
+the lead has consumed it. To check headroom before a big battery, run `cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-tmp-purge.sh --report`
+(strictly read-only).
 
 ## Self-invoked `.test.sh` that builds a sandbox
 

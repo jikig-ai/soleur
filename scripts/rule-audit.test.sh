@@ -63,9 +63,12 @@ EOF
   case "$want:$*" in
     64:*)       grep -qi usage "$d/err" || { bad "$label: no usage on stderr"; return; } ;;
     0:--help|0:-h) grep -qi usage "$d/out" || { bad "$label: no usage on stdout"; return; } ;;
-    0:--dry-run|0:--apply)
-      # A positive report check: an assertion that only says "gh was not called" also passes
-      # when the script printed nothing at all.
+    0:--dry-run)
+      # A positive report check on the preview itself: `Issue body written to …` prints before
+      # the preview, so it cannot stand in for it.
+      grep -qF -- '--- Issue body preview ---' "$d/out" \
+        || { bad "$label: printed no issue-body preview"; return; } ;;
+    0:--apply)
       grep -qF 'Rule Audit' "$d/out" || grep -qF 'Issue body' "$d/out" \
         || { bad "$label: printed no audit report"; return; } ;;
   esac
