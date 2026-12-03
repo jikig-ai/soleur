@@ -95,6 +95,22 @@ if [[ -n "${STUB_CURLARGS:-}" ]]; then
 fi
 [[ "$*" == *"/compare/"* ]] || exit 64
 [[ "${STUB_CURL_RC:-0}" != 0 ]] && exit "$STUB_CURL_RC"
+if [[ "${STUB_CURL_301:-0}" == 1 ]]; then
+  _has_l=0 _has_proto_redir=0 _prev=""
+  for _a in "$@"; do
+    if [[ "$_a" == "--location" || "$_a" =~ ^-[a-zA-Z]*L[a-zA-Z]*$ ]]; then
+      _has_l=1
+    fi
+    if [[ "$_prev" == "--proto-redir" && "$_a" == "=https" ]]; then
+      _has_proto_redir=1
+    fi
+    _prev="$_a"
+  done
+  if (( _has_l == 0 || _has_proto_redir == 0 )); then
+    printf '{"message":"Moved Permanently","url":"https://api.github.com/repositories/1/compare/a...b"}\n'
+    exit 0
+  fi
+fi
 cat "$STUB_COMPARE_BODY"; exit 0
 STUB
 chmod +x "$STUBS/git" "$STUBS/curl"
@@ -480,16 +496,28 @@ cmp_case behind     "$(body_pretty behind added)"        0 current ""
 cmp_case identical  "$(body_pretty identical modified)"  0 current ""
 cmp_case diverged   "$(body_pretty diverged removed)"    0 unknown diverged
 cmp_case failed     '{}'                                 22 unknown compare-failed
+cmp_case maxredirs  '{}'                                 47 unknown compare-failed
+cmp_case badproto   '{}'                                  1 unknown compare-failed
 cmp_case garbage    'not json at all'                    0 unknown compare-unparseable
 cmp_case nostatus   $'{\n  "url": "x",\n  "ahead_by": 3,\n  "files": [ { "filename": "a" } ]\n}' 0 unknown compare-unparseable
 cmp_case oddstatus  "$(body_pretty weird modified)"      0 unknown compare-unparseable
 cmp_case htmlbody   '<html><body>Rate limited</body></html>' 0 unknown compare-unparseable
+# 301 redirect following (non-vacuous: STUB_CURL_301=1 returns 301 JSON unless -L and --proto-redir =https are passed)
+new_env cmp-301; printf '%s' "$(body_pretty ahead modified)" > "$CMP"
+STUB_CURL_301=1 run "$R_KEYLESS" "$XDG" --compare --refresh
+check cmp-301-relation older "$(val relation)"
+check cmp-301-reason "" "$(val reason)"
+check cmp-301-one-call 1 "$(ncalls curl)"
 # the request shape (the last compare case above leaves the logs; re-run one for them)
 new_env cmp-shape; printf '%s' "$(body_pretty ahead modified)" > "$CMP"
 run "$R_KEYLESS" "$XDG" --compare --refresh
 check cmp-url-has-sha-and-tag 1 "$(grep -c 'compare/b78d30e919ff\.\.\.v3.335.10?per_page=1&page=2000' "$CALLS")"
 check curl-first-arg-is-q -q "$(head -1 "$CURLARGS")"
+check_has curl-follows-redirects "-fsSL" "$(cargs)"
 check_has curl-https-only "--proto =https" "$(cargs)"
+check curl-proto-redir "=https" "$(cafter --proto-redir)"
+check curl-max-redirs "5" "$(cafter --max-redirs)"
+check_lacks curl-no-location-trusted "--location-trusted" "$(cargs)"
 check_has curl-compressed "--compressed" "$(cargs)"
 check curl-default-timeout 8 "$(cafter -m)"
 check_has curl-url-tail "?per_page=1&page=2000" "$(tail -1 "$CURLARGS")"
@@ -531,6 +559,10 @@ chk_stamp() { # name id want-offset-from-now
 }
 new_env ff-failed; STUB_CURL_RC=22 run "$R_KEYLESS" "$XDG" --compare --refresh
 chk_stamp ff-compare-failed-backdated b78d30e919ff -82800
+new_env ff-maxredirs; STUB_CURL_RC=47 run "$R_KEYLESS" "$XDG" --compare --refresh
+chk_stamp ff-maxredirs-backdated b78d30e919ff -82800
+new_env ff-badproto; STUB_CURL_RC=1 run "$R_KEYLESS" "$XDG" --compare --refresh
+chk_stamp ff-badproto-backdated b78d30e919ff -82800
 new_env ff-garbage; printf 'nope' > "$CMP"; run "$R_KEYLESS" "$XDG" --compare --refresh
 chk_stamp ff-compare-unparseable-backdated b78d30e919ff -82800
 new_env ff-nocurl; X_PATH="$P_NOCURL" run "$R_KEYLESS" "$XDG" --compare --refresh
@@ -1272,14 +1304,14 @@ if (( passes + fails != CASES )) || (( fails != ${#FAILURES[@]} )); then
     "$passes" "$fails" "$CASES" "${#FAILURES[@]}" >&2
   exit 1
 fi
-MIN_CASES=641
+MIN_CASES=658
 if (( CASES != MIN_CASES )); then
   printf 'FATAL: %d cases ran, expected exactly %d -- cases were added or deleted, or the suite aborted early\n' "$CASES" "$MIN_CASES" >&2
   exit 1
 fi
 # The subject must actually have run: a harness that asserts on empty output for every row
 # would still satisfy every "prints nothing" row.
-MIN_RUNS=319
+MIN_RUNS=324
 # Skipped rows (no jq, no timeout, no git, no mkfifo) did not drive the resolver, and skip_case
 # already counted them as cases, so the exact run count is credited by what they would have run.
 EXPECT_RUNS=$(( MIN_RUNS - SKIP_RUN_DEFICIT ))
