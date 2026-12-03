@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-03T15:50:59Z
+# generated-at=2026-12-03T11:30:51Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -452,6 +452,7 @@ scripts/followthroughs/inngest-cli-version-12787	1535	floor
 scripts/followthroughs/inngest-hostmetrics-trim-11602	3272	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	57425	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
+scripts/followthroughs/kb-semantic-oom-soak-13311	1535	floor
 scripts/followthroughs/main-health-monitor-mutations-12626	736	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	592	measured
 scripts/followthroughs/parked-green-synthesis-11362	142	measured
@@ -720,7 +721,6 @@ tests/scripts/dev-suite-mutex	10736	measured
 tests/scripts/dev-suite-mutex-wiring	59	measured
 tests/scripts/dispatch-web-redeploy	1320	measured
 tests/scripts/eu-location-allowset-parity	15	measured
-tests/scripts/git-data-birth-disclosure-wiring	1535	floor
 tests/scripts/git-data-birth-readiness-gate	183846	measured
 tests/scripts/git-data-boot-signal-poll	4083	measured
 tests/scripts/git-data-host-birth-gate	17890	measured

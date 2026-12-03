@@ -287,7 +287,7 @@ for name, body in hcl_blocks(srv, "terraform_data"):
                "two terraform_data resources must not resolve to one identity")
         ssh_resources[nk] = body
 
-FLOOR_RESOURCES = 28  # +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
+FLOOR_RESOURCES = 29  # +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
 if len(ssh_resources) >= FLOOR_RESOURCES:
     ok(f"1: swept {len(ssh_resources)} SSH-connected terraform_data resources (floor {FLOOR_RESOURCES})")
 else:
@@ -322,8 +322,9 @@ else:
        "CI genuinely gained another route, the forward, the firewall and the -target lists "
        "must change FIRST, and this check with them.")
 
-# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly six
-# resources today (host_kernel_marker_install_web2 (#12007) delivers the SOLEUR_HOST_KERNEL collector and carries no credential material;
+# The web-2 sibling class (#9151 / #7103-B4). The vetted web-2 dialer set is exactly seven
+# resources today (disk_monitor_install_web2 (#13311) delivers disk-monitor.sh with zero credential material;
+# host_kernel_marker_install_web2 (#12007) delivers the SOLEUR_HOST_KERNEL collector and carries no credential material;
 # the fifth, nonlocal_bind_sysctl_web2; the fourth, web_bash_synthetic_install_web2 (#10455 b), delivers the runtime Bash synthetic to the RUNNING
 # web-2 and derives its env file on the host from the probe env file web-probe-envwrite.sh wrote at birth, so the resource itself
 # carries no credential material); the first three: deploy_pipeline_fix_web2, (#9534) egress_gateway_web2 — the latter
@@ -339,7 +340,7 @@ else:
 # carries all three — the failure that puts the prd credential on a host the issue
 # explicitly scopes out of this change.
 W2_DIALERS = [n for n, b in ssh_resources.items() if re.search(DIAL_W2, b)]
-W2_ALLOWED = {"deploy_pipeline_fix_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2"}
+W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2"}
 w2_bad_key = [n for n in W2_DIALERS
               if not re.search(r'host_key\s*=\s*local\.web_2_ssh_host_key', ssh_resources[n])]
 # Credential-boundary token set, widened at review: a bare `doppler_token` covers
@@ -400,7 +401,6 @@ ONLY_JUSTIFIED = {
     "container_restart_monitor_install@web-2": "birth-covered: predates web-2 birth (#5417)",
     "cosign_trusted_root@web-2": "birth-covered: predates web-2 birth",
     "cron_egress_firewall@web-2": "birth-covered (units/allowlist) + partial twin: the five cron-egress files (resolver, allowlist-cidr, post-apply assert, loader, gw deny-CIDRs) hot-deliver via deploy_pipeline_fix_web2 (#9393, #9534)",
-    "disk_monitor_install@web-2": "birth-covered: predates web-2 birth",
     "docker_seccomp_config@web-2": "birth-covered: predates web-2 birth",
     "fail2ban_tuning@web-2": "birth-covered: predates web-2 birth",
     "git_data_probe_install@web-2": "birth-covered: predates web-2 birth",

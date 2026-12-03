@@ -849,6 +849,17 @@ if [[ "${1:-}" == "exec" && "$*" == *"node /app/infra/lib/sdk-bash-probe.mjs"* ]
   exit "${MOCK_SMOKE_RC:-0}"
 fi
 
+# #13311 KB semantic weight-free canary probe (run_kb_semantic_canary_probe), BEFORE the
+# trace recorder so non-blocking observability execs match run_sdk_bash_smoke's trace posture.
+if [[ "${1:-}" == "exec" && "$*" == *kb-semantic-canary-probe.mjs* ]]; then
+  if [[ "$*" == *"test -f"* ]]; then
+    exit "${MOCK_KB_SEMANTIC_PROBE_ABSENT:-0}"
+  fi
+  _kb_probe_default='{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}'
+  printf '%s\n' "${MOCK_KB_SEMANTIC_PROBE_OUT:-$_kb_probe_default}"
+  exit "${MOCK_KB_SEMANTIC_PROBE_RC:-0}"
+fi
+
 # #5933 Item 4 image-verify handlers, BEFORE the mode case so they work in every
 # mode and the app-run failure arming (canary/prod) cannot misfire on them.
 #
