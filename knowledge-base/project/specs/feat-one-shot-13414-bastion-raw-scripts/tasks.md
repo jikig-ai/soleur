@@ -15,8 +15,8 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 - [x] 2.3 Run `bastion.test.sh` detached; confirm RED for the expected reasons only (do NOT rename `tpl_inputs` yet).
 - [x] 2.4 One commit: `bastion-cloud-init.yml` three entries to `content: |` + `${indent(6, bastion_<x>_sh)}` (one comment, no literal `${`, `%{` or `indent(6, bastion_`); `tpl_inputs` rename; `bastion.tf` keys/values + comment pointing at the BUDGET line.
 - [x] 2.5 `bastion.test.sh`: zero-rule render and Row 7 read `w["content"]`; `hbr_mut` anchors; new rows (re-encoded slot, fourth-path entry, trailing-blank egress copy through an `hbr_src`-shaped driver, since `hbr_mut` always renders the real `$EGRESS_SH`; env-mode row anchored on the env path line); header comment.
-- [ ] 2.6 `bastion-runcmd-rehearsal.test.sh`: `render()` inputs; header sentence; static byte check in `do_renders` (runs under `BRH_STATIC_ONLY=1`); B1 `fact` sha256-compares each installed `/usr/local/sbin/bastion-*.sh` with the repo file, `ROW_CASES[B1]` 25 -> 26.
-- [ ] 2.7 `lib/bastion-lint.py`: `BASTION_FILES` fallback gains the two kernel-marker paths; no logic change.
+- [x] 2.6 `bastion-runcmd-rehearsal.test.sh`: `render()` inputs; header sentence; static byte check in `do_renders` (runs under `BRH_STATIC_ONLY=1`); B1 `fact` sha256-compares each installed `/usr/local/sbin/bastion-*.sh` with the repo file, `ROW_CASES[B1]` 25 -> 26.
+- [x] 2.7 `lib/bastion-lint.py`: `BASTION_FILES` fallback gains the two kernel-marker paths; no logic change.
 - [ ] 2.8 `terraform-target-parity.test.ts`: key/value regexes, `SCRIPT_VALUE`/`KM_SCRIPT_VALUE`, mutant rows incl. new "a script key bakes base64" row plus Guard 2 rows 4-6 as parity rows; move `expect(rows.length).toBe(53)` in the same change (no new `test(`).
 - [ ] 2.9 `host-state.test.sh` `km_census`: `-E` whitespace-class grep on the full fmt-aligned assignment; mutants re-keyed; wrong-value mutant.
 - [ ] 2.10 `scripts/lib/test-affected-paths.sh`: add `apps/web-platform/infra/bastion.tf` to the host-state path list.

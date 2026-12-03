@@ -470,6 +470,8 @@ BASTION_FILES = [
     "apps/web-platform/infra/bastion-cloud-init.yml",
     "apps/web-platform/infra/bastion-egress.sh",
     "apps/web-platform/infra/bastion-heartbeat.sh",
+    "apps/web-platform/infra/bastion-kernel-marker.sh",
+    "apps/web-platform/infra/bastion-kernel-marker.test.sh",
     "apps/web-platform/infra/bastion.test.sh",
     "apps/web-platform/infra/lib/bastion-lint.py",
     "tests/scripts/lib/bastion-resources.txt",
