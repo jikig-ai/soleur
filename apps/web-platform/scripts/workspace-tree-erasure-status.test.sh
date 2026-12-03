@@ -40,6 +40,8 @@ stub() { # stub <name> <body>
 row web-1 abc1234 >"$TMP/one.jsonl"
 stub q-both "cat \"$TMP/both.jsonl\""
 stub q-one "cat \"$TMP/one.jsonl\""
+row web-3 abc1234 >"$TMP/three.jsonl"
+stub q-three "cat \"$TMP/three.jsonl\""
 stub q-empty "exit 0"
 stub q-fail "echo boom >&2; exit 4"
 stub q-args "printf '%s\n' \"\$@\" >\"$TMP/args.txt\"; cat \"$TMP/both.jsonl\""
@@ -75,7 +77,7 @@ run q-args --since 30m
 grep -qx -- '--since' "$TMP/args.txt" && grep -qx -- '30m' "$TMP/args.txt" && grep -qx -- 'workspace_tree_erasure_reconciler host=' "$TMP/args.txt" \
   && ok "the query asks for the tick line over the requested window" || ko "query argv"
 
-OUT="$(WORKSPACE_TREE_ERASURE_HOSTS="web-1" BETTERSTACK_QUERY_SH="$TMP/q-one" bash "$SUT" 2>/dev/null)"
+OUT="$(WORKSPACE_TREE_ERASURE_HOSTS="web-3" BETTERSTACK_QUERY_SH="$TMP/q-three" bash "$SUT" 2>/dev/null)"
 [[ "$OUT" == RECONCILER_OK* ]] && ok "expected hosts come from WORKSPACE_TREE_ERASURE_HOSTS" || ko "hosts override (got '$OUT')"
 
 # --- E9: the LATEST line per host must be root=ok paused=0 with no reasons= ---

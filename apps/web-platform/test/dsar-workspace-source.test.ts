@@ -20,7 +20,7 @@ import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env"
 const TEST_PIN = makeEd25519Pin();
 const SUBJECT = "4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a"; // solo workspace id == user id (N2)
 const WT_OTHER = "5b5b5b5b-5b5b-4b5b-8b5b-5b5b5b5b5b5b";
-const THIS_HOST = "web-1";
+const THIS_HOST = "web-3";
 
 const gitTransport = vi.fn();
 const reportSilentFallback = vi.fn();
@@ -687,19 +687,19 @@ describe("reapStaleDsarExportTempDirs", () => {
       return true;
     });
     try {
-      await runDsarExportTempReaperOnce("web-1");
+      await runDsarExportTempReaperOnce("web-3");
       const p = path.join(worktreeRoot(), `.dsar-export-${SUBJECT}-33333333-3333-4333-8333-333333333333`);
       fs.mkdirSync(p);
       const t = (Date.now() - 3 * 60 * 60 * 1000) / 1000;
       fs.utimesSync(p, t, t);
-      await runDsarExportTempReaperOnce("web-1");
+      await runDsarExportTempReaperOnce("web-3");
     } finally {
       write.mockRestore();
     }
     const counted = lines.filter((l) => l.startsWith("dsar_export_temp_reaper "));
     expect(counted).toHaveLength(2);
-    expect(counted[0]).toMatch(/^dsar_export_temp_reaper host=web-1 build=\S+ removed=0 errors=0\n$/);
-    expect(counted[1]).toMatch(/^dsar_export_temp_reaper host=web-1 build=\S+ removed=1 errors=0\n$/);
+    expect(counted[0]).toMatch(/^dsar_export_temp_reaper host=web-3 build=\S+ removed=0 errors=0\n$/);
+    expect(counted[1]).toMatch(/^dsar_export_temp_reaper host=web-3 build=\S+ removed=1 errors=0\n$/);
     expect(counted.join("")).not.toContain(root);
     expect(warnSilentFallback).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(warnSilentFallback.mock.calls)).not.toContain(root);

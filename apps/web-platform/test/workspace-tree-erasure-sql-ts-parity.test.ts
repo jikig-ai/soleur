@@ -46,12 +46,12 @@ async function capture(): Promise<{ name: string; keys: string[] }[]> {
   } as never;
   await recordWorkspaceTreeErasureRequest(svc, ID);
   await recordWorkspaceTreeErasureRequest(svc, ID, "workspace_has_members");
-  await listWorkspaceTreeErasureOpen(svc, "web-1", 25);
-  await listWorkspaceTreeErasureOpen(svc, "web-1", 25, { requestedAt: "2026-12-01T00:00:00Z", workspaceId: ID });
-  await markWorkspaceTreeErasureDone(svc, ID, "web-1");
-  await finalizeWorkspaceTreeErasure(svc, ["web-1"]);
+  await listWorkspaceTreeErasureOpen(svc, "web-3", 25);
+  await listWorkspaceTreeErasureOpen(svc, "web-3", 25, { requestedAt: "2026-12-01T00:00:00Z", workspaceId: ID });
+  await markWorkspaceTreeErasureDone(svc, ID, "web-3");
+  await finalizeWorkspaceTreeErasure(svc, ["web-3"]);
   await workspaceTreeErasureOwnerGone(svc, ID);
-  await workspaceTreeErasureOpenAges(svc, ["web-1"], 10);
+  await workspaceTreeErasureOpenAges(svc, ["web-3"], 10);
   return calls;
 }
 

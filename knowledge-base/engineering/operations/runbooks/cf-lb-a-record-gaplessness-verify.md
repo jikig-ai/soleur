@@ -395,7 +395,7 @@ The pre-dispatch file's shape, as the gate (`scripts/cf-lb-predispatch-audit-che
 - **Frontmatter**, each key at most once:
   - `read_utc: <YYYY-MM-DDTHH:MM:SSZ>`: the UTC time of the classification read in (b). Always required.
   - `external_counsel:` either `https://github.com/jikig-ai/soleur/issues/13350#issuecomment-<n>` or `declined-by-owner <YYYY-MM-DD>`. Required when any row is `arms-length`.
-  - `finding_a: accepted-for-dispatch`, `finding_b: "accepted-for-dispatch; interim_cure: D28"` and `d39_read: <the read that closes the 2026-11-18 window>`: the (c)(2) acceptance. Required unless #13364 and #13365 are both closed, and refused when any row is `arms-length`. Quote the `finding_b` value: it contains `: `, which a plain YAML value cannot.
+  - `finding_a: accepted-for-dispatch`, `finding_b: "accepted-for-dispatch; interim_cure: D28"` and `d39_read: <the read that closes the 2026-11-18 window>`: the (c)(2) acceptance. Required unless #13364 and #13365 are both closed, and refused when any row is `arms-length`. Quote the `finding_b` value: it contains a colon followed by a space, which a plain YAML value cannot hold.
 - **Read.** One Markdown table row per account, for example `| <hash prefix> | <YYYY-MM> | owner |`. A row reading `unclassified` refuses, and a file with no classified row refuses.
 
 A refusal prints `predispatch_audit_refused reason=<word>` in the run log and the step summary. The `unclassified`, `product_blocker_open`, `reused` and `concurrent_serve` refusals also print a `next:` line naming the one action that clears them.

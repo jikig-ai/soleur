@@ -105,7 +105,7 @@ function makeDeps(over: Partial<ReconcilerDeps> = {}): ReconcilerDeps {
       } as never;
     },
     identity: () => ({ id: "web-2", source: "web-host-key" }),
-    roster: () => ({ keys: ["web-1", "web-2"], valid: true }),
+    roster: () => ({ keys: ["web-3", "web-2"], valid: true }),
     paused: async () => false,
     rootProof: () => ({ ok: true }),
     reap: async (id) => {
@@ -145,7 +145,7 @@ describe("reconciler tick (AC-9)", () => {
     expect(list?.args).toEqual({ p_host_key: "web-2", p_limit: 25 });
     expect(reaped).toEqual([A]);
     expect(st.done.has(`${A}|web-2`)).toBe(true);
-    expect(st.calls.find((c) => c.name === "finalize_workspace_tree_erasure")?.args).toEqual({ p_roster: ["web-1", "web-2"] });
+    expect(st.calls.find((c) => c.name === "finalize_workspace_tree_erasure")?.args).toEqual({ p_roster: ["web-3", "web-2"] });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(
       /^workspace_tree_erasure_reconciler host=web-2 build=abc1234 open=1 done=1 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=0 oldest_open_age_s=60$/,
@@ -156,7 +156,7 @@ describe("reconciler tick (AC-9)", () => {
 
   test("only requests lacking this host's done row are worked", async () => {
     st.done.add(`${A}|web-2`);
-    st.done.add(`${B}|web-1`);
+    st.done.add(`${B}|web-3`);
     st.requests.set(B, 10);
     await reconcileTick(deps, newEmitState());
     expect(reaped).toEqual([B]);
@@ -271,7 +271,7 @@ describe("reconciler tick (AC-9)", () => {
     await reconcileTick(deps, es);
     await reconcileTick(deps, es);
     expect(kinds().filter((k) => k === "escalation-20d")).toHaveLength(1);
-    expect(events.find((e) => e.kind === "escalation-20d")?.tags.missing_hosts).toBe("web-1,web-2");
+    expect(events.find((e) => e.kind === "escalation-20d")?.tags.missing_hosts).toBe("web-3,web-2");
     nowMs += ESCALATION_REPEAT_MS;
     await reconcileTick(deps, es);
     expect(kinds().filter((k) => k === "escalation-20d")).toHaveLength(2);
@@ -808,7 +808,7 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
           swept.push(`${name}:${args.p_workspace_id}`);
           return { data: true, error: null };
         } }) as never,
-        identity: () => ({ id: "web-1", source: "web-host-key" }),
+        identity: () => ({ id: "web-3", source: "web-host-key" }),
         roots: () => [
           { label: "workspaces", root: ws },
           { label: "worktree", root: wt },
@@ -822,7 +822,7 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
       expect(snapshot()).toBe(before);
       expect(out).toHaveLength(2);
       expect(out[0]).toMatch(
-        /^workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc1234 scanned=2 owner_gone=2 errors=0 mode=report_only hash_prefixes=[0-9a-f]{8},[0-9a-f]{8}$/,
+        /^workspace_tree_orphan_sweep host=web-3 root=workspaces build=abc1234 scanned=2 owner_gone=2 errors=0 mode=report_only hash_prefixes=[0-9a-f]{8},[0-9a-f]{8}$/,
       );
       expect(out[1]).toMatch(/ root=worktree .* scanned=1 owner_gone=1 .*mode=report_only/);
       for (const l of out) expect(l).not.toMatch(new RegExp(`${A}|${B}`));
@@ -838,7 +838,7 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
       service: () => {
         throw new Error("SUPABASE_SERVICE_ROLE_KEY unset");
       },
-      identity: () => ({ id: "web-1", source: "web-host-key" }),
+      identity: () => ({ id: "web-3", source: "web-host-key" }),
       roots: () => [
         { label: "workspaces", root: "/nonexistent-ws" },
         { label: "worktree", root: "/nonexistent-wt" },
@@ -849,8 +849,8 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
       build: "abc1234",
     });
     expect(out).toEqual([
-      "workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
-      "workspace_tree_orphan_sweep host=web-1 root=worktree build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
+      "workspace_tree_orphan_sweep host=web-3 root=workspaces build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
+      "workspace_tree_orphan_sweep host=web-3 root=worktree build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
     ]);
     expect(emitted).toEqual(out);
   });
@@ -862,7 +862,7 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
       const calls: string[] = [];
       const base: SweepDeps = {
         service: () => ({ rpc: async (n: string) => (calls.push(n), { data: true, error: null }) }) as never,
-        identity: () => ({ id: "web-1", source: "web-host-key" }),
+        identity: () => ({ id: "web-3", source: "web-host-key" }),
         roots: () => [{ label: "workspaces", root: sb }],
         now: () => Date.now(),
         emitLine: () => {},

@@ -45,17 +45,17 @@ describe("absent-ledger code map", () => {
     test(`${code} -> WorkspaceTreeLedgerAbsentError on every wrapper`, async () => {
       const svc = { rpc: vi.fn(async () => ({ data: null, error: { message: "missing", code } })) };
       await expect(recordWorkspaceTreeErasureRequest(svc as never, ID)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
-      await expect(listWorkspaceTreeErasureOpen(svc as never, "web-1", 5)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
-      await expect(markWorkspaceTreeErasureDone(svc as never, ID, "web-1")).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
-      await expect(finalizeWorkspaceTreeErasure(svc as never, ["web-1"])).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(listWorkspaceTreeErasureOpen(svc as never, "web-3", 5)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(markWorkspaceTreeErasureDone(svc as never, ID, "web-3")).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(finalizeWorkspaceTreeErasure(svc as never, ["web-3"])).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
       await expect(workspaceTreeErasureOwnerGone(svc as never, ID)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
-      await expect(workspaceTreeErasureOpenAges(svc as never, ["web-1"], 5)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
+      await expect(workspaceTreeErasureOpenAges(svc as never, ["web-3"], 5)).rejects.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
     });
   }
 
   test("any other code is a WorkspaceTreeLedgerRpcError carrying the rpc name and code, never the message", async () => {
     const svc = { rpc: vi.fn(async () => ({ data: null, error: { message: `invalid input syntax for type uuid: "${ID}"`, code: "22P02" } })) };
-    const err = await listWorkspaceTreeErasureOpen(svc as never, "web-1", 5).catch((e: unknown) => e);
+    const err = await listWorkspaceTreeErasureOpen(svc as never, "web-3", 5).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(WorkspaceTreeLedgerRpcError);
     expect(err).not.toBeInstanceOf(WorkspaceTreeLedgerAbsentError);
     expect((err as WorkspaceTreeLedgerRpcError).rpc).toBe("list_workspace_tree_erasure_open");
@@ -119,15 +119,15 @@ describe("request write (CTO B-10)", () => {
 describe("list_open keyset cursor (CTO D3)", () => {
   test("no cursor: only host + limit (an older 2-arg function still resolves)", async () => {
     const svc = { rpc: vi.fn(async () => ok([])) };
-    await listWorkspaceTreeErasureOpen(svc as never, "web-1", 25);
-    expect(svc.rpc).toHaveBeenCalledWith("list_workspace_tree_erasure_open", { p_host_key: "web-1", p_limit: 25 });
+    await listWorkspaceTreeErasureOpen(svc as never, "web-3", 25);
+    expect(svc.rpc).toHaveBeenCalledWith("list_workspace_tree_erasure_open", { p_host_key: "web-3", p_limit: 25 });
   });
 
   test("a cursor sends both keyset params", async () => {
     const svc = { rpc: vi.fn(async () => ok([])) };
-    await listWorkspaceTreeErasureOpen(svc as never, "web-1", 25, { requestedAt: "2026-12-01T00:00:00Z", workspaceId: ID });
+    await listWorkspaceTreeErasureOpen(svc as never, "web-3", 25, { requestedAt: "2026-12-01T00:00:00Z", workspaceId: ID });
     expect(svc.rpc).toHaveBeenCalledWith("list_workspace_tree_erasure_open", {
-      p_host_key: "web-1",
+      p_host_key: "web-3",
       p_limit: 25,
       p_after_requested_at: "2026-12-01T00:00:00Z",
       p_after_workspace_id: ID,
@@ -143,7 +143,7 @@ describe("list_open keyset cursor (CTO D3)", () => {
         ]),
       ),
     };
-    expect(await listWorkspaceTreeErasureOpen(svc as never, "web-1", 25)).toEqual([{ workspaceId: ID, requestedAt: "2026-12-01T00:00:00Z" }]);
+    expect(await listWorkspaceTreeErasureOpen(svc as never, "web-3", 25)).toEqual([{ workspaceId: ID, requestedAt: "2026-12-01T00:00:00Z" }]);
   });
 });
 

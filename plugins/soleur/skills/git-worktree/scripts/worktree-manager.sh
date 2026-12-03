@@ -3471,7 +3471,8 @@ _run_ledger_shared_root() {
   declare -F _session_state_root >/dev/null 2>&1 || return 1
   local root
   root="$(_session_state_root 2>/dev/null)" || return 1
-  [[ -n "$root" && "$root" != "/tmp/soleur-session-state-orphan" ]] || return 1
+  # The orphan fallback (lib/session-state.sh, no git-common-dir) is matched by its leaf name.
+  [[ -n "$root" && "$root" != */soleur-session-state-orphan ]] || return 1
   # A relative root (an operator-set SOLEUR_SESSION_STATE_ROOT) would land the ledger relative
   # to whatever directory cleanup-merged runs from — refuse it rather than guess.
   [[ "$root" == /* ]] || return 1

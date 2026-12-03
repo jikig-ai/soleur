@@ -135,7 +135,7 @@ put_ledger() {
 digest() {
   local d="$1"
   [[ -d "$d" ]] || { printf 'ABSENT\n'; return 0; }
-  ( cd "$d" && find . -type f -print0 | sort -z | xargs -0 sha256sum )
+  ( cd "$d" && find ./ -type f -print0 | sort -z | xargs -0 sha256sum )
 }
 
 arm_reaper() {

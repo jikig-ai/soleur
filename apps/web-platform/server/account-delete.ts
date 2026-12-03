@@ -321,7 +321,7 @@ export async function deleteAccount(
     try {
       abortAllSessionsForWorkspace(userId);
     } catch (err) {
-      log.warn({ userId, err }, "Failed to abort workspace sessions during deletion (non-fatal)");
+      log.warn({ userIdHash: hashUserId(userId), err }, "Failed to abort workspace sessions during deletion (non-fatal)");
     }
   }
 
@@ -498,7 +498,7 @@ export async function deleteAccount(
     try {
       await purgeWorkspaceLogoObjects(userId, service);
     } catch (err) {
-      log.warn({ userId, err }, "Failed to purge workspace logo during deletion (non-fatal)");
+      log.warn({ userIdHash: hashUserId(userId), err }, "Failed to purge workspace logo during deletion (non-fatal)");
     }
   }
 

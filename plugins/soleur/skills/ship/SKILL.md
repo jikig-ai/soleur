@@ -2232,11 +2232,8 @@ PR="<number>"  # bare digits: a pasted `#8474` would print a false "pushed" down
 [[ $PR =~ ^[0-9]+$ ]] || { echo "[ship.phase7.precondition] PR='$PR' is not a bare PR number — set PR to digits only (no #), then re-arm the poll"; exit 2; }
 prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned=0
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
-# Minutes to poll before giving up (one iteration = one `sleep 60`).
-# DERIVED, not chosen: a full CI run on main takes min 22 / median 32 / p90 43 /
-# max 54 min. Under the merge queue a healthy merge is PR CI (~32) THEN a merge_group
-# run (up to ~50) plus queue wait, so 60 timed out on merging PRs: 90. A BACKSTOP
-# (early exits: MERGED, a failed required check, DIRTY). Re-derive if CI changes.
+# Poll minutes (1 iteration = `sleep 60`). DERIVED: PR CI (~32) + merge_group (<=50) + queue;
+# 60 timed out. A BACKSTOP; re-derive if CI changes (canonical rationale: merge-pr).
 MAX_POLL_MIN=90
 # resolve-ship-branch (#13384)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
