@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { blobId } from "../helpers/git-blob-id";
 
 // Migration-shape test for 196_workspace_tree_erasure_retained_and_paging.sql (PR #13387 review, CTO D3/D4,
 // CLO co-member erasure). Offline text lint in the 195 idiom. 195 is applied to the shared dev DB, so every
@@ -25,11 +25,6 @@ const down195 = exec(read(DOWN_195));
 const verify = exec(read(VERIFY));
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
 const APPLIED_BLOB = "a643a659d4854bf10402cc03a746424d490922af";
-/** git's blob id of a file's bytes (sha1 of "blob <len>\0<bytes>"). */
-const blobId = (p: string): string => {
-  const bytes = existsSync(p) ? readFileSync(p) : Buffer.alloc(0);
-  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-};
 
 // Every function 196 (re)creates, with its FINAL signature.
 const FUNCS = [

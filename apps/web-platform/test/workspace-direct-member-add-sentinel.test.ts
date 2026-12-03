@@ -2,47 +2,57 @@
 // migration 197; solo path only, R5-1) closes the INVITATION-ACCEPT path into a workspace whose owner is being
 // erased. Another path adds a member directly: invite_workspace_member (mig 058, redefined in 063), an owner-only RPC
 // granted to `authenticated`, so a browser can call it over PostgREST; a plain `.from("workspace_members")
-// .insert|upsert` from app code would be a third. A member added through either after the step-3.0 read is caught
+// .insert|upsert|update` from app code would be a third. A member added through either after the step-3.0 read is caught
 // only later, by finalize's retain mark. This sentinel keeps those paths narrow:
 //   - every named direct-add RPC exists as `CREATE ... FUNCTION public.<name>` in the forward migrations (no phantom
 //     names that would pass vacuously);
 //   - the RPC name appears only in its wrapper (server/workspace-membership.ts), and the wrapper has no caller yet;
-//   - no source file inserts or upserts workspace_members through the table API;
+//   - no source file inserts, upserts or updates workspace_members through the table API;
 //   - the latest invite_workspace_member still requires the caller to hold role = 'owner'.
-// The walk covers every source root of apps/web-platform except node_modules, test, e2e and .next (positive control
-// below). A new caller must be reviewed against the erasure race before it is allow-listed here.
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+// The walk reads the files git tracks under apps/web-platform (plus untracked ones that are not ignored, so a new file
+// counts before it is committed), so build output (dist/, out/, .next/, coverage/) never counts. It skips node_modules,
+// test, e2e and .next (positive control below). A new caller must be reviewed against the erasure race before it is
+// allow-listed here.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
 const ROOT = resolve(__dirname, "..");
 const MIGRATIONS = join(ROOT, "supabase", "migrations");
-const SKIP_DIRS = new Set(["node_modules", "test", "e2e", ".next", ".git"]);
+// coverage/ is not gitignored here, so an untracked report would otherwise be listed by --others.
+const SKIP_DIRS = new Set(["node_modules", "test", "e2e", ".next", ".git", "coverage"]);
 const WRAPPERS: Record<string, string[]> = {
   invite_workspace_member: ["server/workspace-membership.ts"],
 };
 /** Callers of the invite wrapper reviewed against the erasure race (none today). */
 const INVITE_WRAPPER_CALLERS: string[] = [];
-/** Files allowed to insert or upsert workspace_members through the table API (none). */
+/** Files allowed to insert, upsert or update workspace_members through the table API (none). */
 const TABLE_WRITERS: string[] = [];
-const TABLE_WRITE = /\.from\(\s*["'`]workspace_members["'`]\s*\)\s*\.\s*(?:insert|upsert)\s*\(/;
+const TABLE_WRITE = /\.from\(\s*["'`]workspace_members["'`]\s*\)\s*\.\s*(?:insert|upsert|update)\s*\(/;
+/** Build and report output the git walk must never read: gitignored (dist, out, test-results, .next) or skipped. */
+const BUILD_DIRS = ["dist", "out", "coverage", "test-results", ".next"];
+const IGNORED_BUILD_DIRS = ["dist", "out", "test-results", ".next"];
 
 const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
 
+/**
+ * Paths relative to apps/web-platform, from git: `git -C <ROOT>` anchors the listing to this app whatever the test's
+ * cwd is (the repo root or apps/web-platform). A file deleted in the working tree but still tracked is dropped.
+ */
+function trackedPaths(): string[] {
+  const listed = execFileSync("git", ["-C", ROOT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return [...new Set(listed.split("\0").filter(Boolean))].filter((p) => existsSync(join(ROOT, p)));
+}
+
 function sources(): { path: string; code: string }[] {
-  const out: { path: string; code: string }[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      if (SKIP_DIRS.has(name)) continue;
-      const p = join(dir, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name) && !/\.test\.[cm]?[jt]sx?$/.test(name)) {
-        out.push({ path: relative(ROOT, p), code: strip(readFileSync(p, "utf8")) });
-      }
-    }
-  };
-  walk(ROOT);
-  return out;
+  return trackedPaths()
+    .filter((p) => !p.split("/").some((seg) => SKIP_DIRS.has(seg)))
+    .filter((p) => /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(p) && !/\.test\.[cm]?[jt]sx?$/.test(p))
+    .map((p) => ({ path: p, code: strip(readFileSync(join(ROOT, p), "utf8")) }));
 }
 
 /** Forward migrations (never the .down.sql), in number order. */
@@ -62,6 +72,13 @@ describe("R4-2, R5-7: direct member-add paths are called only through their wrap
     const roots = new Set(files.map((f) => (f.path.includes("/") ? f.path.split("/")[0] : "<root>")));
     for (const r of ["server", "app", "lib", "components", "hooks", "scripts", "<root>"]) expect(roots, r).toContain(r);
     for (const r of SKIP_DIRS) expect(roots, r).not.toContain(r);
+    // R6-11: build output is never tracked, so no path under it is read (checked at every depth, not just the root)
+    for (const d of BUILD_DIRS) expect(files.filter((f) => f.path.split("/").includes(d)).map((f) => f.path), d).toEqual([]);
+    // teeth for the above when no build has run: git itself excludes a build file from the listing
+    for (const d of IGNORED_BUILD_DIRS) {
+      const out = execFileSync("git", ["-C", ROOT, "check-ignore", "--no-index", `${d}/probe.cjs`], { encoding: "utf8" });
+      expect(out.trim(), d).toBe(`${d}/probe.cjs`);
+    }
     expect(files.map((f) => f.path)).toContain("middleware.ts");
     const wrapper = files.find((f) => f.path === "server/workspace-membership.ts");
     expect(wrapper?.code).toMatch(/\.rpc\(\s*["'`]invite_workspace_member["'`]/);
@@ -92,15 +109,17 @@ describe("R4-2, R5-7: direct member-add paths are called only through their wrap
     expect(callers.sort()).toEqual([...INVITE_WRAPPER_CALLERS].sort());
   });
 
-  test("the table-write pattern matches an insert/upsert chain and nothing else (positive and negative controls)", () => {
+  test("the table-write pattern matches an insert/upsert/update chain and nothing else (positive and negative controls)", () => {
     expect(TABLE_WRITE.test(`service.from("workspace_members").insert({ user_id })`)).toBe(true);
     expect(TABLE_WRITE.test(`service\n  .from('workspace_members')\n  .upsert(rows, { onConflict: "x" })`)).toBe(true);
     expect(TABLE_WRITE.test("supabase.from(`workspace_members`) . insert(row)")).toBe(true);
+    // R6-11: an update can move a member row into a workspace (workspace_id) as surely as an insert
+    expect(TABLE_WRITE.test(`service.from("workspace_members").update({ workspace_id: target }).eq("user_id", id)`)).toBe(true);
     expect(TABLE_WRITE.test(`service.from("workspace_members").select("user_id")`)).toBe(false);
     expect(TABLE_WRITE.test(`service.from("workspace_member_actions").insert(row)`)).toBe(false);
   });
 
-  test("no source file inserts or upserts workspace_members through the table API", () => {
+  test("no source file inserts, upserts or updates workspace_members through the table API", () => {
     expect(files.filter((f) => TABLE_WRITE.test(f.code)).map((f) => f.path).sort()).toEqual([...TABLE_WRITERS].sort());
   });
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { blobId } from "../helpers/git-blob-id";
 
 // Migration-shape test for 197_workspace_tree_erasure_hosts_and_late_members.sql (PR #13387 review fix rounds 2-4).
 // 195 and 196 are applied to the shared dev DB (R4-1), so every later schema change rides 197: a signature or
@@ -25,10 +25,6 @@ const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
 // The body shared dev applied (CI run 47097347601 at 1d7414dd8e). An applied migration is immutable, comments
 // included: a later change ships as a new file (dev-ledger-parity.sh).
 const APPLIED_BLOB = "86d0e9b57a3ec00c4633f5665072011e1506c85c";
-const blobId = (p: string): string => {
-  const bytes = existsSync(p) ? readFileSync(p) : Buffer.alloc(0);
-  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-};
 
 // Every function 197 (re)creates, with its signature.
 const FUNCS = [
@@ -328,10 +324,12 @@ describe("migration 197_workspace_tree_erasure_hosts_and_late_members", () => {
       expect(s.indexOf("RAISE EXCEPTION")).toBeLessThan(s.search(/DROP FUNCTION/i));
     });
 
-    it("R5-10: the refusal tells the operator to wait (member leaves, or the reconciler marks it retained), never to run finalize", () => {
+    it("R5-10, R6-12: the refusal says wait for the member to leave or re-land the code (its finalize retains), never run finalize", () => {
       const msg = guard.match(/RAISE EXCEPTION '((?:[^']|'')*)'/i)?.[1] ?? "";
       expect(msg).toMatch(/^197 down refused: /);
-      expect(msg).toMatch(/Wait until the member leaves or the reconciler marks the request retained/);
+      expect(msg).toMatch(/Wait until the member leaves, or re-land the code \(its finalize marks the request retained\), then run this file again\./);
+      // no reconciler runs while the code is reverted, so the refusal must not promise one will mark the request
+      expect(msg).not.toMatch(/the reconciler marks/i);
       expect(msg).not.toMatch(/run finalize/i);
     });
 

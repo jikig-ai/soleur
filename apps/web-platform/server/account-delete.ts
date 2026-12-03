@@ -15,6 +15,7 @@ import {
   type ReapFailure,
 } from "@/server/workspace-reap-error";
 import { recordGitDataErasurePendingBestEffort } from "@/server/git-data-erasure-ledger";
+import { DSAR_ACCOUNT_DELETED_FAILURE_REASON } from "@/server/dsar-failure-reason";
 import {
   idHashPrefix,
   recordWorkspaceTreeErasureRequestWithRetry,
@@ -98,8 +99,9 @@ export interface DeleteAccountResult {
  *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only). Right
  *                         before, ONE call revokes the workspace's pending invitations and re-reads its members
  *                         (R3-5 a, R4-2; solo path only, R5-1): a member who joined meanwhile turns the request
- *                         RETAINED and skips every reap; a failure refuses the deletion. The kept path makes no
- *                         call (co-owners' invitations stay; it is already RETAINED and reaps nothing).
+ *                         RETAINED and skips every reap; a failure refuses the deletion. The kept-workspace
+ *                         path makes no call (co-owners' invitations stay; it is already RETAINED and reaps
+ *                         nothing).
  *   4. storage-purge    — purge chat-attachments/<userId>/ AND
  *                         dsar-exports/<userId>/ Storage blobs.
  *   5. anonymise-dsar-audit — anonymise_dsar_export_audit_pii RPC.
@@ -366,7 +368,7 @@ export async function deleteAccount(
       .from("dsar_export_jobs")
       .update({
         status: "failed",
-        failure_reason: "account_deleted_during_export",
+        failure_reason: DSAR_ACCOUNT_DELETED_FAILURE_REASON,
         completed_at: new Date().toISOString(),
       })
       .eq("user_id", userId)
@@ -421,8 +423,13 @@ export async function deleteAccount(
 
   // 3.0 R2-1, R3-5 (a), R4-2, R5-1: SOLO path only (no other member at step 1.2). Immediately before the local reap
   //     and store removal, ONE call (migration 197) revokes every pending invitation of the workspace and re-reads
-  //     its members; a read failure rolls the revoke back. With no other member there is no co-owner, so every
-  //     pending invitation is the deleting user's or one whose inviter was already anonymised.
+  //     its members; a read failure rolls the revoke back. The revoke covers every pending invitation of a
+  //     workspace being erased, whoever sent it: that is the reason it is correct, not who the senders are.
+  //     "No other member" is measured at step 1.2, so a co-owner who joined during the drain loses the
+  //     invitations they sent in that window, and a former co-owner's still-pending invitations are revoked too
+  //     (no migration revokes a removed member's invitations). The workspace is being erased, so none of them
+  //     may stay open. (When the re-read below then finds that joiner, the request turns RETAINED and the
+  //     revoked invitations stay revoked; the joiner can send them again.)
   //     accept_workspace_invitation (mig 090) locks the invitation row FOR UPDATE and refuses a revoked one, so the
   //     revoke closes the invitation-accept path: an accept that committed first shows in the re-read, any later
   //     accept of a revoked invitation is refused. A member added directly by an owner (migrations 058/063), or

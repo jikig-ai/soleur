@@ -59,6 +59,7 @@ import { createWriteStream } from "node:fs";
 
 import { createServiceClient, serverUrl } from "@/lib/supabase/service";
 import { describeDbError } from "@/server/dsar-db-error";
+import { DSAR_ACCOUNT_DELETED_FAILURE_REASON, type DsarExportFailureReason } from "./dsar-failure-reason";
 import { mirrorCrossTenantViolation, hashUserId, reportSilentFallback, warnSilentFallback } from "./observability";
 import {
   sendDsarExportReadyEmail,
@@ -2249,18 +2250,9 @@ export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
   return lines.join("\n");
 }
 
-/** The `dsar_export_jobs.failure_reason` values this worker writes (free-text column, mig 041). */
-export type DsarExportFailureReason =
-  | "job_timeout"
-  | "bundle_too_large"
-  | "workspace_source_unavailable"
-  | "archive_error";
-
-/**
- * The `failure_reason` the Art. 17 cascade writes when it fails an in-flight job (account-delete.ts step 1.5; a test
- * pins that literal to this constant). The worker never writes it; R5-5: its catch path sends no failure email for it.
- */
-export const DSAR_ACCOUNT_DELETED_FAILURE_REASON = "account_deleted_during_export";
+// The failure_reason vocabulary lives in dsar-failure-reason.ts (account-delete.ts imports the constant from there:
+// importing this module would close an import cycle). Re-exported for this module's callers and tests.
+export { DSAR_ACCOUNT_DELETED_FAILURE_REASON, type DsarExportFailureReason };
 
 /**
  * Distinct failure_reason values so the failure email picks the right user-facing copy (user-impact-reviewer P1 on
@@ -2272,7 +2264,10 @@ export const DSAR_ACCOUNT_DELETED_FAILURE_REASON = "account_deleted_during_expor
  *                                     incomplete export never looks complete; retry later
  *   - archive_error                -> generic; retry is the right next step
  */
-export function dsarFailureReasonFor(err: unknown, aborted: boolean): DsarExportFailureReason {
+export function dsarFailureReasonFor(
+  err: unknown,
+  aborted: boolean,
+): Exclude<DsarExportFailureReason, typeof DSAR_ACCOUNT_DELETED_FAILURE_REASON> {
   if (aborted) return "job_timeout";
   if (err instanceof BundleTooLargeError) return "bundle_too_large";
   if (err instanceof WorkspaceSourceUnavailableError) return "workspace_source_unavailable";

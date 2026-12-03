@@ -27,7 +27,7 @@ BEGIN
          SELECT 1 FROM public.workspace_tree_erasure_requests r
           WHERE r.retained_reason IS NULL
             AND EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.user_id <> r.workspace_id)) THEN
-      RAISE EXCEPTION '197 down refused: a non-retained workspace_tree_erasure_requests row has a co-member (workspace_members); under 196 a request row proves owner-gone, so every host would reap the co-members'' workspace. Wait until the member leaves or the reconciler marks the request retained, then run this file again.';
+      RAISE EXCEPTION '197 down refused: a non-retained workspace_tree_erasure_requests row has a co-member (workspace_members); under 196 a request row proves owner-gone, so every host would reap the co-members'' workspace. Wait until the member leaves, or re-land the code (its finalize marks the request retained), then run this file again.';
     END IF;
   END IF;
 END $$;

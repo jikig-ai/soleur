@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { blobId } from "../helpers/git-blob-id";
 
 // Migration-shape test for 195_workspace_tree_erasure_ledger.sql (#13364). Offline text lint, the
 // mig-182 idiom (test/supabase-migrations/182-git-data-erasure-pending.test.ts). Every pattern is
@@ -37,12 +38,19 @@ const fnBlock = (name: string): string =>
 const tableBlock = (name: string): string =>
   up.match(new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+public\\.${name}\\s*\\([\\s\\S]*?\\n\\);`, "i"))?.[0] ?? "";
 const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+// The body shared dev applied. An applied migration is immutable, comments included: a later change ships as a new
+// file (dev-ledger-parity.sh). R6-12: 195 is frozen like 196 and 197.
+const APPLIED_BLOB = "16f99aaa72ac58476658cb8b01d223dee35ae15e";
 
 describe("migration 195_workspace_tree_erasure_ledger", () => {
   it("ships with a paired down migration and a verify sentinel", () => {
     expect(existsSync(UP)).toBe(true);
     expect(existsSync(DOWN)).toBe(true);
     expect(existsSync(VERIFY)).toBe(true);
+  });
+
+  it("R6-12: the forward file is exactly the body shared dev applied (an applied migration is immutable)", () => {
+    expect(blobId(UP)).toBe(APPLIED_BLOB);
   });
 
   it("carries the CLO-drafted LAWFUL_BASIS line and one RETENTION line in the header", () => {
@@ -208,6 +216,14 @@ describe("migration 195_workspace_tree_erasure_ledger", () => {
     for (const [name] of FUNCS) expect(down).toMatch(new RegExp(`DROP\\s+FUNCTION\\s+IF\\s+EXISTS\\s+public\\.${name}\\s*\\(`, "i"));
     for (const t of TABLES) expect(down).toMatch(new RegExp(`DROP\\s+TABLE\\s+IF\\s+EXISTS\\s+public\\.${t}\\s*;`, "i"));
     expect(down.indexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+FUNCTION/i));
+  });
+
+  it("R6-12: the open-request refusal says re-land the code (nothing finalizes while it is reverted), never finalize or export", () => {
+    const guard = squash(down.match(/DO\s+\$\$[\s\S]*?END\s+\$\$;/i)?.[0] ?? "");
+    const msg = guard.match(/RAISE EXCEPTION '(Refusing to drop workspace_tree_erasure_requests: (?:[^']|'')*)'/i)?.[1] ?? "";
+    expect(msg).toMatch(/^Refusing to drop workspace_tree_erasure_requests: /);
+    expect(msg).toMatch(/[Rr]e-land the code; nothing finalizes while it is reverted\./);
+    expect(msg).not.toMatch(/Finalize or export/i);
   });
 
   describe("verify sentinel", () => {

@@ -844,10 +844,11 @@ describe("runExport — the job row is re-read before upload and before complete
       expect(storageRemoves).toEqual([[objectPath]]);
     });
 
-    it("(R5-5) the reason constant is the literal account-delete.ts step 1.5 writes", () => {
+    it("(R5-5, R6-10) account-delete.ts step 1.5 writes the shared reason constant, not its own literal", () => {
       const src = fs.readFileSync(path.join(__dirname, "..", "server", "account-delete.ts"), "utf8");
-      const written = `failure_reason: ${JSON.stringify(DSAR_ACCOUNT_DELETED_FAILURE_REASON)},`;
-      expect(src.includes(written), `account-delete.ts no longer writes ${written}`).toBe(true);
+      expect(src).toContain(`import { DSAR_ACCOUNT_DELETED_FAILURE_REASON } from "@/server/dsar-failure-reason";`);
+      expect(src).toContain("failure_reason: DSAR_ACCOUNT_DELETED_FAILURE_REASON,");
+      expect(src.includes(JSON.stringify(DSAR_ACCOUNT_DELETED_FAILURE_REASON)), "a second copy of the literal").toBe(false);
       expect(DSAR_ACCOUNT_DELETED_FAILURE_REASON).toBe("account_deleted_during_export");
       expect(dsarFailureCopy(DSAR_ACCOUNT_DELETED_FAILURE_REASON)).toMatch(/account was deleted/i);
     });
