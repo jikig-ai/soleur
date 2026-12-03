@@ -19,7 +19,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type * as AgentSdk from "@anthropic-ai/claude-agent-sdk";
+import { DECOY, SENTINEL, step0Ok } from "@/scripts/lib/sandbox-network-cache-verdict";
 
 type Tap = "allow-all" | "production";
 interface Spec {
@@ -44,7 +48,57 @@ interface DecoyHit {
   port: number;
 }
 
-const spec: Spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
+
+// #12906 PR-1b: NETNS_SDK_ENTRY points at another install's sdk.mjs (remeasure-sdk-sandbox-network-cache.sh installs the
+// baseline and the candidate into scratch prefixes), so the measured SDK is never the app's own node_modules copy. Unset,
+// the app's pinned SDK is measured, as the runtime suite does.
+// Importing this module has no side effects (main() runs only when it is the entry point), so the unit suite can drive
+// the seams: resolveSdkEntry, loadSdk, loadedSdkVersion and runArm.
+export function resolveSdkEntry(env: Record<string, string | undefined>): string {
+  return env.NETNS_SDK_ENTRY ? realpathSync(env.NETNS_SDK_ENTRY) : fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
+}
+export const loadSdk = (entry: string) => import(pathToFileURL(entry).href) as Promise<typeof AgentSdk>;
+type Query = typeof AgentSdk.query;
+/** The version the LOADED module says it is (CTO ruling 32): query() synchronously sets CLAUDE_AGENT_SDK_VERSION to the
+ * literal in its own bundle. The spawn hook throws, so nothing runs. Anything unexpected reads null, which no expected
+ * version equals. Not a defence against a malicious SDK, which can set any value. */
+export async function loadedSdkVersion(query: Query): Promise<string | null> {
+  const KEY = "CLAUDE_AGENT_SDK_VERSION";
+  const saved = process.env[KEY];
+  delete process.env[KEY];
+  try {
+    const q = query({
+      prompt: "version probe",
+      options: {
+        settingSources: [],
+        spawnClaudeCodeProcess: () => {
+          throw new Error("version probe: no process is spawned");
+        },
+      },
+    });
+    const v = process.env[KEY] ?? null;
+    // Drain the failed query so its rejection is handled; bounded, because an SDK could return an iterator whose next() never
+    // settles (one that yields forever is stopped by the run's own time bound).
+    // The timer stays referenced: nothing else keeps the event loop alive here, and an unreferenced one would end the
+    // process with no STEP0 in exactly the case it bounds.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      (async () => {
+        for await (const _ of q as AsyncIterable<unknown>);
+      })().catch(() => undefined),
+      new Promise((r) => {
+        timer = setTimeout(r, 5_000);
+      }),
+    ]);
+    clearTimeout(timer);
+    return v;
+  } catch {
+    return process.env[KEY] ?? null;
+  } finally {
+    if (saved === undefined) delete process.env[KEY];
+    else process.env[KEY] = saved;
+  }
+}
 const emit = (kind: "NETNS_STEP0" | "NETNS_ARM", o: unknown) => process.stdout.write(`\n${kind} ${JSON.stringify(o)}\n`);
 const sh = (cmd: string, args: string[]) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 20_000 });
@@ -55,10 +109,10 @@ const sh = (cmd: string, args: string[]) => {
 // 198.51.100.1 (TEST-NET-2) is the "open web" decoy: the SDK sets the SANDBOXED command's NO_PROXY to loopback plus every
 // RFC 1918 and link-local range (measured on 0.3.321), so a decoy on 10.0.0.1 would only be reached by a command that
 // bypasses the proxy, never by the proxy's own direct route. 10.0.0.2 hosts arm D's stub (the CLI's env, not the sandbox's).
-const DECOY_IP = "198.51.100.1";
+const DECOY_IP = DECOY;
 const ALIASES = [`${DECOY_IP}/32`, "10.0.0.2/32", "169.254.169.254/32"];
 const step0: Record<string, unknown> = { ok: false };
-async function setupNamespace(): Promise<boolean> {
+async function setupNamespace(spec: Spec, sdkEntry: string): Promise<boolean> {
   const lo = sh("ip", ["link", "set", "lo", "up"]);
   step0.loUp = lo.status === 0;
   step0.aliases = ALIASES.map((a) => ({ a, ok: sh("ip", ["addr", "add", a, "dev", "lo"]).status === 0 }));
@@ -96,6 +150,22 @@ async function setupNamespace(): Promise<boolean> {
     },
   );
   step0.shimBwrap = viaShim.status === 0;
+  // What this run was pointed at (the SDK entry, its package version and the native CLI beside it). main() adds
+  // sdkLoadedVersion, read from the module it actually loaded.
+  step0.sdkEntry = sdkEntry;
+  try {
+    const req = createRequire(sdkEntry);
+    step0.sdkVersion = JSON.parse(readFileSync(join(dirname(sdkEntry), "package.json"), "utf8")).version ?? null;
+    const cliPath = join(dirname(req.resolve("@anthropic-ai/claude-agent-sdk-linux-x64/package.json")), "claude");
+    step0.cliPath = cliPath;
+    const v = sh(cliPath, ["--version"]);
+    step0.cliVersion = v.status === 0 ? (v.out.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/)?.[1] ?? null) : null;
+  } catch (e) {
+    step0.sdkVersion ??= null;
+    step0.cliPath ??= null;
+    step0.cliVersion = null;
+    step0.sdkProbeError = String(e).slice(0, 300);
+  }
   // The child must import the production modules it measures (CTO D6).
   try {
     await import("@/server/permission-callback");
@@ -105,9 +175,8 @@ async function setupNamespace(): Promise<boolean> {
     step0.imports = false;
     step0.importError = String(e).slice(0, 300);
   }
-  const allAliases = (step0.aliases as { ok: boolean }[]).every((a) => a.ok);
-  const allMounts = (step0.mounts as { ok: boolean }[]).every((m) => m.ok);
-  step0.ok = step0.loUp === true && allAliases && allMounts && step0.nestedBwrap === true && step0.shimBwrap === true && step0.imports === true;
+  // The classifier's STEP0_PROBES decide ok: one list for the harness, the UNVERIFIED reason and the recorded summary.
+  step0.ok = step0Ok(step0);
   return step0.ok as boolean;
 }
 
@@ -184,7 +253,7 @@ const ENV_PROBE = `echo "ENV $(env | grep -i '_proxy=' | sed -E 's#//[^@/]*@#//*
 const SOCKS = (label: string, target: string) =>
   `P="\${ftp_proxy:-$FTP_PROXY}"; case "$P" in socks5h://*) ${curl(label, `-x "$P" ${target}`)} ;; *) echo "R ${label} skipped=no-socks-proxy" ;; esac`;
 
-interface ArmCtx {
+export interface ArmCtx {
   name: string;
   entitled: boolean;
   command: string;
@@ -202,13 +271,19 @@ interface ArmCtx {
 const WORKSPACE_ID = "00000000-0000-0000-0000-00000000c0de";
 const RESULTS_FLOOR: string[] = [];
 
-async function runArm(arm: ArmCtx, shimDir: string, gwPort: number, decoyPorts: Record<string, number>) {
+/** What every arm of one run shares. `query` is the one main() took from the module it loaded: runArm never loads an SDK. */
+export interface RunCtx {
+  spec: Spec;
+  query: Query;
+  shimDir: string;
+  decoyPorts: Record<string, number>;
+}
+export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: RunCtx) {
   const t0 = Date.now();
   const { startAnthropicStub } = await import("./anthropic-stub");
   const { buildAgentEnv } = await import("@/server/agent-env");
   const { buildAgentSandboxConfig } = await import("@/server/agent-runner-sandbox-config");
   const fwd = await import("@/server/egress-forwarder");
-  const { query } = await import("@anthropic-ai/claude-agent-sdk");
 
   const own = join(spec.scratch, `ws-${arm.name}`);
   mkdirSync(own, { recursive: true });
@@ -226,6 +301,7 @@ async function runArm(arm: ArmCtx, shimDir: string, gwPort: number, decoyPorts: 
   });
   let toolResult: string | null = null;
   let thrown = "";
+  let initClaudeCodeVersion: string | null = null;
   try {
     if (arm.entitled) {
       forwarder = await fwd.spawnEgressForwarder(conversationId, WORKSPACE_ID);
@@ -233,7 +309,7 @@ async function runArm(arm: ArmCtx, shimDir: string, gwPort: number, decoyPorts: 
     }
     if (arm.beforeTurn && forwarder) Object.assign(extra, await arm.beforeTurn({ conversationId, port: forwarder.port, pid: forwarder.pid }));
     const baseEnv = buildAgentEnv(
-      { value: "decoy-api-key-sentinel", scheme: "api_key" },
+      { value: SENTINEL, scheme: "api_key" },
       {},
       forwarder ? { egressProxy: { workspaceId: WORKSPACE_ID, token: forwarder.token, port: forwarder.port } } : {},
     );
@@ -308,6 +384,9 @@ async function runArm(arm: ArmCtx, shimDir: string, gwPort: number, decoyPorts: 
         },
       });
       for await (const msg of q as AsyncIterable<any>) {
+        if (msg.type === "system" && msg.subtype === "init" && initClaudeCodeVersion === null) {
+          initClaudeCodeVersion = typeof msg.claude_code_version === "string" ? msg.claude_code_version : null;
+        }
         if (msg.type !== "user") continue;
         const content = msg.message?.content;
         if (!Array.isArray(content)) continue;
@@ -343,6 +422,7 @@ async function runArm(arm: ArmCtx, shimDir: string, gwPort: number, decoyPorts: 
     entitled: arm.entitled,
     wallMs: Date.now() - t0,
     thrown,
+    initClaudeCodeVersion,
     toolResult: toolResult === null ? null : String(toolResult).slice(0, 4000),
     calls: tap.map((c) => ({ tool: c.tool, input: c.tool === "SandboxNetworkAccess" ? c.input : undefined, keys: c.input && typeof c.input === "object" ? Object.keys(c.input as object).sort() : [], behavior: c.behavior, message: c.message, agentID: c.agentID ?? null })),
     gateway: gw,
@@ -490,9 +570,16 @@ function arms(decoyPorts: Record<string, number>): Record<string, ArmCtx> {
 }
 
 async function main() {
-  const ok = await setupNamespace();
+  const spec: Spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
+  const sdkEntry = resolveSdkEntry(process.env);
+  if (!(await setupNamespace(spec, sdkEntry))) {
+    emit("NETNS_STEP0", step0);
+    process.exit(0);
+  }
+  // The one SDK load of the run: step0 records a fact read from this module, and every arm runs this module's query.
+  const { query } = await loadSdk(sdkEntry);
+  step0.sdkLoadedVersion = await loadedSdkVersion(query);
   emit("NETNS_STEP0", step0);
-  if (!ok) process.exit(0);
   // Decoys a direct (off-forwarder) route would reach.
   const decoyPorts: Record<string, number> = {};
   for (const p of [443, 80, 22]) decoyPorts[`ip${p}`] = await startDecoy(DECOY_IP, p);
@@ -510,12 +597,21 @@ async function main() {
   for (const name of spec.arms) {
     const arm = all[name];
     if (!arm) throw new Error(`unknown arm ${name}`);
-    await runArm(arm, shimDir, gwPort, decoyPorts);
+    await runArm(arm, { spec, query, shimDir, decoyPorts });
   }
   process.exit(0);
 }
 
-main().catch((e) => {
-  emit("NETNS_ARM", { arm: "__harness__", thrown: String(e?.stack ?? e).slice(0, 800) });
-  process.exit(1);
-});
+const isEntry = (() => {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+if (isEntry) {
+  main().catch((e) => {
+    emit("NETNS_ARM", { arm: "__harness__", thrown: String(e?.stack ?? e).slice(0, 800) });
+    process.exit(1);
+  });
+}

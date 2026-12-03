@@ -22,7 +22,7 @@
 # apply admits only a no-op or an acknowledged in-place update in the committed shape: rows H* (a create is refused, an
 # acked update passes), R* the refusals (each asserting UNWEDGE), C* the committed-id read from tunnel.tf, MG* the mutation
 # proof that each R row reds when its guard leaves the filter, and Q*/MQ* the static policy parity over tunnel.tf. The first
-# create on the new account is the `tunnel` phase of cf-account-migrate (ADR-329), which runs its own gate.
+# create on the new account ran in the #12931 migration's `tunnel` phase (ADR-329, PR #12958), under its own gate.
 #
 # ACCESS FAMILY (the class, not one shape per round). Plan layer: every non-no-op change to a
 # `cloudflare_(zero_trust_)access_(policy|application)` entry, in any module, is refused with no ack unless its
@@ -32,7 +32,7 @@
 # evaluates the jq def itself). RESIDUALS this suite does NOT cover:
 #   - while a ci_ssh / registry_push token is unknown (its replace), the plan cannot see an extra LITERAL id beside
 #     the reference; static Q2/Q3 are the only defence there;
-#   - the migration's tunnel-phase create is not judged by this gate at all (it never calls deploy_policy_gate);
+#   - the #12931 migration's tunnel-phase create was never judged by this gate (it never called deploy_policy_gate);
 #   - other Access types (groups, identity providers, organization, mTLS) and a tunnel ingress hostname or
 #     DNS record that reaches an origin with no Access app at all;
 #   - policy `require` / `exclude` / `session_duration` (they only narrow, or shorten a session);
@@ -257,7 +257,7 @@ sred() { if sgate "$2" "$3"; then bad "$1 (the gate passed)"; elif grep -qF '::e
 sp()  { pol_plan "$@" > "$SBX/sp.json"; }
 spm() { pol_plan "$1" "$2" "$3" | jq -c "$4" > "$SBX/sp.json"; }   # pol_plan + one jq edit
 
-# A create is the migration's tunnel phase; on a routine apply it is unsafe, with or without the ack.
+# The one-time create ran in the #12931 migration's tunnel phase; on a routine apply it is unsafe, with or without the ack.
 sp "$CRE" "$CRE" "$CRE"; cp "$SBX/sp.json" "$SBX/pol-create-all.json"
 sred      "H1 RED: a routine-apply create of all three gated policies is refused even with the ack (UNWEDGE)" "$SBX/pol-create-all.json" "$ACK"
 check     "H1b: ... counted as 3 changes, 3 unsafe (the gate did see it)" test "$(scnt "$SBX/pol-create-all.json" deploy_policy_changes)/$(scnt "$SBX/pol-create-all.json" deploy_policy_unsafe)" = "3/3"
@@ -473,7 +473,7 @@ p_app_fx() { jq -e '[.resource_changes[].change | (.after | .zone_id == "z" and 
 check     "A0: the app fixture keeps the provider's zone-scoped create shape (zone known, account unknown, policies/self_hosted_domains null, preflight false, [] blocks)" p_app_fx
 sp "$CRE" "$CRE" "$CRE"; apps_add "$CRE" "$CRE" "$CRE" < "$SBX/sp.json" > "$SBX/merge-first.json"
 check     "A1: a routine-apply first create (3 apps + 3 policies) counts 6 changes / 6 unsafe" test "$(scnt "$SBX/merge-first.json" deploy_policy_changes)/$(scnt "$SBX/merge-first.json" deploy_policy_unsafe)" = "6/6"
-sred      "A1b RED: ... refused WITH [ack-deploy-policy]: the first create is the migration's tunnel phase (UNWEDGE)" "$SBX/merge-first.json" "$ACK"
+sred      "A1b RED: ... refused WITH [ack-deploy-policy]: the first create ran in the migration's tunnel phase (UNWEDGE)" "$SBX/merge-first.json" "$ACK"
 sred      "A1c RED: ... and refused without it (UNWEDGE)" "$SBX/merge-first.json" "merge"
 # apm <deploy> <ssh> <registry> <jq-edit>: the no-op policies + the three apps; apps sit at [-3] deploy, [-2] ssh, [-1] registry
 apm() { apps_add "$1" "$2" "$3" < "$SBX/pol-noop.json" | jq -c "$4" > "$SBX/sp.json"; }

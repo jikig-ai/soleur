@@ -618,11 +618,15 @@ def classify(u):
         return 'redis-daemon'           # `doppler run` token read moved into the ExecStartPre acl
                                         # writer (aclfile instead of argv injection); the daemon
                                         # itself persists no credential to any home
+    if '/usr/local/sbin/bastion-heartbeat.sh' in e:  # #13113: sends one HTTP request; its script is mapped
+        return 'bastion-heartbeat'      # below, so a credential write added to it later is scanned
     return 'unknown'                    # fail-closed: new unit must be classified
 
 def map_scripts(u, root):
     if classify(u) == 'webhook':
         return [os.path.join(root, 'ci-deploy.sh'), os.path.join(root, 'ci-deploy-wrapper.sh')]
+    if classify(u) == 'bastion-heartbeat':
+        return [os.path.join(root, 'bastion-heartbeat.sh')]
     return []
 
 def main():
@@ -1082,6 +1086,10 @@ UNITEOF
 expect_red "M16 cred action past a line continuation (line-anchored-regex fail-open)" \
   "reason=config dir resolves under home" m16
 
+# M17 (#13113): the bastion-heartbeat unit maps to its script; a mapping that returns [] leaves this GREEN, which fails the row.
+m17() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-heartbeat.sh"; }
+expect_red "M17 credential write appended to bastion-heartbeat.sh (mapped script is scanned)" "site=bastion-heartbeat.sh family=docker" m17
+
 # ---------------------------------------------------------------------------------------------
 # AC4 + GREEN pins — boot-immune sites and legitimate relocations must NOT be flagged.
 # ---------------------------------------------------------------------------------------------
@@ -1178,7 +1186,7 @@ fi
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every legitimate
 # new assertion into a spurious failure. Bump it deliberately when adding assertions; NEVER lower
 # it to make a run pass — a drop means assertions stopped executing.
-MIN_ASSERTIONS=35
+MIN_ASSERTIONS=41
 [[ "$PASS" -ge "$MIN_ASSERTIONS" ]] || \
   fail "assertion count $PASS < floor $MIN_ASSERTIONS — the battery silently stopped running" \
     "an assertion was deleted or an early return skipped a block; this is not a count to lower"

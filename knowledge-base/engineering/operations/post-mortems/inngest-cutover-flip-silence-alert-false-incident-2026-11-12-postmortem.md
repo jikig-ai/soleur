@@ -150,6 +150,6 @@ Every action item and follow-up so this incident cannot recur (save logs, add te
 | Issue | Action | Status |
 |---|---|---|
 | #12878 | Post-apply reads (+25 min, +4 h, +24 h), canary retirement under F2 amended, owner-go resolve of incident 1051496324 | superseded by the next row |
-| #12878 | Added 2026-11-30: canary retirement (PR #13218, held on the merge freeze and the owner's go), its cleanup PR, and the scheduled retirement probe. The reads above were missed; one late read is recorded | open |
+| #12878 | Added 2026-11-30: canary retirement (PR #13218, held on the merge freeze and the owner's go), its cleanup PR, and the scheduled retirement probe. The reads above were missed; one late read is recorded. Update 2026-12-02: PR #13218 merged and its apply destroyed the pair; the cleanup PR is #13334; the probe closes #12878 | open |
 | #12190 | Heartbeat poller fallback if the canary shows the inverted shape cannot deliver | open |
 | #12917 | Shared HCL lexer residual (`${ }` depth tracking) that the flip guard confines but does not fix | open |

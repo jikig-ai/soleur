@@ -11,7 +11,7 @@
 #   - apps/web-platform/infra/betterstack-alert-structure.test.sh (every logtail_exploration* block, #11388)
 #   - tests/scripts/test-git-data-wipe-wedge.sh            (sources it from its own lib/ directory, not via the repo root)
 #   - tests/scripts/test-deploy-access-token-forget.sh     (the deploy service-token Access policy; strip_comments + block_of)
-#   - apps/web-platform/test/infra/inngest-cutover-flip-silent-alert.test.sh (the flip-silent alert and its canary, #12726)
+#   - apps/web-platform/test/infra/inngest-cutover-flip-silent-alert.test.sh (the flip-silent alert, #12726)
 #
 # ONE CHOKEPOINT ON PURPOSE. Every guard that asks "does this attribute hold in the EFFECTIVE
 # Terraform text" reads through strip_comments below. Neutering it (for example to the identity

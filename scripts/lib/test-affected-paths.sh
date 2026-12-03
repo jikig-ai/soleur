@@ -519,6 +519,13 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
   ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
+  # test/infra/<image>-pin.test.ts › ENGINE and WORKFLOW. Globs, not literals: a
+  # literal spelling of the image name here would join that test's closed
+  # no-reference allowlist. Its git-grep walk over every tracked file is not
+  # declared, for the same reason as discover() above; CI's bundle run catches it.
+  # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
+  "glob:scripts/*-image-mirror.sh"
+  "glob:.github/workflows/*-image-mirror.yml"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -542,6 +549,7 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
+  "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
   "apps/web-platform/infra/inngest-bootstrap.sh"
@@ -631,6 +639,35 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings). Same root list as the #11810
+  # block in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS; the th6
+  # census in scripts/test-all-affected.test.sh checks both against the live
+  # top-level roots, so a NEW top-level dir reds there until re-enumerated.
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -1261,6 +1298,39 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DIAGNOSE_INNGEST_VERIFY_WORKFLOW_TEST_SH_PATHS=(
   ".github/workflows/diagnose-inngest-verify.yml"
   "plugins/soleur/test/diagnose-inngest-verify-workflow.test.sh"  # self-inclusion
   "scripts/lib/test-affected-paths.sh"                            # THIS FILE
+)
+# plugins/soleur/test/kb-semantic-guards.test.sh (#4206 / ADR-337) — drives scripts/probe-kb-semantic-stage1.sh
+# and compares ADR-174 exclusion parity against scripts/generate-kb-index.sh over real repo KB paths.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "scripts/generate-kb-index.sh"
+  "scripts/probe-kb-semantic-stage1.sh"
+  "knowledge-base/engineering/architecture/decisions/"
+  "knowledge-base/project/"
+  "plugins/soleur/test/kb-semantic-guards.test.sh"  # self-inclusion
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
+)
+# plugins/soleur/test/kb-semantic-stage2.test.sh (#13310 / ADR-337 Stage 2) — tests kb-semantic-recall.sh,
+# hydrate-kb-semantic-deps.sh, and lifecycle phase-boundary recall wiring.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_STAGE2_TEST_SH_PATHS=(
+  "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "apps/web-platform/lib/legal/legal-doc-shas.ts"
+  "docs/legal/data-protection-disclosure.md"
+  "docs/legal/gdpr-policy.md"
+  "docs/legal/privacy-policy.md"
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "plugins/soleur/skills/kb-search/"
+  "plugins/soleur/skills/brainstorm/SKILL.md"
+  "plugins/soleur/skills/plan/SKILL.md"
+  "plugins/soleur/skills/work/SKILL.md"
+  "plugins/soleur/skills/review/SKILL.md"
+  "plugins/soleur/agents/engineering/research/learnings-researcher.md"
+  "plugins/soleur/test/kb-semantic-stage2.test.sh"  # self-inclusion
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/probe-kb-semantic-stage2.sh"
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
   "plugins/soleur/scripts/lib/proc.sh"
@@ -2248,9 +2318,10 @@ AFFECTED_SCRIPTS_SECRET_SCAN_SMOKE_GATE_PATHS=(
   "scripts/secret-scan-smoke-gate.test.sh"
 )
 
-# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test once, as a subprocess, under a
-# hostile environment; the subject is the script, and the suite file is its own edge.
+# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test and AT5 hybrid checks under a
+# hostile environment; the learnings/ edge is the conservative cover for the kb-consumer ratchet.
 AFFECTED_SCRIPTS_LEARNING_RETRIEVAL_BENCH_PATHS=(
+  "knowledge-base/project/learnings/"
   "scripts/guard-vacuity-floor.test.sh"
   "scripts/learning-retrieval-bench.sh"
   "scripts/learning-retrieval-bench.test.sh"
@@ -2384,6 +2455,23 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_SHARD_TOTALITY_SKIP_TEST_SH_PATHS=(
   ".github/workflows/"
   "plugins/soleur/test/ci-shard-totality-skip.test.sh"
   "scripts/ci-e2e-classify.sh"
+  "scripts/ci-shard-totality-classify.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/ci-webplat-mutations-skip (#12717) — pins the webplat mutation classify/skip wiring in ci.yml,
+# smoke-tests the shared classifier, verifies the executed-step harness registration, and pins all three batteries'
+# sandbox markdown isolation controls. Declared from the repo paths its suite file opens.
+AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
+  ".github/workflows/"
+  "apps/web-platform/"
+  "plugins/soleur/test/ci-classify-step-exec.test.sh"
+  "plugins/soleur/test/lib/"
+  "plugins/soleur/skills/"
+  "plugins/soleur/agents/"
+  "plugins/soleur/commands/"
+  "plugins/soleur/test/ci-webplat-mutations-kb-census.py"
+  "plugins/soleur/test/ci-webplat-mutations-skip.test.sh"
   "scripts/ci-shard-totality-classify.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -2592,12 +2680,11 @@ AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# plugins/soleur/test/kb-search-lockstep.test.sh — derived edges could not reach its subject; declared from the
-# repo paths its suite file names.
+# plugins/soleur/test/kb-search-lockstep.test.sh — Stage 2 paraphrase retirement & CLI/scope/script lockstep (#13310).
 AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEARCH_LOCKSTEP_TEST_SH_PATHS=(
-  "plugins/soleur/skills/kb-search/SKILL.md"
+  "plugins/soleur/lib/kb-semantic/paths.mjs"
+  "plugins/soleur/skills/kb-search/"
   "plugins/soleur/test/kb-search-lockstep.test.sh"
-  "scripts/learning-retrieval-bench.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -3315,7 +3402,9 @@ AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS=(
   # it mints a root-only edge matching dir-less lines, masquerading as coverage.
   # A `.gitignore` under a NEW
   # top-level dir stays uncovered until re-enumerated — same residual as the
-  # #11648 enumeration above; the th6 census bounds it.
+  # #11648 enumeration above; the th6 census (its `.gitignore` arm) bounds it.
+  # The gitleaks-rules T13 edges in
+  # AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS repeat this list.
   ".gitignore"
   "glob:.agents/**.gitignore"
   "glob:.claude/**.gitignore"
@@ -5313,10 +5402,12 @@ AFFECTED_SCRIPTS_HOST_TCP_EXPOSURE_PATHS=(
 )
 # scripts/host-kernel-cadence-12008 (#12008): its hygiene section reads the cadence runbook, the exposure suite and
 # the server name values in the infra Terraform, and its contract case reads the reader's role table and column
-# header; the probe itself is reached by the name-stem convention.
+# header; its bastion tie case (#13113) reads the exposure suite's census exemption; the probe itself is
+# reached by the name-stem convention.
 AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "scripts/followthroughs/host-kernel-cadence-12008.sh"
   "plugins/soleur/skills/cve-exposure/scripts/host-state.sh"
+  "plugins/soleur/skills/cve-exposure/test/host-state.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-read-classify.sh"
   "scripts/lib/test-affected-paths.sh"
@@ -5341,15 +5432,20 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
-# tests/scripts/cf-account-migration-bootstrap — the #12931 Doppler bootstrap suite, which finds bootstrap.sh
-# by glob (CTO ruling D11); the glob also matches the spec directory after archive-kb moves it.
-AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_BOOTSTRAP_PATHS=(
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the script under test
-  "plugins/soleur/scripts/lib/operator-script.sh"
-  "plugins/soleur/hooks/operator-stage-approval.sh"
-  "plugins/soleur/test/lib/git-fixture-env.sh"
+# tests/scripts/cf-account-migration-scope — the deploy-channel narrow-load check (12) of #9294, which outlived the
+# #12931 migration machinery (Phase 5 cleanup). It walks every workflow and action under .github/ and runs the
+# infra-credentials load body, so its edge is the whole .github YAML tree (#13303 tracks the rename).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
+  ".github/"  # real read: the analyzer walks every workflow and action.yml, and A12-token reads every file under .github
   "scripts/lib/test-affected-paths.sh"
-  "tests/scripts/test-cf-account-migration-bootstrap.sh"
+  "tests/scripts/test-cf-account-migration-scope.sh"
+)
+# tests/scripts/web-platform-plan-time-data — no data "http"/"external" and no .tf.json in the web-platform root or its
+# modules (#13300 review, CTO ruling R1). It scans every *.tf at the root and under modules/**, so its edge is the root.
+AFFECTED_TESTS_SCRIPTS_WEB_PLATFORM_PLAN_TIME_DATA_PATHS=(
+  "apps/web-platform/infra/"  # real read: every root and modules/** .tf file, and any .tf.json there
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-web-platform-plan-time-data.sh"
 )
 # tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
 # bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
@@ -5375,10 +5471,24 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
 # tests/scripts/cf-account-migration-runbook — runbook-content assertions for #12931 (CTO rulings D4, D5).
 AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
   "knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md"  # real read: the runbook text
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the stage table
   "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-account-migration-runbook.sh"
+)
+
+# Declared because d4_row reads sibling files by a `sed` argument, which derives no edge: an edit to the
+# zone or account constant there must select the row that checks it (#13300 fix round).
+AFFECTED_TESTS_SCRIPTS_CF_LB_OVERLAY_GATE_PATHS=(
+  ".github/workflows/cf-lb-overlay.yml"
+  "apps/web-platform/infra/cloudflare-lb.tf"
+  "apps/web-platform/infra/variables.tf"
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/followthroughs/ga-lb-pool-soak-6027.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/cf-lb-overlay-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-cf-lb-overlay-gate.sh"
 )
 
 # plugins/soleur/test/seat-liveness.test.sh (#12524) — carries "liveness" in its label, so the

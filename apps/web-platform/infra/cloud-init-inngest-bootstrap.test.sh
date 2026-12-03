@@ -18,7 +18,9 @@
 #   - The embedded shell snippet is `bash -n` AND `dash -n` clean (POSIX-
 #     portable; cloud-init runs `- |` blocks under /bin/sh = dash on Ubuntu).
 #
-# Static grep + AWK only — no docker required.
+# Mostly static grep + AWK. Guard 4 and NIC-G1 (terraform-gated) execute rendered shell and a
+# python checker; the Doppler download block (#12742) runs curl against a local stub and needs
+# python3, curl and coreutils `timeout` on every host. No docker required.
 
 set -euo pipefail
 
@@ -75,8 +77,9 @@ if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 || "$TOTAL" -ne 2 ]]; then
 fi
 PASS=0; FAIL=0; TOTAL=0
 # COND_ASSERTIONS CONTRACT. Four blocks in this suite are gated on a tool being installed
-# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), so they contribute
-# assertions on some hosts and none on others. Every such block is bracketed by
+# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), and AC6 is gated on
+# a checkout with readable history and vinngest-v* tags (CI; a tagless local checkout SKIPs it),
+# so they contribute assertions on some hosts and none on others. Every such block is bracketed by
 #   _COND_BEFORE=$TOTAL   ...   COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 # and the end-of-run floor subtracts the accumulator, so it measures only what EVERY environment
 # runs. Add a new tool-gated block => bracket it the same way, or the floor becomes host-dependent
@@ -366,6 +369,7 @@ AC6_WALK_ERR=$( (cd "$SCRIPT_DIR" && git tag --merged HEAD --list 'vinngest-v*' 
 LATEST_TAG=$(git -C "$SCRIPT_DIR" tag --merged HEAD --list 'vinngest-v*' 2>/dev/null \
   | sed 's/^vinngest-//' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
   | sort -V | tail -1 || true)
+_COND_BEFORE=$TOTAL
 if [[ "$AC6_SHALLOW" != "false" || -n "$AC6_WALK_ERR" ]]; then
   if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
     assert "vinngest-v* merged set readable in CI (history is not shallow or truncated)" "false"
@@ -456,7 +460,11 @@ else
     echo "        force-replaces regardless of user_data, so a stale pin here means the"
     echo "        rebuild boots a pre-fix image and the dispatch changes nothing (#6536)."
   fi
+  AC6_RAN=$(( TOTAL - _COND_BEFORE ))
+  assert "AC6 anti-vacuity: the tagged arm ran both pin checks (expected 2, ran $AC6_RAN)" \
+    "(( AC6_RAN == 2 ))"
 fi
+COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 
 # --- AC6b: all pin refs present AND share one tag (catches a partial bump) ---
 # #6122: the pin literal now appears in exactly 2 places — the IREF assignment (GHCR
@@ -1940,6 +1948,17 @@ NG1_RAW_ASSERTIONS=$(( TOTAL - NG1_BEFORE ))
 assert "NIC-G1 anti-vacuity (raw rows): the section ran its full inventory (expected 9, ran $NG1_RAW_ASSERTIONS)" \
   "(( NG1_RAW_ASSERTIONS == 9 ))"
 
+# The Doppler download checkers (#12742) run from this helper; see the note at the NG1 call site.
+DOPPLER_CHECKS="$SCRIPT_DIR/cloud-init-inngest-doppler-checks.py"
+# Per-call timeouts (seconds). The two helper calls run one after the other, so
+# (NG1_TIMEOUT_S+5) + (DD_TIMEOUT_S+5) plus the rest of this suite must stay under the 360 s
+# per-suite kill (SOLEUR_SUITE_TIMEOUT_DEFAULT in run-registered-suites.sh): a hang then reds a
+# named row, not rc=124. ng1 parses one render in under a second; dd's subprocess worst case is
+# about 200 s. --foreground keeps the helper in this suite's process group, so the runner's own
+# kill still reaches it (dd's own `timeout -k 2 30` children may outlive it by up to 32 s). A completion row's rc of 124 or 137 means killed at the timeout.
+NG1_TIMEOUT_S=20
+DD_TIMEOUT_S=240
+
 # Rendered rows. Tool-gated on terraform (the render is terraform's own templatefile), so the
 # block is bracketed into COND_ASSERTIONS per the contract at the top of this file.
 _COND_BEFORE=$TOTAL
@@ -1954,6 +1973,23 @@ if command -v terraform >/dev/null 2>&1; then
   NG1_RENDER_BYTES=${NG1_RENDER_BYTES:-0}
   assert "NIC-G1 dispatch: the stripped render was produced ($NG1_RENDER_BYTES B)" \
     "(( NG1_RENDER_BYTES > 0 ))"
+  # #12742: the structural half of the Doppler contract (header of the DD block), on what
+  # cloud-init will actually read. Raw-string comparisons only: no strip(), so indentation, trailing
+  # or Unicode whitespace, a `${"\n"}` smuggled through a stripped comment, or a changed strip regex
+  # all show up. The pinned item text is also written in the template (keep the two in step).
+  # The checker lives in cloud-init-inngest-doppler-checks.py: this file names a deploy-channel
+  # credential (the web render's dummy var), and the ADR-241 trio census reads doppler-CLI-shaped
+  # data next to it as a read site. The helper prints DOPPLER_CHECKS_DONE=<mode> last, and its
+  # stderr reaches this log, so a crash shows its traceback next to the red completion row.
+  NG1_RAW=$(timeout --foreground -k 5 "$NG1_TIMEOUT_S" python3 -I "$DOPPLER_CHECKS" ng1 "$NG1_RENDER" </dev/null) && NG1_RC=0 || NG1_RC=$?
+  NG1_DD="${NG1_RAW%$'\n'DOPPLER_CHECKS_DONE=ng1}"
+  [[ "$NG1_RAW" == *$'\n'DOPPLER_CHECKS_DONE=ng1 ]] && NG1_DONE=yes || NG1_DONE=no
+  assert "NIC-G1 render (#12742): the Doppler checker (cloud-init-inngest-doppler-checks.py ng1) ran to completion (got: $NG1_DONE rc=$NG1_RC)" \
+    "[[ \"\$NG1_DONE\" == yes ]]"
+  assert "NIC-G1 render (#12742): top-level keys are the closed set and every runcmd item up to and including the Doppler install is the pinned one (got: ${NG1_DD%% tail=*})" \
+    "[[ \"\${NG1_DD%% tail=*}\" == 'head=ok' ]]"
+  assert "NIC-G1 render (#12742): no later runcmd item names the CLI's install surface, no package names doppler, no write_files path is a pinned command's name on PATH or a listed curl/DNS/loader file, and all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit through this scan (got: ${NG1_DD})" \
+    "[[ \"\$NG1_DD\" == 'head=ok tail=none surface=hit:17' ]]"
   # The checker emits KEY=VALUE facts (shell-safe tokens only); every assertion below reads one.
   cat > "$NG1_DIR/check.py" <<'PY'
 import re, sys, yaml
@@ -2184,8 +2220,8 @@ PY
     "(( NG1_HELPERS == 1 )) && [[ \"\$NG1_HELPER_OWNER\" == 'root:root' && \"\$NG1_HELPER_MODE\" == '0755' ]]"
 
   NG1_RENDER_ASSERTIONS=$(( TOTAL - _COND_BEFORE ))
-  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 16, ran $NG1_RENDER_ASSERTIONS)" \
-    "(( NG1_RENDER_ASSERTIONS == 16 ))"
+  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 19, ran $NG1_RENDER_ASSERTIONS)" \
+    "(( NG1_RENDER_ASSERTIONS == 19 ))"
   rm -rf "$NG1_DIR"
 else
   echo "  SKIP: terraform not installed (NIC-G1 rendered rows skipped — CI deploy-script-tests provides it via setup-terraform)"
@@ -2517,9 +2553,90 @@ assert "bootstrap image build copies inngest-trace-retention.sh into the build c
   "grep -qF 'cp apps/web-platform/infra/inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
 assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
   "grep -qF 'COPY inngest-trace-retention.sh /inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
+# --- #12742: the Doppler CLI download on the dedicated host's first boot survives HTTP 618 ---
+# GitHub release downloads answer 618 intermittently. curl does not count 618 as transient, so a
+# plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server.
+#
+# CONTRACT. Two layers, split by who owns the parsing:
+#  * Structure is pinned on what cloud-init will actually read: the NIC-G1 rendered rows parse the
+#    terraform render with PyYAML (terraform-gated; CI installs terraform and fails without it). They
+#    compare raw strings, so whitespace, Unicode and comment-strip tricks cannot hide: the top-level
+#    keys are a closed set, every runcmd item up to and including the Doppler item is pinned exactly
+#    (cloud-init joins them into ONE /bin/sh script), no later runcmd item names the install
+#    surface (SURFACE), no package names doppler, and no write_files path is a pinned command's name
+#    in a PATH dir or a listed curl, DNS or loader config file. That is what is checked, not
+#    "nothing can shadow the CLI": see RESIDUALS.
+#  * This block is the terraform-free floor and the behaviour proof. DD-R1: the download line, the
+#    joined checksum-then-extract line and the version line each occur exactly once, byte for byte
+#    with their indentation, and UNIT_PREFIX's hash is the one pinned here. DD-R2: no other source
+#    line names the download or install surface (a second download); on a line starting with
+#    UNIT_PREFIX (the inngest-config-refresh unit) only the text after it is scanned. DD-R3 runs the shipped download line against a local stub that redirects (as
+#    GitHub does) and answers 618 once, and asserts the REQUEST COUNT, because an exit code alone
+#    cannot say who refused. DD-R4 is the control: the old flags give up on the same stub. DD-R5 runs
+#    the joined line: a bad checksum extracts nothing (#10431: runcmd has no errexit). DD-R3..R5
+#    execute the helper's constants, never template text; DD-R3/R4 take only the version from the
+#    template, so a DD-R1 version miscount also shows there as `refused:no-version`.
+#  * DD-R6: the rewrite helper refuses, by name, each escape shape found in review; it is a deny
+#    list over a lockstep edit of those constants, not a sandbox.
+#  * DD-R7: the helper's SAMPLES ride through the same scan as DD-R2 (and ng1's tail scan, in the
+#    NIC-G1 tail row); the fact counts the hits, so a dropped sample or a sampled shape (a narrowed
+#    alternative, a ` run `/`ExecStart=` exemption, a misordered unit-line exemption, a local
+#    SURFACE copy) reds and names what missed. SURFACE matches its literal spellings only.
+# RESIDUALS (accepted): side effects inside scripts the pinned items call (the phone-home helper is
+# a write_files script); write_files content that runs later; a network-reaching argument added in
+# lockstep to the template and the helper's constants (a lockstep edit spans two files; PATH holds
+# only sh/timeout/curl/sha256sum/tar/gzip); SURFACE and SAMPLES edited together; glob, quote,
+# variable or `..` spellings of the CLI's paths in later runcmd items; spellings SURFACE does not
+# list (--target-directory/-t, a bin dir followed by `;`, `/.` or a quote, `local//` in a copy
+# target, `--directory DIR` with a space, ln/rsync/unzip -d/--output-dir, cd then a relative path,
+# -C into a parent of a bin dir, doppler_*.deb, argv-list runcmd items); an exemption keyed on text
+# no sample holds; a scan edited to skip the real lines (the samples prove the shared predicate,
+# not the iteration over the template); a call site constructing Script(). Out of this guard's reach, each needing a reviewed template edit (the SHA-256 pin still
+# holds the download itself; #13408): template variable values (the render uses a stub map,
+# not inngest-host.tf); PATH or env repointing (/etc/default/inngest-doppler); write_files to a
+# non-pinned command name on PATH (e.g. /usr/local/bin/bash) or through a symlink;
+# boot and package hooks (cloud.cfg.d, apt.conf.d, /var/lib/cloud/scripts, systemd drop-ins); the
+# loader and NSS (libcrypto, nsswitch.conf, ld.so.conf.d). A missing python3 or helper, or a helper
+# killed at DD_TIMEOUT_S, reds DD-R0b and leaves every fact at `missing`; a missing curl gives
+# `rc=127 requests=0`; a missing coreutils `timeout` stops the helper call itself: DD-R0b and the
+# NIC-G1 completion row FAIL.
+echo ""
+echo "--- Doppler first-boot download retry (#12742) ---"
+DD_DIR="$(mktemp -d -t doppler-dl-XXXXXX)"
+assert_fixture_dir "$DD_DIR"
+assert "DD-R0a the checker helper exists (cloud-init-inngest-doppler-checks.py, split out per ADR-241)" \
+  "[[ -f \"\$DOPPLER_CHECKS\" ]]"
+DD_RAW="$(timeout --foreground -k 5 "$DD_TIMEOUT_S" python3 -I "$DOPPLER_CHECKS" dd "$SCRIPT_DIR/cloud-init-inngest.yml" "$DD_DIR" </dev/null)" && DD_RC=0 || DD_RC=$?
+DD_OUT="${DD_RAW%$'\n'DOPPLER_CHECKS_DONE=dd}"
+[[ "$DD_RAW" == *$'\n'DOPPLER_CHECKS_DONE=dd ]] && DD_DONE=yes || DD_DONE=no
+assert "DD-R0b the checker ran to completion (got: $DD_DONE rc=$DD_RC)" "[[ \"\$DD_DONE\" == yes ]]"
+rm -rf "$DD_DIR"
+dd_fact() { sed -n "s/^$1=//p" <<<"$DD_OUT"; }
+DD_LINE="$(dd_fact line)"; DD_OUTSIDE="$(dd_fact outside)"; DD_NEW="$(dd_fact new)"
+DD_OLD="$(dd_fact old)"; DD_JOIN="$(dd_fact join)"; DD_SELF="$(dd_fact selftest)"; DD_SURFACE="$(dd_fact surface)"
+DD_PREFIX="$(dd_fact prefix)"
+assert "DD-R1 the download, joined checksum-then-extract and version lines each occur once, byte for byte, and UNIT_PREFIX in cloud-init-inngest-doppler-checks.py hashes to the pinned value (got: ${DD_LINE:-missing} prefix=${DD_PREFIX:-missing})" \
+  "[[ \"\$DD_LINE\" == 'ok' && \"\$DD_PREFIX\" == '6895318e4df9' ]]"
+assert "DD-R2 no other source line names the CLI's download or install surface. On the inngest-config-refresh unit line: (a) it still starts with UNIT_PREFIX: remove the install-surface text after the prefix; (b) its ExecStart path changed: set UNIT_PREFIX in cloud-init-inngest-doppler-checks.py to the new 'ExecStart=<path> run ' and copy the new hash from DD-R1's FAIL into this suite; (c) a hit that installs something other than the CLI into a bin dir: write the full target path (/usr/local/bin/<name>). Add no exemption anywhere: not UNIT_PREFIX beyond ' run ', pinned, SURFACE or a condition in outside() (got: ${DD_OUTSIDE:-missing})" \
+  "[[ \"\$DD_OUTSIDE\" == 'none' ]]"
+assert "DD-R3 the shipped line follows the redirect and gets the served bytes after an HTTP 618 (got: ${DD_NEW:-missing})" \
+  "[[ \"\$DD_NEW\" == 'rc=0 requests=4 paths=ok body=equal' ]]"
+assert "DD-R4 control: --retry 3 gives up after the first 618; if a future curl retries 618 itself, pick a new stub status (got: ${DD_OLD:-missing})" \
+  "[[ \"\$DD_OLD\" == 'rc=22 requests=2 paths=ok body=none' ]]"
+assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING on a bad one (got: ${DD_JOIN:-missing})" \
+  "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
+assert "DD-R6 each rewrite guard is the one that refuses its own escape shape, and a clean line passes (got: ${DD_SELF:-missing})" \
+  "[[ \"\$DD_SELF\" == 'guards=ok bare-slash:refused control:ran path:closed unchecked:refused' ]]"
+assert "DD-R7 all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit SURFACE through DD-R2's scan; read the comment above each missed sample: miss:unit-* means fix outside()'s ordering, any other miss means restore that alternative in SURFACE; never widen pinned or exempt anything (got: ${DD_SURFACE:-missing})" \
+  "[[ \"\$DD_SURFACE\" == 'hit:17' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
-BOOTSTRAP_MIN_ASSERTIONS=215
+# 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows, and
+# the 2 AC6 tag rows moved into COND_ASSERTIONS (they were the floor's 2-row slack in CI).
+# 221 -> 223 (#12742): the checkers moved to cloud-init-inngest-doppler-checks.py (ADR-241 census
+# split), and the DD block gained the helper-exists and completion-sentinel rows.
+# 223 -> 224 (#13315): DD-R7, the self-test of the one SURFACE pattern ng1 and dd share.
+BOOTSTRAP_MIN_ASSERTIONS=224
 if [[ "$UNCONDITIONAL_ASSERTIONS" -lt "$BOOTSTRAP_MIN_ASSERTIONS" ]]; then
   printf 'FAIL: assertion-count floor: only %s unconditional assertions ran (%s total, %s from tool-gated blocks), expected >= %s — a block was skipped or emptied.\n' \
     "$UNCONDITIONAL_ASSERTIONS" "$TOTAL" "$COND_ASSERTIONS" "$BOOTSTRAP_MIN_ASSERTIONS" >&2
@@ -2529,7 +2646,7 @@ fi
 if command -v terraform >/dev/null 2>&1; then
   BOOTSTRAP_GATED=ran
 elif [[ -n "${CI:-}" ]]; then
-  printf 'FAIL: terraform is absent under CI, so the rendered NIC-G1 and executed Guard 4 inventories did not run. This job pins the toolchain (setup-terraform); its absence is a broken runner, not a skip — and "OK" here would certify 38 assertions that never executed.\n' >&2
+  printf 'FAIL: terraform is absent under CI, so the rendered NIC-G1 and executed Guard 4 inventories did not run. This job pins the toolchain (setup-terraform); its absence is a broken runner, not a skip — and "OK" here would certify the rendered and Guard 4 assertions that never executed.\n' >&2
   exit 1
 else
   BOOTSTRAP_GATED=SKIPPED-no-terraform

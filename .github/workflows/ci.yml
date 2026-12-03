@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
   # `ready_for_review` is listed so a draft PR that is marked ready gets a FULL run (ADR-276 S3, #9728); naming only the new
-  # type would drop the defaults, so the whole list is spelled out.
+  # type would drop the defaults, so the whole list is spelled out. Here FULL means no draft-light elision;
+  # a separately proven content-based in-job skip (for example markdown-only mutation-battery rows) is full-equivalent evidence.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (#5780). The queue dispatches `merge_group` against the
@@ -25,7 +26,8 @@ on:
   # required-checks.txt is.
   # ADR-276 S3 (#9728): while the repository variable CI_DRAFT_LIGHT is exactly `on`, a push to a DRAFT pull request skips the four
   # heavy families (see `draft-light`) and the `test` aggregator then concludes RED by design (Option R), so a light run can never
-  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run are full.
+  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run have no draft-light elision. Any reduction
+  # must be an independently proven content-based in-job skip carrying full-equivalent evidence, never draft-light elision.
   # `tc-document-sha-guard` (a member step of `guards-ruleset`) additionally
   # receives `MERGE_GROUP_BASE_SHA` so its T&C TC_VERSION-bump bypass still works
   # on the candidate (github.base_ref is empty on merge_group). `detect-changes`
@@ -1002,11 +1004,16 @@ jobs:
         name: Regenerate package-lock.json (pen-cli prefix)
         working-directory: plugins/soleur/skills/pencil-setup/scripts/pen-cli
         run: npm install --package-lock-only
+      - id: lockfile-sync-regen-kb-semantic
+        if: ${{ !cancelled() }}
+        name: Regenerate package-lock.json (kb-semantic engine)
+        working-directory: plugins/soleur/lib/kb-semantic
+        run: npm install --package-lock-only
       - id: lockfile-sync
         if: ${{ !cancelled() }}
         name: Check lockfile sync
         run: |
-          if ! git diff --exit-code apps/web-platform/package-lock.json package-lock.json plugins/soleur/skills/pencil-setup/scripts/package-lock.json plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json spike/package-lock.json; then
+          if ! git diff --exit-code apps/web-platform/package-lock.json package-lock.json plugins/soleur/skills/pencil-setup/scripts/package-lock.json plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json plugins/soleur/lib/kb-semantic/package-lock.json spike/package-lock.json; then
             echo "::error::A package-lock.json is out of sync with its package.json."
             echo "::error::Run 'npx --yes npm@11 install --package-lock-only' in the affected directory (apps/web-platform/ and/or the repo root) and commit the result. (CI pins npm@11 — a different npm version locally produces a divergent lockfile shape.)"
             exit 1
@@ -1127,7 +1134,7 @@ jobs:
           member credential-path-guard '*' 'credential-path-guard' '${{ steps.credential-path-guard.conclusion }}' '${{ steps.credential-path-guard.outcome }}' || failed=1
           member cve-safe-status '*' 'cve-safe-status' '${{ steps.cve-safe-status.conclusion }}' '${{ steps.cve-safe-status.outcome }}' || failed=1
           member kb-archive 'pull_request,merge_group' 'kb-archive' '${{ steps.kb-archive.conclusion }}' '${{ steps.kb-archive.outcome }}' || failed=1
-          member lockfile-sync '*' 'lockfile-sync-setup-node,lockfile-sync-npm-pin,lockfile-sync-regen-webplat,lockfile-sync-regen-root,lockfile-sync-regen-pencil,lockfile-sync-regen-spike,lockfile-sync-regen-pencli,lockfile-sync,lockfile-sync-dual-lockfile,lockfile-sync-install-sites,lockfile-sync-sdk-bump' '${{ steps.lockfile-sync-setup-node.conclusion }},${{ steps.lockfile-sync-npm-pin.conclusion }},${{ steps.lockfile-sync-regen-webplat.conclusion }},${{ steps.lockfile-sync-regen-root.conclusion }},${{ steps.lockfile-sync-regen-pencil.conclusion }},${{ steps.lockfile-sync-regen-spike.conclusion }},${{ steps.lockfile-sync-regen-pencli.conclusion }},${{ steps.lockfile-sync.conclusion }},${{ steps.lockfile-sync-dual-lockfile.conclusion }},${{ steps.lockfile-sync-install-sites.conclusion }},${{ steps.lockfile-sync-sdk-bump.conclusion }}' '${{ steps.lockfile-sync-setup-node.outcome }},${{ steps.lockfile-sync-npm-pin.outcome }},${{ steps.lockfile-sync-regen-webplat.outcome }},${{ steps.lockfile-sync-regen-root.outcome }},${{ steps.lockfile-sync-regen-pencil.outcome }},${{ steps.lockfile-sync-regen-spike.outcome }},${{ steps.lockfile-sync-regen-pencli.outcome }},${{ steps.lockfile-sync.outcome }},${{ steps.lockfile-sync-dual-lockfile.outcome }},${{ steps.lockfile-sync-install-sites.outcome }},${{ steps.lockfile-sync-sdk-bump.outcome }}' || failed=1
+          member lockfile-sync '*' 'lockfile-sync-setup-node,lockfile-sync-npm-pin,lockfile-sync-regen-webplat,lockfile-sync-regen-root,lockfile-sync-regen-pencil,lockfile-sync-regen-spike,lockfile-sync-regen-pencli,lockfile-sync-regen-kb-semantic,lockfile-sync,lockfile-sync-dual-lockfile,lockfile-sync-install-sites,lockfile-sync-sdk-bump' '${{ steps.lockfile-sync-setup-node.conclusion }},${{ steps.lockfile-sync-npm-pin.conclusion }},${{ steps.lockfile-sync-regen-webplat.conclusion }},${{ steps.lockfile-sync-regen-root.conclusion }},${{ steps.lockfile-sync-regen-pencil.conclusion }},${{ steps.lockfile-sync-regen-spike.conclusion }},${{ steps.lockfile-sync-regen-pencli.conclusion }},${{ steps.lockfile-sync-regen-kb-semantic.conclusion }},${{ steps.lockfile-sync.conclusion }},${{ steps.lockfile-sync-dual-lockfile.conclusion }},${{ steps.lockfile-sync-install-sites.conclusion }},${{ steps.lockfile-sync-sdk-bump.conclusion }}' '${{ steps.lockfile-sync-setup-node.outcome }},${{ steps.lockfile-sync-npm-pin.outcome }},${{ steps.lockfile-sync-regen-webplat.outcome }},${{ steps.lockfile-sync-regen-root.outcome }},${{ steps.lockfile-sync-regen-pencil.outcome }},${{ steps.lockfile-sync-regen-spike.outcome }},${{ steps.lockfile-sync-regen-pencli.outcome }},${{ steps.lockfile-sync-regen-kb-semantic.outcome }},${{ steps.lockfile-sync.outcome }},${{ steps.lockfile-sync-dual-lockfile.outcome }},${{ steps.lockfile-sync-install-sites.outcome }},${{ steps.lockfile-sync-sdk-bump.outcome }}' || failed=1
           member grok-fidelity '*' 'grok-fidelity-setup-bun,grok-fidelity-install,grok-fidelity,grok-fidelity-verify' '${{ steps.grok-fidelity-setup-bun.conclusion }},${{ steps.grok-fidelity-install.conclusion }},${{ steps.grok-fidelity.conclusion }},${{ steps.grok-fidelity-verify.conclusion }}' '${{ steps.grok-fidelity-setup-bun.outcome }},${{ steps.grok-fidelity-install.outcome }},${{ steps.grok-fidelity.outcome }},${{ steps.grok-fidelity-verify.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
             echo "::error::guards-ruleset: member guard(s) failed — see the FAIL rows above"
@@ -1593,7 +1600,8 @@ jobs:
     # ONLY — the three mutation batteries that used to run in FULL on BOTH shards
     # (approval-guard1-mutation ~12-15 min, destroy-ask-mutation ~2 min, home-census-mutations)
     # moved to the dedicated `test-webplat-mutations` job below, and scripts/test-all.sh
-    # skip_suite-declines their registrations whenever VITEST_SHARD is set. With the batteries
+    # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
+    # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
     # stays a real bound on a hang with deliberate slack for runner starvation. (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
@@ -1724,12 +1732,62 @@ jobs:
         with:
           fetch-depth: 0
 
+      # In-job applicability classifier (#12717), the shard-totality shape: a pull request whose diff is only
+      # markdown under knowledge-base/ or at the repo root cannot reach these batteries' mutation subjects, so the
+      # expensive setup and battery steps are skipped while every matrix child stays present and green. The verdict is
+      # judged by the BASE ref's classifier (a PR must not weaken the gate it is judged by); every unknown, malformed
+      # row, non-doc row, non-PR event or extraction failure runs the full battery. Deliberately in-job rather than a
+      # job-level `if:`/`needs:` or matrix change: the `test` aggregator's leg contract is unchanged.
+      - name: Classify webplat-mutations applicability
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            GIT_ERR="$RUNNER_TEMP/webplat-mutations-git.err"
+            : > "$GIT_ERR"
+            # Raw rows, not --name-status: the classifier gates on file MODES, so an added symlink or an exec-bit
+            # markdown row runs the battery. A base-ref classifier that predates this feed fails closed (true).
+            # Diff the merge base against the PR HEAD, never the synthetic merge result: pairing `...HEAD` here would
+            # recount post-merge-base base-ref arc rows (#12418) and waste the battery on unrelated base changes.
+            if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>>"$GIT_ERR" \
+              && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA" 2>>"$GIT_ERR")" \
+              && git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh" > "$RUNNER_TEMP/ci-shard-totality-classify.sh" 2>>"$GIT_ERR"; then
+              # Here-string, not `printf | bash`: a large diff must not turn SIGPIPE into a fabricated verdict.
+              RUN_BATTERY="$(bash "$RUNNER_TEMP/ci-shard-totality-classify.sh" pull_request <<<"$CHANGED")"
+            else
+              echo "::warning::webplat-mutations classification fell back to enum-failed; git stderr: [$(tr '\n' ' ' < "$GIT_ERR" | cut -c1-300)] shallow=$(git rev-parse --is-shallow-repository 2>&1 | head -1) base_ref_resolves=$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1 && echo yes || echo no) pr_head_resolves=$(if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null; then echo yes; else echo no; fi) head=$(git rev-parse --short HEAD 2>&1 | head -1) uid=$(id -u)"
+              RUN_BATTERY=true
+            fi
+          else
+            # Non-PR events are the full-battery authority. Never execute candidate-controlled classifier code here:
+            # a constant true is the only verdict compatible with the unchanged `test` umbrella and push-dedupe proof.
+            RUN_BATTERY=true
+          fi
+          case "$RUN_BATTERY" in
+            true|false) ;;
+            *) echo "::error::webplat-mutations classifier emitted invalid verdict '$RUN_BATTERY'" >&2; exit 1 ;;
+          esac
+          echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"
+          echo "::notice::webplat-mutations run_battery=$RUN_BATTERY (event=$EVENT_NAME)"
+
+      - name: Record webplat-mutations skip verdict
+        if: steps.detect.outputs.run_battery == 'false'
+        run: |
+          echo "::notice::SKIP webplat-mutations: markdown-only diff"
+          echo "**SKIP webplat-mutations: markdown-only diff** — classifier allowlist is markdown under \`knowledge-base/\` and root \`*.md\` only (#12717)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup Bun
+        # `!= 'false'`, not `== 'true'`: an absent or unexpected output must RUN the battery, never skip it.
+        if: steps.detect.outputs.run_battery != 'false'
         uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
         with:
           bun-version-file: ".bun-version"
 
       - name: Setup Node.js
+        if: steps.detect.outputs.run_battery != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -1737,6 +1795,7 @@ jobs:
           cache-dependency-path: apps/web-platform/package-lock.json
 
       - name: Install web-platform dependencies
+        if: steps.detect.outputs.run_battery != 'false'
         run: npm ci --ignore-scripts
         working-directory: apps/web-platform
 
@@ -1748,12 +1807,14 @@ jobs:
       # preamble difference can never read as a battery defect. LIKEC4_REQUIRED
       # / C4_BWRAP_REQUIRED stay UNSET — nothing here must fail on their probe.
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
+        if: steps.detect.outputs.run_battery != 'false'
         run: |
           set -euo pipefail
           npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
           likec4 --version
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        if: steps.detect.outputs.run_battery != 'false'
         run: |
           set -euo pipefail
           sudo -n apt-get update
@@ -1762,6 +1823,7 @@ jobs:
           bwrap --version
 
       - name: Run mutation battery
+        if: steps.detect.outputs.run_battery != 'false'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash "apps/web-platform/test/${{ matrix.battery }}.test.sh"
@@ -1794,9 +1856,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            plugins/soleur/lib/kb-semantic/package-lock.json
 
       - name: Install root dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install kb-semantic dependencies
+        working-directory: plugins/soleur/lib/kb-semantic
         run: npm ci --ignore-scripts
 
       - name: Run bun-side tests
