@@ -62,7 +62,7 @@
 # under any other TEST_GROUP):
 #
 #   test-webplat        matrix 1/2..2/2  VITEST_SHARD   (vitest native shard)
-#   test-webplat-mutations  matrix x3 battery stems  direct battery invocation (#12626)
+#   test-webplat-mutations  matrix x5 battery/rows legs  direct battery invocation (#12626/#13318)
 #   test-bun            1 leg            TEST_GROUP=bun
 #   test-scripts        matrix 1/12..12/12  SCRIPTS_SHARD  (ADR-240 manifest, n=12)
 #   test-scripts-heavy  matrix 1/3..3/3  SCRIPTS_SHARD  (ADR-240 manifest, n=3)
@@ -277,25 +277,33 @@ jobs:
   # FULL on every vitest shard — the duplicated serial cost that killed every
   # scheduled webplat leg at the 30-min step ceiling since 2026-11-10. The
   # runner now skip_suite-declines them under VITEST_SHARD and this job carries
-  # the coverage: one matrix leg per battery, invoked DIRECTLY (the
-  # shard-totality-mutations shape), not through scripts/test-all.sh — its
+  # the coverage: five matrix children (three approval rows arms plus the two
+  # unsplit batteries), invoked DIRECTLY (the shard-totality-mutations shape),
+  # not through scripts/test-all.sh — its
   # VITEST_SHARD gate would decline the registrations here too, and a group
   # run would re-run the whole webplat suite set a third time.
   #
-  # 45-min step ceiling, re-derived per the TIMEOUT BUDGET rule on test-infra:
-  # the worst battery (approval-guard1-mutation) is ~25 min nominal and was
-  # CENSORED at ~20.7 min still running on the starved leg that triggered
-  # #12626, so leg_max ~30 (its own WALL_BUDGET_S=3000 advisory bounds at 50);
-  # roundup5(30 x 1.5) = 45; job = step + 20 = 65 — under test-scripts-heavy's
-  # 85, so the run envelope and the Sentry literals are unchanged.
+  # 20-min step ceiling after the #13318 rows split: measured worst rows-arm
+  # row loop ~430s + all controls ~95s + setup/install slack puts a normal arm
+  # near 10.5min, so x1.5+roundup5 yields 20min without preserving the unsplit
+  # 45min ceiling. Job = step + 20 = 40 — under test-scripts-heavy's 85, so the
+  # run envelope and the Sentry literals are unchanged.
   # ---------------------------------------------------------------------------
   test-webplat-mutations:
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]
+        include:
+          - battery: approval-guard1-mutation
+            rows: "1-148"
+          - battery: approval-guard1-mutation
+            rows: "149-241"
+          - battery: approval-guard1-mutation
+            rows: "242-374"
+          - battery: destroy-ask-mutation
+          - battery: home-census-mutations
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -331,16 +339,49 @@ jobs:
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
+      - name: Compute leg identity
+        id: leg
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          leg_id="mut-$MATRIX_BATTERY"
+          if [ -n "$MATRIX_ROWS" ]; then leg_id="$leg_id-rows-$MATRIX_ROWS"; fi
+          echo "leg_id=$leg_id" >> "$GITHUB_OUTPUT"
+
       - name: Run mutation battery
         id: suite
-        timeout-minutes: 45
+        timeout-minutes: 20
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
         run: |
           set +e
           t0=$SECONDS
           mkdir -p "$RUNNER_TEMP/leg-report"
-          bash "apps/web-platform/test/${{ matrix.battery }}.test.sh" 2>&1 | tee "$RUNNER_TEMP/leg-report/capture.txt"
+          args=()
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+          if [ -n "$MATRIX_ROWS" ]; then
+            args+=(--rows "$MATRIX_ROWS")
+          fi
+          bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/leg-report/capture.txt"
           rc=${PIPESTATUS[0]}
           elapsed=$((SECONDS - t0))
           set -e
@@ -361,7 +402,7 @@ jobs:
       - name: Stage leg report
         if: always()
         env:
-          LEG_ID: mut-${{ matrix.battery }}
+          LEG_ID: ${{ steps.leg.outputs.leg_id }}
           SUITE_OUTCOME: ${{ steps.suite.outcome }}
           SUITE_ELAPSED_S: ${{ steps.suite.outputs.elapsed_s }}
         run: |
@@ -387,7 +428,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: monitor-leg-mut-${{ matrix.battery }}
+          name: monitor-leg-${{ steps.leg.outputs.leg_id }}
           path: ${{ runner.temp }}/leg-report/
           if-no-files-found: error
           retention-days: 14
@@ -791,7 +832,7 @@ jobs:
       # the two singleton legs. The static guard derives this list from the
       # committed manifests' n= lines, the mut matrix literals, and the fixed
       # legs; a matrix resize without an update here is a RED, not a drift.
-      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
+      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-148 mut-approval-guard1-mutation-rows-149-241 mut-approval-guard1-mutation-rows-242-374 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
     steps:
       # `actions/checkout` is required ONLY for the sentry-heartbeat composite —
       # a local `uses: ./` action resolves from the runner's workspace, which a
