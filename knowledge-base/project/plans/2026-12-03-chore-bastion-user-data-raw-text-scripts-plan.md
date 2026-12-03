@@ -15,6 +15,35 @@ requires_cpo_signoff: false
 
 # infra(bastion): store the three bastion repo scripts as raw text in user_data
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-03
+**Sections enhanced:** 7 (Guard Contract Guards 1, 2 and 4; Phases 1-3; Scope Check; Research Reconciliation; Acceptance Criteria)
+**Research agents used:** verify-the-negative / post-edit self-audit sweep (general-purpose), test-design-reviewer, terraform-architect, CTO (rulings T7, T8)
+
+### Key Improvements
+
+1. A booted-guest byte check (CTO T7): B1's existing docker boot `sha256sum`s each installed
+   `/usr/local/sbin/bastion-*.sh` against the repo file. It is the only check of what real cloud-init
+   writes; everything else parses with PyYAML.
+2. A terraform-free static byte-facts row (CTO T8), so the likeliest regression (an editor adding a
+   trailing blank line) fails with a precise message even where the render rows SKIP.
+3. Every mutation row is now bound to a harness that can observe its expected message (`tail -1`
+   single-line messages, path-set assert ahead of the exact path list, `hbr_src`-shaped driver for the
+   source-copy rows) or labelled review-only.
+
+### New Considerations Discovered
+
+- `terraform-target-parity.test.ts` pins `rows.length` (53); new parity rows move it in the same change.
+- terraform-architect confirmed against the files: no `${`/`%{` escaping needed (templatefile does not
+  re-scan values); column 6 matches `content: |` at column 4; all three scripts start `#!/usr/bin/env
+  bash`, have no CR, no tab-led line, no whitespace-only line, exactly one final LF; the git-data
+  precedent (`modules/git-data-userdata/main.tf` + `cloud-init-git-data.yml`) is the same pattern minus
+  its comment strip; `user_data` is not in `ignore_changes`, so the bastion shows must-be-replaced
+  (owner-gated, never on merge).
+- Precision fix: `betteruptime_heartbeat.bastion` is per-merge targeted; only the five host addresses
+  are operator-applied.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -44,7 +73,7 @@ exact `gh pr merge 13500 --squash`. Any bastion replace needs a separate typed g
 | Raw `content: \|` in templatefile() means `${` / `%{` in the scripts must be escaped | False for this pattern. templatefile() does not re-scan an interpolated VALUE. The scripts arrive as `file(...)` values through `${indent(6, var)}`; their 49 `${` and 2 `%{` pass through. Prototype: `yaml.safe_load` of the new render gives each `/usr/local/sbin/bastion-*.sh` byte-identical to the repo file, on terraform 1.17.2 and on CI's 1.10.5. | No escaping. Sharp edge kept: the template's OWN text (including comments) is still scanned, so new comments must not contain a literal `${` or `%{`. |
 | "about 5 KB" recovered | Measured 6,956 B (fixture inputs): stored 26,508 -> 19,552 B; raw render 49,304 -> 44,568 B. | Published figures come from the post-rebase measurement (CTO T6). |
 | git-data's raw scripts are byte-identity-pinned by "the byte-identity arm in git-data-luks.test.sh" (that template's own comment) | Wrong. `git-data-luks.test.sh` A27 only greps for `indent(6, …)` and zero `encoding: b64`. The real byte comparison is B1 in `git-data-runcmd-rehearsal.test.sh`, and it compares against comment-stripped sources. | The bastion gets its own byte-identity pin in `hb_render_ok` (it already has one for the b64 form; it is converted, not invented). The stale git-data comment is a pre-existing finding filed as an issue at work time (task 6.3); not fixed here. |
-| Merging "likely forces a bastion replace via push apply" | False. Every bastion address is in `OPERATOR_APPLIED_EXCLUSIONS` (`plugins/soleur/test/terraform-target-parity.test.ts`) and `tests/scripts/lib/bastion-resources.txt`. Only `apply-web-platform-infra.yml` `apply_target=bastion-host-replace` replaces it. `scheduled-terraform-drift.yml` (no exclusion filter) reports `hcloud_server.bastion` as must-be-replaced until then; #13376 opens that same window. | Merge changes no running host. The replace is a separate owner-gated step and may be batched with PR B's replace (CTO T5). |
+| Merging "likely forces a bastion replace via push apply" | False. Every bastion host address (the five hcloud/tls ones; `betteruptime_heartbeat.bastion` is per-merge targeted but is not the host) is in `OPERATOR_APPLIED_EXCLUSIONS` (`plugins/soleur/test/terraform-target-parity.test.ts`) and `tests/scripts/lib/bastion-resources.txt`. Only `apply-web-platform-infra.yml` `apply_target=bastion-host-replace` replaces it. `scheduled-terraform-drift.yml` (no exclusion filter) reports `hcloud_server.bastion` as must-be-replaced until then; #13376 opens that same window. | Merge changes no running host. The replace is a separate owner-gated step and may be batched with PR B's replace (CTO T5). |
 | The lint (`lib/bastion-lint.py`) must be updated | `files_of()` base64-decodes only when `encoding` is b64, so every lint mode already reads raw content. | No functional lint change; the existing EGRESS `sh`-mutation RED rows are the evidence it reads the raw script through the render. One fold-in: the `BASTION_FILES` fallback list gains `bastion-kernel-marker.sh` (CTO T2). |
 | Consumers are the infra suites only | Two repo-wide consumers outside `apps/web-platform/infra/` pin the old `base64encode(file(...))` text: `plugins/soleur/test/terraform-target-parity.test.ts` and `plugins/soleur/skills/cve-exposure/test/host-state.test.sh` (`km_census` -> `NO-BASTION-BAKE`, read by `scripts/followthroughs/host-kernel-cadence-12008.test.sh`). A third, `plugins/soleur/test/cloud-init-user-data-size.test.ts`, carries a budget bracket sized for the old encoding. | All three are in Files to Edit. |
 
@@ -85,7 +114,7 @@ exact `gh pr merge 13500 --squash`. Any bastion replace needs a separate typed g
 ### Cut List (Phase 0.6b)
 
 - New lint mode for the encoding policy -> P5 -> already covered by `hb_render_ok` (bastion.test.sh) plus
-  `tfpin` value pins (CTO T2).
+  the parity test's value pins and the converted kernel-marker `tfpin` pin (CTO T2, R1).
 - Comment-stripping the scripts (git-data's `rationale_strip`) -> P1 -> P1 is met without it (13 KB
   headroom); it would break P2's "repo bytes" identity (CTO T4).
 - A hard headroom floor in bastion.test.sh's BUDGET row -> P6 -> the tf precondition is the cap and the
@@ -133,7 +162,7 @@ scalar.
   `hb_render_ok` (`base64.b64decode(w["content"]) == open(src, "rb").read()`); `hbr_mut` rows "the egress
   slot carries another file", "the script slot carries another file", "the emitter slot carries another
   file"; `tfpin` (`one(r'^\s*bastion_kernel_marker_b64\s*=…`) and `tfpin_mut` "the kernel-marker key bakes
-  the collector"; the BUDGET echo line; header comment block.
+  the collector"; header comment block (the BUDGET echo line is unchanged, CTO R2).
 - `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh`: `render()` inputs (`bastion_egress_b64=
   base64encode(file("%s"))` …) and the header's "bastion-egress.sh base64-embedded" sentence. The HB404
   row's env decode stays (env stays b64). ANCHORS block untouched (no anchor names a script slot).
@@ -262,8 +291,8 @@ precondition and `ignore_changes = [ssh_keys]` are untouched.
 Edit the pins before the template so the suites go red on the old encoding:
 
 1. `bastion.test.sh` `hb_render_ok`: assert each script entry has no `encoding` key and
-   `w["content"].encode() == open(src, "rb").read()`; keep the env asserts (`encoding == "b64"`); assert
-   the script loop checked exactly 3 entries (Guard 1 row 3). Diagnostics (CTO R9): the set of
+   `w["content"].encode() == open(src, "rb").read()`; keep the env asserts (`encoding == "b64"`); the
+   path-set equality below is Guard 1 row 3. Diagnostics (CTO R9): the set of
    `/usr/local/sbin/bastion-*.sh` paths in the render must equal the loop's paths, and the error names the
    missing or extra path ("add it to the script list, tpl_inputs, the rehearsal render() and the parity
    test"); a byte mismatch names which clip-chomping fact broke (no final LF, trailing blank line, CR,
@@ -299,7 +328,7 @@ Edit the pins before the template so the suites go red on the old encoding:
 1. `bastion.test.sh`: zero-rule render and Row 7 extraction read `w["content"]` directly; the three
    `hbr_mut` slot-swap rows use the new anchors (`${indent(6, bastion_egress_sh)}` etc.); `tfpin_mut`
    "the kernel-marker key bakes the collector" uses `file("${path.module}/bastion-kernel-marker.sh")`;
-   add the new mutant rows from Guard 1 (re-encoded slot; trailing-blank copy of `bastion-egress.sh`
+   add the new mutant rows from Guard 1 (re-encoded slot; fourth `/usr/local/sbin/bastion-extra.sh` path; trailing-blank copy of `bastion-egress.sh`
    through the existing `EGRESS_SH` parameter); the BUDGET echo is unchanged (CTO R2); header comment
    updated. No `indent(4, …)` row: probed at plan time, it makes the render unparseable, which every
    row that parses the render already reports (CTO R5).
@@ -307,7 +336,11 @@ Edit the pins before the template so the suites go red on the old encoding:
    raw text, the env files base64"); one static `chk` in `do_renders` after the real render: each parsed
    `/usr/local/sbin/bastion-*.sh` equals its repo file and has no `encoding` key, so a base64 value left
    in a raw slot in this suite's own input map fails before any boot (CTO R8). It runs under
-   `BRH_STATIC_ONLY=1`.
+   `BRH_STATIC_ONLY=1`. B1 boot (CTO T7): add one `fact` (the existing `fact() { X sh -c … }` /
+   `X() { docker exec "$C" "$@"; }` helpers in `gather()`) that runs `sha256sum` on each installed
+   `/usr/local/sbin/bastion-*.sh`; the parent compares each against the repo file's sha256 and fails on a
+   missing or extra path; `ROW_CASES[B1]` 25 -> 26. No new boot. This is the only check of the bytes
+   real cloud-init writes (PyYAML is the only parser elsewhere).
 3. `lib/bastion-lint.py`: `BASTION_FILES` fallback gains the two kernel-marker paths; no logic change.
 4. `plugins/soleur/test/terraform-target-parity.test.ts`: key/value regexes for `bastion_${s}_sh =
    file(...)` (heartbeat, egress) and `bastion_kernel_marker_sh`; `SCRIPT_VALUE`/`KM_SCRIPT_VALUE`;
@@ -515,11 +548,15 @@ its own render (CTO R8); `tfpin`'s key-set equality ties `tpl_inputs` to bastion
 |---|---|---|
 | 1 | template: the egress slot interpolates `bastion_heartbeat_sh` | RED "bastion-egress.sh bytes" |
 | 2 | template: `encoding: b64` re-added above the raw heartbeat `content: \|` | RED "bastion-heartbeat.sh encoding" (the bytes still match; only the encoding check sees it) |
-| 3 | own dispatch: the template gains a fourth `/usr/local/sbin/bastion-extra.sh` entry not in the script tuple | RED naming the extra path (path-set equality, CTO R9) |
+| 3 | own dispatch: the template gains a fourth `/usr/local/sbin/bastion-extra.sh` entry not in the script tuple | RED naming the extra path (path-set equality, CTO R9; this assert runs BEFORE the existing exact path-list assert at the "the written paths" site, so `hbr_mut`'s `tail -1` reads the path name) |
 | 4 | second member: egress and heartbeat compliant, the kernel-marker slot interpolates `bastion_heartbeat_sh` | RED "bastion-kernel-marker.sh bytes" |
-| 5 | a copy of `bastion-egress.sh` ending in a blank line, rendered through `EGRESS_SH` and compared against that copy | RED "bastion-egress.sh bytes" naming "trailing blank line" |
-| 6 | template: the heartbeat env entry loses `encoding: b64` | RED "env mode" |
-| 7 | rehearsal: its `render()` map feeds `base64encode(file(...))` to `bastion_egress_sh` | RED in `do_renders`' static byte check, before any boot |
+| 5 | a copy of `bastion-egress.sh` ending in a blank line, rendered through `EGRESS_SH` and compared against that copy | RED with one single-line message `bastion-egress.sh bytes: trailing blank line` (the diagnosis is inside the assert message, not a preceding line, because `tail -1` is all the verdict reads) |
+| 6 | template: the heartbeat env entry loses `encoding: b64` (the `mutate` anchor includes the `/etc/soleur/bastion-heartbeat.env` path line, since `encoding: b64` alone is not unique) | RED `heartbeat env mode` (renamed from `env mode`, which is a substring of `kernel-marker env mode`) |
+| 7 | rehearsal: its `render()` map feeds `base64encode(file(...))` to `bastion_egress_sh` | RED in `do_renders`' static byte check, before any boot (review-only: `mrow` edits only the template) |
+| 8 | static, terraform-free: a copy of `bastion-egress.sh` with a CR, a trailing blank line, a missing final LF or an indented first line | RED naming the broken fact (new `script_bytes_ok` row in bastion.test.sh; runs even when terraform is absent and the render rows SKIP) |
+| 9 | B1 boot (real cloud-init): one guest script's bytes differ from the repo file, or a `/usr/local/sbin/bastion-*.sh` is missing or extra | RED in the B1 `fact` that `sha256sum`s each installed script against the repo file's sha256 (CTO T7) |
+
+Drivers: rows 1, 2, 3, 4 and 6 run through `hbr_mut`. Row 5 and the Must-PASS copy cannot (`hbr_mut` always renders the real `$EGRESS_SH`); they use a driver shaped like the existing `hbr_src`: `render "$TPL" "$copy"`, then `EGRESS_SH="$copy" hb_render_ok` (test-design review).
 
 (`indent(4, …)` in a slot is not a row: probed at plan time, it makes the render unparseable
 ("while scanning a simple key"), which every row that parses the render already reports; CTO R5.)
@@ -557,12 +594,16 @@ one pre-existing kernel-marker value pin (converted, not extended) and its key-s
 | 5 | the real egress line deleted and kept only as `# bastion_egress_sh = file(...)` | RED (comment-stripped count 0) |
 | 6 | `bastion_kernel_marker_env_b64` value changed to `file(...)` | RED |
 
-Rows 1-3 and the new "a script key bakes base64" row are parity-test mutants; row 3 is also the
-converted `tfpin_mut` "the kernel-marker key bakes the collector".
+All six rows plus the new "a script key bakes base64" row are parity-test mutant rows; row 3 is also
+the converted `tfpin_mut` "the kernel-marker key bakes the collector" (which checks only that the row
+goes red, not why — recorded, acceptable). Adding parity rows moves the file's
+`expect(rows.length).toBe(53)` count in the same change, as well as (if any `test(` is added) the
+suite-level `test(` cardinality floor.
 
 **Harness rows.** RED: the parity check's script regex replaced by one matching any value makes rows 1-3
-report "not caught" through the mutant array's expected-message match. Must-PASS, not the canonical:
-`terraform fmt`-style realignment (`bastion_egress_sh        = file(...)`) passes.
+report "not caught" through the mutant array's expected-message match (review-only: no runner swaps the
+regex). Must-PASS: the live bastion.tf, already `terraform fmt`-aligned (`bastion_egress_sh        = file(...)`),
+passes the live-tree test.
 
 **Anchor.** bastion.tf is read directly; the kernel-marker value is pinned in both the TypeScript and the
 bash suite, so weakening one shows as a disagreement in the same diff.
@@ -613,7 +654,9 @@ in `plugins/soleur/test/cloud-init-user-data-size.test.ts`, which reads the temp
 (Reverting the heartbeat script alone adds only about 1.28 KB stored, under the ~1.5 KB slack, so it is
 not a row; Kieran.)
 
-**Harness rows.** RED: the budget constant raised back to 28,000 makes row 1 pass, which the plan's AC
+All four rows are review-only work checks: no mutant runner exists for the size test.
+
+**Harness rows.** Review-only. RED: the budget constant raised back to 28,000 makes row 1 pass, which the plan's AC
 forbids (the constant is reviewed in the diff). Must-PASS: a one-line comment added to
 `bastion-heartbeat.sh` stays inside the bracket.
 
@@ -628,7 +671,7 @@ the authority the bracket is set from; the PR body quotes both numbers.
   delay #12867's step 3, which moves the SSH jump onto the bastion.
 - **If this leaks, the user's data / workflow / money is exposed via:** no new vector. The scripts are
   public repo code; the two credential-bearing env files keep their base64, 0600, appear-once posture,
-  pinned by Guard 1 row 7 and the existing "elsewhere" asserts.
+  pinned by Guard 1 row 6 and the existing "elsewhere" asserts.
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** `none` and not `single-user incident`, because no user traffic
   or user data crosses the bastion until step 3, and every failure mode here is caught before a destroy.
@@ -660,7 +703,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
 | 1 | "store the bastion's three repo scripts (bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh) as raw `content: \|` text in apps/web-platform/infra/bastion-cloud-init.yml instead of base64 inside the base64gzip user_data" [brief] | Phase 2; Files to Edit `bastion-cloud-init.yml`, `bastion.tf` | mapped |
-| 2 | "(env files stay base64)" [brief] | Phase 2; Guard 1 rows 7; Encryption Posture | mapped |
+| 2 | "(env files stay base64)" [brief] | Phase 2; Guard 1 row 6; Encryption Posture | mapped |
 | 3 | "recovering about 5 KB of the 32,768 B Hetzner cap" [brief] | Research Insights value measurement; AC1 | mapped |
 | 4 | "Update the BUDGET, lint (lib/bastion-lint.py) and rehearsal pins so the rehearsal boots the new bytes." [brief] | Phases 1 and 3; Guards 1, 2, 4; `bastion-lint.py` fold-in; AC3-AC5 | mapped |
 | 5 | "The PR body uses `Closes #13414` and `Ref #12867` (never Closes #12867)." [brief] | Phase 5.1; AC9 | mapped |
@@ -684,15 +727,16 @@ change with no user-facing surface, cost, vendor or data-processing change).
 | `cloud-init-user-data-size.test.ts` | ask 4 ("Update the BUDGET") | asked |
 | `host-state.test.sh` | — | inferred — justification: its `km_census` grep for the old bake text would emit `NO-BASTION-BAKE` on the live tree, which the 12008 follow-through reads as "the bastion does not bake the marker" |
 | ADR-327 figure update | — | inferred — justification: the ADR states the old stored and raw figures; leaving them makes the recorded architecture misstate the budget |
+| `scripts/lib/test-affected-paths.sh` | — | inferred — justification: `km_census` reads `bastion.tf`, which the host-state suite's affected-path list omits, so a later bastion.tf-only edit would skip the census in CI (Kieran plan review) |
 | Phase 5.3 note on PR #13428 | — | inferred — justification: the new value pins fail a `_b64` fourth script; the brief says #13414 must land before PR B |
 | Phase 6.3 issue for the stale git-data comment | — | inferred — justification: `wg-when-an-audit-identifies-pre-existing` requires filing a found pre-existing defect |
 
 ### Split Assessment
 
-- Subsystems touched: 3 — `apps/web-platform`, `plugins/soleur`, `knowledge-base`
-- Planned files: 9 | Estimated changed lines: ~250
+- Subsystems touched: 4 roots — `apps/web-platform`, `plugins/soleur`, `scripts`, `knowledge-base` (`scripts/` is a one-line path-list edit; `knowledge-base` is one ADR sentence)
+- Planned files: 10 | Estimated changed lines: ~220 (after the plan-review cuts)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR
+- Recommendation: single PR — the 4-root count is reached only by a one-line CI path list and one ADR sentence, both of which must move with the change; splitting would leave CI red or the ADR wrong between PRs.
 
 ## Acceptance Criteria
 
@@ -705,11 +749,11 @@ change with no user-facing surface, cost, vendor or data-processing change).
       (`grep -c -e 'indent(6, bastion_' …`) prints `3` (plan time: `5` and `0`). Each slot sits at column 6
       under `content: |`. No new template comment contains a literal `${` or `%{`.
 - [ ] AC3. `hb_render_ok` asserts no `encoding` key and byte identity against the repo file for all three
-      scripts, and `encoding: b64` for both env files; Guard 1 mutation rows 1-7 and its harness rows
+      scripts, and `encoding: b64` for both env files; Guard 1 mutation rows 1-9 and its harness rows
       behave as tabled.
 - [ ] AC4. `terraform-target-parity.test.ts` pins all three script values as
       `file("${path.module}/bastion-<x>.sh")` and `tfpin`'s converted kernel-marker pin matches; Guard 2
-      rows 1-6 are RED and the realignment row passes; the parity file's `test(` cardinality floor is
+      rows 1-6 are RED and the realignment row passes; the parity file's `rows.length` count and `test(` cardinality floor are
       unchanged or moved in the same change.
 - [ ] AC5. `lib/bastion-lint.py` is unchanged in logic, its `BASTION_FILES` fallback lists the two
       kernel-marker paths, and the EGRESS `sh`-mutation RED rows stay RED through the raw render.
@@ -788,7 +832,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
 - The census grep must match the full assignment, not the bare file name: `file("…/bastion-kernel-marker.sh")`
   is a substring of `base64encode(file("…/bastion-kernel-marker.sh"))`.
 - `\bbastion_heartbeat\b`-style regexes are why the keys carry `_sh`: a bare `bastion_heartbeat` key
-  would prefix `bastion_heartbeat_env_b64` under `grep -F`.
+  would prefix `bastion_heartbeat_env_b64` under a prefix or fixed-string match.
 - Never edit or push `feat-one-shot-13157-bastion-kernel-marker` or `feat-one-shot-12867-host-edit-pr-b`;
   a rebase onto #13376's branch is a local rebase of this branch only.
 
