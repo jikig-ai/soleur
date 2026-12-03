@@ -123,6 +123,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	14697	measured
 plugins/soleur/skills/community/test/community-argv.test.sh	92043	measured
 plugins/soleur/skills/community/test/github-community.test.sh	2024	measured
 plugins/soleur/skills/compound/test/phase-16.test.sh	1444	measured
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	1535	floor
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	7097	measured
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	2681	measured
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	284	measured
