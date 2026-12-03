@@ -11,8 +11,8 @@
 //                        fetched into `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (0700) and materialized
 //                        read-only; unsaved edits are not included;
 //   none                 the subject has no workspace row, never had a lease, and has no local dir; or (reason
-//                        `no_saved_workspace`) the store holds no repository for a workspace with no lease row and no
-//                        local dir: nothing was ever saved;
+//                        `no_saved_workspace`) the transport wrapper answers that the store holds no repository, for a
+//                        workspace with no lease row and no local dir: nothing was ever saved;
 //   none_store_disabled  the store is disabled on this host and the local path is absent (reason `store_disabled`), or
 //                        present but shared with another member (reason `shared_with_members`): a named skip.
 //
@@ -299,11 +299,12 @@ const NON_TRANSIENT_RE =
   /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Permission denied|does not appear to be a git repository|repository .* not found|repo does not exist/i;
 
 /**
- * The store answered that the workspace has no repository. Two shapes: the production transport wrapper's refusal
- * (`git-data-transport-wrapper.sh`: `remote: git-data transport: repo does not exist (provision it first): '<path>'`)
- * and stock git's (`fatal: '<path>' does not appear to be a git repository`, what a plain path answers).
+ * The store answered that the workspace has no repository: the production transport wrapper's refusal only
+ * (`git-data-transport-wrapper.sh`: `remote: git-data transport: repo does not exist (provision it first): '<path>'`).
+ * Behind that wrapper, stock git's `fatal: '<path>' does not appear to be a git repository` means the path EXISTS but
+ * is not a valid repository (corrupt or half-provisioned); it is not "nothing saved" and stays fail-closed (security P3).
  */
-const REPO_MISSING_RE = /git-data transport: repo does not exist \(provision it first\)|does not appear to be a git repository/;
+const REPO_MISSING_RE = /git-data transport: repo does not exist \(provision it first\)/;
 /** Any refusal other than "no repository": with one of these the answer is not trusted as "nothing saved". */
 const OTHER_REFUSAL_RE = /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Permission denied/i;
 

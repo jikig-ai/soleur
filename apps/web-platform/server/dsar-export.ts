@@ -38,7 +38,7 @@ import {
 import { mkdir, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as posixPath } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { Readable, PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 // archiver@8 is ESM-only with NO default export (breaking change from v7);
@@ -2234,7 +2234,12 @@ export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
       }
       break;
   }
-  if ((workspace.coMemberWorktreesExcluded ?? 0) > 0) {
+  // user-impact P3: printed whenever the count is not 0. `null` means it could not be counted (the lease read failed,
+  // or the shared local copy was skipped whole); absent (`undefined`) reads as 0.
+  const coMembers = workspace.coMemberWorktreesExcluded;
+  if (coMembers === null) {
+    lines.push("", "Files saved by other members of your workspace may not be included.");
+  } else if ((coMembers ?? 0) > 0) {
     lines.push("", "Files saved by other members of your workspace are not included.");
   }
   lines.push("", "Questions: legal@jikigai.com", "");
@@ -2396,28 +2401,113 @@ export async function enqueueExport(
 // ---------------------------------------------------------------------------
 
 /**
- * X6: whether the job row is still `running`. Something else may have moved it while the archive was built or uploaded:
- * the Art. 17 cascade flips it to `failed` (account-delete.ts), and another process's startup orphan reset puts it back
- * to `pending`. A read error throws (the job then fails through the conditional `failed` UPDATE).
+ * Bound of every job-row read/UPDATE and of the Storage removal (performance P3). X5 runs one export per process, so a
+ * stalled PostgREST or Storage call would otherwise hold the host's only export slot for undici's 300 s header timeout.
+ * Deliberately NOT the job's AbortSignal: after the hard timeout that signal is already aborted, and the catch-path
+ * `failed` UPDATE would cancel itself and leave the row `running`.
  */
-async function jobStillRunning(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<boolean> {
-  const { data, error, status, statusText } = await service.from("dsar_export_jobs").select("status").eq("id", jobId);
+const JOB_ROW_CALL_TIMEOUT_MS = 15_000;
+const rowCallSignal = (): AbortSignal => AbortSignal.timeout(JOB_ROW_CALL_TIMEOUT_MS);
+
+/**
+ * X6 claim token (code-quality P2). `claim_next_dsar_export_job` (mig 041) returns no `started_at`, and changing its
+ * RETURNS TABLE needs a migration, so right after the claim the worker stamps `started_at` with a value only it holds
+ * (the current millisecond plus 3 random microsecond digits, which timestamptz keeps exactly) and binds every later
+ * re-check and conditional UPDATE to it. Another process's startup orphan reset nulls `started_at` and the next claim
+ * sets a new one, so a re-claimed row never matches this worker's token: two workers can no longer both complete it.
+ */
+function newClaimToken(): string {
+  return `${new Date().toISOString().slice(0, 23)}${String(randomInt(0, 1000)).padStart(3, "0")}Z`;
+}
+
+/** Stamp this worker's claim token on the row it just claimed; null when the row already left `running`. */
+async function stampClaim(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<string | null> {
+  const token = newClaimToken();
+  const { data, error, status, statusText } = await service
+    .from("dsar_export_jobs")
+    .update({ started_at: token })
+    .eq("id", jobId)
+    .eq("status", "running")
+    .select("id")
+    .abortSignal(rowCallSignal());
+  if (error) throw new Error(`job claim stamp failed: ${describeDbError(error, status, statusText)}`);
+  return (data ?? []).length > 0 ? token : null;
+}
+
+/**
+ * X6: whether the job row is still `running` under THIS worker's claim. Something else may have moved it while the
+ * archive was built or uploaded: the Art. 17 cascade flips it to `failed` (account-delete.ts), and another process's
+ * startup orphan reset puts it back to `pending`, after which another worker may claim it again (a new `started_at`).
+ * A read error throws (the job then fails through the conditional `failed` UPDATE).
+ */
+async function jobStillRunning(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+): Promise<boolean> {
+  const { data, error, status, statusText } = await service
+    .from("dsar_export_jobs")
+    .select("status")
+    .eq("id", jobId)
+    .eq("started_at", claimToken)
+    .abortSignal(rowCallSignal());
   if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
   const row = ((data ?? []) as { status?: unknown }[])[0];
   return row?.status === "running";
 }
 
-/** X6: remove an uploaded bundle whose job is no longer this worker's to complete (best effort, mirrored to the log). */
+/**
+ * Whether the bundle path `<user>/<job>.zip` may belong to another claim: the row is `running` under another worker's
+ * claim, or `completed`/`delivered` by it. Then this worker must not remove the object (it is the same path). A read
+ * error answers true (keep the object: removing another worker's delivered bundle is worse than an orphan).
+ */
+async function bundlePathHeldElsewhere(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<boolean> {
+  try {
+    const { data, error } = await service
+      .from("dsar_export_jobs")
+      .select("status")
+      .eq("id", jobId)
+      .abortSignal(rowCallSignal());
+    if (error) {
+      log.error({ jobId, err: error }, "DSAR abandoned bundle kept: the job row could not be read");
+      return true;
+    }
+    const st = ((data ?? []) as { status?: unknown }[])[0]?.status;
+    return st === "running" || st === "completed" || st === "delivered";
+  } catch (err) {
+    log.error({ jobId, err }, "DSAR abandoned bundle kept: the job row read threw");
+    return true;
+  }
+}
+
+/**
+ * X6: remove an uploaded bundle whose job is no longer this worker's to complete (best effort, mirrored to the log).
+ * `released` = this worker itself just moved the row out of `running` under its claim; otherwise the row is read first
+ * and the object is kept when another claim may own the path. Storage `remove` takes no AbortSignal, so it races a
+ * timer.
+ */
 async function removeUploadedBundle(
   service: ReturnType<typeof createServiceClient>,
   userId: string,
   jobId: string,
+  opts: { released?: boolean } = {},
 ): Promise<void> {
+  if (!opts.released && (await bundlePathHeldElsewhere(service, jobId))) {
+    log.info({ jobId }, "DSAR uploaded bundle kept: the job row is held or completed by another claim");
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const { error } = await service.storage.from(STORAGE_BUCKET).remove([`${userId}/${jobId}.zip`]);
+    const timedOut = new Promise<{ error: Error }>((resolve) => {
+      timer = setTimeout(() => resolve({ error: new Error("storage remove timed out") }), JOB_ROW_CALL_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const { error } = await Promise.race([service.storage.from(STORAGE_BUCKET).remove([`${userId}/${jobId}.zip`]), timedOut]);
     if (error) log.error({ jobId, err: error }, "DSAR abandoned bundle removal failed");
   } catch (err) {
     log.error({ jobId, err }, "DSAR abandoned bundle removal threw");
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2436,8 +2526,17 @@ export async function runExport(job: {
   );
 
   let localPath: string | null = null;
+  /** This worker's claim on the row (stamped first thing); null until stamped, or when the stamp itself failed. */
+  let claimToken: string | null = null;
+  /** Set before the upload starts: an aborted upload may still have landed the object. */
+  let uploadStarted = false;
 
   try {
+    claimToken = await stampClaim(service, job.id);
+    if (claimToken === null) {
+      log.info({ jobId: job.id }, "DSAR job left running before its claim was stamped; nothing built");
+      return;
+    }
     const pseudonymSalt = randomBytes(32);
     const tables = await exportSqlTable(expectedUserId, pseudonymSalt, controller.signal);
     // #5005 — workspace-files enumeration root, resolved id-keyed from the
@@ -2470,17 +2569,19 @@ export async function runExport(job: {
     localPath = archive.localPath;
 
     // X6: the job may have stopped being this worker's while the archive was built (account deletion, or another
-    // process's orphan reset). Then nothing is uploaded and nothing is written over the row.
-    if (!(await jobStillRunning(service, job.id))) {
-      log.info({ jobId: job.id }, "DSAR job no longer running before upload; abandoned without upload");
+    // process's orphan reset and a new claim). Then nothing is uploaded and nothing is written over the row.
+    if (!(await jobStillRunning(service, job.id, claimToken))) {
+      log.info({ jobId: job.id }, "DSAR job no longer running under this claim before upload; abandoned without upload");
       return;
     }
 
+    uploadStarted = true;
     await uploadToStorage(expectedUserId, job.id, archive.localPath, controller.signal);
 
-    if (!(await jobStillRunning(service, job.id))) {
+    if (!(await jobStillRunning(service, job.id, claimToken))) {
+      // Removed only when no other claim holds the row: the object path is the same for every claim of this job.
       await removeUploadedBundle(service, expectedUserId, job.id);
-      log.info({ jobId: job.id }, "DSAR job no longer running after upload; uploaded bundle removed");
+      log.info({ jobId: job.id }, "DSAR job no longer running under this claim after upload; not completed");
       return;
     }
 
@@ -2513,14 +2614,16 @@ export async function runExport(job: {
       })
       .eq("id", job.id)
       .eq("status", "running")
-      .select("id");
+      .eq("started_at", claimToken)
+      .select("id")
+      .abortSignal(rowCallSignal());
     if (updateErr) {
       throw new Error(
         `job complete update failed: ${describeDbError(updateErr, updateErrStatus, updateErrStatusText)}`,
       );
     }
     if ((completedRows ?? []).length === 0) {
-      // The row left `running` between the re-read and this UPDATE: the bundle is not ours to deliver.
+      // The row left `running` under this claim between the re-read and this UPDATE: the bundle is not ours to deliver.
       await removeUploadedBundle(service, expectedUserId, job.id);
       log.info({ jobId: job.id }, "DSAR job left running before complete; uploaded bundle removed");
       return;
@@ -2536,9 +2639,12 @@ export async function runExport(job: {
     // See dsarFailureReasonFor for the reason taxonomy and the email each one selects.
     const reason = dsarFailureReasonFor(err, controller.signal.aborted);
     log.error({ jobId: job.id, err, reason }, "DSAR job failed");
-    // X6: conditional on `running`, so a row the Art. 17 cascade already failed (or another process re-queued) is not
-    // overwritten, and its owner gets no failure email for a job that is no longer this worker's.
-    const { data: failedRows, error: failErr } = await service
+    // X6: conditional on `running` under this worker's claim, so a row the Art. 17 cascade already failed (or another
+    // process re-queued, or another worker re-claimed) is not overwritten, and its owner gets no failure email for a job
+    // that is no longer this worker's. Only when the claim stamp itself failed is the claim unknown; the UPDATE is then
+    // conditional on `running` alone. Bounded by its own timeout, never by `controller.signal` (already aborted after
+    // the hard timeout).
+    let failQuery = service
       .from("dsar_export_jobs")
       .update({
         status: "failed",
@@ -2546,12 +2652,19 @@ export async function runExport(job: {
         completed_at: new Date().toISOString(),
       })
       .eq("id", job.id)
-      .eq("status", "running")
-      .select("id");
-    if (!failErr && (failedRows ?? []).length === 0) {
+      .eq("status", "running");
+    if (claimToken !== null) failQuery = failQuery.eq("started_at", claimToken);
+    const { data: failedRows, error: failErr } = await failQuery.select("id").abortSignal(rowCallSignal());
+    const failedOwnRow = !failErr && (failedRows ?? []).length > 0;
+    if (!failErr && !failedOwnRow) {
       log.info({ jobId: job.id, reason }, "DSAR job failed after it left running; no row written, no email");
     } else {
       await sendDsarExportFailedEmail(expectedUserId, job.id, reason);
+    }
+    // code-quality P3: an upload that started is removed when the job did not complete (e.g. the post-upload re-check
+    // threw). When this UPDATE failed our own row, the path is ours; otherwise the row is read first.
+    if (uploadStarted) {
+      await removeUploadedBundle(service, expectedUserId, job.id, { released: failedOwnRow });
     }
   } finally {
     clearTimeout(timeoutHandle);

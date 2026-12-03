@@ -29,6 +29,12 @@ vi.mock("@/server/git-auth", () => ({
   gitWithPrivateKeyAuth: (...a: unknown[]) => gitTransport(...a),
   sshWithPrivateKeyAuth: vi.fn(async () => Buffer.from("")),
 }));
+/** Spy over the REAL local git runner (security P3): every materialize verb must carry the job's AbortSignal. */
+const localGit = vi.fn();
+vi.mock("@/server/workspace-local-git", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/server/workspace-local-git")>();
+  return { ...real, runWorkspaceLocalGit: (...a: unknown[]) => localGit(...a) };
+});
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: vi.fn(async () => ({ rpc: vi.fn(async () => ({ data: true, error: null })) })),
   RuntimeAuthError: class RuntimeAuthError extends Error {},
@@ -76,22 +82,48 @@ let leaseError: unknown = null;
 let workspaceError: unknown = null;
 let memberRows: { user_id: string }[] = [];
 let memberError: unknown = null;
+/** Every read the fake answered or refused, as `<table>.<column>=<value>`. */
+const dbReads: string[] = [];
+/**
+ * Strict (test-design P2): a read is answered only for the exact (table, column, value) the resolver is meant to make,
+ * keyed on the subject's workspace id. Any other argument set (a wrong column, a wrong id) gets a PostgREST error, so a
+ * resolver that filtered membership or leases on the wrong column lands on its fail-closed arm and reddens a row.
+ */
+const unmodelled = (table: string, column: string) => ({ data: null, error: { message: `fake: unmodelled read ${table}.${column}` } });
 const db: DsarSourceDb = {
   from(table: string) {
     return {
       select() {
         return {
-          eq: async () => {
-            if (table === "worktree_write_lease") return { data: leaseError ? null : leaseRows, error: leaseError };
-            if (table === "workspaces") return { data: workspaceError ? null : workspaceRows, error: workspaceError };
-            if (table === "workspace_members") return { data: memberError ? null : memberRows, error: memberError };
-            throw new Error(`unexpected table ${table}`);
+          eq: async (column: string, value: string) => {
+            dbReads.push(`${table}.${column}=${value}`);
+            if (value !== SUBJECT) return unmodelled(table, column);
+            if (table === "worktree_write_lease" && column === "workspace_id") {
+              return { data: leaseError ? null : leaseRows, error: leaseError };
+            }
+            if (table === "workspaces" && column === "id") return { data: workspaceError ? null : workspaceRows, error: workspaceError };
+            if (table === "workspace_members" && column === "workspace_id") {
+              return { data: memberError ? null : memberRows, error: memberError };
+            }
+            return unmodelled(table, column);
           },
         };
       },
     };
   },
 };
+/** The fake with one table's filter column rewritten: a resolver that read that table on the wrong column. */
+const withWrongColumn = (target: string, wrongColumn: string): DsarSourceDb => ({
+  from(table: string) {
+    const sel = db.from(table);
+    return {
+      select(columns: string) {
+        const q = sel.select(columns);
+        return { eq: (column: string, value: string) => q.eq(table === target ? wrongColumn : column, value) };
+      },
+    };
+  },
+});
 const live = (worktree_id: string, host_id: string): LeaseRow => ({ worktree_id, host_id, heartbeat_at: new Date().toISOString() });
 const tombstoned = (worktree_id: string, host_id: string): LeaseRow => ({
   worktree_id,
@@ -178,6 +210,11 @@ beforeEach(() => {
   reportSilentFallback.mockClear();
   warnSilentFallback.mockClear();
   noSleep.mockClear();
+  localGit.mockReset().mockImplementation(async (...a: unknown[]) => {
+    const real = await vi.importActual<typeof import("@/server/workspace-local-git")>("@/server/workspace-local-git");
+    return real.runWorkspaceLocalGit(...(a as Parameters<typeof real.runWorkspaceLocalGit>));
+  });
+  dbReads.length = 0;
   leaseRows = [];
   workspaceRows = [{ id: SUBJECT }];
   leaseError = null;
@@ -249,6 +286,38 @@ describe("resolveDsarWorkspaceSource — which copy is complete", () => {
     memberRows = [{ user_id: SUBJECT }];
     memberError = { message: "boom" };
     expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0));
+  });
+
+  it("(test-design P2) the fake answers only the reads the resolver is meant to make (table, column, subject id)", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST)];
+    await resolveDsarWorkspaceSource(SUBJECT, deps());
+    expect(dbReads).toEqual([`worktree_write_lease.workspace_id=${SUBJECT}`, `workspace_members.workspace_id=${SUBJECT}`]);
+    const r = await db.from("workspace_members").select("user_id").eq("user_id", SUBJECT);
+    expect(r.error).toEqual({ message: "fake: unmodelled read workspace_members.user_id" });
+  });
+
+  it("(test-design P2) a membership read on the wrong column is caught: the local copy is not read", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST)];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "local", path: expect.any(String) });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongColumn("workspace_members", "user_id") }))).toEqual(store(0));
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    makeLocalCopy(workspacesRoot(), { "keep.md": "k" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongColumn("workspace_members", "user_id") }))).toEqual({
+      kind: "membership_unreadable",
+    });
+  });
+
+  it("(test-design P2) a lease read on the wrong column is caught: the local copy is not read, the co-member count is unknown", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST)];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongColumn("worktree_write_lease", "worktree_id") }))).toEqual(
+      store(null),
+    );
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps({ db: withWrongColumn("worktree_write_lease", "host_id") }))).toEqual(
+      store(null),
+    );
   });
 
   it("a lease read error never proves the local copy complete → the store, co-member count unknown", async () => {
@@ -450,14 +519,17 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
     expect(exportTempDirs()).toEqual([]);
   });
 
-  it("(X2) no lease row, no local dir and no repository in the store → a completed export, none / no_saved_workspace", async () => {
+  it("(security P3) stock git's 'does not appear to be a git repository' fails closed, even with no lease row and no local dir", async () => {
+    // Behind the production wrapper a missing repository always answers the wrapper's refusal; stock git's message there
+    // means the path EXISTS but is not a valid repository (corrupt, half-provisioned). The real-git fake answers it here.
     fs.rmSync(storePath(), { recursive: true, force: true });
-    let ws: DsarWorkspaceInput | null = null;
-    await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
-      ws = w;
-    });
-    expect(ws).toEqual({ source: "none", reason: "no_saved_workspace", roots: [], aliases: [], coMemberWorktreesExcluded: 0 });
-    expect(reportSilentFallback).not.toHaveBeenCalled();
+    const fn = vi.fn();
+    await expect(withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), fn)).rejects.toBeInstanceOf(
+      WorkspaceSourceUnavailableError,
+    );
+    expect(fn).not.toHaveBeenCalled();
+    expect(gitTransport).toHaveBeenCalledTimes(1); // non_transient: no retry
+    expect(reportedOps()).toEqual(["dsar-workspace-source-unavailable"]);
     expect(exportTempDirs()).toEqual([]);
   });
 
@@ -486,6 +558,17 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
       ).rejects.toBeInstanceOf(WorkspaceSourceUnavailableError);
     }
     expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("(security P3) the job's AbortSignal reaches all three local git verbs (for-each-ref, read-tree, checkout-index)", async () => {
+    pushToStore(SUBJECT, "main", { "a.md": "a" });
+    pushToStore(SUBJECT, "feat", { "b.md": "b" });
+    const ac = new AbortController();
+    await withDsarWorkspaceSource(SUBJECT, ac.signal, deps(), async () => {});
+    const calls = localGit.mock.calls as [string[], { signal?: AbortSignal }][];
+    const verbs = calls.map(([args]) => args[0]);
+    expect(verbs).toEqual(["for-each-ref", "read-tree", "checkout-index", "read-tree", "checkout-index"]);
+    for (const [, opts] of calls) expect(opts.signal).toBe(ac.signal);
   });
 
   it("(X3) the job's AbortSignal and the named fetch bound reach the store transport", async () => {
@@ -637,7 +720,12 @@ describe("withDsarWorkspaceSource — store failures (CTO R-retry)", () => {
   it("(X2) isStoreRepositoryMissing: only a missing repository, never with a refusal, a timeout or no stderr", () => {
     const e = (stderr: string, extra: Record<string, unknown> = {}) => Object.assign(new Error("x"), { stderr, ...extra });
     expect(isStoreRepositoryMissing(e("remote: git-data transport: repo does not exist (provision it first): '/r/x.git'"))).toBe(true);
-    expect(isStoreRepositoryMissing(e("fatal: '/s/x.git' does not appear to be a git repository"))).toBe(true);
+    // security P3: only the wrapper's refusal; stock git's message means a path that exists but is not a valid repository.
+    expect(isStoreRepositoryMissing(e("fatal: '/s/x.git' does not appear to be a git repository"))).toBe(false);
+    expect(
+      isStoreRepositoryMissing(e("fatal: '/mnt/git-data/repositories/x.git' does not appear to be a git repository\nfatal: Could not read from remote repository.")),
+    ).toBe(false);
+    expect(classifyStoreFetchError(e("fatal: '/s/x.git' does not appear to be a git repository"))).toBe("non_transient");
     expect(isStoreRepositoryMissing(e("Host key verification failed.\nfatal: '/s/x.git' does not appear to be a git repository"))).toBe(false);
     expect(isStoreRepositoryMissing(e("Permission denied (publickey).\nrepo does not exist (provision it first)"))).toBe(false);
     expect(isStoreRepositoryMissing(e("does not appear to be a git repository", { killed: true, signal: "SIGTERM" }))).toBe(false);

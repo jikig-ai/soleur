@@ -388,7 +388,8 @@ export async function fetchWorkspaceForExport(params: {
     transportKey,
     hostKeyPin,
     // gitWithPrivateKeyAuth spreads its options into `execFile`, which honours `signal` (the child is killed on
-    // abort). The real-git suite asserts it reaches the transport.
+    // abort). A unit test (dsar-workspace-source.test.ts, X3) asserts the signal reaches gitWithPrivateKeyAuth (mocked
+    // there); the hand-off from it to `execFile` rests on that spread and is not asserted.
     { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal },
   );
   return { status: "fetched" };

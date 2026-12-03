@@ -15,16 +15,27 @@ const updates: Record<string, unknown>[] = [];
 const jobUpdates: { payload: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
 /** The job row's status as the worker's re-reads see it; null = the row is gone. */
 let jobStatus: string | null = "running";
-/** X6: make the next conditional `completed` UPDATE match no row (the status changed between re-read and UPDATE). */
+/** The row's `started_at`: the claim token of whichever worker holds it (null after an orphan reset). */
+let jobStartedAt: string | null = "claimed-by-rpc";
+/** X6: the Art. 17 cascade fails the row between the re-read and the conditional `completed` UPDATE (it matches no row). */
 let completeUpdateMatchesNothing = false;
+/** Make the Nth status read of dsar_export_jobs (1-based) answer a PostgREST error. */
+let failStatusReadNumber = 0;
+let statusReads = 0;
 let claimRows: unknown[] = [];
 let claimCalls = 0;
 const storageRemoves: string[][] = [];
+/** Make the Storage remove hang (never settle) to prove it is bounded. */
+let storageRemoveHangs = false;
+let onStorageRemove: () => void = () => {};
+/** Every dsar_export_jobs call with the AbortSignal it carried (performance P3: every row call is bounded). */
+const jobCalls: { kind: "read" | "update"; payload: Record<string, unknown> | null; signal: AbortSignal | undefined }[] = [];
 function makeChain(table?: string) {
   const chain: Record<string, unknown> = {};
   const filters: Record<string, unknown> = {};
   let selected: string | null = null;
   let payload: Record<string, unknown> | null = null;
+  let signal: AbortSignal | undefined;
   for (const m of ["or", "in", "is", "order", "limit", "single", "maybeSingle"]) chain[m] = () => chain;
   chain.select = (cols?: string) => {
     selected = cols ?? "*";
@@ -34,6 +45,10 @@ function makeChain(table?: string) {
     filters[col] = val;
     return chain;
   };
+  chain.abortSignal = (s: AbortSignal) => {
+    signal = s;
+    return chain;
+  };
   chain.update = (p: Record<string, unknown>) => {
     updates.push(p);
     payload = p;
@@ -41,18 +56,31 @@ function makeChain(table?: string) {
   };
   chain.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => {
     let data: unknown[] = [];
+    let error: unknown = null;
+    const claimMatches = filters.started_at === undefined || filters.started_at === jobStartedAt;
     if (table === "dsar_export_jobs" && payload) {
+      jobCalls.push({ kind: "update", payload, signal });
       jobUpdates.push({ payload, filters: { ...filters } });
       const forced = payload.status === "completed" && completeUpdateMatchesNothing;
-      const matches = !forced && jobStatus !== null && (filters.status === undefined || filters.status === jobStatus);
+      // The cascade failed the row between the re-read and this UPDATE.
+      if (forced) jobStatus = "failed";
+      const matches =
+        !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus);
       if (matches && filters.id !== undefined) {
-        jobStatus = String(payload.status);
+        if (payload.status !== undefined) jobStatus = String(payload.status);
+        if (payload.started_at !== undefined) jobStartedAt = payload.started_at as string | null;
         data = [{ id: filters.id }];
       }
     } else if (table === "dsar_export_jobs" && selected === "status") {
-      data = jobStatus === null ? [] : [{ status: jobStatus }];
+      jobCalls.push({ kind: "read", payload: null, signal });
+      statusReads++;
+      if (statusReads === failStatusReadNumber) error = { message: "status read failed", code: "08006" };
+      else data = jobStatus === null || !claimMatches ? [] : [{ status: jobStatus }];
     }
-    return Promise.resolve({ data, error: null, status: 200, statusText: "OK" }).then(resolve, reject);
+    return Promise.resolve({ data: error ? null : data, error, status: error ? 503 : 200, statusText: "OK" }).then(
+      resolve,
+      reject,
+    );
   };
   return chain;
 }
@@ -69,9 +97,11 @@ vi.mock("@/lib/supabase/service", () => ({
       from: () => ({
         list: async () => ({ data: [], error: null }),
         download: async () => ({ data: null, error: null }),
-        remove: async (paths: string[]) => {
+        remove: (paths: string[]) => {
           storageRemoves.push(paths);
-          return { data: [], error: null };
+          onStorageRemove();
+          if (storageRemoveHangs) return new Promise(() => {});
+          return Promise.resolve({ data: [], error: null });
         },
       }),
     },
@@ -94,6 +124,7 @@ vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
 
 import {
   BundleTooLargeError,
+  JOB_HARD_TIMEOUT_MS,
   __resetDsarReaperForTests,
   buildArchiveToDisk,
   dsarFailureReasonFor,
@@ -133,7 +164,13 @@ beforeEach(() => {
   jobUpdates.length = 0;
   storageRemoves.length = 0;
   jobStatus = "running";
+  jobStartedAt = "claimed-by-rpc";
   completeUpdateMatchesNothing = false;
+  failStatusReadNumber = 0;
+  statusReads = 0;
+  storageRemoveHangs = false;
+  onStorageRemove = () => {};
+  jobCalls.length = 0;
   claimRows = [];
   claimCalls = 0;
   sendReady.mockClear();
@@ -237,6 +274,19 @@ describe("buildArchiveToDisk — the workspace source verdict in the manifest an
     const plain = await built({ source: "none", roots: [], aliases: [] });
     expect(plain.manifest.co_member_worktrees_excluded).toBe(0);
     expect(renderDsarExportReadme({ source: "none", roots: [], aliases: [] })).not.toMatch(/other members/i);
+  });
+
+  it("(user-impact P3) an uncounted co-member exclusion (null) still prints the line, worded 'may not be included'", () => {
+    const store = (n: number | null): DsarWorkspaceInput => ({
+      source: "git_data_store",
+      roots: [],
+      aliases: [],
+      coMemberWorktreesExcluded: n,
+    });
+    expect(renderDsarExportReadme(store(null))).toContain("Files saved by other members of your workspace may not be included.");
+    expect(renderDsarExportReadme(store(null))).not.toMatch(/other members of your workspace are not included/i);
+    expect(renderDsarExportReadme(store(3))).toContain("Files saved by other members of your workspace are not included.");
+    expect(renderDsarExportReadme(store(0))).not.toMatch(/other members/i);
   });
 
   it("Guard 7: every completed manifest carries exactly one workspace_source from the closed set", async () => {
@@ -363,16 +413,41 @@ describe("runExport — the job row is re-read before upload and before complete
       return fn({ source: "none", roots: [], aliases: [] });
     });
   const okUpload = () => vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 200 }));
+  /** The UPDATEs that move the status (the claim-token stamp carries no status). */
+  const statusUpdates = () => jobUpdates.filter((u) => u.payload.status !== undefined);
+  /** The claim token this worker stamped on the row right after the claim. */
+  const stampedToken = () => jobUpdates.find((u) => u.payload.status === undefined && u.payload.started_at !== undefined)?.payload
+    .started_at as string;
+  /** Another process's startup orphan reset, then another worker's claim (the rolling-deploy race). */
+  const reclaimedByAnotherWorker = () => {
+    jobStatus = "running";
+    jobStartedAt = "2026-12-03T10:00:00.999999Z";
+  };
 
-  it("the happy path: upload, then a completed UPDATE conditional on status running, then the ready email", async () => {
+  it("the happy path: the claim is stamped, then upload, then a completed UPDATE bound to that claim, then the ready email", async () => {
     buildNone();
     const fetchSpy = okUpload();
     await runExport(job);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const token = stampedToken();
+    expect(token).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    expect(jobUpdates[0]).toEqual({ payload: { started_at: token }, filters: { id: job.id, status: "running" } });
     const complete = jobUpdates.find((u) => u.payload.status === "completed");
-    expect(complete?.filters).toEqual({ id: job.id, status: "running" });
+    expect(complete?.filters).toEqual({ id: job.id, status: "running", started_at: token });
     expect(sendReady).toHaveBeenCalledTimes(1);
     expect(storageRemoves).toEqual([]);
+  });
+
+  it("the row left running before the worker could stamp its claim: nothing is built, uploaded or written", async () => {
+    jobStatus = "failed";
+    buildNone();
+    const fetchSpy = okUpload();
+    await runExport(job);
+    expect(withSource).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(statusUpdates()).toEqual([]);
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sendFailed).not.toHaveBeenCalled();
   });
 
   it("the job stopped running while the archive was built (account deletion): no upload, no UPDATE, no email", async () => {
@@ -385,7 +460,7 @@ describe("runExport — the job row is re-read before upload and before complete
     const fetchSpy = okUpload();
     await runExport(job);
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(jobUpdates).toEqual([]);
+    expect(statusUpdates()).toEqual([]);
     expect(sendReady).not.toHaveBeenCalled();
     expect(sendFailed).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(os.tmpdir(), "dsar-exports", `${job.id}.zip`))).toBe(false);
@@ -409,21 +484,145 @@ describe("runExport — the job row is re-read before upload and before complete
     okUpload();
     completeUpdateMatchesNothing = true;
     await runExport(job);
-    expect(jobUpdates.find((u) => u.payload.status === "completed")?.filters).toEqual({ id: job.id, status: "running" });
+    expect(jobUpdates.find((u) => u.payload.status === "completed")?.filters).toEqual({
+      id: job.id,
+      status: "running",
+      started_at: stampedToken(),
+    });
     expect(storageRemoves).toEqual([[objectPath]]);
     expect(sendReady).not.toHaveBeenCalled();
   });
 
   it("a failure on a job that is no longer running writes nothing over it and sends no failure email", async () => {
-    jobStatus = "failed";
     withSource.mockImplementation(async () => {
+      jobStatus = "failed";
       throw new WorkspaceSourceUnavailableError("transient", 3);
     });
     await runExport(job);
     const failed = jobUpdates.find((u) => u.payload.status === "failed");
-    expect(failed?.filters).toEqual({ id: job.id, status: "running" });
+    expect(failed?.filters).toEqual({ id: job.id, status: "running", started_at: stampedToken() });
     expect(jobStatus).toBe("failed");
     expect(sendFailed).not.toHaveBeenCalled();
+  });
+
+  describe("claim binding (code-quality P2): a row another worker re-claimed is never completed by this one", () => {
+    it("re-claimed while the archive was built: no upload, no completed UPDATE, no email, the other claim untouched", async () => {
+      withSource.mockImplementation(async (...a: unknown[]) => {
+        const fn = a[3] as (ws: DsarWorkspaceInput) => Promise<unknown>;
+        const r = await fn({ source: "none", roots: [], aliases: [] });
+        reclaimedByAnotherWorker();
+        return r;
+      });
+      const fetchSpy = okUpload();
+      await runExport(job);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(statusUpdates()).toEqual([]);
+      expect(jobStatus).toBe("running");
+      expect(jobStartedAt).toBe("2026-12-03T10:00:00.999999Z");
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+
+    it("re-claimed during the upload: no completed UPDATE, no email, and the object (the other worker's path) is NOT removed", async () => {
+      buildNone();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        reclaimedByAnotherWorker();
+        return new Response("", { status: 200 });
+      });
+      await runExport(job);
+      expect(statusUpdates()).toEqual([]);
+      expect(jobStatus).toBe("running");
+      expect(storageRemoves).toEqual([]);
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+
+    it("re-claimed, then this worker's job throws: its failed UPDATE is bound to its own claim and matches nothing", async () => {
+      withSource.mockImplementation(async () => {
+        reclaimedByAnotherWorker();
+        throw new WorkspaceSourceUnavailableError("transient", 3);
+      });
+      await runExport(job);
+      const failed = jobUpdates.find((u) => u.payload.status === "failed");
+      expect(failed?.filters.started_at).toBe(stampedToken());
+      expect(failed?.filters.started_at).not.toBe("2026-12-03T10:00:00.999999Z");
+      expect(jobStatus).toBe("running");
+      expect(sendFailed).not.toHaveBeenCalled();
+    });
+  });
+
+  it("(code-quality P3) the post-upload re-check throws: the job fails and the uploaded bundle is removed", async () => {
+    buildNone();
+    okUpload();
+    failStatusReadNumber = 2; // 1 = before upload, 2 = after upload
+    await runExport(job);
+    expect(jobUpdates.find((u) => u.payload.status === "failed")?.payload.failure_reason).toBe("archive_error");
+    expect(jobStatus).toBe("failed");
+    expect(storageRemoves).toEqual([[objectPath]]);
+    expect(sendFailed).toHaveBeenCalledTimes(1);
+    expect(sendReady).not.toHaveBeenCalled();
+  });
+
+  it("(performance P3) every job-row read and UPDATE carries its own 15 s timeout signal, never the job's signal", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    buildNone();
+    okUpload();
+    await runExport(job);
+    expect(jobCalls.length).toBeGreaterThanOrEqual(4); // stamp, 2 re-checks, complete
+    const issued = timeout.mock.results.map((r) => r.value);
+    for (const c of jobCalls) expect(issued).toContain(c.signal);
+    expect(timeout.mock.calls.every((c) => c[0] === 15_000)).toBe(true);
+  });
+
+  it("(performance P3) the catch-path failed UPDATE carries a fresh timeout signal even after the job's signal aborted", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    let jobSignal: AbortSignal | null = null;
+    withSource.mockImplementation(
+      (...a: unknown[]) =>
+        new Promise((_resolve, reject) => {
+          jobSignal = a[1] as AbortSignal;
+          jobSignal.addEventListener("abort", () => reject(jobSignal!.reason), { once: true });
+        }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const run = runExport(job);
+      await vi.advanceTimersByTimeAsync(JOB_HARD_TIMEOUT_MS);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(jobSignal!.aborted).toBe(true);
+    const failed = jobCalls.find((c) => c.payload?.status === "failed");
+    expect(failed?.payload?.failure_reason).toBe("job_timeout");
+    expect(failed?.signal).toBeDefined();
+    expect(failed?.signal).not.toBe(jobSignal);
+    expect(failed?.signal?.aborted).toBe(false);
+    expect(timeout.mock.results.map((r) => r.value)).toContain(failed?.signal);
+    expect(jobStatus).toBe("failed");
+  });
+
+  it("(performance P3) a Storage removal that never answers is bounded: the export still ends", async () => {
+    buildNone();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      jobStatus = "failed";
+      return new Response("", { status: 200 });
+    });
+    storageRemoveHangs = true;
+    const removeCalled = new Promise<void>((resolve) => {
+      onStorageRemove = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const run = runExport(job);
+      await removeCalled;
+      await vi.advanceTimersByTimeAsync(15_000);
+      await run;
+      expect(storageRemoves).toEqual([[objectPath]]);
+      expect(sendReady).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

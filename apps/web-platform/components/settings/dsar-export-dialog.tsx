@@ -89,7 +89,7 @@ export function DsarExportDialog({
           <li>• Knowledge-base share links and team/agent names</li>
           <li>• BYOK encrypted credentials (base64 in JSON)</li>
           <li>• BYOK usage audit log</li>
-          <li>• Workspace files (your /workspaces/&lt;you&gt; directory)</li>
+          <li>• Workspace files saved by your own sessions in your personal workspace (files saved by other members are not included)</li>
         </ul>
         <p className="mt-3 text-sm text-soleur-text-secondary">
           Excluded: operational/security telemetry (revocation lists, rate-limit
