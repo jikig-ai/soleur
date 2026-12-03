@@ -153,10 +153,14 @@ chmod +x "$PLUGIN_COPY/scripts/required-set-report.sh"
 # its argv to $MOCK_STATE/af-calls and prints the line MOCK_AF_STATE names (default `none`, bound to MOCK_AF_PR or the PR it was
 # given): run_scenario fails any row whose af-calls count differs from X_AF_CALLS (default 0). The A rows switch the probe slot of
 # RROOT / RNOVERD between this stub, the REAL probe and no probe at all (af_root below).
-AF_STUB_BODY='#!/usr/bin/env bash
+AF_STUB_FILE="$(mktemp)"
+_TMP_OWNED+=("$AF_STUB_FILE")
+cat > "$AF_STUB_FILE" <<'AFSTUB'
+#!/usr/bin/env bash
 printf "%s\n" "$*" >> "$MOCK_STATE/af-calls"
-printf "SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=%s pr=%s sha=abc123 reason=stub ctx=cla-check wf=.github/workflows/cla.yml\n" "${MOCK_AF_STATE:-none}" "${MOCK_AF_PR:-$1}"'
-printf '%s\n' "$AF_STUB_BODY" > "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
+printf "SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=%s pr=%s sha=abc123 reason=stub ctx=cla-check wf=.github/workflows/cla.yml\n" "${MOCK_AF_STATE:-none}" "${MOCK_AF_PR:-$1}"
+AFSTUB
+cp "$AF_STUB_FILE" "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
 chmod +x "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
 
 # ---------------------------------------------------------------------------
@@ -2803,9 +2807,9 @@ SCEN_ROOT=""
 AF_REAL="$REPO_ROOT/plugins/soleur/scripts/required-absent-startup-failure.sh"
 af_root() {   # af_root <root> <stub|real|gone>
   local f="$1/scripts/required-absent-startup-failure.sh"
-  assert_fixture_dir "$1"
+  assert_fixture_dir "$f"
   case "$2" in
-    stub) printf '%s\n' "$AF_STUB_BODY" > "$f" ;;
+    stub) cp "$AF_STUB_FILE" "$f" ;;
     real) { head -n 1 "$AF_REAL"; printf '%s\n' '[[ -n "${MOCK_STATE:-}" ]] && printf "%s\n" "$*" >> "$MOCK_STATE/af-calls"'; tail -n +2 "$AF_REAL"; } > "$f" ;;
     gone) rm -f "$f" ;;
   esac
