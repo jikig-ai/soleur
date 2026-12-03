@@ -48,7 +48,7 @@ A naive flag-day transfer breaks production deploys immediately (Cosign `IMAGE_V
 | Decision | Choice | Decided By | Rationale |
 |---|---|---|---|
 | **Org casing** | Rename `Soleur-ai` → lowercase `soleur-ai` **before** transfer | Operator (A3) | Eliminates the OIDC-vs-OCI case split (`soleur-ai/soleur` across GitHub URLs, Cosign OIDC, npm Trusted Publisher, GHCR, Zot, and CLI commands). |
-| **Org membership & Team plan** | Convert 8 non-admin members to free Outside Collaborators on `soleur-benchmark`, set `default_repository_permission: none`, disable repo creation, scope org secrets to selected repos, enforce 2FA, then upgrade `soleur-ai` to GitHub Team ($4–$8/mo) | Operator (A1) + CLO/COO/CTO | Preserves 60-job Actions concurrency (#8450), prevents 9× Team seat-cost spike ($40/mo), and closes Art. 32 access/secret-exposure gaps before prod CI/CD moves. |
+| **Org membership & Team plan** | Convert 8 non-admin members to free Outside Collaborators on `soleur-benchmark`, retain `agafox` as `OrganizationAdmin` (confirmed 2026-12-03), set `default_repository_permission: none`, disable repo creation, scope org secrets to selected repos, enforce 2FA, then upgrade `soleur-ai` to GitHub Team (2 seats = $8/mo) | Operator (A1 + confirmation) + CLO/COO/CTO | Preserves 60-job Actions concurrency (#8450), prevents 9× Team seat-cost spike ($40/mo), explicitly authorizes `agafox` prod admin scope (CLO Art. 32 requirement), and closes access/secret-exposure gaps before prod CI/CD moves. |
 | **Wave 1 vs Wave 2 repo & App scope** | Wave 1 atomic: `soleur` + `soleur-marketplace`. Wave 2: blue/green `kb-template`, transfer `soleur-infra`/`soleur-board`/`soleur-ai` Apps, new `soleur-ai` Kanban Project v2. Stay in `jikig-ai`: `operator-digest` & `mu1-fixture`. | Operator (A2) + CTO/CPO/CLO | Keeps `infra/github` single-provider (no `marketplace_manifest` destroy hazard), protects `POST /generate` on `kb-template`, aligns customer-facing App publisher, and maintains Art. 32 separation for private `operator-digest`. |
 | **Host & runtime cutover pattern** | Dual-accept bridge (`jikig-ai/soleur` ∪ `soleur-ai/soleur`) shipped to live hosts & prod web-platform before transfer; retired after 14–30d soak | CTO (technical ruling) | `ci-deploy.sh` enforces exact Cosign `--certificate-github-workflow-repository` and `ALLOWED_IMAGES`; dual-accept guarantees zero downtime and rollback verifiability. |
 | **Zot registry namespace** | Migrate Zot namespace from `jikig-ai/*` to lowercase `soleur-ai/*` across all 5 OCI images with dual-accept overlap | CTO (technical ruling) | `ci-deploy.sh:2997` derives Zot path directly from `IMAGE#ghcr.io/`; avoiding split GHCR/Zot org names prevents permanent drift. |
@@ -76,9 +76,8 @@ A naive flag-day transfer breaks production deploys immediately (Cosign `IMAGE_V
 
 ## Open Questions
 
-1. **Org Admin confirmation (`agafox`):** Confirm in Sub-Issue 1 whether `agafox` should retain `OrganizationAdmin` (which carries `CI Required`/`CLA Required` ruleset bypass and environment/secret access) on `soleur-ai` once production `soleur` moves in.
-2. **GitHub Copilot & unused Apps (`entire`, `boxes-dev`):** Confirm in Sub-Issue 1 whether GitHub Copilot ($10/mo) is billed on `jikig-ai` org or personal account, and whether `entire` and `boxes-dev` Apps (zero repo references) can be dropped instead of reinstalled on `soleur-ai`.
-3. **Devin Cloud redirect behavior:** Live-test `git-manager.devin.ai` proxy against a transferred test repo in Sub-Issue 2 before Wave 1 freeze.
+1. **GitHub Copilot & unused Apps (`entire`, `boxes-dev`):** Confirm in #13469 whether GitHub Copilot ($10/mo) is billed on `jikig-ai` org or personal account, and whether `entire` and `boxes-dev` Apps (zero repo references) can be dropped instead of reinstalled on `soleur-ai`.
+2. **Devin Cloud redirect behavior:** Live-test `git-manager.devin.ai` proxy against a transferred test repo in #13470 before Wave 1 freeze.
 
 ## Domain Assessments
 
