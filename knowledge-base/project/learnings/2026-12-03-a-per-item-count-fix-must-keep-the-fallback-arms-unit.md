@@ -42,7 +42,7 @@ list is aggregated, grep every assignment to it and name what one item IS on eac
    **Prevention:** none needed (one-off).
 4. **Weekly usage limit stopped 2 of 9 fix-round seats.** Recovery: the lead applied the
    performance and test-design checks inline (T19c timing row, T19a-d RED then GREEN), recorded
-   `coverage=degraded`, and re-ran the two seats once spawning worked again; they found one P2 and two P3s, fixed in the next commit.
+   `coverage=degraded`, and re-ran the two seats once spawning worked again; they found one P2 and three P3s: three fixed in the next commit, one not adopted (see decision-challenges.md).
    **Prevention:** covered by the Review-Evidence `coverage` field; never claim `full` for a round
    with a missing seat.
 5. **Stop hook flagged an unkept promise.** Recovery: applied the PR body at once.

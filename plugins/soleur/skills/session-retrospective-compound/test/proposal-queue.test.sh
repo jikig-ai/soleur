@@ -868,12 +868,23 @@ fi
 
 # T19g: a long tool_result line of PreToolUse words with no deny stays fast (bounded tool_failure gap).
 T19G_TR="$TMP/t19g.jsonl"
-python3 -c 'import json; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19g","content":"PreToolUse " * 28000}]}}))' > "$T19G_TR"
+python3 -c 'import json; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19g","content":"PreToolUse " * 60000}]}}))' > "$T19G_TR"
 TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T19G_TR" 2>"$TMP/t19g.err")"; TR_RC=$?
 if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; then
-  pass "T19g 28k PreToolUse words on one tool_result line finish within 20s"
+  pass "T19g 60k PreToolUse words on one tool_result line finish within 20s"
 else
-  fail "T19g 28k PreToolUse words on one tool_result line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+  fail "T19g 60k PreToolUse words on one tool_result line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19h: the bounded deny arm still matches within the bound (two calls, one match each).
+triage_tr t19h <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19h1","content":"PreToolUse fixture hook said deny for this call"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19h2","content":"PreToolUse fixture hook said deny again"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; then
+  pass "T19h two tool_results with PreToolUse ... deny within the bound fire tool_failure"
+else
+  fail "T19h two tool_results with PreToolUse ... deny within the bound fire tool_failure" "rc=$TR_RC out=$TR_OUT"
 fi
 
 # T19b: an agent-message after a harness block (no origin) is stripped, not counted.
@@ -1003,5 +1014,5 @@ else
 fi
 
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 75 ]]
+[[ "$passes" -eq 76 ]]
 [[ "$fails" -eq 0 ]]

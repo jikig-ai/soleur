@@ -40,3 +40,5 @@ The performance and test-design seats, stopped by the usage limit in fix round 1
 - Fixed: `isSidechain` now also excludes queued_command attachments and enqueues (T19e/f).
 - Fixed: the `run_probe` self-test now proves the call-count assertion live (a wrong count must fail exactly once).
 - Not adopted: the probe's latest-run-per-path loop is O(paths x runs). It runs once per queue-wait expiry; a real head reads under 50 ms, and the adversarial worst case (about 1000 PR-added workflow files) is about 10 s, once, with no hang. Rewriting it with associative arrays would also change the `wf=` order the fences print.
+
+Fix round 2 (one seat on `1d96d13ea1..926eceddac`): no P1/P2. T19g raised to 60k words (the 28k margin over the old pattern was ~1.7x); T19h pins the deny arm positively. The deny arm matching only hook source and prose, never a real denial, is pre-existing and folded into #13494.
