@@ -8,6 +8,19 @@
 #   WARRANTS_DEEP_ANALYSIS: true|false
 #   SIGNALS_MATCHED: <comma-separated signal names or none>
 #   RATIONALE: <one-line calibrated summary>
+#   TRANSCRIPT_FORMAT: unrecognized   (only when --transcript is non-empty and no line is a
+#                                      Claude Code JSONL record; never a signal)
+# Callers: hooks/stop-hook.sh (Claude Code JSONL transcript) and
+# session-retrospective-compound/SKILL.md step 2 (any harness's transcript).
+# Transcript arm: on Claude Code JSONL, operator_correction is matched only in
+# operator-authored records (non-meta type=user text, attachment.type=queued_command
+# prompts, queue-operation enqueue content; task-notification and cross-session-message
+# content and tagged harness blocks excluded) and abandoned_approach only in the agent's
+# own Bash tool_use commands (git reset --hard) and assistant text (ABANDONED_APPROACH:).
+# Injected skill bodies (isMeta), tool results and attachments never count. Lines that do
+# not parse (the tail read cuts the first one) are skipped. A non-Claude transcript falls
+# back to the whole-text match and prints TRANSCRIPT_FORMAT: unrecognized. tool_failure
+# always matches the whole text.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -172,6 +185,7 @@ if session_state_path and os.path.isfile(session_state_path) and not os.path.isl
         pass
 
 # 3. Inspect transcript (bounded to tail max_tr_bytes to keep Stop-hook latency O(1))
+transcript_format = ""
 if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(transcript_path):
     try:
         fsize = os.path.getsize(transcript_path)
@@ -182,13 +196,107 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
     except OSError:
         tr_text = ""
 
-    if tr_text:
+    if tr_text.strip():
         corr_patterns = [
             r"(?i)\bOPERATOR_CORRECTION:",
             r"(?i)\"user_correction\"\s*:\s*true",
             r"(?i)\b(?:that's wrong|revert that|wrong file|stop and|do not do that|you missed)\b",
         ]
-        corr_hits = sum(len(re.findall(p, tr_text)) for p in corr_patterns)
+        # No trailing \b after the colon: it would need a word character next and never match.
+        abandoned_marker = r"(?i)\bABANDONED_APPROACH:"
+        reset_pattern = r"\bgit\b(?:\s+-C\s+\S+)*\s+reset\b[^\n;&|]*\s--hard\b"
+        claude_types = {
+            "user", "assistant", "system", "attachment", "queue-operation",
+            "summary", "file-history-snapshot", "progress",
+        }
+        excluded_prefixes = ("<task-notification", "<cross-session-message")
+        harness_block = re.compile(
+            r"(?is)<(system-reminder|bash-stdout|bash-stderr|local-command-stdout|"
+            r"task-notification|cross-session-message)\b[^>]*>.*?(?:</\1\s*>|\Z)"
+        )
+
+        def operator_text(raw):
+            if not isinstance(raw, str):
+                return None
+            if raw.lstrip().startswith(excluded_prefixes):
+                return None
+            return harness_block.sub(" ", raw)
+
+        operator_texts = []
+        assistant_texts = []
+        bash_commands = []
+        claude_records = 0
+        for line in tr_text.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                rec = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            rtype = rec.get("type")
+            if rtype not in claude_types:
+                continue
+            claude_records += 1
+            if rtype == "user":
+                if rec.get("isMeta") is True:
+                    continue
+                msg = rec.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, str):
+                    content = [{"type": "text", "text": content}]
+                if not isinstance(content, list):
+                    continue
+                for blk in content:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        t = operator_text(blk.get("text"))
+                        if t:
+                            operator_texts.append(t)
+            elif rtype == "attachment":
+                att = rec.get("attachment")
+                if (
+                    isinstance(att, dict)
+                    and att.get("type") == "queued_command"
+                    and rec.get("isMeta") is not True
+                    and att.get("isMeta") is not True
+                ):
+                    t = operator_text(att.get("prompt"))
+                    if t:
+                        operator_texts.append(t)
+            elif rtype == "queue-operation":
+                if rec.get("operation") == "enqueue":
+                    t = operator_text(rec.get("content"))
+                    if t:
+                        operator_texts.append(t)
+            elif rtype == "assistant":
+                msg = rec.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, str):
+                    content = [{"type": "text", "text": content}]
+                if not isinstance(content, list):
+                    continue
+                for blk in content:
+                    if not isinstance(blk, dict):
+                        continue
+                    if blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                        assistant_texts.append(blk["text"])
+                    elif blk.get("type") == "tool_use" and blk.get("name") == "Bash":
+                        inp = blk.get("input")
+                        cmd = inp.get("command") if isinstance(inp, dict) else None
+                        if isinstance(cmd, str):
+                            bash_commands.append(cmd)
+
+        if claude_records == 0:
+            # Non-Claude transcript (Codex/Grok/Devin, plain text): keep the whole-text
+            # match and name the gap on every run, not only in a warrants-true RATIONALE.
+            transcript_format = "unrecognized"
+            operator_texts = [tr_text]
+            assistant_texts = [tr_text]
+            bash_commands = [tr_text]
+
+        corr_hits = sum(len(re.findall(p, t)) for t in operator_texts for p in corr_patterns)
         if corr_hits >= 1:
             signals.append("operator_correction")
             details.append(f"operator_corrections={corr_hits}")
@@ -205,7 +313,8 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             signals.append("tool_failure")
             details.append(f"tool_failures={tf_hits}>={tf_thresh}")
 
-        tr_abandoned = len(re.findall(r"(?i)\b(?:ABANDONED_APPROACH:|git reset --hard)\b", tr_text))
+        tr_abandoned = sum(len(re.findall(abandoned_marker, t)) for t in assistant_texts)
+        tr_abandoned += sum(len(re.findall(reset_pattern, c)) for c in bash_commands)
         if tr_abandoned >= 1:
             abandoned_reasons.append(f"transcript_abandoned={tr_abandoned}")
 
@@ -223,4 +332,6 @@ else:
 print(f"WARRANTS_DEEP_ANALYSIS: {'true' if warrants else 'false'}")
 print(f"SIGNALS_MATCHED: {sig_str}")
 print(f"RATIONALE: {rationale}")
+if transcript_format:
+    print(f"TRANSCRIPT_FORMAT: {transcript_format}")
 PY
