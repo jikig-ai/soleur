@@ -21,6 +21,14 @@
 ### Components Invoked
 soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, gdpr-gate, review seats (see plan).
 
+## Work Phase (Phase 0 only)
+- Status: Phase 0 complete (2c81bed8f4, 80e32d35fa, pushed); Phases 1-6 blocked on #13376 merging and #13414 landing.
+- Suites: mutation 53/0, parity 9/0 (both rc 1 before the script existed); 13/13 SUT mutants killed;
+  bastion.test.sh 225/0 here and 272/0 at #13376 head 575cdacff0; web-hosts-generic 79/0.
+- Spike: nftables 1.0.9 header prints `priority filter`; sandboxed read and bootcmd unit deferred (need systemd PID 1).
+- Deviation (recorded in plan): unknown script mode exits 64; verdict file 0644.
+- Not run: review, compound, ship, merge (held by design).
+
 ## Operator Constraints
 - No SSH. No git stash. Ref #12867, never Closes. Do not touch #13417, PR A (#13376/#13157) or the grace PR. No bastion replace dispatch.
 - Every production dispatch needs the owner's typed go naming the exact command.
