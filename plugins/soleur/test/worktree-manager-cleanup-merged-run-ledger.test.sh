@@ -581,55 +581,95 @@ fi
 # Linux. The race fires on the FIRST rename only (the undo's own move must not be raced). `mv -n` then
 # nests the ledger at <dest>/<name>; the post-check must move it back to <src> before refusing, or the
 # next cleanup sees no runs and removes the worktree with the ledger stranded where nothing looks.
+# The stub models exactly three argv shapes: the `--version` probe, the raced rename
+# `-n -- <src> <SOLEUR_SESSION_STATE_ROOT/runs/...>`, and the move-back `-n -- <dest>/<basename of src>
+# <src>`. BSD_UNDO_FAILS=1 makes the move-back return 1. Any other mv exits 64 and is appended to
+# $REFUSALS, which every row asserts empty; each modelled call is appended to $CALLS.
 # shellcheck disable=SC2016  # bash source for the u_run child, expanded there
-BSD_RACE='_raced=0
+BSD_RACE='_raced=0; _race_src=""; _race_dest=""
 mv() {
-  [[ "${1:-}" == --version ]] && return 0
-  local a; for a in "$@"; do :; done
-  if [[ "$_raced" == 0 ]]; then _raced=1; mkdir -p -- "$a"; fi
-  command mv "$@"
+  [[ $# -eq 1 && "$1" == --version ]] && return 0
+  if [[ $# -eq 4 && "$1" == -n && "$2" == -- ]]; then
+    if [[ "$_raced" == 0 && "$4" == "$SOLEUR_SESSION_STATE_ROOT"/runs/* ]]; then
+      _raced=1; _race_src="$3"; _race_dest="$4"
+      printf "race %s\n" "${3##*/}" >> "$CALLS"
+      mkdir -p -- "$4"; command mv "$@"; return
+    fi
+    if [[ "$_raced" == 1 && "$3" == "$_race_dest/${_race_src##*/}" && "$4" == "$_race_src" ]]; then
+      _raced=2
+      if [[ "${BSD_UNDO_FAILS:-0}" == 1 ]]; then printf "undo-refused\n" >> "$CALLS"; return 1; fi
+      printf "undo\n" >> "$CALLS"; command mv "$@"; return
+    fi
+  fi
+  printf "mv %s\n" "$*" >> "$REFUSALS"; return 64
 }'
-W="$(u_wt race-bsd)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd.dg"
-u_run "$U/nogit" "$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd"
+# stub_logs <tag> creates empty <tag>.refusals and <tag>.calls files; stub_clean <tag> is 0 when no call was refused.
+stub_logs() { : > "$U/$1.refusals"; : > "$U/$1.calls"; }
+stub_clean() { [[ ! -s "$U/$1.refusals" ]]; }
+W="$(u_wt race-bsd)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd.dg"; stub_logs race-bsd
+u_run "$U/nogit" "$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd" \
+  REFUSALS="$U/race-bsd.refusals" CALLS="$U/race-bsd.calls"
 if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race-bsd.dg")" \
-      && ! -e "$U/race-bsd/runs/run-u/run-u" && ! -L "$U/race-bsd/runs/run-u/run-u" ]]; then
+      && ! -e "$U/race-bsd/runs/run-u/run-u" && ! -L "$U/race-bsd/runs/run-u/run-u" \
+      && "$(cat "$U/race-bsd.calls")" == $'race run-u\nundo' ]] && stub_clean race-bsd; then
   pass "U12b (BSD arm): a raced destination refuses and the nested ledger is moved back to its source"
 else
-  fail "U12b (BSD arm): rc=$U_RC src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) nested=$([[ -e "$U/race-bsd/runs/run-u/run-u" ]] && echo yes) out=$U_OUT"
+  fail "U12b (BSD arm): rc=$U_RC src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) nested=$([[ -e "$U/race-bsd/runs/run-u/run-u" ]] && echo yes) calls=$(tr '\n' ' ' < "$U/race-bsd.calls") refused=$(tr '\n' ' ' < "$U/race-bsd.refusals") out=$U_OUT"
 fi
 # Same race on the cross-filesystem path: the partial copy nests as <dest>/.<name>.partial-<pid>. It is
 # moved back and removed, so no partial is left inside <dest> or beside it, and the source is intact.
-W="$(u_wt race-bsd-xfs)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd-xfs.dg"
-u_run "$U/nogit" "$XFS"$'\n'"$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd-xfs"
+W="$(u_wt race-bsd-xfs)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd-xfs.dg"; stub_logs race-bsd-xfs
+u_run "$U/nogit" "$XFS"$'\n'"$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd-xfs" \
+  REFUSALS="$U/race-bsd-xfs.refusals" CALLS="$U/race-bsd-xfs.calls"
 if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race-bsd-xfs.dg")" ]] \
+   && [[ "$(cat "$U/race-bsd-xfs.calls")" == $'race .run-u.partial-'*$'\nundo' ]] && stub_clean race-bsd-xfs \
    && ! compgen -G "$U/race-bsd-xfs/runs/run-u/.*partial*" >/dev/null \
    && ! compgen -G "$U/race-bsd-xfs/runs/.*partial*" >/dev/null; then
   pass "U12c (BSD arm, cross-filesystem): a raced destination refuses and leaves no nested or sibling partial"
 else
-  fail "U12c (BSD arm, cross-filesystem): rc=$U_RC nested=$(compgen -G "$U/race-bsd-xfs/runs/run-u/.*partial*") sibling=$(compgen -G "$U/race-bsd-xfs/runs/.*partial*") out=$U_OUT"
+  fail "U12c (BSD arm, cross-filesystem): rc=$U_RC nested=$(compgen -G "$U/race-bsd-xfs/runs/run-u/.*partial*") sibling=$(compgen -G "$U/race-bsd-xfs/runs/.*partial*") calls=$(tr '\n' ' ' < "$U/race-bsd-xfs.calls") refused=$(tr '\n' ' ' < "$U/race-bsd-xfs.refusals") out=$U_OUT"
+fi
+# U12d: the same cross-filesystem race, and the move-back ALSO refuses. The partial copy is then still
+# nested at <dest>/.<name>.partial-<pid>; _run_ledger_move removes it there by its own unique name, so
+# no nested partial is left, nothing beside <dest> either, and the source is unchanged.
+W="$(u_wt race-bsd-xfs-undo)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd-xfs-undo.dg"; stub_logs race-bsd-xfs-undo
+u_run "$U/nogit" "$XFS"$'\n'"$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd-xfs-undo" \
+  REFUSALS="$U/race-bsd-xfs-undo.refusals" CALLS="$U/race-bsd-xfs-undo.calls" BSD_UNDO_FAILS=1
+if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race-bsd-xfs-undo.dg")" ]] \
+   && [[ "$(cat "$U/race-bsd-xfs-undo.calls")" == $'race .run-u.partial-'*$'\nundo-refused' ]] && stub_clean race-bsd-xfs-undo \
+   && [[ -d "$U/race-bsd-xfs-undo/runs/run-u" ]] \
+   && ! compgen -G "$U/race-bsd-xfs-undo/runs/run-u/.*partial*" >/dev/null \
+   && ! compgen -G "$U/race-bsd-xfs-undo/runs/.*partial*" >/dev/null; then
+  pass "U12d (BSD arm, cross-filesystem, move-back refused): the nested partial is removed, the source is unchanged"
+else
+  fail "U12d (BSD arm, cross-filesystem, move-back refused): rc=$U_RC nested=$(compgen -G "$U/race-bsd-xfs-undo/runs/run-u/.*partial*") sibling=$(compgen -G "$U/race-bsd-xfs-undo/runs/.*partial*") calls=$(tr '\n' ' ' < "$U/race-bsd-xfs-undo.calls") refused=$(tr '\n' ' ' < "$U/race-bsd-xfs-undo.refusals") out=$U_OUT"
 fi
 # Cross-filesystem source removal that dies part-way (one file removed, then a failure). The source is
 # renamed aside on its own filesystem first, so the failed delete leaves nothing under .soleur/runs/: a
 # second relocation finds no half ledger to move to the shared root as <name>-dup-1.
-W="$(u_wt xfs-rm-partial)"; digest "$W/.soleur/runs/run-u" > "$U/xrm.dg"
+# The rm stub models exactly one argv, the trash delete `rm -rf -- <WT>/.soleur/.run-u.trash-<pid>`:
+# it removes one file there and returns 1. Any other rm exits 64 and is appended to $REFUSALS.
+W="$(u_wt xfs-rm-partial)"; digest "$W/.soleur/runs/run-u" > "$U/xrm.dg"; stub_logs xrm
 # shellcheck disable=SC2016  # bash source for the u_run child, expanded there
 RM_PARTIAL='rm() {
-  local a; for a in "$@"; do :; done
-  case "${a##*/}" in
-    .*partial*) command rm "$@" ;;
-    *) command rm -f -- "$a/run_health.json"; return 1 ;;
-  esac
+  if [[ $# -eq 3 && "$1" == -rf && "$2" == -- && "$3" == "$WT"/.soleur/.run-u.trash-* ]]; then
+    printf "trash-delete-partial\n" >> "$CALLS"
+    command rm -f -- "$3/run_health.json"; return 1
+  fi
+  printf "rm %s\n" "$*" >> "$REFUSALS"; return 64
 }'
 # shellcheck disable=SC2016  # bash source for the u_run child, expanded there
 u_run "$U/nogit" "$XFS"$'\n'"$RM_PARTIAL"$'\n''_relocate_run_ledgers "$WT"; rc1=$?
 unset -f rm
 _relocate_run_ledgers "$WT"; rc2=$?
-printf "rc1=%s rc2=%s\n" "$rc1" "$rc2"' WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/xrm"
+printf "rc1=%s rc2=%s\n" "$rc1" "$rc2"' WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/xrm" \
+  REFUSALS="$U/xrm.refusals" CALLS="$U/xrm.calls"
 if [[ "$U_OUT" == *"rc1=0 rc2=0"* && "$(digest "$U/xrm/runs/run-u")" == "$(cat "$U/xrm.dg")" \
-      && ! -e "$W/.soleur/runs/run-u" && ! -e "$U/xrm/runs/run-u-dup-1" ]]; then
+      && ! -e "$W/.soleur/runs/run-u" && ! -e "$U/xrm/runs/run-u-dup-1" \
+      && "$(cat "$U/xrm.calls")" == "trash-delete-partial" ]] && stub_clean xrm; then
   pass "U13: a source delete that fails part-way leaves no half ledger for a later cleanup to relocate as -dup-1"
 else
-  fail "U13: partial source delete (out=$U_OUT src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) dup1=$([[ -e "$U/xrm/runs/run-u-dup-1" ]] && echo yes || echo no))"
+  fail "U13: partial source delete (out=$U_OUT src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) dup1=$([[ -e "$U/xrm/runs/run-u-dup-1" ]] && echo yes || echo no) calls=$(tr '\n' ' ' < "$U/xrm.calls") refused=$(tr '\n' ' ' < "$U/xrm.refusals"))"
 fi
 
 # ===========================================================================================

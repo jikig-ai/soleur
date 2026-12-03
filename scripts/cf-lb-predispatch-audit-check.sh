@@ -37,6 +37,8 @@
 # happens next, and every later refusal says so: the refusal line ENDS with `next: <action>`, and that
 # action says the path is spent and to dispatch a `-r<n>` copy (CTO Q5: single use fails closed, and a
 # `-r<n>` copy is the documented re-dispatch path; review ruling R2-6). refuse() adds it, not each arm.
+# One exception: run_name_unbound fires when this run's title does NOT carry the path, so the reuse read
+# does not count this run against it; that arm clears BOUND_PATH and names the run-name fix instead.
 # The input is validated FIRST so that the dispatch-context refusals carry it too.
 #
 # Env: PREDISPATCH_AUDIT (the input), GITHUB_REF, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (a
@@ -256,7 +258,10 @@ case "$verdict" in
   clear) ;;
   concurrent) refuse concurrent_serve "another cf-lb-overlay.yml run naming $audit is queued or in progress" "let that run finish or cancel it" ;;
   reused) refuse reused "$audit was named by an earlier completed serve (any conclusion)" ;;
-  self_title) refuse run_name_unbound "this run's title does not carry $audit, so the reuse read cannot be trusted" ;;
+  self_title)
+    BOUND_PATH=""
+    refuse run_name_unbound "this run's title does not carry $audit, so the reuse read cannot be trusted" \
+      "fix the run-name template in cf-lb-overlay.yml so the run title carries the predispatch_audit input, then dispatch a new run with the same path (this run's title does not carry it, so the reuse read does not count this run)" ;;
   *) refuse run_list_unreadable "the run list is ${verdict:-empty}" ;;
 esac
 

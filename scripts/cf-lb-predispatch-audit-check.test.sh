@@ -133,7 +133,9 @@ gate_run() {
 # EVERY such refusal line (the ::error:: line and the summary line) ENDS with one `next:` saying the path
 # is spent and to dispatch a -r<n> copy. Only missing_input and bad_path come before the binding; a
 # bad_path row whose input still contains a well-formed path sets WANT_SPENT=<that path>. Arms with a
-# first step of their own put it first in the same `next:`.
+# first step of their own put it first in the same `next:`. run_name_unbound is the one post-binding
+# exception (ruling R3-10): this run's title does not carry the path, so the reuse read does not count
+# this run against it, and that line names the run-name fix and no spent path.
 declare -A SPENT_SEEN=()
 WANT_SPENT=""
 refuse_row() {
@@ -143,6 +145,7 @@ refuse_row() {
   local spent_path="" a
   case "$reason" in
     missing_input | bad_path) spent_path="$WANT_SPENT" ;;
+    run_name_unbound) spent_path="" ;;
     *) spent_path="$P_OK"; for a in "$@"; do [[ "$a" == PREDISPATCH_AUDIT=* ]] && spent_path="${a#PREDISPATCH_AUDIT=}"; done ;;
   esac
   local step=""
@@ -150,6 +153,7 @@ refuse_row() {
     unclassified) step="the owner classifies each such account and the CLO agent makes a new read" ;;
     product_blocker_open) step="merge the #13389 fix and close it" ;;
     concurrent_serve) step="let that run finish or cancel it" ;;
+    run_name_unbound) step="fix the run-name template in cf-lb-overlay.yml so the run title carries the predispatch_audit input, then dispatch a new run with the same path (this run's title does not carry it, so the reuse read does not count this run)" ;;
   esac
   local suffix_ok=1 l
   for l in "$(grep -E "$re" <<<"$OUT" | head -1)" "$(grep -E "$re" "$TMP/sum" | head -1)"; do
@@ -436,17 +440,17 @@ rm -f "$STUB/runs.rc"
 python3 -c 'import json,sys; print(json.dumps([{"databaseId": 9001 if i == 0 else i, "displayTitle": "CF LB overlay ga-pool-update serve " + sys.argv[1], "status": "completed" if i else "in_progress", "conclusion": "failure"} for i in range(200)]))' "$P_OK" > "$STUB/runs.json"
 refuse_row "a run list at the 200 limit may be truncated" run_list_unreadable
 printf '[{"databaseId":%s,"displayTitle":"CF LB overlay ga-pool-update","status":"in_progress","conclusion":""}]' "$RUN_ID" > "$STUB/runs.json"
-refuse_row "the current run's title does not carry the path (run-name unbound)" run_name_unbound
+refuse_row "the current run's title does not carry the path (run-name unbound): names the run-name fix, no spent path" run_name_unbound
 
 # --- R2-6: every refusal reason after the binding was seen carrying the spent suffix ----------------------
 mapfile -t all_reasons < <(grep -oE '\brefuse [a-z0-9_]+ "' "$GATE" | awk '{print $2}' | LC_ALL=C sort -u)
 missing_spent=()
 for r in "${all_reasons[@]}"; do
-  [[ "$r" == missing_input ]] && continue
+  [[ "$r" == missing_input || "$r" == run_name_unbound ]] && continue
   [[ -n "${SPENT_SEEN[$r]:-}" ]] || missing_spent+=("$r")
 done
 if (( ${#all_reasons[@]} > 20 && ${#missing_spent[@]} == 0 )); then
-  ok "every post-binding refusal reason (${#all_reasons[@]} reasons, missing_input excepted) was asserted to end with the spent next:" 0 0
+  ok "every post-binding refusal reason (${#all_reasons[@]} reasons, missing_input and run_name_unbound excepted) was asserted to end with the spent next:" 0 0
 else
   ok "every post-binding refusal reason carries the spent next: (not asserted for: ${missing_spent[*]:-<none>}; ${#all_reasons[@]} reasons)" 1 0
 fi
