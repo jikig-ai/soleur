@@ -383,6 +383,10 @@ resolve_command_cwd() {
 #
 # Fail-toward-firing: on perl failure (absent/error) returns the raw command
 # verbatim (`|| printf`) so the caller OVER-detects, never silently bypasses.
+# DENY-DIRECTION ONLY: never derive an ALLOW / pass-through decision from this
+# output. It blanks quoted spans, `"$(...)"` and heredoc bodies that bash still
+# EXECUTES, so an allowlist over it passes `'--squash'` or `"$(real merge)"`.
+# Judge the raw command there, as merge_disarm_only does (#13484).
 # Reads $1 if given, else stdin.
 #
 # The heredoc substitution (step 1) is ONE shared perl fragment, consumed by
