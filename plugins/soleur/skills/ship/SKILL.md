@@ -1591,7 +1591,7 @@ Run `echo 'SOLEUR_RULE_APPLIED rule=hr-technical-fork-is-not-an-operator-questio
 
 ### Merge-Base-Relative Lints (mandatory)
 
-Run `python3 scripts/lint-rule-bodies.py --check --base "$(git merge-base origin/main HEAD)"` and `python3 scripts/lint-skill-body-budget.py --base <same merge base>`, the forms CI's `guards-ruleset` uses; `--base HEAD` compares the tree to itself. Why: [merge-base-relative-lints.md](./references/merge-base-relative-lints.md).
+Run `rule-body-lint` and `lint-skill-body-budget` against the merge base, the forms CI's `guards-ruleset` uses (`--base HEAD` compares the tree to itself). Commands and why: [merge-base-relative-lints.md](./references/merge-base-relative-lints.md).
 
 ### ADR-Ordinal Collision Gate (mandatory)
 
@@ -1599,7 +1599,7 @@ Run `python3 scripts/lint-rule-bodies.py --check --base "$(git merge-base origin
 
 ### Formatter and Linter Gate (mandatory)
 
-Run `if command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check; else echo "SKIP format-lint-gate: python3 unavailable"; fi`; a non-zero exit blocks the PR, and a SKIP line goes into the PR body. Copy each `GATE-COMMAND-CHANGED` line into a `## Gate command changes` PR-body section. Contract: [format-lint-gate.md](../work/references/format-lint-gate.md).
+Run `if command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check; else echo "SKIP format-lint-gate: python3 unavailable"; fi`; a non-zero exit blocks the PR, and a SKIP line goes into the PR body. Copy each `GATE-COMMAND-CHANGED` line into a `## Gate command changes` PR-body section. Contract: [format-lint-gate.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/format-lint-gate.md).
 
 ## Phase 6.4: Unpushed-Commits Gate
 

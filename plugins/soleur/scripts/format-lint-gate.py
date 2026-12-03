@@ -831,8 +831,9 @@ def safe_write(root: Path, name: str, text: str) -> str:
     target = root / name
     if target.exists() or target.is_symlink():
         return "kept existing {}".format(name)
-    fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    with os.fdopen(fd, "w") as handle:
+    # "x" is O_CREAT | O_EXCL: it refuses an existing path, a dangling symlink included, and the
+    # mode follows the user's umask like any file their own tools create.
+    with open(target, "x") as handle:
         handle.write(text)
     return "wrote {}".format(name)
 
