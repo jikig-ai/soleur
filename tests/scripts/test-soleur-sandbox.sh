@@ -503,6 +503,27 @@ for doc in plugins/soleur/skills/work/references/work-scratch-sandboxes.md plugi
 done
 bash "$CLI" rm "$RIS" >/dev/null 2>&1 || true
 
+echo "== git: git confined to an allocated sandbox (the review-seat guard's only git-write path, ADR-339) =="
+GS="$(new_sbx gitverb)"
+cases=$((cases + 1)); rc=0
+GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- init -q 2>&1 && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- add -A 2>&1 && bash "$CLI" git "$GS" -- rev-parse --show-toplevel 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && -d "$GS/.git" && "$(tail -n 1 <<<"$GOUT")" == "$GS" ]]; then pass "git: init and add run inside the sandbox, and its toplevel is the sandbox"; else fail "git happy path (rc=$rc out='$GOUT')"; fi
+GS2="$(new_sbx gitnodot)"
+cases=$((cases + 1)); rc=0
+GOUT="$(GIT_DIR="$REPO_ROOT/.git" GIT_WORK_TREE="$REPO_ROOT" bash "$CLI" git "$GS2" -- rev-parse --show-toplevel 2>&1)" || rc=$?
+if [[ "$rc" -ne 0 && "$GOUT" != *"$REPO_ROOT"* && ! -e "$GS2/.git" ]]; then pass "git: inherited GIT_DIR/GIT_WORK_TREE are dropped and discovery stops at the sandbox (no enclosing repository)"; else fail "git env scrub (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$GS2" -- -C "$REPO_ROOT" status 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$GOUT" == *"must be a git subcommand"* ]]; then pass "git: a global option before the subcommand (-C, -c, --git-dir) is refused"; else fail "git global option (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$DISK_BASE/soleur-sbx.nomarker.AAAAAAAA" -- init -q 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && ! -e "$DISK_BASE/soleur-sbx.nomarker.AAAAAAAA/.git" ]]; then pass "git: a directory that is not an allocated sandbox is refused and nothing is written"; else fail "git non-sandbox (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$REPO_ROOT" -- status 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 ]]; then pass "git: the live checkout is refused (the guard trusts the value, not the spelling)"; else fail "git live checkout (rc=$rc out='$GOUT')"; fi
+bash "$CLI" rm "$GS" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GS2" >/dev/null 2>&1 || true
+
 echo "== skip policy: no disk-backed base FAILS on CI and is UNRESOLVED (rc 3, never silent/green) elsewhere =="
 cases=$((cases + 1)); rc=0
 env CI=1 SBX_TEST_CANDIDATES="$TESTROOT/no-such-dir" bash "${BASH_SOURCE[0]}" >/dev/null 2>"$TESTROOT/skip-ci.err" || rc=$?
@@ -515,7 +536,7 @@ echo
 # Case floor: the EXACT expected count, compared and exited on directly — deliberately NOT through
 # pass()/fail(), so a deleted/short-circuited arm cannot hide behind a green helper tally. Bump in
 # lockstep when an arm is added or removed.
-EXPECTED_CASES=82
+EXPECTED_CASES=87
 printf 'cases=%s expected=%s\n' "$cases" "$EXPECTED_CASES"
 if [[ "$cases" -ne "$EXPECTED_CASES" ]]; then
   printf 'FAIL: ran %s cases, expected exactly %s (an arm was dropped or added without updating EXPECTED_CASES)\n' "$cases" "$EXPECTED_CASES" >&2

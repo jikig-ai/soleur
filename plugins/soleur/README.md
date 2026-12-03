@@ -625,17 +625,21 @@ same way (ADR-277).
 `plugins/soleur/hooks/review-seat-guard.sh` is a `PreToolUse` hook on the Bash tool that acts only inside a review
 agent (`soleur:engineering:review:*`, plus `git-history-analyzer`, which every review panel spawns). Those agents
 report; they never write. Every one of their Bash calls must begin with a fixed prefix that points `HOME`, the XDG
-directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers, so none of
-your logins under `HOME` (GitHub, Doppler, git credentials, `~/.netrc`, Docker, npm) or in the keyring is readable by
-that call. The guard denies a call without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one
-that reaches the network through a named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a
-script named by a variable or read from a file, writes your repository outside the agent's scratch sandbox, or is
-only a `cd`. Each deny names the retry. Your own commands and every other agent are not affected.
+directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers. Tools that
+find your logins through `HOME` (GitHub, Doppler, git credentials, `~/.netrc`, Docker, npm) then find none, and on
+Linux the keyring is closed too (measured; macOS and Windows keychains are not measured). The guard denies a call
+without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one that reaches the network through a
+named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a script named by a variable or read from
+a file, writes your repository with git (the agent's scratch sandbox has its own checked path), or is only a `cd`.
+Each deny names the retry. Your own commands and every other agent are not affected.
 
 It is a seatbelt, not a sandbox (ADR-339 lists what it does not cover): credentials held in environment variables or
-files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable, and tools it does not name
-(`npx`, `node -e`, `rsync`) can still reach the network. It is off in Soleur-hosted sessions, where its prefix
-would overwrite the hosted git hardening.
+files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable, ssh keys stay usable by a script
+that calls `ssh`, `scp` or `rsync` (OpenSSH does not find them through `HOME`), and tools it does not name (`npx`,
+`node -e`) can still reach the network. Toolchains that keep their cache under `HOME` (uv, mise shims, rustup, Go,
+Playwright browsers) fail inside a review agent with an error naming `/dev/null/soleur-seat`; the agent reports
+"could not run". Set an absolute cache path for those tools, or turn the guard off. It is off in Soleur-hosted
+sessions, where its prefix would overwrite the hosted git hardening.
 
 It needs `bash`, `jq` and `perl`; without `jq` or `perl` it denies every review-agent call and says so.
 `SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` turns it off, set the same way as the destructive guard's switch (read when the

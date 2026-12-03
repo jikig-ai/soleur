@@ -68,9 +68,7 @@ EOF
       # the preview, so it cannot stand in for it.
       grep -qF -- '--- Issue body preview ---' "$d/out" \
         || { bad "$label: printed no issue-body preview"; return; } ;;
-    0:--apply)
-      grep -qF 'Rule Audit' "$d/out" || grep -qF 'Issue body' "$d/out" \
-        || { bad "$label: printed no audit report"; return; } ;;
+    0:--apply) : ;;   # the apply branch's evidence is the gh write in the stub log, checked by its row
   esac
   ok "$label"
 }

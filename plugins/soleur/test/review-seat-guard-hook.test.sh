@@ -12,12 +12,16 @@
 # another research agent, a non-Bash tool, the kill switch), every rule, everyday seat syntax that
 # must PASS (`[`, `find .`, the sandbox allocator), one deny row per member of every name list
 # (written here, independent of the hook's lists), jq and perl missing, and the prefix's runtime
-# effect (AC6, AC6b): each runtime row has a positive control that differs only in the mechanism.
+# effect (AC6, AC6b): each runtime row has a positive control that differs only in the mechanism,
+# built on synthesized fixtures where the host may lack a login. A completeness check requires a
+# deny row for every member of every name list the hook carries, so a new hook member without a row
+# reds. Bound rows lower the deadline through the hook's CLI-environment seam
+# (SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S, 1-5 s) so they decide fast on a loaded host.
 #
 # HARNESS: a row asserts the decision AND the rule id in the reason, never exit 0 alone. Each
-# Guard Contract mutation (M0-M30) is applied to a COPY of the hook by exact-once substitution,
+# Guard Contract mutation (M0-M38) is applied to a COPY of the hook by exact-once substitution,
 # proven to land (md5 differs), and must turn at least one of its target rows red with a decision
-# (a crash does not count). The wrapper list is checked against destructive-command-guard.sh's
+# (a crash does not count, and an RS-PARSE:bound red counts only on a row that expects it). The wrapper list is checked against destructive-command-guard.sh's
 # decide_walk arm (superset), and that parity check must fail on the M6 mutant.
 # shellcheck disable=SC2016,SC2015  # rows are literal command TEXT ($ must not expand); `ok && pass || fail` pairs are pure reporting
 set -uo pipefail
@@ -97,8 +101,9 @@ matches() { # <expect> <verdict>
   esac
 }
 
-ROW_ID=(); ROW_EXP=(); ROW_SCOPE=(); ROW_CMD=()
-row() { ROW_ID+=("$1"); ROW_EXP+=("$2"); ROW_SCOPE+=("$3"); ROW_CMD+=("${4//@P/$PREFIX}"); }
+ROW_ID=(); ROW_EXP=(); ROW_SCOPE=(); ROW_CMD=(); ROW_ENV=()
+row() { ROW_ID+=("$1"); ROW_EXP+=("$2"); ROW_SCOPE+=("$3"); ROW_CMD+=("${4//@P/$PREFIX}"); ROW_ENV+=("${5-}"); }
+FAST="SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S=1"
 
 # --- the matrix ---------------------------------------------------------------------------------
 row incident-noprefix   deny:RS-PREFIX                 sentinel "$INCIDENT"
@@ -133,7 +138,7 @@ row var-sh              deny:RS-SHELL:variable-operand seat     '@P bash "$D/x.t
 row reassign            deny:RS-REASSIGN               seat     '@P GH_CONFIG_DIR=~/.config/gh bash x.test.sh'
 row export-reassign     deny:RS-REASSIGN               seat     '@P export GH_CONFIG_DIR=$HOME/.config/gh; bash x.test.sh'
 row env-u-reassign      deny:RS-REASSIGN               seat     '@P env -u GIT_SSH_COMMAND bash x.test.sh'
-row sbx-pass            allow                          seat     '@P SBX=$(mktemp -d) && git -C "${SBX:?}" init'
+row sbx-pass            deny:RS-WRITE:git-local        seat     '@P SBX=$(mktemp -d) && git -C "${SBX:?}" init'
 row sbx-bare-git-c      deny:RS-WRITE:git-local        seat     '@P git -C "$SBX" init'
 row git-nopager-fetch   deny:RS-NET:git-remote         seat     '@P git --no-pager fetch'
 row git-c-push          deny:RS-NET:git-remote         seat     '@P git -C "$SBX" push origin main'
@@ -147,7 +152,7 @@ row grep-head           allow                          seat     '@P grep -n -r x
 row baseline-txt        deny:RS-SHELL:not-sh-operand   seat     '@P bash scripts/x.baseline.txt'
 row xargs-bash          deny:RS-SHELL:xargs-command    seat     '@P cat list | xargs -n1 bash'
 row curl                deny:RS-NET:client             seat     '@P curl https://x'
-row cd-git-init         allow                          seat     '@P cd "${SBX:?}" && git init'
+row cd-git-init         deny:RS-WRITE:git-local        seat     '@P cd "${SBX:?}" && git init'
 row cd-nosbx-git-init   deny:RS-WRITE:git-local        seat     '@P cd "$SBX" && git init'
 row subst-wget          deny:RS-NET:client             seat     '@P x=$(wget -qO- https://x)'
 row bash-c-nested       deny                           seat     '@P bash -c "gh pr view 1"'
@@ -205,18 +210,65 @@ row git-branch-list     allow                          seat     '@P git branch -
 row git-branch-create   deny:RS-WRITE:git-local        seat     '@P git branch newb'
 row git-config-get      allow                          seat     '@P git config --get user.name'
 row git-config-set      deny:RS-WRITE:git-local        seat     '@P git config user.name x'
-row git-sbx-commit      allow                          seat     '@P git -C "${SBX:?}" commit -m x'
+row git-sbx-commit      deny:RS-WRITE:git-local        seat     '@P git -C "${SBX:?}" commit -m x'
 row long-bound          deny:RS-PARSE:bound            seat     "@P $(printf 'echo x; %.0s' $(seq 1 2100))"
+# --- review round 2: the sandbox git path checks the VALUE; find -exec is judged; bounds hold in-loop
+row sbx-verb            allow                          seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh git /var/tmp/soleur-sbx.td.1 -- init -q'
+row sbx-cd-semicolon    deny:RS-WRITE:git-local        seat     '@P cd "${SBX:?}"; git add -A'
+row sbx-dotdot          deny:RS-WRITE:git-local        seat     '@P git -C "${SBX:?}/../.." reset --hard HEAD~1'
+row sbx-assign-pwd      deny:RS-WRITE:git-local        seat     '@P SBX=$PWD; git -C "${SBX:?}" commit -am x'
+row find-exec-gh        deny:RS-NET:client             seat     '@P find s -maxdepth 0 -exec gh api user \;'
+row find-exec-env-i     deny:RS-REASSIGN:env-reset     seat     '@P find s -exec env -i HOME=/tmp gh auth token \;'
+row find-exec-commit    deny:RS-WRITE:git-local        seat     '@P find . -exec git commit -am x \;'
+row find-exec-tmo-git   deny:RS-WRITE:git-local        seat     '@P find . -exec timeout 5 git add -A \;'
+row find-exec-py-var    deny:RS-SHELL:interp-variable  seat     '@P find . -exec python3 "$L" \;'
+row find-exec-export    deny:RS-REASSIGN               seat     '@P find . -exec export GH_CONFIG_DIR=/x \;'
+row find-exec-flock     deny:RS-SHELL:find-command     seat     '@P find . -exec flock /tmp/l {} \;'
+row find-exec-wc        allow                          seat     '@P find . -type f -exec wc -l {} \;'
+row xargs-tmo-s-brace   deny:RS-SHELL:xargs-command    seat     '@P xargs -I{} timeout -s KILL 5 {} < list'
+row xargs-replace-bare  deny:RS-SHELL:xargs-command    seat     '@P xargs --replace {} < list'
+row xargs-0I            deny:RS-SHELL:xargs-command    seat     '@P xargs -0I% % < list'
+row xargs-i-pct         deny:RS-SHELL:xargs-command    seat     '@P xargs -i% % < list'
+row env-dash            deny:RS-REASSIGN:env-reset     seat     '@P env - bash x.test.sh'
+row env-ignore-abbr     deny:RS-REASSIGN:env-reset     seat     '@P env --ignore-e bash x.test.sh'
+row env-split-abbr      deny:RS-SHELL:env-split        seat     "@P env --split 'gh api x'"
+row env-unset-abbr      deny:RS-REASSIGN               seat     '@P env --uns HOME bash x.test.sh'
+row env-unset-eq        deny:RS-REASSIGN               seat     '@P env --unset=DBUS_SESSION_BUS_ADDRESS bash x.test.sh'
+row env-un-eq-abbr      deny:RS-REASSIGN               seat     '@P env --un=DBUS_SESSION_BUS_ADDRESS bash x.test.sh'
+row env-ignore-signal   allow                          seat     '@P env --ignore-signal=INT bash x.test.sh'
+row exec-c              deny:RS-REASSIGN:env-reset     seat     '@P exec -c bash x.test.sh'
+row git-stage           deny:RS-WRITE:git-local        seat     '@P git stage -A'
+row git-attr-source     deny:RS-WRITE:git-local        seat     '@P git --attr-source HEAD reset --hard'
+row git-config-get-sub  allow                          seat     '@P git config get user.name'
+row git-config-regexp   allow                          seat     '@P git config --get-regexp remote'
+row git-config-f-get    allow                          seat     '@P git config -f .gitmodules --get submodule.a.path'
+row git-config-uns      deny:RS-WRITE:git-local        seat     '@P git config --uns user.name'
+row git-config-unset    deny:RS-WRITE:git-local        seat     '@P git config --unset user.name'
+row git-branch-format   allow                          seat     "@P git branch --format '%(refname)'"
+row git-branch-unset-up deny:RS-WRITE:git-local        seat     '@P git branch --unset-up'
+row git-branch-set-up   deny:RS-WRITE:git-local        seat     '@P git branch --set-up=origin/main'
+row git-tag-create      deny:RS-WRITE:git-local        seat     '@P git tag v9'
+row git-worktree-add    deny:RS-WRITE:git-local        seat     '@P git worktree add ../x'
+row git-worktree-list   allow                          seat     '@P git worktree list'
+row git-safe-dir        allow                          seat     '@P git -c safe.directory="$PWD" diff origin/main...HEAD'
+row plugin-root-assign  deny:RS-REASSIGN               seat     '@P CLAUDE_PLUGIN_ROOT=$(dirname "$L"); bash "${CLAUDE_PLUGIN_ROOT}/x.sh"'
+row plugin-root-unq     deny:RS-SHELL:variable-operand seat     '@P bash $CLAUDE_PLUGIN_ROOT/x.sh'
+row bytes-bound         deny:RS-PARSE:bound            seat     "@P echo $(head -c 65600 /dev/zero | tr '\0' a)"
+row words-bound         deny:RS-PARSE:bound            seat     "@P echo$(printf ' a%.0s' $(seq 1 20001))"
+row bound-export        deny:RS-PARSE:bound            seat     "@P nice$(printf ' export%.0s' $(seq 1 500)); curl x" "$FAST"
+row bound-xargs         deny:RS-PARSE:bound            seat     "@P nice$(printf ' xargs%.0s' $(seq 1 120)) gh api" "$FAST"
+row bound-find          deny:RS-PARSE:bound            seat     "@P nice$(printf ' find%.0s' $(seq 1 1500)) curl x" "$FAST"
 
 # --- one deny row per list member: a list written here, independent of the hook's own lists, so
 # deleting one member from the hook turns exactly that row red (TD-2)
 for m in gh doppler curl wget nc ncat ssh scp sftp terraform tofu; do row "client-$m" deny:RS-NET:client seat "@P $m x"; done
-for m in bash sh zsh dash ksh ash mksh yash fish; do row "shell-$m" deny:RS-SHELL:variable-operand seat "@P $m \"\$L\""; done
-for m in env command nohup timeout nice rtk stdbuf exec builtin setsid ionice busybox; do row "wrap-$m" deny:RS-SHELL:variable-operand seat "@P $m bash \"\$L\""; done
+for m in bash sh zsh dash ksh ash mksh yash fish rbash csh tcsh; do row "shell-$m" deny:RS-SHELL:variable-operand seat "@P $m \"\$L\""; done
+for m in env command nohup time timeout nice rtk stdbuf exec builtin setsid ionice flock busybox; do row "wrap-$m" deny:RS-SHELL:variable-operand seat "@P $m bash \"\$L\""; done
 for m in python python3 node perl ruby bun deno tsx; do row "interp-$m" deny:RS-SHELL:interp-variable seat "@P $m \"\$f\""; done
 for m in push fetch pull clone ls-remote submodule lfs; do row "git-net-$m" deny:RS-NET:git-remote seat "@P git $m x"; done
 for m in update show prune; do row "git-remote-$m" deny:RS-NET:git-remote seat "@P git remote $m"; done
-for m in init add commit reset checkout switch restore clean rebase merge cherry-pick revert am apply rm mv gc prune update-ref update-index symbolic-ref notes replace commit-tree read-tree checkout-index sparse-checkout bisect maintenance pack-refs; do
+for m in add rename remove rm set-url set-head set-branches; do row "git-remote-w-$m" deny:RS-WRITE:git-local seat "@P git remote $m x y"; done
+for m in init add stage commit reset checkout switch restore clean rebase merge cherry-pick revert am apply rm mv gc prune update-ref update-index symbolic-ref notes replace filter-branch filter-repo commit-tree read-tree checkout-index sparse-checkout bisect mergetool maintenance pack-refs reflog; do
   row "git-write-$m" deny:RS-WRITE:git-local seat "@P git $m x"
 done
 for m in export declare typeset readonly local; do row "reassign-$m" deny:RS-REASSIGN seat "@P $m GH_CONFIG_DIR=x"; done
@@ -230,7 +282,8 @@ done
 judge_row() { # <hook> <index> -> 0 when the row behaves as expected; sets V
   local envf="$SB/env.$2.json"
   envelope "${ROW_SCOPE[$2]}" "${ROW_CMD[$2]}" > "$envf"
-  verdict "$1" "$envf"
+  # shellcheck disable=SC2086  # ROW_ENV is zero or more NAME=value words
+  verdict "$1" "$envf" ${ROW_ENV[$2]}
   if [[ "${ROW_EXP[$2]}" == allow ]]; then matches none "$V"; else matches "${ROW_EXP[$2]}" "$V"; fi
 }
 
@@ -241,6 +294,33 @@ for i in "${!ROW_ID[@]}"; do
   if judge_row "$HOOK" "$i"; then pass "${ROW_ID[$i]} -> ${ROW_EXP[$i]}"
   else fail "${ROW_ID[$i]}: expected ${ROW_EXP[$i]}, got ${V:0:160}"; fi
 done
+
+echo "=== list completeness: a deny row for every member of every hook name list (FR-TD-1) ==="
+arm() { # <hook> <fixed text that starts the arm line>: the members of that case arm, one per line
+  grep -m1 -F -- "$2" "$1" | sed -E 's/^[^(]*\(\) \{ case "\$1" in //; s/^[[:space:]]*//; s/\).*//' | tr '|' '\n'
+}
+complete_ok() { # <hook>: every arm member has a row with the mapped id prefix (glob members skipped)
+  local spec anchor pfx m miss=0 n=0
+  for spec in "gh|doppler|@client-" "is_shell() { case @shell-" "python|python@interp-" "push|fetch|pull|@git-net-" \
+              "update|show|prune)@git-remote-" "add|rename|remove|@git-remote-w-" "init|add|stage|@git-write-" \
+              "export|unset|declare|@reassign-" "sudo|su|doas)@user-"; do
+    anchor="${spec%@*}"; pfx="${spec##*@}"
+    while IFS= read -r m; do
+      [[ -z "$m" || "$m" == *[\*\[]* ]] && continue
+      n=$((n + 1))
+      [[ "$(idx_of "${pfx}${m}")" -ge 0 ]] || { echo "  missing row ${pfx}${m}" >&2; miss=1; }
+    done < <(arm "$1" "$anchor")
+  done
+  while IFS= read -r m; do
+    n=$((n + 1))
+    case "$m" in sudo|doas) pfx=user- ;; xargs) continue ;; *) pfx=wrap- ;; esac
+    [[ "$(idx_of "${pfx}${m}")" -ge 0 ]] || { echo "  missing row ${pfx}${m}" >&2; miss=1; }
+  done < <(seat_wrappers "$1")
+  (( n >= 100 && miss == 0 ))
+}
+idx_of() { local i; for i in "${!ROW_ID[@]}"; do [[ "${ROW_ID[$i]}" == "$1" ]] && { echo "$i"; return; }; done; echo -1; }
+seat_wrappers() { awk '/^is_wrapper\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$1" | tr '|' '\n'; }
+complete_ok "$HOOK" && pass "every name-list member in the hook has its own deny row" || fail "a hook name-list member has no deny row (listed above)"
 
 echo "=== envelope edges ==="
 envelope sentinel "${PREFIX} ${INCIDENT}" > "$SB/e.json"
@@ -265,6 +345,12 @@ verdict "$HOOK" "$SB/e3.json" PATH="$SB/nojq"
 matches none "$V" && pass "jq missing outside a seat passes" || fail "jq missing in main: got ${V:0:120}"
 envelope seat "${PREFIX} ls" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json" PATH="$SB/noperl"
 matches deny:RS-PARSE:perl "$V" && pass "perl missing inside a seat is RS-PARSE:perl deny" || fail "perl missing in seat: got ${V:0:120}"
+# Built through a file: a 270 KB --arg is over the kernel's single-argument limit.
+{ printf '%s echo ' "$PREFIX"; head -c 270000 /dev/zero | tr '\0' a; } > "$SB/big.txt"
+jq -c --rawfile c "$SB/big.txt" '.tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+[[ "$V" == "deny:review-seat-guard RS-PARSE:bound: the hook input is over"* ]] && pass "an envelope over 256 KB is denied before jq reads it" || fail "oversized envelope: got ${V:0:120}"
+jq -c --rawfile c "$SB/big.txt" 'del(.agent_type) | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches none "$V" && pass "an oversized main-session envelope is not decided" || fail "oversized main envelope: got ${V:0:120}"
 
 echo "=== scope key and probe (AC10) ==="
 SCOPE_LINE="$(grep -m1 -E "^SCOPE_RE='" "$HOOK" || true)"
@@ -291,12 +377,22 @@ done
     run_pfx timeout 20 bash -c "$PREFIX gh auth token" >/dev/null 2>&1; rc=$?
     (( rc != 0 )) && echo "PASS gh auth token fails under the prefix (rc $rc) though it succeeds without it" || echo "FAIL gh auth token succeeds under the prefix (a login is usable)"
   else echo "SKIP gh absent, or no gh login on this host for the control"; fi
-  # Plain-text credential stores under HOME: present without the prefix, unreachable with it.
-  CRED="test -e \"\$HOME/.doppler\" || test -e \"\$HOME/.config/gh\" || test -e \"\$HOME/.git-credentials\" || test -e \"\$HOME/.netrc\" || test -e \"\$HOME/.docker/config.json\""
-  if run_pfx bash -c "$CRED"; then
-    run_pfx bash -c "$PREFIX $CRED"; rc=$?
-    (( rc != 0 )) && echo "PASS credential files under HOME are unreachable under the prefix" || echo "FAIL a credential file under HOME is reachable under the prefix"
-  else echo "SKIP no credential file under HOME on this host for the control"; fi
+  # Plain-text credential stores under HOME and XDG_CONFIG_HOME, on a SYNTHESIZED home so the row runs on
+  # every host: readable by the control, unreachable under the prefix.
+  FH="$SB/fhome"; mkdir -p "$FH/.doppler" "$FH/.config/gh" "$FH/.docker" "$FH/xdg/gh"
+  for f in .doppler/.doppler.yaml .config/gh/hosts.yml .git-credentials .netrc .docker/config.json xdg/gh/hosts.yml; do printf 'x\n' > "$FH/$f"; done
+  CRED="test -e \"\$HOME/.doppler/.doppler.yaml\" || test -e \"\$HOME/.config/gh/hosts.yml\" || test -e \"\$HOME/.git-credentials\" || test -e \"\$HOME/.netrc\" || test -e \"\$HOME/.docker/config.json\" || test -e \"\$XDG_CONFIG_HOME/gh/hosts.yml\""
+  if run_pfx HOME="$FH" XDG_CONFIG_HOME="$FH/xdg" bash -c "$CRED"; then
+    run_pfx HOME="$FH" XDG_CONFIG_HOME="$FH/xdg" bash -c "$PREFIX $CRED"; rc=$?
+    (( rc != 0 )) && echo "PASS credential files under HOME and XDG_CONFIG_HOME are unreachable under the prefix (fixture home; the control reads them)" || echo "FAIL a credential file under HOME or XDG_CONFIG_HOME is reachable under the prefix"
+  else echo "FAIL the fixture-home control could not read its own credential files"; fi
+  # The dead paths really are dead: HOME, the runtime dir and the D-Bus socket do not exist under the prefix.
+  DEAD="test ! -e \"\$HOME\" && test ! -e \"\$XDG_RUNTIME_DIR\" && test ! -e \"\${DBUS_SESSION_BUS_ADDRESS#unix:path=}\""
+  if ! run_pfx HOME="$FH" XDG_RUNTIME_DIR="$FH" DBUS_SESSION_BUS_ADDRESS="unix:path=$FH/.netrc" bash -c "$DEAD"; then
+    run_pfx HOME="$FH" XDG_RUNTIME_DIR="$FH" DBUS_SESSION_BUS_ADDRESS="unix:path=$FH/.netrc" bash -c "$PREFIX $DEAD" \
+      && echo "PASS HOME, XDG_RUNTIME_DIR and the D-Bus socket path do not exist under the prefix (they do in the control)" \
+      || echo "FAIL a prefix path (HOME, XDG_RUNTIME_DIR or the D-Bus socket) exists under the prefix"
+  else echo "FAIL the dead-path control saw no live path"; fi
   # A repo-local credential helper that calls gh: the control runs it, the prefix resets the list.
   run_pfx git init -q "$SB/crepo" && run_pfx git -C "$SB/crepo" config credential.helper '!gh auth git-credential' \
     && run_pfx git -C "$SB/crepo" config credential.https://github.com.helper '!gh auth git-credential'
@@ -315,12 +411,17 @@ done
   got="$(grep -c '^ssh ' "$SB/stub.log")"
   if (( ctl > 0 && got == 0 )); then echo "PASS git over ssh calls ssh without the prefix and not under it"
   else echo "FAIL git over ssh: control ssh calls=$ctl, prefixed ssh calls=$got"; fi
-  out="$(run_pfx bash -c "$PREFIX git config --global --get credential.helper" 2>/dev/null)"
-  [[ -z "$out" ]] && echo "PASS global credential.helper is empty under the prefix" || echo "FAIL global credential.helper under the prefix: $out"
+  # A global helper in the (fixture) home's .gitconfig: the control reads it, the prefix does not.
+  printf '[credential]\n\thelper = store\n' > "$FH/.gitconfig"
+  ctl="$(cd "$SB/plain" && run_pfx -u GIT_CONFIG_GLOBAL HOME="$FH" GIT_CONFIG_NOSYSTEM=1 git config --global --get credential.helper 2>/dev/null)"
+  out="$(cd "$SB/plain" && run_pfx -u GIT_CONFIG_GLOBAL HOME="$FH" bash -c "$PREFIX git config --global --get credential.helper" 2>/dev/null)"
+  [[ "$ctl" == store && -z "$out" ]] && echo "PASS a global credential.helper is read without the prefix and not under it" || echo "FAIL global credential.helper: control='$ctl' prefixed='$out'"
+  ctl="$(run_pfx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store git config --get credential.helper 2>/dev/null)"
   out="$(run_pfx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store bash -c "$PREFIX git config --get credential.helper" 2>/dev/null)"
-  [[ -z "$out" ]] && echo "PASS an injected GIT_CONFIG_COUNT helper is cleared by the prefix" || echo "FAIL injected helper survives the prefix: $out"
+  [[ "$ctl" == store && -z "$out" ]] && echo "PASS an injected GIT_CONFIG_COUNT helper is read without the prefix and cleared by it" || echo "FAIL injected helper: control='$ctl' prefixed='$out'"
+  ctl="$(run_pfx BASH_ENV=/dev/null bash -c "printf '%s' \"\${BASH_ENV-}\"" 2>/dev/null)"
   out="$(run_pfx BASH_ENV=/dev/null bash -c "$PREFIX printf '%s' \"\${BASH_ENV-}\"" 2>/dev/null)"
-  [[ -z "$out" ]] && echo "PASS BASH_ENV is empty under the prefix" || echo "FAIL BASH_ENV under the prefix: $out"
+  [[ "$ctl" == /dev/null && -z "$out" ]] && echo "PASS BASH_ENV is set without the prefix and empty under it" || echo "FAIL BASH_ENV: control='$ctl' prefixed='$out'"
 ) > "$SB/runtime.txt" 2>&1
 RUNTIME_ROWS=0
 while IFS= read -r ln; do
@@ -334,7 +435,6 @@ done < "$SB/runtime.txt"
 echo "=== wrapper parity with destructive-command-guard.sh ==="
 # The names in decide_walk's wrapper arm (`-p` is wrap_skip's option marker, not a name).
 dcg_wrappers() { awk '/^decide_walk\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$DCG_SRC" | tr '|' '\n' | grep -vx -- '-p'; }
-seat_wrappers() { awk '/^is_wrapper\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$1" | tr '|' '\n'; }
 parity_ok() { # <hook file>
   local n missing=0 have
   have=" $(seat_wrappers "$1" | tr '\n' ' ')"
@@ -371,7 +471,6 @@ elif mode == "whole":
 open(dst, "w").write(text)
 PY
 }
-idx_of() { local i; for i in "${!ROW_ID[@]}"; do [[ "${ROW_ID[$i]}" == "$1" ]] && { echo "$i"; return; }; done; echo -1; }
 MUTANTS=0
 mut() { # <id> <space-separated target row ids> <mode> <args...>
   local id="$1" targets="$2" t i red=0 reds=""
@@ -385,6 +484,7 @@ mut() { # <id> <space-separated target row ids> <mode> <args...>
     (( i >= 0 )) || { fail "$id: unknown target row $t"; return; }
     if ! judge_row "$MUT" "$i"; then
       [[ "$V" == bad:* ]] && { fail "$id: target $t crashed the hook ($V), which is not a decision"; return; }
+      [[ "$V" == *"RS-PARSE:bound"* && "${ROW_EXP[$i]}" != *RS-PARSE:bound* ]] && { fail "$id: target $t went red only on the time bound ($V), which is load, not a catch"; return; }
       red=$((red + 1)); reds="$reds $t"
     fi
   done
@@ -409,33 +509,44 @@ mut M13 "find-exec-brace xargs-brace" sub 'is_placeholder() { [[' 'is_placeholde
 mut M14 "py-var" delline 'deny RS-SHELL:interp-variable'
 mut M15 "glob-shell" delline 'deny RS-SHELL:glob-operand'
 mut M16 "reassign export-reassign env-u-reassign" sub 'is_prefix_var() { [[' 'is_prefix_var() { return 1; [['
-mut M17 "git-nopager-fetch" sub "      -c|--git-dir|--work-tree|--namespace) k=\$((k + 2)); continue ;;${NL}      -*) k=\$((k + 1)); continue ;;${NL}" "      -c|--git-dir|--work-tree|--namespace) k=\$((k + 2)); continue ;;${NL}"
+mut M17 "git-nopager-fetch" sub "      -C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env|--super-prefix) k=\$((k + 2)); continue ;;${NL}      -*) k=\$((k + 1)); continue ;;${NL}" "      -C|-c|--git-dir|--work-tree|--namespace|--attr-source|--config-env|--super-prefix) k=\$((k + 2)); continue ;;${NL}"
 mut M18 "test-bracket dbl-bracket allocator" sub "  case \"\$w\" in '['|'[['|test) [[ \"\$f\" == - ]] && return 0 ;; esac" ''
-mut M19 "env-ignore" sub '      -i|-|--ignore-environment) deny' '      -Q) deny'
+mut M19 "env-dash" sub '      -|-i) deny_env_reset' '      -Q) deny_env_reset'
 mut M20 "command-export" sub "    judge \"\$k\"${NL}    rule_reassign \"\$k\"${NL}" "    judge \"\$k\"${NL}"
 mut M21 "xargs-timeout-brace xargs-n1-env find-exec-timeout find-exec-env" sub '    is_wrapper "$NM" || break' '    break'
 mut M22 "bash-s" delline 'deny RS-SHELL:shell-stdin "a shell with -s'
 mut M23 "find-dot nice-grep-dot timeout-ls-dot" sub "    case \"\$w\" in .|source) (( k == ci )) || continue ;; esac${NL}" ''
-mut M24 "git-init-live git-detach git-stash" sub "  (( sbx )) && return 0${NL}" "  return 0${NL}"
-mut M25 "sbx-bare-git-c" sub "[[ \"\${A[\$((k + 1))]-}\" == '\${SBX:?}'* ]] && sbx=1" 'sbx=1'
-mut M26 "long-bound" sub '(( ${#RN[@]} <= MAX_RECORDS && NW <= MAX_WORDS )) || deny' 'true || deny'
-mut M27 "var-sh incident" sub 'plugin_script() { [[' 'plugin_script() { return 0; [['
+mut M24 "git-init-live git-detach sbx-pass cd-git-init" sub 'deny RS-WRITE:git-local "git ${sub} writes the repository or the working tree. ${GIT_WRITE_HINT}" ;;' ': ;;'
+mut M25 "git-branch-unset-up git-branch-set-up" sub '      -*) return 1 ;;' '      -*) : ;;'
+mut M26 "long-bound words-bound" sub '(( ${#RN[@]} < MAX_RECORDS && NW + x <= MAX_WORDS ))' 'true'
+mut M27 "var-sh incident" sub '  [[ "$2" == *q* && "$1" =~' '  return 0; [[ "$2" == *q* && "$1" =~'
 mut M28 "research-gh" sub '|soleur:engineering:research:git-history-analyzer$)' ')'
-mut M30 "env-iu" delline '[[ "$c" == *i* ]] && deny RS-REASSIGN:env-reset'
+mut M30 "env-iu" delline '[[ "$c" == *i* ]] && deny_env_reset'
+mut M31 "find-exec-gh find-exec-commit find-exec-env-i" sub '        exec_scan $((k + 1)) "$e" "" find' '        :'
+mut M32 "bound-export bound-xargs bound-find" sub 'tick() { (( SECONDS < DEADLINE_S )) ||' 'tick() { return 0; (( SECONDS < DEADLINE_S )) ||'
+mut M33 "env-ignore-abbr" delline '--i*) deny_env_reset'
+mut M34 "exec-c" delline '-*) [[ "$w" == *c* ]] && deny_env_reset'
+mut M35 "plugin-root-assign" delline 'PVARS="${PVARS}CLAUDE_PLUGIN_ROOT "'
+mut M36 "git-config-get-sub" sub 'case "$first" in get|list) return 0 ;;' 'case "$first" in xget) return 0 ;;'
+mut M37 "bytes-bound" delline '(( ${#CMD} <= MAX_CMD_BYTES ))'
+mut M38 "xargs-0I" delline "-*I*) ph="
+# The completeness check must itself fail when the hook gains a member with no row.
+mutate sub 'gh|doppler|curl|' 'gh|doppler|zzclient|curl|' >/dev/null 2>&1 || true
+if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with an unrowed hook member"; else pass "the completeness check fails on a hook member with no row"; fi
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
-SEAT_GUARD_MIN_DENY_ROWS=184
+SEAT_GUARD_MIN_DENY_ROWS=240
 if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_MUTANTS=31
+SEAT_GUARD_MIN_MUTANTS=39
 if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_RUNTIME_ROWS=5
+SEAT_GUARD_MIN_RUNTIME_ROWS=7
 if [[ "$RUNTIME_ROWS" -lt "$SEAT_GUARD_MIN_RUNTIME_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s prefix runtime rows ran, floor is %s\n' "$RUNTIME_ROWS" "$SEAT_GUARD_MIN_RUNTIME_ROWS" >&2
   exit 1

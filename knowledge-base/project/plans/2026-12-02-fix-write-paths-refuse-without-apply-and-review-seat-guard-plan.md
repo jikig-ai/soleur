@@ -143,6 +143,12 @@ Recorded in `knowledge-base/project/specs/feat-one-shot-13331-write-path-refusal
 
 ### The required prefix (exact bytes)
 
+> **Superseded in review round 1 (2026-12-02).** The block below is the plan-time prefix and is NOT
+> what the hook accepts: a seat that copies it is denied on every call. The canonical bytes are the
+> hook's `PREFIX` constant, quoted in ADR-339 Decision 2. The round-1 prefix also moves `HOME`, the
+> XDG directories and the D-Bus address and resets git's credential helpers through
+> `GIT_CONFIG_COUNT` instead of unsetting it; the paragraph after the block is kept as history.
+
 ```text
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT BASH_ENV ENV; export GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1;
 ```
@@ -189,7 +195,8 @@ Inside scope, every outcome is `deny` with a rule id in the reason, or no output
 Wrappers, without a second grammar: when a record's argv0 is a wrapper (`sudo doas env command nohup
 time timeout nice rtk xargs find stdbuf exec builtin setsid ionice flock`), RS-NET and RS-SHELL scan EVERY later word for a denied
 command name instead of parsing the wrapper's options. This can over-deny (`timeout 10 grep gh` →
-deny; the seat drops the wrapper), never under-deny. A parity row reads the wrapper names out of
+deny; the seat drops the wrapper). (The plan's "never under-deny" claim was false and was dropped
+in review round 1; the residuals are in ADR-339.) A parity row reads the wrapper names out of
 `destructive-command-guard.sh`'s `decide_walk` case arm and fails if the seat guard's list is not a
 superset, so the two lists cannot drift (DHH 3, simplicity 4). Deepen-plan replaced the plan-review
 "move the table to `hooks/lib/`" with this: `wrap_skip` is 147 lines (`:1065-1211`) entangled with
@@ -332,7 +339,8 @@ the captured real envelope.
 in-scope deny row reds (suite asserts `"permissionDecision":"deny"` and the rule id, not exit 0).
 Must-PASS, non-canonical: `PREFIX cd "$SBX" && git -C "$SBX" log --oneline -1`,
 `PREFIX bash scripts/foo.test.sh`, `PREFIX grep -rn x scripts | head` (grep-rewrite compatibility),
-an `agent_type` of `soleur:engineering:research:git-history-analyzer` running `gh api …` (out of scope).
+an `agent_type` of `soleur:engineering:research:git-history-analyzer` running `gh api …` (out of
+scope at plan time; brought into scope in review round 1, so that row is now a deny).
 Floor: the suite counts its in-scope deny rows and fails if the count is below the number of deny
 rows in this matrix plus the Test Scenarios deny rows (set at RED; printed and pinned in the suite).
 
@@ -419,7 +427,11 @@ All in this PR.
 ## User-Brand Impact
 
 **If this lands broken, the user experiences:** review seats denied on every Bash call (a slow or
-empty review), or an alert script that no longer files its plain-language issue on a red deploy.
+empty review); a customer's review agent whose tests need a toolchain cached under `HOME` (uv, mise
+shims, rustup, Go, Playwright browsers) reporting "could not run"; a devcontainer, Codespaces or WSL
+checkout where git refuses the repository as "dubious ownership" until the agent retries with
+`git -c safe.directory="$PWD"`; or an alert script that no longer files its plain-language issue on a
+red deploy.
 **If this leaks, the user's workflow is exposed via:** a review seat that still runs a production
 write (a copied secret, a stray issue comment) on the founder's own account.
 **Brand-survival threshold:** single-user incident (raised from `aggregate pattern` in review round 1,
@@ -429,8 +441,9 @@ default applies where user data is involved. The guard ships in the plugin, so i
 customers' CLI review seats; a false deny degrades a review and exposes no data.
 **Scoped out, with follow-ups:** (1) hosted sessions keep the guard off (its prefix would overwrite
 the hosted `GIT_CONFIG_COUNT` hardening) while their seats hold the founder's write-capable
-installation token; (2) a self-hosted customer's cloud, payment and database credentials held outside
-`HOME`'s usual stores stay usable in a review seat. Both are ADR-339 residuals. Sourced alert
+installation token (#13434); (2) a self-hosted customer's cloud, payment and database credentials
+held outside `HOME`'s usual stores, ssh keys on disk, and keychains outside Linux stay usable in a
+review seat (#13442). Both are ADR-339 residuals. Sourced alert
 behaviour is pinned by its existing suites.
 
 ## Open Code-Review Overlap

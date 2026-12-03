@@ -30,9 +30,9 @@
 # Env: SENTRY_INGEST_DOMAIN / SENTRY_PROJECT_ID / SENTRY_PUBLIC_KEY (Sentry emit skipped if any
 # is unset); INFRA_CONFIG_ALERT_RUN_URL / INFRA_CONFIG_ALERT_SHA (context); GH_TOKEN for `gh`.
 
-# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands SENTRY_PUBLIC_KEY
-# (GH_TOKEN is only read by gh from the environment and is not expanded here). `return` ends a `source` without killing the workflow step;
-# `exit` covers direct execution.
+# Refuse under xtrace (#7797): -x would print the Sentry curl, whose header expands
+# SENTRY_PUBLIC_KEY (GH_TOKEN is only read by gh from the environment, never expanded here).
+# `return` ends a `source` without killing the workflow step; `exit` covers direct execution.
 case "$-" in
   *x*)
     printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2

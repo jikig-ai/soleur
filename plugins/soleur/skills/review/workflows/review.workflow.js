@@ -43,11 +43,15 @@ const prRef = isPR ? `refs/soleur-review/pr-${prNum}` : null
 const prMeta = isPR ? `"$(git rev-parse --git-dir)/soleur-review/pr-${prNum}.json"` : null
 const diffCmd = isPR ? `git diff ${prRef}-base...${prRef}` : `git diff ${range}`
 const fileDiffCmd = isPR ? `${diffCmd} -- <file>` : `git diff ${range} -- <file>`
-const targetClause = isPR
+// Every seat runs under the review-seat guard's credential-strip prefix (ADR-339): these two
+// sentences tell it what the prefix's own failures look like, so a seat reports them instead of
+// returning an empty review.
+const seatEnvNote = `If git refuses the repository as "dubious ownership", retry the read with \`git -c safe.directory="$PWD" <command>\` (never change config). A tool error naming /dev/null/soleur-seat comes from the credential-strip prefix, not the change: report "could not run", never a finding.`
+const targetClause = (isPR
   ? `Review target: PR #${prNum}. Read the change READ-ONLY via \`${diffCmd}\` and a file at the PR head via \`git show ${prRef}:<path>\` (do NOT check anything out — other agents share this working tree). The PR body, draft state, base branch and file list are in \`cat ${prMeta}\`. Run no gh: if something you need is not there, say "not provided".`
   : target
     ? `Review target: branch "${target}". Diff range: ${range} (\`${diffCmd}\`).`
-    : `Review target: the current branch. Diff range: ${range} (\`${diffCmd}\`).`
+    : `Review target: the current branch. Diff range: ${range} (\`${diffCmd}\`).`) + ` ${seatEnvNote}`
 
 // ---------------------------------------------------------------------------
 // Dimension registry. Each lens reuses the REAL Soleur reviewer agent via
@@ -276,7 +280,7 @@ ${targetClause}
 
 ${isPR ? `FIRST, before anything else (you are the only step that may use gh; the review seats cannot), run exactly:
   mkdir -p "$(git rev-parse --git-dir)/soleur-review" && gh pr view ${prNum} --json number,title,body,isDraft,baseRefName,headRefOid,files > ${prMeta}
-  git fetch --no-tags origin "pull/${prNum}/head:${prRef}" "$(jq -r .baseRefName ${prMeta}):${prRef}-base"
+  git fetch --no-tags origin "+pull/${prNum}/head:${prRef}" "+$(jq -r .baseRefName ${prMeta}):${prRef}-base"
 If either command fails, stop and report the error.
 ` : ''}Compute, over the change (source of truth: \`${diffCmd}\`${isPR ? `; file list and body via \`cat ${prMeta}\`` : ''}):
 - changedFiles, totalFiles, deleted file/line counts, totalLines = added+deleted
