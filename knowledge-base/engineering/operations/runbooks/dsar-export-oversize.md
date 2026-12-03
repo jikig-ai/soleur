@@ -14,7 +14,7 @@ date: 2026-05-12
 ## Symptom
 
 A user's automated DSAR export at `/dashboard/settings/privacy` produced
-a `failed` job with `failure_reason = 'archive_error'` (or `job_timeout`)
+a `failed` job with `failure_reason = 'bundle_too_large'` (or `job_timeout`)
 because the bundle exceeded the `DSAR_EXPORT_SIZE_CAP_MB` configured cap
 (default 1024 MB per plan TR4, validated by the Phase 0 spike).
 
@@ -22,7 +22,7 @@ Symptoms in monitoring:
 
 - `mirrorWithDebounce(*, "dsar-export-failed")` Sentry alert fires.
 - The user's `dsar_export_jobs` row for this attempt has `status='failed'`
-  with `failure_reason` set to `archive_error` (size cap exceeded inside
+  with `failure_reason` set to `bundle_too_large` (size cap exceeded inside
   `buildArchiveToDisk`) or `job_timeout` (the worker hit the 30-min
   `AbortController` cap before finishing).
 - The `dsar_export_failed_email` Resend log shows the user has been
@@ -111,7 +111,7 @@ operator fallback.
 
 ## When NOT to use this runbook
 
-- If the failure reason is anything other than `archive_error` /
+- If the failure reason is anything other than `bundle_too_large` /
   `job_timeout` (size-related), use `dsar-export-failed-job.md` instead.
 - If the user is asking to receive the bundle in any non-ZIP format
   (CSV, PDF), reply that we deliver structured ZIPs only per the

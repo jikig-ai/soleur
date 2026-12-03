@@ -89,8 +89,9 @@ re-confirmation).
 ### Review amendments (PR #13387 review, 2026-12-02)
 
 These take precedence over the items above where the two differ. Migration 195 was already applied
-to the shared dev project, so every schema change ships as migration
-`196_workspace_tree_erasure_retained_and_paging`.
+to the shared dev project, so every schema change of this round ships as migration
+`196_workspace_tree_erasure_retained_and_paging`. The shared dev project then applied 196 too, so
+the schema changes of rounds 2 to 4 ship as migration 197 (item 23).
 
 7. **Co-members (CLO ruling, overrides CTO D1 for this case).** If the deleting user's workspace still
    has another `workspace_members` row:
@@ -125,12 +126,13 @@ to the shared dev project, so every schema change ships as migration
 
 ### Review amendments, round 2 (PR #13387, 2026-12-03)
 
-These take precedence over items 1 to 12 where they differ. All schema changes stay in migration 196.
+These take precedence over items 1 to 12 where they differ. Their schema changes were first written
+into migration 196 and moved to migration 197 in round 4 (item 23); the text below names 197.
 
 13. **R2-1: a member who joins mid-deletion keeps the tree.** Item 7's intent is that a workspace
     with a live member is never reaped. A member that a peer host sees can only have joined after
     account-delete's first read.
-    - Migration 196 adds `NOT EXISTS (workspace_members)` to the non-retained branch of `owner_gone`,
+    - Migration 197 adds `NOT EXISTS (workspace_members)` to the non-retained branch of `owner_gone`,
       to the `list_open` anti-joins and to `open_ages`' owner-gone flag. Item 3's request-row
       provenance shortcut is gone: owner-gone now means no user row and no member row.
     - Account-delete re-reads membership right before its own local reap and store removal. If
@@ -141,13 +143,15 @@ These take precedence over items 1 to 12 where they differ. All schema changes s
 14. **R2-2: roster-drift evidence outlives finalize** (amended by R3-1, item 18). Item 10 read done
     rows, which finalize deletes.
     - New table `workspace_tree_erasure_hosts(host_key, last_seen_at)`: RLS on, no policy, every
-      privilege revoked. It records when each host last ran a tick (the heartbeat of item 18) or
-      confirmed a reap (`mark_workspace_tree_erasure_done`). Finalize never deletes it, and it is
-      seeded from the existing done rows.
+      privilege revoked. It records when each host last ran a tick (the heartbeat of item 18, its
+      only writer since round 4: `mark_workspace_tree_erasure_done` keeps its 195 body, item 27).
+      Finalize never deletes it, and it is seeded from the existing done rows.
     - Finalize refuses while a host outside the roster has `last_seen_at` in the last 24 h, that is,
       while that host is running ticks. This holds even when that host's own requests were already
       finalized.
-    - The 196 down migration drops the table.
+    - The 197 down migration drops the table. A retired host's row is never deleted by the code; it
+      ages out of the 24 h window, and the runbook's "Retiring a web host" step can delete it early on
+      the operator's go.
 15. **R2-3: canary detection** (superseded by R3-6, item 22). The reconciler decides "deploy
     canary, stay quiet" through the host-identity module, never through an empty
     `SOLEUR_HOST_PRIVATE_IP`. A production host with an empty IP and no canary marker pages
@@ -169,11 +173,13 @@ Smaller round-2 changes:
 - The list cursor is dropped on a list error.
 - `open_ages` reads owner-gone and owner-present rows in two separate bounded windows.
 - The keyset filter uses the index-usable `COALESCE` row comparison.
-- The `(requested_at, workspace_id)` index is partial: `WHERE retained_reason IS NULL`.
+- The `(requested_at, workspace_id)` index is partial: `WHERE retained_reason IS NULL` (migration
+  197 drops 196's full index and re-creates it partial under the same name).
 
 ### Review amendments, round 3 (PR #13387, 2026-12-03)
 
-These take precedence over items 1 to 17 where they differ. Schema changes stay in migration 196.
+These take precedence over items 1 to 17 where they differ. Their schema changes ship in migration 197
+(item 23).
 
 18. **R3-1: a heartbeat, not a reap, makes a host visible.** Item 14 wrote `last_seen_at` only on a
     reap, so a host that reaped nothing in 24 h (a new host, a paused or root-unverified one, or a
@@ -185,12 +191,14 @@ These take precedence over items 1 to 17 where they differ. Schema changes stay 
     - The reconciler calls it first in every tick once the host identity is verified and the key
       matches `^web-[0-9]+$`: before the pause read, the roster checks and the root proof. Paused,
       root-unverified and invalid-roster ticks therefore heartbeat too.
-    - A failure adds `heartbeat_failed` to the tick line and the tick goes on. There is no Sentry
-      event for it.
+    - A failure adds `heartbeat_failed` to the tick line and the tick goes on. (Round 4, item 28: a
+      missing function reads `heartbeat_absent`, and both words page `tick-failed` hourly with a
+      cause.)
     - The finalize guard window stays 24 h.
 19. **R3-2: a paused tick still reads the ages.** Step 5 (the age read, the 20-day and 28-day
     escalations and `request-stale-owner`) is read-only, so it runs on paused ticks too. The
-    escalation's `last_reason` tag is `paused` or `flag_unavailable,paused`, and the paused tick line
+    escalation's `last_reason` tag is the sorted, comma-joined union of the tick's reason words and
+    `paused` (for example `paused`, `flag_unavailable,paused` or `paused,roster_invalid`), and the paused tick line
     prints the real `oldest_open_age_s`. A paused tick still lists, proves, reaps, marks and
     finalizes nothing.
 20. **R3-3: escalations reach the status probe.** While an escalation or the stale-owner condition
@@ -199,23 +207,21 @@ These take precedence over items 1 to 17 where they differ. Schema changes stay 
     DEGRADED, or PAUSED on a paused tick, never OK.
 21. **R3-5: a member who joins after the last membership read.**
     - (a) Migration 090's `accept_workspace_invitation` locks the invitation row and returns `revoked`
-      for a revoked one. New service-role RPC `revoke_workspace_invitations_for_erasure(p_workspace_id)`
-      sets `revoked_at` on every pending invitation of the workspace, expired ones included, and
-      returns the count. In the solo case only, account-delete calls it after the session drains and
-      right before the item 13 re-read. An accept that committed first shows in the re-read; a later
-      accept is refused. A revoke failure refuses the deletion like a failed re-read
-      (`membership-read-failed`, `phase=pre-reap`, `cause=invitation_revoke_*`). When members are
-      present at the first read, nothing is revoked.
-    - The residue: an invitation created and accepted after the re-read. In the solo case only an
-      owner member can create one, and that is the person being deleted. (b) catches it.
+      for a revoked one. Round 3 added a separate revoke RPC, called in the solo case only, right
+      before the item 13 re-read. Round 4 (item 24) replaced it with one call that revokes and reads
+      in the same transaction, on both paths: `revoke_invitations_and_read_members`. An accept that
+      committed first shows in the read; a later accept of a revoked invitation is refused.
+    - The residue: a member an owner adds directly (migrations 058/063), or an invitation created and
+      accepted after the call. Only an owner can do either, and in the solo case that is the person
+      being deleted. (b) catches it.
     - (b) Finalize, after its roster validation and before the outside-host guard, marks
       `workspace_has_members` on every non-retained request whose owner user rows are gone while a
       `workspace_members` row exists. The request leaves listing, ages, finalize and the counter, and
       `request-stale-owner` stops for it. Hosts that already reaped keep their done rows as the
       record. A host with an empty or invalid roster does not call finalize.
-    - (c) The 196 down migration takes a SHARE lock on `workspace_members` and also refuses while a
-      non-retained request has another user's member row. It drops both new functions before the
-      hosts table.
+    - (c) The 197 down migration (moved from 196's down in round 4) takes a SHARE lock on
+      `workspace_members` and refuses while a non-retained request has another user's member row. It
+      restores the 196 function bodies, then drops the 197-only functions before the hosts table.
 22. **R3-6: one "production web run" predicate.** host-identity exports `isProdHostRun(env)`
     (`NODE_ENV=production` and `SOLEUR_PROXY_BIND=0.0.0.0`), and `hostIdentityBootReport` composes it
     with its source check. The reconciler decides "production web run" from `isProdHostRun` alone, so a
@@ -226,6 +232,60 @@ These take precedence over items 1 to 17 where they differ. Schema changes stay 
 
 Smaller round-3 changes: with no database client the tick line says `root=skipped` (it said
 `root=ok`), next to `reasons=service_unavailable`.
+
+### Review amendments, round 4 (PR #13387, 2026-12-03)
+
+These take precedence over items 1 to 22 where they differ.
+
+23. **R4-1: migration 196 is immutable; rounds 2 to 4 ship as 197.** The shared dev project applied
+    196 at commit 6497744e57 (blob a643a659), and an applied migration is never edited, merged or
+    not (`dev-ledger-parity.sh`).
+    - `196_workspace_tree_erasure_retained_and_paging.sql` is restored to its applied body: the
+      retained column, the keyset `list_open`, `open_ages` owner-gone first, the finalize roster guard
+      over done rows, and the full `(requested_at, workspace_id)` index.
+    - `197_workspace_tree_erasure_hosts_and_late_members.sql` holds every later schema change: the
+      hosts table and its heartbeat, the member-row checks of item 13, the retain mark of item 21 (b),
+      the revoke-and-read RPC, the user-rows helper, the partial indexes, and the new finalize return
+      type. Its verify file asserts one `pg_proc` per name for every function it defines, their
+      grants and their `search_path`.
+    - Rollback runs 197's down, then 196's, then 195's, and deletes three `_schema_migrations` rows,
+      one per down that exited 0. Each down refuses while the next migration is applied, so 196's
+      down refuses while 197 is applied. The co-member refusal of item 21 (c) is in 197's down. The
+      195 down header sets its counter override inside the session, never through `PGOPTIONS`.
+24. **R4-2: one call revokes and reads, on both paths.** `revoke_invitations_and_read_members(
+    p_workspace_id) RETURNS TABLE (revoked integer, member_user_ids uuid[])`, SECURITY DEFINER,
+    service role only. account-delete calls it at step 3.0 on the solo and the kept-workspace path:
+    on the kept path the pending invitations are still the deleted owner's, and anonymisation nulls
+    their invitee email, which disables migration 090's intended-invitee check. A database error rolls
+    the revoke back. A failure refuses the deletion (`membership-read-failed`, `phase=pre-reap`,
+    `cause` one of `revoke_read_absent`, `revoke_read_malformed`, `revoke_read_rpc_error`,
+    `revoke_read_threw`). A sentinel test fails on any caller of `invite_workspace_member` or
+    `add_workspace_member_attestation` under `server/`, `app/` or `lib/` other than their wrappers.
+    The NULL-email accept bypass in 090 predates this PR and has its own issue (#13453).
+25. **R4-3: the owner-gone proof runs again after the drain.** `reapIfOwnerGone` re-checks
+    `owner_gone` after aborting and draining the workspace's sessions and before the lease check and
+    the reap, so a member who joins during a peer's drain keeps that peer's copy.
+26. **R4-4, R4-5: retained requests in finalize.** Finalize returns
+    `(finalized, mismatch_host_keys, retained)`; the return type changes, so 197 drops the 196
+    function first. The done-row arm of the mismatch report ignores done rows of retained requests:
+    item 21 (b) is the one path that gives a retained request done rows, and they are kept. When
+    `retained` is above 0 the reconciler adds `retained_late_member` to the tick line and emits
+    `request-retained-late-member` (hourly, a count only).
+27. **R4-6: one writer for the hosts table, one helper, two indexes.** The heartbeat is the only
+    writer of `workspace_tree_erasure_hosts`; `mark_workspace_tree_erasure_done` keeps its 195 body.
+    A STABLE STRICT SQL helper `workspace_tree_erasure_user_rows_gone(uuid)` replaces the four inline
+    user-row checks. A partial index on `workspace_invitations (workspace_id)` over pending rows
+    serves the revoke.
+28. **R4-7: reconciler reporting.**
+    - A paused tick with an invalid roster adds `roster_invalid` (without `roster-empty`).
+    - The heartbeat failure carries a closed word: `heartbeat_absent` when the function is missing
+      (197 not applied), `heartbeat_failed` otherwise. Both page `tick-failed` under the hourly
+      throttle with `extra.cause`.
+    - A production web run whose identity fell back, while `SOLEUR_HOST_KEY` claims a `web-N` key,
+      still heartbeats under that key. A heartbeat can only make finalize refuse, so this fails safe.
+      The deploy canary does not.
+    - The `request-stale-owner` message names both causes: live user rows, or a member row awaiting
+      finalize's retain mark.
 
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
@@ -243,6 +303,8 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   reads the ages, so the 20-day and 28-day escalations fire and their reason words keep the probe off
   OK (R3-2, R3-3).
 - Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
+  The ledger part (destroy first, then the roster change, then up to 24 h of `roster_mismatch`) is the
+  runbook's "Retiring a web host" section.
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
   until the reap is authorized.
 - The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
@@ -251,7 +313,8 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
 
 ## Cost Impacts
 
-None. Three small Supabase tables and an in-process loop on hosts that already run; no new vendor.
+None. Four small Supabase tables (the three ledger tables and the hosts table) and an in-process loop
+on hosts that already run; no new vendor.
 
 ## NFR Impacts
 

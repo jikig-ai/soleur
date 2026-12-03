@@ -467,9 +467,10 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
      fails, the deletion stops with "Account deletion failed at workspace-erasure-record. Please try
      again.", the same refusal pattern `account-delete.ts` already uses at its other fail-closed steps,
      plus `op=workspace-tree-erasure kind=ledger-write-failed`. The ledger is the only way a deletion
-     reaches the other hosts, and the sweep cannot cure a missed one until #13388. A retry is safe: the
-     earlier steps (abort DSAR jobs, abort sessions) are idempotent, the row is
-     `ON CONFLICT DO NOTHING`, and owner-gone stays FALSE while the user rows exist;
+     reaches the other hosts, and the sweep cannot cure a missed one until #13388. A user who asks
+     again repeats the cascade: the earlier steps (abort DSAR jobs, abort sessions) are idempotent,
+     the row write is an upsert that keeps the first `requested_at` (since migration 196 it updates
+     only `retained_reason`), and owner-gone stays FALSE while the user rows exist;
    - a request older than 24 h whose `auth.users` or `public.users` row still exists (an aborted
      cascade) emits `op=workspace-tree-erasure kind=request-stale-owner` once per day from the
      reconciler, because it would otherwise wait forever with no alert;
@@ -957,9 +958,16 @@ Each artifact/vector pair, for `soleur:engineering:review:user-impact-reviewer`:
 
 Added at review (2026-12-02/03, after the CLO co-member ruling):
 - Delete Account when the workspace has other members ↔ the user's own working copy, store copy, session transcripts and logo are kept for the co-members. This is deliberate under the CLO ruling and disclosed in Privacy Policy 4.16, GDPR Policy 3.18 and DPD 10.3(b). The ledger row is terminal (`retained_reason`), so the ledger, reconciler and age alerts are **not** the cure here. Erasure once the last member leaves is #13418. The in-product dialog and the agent tool still read as a full deletion; that is #13419, whose trigger fires before team invitations reach an outside organisation (they are off in production).
-- Delete Account when the membership read fails ↔ the deletion is refused ("Account deletion failed at workspace-membership-read. Please try again."). The refusal happens before anything is deleted, so a retry is safe.
+- Delete Account when the membership read fails ↔ the deletion is refused ("Account deletion failed at workspace-membership-read. Please try again."). Nothing is deleted or reaped and the account still exists, but a refusal at the second read (`phase=pre-reap`) comes after the user's sessions and export jobs were aborted, so an export in progress is cancelled. The second read is one call with the invitation revoke (review round 4): a database error rolls the revoke back, while a malformed answer or a thrown call may leave the invitations revoked. The user can ask again; if they do not, the open request warns `request-stale-owner` after 24 h, and the refusal itself pages `membership-read-failed`.
 - Delete Account while someone joins the workspace ↔ a live member's workspace reaped. The cure is the re-read before the local reap, and `owner_gone` / `list_open` refusing any workspace that still has a member (review round 2).
 - Settings data export of a shared workspace ↔ only the user's own files, or none when the local copy is shared and the store is off. The cure is the subject-scoped refspec, the materialize namespace check, the manifest reason and the README line.
+
+Added at review rounds 3 and 4 (2026-12-03):
+
+- Delete Account of an owner whose kept workspace has pending invitations ↔ anonymisation nulls the invitee email, which disables migration 090's intended-invitee check, so anyone holding the link could join the kept workspace and read its transcripts. The cure is the step-3.0 revoke on both the solo and the kept-workspace path, in one call with the membership read (`revoke_invitations_and_read_members`, migration 197). The 090 NULL-email bypass itself predates this PR (#13453).
+- Delete Account while a member joins after the last membership read (an owner's direct add, or an invitation created after the revoke) ↔ a peer host reaps the new member's working data. The cure is `owner_gone` and `list_open` refusing any workspace with a member row (migration 197), a second `owner_gone` check after each peer's session drain and before its reap, and finalize marking such a request retained, reported as `request-retained-late-member` and `retained_late_member`.
+- A Settings data export whose claim stamp failed, or whose `failed` update errored with the row state unknown ↔ the job stays `running` with no email until the next web process start resets it, and the one-active-job index blocks a new request meanwhile. The cure is a Sentry event (`dsar-export-claim-stamp`, `dsar-export-failed-update-unknown`) and the failed-job runbook's re-queue after the 30-minute check; an automatic re-queue was declined because a live slow worker would be run twice.
+- A retired web host ↔ every account deletion waits up to 24 h longer to finalize while the remaining hosts report `roster_mismatch`. Erasure is delayed, never skipped. The cure is the reconciler runbook's "Retiring a web host" order (destroy first, then the roster change) and its optional early row delete.
 
 `requires_cpo_signoff: true`. `soleur:engineering:review:user-impact-reviewer` runs at review time.
 
@@ -1379,7 +1387,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 **This is not legal review. Findings are heuristic. Consult `soleur:legal:clo` + `soleur:legal:legal-compliance-auditor` before merging.**
 
 The gate was run inline against this plan on 2026-12-02. It was triggered by the new migration
-`195_*.sql` (and `196_*.sql`) and by the `single-user incident` threshold. Column names only; no values.
+`195_*.sql` (and the review-round migrations `196_*.sql` and `197_*.sql`) and by the `single-user incident` threshold. Column names only; no values.
 
 - **`GDPR-Art-6` — lawful basis: satisfied.** The migration header carries the CLO-drafted
   `LAWFUL_BASIS:` line (Art. 6(1)(c), mig-182 posture). Columns: `workspace_id`, `requested_at`
@@ -1517,7 +1525,7 @@ Each guard's mutation rows run as RED cases in its suite. AC-1 to AC-20 name the
 ## Operator Holds
 
 These are production acts the operator authorizes. This PR performs none of them:
-- **the merge itself.** `web-platform-release.yml` fires on any push touching `apps/web-platform/**`. Merging #13387 therefore applies migrations 195 and 196, deploys both web hosts, and turns the ledger write on, with no separate redeploy step. The PR body's first line states this, so the merge authorization is an informed one;
+- **the merge itself.** `web-platform-release.yml` fires on any push touching `apps/web-platform/**`. Merging #13387 therefore applies migrations 195, 196 and 197, deploys both web hosts, and turns the ledger write on, with no separate redeploy step. The PR body's first line states this, so the merge authorization is an informed one;
 - the orphan-sweep reap arm, a separate reviewed PR under #13388 that the operator authorizes after the report-only counts. This PR ships no reap code;
 - setting the `workspace-tree-erasure-reconciler-paused` runtime flag (an emergency stop; the reconciler is on at merge);
 - the re-offer email to affected export accounts, on #13390;
@@ -1526,7 +1534,7 @@ These are production acts the operator authorizes. This PR performs none of them
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, holds only stub text, or omits the threshold fails `deepen-plan` Phase 4.6. This one is filled (`single-user incident`).
-- **Merging is the production act.** `web-platform-release.yml` fires on any push under `apps/web-platform/**`, so the merge applies migrations 195 and 196, deploys both hosts and enables the ledger write. The PR body's first line must say so.
+- **Merging is the production act.** `web-platform-release.yml` fires on any push under `apps/web-platform/**`, so the merge applies migrations 195, 196 and 197, deploys both hosts and enables the ledger write. The PR body's first line must say so.
 - **Migration 195 and ADR-338 ordinals.** Both were free across every `origin/*` ref on 2026-12-02; the highest found are 189 and ADR-337. Re-run the all-refs check at the last rebase before merge.
 - **Encryption-posture expiry.** The `inngest sdk_url` exception expires 2026-12-10. From that date `lint-encryption-posture.py` fails every PR, so AC-16 can go red for a reason outside this diff.
 - **Deploy canary.** The canary runs this same server next to the outgoing container, with no host key and with `/workspaces` shared. Every new loop checks that its identity source is `web-host-key` before it claims, sweeps or reaps.
@@ -1545,13 +1553,13 @@ slices and their paths:
 
 - **Hooks (#13373):** `.claude/hooks/pre-merge-auto-close-scan.sh`, `.claude/hooks/ship-kb-archive-gate.sh` and their `.test.sh` files.
 - **Ship scripts (#13384):** `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`, `plugins/soleur/scripts/completion-floor.sh` and its test, `plugins/soleur/skills/ship/**`, `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
-- **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migrations 195 and 196.
+- **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migrations 195, 196 and 197.
 - **R5 gate (#13351):** `.github/workflows/cf-lb-overlay.yml`, `scripts/cf-lb-predispatch-audit-check*.sh`, `tests/scripts/test-cf-lb-overlay-gate.sh`, `scripts/test-all.sh`, the runbook.
 - **Legal and records:** `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/**`, `scripts/encryption-posture-ledger.json`.
 
 Rolling back the app slice after migration 195 has run on prod goes in this order:
 
 1. Revert the app code. The reconciler stops with the next deploy. The ledger tables stay; nothing reads them.
-2. Do **not** run `196_*.down.sql` then `195_*.down.sql` while any request row is open. Open rows are the Art. 17 record of unfinished erasures. Read the count (service role) first. Dropping the tables needs a recorded disposition from the CLO agent.
+2. Do **not** run `197_*.down.sql`, `196_*.down.sql` then `195_*.down.sql` while any request row is open. Open rows are the Art. 17 record of unfinished erasures. Read the count (service role) first. Dropping the tables needs a recorded disposition from the CLO agent. The order (197, then 196, then 195, each only after the one before it exited 0) and the three tracking rows are in the reconciler runbook's Rollback section.
 3. The L1 disclosure (DPD 10.3(k), PP 4.16, GDPR 3.18, PA-39) becomes false once the reconciler stops. Revert the legal slice in the same revert, or add a dated "suspended" note. The legal slice can never stay live without the app slice.
 4. Leave `verify-migrations` alone. The migration stays applied and its file stays on `main` until a separate PR, ruled by the CLO, drops the tables.

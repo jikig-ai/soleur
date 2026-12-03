@@ -64,7 +64,9 @@ their export did not complete.
    | Reason | Class | Next step |
    |--------|-------|-----------|
    | `job_timeout` | Size / performance | `dsar-export-oversize.md` |
-   | `archive_error` | Size cap exceeded | `dsar-export-oversize.md` |
+   | `bundle_too_large` | Size cap exceeded (`DSAR_EXPORT_SIZE_CAP_MB`) | `dsar-export-oversize.md`. A re-enqueue fails the same way; the failure email already asked the user to write to `legal@jikigai.com` for the manual bundle |
+   | `workspace_source_unavailable` | Workspace files unreadable | The workspace files (git-data store or local working copy) could not be read, so no archive was built. Sentry op `dsar-workspace-source-unavailable` (alert rule of the same name) carries the `host` and `failure_class` tags. The failure email already went out and asked the user to request again later. Re-enqueue (step 5) only once the store answers again: for `failure_class=transient` that is the store being reachable again; `non_transient` (unauthorized, host key mismatch, missing key or pin, no repository for a workspace that had one) needs its fix first, or the re-enqueue fails the same way. An event with `extra.reason=root-vanished` is a source directory that disappeared before the walk reached it; a re-enqueue reads the source again |
+   | `archive_error` | Generic packaging error | Continue below; the failure email asked the user to request again |
    | `account_deleted_during_export` | Expected | Confirm via `auth.users` — user is gone; no action needed |
    | (other / null) | Unknown | Continue below |
 
@@ -80,10 +82,12 @@ their export did not complete.
      by flipping `DSAR_EXPORT_ENABLED=false` (returns 503), open a
      `compliance/critical` issue, and run the Phase 10 cross-tenant
      integration test against prd to confirm the breach scope.
-   - **`workspace_path` unreadable** — the user's workspace directory
-     was deleted out-of-band. Re-enqueueing will succeed; the bundle
-     will contain `excluded_files[]` entries for the missing paths but
-     no other data is affected.
+   - **A file in the local working copy unreadable** — a single file
+     under the workspace directory vanished or could not be read during
+     the walk. That is not a failure: the export completes and the
+     manifest lists the file in `excluded_files[]`. A whole source
+     directory that is gone when the walk reaches it fails the job with
+     `workspace_source_unavailable` (step 3), not an unknown reason.
 
 5. **Re-enqueue if appropriate.** From the service-role console:
 
@@ -100,20 +104,28 @@ their export did not complete.
    it does not, fall through to `dsar-export-oversize.md` or the
    manual export channel.
 
-## A job stuck in `running`, and two ops with no alert rule
+## A job stuck in `running`, and three ops with no alert rule
 
 The worker writes `failed` (and sends the failure email) only under its own claim: the row must still
-be `running` with the `started_at` this worker stamped. Two Sentry ops (`feature=dsar-export`) have
+be `running` with the `started_at` this worker stamped. Three Sentry ops (`feature=dsar-export`) have
 no alert rule, so search Sentry for them by `op`:
 
 | `op` | Level | Meaning | Next step |
 |---|---|---|---|
 | `dsar-export-claim-stamp` | error | the worker's claim stamp failed, so it held no claim. It wrote nothing to the row and sent no email (an unfenced write could fail another worker's live export). The row stays `running` | the next web process start resets every `running` row to `pending` and the poller claims it again; a release redeploy (no SSH) is that start. Before the step 5 re-enqueue by hand, check that `started_at` is older than the 30-minute job timeout, so no live export holds the row |
+| `dsar-export-failed-update-unknown` | error | the update that marks the job `failed` returned an error, and the re-read under this worker's claim found the row still `running` (`extra.rowStatus=running`), not under this claim (`null`), or could not be read (`unknown`). What the user should be told is unknown, so neither email went out. `extra.jobId` and `extra.reason` (the `failure_reason` it tried to write) are set | treat it like `dsar-export-claim-stamp`: the next web process start resets a `running` row to `pending`, and a release redeploy (no SSH) is that start. Before the step 5 re-enqueue by hand, check that `started_at` is older than the 30-minute job timeout. If the row already left `running`, nothing is owed |
 | `dsar-export-email-timeout` | warning | the ready or failed email did not finish within 15 s. The job result stands; the send is not cancelled, so the email may still arrive | the user sees the result in `/settings/privacy`. `extra.kind` says which email |
 
 If the update that marks a job `completed` returns an error, the worker reads the row again under
 its own claim. When the row is `completed`, it sends the ready email and stops; otherwise the job
 fails as usual.
+
+If the update that marks a job `failed` returns an error or matches no row, the worker reads the row
+again under its own claim and emails by what it reads: `completed` (the earlier complete update
+landed late) sends the ready email; `failed` after an errored update sends the failure email; a
+`running` row or an unreadable one after an errored update sends nothing and raises
+`dsar-export-failed-update-unknown` (above). A row that is no longer under this claim gets no email
+from this worker.
 
 When a job that started its upload does not complete under this worker's claim, the uploaded
 bundle is removed. If this worker itself just failed its own row, the path is its own and is removed

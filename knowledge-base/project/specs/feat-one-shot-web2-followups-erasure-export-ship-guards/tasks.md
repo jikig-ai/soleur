@@ -14,7 +14,7 @@ and the `Dockerfile` are not touched; they belong to #13365.
 
 ## 1. Setup
 
-- 1.1 Re-verify the migration ordinal (190) and the ADR ordinal (338) against `origin/main`.
+- 1.1 Re-verify the migration ordinal and the ADR ordinal (338) against `origin/main`. The plan said 190; the ledger landed as migration 195, with 196 (retained rows, paging) and 197 (hosts heartbeat, late members) from the review rounds.
 - 1.2 Run `bash apps/web-platform/scripts/check-tc-document-sha.sh` once, to locate every SHA pin the legal edits will move.
 
 ## 2. Phase 1: merge hooks (#13373)
@@ -46,14 +46,14 @@ and the `Dockerfile` are not touched; they belong to #13365.
 
 ## 4. Phase 3: cross-host erasure (#13364)
 
-- 4.1 RED: the migration test `test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts` and an `rls-fuzz/` row. It covers:
+- 4.1 RED: the migration tests `test/supabase-migrations/195-workspace-tree-erasure-ledger.test.ts`, `196-workspace-tree-erasure-retained-and-paging.test.ts` and `197-workspace-tree-erasure-hosts-and-late-members.test.ts`, and `rls-fuzz/` rows. They cover:
   - no `REFERENCES`;
   - function grants to service_role only;
   - `search_path` pinned;
   - `host_key` CHECK;
   - finalize semantics;
   - owner-gone FALSE while user rows exist.
-- 4.2 Migration `190_workspace_tree_erasure_ledger.sql` plus `.down.sql`:
+- 4.2 Migration `195_workspace_tree_erasure_ledger.sql` plus `.down.sql` (amended by `196_workspace_tree_erasure_retained_and_paging` and `197_workspace_tree_erasure_hosts_and_late_members`, each with its `.down.sql`; see ADR-338):
   - tables `workspace_tree_erasure_requests` and `workspace_tree_erasure_done`;
   - `LAWFUL_BASIS:` and `RETENTION:` header lines;
   - RPCs `record_…_request` (ON CONFLICT DO NOTHING), `list_…_open`, `mark_done_…`, `finalize_…(roster)`, the age reader, and `workspace_tree_erasure_owner_gone` (user-gone check first).
@@ -156,7 +156,7 @@ and the `Dockerfile` are not touched; they belong to #13365.
 
 - 9.1 AC-1 to AC-20: vitest for `apps/web-platform`, `tsc --noEmit`, the bun suites, the shell suites and `terraform validate`.
 - 9.2 PR body:
-  - 9.2.1 The first line says merging deploys both hosts, applies migration 190 and turns on the ledger write.
+  - 9.2.1 The first line says merging deploys both hosts, applies migrations 195, 196 and 197 and turns on the ledger write.
   - 9.2.2 `Closes #13373`, `Closes #13384`, and `Ref` for #13364, #13366, #13365, #13351 and #12986.
   - 9.2.3 The per-slice revert recipe.
   - 9.2.4 The user-challenge rows: #13389 has no bypass, and ask 17 is deferred.
