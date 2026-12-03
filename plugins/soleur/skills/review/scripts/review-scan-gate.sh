@@ -49,7 +49,8 @@ next_step() {
   case "$1" in
     shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
     timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
-    timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound. rc 137 can also be the out-of-memory killer" ;;
+    timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound" ;;
+    killed) echo "next: the scanner was killed from outside before its 30s bound (an out-of-memory or host killer, not a long scan); free memory or rerun on another host, and do not split the file for this" ;;
     scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
     malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
     parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error or the shebang, then rerun the gate" ;;
@@ -348,11 +349,22 @@ if [ "${#shells[@]}" -gt 0 ]; then
       unscannable "$sh_file" "$missing"
       continue
     fi
+    sh_start=$SECONDS
     "$TIMEOUT_BIN" -k 5s 30s shellcheck --norc -f json -- "$sh_file" >"$sh_out" 2>/dev/null
     sh_rc=$?
+    # timeout(1) returns 124 at the bound and 137 only after its own KILL, 5s past it. A 137 that
+    # arrives before the bound is an outside kill, and its remedy differs (#13443 fix round).
     case "$sh_rc" in
       0|1) ;;
-      124|137) unscannable "$sh_file" timeout; continue ;;
+      124) unscannable "$sh_file" timeout; continue ;;
+      137)
+        if [ $((SECONDS - sh_start)) -lt 30 ]; then
+          unscannable "$sh_file" killed
+        else
+          unscannable "$sh_file" timeout
+        fi
+        continue
+        ;;
       *) unscannable "$sh_file" "scanner-status-rc$sh_rc"; continue ;;
     esac
     "$(type -P python3)" -I - "$sh_out" "$sh_file" "$sh_rc" >"$sh_parsed" 2>/dev/null <<'PY'

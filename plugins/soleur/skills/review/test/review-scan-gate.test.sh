@@ -916,7 +916,13 @@ write_shellcheck "$arm" killed
 write_timeout "$arm"
 printf 'echo hi\n' >"$arm/work/a.sh"
 expect "a scanner killed after printing valid output refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1
-$arm/work/a.sh:0 unscannable-timeout" "$arm/work/a.sh"
+$arm/work/a.sh:0 unscannable-killed" "$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+if grep -q 'killed from outside' <<<"$out" && ! grep -q 'split the file' <<<"$out"; then
+  ok "an early kill is not given the split-the-file remedy"
+else
+  no "an early kill is not given the split-the-file remedy ($out)"
+fi
 
 # --- output that is JSON but not a consistent result for this input ---
 arm="$(new_arm)"
@@ -1011,7 +1017,7 @@ expect "a newline in a path cannot print a receipt line" 1 "SOLEUR_REVIEW_SCAN_G
 joined="$(printf '%s\n%s' "$arm/work/a.sh" "$arm/work/notes.md")"
 expect "a path list passed as one argument refuses even when its last name is a document" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$joined"):0 unscannable-path" "$joined"
-for forged in 'next: run x/a.sh''SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
+for forged in 'next: run x/a.sh' 'SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
   expect "a name that would print as control text refuses: ${forged:0:12}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
 done
