@@ -440,19 +440,19 @@ These pins are assertion-based CI checks. The gate itself changes only its messa
 
 <!-- founder-stated check: see plan-founder-check.md -->
 
-- [ ] `wc -c < plugins/soleur/skills/compound/SKILL.md` prints at most 56950, which is at least 50 bytes under the compound ceiling in `skill-body-budget.json` read from the merge base. The projection is 56944. Ship re-measures on the head it readies.
-- [ ] `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base HEAD origin/main)"` prints OK.
-- [ ] The commit that touches compound/SKILL.md carries the 1b clause inventory in its body, including the dropped example.
-- [ ] `bun test plugins/soleur/test/components.test.ts` passes. This covers the backtick-reference rule and reference reachability.
-- [ ] `bash plugins/soleur/skills/compound/test/route-budget-fit.test.sh` passes, and Guard 1 rows 2 and 3 each turn it RED.
-- [ ] The new suite has a row in `scripts/suite-shard-legs.tsv` and an `AFFECTED_*_PATHS` declaration, and `bash scripts/lint-orphan-test-suites.sh` does not report it.
-- [ ] `bash plugins/soleur/scripts/affected-tests.test.sh` passes with F4n1/F4n2, and Guard 2 row 1 turns it RED.
-- [ ] `git diff --quiet "$(git merge-base HEAD origin/main)" -- plugins/soleur/skills/ship/scripts/battery-owed.sh plugins/soleur/test/ship-battery-owed.test.sh` exits 0, and `bash plugins/soleur/test/ship-battery-owed.test.sh` passes.
-- [ ] `bash plugins/soleur/test/technical-ruling-gate.test.sh` passes with the mutation control green, and Guard 3 rows 1 and 2 each turn the new assertion RED.
-- [ ] `grep -c 'write a literal pipe as \\\\|)' plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh` prints `0`, meaning the old remedy is gone.
-- [ ] `sha256sum knowledge-base/project/learnings/2026-12-03-the-edits-i-made-to-pass-the-lints-changed-what-the-text-said.md` matches `f3284278cbe8c57b21fdf58a0e21d0eef244e8e9e494f1c4524bbf02301566aa` over its first 5402 bytes (the approved text, unchanged; review appended a dated addendum after it, #13441), and the staged spec copy no longer exists.
-- [ ] `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` passes.
-- [ ] `bash scripts/markdown-lint.sh` is clean on every touched `.md`.
+- [x] `wc -c < plugins/soleur/skills/compound/SKILL.md` prints at most 56950, which is at least 50 bytes under the compound ceiling in `skill-body-budget.json` read from the merge base. The projection is 56944. Ship re-measures on the head it readies.
+- [x] `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base HEAD origin/main)"` prints OK.
+- [x] The commit that touches compound/SKILL.md carries the 1b clause inventory in its body, including the dropped example.
+- [x] `bun test plugins/soleur/test/components.test.ts` passes. This covers the backtick-reference rule and reference reachability. (CI receipt, operator directive)
+- [x] `bash plugins/soleur/skills/compound/test/route-budget-fit.test.sh` passes, and Guard 1 rows 2 and 3 each turn it RED.
+- [x] The new suite has a row in `scripts/suite-shard-legs.tsv` and an `AFFECTED_*_PATHS` declaration, and `bash scripts/lint-orphan-test-suites.sh` does not report it.
+- [x] `bash plugins/soleur/scripts/affected-tests.test.sh` passes with F4n1/F4n2, and Guard 2 row 1 turns it RED. (F4n/F4n2 block 28/28 in an extracted harness; the whole suite is a CI receipt; the row is named F4n after review)
+- [x] `git diff --quiet "$(git merge-base HEAD origin/main)" -- plugins/soleur/skills/ship/scripts/battery-owed.sh plugins/soleur/test/ship-battery-owed.test.sh` exits 0, and `bash plugins/soleur/test/ship-battery-owed.test.sh` passes. (diff quiet verified locally; the suite is a CI receipt)
+- [x] `bash plugins/soleur/test/technical-ruling-gate.test.sh` passes with the mutation control green, and Guard 3 rows 1 and 2 each turn the new assertion RED.
+- [x] `grep -c 'write a literal pipe as \\\\|)' plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh` prints `0`, meaning the old remedy is gone.
+- [x] `sha256sum knowledge-base/project/learnings/2026-12-03-the-edits-i-made-to-pass-the-lints-changed-what-the-text-said.md` matches `f3284278cbe8c57b21fdf58a0e21d0eef244e8e9e494f1c4524bbf02301566aa` over its first 5402 bytes (the approved text, unchanged; review appended a dated addendum after it, #13441), and the staged spec copy no longer exists.
+- [x] `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` passes.
+- [x] `bash scripts/markdown-lint.sh` is clean on every touched `.md`.
 
 ## Test Scenarios
 

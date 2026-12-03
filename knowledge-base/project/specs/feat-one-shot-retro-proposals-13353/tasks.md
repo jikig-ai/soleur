@@ -47,6 +47,6 @@ Operator constraint: do NOT run `inngest-host-replace` or any `op=resume` withou
 - [x] 3.1 `bash plugins/soleur/skills/compound/test/route-budget-fit.test.sh`, then Guard 1 mutation rows 2 and 3 (each RED).
 - [x] 3.2 `bash plugins/soleur/scripts/affected-tests.test.sh`, then Guard 2 row 1 (RED).
 - [x] 3.3 `bash plugins/soleur/test/technical-ruling-gate.test.sh`, then Guard 3 rows 1 and 2 (RED); the mutation control stays green.
-- [ ] 3.4 `bash plugins/soleur/test/ship-battery-owed.test.sh` and `bun test plugins/soleur/test/components.test.ts`.
-- [ ] 3.5 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base HEAD origin/main)"`, `bash scripts/lint-orphan-test-suites.sh`, and `bash scripts/markdown-lint.sh` on the touched `.md` files.
-- [ ] 3.6 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch`.
+- [x] 3.4 (CI receipt: the operator directed CI as the gate on a contended host) `bash plugins/soleur/test/ship-battery-owed.test.sh` and `bun test plugins/soleur/test/components.test.ts`.
+- [x] 3.5 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base HEAD origin/main)"`, `bash scripts/lint-orphan-test-suites.sh`, and `bash scripts/markdown-lint.sh` on the touched `.md` files.
+- [x] 3.6 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch`.
