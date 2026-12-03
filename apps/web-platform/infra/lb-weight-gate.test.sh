@@ -12,10 +12,10 @@
 # SECTIONS:
 #   §0 TOP-GUARD (ADR-143 D3): the standby PASS branch (weight==0 & web-2 ∉ rotation) + the
 #      fail-closed weight/rotation cases + AC7 (weight>0 pre-flip with unmet A/B → FAIL).
-#   §1-8 Condition A + B flip-authorization shape (run only when web-2 is being pooled), incl. the
+#   §1-8 Condition A + B flip-authorization shape (run only when web-2 is being put into serving), incl. the
 #      §6459 WORKSPACES_LUKS precondition (coupling #2).
 #   §C Condition C — STATIC committed-HCL serving-weight assertions over the real .tf tree (the CI
-#      regression guard: catches an accidental COMMIT that pools web-2; CTO ruling 2b). Fail-closed
+#      regression guard: catches an accidental COMMIT that puts web-2 into serving (weight > 0); CTO ruling 2b). Fail-closed
 #      on parse failure.
 set -euo pipefail
 
@@ -366,7 +366,7 @@ assert_zero "tz-offset (+02:00) git-data cutover marker accepted & elapsed → e
 
 # =============================================================================
 # §C — Condition C: STATIC committed-HCL serving-weight assertions (CTO ruling 2b). The env-driven
-#      gate above cannot catch an accidental COMMIT that pools web-2 — the actual single-user-
+#      gate above cannot catch an accidental COMMIT that puts web-2 into serving (weight > 0) — the actual single-user-
 #      incident vector. These grep the REAL .tf tree; fail-closed on parse failure (file moved).
 # =============================================================================
 assert_grep() { # $1=desc $2=file $3=ERE that MUST match

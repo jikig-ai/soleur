@@ -190,8 +190,8 @@ variable "web_hosts" {
   #
   # Resize to a serving shape at the GA flip only if web-2's OWN metrics warrant (a
   # server_type change is a reboot-forcing in-place update — reboot_updates guard). It reuses
-  # the freed 10.0.1.11 address. web-2 was a weight-0 pool member by 2026-11-01 (ADR-143 2026-12-02 marker), served
-  # from the 2026-11-08 serve flip (#12167) and was drained again when the pool left the configuration (#12931): a
+  # the freed 10.0.1.11 address. web-2 was a weight-0 pool member by 2026-11-01 (ADR-263 2026-12-02 marker; ADR-068 addendum 2026-11-01), served
+  # intermittently from the 2026-11-08 serve flip (#12167) until 2026-11-18 (windows: ADR-143 2026-12-02 marker) and was drained again when the pool left the configuration (#12931): a
   # Soleur-account GA LB pool holds it at weight 0 since 2026-12-02 (#12983; lb_weight = 1 below is capped by
   # var.web2_lb_weight, default 0 as of 2026-12-02). The dns.tf app record stays web-1-only, and the single tunnel connector is
   # web-2's (tunnel_connector = true below: management-plane ingress only, no app.soleur.ai weight). A request to web-2
