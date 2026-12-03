@@ -971,6 +971,10 @@ model {
   // ECONNREFUSED. Same shape as the zot probe above, and deliberately so: it runs on the CONSUMER,
   // so it has no dependency on the dedicated host's bootstrap having run and needs no host replace.
   hetzner -> inngest "CONSUMER serviceability probe (#7228): inngest-consumer-probe.sh sources inngest-registry-probe.sh and sends its functions-id GQL query to 10.0.1.40:8288/v0/gql over the private net, pinging the inngest_consumer heartbeat ONLY on a non-empty registry; a transport failure, a GraphQL error envelope, an unrecognised shape, and — decisively — a well-formed but EMPTY registry all SUPPRESS the ping so absence alarms. The response SHAPE is the discriminator, not the HTTP code: a GraphQL server answers 200 with an errors envelope, and a host serving an empty registry passes every reachability check while owning nothing. Distinct from the api -> inngest dispatch edge — this proves the scheduler SERVES, not that the app can reach it" { technology "curl POST (private-net, plain-HTTP /v0/gql)" }
+  // #12742 — the WRITE path to the same GraphQL endpoint (the edge above only reads). The
+  // inngest-archive-stale-apps.sh hook on web-1 soft-deletes app rows (forward-only); ADR-100
+  // addendum 2026-12-02 and the inngest-server runbook's "Stale app rows" section hold the contract.
+  hetzner -> inngest "Archives the two stale app rows (deleteApp), reviewer-gated via cutover-inngest.yml (#12742)" { technology "curl POST /v0/gql (private net)" }
   // #6548 — the git-data CONSUMER probe (fail-soft overlay). A bounded SSH connect-and-close to
   // 10.0.1.20:22 proves the private-net path to git transport is reachable; git-data is an OVERLAY
   // (not a hard dependency), so a single transient blip must not page — grace is relaxed and it

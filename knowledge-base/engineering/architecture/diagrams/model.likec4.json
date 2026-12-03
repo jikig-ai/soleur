@@ -1977,6 +1977,17 @@
 "id": "1t3rbsotond4f",
 "title": "Bare repo data; worktrees local (live since the 2026-11-05 LUKS cutover flip, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914)"
 },
+"1talm0gx8llca": {
+"technology": "curl POST /v0/gql (private net)",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.inngest"
+},
+"id": "1talm0gx8llca",
+"title": "Archives the two stale app rows (deleteApp), reviewer-gated via cutover-inngest.yml (#12742)"
+},
 "1tsufuwjc2ho7": {
 "technology": "HTTPS",
 "source": {
@@ -21855,6 +21866,7 @@
 },
 "parent": "platform.infra",
 "relations": [
+"1talm0gx8llca",
 "2qpqjo6rm4u14",
 "2y0vw08qdazzk"
 ],
