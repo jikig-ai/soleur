@@ -849,6 +849,17 @@ if [[ "${1:-}" == "exec" && "$*" == *"node /app/infra/lib/sdk-bash-probe.mjs"* ]
   exit "${MOCK_SMOKE_RC:-0}"
 fi
 
+# #13311 KB semantic weight-free canary probe (run_kb_semantic_canary_probe), BEFORE the
+# trace recorder so non-blocking observability execs match run_sdk_bash_smoke's trace posture.
+if [[ "${1:-}" == "exec" && "$*" == *kb-semantic-canary-probe.mjs* ]]; then
+  if [[ "$*" == *"test -f"* ]]; then
+    exit "${MOCK_KB_SEMANTIC_PROBE_ABSENT:-0}"
+  fi
+  _kb_probe_default='{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}'
+  printf '%s\n' "${MOCK_KB_SEMANTIC_PROBE_OUT:-$_kb_probe_default}"
+  exit "${MOCK_KB_SEMANTIC_PROBE_RC:-0}"
+fi
+
 # #5933 Item 4 image-verify handlers, BEFORE the mode case so they work in every
 # mode and the app-run failure arming (canary/prod) cannot misfire on them.
 #
@@ -1274,6 +1285,25 @@ if [[ "${1:-}" == "run" && "$*" == *":/plugin-mount"* ]]; then
     echo "docker: seed container exited non-zero (mock)" >&2
     exit 1
   fi
+fi
+
+# #12857 (#13227): the cron plugin-mount readiness gate is ONE `docker exec soleur-web-platform-canary /bin/sh -c '<checks>'`
+# whose script names the in-container plugin root; no other exec in the script carries that path. Answered BEFORE the mode
+# case so the recorder and the rc arm work in every mode. The gate's exec IS part of the canary's exact-order trace, so when
+# the rc arm answers it still emits DOCKER_TRACE:exec in trace mode; unarmed, it falls through (trace: the marker, rc 0).
+#   MOCK_PLUGIN_MOUNT_LOG  append the gate exec's raw argv, one space-joined line (target container + check script rows).
+#   MOCK_PLUGIN_MOUNT_RC   the in-container check's exit code (ci-deploy.sh: 11 manifest missing, 12 seed incomplete, 13 writable).
+if [[ "${1:-}" == "exec" && "$*" == *"/app/shared/plugins/soleur"* ]]; then
+  if [[ -n "${MOCK_PLUGIN_MOUNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_PLUGIN_MOUNT_LOG"; fi
+  if [[ -n "${MOCK_PLUGIN_MOUNT_RC:-}" ]]; then
+    [[ "${MOCK_DOCKER_MODE:-}" == "trace" ]] && echo "DOCKER_TRACE:exec"
+    exit "$MOCK_PLUGIN_MOUNT_RC"
+  fi
+fi
+#   MOCK_DOCKER_STOPRM_LOG append every `docker stop` / `docker rm` argv, one space-joined line, so a row can pin WHICH
+#                          container a stop/rm hit (the trace records only the verb). Falls through: the mode case answers.
+if [[ ( "${1:-}" == "stop" || "${1:-}" == "rm" ) && -n "${MOCK_DOCKER_STOPRM_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$MOCK_DOCKER_STOPRM_LOG"
 fi
 
 case "$mode" in

@@ -224,6 +224,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 # test/playwright-mcp-version-pin.test.ts.
 RUN npx playwright@1.61.0-alpha-1778188671000 install --with-deps chromium
 
+# Stage 3 KB semantic weights (#13311, ADR-337): fetch SHA256-verified
+# Xenova/all-MiniLM-L6-v2 (~22.59 MiB, Apache-2.0) at image-build time and bake
+# read-only under /usr/local/share/soleur/models/ (inside agent-outer-wrap's
+# /usr ro-bind). Kept ABOVE WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per
+# CACHE-ORDERING INVARIANT so the model layer stays cached across releases and
+# runner installs run in parallel with the builder stage.
+COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs
+COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
+RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -255,7 +265,7 @@ RUN npm ci --omit=dev
 # Next.js — if Next ever drops it, this assertion fires loudly instead of breaking
 # kb-share image previews silently.
 # See #3422 / Ref #3410.
-RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('sharp')"
+RUN node -e "require.resolve('pdfjs-dist/legacy/build/pdf.mjs'); require.resolve('sharp'); require.resolve('@huggingface/transformers')"
 
 # Next.js build output + public assets (icons, service worker)
 COPY --from=builder /app/public ./public
@@ -280,6 +290,11 @@ COPY --from=builder /app/scripts/sandbox-canary.mjs ./scripts/sandbox-canary.mjs
 # GitHub App key acceptance probe (#8609): ci-deploy.sh `docker exec`s it in the canary before the
 # swap and the boot path in the booted container. Standalone node:crypto + fetch, like the canary.
 COPY --from=builder /app/scripts/github-app-key-probe.mjs ./scripts/github-app-key-probe.mjs
+# Stage 3 KB semantic (#13311, ADR-337): 4-file offline-core mirror (loaded via
+# native Node ESM import(pathToFileURL) so dist/server and .next/server share
+# one vectorMatrixLru) plus weight-free canary probe. Never copy bake-kb-semantic-weights.mjs.
+COPY --from=builder /app/lib/kb-semantic ./lib/kb-semantic
+COPY --from=builder /app/scripts/kb-semantic-canary-probe.mjs ./scripts/kb-semantic-canary-probe.mjs
 COPY --from=builder /app/infra/sandbox-canary-argv.json ./infra/sandbox-canary-argv.json
 
 # Per-dispatch egress forwarder (#9534, fix #9952): spawnEgressForwarder()
