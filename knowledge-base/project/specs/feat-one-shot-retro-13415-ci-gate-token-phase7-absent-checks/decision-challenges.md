@@ -31,3 +31,12 @@ Soft dissents not adopted:
 - D7: a BLOCKED-armed stall with the required set `untrusted-ci` stays uncovered by the probe (G1 cut the every-5th-tick site). Deferred to #13493, with the DIRTY-to-BEHIND path, the failed armed read, ticks after expiry and the `wf=` path hardening.
 - A harness wait-text clause for the new marker (the non-Claude arms' next bullet says to sync a BEHIND PR): deferred to #13493; F3 holds for this PR.
 - Simplicity trims not taken: the redundant fixture rows A2, A3, A3e, A4, A6, A1u2 and T21d are kept as harmless; the `pr=${PR}` binding in the probe line is kept because the security seat relies on it.
+
+## Fix round 1, re-run seats (2026-12-03)
+
+The performance and test-design seats, stopped by the usage limit in fix round 1, were re-run on `e896aef7e2..1d96d13ea1`.
+
+- Fixed: the `tool_failure` pattern `PreToolUse[^\n]*deny` was quadratic (a 2 MiB line timed out at 60 s); its gap is now `{0,512}` (T19g).
+- Fixed: `isSidechain` now also excludes queued_command attachments and enqueues (T19e/f).
+- Fixed: the `run_probe` self-test now proves the call-count assertion live (a wrong count must fail exactly once).
+- Not adopted: the probe's latest-run-per-path loop is O(paths x runs). It runs once per queue-wait expiry; a real head reads under 50 ms, and the adversarial worst case (about 1000 PR-added workflow files) is about 10 s, once, with no hang. Rewriting it with associative arrays would also change the `wf=` order the fences print.

@@ -144,6 +144,13 @@ run_probe "self-test (expected, unwound)" "$M state=none pr=0 sha=wrong reason=w
 if [[ "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'FATAL: run_probe did not fail exactly once on a wrong want-line (FAIL %s -> %s)\n' "$_f0" "$FAIL" >&2; exit 1; fi
 PASS=$_p0; FAIL=$_f0
 pass "[run_probe-self-test] a wrong want-line fails exactly one assertion"
+# Second arm: the right line with a wrong call count must also fail exactly once (the call-count assertion is live).
+fx_u1
+_p0=$PASS; _f0=$FAIL
+run_probe "self-test calls (expected, unwound)" "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 3 cla-check cla-evidence test >/dev/null
+if [[ "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'FATAL: run_probe did not fail exactly once on a wrong call count (FAIL %s -> %s)\n' "$_f0" "$FAIL" >&2; exit 1; fi
+PASS=$_p0; FAIL=$_f0
+pass "[run_probe-self-test] a wrong call count fails exactly one assertion"
 
 # U1 — two required CLA contexts absent, both CLA workflows ended startup_failure on pull_request_target, nothing running.
 fx_u1
@@ -324,7 +331,7 @@ echo
 echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
 # Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
 # through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
-MIN_VERDICTS=208
+MIN_VERDICTS=209
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

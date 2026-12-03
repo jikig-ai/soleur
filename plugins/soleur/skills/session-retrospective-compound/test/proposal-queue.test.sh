@@ -848,6 +848,34 @@ else
   fail "T19a an isSidechain user record does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
 fi
 
+# T19e / T19f: the same holds for a sidechain queued_command attachment and a sidechain enqueue.
+triage_tr t19e <<'EOF'
+{"type":"attachment","isSidechain":true,"attachment":{"type":"queued_command","prompt":"revert that"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19e an isSidechain queued_command attachment does not fire operator_correction"
+else
+  fail "T19e an isSidechain queued_command attachment does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t19f <<'EOF'
+{"type":"queue-operation","isSidechain":true,"operation":"enqueue","content":"revert that"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19f an isSidechain queue-operation enqueue does not fire operator_correction"
+else
+  fail "T19f an isSidechain queue-operation enqueue does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19g: a long tool_result line of PreToolUse words with no deny stays fast (bounded tool_failure gap).
+T19G_TR="$TMP/t19g.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19g","content":"PreToolUse " * 28000}]}}))' > "$T19G_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T19G_TR" 2>"$TMP/t19g.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; then
+  pass "T19g 28k PreToolUse words on one tool_result line finish within 20s"
+else
+  fail "T19g 28k PreToolUse words on one tool_result line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
 # T19b: an agent-message after a harness block (no origin) is stripped, not counted.
 triage_tr t19b <<'EOF'
 {"type":"user","message":{"role":"user","content":"<system-reminder>fixture</system-reminder><agent-message from=\"seat\">revert that</agent-message>"}}
@@ -975,5 +1003,5 @@ else
 fi
 
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 72 ]]
+[[ "$passes" -eq 75 ]]
 [[ "$fails" -eq 0 ]]

@@ -302,13 +302,18 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                     and att.get("type") == "queued_command"
                     and rec.get("isMeta") is not True
                     and att.get("isMeta") is not True
+                    and rec.get("isSidechain") is not True
                     and not non_human_origin(rec, att)
                 ):
                     t = operator_text(att.get("prompt"))
                     if t:
                         operator_texts.append(t)
             elif rtype == "queue-operation":
-                if rec.get("operation") == "enqueue" and not non_human_origin(rec):
+                if (
+                    rec.get("operation") == "enqueue"
+                    and rec.get("isSidechain") is not True
+                    and not non_human_origin(rec)
+                ):
                     t = operator_text(rec.get("content"))
                     if t:
                         operator_texts.append(t)
@@ -347,7 +352,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         tf_patterns = [
             r"(?m)^Exit code:[ \t]*[1-9][0-9]*\b",
             r"\bpermission\.rejected\b",
-            r"(?i)\bPreToolUse\b[^\n]*\bdeny\b",
+            r"(?i)\bPreToolUse\b[^\n]{0,512}\bdeny\b",  # bounded: an unbounded gap is quadratic
             r"\bSOLEUR_FLOOR_HALT\b",
             r"(?m)^[ \t]*\[FAIL\][ \t]+",
         ]
