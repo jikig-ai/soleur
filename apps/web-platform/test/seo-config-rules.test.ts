@@ -681,7 +681,7 @@ const SDK_POLL_ROW_PREFIX = "dedicated inngest host -> web-platform app sdk_url 
 const SDK_URL_MEASURED = "https://app.soleur.ai/api/inngest";
 type LedgerConnection = {
   connection: string;
-  in_transit?: { cert_verification?: string; disclosed_as?: string; tls?: string; does_not_defend?: string; exception?: unknown };
+  in_transit?: { cert_verification?: string; disclosed_as?: string; does_not_defend?: string; exception?: unknown };
 };
 
 function selectSdkPollRow(connections: LedgerConnection[]): LedgerConnection {
@@ -741,9 +741,10 @@ const stripHashCommentLines = (src: string) => src.split("\n").filter((l) => !/^
 function sdkUrlWiringViolations(input: { hostTf: string; cloudInit: string; bootstrap: string }): string[] {
   const v: string[] = [];
   const tf = stripHclComments(input.hostTf);
-  if ((tf.match(/\bsdk_url\b/g) ?? []).length !== 1) v.push(`inngest-host.tf: expected exactly one sdk_url token, found ${(tf.match(/\bsdk_url\b/g) ?? []).length}`);
+  const n = tf.match(/\bsdk_url\b/g)?.length ?? 0;
+  if (n !== 1) v.push(`inngest-host.tf: expected exactly one sdk_url token, found ${n}`);
   const ci = stripHashCommentLines(input.cloudInit);
-  if ((ci.match(/SDK_URL=/g) ?? []).length !== 1 || (ci.match(/"SDK_URL=\$\{sdk_url\}"/g) ?? []).length !== 1) {
+  if ((ci.match(/SDK_URL=/g)?.length ?? 0) !== 1 || !ci.includes('"SDK_URL=${sdk_url}"')) {
     v.push('cloud-init-inngest.yml: expected exactly one SDK_URL= and it must be "SDK_URL=${sdk_url}"');
   }
   if (/--sdk-url/.test(ci)) v.push("cloud-init-inngest.yml: a --sdk-url flag outside the bootstrap unit");
@@ -752,8 +753,9 @@ function sdkUrlWiringViolations(input: { hostTf: string; cloudInit: string; boot
   if (flags.length !== 1 || flags[0] !== "@@SDK_URL@@") v.push(`inngest-bootstrap.sh: expected exactly one --sdk-url @@SDK_URL@@, found [${flags.join(", ")}]`);
   if (bs.some((l) => /inngest start|@@BACKEND_FLAGS@@|BACKEND_FLAGS=/.test(l) && /(?:^|[\s'"])-u(?:[\s=]|$)/.test(l))) v.push("inngest-bootstrap.sh: a -u (sdk-url short flag) on the launch path");
   for (const l of bs) {
-    const a = /^\s*SDK_URL=(.*)$/.exec(l);
-    if (a && !/127\.0\.0\.1/.test(a[1])) v.push(`inngest-bootstrap.sh: SDK_URL assignment ${a[1]} is not a loopback default`);
+    // \b, not ^: an export/local/declare form reaches @@SDK_URL@@ too (INNGEST_SDK_URL= has no \b before SDK_).
+    const a = /\bSDK_URL=(.*)$/.exec(l);
+    if (a && !/^["']?(?:\$\{SDK_URL:-)?http:\/\/127\.0\.0\.1[:/]/.test(a[1])) v.push(`inngest-bootstrap.sh: SDK_URL assignment ${a[1]} is not a loopback default`);
   }
   return v;
 }
@@ -859,13 +861,19 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ).toEqual([]);
   });
 
+  // The real wiring files; the must-FAIL rows below mutate these so the fixtures cannot drift from the shapes they model.
+  const wiring = () => ({
+    hostTf: read("apps/web-platform/infra/inngest-host.tf"),
+    cloudInit: read("apps/web-platform/infra/cloud-init-inngest.yml"),
+    bootstrap: read("apps/web-platform/infra/inngest-bootstrap.sh"),
+  });
   test("SDK POLL ROW guard: the REAL ledger row, inngest-host.tf, cloud-init, bootstrap and the CLI pin agree", () => {
     const ledger = JSON.parse(read("scripts/encryption-posture-ledger.json")) as { connections: LedgerConnection[] };
     const row = selectSdkPollRow(ledger.connections);
-    const hostTf = read("apps/web-platform/infra/inngest-host.tf");
+    const w = wiring();
     const sdkUrl = declaredSdkUrl();
-    // Positive controls: the guard is only meaningful while the state it protects is present.
-    expect(row.in_transit?.cert_verification).toBe("on");
+    // Tripwire: a rollback of this leg (row off, private sdk_url) passes sdkPollRowViolations but needs a CLO ruling
+    // first (A7 record 2026-11-17, Addendum 2026-12-03 (d)), so it must also edit this line.
     expect(sdkUrl).toBe(SDK_URL_MEASURED);
     expect(
       sdkPollRowViolations({
@@ -875,13 +883,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
         sdkUrl,
       }),
     ).toEqual([]);
-    expect(
-      sdkUrlWiringViolations({
-        hostTf,
-        cloudInit: read("apps/web-platform/infra/cloud-init-inngest.yml"),
-        bootstrap: read("apps/web-platform/infra/inngest-bootstrap.sh"),
-      }),
-    ).toEqual([]);
+    expect(sdkUrlWiringViolations(w)).toEqual([]);
     const pinnedVersion = /inngest_cli_version\s*=\s*"(v[^"]+)"/.exec(stripHclComments(read("apps/web-platform/infra/inngest.tf")))?.[1];
     const vars = stripHclComments(read("apps/web-platform/infra/variables.tf"));
     const serverType = /variable\s+"inngest_server_type"\s*\{[^}]*?default\s*=\s*"([^"]+)"/s.exec(vars)?.[1];
@@ -889,7 +891,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     expect(serverType, "variables.tf inngest_server_type default").toBeTruthy();
     // Mirrors inngest-host.tf local.inngest_arch: cax* -> arm64, else amd64.
     const pinnedArch = serverType!.startsWith("cax") ? "arm64" : "amd64";
-    expect(hostTf).toContain('inngest_arch = startswith(var.inngest_server_type, "cax") ? "arm64" : "amd64"');
+    expect(w.hostTf).toContain('inngest_arch = startswith(var.inngest_server_type, "cax") ? "arm64" : "amd64"');
     expect(hop1ScopeViolations({ doesNotDefend: row.in_transit?.does_not_defend ?? "", pinnedVersion: pinnedVersion!, pinnedArch })).toEqual([]);
   });
 
@@ -941,12 +943,6 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     expect(hop1ScopeViolations(input)).toEqual([expect.stringMatching(expected)]);
   });
 
-  // Wiring: start from the real files so the fixtures cannot drift from the shapes they model.
-  const wiring = () => ({
-    hostTf: read("apps/web-platform/infra/inngest-host.tf"),
-    cloudInit: read("apps/web-platform/infra/cloud-init-inngest.yml"),
-    bootstrap: read("apps/web-platform/infra/inngest-bootstrap.sh"),
-  });
   const UNIT = "--poll-interval 60 --sdk-url @@SDK_URL@@";
   test.each([
     ["a merge() override adds a second sdk_url", (w: ReturnType<typeof wiring>) => ({ ...w, hostTf: w.hostTf.replace('sdk_url = "https://app.soleur.ai/api/inngest"', 'sdk_url = "https://app.soleur.ai/api/inngest"\n  }, { sdk_url = "http://10.0.1.10:3000/api/inngest"') }), /exactly one sdk_url token/],
@@ -955,6 +951,8 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["the unit gains a second --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace(UNIT, `${UNIT} --sdk-url http://10.0.1.11:3000/api/inngest`) }), /exactly one --sdk-url/],
     ["the launch line gains --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest --sdk-url http://10.0.1.10:3000/api/inngest "$@"') }), /exactly one --sdk-url/],
     ["the launch line gains -u", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest -u http://10.0.1.10:3000/api/inngest "$@"') }), /-u \(sdk-url short flag\)/],
+    ["an export form sets a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"\nexport SDK_URL=http://10.0.1.10:3000/api/inngest') }), /not a loopback default/],
+    ["a decoy loopback in the query string", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.10:3000/?127.0.0.1}"') }), /not a loopback default/],
     ["the bootstrap default leaves loopback", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.10:3000/api/inngest}"') }), /not a loopback default/],
   ])("sdk_url wiring must-FAIL: %s", (_label, mutate, expected) => {
     const w = wiring();
@@ -963,15 +961,9 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     expect(sdkUrlWiringViolations(mutated)).toEqual([expect.stringMatching(expected)]);
   });
 
-  test("SDK POLL ROW selector: two rows carrying the prefix throw", () => {
-    const rows = [
-      { connection: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED})`, in_transit: { cert_verification: "on" } },
-      { connection: `${SDK_POLL_ROW_PREFIX} (10.0.1.10:3000/api/inngest)`, in_transit: { cert_verification: "on" } },
-    ];
-    expect(() => selectSdkPollRow(rows)).toThrow(/found 2/);
-  });
-
-  test("SDK POLL ROW selector: zero rows carrying the prefix throw", () => {
-    expect(() => selectSdkPollRow([{ connection: "Cloudflare edge -> web hosts origin", in_transit: { cert_verification: "on" } }])).toThrow(/found 0/);
+  test("SDK POLL ROW selector throws unless exactly one row carries the prefix", () => {
+    const row = (t: string) => ({ connection: `${SDK_POLL_ROW_PREFIX} (${t})` });
+    expect(() => selectSdkPollRow([{ connection: "Cloudflare edge -> web hosts origin" }])).toThrow(/found 0/);
+    expect(() => selectSdkPollRow([row(SDK_URL_MEASURED), row("10.0.1.10:3000/api/inngest")])).toThrow(/found 2/);
   });
 });
