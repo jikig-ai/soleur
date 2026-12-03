@@ -329,7 +329,9 @@ export const MANIFEST: ManifestEntry[] = [
   {
     name: "bastion",
     // #13113 (ADR-327): the dedicated bastion's own beat. Armed by the host's cloud-init, so the feeder
-    // reaches it only on a fresh boot, through the owner-authorized bastion-host-replace.
+    // reaches it only on a fresh boot, through the owner-authorized bastion-host-replace. ARMED 2026-12-02 (D4: replace
+    // run 46976006201 READY on server 178730068, then `arm-one` outcome=armed, live `paused:false status:up`);
+    // `arming_pending` dropped. `paused: true` is SOURCE state only.
     arming: "dedicated-host-boot",
     paused: true,
     feeder: {
@@ -340,8 +342,6 @@ export const MANIFEST: ManifestEntry[] = [
       },
     },
     replace_target: { choice: "bastion-host-replace", server: "hcloud_server.bastion" },
-    // Paused until the replace delivers the feeder and the owner arms it; drop this field then.
-    arming_pending: { tracking_issue: 13113, expires: "2027-02-15" },
   },
   {
     name: "registry_disk_prd",

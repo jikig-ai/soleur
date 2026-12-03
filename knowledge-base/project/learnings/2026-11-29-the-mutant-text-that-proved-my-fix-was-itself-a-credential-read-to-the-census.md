@@ -34,6 +34,18 @@ name-keyed whole-tree guards over the files it changed: trio census, the `"web-1
 skips them, except `web-hosts-generic.test.sh`, which Infra Validation runs. Two smaller ones: terraform prints its warnings on **stdout**, so a whole-answer equality check must say so (R4 pins it);
 and `HOME` pointed at a scratch directory breaks a mise-shimmed terraform.
 
+## Second instance: real data, not a mutant (PR #13292, 2026-12-02)
+
+The same census fired on text that was not a mutant. `cloud-init-inngest-bootstrap.test.sh` names a deploy-channel credential (a
+dummy templatefile variable for the web render), and PR #13292 added Python checkers to it that quote the CLI's install lines as
+data (`doppler run`, the release URL, the `ln -sf` line). The census counted 13 read shapes in the test (0 on main). De-shaping
+was not an option: the checkers must compare the real template text byte for byte. CTO ruling T5 moved the checkers to
+`cloud-init-inngest-doppler-checks.py`, a file that names no trio credential; #13315 later kept every new sample (the per-branch
+SURFACE samples, the unit-line prefix) in that helper for the same reason.
+
+The rule: **mutant text a row needs only to go red: de-shape it. Real data a checker must compare: split it into a file with no
+trio name. Never respell real data to dodge the census; that evades a fail-closed guard rather than satisfying it.**
+
 ## Session Errors
 
 1. **M12's literal tripped the trio census.** Recovery: de-shaped the mutant, c99b57a2e9. **Prevention:** the guard list above,

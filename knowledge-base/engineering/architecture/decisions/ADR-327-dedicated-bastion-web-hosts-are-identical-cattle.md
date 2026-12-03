@@ -85,6 +85,8 @@ acts are in `knowledge-base/engineering/operations/runbooks/bastion-host.md`.
   `user_data` as the metadata endpoint serves it to root on the host) stays valid until a deliberate rotation, which the runbook defines.
 - **Cost.** The bastion is EUR 5.99 per month (cx23 plus its primary IPv4), not the EUR 4–5 above.
   The owner's go on the real birth accepts it; the ledger rows land in this PR.
+  Since 2026-12-02 it is EUR 9.99 (cpx12 plus its IPv4): cx23 sold out in every EU location, and the owner chose
+  cpx12 over waiting, at the first replace (#13113).
 
 ## Addendum — 2026-11-20 (#12941, first-boot rehearsal)
 
@@ -201,8 +203,8 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 
 ## Addendum — 2026-11-29 (#13113, the heartbeat)
 
-The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: adopting, until the monitor
-is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
+The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: accepted. The monitor was
+armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx12 bastion, server 178730068, at READY). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
 
 - **The monitor is not a bastion resource.** `betteruptime_heartbeat.bastion` lives in `uptime-alerts.tf`. The per-merge
   apply creates it, paused. `bastion-resources.txt` is not widened: the monitor's URL is read by the bastion's user data,
