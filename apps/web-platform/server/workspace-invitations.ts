@@ -21,7 +21,8 @@ export interface InvitationDetails {
   workspace_id: string;
   workspace_name: string;
   inviter_name: string;
-  invitee_email: string;
+  /** NULL once anonymised (085 anonymise_workspace_invitations). */
+  invitee_email: string | null;
   role: string;
   expires_at: string;
 }

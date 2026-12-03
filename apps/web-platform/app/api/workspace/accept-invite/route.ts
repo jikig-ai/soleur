@@ -37,10 +37,17 @@ export async function POST(request: Request) {
     .single();
 
   if (invRow) {
+    // BOTH sides of the email leg must be present: anonymisation (085) NULLs
+    // invitee_user_id and invitee_email, and an account with no email would
+    // otherwise match it through `undefined === undefined`. The RPC's own
+    // `LOWER(NULL) <> ...` check is NULL, not true, so it does not catch this
+    // either. Mirrors decline-invite.
     const isInvitee =
       invRow.invitee_user_id === user.id ||
       (!invRow.invitee_user_id &&
-        invRow.invitee_email?.toLowerCase() === user.email?.toLowerCase());
+        invRow.invitee_email != null &&
+        !!user.email &&
+        invRow.invitee_email.toLowerCase() === user.email.toLowerCase());
 
     if (!isInvitee) {
       return NextResponse.json(

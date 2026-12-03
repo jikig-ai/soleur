@@ -132,3 +132,28 @@ describe("InviteActions — invitee-email gating", () => {
     expect(screen.queryByText(/not_intended_invitee/i)).toBeNull();
   });
 });
+
+// R6-1: anonymisation (085) NULLs invitee_email; page.tsx passes "" through.
+// The mismatch notice must not render "This invitation was sent to ." with
+// an empty address, and Accept stays disabled.
+describe("InviteActions — invitation whose email was removed", () => {
+  it("shows neutral copy, no empty 'sent to' sentence, Accept disabled", () => {
+    render(
+      <InviteActions
+        {...BASE}
+        isAuthenticated={true}
+        isIntendedInvitee={false}
+        inviteeEmail=""
+        signedInEmail="someone@jikigai.com"
+      />,
+    );
+    expect(screen.queryByText(/was sent to/i)).toBeNull();
+    expect(
+      screen.getByText(/no longer has an email address/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /accept invitation/i }),
+    ).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});

@@ -203,6 +203,38 @@ describe("accept-invite identity check", () => {
     const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
     expect(res.status).toBe(403);
   });
+
+  // R6-1: an anonymised invitation (085) has invitee_user_id AND invitee_email
+  // NULL. For an account with no email, `undefined === undefined` matched, and
+  // the RPC's `LOWER(NULL) <> ...` is NULL (not true), so the accept went
+  // through. Both sides must be present, as in decline-invite.
+  it("returns 403 on an anonymised invitation (both invitee fields NULL) for an account with no email", async () => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: ATTACKER_USER_ID } },
+    });
+    mockServiceFrom.mockReturnValue(
+      chainableMock({ ...INVITATION_ROW, invitee_user_id: null, invitee_email: null }),
+    );
+    mockAcceptInvitation.mockResolvedValue({ ok: true, workspaceId: "ws-001", attestationId: "att-1" });
+
+    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("not_intended_invitee");
+    expect(mockAcceptInvitation).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 on an anonymised invitation for an account with an email", async () => {
+    mockGetUser.mockResolvedValue({
+      data: { user: { id: ATTACKER_USER_ID, email: ATTACKER_EMAIL } },
+    });
+    mockServiceFrom.mockReturnValue(
+      chainableMock({ ...INVITATION_ROW, invitee_user_id: null, invitee_email: null }),
+    );
+
+    const res = await acceptPOST(makeRequest({ invitationId: INVITATION_ID }));
+    expect(res.status).toBe(403);
+    expect(mockAcceptInvitation).not.toHaveBeenCalled();
+  });
 });
 
 describe("decline-invite identity check", () => {
