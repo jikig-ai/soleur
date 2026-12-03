@@ -625,10 +625,11 @@ check() {
 
 report() { printf '  %-42s %s\n' "$1" "$2"; }
 # Migration rows: the indented line, plus `probe=<profile> row <label> -> <status>`.
-# The swap-0b wrapper (run_scope_probe) captures both streams and keeps only lines
-# matching ^(probe=|cf-token-scope: migration); the runbook routes a not-pass on
-# this row text. " -> " is the separator because labels and statuses both contain
-# ": ". "row" never reads as the wrapper's whole-line `probe=<p> verdict=pass`.
+# The probe= row line is on stdout, so a reader that keeps only probe= lines (as the
+# #12931 migration's wrapper did, deleted with that machinery) still sees each row;
+# the runbook routes a not-pass on this row text. " -> " is the separator because
+# labels and statuses both contain ": ". "row" never reads as the whole-line
+# `probe=<p> verdict=pass`.
 # Every migration row goes through here: a test refuses a bare report call in the
 # migration block outside mig_fatal.
 mig_report() { report "$1" "$2"; printf 'probe=%s row %s -> %s\n' "$PROFILE" "$1" "$2"; }

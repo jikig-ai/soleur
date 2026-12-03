@@ -160,6 +160,9 @@ from web cloud-init.** The following sub-decisions are fixed by this ADR:
    60 s sync may land on either host. During a rolling deploy with mixed builds, consecutive syncs
    can alternate between two function/cron sets; the window is bounded by the deploy and has the
    same last-writer shape as the app's own boot `PUT`. Accepted; no mitigation in this change.
+   > **Amended 2026-11-29 (#12983):** the default is 0 and the A record serves until `ga-overlay` runs, so syncs land on web-1.
+   > After it they do while web-2 is drained, except on the paths Cloudflare does not document for a weight-0 origin (ADR-068
+   > addendum of this date). This residual returns in full with the serve.
 2. **Hooks stay web-host-resident.** The dedicated host has no app (`rearm` posts to the local
    app's `/api/internal/schedule-reminder`) and no public ingress (the GH runner reaches only
    `deploy.soleur.ai`). Capture/rearm/inventory hooks run on the web host and reach the inngest
@@ -2010,3 +2013,16 @@ frontmatter `status:` now read `accepted`; everything below stays as written.
 of the web hosts for the Inngest SDK URL (PR 4 of the #9421 sequence), which is Decision 1's "private VIP when
 active-active-N". Until then the SDK URL is unchanged. The web private IP allowlist on this host is now derived from
 `var.web_hosts` and renders the same string.
+
+## Amendment (2026-11-30, Ref #12787) — CLI pin v1.45.1 to v1.53.0; findings changed, corrected or added
+
+Evidence and the full row list: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`. Every other Phase-0 finding in the 2026-09-29 amendment holds on v1.53.0.
+
+| Finding | Verdict on v1.53.0 |
+|---|---|
+| Poll semantics | Both versions write the `unreachable` placeholder at boot and re-ping only rows with a stored error; a healthy steady state sends no PUT. v1.53.0 adds a ping from an in-memory mark (2 PUTs at boot against 1) and keeps the columns of an active named row that the upsert hits. Supersedes "each 60 s sync" in Decision 1 and "periodic sync" and "the server's cron self-heal" in rejected alternative (b), except that the server's own cron health check re-syncs a lost schedule of a stored function |
+| Epoch `Time!` bound | The "rejected" finding in the v1.45.1 provenance sidecar did not reproduce: both versions accept an RFC3339 epoch and reject a numeric one |
+| Postgres migrations | None between the tags, so the pre-flip backup protects against operator error rather than a schema change |
+| Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
+| Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state |
+| Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |

@@ -110,6 +110,7 @@ Per learning `2026-05-06-user-impact-section-by-role-not-surface.md` — enumera
 
 - Prospect: none (no marketing surface involved).
 - Authenticated app user: the owner only; about half of new turns stopped and some connections closed for about 80 minutes. No external users.
+  > **Verified 2026-12-02 (#13173):** the 12:47:46Z workspace on web-2 is 511fee92, an owner-controlled alias; "No external users" stands (#12983 re-ruling, comment 7342716040). It had rows on web-2 from 12:47:46 to 12:59:19. The self-stop row (12:47:46Z) was followed by a model-cost row (12:47:54Z) and, at 12:59:18Z, a one-time-code verify error and a fail-closed git-data write-deny; no dropped message was found. The art_33 determination is unchanged (see `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
 - Legal-document signer: none.
 - Admin via Access: none.
 - Billing customer: none.
