@@ -430,10 +430,22 @@ through to OWED. Read it strictly: a gate that saves 35 minutes is under standin
 pressure to be read generously.
 
 **At the FIRST Phase 4 run this returns OWED**, because Phase 4 precedes the
-Phase 6 push and there is no CI for `HEAD` yet, unless the brief set `ci-is-the-gate` (see `battery-owed.sh`). The saving is on the RE-RUN path
+Phase 6 push and there is no CI for `HEAD` yet, unless the `ci-is-the-gate` token is set (by the brief, or mid-session per [operator-constraints.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/operator-constraints.md) item 5; see `battery-owed.sh`). The saving is on the RE-RUN path
 this skill mandates after a review fix, a main sync, or a Phase 5.5 advisor fix —
 and it requires the re-run to happen on a **pushed** commit, since an unpushed one
 has no check-runs for its sha and returns OWED.
+
+**A CI directive reaches this phase only as the token.** Always run the dispatch block above and
+print its `battery-owed:` verdict, even when the operator said to rely on CI; a remembered sentence
+never skips it, and the token never waives the infra surface (#6480). If the verdict is OWED for the
+infra surface alone (`operator ci-is-the-gate set, but the diff touches the infra surface`), the infra
+registered suites are what is owed: unless the OWED arm's affected run already ran and its epilogue
+reads `apps/web-platform/infra/ IS covered above`, run `bash apps/web-platform/infra/run-registered-suites.sh`
+detached (the rc-file launch pattern below), and only after any `test-all.sh` already running in this
+worktree has exited, never alongside one. That is the `... is NOT covered above` — then, and only then,
+run it explicitly — branch of the "Do NOT unconditionally run" paragraph below, not a third route. If
+that run is signal-killed under contention, follow [rc 1 runner-signal under contention](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/affected-gate-contract.md#rc-1-runner-signal-under-contention).
+Never mark the PR ready on an infra shard that was not run.
 
 The conditions, what makes each load-bearing, and the mutation rows that pin them
 live in the script and in
