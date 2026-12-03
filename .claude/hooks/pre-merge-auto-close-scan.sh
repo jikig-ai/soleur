@@ -196,7 +196,10 @@ emit_deny() {
 # cannot carry them: it blanks every quoted span, so `--body-file "/p/sp ace/b.md"` or
 # `-F '/p/b.md'` read from it is empty — or worse, the NEXT token. $_SCAN_Q is the command with
 # heredoc bodies blanked (as in $SCAN) and each quoted span or backslash escape replaced by ONE
-# hex-encoded token (\001<hex>\002). The merge segment is found on that copy, where quoted text
+# hex-encoded token (\001<hex>\002). An unquoted backslash-newline is a line continuation and is
+# deleted, as bash deletes it before word splitting (`--body-file \<NL> b.md` reads b.md, and
+# `-F\<NL>b.md` reads `-Fb.md`); inside double quotes _d deletes it, inside single quotes it is
+# text. The merge segment is found on that copy, where quoted text
 # is opaque hex — so text INSIDE a commit message still cannot forge a merge or an override —
 # and only a flag VALUE is decoded back to its shell text. Spellings, as pflag reads them:
 # `--body-file <p>`, `--body-file=<p>`, `-F <p>`, `-F<p>`, `-F=<p>` and a boolean bundle ending
@@ -204,8 +207,12 @@ emit_deny() {
 # payload cwd ($WORK_DIR, where gh runs), never in this hook's own cwd; an unquoted leading `~/`
 # is $HOME. Every value given is scanned (pflag keeps the last; scanning all is never less safe).
 # `-` (stdin, already consumed), an unreadable path, and an inline `--body` are announced; the
-# commit bodies are scanned regardless, so none of them can clear anything. A path behind an
-# in-command `cd`, or one carrying an unexpanded `$VAR`, reads as unreadable (announced).
+# commit bodies are scanned regardless, so none of them can clear anything. A RELATIVE path
+# after an in-command `cd`/`pushd` (in command position before the merge segment, on the
+# placeholder copy, so a quoted "cd" is text) is never resolved: gh reads it from a directory
+# this hook does not track, so it is announced as unreadable and not read from $WORK_DIR, whose
+# same-named file is not the one gh sends. A path carrying an unexpanded `$VAR` names no file
+# here and reads as unreadable (announced).
 #
 # --subject/-t sets the squash commit SUBJECT, so its value is a closing surface too. It is
 # scanned as text; an unexpanded `$`/backtick in it is announced (the literal is all we can read).
@@ -227,7 +234,7 @@ SUBJECT_SURFACE="the --subject value"
 SCAN_SURFACES=()
 MERGE_SEG=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$SCAN" | head -1)
 # shellcheck disable=SC2016  # perl code, not shell expansion
-_Q_ENC='s/("(?:[^"\\]|\\.)*"|'\''[^'\'']*'\''|\\.)/"\x01".unpack("H*",$1)."\x02"/gse;'
+_Q_ENC='s/(\\\n)|("(?:[^"\\]|\\.)*"|'\''[^'\'']*'\''|\\.)/defined($1) ? "" : "\x01".unpack("H*",$2)."\x02"/gse;'
 # shellcheck disable=SC2016
 _Q_DEC='s/\x01([0-9a-f]*)\x02/_d(pack("H*",$1))/ge;
   sub _d { my $s = shift;
@@ -239,7 +246,15 @@ _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_EN
 MERGE_SEG_Q=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$_SCAN_Q" | head -1)
 # No merge on the placeholder copy (perl failed, or the two copies disagree): read $SCAN's segment.
 # Quoted values are then blanks — announced as unreadable, never cleared.
-[[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q="$MERGE_SEG"
+_MERGE_SRC="$_SCAN_Q"
+[[ -n "$MERGE_SEG_Q" ]] || { MERGE_SEG_Q="$MERGE_SEG"; _MERGE_SRC="$SCAN"; }
+# Does a cd/pushd run before the merge segment? Read on the text before its first occurrence.
+_CD_BEFORE_MERGE=0
+if [[ -n "$MERGE_SEG_Q" && "$_MERGE_SRC" == *"$MERGE_SEG_Q"* ]] \
+   && grep -qE '(^|[;&|({]|[[:space:]](then|do|else))[[:space:]]*(builtin[[:space:]]+)?(cd|pushd)([[:space:]]|$)' \
+        <<<"${_MERGE_SRC%%"$MERGE_SEG_Q"*}"; then
+  _CD_BEFORE_MERGE=1
+fi
 # One line per override value: "F<TAB><token>" (body file), "T<TAB><token>" (subject), "B"
 # (inline --body). Tokens stay encoded until _q_decode. Boolean shorthands of `gh pr merge`:
 # d m r s h; value-taking: t b F A R (and the long author-email / match-head-commit / repo flags).
@@ -277,7 +292,12 @@ while IFS=$'\t' read -r _k _tok; do
   _p=$(_q_decode "$_tok")
   # shellcheck disable=SC2088  # a literal `~/` prefix test on the ENCODED token: unquoted tilde
   if [[ "${_tok:0:2}" == '~/' ]]; then _p="${HOME:-}/${_p:2}"
-  elif [[ -n "$_p" && "$_p" != "-" && "$_p" != /* ]]; then _p="$WORK_DIR/$_p"
+  elif [[ -n "$_p" && "$_p" != "-" && "$_p" != /* ]]; then
+    if [[ "$_CD_BEFORE_MERGE" == 1 ]]; then
+      notice "a relative --body-file path after an in-command cd/pushd ($_p) names a file in a directory this hook does not track — scanned the branch commit bodies without it. Pass an absolute path to make the override verifiable."
+      continue
+    fi
+    _p="$WORK_DIR/$_p"
   fi
   if [[ -n "$_p" && "$_p" != "-" && -f "$_p" && -r "$_p" ]] && cat "$_p" >>"$SCAN_FILE" 2>/dev/null; then
     # A file without a trailing newline would fuse its last line with the next surface's first.

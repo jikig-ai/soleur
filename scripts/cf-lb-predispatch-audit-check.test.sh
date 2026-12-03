@@ -129,14 +129,41 @@ gate_run() {
     "$@" bash "$GATE" 2>&1)"; RC=$?
 }
 # refuse_row <label> <reason> [VAR=value ...] — expects rc 1, the exact reason in output AND summary.
+# Review ruling R2-6: once the input names a path, this run's title carries it and the run spends it, so
+# EVERY such refusal line (the ::error:: line and the summary line) ENDS with one `next:` saying the path
+# is spent and to dispatch a -r<n> copy. Only missing_input and bad_path come before the binding; a
+# bad_path row whose input still contains a well-formed path sets WANT_SPENT=<that path>. Arms with a
+# first step of their own put it first in the same `next:`.
+declare -A SPENT_SEEN=()
+WANT_SPENT=""
 refuse_row() {
   local label="$1" reason="$2"; shift 2
   gate_run "$@"
   local re="predispatch_audit_refused reason=${reason}( |$)"
-  local want_next=0
-  case "$reason" in unclassified | product_blocker_open | reused | concurrent_serve) want_next=1 ;; esac
+  local spent_path="" a
+  case "$reason" in
+    missing_input | bad_path) spent_path="$WANT_SPENT" ;;
+    *) spent_path="$P_OK"; for a in "$@"; do [[ "$a" == PREDISPATCH_AUDIT=* ]] && spent_path="${a#PREDISPATCH_AUDIT=}"; done ;;
+  esac
+  local step=""
+  case "$reason" in
+    unclassified) step="the owner classifies each such account and the CLO agent makes a new read" ;;
+    product_blocker_open) step="merge the #13389 fix and close it" ;;
+    concurrent_serve) step="let that run finish or cancel it" ;;
+  esac
+  local suffix_ok=1 l
+  for l in "$(grep -E "$re" <<<"$OUT" | head -1)" "$(grep -E "$re" "$TMP/sum" | head -1)"; do
+    [[ "$(grep -o 'next:' <<<"$l" | wc -l)" -le 1 ]] || suffix_ok=0
+    if [[ -n "$spent_path" ]]; then
+      [[ "$l" == *". next: ${step:+$step; }this run named $spent_path, so that path is spent whatever the outcome (a path serves once) — file a fresh audit as a -r<n> copy on main and dispatch a new run with it, not a re-run" ]] || suffix_ok=0
+    else
+      [[ "$l" != *spent* ]] || suffix_ok=0
+      if [[ -n "$step" ]]; then [[ "$l" == *". next: $step" ]] || suffix_ok=0; fi
+    fi
+  done
   if [[ "$RC" -eq 1 ]] && grep -qE "$re" <<<"$OUT" && grep -qE "$re" "$TMP/sum" && [[ ! -e "$STUB/bad" ]] \
-     && { (( ! want_next )) || grep -qE "${re}.* next: [^ ]" "$TMP/sum"; }; then
+     && (( suffix_ok )); then
+    [[ -z "$spent_path" ]] || SPENT_SEEN[$reason]=1
     ok "$label (reason=$reason)" 0 0
   else
     echo "  rc=$RC bad=$(cat "$STUB/bad" 2>/dev/null) out=$(head -c 600 <<<"$OUT")"
@@ -248,15 +275,21 @@ refuse_row "harness: an empty run list fails closed" run_list_unreadable
 # --- every other fail-closed branch, one isolating fixture each --------------------------------------
 reset_stub
 refuse_row "no input" missing_input PREDISPATCH_AUDIT=
+# A malformed input that still contains a well-formed path spends THAT path (the reuse read matches run
+# titles by substring), so its refusal names it as spent; one that contains none names nothing.
 for bp in "knowledge-base/legal/audits/2026-12-02-clo-predispatch-x.md" \
           "knowledge-base/legal/2026-12-02-clo-predispatch-13351.md" \
           "knowledge-base/legal/audits/../audits/2026-12-02-clo-predispatch-13351.md" \
-          "/knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351.md" \
-          "knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351-r.md" \
+          "knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351-r.md"; do
+  refuse_row "a malformed path ($(head -1 <<<"$bp"))" bad_path PREDISPATCH_AUDIT="$bp"
+done
+for bp in "/knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351.md" \
           "knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351.md.bak" \
           "knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351.md
 x"; do
-  refuse_row "a malformed path ($(head -1 <<<"$bp"))" bad_path PREDISPATCH_AUDIT="$bp"
+  WANT_SPENT="knowledge-base/legal/audits/2026-12-02-clo-predispatch-13351.md"
+  refuse_row "a malformed path that contains a well-formed one ($(head -1 <<<"$bp")) names it spent" bad_path PREDISPATCH_AUDIT="$bp"
+  WANT_SPENT=""
 done
 refuse_row "the file is absent" not_found PREDISPATCH_AUDIT="knowledge-base/legal/audits/${TODAY}-clo-predispatch-1.md"
 P_LN="knowledge-base/legal/audits/${TODAY}-clo-predispatch-2.md"; ln -s "$WS/$P_OK" "$WS/$P_LN"
@@ -404,6 +437,19 @@ python3 -c 'import json,sys; print(json.dumps([{"databaseId": 9001 if i == 0 els
 refuse_row "a run list at the 200 limit may be truncated" run_list_unreadable
 printf '[{"databaseId":%s,"displayTitle":"CF LB overlay ga-pool-update","status":"in_progress","conclusion":""}]' "$RUN_ID" > "$STUB/runs.json"
 refuse_row "the current run's title does not carry the path (run-name unbound)" run_name_unbound
+
+# --- R2-6: every refusal reason after the binding was seen carrying the spent suffix ----------------------
+mapfile -t all_reasons < <(grep -oE '\brefuse [a-z0-9_]+ "' "$GATE" | awk '{print $2}' | LC_ALL=C sort -u)
+missing_spent=()
+for r in "${all_reasons[@]}"; do
+  [[ "$r" == missing_input ]] && continue
+  [[ -n "${SPENT_SEEN[$r]:-}" ]] || missing_spent+=("$r")
+done
+if (( ${#all_reasons[@]} > 20 && ${#missing_spent[@]} == 0 )); then
+  ok "every post-binding refusal reason (${#all_reasons[@]} reasons, missing_input excepted) was asserted to end with the spent next:" 0 0
+else
+  ok "every post-binding refusal reason carries the spent next: (not asserted for: ${missing_spent[*]:-<none>}; ${#all_reasons[@]} reasons)" 1 0
+fi
 
 # --- constants cross-checked against the runbook (CTO B-11) ---------------------------------------------
 consts="$(bash -c 'eval "$(grep -E "^(FINDING_ISSUES|NO_BYPASS_ISSUES)=\([0-9 ]+\)$" "$1")"; echo "${FINDING_ISSUES[*]}|${NO_BYPASS_ISSUES[*]}"' _ "$GATE")"

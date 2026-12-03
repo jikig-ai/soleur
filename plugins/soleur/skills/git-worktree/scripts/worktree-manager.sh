@@ -3500,24 +3500,40 @@ _run_ledger_same_fs() {
 
 # _run_ledger_rename <src> <dest> — a no-clobber rename that never nests <src> inside a <dest> directory
 # that appeared after the caller's existence check. GNU mv has -T for this; BSD/macOS mv does not, so
-# there the rename is plain `mv -n` followed by a refusal when the source landed at <dest>/<basename>.
+# there the rename is plain `mv -n` and a check afterwards: when the source landed at <dest>/<basename>
+# it is moved back to <src> (`mv -n`, so nothing at <src> is overwritten) before the refusal. A move back
+# that itself fails leaves it nested; the caller then refuses, keeps the worktree, and (on the
+# cross-filesystem path, whose basename is its own .<name>.partial-<pid>) removes it there.
 _run_ledger_rename() {
-  local src="$1" dest="$2"
+  local src="$1" dest="$2" nested
   if mv --version 2>/dev/null | grep -q 'GNU'; then
     mv -n -T -- "$src" "$dest" 2>/dev/null
     return
   fi
   mv -n -- "$src" "$dest" 2>/dev/null || return 1
-  [[ ! -e "$dest/${src##*/}" && ! -L "$dest/${src##*/}" ]]
+  nested="$dest/${src##*/}"
+  [[ -e "$nested" || -L "$nested" ]] || return 0
+  # Only a move that took the source is ours to undo: when <src> is still there, `mv -n` skipped
+  # because <dest>/<basename> already existed, and that entry belongs to someone else.
+  if [[ ! -e "$src" && ! -L "$src" ]]; then
+    mv -n -- "$nested" "$src" 2>/dev/null
+  fi
+  return 1
 }
 
 # _run_ledger_move <src> <dest> <dest-root> <name> — 0 only when <dest> holds the ledger and <src>
 # is gone. Same filesystem: one no-clobber rename (`_run_ledger_rename`). Across filesystems `mv` would copy straight
 # into <dest>, so an interrupted move would leave a partial ledger at the final name. Instead copy
 # to <dest-root>/.<name>.partial-<pid>, rename that into place (same filesystem, `_run_ledger_rename`), then drop
-# the source; on any failure the partial copy is removed and the source is left as it was.
+# the source. Before that, if the copy or the rename fails, the partial copy is removed (beside <dest>, or
+# nested inside a <dest> that appeared in the race window) and the source is left as it was. The source
+# is dropped by first renaming it aside to <wt>/.soleur/.<name>.trash-<pid> (its own filesystem, and
+# outside .soleur/runs/, which _relocate_run_ledgers enumerates), then deleting that. A delete that fails
+# part-way therefore leaves no half ledger under runs/ for a later cleanup to relocate as <name>-dup-<N>;
+# the trash goes with the worktree. A source that cannot be renamed aside stays whole (the copy at <dest>
+# is then a complete duplicate), and the call refuses so the worktree is kept.
 _run_ledger_move() {
-  local src="$1" dest="$2" dest_root="$3" name="$4" partial
+  local src="$1" dest="$2" dest_root="$3" name="$4" partial trash
   if _run_ledger_same_fs "$src" "$dest_root"; then
     _run_ledger_rename "$src" "$dest" || return 1
     [[ ! -e "$src" && ! -L "$src" && -d "$dest" && ! -L "$dest" ]]
@@ -3528,11 +3544,16 @@ _run_ledger_move() {
   if cp -a -- "$src" "$partial" 2>/dev/null && _run_ledger_rename "$partial" "$dest" \
      && [[ ! -e "$partial" && ! -L "$partial" && -d "$dest" && ! -L "$dest" ]]; then
     # The ledger is in place; a source that will not go away keeps the worktree (caller refuses).
-    rm -rf -- "$src" 2>/dev/null
-    [[ ! -e "$src" && ! -L "$src" ]]
-    return
+    trash="${src%/*}"; trash="${trash%/*}/.$name.trash-$$"
+    [[ ! -e "$trash" && ! -L "$trash" ]] || return 1
+    _run_ledger_rename "$src" "$trash" || return 1
+    [[ ! -e "$src" && ! -L "$src" ]] || return 1
+    rm -rf -- "$trash" 2>/dev/null
+    return 0
   fi
   rm -rf -- "$partial" 2>/dev/null
+  # A BSD rename whose move-back failed leaves the copy nested under its own unique basename.
+  [[ ! -d "$dest" || -L "$dest" ]] || rm -rf -- "${dest:?}/${partial##*/}" 2>/dev/null
   return 1
 }
 

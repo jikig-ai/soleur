@@ -552,15 +552,15 @@ fi
 # never the raw residue (#13387 review): in `gh pr merge 5 -t -h --auto` the
 # `-h` is the subject, and gh merges. Quoted text is a placeholder there, so
 # `--body "--help"` is not a help form either. When the placeholder residue
-# was not trusted (the census then keeps the undropped residue, which can
-# only over-count operands), the values are dropped from the $SCAN residue
-# instead: dropping only REMOVES tokens, so a blanked quote that shifts a
-# value onto the next token can only turn a help form into a census, never
-# the reverse.
-_help_args="$_census_args"
-[[ "$_census_dropped" == 1 ]] || _help_args=$(_drop_flag_values <<<"$_scan_args")
-if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_help_args"; then
+# was not trusted (_census_dropped != 1) there is NO help exit: the census
+# runs. The $SCAN residue cannot stand in, because $SCAN replaces a quoted
+# span with a blank, so an empty value vanishes and its flag eats the next
+# flag: in `gh pr merge 5 -b "" -t -h x\ y` (the escape makes the copies
+# disagree) `-b` would eat `-t` and leave `-h` reading as help, while gh
+# reads body "" and subject "-h" and merges. A real help form on that path
+# costs one census (gh merges nothing, so a deny there is harmless).
+if [[ "$_census_dropped" == 1 && -n "$_scan_args" ]] \
+   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_census_args"; then
   exit 0
 fi
 

@@ -32,6 +32,13 @@
 # Every unreadable or missing input refuses. Each refusal prints
 # `predispatch_audit_refused reason=<word>` to stderr and the step summary.
 #
+# The run is bound to the path at dispatch: run-name puts the input in this run's title, and the reuse
+# read below matches titles by substring. So once the input names a path, this run spends it whatever
+# happens next, and every later refusal says so: the refusal line ENDS with `next: <action>`, and that
+# action says the path is spent and to dispatch a `-r<n>` copy (CTO Q5: single use fails closed, and a
+# `-r<n>` copy is the documented re-dispatch path; review ruling R2-6). refuse() adds it, not each arm.
+# The input is validated FIRST so that the dispatch-context refusals carry it too.
+#
 # Env: PREDISPATCH_AUDIT (the input), GITHUB_REF, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (a
 # runner default, like GITHUB_RUN_ID; the step env does not set it), GITHUB_WORKSPACE,
 # GH_TOKEN (the job token: issues: read, actions: read), GITHUB_STEP_SUMMARY (optional),
@@ -53,16 +60,22 @@ NO_BYPASS_ISSUES=(13389)
 WORKFLOW_FILE=cf-lb-overlay.yml
 RUN_LIST_LIMIT=200
 MAX_READ_AGE_S=43200
-PATH_RE='^knowledge-base/legal/audits/([0-9]{4}-[0-9]{2}-[0-9]{2})-clo-predispatch-[0-9]+(-r[0-9]+)?\.md$'
+PATH_BODY='knowledge-base/legal/audits/([0-9]{4}-[0-9]{2}-[0-9]{2})-clo-predispatch-[0-9]+(-r[0-9]+)?\.md'
+PATH_RE="^${PATH_BODY}\$"
 COUNSEL_LINK_RE='^https://github\.com/jikig-ai/soleur/issues/13350#issuecomment-[0-9]+$'
 DECLINE_RE='^declined-by-owner ([0-9]{4}-[0-9]{2}-[0-9]{2})$'
 FINDING_A_ACCEPT='accepted-for-dispatch'
 FINDING_B_ACCEPT='accepted-for-dispatch; interim_cure: D28'
 
-refuse() { # <reason-word> <detail...>
-  local line="predispatch_audit_refused reason=$1"
-  shift
-  [[ $# -eq 0 ]] || line="$line $*"
+BOUND_PATH="" # set once the input names a path: this run's title carries it from dispatch on
+refuse() { # <reason-word> <detail> [<first step of the next action>]
+  local line="predispatch_audit_refused reason=$1" step="${3:-}"
+  [[ -z "${2:-}" ]] || line="$line $2"
+  if [[ -n "$BOUND_PATH" ]]; then
+    line="$line. next: ${step:+$step; }this run named $BOUND_PATH, so that path is spent whatever the outcome (a path serves once) — file a fresh audit as a -r<n> copy on main and dispatch a new run with it, not a re-run"
+  elif [[ -n "$step" ]]; then
+    line="$line. next: $step"
+  fi
   printf '::error::%s\n' "$line" >&2
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf -- '- %s\n' "$line" >> "$GITHUB_STEP_SUMMARY" || true
@@ -73,6 +86,19 @@ refuse() { # <reason-word> <detail...>
 # A calendar date that round-trips through `date` (rejects 2026-02-30 and the like).
 valid_day() { [[ "$(date -u -d "$1" +%F 2>/dev/null)" == "$1" ]]; }
 
+# --- the input (first: from here on this run has spent the path) ---------------------------------------
+audit="${PREDISPATCH_AUDIT:-}"
+[[ -n "$audit" ]] || refuse missing_input "mode=serve requires the predispatch_audit input"
+# The raw input is never echoed: it is operator text and could carry workflow commands. A malformed input
+# still spends any well-formed path it contains (the reuse read matches titles by substring), so that
+# path, and only that, is named.
+if ! [[ "$audit" =~ $PATH_RE ]]; then
+  if [[ "$audit" =~ $PATH_BODY ]]; then BOUND_PATH="${BASH_REMATCH[0]}"; fi
+  refuse bad_path "predispatch_audit must match knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md"
+fi
+file_day="${BASH_REMATCH[1]}"
+BOUND_PATH="$audit"
+
 # --- dispatch context ---------------------------------------------------------------------------------
 [[ "${GITHUB_REF:-}" == refs/heads/main ]] || refuse ref_not_main "a serve is dispatched from main only"
 repo="${GITHUB_REPOSITORY:-}"
@@ -82,7 +108,7 @@ run_id="${GITHUB_RUN_ID:-}"
 run_attempt="${GITHUB_RUN_ATTEMPT:-}"
 [[ "$run_attempt" =~ ^[1-9][0-9]*$ ]] || refuse no_run_attempt "GITHUB_RUN_ATTEMPT is unset or not a number"
 # A re-run keeps the run id, so the run-history read below (which excludes this run id) would pass it again.
-[[ "$run_attempt" == 1 ]] || refuse reused "this is attempt $run_attempt of run $run_id; its first attempt already named the audit. next: file a fresh audit (-r<n>) and dispatch a new run, not a re-run"
+[[ "$run_attempt" == 1 ]] || refuse reused "this is attempt $run_attempt of run $run_id; its first attempt already named the audit"
 ws="${GITHUB_WORKSPACE:-}"
 [[ "$ws" == /* && -d "$ws" ]] || refuse no_workspace "GITHUB_WORKSPACE is not an absolute directory"
 now="${NOW_EPOCH:-$(date -u +%s)}"
@@ -93,11 +119,6 @@ today="$(date -u -d "@$now" +%F)"
 yday="$(date -u -d "@$((now - 86400))" +%F)"
 
 # --- the audit file -----------------------------------------------------------------------------------
-audit="${PREDISPATCH_AUDIT:-}"
-[[ -n "$audit" ]] || refuse missing_input "mode=serve requires the predispatch_audit input"
-# The raw input is never echoed: it is operator text and could carry workflow commands.
-[[ "$audit" =~ $PATH_RE ]] || refuse bad_path "predispatch_audit must match knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md"
-file_day="${BASH_REMATCH[1]}"
 file="$ws/$audit"
 [[ -f "$file" && ! -L "$file" && -r "$file" ]] || refuse not_found "$audit is not a regular file on this ref"
 [[ "$file_day" == "$today" ]] || refuse stale_date "$audit is dated $file_day, today (UTC) is $today"
@@ -153,7 +174,7 @@ for ((i = fm_end + 1; i < ${#lines[@]}; i++)); do
   row="${lines[i],,}"
   [[ "$row" =~ ^[[:space:]]*\| ]] || continue
   # Any pipe row, header included, that reads unclassified or arms-length counts against the dispatch (fail-closed).
-  [[ "$row" != *unclassified* ]] || refuse unclassified "a row reads unclassified: the owner has not classified every account. next: the owner classifies each such account, then the CLO agent files a fresh audit with a new read"
+  [[ "$row" != *unclassified* ]] || refuse unclassified "a row reads unclassified: the owner has not classified every account" "the owner classifies each such account and the CLO agent makes a new read"
   if [[ "$row" =~ arm\'?s[-[:space:]]+length ]]; then has_arms=1; fi
   is_sep_row "$row" && continue
   next_row="${lines[i + 1]:-}"
@@ -208,7 +229,7 @@ fi
 
 for n in "${NO_BYPASS_ISSUES[@]}"; do
   issue_state "$n"
-  [[ "$ISSUE_STATE" == CLOSED ]] || refuse product_blocker_open "#$n is open; it is a product condition and no key in the audit file waives it. next: merge the #$n fix and close it, then dispatch with a fresh audit (-r<n>)"
+  [[ "$ISSUE_STATE" == CLOSED ]] || refuse product_blocker_open "#$n is open; it is a product condition and no key in the audit file waives it" "merge the #$n fix and close it"
 done
 
 # --- single use: GitHub's own run history ---------------------------------------------------------------
@@ -233,8 +254,8 @@ verdict="$(jq -r --arg p "$audit" --argjson self "$run_id" --argjson lim "$RUN_L
   end' <<<"$runs" 2>/dev/null)" || verdict="unparseable"
 case "$verdict" in
   clear) ;;
-  concurrent) refuse concurrent_serve "another cf-lb-overlay.yml run naming $audit is queued or in progress. next: let that run finish or cancel it, then file a fresh audit (-r<n>) and dispatch anew" ;;
-  reused) refuse reused "$audit was named by an earlier completed serve (any conclusion). next: file a fresh audit (-r<n>) and dispatch anew" ;;
+  concurrent) refuse concurrent_serve "another cf-lb-overlay.yml run naming $audit is queued or in progress" "let that run finish or cancel it" ;;
+  reused) refuse reused "$audit was named by an earlier completed serve (any conclusion)" ;;
   self_title) refuse run_name_unbound "this run's title does not carry $audit, so the reuse read cannot be trusted" ;;
   *) refuse run_list_unreadable "the run list is ${verdict:-empty}" ;;
 esac

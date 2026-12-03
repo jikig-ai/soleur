@@ -1820,7 +1820,18 @@ t98_help_flag_value() {
   # check must still drop flag values there, or `-t -h` passes again.
   g1_deny "T98 '-t -h' with a quoted redirect (placeholder fallback) reaches the census" "$G1_LIVE" \
     'gh pr merge 5 --squash -t -h > "merge.log" --auto' "lands KB artifacts at live paths"
-  g1_pass "T98 real '-h' with a quoted redirect (placeholder fallback) is still help" "$G1_LIVE" \
+  # An untrusted placeholder residue (_census_dropped != 1) never takes the help
+  # exit: dropping flag values from the $SCAN residue is not safe there. `-b ""`
+  # is a blank in $SCAN, so `-b` eats `-t` and `-h` reads as help, while gh reads
+  # body "" and subject "-h" and merges. A real `-h` there now reaches the
+  # census too (fail closed; gh merges nothing, so the census costs one deny).
+  # (It is denied at the census's head proof: from this command's residues the
+  # hook cannot prove which head lands. Before the fix it exited 0 as help.)
+  g1_deny "T98 '-b \"\" -t -h x\\ y' (untrusted residue) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 -b "" -t -h x\ y' "cannot prove which head this merge lands"
+  g1_deny "T98 real '-h' with a quoted redirect (untrusted residue) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 -h > "merge.log" --auto' "lands KB artifacts at live paths"
+  g1_pass "T98 real '-h' with a quoted redirect on the archived head passes the census" "$G1_ARCH" \
     'gh pr merge 5 -h > "merge.log" --auto'
 }
 
@@ -2143,11 +2154,12 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # T94 9, T95 4; T96 is a control reported outside the counters. T93 +1
 # budget row (3 x bound + kill < 60 s). #13373 adds T97 34 (28 spelling
 # matrix rows + harness + 2 quoted-body + 2 real-second-positional + the
-# row-count pin). #13387 adds T98 7 (3 flag-value `-h` denies, archived
-# and real-help twins, placeholder-fallback deny + help twin). The floor
-# is the exact measured total (256) — a dropped row is a FATAL, not a quiet
-# shrink.
-MIN_ASSERTIONS=256
+# row-count pin). #13387 adds T98 9 (3 flag-value `-h` denies, archived
+# and real-help twins, placeholder-fallback deny, the untrusted-residue
+# `-b ""` deny, and the untrusted-residue real `-h` deny + archived twin).
+# The floor is the exact measured total (258) — a dropped row is a FATAL,
+# not a quiet shrink.
+MIN_ASSERTIONS=258
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

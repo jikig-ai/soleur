@@ -41,7 +41,8 @@
 
 name: CF LB overlay (staging convert + GA)
 # The audit path is in the title of every ga-pool-update serve run: the pre-dispatch audit gate reads run titles
-# to refuse a path an earlier successful serve already used, and refuses when this run's own title lacks it (#13351).
+# to refuse a path named by any earlier run (any conclusion) or by a re-run attempt, and refuses when this run's
+# own title lacks it (#13351). So a serve run spends its path whatever the outcome; a -r<n> copy re-dispatches.
 run-name: "${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
 
 on:
@@ -71,7 +72,7 @@ on:
           - drain
           - serve
       predispatch_audit:
-        description: "Required for mode=serve: knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md, on main, dated today (UTC), never used by a successful serve. Runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
+        description: "Required for mode=serve: knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md, on main, dated today (UTC), never named by an earlier serve run of any conclusion (a refused or failed serve spends it too; re-dispatch with a -r<n> copy). Runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
         required: false
         type: string
       reason:

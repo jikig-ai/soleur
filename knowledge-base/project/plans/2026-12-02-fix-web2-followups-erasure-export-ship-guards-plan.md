@@ -955,6 +955,12 @@ Each artifact/vector pair, for `soleur:engineering:review:user-impact-reviewer`:
 - Reconciler and sweep ↔ wrong-owner reap. The cure is the owner-gone RPC, which fails closed on any error, plus report-only sweep mode.
 - `cf-lb-overlay.yml mode=serve` ↔ web-2 serving without the legal precondition. The cure is the R5 gate.
 
+Added at review (2026-12-02/03, after the CLO co-member ruling):
+- Delete Account when the workspace has other members ↔ the user's own working copy, store copy, session transcripts and logo are kept for the co-members. This is deliberate under the CLO ruling and disclosed in Privacy Policy 4.16, GDPR Policy 3.18 and DPD 10.3(b). The ledger row is terminal (`retained_reason`), so the ledger, reconciler and age alerts are **not** the cure here. Erasure once the last member leaves is #13418. The in-product dialog and the agent tool still read as a full deletion; that is #13419, whose trigger fires before team invitations reach an outside organisation (they are off in production).
+- Delete Account when the membership read fails ↔ the deletion is refused ("Account deletion failed at workspace-membership-read. Please try again."). The refusal happens before anything is deleted, so a retry is safe.
+- Delete Account while someone joins the workspace ↔ a live member's workspace reaped. The cure is the re-read before the local reap, and `owner_gone` / `list_open` refusing any workspace that still has a member (review round 2).
+- Settings data export of a shared workspace ↔ only the user's own files, or none when the local copy is shared and the store is off. The cure is the subject-scoped refspec, the materialize namespace check, the manifest reason and the README line.
+
 `requires_cpo_signoff: true`. `soleur:engineering:review:user-impact-reviewer` runs at review time.
 
 ## Architecture Decision (ADR/C4)
@@ -1191,7 +1197,7 @@ tasks:
 
 ### Guard 4 — `mode=serve` refuses without a valid pre-dispatch audit (cf-lb-predispatch-audit-check.sh)
 
-**Property.** `ga_pool_update` with `mode=serve` plans nothing unless a CLO pre-dispatch audit is filed for this dispatch. The audit must be on main and dated today, with a read no older than 12 h, no `unclassified` row, counsel or decline when an arms-length row exists, findings A and B dispositioned, and no earlier successful serve using it.
+**Property.** `ga_pool_update` with `mode=serve` plans nothing unless a CLO pre-dispatch audit is filed for this dispatch. The audit must be on main and dated today, with a read no older than 12 h, no `unclassified` row, counsel or decline when an arms-length row exists, findings A and B dispositioned, and no earlier completed serve (whatever its conclusion) and no re-run attempt using it (review round 2, R2-6).
 
 **Assembly.** Every path to a weight>0 plan inside `cf-lb-overlay.yml`: today that is the `ga_pool_update` serve branch only. The step must be the FIRST serve-only step, and the test pins the ordered step list. The check script is the single implementation, and the workflow step only invokes it. Any future arm that plans `web2_lb_weight=1` is a second member, and the step-order pin in `tests/scripts/test-cf-lb-overlay-gate.sh` is where that surfaces.
 
@@ -1205,7 +1211,7 @@ tasks:
 | 4 | filename date of yesterday | RED (`reason=stale_date`) |
 | 5 | an `arms-length` row with no `external_counsel:` | RED |
 | 6 | #13364 open and no `finding_b:` key | RED |
-| 7 | the same path in a prior successful serve run's title (stubbed `gh run list`) | RED (`reason=reused`) |
+| 7 | the same path in any prior completed serve run's title, or a re-run attempt (stubbed `gh run list`) | RED (`reason=reused`) |
 | 7b | the same path in a queued or in-progress serve run (stubbed) | RED (`reason=concurrent_serve`) |
 | 8 | the ref is not main | RED |
 | 9 | #13389 open while every legal key is present (stubbed) | RED (`reason=product_blocker_open`; no key bypasses it) |

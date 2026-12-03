@@ -68,6 +68,8 @@ OPT_STUB_BLANK="" # non-empty -> replace the gh stub with one that exits 0 and p
                   # must not satisfy a dirty-branch attribution row).
 OPT_WD_FILE=""    # non-empty -> write OPT_WD_FILE_BODY to <work dir>/<OPT_WD_FILE> (a
 OPT_WD_FILE_BODY="" # relative --body-file path resolves against the PAYLOAD cwd, not the hook's)
+OPT_WD_FILE2=""   # a second payload-cwd file (same shape), for rows that need two files of
+OPT_WD_FILE2_BODY="" # the same relative name (an in-command `cd` before the merge)
 OPT_REASON=""     # newline-separated substrings the deny reason must ALL contain
                   # ("" = do not assert). This is the discriminator for WHICH
                   # arm denied — the prose arm and the label gate both emit
@@ -94,6 +96,7 @@ make_work_dir() {
   fi
   mkdir -p "$tmp/.binstub" "$tmp/sub/deeper"
   [[ -n "$OPT_WD_FILE" ]] && printf '%s' "$OPT_WD_FILE_BODY" > "$tmp/$OPT_WD_FILE"
+  [[ -n "$OPT_WD_FILE2" ]] && printf '%s' "$OPT_WD_FILE2_BODY" > "$tmp/$OPT_WD_FILE2"
 
   # Fixture payloads live in files, not interpolated into the stub source, so a
   # quote or `$` in a fixture cannot corrupt the stub.
@@ -272,6 +275,7 @@ run_case() {
   OPT_SUBDIR=""; OPT_NOSCANNER=""; OPT_NOTICES=""; OPT_REASON=""
   OPT_SYSMSG=""; OPT_EXPECT_REF=""; OPT_REASON_ABSENT=""; OPT_LOCAL_BODY=""
   OPT_PR_COMMITS=(); OPT_STUB_BLANK=""; OPT_WD_FILE=""; OPT_WD_FILE_BODY=""
+  OPT_WD_FILE2=""; OPT_WD_FILE2_BODY=""
 
   if [[ "$ok" == 1 ]]; then
     PASS=$((PASS+1)); echo "PASS: $name ($decision)"
@@ -671,6 +675,45 @@ run_case "T40a relative -F path resolves against the payload cwd → deny" deny 
 OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
 run_case "T40b relative quoted --body-file path resolves against the payload cwd → deny" deny \
   "gh pr merge 1 --squash --body-file 'rel dirty.md'" $'fix: thing\n\nRef #6617' ""
+
+# A backslash-newline between a value flag and its value is a line continuation:
+# bash deletes `\<NL>` before word splitting, so gh reads the NEXT word as the
+# value. The hook must read it too, never the continuation itself (#13387 review).
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T47a --body-file \\<NL> <p> (line continuation) → scanned, deny" deny \
+  "gh pr merge 1 --squash --body-file \\"$'\n'" $OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T47b -F\\<NL><p> (continuation joins the attached value) → scanned, deny" deny \
+  "gh pr merge 1 --squash -F\\"$'\n'"$OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T47c relative --body-file after a continuation resolves against the payload cwd → deny" deny \
+  "gh pr merge 1 --squash \\"$'\n'"  --body-file \\"$'\n'"  rel-dirty.md" $'fix: thing\n\nRef #6617' ""
+# Inside single quotes `\<NL>` is literal text, so a quoted subject keeps it.
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --subject value' \
+run_case "T47d continuation in a single-quoted --subject stays text → deny naming the subject" deny \
+  "gh pr merge 1 --squash -t 'x \\"$'\n'"Closes #6617'" $'fix: thing\n\nclean' ""
+
+# An in-command `cd`/`pushd` before the merge moves gh's cwd; the hook cannot
+# follow it, so a RELATIVE body-file value is unreadable and announced — never
+# silently resolved against the payload cwd. Two files of the same name: the
+# payload cwd's is clean, the one gh actually sends (sub/body.md) is dirty.
+_CD_MSG="relative --body-file path after an in-command cd/pushd"
+OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
+  OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nRef #6617\n' \
+  OPT_WD_FILE2="sub/body.md" OPT_WD_FILE2_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T48a cd sub && gh pr merge -F body.md → payload-cwd body.md NOT scanned, announced" allow \
+  "cd sub && gh pr merge 1 --squash -F body.md" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
+  OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T48b pushd sub; gh pr merge --body-file body.md → dirty payload-cwd file not read, announced" allow \
+  "pushd sub >/dev/null; gh pr merge 1 --squash --body-file body.md" $'fix: thing\n\nRef #6617' ""
+# An absolute path is unaffected by the cd; a quoted "cd" is text, not a cd.
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T48c cd sub && gh pr merge -F <absolute dirty> → still scanned, deny" deny \
+  "cd sub && gh pr merge 1 --squash -F $OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T48d quoted 'cd x' in a commit message is not a cd → relative path scanned, deny" deny \
+  "git commit -m \"cd x\" && gh pr merge 1 --squash -F rel-dirty.md" $'fix: thing\n\nRef #6617' ""
 
 # Bundled short flags: pflag reads `-sF p` as -s plus -F p, and `-dsFp` as
 # -d -s -F p.

@@ -569,12 +569,67 @@ done
 # -T: a destination directory that appears between the name pick and the move must not swallow the
 # ledger as <dest>/<name> (plain `mv src dir` would move INTO it and the checks would pass).
 W="$(u_wt race)"; digest "$W/.soleur/runs/run-u" > "$U/race.dg"
-RACE='mv() { local a; for a in "$@"; do :; done; mkdir -p -- "$a"; command mv "$@"; }'
+# The wrapper skips the `mv --version` probe (it would otherwise mkdir a `--version` dir in the cwd).
+RACE='mv() { [[ "${1:-}" == --version ]] && { command mv "$@"; return; }; local a; for a in "$@"; do :; done; mkdir -p -- "$a"; command mv "$@"; }'
 u_run "$U/nogit" "$RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race"
 if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race.dg")" && ! -e "$U/race/runs/run-u/run-u" ]]; then
   pass "U12: a destination created in the race window refuses (mv -T), the ledger is not nested inside it"
 else
   fail "U12: a raced destination swallowed the ledger (rc=$U_RC nested=$([[ -e "$U/race/runs/run-u/run-u" ]] && echo yes))"
+fi
+# The BSD/macOS arm (no `mv -T`): `mv --version` prints nothing there, which this stub reproduces on
+# Linux. The race fires on the FIRST rename only (the undo's own move must not be raced). `mv -n` then
+# nests the ledger at <dest>/<name>; the post-check must move it back to <src> before refusing, or the
+# next cleanup sees no runs and removes the worktree with the ledger stranded where nothing looks.
+# shellcheck disable=SC2016  # bash source for the u_run child, expanded there
+BSD_RACE='_raced=0
+mv() {
+  [[ "${1:-}" == --version ]] && return 0
+  local a; for a in "$@"; do :; done
+  if [[ "$_raced" == 0 ]]; then _raced=1; mkdir -p -- "$a"; fi
+  command mv "$@"
+}'
+W="$(u_wt race-bsd)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd.dg"
+u_run "$U/nogit" "$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd"
+if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race-bsd.dg")" \
+      && ! -e "$U/race-bsd/runs/run-u/run-u" && ! -L "$U/race-bsd/runs/run-u/run-u" ]]; then
+  pass "U12b (BSD arm): a raced destination refuses and the nested ledger is moved back to its source"
+else
+  fail "U12b (BSD arm): rc=$U_RC src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) nested=$([[ -e "$U/race-bsd/runs/run-u/run-u" ]] && echo yes) out=$U_OUT"
+fi
+# Same race on the cross-filesystem path: the partial copy nests as <dest>/.<name>.partial-<pid>. It is
+# moved back and removed, so no partial is left inside <dest> or beside it, and the source is intact.
+W="$(u_wt race-bsd-xfs)"; digest "$W/.soleur/runs/run-u" > "$U/race-bsd-xfs.dg"
+u_run "$U/nogit" "$XFS"$'\n'"$BSD_RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race-bsd-xfs"
+if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race-bsd-xfs.dg")" ]] \
+   && ! compgen -G "$U/race-bsd-xfs/runs/run-u/.*partial*" >/dev/null \
+   && ! compgen -G "$U/race-bsd-xfs/runs/.*partial*" >/dev/null; then
+  pass "U12c (BSD arm, cross-filesystem): a raced destination refuses and leaves no nested or sibling partial"
+else
+  fail "U12c (BSD arm, cross-filesystem): rc=$U_RC nested=$(compgen -G "$U/race-bsd-xfs/runs/run-u/.*partial*") sibling=$(compgen -G "$U/race-bsd-xfs/runs/.*partial*") out=$U_OUT"
+fi
+# Cross-filesystem source removal that dies part-way (one file removed, then a failure). The source is
+# renamed aside on its own filesystem first, so the failed delete leaves nothing under .soleur/runs/: a
+# second relocation finds no half ledger to move to the shared root as <name>-dup-1.
+W="$(u_wt xfs-rm-partial)"; digest "$W/.soleur/runs/run-u" > "$U/xrm.dg"
+# shellcheck disable=SC2016  # bash source for the u_run child, expanded there
+RM_PARTIAL='rm() {
+  local a; for a in "$@"; do :; done
+  case "${a##*/}" in
+    .*partial*) command rm "$@" ;;
+    *) command rm -f -- "$a/run_health.json"; return 1 ;;
+  esac
+}'
+# shellcheck disable=SC2016  # bash source for the u_run child, expanded there
+u_run "$U/nogit" "$XFS"$'\n'"$RM_PARTIAL"$'\n''_relocate_run_ledgers "$WT"; rc1=$?
+unset -f rm
+_relocate_run_ledgers "$WT"; rc2=$?
+printf "rc1=%s rc2=%s\n" "$rc1" "$rc2"' WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/xrm"
+if [[ "$U_OUT" == *"rc1=0 rc2=0"* && "$(digest "$U/xrm/runs/run-u")" == "$(cat "$U/xrm.dg")" \
+      && ! -e "$W/.soleur/runs/run-u" && ! -e "$U/xrm/runs/run-u-dup-1" ]]; then
+  pass "U13: a source delete that fails part-way leaves no half ledger for a later cleanup to relocate as -dup-1"
+else
+  fail "U13: partial source delete (out=$U_OUT src=$([[ -e "$W/.soleur/runs/run-u" ]] && echo present || echo gone) dup1=$([[ -e "$U/xrm/runs/run-u-dup-1" ]] && echo yes || echo no))"
 fi
 
 # ===========================================================================================
