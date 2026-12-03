@@ -514,3 +514,12 @@ follow-up that makes the RPC refuse a retained request, not by changing the text
 *Recorded 2026-12-03 by the CLO agent as the v1 internal counsel-review attestation for PR #13387; the
 operator keeps an optional veto. External re-review follows this audit's frontmatter re-evaluation
 triggers.*
+
+**Ship-time addendum — 2026-12-03 (delta review).** The legal-compliance-auditor seat found 13 inline
+annotations per copy that the PR adds but still dated December 2, 2026 (`(qualified … ref #13365)`,
+`(added … ref #13366)` and `(added December 2, 2026, rewritten December 3, 2026, ref #13387)`). None of that
+text was ever published on December 2, so each now reads December 3, 2026, in `docs/legal/` and
+`plugins/soleur/docs/pages/legal/`, and `legal-doc-shas.ts` is re-pinned. Condition (1) above therefore
+covers every "Since December 3, 2026" phrase, every inline "(added …" or "(qualified … December 3, 2026,
+ref #13365, #13366 or #13387)" annotation, and each `**Last Updated:**` date, in both copies. The
+pre-existing `ref #13173` annotations dated December 2 are unchanged: they were published that day.
