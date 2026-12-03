@@ -1811,6 +1811,15 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "tests/scripts/test-git-data-boot-signal-poll.sh"
 )
 
+# tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
+# path inside an embedded python3 block; neither is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/git-data-birth-disclosure.yml"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
+)
+
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
 # runs the library under `env -i` with a stubbed reader); declared from the repo paths it names, plus
 # the reader the library calls by default and the reusable workflow that sources it. #12879: the suite
