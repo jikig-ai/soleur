@@ -2257,6 +2257,12 @@ export type DsarExportFailureReason =
   | "archive_error";
 
 /**
+ * The `failure_reason` the Art. 17 cascade writes when it fails an in-flight job (account-delete.ts step 1.5; a test
+ * pins that literal to this constant). The worker never writes it; R5-5: its catch path sends no failure email for it.
+ */
+export const DSAR_ACCOUNT_DELETED_FAILURE_REASON = "account_deleted_during_export";
+
+/**
  * Distinct failure_reason values so the failure email picks the right user-facing copy (user-impact-reviewer P1 on
  * PR #3634):
  *   - job_timeout                  -> the 30-min worker timeout fired
@@ -2438,21 +2444,35 @@ async function stampClaim(service: ReturnType<typeof createServiceClient>, jobId
   return (data ?? []).length > 0 ? token : null;
 }
 
+/**
+ * The job row under `claimToken` (null = no row, or the row is not under that claim). A read error throws. `columns`
+ * adds `failure_reason` for the catch path's re-read (R5-5); every other re-read selects `status` alone.
+ */
+async function readClaimedJobRow(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+  columns: "status" | "status, failure_reason",
+): Promise<{ status: string; failureReason: string | null } | null> {
+  const { data, error, status, statusText } = await service
+    .from("dsar_export_jobs")
+    .select(columns)
+    .eq("id", jobId)
+    .eq("started_at", claimToken)
+    .abortSignal(rowCallSignal());
+  if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
+  const row = ((data ?? []) as { status?: unknown; failure_reason?: unknown }[])[0];
+  if (typeof row?.status !== "string") return null;
+  return { status: row.status, failureReason: typeof row.failure_reason === "string" ? row.failure_reason : null };
+}
+
 /** The job row's status under `claimToken` (null = no row, or the row is not under that claim). A read error throws. */
 async function readJobStatus(
   service: ReturnType<typeof createServiceClient>,
   jobId: string,
   claimToken: string,
 ): Promise<string | null> {
-  const { data, error, status, statusText } = await service
-    .from("dsar_export_jobs")
-    .select("status")
-    .eq("id", jobId)
-    .eq("started_at", claimToken)
-    .abortSignal(rowCallSignal());
-  if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
-  const st = ((data ?? []) as { status?: unknown }[])[0]?.status;
-  return typeof st === "string" ? st : null;
+  return (await readClaimedJobRow(service, jobId, claimToken, "status"))?.status ?? null;
 }
 
 /**
@@ -2479,8 +2499,8 @@ function timestamptzKey(ts: unknown): string | null {
   const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d(?::?\d\d)?)$/.exec(ts);
   if (!m) return null;
   const offset = /^[+-]\d\d$/.test(m[3]) ? `${m[3]}:00` : m[3];
-  const seconds = Date.parse(`${m[1]}${offset}`);
-  return Number.isNaN(seconds) ? null : `${seconds}.${(m[2] ?? "").padEnd(6, "0")}`;
+  const epochMs = Date.parse(`${m[1]}${offset}`);
+  return Number.isNaN(epochMs) ? null : `${epochMs}.${(m[2] ?? "").padEnd(6, "0")}`;
 }
 
 /**
@@ -2758,20 +2778,31 @@ export async function runExport(job: {
     // sent this worker here). Re-read under this claim (bounded) and act on what the row says.
     /** The row's status under this claim; null = not under this claim (or gone); "unknown" = the re-read errored. */
     let after: string | null = failedOwnRow ? "failed" : null;
+    /** The re-read row's `failure_reason` (R5-5): who wrote `failed` when this worker's UPDATE errored. */
+    let afterReason: string | null = null;
     if (!failedOwnRow) {
-      after = await readJobStatus(service, job.id, claimToken).catch((readErr: unknown) => {
-        log.error({ jobId: job.id, err: readErr }, "DSAR job status re-read after the failed update failed");
-        return "unknown" as const;
-      });
+      const row = await readClaimedJobRow(service, job.id, claimToken, "status, failure_reason").catch(
+        (readErr: unknown) => {
+          log.error({ jobId: job.id, err: readErr }, "DSAR job status re-read after the failed update failed");
+          return "unknown" as const;
+        },
+      );
+      after = row === "unknown" ? row : (row?.status ?? null);
+      afterReason = row === "unknown" ? null : (row?.failureReason ?? null);
     }
     if (after === "completed" && completedExpiresAt !== null) {
       // Only this worker writes `completed` under its claim: the export is done and its bundle is the one delivered.
       const expiresAt = completedExpiresAt;
       log.warn({ jobId: job.id, reason }, "DSAR complete update committed late; row is completed, ready email sent");
+      // R5-13: nothing after the ready email can throw (sendJobEmailBounded catches and bounds the send).
       await sendJobEmailBounded(job.id, "ready", () => sendDsarExportReadyEmail(expectedUserId, job.id, expiresAt));
       return;
     }
-    if (failedOwnRow || (failErr && after === "failed")) {
+    if (failErr && after === "failed" && afterReason === DSAR_ACCOUNT_DELETED_FAILURE_REASON) {
+      // R5-5: the Art. 17 cascade (account-delete.ts step 1.5) failed the row, not this worker: the account is being
+      // deleted, so no failure email goes to a mailbox that is about to be tombstoned.
+      log.info({ jobId: job.id, reason }, "DSAR job failed by account deletion during export; no failure email");
+    } else if (failedOwnRow || (failErr && after === "failed")) {
       await sendJobEmailBounded(job.id, "failed", () => sendDsarExportFailedEmail(expectedUserId, job.id, reason));
     } else if (failErr) {
       // Still `running` under this claim (the failed UPDATE did not land) or unreadable: what the user should be told

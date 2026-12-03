@@ -104,10 +104,22 @@ operator fallback.
    service-role console with `event_type='enqueue'` and a note in
    `user_agent`: `"operator-fallback: dsar-export-oversize.sh"`.
 
-5. **Close the loop.** Update the corresponding `dsar_export_jobs` row
-   to `status='delivered'` with a `failure_reason` of `null` and
-   `bundle_size_bytes` set to the actual size; this is the source of
-   truth for AC-PM-4 verification.
+5. **Close the loop.** Mark the corresponding `dsar_export_jobs` row
+   `delivered`, with a `failure_reason` of `null` and `bundle_size_bytes`
+   set to the actual size; this is the source of truth for AC-PM-4
+   verification. One guarded statement through Doppler, not a dashboard
+   UPDATE; it touches only this job's size-failed row:
+
+   ```bash
+   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "$0"' \
+     "UPDATE public.dsar_export_jobs SET status = 'delivered', failure_reason = NULL, bundle_size_bytes = <bytes> WHERE id = '<job-id>' AND status = 'failed' AND failure_reason IN ('bundle_too_large', 'job_timeout') RETURNING id"
+   ```
+
+   One row (the job id) is expected; no row means the row is not this
+   job's size failure, so read it (`dsar-export-failed-job.md` step 1)
+   before anything else. This is a production write: an agent runs it
+   only after the operator authorizes this exact statement for this job
+   (`hr-menu-option-ack-not-prod-write-auth`).
 
 ## When NOT to use this runbook
 

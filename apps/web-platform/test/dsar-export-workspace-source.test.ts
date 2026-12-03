@@ -19,6 +19,8 @@ const jobUpdates: { payload: Record<string, unknown>; filters: Record<string, un
 let jobStatus: string | null = "running";
 /** The row's `started_at`: the claim token of whichever worker holds it (null after an orphan reset). */
 let jobStartedAt: string | null = "claimed-by-rpc";
+/** The row's `failure_reason` (written by a `failed` UPDATE that lands, or by the Art. 17 cascade). */
+let jobFailureReason: string | null = null;
 /** X6: the Art. 17 cascade fails the row between the re-read and the conditional `completed` UPDATE (it matches no row). */
 let completeUpdateMatchesNothing = false;
 /** Make the Nth status read of dsar_export_jobs (1-based) answer a PostgREST error. */
@@ -83,11 +85,13 @@ function makeChain(table?: string) {
     let error: unknown = null;
     const claimMatches = filters.started_at === undefined || filters.started_at === jobStartedAt;
     // Strict (test-design P3): only the select lists the worker is meant to send are answered. An UPDATE selects `id`
-    // (or nothing: the startup orphan reset), a read selects `status`, and the held-elsewhere read (R4-9) selects
-    // `status, started_at` with no claim filter; anything else is a PostgREST error.
+    // (or nothing: the startup orphan reset), a read selects `status`, the catch-path re-read after the `failed` UPDATE
+    // (R5-5) selects `status, failure_reason`, and the held-elsewhere read (R4-9) selects `status, started_at` with no
+    // claim filter; anything else is a PostgREST error.
+    const READ_SELECTS = ["status", "status, failure_reason", "status, started_at"];
     const unexpectedSelect =
       table === "dsar_export_jobs" &&
-      (payload ? selected !== null && selected !== "id" : selected !== "status" && selected !== "status, started_at");
+      (payload ? selected !== null && selected !== "id" : !READ_SELECTS.includes(String(selected)));
     if (unexpectedSelect) {
       error = { message: `fake: unmodelled select dsar_export_jobs(${String(selected)})`, code: "42703" };
     } else if (table === "dsar_export_jobs" && payload) {
@@ -111,6 +115,7 @@ function makeChain(table?: string) {
           !forced && jobStatus !== null && claimMatches && (filters.status === undefined || filters.status === jobStatus);
         if (matches && filters.id !== undefined) {
           if (payload.status !== undefined) jobStatus = String(payload.status);
+          if (payload.failure_reason !== undefined) jobFailureReason = payload.failure_reason as string | null;
           if (payload.started_at !== undefined) jobStartedAt = payload.started_at as string | null;
           data = [{ id: filters.id }];
         }
@@ -123,6 +128,11 @@ function makeChain(table?: string) {
       statusReads++;
       if (statusReads === failStatusReadNumber) error = { message: "status read failed", code: "08006" };
       else data = jobStatus === null || !claimMatches ? [] : [{ status: jobStatus }];
+    } else if (table === "dsar_export_jobs" && selected === "status, failure_reason") {
+      jobCalls.push({ kind: "read", payload: null, signal, select: selected });
+      statusReads++;
+      if (statusReads === failStatusReadNumber) error = { message: "status read failed", code: "08006" };
+      else data = jobStatus === null || !claimMatches ? [] : [{ status: jobStatus, failure_reason: jobFailureReason }];
     } else if (table === "dsar_export_jobs" && selected === "status, started_at") {
       jobCalls.push({ kind: "read", payload: null, signal, select: selected });
       statusReads++;
@@ -183,6 +193,7 @@ vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
 
 import {
   BundleTooLargeError,
+  DSAR_ACCOUNT_DELETED_FAILURE_REASON,
   JOB_HARD_TIMEOUT_MS,
   __resetDsarReaperForTests,
   buildArchiveToDisk,
@@ -224,6 +235,7 @@ beforeEach(() => {
   storageRemoves.length = 0;
   jobStatus = "running";
   jobStartedAt = "claimed-by-rpc";
+  jobFailureReason = null;
   completeUpdateMatchesNothing = false;
   failStatusReadNumber = 0;
   stampThrowsUnderOtherClaim = false;
@@ -801,6 +813,7 @@ describe("runExport — the job row is re-read before upload and before complete
       failedUpdateErrors = true;
       onFailedUpdate = () => {
         jobStatus = "failed";
+        jobFailureReason = "archive_error";
       };
       await runExport(job);
       expect(sendFailed).toHaveBeenCalledTimes(1);
@@ -808,6 +821,35 @@ describe("runExport — the job row is re-read before upload and before complete
       expect(sendReady).not.toHaveBeenCalled();
       expect(storageRemoves).toEqual([[objectPath]]);
       expect(failedUnknownReports()).toEqual([]);
+    });
+
+    it("(R5-5) the account-deletion cascade failed the row while the failed UPDATE was in flight: the re-read reads its reason, no email", async () => {
+      buildNone();
+      okUpload();
+      failStatusReadNumber = 2; // the post-upload re-check throws
+      failedUpdateErrors = true;
+      onFailedUpdate = () => {
+        // account-delete.ts step 1.5 flips the row (started_at untouched, so it is still under this claim)
+        jobStatus = "failed";
+        jobFailureReason = DSAR_ACCOUNT_DELETED_FAILURE_REASON;
+      };
+      await runExport(job);
+      const reads = jobCalls.filter((c) => c.kind === "read").map((c) => c.select);
+      // pre-upload and post-upload re-checks, then the catch-path re-read with the reason
+      expect(reads).toEqual(["status", "status", "status, failure_reason"]);
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(failedUnknownReports()).toEqual([]);
+      // the row is failed under this claim: the object is this worker's, removed
+      expect(storageRemoves).toEqual([[objectPath]]);
+    });
+
+    it("(R5-5) the reason constant is the literal account-delete.ts step 1.5 writes", () => {
+      const src = fs.readFileSync(path.join(__dirname, "..", "server", "account-delete.ts"), "utf8");
+      const written = `failure_reason: ${JSON.stringify(DSAR_ACCOUNT_DELETED_FAILURE_REASON)},`;
+      expect(src.includes(written), `account-delete.ts no longer writes ${written}`).toBe(true);
+      expect(DSAR_ACCOUNT_DELETED_FAILURE_REASON).toBe("account_deleted_during_export");
+      expect(dsarFailureCopy(DSAR_ACCOUNT_DELETED_FAILURE_REASON)).toMatch(/account was deleted/i);
     });
 
     it("the re-read itself errors: no email at all, Sentry told, and the object under this worker's own claim is removed", async () => {
@@ -832,9 +874,10 @@ describe("runExport — the job row is re-read before upload and before complete
     const svc = createServiceClient() as unknown as {
       from: (t: string) => { select: (c: string) => { eq: (k: string, v: string) => PromiseLike<{ error: unknown }> } };
     };
-    const r = await svc.from("dsar_export_jobs").select("status, failure_reason").eq("id", job.id);
-    expect(r.error).toMatchObject({ message: "fake: unmodelled select dsar_export_jobs(status, failure_reason)" });
+    const r = await svc.from("dsar_export_jobs").select("status, user_id").eq("id", job.id);
+    expect(r.error).toMatchObject({ message: "fake: unmodelled select dsar_export_jobs(status, user_id)" });
     expect((await svc.from("dsar_export_jobs").select("status").eq("id", job.id)).error).toBeNull();
+    expect((await svc.from("dsar_export_jobs").select("status, failure_reason").eq("id", job.id)).error).toBeNull();
     expect((await svc.from("dsar_export_jobs").select("status, started_at").eq("id", job.id)).error).toBeNull();
   });
 
