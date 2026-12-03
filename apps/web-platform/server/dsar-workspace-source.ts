@@ -23,10 +23,11 @@
 // counted from the lease rows: a worktree that saved to the store held a lease), never their ids.
 //
 // A store that cannot be read does NOT produce a completed archive (CTO R-retry): a transient failure (unreachable,
-// timeout) is retried 3 times with jittered backoff, then the job fails with `workspace_source_unavailable`, one
-// `reportSilentFallback` (op `dsar-workspace-source-unavailable`, host tag; Sentry rule dsar_workspace_source_unavailable)
-// and the failure email for that reason. A non-transient failure (unauthorized, host key mismatch, missing key or pin,
-// no repository for a workspace that had a lease or a local dir) fails the same way without a retry.
+// timeout) gets three attempts with jittered backoff between them, then the job fails with
+// `workspace_source_unavailable`, one `reportSilentFallback` (op `dsar-workspace-source-unavailable`, host tag; Sentry
+// rule dsar_workspace_source_unavailable) and the failure email for that reason. A non-transient failure (unauthorized,
+// host key mismatch, missing key or pin, no repository for a workspace that had a lease or a local dir) fails the same
+// way without a retry.
 //
 // The temp dir (CLO L7): under the RAW worktree root, so it is inside the agent sandbox tenant deny
 // (`workspaceTenantDenyRoots`), outside the orphan sweep (a dot entry, not a UUID) and outside `/workspaces` readers;

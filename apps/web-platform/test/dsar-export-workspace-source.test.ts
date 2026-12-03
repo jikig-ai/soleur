@@ -31,6 +31,8 @@ let completeUpdateCommitsThenErrors = false;
 let completeUpdateErrors = false;
 /** The catch-path `failed` UPDATE answers an error without committing. */
 let failedUpdateErrors = false;
+/** R4-9: runs as the catch-path `failed` UPDATE reaches the row, before it is applied (a late commit moving the row). */
+let onFailedUpdate: () => void = () => {};
 let statusReads = 0;
 let claimRows: unknown[] = [];
 let claimCalls = 0;
@@ -39,7 +41,19 @@ const storageRemoves: string[][] = [];
 let storageRemoveHangs = false;
 let onStorageRemove: () => void = () => {};
 /** Every dsar_export_jobs call with the AbortSignal it carried (performance P3: every row call is bounded). */
-const jobCalls: { kind: "read" | "update"; payload: Record<string, unknown> | null; signal: AbortSignal | undefined }[] = [];
+const jobCalls: {
+  kind: "read" | "update";
+  payload: Record<string, unknown> | null;
+  signal: AbortSignal | undefined;
+  select: string | null;
+}[] = [];
+/** `started_at` as PostgREST returns a timestamptz: `+00:00` offset, trailing fraction zeros trimmed (never the `Z` sent). */
+const asPostgrest = (ts: string | null): string | null => {
+  const m = ts === null ? null : /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?Z$/.exec(ts);
+  if (!m) return ts;
+  const frac = (m[2] ?? "").replace(/0+$/, "");
+  return `${m[1]}${frac ? `.${frac}` : ""}+00:00`;
+};
 function makeChain(table?: string) {
   const chain: Record<string, unknown> = {};
   const filters: Record<string, unknown> = {};
@@ -69,14 +83,17 @@ function makeChain(table?: string) {
     let error: unknown = null;
     const claimMatches = filters.started_at === undefined || filters.started_at === jobStartedAt;
     // Strict (test-design P3): only the select lists the worker is meant to send are answered. An UPDATE selects `id`
-    // (or nothing: the startup orphan reset), a read selects `status`; anything else is a PostgREST error.
+    // (or nothing: the startup orphan reset), a read selects `status`, and the held-elsewhere read (R4-9) selects
+    // `status, started_at` with no claim filter; anything else is a PostgREST error.
     const unexpectedSelect =
-      table === "dsar_export_jobs" && (payload ? selected !== null && selected !== "id" : selected !== "status");
+      table === "dsar_export_jobs" &&
+      (payload ? selected !== null && selected !== "id" : selected !== "status" && selected !== "status, started_at");
     if (unexpectedSelect) {
       error = { message: `fake: unmodelled select dsar_export_jobs(${String(selected)})`, code: "42703" };
     } else if (table === "dsar_export_jobs" && payload) {
-      jobCalls.push({ kind: "update", payload, signal });
+      jobCalls.push({ kind: "update", payload, signal, select: selected });
       jobUpdates.push({ payload, filters: { ...filters } });
+      if (payload.status === "failed") onFailedUpdate();
       const isStamp = payload.status === undefined && payload.started_at !== undefined;
       if (isStamp && stampThrowsUnderOtherClaim) {
         jobStartedAt = OTHER_CLAIM;
@@ -102,10 +119,15 @@ function makeChain(table?: string) {
         }
       }
     } else if (table === "dsar_export_jobs" && selected === "status") {
-      jobCalls.push({ kind: "read", payload: null, signal });
+      jobCalls.push({ kind: "read", payload: null, signal, select: selected });
       statusReads++;
       if (statusReads === failStatusReadNumber) error = { message: "status read failed", code: "08006" };
       else data = jobStatus === null || !claimMatches ? [] : [{ status: jobStatus }];
+    } else if (table === "dsar_export_jobs" && selected === "status, started_at") {
+      jobCalls.push({ kind: "read", payload: null, signal, select: selected });
+      statusReads++;
+      if (statusReads === failStatusReadNumber) error = { message: "status read failed", code: "08006" };
+      else data = jobStatus === null ? [] : [{ status: jobStatus, started_at: asPostgrest(jobStartedAt) }];
     }
     return Promise.resolve({ data: error ? null : data, error, status: error ? 503 : 200, statusText: "OK" }).then(
       resolve,
@@ -208,6 +230,7 @@ beforeEach(() => {
   completeUpdateCommitsThenErrors = false;
   completeUpdateErrors = false;
   failedUpdateErrors = false;
+  onFailedUpdate = () => {};
   reportSilentFallback.mockReset();
   warnSilentFallback.mockReset();
   statusReads = 0;
@@ -622,6 +645,8 @@ describe("runExport — the job row is re-read before upload and before complete
     expect(sendFailed).not.toHaveBeenCalled();
     expect(sendReady).not.toHaveBeenCalled();
     expect(storageRemoves).toEqual([]);
+    // R4-9: the stamp is the only job-row call; no read, no UPDATE follows it.
+    expect(jobCalls.map((c) => c.kind)).toEqual(["update"]);
     expect(reportSilentFallback).toHaveBeenCalledTimes(1);
     expect(reportSilentFallback.mock.calls[0][1]).toMatchObject({
       feature: "dsar-export",
@@ -714,7 +739,90 @@ describe("runExport — the job row is re-read before upload and before complete
       await runExport(job);
       expect(jobStatus).toBe("running");
       expect(jobStartedAt).toBe(stampedToken());
+      // R4-9: the re-read under this claim says `running`, so the outcome is unknown: no email, Sentry told.
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(reportSilentFallback.mock.calls.map((c) => c[1].op)).toEqual(["dsar-export-failed-update-unknown"]);
+      expect(storageRemoves).toEqual([[objectPath]]);
+    });
+
+    it("(R4-9) the held-elsewhere check is ONE read of status and started_at, and a different claim keeps the object", async () => {
+      buildNone();
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        reclaimedByAnotherWorker();
+        return new Response("", { status: 200 });
+      });
+      await runExport(job);
+      const reads = jobCalls.filter((c) => c.kind === "read");
+      // pre-upload and post-upload re-checks under the claim, then the single held-elsewhere read
+      expect(reads.map((c) => c.select)).toEqual(["status", "status", "status, started_at"]);
+      expect(storageRemoves).toEqual([]);
+    });
+  });
+
+  describe("(R4-9) the catch-path failed UPDATE errors: the row is re-read under this claim and the email follows it", () => {
+    const failedUnknownReports = () =>
+      reportSilentFallback.mock.calls.filter((c) => c[1]?.op === "dsar-export-failed-update-unknown");
+
+    it("the complete UPDATE committed late, the failed UPDATE errors, the re-read says completed: the ready email only", async () => {
+      buildNone();
+      okUpload();
+      completeUpdateErrors = true; // the client gave up; the re-read right after still sees running
+      failedUpdateErrors = true;
+      onFailedUpdate = () => {
+        jobStatus = "completed"; // the complete UPDATE commits while the failed UPDATE waits on the row lock
+      };
+      await runExport(job);
+      expect(jobStatus).toBe("completed");
+      expect(sendReady).toHaveBeenCalledTimes(1);
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(storageRemoves).toEqual([]);
+      expect(failedUnknownReports()).toEqual([]);
+    });
+
+    it("the complete UPDATE committed late and the failed UPDATE matches no row: the re-read says completed, the ready email only", async () => {
+      buildNone();
+      okUpload();
+      completeUpdateErrors = true;
+      onFailedUpdate = () => {
+        jobStatus = "completed";
+      };
+      await runExport(job);
+      expect(jobStatus).toBe("completed");
+      expect(sendReady).toHaveBeenCalledTimes(1);
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(storageRemoves).toEqual([]);
+    });
+
+    it("the failed UPDATE committed, then errored on the client: the re-read says failed, the failure email only", async () => {
+      buildNone();
+      okUpload();
+      failStatusReadNumber = 2; // the post-upload re-check throws
+      failedUpdateErrors = true;
+      onFailedUpdate = () => {
+        jobStatus = "failed";
+      };
+      await runExport(job);
       expect(sendFailed).toHaveBeenCalledTimes(1);
+      expect(sendFailed).toHaveBeenCalledWith(USER, job.id, "archive_error");
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(storageRemoves).toEqual([[objectPath]]);
+      expect(failedUnknownReports()).toEqual([]);
+    });
+
+    it("the re-read itself errors: no email at all, Sentry told, and the object under this worker's own claim is removed", async () => {
+      buildNone();
+      okUpload();
+      completeUpdateErrors = true;
+      failedUpdateErrors = true;
+      failStatusReadNumber = 4; // 1 pre-upload, 2 post-upload, 3 after the complete error, 4 after the failed error
+      await runExport(job);
+      expect(sendFailed).not.toHaveBeenCalled();
+      expect(sendReady).not.toHaveBeenCalled();
+      expect(failedUnknownReports()).toHaveLength(1);
+      expect(failedUnknownReports()[0][1]).toMatchObject({ feature: "dsar-export", extra: { jobId: job.id } });
+      // the held-elsewhere read compares the PostgREST-formatted started_at with this worker's token: same claim, removed
+      expect(jobCalls.filter((c) => c.kind === "read").at(-1)?.select).toBe("status, started_at");
       expect(storageRemoves).toEqual([[objectPath]]);
     });
   });
@@ -724,9 +832,10 @@ describe("runExport — the job row is re-read before upload and before complete
     const svc = createServiceClient() as unknown as {
       from: (t: string) => { select: (c: string) => { eq: (k: string, v: string) => PromiseLike<{ error: unknown }> } };
     };
-    const r = await svc.from("dsar_export_jobs").select("status, started_at").eq("id", job.id);
-    expect(r.error).toMatchObject({ message: "fake: unmodelled select dsar_export_jobs(status, started_at)" });
+    const r = await svc.from("dsar_export_jobs").select("status, failure_reason").eq("id", job.id);
+    expect(r.error).toMatchObject({ message: "fake: unmodelled select dsar_export_jobs(status, failure_reason)" });
     expect((await svc.from("dsar_export_jobs").select("status").eq("id", job.id)).error).toBeNull();
+    expect((await svc.from("dsar_export_jobs").select("status, started_at").eq("id", job.id)).error).toBeNull();
   });
 
   describe("(R3-8) the ready and failed emails are bounded at 15 s", () => {
