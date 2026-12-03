@@ -655,7 +655,7 @@ resource "hcloud_server" "web" {
   # Guarded by plugins/soleur/test/terraform-target-parity.test.ts so it is not
   # dropped silently.
   #
-  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the anti-pooling LB-weight gate) — the deferred cutover
+  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the serving-weight gate, named the anti-pooling gate before 2026-12-02) — the deferred cutover
   # orchestrator must NOT remove this entry or shift web-2's Cloudflare LB weight above 0 until the
   # programmatic gate (REBUILT 2026-07-24 with ADR-143 D3 / #6459 as `lb-weight-gate.sh`, after
   # #6575 deleted the original 2026-07-20 — see ADR-068 §(c) CORRECTION + ADR-143) exits 0 AND its
@@ -665,10 +665,10 @@ resource "hcloud_server" "web" {
   # FAILS unless (1) owner-side relay config-shape holds (SOLEUR_PROXY_PEER_ALLOWLIST /
   # SOLEUR_HOST_ROSTER; the bind is a literal in ci-deploy.sh, not a gate input), (2) git-data store cut over (GIT_DATA_STORE_ENABLED==true + GIT_DATA_LUKS
   # soak marker), AND (3) web-2 /workspaces LUKS-backed (WORKSPACES_LUKS soak marker — ADR-143 D3
-  # coupling #2, so a plaintext web-2 cannot be pooled). Pooling web-2 before all three = a request
+  # coupling #2, so a plaintext web-2 cannot serve). Putting web-2 into serving before all three = a request
   # lands on a host without that user's /workspaces → empty workspace → "workspace-gone" single-user
   # incident. SHAPE-ONLY (prints requires_runtime_bind_probe=true) so exit 0 is NOT weight authorization.
-  # Committed-config anti-pooling (dns.tf web-1-only, no LB pools web-2) is
+  # Committed-config serving-weight assertion (dns.tf web-1-only; as of 2026-12-02 no LB origin weights web-2 above 0 by default) is
   # Condition C in lb-weight-gate.test.sh. The tunnel connector on web-2
   # (web_tunnel_connector above) is management-plane ingress for deploy./ssh./registry.
   # only — it proxies to the origin-relative private IPs and puts NO app.soleur.ai
@@ -2444,6 +2444,9 @@ resource "terraform_data" "deploy_pipeline_fix" {
     # DEPLOY_PIPELINE_FIX_TRIGGERS array + DPF_REGEX + the gate test.
     file("${path.module}/inngest-registry-probe.sh"),
     file("${path.module}/inngest-doublefire-probe.sh"),
+    # #12742 — the guarded stale-app archive hook (op=archive-stale-apps), webhook-
+    # delivered like the probes above; same #5492 rationale and lockstep.
+    file("${path.module}/inngest-archive-stale-apps.sh"),
     # #6780 — the four dedicated-host carriers (the ADR-135 refresh set). Webhook-
     # delivered so FILE_MAP/payload stay consistent; on web hosts they are inert
     # /usr/local/bin files. Registered here so a body-only edit re-fires the push,
@@ -2605,6 +2608,7 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
     file("${path.module}/inngest-inventory.sh"),
     file("${path.module}/inngest-registry-probe.sh"),
     file("${path.module}/inngest-doublefire-probe.sh"),
+    file("${path.module}/inngest-archive-stale-apps.sh"),
     file("${path.module}/git-lock-chardevice-sweep.sh"),
     local.hooks_json,
     file("${path.module}/10-vector-doppler-token.conf"),
@@ -2713,6 +2717,10 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
     destination = "/usr/local/bin/inngest-doublefire-probe.sh"
   }
   provisioner "file" {
+    source      = "${path.module}/inngest-archive-stale-apps.sh"
+    destination = "/usr/local/bin/inngest-archive-stale-apps.sh"
+  }
+  provisioner "file" {
     source      = "${path.module}/10-vector-doppler-token.conf"
     destination = "/etc/systemd/system/vector.service.d/10-vector-doppler-token.conf"
   }
@@ -2782,8 +2790,8 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
       "printf '%s' '${base64encode(local.hooks_json)}' | base64 -d > /etc/webhook/hooks.json",
       # Ownership/permissions, matching the FILE_MAP modes (scripts root:root 0755,
       # units/confs 0644, hooks.json root:deploy 0640).
-      "chown root:root /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
-      "chmod 0755 /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
+      "chown root:root /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/inngest-archive-stale-apps.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
+      "chmod 0755 /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/inngest-archive-stale-apps.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
       "chown root:root /etc/systemd/system/webhook.service /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf /etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf",
       "chmod 0644 /etc/systemd/system/webhook.service /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf /etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf",
       "chown root:deploy /etc/webhook/hooks.json",
@@ -2813,6 +2821,7 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
       "[ \"$(sha256sum /usr/local/bin/git-lock-chardevice-sweep.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/git-lock-chardevice-sweep.sh")}\" ]",
       "[ \"$(sha256sum /usr/local/bin/inngest-registry-probe.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-registry-probe.sh")}\" ]",
       "[ \"$(sha256sum /usr/local/bin/inngest-doublefire-probe.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-doublefire-probe.sh")}\" ]",
+      "[ \"$(sha256sum /usr/local/bin/inngest-archive-stale-apps.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-archive-stale-apps.sh")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-vector-doppler-token.conf")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-inngest-heartbeat-doppler-token.conf")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-inngest-server-doppler-token.conf")}\" ]",

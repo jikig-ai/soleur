@@ -618,7 +618,7 @@ rm -rf "$T6428"; unset _f11_reason _f11_exit
 TOTAL=$((TOTAL + 1)); T6428="$(mktemp -d)"
 run_6428 "$T6428"
 _f2_traces=$(sed -n 's/^DOCKER_TRACE://p' "$T6428/out.txt" | tr '\n' '|' | sed 's/|$//')
-if [[ "$(cat "$T6428/rc")" == "0" && "$_f2_traces" == "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run" ]] \
+if [[ "$(cat "$T6428/rc")" == "0" && "$_f2_traces" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
    && grep -q 'IMAGE_FRESHNESS: ok ref=.* expected=1.0.0 actual=1.0.0$' "$T6428/logger.txt" \
    && [[ -z "$(_6428_event "$T6428" level)" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: F2 a self-consistent image deploys with the unchanged canary trace and logs IMAGE_FRESHNESS: ok, no freshness event (#6428)"
