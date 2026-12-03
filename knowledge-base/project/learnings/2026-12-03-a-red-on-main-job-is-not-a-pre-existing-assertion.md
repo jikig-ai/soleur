@@ -5,7 +5,7 @@ category: workflow-issues
 module: inngest archive-stale-apps op (PR #13369); ship CI triage; markdown tables
 tags: [ci-triage, pre-existing, red-on-main, readonly, sourced-script, markdown-table, cla-outage]
 pr: 13369
-issues: [12742, 13445, 13464]
+issues: [12742, 13445, 13464, 13483]
 ---
 
 # Learning: a job that is red on main is not proof that its failing assertion is pre-existing
@@ -50,10 +50,10 @@ head 7a3ad8b8ea (run 47117887383) shard 4/4 passes.
 
 "Red on main" is a verdict about a **job**. "Pre-existing" is a claim about an
 **assertion**. They differ whenever main is already red in the same job for another reason,
-which is common: on 2026-12-03 `deploy-script-tests (2/4)` (#13335) was red on every main
-run checked, `(3/4)` (#13329) until fix `50ee694656` at 13:51Z, and `(4/4)` from #13369's merge. A
-branch-caused failure inside such a job looks like the old one unless the failure lines are
-compared.
+which is common: on 2026-12-03 `deploy-script-tests (2/4)` (#13335) was red on main until
+#13451 (green on run 47142843404), `(3/4)` (#13329) until #13449 (green on run 47134989921),
+and `(4/4)` from #13369's own merge (run 47117129763). A branch-caused failure inside such a
+job looks like the old one unless the failure lines are compared.
 
 The three #13369 reds did not even need that comparison. All three checks were green on
 main when they failed: `validate-vector-config` is path-filtered and green on main, and
@@ -63,42 +63,30 @@ probe's window at the time. The probe would have said `green-on-main` for all th
 error was not running the probe.
 
 When the probe does say `red-on-main`, the comparison is in the Sharp edges of
-`plugins/soleur/skills/ship/references/red-on-main-quarantine.md`. This repo's version, run
-against the #13369 PR logs and against `deploy-script-tests` on main run 47117129763 and
-#13460's run 47117887383:
+`plugins/soleur/skills/ship/references/red-on-main-quarantine.md`. This session wrote five
+inline extraction scripts for it and review found a bug in each, so the script is tracked as
+a tested `plugins/soleur/scripts/ci-failure-lines.sh` in #13483. Each draft's bug is a
+constraint any extraction must meet:
 
-```bash
-fl() {  # fl <run-id> "<check-name>": this job's assertion lines, with repeat counts
-  local id log
-  id=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$1/jobs" \
-    -q ".jobs[] | select(.name == \"$2\") | .id") \
-    || { echo "fl: cannot list jobs of run $1" >&2; return 3; }
-  id=$(grep -m1 -E '^[0-9]+$' <<<"$id" || true)
-  [ -n "$id" ] || { echo "fl: no job '$2' in run $1" >&2; return 3; }
-  log=$(gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$id/logs") \
-    && [ -n "$log" ] || { echo "fl: no log for job $id" >&2; return 3; }
-  printf '%s\n' "$log" \
-    | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r$//; s/^[^ ]*[0-9]Z //' \
-    | sed -E 's/ \([0-9]+ms\).*//; s/ \[[0-9.]+m?s\]$//; s/ [0-9.]+m?s$//' \
-    | grep -E '^(SOLEUR\| )?[[:space:]]*(RED  |UNACCOUNTED  |\[FAIL\]|[A-Z-]*FAIL[: -]|ERROR:|not ok)|\(fail\)|❯.* [1-9][0-9]* failed|^##\[error\]' \
-    | grep -v '^##\[error\]Process completed with exit code' | sort | uniq -c
-}
-d=$(mktemp -d)
-fl <pr-run-id> "<check-name>" > "$d/pr.txt" && fl <main_run> "<check-name>" > "$d/main.txt" \
-  && { comm -23 "$d/pr.txt" "$d/main.txt" | head -n 200
-       [ -s "$d/pr.txt" ] && [ -s "$d/main.txt" ] || echo "UNVERIFIED: a side has no assertion line"; }
-```
-
-- It reads one job's log through the API, which works while the run is still in progress;
-  `gh run view --log-failed` does not, and mixes every failed job.
-- `uniq -c` keeps repeat counts, so a failure the PR repeats more often than main shows up.
-  A count-summary line (`FAIL: 3 test(s) failed`) that differs only because the PR fixed
-  some of main's failures can be read past.
-- Suites here print self-test control lines (`… EXPECTED …`, `… discounted below`) in every
-  run. They are not filtered: a filter on "expected" also deletes real assertions
-  (`FAIL: expected exit 0, got …`), and against a red main job they cancel out. Against a
-  green or skipped job they do not; on #13369's `test-scripts (12/12)` run 47065562153 the
-  output is the G8 and grep-q-pipe lines, the two failing suite names and 9 control lines.
+- Read one job's log, by job id, through
+  `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs`. A run's
+  `gh run view --log-failed` mixes every failed job and refuses while the run is in progress.
+- Check every `gh` call's exit status and that the job id is numeric: a 502 error body was
+  once read as a job id.
+- Strip ANSI escapes, carriage returns, timestamps and per-run timings (`(12ms)`,
+  `[1.23ms]`, vitest's trailing `23ms`), or every line differs.
+- Match this repo's shapes (`FAIL:`, `[FAIL]`, `ERROR:`, the runner's `RED` and
+  `UNACCOUNTED` lines, bun `(fail)`, vitest `❯ … N failed`) and `##[error]<msg>` lines, which is how `::error::` is
+  logged; drop only `##[error]Process completed with exit code N.`.
+- Do not filter self-test control lines (`… EXPECTED …`, `… discounted below`): a filter on
+  "expected" deletes real assertions (`FAIL: expected exit 0, got …`), and against a red
+  main job the control lines cancel out. On #13369's `test-scripts (12/12)` run 47065562153
+  the extraction is the G8 and grep-q-pipe lines, two failing suite names and 9 control lines.
+- Compare sorted lines with duplicates kept (`comm -23`) and count after the diff; counting
+  first (`uniq -c`) breaks the sort order and marks shared lines as PR-only.
+- Report three outcomes distinctly: shared, branch-caused (a PR-only line, or the PR side
+  empty while main's is not) and unverified (both sides empty, or a log still unreadable
+  after one retry). Empty output must never read as "shared".
 
 ## Session Errors
 
@@ -139,13 +127,13 @@ fl <pr-run-id> "<check-name>" > "$d/pr.txt" && fl <main_run> "<check-name>" > "$
 7. **(This session) `gh issue view --comments --json` failed.** The two flags are mutually
    exclusive. Recovery: `--json comments`. **Prevention:** one-off. Use `--json comments`
    alone.
-8. **(This session) the failure-line extraction this learning prescribes was wrong in four
-   drafts:** it missed `FAIL:`/`[FAIL]`; then mixed jobs and kept timings; then filtered real
-   "expected" assertions; then read a log from another PR as #13460's and missed the
-   in-progress-run and empty-side cases. Review caught each. **Prevention:** run any
-   extraction a learning or skill prescribes against the real failing logs it claims to
-   cover, one job at a time and from the run's own id, before writing it down; keep the
-   skill's rule format-free and the repo-specific command in the learning.
+8. **(This session) the failure-line extraction this learning prescribed was wrong in five
+   drafts,** and one draft's "earlier run on #13460" was a log from #13369's own branch.
+   Review caught each. Recovery: the script moved to #13483 as a tested script; this
+   learning keeps the constraints. **Prevention:** do not carry executable code in a
+   learning or skill reference past one review round; when a second round finds a bug in
+   it, file it as a tested script and keep the constraints in prose. Fetch any log you cite
+   by the run's own id, not from a file at hand.
 
 ## Tags
 

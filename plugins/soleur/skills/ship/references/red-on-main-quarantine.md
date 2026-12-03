@@ -58,8 +58,9 @@ Every invocation emits exactly one stdout marker:
 
 **Fail-closed: only `red-on-main` changes behavior, and only for the lines main
 shares.** Before applying its row, run the failure-line comparison in Sharp
-edges ("`red-on-main` covers the job"): a line only on this PR sends the check
-to the `green-on-main` handling, and only a comparison with both sides empty or
+edges ("`red-on-main` covers the job"): a line only on this PR, or a PR job
+with no assertion line while main's has some, sends the check to the
+`green-on-main` handling, and only a comparison with both sides empty or
 unreadable applies the row unverified. `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
@@ -114,20 +115,24 @@ line in the issue body:
   the bare `##[error]Process completed with exit code N.` line. Then:
   - **Every PR line is also on main, and no more often** (a failure-count
     summary may be lower or equal): apply the `red-on-main` row.
-  - **Any other PR line, or one side has assertion lines and the other has
-    none** (main's job was cancelled, timed out or never started, or the job
-    failed differently here): branch-caused. Handle the check as a
-    `green-on-main` verdict scoped to those lines. Done means "no PR-only
-    line", never "job green"; never edit, skip or loosen the tests behind
-    main's lines, which belong to the tracker, and the tracker stays open. At
-    the next terminal fail, run the probe again and compare against its new
-    `main_run=`.
-  - **Both sides empty, or a log unreadable:** apply the `red-on-main` row and
-    report the check as "red on main; assertion unverified", never as
-    pre-existing.
+  - **Any PR line not on main, or on it more often** (including every PR line
+    when main's job was cancelled, timed out or never started): branch-caused.
+    Handle the check as a `green-on-main` verdict scoped to those lines. Done
+    means "no PR-only line", never "job green"; never edit, skip or loosen the
+    tests behind main's lines, which belong to the tracker, and the tracker
+    stays open.
+  - **This PR's job has no assertion line while main's has some** (it failed
+    before or outside its assertions here): branch-caused. Handle the whole
+    check as a `green-on-main` verdict (classify the failing step); done means
+    the PR's lines are a subset of main's.
+  - **Both sides empty, or a log still unreadable after one retry:** apply the
+    `red-on-main` row and report the check as "red on main; assertion
+    unverified", never as pre-existing.
 
-  Quarantine suppresses only the rerun/fix loop; the tracking issue records
-  the check and the merge gate is unchanged. **Why:** jikig-ai/soleur#13369
+  After a branch-caused fix, at the next terminal fail, run the probe again
+  and compare against its new `main_run=`. Quarantine suppresses only the
+  rerun/fix loop; the tracking issue records the check and the merge gate is
+  unchanged. **Why:** jikig-ai/soleur#13369
   called three branch-caused reds pre-existing without looking at a baseline,
   and its own GuardA failure turned main's `deploy-script-tests (4/4)` red at
   merge, where any later PR's failure in that job would read as main's.
