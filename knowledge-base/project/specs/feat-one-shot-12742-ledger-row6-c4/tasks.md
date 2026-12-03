@@ -24,7 +24,7 @@ Hard constraint: no `inngest-host-replace`, `inngest-host` or `cutover-inngest.y
 
 ## Phase 3: Testing and pre-merge gates
 
-- [ ] 3.1 `npx vitest run test/seo-config-rules.test.ts test/c4-code-syntax.test.ts test/c4-render.test.ts` (in apps/web-platform)
+- [x] 3.1 `npx vitest run test/seo-config-rules.test.ts test/c4-code-syntax.test.ts test/c4-render.test.ts` (in apps/web-platform)
 - [x] 3.2 `bash plugins/soleur/test/c4-model-freshness.test.sh` and `bash plugins/soleur/test/c4-count-parity.test.sh` from the repo root
 - [x] 3.3 `bash scripts/lint-encryption-posture.test.sh`; `bash scripts/lint-legal-registers.sh`
 - [x] 3.4 Acceptance Criteria 1 to 11 checked by their commands
