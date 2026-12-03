@@ -629,8 +629,8 @@ lib_pairs() {
         && gd="$(lib_table BS_GIT_DATA_TABLE)" && gd3="$(lib_table BS_GIT_DATA_TABLE_S3)"; }; then return 1; fi
   LP_CTL="${ctl}:${ctl3}"; LP_GD="${gd}:${gd3}"
 }
-# read_pair <mode new|doppler> <table:table_s3> — one count read; on failure rc 1 with BT_TABLE / BT_CLASS set.
-read_pair() {
+# table_pair_read <mode new|doppler> <table:table_s3> — one count read; on failure rc 1 with BT_TABLE / BT_CLASS set.
+table_pair_read() {
   local t="${2%%:*}" t3="${2#*:}" rc=0
   # shellcheck disable=SC2016  # $BS_TABLE is the reader's own token, substituted by the reader
   if [[ "$1" == new ]]; then q_new "$t" "$t3" 'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' "$SCR/q.rows" || rc=$?
@@ -649,7 +649,7 @@ both_tables() {
     return 1
   fi
   for pair in "${BKM_TABLE}:${BKM_TABLE_S3}" "$LP_CTL" "$LP_GD"; do
-    read_pair "$mode" "$pair" && continue
+    table_pair_read "$mode" "$pair" && continue
     [[ -n "$BT_QUIET" ]] || printf 'SOLEUR_BKM_CONNECTION not-ok table=%s read_class=%s\n' "$BT_TABLE" "$BT_CLASS"
     return 1
   done
@@ -668,8 +668,8 @@ doppler_serves() {
   scratch
   BT_TABLE=""; BT_CLASS=""; DS_BASTION=""
   lib_pairs || { BT_CLASS=sources-lib-unreadable; return 1; }
-  for pair in "$LP_CTL" "$LP_GD"; do read_pair doppler "$pair" || return 1; done
-  if read_pair doppler "${BKM_TABLE}:${BKM_TABLE_S3}"; then DS_BASTION=ok; return 0; fi
+  for pair in "$LP_CTL" "$LP_GD"; do table_pair_read doppler "$pair" || return 1; done
+  if table_pair_read doppler "${BKM_TABLE}:${BKM_TABLE_S3}"; then DS_BASTION=ok; return 0; fi
   [[ "$BT_CLASS" == source-not-in-connection ]] || return 1
   DS_BASTION=not-covered
 }
