@@ -2799,7 +2799,10 @@ t_h2_mixed_and_quoted_still_run() {
   # `--help`/`-h` as the VALUE of a value-taking flag is a subject, not a help flag: gh merges (pflag).
   for cmd in "gh pr merge 4242 --squash --subject --help" \
              "gh pr merge 4242 --squash -t -h" \
-             "gh pr merge 4242 --squash --body -h"; do
+             "gh pr merge 4242 --squash --body -h" \
+             "gh pr merge 4242 -st --help" \
+             "gh pr merge 4242 --squash -dt -h" \
+             "gh pr merge 4242 --squash > --help"; do
     _h_run "T-H2 flag-value" "$cmd" sync
   done
   # Control: a plain merge syncs, so every skip row above is not satisfied by an earlier exit.
@@ -2808,9 +2811,10 @@ t_h2_mixed_and_quoted_still_run() {
 
 # --- T-D1 / T-D2: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) --------
 # Disarming auto-merge is the safety step review-evidence-comment.md requires BEFORE pushing a CI fix, so it
-# must pass even with a dirty tree or an unreviewed branch. An invocation is a disarm only when its sole flag
-# is `--disable-auto` (plus `-R/--repo <value>`): the flag, never the value of a value-taking flag, and never
-# beside a merge flag (`--squash`, `--auto`, `--admin`, ...). One real merge anywhere keeps the hook running.
+# must pass even with a dirty tree or an unreviewed branch. The RAW command passes only when EVERY segment is a
+# disarm whose sole flag is `--disable-auto` (plus `-R/--repo <owner/repo>`), with no quote, `$`, backtick,
+# backslash or control byte anywhere. Any other segment (a merge flag, a second real merge, even `git status`)
+# keeps the hook running.
 t_d1_disarm_passes_through() {
   local cmd
   for cmd in "gh pr merge 4242 --disable-auto" \
@@ -2925,6 +2929,12 @@ t_d2_disarm_lookalikes_still_run() {
       _verdict "T-D2 helper refuses a piggybacked merge [$cmd]" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc"
     fi
   done
+  # Linear time: a ~1 MB command must be judged well inside a hook timeout (a hook that times out does not
+  # block the tool). A quadratic `${raw//[[:space:]]/}` precheck took 10 s on 80 KB of spaces.
+  rc=0
+  timeout 10 bash -c 'source "$1" 2>/dev/null; merge_disarm_only "gh pr merge 4242 --squash #$(printf "%1000000s" "")"' \
+    _ "$lib" || rc=$?
+  _verdict "T-D2 helper judges a 1 MB command inside 10 s (refused)" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc (124 = timed out)"
 }
 
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------

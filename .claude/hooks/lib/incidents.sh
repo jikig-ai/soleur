@@ -431,8 +431,8 @@ strip_heredocs() {
 # be `[GH_REPO|GH_HOST|GH_PROMPT_DISABLED|NO_COLOR=value|command|env|nice|sudo|rtk]...
 # gh pr merge` (a hand-written list, deliberately NARROWER than SOLEUR_BOUNDARY_PFX: no xargs,
 # no rtk subwords, no other env names; a spelling it lacks keeps the gate live) + tokens whose sole flag is
-# `--disable-auto` (the FLAG — `--subject
-# --disable-auto` is a merge with a subject), optionally `-R/--repo <owner/repo>`,
+# `--disable-auto` (the FLAG: `--subject --disable-auto` is a merge with a subject),
+# optionally `-R/--repo <owner/repo>`,
 # the rest PR targets or a `>/dev/null` / `2>&1` redirection, all from a charset
 # with no `&|()<>{}!` beyond those redirections. A real merge beside a disarm behind
 # `&`, `|`, `( )`, `if`, `xargs`, `eval`, `bash -c`, `$(...)` or `gh api .../merge`
@@ -441,9 +441,11 @@ strip_heredocs() {
 # keeps the caller's gate live: the fail-closed direction.
 merge_disarm_only() {
   local raw="$1"
-  [[ -n "${raw//[[:space:]]/}" ]] || return 1
-  case "$raw" in *[\'\"\\\$\`]*) return 1 ;; esac
-  [[ -z "$(printf '%s' "$raw" | LC_ALL=C tr -d '\t\n -~')" ]] || return 1
+  # Linear-time prechecks only: a `${raw//…}` or `*…*` glob is quadratic in bash, and a hook that runs past
+  # its timeout does not block the tool. One tr pass deletes every allowed byte (tab, newline, printable
+  # ASCII minus " $ ' \ `); anything left is a quote, substitution, escape or non-printable byte.
+  [[ -z "$(printf '%s' "$raw" | LC_ALL=C tr -d '\t\n\040\041\043\045\046\050-\133\135-\137\141-\176')" ]] || return 1
+  [[ "$raw" =~ [^[:space:]] ]] || return 1
   LC_ALL=C awk '
     function chk(seg,   t, n, i, x, dis, skip, g) {
       n = split(seg, t, /[ \t]+/); dis = 0; skip = 0; g = 0

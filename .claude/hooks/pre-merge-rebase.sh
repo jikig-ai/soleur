@@ -156,12 +156,15 @@ _scan_args=$(_merge_args "$SCAN")
 # review-evidence deny. Quoted text is blanked in $SCAN, so `--body "--help"` is not a help form; a single real
 # merge anywhere (`gh pr merge --help && gh pr merge 5`) keeps the hook running. No invocation parsed → no skip.
 # A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
-# value-taking flag is its value, never a help flag (`--squash --subject --help` merges with subject "--help").
+# value-taking flag (or a bundle ending in one, `-st`) or a bare redirection operator is its value, never a
+# help flag: `--squash --subject --help` and `-st --help` merge with subject "--help"; `> --help` is a file.
 if [[ -n "$_scan_args" ]] \
    && awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
             for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
               if (sk) { sk = 0; continue }
-              if (x ~ /^(-t|--subject|-b|--body|-F|--body-file|--match-head-commit|-A|--author-email|-R|--repo)$/) { sk = 1; continue }
+              if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email|--repo)$/) { sk = 1; continue }
+              if (x ~ /^-[A-Za-z]*[tbFAR]$/) { sk = 1; continue }
+              if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
               if (x == "--help" || x == "-h") h = 1 }
             if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
   exit 0
