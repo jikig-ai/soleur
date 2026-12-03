@@ -50,7 +50,7 @@ read (O3). The PR stays a draft until then.
 - [x] 4.5 `expenses.md` dated note (amount unchanged).
 - [x] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7); it filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a probe row. Filed as #13401 (code-simplicity CONCUR; net flow 0).
 - [x] 4.7 ~~After the connection stage, file the soak-gated deletion follow-up for connection 424104 and its predecessor (S3).~~ Not needed: no rotation happened (K1 amendment, 2026-12-03).
-- [ ] 4.8 Orphan 607388: the `connection-orphan-delete` stage on the owner's typed go (O5), then `--stage verify`.
+- [x] 4.8 Orphan 607388: deleted 2026-12-03 by the `connection-orphan-delete` stage on the owner's typed go (O5); `SOLEUR_BKM_ORPHAN_DELETED id=607388`, then `--stage verify`: connection_ids=424104,260227, `connection ok`; a re-plan has 0 operations.
 
 ## Phase 5: Hold, fill, merge gates, owner-gated replace
 
