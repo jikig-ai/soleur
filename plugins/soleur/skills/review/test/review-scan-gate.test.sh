@@ -1069,9 +1069,24 @@ n_reasons=0
 while IFS= read -r reason; do
   if grep -q "^ *$reason) echo \"next: " "$SUT"; then ok "reason $reason has a remedy"; else no "reason $reason has a remedy"; fi
   n_reasons=$((n_reasons + 1))
-done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|malformed-json)).*$/\2/p' "$SUT" | sort -u)
+done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|killed|malformed-json)).*$/\2/p' "$SUT" | sort -u)
 
-if [ "$n_reasons" -eq 14 ]; then ok "all 14 reasons were checked"; else no "all 14 reasons were checked (n=$n_reasons)"; fi
+if [ "$n_reasons" -eq 15 ]; then ok "all 15 reasons were checked"; else no "all 15 reasons were checked (n=$n_reasons)"; fi
+
+# --- an rc 137 at or past the bound stays a timeout; only an earlier one is an outside kill ---
+# No row can drive a real late 137 without a 35s wait, so pin the shape: one bound literal feeds both
+# the timeout(1) call and the elapsed test, and the 137 arm keeps both outcomes.
+arm137="$(awk '/^      137\)$/,/^        ;;$/' "$SUT")"
+# shellcheck disable=SC2016 # the quoted $ text is literal gate source, not an expansion
+if grep -qx '  SH_BOUND=30  # one literal for the bound and the early-kill test below' "$SUT" \
+  && grep -qF '"$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" shellcheck' "$SUT" \
+  && grep -qF -e '-lt "$SH_BOUND" ]' <<<"$arm137" \
+  && grep -qF 'unscannable "$sh_file" killed' <<<"$arm137" \
+  && grep -qF 'unscannable "$sh_file" timeout' <<<"$arm137"; then
+  ok "the 137 arm splits on the scan bound and keeps both outcomes"
+else
+  no "the 137 arm splits on the scan bound and keeps both outcomes"
+fi
 
 # --- every gate run left its TMPDIR empty ---
 if [ -s "$LEAKS" ]; then no "a gate run left files in TMPDIR ($(head -n 3 "$LEAKS"))"; else ok "every gate run left its TMPDIR empty"; fi

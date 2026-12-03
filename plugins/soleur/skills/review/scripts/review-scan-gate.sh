@@ -50,7 +50,7 @@ next_step() {
     shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
     timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
     timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound" ;;
-    killed) echo "next: the scanner was killed from outside before its 30s bound (an out-of-memory or host killer, not a long scan); free memory or rerun on another host; the file size is not the cause" ;;
+    killed) echo "next: the scanner was killed from outside before its 30s bound (memory pressure or a host killer); rerun the gate once when the host is quiet; if it repeats, report the kill and leave the file as is" ;;
     scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
     malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
     parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error or the shebang, then rerun the gate" ;;
@@ -343,6 +343,7 @@ if [ "${#shells[@]}" -gt 0 ]; then
     missing="timeout-binary-missing"
   fi
   sh_out="$TMP/sh-one.json"
+  SH_BOUND=30  # one literal for the bound and the early-kill test below
   sh_parsed="$TMP/sh-parsed.txt"
   for sh_file in "${shells[@]}"; do
     if [ -n "$missing" ]; then
@@ -350,7 +351,7 @@ if [ "${#shells[@]}" -gt 0 ]; then
       continue
     fi
     sh_start=$SECONDS
-    "$TIMEOUT_BIN" -k 5s 30s shellcheck --norc -f json -- "$sh_file" >"$sh_out" 2>/dev/null
+    "$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" shellcheck --norc -f json -- "$sh_file" >"$sh_out" 2>/dev/null
     sh_rc=$?
     # timeout(1) returns 124 at the bound and 137 only after its own KILL, 5s past it. A 137 that
     # arrives before the bound is an outside kill, and its remedy differs (#13443 fix round).
@@ -358,7 +359,7 @@ if [ "${#shells[@]}" -gt 0 ]; then
       0|1) ;;
       124) unscannable "$sh_file" timeout; continue ;;
       137)
-        if [ $((SECONDS - sh_start)) -lt 30 ]; then
+        if [ $((SECONDS - sh_start)) -lt "$SH_BOUND" ]; then
           unscannable "$sh_file" killed
         else
           unscannable "$sh_file" timeout
