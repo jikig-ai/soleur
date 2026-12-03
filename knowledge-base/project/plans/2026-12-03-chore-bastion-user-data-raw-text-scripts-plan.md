@@ -746,24 +746,24 @@ change with no user-facing surface, cost, vendor or data-processing change).
 
 ### Pre-merge (this PR)
 
-- [ ] AC1. `bash apps/web-platform/infra/bastion.test.sh` passes and its BUDGET line reports a stored size
+- [x] AC1. `bash apps/web-platform/infra/bastion.test.sh` passes and its BUDGET line reports a stored size
       at least 5,000 B below the pre-change 26,508 B (plan-time measurement 19,552 B).
-- [ ] AC2. `grep -c -e 'encoding: b64' apps/web-platform/infra/bastion-cloud-init.yml` prints `2` (the two
+- [x] AC2. `grep -c -e 'encoding: b64' apps/web-platform/infra/bastion-cloud-init.yml` prints `2` (the two
       env files; the new comment must not quote that literal) and the discoverability_test
       (`grep -c -e 'indent(6, bastion_' …`) prints `3` (plan time: `5` and `0`). Each slot sits at column 6
       under `content: |`. No new template comment contains a literal `${` or `%{`.
-- [ ] AC3. `hb_render_ok` asserts no `encoding` key and byte identity against the repo file for all three
+- [x] AC3. `hb_render_ok` asserts no `encoding` key and byte identity against the repo file for all three
       scripts, and `encoding: b64` for both env files; Guard 1 mutation rows 1-9 and its harness rows
       behave as tabled.
-- [ ] AC4. `terraform-target-parity.test.ts` pins all three script values as
+- [x] AC4. `terraform-target-parity.test.ts` pins all three script values as
       `file("${path.module}/bastion-<x>.sh")` and `tfpin`'s converted kernel-marker pin matches; Guard 2
       rows 1-6 are RED and the realignment row passes; the parity file's `rows.length` count and `test(` cardinality floor are
       unchanged or moved in the same change.
-- [ ] AC5. `lib/bastion-lint.py` is unchanged in logic, its `BASTION_FILES` fallback lists the two
+- [x] AC5. `lib/bastion-lint.py` is unchanged in logic, its `BASTION_FILES` fallback lists the two
       kernel-marker paths, and the EGRESS `sh`-mutation RED rows stay RED through the raw render.
 - [ ] AC6. CI's `bastion-boot-rehearsal` job passes on the PR head (the rehearsal seeds the new stored
       bytes; B1 reaches `fresh_boot_ready`).
-- [ ] AC7. `terraform-target-parity.test.ts`, `cloud-init-user-data-size.test.ts`, `host-state.test.sh`,
+- [x] AC7. `terraform-target-parity.test.ts`, `cloud-init-user-data-size.test.ts`, `host-state.test.sh`,
       `host-kernel-cadence-12008.test.sh` and `bastion-kernel-marker.test.sh` pass locally (detached, rc
       files read); `BASTION_GZIP_BUDGET` / `FLOOR` are re-based on the measured model value per Guard 4.
 - [ ] AC8. Every published figure (size-test constant comment, ADR-327, PR body; the bastion.tf comment

@@ -25,8 +25,8 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 
 ## Phase 3: Testing
 
-- [ ] 3.1 Run detached, read each rc file: `bastion.test.sh`, `BRH_STATIC_ONLY=1 bastion-runcmd-rehearsal.test.sh`, `bastion-kernel-marker.test.sh`, `bun test terraform-target-parity.test.ts`, `bun test cloud-init-user-data-size.test.ts`, `host-state.test.sh`, `host-kernel-cadence-12008.test.sh`, `lint-guard-contract.py` on the plan.
-- [ ] 3.2 Confirm AC1 (stored >= 5,000 B below 26,508) and AC2 (`encoding: b64` count 2; `indent(6, bastion_` count 3).
+- [x] 3.1 Run detached, read each rc file: `bastion.test.sh`, `BRH_STATIC_ONLY=1 bastion-runcmd-rehearsal.test.sh`, `bastion-kernel-marker.test.sh`, `bun test terraform-target-parity.test.ts`, `bun test cloud-init-user-data-size.test.ts`, `host-state.test.sh`, `host-kernel-cadence-12008.test.sh`, `lint-guard-contract.py` on the plan.
+- [x] 3.2 Confirm AC1 (stored >= 5,000 B below 26,508) and AC2 (`encoding: b64` count 2; `indent(6, bastion_` count 3).
 - [ ] 3.3 Push this branch only; CI `bastion-boot-rehearsal` passes on the PR head (B1 `fresh_boot_ready`).
 
 ## Phase 4: Stack hygiene and holds
