@@ -265,6 +265,7 @@ row nest-xargs          deny:RS-SHELL:xargs-command@deep seat   "@P xargs$(print
 row nest-find           deny:RS-SHELL:find-command@deep seat    "@P find .$(printf ' -exec find .%.0s' $(seq 1 12)) -print \\;"
 row xargs-ph-long       deny:RS-SHELL:xargs-command@255 seat    "@P xargs -I$(head -c 300 /dev/zero | tr '\0' Z) echo < list"
 row xargs-wrap-glob     deny:RS-SHELL:argv0-glob        seat    '@P xargs timeout 5 ./*.sh < list'
+row find-wrap-glob      deny:RS-SHELL:argv0-glob        seat    '@P find . -name x -exec timeout 5 ./*.sh \;'
 row find-wrap-hint      deny:RS-SHELL:find-command@before seat  '@P find . -exec timeout 5 grep -l foo {} +'
 row find-wrapper-first  allow                          seat     '@P timeout 60 find . -exec grep -l foo {} +'
 row riso-gh             deny:RS-NET:client             seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
@@ -625,7 +626,7 @@ if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with
 mut M39 "riso-gh riso-env-i riso-direct riso-source" sub '  (( d + 1 < ${#A[@]} )) && exec_scan' '  false && exec_scan'
 mut M40 "nest-xargs nest-find" sub '  (( EXEC_DEPTH <= 8 )) ||' '  true ||'
 mut M41 "env-P-i" sub '            C|a|P) [[ -z' '            C|a) [[ -z'
-mut M42 "xargs-wrap-glob" sub "    rule_argv0 \"\$ci\"${NL}" ''
+mut M42 "find-wrap-glob" sub "    rule_argv0 \"\$ci\"${NL}" ''
 mut M43 "deadline-zero" sub '(( SECONDS < DEADLINE_S && ( MAX_TICKS' '(( ( MAX_TICKS'
 mut M44 "wopt-timeout-s wopt-stdbuf-o wopt-env-C wopt-env-u" sub '      -?*) if wopt_val "$w" "${A[$k]}"; then k=$((k + 2)); else k=$((k + 1)); fi; continue ;;' '      -?*) k=$((k + 1)); continue ;;'
 mut M45 "xargs-rd-brace xargs-ra-brace xargs-rP-brace" sub '            a|d|E|L|n|P|s) [[ -z' '            q) [[ -z'
@@ -635,7 +636,7 @@ mut M48 "wopt-flock-c wopt-flock-nc wopt-flock-com" sub '[[ "$w" == flock ]] && 
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
-SEAT_GUARD_MIN_DENY_ROWS=313
+SEAT_GUARD_MIN_DENY_ROWS=314
 if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
