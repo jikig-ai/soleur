@@ -360,6 +360,13 @@ assert_eq "" "$UNCOVERED" "every derived boundary-anchored gated-command site co
 # sources the lib) or wrapper-boundary.sh directly.
 UNPROVISIONED=""
 for file in "${!CONSUMING_FILES[@]}"; do
+  # The carrier itself (incidents.sh, a consumer since merge_disarm_only, #13441) sources the lib through
+  # `_incidents_wb=…/wrapper-boundary.sh` + `source "$_incidents_wb"`; accept exactly that assignment.
+  if [[ "$file" == ".claude/hooks/lib/incidents.sh" ]] \
+     && grep -qE '^_incidents_wb=.*/wrapper-boundary\.sh"$' "$REPO_ROOT/$file" \
+     && grep -qE '^[[:space:]]*source "\$_incidents_wb"' "$REPO_ROOT/$file"; then
+    continue
+  fi
   # Comment-stripped: `# shellcheck source=lib/incidents.sh` is present in
   # every consumer and must not count as a live carrier source. awk one-pass —
   # `grep -v | grep -q` under pipefail SIGPIPEs the producer on early match.

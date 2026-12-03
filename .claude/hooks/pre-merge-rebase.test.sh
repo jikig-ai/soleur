@@ -2800,6 +2800,52 @@ t_h2_mixed_and_quoted_still_run() {
   _h_run "T-H2 control" "gh pr merge 4242 --squash" sync
 }
 
+# --- T-D1 / T-D2: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) --------
+# Disarming auto-merge is the safety step review-evidence-comment.md requires BEFORE pushing a CI fix, so it
+# must pass even with a dirty tree or an unreviewed branch. An invocation is a disarm only when its sole flag
+# is `--disable-auto` (plus `-R/--repo <value>`): the flag, never the value of a value-taking flag, and never
+# beside a merge flag (`--squash`, `--auto`, `--admin`, ...). One real merge anywhere keeps the hook running.
+t_d1_disarm_passes_through() {
+  local cmd
+  for cmd in "gh pr merge 4242 --disable-auto" \
+             "gh pr merge --disable-auto" \
+             "gh pr merge --disable-auto 4242 -R jikig-ai/soleur" \
+             "gh pr merge https://github.com/jikig-ai/soleur/pull/4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto; git status" \
+             "gh pr merge 4242 --disable-auto 2>&1" \
+             "bash plugins/soleur/scripts/lib/session-state.sh with_lock merge-main 600 -- gh pr merge 4242 --disable-auto"; do
+    _h_run "T-D1" "$cmd" skip
+  done
+  # Unreviewed branch with an uncommitted file: a disarm must reach neither the review-evidence deny nor the
+  # uncommitted-changes deny.
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  local work="$tmp/work" incidents="$tmp/incidents" out rc=0
+  mkdir -p "$work" "$incidents"
+  init_git_repo "$work"
+  git -C "$work" commit -q --allow-empty -m "init"
+  git -C "$work" checkout -q -b feat-no-review
+  git -C "$work" commit -q --allow-empty -m "feature work"
+  printf 'wip\n' > "$work/ci-fix.txt"
+  out=$(make_payload "$work" "gh pr merge 123 --disable-auto" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || rc=$?
+  assert_no_intercept "T-D1 disarm on an unreviewed, dirty branch: no deny, no incident" "$incidents" "$out" "$rc"
+}
+
+t_d2_disarm_lookalikes_still_run() {
+  local cmd
+  for cmd in "gh pr merge 4242 --subject --disable-auto" \
+             "gh pr merge 4242 --disable-auto --squash" \
+             "gh pr merge 4242 -s --disable-auto" \
+             "gh pr merge 4242 --disable-auto --admin" \
+             "gh pr merge 4242 --disable-auto && gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --squash # --disable-auto" \
+             'gh pr merge 4242 --squash --body "--disable-auto"' \
+             "gh pr merge 4242 --disable-auto \\
+  --squash"; do
+    _h_run "T-D2" "$cmd" sync
+  done
+}
+
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _verdict_selftest() {
@@ -2901,7 +2947,9 @@ for _case in \
   t_r2_foreign_still_legacy \
   t_r3_same_repo_unreviewed_denies \
   t_h1_help_forms_pass_through \
-  t_h2_mixed_and_quoted_still_run; do
+  t_h2_mixed_and_quoted_still_run \
+  t_d1_disarm_passes_through \
+  t_d2_disarm_lookalikes_still_run; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -2921,7 +2969,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=81
+EXPECTED_CASES=83
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

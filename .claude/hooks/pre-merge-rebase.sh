@@ -160,6 +160,13 @@ if [[ -n "$_scan_args" ]] \
    && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
   exit 0
 fi
+# Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
+# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Only when EVERY
+# invocation is a disarm (lib/incidents.sh merge_disarm_only: `--disable-auto` the sole flag, never a value,
+# never beside a merge flag); one real merge anywhere keeps the hook running.
+if merge_disarm_only "$SCAN"; then
+  exit 0
+fi
 # Note: the `\s--\s` alternative catches the with_lock wrapped form
 # (`bash session-state.sh with_lock merge-main 600 -- gh pr merge ...`)
 # so the wrapped form does NOT bypass the review-evidence gate, the

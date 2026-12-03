@@ -414,3 +414,38 @@ strip_heredocs() {
   if [[ $# -gt 0 ]]; then cmd="$1"; else cmd="$(cat)"; fi
   printf '%s' "$cmd" | perl -0777 -pe "${_incidents_heredoc_re}" 2>/dev/null || printf '%s' "$cmd"
 }
+
+# --- merge_disarm_only <scan> ----------------------------------------------
+# Returns 0 when EVERY `gh pr merge` invocation in <scan> (the strip_command_bodies
+# output) only un-arms auto-merge, 1 otherwise (including when none is parsed).
+# Disarming merges nothing, and review-evidence-comment.md requires it BEFORE a
+# CI-fix push, so the merge gates (pre-merge-rebase.sh, ship-unpushed-commits-
+# gate.sh) must not refuse it on a dirty tree or unpushed commits (#13441).
+# An allowlist, not a denylist: an invocation is a disarm only when its sole flag
+# is `--disable-auto` (the FLAG, so `--subject --disable-auto` is a merge with a
+# subject), optionally `-R/--repo <value>`, and every other token is a PR target
+# or a redirection. Anything else (`--squash`, `-s`, `--admin`, `$(...)`, a
+# second real merge) keeps the caller's gate live. A trailing `#` comment is cut
+# first and line continuations are joined, so `--disable-auto \<newline>--squash`
+# is a merge. Same anchor shape as the callers' detectors, `\s--\s` included.
+merge_disarm_only() {
+  local scan args
+  scan=$(printf '%s' "$1" | perl -0777 -pe 's/\\\n/ /g' 2>/dev/null) || return 1
+  args=$(grep -oE '(^|&&|\|\||;|[[:space:]]--[[:space:]])[[:space:]]*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$scan" \
+    | sed -E 's/^(&&|\|\||;|[[:space:]]--[[:space:]])?[[:space:]]*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+merge//' || true)
+  [[ -n "$args" ]] || return 1
+  awk '
+    { sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); dis = 0; ok = 1; skip = 0
+      for (i = 1; i <= n; i++) {
+        x = t[i]; if (x == "") continue
+        if (skip) { skip = 0; continue }
+        if (x == "-R" || x == "--repo") { skip = 1; continue }
+        if (x == "--disable-auto") { dis = 1; continue }
+        if (x ~ /^--repo=[A-Za-z0-9._\/-]+$/) continue
+        if (x ~ /^-/) { ok = 0; continue }
+        if (x ~ /^[0-9]*>>?[A-Za-z0-9\/._-]*$/ || x ~ /^[A-Za-z0-9#:\/._+-]+$/) continue
+        ok = 0
+      }
+      if (!(dis && ok && !skip)) bad = 1 }
+    END { exit bad }' <<<"$args"
+}

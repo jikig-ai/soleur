@@ -94,6 +94,12 @@ SCAN=$(strip_command_bodies "$CMD")
 if ! grep -qE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh\s+pr\s+merge(\s|$)' <<<"$SCAN"; then
   exit 0
 fi
+# Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
+# requires it BEFORE pushing a CI fix, i.e. exactly while commits are unpushed. Only when EVERY invocation is a
+# disarm (lib/incidents.sh merge_disarm_only); a merge flag beside it or a second real merge keeps the gate live.
+if merge_disarm_only "$SCAN"; then
+  exit 0
+fi
 
 # Validate WORK_DIR: absolute path AND existing directory. Defense against
 # argument injection — `git -C "-x"` would treat the arg as a flag (CWE-88).

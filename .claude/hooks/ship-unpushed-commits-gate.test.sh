@@ -519,6 +519,50 @@ t15_commit_body_fp_pass() {
   rm -rf "$tmp"
 }
 
+# --- T16/T17: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) ---------
+# Disarming auto-merge BEFORE pushing a CI fix is the order review-evidence-comment.md requires, so a disarm
+# must pass with unpushed commits. Only an invocation whose sole flag is `--disable-auto` (plus -R/--repo
+# <value>) is a disarm; a merge flag beside it, a value-taking flag swallowing it, or a second real merge keeps
+# the gate live.
+_t16_unpushed_fixture() {
+  local tmp="$1" branch="$2"
+  read -r work origin incidents < <(make_synced_branch "$tmp" "$branch")
+  echo "fix" > "$work/fix.txt"
+  git -C "$work" add fix.txt
+  git -C "$work" commit -q -m "the actual fix"
+  echo "$work $incidents"
+}
+
+t16_disarm_with_unpushed_pass() {
+  local cmd
+  for cmd in "gh pr merge 123 --disable-auto" \
+             "gh pr merge --disable-auto" \
+             "gh pr merge 123 --disable-auto -R jikig-ai/soleur" \
+             "git status && gh pr merge 123 --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_pass "T16 disarm with unpushed commits [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+t17_disarm_lookalikes_deny() {
+  local cmd
+  for cmd in "gh pr merge 123 --subject --disable-auto" \
+             "gh pr merge 123 --disable-auto --squash" \
+             "gh pr merge 123 --disable-auto && gh pr merge 123 --squash" \
+             "gh pr merge 123 --squash # --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm-lookalike")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T17 disarm lookalike still gated [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
 t1_unpushed_commits_deny
 t2_clean_state_pass
 t3_on_main_pass
@@ -535,6 +579,8 @@ t12_emit_incident_prefix_length
 t13_incidents_redirect
 t14_stdout_json_clean
 t15_commit_body_fp_pass
+t16_disarm_with_unpushed_pass
+t17_disarm_lookalikes_deny
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
