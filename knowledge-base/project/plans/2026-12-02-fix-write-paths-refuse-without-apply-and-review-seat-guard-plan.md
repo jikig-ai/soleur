@@ -531,10 +531,14 @@ data, no vendor change.
 - AC8. ADR-339 and the ADR-157 note exist; C4 tests and `c4-count-parity.test.sh` pass.
 - AC9. PIR file exists under `knowledge-base/engineering/operations/post-mortems/`.
 
+**Status at cf52e86ba3 (QA, 2026-12-03):** AC1, AC4, AC5 and AC10 are re-probed directly (hook decisions; the five scripts refuse with 64, `--help` 0, zero stub calls). AC2, AC3, AC6, AC6b, AC7, AC8, AC11 and AC12 are asserted by the CI suites and lints at that head. AC9 is not met: the operator skipped the PIR (2026-12-02).
+
 ## Test Scenarios
 
 - Incident replay: envelope with `agent_type` security-sentinel and the transcript command → deny.
-- Prefix present + `cd "$SBX" && git init` → allow (one call); prefix + lone `cd "$SBX"` → deny RS-CD.
+- Prefix present + `cd "$SBX" && git init` → deny RS-WRITE (superseded in review round 2: the sandbox `git` verb is a
+  seat's only git-write path, so `cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh git "<path>" -- init -q`
+  → allow); prefix + lone `cd "$SBX"` → deny RS-CD.
 - Prefix + `bash scripts/x.baseline.txt` → deny RS-SHELL; prefix + `bash scripts/x.test.sh` → allow.
 - Prefix + `cat list | xargs -n1 bash` → deny RS-SHELL; prefix + `curl https://x` → deny RS-NET.
 - Each script: no-arg / unknown / `--help` / write-form rows against stubs.
