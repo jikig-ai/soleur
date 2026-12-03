@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-02T13:49:14Z
+# generated-at=2026-12-03T11:36:57Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -721,6 +721,7 @@ tests/scripts/dev-suite-mutex	8
 tests/scripts/dev-suite-mutex-wiring	5
 tests/scripts/dispatch-web-redeploy	3
 tests/scripts/eu-location-allowset-parity	8
+tests/scripts/git-data-birth-disclosure-wiring	2
 tests/scripts/git-data-birth-readiness-gate	7
 tests/scripts/git-data-boot-signal-poll	6
 tests/scripts/git-data-host-birth-gate	11
