@@ -51,4 +51,4 @@ Every phase: write the tests, run them RED, then the production edit, then GREEN
 
 - [x] 6.1 `bash scripts/lint-orphan-test-suites.sh` GREEN.
 - [x] 6.2 Work Phase 2 exit gate: superseded mid-session by the operator ci-is-the-gate token (battery-owed rc 42); local battery NOT executed, CI test is the gate.
-- [ ] 6.3 PR body: `Ref #13445`, the CTO rulings table, the RED-then-GREEN evidence for A1/A1u/U1/T21a/T1.
+- [x] 6.3 PR body: `Ref #13445`, the CTO rulings table, the RED-then-GREEN evidence for A1/A1u/U1/T21a/T1.
