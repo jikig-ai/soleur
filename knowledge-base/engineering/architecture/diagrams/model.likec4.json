@@ -714,7 +714,7 @@
 },
 "technology": "Next.js API",
 "description": {
-"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, ADR-287 #4671) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17)."
+"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, ADR-287 #4671) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings)."
 },
 "title": "API Routes",
 "kind": "container",
@@ -1115,9 +1115,9 @@
 "style": {
 "shape": "component"
 },
-"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
+"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/ + 4-file web-platform mirror)",
 "description": {
-"txt": "ADR-337 (#4206, #12525, #13310): Stage 2 active CLI + phase-boundary recall engine; hosted `/api/kb/search` remains Stage 3 (`#13311`). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
+"txt": "ADR-337 (#4206, #12525, #13310, #13311): Stage 2 active CLI + phase-boundary recall engine, plus Stage 3 byte-identical 4-file mirror (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs` + `NOTICE`; never `kb-semantic-cli.mjs`) dark-launched in `apps/web-platform` behind Flagsmith flag `kb-semantic-search` (default OFF). CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combine `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, bakes SHA256-verified weights read-only into `/usr/local/share/soleur/models/` in the web-platform Docker image, and downloads weights in CLI only via explicit `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
 },
 "title": "kb-semantic engine",
 "kind": "component",
@@ -18009,7 +18009,7 @@
 "size": "md"
 },
 "description": {
-"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, ADR-287 #4671) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17)."
+"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, ADR-287 #4671) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings)."
 },
 "tags": [],
 "notation": "Container",
@@ -30167,7 +30167,7 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 5711,
+"width": 5714,
 "height": 5158
 },
 "nodes": [
@@ -30236,7 +30236,7 @@
 "depth": 1,
 "x": 728,
 "y": 2125,
-"width": 4304,
+"width": 4306,
 "height": 2685,
 "labelBBox": {
 "x": 6,
@@ -30826,7 +30826,7 @@
 "notation": "Component",
 "technology": "Workflow",
 "kind": "component",
-"x": 3907,
+"x": 3908,
 "y": 2186,
 "width": 330,
 "height": 180,
@@ -30973,20 +30973,20 @@
 "size": "md"
 },
 "description": {
-"txt": "ADR-337 (#4206, #12525, #13310): Stage 2 active CLI + phase-boundary recall engine; hosted `/api/kb/search` remains Stage 3 (`#13311`). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
+"txt": "ADR-337 (#4206, #12525, #13310, #13311): Stage 2 active CLI + phase-boundary recall engine, plus Stage 3 byte-identical 4-file mirror (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs` + `NOTICE`; never `kb-semantic-cli.mjs`) dark-launched in `apps/web-platform` behind Flagsmith flag `kb-semantic-search` (default OFF). CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combine `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, bakes SHA256-verified weights read-only into `/usr/local/share/soleur/models/` in the web-platform Docker image, and downloads weights in CLI only via explicit `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
 },
 "tags": [],
 "notation": "Component",
-"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
+"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/ + 4-file web-platform mirror)",
 "kind": "component",
 "x": 3885,
 "y": 2719,
-"width": 374,
+"width": 376,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
-"width": 298,
+"width": 301,
 "height": 139
 }
 },
@@ -31016,12 +31016,12 @@
 "notation": "Component",
 "technology": "Validation Gate",
 "kind": "component",
-"x": 4636,
+"x": 4639,
 "y": 2186,
 "width": 355,
 "height": 180,
 "labelBBox": {
-"x": 39,
+"x": 38,
 "y": 46,
 "width": 279,
 "height": 85
@@ -31137,12 +31137,12 @@
 "notation": "Component",
 "technology": "Documentation",
 "kind": "component",
-"x": 3894,
+"x": 3895,
 "y": 3720,
 "width": 355,
 "height": 180,
 "labelBBox": {
-"x": 38,
+"x": 39,
 "y": 55,
 "width": 279,
 "height": 67
@@ -31191,7 +31191,7 @@
 "depth": 1,
 "x": 2309,
 "y": 993,
-"width": 2729,
+"width": 2732,
 "height": 640,
 "labelBBox": {
 "x": 6,
@@ -31231,7 +31231,7 @@
 "notation": "Data store",
 "technology": "Markdown + YAML",
 "kind": "database",
-"x": 4640,
+"x": 4643,
 "y": 2709,
 "width": 348,
 "height": 200,
@@ -31268,12 +31268,12 @@
 ],
 "notation": "Data store",
 "kind": "database",
-"x": 4641,
+"x": 4644,
 "y": 4850,
 "width": 346,
 "height": 180,
 "labelBBox": {
-"x": 18,
+"x": 17,
 "y": 29,
 "width": 311,
 "height": 119
@@ -31381,12 +31381,12 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 5361,
+"x": 5364,
 "y": 413,
 "width": 349,
 "height": 180,
 "labelBBox": {
-"x": 19,
+"x": 18,
 "y": 29,
 "width": 313,
 "height": 119
@@ -31530,7 +31530,7 @@
 "notation": "Component",
 "technology": "Injected provider transports",
 "kind": "component",
-"x": 3889,
+"x": 3890,
 "y": 1054,
 "width": 366,
 "height": 180,
@@ -31567,12 +31567,12 @@
 "notation": "Component",
 "technology": "Neutral lifecycle adapter",
 "kind": "component",
-"x": 4630,
+"x": 4633,
 "y": 1255,
 "width": 367,
 "height": 180,
 "labelBBox": {
-"x": 39,
+"x": 38,
 "y": 46,
 "width": 292,
 "height": 85
@@ -31884,7 +31884,7 @@
 2243
 ],
 [
-3638,
+3639,
 2247
 ],
 [
@@ -31892,7 +31892,7 @@
 2256
 ],
 [
-3897,
+3898,
 2263
 ]
 ],
@@ -32120,11 +32120,11 @@
 3981
 ],
 [
-3770,
+3771,
 3925
 ],
 [
-3885,
+3886,
 3881
 ]
 ],
@@ -32304,11 +32304,11 @@
 3810
 ],
 [
-3767,
+3768,
 3810
 ],
 [
-3884,
+3885,
 3810
 ]
 ],
@@ -32333,24 +32333,24 @@
 "label": "Validates classifier-skill edits before \napplying",
 "points": [
 [
-4237,
+4238,
 2276
 ],
 [
-4352,
+4353,
 2276
 ],
 [
-4507,
+4509,
 2276
 ],
 [
-4627,
+4629,
 2276
 ]
 ],
 "labelBBox": {
-"x": 4332,
+"x": 4335,
 "y": 2237,
 "width": 225,
 "height": 35
@@ -32370,36 +32370,36 @@
 "label": "promptfoo eval grids on the \nsoleur-ci-eval workspace key (Doppler \nci; ADR-244)",
 "points": [
 [
-4857,
+4859,
 2186
 ],
 [
-4943,
+4945,
 1997
 ],
 [
-5148,
+5150,
 1542
 ],
 [
-5302,
+5304,
 1153
 ],
 [
-5378,
+5380,
 960
 ],
 [
-5458,
+5460,
 731
 ],
 [
-5502,
+5504,
 603
 ]
 ],
 "labelBBox": {
-"x": 5059,
+"x": 5062,
 "y": 1077,
 "width": 241,
 "height": 72
@@ -32523,23 +32523,23 @@
 ],
 [
 3658,
-3299
+3298
 ],
 [
 3708,
-3293
+3292
 ],
 [
 3825,
-3191
+3190
 ],
 [
 3915,
-3112
+3111
 ],
 [
 3985,
-2993
+2992
 ],
 [
 4027,
@@ -32584,7 +32584,7 @@
 2858
 ],
 [
-3172,
+3171,
 2797
 ],
 [
@@ -32651,7 +32651,7 @@
 ],
 [
 3711,
-2670
+2671
 ],
 [
 3825,
@@ -32701,7 +32701,7 @@
 ],
 [
 3470,
-3246
+3245
 ],
 [
 3825,
@@ -32896,27 +32896,27 @@
 3596
 ],
 [
-3774,
+3775,
 3468
 ],
 [
-3947,
+3948,
 3345
 ],
 [
-4571,
+4573,
 2971
 ],
 [
-4602,
+4604,
 2952
 ],
 [
-4634,
-2931
+4637,
+2932
 ],
 [
-4665,
+4668,
 2911
 ]
 ],
@@ -32945,27 +32945,27 @@
 2950
 ],
 [
-3041,
+3042,
 2979
 ],
 [
-3705,
+3706,
 3025
 ],
 [
-4259,
+4262,
 2954
 ],
 [
-4385,
+4387,
 2938
 ],
 [
-4523,
+4525,
 2902
 ],
 [
-4629,
+4632,
 2870
 ]
 ],
@@ -33006,32 +33006,32 @@
 2504
 ],
 [
-4159,
+4160,
 2591
 ],
 [
-4242,
+4244,
 2615
 ],
 [
-4571,
+4573,
 2722
 ],
 [
-4590,
+4592,
 2728
 ],
 [
-4610,
+4612,
 2735
 ],
 [
-4630,
+4632,
 2742
 ]
 ],
 "labelBBox": {
-"x": 3992,
+"x": 3993,
 "y": 2499,
 "width": 160,
 "height": 18
@@ -33051,39 +33051,39 @@
 "label": "Writes learnings, promotes to \nconstitution",
 "points": [
 [
-4237,
-2326
+4238,
+2325
 ],
 [
-4340,
+4341,
 2362
 ],
 [
-4471,
+4473,
 2419
 ],
 [
-4571,
+4573,
 2497
 ],
 [
-4642,
+4644,
 2553
 ],
 [
-4704,
+4707,
 2634
 ],
 [
-4748,
+4750,
 2699
 ]
 ],
 "labelBBox": {
-"x": 4352,
-"y": 2322,
+"x": 4354,
+"y": 2321,
 "width": 186,
-"height": 34
+"height": 35
 },
 "parent": "platform.plugin",
 "relations": [
@@ -33100,36 +33100,36 @@
 "label": "Writes ADRs and diagrams",
 "points": [
 [
-4249,
-3798
+4250,
+3799
 ],
 [
-4356,
-3782
+4357,
+3783
 ],
 [
-4486,
+4489,
 3745
 ],
 [
-4571,
+4573,
 3660
 ],
 [
-4674,
+4677,
 3554
 ],
 [
-4759,
+4762,
 3126
 ],
 [
-4795,
+4798,
 2920
 ]
 ],
 "labelBBox": {
-"x": 4358,
+"x": 4361,
 "y": 3638,
 "width": 173,
 "height": 18
@@ -33149,24 +33149,24 @@
 "label": "Reads active non-archive Markdown \n(ADR-174/300 + INDEX.md exclusions)",
 "points": [
 [
-4259,
+4261,
 2809
 ],
 [
-4372,
+4375,
 2809
 ],
 [
-4516,
+4519,
 2809
 ],
 [
-4629,
+4631,
 2809
 ]
 ],
 "labelBBox": {
-"x": 4320,
+"x": 4323,
 "y": 2750,
 "width": 249,
 "height": 56
@@ -33215,27 +33215,27 @@
 5158
 ],
 [
-4124,
+4125,
 5158
 ],
 [
-4318,
-5104
+4320,
+5105
 ],
 [
-4571,
+4573,
 4761
 ],
 [
-4788,
+4791,
 4465
 ],
 [
-4811,
-3289
+4814,
+3290
 ],
 [
-4813,
+4816,
 2920
 ]
 ],
@@ -33277,15 +33277,15 @@
 1289
 ],
 [
-3659,
+3660,
 1362
 ],
 [
-4305,
+4307,
 1359
 ],
 [
-4621,
+4623,
 1351
 ]
 ],
@@ -33326,15 +33326,15 @@
 1496
 ],
 [
-4103,
+4104,
 1475
 ],
 [
-4422,
+4424,
 1421
 ],
 [
-4620,
+4623,
 1383
 ]
 ],
@@ -33396,19 +33396,19 @@
 "label": "Resolves provider composition",
 "points": [
 [
-3478,
+3479,
 1144
 ],
 [
-3596,
+3597,
 1144
 ],
 [
-3755,
+3756,
 1144
 ],
 [
-3879,
+3880,
 1144
 ]
 ],
@@ -33433,24 +33433,24 @@
 "label": "Builds neutral lifecycle adapters",
 "points": [
 [
-4254,
+4256,
 1193
 ],
 [
-4366,
-1223
+4368,
+1224
 ],
 [
-4508,
+4510,
 1262
 ],
 [
-4621,
+4623,
 1293
 ]
 ],
 "labelBBox": {
-"x": 4344,
+"x": 4347,
 "y": 1193,
 "width": 201,
 "height": 18
@@ -33479,22 +33479,22 @@
 ],
 [
 2382,
-4725
+4726
 ],
 [
 3118,
 4825
 ],
 [
-3665,
+3666,
 4899
 ],
 [
-4317,
+4320,
 4926
 ],
 [
-4629,
+4632,
 4936
 ]
 ],
@@ -33520,37 +33520,37 @@
 "label": "Writes spec.c4 / model.c4 / views.c4 \ncwd-relative — same directory sync \ngenerates into (ADR-171 two-writer \nprecedence)",
 "points": [
 [
-4102,
+4104,
 3900
 ],
 [
-4169,
+4171,
 4092
 ],
 [
-4349,
+4351,
 4551
 ],
 [
-4631,
+4633,
 4837
 ],
 [
-4635,
+4637,
 4841
 ],
 [
-4639,
+4641,
 4845
 ],
 [
-4643,
+4646,
 4849
 ]
 ],
 "labelBBox": {
-"x": 4330,
-"y": 4305,
+"x": 4332,
+"y": 4332,
 "width": 230,
 "height": 89
 },
@@ -33802,19 +33802,19 @@
 222
 ],
 [
-4815,
+4818,
 222
 ],
 [
-5025,
+5027,
 222
 ],
 [
-5246,
+5249,
 326
 ],
 [
-5388,
+5390,
 408
 ]
 ],
@@ -33926,43 +33926,43 @@
 1739
 ],
 [
-4073,
+4074,
 1739
 ],
 [
-4377,
+4379,
 1739
 ],
 [
-4413,
+4415,
 1949
 ],
 [
-4571,
+4573,
 2209
 ],
 [
-4621,
+4624,
 2293
 ],
 [
-4596,
+4599,
 2329
 ],
 [
-4631,
+4633,
 2421
 ],
 [
-4667,
+4669,
 2517
 ],
 [
-4717,
+4719,
 2622
 ],
 [
-4756,
+4758,
 2699
 ]
 ],
@@ -34160,31 +34160,31 @@
 "label": "User invokes /soleur:go",
 "points": [
 [
-4715,
+4716,
 993
 ],
 [
-4679,
-905
+4680,
+906
 ],
 [
-4632,
-816
+4634,
+818
 ],
 [
-4571,
-744
+4573,
+747
 ],
 [
-4403,
-547
+4405,
+549
 ],
 [
-4331,
+4334,
 444
 ],
 [
-4073,
+4074,
 444
 ],
 [
@@ -34257,24 +34257,24 @@
 "label": "LLM calls",
 "points": [
 [
-5038,
+5041,
 1084
 ],
 [
-5178,
+5181,
 920
 ],
 [
-5351,
+5354,
 718
 ],
 [
-5452,
+5454,
 601
 ]
 ],
 "labelBBox": {
-"x": 5196,
+"x": 5198,
 "y": 826,
 "width": 63,
 "height": 39
@@ -34295,31 +34295,31 @@
 "label": "MCP tools/call over stdio; every tool \nresult's text passes the credential \npredicate before the model reads it",
 "points": [
 [
-4624,
+4623,
 993
 ],
 [
 4607,
-972
+974
 ],
 [
-4589,
-952
+4590,
+956
 ],
 [
-4571,
-934
+4573,
+939
 ],
 [
-4389,
-760
+4391,
+764
 ],
 [
-4324,
+4327,
 666
 ],
 [
-4073,
+4074,
 666
 ],
 [
@@ -34393,19 +34393,19 @@
 "label": "Tool-call envelope on stdin — \nMODEL-CONTROLLED, UNTRUSTED (ADR-156): \nparsed without eval; input that cannot \nbe fully parsed asks, never continues \nsilently (ADR-157); a Stop event carries ",
 "points": [
 [
-4772,
+4775,
 993
 ],
 [
-4704,
+4706,
 594
 ],
 [
-4527,
+4528,
 0
 ],
 [
-4073,
+4074,
 0
 ],
 [
@@ -34505,19 +34505,19 @@
 "label": "Spawned-CLI HTTPS CONNECTs arrive via \nSRT's upstream chain carrying the env \nproxy-URL credentials \n(workspaceId:sessionToken) — in-process \nWebFetch uses the same env proxy; a ",
 "points": [
 [
-4414,
+4416,
 993
 ],
 [
-4310,
+4312,
 932
 ],
 [
-4193,
+4194,
 888
 ],
 [
-4073,
+4074,
 888
 ],
 [
