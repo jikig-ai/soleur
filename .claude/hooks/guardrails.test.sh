@@ -140,6 +140,14 @@ assert "implicit repo, milestone alone no longer allows" "deny" \
 # Explicit OUR repo without --milestone → deny (still gated).
 assert "explicit jikig-ai repo, no milestone denies" "deny" \
   'gh issue create --repo jikig-ai/soleur --title "x" --body "y"'
+assert "explicit soleur-ai repo, no milestone denies (#13471)" "deny" \
+  'gh issue create --repo soleur-ai/soleur --title "x" --body "y"'
+assert "mixed-case Soleur-ai repo, no milestone denies (#13471)" "deny" \
+  'gh issue create --repo Soleur-ai/soleur --title "x" --body "y"'
+assert "chained external then soleur-ai denies second filing (#13471)" "deny" \
+  'gh issue create -R octocat/repo --title "x" && gh issue create -R soleur-ai/soleur --title "y"'
+assert "URL-form mixed-case External-Org allows (#13471)" "<none>" \
+  'gh issue create --repo https://github.com/External-Org/demo --title "x" --body "y"'
 
 # #10248 — the shared wrapper-boundary fragment: rtk-prefixed spellings reach
 # the same boundary-anchored gates.

@@ -31,6 +31,7 @@ import { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { createProbeOctokit } from "@/server/github/probe-octokit";
+import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import { withGithubRetry } from "@/server/github-retry";
 import {
   postSentryHeartbeat,
@@ -484,7 +485,7 @@ async function handleTrackingIssue(args: {
   runbookUrl: string;
 }): Promise<void> {
   const { octokit, result } = args;
-  const owner = "jikig-ai";
+  const owner = getSoleurRepoOwner();
   const repo = "soleur";
 
   // Search for an open tracking issue by literal title. Each call is wrapped

@@ -765,9 +765,35 @@ FX_NOOP_THROTTLE_S=3600 FX_COSIGN_FAIL=1 FX_COSIGN_STDERR='error verifying tlog 
 grep -q 'detail=other' "$FX/markers.log" && grep -q 'detail=tlog' "$FX/markers.log" \
   && pass || fail "F16: stamp rows missing expected detail= tokens"
 
+# F17 (#13471): rendered IDENTITY_REGEXP accepts both jikig-ai/soleur and soleur-ai/soleur on
+# refs/heads/main and rejects foreign prefixes/suffixes and tag refs.
+_rendered_re="$(bash -c 'set -e; eval "$(grep -m1 "^IDENTITY_REGEXP=" "$1")"; printf "%s" "$IDENTITY_REGEXP"' _ "$WORK/refresh.sh")"
+python3 - "$_rendered_re" <<'PYEOF'
+import re, sys
+pat = sys.argv[1]
+rx = re.compile(pat)
+must_match = [
+    "https://github.com/jikig-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+    "https://github.com/soleur-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+]
+must_reject = [
+    "https://github.com/evil-jikig-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+    "https://github.com/jikig-ai-evil/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/heads/main",
+    "https://github.com/soleur-ai/soleur/.github/workflows/build-inngest-config-bundle.yml@refs/tags/v1.0.0",
+]
+for u in must_match:
+    if not rx.search(u):
+        sys.exit(f"FAIL must_match: {u} against {pat}")
+for u in must_reject:
+    if rx.search(u):
+        sys.exit(f"FAIL must_reject: {u} against {pat}")
+PYEOF
+[ $? -eq 0 ] && pass || fail "F17: rendered IDENTITY_REGEXP dual-org main-only evaluation failed"
+[[ "$_rendered_re" == *"(jikig-ai|soleur-ai)"* ]] && pass || fail "F17: rendered IDENTITY_REGEXP missing (jikig-ai|soleur-ai)"
+
 # Anti-vacuity floor — the inngest.test.sh convention: a deleted block must red,
 # not silently pass fewer assertions. Raise it when adding rows.
-MIN_ASSERTIONS=163
+MIN_ASSERTIONS=165
 [ "$passes" -ge "$MIN_ASSERTIONS" ] \
   || { echo "FLOOR: ${passes} assertions < floor $MIN_ASSERTIONS — a block stopped running"; fails=$((fails+1)); }
 

@@ -924,7 +924,7 @@ if [[ "${1:-}" == "run" ]]; then
             --certificate-github-workflow-repository=*) _cs_repo="${_b#*=}" ;;
           esac
         done
-        _cs_san="https://github.com/jikig-ai/soleur/.github/workflows/reusable-release.yml@${MOCK_COSIGN_SAN_REF:-refs/heads/main}"
+        _cs_san="https://github.com/${MOCK_COSIGN_SAN_REPO:-jikig-ai/soleur}/.github/workflows/reusable-release.yml@${MOCK_COSIGN_SAN_REF:-refs/heads/main}"
         if [[ -n "$_cs_re" ]] && ! [[ "$_cs_san" =~ $_cs_re ]]; then
           echo "Error: none of the expected identities matched what was in the certificate" >&2; exit 1
         fi
@@ -968,9 +968,12 @@ if [[ "${1:-}" == "inspect" ]]; then
         # selects the entry for the pulled registry. In the zot-primary state the local
         # image carries BOTH a zot and a GHCR RepoDigest; emit both so the registry-scoped
         # grep can pick the right one (zot ⇒ --allow-insecure-registry; ghcr ⇒ not).
-        echo "ghcr.io/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        _insp_arg="${*: -1}"
+        _insp_org="jikig-ai"
+        [[ "$_insp_arg" == *"/soleur-ai/"* ]] && _insp_org="soleur-ai"
+        echo "ghcr.io/${_insp_org}/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
         [[ "${MOCK_ZOT_CONFIGURED:-}" == "1" ]] && \
-          echo "10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          echo "10.0.1.30:5000/${_insp_org}/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
       fi
       exit 0
     fi
