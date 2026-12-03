@@ -68,4 +68,4 @@ run too, and the cheapest one to miss is the helper that goes through the subjec
 
 ## Tags
 category: test-failures
-module: review-seat-guard
+module: review-seat-guard, soleur-sandbox
