@@ -62,14 +62,19 @@ export interface KbSemanticStoreModule {
   readonly SCHEMA_VERSION: number;
   readonly DEFAULT_MAX_BYTES: number;
   readonly DEFAULT_MAX_EMBEDDED_CHUNKS_PER_DOC: number;
-  chunkMarkdown(rawText: string, opts?: { chunkChars?: number; overlapChars?: number }): Array<{
-    chunkIndex: number;
+  chunkMarkdown(
+    rawText: string,
+    opts?: { chunkSize?: number; overlap?: number },
+  ): {
     title: string;
     tags: string;
-    headings: string;
-    body: string;
-    embedText: string;
-  }>;
+    chunks: Array<{
+      chunkIndex: number;
+      headings: string;
+      body: string;
+      embedText: string;
+    }>;
+  };
   clearVectorCache(dbPath?: string | null): void;
   openStore(opts: {
     workspaceRoot: string;
@@ -93,10 +98,14 @@ export interface KbSemanticStoreModule {
     store: KbSemanticStoreHandle,
     opts?: { scope?: KbSemanticScope; modelId?: string },
   ): {
-    count: number;
-    dims: number;
+    matrix: Float32Array;
     paths: string[];
-    vectors: Float32Array;
+    dims: number;
+    count: number;
+    dbInode: string;
+    writeGen: string;
+    dataVersion: number;
+    byteLength: number;
   };
 }
 
@@ -143,6 +152,7 @@ export interface KbSemanticEmbedderModule {
     modelDir: string | null;
     modelId?: string;
     intraOpNumThreads?: number;
+    preVerified?: boolean;
     manifest?: Readonly<Record<string, ModelManifestEntry>>;
     importTransformers?: (() => Promise<unknown>) | null;
   }): KbSemanticEmbedder;
@@ -169,11 +179,20 @@ export interface KbSemanticSearchModule {
   readonly MAX_QUERY_CHARS: number;
   formatDegradedWarning(code: string): string;
   sanitizeFts5Query(query: string, opts?: { maxTokens?: number }): string;
-  rrfFuse(
-    lexicalPaths: readonly string[],
-    vectorPaths: readonly string[],
-    opts?: { k?: number; wLex?: number; wVec?: number },
-  ): Array<{ path: string; score: number; lexicalRank: number | null; vectorRank: number | null }>;
+  rrfFuse(opts: {
+    lexicalRanks?: Map<string, number>;
+    vectorRanks?: Map<string, number>;
+    k?: number;
+    wLex?: number;
+    wVec?: number;
+    limit?: number;
+  }): Array<{
+    path: string;
+    score: number;
+    lexicalRank: number | null;
+    vectorRank: number | null;
+    bestRank: number;
+  }>;
   hybridSearch(opts: {
     store: KbSemanticStoreHandle;
     query: string;

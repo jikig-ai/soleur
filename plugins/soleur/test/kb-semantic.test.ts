@@ -218,6 +218,25 @@ describe("kb-semantic: paths & containment (Guard 1 & Guard 3)", () => {
     expect(readFileSync(res.gitignorePath!, "utf8")).toBe("*\n");
     expect(statSync(res.cacheDir!).mode & 0o777).toBe(0o700);
     expect(statSync(res.dbPath!).mode & 0o777).toBe(0o600);
+
+    // Negation rule in .soleur/.gitignore must fail closed with E_GITIGNORE_UNCOVERED
+    const wsNeg = makeTempDir();
+    mkdirSync(path.join(wsNeg, ".soleur"), { recursive: true });
+    writeFileSync(path.join(wsNeg, ".soleur", ".gitignore"), "*\n!cache/kb-semantic/\n", "utf8");
+    try {
+      resolveCachePaths(wsNeg);
+      expect.unreachable("expected E_GITIGNORE_UNCOVERED");
+    } catch (err) {
+      expect((err as KbSemanticError).code).toBe("E_GITIGNORE_UNCOVERED");
+    }
+    // Re-ignoring after a negation restores coverage
+    writeFileSync(
+      path.join(wsNeg, ".soleur", ".gitignore"),
+      "*\n!cache/kb-semantic/\ncache/kb-semantic/\n",
+      "utf8",
+    );
+    const resReCovered = resolveCachePaths(wsNeg);
+    expect(resReCovered.skipped).toBe(false);
   });
 
   test("RT1c: resolveCachePaths refuses symlinked ancestor or SQLite sidecar", () => {

@@ -1556,10 +1556,8 @@ export async function resolveKbSemanticSearchEnabled(
   workspaceId: string,
 ): Promise<boolean> {
   try {
-    const flagsmithConfigured = Boolean(process.env.FLAGSMITH_SERVER_KEY?.trim());
-    const envEnabled =
-      process.env.FLAG_KB_SEMANTIC_SEARCH === "1" ||
-      process.env.FLAG_KB_SEMANTIC_SEARCH === "true";
+    const flagsmithConfigured = Boolean(process.env.FLAGSMITH_ENVIRONMENT_KEY?.trim());
+    const envEnabled = process.env.FLAG_KB_SEMANTIC_SEARCH === "1";
     if (!flagsmithConfigured && !envEnabled) {
       return false;
     }

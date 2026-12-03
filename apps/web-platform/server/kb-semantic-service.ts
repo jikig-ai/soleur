@@ -4,6 +4,7 @@
 // share ONE lazy serialized embedder singleton (~211 MiB RSS), ONE 64 MiB vectorMatrixLru
 // (via native Node ESM import(pathToFileURL)), and ONE Art. 17 generation/reap barrier.
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -591,9 +592,9 @@ function createBoundedQueryEmbedder(
       const needWarmup = !rt.embedderWarmedUp;
       if (needWarmup) rt.embedderInitInFlight = true;
 
-      const queryOp = base.embedQuery(text);
+      const queryOp = Promise.resolve().then(() => base.embedQuery(text));
       // Track real ONNX completion so backpressure reflects true serialized queue depth
-      // and late rejections after a timeout never escape as unhandled rejections.
+      // and late rejections (or sync throws) never wedge embedderInitInFlight or escape unhandled.
       queryOp
         .then(
           () => {
@@ -627,10 +628,8 @@ function createBoundedQueryEmbedder(
  * Avoids the unindexed full-table `chunks WHERE embedding IS NULL` scan on steady-state warm hits.
  */
 function maybeScheduleWarmBackfill(
-  store: KbSemanticStoreHandle,
   workspacePath: string,
   wsKey: string,
-  hasVectors: boolean,
   ctx?: { workspaceId?: string; userId?: string },
 ): void {
   const rt = getRuntime();
@@ -639,17 +638,9 @@ function maybeScheduleWarmBackfill(
   const warmCooldown = rt.testOverrides?.warmSyncCooldownMs ?? DEFAULT_WARM_SYNC_COOLDOWN_MS;
   const lastSync = rt.lastWarmSyncAt.get(wsKey);
   const staleCooldownElapsed = lastSync === undefined || Date.now() - lastSync > warmCooldown;
-  if (staleCooldownElapsed) {
-    void scheduleBackgroundEmbedding(workspacePath, ctx);
-    return;
-  }
-
   const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-  if (!hasVectors && Date.now() >= capUntil) {
-    const hasDocs = Boolean(store.db?.prepare("SELECT 1 AS ok FROM documents LIMIT 1").get());
-    if (hasDocs) {
-      void scheduleBackgroundEmbedding(workspacePath, ctx);
-    }
+  if (staleCooldownElapsed && Date.now() >= capUntil) {
+    void scheduleBackgroundEmbedding(workspacePath, ctx);
   }
 }
 
@@ -910,6 +901,7 @@ function scheduleBackgroundEmbedding(
         return;
       }
       const staticCode = classifyStaticCode(err, "E_SYNC_FAILED");
+      rt.lastWarmSyncAt.set(wsKey, Date.now());
       if (staticCode === "E_INDEX_SIZE_CAP") {
         rt.capBackoffUntil.set(wsKey, Date.now() + CAP_BACKOFF_MS);
         reportSemanticWarning("degraded", staticCode, ctx);
@@ -989,6 +981,18 @@ export async function searchKbHybrid(
   }
 
   const wsKey = normalizeWsKey(workspacePath);
+  // Re-check shutdown/integrity/reap barrier AFTER async ESM module load so we never
+  // recreate .soleur/cache/kb-semantic/index.sqlite inside a workspace being reaped.
+  if (
+    rt.shuttingDown ||
+    rt.integrityTripped ||
+    (ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId))
+  ) {
+    if (ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId)) {
+      return { results: [], total: 0 };
+    }
+    return searchKb(kbRoot, query);
+  }
 
   // Cold path: absent index.sqlite -> serve instant async lexical searchKb() and kick off
   // single-flight background indexing only if not already in flight and indexable .md files exist.
@@ -1030,7 +1034,7 @@ export async function searchKbHybrid(
     const hasVectors = Boolean(
       store.db.prepare("SELECT 1 AS ok FROM chunks WHERE embedding IS NOT NULL LIMIT 1").get(),
     );
-    maybeScheduleWarmBackfill(store, workspacePath, wsKey, hasVectors, ctx);
+    maybeScheduleWarmBackfill(workspacePath, wsKey, ctx);
 
     const indexedRelPaths = new Set<string>();
     const docRows = store.db.prepare("SELECT path FROM documents").all();
@@ -1125,6 +1129,9 @@ export async function searchKbHybrid(
     };
   } catch (err) {
     handleWarmQueryFailure(err, mods, workspacePath, wsKey, storeRef, inspected.dbPath, ctx);
+    if (rt.shuttingDown || (ctx?.workspaceId && isWorkspaceBeingReaped(ctx.workspaceId))) {
+      return { results: [], total: 0 };
+    }
     return searchKb(kbRoot, query);
   } finally {
     untrackAndCloseStore(wsKey, storeRef.current);
@@ -1180,10 +1187,40 @@ export interface ConciergeSemanticSearchResult {
   reason: string | null;
 }
 
-function fileExistsRegularNoFollow(absPath: string): boolean {
+/**
+ * Segment-walking no-follow regular-file check with realpath containment inside workspaceRoot.
+ * Rejects symlinks at EVERY intermediate directory segment as well as the leaf file so a
+ * tampered index.sqlite path or symlinked subdir can never alias archive/ or escape workspaceRoot.
+ */
+function fileExistsRegularNoFollowWithin(workspaceRoot: string, relPath: string): boolean {
+  if (!relPath || relPath.includes("\0") || relPath.includes("\\")) return false;
+  const parts = relPath.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return false;
+  let realRoot: string;
   try {
-    const st = fs.lstatSync(absPath);
-    return !st.isSymbolicLink() && st.isFile();
+    realRoot = fs.realpathSync(workspaceRoot);
+  } catch {
+    return false;
+  }
+  let cur = realRoot;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    const isLeaf = i === parts.length - 1;
+    if (isLeaf ? !st.isFile() : !st.isDirectory()) {
+      return false;
+    }
+  }
+  try {
+    const resolved = fs.realpathSync(cur);
+    const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+    return resolved.startsWith(prefix);
   } catch {
     return false;
   }
@@ -1250,6 +1287,18 @@ export async function searchKbSemanticForConcierge(
   }
 
   const wsKey = normalizeWsKey(workspacePath);
+  if (
+    rt.shuttingDown ||
+    rt.integrityTripped ||
+    (opts?.workspaceId && isWorkspaceBeingReaped(opts.workspaceId))
+  ) {
+    return {
+      notice: CONCIERGE_DATA_FRAMING_NOTICE,
+      results: [],
+      degraded: true,
+      reason: rt.integrityTripped ? "E_WEIGHT_SHA256_MISMATCH" : "E_WORKSPACE_UNAVAILABLE",
+    };
+  }
 
   if (inspected.state === "absent") {
     let hasIndexable = false;
@@ -1318,7 +1367,7 @@ export async function searchKbSemanticForConcierge(
     const hasVectors = Boolean(
       store.db.prepare("SELECT 1 AS ok FROM chunks WHERE embedding IS NOT NULL LIMIT 1").get(),
     );
-    maybeScheduleWarmBackfill(store, workspacePath, wsKey, hasVectors, opts);
+    maybeScheduleWarmBackfill(workspacePath, wsKey, opts);
 
     if (!docCountRow && rt.inFlightJobs.has(wsKey)) {
       return {
@@ -1371,7 +1420,7 @@ export async function searchKbSemanticForConcierge(
       ) {
         continue;
       }
-      if (!fileExistsRegularNoFollow(path.join(workspaceRoot, rawPath))) {
+      if (!fileExistsRegularNoFollowWithin(workspaceRoot, rawPath)) {
         continue;
       }
 
@@ -1448,8 +1497,8 @@ export async function pruneDeletedKbSemanticDocs(
   workspaceId?: string,
 ): Promise<{ pruned: boolean; deleted?: number; skipped?: string }> {
   const rt = getRuntime();
-  if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
-    return { pruned: false, skipped: "reaping" };
+  if (rt.shuttingDown || (workspaceId && isWorkspaceBeingReaped(workspaceId))) {
+    return { pruned: false, skipped: rt.shuttingDown ? "shutting_down" : "reaping" };
   }
 
   const wsKeys = collectWsKeysForPath(workspacePath);
@@ -1470,9 +1519,9 @@ export async function pruneDeletedKbSemanticDocs(
     await Promise.race([Promise.all(pendingJobs), delay(REAP_WAIT_MS)]);
   }
 
-  // Re-check reap barrier AFTER awaiting in-flight jobs (closes reap TOCTOU).
-  if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
-    return { pruned: false, skipped: "reaping" };
+  // Re-check shutdown & reap barrier AFTER awaiting in-flight jobs (closes reap TOCTOU).
+  if (rt.shuttingDown || (workspaceId && isWorkspaceBeingReaped(workspaceId))) {
+    return { pruned: false, skipped: rt.shuttingDown ? "shutting_down" : "reaping" };
   }
 
   const inspected = inspectIndexFileSafe(workspacePath);
@@ -1489,12 +1538,13 @@ export async function pruneDeletedKbSemanticDocs(
   }
 
   const primaryKey = wsKeys[0];
+  let mods: KbSemanticModules | null = null;
   let store: KbSemanticStoreHandle | null = null;
   try {
-    const mods = await loadKbSemanticModules();
-    // Re-check reap barrier AFTER async ESM module load.
-    if (workspaceId && isWorkspaceBeingReaped(workspaceId)) {
-      return { pruned: false, skipped: "reaping" };
+    mods = await loadKbSemanticModules();
+    // Re-check shutdown & reap barrier AFTER async ESM module load.
+    if (rt.shuttingDown || (workspaceId && isWorkspaceBeingReaped(workspaceId))) {
+      return { pruned: false, skipped: rt.shuttingDown ? "shutting_down" : "reaping" };
     }
 
     store = mods.store.openStore({
@@ -1513,7 +1563,7 @@ export async function pruneDeletedKbSemanticDocs(
       if (!docPath) continue;
       if (
         !mods.paths.isIndexableKbRelativePath(docPath, "all") ||
-        !fileExistsRegularNoFollow(path.join(store.workspaceRoot, docPath))
+        !fileExistsRegularNoFollowWithin(store.workspaceRoot, docPath)
       ) {
         toDelete.push(docPath);
       }
@@ -1524,8 +1574,9 @@ export async function pruneDeletedKbSemanticDocs(
       const deleteFtsRow = store.db.prepare("DELETE FROM chunks_fts WHERE rowid = ?");
       const deleteChunksByPath = store.db.prepare("DELETE FROM chunks WHERE path = ?");
       const deleteDocByPath = store.db.prepare("DELETE FROM documents WHERE path = ?");
+      const selectWriteGen = store.db.prepare("SELECT value FROM meta WHERE key = 'write_gen'");
       const upsertWriteGen = store.db.prepare(
-        "INSERT INTO meta (key, value) VALUES ('write_gen', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'write_gen'), 0) + 1 AS TEXT)) " +
+        "INSERT INTO meta (key, value) VALUES ('write_gen', ?) " +
           "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       );
 
@@ -1539,7 +1590,16 @@ export async function pruneDeletedKbSemanticDocs(
           deleteChunksByPath.run(docPath);
           deleteDocByPath.run(docPath);
         }
-        upsertWriteGen.run();
+        // Preserve store.mjs `<instanceId>:<seq>` format so cross-handle vectorMatrixLru
+        // invalidation never collides back to '1'.
+        const genRow = selectWriteGen.get();
+        const rawGen = typeof genRow?.value === "string" ? genRow.value : "";
+        const colonIdx = rawGen.lastIndexOf(":");
+        const nextGen =
+          colonIdx > 0
+            ? `${rawGen.slice(0, colonIdx)}:${(Number.parseInt(rawGen.slice(colonIdx + 1), 10) || 0) + 1}`
+            : `${randomUUID()}:1`;
+        upsertWriteGen.run(nextGen);
         store.db.exec("COMMIT");
       } catch (txErr) {
         if (store.db.isTransaction) {
@@ -1547,13 +1607,49 @@ export async function pruneDeletedKbSemanticDocs(
         }
         throw txErr;
       }
-      store.db.exec("PRAGMA incremental_vacuum;");
     }
 
+    // Always evict in-process vector caches immediately after COMMIT before best-effort vacuum.
     evictAllVectorCaches(store.dbPath ?? inspected.dbPath);
+    if (toDelete.length > 0) {
+      try {
+        store.db.exec("PRAGMA incremental_vacuum;");
+      } catch {
+        // Best-effort freelist compaction; rows are already deleted with PRAGMA secure_delete = ON.
+      }
+    }
+
     return { pruned: true, deleted: toDelete.length };
   } catch (err) {
     const code = classifyStaticCode(err, "E_PRUNE_FAILED");
+    const isCorrupt = code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB";
+    untrackAndCloseStore(primaryKey, store);
+    store = null;
+    evictAllVectorCaches(inspected.dbPath);
+    if (
+      isCorrupt &&
+      mods &&
+      !rt.shuttingDown &&
+      !(workspaceId && isWorkspaceBeingReaped(workspaceId))
+    ) {
+      // Wipe corrupt derived index so deleted rows in uncorrupted pages cannot persist
+      // when kb-semantic-search is toggled OFF (Art. 17).
+      let rebuilt: KbSemanticStoreHandle | null = null;
+      try {
+        rebuilt = mods.store.openStore({
+          workspaceRoot: workspacePath,
+          modelId: mods.embedder.DEFAULT_MODEL_ID,
+          verifyIntegrity: true,
+          onWarning: (msg) => {
+            reportSemanticWarning("rebuild", classifyWarningMessage(msg), { workspaceId });
+          },
+        });
+      } catch {
+        // fall through to warning below
+      } finally {
+        rebuilt?.close();
+      }
+    }
     reportSemanticWarning("sync-error", code, { workspaceId });
     return { pruned: false, skipped: code };
   } finally {

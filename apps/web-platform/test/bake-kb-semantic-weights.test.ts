@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ReadableStream } from "node:stream/web";
@@ -141,8 +141,10 @@ describe("bake-kb-semantic-weights.mjs (build-time weight downloader security)",
       }),
     ).rejects.toThrowError(/sha256 mismatch/i);
     expect(existsSync(path.join(tamperTarget, "Xenova", "test-mini", "config.json"))).toBe(false);
+    // No leaked .tmp-* staging files left behind in target directory
+    expect(readdirSync(path.join(tamperTarget, "Xenova", "test-mini"))).toEqual([]);
 
-    // Oversized stream must abort before full write
+    // Oversized stream (no Content-Length) must abort before full write
     const overTarget = path.join(tmpDir, "models-over");
     await expect(
       bakeModelWeights(overTarget, {
@@ -152,5 +154,36 @@ describe("bake-kb-semantic-weights.mjs (build-time weight downloader security)",
           makeStreamResponse(Buffer.alloc(cfgBytes.byteLength + 10, 0x41), { headers: {} }),
       }),
     ).rejects.toThrowError(/exceeded pinned/i);
+
+    // Oversized Content-Length header must fail immediately
+    const overClTarget = path.join(tmpDir, "models-over-cl");
+    await expect(
+      bakeModelWeights(overClTarget, {
+        modelId: "Xenova/test-mini",
+        manifest,
+        fetchImpl: async () =>
+          makeStreamResponse(cfgBytes, { headers: { "content-length": String(cfgBytes.byteLength + 100) } }),
+      }),
+    ).rejects.toThrowError(/content-length/i);
+
+    // Truncated/short stream must fail pinned byte-size verification
+    const shortTarget = path.join(tmpDir, "models-short");
+    await expect(
+      bakeModelWeights(shortTarget, {
+        modelId: "Xenova/test-mini",
+        manifest,
+        fetchImpl: async () => makeStreamResponse(cfgBytes.subarray(0, 4)),
+      }),
+    ).rejects.toThrowError(/E_WEIGHT_SIZE_MISMATCH/i);
+
+    // Non-2xx HTTP response must fail closed
+    const httpErrTarget = path.join(tmpDir, "models-404");
+    await expect(
+      bakeModelWeights(httpErrTarget, {
+        modelId: "Xenova/test-mini",
+        manifest,
+        fetchImpl: async () => new Response("nope", { status: 404 }),
+      }),
+    ).rejects.toThrowError(/HTTP 404/i);
   });
 });

@@ -238,6 +238,8 @@ export async function provisionWorkspaceWithRepo(
       } catch {
         // best-effort abort before repo re-provision
       }
+      // Re-check reap barrier after async abort/evict wait before touching workspacePath.
+      assertWorkspaceNotBeingReaped(workspaceId);
       removeWorkspaceDir(workspacePath);
     })(),
   ]);

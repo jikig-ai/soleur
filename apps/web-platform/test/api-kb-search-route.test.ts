@@ -48,12 +48,12 @@ import { searchKb } from "@/server/kb-reader";
 describe("GET /api/kb/search (Stage 3 dark-launch route contract)", () => {
   let tmpDir: string;
   let kbRoot: string;
-  const origFlagsmithKey = process.env.FLAGSMITH_SERVER_KEY;
+  const origFlagsmithKey = process.env.FLAGSMITH_ENVIRONMENT_KEY;
   const origFlagEnv = process.env.FLAG_KB_SEMANTIC_SEARCH;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.FLAGSMITH_SERVER_KEY = "ser.test-key";
+    process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
     delete process.env.FLAG_KB_SEMANTIC_SEARCH;
     tmpDir = mkdtempSync(path.join(os.tmpdir(), "kb-search-route-"));
     kbRoot = path.join(tmpDir, "knowledge-base");
@@ -77,8 +77,8 @@ describe("GET /api/kb/search (Stage 3 dark-launch route contract)", () => {
   });
 
   afterEach(() => {
-    if (origFlagsmithKey === undefined) delete process.env.FLAGSMITH_SERVER_KEY;
-    else process.env.FLAGSMITH_SERVER_KEY = origFlagsmithKey;
+    if (origFlagsmithKey === undefined) delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
+    else process.env.FLAGSMITH_ENVIRONMENT_KEY = origFlagsmithKey;
     if (origFlagEnv === undefined) delete process.env.FLAG_KB_SEMANTIC_SEARCH;
     else process.env.FLAG_KB_SEMANTIC_SEARCH = origFlagEnv;
     rmSync(tmpDir, { recursive: true, force: true });
@@ -111,14 +111,21 @@ describe("GET /api/kb/search (Stage 3 dark-launch route contract)", () => {
     expect(existsSync(path.join(tmpDir, ".soleur"))).toBe(false);
   });
 
-  it("short-circuits resolveIdentity/Flagsmith when Flagsmith is unconfigured and FLAG_KB_SEMANTIC_SEARCH is off", async () => {
-    delete process.env.FLAGSMITH_SERVER_KEY;
+  it("short-circuits resolveIdentity/Flagsmith when Flagsmith is unconfigured and FLAG_KB_SEMANTIC_SEARCH is not '1'", async () => {
+    delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
     process.env.FLAG_KB_SEMANTIC_SEARCH = "0";
     const res = await GET(new Request("http://localhost/api/kb/search?q=Annual"));
     expect(res.status).toBe(200);
     expect(mockResolveIdentity).not.toHaveBeenCalled();
     expect(mockIsKbSemanticSearchEnabled).not.toHaveBeenCalled();
     expect(mockSearchKbHybrid).not.toHaveBeenCalled();
+
+    // Non-"1" string ("true") must NOT bypass envIsOn() strict === "1" contract
+    process.env.FLAG_KB_SEMANTIC_SEARCH = "true";
+    const res2 = await GET(new Request("http://localhost/api/kb/search?q=Annual"));
+    expect(res2.status).toBe(200);
+    expect(mockResolveIdentity).not.toHaveBeenCalled();
+    expect(mockIsKbSemanticSearchEnabled).not.toHaveBeenCalled();
   });
 
   it("fails closed to lexical searchKb (HTTP 200) if resolveIdentity or Flagsmith throws", async () => {

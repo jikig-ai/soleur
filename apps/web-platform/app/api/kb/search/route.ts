@@ -44,10 +44,8 @@ async function getHandler(request: Request, user: VerifiedUser) {
     // searchKb() if identity or Flagsmith lookup throws; when OFF, never
     // import kb-semantic-service or touch .soleur/.
     let semanticEnabled = false;
-    const flagsmithConfigured = Boolean(process.env.FLAGSMITH_SERVER_KEY?.trim());
-    const envEnabled =
-      process.env.FLAG_KB_SEMANTIC_SEARCH === "1" ||
-      process.env.FLAG_KB_SEMANTIC_SEARCH === "true";
+    const flagsmithConfigured = Boolean(process.env.FLAGSMITH_ENVIRONMENT_KEY?.trim());
+    const envEnabled = process.env.FLAG_KB_SEMANTIC_SEARCH === "1";
     if (flagsmithConfigured || envEnabled) {
       try {
         const baseIdentity = await resolveIdentity(await createClient());

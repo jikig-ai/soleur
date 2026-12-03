@@ -76,12 +76,12 @@ function makeTenantMock(
 
 describe("Hosted Concierge kb_semantic_search MCP tool (#13311, CTO T1)", () => {
   let tmpDir: string;
-  const origFlagsmithKey = process.env.FLAGSMITH_SERVER_KEY;
+  const origFlagsmithKey = process.env.FLAGSMITH_ENVIRONMENT_KEY;
   const origFlagEnv = process.env.FLAG_KB_SEMANTIC_SEARCH;
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    process.env.FLAGSMITH_SERVER_KEY = "ser.test-key";
+    process.env.FLAGSMITH_ENVIRONMENT_KEY = "ser.test-key";
     delete process.env.FLAG_KB_SEMANTIC_SEARCH;
     __resetDispatcherForTests();
     await __resetHostedKbSemanticForTests({ modelDir: null });
@@ -90,8 +90,8 @@ describe("Hosted Concierge kb_semantic_search MCP tool (#13311, CTO T1)", () => 
   });
 
   afterEach(async () => {
-    if (origFlagsmithKey === undefined) delete process.env.FLAGSMITH_SERVER_KEY;
-    else process.env.FLAGSMITH_SERVER_KEY = origFlagsmithKey;
+    if (origFlagsmithKey === undefined) delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
+    else process.env.FLAGSMITH_ENVIRONMENT_KEY = origFlagsmithKey;
     if (origFlagEnv === undefined) delete process.env.FLAG_KB_SEMANTIC_SEARCH;
     else process.env.FLAG_KB_SEMANTIC_SEARCH = origFlagEnv;
     await __resetHostedKbSemanticForTests(null);
@@ -123,7 +123,7 @@ describe("Hosted Concierge kb_semantic_search MCP tool (#13311, CTO T1)", () => 
     expect(mockIsKbSemanticSearchEnabled).not.toHaveBeenCalled();
 
     // 3. Dark fast-path: Flagsmith unconfigured and FLAG_KB_SEMANTIC_SEARCH=0 -> returns false with 0 DB calls
-    delete process.env.FLAGSMITH_SERVER_KEY;
+    delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
     process.env.FLAG_KB_SEMANTIC_SEARCH = "0";
     mockGetFreshTenantClient.mockClear();
     expect(await resolveKbSemanticSearchEnabled("u-1", "ws-1")).toBe(false);
@@ -250,13 +250,13 @@ describe("Hosted Concierge kb_semantic_search MCP tool (#13311, CTO T1)", () => 
     expect(hit.tags.join(",")).not.toMatch(/[\u2028\u202e\u200b]/);
     expect(JSON.stringify(res)).not.toContain("SECRET BODY SNIPPET MUST NEVER APPEAR");
 
-    // 16 KiB payload truncation cap: seed 60 docs with 200-char titles/tags (>25 KiB total)
+    // 16 KiB payload truncation cap: seed 25 docs with 3-byte UTF-8 titles/tags (~1.2 KiB each -> >24 KiB for 20)
     const capDir = mkdtempSync(path.join(os.tmpdir(), "cc-kb-cap-"));
     try {
       mkdirSync(path.join(capDir, "knowledge-base", "project"), { recursive: true });
-      for (let i = 0; i < 60; i++) {
-        const longTitle = `CapDoc${i} ${"T".repeat(190)}`;
-        const longTag = `tag${i}_${"G".repeat(180)}`;
+      for (let i = 0; i < 25; i++) {
+        const longTitle = `CapDoc${i} ${"€".repeat(185)}`;
+        const longTag = `tag${i}_${"€".repeat(185)}`;
         writeFileSync(
           path.join(capDir, "knowledge-base", "project", `cap-${String(i).padStart(2, "0")}-${"p".repeat(120)}.md`),
           `---\ntitle: "${longTitle}"\ntags: ["${longTag}"]\n---\n\ncapmarker common token\n`,
@@ -266,9 +266,10 @@ describe("Hosted Concierge kb_semantic_search MCP tool (#13311, CTO T1)", () => 
       await mods.store.syncCorpus(capStore, { scope: "all", embedDocuments: null });
       capStore.close();
 
-      // Limit 20 * ~600B each would be ~12 KiB; verify payload stays strictly <= 16 KiB + wrapper
+      // 20 * ~1.25 KiB = ~25 KiB > 16 KiB -> truncation branch MUST actually fire (results.length < 20)
       const capRes = await searchKbSemanticForConcierge(capDir, "capmarker", { scope: "all", limit: 20 });
       expect(capRes.results.length).toBeGreaterThan(0);
+      expect(capRes.results.length).toBeLessThan(20);
       expect(Buffer.byteLength(JSON.stringify(capRes), "utf8")).toBeLessThanOrEqual(16 * 1024 + 512);
     } finally {
       rmSync(capDir, { recursive: true, force: true });

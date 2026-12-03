@@ -325,12 +325,64 @@ describe("kb-semantic-service (Stage 3 hosted runtime, founder KB & Guard 3)", (
     releaseHold();
     expect(isWorkspaceBeingReaped("ws-reap-1")).toBe(false);
 
-    // Real store.mjs vectorCacheClearer is registered upon module load + abortAndEvict clears in-flight job
+    // Real store.mjs vectorCacheClearer is registered upon module load + abortAndEvict closes open stores & clears vector cache
     const mods = await loadKbSemanticModules();
-    expect(__getHostedKbSemanticRuntimeForTests().vectorCacheClearers.has(mods.store.clearVectorCache)).toBe(true);
-    await runExclusiveReap("ws-evict-1", async () => {
-      await abortAndEvictWorkspaceSemanticIndex("ws-evict-1", [tmpDir]);
-    });
+    const rt = __getHostedKbSemanticRuntimeForTests();
+    expect(rt.vectorCacheClearers.has(mods.store.clearVectorCache)).toBe(true);
+    const evictWsDir = path.join(tmpDir, "ws-evict-1");
+    mkdirSync(path.join(evictWsDir, "knowledge-base"), { recursive: true });
+    writeFileSync(path.join(evictWsDir, "knowledge-base", "ev.md"), "# Evict\nhello evict\n");
+    const evStore = mods.store.openStore({ workspaceRoot: evictWsDir, modelId: mods.embedder.DEFAULT_MODEL_ID });
+    await mods.store.syncCorpus(evStore, { scope: "all", embedDocuments: null });
+    const evKey = path.resolve(evictWsDir);
+    rt.openStores.set(evKey, new Set([evStore]));
+    const clearerSpy = vi.fn();
+    rt.vectorCacheClearers.add(clearerSpy);
+    try {
+      await runExclusiveReap("ws-evict-1", async () => {
+        await abortAndEvictWorkspaceSemanticIndex("ws-evict-1", [tmpDir]);
+      });
+      expect(rt.openStores.has(evKey)).toBe(false);
+      expect(clearerSpy).toHaveBeenCalled();
+    } finally {
+      rt.vectorCacheClearers.delete(clearerSpy);
+      evStore.close();
+    }
+
+    // Intermediate directory symlink inside knowledge-base/ MUST be rejected & pruned (no lstat leaf bypass)
+    const symSubOutside = mkdtempSync(path.join(os.tmpdir(), "kb-sym-sub-out-"));
+    try {
+      writeFileSync(path.join(symSubOutside, "secret.md"), "# Outside\nsecret outside\n");
+      const symSubWs = mkdtempSync(path.join(os.tmpdir(), "kb-sym-sub-ws-"));
+      try {
+        mkdirSync(path.join(symSubWs, "knowledge-base", "project"), { recursive: true });
+        writeFileSync(path.join(symSubWs, "knowledge-base", "project", "legit.md"), "# Legit\nlegit token\n");
+        const st = mods.store.openStore({ workspaceRoot: symSubWs, modelId: mods.embedder.DEFAULT_MODEL_ID });
+        await mods.store.syncCorpus(st, { scope: "all", embedDocuments: null });
+        // Now introduce an intermediate directory symlink + tampered index row pointing through it
+        symlinkSync(symSubOutside, path.join(symSubWs, "knowledge-base", "project", "linkdir"));
+        st.db!.prepare(
+          "INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at) VALUES (?, 'h', 'Outside', '', 0, 1)",
+        ).run("knowledge-base/project/linkdir/secret.md");
+        const genBefore = String((st.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");
+        st.close();
+
+        const prunedSymSub = await pruneDeletedKbSemanticDocs(symSubWs, "ws-sym-sub");
+        expect(prunedSymSub).toEqual({ pruned: true, deleted: 1 });
+        const checkSt = mods.store.openStore({ workspaceRoot: symSubWs, modelId: mods.embedder.DEFAULT_MODEL_ID });
+        const remaining = checkSt.db!.prepare("SELECT path FROM documents").all().map((r) => String(r.path));
+        const genAfter = String((checkSt.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");
+        checkSt.close();
+        expect(remaining).toEqual(["knowledge-base/project/legit.md"]);
+        // write_gen MUST preserve `<instanceId>:<seq>` format and strictly advance
+        expect(genAfter).toMatch(/^.+:\d+$/);
+        expect(genAfter).not.toBe(genBefore);
+      } finally {
+        rmSync(symSubWs, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(symSubOutside, { recursive: true, force: true });
+    }
 
     // SIGTERM dispose calls embedder.dispose() and respects the configured short bound (fast deterministic test)
     let disposeCalled = false;
@@ -435,12 +487,18 @@ describe("kb-semantic-service (Stage 3 hosted runtime, founder KB & Guard 3)", (
     expect(__getHostedKbSemanticRuntimeForTests().integrityTripped).toBe(true);
     expect(mockMirrorWithDebounce).toHaveBeenCalled();
 
+    for (const call of [...mockMirrorWithDebounce.mock.calls, ...mockMirrorWarnWithDebounce.mock.calls]) {
+      // Arg 0 MUST be null (never raw Error object/message), and Arg 1 payload must never carry raw query/path/workspaceId
+      expect(call[0]).toBeNull();
+      const payloadJson = JSON.stringify(call[1]);
+      expect(payloadJson).not.toContain(secretQuery);
+      expect(payloadJson).not.toContain(tmpDir);
+      expect(payloadJson).not.toContain("ws-tamper");
+    }
     const serializedCalls = JSON.stringify([
       ...mockMirrorWithDebounce.mock.calls,
       ...mockMirrorWarnWithDebounce.mock.calls,
     ]);
-    expect(serializedCalls).not.toContain(secretQuery);
-    expect(serializedCalls).not.toContain(tmpDir);
     expect(serializedCalls).toContain("E_WEIGHT_SHA256_MISMATCH");
   });
 });
