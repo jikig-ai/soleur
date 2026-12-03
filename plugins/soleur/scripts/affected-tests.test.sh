@@ -2488,6 +2488,7 @@ _rs_sec="$(awk '/^### rc 1 runner-signal under contention$/{f=1; next} f && /^##
 if [[ -n "${_rs_sec// /}" ]]; then pass "F4n2: the rc 1 runner-signal under contention section exists"; else fail "F4n2: the rc 1 runner-signal under contention section is missing or empty"; fi
 # Whole clauses, not words: a reversed or weakened sentence (any-one-of, retry locally, every selected
 # suite, gate passed, per-leg comparison, #6480 waiver) must go RED (cq-assert-anchor-not-bare-token).
+# shellcheck disable=SC2016  # the needles quote literal markdown backticks; nothing should expand
 for _needle in \
   'reason=runner-signal' \
   '137/143' \

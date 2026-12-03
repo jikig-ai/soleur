@@ -51,6 +51,7 @@ assert_eq "1" "$n_end" "step-4 end anchor occurs exactly once"
 slice="$(S_RE="$START_RE" E_RE="$END_RE" awk '$0 ~ ENVIRON["E_RE"] {exit} $0 ~ ENVIRON["S_RE"] {f=1} f' "$SKILL_MD" | normalize)"
 assert_eq "1" "$([[ -n "${slice// /}" ]] && echo 1 || echo 0)" "step-3 slice is non-empty"
 
+# shellcheck disable=SC2016  # literal markdown backticks, not command substitution
 has "$slice" 'After the append, run `lint-skill-body-budget.py --base <merge-base>`' \
   "step 3 runs the body-budget lint with --base after the append"
 has "$slice" 'confirm the bullet'\''s pointer matches exactly one learning file, else fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md)' \
