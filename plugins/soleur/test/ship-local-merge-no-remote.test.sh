@@ -539,7 +539,7 @@ echo "=== wiring: SKILL.md section and the reference ==="
 SEC="$(awk '/^## No-Remote Local Merge$/{f=1;print;next} f&&/^## /{exit} f' "$SKILL")"
 assert_eq "1" "$(grep -c '^## No-Remote Local Merge$' "$SKILL")" "SKILL.md: exactly one section heading"
 assert_contains "$SEC" 'skills/ship/scripts/local-merge-no-remote.sh" detect' "SKILL.md section: runs detect"
-assert_contains "$SEC" '(./references/no-remote-local-merge.md)' "SKILL.md section: links the reference"
+assert_contains "$SEC" '(${CLAUDE_PLUGIN_ROOT}/skills/ship/references/no-remote-local-merge.md)' "SKILL.md section: links the reference"
 for label in 'draft PR' 'overlap check' 'push' 'pull request' 'merge poll'; do
   assert_eq "1" "$(grep -cE "^\| .* \| skip: \`$label\` \|\$" "$REF")" "reference: one skip row for $label"
 done
