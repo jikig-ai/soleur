@@ -79,8 +79,9 @@ pass. No technical ruling was re-opened.
 
 ### New Considerations Discovered
 
-- PR A bumps `BASELINE_DECLARED_PROBES` on the same line, so B's bump moves to Phase 1; until then the
-  discoverability ratchet's G1 row is red by one on this branch.
+- B bumps `BASELINE_DECLARED_PROBES` 104 → 105 in Phase 0, committed with this plan as PR A does with
+  its own, so G1 stays green on this branch; PR A bumps the same line, so the rebase in Phase 1
+  recomputes it (one over main's value after PR A).
 - The `git-data-cutover.yml` recovery levers use the jump: after the jump PR a down bastion blocks
   clearing a held freeze (User-Brand Impact).
 - First-boot window before write_files depends on the image not enabling `ssh.socket`; recorded by
@@ -512,10 +513,10 @@ Files: `apps/web-platform/infra/bastion-hostkey-proof.sh`,
 `apps/web-platform/infra/bastion-hostkey-proof-parity.suite.sh`, and one committed fixture
 (`apps/web-platform/infra/fixtures/bastion-hostkey-proof/nft-input-chain.txt`). None is in #13376's
 diff, and no registry file is touched. The discoverability ratchet
-(`plugins/soleur/test/preflight-discoverability-test.test.ts` `BASELINE_DECLARED_PROBES`) is NOT
-bumped in Phase 0: PR A bumps the same line (104 → 105), so B's bump (+1 for this plan's
-`credentials_required`) lands in Phase 1 after the rebase, as the value the test then measures.
-Until then that test's G1 row is red on this branch by one; the PR body says so.
+(`plugins/soleur/test/preflight-discoverability-test.test.ts` `BASELINE_DECLARED_PROBES`) IS
+bumped in Phase 0 (104 → 105, +1 for this plan's `credentials_required`), committed with the plan as
+PR A does with its own, so G1 stays green. PR A bumps the same line; the Phase 1 rebase resolves
+that one-line conflict to one over main's value after PR A.
 
 0. **Measurement spike (throwaway; findings go in the PR body).** In a local privileged
    `ubuntu:24.04` container with systemd as PID 1 (the rehearsal's own harness pattern, no PR A file
@@ -727,7 +728,7 @@ PR of B, then a replace on the owner's go.
 
 | File | Phase |
 | --- | --- |
-| `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` +1, after the rebase onto PR A) | 1 |
+| `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` +1 in Phase 0, recomputed at the rebase onto PR A) | 1 |
 | `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv` (regenerated) | 1 |
 | `scripts/lib/test-affected-paths.sh` (git-data template → parity suite edge) | 1 |
 | `apps/web-platform/infra/bastion-cloud-init.yml` | 2 |
