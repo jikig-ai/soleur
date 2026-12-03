@@ -538,7 +538,7 @@ t16_disarm_with_unpushed_pass() {
   for cmd in "gh pr merge 123 --disable-auto" \
              "gh pr merge --disable-auto" \
              "gh pr merge 123 --disable-auto -R jikig-ai/soleur" \
-             "git status && gh pr merge 123 --disable-auto"; do
+             "gh pr merge 123 --disable-auto; gh pr merge 124 --disable-auto"; do
     local tmp work incidents out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
     read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm")
@@ -553,7 +553,11 @@ t17_disarm_lookalikes_deny() {
   for cmd in "gh pr merge 123 --subject --disable-auto" \
              "gh pr merge 123 --disable-auto --squash" \
              "gh pr merge 123 --disable-auto && gh pr merge 123 --squash" \
-             "gh pr merge 123 --squash # --disable-auto"; do
+             "gh pr merge 123 --squash # --disable-auto" \
+             "gh pr merge 123 --disable-auto & gh pr merge 123 --squash" \
+             "gh pr merge 123 --disable-auto; (gh pr merge 123 --squash)" \
+             "gh pr merge 123 --disable-auto; bash -c 'gh pr merge 123 --squash'" \
+             "git status && gh pr merge 123 --disable-auto"; do
     local tmp work incidents out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
     read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm-lookalike")

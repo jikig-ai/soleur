@@ -416,36 +416,51 @@ strip_heredocs() {
 }
 
 # --- merge_disarm_only <scan> ----------------------------------------------
-# Returns 0 when EVERY `gh pr merge` invocation in <scan> (the strip_command_bodies
-# output) only un-arms auto-merge, 1 otherwise (including when none is parsed).
-# Disarming merges nothing, and review-evidence-comment.md requires it BEFORE a
-# CI-fix push, so the merge gates (pre-merge-rebase.sh, ship-unpushed-commits-
-# gate.sh) must not refuse it on a dirty tree or unpushed commits (#13441).
-# An allowlist, not a denylist: an invocation is a disarm only when its sole flag
-# is `--disable-auto` (the FLAG, so `--subject --disable-auto` is a merge with a
-# subject), optionally `-R/--repo <value>`, and every other token is a PR target
-# or a redirection. Anything else (`--squash`, `-s`, `--admin`, `$(...)`, a
-# second real merge) keeps the caller's gate live. A trailing `#` comment is cut
-# first and line continuations are joined, so `--disable-auto \<newline>--squash`
-# is a merge. Same anchor shape as the callers' detectors, `\s--\s` included.
+# Returns 0 only when the WHOLE command in <scan> (the strip_command_bodies output)
+# is nothing but `gh pr merge` disarms, 1 otherwise. Disarming merges nothing, and
+# review-evidence-comment.md requires it BEFORE a CI-fix push, so the merge gates
+# (pre-merge-rebase.sh, ship-unpushed-commits-gate.sh) must not refuse it on a
+# dirty tree or unpushed commits (#13441).
+# A whole-command allowlist, not a per-invocation one: the callers' detectors only
+# see a merge at a `;`/`&&`/`||` boundary, so a real merge riding beside a disarm
+# behind `&`, `|`, `( )`, `{ }`, `if`, `!`, `xargs`, `eval`, `bash -c`, `$(...)` or
+# `gh api .../merge` is invisible to them and would pass with it. So: join line
+# continuations, cut each line's `#` comment, split on newline / `;` / `&&` / `||`,
+# and require EVERY non-empty segment to be `[VAR=value|command|env|nice|sudo|rtk]...
+# gh pr merge` + tokens whose sole flag is `--disable-auto` (the FLAG — `--subject
+# --disable-auto` is a merge with a subject), optionally `-R/--repo <value>`, the
+# rest PR targets or `>` redirections, all from a charset with no `&|()$`"'<{}!`.
+# Any other segment (even `git status`) keeps the caller's gate live: the gate
+# then runs as it always did, which is the fail-closed direction.
 merge_disarm_only() {
-  local scan args
+  local scan
   scan=$(printf '%s' "$1" | perl -0777 -pe 's/\\\n/ /g' 2>/dev/null) || return 1
-  args=$(grep -oE '(^|&&|\|\||;|[[:space:]]--[[:space:]])[[:space:]]*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$scan" \
-    | sed -E 's/^(&&|\|\||;|[[:space:]]--[[:space:]])?[[:space:]]*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+merge//' || true)
-  [[ -n "$args" ]] || return 1
+  [[ -n "${scan//[[:space:]]/}" ]] || return 1
   awk '
-    { sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); dis = 0; ok = 1; skip = 0
+    function chk(seg,   t, n, i, x, dis, skip, g) {
+      n = split(seg, t, /[[:space:]]+/); dis = 0; skip = 0; g = 0
       for (i = 1; i <= n; i++) {
         x = t[i]; if (x == "") continue
+        if (g < 3) {
+          if (g == 0 && (x ~ /^[A-Za-z_][A-Za-z_0-9]*=[A-Za-z0-9#:\/._+,@=-]*$/ || x == "command" || x == "env" || x == "nice" || x == "sudo" || x == "rtk")) continue
+          if (x == (g == 0 ? "gh" : (g == 1 ? "pr" : "merge"))) { g++; continue }
+          return 0
+        }
         if (skip) { skip = 0; continue }
         if (x == "-R" || x == "--repo") { skip = 1; continue }
         if (x == "--disable-auto") { dis = 1; continue }
         if (x ~ /^--repo=[A-Za-z0-9._\/-]+$/) continue
-        if (x ~ /^-/) { ok = 0; continue }
-        if (x ~ /^[0-9]*>>?[A-Za-z0-9\/._-]*$/ || x ~ /^[A-Za-z0-9#:\/._+-]+$/) continue
-        ok = 0
+        if (x ~ /^-/) return 0
+        if (x ~ /^[0-9]*>>?[A-Za-z0-9\/._-]*$/ || x ~ /^[0-9]*>&[0-9]+$/ || x ~ /^[A-Za-z0-9#:\/._+-]+$/) continue
+        return 0
       }
-      if (!(dis && ok && !skip)) bad = 1 }
-    END { exit bad }' <<<"$args"
+      return (g == 3 && dis && !skip)
+    }
+    { line = $0; sub(/(^|[[:space:]])#.*$/, "", line); gsub(/&&|\|\|/, ";", line)
+      m = split(line, segs, ";")
+      for (j = 1; j <= m; j++) {
+        if (segs[j] ~ /^[[:space:]]*$/) continue
+        seen = 1; if (!chk(segs[j])) bad = 1
+      } }
+    END { exit (bad || !seen) }' <<<"$scan"
 }

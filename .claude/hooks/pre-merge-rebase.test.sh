@@ -2811,9 +2811,11 @@ t_d1_disarm_passes_through() {
              "gh pr merge --disable-auto" \
              "gh pr merge --disable-auto 4242 -R jikig-ai/soleur" \
              "gh pr merge https://github.com/jikig-ai/soleur/pull/4242 --disable-auto" \
-             "gh pr merge 4242 --disable-auto; git status" \
              "gh pr merge 4242 --disable-auto 2>&1" \
-             "bash plugins/soleur/scripts/lib/session-state.sh with_lock merge-main 600 -- gh pr merge 4242 --disable-auto"; do
+             "GH_REPO=jikig-ai/soleur gh pr merge 4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto; gh pr merge 4243 --disable-auto" \
+             "gh pr merge 4242 --disable-auto
+gh pr merge 4243 --disable-auto"; do
     _h_run "T-D1" "$cmd" skip
   done
   # Unreviewed branch with an uncommitted file: a disarm must reach neither the review-evidence deny nor the
@@ -2841,8 +2843,38 @@ t_d2_disarm_lookalikes_still_run() {
              "gh pr merge 4242 --squash # --disable-auto" \
              'gh pr merge 4242 --squash --body "--disable-auto"' \
              "gh pr merge 4242 --disable-auto \\
-  --squash"; do
+  --squash" \
+             "gh pr merge 4242 --disable-auto & gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto | gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; (gh pr merge 4242 --squash)" \
+             "gh pr merge 4242 --disable-auto; { gh pr merge 4242 --squash; }" \
+             "gh pr merge 4242 --disable-auto; if true; then gh pr merge 4242 --squash; fi" \
+             "gh pr merge 4242 --disable-auto; echo 4242 | xargs gh pr merge --squash" \
+             "gh pr merge 4242 --disable-auto; bash -c 'gh pr merge 4242 --squash'" \
+             "gh pr merge 4242 --disable-auto; eval gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; ! gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge" \
+             "xargs gh pr merge 4242 --disable-auto < args.txt" \
+             "gh pr merge 4242 --disable-auto; git status" \
+             "bash plugins/soleur/scripts/lib/session-state.sh with_lock merge-main 600 -- gh pr merge 4242 --disable-auto"; do
     _h_run "T-D2" "$cmd" sync
+  done
+  # The helper itself, for shapes the hook's own detector never reaches (a merge
+  # inside an assignment's `$(...)` is not at a boundary, so the hook skips before
+  # asking the helper). Positive control first: a helper that always said "no"
+  # would pass every escape row.
+  local lib="$SCRIPT_DIR/lib/incidents.sh" rc
+  for cmd in "gh pr merge 4242 --disable-auto" \
+             'X=$(gh pr merge 4242 --squash) gh pr merge 4242 --disable-auto' \
+             "gh pr merge 4242 --disable-auto & gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge"; do
+    rc=0
+    bash -c 'source "$1" 2>/dev/null; merge_disarm_only "$(strip_command_bodies "$2")"' _ "$lib" "$cmd" || rc=$?
+    if [[ "$cmd" == "gh pr merge 4242 --disable-auto" ]]; then
+      _verdict "T-D2 helper accepts the bare disarm [$cmd]" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)" "rc=$rc"
+    else
+      _verdict "T-D2 helper refuses a piggybacked merge [$cmd]" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc"
+    fi
   done
 }
 
