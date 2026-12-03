@@ -111,7 +111,7 @@ line in the issue body:
   (the PR job id is in the check's `link`; main's comes from
   `gh api --paginate repos/{owner}/{repo}/actions/runs/<main_run>/jobs`, exact
   name match), because `gh run view --log-failed` refuses while the run is in
-  progress ([ci-run-diagnosis.md](./ci-run-diagnosis.md)). Assertion lines are
+  progress ([ci-run-diagnosis.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ci-run-diagnosis.md)). Assertion lines are
   test names, `FAIL` lines and `##[error]<message>` lines (how a `::error::`
   annotation is logged), compared without timestamps or per-run timings; drop
   the bare `##[error]Process completed with exit code N.` line. A job whose
