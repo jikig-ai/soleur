@@ -416,6 +416,33 @@ variable "cf_api_token_r2" {
   sensitive   = true
 }
 
+# SCOPE LEDGER (#13199 P2) — read this before rotating, widening, or reusing this token.
+#
+# PERMISSION: one policy, Workers R2 Storage Write on the Soleur account 66d4f93f… only. In
+#   practice that is read, write and delete on EVERY R2 bucket and object of that account: a
+#   Cloudflare token carrying an R2 permission can be turned into S3 credentials, so it is not
+#   bucket-scoped. After each group's cutover that reach covers the privileged state and the
+#   LUKS header escrow; P3+ must re-evaluate with bucket-scoped credentials.
+# DELIVERY: like CF_API_TOKEN_R2, to every step of every job that runs the Tier-B loader
+#   (.github/actions/infra-credentials); the PR plan gets an inert placeholder.
+# OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
+#   reads only project soleur) -> follow-up issue for Tier-B drift coverage.
+# ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
+#   TF_VAR_cf_api_token_r2_soleur.
+# NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
+#   before -target pruning, so a missing value fails the whole merge-triggered apply. Minted
+#   into Tier B on 2026-12-02 (#13199 comment 7358108628), before this merges (ADR-065).
+variable "cf_api_token_r2_soleur" {
+  description = "Cloudflare API token for R2 on the Soleur account only (provider alias cloudflare.r2_soleur; r2-soleur-account.tf) — #13199 P2. Tier B: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR. No default (hr-tf-variable-no-operator-mint-default)."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{40,}$", var.cf_api_token_r2_soleur))
+    error_message = "cf_api_token_r2_soleur must be 40 or more characters from [A-Za-z0-9_-]. Its value comes from Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR (#13199)."
+  }
+}
+
 # SCOPE LEDGER — read this before rotating, widening, or reusing this token.
 #
 # PERMISSION: Account -> Cloudflare Pages -> Edit, and nothing else. No zone permission of
@@ -500,7 +527,7 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications). The Soleur account since #12931. R2 is NOT on this account: see cf_r2_account_id."
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers (state backends, LUKS header escrow, CLA evidence) still use cf_r2_account_id until their cutover."
   type        = string
 
   validation {

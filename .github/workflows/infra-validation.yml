@@ -1793,7 +1793,7 @@ jobs:
         run: |
           set -euo pipefail
           # Read the read-only Hetzner value FIRST, so every write to $GITHUB_ENV can be
-          # one grouped redirect (shellcheck SC2129) rather than four separate ones.
+          # one grouped redirect (shellcheck SC2129) rather than five separate ones.
           # One read, one name. Absent or unusable FAILS this step with a named verdict and
           # writes NOTHING to $GITHUB_ENV: a `pull_request` plan that silently planned with a
           # missing or read/write token would be a green check over the wrong credential.
@@ -1823,14 +1823,16 @@ jobs:
             # Well-formed but inert. The FORMATS were measured in M8 because a malformed
             # value fails provider CONFIGURATION (which a -refresh=false plan still does)
             # rather than an API call (which it does not): `dp.pt.` is the Doppler
-            # personal-token prefix, and an R2 token is 40 chars of [a-z0-9].
+            # personal-token prefix, and an R2 token placeholder is 40 chars of the provider's
+            # rule, 40+ of [A-Za-z0-9_-] (also the cf_api_token_r2_soleur validation, #13199).
             printf 'TF_VAR_doppler_token_tf=%s\n' "dp.pt.tierAplaceholderNotARealToken0000000000"
             printf 'TF_VAR_cf_api_token_r2=%s\n' "0000000000tierAplaceholder0000000000zzzz"
+            printf 'TF_VAR_cf_api_token_r2_soleur=%s\n' "0000000000tierAplaceholder0000000000zzzz"
             # HEREDOC DELIMITER for the one value that is not a literal. `$RO` is read from
             # `prd_terraform`, which the branch-nameable `DOPPLER_TOKEN_WRITE` repo secret
             # can write until operator step O11 — and THIS job runs on `pull_request`, so a
             # `K=V` write of `tok\nBASH_ENV=/tmp/x` would give a branch actor code execution
-            # in a job holding `pull-requests: write`. The two placeholders above are
+            # in a job holding `pull-requests: write`. The three placeholders above are
             # in-line literals and cannot carry a newline.
             printf 'TF_VAR_hcloud_token<<%s\n%s\n%s\n' "$rodelim" "$RO" "$rodelim"
           } >> "$GITHUB_ENV"
@@ -1886,10 +1888,10 @@ jobs:
           # different change from repairing errexit. #7304.
           set +e
           # (#8209, ADR-241 D4) `--preserve-env=<names>` is NAMED, not bare. The named
-          # form keeps exactly the four Tier-A substitutes the step above exported and
+          # form keeps exactly the five Tier-A substitutes the step above exported and
           # lets Doppler supply everything else, which is what makes this PR's own CI
           # exercise the Tier-A path in BOTH states -- without it, the before state
-          # overrides all four with the real prd_terraform values and AC5 tests nothing.
+          # overrides all five with the real prd_terraform values and AC5 tests nothing.
           # Measured: `--preserve-env=TF_VAR_hcloud_token` keeps the environment value;
           # the SOURCE name (HCLOUD_TOKEN) does not, and there is no DOPPLER_PRESERVE_ENV
           # variable form.
@@ -1898,7 +1900,7 @@ jobs:
           # the Doppler and R2 APIs, a config-vs-state plan does not (M8). The cost is
           # that this comment no longer shows live drift -- which is
           # scheduled-terraform-drift's job, and the comment header says so.
-          PLAN_OUTPUT=$(doppler run --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_hcloud_token --name-transformer tf-var -- \
+          PLAN_OUTPUT=$(doppler run --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_cf_api_token_r2_soleur,TF_VAR_hcloud_token --name-transformer tf-var -- \
             terraform plan -refresh=false -no-color -input=false \
             "${VAR_ARGS[@]}" 2>&1)
           PLAN_EXIT=$?
