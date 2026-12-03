@@ -860,6 +860,36 @@ run_case "T53e \"\$W\" merge 1 && \"\$W\" merge 3 && GH_REPO=\"o\"/r GH_TOKEN=\$
 OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
 run_case "T53d \"\$W\" gh pr merge 1 -F <dirty> && x=\$(date) → plain segment read, deny" deny \
   "\"\$W\" gh pr merge 1 --squash -F $OVR_DIR/dirty.txt && x=\$(date)" $'fix: thing\n\nRef #6617' ""
+# T53f mirrors T53e (#13387 R7-10): the plain merges come first and only the QUOTE-TOKEN copy sees
+# them (`GH_REPO="o"/r` blanks to two words on $SCAN_J), and only $SCAN_J's substitution copy sees
+# PR 2 (`"$W"` is one token on the quote-token copy). So only the `_N_N > _N_J` half denies it.
+OPT_REASON="reason=hidden_merge" \
+run_case "T53f GH_REPO=\"o\"/r merge 1 && GH_REPO=\"o\"/r merge 3 && \"\$W\" GH_TOKEN=\$(t) merge 2 → hidden merge, deny" deny \
+  "GH_REPO=\"o\"/r gh pr merge 1 && GH_REPO=\"o\"/r gh pr merge 3 && \"\$W\" GH_TOKEN=\$(gh auth token) gh pr merge 2" "fix: thing" "clean body"
+# A `$((...))` whose body holds a merge in command position is kept like a `$(...)` one (#13387
+# R7-6), so a fake arithmetic merge cannot cancel a real hidden one in the count.
+OPT_REASON="reason=hidden_merge" \
+run_case "T53g echo \$((gh pr merge 1)); GH_TOKEN=\$(t) gh pr merge 2 → the arithmetic body is kept, hidden merge, deny" deny \
+  "echo \$((gh pr merge 1)); GH_TOKEN=\$(gh auth token) gh pr merge 2" "fix: thing" "clean body"
+# The copies are built when the CONTINUATION-JOINED text holds `$(` (#13387 R7-7): bash deletes
+# `\<newline>` before it reads `$(`, so `$\<NL>(` is a substitution.
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50t GH_TOKEN=\$\\<NL>(gh auth token) gh pr merge 5 → the joined text builds the copy, deny" deny \
+  $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash' "$_PROSE_COMMIT" ""
+# One terminator (#13387 R7-8, lib gh_merge_has): `merge` then a space, `;`, `&`, `|`, `)` or the
+# end. A bare merge followed straight by a separator opens the gate; `merge-x` does not.
+for _t8 in 'gh pr merge 5; echo ok' 'gh pr merge 5&&git pull' '(gh pr merge 5)'; do
+  OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+  run_case "T50u '$_t8' → the gate opens, ref 5, deny" deny "$_t8" "$_PROSE_COMMIT" ""
+done
+for _t8 in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)'; do
+  OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
+  run_case "T50v '$_t8' (bare merge, separator next) → the gate opens, deny" deny "$_t8" "$_PROSE_COMMIT" ""
+done
+for _t8 in 'gh pr merge-x 5' 'gh pr merge-x; echo ok' 'gh pr merges 5'; do
+  OPT_NOTICES=0 \
+  run_case "T50w '$_t8' (not a merge) → the gate stays closed, allow" allow "$_t8" "$_PROSE_COMMIT" ""
+done
 
 # PR_REF is the first positional argument of the flag walk, wherever it sits: a number after
 # flags, after a value-taking flag's value, or quoted. From another branch (feat-x) the old
@@ -1102,6 +1132,54 @@ if [[ "$_sd_msg" == "[pre-merge-auto-close-scan] "*"guards did NOT run"* ]]; the
 else
   FAIL=$((FAIL+1)); echo "FAIL: T51e hook_stand_down jq fallback — out='$_sd_out'"
 fi
+# gh_merge_anchor_ready also requires the lib's functions (#13387 R7-10): with the fragments in
+# place and the right source order (T51d's control), removing gh_merge_count or gh_merge_has
+# fails the check.
+TOTAL=$((TOTAL+1))
+_rdy_count=0; _rdy_has=0
+( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
+  unset -f gh_merge_count; gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _rdy_count=$?
+( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
+  unset -f gh_merge_has; gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _rdy_has=$?
+if [[ "$_rdy_count" == 1 && "$_rdy_has" == 1 && "$_so_good" == 0 ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51f gh_merge_anchor_ready exits 1 after unset -f gh_merge_count / gh_merge_has"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51f ready check — no gh_merge_count rc=$_rdy_count, no gh_merge_has rc=$_rdy_has (want 1 each; control $_so_good)"
+fi
+# The anchor lib missing AND lib/incidents.sh out of date (no hook_stand_down): the hook still
+# prints a systemMessage, naming the out-of-date lib (#13387 R7-9).
+perl -0pi -e 's/^hook_stand_down\(\)/hook_stand_down_gone()/m' "$_lh/.claude/hooks/lib/incidents.sh"
+TOTAL=$((TOTAL+1))
+IFS=$'\037' read -r _rc _msg _dec _inc _snip < <(_lh_run "$_lh" "gh pr merge 5 --squash")
+if [[ "$_rc" == 0 && "$_msg" == "[pre-merge-auto-close-scan] "*"lib/incidents.sh lacks hook_stand_down (out of date)"* \
+      && "$_msg" == *"guards did NOT run"* && -z "$_dec" ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51g lib hidden + incidents.sh lacks hook_stand_down → printf systemMessage names it"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51g out-of-date incidents.sh — rc=$_rc msg='$_msg' decision='$_dec'"
+fi
+
+# The substitution copies are built only when the continuation-joined text holds `$(` (#13387
+# R6-8, R7-7): a perl shim on PATH logs each run that carries _GH_SUBST_MERGE_RE (only
+# gh_merge_subst_copy sets it). A plain merge builds no copy; the `$(` and `$\<NL>(` controls do.
+_ps=$(make_work_dir "fix: thing" "clean body"); _TMP_ARTIFACTS+=("$_ps")
+printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\nexec "%s" "$@"\n' \
+  "$_ps" "$(command -v perl)" > "$_ps/.binstub/perl"
+chmod +x "$_ps/.binstub/perl"
+_ps_run() { # <command> -> built | none
+  rm -f "$_ps/perl.log"
+  make_input "$1" "$_ps" | PATH="$_ps/.binstub:$PATH" bash "$HOOK" >/dev/null 2>&1 || true
+  if [[ -s "$_ps/perl.log" ]]; then echo built; else echo none; fi
+}
+for _row in "none|gh pr merge 5 --squash" "none|gh pr merge 5 --squash && echo \"\$(date)\"" \
+            "built|GH_TOKEN=\$(gh auth token) gh pr merge 5" $'built|GH_TOKEN=$\\\n(gh auth token) gh pr merge 5'; do
+  TOTAL=$((TOTAL+1))
+  _got=$(_ps_run "${_row#*|}")
+  if [[ "$_got" == "${_row%%|*}" ]]; then
+    PASS=$((PASS+1)); echo "PASS: T54 '${_row#*|}' → substitution copy ${_got}"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T54 '${_row#*|}' → substitution copy ${_got}, want ${_row%%|*}"
+  fi
+done
 
 # ---------------------------------------------------------------------------
 # Static assertions on the hook SOURCE.

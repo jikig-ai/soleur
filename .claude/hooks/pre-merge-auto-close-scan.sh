@@ -65,12 +65,26 @@ else
 fi
 export SOLEUR_HOOK_NAME="pre-merge-auto-close-scan"
 
+# _stand_down <text> <problem> <remedy>: exit 0 with the guards off, said where someone looks. A
+# <text> (the payload or the command) that names no `merge` is not this hook's business and exits
+# silently. lib/incidents.sh's hook_stand_down prints a `systemMessage` (a fixed printf one when jq
+# is gone) and writes a `degraded` row (#13387 R7-9); when that lib is missing or out of date, a
+# fixed printf `systemMessage` says so. stderr alone is discarded on exit 0 (see NOTICES below).
+_stand_down() {
+  [[ "$1" == *merge* ]] || exit 0
+  if declare -F hook_stand_down >/dev/null 2>&1; then
+    hook_stand_down pre-merge-auto-close-scan pre-merge-auto-close-scan "$2" "$3"
+  else
+    printf '{"systemMessage":"[pre-merge-auto-close-scan] %s, and lib/incidents.sh lacks hook_stand_down (out of date) — guards did NOT run for this call"}\n' "$2"
+  fi
+  exit 0
+}
+
 # jq is load-bearing twice over: it parses the payload AND carries the deny
 # verdict. Without it the hook cannot speak at all, so say so once, loudly,
 # rather than dying wordlessly at the first use.
 if ! command -v jq >/dev/null 2>&1; then
-  printf 'pre-merge-auto-close-scan: SKIPPED — jq unavailable, merge NOT scanned\n' >&2
-  exit 0
+  _stand_down "$(cat)" "jq unavailable, merge NOT scanned" "Remedy: install jq; do not merge until the hook runs."
 fi
 
 # shellcheck source=lib/hook-input.sh
@@ -84,8 +98,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/hook-input.sh"
 # `exit 0` — a clean pass-through with no row and no prompt, which is defect 2
 # reintroduced by a broken deploy. Assert it explicitly instead of relying on -e.
 if ! declare -f hook_parse_input >/dev/null 2>&1; then
-  echo "[pre-merge-auto-close-scan] hook-input helper missing — guards did NOT run for this call" >&2
-  exit 0
+  _stand_down "$(cat)" "lib/hook-input.sh helper missing" "Remedy: restore .claude/hooks/lib/hook-input.sh from main; do not merge until the hook runs."
 fi
 
 # _MERGE_RE, gh_merge_count and gh_merge_subst_copy: the command-position anchor shared with
@@ -123,19 +136,14 @@ SCAN_J=$(printf '%s' "$SCAN" | perl -0777 -pe 's/(\\\n)|(\\.)/defined($1) ? "" :
 [[ "$SCAN_J" == *merge* ]] || exit 0
 
 # gh_merge_anchor_ready (the lib's own check; undefined when the lib is missing) fails on a missing
-# lib or a wrong source order. Then the hook stands down through lib/incidents.sh's hook_stand_down:
-# a `systemMessage` naming the remedy and a `degraded` incident row with no command text (stderr is
-# discarded on exit 0, see NOTICES below). Only a command naming `merge` gets here, so an ordinary
-# Bash call never reports a dark merge guard.
+# lib or a wrong source order. Then the hook stands down (_stand_down above): a `systemMessage`
+# naming the remedy and a `degraded` incident row with no command text. Only a command naming
+# `merge` gets here, so an ordinary Bash call never reports a dark merge guard. The `merge` test is
+# on $SCAN_J, the quote-blanked text, so a commit message that names merge does not count; the
+# archive gate tests its raw command (README §"Merge-boundary auto-close guard").
 if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
-  if declare -F hook_stand_down >/dev/null 2>&1; then
-    hook_stand_down pre-merge-auto-close-scan pre-merge-auto-close-scan \
-      "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
-      "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
-  else
-    printf '{"systemMessage":"[pre-merge-auto-close-scan] lib/incidents.sh missing — guards did NOT run for this call"}\n'
-  fi
-  exit 0
+  _stand_down "$SCAN_J" "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
+    "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
 fi
 
 # $_SCAN_Q, the quote-token copy, is the command with heredoc bodies blanked (as in $SCAN) and each quoted span or
@@ -164,21 +172,24 @@ _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_EN
 # $_SCAN_Q keeps it as one token. $_SCAN_N and $_SCAN_QN, the substitution copies, are those two
 # with each unquoted `$(...)`/`$((...))` read as one placeholder word (gh_merge_subst_copy, #13387
 # R5-2): `GH_TOKEN=$(gh auth token) gh pr merge 5` and `timeout $((60)) gh pr merge 5` match only
-# there. With no `$(` in the command they ARE the plain copies, so no perl runs (R6-8). They only
-# ever add: they open the gate, a merge only they see beside a merge the plain copies see denies
-# (below), and their segment is read only when both plain segments are empty (R6-4).
+# there. With no `$(` in either plain copy they ARE the plain copies, so no perl runs (R6-8). The
+# test reads the plain copies, not raw $CMD: both have line continuations joined, so
+# `GH_TOKEN=$\<newline>(gh auth token)` is a `$(` as bash reads it (R7-7), and a quoted `"$(date)"`
+# is blank or one token there, so it builds nothing. They only ever add: they open the gate, a
+# merge only they see beside a merge the plain copies see denies (below), and their segment is read
+# only when both plain segments are empty (R6-4). The gate and the counts use the lib's one
+# terminator (gh_merge_has, gh_merge_count, R7-8).
 _SUBST=0
 # shellcheck disable=SC2016  # a literal `$(`, not an expansion
-if [[ "$CMD" == *'$('* ]]; then
+if [[ "$SCAN_J" == *'$('* || "$_SCAN_Q" == *'$('* ]]; then
   _SUBST=1
   _SCAN_N=$(printf '%s' "$SCAN_J" | gh_merge_subst_copy)
   _SCAN_QN=$(printf '%s' "$_SCAN_Q" | gh_merge_subst_copy)
 else
   _SCAN_N="$SCAN_J"; _SCAN_QN="$_SCAN_Q"
 fi
-_has_merge() { grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$1"; }
-_has_merge "$SCAN_J" || _has_merge "$_SCAN_Q" \
-  || { [[ "$_SUBST" == 1 ]] && { _has_merge "$_SCAN_N" || _has_merge "$_SCAN_QN"; }; } \
+gh_merge_has "$SCAN_J" || gh_merge_has "$_SCAN_Q" \
+  || { [[ "$_SUBST" == 1 ]] && { gh_merge_has "$_SCAN_N" || gh_merge_has "$_SCAN_QN"; }; } \
   || exit 0
 
 # Notices accumulate and are reported on the allow path. stderr alone is NOT
@@ -313,7 +324,7 @@ SCAN_SURFACES=()
 # _merge_seg <text>: the first command-position merge segment, from its `gh` to the next separator
 # or substitution/subshell close, printed as `gh pr merge<args>`. Exit 1 when nothing matched.
 _merge_seg() {
-  RE="${_MERGE_RE}(?=[[:space:]]|\$)(?<rest>[^;&|()\`\n]*)" perl -ne \
+  RE="${_MERGE_RE}(?=${_MERGE_END})(?<rest>[^;&|()\`\n]*)" perl -ne \
     'if (/$ENV{RE}/) { print "gh pr merge$+{rest}\n"; $f = 1; last } END { exit($f ? 0 : 1) }' \
     <<<"$1" 2>/dev/null
 }
@@ -352,7 +363,7 @@ fi
 (( _N_MERGES > 1 )) && \
   notice "this command holds ${_N_MERGES} gh pr merge invocations — only the first was scanned; the other PRs' commit bodies, title and body were NOT. Merge one PR per command."
 # Command text before the merge's `gh` means gh may run in another directory (see SCAN SURFACES).
-_LEAD_RE="^[[:space:]]*gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|\$)"
+_LEAD_RE="^[[:space:]]*gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge${_MERGE_END}"
 _TEXT_BEFORE_GH=1
 [[ "$SCAN_J" =~ $_LEAD_RE ]] && _TEXT_BEFORE_GH=0
 # One line per override value: "F<TAB><token>" (body file), "T<TAB><token>" (subject), "B"

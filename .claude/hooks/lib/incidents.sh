@@ -416,14 +416,15 @@ strip_heredocs() {
 }
 
 # --- hook_stand_down <hook> <rule-id> <problem> <remedy> --------------------
-# The one way a hook stands down (exits 0 with its guards off) that someone sees (#13387 R6-7):
+# A hook standing down (exits 0 with its guards off) in a way someone sees (#13387 R6-7, R7-9):
 #   - `[<hook>] <problem> — guards did NOT run for this call. <remedy>` on stderr AND as a
 #     `systemMessage` on stdout (Claude Code discards a PreToolUse hook's stderr on exit 0);
 #   - a `degraded` incident row under <rule-id> with an EMPTY command field: the raw command can
 #     carry tokens, and the row only has to say that the guard was dark.
 # When jq cannot build the message, a fixed printf JSON line stands in, so the stand-down is never
 # silent. It lives here, not in the lib whose absence it reports (lib/gh-merge-anchor.sh), because
-# hooks source this file first. Appended at the end of the file: the boundary-prefix census exempts
+# hooks source this file first; each caller keeps a printf fallback for an out-of-date copy of this
+# file that lacks it. Appended at the end of the file: the boundary-prefix census exempts
 # detect_bypass lines above by line number. The caller exits 0.
 hook_stand_down() {
   local hook="${1:-hook}" rule_id="${2:-}" problem="${3:-}" remedy="${4:-}" msg

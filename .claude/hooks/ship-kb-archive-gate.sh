@@ -178,7 +178,8 @@ SCAN=$(strip_command_bodies "$CMD")
 # parameter expansion with a space in its pattern (`${X// /}`).
 # THIS gate alone misses tokens split by a line continuation (`gh pr` +
 # backslash-newline + `merge`): the scan hook joins continuations before
-# it matches, this gate does not. The SCAN hook alone misses a whole-WORD
+# it matches, this gate does not (only its substitution copy, built when
+# the joined command holds `$(`, reads joined text, #13387 R7-7). The SCAN hook alone misses a whole-WORD
 # quote after `gh`/`pr` (`gh pr 'merge'`), which this gate denies via the
 # miss-arm detect below. None of the shared misses fire here; the
 # server-side control is the `kb-archive` member step of the
@@ -204,16 +205,33 @@ SCAN=$(strip_command_bodies "$CMD")
 # gh_merge_anchor_ready (the lib's own check; undefined when the lib is missing) fails on a missing
 # lib or a wrong source order. Then, for a command that names `merge`, the gate stands down through
 # lib/incidents.sh's hook_stand_down: a `systemMessage` naming the remedy and a `degraded` incident
-# row with no command text (stderr alone is discarded on exit 0). Any other command exits 0 silently,
-# as it would with the lib present.
+# row with no command text (stderr alone is discarded on exit 0). When that lib is out of date and
+# lacks hook_stand_down, a fixed printf `systemMessage` says so, as in pre-merge-auto-close-scan.sh
+# (#13387 R7-9). Any other command exits 0 silently, as it would with the lib present. The `merge`
+# test reads the RAW command (a commit message naming merge counts here); the scan hook reads its
+# quote-blanked text (README §"Merge-boundary auto-close guard").
 # shellcheck source=lib/gh-merge-anchor.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/gh-merge-anchor.sh" 2>/dev/null || true
 if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
-  [[ "$CMD" == *merge* ]] && hook_stand_down ship-kb-archive-gate wg-kb-artifacts-archived-in-pr \
-    "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
-    "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
+  [[ "$CMD" == *merge* ]] || exit 0
+  if declare -F hook_stand_down >/dev/null 2>&1; then
+    hook_stand_down ship-kb-archive-gate wg-kb-artifacts-archived-in-pr \
+      "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
+      "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
+  else
+    printf '{"systemMessage":"[ship-kb-archive-gate] gh-merge-anchor lib missing or sourced before lib/incidents.sh, and lib/incidents.sh lacks hook_stand_down (out of date) — guards did NOT run for this call"}\n'
+  fi
   exit 0
 fi
+
+# The census readers' argument tails, appended to the lib's _MERGE_RE (#13387 R7-8): the gate
+# itself uses the lib's one terminator (gh_merge_has); these read the text after `merge`.
+#   _MERGE_ARGS_TAIL     the argument residue up to a separator, `$`, a backtick or a parenthesis
+#                        (_merge_args, the raw-invocation reader _inv_hits);
+#   _MERGE_OPERAND_TAIL  the same up to a separator only, so a `$`-leading operand stays visible
+#                        (_operand_hits).
+_MERGE_ARGS_TAIL='([[:space:]][^;&|$`()]*)?'
+_MERGE_OPERAND_TAIL='([[:space:]][^;&|]*)?'
 
 # The multi-merge reason, read by the substitution-copy check below and by rule (ii).
 _MULTI_WHY="more than one gh pr merge invocation in one command; merge one PR per call"
@@ -237,34 +255,41 @@ _deny() {
 # The substitution copy (#13387 R5-2, R6-5). An unquoted `$(...)`/`$((...))` is one word to bash
 # and several to the anchor, so `GH_TOKEN=$(gh auth token) gh pr merge 5`, `env GH_TOKEN=$(…) gh pr
 # merge 5` and `timeout $((60)) gh pr merge 5` match nothing on $SCAN. gh_merge_subst_copy reads
-# each as one placeholder word and keeps every merge $SCAN has. Judged in THIS process, so there is
-# one census per invocation (the network budget below holds):
+# each as one placeholder word and keeps every merge $SCAN has. It reads the command with each
+# backslash-newline deleted, as bash deletes a continuation before it reads `$(` (#13387 R7-7:
+# `GH_TOKEN=$\<newline>(gh auth token) gh pr merge 5`). Judged in THIS process, so there is one
+# census per invocation (the network budget below holds):
 #   - $SCAN holds no merge and the copy holds one or more: the copy is what this gate judges (CMD
 #     and SCAN become the copy) — after the miss arm below has judged the raw command, so the copy
 #     cannot clear the plain copy's quoted-subcommand deny;
 #   - the copy holds MORE merges than a $SCAN that holds one or more: a merge sits behind the
-#     substitution, beside one the plain copy sees, and is not censused → the multi-merge deny.
-# Otherwise the copy is ignored. Only a command naming both `merge` and `$(` builds it.
-_n_plain=0
-grep -qE "${_MERGE_RE}([[:space:]]|$)" <<<"$SCAN" && _n_plain=1
+#     substitution, beside one the plain copy sees, and is not censused → the hidden-merge deny.
+# Otherwise the copy is ignored. Only a command naming `merge` whose joined text holds `$(` builds
+# it. _plain_merge is a flag (does $SCAN hold a merge); the counts are taken only when both copies
+# hold one.
+_plain_merge=0
+gh_merge_has "$SCAN" && _plain_merge=1
 _cmd_n=""
-# shellcheck disable=SC2016  # a literal `$(`, not an expansion
-if [[ "$CMD" == *merge* && "$CMD" == *'$('* ]]; then
-  _cmd_n=$(printf '%s' "$CMD" | gh_merge_subst_copy) || _cmd_n=""
-  if [[ -n "$_cmd_n" && "$_cmd_n" != "$CMD" ]]; then
-    _scan_n=$(strip_command_bodies "$_cmd_n")
-    (( _n_plain == 0 )) || _n_plain=$(gh_merge_count "$SCAN")
-    if (( $(gh_merge_count "$_scan_n") > _n_plain )); then
-      (( _n_plain == 0 )) || _deny "BLOCKED: cannot prove which head this merge lands (${_MULTI_WHY}: one of them sits behind an unquoted \$(...) or \$((...)) prefix and would not be censused). Re-issue each merge as its own command with one bare PR number ('gh pr merge <N>'), the substitution hoisted into a variable on its own line first. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+if [[ "$CMD" == *merge* ]]; then
+  _cmd_j=${CMD//$'\\\n'/}
+  # shellcheck disable=SC2016  # a literal `$(`, not an expansion
+  if [[ "$_cmd_j" == *'$('* ]]; then
+    _cmd_n=$(printf '%s' "$_cmd_j" | gh_merge_subst_copy) || _cmd_n=""
+    _n_copy=0; _n_plain=0
+    if [[ -n "$_cmd_n" && "$_cmd_n" != "$_cmd_j" ]]; then
+      _scan_n=$(strip_command_bodies "$_cmd_n")
+      _n_copy=$(gh_merge_count "$_scan_n")
+      (( _plain_merge == 0 )) || _n_plain=$(gh_merge_count "$SCAN")
+    fi
+    if (( _n_copy > _n_plain )); then
+      (( _plain_merge == 0 )) || _deny "BLOCKED (reason=hidden_merge): cannot prove which head this merge lands (${_MULTI_WHY}: one of them sits behind an unquoted \$(...) or \$((...)) prefix and would not be censused). Re-issue each merge as its own command with one bare PR number ('gh pr merge <N>'), the substitution hoisted into a variable on its own line first. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
     else
       _cmd_n=""
     fi
-  else
-    _cmd_n=""
   fi
 fi
 
-if (( _n_plain == 0 )); then
+if (( _plain_merge == 0 )); then
   # Quoted or IFS-joined subcommand spellings — `gh pr 'merge'`,
   # `gh 'pr' merge`, `gh${IFS}pr${IFS}merge`, `gh pr${IFS}merge` —
   # survive strip_command_bodies only as blanks, so the trigger can
@@ -297,7 +322,7 @@ fi
 # `2>&1`, `< file`) removed — none are merge operands.
 # `|| true`: a no-match grep exits 1 under pipefail and would abort the hook.
 _merge_args() {
-  grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|$\`()]*)?" <<<"$1" \
+  grep -oE "${_MERGE_RE}${_MERGE_ARGS_TAIL}" <<<"$1" \
     | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, RSTART+RLENGTH) }' \
     | sed -E 's/#.*//' \
     | tr -d ')}\`' \
@@ -663,7 +688,7 @@ fi
 # operand: a `$` in a launcher argument (`timeout $T gh pr merge 5`, or the
 # substitution copy's `timeout $SOLEUR_SUBST gh pr merge 5`, #13387 R5-2) is
 # not, and the census of PR 5 runs.
-_operand_hits=$( { grep -oE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?" <<<"$SCAN_NOCOMMENT" || true; } \
+_operand_hits=$( { grep -oE "${_MERGE_RE}${_MERGE_OPERAND_TAIL}" <<<"$SCAN_NOCOMMENT" || true; } \
   | awk '{ match($0, /pr[[:space:]]+merge/); print substr($0, RSTART+RLENGTH) }')
 if [[ -z "$MERGE_TARGET_WHY" ]] \
    && grep -qE '[[:space:]][$~]' <<<"$_operand_hits"; then
@@ -700,7 +725,7 @@ _n_cmd=$(_merge_args "$CMD" | wc -l | tr -d ' ')
 #              line after it.
 # LC_ALL=C: grep -b counts bytes, so the awk must too.
 _inv_j=${CMD//$'\\\n'/  }
-_inv_hits=$(grep -boE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|$\`()]*)?" <<<"$_inv_j" || true)
+_inv_hits=$(grep -boE "${_MERGE_RE}${_MERGE_ARGS_TAIL}" <<<"$_inv_j" || true)
 _inv_spec=""
 while IFS= read -r _h; do
   [[ -n "$_h" ]] || continue
