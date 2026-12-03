@@ -128,11 +128,14 @@ assert_eq "1" "$(grep -cE "^\[FAIL\] .*:${ln}: bad-class - " "$TMP/last.err" || 
 # arity remedy: every bad-class line separates the prose escape from the command/regex rewrite.
 run "$GATE" "$FIXTURES/arity.md"
 n_bad="$(grep -cE '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true)"
-n_hint="$( { grep -E '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true; } | grep -cF 'inside a command or regex, rewrite it with no pipe' || true)"
-assert_eq "$n_bad" "$n_hint" "arity: every bad-class line carries the command/regex rewrite clause"
+# The WHOLE remedy, fixed text: dropping the prose half or flipping the reason must red (not one clause).
+remedy='(in prose write a literal pipe as \|; inside a command or regex, rewrite it with no pipe, because a copied \| is a literal pipe under grep -E, not alternation)'
+n_hint="$( { grep -E '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true; } | grep -cF -- "$remedy" || true)"
+assert_eq "$n_bad" "$n_hint" "arity: every bad-class line carries the whole prose-escape / command-rewrite remedy"
 assert_eq "1" "$(( n_bad >= 1 ? 1 : 0 ))" "arity: the fixture produced at least one bad-class line"
-# source parity: every arity printf in the gate carries the clause (a second branch the fixture never fires).
-assert_eq "$(grep -cF 'bad-class - the row must have exactly three cells' "$GATE" || true)" "$(grep -cF 'inside a command or regex, rewrite it with no pipe' "$GATE" || true)" "arity: every arity printf in the gate carries the rewrite clause"
+# source: no gate line emitting the arity text lacks the remedy (a second branch the fixture never fires).
+# Per line, not two whole-file counts, so a comment quoting the remedy cannot balance a bare printf.
+assert_eq "0" "$( { grep -F 'bad-class - the row must have exactly three cells' "$GATE" || true; } | grep -vcF -- "${remedy//\\|/\\\\|}" || true)" "arity: every arity printf in the gate carries the whole remedy"
 # Row 2 remedy text names the CTO spawn and the two-attempt cap.
 run "$GATE" "$FIXTURES/unruled-technical.md"
 assert_eq "1" "$(grep -cE 'soleur:engineering:cto.*two' "$TMP/last.err" || true)" "row2: remedy names the CTO and the two-attempt cap"
