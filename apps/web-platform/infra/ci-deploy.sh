@@ -3496,6 +3496,37 @@ sdk_bash_smoke_stale_event() {
   return 0
 }
 
+# run_kb_semantic_canary_probe: NON-BLOCKING dark-launch (#13311, ADR-337; wg-dark-launch-deploy-gates).
+# Runs weight-free integrity, module-resolve, and node:sqlite verification inside the canary container
+# without loading ONNX weights (<15 MiB RSS within 1536m canary cap). Never gates or rolls back deploys.
+KB_SEMANTIC_CANARY_PROBE="${KB_SEMANTIC_CANARY_PROBE:-/app/scripts/kb-semantic-canary-probe.mjs}"
+KB_SEMANTIC_CANARY_PROBE_TIMEOUT="${KB_SEMANTIC_CANARY_PROBE_TIMEOUT:-15}"
+run_kb_semantic_canary_probe() {
+  local ctr="soleur-web-platform-canary"
+  local pre_rc=0 probe_rc=0 out=""
+  if timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" /bin/sh -c 'test -f "$1"' sh "$KB_SEMANTIC_CANARY_PROBE" >/dev/null 2>&1 200>&-; then
+    pre_rc=0
+  else
+    pre_rc=$?
+  fi
+  if [[ "$pre_rc" -ne 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=probe_absent pre_rc=${pre_rc} non_blocking=true" || true
+    return 0
+  fi
+  if out="$(timeout "$KB_SEMANTIC_CANARY_PROBE_TIMEOUT" docker exec "$ctr" env -i PATH=/usr/local/bin:/usr/bin:/bin node "$KB_SEMANTIC_CANARY_PROBE" 2>&1 200>&-)"; then
+    probe_rc=0
+  else
+    probe_rc=$?
+  fi
+  out="$(printf '%s' "$out" | tr '\r\n' '  ' | tr -cd '\040-\176' | cut -c1-240)"
+  if [[ "$probe_rc" -eq 0 ]]; then
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 non_blocking=true detail=${out}" || true
+  else
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${probe_rc} non_blocking=true detail=${out}" || true
+  fi
+  return 0
+}
+
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
 # canary's replay ends in `-- true` and never runs the process the Agent SDK wraps around every sandboxed Bash command, so a
 # green canary over a total Bash outage was possible (#10445, ten days). This runs ONE real Bash call end to end (the real
@@ -4518,8 +4549,9 @@ inngest_link_canary_check() {
 # reachable (a dead process must fail the deploy).
 # The cron-plan check is ADVISORY: a standalone inngest-server restart DE-PLANS
 # all cron triggers, and they re-arm ONLY asynchronously — via a web-platform
-# redeploy (new appVersion → SDK syncs `modified:true` → immediate re-arm) or
-# the server's own `--poll-interval` self-heal (~minutes). A loopback
+# redeploy (the fresh app boot re-registers, #5196 → immediate re-arm) or
+# the server's one-minute cron health check, for a function still in its store. A
+# function missing from the store returns only by an app registration (#12787). A loopback
 # `PUT /api/inngest` does NOT re-arm them (it's a `modified:false` no-op,
 # proven #5159). So after /health passes we poll /v1/functions a FEW times
 # best-effort: if a cron trigger appears we log success; if not, we log an
@@ -4532,7 +4564,7 @@ verify_inngest_health() {
   local max_attempts="${1:-10}"
   local interval="${2:-3}"
   # Advisory cron-plan probe budget (#5159). Best-effort only: crons re-arm
-  # async (redeploy or --poll-interval), so a few attempts suffice to catch the
+  # async (redeploy or the cron health check), so a few attempts suffice to catch the
   # common fast-resync case. A missing cron after these attempts is NOT a deploy
   # failure — the Sentry cron monitors are the real safety net. Plain constant,
   # NOT a positional default — the call sites must stay arg-less
@@ -4598,11 +4630,11 @@ verify_inngest_health() {
 
   # Cron-plan probe (#4650 / AC9, ADVISORY post-#5159, #5520): /health proves
   # only process liveness. A standalone inngest restart de-plans cron triggers;
-  # they re-arm async (web-platform redeploy → modified:true sync, or the
-  # server's --poll-interval self-heal). Best-effort poll /v0/gql for a
+  # they re-arm async (web-platform redeploy → re-registration, or the
+  # server's cron health check). Best-effort poll /v0/gql for a
   # re-armed cron trigger; if none appears, log an advisory and STILL succeed
   # (the Sentry cron monitors are the real safety net). GET /v1/functions is an
-  # unregistered 404 in inngest v1.45.1 (#5520); the GraphQL `functions` field
+  # unregistered 404 in inngest v1.53.0 (#5520); the GraphQL `functions` field
   # on /v0/gql returns triggers as {type,value} objects — cron triggers carry
   # type="CRON". Dependency-free substring match on `"type":"CRON"` in the
   # minified GQL response (jq is not a host dependency).
@@ -4618,7 +4650,7 @@ verify_inngest_health() {
     sleep "$interval"
   done
 
-  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (modified:true sync) or the --poll-interval self-heal re-arms them (#5159). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
+  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (re-registration) or the server's cron health check re-arms them (#5159, #12787). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
   return 0
 }
 
@@ -5936,6 +5968,7 @@ case "$COMPONENT" in
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
+      run_kb_semantic_canary_probe || true
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
@@ -6336,13 +6369,12 @@ case "$COMPONENT" in
     # HARD gate is /health (process liveness) — verify_inngest_health returns 1
     # only when /health is unreachable. The cron-plan probe inside it is ADVISORY:
     # deploying the INNGEST image cannot re-arm web-platform crons (only a
-    # web-platform redeploy mints a new appVersion → modified:true sync that
-    # re-arms; a standalone inngest restart de-plans crons until that or the
-    # --poll-interval self-heal — proven #5159, the loopback PUT is a
-    # modified:false no-op). So a de-planned registry here is NOT a deploy
-    # failure; persistent de-plans are caught out-of-band by the Sentry cron
+    # web-platform redeploy re-registers and re-arms; a standalone inngest restart
+    # de-plans crons until that, or the server's cron health check for a stored
+    # function (#12787); the loopback PUT is a modified:false no-op, proven #5159).
+    # So a de-planned registry here is NOT a deploy failure; persistent de-plans are caught out-of-band by the Sentry cron
     # monitors (apps/web-platform/infra/sentry/cron-monitors.tf, failure_issue
-    # _threshold=1). See the H9 runbook for redeploy/poll recovery.
+    # _threshold=1). See the H9 runbook for recovery.
     set +e
     verify_inngest_health
     VERIFY_RC=$?

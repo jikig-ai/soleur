@@ -40,8 +40,8 @@ locals {
   # A literal copy is the divergence class #6570 burned on (a pin bump applied to the parent
   # alone leaves this root verifying a different binary while every suite stays green), so
   # inngest-provision-rehearsal.test.sh pins all four pairs EQUAL to the parent literals.
-  inngest_cli_sha256       = "52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5"
-  inngest_cli_sha256_arm64 = "58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5"
+  inngest_cli_sha256       = "9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8"
+  inngest_cli_sha256_arm64 = "71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6"
   vector_sha256            = "8a3cc62d18ec88bb8433159d1d3455d3c77fefff73ce46d4f8cc464e100f65f1"
   vector_sha256_arm64      = "365bab73244780083eb95b3e42161a9179f23a0811ffa6180f613c3af06ed8e6"
   doppler_sha256           = local.rehearsal_arch == "arm64" ? "f1954f3717fe4c5b65e906a3c6dfe0d20e97b032af35e43db41250931302e143" : "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"

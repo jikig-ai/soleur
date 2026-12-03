@@ -138,6 +138,7 @@ exclude_matches.SYSLOG_IDENTIFIER = [
   "inngest-server-flip-guard",
   "inngest-registry-probe",
   "inngest-doublefire-probe",
+  "inngest-archive-stale-apps",
   "inngest-luks-stage",
   "inngest-boot-phone-home",
   "inngest-bs-token-restage",
@@ -207,6 +208,7 @@ exclude_matches.SYSLOG_IDENTIFIER = [
   "inngest-server-flip-guard",
   "inngest-registry-probe",
   "inngest-doublefire-probe",
+  "inngest-archive-stale-apps",
   "inngest-luks-stage",
   "inngest-boot-phone-home",
   "inngest-bs-token-restage",
@@ -454,6 +456,8 @@ include_matches.SYSLOG_IDENTIFIER = [
   "inngest-server-flip-guard",
   "inngest-registry-probe",
   "inngest-doublefire-probe",
+  # #12742: the op=archive-stale-apps hook's SOLEUR_INNGEST_ARCHIVE_STALE_APPS row (one per run).
+  "inngest-archive-stale-apps",
   # #7695: the LUKS boot stage. Source 4 is EXACT-VALUE equality, so without this entry every
   # SOLEUR_INNGEST_LUKS_STAGE marker is silently dropped at the source and a failed luksOpen on
   # a deny-all-public host with no SSH is undiagnosable — the #6617 lesson this file already

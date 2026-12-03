@@ -18,10 +18,6 @@ apps/web-platform/infra/cat-deploy-state.test.sh	20500	measured
 apps/web-platform/infra/cat-infra-config-state.test.sh	0	measured
 apps/web-platform/infra/cat-inngest-verify-state.test.sh	0	measured
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	4000	floor
-apps/web-platform/infra/cf-account-migrate-job.test.sh	525000	measured
-apps/web-platform/infra/cf-account-migration-complete.test.sh	4000	floor
-apps/web-platform/infra/cf-account-state-migrate.test.sh	4000	floor
-apps/web-platform/infra/cf-tunnel-host-predelete.test.sh	4000	floor
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	1000	measured
 apps/web-platform/infra/ci-deploy.test.sh	878000	measured
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	32000	measured
@@ -87,6 +83,7 @@ apps/web-platform/infra/infra-config-handler-bootstrap.test.sh	0	measured
 apps/web-platform/infra/infra-config-install.test.sh	2000	measured
 apps/web-platform/infra/infra-config-repush-mutation.test.sh	406000	measured
 apps/web-platform/infra/infra-config-verify.test.sh	14000	measured
+apps/web-platform/infra/inngest-archive-stale-apps.test.sh	4000	floor
 apps/web-platform/infra/inngest-boot-emitter.test.sh	3000	measured
 apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh	0	measured
 apps/web-platform/infra/inngest-carrier-vocabulary.test.sh	29000	measured

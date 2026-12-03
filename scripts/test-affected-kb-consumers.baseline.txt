@@ -7,7 +7,6 @@
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/bastion-host.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
-.claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/cron-egress-blocked.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/followthrough-convention.md
 .claude/hooks/grep-q-pipe-guard.test.sh	knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
@@ -97,6 +96,7 @@ plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-b
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/product
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/project/learnings/2026-05-15-fail-closed-redaction-enables-committed-default-output.md
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	knowledge-base/project/learnings
 plugins/soleur/skills/cve-exposure/test/host-state.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh	knowledge-base/project
 plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh	knowledge-base/project/brainstorms
@@ -158,6 +158,7 @@ plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/brainsto
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/plans
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/specs
+plugins/soleur/test/gitleaks-rules.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/plans
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-session-gates.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
@@ -377,7 +378,6 @@ tests/scripts/bastion-host-birth-gate	knowledge-base/project/specs/archive
 tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks/bastion-host.md
 tests/scripts/bastion-host-replace-workflow	knowledge-base/engineering/operations/runbooks/bastion-host.md
 tests/scripts/betterstack-query-archive	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
-tests/scripts/cf-account-migration-scope	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 tests/scripts/cf-old-login-token-remint-bootstrap	knowledge-base/project/specs
 tests/scripts/git-data-root-token-census	knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
 tests/scripts/git-data-rung2-evidence-capture	knowledge-base/project/learnings

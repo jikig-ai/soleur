@@ -486,7 +486,7 @@ else row "S4 parity population: a Markdown file teaches a divergent or unlisted 
 # first bc_* use; no credential header literal inside a bc_curl statement; no stderr discard on one; no branch on rc == 2; the marker
 # names the file).
 # =====================================================================================
-S4_SCRIPT_MANIFEST="$(printf '%s\n' .github/actions/dispatch-web-redeploy/track.sh apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/probe-github-app-mint.sh apps/web-platform/infra/git-data-wipe.sh scripts/inngest-link-flip.sh scripts/inngest-key-rotate.sh scripts/key-rotate.sh scripts/followthroughs/git-data-rehearsal-evidence.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh | sort)"
+S4_SCRIPT_MANIFEST="$(printf '%s\n' .github/actions/dispatch-web-redeploy/track.sh apps/web-platform/infra/push-infra-config.sh apps/web-platform/scripts/github-app-key-status.sh scripts/probe-github-app-mint.sh apps/web-platform/infra/git-data-wipe.sh scripts/inngest-link-flip.sh scripts/inngest-key-rotate.sh scripts/key-rotate.sh scripts/followthroughs/git-data-rehearsal-evidence.sh apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh | sort)"
 S4_SCRIPT_POP="$(cd "$REPO_ROOT" && git grep -lE '^[[:space:]]*(source|\.)[[:space:]].*scripts/lib/bearer-curl\.sh' -- '*.sh' ':!*.test.sh' ':!tests' ':!scripts/lib' | sort)"
 S4_SU="$(comm -23 <(printf '%s\n' "$S4_SCRIPT_POP" | grep .) <(printf '%s\n' "$S4_SCRIPT_MANIFEST"))"
 S4_SS="$(comm -13 <(printf '%s\n' "$S4_SCRIPT_POP" | grep .) <(printf '%s\n' "$S4_SCRIPT_MANIFEST"))"
@@ -524,8 +524,8 @@ done
 [[ -z "$S4_RC2_BAD" ]] && row "S4 structure: no script branches on rc == 2 (the marker is the discriminator)" ok || row "S4 structure: a script branches on rc 2" fail "$S4_RC2_BAD"
 [[ -z "$S4_NAME_BAD" ]] && row "S4 structure: every bc_curl / bc_refuse in a script names its own file in the marker" ok || row "S4 structure: a script's marker names another file" fail "$S4_NAME_BAD"
 [[ -z "$S4_HMAC_SCRIPT_BAD" ]] && row "S4 structure: no library-user script computes an HMAC with the key on openssl's argv" ok || row "S4 structure: openssl -hmac in a library-user script" fail "$S4_HMAC_SCRIPT_BAD"
-# The floor is the realized count (16 bc_curl statements: track.sh x2, push-infra-config x1, github-app-key-status x1, probe-github-app-mint x1, git-data-wipe x2 (the read and the write wrapper), git-data-rehearsal-evidence x1, inngest-link-flip x2 (flip_webhook's POST and GET arms), inngest-key-rotate x1 (kr_hz, the Hetzner read), key-rotate x2 (the deploy-status GET and the vector-restart POST), cf-access-deploy-token-mint x2 (the cleanup DELETE and http), cf-tunnel-host-predelete x1 (api)). BOTH operands are literals above the `if`.
-S4_SCALLS_FLOOR=16
+# The floor is the realized count (15 bc_curl statements: track.sh x2, push-infra-config x1, github-app-key-status x1, probe-github-app-mint x1, git-data-wipe x2 (the read and the write wrapper), git-data-rehearsal-evidence x1, inngest-link-flip x2 (flip_webhook's POST and GET arms), inngest-key-rotate x1 (kr_hz, the Hetzner read), key-rotate x2 (the deploy-status GET and the vector-restart POST), cf-access-deploy-token-mint x2 (the cleanup DELETE and http); the tunnel-host predelete script's x1 left with the #12931 Phase 5 cleanup, 16 -> 15). BOTH operands are literals above the `if`.
+S4_SCALLS_FLOOR=15
 if [[ "$S4_SCALLS" -ge "$S4_SCALLS_FLOOR" ]]; then row "S4 structure: the library-user scripts hold $S4_SCALLS bc_curl statements (anti-vacuity floor $S4_SCALLS_FLOOR)" ok
 else row "S4 structure: the script population floor" fail "only $S4_SCALLS bc_curl statements derived (floor $S4_SCALLS_FLOOR)"; fi
 # The lint's SCRIPT-CONSUMER derivation (scripts/lint-workflow-local-action-checkout.py, SCRIPT CONSUMERS) runs its `git ls-files` arm on the REAL tree only here
@@ -555,10 +555,10 @@ echo "=== stage S4: Guard 1 census, populations and structure done ==="
 
 # =====================================================================================
 # GUARD 1 (d): the inline-wrapper copies, judged by the S2 PARITY AUDIT (hm_audit above, which reads any indentation). S4 adds eight
-# copies of the canonical python3 HMAC snippet to the 19 of the cutover script: web-platform-release.yml 4 and deploy-inngest-image.yml
+# copies of the canonical python3 HMAC snippet to the 20 of the cutover script: web-platform-release.yml 4 and deploy-inngest-image.yml
 # 2 (workflow steps, 10-space YAML indentation, signing through the inline `_sig_curl`), infra-config-verify.sh 1 and
 # verify-tunnel-ingress-origin.sh 1 (scripts at column 0 that print their own header directives; both sign a status GET).
-# The cutover script holds all 19 copies (no -hmac operand is left). The inline wrappers are the exception ADR-280 allows only where a
+# The cutover script holds all 20 copies (no -hmac operand is left). The inline wrappers are the exception ADR-280 allows only where a
 # pinned property of the job or its suite rules out sourcing a repo file; this audit is the mechanical bound on that exception.
 # =====================================================================================
 S4_HM_SPEC=".github/workflows/web-platform-release.yml:4: .github/workflows/deploy-inngest-image.yml:2: apps/web-platform/infra/infra-config-verify.sh:1:empty apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh:1:empty"
@@ -574,10 +574,11 @@ for spec in $S4_HM_SPEC; do
   done
 done
 hm_audit "$CUT"; S4_HM_CUT="$HM_NCOPY"; S4_HM_HELD="$HM_NOLD"
-# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 19 cutover copies + 8 S4 copies, and no -hmac operand left in the cutover script.
-S4_HM_COPIES_WANT=27
+# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 20 cutover copies (19 + the #12742 `_archive_call` POST) + 8 S4 copies,
+# and no -hmac operand left in the cutover script.
+S4_HM_COPIES_WANT=28
 if [[ $((S4_HM_CUT + S4_HM_TOTAL)) -eq "$S4_HM_COPIES_WANT" && -z "$S4_HM_ALLBAD" && "$S4_HM_HELD" == 0 ]]; then
-  row "S4 parity audit: $S4_HM_COPIES_WANT converted copies in all (19 cutover + 8 inline: release 4, deploy-inngest-image 2, infra-config-verify 1, verify-tunnel 1), no -hmac operand left in the cutover script" ok
+  row "S4 parity audit: $S4_HM_COPIES_WANT converted copies in all (20 cutover + 8 inline: release 4, deploy-inngest-image 2, infra-config-verify 1, verify-tunnel 1), no -hmac operand left in the cutover script" ok
 else row "S4 parity audit: the converted-copy count moved or a -hmac operand is back" fail "cutover=$S4_HM_CUT inline=$S4_HM_TOTAL want=$S4_HM_COPIES_WANT hmac=$S4_HM_HELD bad:$S4_HM_ALLBAD"; fi
 # Mutants of the parity audit on the S4 copies: ONE byte (-I dropped) in ONE inline copy is caught as exactly that copy, touching exactly that line.
 for spec in $S4_HM_SPEC; do

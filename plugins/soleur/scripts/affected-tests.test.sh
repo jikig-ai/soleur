@@ -2474,6 +2474,56 @@ unset R_F4 R_F4P R_F4E
 # header contract: the new reason is named where the other reasons are (parity with the code).
 if grep -q 'failed-before-budget' "$SUT"; then pass "F4l: the gate header documents failed-before-budget"; else fail "F4l: header lacks failed-before-budget"; fi
 if grep -q 'failed-before-budget' "$(dirname "$SUT")/lib/affected-tests/common.sh"; then pass "F4l2: the reason catalog lists failed-before-budget"; else fail "F4l2: catalog lacks failed-before-budget"; fi
+# contract text (#13353 retro): a runner signal-killed under host contention with no red is a missing
+# measurement with a per-suite CI receipt path. The contract is a repo document, not part of the gate,
+# so it resolves from REPO_ROOT (AFFECTED_TESTS_SUT can relocate $SUT). Sections are whitespace-
+# normalized and matched with here-strings (never `producer | grep -q` under pipefail).
+_contract="$REPO_ROOT/plugins/soleur/skills/ship/references/affected-gate-contract.md"
+_exit_sec="$(awk '/^## Exit contract/{f=1; print; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | grep -E '^\| 1 \|' | tr '\n' ' ' | tr -s ' ' || true)"
+if grep -qF -- '](#rc-1-runner-signal-under-contention)' <<<"$_exit_sec"; then pass "F4n: the Exit contract rc 1 row links the contended runner-signal path"; else fail "F4n: the Exit contract rc 1 row lacks the #rc-1-runner-signal-under-contention link"; fi
+# The link above resolves only while the heading is exactly this text: a suffixed heading changes the slug.
+if [[ "$(grep -cxF '### rc 1 runner-signal under contention' "$_contract" 2>/dev/null || true)" == "1" ]]; then pass "F4n2: the link target heading exists exactly once, unsuffixed"; else fail "F4n2: the heading '### rc 1 runner-signal under contention' is missing, renamed or duplicated (dead anchor)"; fi
+# Comments are stripped from the whole file BEFORE slicing (a comment opened above the heading cannot hide
+# the section, and a needle inside a comment cannot stand in for the rule). The slice ends at the next
+# level-2 OR level-3 heading, so a later sibling section cannot supply a needle. The section is then split
+# into sentence fragments at `.`/`;`/`:` + space, and each rule fragment must occur as a WHOLE fragment
+# exactly once: a word inserted before or after a clause ("Do not" -> "You need not", "... unless X")
+# changes the fragment and reds it. An unterminated `<!--` strips to end of input. Residuals (stated, not
+# pinned): an ADDED sentence that contradicts a pinned one stays green, including one ending in `.`/`;`/`:`
+# inserted right before a pinned sentence; a heading inside a code fence is not detected. Those are the
+# limits of a text pin (cq-assert-anchor-not-bare-token).
+_rs_sec="$(perl -0pe 's/<!--.*?(?:-->|\z)//gs' "$_contract" 2>/dev/null | awk '/^### rc 1 runner-signal under contention$/{f=1; next} f && /^##+ /{exit} f' | tr '\n' ' ' | tr -s ' ' | perl -pe 's/([.;:]) +/$1\n/g' || true)"
+if [[ -n "${_rs_sec//[[:space:]]/}" ]]; then pass "F4n2: the rc 1 runner-signal under contention section exists"; else fail "F4n2: the rc 1 runner-signal under contention section is missing or empty"; fi
+# shellcheck disable=SC2016  # the fragments quote literal markdown backticks; nothing should expand
+for _needle in \
+  'This path applies only when all three hold:' \
+  'the gate exits rc 1 with `reason=runner-signal`;' \
+  'the runner was signal-killed (137/143) and no red was printed (no `[FAIL]` line, no completed suite with a non-zero `rc=`);' \
+  'and the host was contended, shown by printed evidence (a `[contention] BANNER CAPACITY_CONTENDED` line, or the run or kernel log shows the OOM killer).' \
+  'Do not retry locally on the same box while the contention banner holds.' \
+  'Do not ask the operator to free memory (`hr-technical-fork-is-not-an-operator-question`).' \
+  'A run counts only if its `headSha` equals `git rev-parse HEAD`;' \
+  'a later push needs a new run.' \
+  'A `pull_request` run tests the merge ref, so it counts only while `origin/main` is an ancestor of HEAD (`git fetch --no-tags --quiet origin main && git merge-base --is-ancestor origin/main HEAD`).' \
+  'If no run counts, dispatch one on the branch (`gh workflow run infra-validation.yml --ref <branch>`;' \
+  'a dispatched run tests HEAD itself) and arm a watch on it (`hr-dispatch-async-must-arm-watch`).' \
+  'The run is a receipt only for suites it actually ran.' \
+  'A suite the local shard selected counts only if that run'\''s logs show it ran:' \
+  'Any selected suite the run skipped, cancelled or does not include stays owed.' \
+  'Pay each owed suite with a CI run that includes it, or run it alone once the contention banner clears.' \
+  'Until then the gate is not passed and ship does not mark the PR ready.' \
+  'Compare each red suite, never a whole leg, by suite name to main'\''s latest run in which that suite ran, on a commit at or after `git merge-base origin/main HEAD`.' \
+  'A red suite stops the pipeline, the same as a local red.' \
+  'It is pre-existing only when main'\''s run shows it red with the same `FAIL` lines, read from the full per-suite logs (`gh run download <id> -n infra-suite-logs-<idx>`), never from the job-log excerpt.' \
+  'A pre-existing red still needs a tracking issue, filed and linked in the PR Test plan before going on (`wg-when-tests-fail-and-are-confirmed-pre`).' \
+  '"local infra shard not completed (signal-killed under contention);' \
+  'receipt = <workflow> run <id> on <sha>".' \
+  'If the repo has no such workflow, rc 1 stays stop-and-fix.' \
+  'This path does not change `battery-owed.sh`.' \
+  'An operator `ci-is-the-gate` token still does not waive the infra surface while #6480 is open.'; do
+  if [[ "$(grep -cxF -- "$_needle" <<<"$_rs_sec" || true)" == "1" ]]; then pass "F4n2: the section states, as a whole sentence: $_needle"; else fail "F4n2: the section lacks, or has altered or duplicated, the sentence: $_needle"; fi
+done
+unset _contract _exit_sec _rs_sec _needle
 
 # ============================ cross-run contract ===============================
 # G1-10: every run path emits the marker — a second exit site that fires before the
@@ -2512,6 +2562,7 @@ unset _kind _rc _of _xfail _badword
 
 # Floor = the full count less a little slack for the rows that
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-499}"
+# +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-527}"
 
 

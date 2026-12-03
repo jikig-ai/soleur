@@ -134,6 +134,11 @@ const RUNTIME_FLAGS = {
   // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so the
   // broker ignores FLAG_CREDENTIAL_BROKER whatever it holds. Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
+  // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
+  // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
+  // hosted Command Center Concierge (kb_semantic_search MCP tool). Default OFF for all roles;
+  // fail-closed FLAG_KB_SEMANTIC_SEARCH=0 mirror. Evaluated with active-workspace organizationId.
+  "kb-semantic-search": "FLAG_KB_SEMANTIC_SEARCH",
 } as const;
 
 export type EnvFlagName = keyof typeof ENV_FLAGS;
@@ -353,6 +358,11 @@ export async function isUntrustedContentWrapEnabled(identity: Identity): Promise
 /** #10455 (a) — AF_UNIX-deny seccomp artifact for no-egress sessions. Global flag: resolve with the anonymous identity. */
 export async function isAgentSandboxUnixDenyEnabled(identity: Identity = ANON_IDENTITY): Promise<boolean> {
   return getRuntimeFlag("agent-sandbox-unix-deny", identity);
+}
+
+/** #13311 / ADR-337 Stage 3 — hosted hybrid KB semantic search (/api/kb/search + Command Center Concierge). */
+export async function isKbSemanticSearchEnabled(identity: Identity): Promise<boolean> {
+  return getRuntimeFlag("kb-semantic-search", identity);
 }
 
 /**

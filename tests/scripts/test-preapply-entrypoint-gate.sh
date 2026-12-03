@@ -478,7 +478,7 @@ t_control_zone_empty_fails_closed() {
 }
 
 # --- 1b. GATE zone-list control mode (#12931 CTO D2) ---------------------------
-# The migrate job runs the gate on a NEW, empty zone: no phase is known-populated, so the default
+# The migrate job (deleted in PR #13300; this mode has no caller now) ran the gate on a NEW, empty zone: no phase is known-populated, so the default
 # control (a 200 on http_request_dynamic_redirect) cannot pass. STUB_CONTROL_CODE=404 in _gate_zl
 # proves the zone-list mode never relies on it.
 t_zone_list_mode() {
