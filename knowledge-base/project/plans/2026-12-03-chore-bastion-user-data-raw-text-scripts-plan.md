@@ -317,7 +317,11 @@ Edit the pins before the template so the suites go red on the old encoding:
    the measured choice (#13414; scripts raw, env files base64; values are not re-scanned; byte identity
    pinned by `bastion.test.sh` `hb_render_ok`), with no literal `${`/`%{` and no literal
    `indent(6, bastion_` in it (either would break AC2's counts; Kieran). Update the header line
-   that lists the rehearsal's scope if it names base64.
+   that lists the rehearsal's scope if it names base64. Per CTO F5 (2026-12-03), the same comment
+   carries one sentence listing, by file and symbol (never line number), the sites that change
+   together for a new bastion script: the `bastion.tf` map entry `bastion_<x>_sh = file(...)`,
+   `bastion.test.sh` `hb_render_ok` and `tpl_inputs`, the rehearsal's `render()` map and B1 sha256
+   fact, and the `terraform-target-parity.test.ts` value pins.
 2. `bastion.test.sh` `tpl_inputs`: new key names and `file("%s")` values (same commit as 1 and 3).
 3. `bastion.tf`: rename the three keys to `*_sh`, values to `file(...)`; update the `(#13157) The whole
    render` comment to record the #13414 encoding split, pointing at `bastion.test.sh`'s BUDGET line for
