@@ -41,10 +41,7 @@ locals {
   # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
   # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
   # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
-  # (#13414) The three repo scripts go in as raw file() text (indented into `content: |` blocks by the
-  # template), not base64: base64 inside the gzip hid their repetition and cost cap bytes. The two env
-  # values stay base64encode() (credentials). bastion.test.sh's BUDGET line prints the live raw and
-  # stored sizes on every run.
+  # (#13414) The three scripts go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
   bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
     sentry_dsn = var.sentry_dsn

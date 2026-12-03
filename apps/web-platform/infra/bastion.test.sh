@@ -19,9 +19,12 @@
 #           and through the real curl against a local TLS server. The egress script writes the stamp
 #           only after a successful load. The render installs the URL base64 in a 0600 file.
 #   SCRIPT BYTES (#13414) the three scripts ride in the render as raw `content: |` text: each repo file
-#           has one final LF, no trailing blank line, no CR and an unindented first line (no terraform
-#           needed), and hb_render_ok pins each installed script byte-identical to its repo file with
-#           no encoding key, while the two env files stay base64.
+#           has one final LF, no trailing blank line, no CR, no YAML-unsafe byte and an unindented first
+#           line, and the template carries no template directive (no terraform needed). hb_render_ok pins
+#           the render of this suite's own input map (tpl_inputs): each installed script byte-identical to
+#           its repo file with no encoding key, while the credential env files (heartbeat, kernel-marker)
+#           stay base64; bastion.tf's values for the three keys are held by terraform-target-parity.test.ts
+#           (the kernel-marker value also by tfpin below).
 #   SETTLE  (Guard 3) the ADR-326 apt and kernel-settle blocks are cloud-init.yml's bytes.
 #   HOSTKEY (Guard 4) the only host key the render carries is the fixture Terraform key.
 #   BUDGET  (Guard 5) the STORED user_data (bastion.tf's base64gzip of the render, #13157) is non-empty and
@@ -204,15 +207,15 @@ cases=$((cases + 1))
 if [[ "${#SET_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "settle H1: all 5 RED rows fail against a comparison replaced by true"; else fail "settle H1: rows=${#SET_RED[@]} neutered=$h1"; fi
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
-# The three scripts ride in `content: |` blocks, which keep exactly one final newline and need an
-# unindented first line: each repo file must have one final LF, no trailing blank line, no CR and an
-# unindented first line, or the installed bytes differ (hb_render_ok's byte pin catches it through the
-# render; this row names the fact even where the render rows SKIP).
+# Names the broken clip-chomp fact even where the render rows SKIP.
 echo "SCRIPT BYTES"
+# Keep the fact list in step with chomp_fact in hb_render_ok (the same facts, through the render).
 script_bytes_ok() { python3 - "$1" <<'PY'
-import sys
+import re, sys
 b = open(sys.argv[1], "rb").read()
-for bad, fact in ((b"\r" in b, "CR"), (not b.endswith(b"\n"), "no final LF"), (b.endswith(b"\n\n"), "trailing blank line"), (b[:1] in (b" ", b"\t"), "indented first line")):
+first = next((l for l in b.split(b"\n") if l.strip()), b"")
+unsafe = re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\xa8\xa9]", b)
+for bad, fact in ((b"\r" in b, "CR"), (unsafe, "YAML-unsafe byte"), (not b.endswith(b"\n"), "no final LF"), (b.endswith(b"\n\n"), "trailing blank line"), (first[:1] in (b" ", b"\t"), "indented first line")):
     if bad: sys.exit("%s: %s" % (sys.argv[1].rsplit("/", 1)[-1], fact))
 PY
 }
@@ -227,6 +230,17 @@ sb_row "a CR line ending" "CR" 'b.replace(b"\n", b"\r\n", 1)'
 sb_row "a trailing blank line" "trailing blank line" 'b + b"\n"'
 sb_row "no final LF" "no final LF" 'b[:-1]'
 sb_row "an indented first line" "indented first line" 'b"  " + b'
+sb_row "a blank line, then an indented first line" "indented first line" 'b"\n  " + b'
+sb_row "an ESC byte" "YAML-unsafe byte" 'b.replace(b"\n", b"\n\x1b", 1)'
+# The template's own text carries no template directive: terraform scans comments too, and a directive
+# beside a raw slot is invisible in the render.
+no_directive() { python3 -c 'import sys; sys.exit("template directive: %d" % open(sys.argv[1]).read().count("%{")) if "%{" in open(sys.argv[1]).read() else 0' "$1"; }
+check "script bytes: the template carries no template directive" PASS no_directive "$TPL"
+if mutate "$TPL" "$WORK/sb/dir.yml" '      ${indent(6, bastion_egress_sh)}
+' '      ${indent(6, bastion_egress_sh)}
+      %{ if true }%{ endif }
+' > "$WORK/sb/dir.out"; then EXPECT="template directive" check "script bytes mutant: a template directive after the egress slot" RED no_directive "$WORK/sb/dir.yml"
+else cases=$((cases + 1)); fail "script bytes mutant: a template directive after the egress slot (did not land)" "$(cat "$WORK/sb/dir.out")"; fi
 
 # ── Render (terraform templatefile) ─────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
@@ -363,7 +377,7 @@ cases=$((cases + 1))
 if [[ "${#EG_RED[@]}" -eq 48 && "$h1" == "0 48" ]]; then pass "egress H1: all 48 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
 # Zero-item floors: a check that examined nothing must fail, never pass vacuously.
 python3 - "$WORK/real.yml" "$WORK/zero.yml" <<'PY' || harness "could not build the zero-rule render"
-import base64, re, sys, yaml
+import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 for w in doc["write_files"]:
     if w["path"] == "/etc/soleur/bastion-nftables.conf":
@@ -376,7 +390,7 @@ EXPECT="0 rule rows checked" check "egress floor: a render with zero rule rows" 
 
 # Row 7: the rendered ruleset parses (nft -c). The checker must first prove it discriminates.
 python3 - "$WORK/real.yml" "$WORK" <<'PY' || harness "could not extract the ruleset from the render"
-import base64, re, sys, yaml
+import re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 f = {w["path"]: w for w in doc["write_files"]}
 base = f["/etc/soleur/bastion-nftables.conf"]["content"]
@@ -831,8 +845,9 @@ printf 'exit 0\n' > "$WORK/hb/true.sh"; beat "$WORK/hb/true.sh" "$WORK/hb/env" 1
 cases=$((cases + 1))
 if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
 
-# The render, as the host receives it: the URL base64 in one 0600 file and nowhere else, the three
-# scripts as raw text byte-identical to their repo files (#13414), both heartbeat units and the refresh
+# The render of this suite's own input map (tpl_inputs), as the host would receive it: the URL base64 in one
+# 0600 file and nowhere else, the three scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
+# values for those keys are held by terraform-target-parity.test.ts), both heartbeat units and the refresh
 # timer whole, the two boot commands, the order of the intervals. Every assert message is one line:
 # hbr_mut reads only the last line of the output.
 hb_render_ok() { BKM_SH="$BKM_SH" LOGS_TOKEN="$LOGS_TOKEN" LOGS_HOST="$LOGS_HOST" python3 - "$1" "$BEAT_URL" "$BEAT_SH" "$EGRESS_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
@@ -847,7 +862,7 @@ SCRIPTS = (("bastion-heartbeat.sh", sys.argv[3]), ("bastion-egress.sh", sys.argv
 # (#13414) The installed scripts are exactly the three this suite compares; a fourth (or a renamed one) names itself.
 want = {"/usr/local/sbin/" + p for p, _ in SCRIPTS}
 got = {p for p in f if re.fullmatch(r"/usr/local/sbin/bastion-.*\.sh", p)}
-assert got == want, "script paths: extra %s, missing %s: add it to the script list, tpl_inputs, the rehearsal render() and the parity test" % (sorted(got - want), sorted(want - got))
+assert got == want, "script paths: extra %s, missing %s: update every site in the #13414 change-together list in bastion-cloud-init.yml" % (sorted(got - want), sorted(want - got))
 # The exact path list, so no unpinned file (a unit drop-in, a second copy of the URL) joins the render.
 assert [w["path"] for w in doc["write_files"]] == """
 /etc/ssh/sshd_config.d/01-hardening.conf
@@ -883,11 +898,13 @@ g = f["/etc/soleur/bastion-egress.env"]
 assert g["content"] == "SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n" % lh and (g["permissions"], g["owner"]) == ("0644", "root:root"), "the egress env"
 # (#13414) Raw text, no encoding key, byte-identical to the repo file (read now, never a stored digest). A
 # `content: |` block keeps exactly one final newline, so a mismatch names the source fact that broke it.
+# Keep the fact list in step with script_bytes_ok in SCRIPT BYTES (the same facts, without terraform).
 def chomp_fact(b):
     if b"\r" in b: return "CR"
+    if re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\xa8\xa9]", b): return "YAML-unsafe byte"
     if not b.endswith(b"\n"): return "no final LF"
     if b.endswith(b"\n\n"): return "trailing blank line"
-    if b[:1] in (b" ", b"\t"): return "indented first line"
+    if next((l for l in b.split(b"\n") if l.strip()), b"")[:1] in (b" ", b"\t"): return "indented first line"
     return "differs from the repo file"
 for path, src in SCRIPTS:
     w = f["/usr/local/sbin/" + path]
@@ -895,6 +912,11 @@ for path, src in SCRIPTS:
     want_b = open(src, "rb").read()
     assert str(w.get("content", "")).encode() == want_b, path + " bytes: " + chomp_fact(want_b)
     assert (w["permissions"], w["owner"]) == ("0755", "root:root"), path + " mode"
+# (#13414) Each script and env entry carries exactly its keys: no source:, append: or defer: beside the pinned
+# content (a source: would replace the bytes compared above). bastion-egress.env is raw by design.
+BASE_KEYS = {"path", "content", "owner", "permissions"}
+for p, keys in [("/usr/local/sbin/" + s, BASE_KEYS) for s, _ in SCRIPTS] + [("/etc/soleur/bastion-heartbeat.env", BASE_KEYS | {"encoding"}), ("/etc/soleur/bastion-kernel-marker.env", BASE_KEYS | {"encoding"}), ("/etc/soleur/bastion-egress.env", BASE_KEYS)]:
+    assert set(f[p]) == keys, "%s keys: extra %s, missing %s" % (p, sorted(set(f[p]) - keys), sorted(keys - set(f[p])))
 UNITS = {
 "bastion-egress.service": """[Unit]
 Description=soleur-bastion egress allowlist (#12866)
@@ -1053,12 +1075,15 @@ assert live.count("\n" + BOOT) == 1, "the heartbeat boot stage"
 assert live.count("bastion-heartbeat") == BOOT.count("bastion-heartbeat"), "another runcmd line names a heartbeat unit"
 assert live.count("\n" + BOOT + KBOOT) == 1, "the kernel-marker boot stage"
 assert live.count("bastion-kernel-marker") == KBOOT.count("bastion-kernel-marker"), "another runcmd line names a kernel-marker unit"
-# The only runcmd lines that name nft or the soleur files. Reads literal runcmd text only: a line that spells
-# neither `nft <lowercase word>` nor `/etc/soleur`, and every bootcmd line, is not seen.
-assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/soleur", l)] == [
+# The only runcmd and bootcmd lines that name nft, the soleur files or the installed scripts (/usr/local/sbin,
+# bastion-*.sh, #13414: none may edit them after write_files). Reads literal command text only: a line that
+# spells none of `nft <lowercase word>`, `/etc/soleur`, `/usr/local/sbin` or `bastion-<x>.sh` is not seen.
+items = lambda k: "\n".join(" ".join(map(str, i)) if isinstance(i, list) else str(i) for i in doc.get(k) or [])
+cmds = [l for l in (items("bootcmd") + "\n" + live).splitlines() if not l.lstrip().startswith("#")]
+assert [l.strip() for l in cmds if re.search(r"\bnft\s+[a-z-]|/etc/soleur|/usr/local/sbin|bastion-[\w*?\[\]-]*\.sh\b", l)] == [
     'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
     "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
-    "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur"
+    "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur, or a runcmd/bootcmd line names an installed script"
 # One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
 # inside the unit's timeout, the timeout inside the beat period. The refresh carries systemd's default 60 s
 # timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 1200.
@@ -1234,7 +1259,7 @@ hbr_mut "a later line stops the timer" '    _emit "soleur-cloud-init boot stage"
 ' '    systemctl disable bastion-heartbeat.timer
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
 ' "another runcmd line names a heartbeat unit"
-# (#13414) The scripts are raw text; the env files stay base64.
+# (#13414) The scripts are raw text; the credential env files (heartbeat, kernel-marker) stay base64; bastion-egress.env is raw by design.
 hbr_mut "a script slot re-encoded (encoding: b64 above the raw heartbeat)" '  - path: /usr/local/sbin/bastion-heartbeat.sh
     content: |' '  - path: /usr/local/sbin/bastion-heartbeat.sh
     encoding: b64
@@ -1251,6 +1276,18 @@ hbr_mut "the heartbeat env file loses its base64 encoding" '  - path: /etc/soleu
     encoding: b64
 ' '  - path: /etc/soleur/bastion-heartbeat.env
 ' "heartbeat env mode"
+hbr_mut "the egress script entry gains a source: key" "    permissions: '0755'
+  - path: /etc/systemd/system/bastion-egress.service
+" "    permissions: '0755'
+    source: {uri: \"https://example.invalid/x\"}
+  - path: /etc/systemd/system/bastion-egress.service
+" "/usr/local/sbin/bastion-egress.sh keys"
+hbr_mut "a runcmd item edits an installed script" '
+    trap - EXIT
+' "
+    trap - EXIT
+  - grep -qi hetzner /sys/class/dmi/id/sys_vendor && sed -i '\$a :' /usr/local/sbin/bastion-e*.sh
+" "a runcmd line touches nft or /etc/soleur"
 # A changed egress SOURCE (hbr_mut always renders the real one): rendered through EGRESS_SH and compared with
 # that same copy, so the comparison reads the file, never a frozen value.
 hbr_copy() { # <label> <want PASS|RED> <python transform of b> [expected assertion]
@@ -1595,13 +1632,14 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 282 unconditional rows (270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
+# 288 unconditional rows (282 before #13414's review round: two script-byte mutants, the template-directive pair, the key
+# and installed-script runcmd mutants; 270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
 # #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((282 + 2 * NFT_RAN))
+MIN_CASES=$((288 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
