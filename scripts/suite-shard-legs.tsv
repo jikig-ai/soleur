@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-02T20:14:55Z
+# generated-at=2026-12-03T09:50:30Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -125,6 +125,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	12
 plugins/soleur/skills/community/test/community-argv.test.sh	7
 plugins/soleur/skills/community/test/github-community.test.sh	11
 plugins/soleur/skills/compound/test/phase-16.test.sh	11
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	2
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	5
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	1
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	2
