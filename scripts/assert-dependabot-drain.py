@@ -355,11 +355,12 @@ def entry_name(key, meta):
 
 
 def npm_alias_target(spec):
-    """Return the package an `npm:` dependency spec installs, or None.
+    """Return (package, exact-version-or-None) for an npm: alias spec.
 
     The dependency KEY is the alias/install path leaf; the target after `npm:` is
     the real package identity. Examples: `npm:string-width@4.2.3` ->
-    `string-width`, `npm:@openai/codex@0.159.3-linux-x64` -> `@openai/codex`.
+    `("string-width", "4.2.3")`, `npm:@openai/codex@0.159.3-linux-x64` ->
+    `("@openai/codex", "0.159.3-linux-x64")`.
     """
     if not isinstance(spec, str) or not spec.startswith("npm:"):
         return None
@@ -368,23 +369,61 @@ def npm_alias_target(spec):
         return None
     if body.startswith("@"):
         cut = body.rfind("@")
-        return body[:cut] if cut > 0 else body
+        return (body[:cut], body[cut + 1:] or None) if cut > 0 else (body, None)
     cut = body.find("@")
-    return body[:cut] if cut >= 0 else body
+    return (body[:cut], body[cut + 1:] or None) if cut >= 0 else (body, None)
 
 
 def npm_aliases(pkgs):
-    """Map dependency alias keys to the real package names their npm: specs install."""
+    """Map alias keys to the npm: edges that can install them.
+
+    Values are (target, exact-version-or-None, declaring-entry-key). Peer edges
+    are deliberately absent: peerDependencies never install a copy, so treating
+    one as provenance would let a hand-edit launder a mismatched entry through a
+    declaration that cannot produce it.
+    """
     aliases = {}
-    for meta in pkgs.values():
+    for declaring_key, meta in pkgs.items():
         if not isinstance(meta, dict):
             continue
-        for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
             for alias, spec in (meta.get(section) or {}).items():
-                target = npm_alias_target(spec)
-                if target:
-                    aliases.setdefault(alias, set()).add(target)
+                parsed = npm_alias_target(spec)
+                if parsed:
+                    aliases.setdefault(alias, []).append((*parsed, declaring_key))
     return aliases
+
+
+def possible_install_containers(declaring_key):
+    """Containers where an edge declared at declaring_key may install.
+
+    npm first tries the declaring package's own node_modules directory, then
+    walks upward through package boundaries when hoisting. A root edge can only
+    install at the root container; it can never produce a nested copy under an
+    unrelated package. This is the reachability check that prevents any stray
+    npm: edge elsewhere in the lockfile from laundering a path/meta mismatch.
+    """
+    if declaring_key == "":
+        return {""}
+    out = []
+    cur = declaring_key
+    while cur:
+        out.append(cur)
+        cur = cur.rsplit("/node_modules/", 1)[0] if "/node_modules/" in cur else ""
+    out.append("")
+    return set(out)
+
+
+def alias_edge_can_install(declaring_key, install_key, alias):
+    """Whether an edge declared at declaring_key can produce install_key."""
+    suffix = "/node_modules/" + alias
+    if install_key == "node_modules/" + alias:
+        container = ""
+    elif install_key.endswith(suffix):
+        container = install_key[:-len(suffix)]
+    else:
+        return False
+    return container in possible_install_containers(declaring_key)
 
 
 def tracked_lockfiles():
@@ -580,9 +619,16 @@ def main():
                 continue
             path_name = key.split("node_modules/")[-1]
             meta_name = meta.get("name")
-            legitimate_alias = bool(
-                meta_name and meta_name != path_name
-                and meta_name in aliases.get(path_name, set()))
+            legitimate_alias = False
+            if meta_name and meta_name != path_name:
+                for target, spec_version, declaring_key in aliases.get(path_name, []):
+                    if target != meta_name:
+                        continue
+                    if spec_version and meta.get("version") != spec_version:
+                        continue
+                    if alias_edge_can_install(declaring_key, key, path_name):
+                        legitimate_alias = True
+                        break
             if legitimate_alias:
                 # npm's alias shape: the path leaf is the dependency key chosen by the
                 # importer, while metadata `name` is the target package tarball. Only the
@@ -618,6 +664,16 @@ def main():
                     f"{manifest}: {key} (name {name}) carries no 'version' -- a "
                     f"file:/link:/workspace: spec installs code no floor or sweep can "
                     f"see; vendor through normal lockfile resolution.")
+                continue
+            resolved_url = meta.get("resolved")
+            if not (isinstance(resolved_url, str)
+                    and resolved_url.startswith("https://registry.npmjs.org/")
+                    and meta.get("integrity")):
+                failures.append(
+                    f"{manifest}: {key} (name {name})@{version} is watched code without "
+                    f"registry.npmjs.org tarball plus integrity provenance. file:, git:, "
+                    f"and other out-of-registry code carries only its own version claim; "
+                    f"vendor through normal lockfile resolution.")
                 continue
             major = ver(version)[0]
             if (manifest, name, major) not in covered:

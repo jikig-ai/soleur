@@ -152,6 +152,17 @@ for rel, p in [("apps/web-platform/package-lock.json", w),
                ("plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json", pencli),
                ("plugins/soleur/lib/kb-semantic/package-lock.json", kbsem),
                ("spike/package-lock.json", spike)]:
+    # Normal registry installs carry resolved+integrity in real lockfiles. Give every
+    # versioned fixture entry that shape so the provenance check exercises its MUST-PASS
+    # path; the file:/git:/missing-integrity arms below remove or corrupt it deliberately.
+    for key, meta in p.items():
+        if not key or not isinstance(meta, dict) or not meta.get("version") or meta.get("link"):
+            continue
+        if "resolved" not in meta:
+            pkg = meta.get("name") or key.split("node_modules/")[-1]
+            leaf = pkg.split("/")[-1]
+            meta["resolved"] = f"https://registry.npmjs.org/{pkg}/-/{leaf}-{meta['version']}.tgz"
+            meta["integrity"] = "sha512-fixture"
     with open(os.path.join(root, rel), "w") as fh:
         json.dump({"packages": p}, fh)
 PYEOF
@@ -460,7 +471,7 @@ build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2;
 # package name while metadata names the real target. With a matching npm: edge that is
 # not a watched-package installation and must not false-positive as a path/meta edit.
 asserted=$((asserted + 1))
-if build_fixture '{"": {"dependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+if build_fixture '{"node_modules/evil": {"version": "1.0.0", "dependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
   if run_mutant "$SANDBOX/pristine.py"; then
     pass "a reverse npm alias whose target is unwatched is not misread as a watched copy"
   else
@@ -624,6 +635,85 @@ else
 fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# A reverse alias edge must be reachable from the entry it claims to explain. A root edge
+# cannot produce a nested copy under evil/, so this hand-edit must fail closed.
+asserted=$((asserted + 1))
+if build_fixture '{"": {"dependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an unreachable reverse-alias edge exited 0 — any npm: edge anywhere launders a mismatch"
+  elif ! grep -qF "path/meta name disagreement" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the name-disagreement check"
+  else
+    pass "an unreachable reverse-alias edge is not accepted as provenance"
+  fi
+else
+  fail "could not rebuild the fixture with an unreachable alias edge"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# A peerDependencies npm: edge never installs anything. It is metadata about the host
+# environment, not provenance for this copy.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil": {"version": "1.0.0", "peerDependencies": {"minimatch": "npm:innocent@1.0.0"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a peer-only reverse-alias edge exited 0 — a non-installing edge launders a mismatch"
+  elif ! grep -qF "path/meta name disagreement" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the name-disagreement check"
+  else
+    pass "a peer-only reverse-alias edge is not accepted as provenance"
+  fi
+else
+  fail "could not rebuild the fixture with a peer-only alias edge"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# An alias edge whose exact version does not match the copy is not provenance either.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/evil": {"version": "1.0.0", "dependencies": {"minimatch": "npm:innocent@1.0.1"}}, "node_modules/evil/node_modules/minimatch": {"name": "innocent", "version": "1.0.0"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a version-mismatched reverse-alias edge exited 0 — the spec is decorative"
+  elif ! grep -qF "path/meta name disagreement" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the name-disagreement check"
+  else
+    pass "a version-mismatched reverse-alias edge is not accepted as provenance"
+  fi
+else
+  fail "could not rebuild the fixture with a version-mismatched alias edge"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# A watched tarball installed from file:/git:/another host carries only the tarball's
+# own version claim. It must fail closed even when that claim sits above the floor.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/minimatch": {"version": "11.999.999", "resolved": "file:vendor/minimatch.tgz", "integrity": "sha512-fixture"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a file: tarball watched package exited 0 — out-of-registry provenance is trusted"
+  elif ! grep -qF "registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the registry-provenance check"
+  else
+    pass "a file: tarball watched package fails closed"
+  fi
+else
+  fail "could not rebuild the fixture with a file: tarball entry"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Registry host text without integrity is not npm provenance: the content hash is the
+# binding between the lockfile and the tarball.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/minimatch": {"version": "11.999.999", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.999.999.tgz"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an integrity-less registry entry exited 0 — URL text alone is treated as provenance"
+  elif ! grep -qF "registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the registry-provenance check"
+  else
+    pass "an integrity-less registry entry fails closed"
+  fi
+else
+  fail "could not rebuild the fixture with an integrity-less entry"
+fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -641,7 +731,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=64
+MIN_ASSERTIONS=69
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1

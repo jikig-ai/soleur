@@ -514,9 +514,9 @@ assert_contains "$(cat "$home/npm.log" 2>/dev/null)" "UMASK=0022" "install: npm 
 assert_eq "no group/world write" "$([[ -z "$(find "$home/.local/share/pen-cli/node_modules" -perm /022 ! -type l 2>/dev/null | head -1)" ]] && echo "no group/world write" || echo "writable files left")" "install: nothing under the installed node_modules is group- or world-writable"
 if cmp -s "$lock_pair/package.json" "$home/.local/share/pen-cli/package.json" \
    && cmp -s "$lock_pair/package-lock.json" "$home/.local/share/pen-cli/package-lock.json"; then
-  assert_eq "ok" "ok" "install: the committed lockfile pair is copied byte-identical"
+  assert_eq "ok" "ok" "install: the committed install manifest set is copied byte-identical"
 else
-  assert_eq "identical" "different or missing" "install: the committed lockfile pair is copied byte-identical"
+  assert_eq "identical" "different or missing" "install: the committed install manifest set is copied byte-identical"
 fi
 assert_eq "legacy-marker" "$(cat "$home/.local/node_modules/.bin/pencil")" "install: the old ~/.local/node_modules/.bin/pencil is left alone"
 # a failing npm is reported, not swallowed

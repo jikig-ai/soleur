@@ -22,7 +22,7 @@ for arg in "$@"; do
   esac
 done
 
-# Headless engine: @pen.dev/cli at an EXACT pin, installed from the committed lockfile pair in
+# Headless engine: @pen.dev/cli at an EXACT pin, installed from the committed manifest set in
 # ./pen-cli/ into its own prefix. A separate prefix (not ~/.local) means the deprecated
 # engine's old `pencil` bin link can never be reached through the new engine's bin names, and an
 # old adapter copy can never find the new engine. The pin below, pen-cli/package.json,
