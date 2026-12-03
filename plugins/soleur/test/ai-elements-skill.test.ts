@@ -478,7 +478,12 @@ describe("review runs the AI chat progress check", () => {
     ],
     ["detector call dropped", () => [review.replace(REVIEW_CALL, "node detect-ai-chat.mjs"), reference]],
     ["detector run from the cwd instead of the repo root", () => [review.replace('--dir "$(git rev-parse --show-toplevel)"', "--dir ."), reference]],
-    ["change list read from a shell variable set in an earlier call", () => [review.replace('"$(git rev-parse --git-dir)/review-changed.txt"', '"$REVIEW_TMP/review-changed.txt"'), reference]],
+    // Mutated inside this section only: other review blocks read the same change list.
+    ["change list read from a shell variable set in an earlier call", () => {
+      const at = review.indexOf("### AI Chat Screen Progress Check");
+      const mutated = review.slice(0, at) + review.slice(at).replace('"$(git rev-parse --git-dir)/review-changed.txt"', '"$REVIEW_TMP/review-changed.txt"');
+      return [mutated, reference];
+    }],
     ["missing-token clause dropped", () => [review.replace("prints no token line", "prints nothing"), reference]],
     ["reference drops the mid-reply state", () => [review, reference!.replace("### Mid-reply (after the first token)\n", "")]],
     [
