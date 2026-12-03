@@ -158,7 +158,11 @@ esac
 GH
   # sleep: logs its argument, then really waits (the TERM row needs a real wait), so a loop whose sleep was
   # dropped (a spin through the settle window, the 607388 failure) is visible as a missing log line.
-  printf '#!/usr/bin/env bash\nprintf "sleep %%s\\n" "$*" >> "$STUB_D/sleep.log"\nexec %q "$@"\n' "$REAL_SLEEP" > "$1/sleep"
+  cat > "$1/sleep" <<SLP
+#!/usr/bin/env bash
+printf 'sleep %s\n' "\$*" >> "\$STUB_D/sleep.log"
+exec $(printf '%q' "$REAL_SLEEP") "\$@"
+SLP
   chmod +x "$1"/doppler "$1"/curl "$1"/gh "$1"/sleep
 }
 
