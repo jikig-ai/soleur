@@ -969,7 +969,7 @@ of the three auto-closes on merge. Two checks, evaluated in this order:
 spelling counts: `--body-file p`, `--body-file=p`, `-F p`, `-Fp`, `-F=p`, and a
 boolean bundle ending in `F` (`-sF p`, `-dsFp`). The path may be quoted or
 backslash-escaped (`--body-file "/p/sp ace/b.md"`, `-F '/p/b.md'`): the value is
-read from a placeholder copy of the merge segment in which each quoted span is
+read from the quote-token copy of the merge segment, in which each quoted span is
 one opaque token, so quoted text inside a commit message still cannot forge a
 merge or an override. A relative path is always scanned at the payload cwd (where
 gh runs unless the command moves it), not the hook's own cwd, when that file
@@ -997,19 +997,31 @@ the current branch's PR, announced. The command-position anchor
 header says which of the two misses which spelling. Added in #7516; widened to
 always scan both surfaces in #13373.
 
-**The shared anchor lib (#13387 R5-2, R5-3).** `lib/gh-merge-anchor.sh` carries
-the anchor fragments, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for
-these two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
+**The shared anchor lib (#13387 R5-2, R5-3, R6-3 to R6-8).** `lib/gh-merge-anchor.sh`
+carries the anchor fragments, the whole anchor `_MERGE_RE`, the counter
+`gh_merge_count`, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for these
+two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
 `guardrails.sh` keep their own anchor for now; #13456 moves them).
 `gh_merge_subst_copy` reads each unquoted `$(...)` or `$((...))` as one
 placeholder word, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
 `env GH_TOKEN=$(…) gh pr merge 5` and `timeout $((60)) gh pr merge 5` are seen.
-That copy only adds: either copy opens the gate, and neither hook lets it clear
-what the plain copy would block (the archive gate re-runs itself on the copy and
-keeps its deny). When the lib is missing or was sourced before
-`lib/incidents.sh`, each hook stands down with exit 0, an incident row and a
-`systemMessage`, not a stderr line nobody sees. Only the first merge of a
-command is scanned here; a command holding more says so in a `systemMessage`.
+It keeps a substitution as is only when its body holds a `gh … pr merge` in
+command position (`out=$(gh pr merge 5)`); a body that merely names `merge`
+(`$(git merge-base HEAD main)`) is collapsed like any other. That copy only adds
+a deny, never clears one: when the plain copy holds no merge, the copy is judged;
+when the copy holds more merges than a plain copy that holds one, a merge sits
+behind the substitution where neither hook can check it, so both deny (the scan
+hook with `reason=hidden_merge`, the archive gate through its multi-merge rule).
+The archive gate judges the copy in the same process (one census per call), and
+the scan hook builds the copies only for a command containing `$(`. When the lib
+is missing or was sourced before `lib/incidents.sh`, each hook stands down
+through `hook_stand_down` (in `lib/incidents.sh`, so it exists when the anchor
+lib does not), and only for a command that names `merge`: exit 0, a
+`[<hook>]`-prefixed `systemMessage` naming the remedy (restore the lib from main
+or fix the source order; do not merge until the hook runs) and a `degraded`
+incident row with no command text, not a stderr line nobody sees. Only the
+first merge of a command is scanned here; a command holding more says so in a
+`systemMessage`.
 
 **Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
 pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This

@@ -414,3 +414,23 @@ strip_heredocs() {
   if [[ $# -gt 0 ]]; then cmd="$1"; else cmd="$(cat)"; fi
   printf '%s' "$cmd" | perl -0777 -pe "${_incidents_heredoc_re}" 2>/dev/null || printf '%s' "$cmd"
 }
+
+# --- hook_stand_down <hook> <rule-id> <problem> <remedy> --------------------
+# The one way a hook stands down (exits 0 with its guards off) that someone sees (#13387 R6-7):
+#   - `[<hook>] <problem> — guards did NOT run for this call. <remedy>` on stderr AND as a
+#     `systemMessage` on stdout (Claude Code discards a PreToolUse hook's stderr on exit 0);
+#   - a `degraded` incident row under <rule-id> with an EMPTY command field: the raw command can
+#     carry tokens, and the row only has to say that the guard was dark.
+# When jq cannot build the message, a fixed printf JSON line stands in, so the stand-down is never
+# silent. It lives here, not in the lib whose absence it reports (lib/gh-merge-anchor.sh), because
+# hooks source this file first. Appended at the end of the file: the boundary-prefix census exempts
+# detect_bypass lines above by line number. The caller exits 0.
+hook_stand_down() {
+  local hook="${1:-hook}" rule_id="${2:-}" problem="${3:-}" remedy="${4:-}" msg
+  msg="[${hook}] ${problem} — guards did NOT run for this call.${remedy:+ ${remedy}}"
+  printf '%s\n' "$msg" >&2
+  if [[ -n "$rule_id" ]]; then emit_incident "$rule_id" degraded "$problem" "" 2>/dev/null || true; fi
+  jq -n --arg m "$msg" '{systemMessage:$m}' 2>/dev/null \
+    || printf '{"systemMessage":"[%s] guards did NOT run for this call"}\n' "${hook//[^A-Za-z0-9_-]/}"
+  return 0
+}

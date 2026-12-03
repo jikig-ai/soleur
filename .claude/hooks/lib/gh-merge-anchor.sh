@@ -21,6 +21,11 @@
 #                    substitution in command position (`$(x) gh pr merge`) may expand to nothing.
 #   _GH_GFLAGS       Cobra global flags between `gh` and `pr` (`gh -R o/r pr merge`,
 #                    `gh --repo=o/r pr merge`).
+#   _MERGE_RE        the whole anchor above, with no terminator: a consumer appends its own
+#                    (`([[:space:]]|$)`, or the archive gate's argument tail) (#13387 R6-7).
+#
+# gh_merge_count <text>: how many command-position merges <text> holds (`_MERGE_RE` then a
+# space or the line end, one per grep -o match). Both hooks count with it.
 #
 # gh_merge_subst_copy (stdin -> stdout, #13387 R5-2): the command with each `$(...)` and `$((...))`
 # whose body holds no parenthesis replaced by ONE placeholder word, $SOLEUR_SUBST, repeated until
@@ -28,18 +33,19 @@
 # to bash but several to the anchor, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
 # `env GH_TOKEN=$(...) gh pr merge 5` and `timeout $((60)) gh pr merge 5` matched no copy. The
 # placeholder starts with `$`, so a consumer that reads `$` as "unexpanded" reads it the same way.
-# A substitution whose body holds the word `merge` is LEFT AS IS: the copy then keeps every merge
-# the plain copy has (`out=$(gh pr merge 5)`), and only ever adds ones. The copy is ADDITIVE in both
-# consumers — either copy opens the gate, and neither hook lets the copy clear what the plain copy
-# would block (see each hook's call site).
+# A substitution whose body holds a `gh … pr merge` in command position (_MERGE_RE, read inside the
+# body) is LEFT AS IS: the copy then keeps every merge the plain copy has (`out=$(gh pr merge 5)`),
+# and only ever adds ones. A body that merely names `merge` (`$(git merge-base HEAD main)`,
+# `$(<~/.merge_token)`) hides no merge and is collapsed like any other (#13387 R6-3). The copy is
+# ADDITIVE in both consumers: it can add a deny, never clear one (see each hook's call site).
 #
-# gh_merge_anchor_ready <rtk-atom>: exit 0 when the fragments and gh_merge_subst_copy are defined
-# and _MERGE_PREFIX carries <rtk-atom>, the SOLEUR_RTK_RE the CALLER's lib/incidents.sh provisioned
-# (the caller passes it, so a lib sourced before incidents.sh, whose prefix baked in the default,
-# fails the check). A hook calls it right after
-# sourcing this lib (a missing lib leaves it undefined, so the call site tests that first) and, on
-# failure, reports through emit_incident and a `systemMessage` before it exits 0 — stderr alone
-# is discarded on exit 0.
+# gh_merge_anchor_ready <rtk-atom>: exit 0 when the fragments, _MERGE_RE, gh_merge_count and
+# gh_merge_subst_copy are defined and _MERGE_PREFIX carries <rtk-atom>, the SOLEUR_RTK_RE the
+# CALLER's lib/incidents.sh provisioned (the caller passes it, so a lib sourced before incidents.sh,
+# whose prefix baked in the default, fails the check). A hook calls it after sourcing this lib (a
+# missing lib leaves it undefined, so the call site tests that first) and, on failure and only for
+# a command that names `merge`, stands down through lib/incidents.sh's hook_stand_down (an incident
+# row and a `systemMessage` naming the remedy; stderr alone is discarded on exit 0).
 #
 # Source AFTER lib/incidents.sh: _MERGE_PREFIX reads SOLEUR_RTK_RE, which incidents.sh loads
 # (#10248). Its `:-RTK_UNPROVISIONED_10248` default never matches, because the atom position
@@ -48,32 +54,44 @@
 # Not seen by either hook (bash runs each as a merge): a command word that is quoted, escaped
 # or path-qualified (`"gh"`, `\gh`, `/usr/bin/gh`), `command -p` / `time -p`, a launcher not in
 # the list, a merge inside a quoted `bash -c` or quoted payload of the eval prefix word, and a
-# substitution whose body holds a parenthesis or a backtick (it stays several words).
+# substitution whose body holds a parenthesis or a backtick (it stays several words), and a
+# parameter expansion whose pattern holds a space (`GH_TOKEN=${X// /} gh pr merge 5`: one word to
+# bash, several to the anchor, and no substitution for the copy to collapse).
 _MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
 # shellcheck disable=SC2016  # \$SOLEUR_SUBST is the literal placeholder word, not an expansion
 _MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]*|if|while|until|then|do|elif|else|!|time|command|builtin|eval|exec|nohup|\$SOLEUR_SUBST|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 _GH_GFLAGS='([[:space:]]+--?[A-Za-z0-9-]+(=[^[:space:]]+)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
+_MERGE_AT="${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}"
+_MERGE_RE="${_MERGE_AT}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge"
 
-# The body may hold quoted spans (a raw command) or hex tokens (the scan hook's encoded copy), but
-# no parenthesis or backtick. Bounded at 16 passes; on perl failure the input is printed unchanged.
+gh_merge_count() { { grep -oE "${_MERGE_RE}([[:space:]]|\$)" <<<"$1" || true; } | wc -l | tr -d '[:space:]'; }
+
+# The body may hold quoted spans (a raw command) or hex tokens (the scan hook's quote-token copy),
+# but no parenthesis or backtick. A `$(...)` body is kept when _MERGE_RE (passed in the
+# environment, `^` per line as grep reads it) matches inside it, followed by a space or its end.
+# Bounded at 16 passes; on perl failure the input is printed unchanged.
 # shellcheck disable=SC2016  # perl code, not shell expansion
 _GH_SUBST_PL='
   my $q = qr{"(?:[^"\\]|\\.)*"|\x27[^\x27]*\x27};
+  my $m = qr{(?m:$ENV{_GH_SUBST_MERGE_RE})(?:[[:space:]]|\z)};
   for my $pass (1 .. 16) {
     my $prev = $_;
-    s{\$\(\((?:[^()"\x27`]|$q)*\)\)|\$\((?:[^()"\x27`]|$q)*\)}{ index($&, "merge") >= 0 ? $& : "\$SOLEUR_SUBST" }ge;
+    s{\$\(\((?:[^()"\x27`]|$q)*\)\)|\$\(((?:[^()"\x27`]|$q)*)\)}{
+      my ($all, $body) = ($&, $1);
+      (defined($body) && $body =~ $m) ? $all : "\$SOLEUR_SUBST" }ge;
     last if $_ eq $prev;
   }'
 gh_merge_subst_copy() {
   local _in
   _in=$(cat; printf x) || return 0
   _in="${_in%x}"
-  printf '%s' "$_in" | perl -0777 -pe "$_GH_SUBST_PL" 2>/dev/null || printf '%s' "$_in"
+  printf '%s' "$_in" | _GH_SUBST_MERGE_RE="$_MERGE_RE" perl -0777 -pe "$_GH_SUBST_PL" 2>/dev/null \
+    || printf '%s' "$_in"
 }
 
 gh_merge_anchor_ready() {
   local atom="${1:-${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}}"
-  [[ -n "${_MERGE_BOUNDARY:-}" && -n "${_MERGE_PREFIX:-}" && -n "${_GH_GFLAGS:-}" ]] || return 1
+  [[ -n "${_MERGE_BOUNDARY:-}" && -n "${_MERGE_PREFIX:-}" && -n "${_GH_GFLAGS:-}" && -n "${_MERGE_RE:-}" ]] || return 1
   [[ "$_MERGE_PREFIX" == *"$atom"* ]] || return 1
-  declare -F gh_merge_subst_copy >/dev/null 2>&1
+  declare -F gh_merge_subst_copy >/dev/null 2>&1 && declare -F gh_merge_count >/dev/null 2>&1
 }

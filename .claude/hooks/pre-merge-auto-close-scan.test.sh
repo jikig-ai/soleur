@@ -650,7 +650,7 @@ run_case "T38 deny names both scanned surfaces" deny \
 # T39-T46 — override values the blanked $SCAN cannot carry (#13387 review, H1).
 # $SCAN blanks every quoted span, so a quoted --body-file path read from it is
 # empty (or the NEXT token), and the override went unscanned. The value is now
-# read from a placeholder copy of the merge segment in which each quoted span
+# read from the quote-token copy of the merge segment in which each quoted span
 # is one token that decodes back to its text.
 # ---------------------------------------------------------------------------
 mkdir -p "$OVR_DIR/sp ace"
@@ -782,7 +782,7 @@ run_case "T49c echo gh pr merge 99; gh pr merge 4321 → the ref is 4321" allow 
 
 # The entry gate is the shared anchor (lib/gh-merge-anchor.sh, #13387 R4-8). An assignment
 # prefix may have an EMPTY value: strip_command_bodies blanks a quoted value, and `FOO=` is valid
-# shell. The gate also opens on the quote-encoded copy. Each row's commit carries a prose close,
+# shell. The gate also opens on the quote-token copy. Each row's commit carries a prose close,
 # so a hook that never opened would allow.
 _PROSE_COMMIT=$'fix: thing\n\nthe sweeper closes #5887 later'
 OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
@@ -792,9 +792,9 @@ OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
 run_case "T50b FOO= gh pr merge 1 (empty assignment value) → the gate opens, deny" deny \
   "FOO= gh pr merge 1 --squash" "$_PROSE_COMMIT" ""
 # A partly quoted value blanks to `GH_REPO= /r` on $SCAN_J, which no anchor reads as one word; only
-# the quote-encoded copy keeps it one word, so this row pins the either-copy gate.
+# the quote-token copy keeps it one word, so this row pins the either-copy gate.
 OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
-run_case "T50m GH_REPO=\"o\"/r gh pr merge 1 (only the encoded copy matches) → the gate opens, deny" deny \
+run_case "T50m GH_REPO=\"o\"/r gh pr merge 1 (only the quote-token copy matches) → the gate opens, deny" deny \
   "GH_REPO=\"o\"/r gh pr merge 1 --squash" "$_PROSE_COMMIT" ""
 OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
 run_case "T50c gh -R o/r pr merge 5 (gh global flags) → the gate opens, ref 5, deny" deny \
@@ -820,8 +820,46 @@ OPT_EXPECT_REF="5" OPT_NOTICES=1 OPT_SYSMSG="holds 2 gh pr merge invocations" \
 run_case "T50r gh pr merge 5 && gh pr merge 6 → PR 5 scanned, multi-merge notice" allow \
   "gh pr merge 5 --squash && gh pr merge 6 --squash" "fix: thing" "clean body"
 OPT_EXPECT_REF="5" OPT_NOTICES=1 OPT_SYSMSG="holds 2 gh pr merge invocations" \
-run_case "T50s gh pr merge 5 && GH_TOKEN=\$(…) gh pr merge 6 → the copy counts the second, notice" allow \
-  "gh pr merge 5 --squash && GH_TOKEN=\$(gh auth token) gh pr merge 6" "fix: thing" "clean body"
+run_case "T50s GH_TOKEN=\$(…) gh pr merge 5 && GH_TOKEN=\$(…) gh pr merge 6 → only the copies see either, notice" allow \
+  "GH_TOKEN=\$(gh auth token) gh pr merge 5 --squash && GH_TOKEN=\$(gh auth token) gh pr merge 6" "fix: thing" "clean body"
+# The substitution copy keeps a `$(...)` body only when it holds a `gh … pr merge` in command
+# position (#13387 R6-3), not when it holds the substring `merge`: these bodies name `merge` and
+# hide nothing, so the copy collapses them and the merge after them is seen.
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T52a BASE=\$(git merge-base HEAD origin/main) gh pr merge 5 → the gate opens, ref 5, deny" deny \
+  "BASE=\$(git merge-base HEAD origin/main) gh pr merge 5 --squash" "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T52b GH_TOKEN=\$(<~/.merge_token) gh pr merge 5 → the gate opens, ref 5, deny" deny \
+  "GH_TOKEN=\$(<~/.merge_token) gh pr merge 5" "$_PROSE_COMMIT" ""
+# A merge the plain copies see is never replaced by one only the substitution copies see
+# (#13387 R6-4): when the copies hold MORE merges than the plain copies and the plain copies hold
+# one, the hidden merge cannot be scanned, so the command is denied. The body holding the merge
+# is kept (R6-3), so `x=$(gh pr merge 5)` still counts. Both orders; the dirty -F is on PR 1.
+_HIDDEN_WHY="merge one PR per command"
+OPT_REASON="$_HIDDEN_WHY" \
+run_case "T52c x=\$(gh pr merge 5) && GH_TOKEN=\$(gh auth token) gh pr merge 6 → hidden merge, deny" deny \
+  "x=\$(gh pr merge 5 --squash) && GH_TOKEN=\$(gh auth token) gh pr merge 6" "fix: thing" "clean body"
+OPT_FT="6617" OPT_REASON="$_HIDDEN_WHY" \
+run_case "T53a gh pr merge 1 -F <dirty> && GH_TOKEN=\$(t) gh pr merge 2 → hidden second merge, deny" deny \
+  "gh pr merge 1 --squash -F $OVR_DIR/dirty.txt && GH_TOKEN=\$(gh auth token) gh pr merge 2" "fix: thing" "clean body"
+OPT_FT="6617" OPT_REASON="$_HIDDEN_WHY" \
+run_case "T53b GH_TOKEN=\$(t) gh pr merge 1 -F <dirty> && gh pr merge 2 → hidden first merge, deny" deny \
+  "GH_TOKEN=\$(gh auth token) gh pr merge 1 --squash -F $OVR_DIR/dirty.txt && gh pr merge 2" "fix: thing" "clean body"
+OPT_FT="6617" OPT_REASON="$_HIDDEN_WHY" \
+run_case "T53c \"\$W\" gh pr merge 1 -F <dirty> && GH_TOKEN=\$(t) gh pr merge 2 → hidden second merge, deny" deny \
+  "\"\$W\" gh pr merge 1 --squash -F $OVR_DIR/dirty.txt && GH_TOKEN=\$(gh auth token) gh pr merge 2" "fix: thing" "clean body"
+# Each substitution copy is compared with its own plain copy: here $SCAN_J sees PRs 1 and 3 (its
+# copy adds nothing: `GH_REPO="o"/r` blanks to two words), and only the quote-token copy's
+# substitution copy sees PR 2, so a max-against-max comparison (2 vs 2) would miss it.
+OPT_REASON="$_HIDDEN_WHY" \
+run_case "T53e \"\$W\" merge 1 && \"\$W\" merge 3 && GH_REPO=\"o\"/r GH_TOKEN=\$(t) merge 2 → hidden merge, deny" deny \
+  "\"\$W\" gh pr merge 1 && \"\$W\" gh pr merge 3 && GH_REPO=\"o\"/r GH_TOKEN=\$(gh auth token) gh pr merge 2" "fix: thing" "clean body"
+# The plain segment stands when the plain copies hold the only merge: the quote-token copy has no
+# merge here (`"$W"` is one token), and its substitution copy has none either, so the -F is read
+# from $SCAN_J's segment — never from a substitution copy.
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T53d \"\$W\" gh pr merge 1 -F <dirty> && x=\$(date) → plain segment read, deny" deny \
+  "\"\$W\" gh pr merge 1 --squash -F $OVR_DIR/dirty.txt && x=\$(date)" $'fix: thing\n\nRef #6617' ""
 
 # PR_REF is the first positional argument of the flag walk, wherever it sits: a number after
 # flags, after a value-taking flag's value, or quoted. From another branch (feat-x) the old
@@ -990,40 +1028,79 @@ OPT_MODE="nopr" OPT_REASON="reason=commit_bodies_unreadable" \
 run_case "T16 no PR for the ref → deny (commit bodies unreadable)" deny \
   "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
 
-# T51 (#13387 R5-3): the anchor lib missing. A copy of the hook runs from a tmp tree whose lib/
-# lacks gh-merge-anchor.sh: it must exit 0 without a verdict, AND say so where someone looks — a
-# `systemMessage` on stdout (stderr is discarded on exit 0) and a `degraded` incident row. The
-# control is the same tree WITH the lib, which must not print that message.
-_lh_run() { # <tree> -> rc, systemMessage, decision, degraded rule_ids (\037-separated: IFS whitespace would merge empty fields)
+# T51 (#13387 R5-3, R6-7): the anchor lib missing. A copy of the hook runs from a work tree (git repo
+# on a feature branch, argv-dispatching gh stub on PATH) whose lib/ lacks gh-merge-anchor.sh: it
+# must exit 0 without a verdict, AND say so where someone looks — a `systemMessage` on stdout
+# (stderr is discarded on exit 0) naming the remedy, and a `degraded` incident row that carries no
+# command text. The control is the same tree WITH the lib: the commit carries a prose close, so a
+# working hook DENIES there (a control that only checks for "no notice" passes on a dead hook).
+_lh_run() { # <tree> <command> -> rc, systemMessage, decision, degraded rule_ids, degraded command_snippets (\037-separated)
   local t="$1" rc=0 out
   rm -rf "$t/inc"; mkdir -p "$t/inc"
-  out=$(make_input "gh pr merge 5 --squash" "$t" \
-    | INCIDENTS_REPO_ROOT="$t/inc" bash "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?
-  printf '%s\037%s\037%s\037%s\n' "$rc" \
+  out=$(make_input "$2" "$t" \
+    | PATH="$t/.binstub:$PATH" INCIDENTS_REPO_ROOT="$t/inc" bash "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?
+  printf '%s\037%s\037%s\037%s\037%s\n' "$rc" \
     "$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)" \
     "$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)" \
-    "$(jq -r 'select(.event_type == "degraded") | .rule_id' "$t/inc/.claude/.rule-incidents.jsonl" 2>/dev/null | paste -sd, - || true)"
+    "$(jq -r 'select(.event_type == "degraded") | .rule_id' "$t/inc/.claude/.rule-incidents.jsonl" 2>/dev/null | paste -sd, - || true)" \
+    "$(jq -r 'select(.event_type == "degraded") | .command_snippet' "$t/inc/.claude/.rule-incidents.jsonl" 2>/dev/null | paste -sd, - || true)"
 }
-_lh=$(mktemp -d); _TMP_ARTIFACTS+=("$_lh")
+_lh=$(make_work_dir $'fix: thing\n\nthe sweeper closes #5887 later' ""); _TMP_ARTIFACTS+=("$_lh")
 mkdir -p "$_lh/.claude/hooks/lib"
 cp "$HOOK" "$_lh/.claude/hooks/"
 cp "$SCRIPT_DIR"/lib/*.sh "$_lh/.claude/hooks/lib/"
 _LH_MSG="gh-merge-anchor lib missing or sourced before lib/incidents.sh"
 TOTAL=$((TOTAL+1))
-IFS=$'\037' read -r _rc _msg _dec _inc < <(_lh_run "$_lh")
-if [[ "$_rc" == 0 && "$_msg" != *"$_LH_MSG"* ]]; then
-  PASS=$((PASS+1)); echo "PASS: T51a control — the copied tree WITH the lib prints no anchor notice"
+IFS=$'\037' read -r _rc _msg _dec _inc _snip < <(_lh_run "$_lh" "gh pr merge 5 --squash")
+if [[ "$_rc" == 0 && "$_dec" == deny && "$_msg" != *"$_LH_MSG"* ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51a control — the copied tree WITH the lib scans (deny), no anchor notice"
 else
-  FAIL=$((FAIL+1)); echo "FAIL: T51a control — rc=$_rc msg='$_msg'"
+  FAIL=$((FAIL+1)); echo "FAIL: T51a control — rc=$_rc decision='$_dec' msg='$_msg'"
 fi
 rm -f "$_lh/.claude/hooks/lib/gh-merge-anchor.sh"
 TOTAL=$((TOTAL+1))
-IFS=$'\037' read -r _rc _msg _dec _inc < <(_lh_run "$_lh")
-if [[ "$_rc" == 0 && "$_msg" == *"$_LH_MSG"* && "$_msg" == *"guards did NOT run"* && -z "$_dec" \
-      && "$_inc" == "pre-merge-auto-close-scan" ]]; then
-  PASS=$((PASS+1)); echo "PASS: T51b lib hidden → exit 0, systemMessage + degraded incident row, no verdict"
+IFS=$'\037' read -r _rc _msg _dec _inc _snip < <(_lh_run "$_lh" "gh pr merge 5 --squash")
+if [[ "$_rc" == 0 && "$_msg" == "[pre-merge-auto-close-scan] $_LH_MSG"* && "$_msg" == *"guards did NOT run"* \
+      && "$_msg" == *"restore"*"from main"* && "$_msg" == *"do not merge until the hook runs"* && -z "$_dec" \
+      && "$_inc" == "pre-merge-auto-close-scan" && -z "$_snip" ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51b lib hidden → exit 0, bracketed systemMessage with the remedy + degraded row (no command), no verdict"
 else
-  FAIL=$((FAIL+1)); echo "FAIL: T51b lib hidden — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc'"
+  FAIL=$((FAIL+1)); echo "FAIL: T51b lib hidden — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc' snippet='$_snip'"
+fi
+# A command that names no merge is not this hook's business: no stand-down notice, no row.
+TOTAL=$((TOTAL+1))
+IFS=$'\037' read -r _rc _msg _dec _inc _snip < <(_lh_run "$_lh" "git status --short")
+if [[ "$_rc" == 0 && -z "$_msg" && -z "$_dec" && -z "$_inc" ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51c lib hidden, non-merge command → silent exit 0"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51c lib hidden, non-merge command — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc'"
+fi
+# Source order wrong: the anchor lib sourced BEFORE lib/incidents.sh bakes the unprovisioned rtk
+# default into _MERGE_PREFIX, so gh_merge_anchor_ready <the provisioned atom> exits 1. The right
+# order is the control (exit 0).
+TOTAL=$((TOTAL+1))
+_so_bad=0; _so_good=0
+( unset SOLEUR_RTK_RE; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"; source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null
+  gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _so_bad=$?
+( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
+  gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _so_good=$?
+if [[ "$_so_bad" == 1 && "$_so_good" == 0 ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51d anchor lib sourced before incidents.sh → gh_merge_anchor_ready exits 1 (right order: 0)"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51d source order — wrong order rc=$_so_bad (want 1), right order rc=$_so_good (want 0)"
+fi
+# hook_stand_down (lib/incidents.sh) when jq cannot run (no PATH at all once the lib is loaded):
+# the printf fallback still prints a parseable systemMessage with the bracketed prefix, so the
+# stand-down is never silent.
+TOTAL=$((TOTAL+1))
+_sd_out=$( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null
+  PATH="/nonexistent-c6"
+  INCIDENTS_REPO_ROOT="$_lh/inc" hook_stand_down pre-merge-auto-close-scan pre-merge-auto-close-scan "x lib missing" "restore it from main" 2>/dev/null ) || true
+_sd_msg=$(jq -r '.systemMessage // ""' <<<"$_sd_out" 2>/dev/null || true)
+if [[ "$_sd_msg" == "[pre-merge-auto-close-scan] "*"guards did NOT run"* ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51e hook_stand_down with no jq → printf fallback systemMessage"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51e hook_stand_down jq fallback — out='$_sd_out'"
 fi
 
 # ---------------------------------------------------------------------------

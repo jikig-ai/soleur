@@ -27,7 +27,8 @@
 # it does not model the shell. Residuals of the text read: a merge spelled so the
 # shared anchor (lib/gh-merge-anchor.sh) cannot see it — its header lists them,
 # and ship-kb-archive-gate.sh's header says which of the two hooks misses what;
-# every merge after the first in one command (only the first is scanned, announced);
+# every merge after the first in one command (only the first is scanned, announced; one hidden
+# behind an unquoted `$(...)` prefix beside a plain one denies, reason=hidden_merge);
 # a relative body file sent from a directory the command moves to (the payload
 # cwd's same-named file is scanned instead, announced; see SCAN SURFACES); a PR
 # argument carrying an unexpanded `$VAR` (the current branch's PR is scanned,
@@ -87,22 +88,11 @@ if ! declare -f hook_parse_input >/dev/null 2>&1; then
   exit 0
 fi
 
-# _MERGE_BOUNDARY, _MERGE_PREFIX, _GH_GFLAGS and gh_merge_subst_copy: the command-position anchor
-# shared with ship-kb-archive-gate.sh (#13387 R4-8, R5-2). Sourced after lib/incidents.sh, whose
-# SOLEUR_RTK_RE the prefix reads. gh_merge_anchor_ready (the lib's own check; undefined when the lib
-# is missing) fails on a missing lib or a wrong source order. Then the hook stands down, and says so
-# on the channels someone reads: an incident row and a `systemMessage` (stderr is discarded on
-# exit 0, see NOTICES below).
+# _MERGE_RE, gh_merge_count and gh_merge_subst_copy: the command-position anchor shared with
+# ship-kb-archive-gate.sh (#13387 R4-8, R5-2, R6-7). Sourced after lib/incidents.sh, whose
+# SOLEUR_RTK_RE the prefix reads; its readiness is checked below, once the command names `merge`.
 # shellcheck source=lib/gh-merge-anchor.sh
 source "$_LIB_DIR/gh-merge-anchor.sh" 2>/dev/null || true
-if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
-  _anchor_msg="pre-merge-auto-close-scan: gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call"
-  printf '%s\n' "$_anchor_msg" >&2
-  declare -F emit_incident >/dev/null 2>&1 && \
-    { emit_incident pre-merge-auto-close-scan degraded "gh-merge-anchor lib missing" "" 2>/dev/null || true; }
-  jq -n --arg m "$_anchor_msg" '{systemMessage:$m}' 2>/dev/null
-  exit 0
-fi
 
 INPUT=$(cat)
 __HI_RAW="$INPUT"
@@ -132,7 +122,23 @@ SCAN_J=$(printf '%s' "$SCAN" | perl -0777 -pe 's/(\\\n)|(\\.)/defined($1) ? "" :
 # exit for the common non-merge command, before a second perl pass.
 [[ "$SCAN_J" == *merge* ]] || exit 0
 
-# $_SCAN_Q is the command with heredoc bodies blanked (as in $SCAN) and each quoted span or
+# gh_merge_anchor_ready (the lib's own check; undefined when the lib is missing) fails on a missing
+# lib or a wrong source order. Then the hook stands down through lib/incidents.sh's hook_stand_down:
+# a `systemMessage` naming the remedy and a `degraded` incident row with no command text (stderr is
+# discarded on exit 0, see NOTICES below). Only a command naming `merge` gets here, so an ordinary
+# Bash call never reports a dark merge guard.
+if ! declare -F gh_merge_anchor_ready >/dev/null 2>&1 || ! gh_merge_anchor_ready "${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"; then
+  if declare -F hook_stand_down >/dev/null 2>&1; then
+    hook_stand_down pre-merge-auto-close-scan pre-merge-auto-close-scan \
+      "gh-merge-anchor lib missing or sourced before lib/incidents.sh" \
+      "Remedy: restore .claude/hooks/lib/gh-merge-anchor.sh from main, or source it after lib/incidents.sh; do not merge until the hook runs."
+  else
+    printf '{"systemMessage":"[pre-merge-auto-close-scan] lib/incidents.sh missing — guards did NOT run for this call"}\n'
+  fi
+  exit 0
+fi
+
+# $_SCAN_Q, the quote-token copy, is the command with heredoc bodies blanked (as in $SCAN) and each quoted span or
 # backslash escape replaced by ONE hex-encoded token (\001<hex>\002). An unquoted backslash-newline
 # is a line continuation and is deleted, as bash deletes it before word splitting
 # (`--body-file \<NL> b.md` reads b.md, and `-F\<NL>b.md` reads `-Fb.md`); inside double quotes _d
@@ -150,28 +156,30 @@ _Q_DEC='s/\x01([0-9a-f]*)\x02/_d(pack("H*",$1))/ge;
     return $s }'
 _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_ENC}" 2>/dev/null) || _SCAN_Q=""
 
-# A `gh pr merge` in COMMAND position (lib/gh-merge-anchor.sh): line start or a separator, then any
-# run of keyword, assignment and launcher prefix words (the launcher's own arguments included, so
-# `env -C sub gh pr merge` matches), then `gh`, its global flags (`gh -R o/r pr merge`), `pr merge`.
-# The gate opens when ANY copy matches: $SCAN_J blanks a quoted assignment value to spaces (the
-# anchor admits an empty value for it), and $_SCAN_Q keeps it as one token. $_SCAN_N and $_SCAN_QN
-# are those two with each unquoted `$(...)`/`$((...))` read as one placeholder word
-# (gh_merge_subst_copy, #13387 R5-2): `GH_TOKEN=$(gh auth token) gh pr merge 5` and
-# `timeout $((60)) gh pr merge 5` match only there. The substitution copies are ADDITIVE: they open
-# the gate and are read below only where the plain copies found no merge, so they cannot clear
-# anything the plain copies see (and the commit bodies are scanned on every path regardless).
-_MERGE_AT="${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}"
-_MERGE_RE="${_MERGE_AT}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge"
-_SCAN_N=$(printf '%s' "$SCAN_J" | gh_merge_subst_copy)
-_SCAN_QN=$(printf '%s' "$_SCAN_Q" | gh_merge_subst_copy)
-# _n_merges <text>: how many command-position merges the text holds.
-_n_merges() { { grep -oE "${_MERGE_RE}([[:space:]]|\$)" <<<"$1" || true; } | wc -l | tr -d '[:space:]'; }
-_N_MERGES=0
-for _copy in "$SCAN_J" "$_SCAN_Q" "$_SCAN_N" "$_SCAN_QN"; do
-  _n=$(_n_merges "$_copy")
-  [[ "$_n" =~ ^[0-9]+$ ]] && (( _n > _N_MERGES )) && _N_MERGES=$_n
-done
-(( _N_MERGES > 0 )) || exit 0
+# A `gh pr merge` in COMMAND position (lib/gh-merge-anchor.sh's _MERGE_RE): line start or a
+# separator, then any run of keyword, assignment and launcher prefix words (the launcher's own
+# arguments included, so `env -C sub gh pr merge` matches), then `gh`, its global flags
+# (`gh -R o/r pr merge`), `pr merge`. The gate opens when ANY copy matches: $SCAN_J blanks a quoted
+# assignment value to spaces (the anchor admits an empty value for it), and the quote-token copy
+# $_SCAN_Q keeps it as one token. $_SCAN_N and $_SCAN_QN, the substitution copies, are those two
+# with each unquoted `$(...)`/`$((...))` read as one placeholder word (gh_merge_subst_copy, #13387
+# R5-2): `GH_TOKEN=$(gh auth token) gh pr merge 5` and `timeout $((60)) gh pr merge 5` match only
+# there. With no `$(` in the command they ARE the plain copies, so no perl runs (R6-8). They only
+# ever add: they open the gate, a merge only they see beside a merge the plain copies see denies
+# (below), and their segment is read only when both plain segments are empty (R6-4).
+_SUBST=0
+# shellcheck disable=SC2016  # a literal `$(`, not an expansion
+if [[ "$CMD" == *'$('* ]]; then
+  _SUBST=1
+  _SCAN_N=$(printf '%s' "$SCAN_J" | gh_merge_subst_copy)
+  _SCAN_QN=$(printf '%s' "$_SCAN_Q" | gh_merge_subst_copy)
+else
+  _SCAN_N="$SCAN_J"; _SCAN_QN="$_SCAN_Q"
+fi
+_has_merge() { grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$1"; }
+_has_merge "$SCAN_J" || _has_merge "$_SCAN_Q" \
+  || { [[ "$_SUBST" == 1 ]] && { _has_merge "$_SCAN_N" || _has_merge "$_SCAN_QN"; }; } \
+  || exit 0
 
 # Notices accumulate and are reported on the allow path. stderr alone is NOT
 # sufficient: Claude Code discards a PreToolUse hook's stderr on exit 0 (the
@@ -265,7 +273,7 @@ emit_deny() {
 # empty is normal (messageHeadline is still scanned) and does not deny.
 #
 # The override values are read from the `gh pr merge` segment only (a chained `git commit -F msg`
-# is not an override), and from the placeholder copy $_SCAN_Q, never from raw $CMD. $SCAN cannot
+# is not an override), and from the quote-token copy $_SCAN_Q, never from raw $CMD. $SCAN cannot
 # carry them: it blanks every quoted span, so `--body-file "/p/sp ace/b.md"` or `-F '/p/b.md'` read
 # from it is empty — or worse, the NEXT token. The merge segment is the first command-position
 # `gh pr merge` on that copy, from its `gh` to the next separator, and _merge_seg rewrites its head
@@ -309,18 +317,38 @@ _merge_seg() {
     'if (/$ENV{RE}/) { print "gh pr merge$+{rest}\n"; $f = 1; last } END { exit($f ? 0 : 1) }' \
     <<<"$1" 2>/dev/null
 }
+# How many merges each copy holds, counted once the gate is open (R6-8). A substitution copy keeps
+# every merge its plain copy has (a body that merges is kept), so it never counts fewer.
+_count() { local n; n=$(gh_merge_count "$1"); [[ "$n" =~ ^[0-9]+$ ]] || n=0; printf '%s' "$n"; }
+_N_J=$(_count "$SCAN_J"); _N_Q=$(_count "$_SCAN_Q"); _N_N="$_N_J"; _N_QN="$_N_Q"
+[[ "$_SUBST" == 1 ]] && { _N_N=$(_count "$_SCAN_N"); _N_QN=$(_count "$_SCAN_QN"); }
+_N_PLAIN=$(( _N_J > _N_Q ? _N_J : _N_Q ))
+_N_MERGES=$(( _N_N > _N_QN ? _N_N : _N_QN ))
+# A merge only a substitution copy sees, beside one a plain copy sees (#13387 R6-4): the segment
+# below is the plain copies' merge, and the hidden one's PR is never scanned — nor is it certain
+# which of the two gh runs first. That is not a notice-and-allow case: deny. Each substitution copy
+# is compared with its own plain copy, so a merge hidden from either reading is caught.
+if (( _N_PLAIN >= 1 )) && (( _N_N > _N_J || _N_QN > _N_Q )); then
+  emit_deny "BLOCKED (reason=hidden_merge): this command holds ${_N_MERGES} gh pr merge invocations, and one sits behind an unquoted \$(...) or \$((...)) prefix, where this hook cannot scan its PR's commit bodies, title and body.
+Fix: merge one PR per command, and hoist the substitution into a variable on its own line first (TOKEN=\$(gh auth token), then GH_TOKEN=\"\$TOKEN\" gh pr merge <N>)."
+fi
 MERGE_SEG=$(_merge_seg "$SCAN_J")
 MERGE_SEG_Q=$(_merge_seg "$_SCAN_Q")
-# A merge only the substitution copies see (its prefix holds an unquoted `$(...)`): read it there.
-[[ -n "$MERGE_SEG" ]] || MERGE_SEG=$(_merge_seg "$_SCAN_N")
-[[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q=$(_merge_seg "$_SCAN_QN")
-# No merge on the placeholder copy (perl failed, or the two copies disagree): read $SCAN_J's segment.
-# Quoted values are then blanks — announced as unreadable, never cleared.
+# The substitution copies supply the segment only when BOTH plain segments are empty (a merge only
+# they see, its prefix holding an unquoted `$(...)`), so a plain merge's segment is never replaced
+# by another merge's (R6-4).
+if [[ -z "$MERGE_SEG" && -z "$MERGE_SEG_Q" && "$_SUBST" == 1 ]]; then
+  MERGE_SEG=$(_merge_seg "$_SCAN_N")
+  MERGE_SEG_Q=$(_merge_seg "$_SCAN_QN")
+fi
+# No merge on the quote-token copy (perl failed, or a quoted prefix word like `"$W"` is one token
+# there and no prefix word to the anchor): read $SCAN_J's segment. Quoted values are then blanks —
+# announced as unreadable, never cleared.
 [[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q="$MERGE_SEG"
 [[ -n "$MERGE_SEG_Q" ]] || notice "could not isolate the gh pr merge segment — its overrides and PR argument were not read; scanned the current branch's PR"
 # One merge per command is scanned: the first command-position one. A command holding more merges
 # the rest with no scan of their PRs, so say so (#13387 R5-3). The count is the largest any copy
-# sees (the substitution copies keep every merge the plain ones have).
+# sees.
 (( _N_MERGES > 1 )) && \
   notice "this command holds ${_N_MERGES} gh pr merge invocations — only the first was scanned; the other PRs' commit bodies, title and body were NOT. Merge one PR per command."
 # Command text before the merge's `gh` means gh may run in another directory (see SCAN SURFACES).
