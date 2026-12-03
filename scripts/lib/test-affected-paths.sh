@@ -548,6 +548,16 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "plugins/soleur/skills/community/test/community-argv.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# compound route step 3 budget-fit pins (#13353 retro): reads SKILL.md step 3 and the fit reference.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
+  "plugins/soleur/skills/compound/SKILL.md"
+  "plugins/soleur/skills/compound/references/route-budget-fit.md"
+  "plugins/soleur/skills/compound/test/route-budget-fit.test.sh"
+  "plugins/soleur/skills/compound-capture/SKILL.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
@@ -639,6 +649,35 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings). Same root list as the #11810
+  # block in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS; the th6
+  # census in scripts/test-all-affected.test.sh checks both against the live
+  # top-level roots, so a NEW top-level dir reds there until re-enumerated.
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -1508,6 +1547,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
   "apps/web-platform/infra/inngest-doublefire-probe.sh"
@@ -3373,7 +3413,9 @@ AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS=(
   # it mints a root-only edge matching dir-less lines, masquerading as coverage.
   # A `.gitignore` under a NEW
   # top-level dir stays uncovered until re-enumerated — same residual as the
-  # #11648 enumeration above; the th6 census bounds it.
+  # #11648 enumeration above; the th6 census (its `.gitignore` arm) bounds it.
+  # The gitleaks-rules T13 edges in
+  # AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS repeat this list.
   ".gitignore"
   "glob:.agents/**.gitignore"
   "glob:.claude/**.gitignore"
@@ -4587,6 +4629,7 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/affected-tests.sh"
   "plugins/soleur/scripts/affected-tests.test.sh"
   "plugins/soleur/scripts/lib/affected-tests/"
+  "plugins/soleur/skills/ship/references/affected-gate-contract.md"  # F4n/F4n2 pin its rc 1 contended runner-signal text
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
