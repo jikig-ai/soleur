@@ -1904,12 +1904,28 @@ t99_subst_prefix_rows() {
     $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash' "lands KB artifacts at live paths"
   g1_pass "T99 GH_TOKEN=\$\\<NL>(gh auth token) gh pr merge 5 on the archived head passes" "$G1_ARCH" \
     $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash'
-  # R7-8: one terminator (the lib's gh_merge_has): a separator straight after the PR number or
-  # after `merge` still reads as the merge it is.
+  # Argument parsing beside the one terminator (R7-8): a space follows `merge` in each, so these
+  # pin the PR read from the argument residue, not the terminator (T101 does that).
   local t8
   for t8 in 'gh pr merge 5; echo ok' 'gh pr merge 5&&git pull' '(gh pr merge 5)'; do
-    g1_deny "T99 '$t8' reaches the census" "$G1_LIVE" "$t8" "lands KB artifacts at live paths"
+    g1_deny "T99 '$t8' → argument parsing reads PR 5, the census runs" "$G1_LIVE" "$t8" "lands KB artifacts at live paths"
   done
+  # R8-2: the gate reads the continuation-joined command (the lib's gh_merge_join: a
+  # backslash-newline is a continuation only when the backslash is itself unescaped and outside a
+  # comment), so its plain flag and count come from the text the copy is built from.
+  # `echo \<NL>gh pr merge 1` is `echo gh pr merge 1`: PR 2 is the one merge, and it is censused
+  # (no PR 2 here, so the head read denies naming it), not PR 1.
+  g1_deny "T99 echo \\<NL>gh pr merge 1; GH_TOKEN=\$(t) gh pr merge 2 → the joined echo merges nothing, PR 2 censused" \
+    "$G1_ARCH" $'echo \\\ngh pr merge 1; GH_TOKEN=$(gh auth token) gh pr merge 2' "refs/pull/2/head"
+  # `a\\<NL>` is a literal backslash then a separator: PR 5 merges beside the hidden PR 6.
+  g1_deny "T99 echo a\\\\<NL>gh pr merge 5; GH_TOKEN=\$(t) gh pr merge 6 → an escaped backslash is no continuation, hidden merge" \
+    "$G1_ARCH" $'echo a\\\\\ngh pr merge 5; GH_TOKEN=$(gh auth token) gh pr merge 6' "reason=hidden_merge"
+  # A comment ending in a backslash ends at its newline: the merge on the next line is censused.
+  g1_deny "T99 echo x # c\\<NL>gh pr merge 6 → a comment's backslash is no continuation, PR 6 censused" \
+    "$G1_ARCH" $'echo x # c\\\ngh pr merge 6 --squash' "lands KB artifacts at live paths"
+  # A merge split by a continuation is the merge bash runs.
+  g1_deny "T99 gh pr \\<NL>merge 6 → the joined merge is censused" \
+    "$G1_ARCH" $'gh pr \\\nmerge 6 --squash' "lands KB artifacts at live paths"
   # One census per invocation: the hook never runs itself again (R6-5), and never runs the
   # command's own substitutions. Counted on PATH shims, not read from the source (R7-10): the
   # numbered census reads the PR head with exactly one `git ls-remote`, a re-run would read it
@@ -1933,11 +1949,24 @@ t99_subst_prefix_rows() {
              $'built|GH_TOKEN=$\\\n(gh auth token) gh pr merge 5'; do
     want=${row%%|*}
     t99_shim_run "$shim" "$G1_ARCH" "${row#*|}"
-    got=none; [[ -s "$shim/perl.log" ]] && got=built
+    got=none; grep -qx subst "$shim/perl.log" 2>/dev/null && got=built
     if [[ "$got" == "$want" ]]; then
       pass "T99 '${row#*|}' → substitution copy $got"
     else
       fail "T99 '${row#*|}' → substitution copy $got, want $want"
+    fi
+    TOTAL=$((TOTAL + 1))
+  done
+  # R8-2 speed guard: the join's perl runs only for a command holding a backslash-newline (the
+  # shim logs each run carrying _GH_JOIN_REPL, which only gh_merge_join sets).
+  for row in 'none|gh pr merge 5 --squash' $'built|gh pr merge 5 \\\n  --squash'; do
+    want=${row%%|*}
+    t99_shim_run "$shim" "$G1_ARCH" "${row#*|}"
+    got=none; grep -qx join "$shim/perl.log" 2>/dev/null && got=built
+    if [[ "$got" == "$want" ]]; then
+      pass "T99 '${row#*|}' → continuation join $got"
+    else
+      fail "T99 '${row#*|}' → continuation join $got, want $want"
     fi
     TOTAL=$((TOTAL + 1))
   done
@@ -1950,8 +1979,8 @@ t99_shims() {
   local d; d=$(mktemp -d -p "$SUITE_TMP")
   printf '#!/bin/sh\necho "$*" >> "%s/git.log"\nexec "%s" "$@"\n' "$d" "$(command -v git)" > "$d/git"
   printf '#!/bin/sh\necho "$*" >> "%s/gh.log"\nexit 0\n' "$d" > "$d/gh"
-  printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\nexec "%s" "$@"\n' \
-    "$d" "$(command -v perl)" > "$d/perl"
+  printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\n[ -n "${_GH_JOIN_REPL+x}" ] && echo join >> "%s/perl.log"\nexec "%s" "$@"\n' \
+    "$d" "$d" "$(command -v perl)" > "$d/perl"
   chmod +x "$d/git" "$d/gh" "$d/perl"
   echo "$d"
 }
@@ -1964,14 +1993,14 @@ t99_shim_run() {
 }
 
 t101_bare_merge_terminators() {
-  # #13387 R7-8: one terminator — `merge` then a space, `;`, `&`, `|`, `)` or the end. A BARE
-  # merge (the HEAD path) followed straight by a separator is a merge, so the live spec dir
-  # denies; `gh pr merge-x` and `gh pr merges` are not merges, so the gate stays closed.
+  # #13387 R7-8, R8-3: one terminator — `merge` then a space, `;`, `&`, `|`, `)`, a redirection
+  # (`<`, `>`) or the end. A BARE merge (the HEAD path) followed straight by one is a merge, so the
+  # live spec dir denies; `gh pr merge-x` and `gh pr merges` are not merges, so the gate stays closed.
   local tmp work origin incidents cmd inc out rc
   tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_kb_branch "$tmp" "feat-bare" specdir)
   assert_fixture_dir "$work"
-  for cmd in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)'; do
+  for cmd in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)' 'gh pr merge>log'; do
     inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
     out=$(run_hook "$inc" "$(make_payload "$work" "$cmd")") || rc=$?
     assert_deny_why "T101 '$cmd' (bare merge, separator next) reaches the census" "$inc" "$out" "$rc" \
@@ -2044,6 +2073,61 @@ t100_anchor_lib_missing() {
     else
       fail "T100b lib hidden — rc=$rc decision=$dec msg=$msg degraded=$deg snippet=$snip"
     fi
+    TOTAL=$((TOTAL + 1))
+  done
+  rm -rf "$tmp"
+}
+
+t102_hook_input_stand_down() {
+  # #13387 R8-4: lib/hook-input.sh present but out of date (no hook_parse_input). On a merge the
+  # gate stands down through hook_stand_down: exit 0, a bracketed systemMessage naming the helper
+  # and a `degraded` row with no command text. A command that names no merge stays silent, and so
+  # does a payload whose CWD names `merge` while its command does not: the `merge` test reads
+  # only the command. Control: the same tree with the helper censuses (deny).
+  local tmp tree inc out rc msg dec deg snip work origin incidents pass_n cmd cwd
+  local want="lib/hook-input.sh helper missing"
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-nohi" specdir)
+  assert_fixture_dir "$work"
+  tree="$tmp/tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  for pass_n in control merge nonmerge cwdmerge; do
+    [[ "$pass_n" == merge ]] && perl -0pi -e 's/^hook_parse_input\(\)/hook_parse_input_gone()/m' \
+      "$tree/.claude/hooks/lib/hook-input.sh"
+    cmd="gh pr merge --squash --auto"; cwd="$work"
+    [[ "$pass_n" == nonmerge || "$pass_n" == cwdmerge ]] && cmd="git status --short"
+    [[ "$pass_n" == cwdmerge ]] && cwd="$tmp/merge-wt"
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(printf '%s' "$(make_payload "$cwd" "$cmd")" \
+      | CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" INCIDENTS_REPO_ROOT="$inc" \
+        bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null) || rc=$?
+    msg=$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)
+    dec=$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)
+    deg=$(jq -r 'select(.event_type == "degraded") | .rule_id' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    snip=$(jq -r 'select(.event_type == "degraded") | .command_snippet' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    case "$pass_n" in
+      control)
+        if [[ "$rc" == 0 && "$dec" == deny && "$msg" != *"$want"* ]]; then
+          pass "T102a control — the copied tree WITH hook_parse_input censuses (deny)"
+        else
+          fail "T102a control — rc=$rc decision=$dec msg=$msg"
+        fi ;;
+      merge)
+        if [[ "$rc" == 0 && -z "$dec" && "$msg" == "[ship-kb-archive-gate] $want"* && "$msg" == *"guards did NOT run"* \
+              && "$deg" == "wg-kb-artifacts-archived-in-pr" && -z "$snip" ]]; then
+          pass "T102b hook_parse_input missing, a merge → systemMessage + degraded row (no command), no verdict"
+        else
+          fail "T102b hook_parse_input missing, a merge — rc=$rc decision=$dec msg=$msg degraded=$deg snippet=$snip"
+        fi ;;
+      *)
+        if [[ "$rc" == 0 && -z "$dec" && -z "$msg" && ! -s "$inc/.claude/.rule-incidents.jsonl" ]]; then
+          pass "T102 hook_parse_input missing, $pass_n (no merge in the command) → silent exit 0"
+        else
+          fail "T102 hook_parse_input missing, $pass_n — rc=$rc decision=$dec msg=$msg degraded=$deg"
+        fi ;;
+    esac
     TOTAL=$((TOTAL + 1))
   done
   rm -rf "$tmp"
@@ -2353,6 +2437,7 @@ t98_help_flag_value
 t99_subst_prefix_rows
 t100_anchor_lib_missing
 t101_bare_merge_terminators
+t102_hook_input_stand_down
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -2385,9 +2470,12 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # deny and archived twin, 3 terminator rows, 3 perl-shim copy rows; the
 # no-self-re-run pin is now a shim count, same row), T100 1 (out-of-date
 # incidents.sh) and T101 6 (4 bare-merge terminator denies, 2 non-merge
-# passes). The floor is the exact measured total (295) — a dropped row is a
-# FATAL, not a quiet shrink.
-MIN_ASSERTIONS=295
+# passes). #13387 R8-2 to R8-4 add T99 6 (the joined-echo and escaped-
+# backslash rows, the comment-backslash and split-merge rows, 2 join speed
+# rows), T101 1 (`gh pr merge>log`) and T102 4 (hook_parse_input missing:
+# control, merge, non-merge, cwd-names-merge). The floor is the exact
+# measured total (306) — a dropped row is a FATAL, not a quiet shrink.
+MIN_ASSERTIONS=306
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

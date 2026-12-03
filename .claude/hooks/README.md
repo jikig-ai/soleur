@@ -997,16 +997,28 @@ the current branch's PR, announced. The command-position anchor
 header says which of the two misses which spelling. Added in #7516; widened to
 always scan both surfaces in #13373.
 
-**The shared anchor lib (#13387 R5-2, R5-3, R6-3 to R6-8, R7-6 to R7-9).**
+**The shared anchor lib (#13387 R5-2, R5-3, R6-3 to R6-8, R7-6 to R7-9, R8-2 to R8-4).**
 `lib/gh-merge-anchor.sh` carries the anchor fragments, the whole anchor
 `_MERGE_RE`, its one terminator `_MERGE_END` (`merge` then a space, `;`, `&`,
-`|`, `)` or the line end, so `gh pr merge; echo ok` and `(gh pr merge)` are
-merges and `gh pr merge-x` is not), the test `gh_merge_has`, the counter
-`gh_merge_count`, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for these
+`|`, `)`, a redirection `<` or `>`, or the line end, so `gh pr merge; echo ok`,
+`(gh pr merge)` and `gh pr merge>log` are merges and `gh pr merge-x` is not),
+the test `gh_merge_has`, the counter `gh_merge_count`, the continuation join
+`gh_merge_join`, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for these
 two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
 `guardrails.sh` keep their own anchor for now; #13456 moves them). Both hooks'
 gates and counts go through `gh_merge_has` and `gh_merge_count`; the archive
-gate's census readers append a named argument tail to `_MERGE_RE`.
+gate's census readers append a named argument tail to `_MERGE_RE`; the tails
+are not terminators, so those readers rely on `gh_merge_has` having matched
+first. `gh_merge_join` deletes each line continuation as bash does: a
+backslash-newline counts only when that backslash is not itself escaped
+(`a\\` then a newline is a literal backslash and a separator) and not in a `#`
+comment (a comment ends at its newline). It runs perl only for text holding a
+backslash-newline. The scan hook joins its quote-blanked text with it; the
+archive gate joins its raw command once, and its plain copy's merge flag and
+count, its substitution copy and its census all read that joined text, so a
+merge a continuation hides from one reading cannot cancel a hidden one in
+another (`echo \` then a newline then `gh pr merge 1` is an echo argument in
+both hooks).
 `gh_merge_subst_copy` reads each unquoted `$(...)` or `$((...))` as one
 placeholder word, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
 `env GH_TOKEN=$(…) gh pr merge 5` and `timeout $((60)) gh pr merge 5` are seen.
@@ -1020,22 +1032,29 @@ check it, so both deny with `reason=hidden_merge`. The archive gate judges the
 copy in the same process (one census per call). Each hook builds a copy only
 when its continuation-joined text holds `$(` (bash deletes a backslash-newline
 before it reads `$(`, so `GH_TOKEN=$\<newline>(gh auth token)` counts): the scan
-hook tests its two plain copies, the archive gate its raw command with each
-backslash-newline deleted. When the lib is missing or was sourced before
+hook tests its two plain copies, the archive gate its joined command. When the
+lib is missing or was sourced before
 `lib/incidents.sh`, each hook stands down through `hook_stand_down` (in
 `lib/incidents.sh`, so it exists when the anchor lib does not), and only for a
 command that names `merge`: exit 0, a `[<hook>]`-prefixed `systemMessage`
 naming the remedy (restore the lib from main or fix the source order; do not
 merge until the hook runs) and a `degraded` incident row with no command text,
-not a stderr line nobody sees. When `lib/incidents.sh` is out of date and lacks
-`hook_stand_down`, both hooks print a fixed `systemMessage` saying
+not a stderr line nobody sees. When `hook_stand_down` is unavailable, each hook
+prints a fixed `systemMessage` saying so: the scan hook, which sources
+`lib/incidents.sh` optionally, says `lib/incidents.sh missing or lacks
+hook_stand_down`; the archive gate, which sources it fail-hard, says
 `lib/incidents.sh lacks hook_stand_down (out of date)`. The `merge` check for
 that stand-down reads different text in each hook: the scan hook tests its
 quote-blanked command (`$SCAN_J`, so a quoted commit message that names merge
-does not count), the archive gate its raw command. The scan hook stands down
-the same way when jq or `lib/hook-input.sh` is missing, testing the raw
-payload for `merge`. Only the first merge of a command is scanned here; a
-command holding more says so in a `systemMessage`.
+does not count), the archive gate its raw command. Both hooks also stand down
+this way before the payload is parsed: the scan hook when jq or
+`lib/hook-input.sh` is missing, the archive gate when `lib/hook-input.sh` lacks
+`hook_parse_input`. There the `merge` check reads only the payload's command
+(`hook_payload_command` in `lib/incidents.sh`: jq where it runs, the
+`"command":"…"` field's text otherwise), never `cwd`, the transcript path or
+the description, so a worktree path that names merge does not fire it. Only the
+first merge of a command is scanned here; a command holding more says so in a
+`systemMessage`.
 
 **Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
 pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This

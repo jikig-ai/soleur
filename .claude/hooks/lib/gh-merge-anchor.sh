@@ -22,10 +22,11 @@
 #   _GH_GFLAGS       Cobra global flags between `gh` and `pr` (`gh -R o/r pr merge`,
 #                    `gh --repo=o/r pr merge`).
 #   _MERGE_RE        the whole anchor above, with no terminator (#13387 R6-7).
-#   _MERGE_END       THE terminator (#13387 R7-8): `merge` then a space, `;`, `&`, `|`, `)` or the
-#                    line end, so `gh pr merge; echo ok`, `gh pr merge&&git pull` and
-#                    `(gh pr merge)` are merges and `gh pr merge-x` / `gh pr merges` are not. The
-#                    archive gate's census readers append an argument tail to _MERGE_RE instead.
+#   _MERGE_END       THE terminator (#13387 R7-8, R8-3): `merge` then a space, `;`, `&`, `|`,
+#                    `)`, a redirection (`<`, `>`) or the line end, so `gh pr merge; echo ok`,
+#                    `gh pr merge&&git pull`, `(gh pr merge)` and `gh pr merge>log` are merges and
+#                    `gh pr merge-x` / `gh pr merges` are not. The archive gate's census readers
+#                    append an argument tail to _MERGE_RE instead.
 #
 # gh_merge_has <text>: exit 0 when <text> holds a command-position merge (`_MERGE_RE` then
 # _MERGE_END). gh_merge_count <text>: how many it holds, one per grep -o match. Both hooks' gates
@@ -46,8 +47,19 @@
 # `$(<~/.merge_token)`) hides no merge and is collapsed like any other (#13387 R6-3). The copy is
 # ADDITIVE in both consumers: it can add a deny, never clear one (see each hook's call site).
 #
+# gh_merge_join <text> [<replacement>] (#13387 R8-2): <text> with each line continuation replaced
+# (deleted by default), as bash deletes one before it splits words. A backslash-newline is a
+# continuation only when that backslash is not itself escaped (`a\\<NL>` is a literal backslash
+# then a separator) and does not sit in a `#` comment (a comment ends at its newline, backslash or
+# not). Quotes are not tracked: a backslash-newline inside a quoted span is replaced too, and a
+# ` #` inside one reads as a comment to the line end; both only change text a quote-blanked copy
+# blanks, or keep a line break. Both hooks call it, so the join is spelled once: the scan hook on
+# its quote-blanked text, the archive gate on its raw command (and, with two spaces as the
+# replacement, for its byte-offset invocation reader). Text holding no backslash-newline is
+# printed unchanged and runs no perl. On perl failure the input is printed unchanged.
+#
 # gh_merge_anchor_ready <rtk-atom>: exit 0 when the fragments, _MERGE_RE, _MERGE_END, gh_merge_has,
-# gh_merge_count and gh_merge_subst_copy are defined and _MERGE_PREFIX carries <rtk-atom>, the
+# gh_merge_count, gh_merge_subst_copy and gh_merge_join are defined and _MERGE_PREFIX carries <rtk-atom>, the
 # SOLEUR_RTK_RE the CALLER's lib/incidents.sh provisioned (the caller passes it, so a lib sourced
 # before incidents.sh, whose prefix baked in the default, fails the check). A hook calls it after
 # sourcing this lib (a missing lib leaves it undefined, so the call site tests that first) and, on
@@ -72,7 +84,7 @@ _MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]*|if|while|until|then|
 _GH_GFLAGS='([[:space:]]+--?[A-Za-z0-9-]+(=[^[:space:]]+)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
 _MERGE_AT="${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}"
 _MERGE_RE="${_MERGE_AT}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge"
-_MERGE_END='([[:space:];&|)]|$)'
+_MERGE_END='([[:space:];&|)<>]|$)'
 
 gh_merge_has() { grep -qE "${_MERGE_RE}${_MERGE_END}" <<<"$1"; }
 gh_merge_count() { { grep -oE "${_MERGE_RE}${_MERGE_END}" <<<"$1" || true; } | wc -l | tr -d '[:space:]'; }
@@ -100,11 +112,20 @@ gh_merge_subst_copy() {
     || printf '%s' "$_in"
 }
 
+# A comment starts at a `#` that begins a word (line start, or after a blank or an operator
+# character); it is kept as it is, up to its newline.
+# shellcheck disable=SC2016  # perl code, not shell expansion
+_GH_JOIN_PL='s{(\\\n)|(\\.)|((?:^|(?<=[\s;&|()<>]))\#[^\n]*)}{defined($1) ? $ENV{_GH_JOIN_REPL} : $&}gme'
+gh_merge_join() {
+  if [[ "$1" != *$'\\\n'* ]]; then printf '%s' "$1"; return 0; fi
+  printf '%s' "$1" | _GH_JOIN_REPL="${2-}" perl -0777 -pe "$_GH_JOIN_PL" 2>/dev/null || printf '%s' "$1"
+}
+
 gh_merge_anchor_ready() {
   local atom="${1:-${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}}"
   [[ -n "${_MERGE_BOUNDARY:-}" && -n "${_MERGE_PREFIX:-}" && -n "${_GH_GFLAGS:-}" && -n "${_MERGE_RE:-}" \
      && -n "${_MERGE_END:-}" ]] || return 1
   [[ "$_MERGE_PREFIX" == *"$atom"* ]] || return 1
   declare -F gh_merge_subst_copy >/dev/null 2>&1 && declare -F gh_merge_count >/dev/null 2>&1 \
-    && declare -F gh_merge_has >/dev/null 2>&1
+    && declare -F gh_merge_has >/dev/null 2>&1 && declare -F gh_merge_join >/dev/null 2>&1
 }

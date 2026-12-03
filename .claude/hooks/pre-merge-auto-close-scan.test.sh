@@ -876,13 +876,30 @@ run_case "T53g echo \$((gh pr merge 1)); GH_TOKEN=\$(t) gh pr merge 2 → the ar
 OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
 run_case "T50t GH_TOKEN=\$\\<NL>(gh auth token) gh pr merge 5 → the joined text builds the copy, deny" deny \
   $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash' "$_PROSE_COMMIT" ""
-# One terminator (#13387 R7-8, lib gh_merge_has): `merge` then a space, `;`, `&`, `|`, `)` or the
-# end. A bare merge followed straight by a separator opens the gate; `merge-x` does not.
+# The lib's one continuation join (#13387 R8-2, gh_merge_join): a backslash-newline is a
+# continuation only when the backslash is itself unescaped and outside a comment. `echo \<NL>gh pr
+# merge 1` is `echo gh pr merge 1`, so PR 2 is the one merge; `a\\<NL>` is a literal backslash then
+# a separator, so PR 5 merges beside the hidden PR 6; a comment ending in a backslash ends at its
+# newline, so the merge on the next line is a merge.
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="2" \
+run_case "T50x echo \\<NL>gh pr merge 1; GH_TOKEN=\$(t) gh pr merge 2 → the joined echo merges nothing, ref 2, deny" deny \
+  $'echo \\\ngh pr merge 1; GH_TOKEN=$(gh auth token) gh pr merge 2' "$_PROSE_COMMIT" ""
+OPT_REASON="reason=hidden_merge" \
+run_case "T50y echo a\\\\<NL>gh pr merge 5; GH_TOKEN=\$(t) gh pr merge 6 → an escaped backslash is no continuation, hidden merge, deny" deny \
+  $'echo a\\\\\ngh pr merge 5; GH_TOKEN=$(gh auth token) gh pr merge 6' "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50z echo x # c\\<NL>gh pr merge 5 → a comment's backslash is no continuation, ref 5, deny" deny \
+  $'echo x # c\\\ngh pr merge 5' "$_PROSE_COMMIT" ""
+# Argument parsing beside the one terminator (#13387 R7-8): a space follows `merge` in each, so
+# these pin the PR read from the argument residue, not the terminator (T50v below does that).
 for _t8 in 'gh pr merge 5; echo ok' 'gh pr merge 5&&git pull' '(gh pr merge 5)'; do
   OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
-  run_case "T50u '$_t8' → the gate opens, ref 5, deny" deny "$_t8" "$_PROSE_COMMIT" ""
+  run_case "T50u '$_t8' → argument parsing reads ref 5, deny" deny "$_t8" "$_PROSE_COMMIT" ""
 done
-for _t8 in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)'; do
+# One terminator (#13387 R7-8, R8-3, lib gh_merge_has): `merge` then a space, `;`, `&`, `|`, `)`,
+# a redirection (`<`, `>`) or the end. A bare merge followed straight by one opens the gate;
+# `merge-x` does not.
+for _t8 in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)' 'gh pr merge>log'; do
   OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
   run_case "T50v '$_t8' (bare merge, separator next) → the gate opens, deny" deny "$_t8" "$_PROSE_COMMIT" ""
 done
@@ -1132,43 +1149,105 @@ if [[ "$_sd_msg" == "[pre-merge-auto-close-scan] "*"guards did NOT run"* ]]; the
 else
   FAIL=$((FAIL+1)); echo "FAIL: T51e hook_stand_down jq fallback — out='$_sd_out'"
 fi
-# gh_merge_anchor_ready also requires the lib's functions (#13387 R7-10): with the fragments in
-# place and the right source order (T51d's control), removing gh_merge_count or gh_merge_has
-# fails the check.
-TOTAL=$((TOTAL+1))
-_rdy_count=0; _rdy_has=0
-( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
-  unset -f gh_merge_count; gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _rdy_count=$?
-( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
-  unset -f gh_merge_has; gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _rdy_has=$?
-if [[ "$_rdy_count" == 1 && "$_rdy_has" == 1 && "$_so_good" == 0 ]]; then
-  PASS=$((PASS+1)); echo "PASS: T51f gh_merge_anchor_ready exits 1 after unset -f gh_merge_count / gh_merge_has"
-else
-  FAIL=$((FAIL+1)); echo "FAIL: T51f ready check — no gh_merge_count rc=$_rdy_count, no gh_merge_has rc=$_rdy_has (want 1 each; control $_so_good)"
-fi
+# gh_merge_anchor_ready also requires each of the lib's functions and its terminator (#13387 R7-10,
+# R8-4): with the fragments in place and the right source order (T51d's control), removing any one
+# fails the check. A missing gh_merge_subst_copy would leave the substitution copies empty, so the
+# hidden-merge deny would go dark with no stand-down.
+for _rdy in "unset -f gh_merge_count" "unset -f gh_merge_has" "unset -f gh_merge_subst_copy" \
+            "unset -f gh_merge_join" "unset _MERGE_END"; do
+  TOTAL=$((TOTAL+1))
+  _rdy_rc=0
+  ( source "$SCRIPT_DIR/lib/incidents.sh" 2>/dev/null; source "$SCRIPT_DIR/lib/gh-merge-anchor.sh"
+    $_rdy; gh_merge_anchor_ready "$SOLEUR_RTK_RE" ) || _rdy_rc=$?
+  if [[ "$_rdy_rc" == 1 && "$_so_good" == 0 ]]; then
+    PASS=$((PASS+1)); echo "PASS: T51f gh_merge_anchor_ready exits 1 after $_rdy"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T51f ready check after $_rdy — rc=$_rdy_rc (want 1; control $_so_good)"
+  fi
+done
 # The anchor lib missing AND lib/incidents.sh out of date (no hook_stand_down): the hook still
-# prints a systemMessage, naming the out-of-date lib (#13387 R7-9).
+# prints a systemMessage, naming the lib (#13387 R7-9, R8-4: missing or out of date, it cannot tell).
 perl -0pi -e 's/^hook_stand_down\(\)/hook_stand_down_gone()/m' "$_lh/.claude/hooks/lib/incidents.sh"
 TOTAL=$((TOTAL+1))
 IFS=$'\037' read -r _rc _msg _dec _inc _snip < <(_lh_run "$_lh" "gh pr merge 5 --squash")
-if [[ "$_rc" == 0 && "$_msg" == "[pre-merge-auto-close-scan] "*"lib/incidents.sh lacks hook_stand_down (out of date)"* \
+if [[ "$_rc" == 0 && "$_msg" == "[pre-merge-auto-close-scan] "*"lib/incidents.sh missing or lacks hook_stand_down"* \
       && "$_msg" == *"guards did NOT run"* && -z "$_dec" ]]; then
   PASS=$((PASS+1)); echo "PASS: T51g lib hidden + incidents.sh lacks hook_stand_down → printf systemMessage names it"
 else
   FAIL=$((FAIL+1)); echo "FAIL: T51g out-of-date incidents.sh — rc=$_rc msg='$_msg' decision='$_dec'"
 fi
 
+# The early stand-downs (#13387 R7-9, R8-4): lib/hook-input.sh absent, and no jq on PATH. Each
+# merge gets a `[pre-merge-auto-close-scan]` systemMessage naming the problem and no verdict; a
+# command that names no merge stays silent; and so does a payload whose CWD names `merge` while
+# its command does not, because the `merge` test reads only the command (jq where it runs, the
+# `"command":"…"` field otherwise), never cwd or the transcript path.
+_sd_run() { # <tree> <command> <cwd> <PATH> -> rc, systemMessage, decision, degraded rule_ids (\037-separated)
+  local t="$1" rc=0 out
+  rm -rf "$t/inc"; mkdir -p "$t/inc"
+  out=$(make_input "$2" "$3" \
+    | PATH="$4" INCIDENTS_REPO_ROOT="$t/inc" "$_BASH" "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?
+  printf '%s\037%s\037%s\037%s\n' "$rc" \
+    "$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)" \
+    "$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)" \
+    "$(jq -r 'select(.event_type == "degraded") | .rule_id' "$t/inc/.claude/.rule-incidents.jsonl" 2>/dev/null | paste -sd, - || true)"
+}
+_BASH=$(command -v bash)
+_sd=$(make_work_dir $'fix: thing\n\nthe sweeper closes #5887 later' ""); _TMP_ARTIFACTS+=("$_sd")
+mkdir -p "$_sd/.claude/hooks/lib" "$_sd/merge-wt"
+cp "$HOOK" "$_sd/.claude/hooks/"
+cp "$SCRIPT_DIR"/lib/*.sh "$_sd/.claude/hooks/lib/"
+rm -f "$_sd/.claude/hooks/lib/hook-input.sh"
+# No jq: a PATH of links to the tools the stand-down path uses, jq left out.
+_nojq="$_sd/nojq-bin"; mkdir -p "$_nojq"
+for _tool in bash cat dirname basename perl grep sed tr date mkdir mktemp rm wc head tail cut paste awk flock env git sort; do
+  _tp=$(command -v "$_tool" 2>/dev/null) && ln -sf "$_tp" "$_nojq/$_tool"
+done
+for _row in "hook-input|lib/hook-input.sh helper missing|$_sd/.binstub:$PATH" \
+            "no-jq|jq unavailable, merge NOT scanned|$_nojq"; do
+  IFS='|' read -r _what _want _path <<<"$_row"
+  TOTAL=$((TOTAL+1))
+  IFS=$'\037' read -r _rc _msg _dec _inc < <(_sd_run "$_sd" "gh pr merge 5 --squash" "$_sd" "$_path")
+  if [[ "$_rc" == 0 && "$_msg" == "[pre-merge-auto-close-scan] $_want"* && "$_msg" == *"guards did NOT run"* && -z "$_dec" ]]; then
+    PASS=$((PASS+1)); echo "PASS: T51h $_what: a merge → systemMessage names '$_want', no verdict"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T51h $_what: a merge — rc=$_rc msg='$_msg' decision='$_dec'"
+  fi
+  TOTAL=$((TOTAL+1))
+  IFS=$'\037' read -r _rc _msg _dec _inc < <(_sd_run "$_sd" "git status --short" "$_sd" "$_path")
+  if [[ "$_rc" == 0 && -z "$_msg" && -z "$_dec" && -z "$_inc" ]]; then
+    PASS=$((PASS+1)); echo "PASS: T51i $_what: a non-merge command → silent exit 0"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T51i $_what: a non-merge command — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc'"
+  fi
+  TOTAL=$((TOTAL+1))
+  IFS=$'\037' read -r _rc _msg _dec _inc < <(_sd_run "$_sd" "git status --short" "$_sd/merge-wt" "$_path")
+  if [[ "$_rc" == 0 && -z "$_msg" && -z "$_dec" && -z "$_inc" ]]; then
+    PASS=$((PASS+1)); echo "PASS: T51j $_what: cwd names merge, the command does not → silent exit 0"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T51j $_what: cwd names merge — rc=$_rc msg='$_msg' decision='$_dec' degraded='$_inc'"
+  fi
+done
+# The hook-input path has jq, so its stand-down also writes the `degraded` row.
+TOTAL=$((TOTAL+1))
+IFS=$'\037' read -r _rc _msg _dec _inc < <(_sd_run "$_sd" "gh pr merge 5 --squash" "$_sd" "$_sd/.binstub:$PATH")
+if [[ "$_inc" == "pre-merge-auto-close-scan" ]]; then
+  PASS=$((PASS+1)); echo "PASS: T51k hook-input missing: a merge writes the degraded row"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T51k hook-input missing: degraded='$_inc'"
+fi
+
 # The substitution copies are built only when the continuation-joined text holds `$(` (#13387
 # R6-8, R7-7): a perl shim on PATH logs each run that carries _GH_SUBST_MERGE_RE (only
 # gh_merge_subst_copy sets it). A plain merge builds no copy; the `$(` and `$\<NL>(` controls do.
 _ps=$(make_work_dir "fix: thing" "clean body"); _TMP_ARTIFACTS+=("$_ps")
-printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\nexec "%s" "$@"\n' \
-  "$_ps" "$(command -v perl)" > "$_ps/.binstub/perl"
+printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\n[ -n "${_GH_JOIN_REPL+x}" ] && echo join >> "%s/perl.log"\nexec "%s" "$@"\n' \
+  "$_ps" "$_ps" "$(command -v perl)" > "$_ps/.binstub/perl"
 chmod +x "$_ps/.binstub/perl"
-_ps_run() { # <command> -> built | none
+_ps_run() { # <command> [<logged word>] -> built | none
   rm -f "$_ps/perl.log"
   make_input "$1" "$_ps" | PATH="$_ps/.binstub:$PATH" bash "$HOOK" >/dev/null 2>&1 || true
-  if [[ -s "$_ps/perl.log" ]]; then echo built; else echo none; fi
+  if grep -qx "${2:-subst}" "$_ps/perl.log" 2>/dev/null; then echo built; else echo none; fi
 }
 for _row in "none|gh pr merge 5 --squash" "none|gh pr merge 5 --squash && echo \"\$(date)\"" \
             "built|GH_TOKEN=\$(gh auth token) gh pr merge 5" $'built|GH_TOKEN=$\\\n(gh auth token) gh pr merge 5'; do
@@ -1178,6 +1257,17 @@ for _row in "none|gh pr merge 5 --squash" "none|gh pr merge 5 --squash && echo \
     PASS=$((PASS+1)); echo "PASS: T54 '${_row#*|}' → substitution copy ${_got}"
   else
     FAIL=$((FAIL+1)); echo "FAIL: T54 '${_row#*|}' → substitution copy ${_got}, want ${_row%%|*}"
+  fi
+done
+# The lib's continuation join (#13387 R8-2) runs its perl only for a command holding a
+# backslash-newline: the shim logs each run carrying _GH_JOIN_REPL (only gh_merge_join sets it).
+for _row in "none|gh pr merge 5 --squash" $'built|gh pr merge 5 \\\n  --squash'; do
+  TOTAL=$((TOTAL+1))
+  _got=$(_ps_run "${_row#*|}" join)
+  if [[ "$_got" == "${_row%%|*}" ]]; then
+    PASS=$((PASS+1)); echo "PASS: T54j '${_row#*|}' → continuation join ${_got}"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL: T54j '${_row#*|}' → continuation join ${_got}, want ${_row%%|*}"
   fi
 done
 

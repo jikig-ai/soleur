@@ -63,19 +63,24 @@ if [[ -f "$_LIB_DIR/incidents.sh" ]]; then
 else
   strip_command_bodies() { cat; }
 fi
+# A missing or out-of-date lib/incidents.sh leaves no command reader: the whole payload stands in
+# (a stand-down may then fire on a cwd that names merge; noisier, never silent).
+declare -F hook_payload_command >/dev/null 2>&1 || hook_payload_command() { printf '%s' "$1"; }
 export SOLEUR_HOOK_NAME="pre-merge-auto-close-scan"
 
-# _stand_down <text> <problem> <remedy>: exit 0 with the guards off, said where someone looks. A
-# <text> (the payload or the command) that names no `merge` is not this hook's business and exits
-# silently. lib/incidents.sh's hook_stand_down prints a `systemMessage` (a fixed printf one when jq
-# is gone) and writes a `degraded` row (#13387 R7-9); when that lib is missing or out of date, a
-# fixed printf `systemMessage` says so. stderr alone is discarded on exit 0 (see NOTICES below).
+# _stand_down <command> <problem> <remedy>: exit 0 with the guards off, said where someone looks. A
+# <command> that names no `merge` is not this hook's business and exits silently; the early paths
+# pass hook_payload_command's read of the payload, so a cwd or transcript path naming merge does
+# not count (#13387 R8-4). lib/incidents.sh's hook_stand_down prints a `systemMessage` (a fixed
+# printf one when jq is gone) and writes a `degraded` row (#13387 R7-9); when that lib is missing
+# or out of date, a fixed printf `systemMessage` says so. stderr alone is discarded on exit 0 (see
+# NOTICES below).
 _stand_down() {
   [[ "$1" == *merge* ]] || exit 0
   if declare -F hook_stand_down >/dev/null 2>&1; then
     hook_stand_down pre-merge-auto-close-scan pre-merge-auto-close-scan "$2" "$3"
   else
-    printf '{"systemMessage":"[pre-merge-auto-close-scan] %s, and lib/incidents.sh lacks hook_stand_down (out of date) — guards did NOT run for this call"}\n' "$2"
+    printf '{"systemMessage":"[pre-merge-auto-close-scan] %s, and lib/incidents.sh missing or lacks hook_stand_down — guards did NOT run for this call"}\n' "$2"
   fi
   exit 0
 }
@@ -84,7 +89,7 @@ _stand_down() {
 # verdict. Without it the hook cannot speak at all, so say so once, loudly,
 # rather than dying wordlessly at the first use.
 if ! command -v jq >/dev/null 2>&1; then
-  _stand_down "$(cat)" "jq unavailable, merge NOT scanned" "Remedy: install jq; do not merge until the hook runs."
+  _stand_down "$(hook_payload_command "$(cat)")" "jq unavailable, merge NOT scanned" "Remedy: install jq; do not merge until the hook runs."
 fi
 
 # shellcheck source=lib/hook-input.sh
@@ -98,7 +103,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/hook-input.sh"
 # `exit 0` — a clean pass-through with no row and no prompt, which is defect 2
 # reintroduced by a broken deploy. Assert it explicitly instead of relying on -e.
 if ! declare -f hook_parse_input >/dev/null 2>&1; then
-  _stand_down "$(cat)" "lib/hook-input.sh helper missing" "Remedy: restore .claude/hooks/lib/hook-input.sh from main; do not merge until the hook runs."
+  _stand_down "$(hook_payload_command "$(cat)")" "lib/hook-input.sh helper missing" "Remedy: restore .claude/hooks/lib/hook-input.sh from main; do not merge until the hook runs."
 fi
 
 # _MERGE_RE, gh_merge_count and gh_merge_subst_copy: the command-position anchor shared with
@@ -125,12 +130,13 @@ CMD="$HOOK_CMD"
 # OVER-detects rather than silently bypassing.
 # shellcheck disable=SC2119  # stdin form is the intended call shape, not $1
 SCAN=$(printf '%s' "$CMD" | strip_command_bodies || printf '%s' "$CMD")
-# $SCAN_J is $SCAN with every unquoted backslash-newline deleted, as bash deletes a line continuation
-# before word splitting (an escaped backslash `\\` stays a pair). Quoted spans are already blank in
-# $SCAN. It feeds the entry gate and MERGE_SEG, so `gh pr \<NL> merge` and `gh pr merge \<NL> 5`
-# read as bash runs them. On perl failure it is $SCAN unchanged.
-# shellcheck disable=SC2016  # perl code, not shell expansion
-SCAN_J=$(printf '%s' "$SCAN" | perl -0777 -pe 's/(\\\n)|(\\.)/defined($1) ? "" : $2/gse' 2>/dev/null) || SCAN_J="$SCAN"
+# $SCAN_J is $SCAN with every line continuation deleted, as bash deletes one before word splitting:
+# the lib's gh_merge_join, shared with ship-kb-archive-gate.sh (#13387 R8-2), so an escaped
+# backslash `\\` before a newline and a comment's trailing backslash are no continuation. Quoted
+# spans are already blank in $SCAN. It feeds the entry gate and MERGE_SEG, so `gh pr \<NL> merge`
+# and `gh pr merge \<NL> 5` read as bash runs them. With no lib (stood down below) or on perl
+# failure it is $SCAN unchanged.
+SCAN_J=$(gh_merge_join "$SCAN" 2>/dev/null) || SCAN_J="$SCAN"
 # Every merge either copy below can see spells `merge` unquoted, so $SCAN_J carries it: the cheap
 # exit for the common non-merge command, before a second perl pass.
 [[ "$SCAN_J" == *merge* ]] || exit 0
