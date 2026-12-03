@@ -1487,7 +1487,70 @@ jobs:
           body: '<p><strong>The tunnel-zone authority check measured state <code>${{ steps.tunnel_zone.outputs.state }}</code>; issue channel <code>${{ steps.tunnel_zone.outputs.escalation }}</code> (step outcome <code>${{ steps.tunnel_zone.outcome }}</code>).</strong></p><p><code>drift</code> means the zone holding the tunnel CNAMEs is not active or is not the authoritative one, so registry., deploy. and ssh. are down. An empty state or <code>failed</code> channel means the check crashed or its <code>ci/tunnel-zone-authority</code> issue could not be written; the run is green either way.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the <code>tunnel_zone_</code> annotation.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
-      # The four reporting steps below are INDEPENDENT emitters, not a pipeline. Moving the
+      # (#13445) Actions event policy drift — infra/github leg ONLY. The two repo-level
+      # `restrict_action_events` policies that let cla.yml, cla-evidence.yml and
+      # dev-ledger-reconcile.yml start on pull_request_target are NOT Terraform-managed (the
+      # provider has no resource; infra/github/README.md#actions-event-policies), so the plan
+      # above cannot see them. scripts/apply-actions-event-policy.sh --check compares the
+      # live policy set (parents included) against scripts/actions-event-policy-canonical.json,
+      # read-only. A widened live policy reopens the pwn-request surface, so like dns_equality
+      # this probe's outcome is folded into the label, email and Sentry `if:`s below, and it
+      # files its OWN issue (never the terraform one: its remedy is never `terraform apply`).
+      #
+      # Narrow-shape mint (census G7f): administration:read on soleur only. continue-on-error:
+      # a failed mint leaves the token empty, which the probe turns into `unverifiable` — a
+      # failure, never a pass.
+      - name: Mint soleur-infra App token (administration:read on soleur)
+        id: actions_event_policy_token
+        if: always() && matrix.directory == 'infra/github'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/mint-infra-app-token
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}
+          installation-id: "166065653"
+          permissions: '{"administration":"read"}'
+          repositories: soleur
+
+      # A bare failure (no continue-on-error) keeps the leg red. The verdict comes from the exit
+      # code ONLY (0 clean, 1 drift, anything else unverifiable). timeout-minutes turns a hang
+      # into a step `failure` (reaching the issue and email) rather than a job cancel. The token
+      # rides a mode-0600 file, never an argv, and the script runs under an `env -i` allowlist:
+      # this job's env carries the AWS, App and Doppler values, the probe sees PATH, HOME and
+      # the token file only. Pinned by plugins/soleur/test/terraform-drift-step-order.test.sh,
+      # which also executes this `run:` body against a fake script. `rc=0; … || rc=$?`
+      # because `run:` is `bash -e`.
+      - name: Actions event policy drift (pull_request_target policies)
+        id: actions_event_policy
+        if: always() && matrix.directory == 'infra/github'
+        timeout-minutes: 3
+        env:
+          POLICY_TOKEN: ${{ steps.actions_event_policy_token.outputs.token }}
+        run: |
+          umask 077
+          tf="$(mktemp "${RUNNER_TEMP}/actions-event-policy-token.XXXXXX")"
+          trap 'rm -f "$tf"' EXIT
+          printf '%s' "${POLICY_TOKEN:-}" > "$tf"
+          rc=0
+          env -i PATH="$PATH" HOME="$HOME" GH_TOKEN_FILE="$tf" \
+            bash "${GITHUB_WORKSPACE}/scripts/apply-actions-event-policy.sh" --check \
+            > "${RUNNER_TEMP}/actions-event-policy.txt" || rc=$?
+          rm -f "$tf"
+          cat "${RUNNER_TEMP}/actions-event-policy.txt" || true
+          case "$rc" in
+            0) verdict=clean ;;
+            1) verdict=drift ;;
+            *) verdict=unverifiable ;;
+          esac
+          printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
+          if [[ "$verdict" == drift ]]; then
+            echo "::error::actions_event_policy_drift — the live Actions event policies differ from scripts/actions-event-policy-canonical.json (see the finding lines above)."
+          elif [[ "$verdict" == unverifiable ]]; then
+            echo "::error::actions_event_policy_unverifiable — the --check could not establish the live policy set (exit ${rc}); this is not a claim that it is clean."
+          fi
+          exit "$rc"
+
+      # The reporting steps below are INDEPENDENT emitters, not a pipeline. Moving the
       # enforce step to the end of the job stopped it from skipping them, but they were
       # still shadowing each OTHER: neither issue-filer carried `continue-on-error`, so a
       # renamed/closed milestone, an API 5xx or a secondary rate limit on `gh issue create`
@@ -1497,8 +1560,9 @@ jobs:
       # all of them.
       - name: Ensure infra-drift label exists
         # dns_equality.outcome: an unmanaged DNS record IS infra drift — file
-        # the same issue the plan-drift arm files.
-        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure')
+        # the same issue the plan-drift arm files. actions_event_policy.outcome
+        # (#13445): its own issue below files under the same label.
+        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1614,14 +1678,104 @@ jobs:
             echo "Created new drift issue for $STACK_NAME"
           fi
 
+      # (#13445) The Actions event policy probe's own issue: a separate title, so its next
+      # steps are the policy script's and never `terraform apply` (the policies are not in
+      # Terraform). Same exact-title dedupe shape as the terraform filer above. The report
+      # file holds only the script's classified lines (it never echoes response bytes).
+      - name: Create or update Actions event policy issue
+        id: actions_event_policy_issue
+        if: always() && steps.actions_event_policy.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT: ${{ steps.actions_event_policy.outputs.verdict }}
+          MINT_OUTCOME: ${{ steps.actions_event_policy_token.outcome }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
+          TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
+          REPORT="${RUNNER_TEMP}/actions-event-policy.txt"
+          # An empty verdict means the probe step died before writing one (a timeout): unverifiable.
+          VERDICT="${VERDICT:-unverifiable}"
+          BODY="${RUNNER_TEMP}/actions-event-policy-issue.md"
+
+          EXISTING=$(gh issue list --label "infra-drift" --state open \
+            --limit 100 \
+            --json number,title \
+            --jq ".[] | select(.title == \"${TITLE}\") | .number" \
+            | head -1) || { echo "::error::infra-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+
+          {
+            if [[ -n "$EXISTING" ]]; then
+              echo "Actions event policy check still failing as of ${TIMESTAMP}: \`verdict=${VERDICT}\` (token mint step: \`${MINT_OUTCOME:-unknown}\`). [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
+            else
+              echo "## Actions event policy drift"
+              echo ""
+              echo "**Repository:** \`jikig-ai/soleur\`"
+              echo "**Verdict:** \`${VERDICT}\`"
+              echo "**Token mint step:** \`${MINT_OUTCOME:-unknown}\`"
+              echo "**Detected:** ${TIMESTAMP}"
+              echo "**Workflow:** [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
+              echo ""
+              echo "\`scripts/apply-actions-event-policy.sh --check\` found that the live repository Actions event policies (the ones that let the \`pull_request_target\` workflows start) do not equal \`scripts/actions-event-policy-canonical.json\`, or it could not read them (\`unverifiable\`, which is never a claim that they are clean)."
+            fi
+            echo ""
+            echo "<details><summary>Check report</summary>"
+            echo ""
+            echo '```'
+            if [[ -s "$REPORT" ]]; then
+              head -c 20000 "$REPORT"
+            else
+              echo "(report unavailable)"
+            fi
+            echo '```'
+            echo ""
+            echo "</details>"
+            if [[ -z "$EXISTING" ]]; then
+              echo ""
+              echo "## Next Steps"
+              echo ""
+              cat <<'POLICY_STEPS'
+          1. Reproduce locally (read-only): `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check`. An `unverifiable` verdict with a failed token mint step points at the soleur-infra App grant (administration:read), not at the policies.
+          2. If the canonical is right and live drifted, an operator re-applies it: `bash scripts/apply-actions-event-policy.sh --apply` (an operator-authorized live write). It never deletes an `unmanaged` or `parent` policy; remove those by hand after review.
+          3. If live is right (a reviewed change made there first), land a PR that updates `scripts/actions-event-policy-canonical.json`, or revert the canonical PR that diverged from it.
+          4. Rolling back a policy (deleting it) is an owner-authorized, per-command act documented in infra/github/README.md#actions-event-policies, never run from this issue. It blocks that policy's `pull_request_target` workflows again, so merges stop.
+          5. See infra/github/README.md#actions-event-policies. Close this issue when `--check` prints `verdict=clean`.
+          POLICY_STEPS
+              echo ""
+              echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
+            fi
+          } > "$BODY"
+
+          if [[ -n "$EXISTING" ]]; then
+            gh issue comment "$EXISTING" --body-file "$BODY"
+            echo "Updated existing Actions event policy issue #$EXISTING"
+          else
+            gh issue create \
+              --title "$TITLE" \
+              --label "infra-drift" \
+              --milestone "Post-MVP / Later" \
+              --body-file "$BODY"
+            echo "Created the Actions event policy drift issue"
+          fi
+          rm -f "$BODY"
+
       - name: Prepare email content
         id: email
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure')
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
         env:
           EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
           PROBE_FAILED: ${{ steps.dns_equality.outcome == 'failure' }}
           STACK_NAME: ${{ steps.plan.outputs.stack_name }}
           MATRIX_DIR: ${{ matrix.directory }}
+          # (#13445) The Actions event policy probe (infra/github leg only).
+          POLICY_FAILED: ${{ steps.actions_event_policy.outcome == 'failure' }}
+          POLICY_VERDICT: ${{ steps.actions_event_policy.outputs.verdict }}
+          POLICY_MINT_OUTCOME: ${{ steps.actions_event_policy_token.outcome }}
+          POLICY_ISSUE_OUTCOME: ${{ steps.actions_event_policy_issue.outcome }}
         run: |
           # A leg whose `terraform init` (or an earlier credentials step) fails skips the plan
           # step, so exit_code and stack_name are both unset. Name the stack the way the plan
@@ -1632,19 +1786,49 @@ jobs:
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
 
-          if [[ "$PROBE_FAILED" == "true" ]]; then
-            SUBJECT="[DRIFT] DNS equality probe failed for ${STACK_NAME}"
-            ALERT_TYPE="DNS equality probe failure (unmanaged record or probe could not verify)"
-          elif [[ "$EXIT_CODE" == "2" ]]; then
-            SUBJECT="[DRIFT] Infrastructure drift detected in ${STACK_NAME}"
-            ALERT_TYPE="Drift Detected"
-          elif [[ -z "$EXIT_CODE" ]]; then
-            SUBJECT="[ERROR] Terraform init failed for ${STACK_NAME}"
-            ALERT_TYPE="Init or credentials failure (the plan step did not run)"
-          else
-            SUBJECT="[ERROR] Terraform plan failed for ${STACK_NAME}"
-            ALERT_TYPE="Plan Error (exit ${EXIT_CODE})"
+          # Every cause present is named, joined with ` + ` — never a single-cause elif, which
+          # let one cause hide another (#13445). The prefix is [ERROR] when any cause means a
+          # check could not run or verify, [DRIFT] otherwise.
+          PREFIX="DRIFT"
+          SUBJ_PARTS=()
+          TYPE_PARTS=()
+          if [[ "${PROBE_FAILED:-}" == "true" ]]; then
+            SUBJ_PARTS+=("DNS equality probe failed for ${STACK_NAME}")
+            TYPE_PARTS+=("DNS equality probe failure (unmanaged record or probe could not verify)")
           fi
+          if [[ "${EXIT_CODE:-}" == "2" ]]; then
+            SUBJ_PARTS+=("Infrastructure drift detected in ${STACK_NAME}")
+            TYPE_PARTS+=("Drift Detected")
+          elif [[ -z "${EXIT_CODE:-}" ]]; then
+            PREFIX="ERROR"
+            SUBJ_PARTS+=("Terraform init failed for ${STACK_NAME}")
+            TYPE_PARTS+=("Init or credentials failure (the plan step did not run)")
+          elif [[ "${EXIT_CODE}" != "0" ]]; then
+            PREFIX="ERROR"
+            SUBJ_PARTS+=("Terraform plan failed for ${STACK_NAME}")
+            TYPE_PARTS+=("Plan Error (exit ${EXIT_CODE})")
+          fi
+          if [[ "${POLICY_FAILED:-}" == "true" ]]; then
+            if [[ "${POLICY_VERDICT:-}" == "drift" ]]; then
+              SUBJ_PARTS+=("Actions event policy drift on jikig-ai/soleur")
+              TYPE_PARTS+=("Actions event policy drift")
+            else
+              PREFIX="ERROR"
+              SUBJ_PARTS+=("Actions event policy could not be verified on jikig-ai/soleur")
+              TYPE_PARTS+=("Actions event policy unverifiable (verdict ${POLICY_VERDICT:-none})")
+            fi
+          fi
+          if [[ "${#SUBJ_PARTS[@]}" -eq 0 ]]; then
+            PREFIX="ERROR"
+            SUBJ_PARTS+=("Unclassified drift-check alert for ${STACK_NAME}")
+            TYPE_PARTS+=("Unclassified alert")
+          fi
+          SUBJECT="[${PREFIX}] ${SUBJ_PARTS[0]}"
+          ALERT_TYPE="${TYPE_PARTS[0]}"
+          for ((i = 1; i < ${#SUBJ_PARTS[@]}; i++)); do
+            SUBJECT+=" + ${SUBJ_PARTS[$i]}"
+            ALERT_TYPE+=" + ${TYPE_PARTS[$i]}"
+          done
 
           PLAN_SNIPPET=""
           if [[ -f "${RUNNER_TEMP}/plan-output.txt" ]]; then
@@ -1661,13 +1845,29 @@ jobs:
               echo "<details><summary>Plan output (truncated)</summary>"
               echo "<pre>${PLAN_SNIPPET}</pre></details>"
             fi
+            if [[ "${POLICY_FAILED:-}" == "true" ]]; then
+              # The issue is this probe's only other channel and its step is continue-on-error,
+              # so its outcome is printed here: an unreachable issue channel is visible in the email.
+              echo "<h3>Actions event policy (#13445)</h3>"
+              echo "<p><strong>Verdict:</strong> <code>${POLICY_VERDICT:-none (the probe wrote no verdict)}</code><br>"
+              echo "<strong>Token mint step:</strong> <code>${POLICY_MINT_OUTCOME:-unknown}</code><br>"
+              echo "<strong>Policy issue step:</strong> <code>${POLICY_ISSUE_OUTCOME:-unknown}</code> (anything but <code>success</code> means the infra-drift issue was not written)</p>"
+              echo "<p>Remedy: <code>scripts/apply-actions-event-policy.sh --check</code>; see infra/github/README.md#actions-event-policies.</p>"
+              if [[ -s "${RUNNER_TEMP}/actions-event-policy.txt" ]]; then
+                POLICY_SNIPPET=$(head -c 4000 "${RUNNER_TEMP}/actions-event-policy.txt" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+                echo "<details><summary>Check report (truncated)</summary>"
+                echo "<pre>${POLICY_SNIPPET}</pre></details>"
+              else
+                echo "<p>(check report unavailable)</p>"
+              fi
+            fi
           } > /tmp/email-body.html
 
           echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
           { echo "body<<EOFBODY"; cat /tmp/email-body.html; echo "EOFBODY"; } >> "$GITHUB_OUTPUT"
 
       - name: Email notification (drift/error)
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure')
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
         uses: ./.github/actions/notify-ops-email
         with:
           subject: ${{ steps.email.outputs.subject }}
@@ -1684,7 +1884,13 @@ jobs:
       # A token-drift finding is NOT folded in here: it is a real, actionable finding with
       # its own email, and reporting it as a monitor `error` would conflate "this job could
       # not run" with "this job ran and found something", which is the distinction the
-      # drift/error split above already exists to preserve.
+      # drift/error split above already exists to preserve. The deliberate exceptions are
+      # dns_equality and (#13445) the actions_event_policy probe: ANY non-success of that
+      # probe on the infra/github leg (drift, unverifiable, or a cancelled/skipped probe) is
+      # `error`, because a drift there can mean a widened policy that reopens the
+      # pull_request_target pwn-request surface. On the other legs that probe does not run
+      # and the clause is true. Known limit: three legs share this slug, so a sibling leg's
+      # `ok` can resolve this leg's `error` — the policy issue and email are the durable channels.
       # The sentry leg does NOT check in: its failure would page on the shared slug and then
       # auto-resolve on a sibling leg's ok. Its failures reach the per-leg email above
       # (ADR-031, #8630 amendment — the #6612 exit criterion (b)).
@@ -1694,7 +1900,7 @@ jobs:
         uses: ./.github/actions/sentry-heartbeat
         with:
           monitor-slug: scheduled-terraform-drift
-          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && 'ok' || 'error' }}
+          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success') && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}
