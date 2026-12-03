@@ -114,5 +114,5 @@ Then name the run explicitly in every close-out call:
 `<branch>-*` glob, which can match several runs. `cleanup-merged` may already
 have moved it out of the reaped feature worktree to the shared root
 `$(_session_state_root)/runs/`, so resolve it with the `resolve-run-dir` block in
-[run-health-schema.md](../../one-shot/references/run-health-schema.md) before
+[run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) before
 sealing. On `RUN_HEALTH_LEDGER_MISSING`, report the line and do not seal.
