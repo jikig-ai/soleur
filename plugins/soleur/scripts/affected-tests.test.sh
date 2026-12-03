@@ -2474,6 +2474,30 @@ unset R_F4 R_F4P R_F4E
 # header contract: the new reason is named where the other reasons are (parity with the code).
 if grep -q 'failed-before-budget' "$SUT"; then pass "F4l: the gate header documents failed-before-budget"; else fail "F4l: header lacks failed-before-budget"; fi
 if grep -q 'failed-before-budget' "$(dirname "$SUT")/lib/affected-tests/common.sh"; then pass "F4l2: the reason catalog lists failed-before-budget"; else fail "F4l2: catalog lacks failed-before-budget"; fi
+# contract text (#13353 retro): a runner signal-killed under host contention with no red is a missing
+# measurement with a per-suite CI receipt path. The contract is a repo document, not part of the gate,
+# so it resolves from REPO_ROOT (AFFECTED_TESTS_SUT can relocate $SUT). Sections are whitespace-
+# normalized and matched with here-strings (never `producer | grep -q` under pipefail).
+_contract="$REPO_ROOT/plugins/soleur/skills/ship/references/affected-gate-contract.md"
+_exit_sec="$(awk '/^## Exit contract/{f=1; print; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | grep -E '^\| 1 \|' | tr '\n' ' ' | tr -s ' ' || true)"
+if grep -qF -- '#rc-1-runner-signal-under-contention' <<<"$_exit_sec"; then pass "F4n1: the Exit contract rc 1 row links the contended runner-signal path"; else fail "F4n1: the Exit contract rc 1 row lacks the #rc-1-runner-signal-under-contention link"; fi
+_rs_sec="$(awk '/^### rc 1 runner-signal under contention/{f=1; next} f && /^## /{exit} f' "$_contract" 2>/dev/null | tr '\n' ' ' | tr -s ' ' || true)"
+if [[ -n "${_rs_sec// /}" ]]; then pass "F4n2: the rc 1 runner-signal under contention section exists"; else fail "F4n2: the rc 1 runner-signal under contention section is missing or empty"; fi
+for _needle in \
+  'reason=runner-signal' \
+  '137/143' \
+  'no red was printed' \
+  'CAPACITY_CONTENDED' \
+  'only for suites it actually ran' \
+  'stays owed' \
+  'ship does not mark the PR ready' \
+  'local infra shard not completed (signal-killed under contention)' \
+  'receipt = Infra Validation run <id> on <sha>' \
+  'not also red on main stops the pipeline' \
+  'rc 1 stays stop-and-fix'; do
+  if grep -qF -- "$_needle" <<<"$_rs_sec"; then pass "F4n2: the section names: $_needle"; else fail "F4n2: the section lacks: $_needle"; fi
+done
+unset _contract _exit_sec _rs_sec _needle
 
 # ============================ cross-run contract ===============================
 # G1-10: every run path emits the marker — a second exit site that fires before the
@@ -2512,6 +2536,7 @@ unset _kind _rc _of _xfail _badword
 
 # Floor = the full count less a little slack for the rows that
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-499}"
+# +13 for F4n1/F4n2 (the contended runner-signal contract section, #13353 retro).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-512}"
 
 

@@ -4626,6 +4626,7 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/affected-tests.sh"
   "plugins/soleur/scripts/affected-tests.test.sh"
   "plugins/soleur/scripts/lib/affected-tests/"
+  "plugins/soleur/skills/ship/references/affected-gate-contract.md"  # F4n1/F4n2 pin its rc 1 contended runner-signal text
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
