@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # Pins compound's Route Learning to Definition step 3 (#13353 retro, proposal
 # compound-route-budget-fit): the route step must run the body-budget lint with
-# --base, check that the pointer matches exactly one learning file, and fit the
-# bullet BEFORE the route commit per references/route-budget-fit.md. The reference
-# must keep the clause rule and ship's 50-byte margin. compound-capture Step 8.4,
-# the sibling routing surface, must link the same procedure.
+# --base and a 50-byte margin, check that the pointer matches exactly one learning
+# file, and fit the bullet BEFORE the route commit per references/route-budget-fit.md.
+# The reference must keep the clause rule, ship's margin and an untracked-aware
+# pointer count. compound-capture Step 8.4, the sibling routing surface, must run
+# the same checks and link the same procedure.
 #
-# Needles are whole clauses, not words, so a reversed sentence ("ship fits it
-# later", "need not match") goes RED. HTML comments are stripped first, so a
-# comment carrying the needles cannot stand in for the rule.
+# How the pins work: HTML comments are stripped from the WHOLE file before slicing
+# (a comment opened above an anchor cannot hide a section, and a needle inside a
+# comment cannot stand in for the rule). Each region is split into sentence
+# fragments at `.`/`;`/`:` + space, and each rule fragment must occur as a WHOLE
+# fragment exactly once, so a word inserted before or after a clause ("you need not
+# confirm", "... at ship time only") changes the fragment and reds it.
+# Residuals (stated, not pinned): an ADDED sentence that contradicts a pinned one
+# stays green, including one ending in `.`/`;`/`:` inserted right before a pinned
+# sentence; and a heading or step hidden inside a code fence is not detected. Those
+# are the limits of a text pin (cq-assert-anchor-not-bare-token).
 #
 # The link is checked INSIDE the SKILL.md step-3 slice: the components.test.ts
 # reachability census also counts this file's own mention of the basename, so it
@@ -26,51 +34,71 @@ CAPTURE_MD="$SCRIPT_DIR/../../compound-capture/SKILL.md"
 # shellcheck source=../../../test/test-helpers.sh
 source "$SCRIPT_DIR/../../../test/test-helpers.sh"
 
-START_RE='^3\. \*\*Default action'
-END_RE='^4\. \*\*File-issue exception'
+# An unterminated `<!--` strips to end of input, so it cannot hide text either.
+strip() { perl -0pe 's/<!--.*?(?:-->|\z)//gs' "$1"; }
 
-# Strip HTML comments (single- or multi-line), then normalize whitespace.
-normalize() { perl -0pe 's/<!--.*?-->//gs' | tr '\n' ' ' | tr -s ' '; }
+# region <file> <start-re> <end-re>: comment-stripped, exclusive-end slice, one
+# sentence fragment per line. ENVIRON, not -v: awk -v processes backslash escapes
+# and would mangle the regexes.
+region() {
+  strip "$1" | S_RE="$2" E_RE="$3" awk '$0 ~ ENVIRON["E_RE"] {exit} $0 ~ ENVIRON["S_RE"] {f=1} f' |
+    tr '\n' ' ' | tr -s ' ' | perl -pe 's/([.;:]) +/$1\n/g'
+}
 
-has() { # has <haystack> <needle> <label>
-  local hit=0
-  grep -qF -- "$2" <<<"$1" && hit=1
-  assert_eq "1" "$hit" "$3"
+# anchors <file> <start-re> <end-re> <label>: each anchor occurs exactly once in the
+# comment-stripped file, so a renamed anchor reds instead of running the slice to EOF.
+anchors() {
+  local body
+  body="$(strip "$1")"
+  assert_eq "1" "$(grep -cE -- "$2" <<<"$body" || true)" "$4: start anchor occurs exactly once"
+  assert_eq "1" "$(grep -cE -- "$3" <<<"$body" || true)" "$4: end anchor occurs exactly once"
+}
+
+# sentence <region> <fragment> <label>: the fragment occurs whole, exactly once.
+sentence() {
+  assert_eq "1" "$(grep -cxF -- "$2" <<<"$1" || true)" "$3"
 }
 
 echo "=== compound route step 3: budget-fit pins ==="
 
-# Anchor cardinality: a renamed anchor must go RED, never run the slice to EOF.
-n_start="$(grep -cE "$START_RE" "$SKILL_MD" || true)"
-n_end="$(grep -cE "$END_RE" "$SKILL_MD" || true)"
-assert_eq "1" "$n_start" "step-3 start anchor occurs exactly once"
-assert_eq "1" "$n_end" "step-4 end anchor occurs exactly once"
-
-# Exclusive-end slice; the anchors come from the variables above, never a second copy.
-# ENVIRON, not -v: awk -v processes backslash escapes and would mangle the regexes.
-slice="$(S_RE="$START_RE" E_RE="$END_RE" awk '$0 ~ ENVIRON["E_RE"] {exit} $0 ~ ENVIRON["S_RE"] {f=1} f' "$SKILL_MD" | normalize)"
-assert_eq "1" "$([[ -n "${slice// /}" ]] && echo 1 || echo 0)" "step-3 slice is non-empty"
-
+S3_START='^3\. \*\*Default action'
+S3_END='^4\. \*\*File-issue exception'
+anchors "$SKILL_MD" "$S3_START" "$S3_END" "compound step 3"
+step3="$(region "$SKILL_MD" "$S3_START" "$S3_END")"
 # shellcheck disable=SC2016  # literal markdown backticks, not command substitution
-has "$slice" 'After the append, run `lint-skill-body-budget.py --base <merge-base>`' \
-  "step 3 runs the body-budget lint with --base after the append"
-has "$slice" 'confirm the bullet'\''s pointer matches exactly one learning file, else fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md)' \
-  "step 3 requires the single-match pointer and a fit before the route commit"
+sentence "$step3" 'After the append, run `lint-skill-body-budget.py --base <merge-base>` (keep 50 B spare) and confirm the bullet'\''s pointer matches exactly one learning file, else fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md).' \
+  "step 3 runs the lint with --base and the margin, requires the single-match pointer, and fits before the route commit"
 
 ref=""
-[[ -f "$REF_MD" ]] && ref="$(normalize <"$REF_MD")"
-has "$ref" 'fit the bullet HERE, before the route commit' \
-  "reference fits at route time"
-has "$ref" 'keep every clause or name the dropped one in the commit body' \
-  "reference carries the dropped-clause commit-body rule"
-has "$ref" 'leave at least 50 bytes under its ceiling' \
+[[ -f "$REF_MD" ]] && ref="$(region "$REF_MD" '^# Fit a routed bullet' '^\*\*Why:\*\*')"
+# shellcheck disable=SC2016  # literal markdown backticks, not command substitution
+for frag in \
+  'For a budgeted SKILL.md, a lint pass is not enough.' \
+  'If the file does not fit, fit the bullet here, before the commit, by one of two routes:' \
+  'Keep every clause, or name the dropped one in the commit body.' \
+  'Move the detail into a step-gated `references/` file of the target skill, and link it from the bullet.' \
+  'Either way, the pointer must still match exactly one learning file.'; do
+  sentence "$ref" "$frag" "reference states: $frag"
+done
+sentence "$ref" "Leave at least 50 bytes under its ceiling, the margin ship's ready run requires ([ready-run-wait.md](../../ship/references/ready-run-wait.md)):" \
   "reference carries ship's 50-byte margin"
-has "$ref" "grep -cF '<pointer>'\` prints \`1\`" \
-  "reference carries the single-match pointer check"
+# shellcheck disable=SC2016  # literal markdown backticks, not command substitution
+sentence "$ref" '`git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"`.' \
+  "reference carries the merge-base lint command"
+# shellcheck disable=SC2016  # literal markdown backticks, not command substitution
+sentence "$ref" '`git ls-files -co --exclude-standard -- '\''knowledge-base/project/learnings/**'\'' | grep -cF '\''<pointer>'\''` prints `1`.' \
+  "reference counts tracked and untracked learnings for the pointer check"
 
+C84_START='^#### 8\.4 Apply'
+C84_END='^## Automatic Consolidation'
 cap=""
-[[ -f "$CAPTURE_MD" ]] && cap="$(normalize <"$CAPTURE_MD")"
-has "$cap" 'fit the bullet before committing per [route-budget-fit.md](../compound/references/route-budget-fit.md)' \
+if [[ -f "$CAPTURE_MD" ]]; then
+  anchors "$CAPTURE_MD" "$C84_START" "$C84_END" "compound-capture Step 8.4"
+  cap="$(region "$CAPTURE_MD" "$C84_START" "$C84_END")"
+fi
+sentence "$cap" "Then run the two checks of compound's route step 3 (the body-budget lint with its 50-byte margin, and the exactly-one-learning-file pointer match), and run them again after an Edit." \
+  "compound-capture Step 8.4 runs the same two checks, again after an Edit"
+sentence "$cap" 'If either fails, fit the bullet before committing per [route-budget-fit.md](../compound/references/route-budget-fit.md).' \
   "compound-capture Step 8.4 links the same fit procedure"
 
-print_results 10
+print_results 15
