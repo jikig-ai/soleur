@@ -16,11 +16,16 @@ new `pull_request_target` workflow from running. This guard is the sole control:
 Hardening (each measured on PyYAML before this guard existed):
   * enumeration is os.scandir, never glob (glob skips dotfiles such as `.evil.yml`); names are
     matched case-insensitively (`x.YML`); a symlink, or a subdirectory holding YAML, fails closed;
-  * the loader rejects duplicate keys at any depth (safe_load keeps the LAST `on:` silently);
+  * the loader (CSafeLoader when libyaml is available, else SafeLoader) rejects duplicate keys at
+    any depth (safe_load keeps the LAST `on:` silently) and any YAML merge key `<<` (a merge can
+    splice keys into a mapping that the duplicate check would otherwise not see);
   * a quoted `"on"` key beside a bare `on` key (PyYAML reads bare `on` as boolean True) fails closed.
 
-Exit codes: 0 OK; 1 a violation (named, with the remedy block); 2 fail-closed (unreadable or
-unparseable input, unsupported directory shape). Never a traceback on bad input.
+Exit codes: 0 OK; 1 a violation (named). A coverage violation (uncovered, covers-non-declarer,
+missing-file, event-set-mismatch) prints the canonical-edit + operator-apply remedy block; a
+canonical schema violation prints `fix <canonical>: <reason>`. 2 fail-closed, printed as
+`fix <file>: <reason>`: unreadable or unparseable input, a merge key, an unsupported directory
+shape, or vacuity (zero parsed workflows, or zero declarers). Never a traceback on bad input.
 
 Usage: python3 -I scripts/lint-actions-event-policy.py [--canonical PATH] [--workflows-dir PATH]
 """
@@ -52,6 +57,11 @@ PARAMETER_KEYS = {"allowed_events"}
 
 EXACT_PATH = re.compile(r"\.github/workflows/[^/*?\[\]~!]+\.(?i:ya?ml)")
 
+POINTER = "  see infra/github/README.md#actions-event-policies"
+
+# Printed only for the coverage classes; a file-shape or parse failure gets `fix <file>: <reason>`.
+COVERAGE_CLASSES = ("uncovered:", "covers-non-declarer:", "missing-file:", "event-set-mismatch:")
+
 REMEDY = """
   remedy:
     1. Edit scripts/actions-event-policy-canonical.json so each pull_request_target workflow has
@@ -59,19 +69,27 @@ REMEDY = """
        differ from its neighbours' needs its own policy), or remove the path once the file no
        longer declares pull_request_target.
     2. An operator then runs `bash scripts/apply-actions-event-policy.sh --apply` (an
-       operator-authorized live write; never run by an agent on its own).
+       operator-authorized live write; never run by an agent on its own). The PR body carries
+       the exact line
+         - Hold: Operator-authorizes: bash scripts/apply-actions-event-policy.sh --apply
+       For a widening change (a path or an event added), the apply runs before or with the merge.
     3. See infra/github/README.md#actions-event-policies"""
 
 
-def fatal(msg):
-    """Fail closed (exit 2) with a named message and the remedy pointer."""
-    print(f"lint-actions-event-policy: FAIL-CLOSED: {msg}")
-    print(REMEDY)
+def fatal(reason, path=None):
+    """Fail closed (exit 2): `fix <file>: <reason>` and the doc pointer, never the apply remedy."""
+    where = f"fix {path}: " if path else ""
+    print(f"lint-actions-event-policy: FAIL-CLOSED: {where}{reason}")
+    print(POINTER)
     sys.exit(2)
 
 
-class StrictLoader(yaml.SafeLoader):
-    """SafeLoader that raises on a duplicate mapping key at any depth."""
+_BASE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class StrictLoader(_BASE_LOADER):
+    """Safe loader (libyaml when available) that raises on a duplicate mapping key at any depth
+    and on any YAML merge key."""
 
 
 def _construct_mapping(loader, node, deep=False):
@@ -79,7 +97,8 @@ def _construct_mapping(loader, node, deep=False):
         seen = set()
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
-                continue
+                raise yaml.constructor.ConstructorError(
+                    None, None, "merge key '<<' is not supported", key_node.start_mark)
             key = loader.construct_object(key_node, deep=True)
             try:
                 hash(key)
@@ -90,7 +109,7 @@ def _construct_mapping(loader, node, deep=False):
                 raise yaml.constructor.ConstructorError(
                     None, None, f"duplicate key {key!r}", key_node.start_mark)
             seen.add(key)
-    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+    return yaml.constructor.SafeConstructor.construct_mapping(loader, node, deep=deep)
 
 
 StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
@@ -105,17 +124,18 @@ def enumerate_workflows(wf_dir):
     try:
         entries = sorted(os.scandir(wf_dir), key=lambda e: e.name)
     except OSError as exc:
-        fatal(f"cannot list workflows dir {wf_dir!r}: {exc.strerror or exc}")
+        fatal(f"cannot list the workflows dir ({exc.strerror or exc})", wf_dir)
     files = []
     for entry in entries:
         if entry.is_symlink():
-            fatal(f"{WORKFLOW_PREFIX}{entry.name} is a symlink; the guard cannot prove what GitHub "
-                  "reads through it")
+            fatal("is a symlink; the guard cannot prove what GitHub reads through it",
+                  f"{WORKFLOW_PREFIX}{entry.name}")
         if entry.is_dir(follow_symlinks=False):
             for root, _dirs, names in os.walk(entry.path):
                 if any(is_yaml_name(n) for n in names):
-                    fatal(f"subdirectory {WORKFLOW_PREFIX}{entry.name}/ holds YAML; the guard "
-                          "enumerates only the top level, so it refuses a tree it does not cover")
+                    fatal("this subdirectory holds YAML; the guard enumerates only the top "
+                          "level, so it refuses a tree it does not cover",
+                          f"{WORKFLOW_PREFIX}{entry.name}/")
             continue
         if entry.is_file(follow_symlinks=False) and is_yaml_name(entry.name):
             files.append(entry)
@@ -125,11 +145,11 @@ def enumerate_workflows(wf_dir):
 def events_of(rel, doc):
     """The set of event names a parsed workflow document declares."""
     if not isinstance(doc, dict):
-        fatal(f"{rel}: top level is not a mapping")
+        fatal("top level is not a mapping", rel)
     has_quoted = "on" in doc
     has_bare = True in doc
     if has_quoted and has_bare:
-        fatal(f'{rel}: has both a quoted "on" key and a bare on key; the trigger set is ambiguous')
+        fatal('has both a quoted "on" key and a bare on key; the trigger set is ambiguous', rel)
     if not has_quoted and not has_bare:
         return set()
     raw = doc["on"] if has_quoted else doc[True]
@@ -139,13 +159,13 @@ def events_of(rel, doc):
         return {raw}
     if isinstance(raw, list):
         if not all(isinstance(e, str) for e in raw):
-            fatal(f"{rel}: the on: list holds a non-string entry")
+            fatal("the on: list holds a non-string entry", rel)
         return set(raw)
     if isinstance(raw, dict):
         if not all(isinstance(e, str) for e in raw):
-            fatal(f"{rel}: the on: mapping holds a non-string key")
+            fatal("the on: mapping holds a non-string key", rel)
         return set(raw)
-    fatal(f"{rel}: on: is neither a string, a list nor a mapping")
+    fatal("on: is neither a string, a list nor a mapping", rel)
     return set()  # unreachable
 
 
@@ -155,20 +175,22 @@ def parse_workflow(entry):
         with open(entry.path, encoding="utf-8") as fh:
             text = fh.read()
     except (OSError, UnicodeDecodeError) as exc:
-        fatal(f"{rel}: cannot be read as UTF-8 ({exc.__class__.__name__})")
+        fatal(f"cannot be read as UTF-8 ({exc.__class__.__name__})", rel)
     if not text.strip():
-        fatal(f"{rel}: is empty")
+        fatal("is empty", rel)
     try:
-        doc = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - StrictLoader subclasses SafeLoader
+        doc = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - StrictLoader subclasses (C)SafeLoader
     except yaml.YAMLError as exc:
         detail = str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__
         if "duplicate key" in str(exc):
-            fatal(f"{rel}: duplicate key ({detail}); YAML would silently keep only the last value")
-        fatal(f"{rel}: does not parse as YAML ({detail})")
+            fatal(f"duplicate key ({detail}); YAML would silently keep only the last value", rel)
+        if "merge key" in str(exc):
+            fatal(f"merge key '<<' ({detail}); the guard refuses YAML merges in a workflow", rel)
+        fatal(f"does not parse as YAML ({detail})", rel)
     except (RecursionError, ValueError, TypeError) as exc:
-        fatal(f"{rel}: does not parse as YAML ({exc.__class__.__name__})")
+        fatal(f"does not parse as YAML ({exc.__class__.__name__})", rel)
     if doc is None:
-        fatal(f"{rel}: is empty")
+        fatal("is empty", rel)
     return rel, events_of(rel, doc)
 
 
@@ -291,14 +313,17 @@ def main():
     ap.add_argument("--canonical", default=DEFAULT_CANONICAL)
     ap.add_argument("--workflows-dir", default=DEFAULT_WORKFLOWS_DIR)
     args = ap.parse_args()
+    canon_abs = os.path.abspath(args.canonical)
+    canon_rel = (os.path.relpath(canon_abs, REPO_ROOT)
+                 if canon_abs.startswith(REPO_ROOT + os.sep) else args.canonical)
 
     try:
         with open(args.canonical, encoding="utf-8") as fh:
             canon = json.load(fh)
     except (OSError, UnicodeDecodeError) as exc:
-        fatal(f"cannot read the canonical {args.canonical!r} ({exc.__class__.__name__})")
+        fatal(f"cannot read the canonical ({exc.__class__.__name__})", canon_rel)
     except json.JSONDecodeError as exc:
-        fatal(f"the canonical {args.canonical!r} is not valid JSON (line {exc.lineno})")
+        fatal(f"the canonical is not valid JSON (line {exc.lineno})", canon_rel)
 
     entries = enumerate_workflows(args.workflows_dir)
     events = {}
@@ -309,18 +334,13 @@ def main():
     declarers = {rel for rel, evs in events.items() if TRIGGER in evs}
 
     # Anti-vacuity: an enumeration or parser that silently yields nothing must never read as OK.
-    vacuity = []
+    # Vacuity is fail-closed (exit 2), not a violation: the guard could not check anything.
     if len(events) < 1 or len(events) != len(entries):
-        vacuity.append(f"anti-vacuity: {len(events)} workflow file(s) parsed "
-                       f"({len(entries)} enumerated) under {args.workflows_dir}")
-    elif len(declarers) < 1:
-        vacuity.append(f"anti-vacuity: 0 workflow file(s) declare {TRIGGER}; the guard would "
-                       "check nothing")
-    if vacuity:
-        for line in vacuity:
-            print(f"lint-actions-event-policy: {line}")
-        print(REMEDY)
-        return 1
+        fatal(f"anti-vacuity: {len(events)} workflow file(s) parsed ({len(entries)} enumerated); "
+              "the guard would check nothing", args.workflows_dir)
+    if len(declarers) < 1:
+        fatal(f"anti-vacuity: 0 workflow file(s) declare {TRIGGER}; the guard would check nothing",
+              args.workflows_dir)
 
     errors, policies = check_canonical(canon)
     if not errors:
@@ -350,9 +370,13 @@ def main():
                         f"only in policy: {fmt(want - got)}")
 
     if errors:
+        coverage = [e for e in errors if e.startswith(COVERAGE_CLASSES)]
         for line in errors:
-            print(f"lint-actions-event-policy: {line}")
-        print(REMEDY)
+            if line in coverage:
+                print(f"lint-actions-event-policy: {line}")
+            else:
+                print(f"lint-actions-event-policy: fix {canon_rel}: {line}")
+        print(REMEDY if coverage else POINTER)
         return 1
 
     print(f"OK: {len(events)} workflow file(s) parsed, {len(declarers)} declare {TRIGGER}, "
@@ -367,5 +391,5 @@ if __name__ == "__main__":
         raise
     except Exception as exc:  # never a traceback on bad input: fail closed, named
         print(f"lint-actions-event-policy: FAIL-CLOSED: internal error ({exc.__class__.__name__})")
-        print(REMEDY)
+        print(POINTER)
         sys.exit(2)

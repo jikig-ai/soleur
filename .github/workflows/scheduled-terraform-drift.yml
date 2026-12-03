@@ -1493,13 +1493,21 @@ jobs:
       # provider has no resource; infra/github/README.md#actions-event-policies), so the plan
       # above cannot see them. scripts/apply-actions-event-policy.sh --check compares the
       # live policy set (parents included) against scripts/actions-event-policy-canonical.json,
-      # read-only. A widened live policy reopens the pwn-request surface, so like dns_equality
-      # this probe's outcome is folded into the label, email and Sentry `if:`s below, and it
-      # files its OWN issue (never the terraform one: its remedy is never `terraform apply`).
+      # read-only. What it protects is AVAILABILITY and the audit record, not the pwn-request
+      # boundary: any one policy already lifts GitHub's default pull_request_target block
+      # repo-wide, so which workflows may use that event is decided by the required static
+      # lint (scripts/lint-actions-event-policy.py), not by the live policy shape. A narrowed
+      # policy, or removing all of them, stops the CLA checks (so merges stop) or silently stops
+      # dev-ledger-reconcile; the canonical JSON is the audited record of what live should
+      # hold; and the comparison is already in place if GitHub ever scopes the block per
+      # policy. Like dns_equality this probe's outcome is folded into the label, email and
+      # Sentry `if:`s below, and it files its OWN issue (never the terraform one: its remedy
+      # is never `terraform apply`).
       #
       # Narrow-shape mint (census G7f): administration:read on soleur only. continue-on-error:
       # a failed mint leaves the token empty, which the probe turns into `unverifiable` — a
-      # failure, never a pass.
+      # failure, never a pass. The token is administration:read only, lives <= 1h, and is
+      # deliberately not revoked (same trade as weakness-miner / build-inngest-bootstrap-image).
       - name: Mint soleur-infra App token (administration:read on soleur)
         id: actions_event_policy_token
         if: always() && matrix.directory == 'infra/github'
@@ -1680,12 +1688,16 @@ jobs:
 
       # (#13445) The Actions event policy probe's own issue: a separate title, so its next
       # steps are the policy script's and never `terraform apply` (the policies are not in
-      # Terraform). Same exact-title dedupe shape as the terraform filer above. The report
-      # file holds only the script's classified lines (it never echoes response bytes).
+      # Terraform). The title follows the verdict (drift vs check unavailable, the tunnel-zone
+      # filer's split), and dedupe matches EITHER exact title so a verdict flip comments on the
+      # standing issue instead of opening a second one. A drift run retitles an `unavailable`
+      # issue to drift; an unverifiable run never overwrites a measured drift title. The
+      # report file holds only the script's classified lines (it never echoes response bytes).
       - name: Create or update Actions event policy issue
         id: actions_event_policy_issue
         if: always() && steps.actions_event_policy.outcome == 'failure'
         continue-on-error: true
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           VERDICT: ${{ steps.actions_event_policy.outputs.verdict }}
@@ -1695,24 +1707,44 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
+          # `run:` without `shell:` is `bash -e {0}` with NO pipefail; the dedupe query below
+          # also has no pipe, so a failed `gh issue list` reaches its error branch.
+          set -o pipefail
+          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
+          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
           REPORT="${RUNNER_TEMP}/actions-event-policy.txt"
           # An empty verdict means the probe step died before writing one (a timeout): unverifiable.
           VERDICT="${VERDICT:-unverifiable}"
+          if [[ "$VERDICT" == drift ]]; then
+            TITLE="$DRIFT_TITLE"
+          else
+            TITLE="$UNVERIFIABLE_TITLE"
+          fi
           BODY="${RUNNER_TEMP}/actions-event-policy-issue.md"
 
+          # dedupe: fail-closed — an unreadable list declines to create a possible duplicate.
+          # The step's `failure` outcome reaches the email (Policy issue step line), and the
+          # standing condition re-files within 12h.
+          LIST_RC=0
           EXISTING=$(gh issue list --label "infra-drift" --state open \
             --limit 100 \
             --json number,title \
-            --jq ".[] | select(.title == \"${TITLE}\") | .number" \
-            | head -1) || { echo "::error::infra-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+            --jq "[.[] | select(.title == \"${DRIFT_TITLE}\" or .title == \"${UNVERIFIABLE_TITLE}\")][0].number // empty") || LIST_RC=$?
+          if (( LIST_RC != 0 )); then
+            echo "::error::actions-event-policy: dedupe query failed (gh exit ${LIST_RC}) — declining to file a possible duplicate; verdict '${VERDICT}' reached no issue channel this run (the email still carries it)."
+            exit 1
+          fi
 
           {
             if [[ -n "$EXISTING" ]]; then
               echo "Actions event policy check still failing as of ${TIMESTAMP}: \`verdict=${VERDICT}\` (token mint step: \`${MINT_OUTCOME:-unknown}\`). [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
             else
-              echo "## Actions event policy drift"
+              if [[ "$VERDICT" == drift ]]; then
+                echo "## Actions event policy drift"
+              else
+                echo "## Actions event policy check unavailable"
+              fi
               echo ""
               echo "**Repository:** \`jikig-ai/soleur\`"
               echo "**Verdict:** \`${VERDICT}\`"
@@ -1742,8 +1774,8 @@ jobs:
           1. Reproduce locally (read-only): `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check`. An `unverifiable` verdict with a failed token mint step points at the soleur-infra App grant (administration:read), not at the policies.
           2. If the canonical is right and live drifted, an operator re-applies it: `bash scripts/apply-actions-event-policy.sh --apply` (an operator-authorized live write). It never deletes an `unmanaged` or `parent` policy; remove those by hand after review.
           3. If live is right (a reviewed change made there first), land a PR that updates `scripts/actions-event-policy-canonical.json`, or revert the canonical PR that diverged from it.
-          4. Rolling back a policy (deleting it) is an owner-authorized, per-command act documented in infra/github/README.md#actions-event-policies, never run from this issue. It blocks that policy's `pull_request_target` workflows again, so merges stop.
-          5. See infra/github/README.md#actions-event-policies. Close this issue when `--check` prints `verdict=clean`.
+          4. Rolling back a policy (deleting it) is an owner-authorized, per-command act documented in infra/github/README.md#actions-event-policies, never run from this issue. Deleting one policy only drops its event restriction: while any policy remains, the default `pull_request_target` block stays lifted repo-wide. Only deleting all of them re-blocks `pull_request_target`, which also stops the CLA checks, so merges stop.
+          5. See infra/github/README.md#actions-event-policies. This issue closes automatically on the next run whose `--check` prints `verdict=clean`.
           POLICY_STEPS
               echo ""
               echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
@@ -1751,6 +1783,10 @@ jobs:
           } > "$BODY"
 
           if [[ -n "$EXISTING" ]]; then
+            if [[ "$VERDICT" == drift ]]; then
+              gh issue edit "$EXISTING" --title "$DRIFT_TITLE" >/dev/null \
+                || echo "::warning::actions-event-policy: could not retitle issue #${EXISTING} to the drift title."
+            fi
             gh issue comment "$EXISTING" --body-file "$BODY"
             echo "Updated existing Actions event policy issue #$EXISTING"
           else
@@ -1759,9 +1795,46 @@ jobs:
               --label "infra-drift" \
               --milestone "Post-MVP / Later" \
               --body-file "$BODY"
-            echo "Created the Actions event policy drift issue"
+            echo "Created the Actions event policy issue (verdict ${VERDICT})"
           fi
           rm -f "$BODY"
+
+      # (#13445) Close-on-recovery for the issue above, mirroring the tunnel-zone close arm:
+      # a clean verdict closes every open infra-drift issue carrying either exact policy title.
+      # Fail-open: a failed query or close is a ::warning:: and the issue stays open until the
+      # next clean run — it never turns the leg red or skips a reporter below.
+      - name: Close Actions event policy issue on recovery
+        id: actions_event_policy_close
+        if: always() && matrix.directory == 'infra/github' && steps.actions_event_policy.outputs.verdict == 'clean'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -o pipefail
+          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
+          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
+          LIST_RC=0
+          OPEN=$(gh issue list --label "infra-drift" --state open \
+            --limit 100 \
+            --json number,title \
+            --jq ".[] | select(.title == \"${DRIFT_TITLE}\" or .title == \"${UNVERIFIABLE_TITLE}\") | .number") || LIST_RC=$?
+          if (( LIST_RC != 0 )); then
+            echo "::warning::actions-event-policy: close-on-recovery query failed (gh exit ${LIST_RC}); an open policy issue stays open until the next clean run."
+            exit 0
+          fi
+          if [[ -z "$OPEN" ]]; then
+            echo "Actions event policy clean; no open policy issue."
+            exit 0
+          fi
+          for n in $OPEN; do
+            if gh issue close "$n" --comment "Recovered: run ${RUN_URL} read the live Actions event policies equal to scripts/actions-event-policy-canonical.json (\`verdict=clean\`). Auto-closed."; then
+              echo "Closed Actions event policy issue #${n}."
+            else
+              echo "::warning::actions-event-policy: the policies are clean but issue #${n} could not be closed."
+            fi
+          done
 
       - name: Prepare email content
         id: email
@@ -1887,8 +1960,9 @@ jobs:
       # drift/error split above already exists to preserve. The deliberate exceptions are
       # dns_equality and (#13445) the actions_event_policy probe: ANY non-success of that
       # probe on the infra/github leg (drift, unverifiable, or a cancelled/skipped probe) is
-      # `error`, because a drift there can mean a widened policy that reopens the
-      # pull_request_target pwn-request surface. On the other legs that probe does not run
+      # `error`, because a drift there can mean a narrowed policy (or all of them removed) that
+      # stops the CLA checks (merges stop) or silently stops dev-ledger-reconcile, and an unverifiable run
+      # means the audited record could not be compared at all. On the other legs that probe does not run
       # and the clause is true. Known limit: three legs share this slug, so a sibling leg's
       # `ok` can resolve this leg's `error` — the policy issue and email are the durable channels.
       # The sentry leg does NOT check in: its failure would page on the shared slug and then

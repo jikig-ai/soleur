@@ -209,7 +209,7 @@ One object. The policy bodies are byte-equivalent on `name`, `target`, `enforcem
   - A **widening** change (a new `pull_request_target` workflow, a new event): `--apply` after review, before or with the merge. Otherwise the new trigger is blocked under per-workflow semantics, and `--check` reports drift until the merge.
   - A **narrowing** change: merge first, then `--apply`.
   - Either way, the twice-daily `--check` closes the window.
-- **Rollback, documented in the header and README.** `gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>`. This restores the blocked state for that scope, and **merges stop again**, so it is a deliberate act.
+- **Rollback, documented in the header and README.** `gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>`. Deleting one policy only drops its event restriction: while any policy remains, the block stays lifted repo-wide. Only deleting all of them re-blocks `pull_request_target` (and stops the CLA checks, so **merges stop again**), so it is a deliberate act. (Corrected at review, PR #13446: the earlier text said a delete returns its scope to blocked.)
 
 ### Static guard — `scripts/lint-actions-event-policy.py` (Python, PyYAML)
 
@@ -357,7 +357,7 @@ One object. The policy bodies are byte-equivalent on `name`, `target`, `enforcem
   - (2) A new workflow file that adds the trigger. Blocked pre-merge by the required guard. Because `pull_request_target` runs the base-branch copy, it cannot run before reaching `main`.
   - (3) Adding the trigger to an existing workflow. Same guard, `pull_request_target`-set equality.
   - (4) An org- or enterprise-level policy. The `parent` drift class of the live check.
-  - (5) A live policy widened in the settings page. The `mismatch` and `unmanaged` classes of the live check.
+  - (5) A live policy widened in the settings page. The `mismatch` and `unmanaged` classes of the live check report it, but under the measured repo-wide lift it does not widen which workflows may start on `pull_request_target` (the static guard decides that); the live check protects availability and the audit record (corrected at review, PR #13446).
   - (6) An admin bypass of required checks. Residual (CTO R5 dissent). The live check does not see workflow-side drift, but the next PR's guard run on `main`'s tree reds every PR until it is fixed, so the bypass is loud, not silent.
   - (7) `workflow_run` or `issue_comment` chains. Out of the event-policy scope, unchanged.
 - **No new store.** In transit, the runner talks to `api.github.com` over TLS through `gh` with certificate verification, the same connection class the job already uses.
@@ -382,9 +382,9 @@ Rejected alternative: a generic REST provider (`Mastercard/restapi`) in `infra/g
 - **Who applies.** A session holding repo admin runs `scripts/apply-actions-event-policy.sh --apply`. It is idempotent: it creates or updates by name and verifies itself afterwards.
 - **No automation writes.** There is no apply-on-merge and no `workflow_dispatch` writer, because a CI writer would need a standing `administration:write` token on `soleur` (CTO R2). For this incident the parent session has already applied before merge.
 - **Blast radius (repo-scoped).**
-  - Too broad re-opens the pwn-request surface.
-  - Too narrow, or deleted, re-blocks the CLA checks, and merges stop.
-  - Rollback is `DELETE …/policies/{id}`, which returns that scope to blocked.
+  - Too broad: no new `pull_request_target` exposure under the measured repo-wide lift (the static guard is the control); it is reported as drift (corrected at review, PR #13446).
+  - Too narrow (an event dropped from a covered path) blocks that event for that workflow: the CLA checks stop and merges stop, or dev-ledger-reconcile silently stops. Deleting ALL policies re-blocks `pull_request_target` and merges stop.
+  - Rollback is `DELETE …/policies/{id}`. Deleting one policy only drops its event restriction while any other remains; only deleting all of them re-blocks `pull_request_target`.
 - **Downtime:** none.
 
 ### Host fan-out

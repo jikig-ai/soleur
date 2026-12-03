@@ -80,12 +80,20 @@ echo "--- instrument ---"
 # probe_counts <helper> — run one verdict helper against FRESH function-local counters (bash's
 # dynamic scoping makes the helper's increments land on these locals) and print "PASS:FAIL".
 probe_counts() { local PASS=0 FAIL=0; "$1" probe > /dev/null 2>&1; echo "$PASS:$FAIL"; }
+# A wrong count is reported with printf >&2 + exit DIRECTLY, never through fail(): a broken fail()
+# could otherwise record its own failure as a pass.
 ASSERTED=$((ASSERTED + 1))
 got="$(probe_counts pass)"
-if [[ "$got" == "1:0" ]]; then pass "I1 pass() moves PASS only"; else fail "I1 pass() moves PASS only" "got $got"; fi
+if [[ "$got" != "1:0" ]]; then
+  printf '[FATAL] I1 pass() moves PASS only: got PASS:FAIL=%s, want 1:0\n' "$got" >&2; exit 1
+fi
+pass "I1 pass() moves PASS only"
 ASSERTED=$((ASSERTED + 1))
 got="$(probe_counts fail)"
-if [[ "$got" == "0:1" ]]; then pass "I2 fail() moves FAIL only"; else fail "I2 fail() moves FAIL only" "got $got"; fi
+if [[ "$got" != "0:1" ]]; then
+  printf '[FATAL] I2 fail() moves FAIL only: got PASS:FAIL=%s, want 0:1\n' "$got" >&2; exit 1
+fi
+pass "I2 fail() moves FAIL only"
 H5_N=10 # any declared total; these rows test the arbiter, the real total is bound at the floor
 ASSERTED=$((ASSERTED + 1))
 if ! accounting_ok 0 0 0 "$H5_N"; then pass "H5a (G1+G2) 0 rows executed fails the suite"
@@ -139,10 +147,12 @@ write_cla() { # <path> [extra-trigger-line]
 ROW_N=0
 ROW=""
 ROW_SETUP_ERR=""
+LINT_ALSO="" # an optional second needle the next expect_lint row must also print
 new_row() { # fresh baseline tree: 3 canonical-covered files + one unrelated workflow
   ROW_N=$((ROW_N + 1))
   ROW="$SUITE_TMP/g1-$ROW_N"
   ROW_SETUP_ERR=""
+  LINT_ALSO=""
   mkdir -p "$ROW/wf"
   cp "$SYN_CANON" "$ROW/canon.json"
   write_cla "$ROW/wf/cla.yml"
@@ -202,9 +212,20 @@ mut_canon() {
   mv "$ROW/canon.next" "$ROW/canon.json"
 }
 
+# add_trigger <workflow-file> <event> — add a bare `<event>:` trigger as the last key of the on:
+# mapping (the baseline files all have `jobs:` right after it) and prove the edit landed.
+add_trigger() {
+  local f="$1"
+  if ! sed "s/^jobs:\$/  $2:\njobs:/" "$f" > "$f.next" 2> "$ROW/sederr.txt"; then
+    ROW_SETUP_ERR="mutate: sed failed: $(squash "$ROW/sederr.txt")"; return 0
+  fi
+  if cmp -s "$f" "$f.next"; then ROW_SETUP_ERR="mutate: add_trigger changed nothing: $f"; return 0; fi
+  mv "$f.next" "$f"
+}
+
 # expect_lint <label> <want-rc> <needle> [absent-needle]
-# A non-zero row must ALSO print its own message substring and the remedy pointer, and must never
-# print a Python traceback; a zero row must print the OK line.
+# A non-zero row must ALSO print its own message substring (and LINT_ALSO, when set) and the remedy
+# pointer, and must never print a Python traceback; a zero row must print the OK line.
 expect_lint() {
   local label="$1" want="$2" needle="$3" absent="${4:-}" rc out
   ASSERTED=$((ASSERTED + 1))
@@ -215,6 +236,9 @@ expect_lint() {
   if [[ "$rc" != "$want" ]]; then fail "$label" "expected exit $want, got $rc: $(squash "$out")"; return 0; fi
   if grep -q 'Traceback' "$out"; then fail "$label" "printed a traceback: $(squash "$out")"; return 0; fi
   if ! grep -qF -- "$needle" "$out"; then fail "$label" "missing message '$needle': $(squash "$out")"; return 0; fi
+  if [[ -n "$LINT_ALSO" ]] && ! grep -qF -- "$LINT_ALSO" "$out"; then
+    fail "$label" "missing message '$LINT_ALSO': $(squash "$out")"; return 0
+  fi
   if [[ -n "$absent" ]] && grep -qF -- "$absent" "$out"; then
     fail "$label" "printed '$absent', which belongs to a different row: $(squash "$out")"; return 0
   fi
@@ -229,15 +253,18 @@ expect_lint "G1 control: the synthesized baseline tree passes" 0 "OK: 4 workflow
 
 new_row
 printf 'on: { pull_request_target: {} }\njobs: {}\n' > "$ROW/wf/new.yml"
-expect_lint "G1.1 an uncovered pull_request_target workflow is rejected" 1 "uncovered: .github/workflows/new.yml"
+LINT_ALSO="- Hold: Operator-authorizes: bash scripts/apply-actions-event-policy.sh --apply"
+expect_lint "G1.1 an uncovered pull_request_target workflow is rejected (with the exact Hold line)" 1 "uncovered: .github/workflows/new.yml"
 
 new_row
 rm -f "$ROW/wf/"*.yml
-expect_lint "G1.2 an empty workflows dir is rejected (anti-vacuity)" 1 "anti-vacuity: 0 workflow file(s) parsed"
+expect_lint "G1.2 an empty workflows dir fails closed (anti-vacuity, exit 2)" 2 "anti-vacuity: 0 workflow file(s) parsed"
 
 new_row
+printf 'on:\n  pull_request_target:\n    types: [opened]\njobs: {}\n' > "$ROW/wf/aa-first.yml"
 printf 'on:\n  pull_request_target:\n    types: [opened]\njobs: {}\n' > "$ROW/wf/zz-second.yml"
-expect_lint "G1.3 a SECOND uncovered file listed after compliant ones is named" 1 "uncovered: .github/workflows/zz-second.yml"
+LINT_ALSO="uncovered: .github/workflows/aa-first.yml"
+expect_lint "G1.3 TWO uncovered files (one sorted after the compliant ones) are both named" 1 "uncovered: .github/workflows/zz-second.yml"
 G1_ROW4_OUT=""
 G1_ROW5_OUT=""
 
@@ -258,6 +285,15 @@ expect_lint "G1.6 a trigger added to a covered file is rejected" 1 "only in work
 new_row
 mut_canon '.policies[0].rules[0].parameters.allowed_events += ["workflow_dispatch"]'
 expect_lint "G1.7 an allowed event the files do not use is rejected" 1 "only in policy: [workflow_dispatch]"
+
+new_row
+add_trigger "$ROW/wf/cla-evidence.yml" merge_group
+expect_lint "G1.7b a trigger added to the SECOND include path of policy 1 is rejected" 1 \
+  "event-set-mismatch: .github/workflows/cla-evidence.yml"
+new_row
+add_trigger "$ROW/wf/dev-ledger-reconcile.yml" push
+expect_lint "G1.7c a trigger added to a workflow of the SECOND policy is rejected" 1 \
+  "event-set-mismatch: .github/workflows/dev-ledger-reconcile.yml"
 
 new_row
 mut_canon '.policies[0].conditions.workflow_path.include = ["~ALL"]'
@@ -300,7 +336,8 @@ expect_lint "G1.13b a changed rule type is rejected" 1 'rule type must be "restr
 
 new_row
 printf 'on: [push\njobs: {\n' > "$ROW/wf/broken.yml"
-expect_lint "G1.14 an invalid YAML workflow fails closed" 2 "does not parse"
+expect_lint "G1.14 an invalid YAML workflow fails closed (fix <file>, no apply remedy)" 2 \
+  "fix .github/workflows/broken.yml: does not parse" "Operator-authorizes"
 
 new_row
 printf 'on: pull_request_target\njobs: {}\n' > "$ROW/wf/new.yml"
@@ -337,6 +374,9 @@ expect_lint "G1.20a a quoted \"on\" beside a bare on fails closed" 2 'both a quo
 new_row
 printf 'on: pull_request_target\non: push\njobs: {}\n' > "$ROW/wf/dup.yml"
 expect_lint "G1.20b a duplicate on key fails closed" 2 "duplicate key"
+new_row
+printf 'x-base: &base\n  pull_request_target: {}\non:\n  <<: *base\n  push: {}\njobs: {}\n' > "$ROW/wf/merge.yml"
+expect_lint "G1.20c a YAML merge key fails closed" 2 "fix .github/workflows/merge.yml: merge key"
 
 new_row
 printf 'on: pull_request_target\njobs: {}\n' > "$ROW/wf/.evil.yml"
@@ -395,6 +435,21 @@ if [[ "$rc" == 0 ]] && grep -qE '^OK: [0-9]+ workflow file\(s\) parsed, 3 declar
   pass "G1.H3 the live tree with the committed canonical passes (3 declarers, 2 policies)"
 else
   fail "G1.H3 the live tree with the committed canonical passes (3 declarers, 2 policies)" "exit $rc: $(squash "$H3_OUT")"
+fi
+
+# CI wiring: the lint runs as a member step of the guards-ruleset job (the required context).
+# Comment lines are dropped first, then only the guards-ruleset job block is scanned.
+ASSERTED=$((ASSERTED + 1))
+CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
+ci_hits="$(awk '/^[[:space:]]*#/ {next}
+  /^  guards-ruleset:[[:space:]]*$/ {inb = 1; next}
+  inb && /^  [^ ]/ {inb = 0}
+  inb {print}' "$CI_YML" 2> /dev/null \
+  | grep -cxE '[[:space:]]*run: python3 -I scripts/lint-actions-event-policy\.py[[:space:]]*')"
+if [[ "$ci_hits" == 1 ]]; then
+  pass "G1.CI ci.yml runs the lint exactly once inside the guards-ruleset job"
+else
+  fail "G1.CI ci.yml runs the lint exactly once inside the guards-ruleset job" "found $ci_hits uncommented invocation(s) in the job block"
 fi
 
 # H6: rows 4 and 5 are told apart by their messages, not only by an exit code they share.
@@ -461,7 +516,10 @@ if [[ -z "$method" ]]; then
 fi
 printf '%s %s\n' "$method" "$endpoint" >> "$FIX/calls.log"
 [[ "$hdr_ok" -eq 1 ]] || refuse "missing X-GitHub-Api-Version: 2026-03-10"
-[[ -n "${GH_TOKEN:-}" ]] || refuse "GH_TOKEN is empty (gh would fall back to an ambient credential)"
+[[ "${GH_TOKEN:-}" == "fake-token" ]] || refuse "GH_TOKEN is not the fixture token fake-token"
+[[ "${GH_HOST:-}" == "github.com" ]] || refuse "GH_HOST is not pinned to github.com"
+[[ -n "${GH_CONFIG_DIR:-}" ]] || refuse "GH_CONFIG_DIR is not pinned"
+[[ -z "${GH_ENTERPRISE_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-}" ]] || refuse "an enterprise token reached gh"
 if [[ "$method" == "GET" && ( -n "$input" || "$fields" -eq 1 ) ]]; then refuse "GET with a body/field"; fi
 if [[ "$method" != "GET" && ( -z "$input" || "$fields" -eq 1 ) ]]; then refuse "write without exactly an --input body"; fi
 
@@ -493,6 +551,7 @@ case "$method $endpoint" in
     id="${endpoint#"$BASE/"}"
     [[ "$id" =~ ^[0-9]+$ ]] || refuse "non-numeric policy id"
     [[ -f "$FIX/detail-404-$id" ]] && http_fail 404 "Not Found"
+    if [[ -f "$FIX/detail-body-$id" ]]; then cat "$FIX/detail-body-$id"; exit 0; fi
     f="$(file_for_id "$id")" || http_fail 404 "Not Found"
     cat "$f"
     ;;
@@ -606,7 +665,9 @@ run_script() {
   else
     tokenvar="GH_TOKEN=$TOKEN_VAL"
   fi
+  # A hostile ambient gh environment the script must override (the stub refuses it otherwise).
   env -i PATH="$PATH_PREFIX:/usr/bin:/bin" HOME="$SUITE_TMP/home" TMPDIR="$SUITE_TMP/tmp" \
+    GH_HOST=ghes.example.invalid GH_ENTERPRISE_TOKEN=ambient GITHUB_ENTERPRISE_TOKEN=ambient \
     "$tokenvar" STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" bash "$script" "$@" > "$FIX/out.txt" 2>&1
   RUN_RC=$?
 }
@@ -660,8 +721,8 @@ no_calls() { [[ ! -s "$FIX/calls.log" ]] || { echo "expected zero gh calls: $(sq
 # --- Stub instrument rows ----------------------------------------------------------------------
 new_fix; reset_row_opts
 ASSERTED=$((ASSERTED + 1))
-env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=x STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" \
-  "$BIN/gh" api "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
+env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=fake-token GH_HOST=github.com GH_CONFIG_DIR="$SUITE_TMP/home" \
+  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
 rc=$?
 if [[ "$rc" == 64 ]] && grep -qF 'missing X-GitHub-Api-Version' "$FIX/refusals.log"; then
   pass "G2.S1 the stub refuses a call without the API-version header"
@@ -669,8 +730,8 @@ else fail "G2.S1 the stub refuses a call without the API-version header" "rc=$rc
 
 new_fix; reset_row_opts
 ASSERTED=$((ASSERTED + 1))
-env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=x STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" \
-  "$BIN/gh" api --paginate -H "$API_HEADER" "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
+env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=fake-token GH_HOST=github.com GH_CONFIG_DIR="$SUITE_TMP/home" \
+  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api --paginate -H "$API_HEADER" "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
 rc=$?
 if [[ "$rc" == 64 ]] && grep -qF 'unmodeled flag: --paginate' "$FIX/refusals.log"; then
   pass "G2.S2 the stub refuses an unmodeled flag"
@@ -748,6 +809,51 @@ new_fix; reset_row_opts; seed_clean
 mut_live 10 20687 '.rules[0].parameters.allowed_events += ["issue_comment"]'
 expect_apply "G2.5b-iv a duplicated allowed_events entry is a mismatch (sorted, not de-duplicated)" 1 \
   "actions-event-policy: mismatch allow-pull_request_target-cla:" --check
+
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.bypass_actors = [{"x": 1}]'
+expect_apply "G2.5c an unknown live top-level key is a mismatch" 1 \
+  "actions-event-policy: mismatch allow-pull_request_target-cla: live differs from the canonical in: bypass_actors" --check
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.enforcement = "evaluate"'
+expect_apply "G2.5d live enforcement evaluate is a mismatch" 1 \
+  "mismatch allow-pull_request_target-cla: live differs from the canonical in: enforcement" --check
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.target = "branch"'
+expect_apply "G2.5e a live target other than actions is a mismatch" 1 \
+  "mismatch allow-pull_request_target-cla: live differs from the canonical in: target" --check
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.conditions.workflow_path.exclude = [".github/workflows/x.yml"]'
+expect_apply "G2.5f a non-empty live exclude is a mismatch" 1 \
+  "mismatch allow-pull_request_target-cla: live differs from the canonical in: conditions" --check
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.conditions.workflow_path.include |= .[:1]'
+expect_apply "G2.5g a live include missing one path is a mismatch" 1 \
+  "mismatch allow-pull_request_target-cla: live differs from the canonical in: conditions" --check
+new_fix; reset_row_opts; seed_clean
+mut_live 10 20687 '.conditions.workflow_path.include += [".github/workflows/ci.yml"]'
+expect_apply "G2.5h a live include with one extra path is a mismatch" 1 \
+  "mismatch allow-pull_request_target-cla: live differs from the canonical in: conditions" --check
+
+new_fix; reset_row_opts
+both_missing() {
+  local n
+  for n in allow-pull_request_target-cla allow-pull_request_target-dev-ledger-reconcile; do
+    grep -qF "actions-event-policy: missing $n:" "$FIX/out.txt" || { echo "no missing line for $n"; return 1; }
+  done
+  no_writes
+}
+ROW_CHECK=both_missing
+expect_apply "G2.1b an empty live set (total_count 0) reports BOTH policies missing" 1 "" --check
+
+new_fix; reset_row_opts; seed_clean
+"$REAL_JQ" '.id = 99999' "$FIX/state/10-20687.json" > "$FIX/detail-body-20687"
+expect_apply "G2.D1a a detail whose id is not the requested id is unverifiable" 2 \
+  "actions-event-policy: unverifiable detail-mismatch" --check
+new_fix; reset_row_opts; seed_clean
+"$REAL_JQ" '.source_type = "Organization"' "$FIX/state/10-20687.json" > "$FIX/detail-body-20687"
+expect_apply "G2.D1b a detail whose source_type is not Repository is unverifiable" 2 \
+  "actions-event-policy: unverifiable detail-mismatch" --check
 
 new_fix; reset_row_opts; seed_clean
 live_policy 15 20999 allow-pull_request_target-cla
@@ -896,7 +1002,7 @@ expect_apply "G2.X2 an empty GH_TOKEN_FILE is token-empty before any call" 2 \
 # Row-count floor + accounting. Reported with printf >&2 + exit DIRECTLY, never through fail(): a
 # floor enforced through the verdict helper cannot witness a neutered verdict helper.
 # ------------------------------------------------------------------------------------------------
-EXPECTED_ROWS=85
+EXPECTED_ROWS=98
 if [[ "$ASSERTED" -lt "$EXPECTED_ROWS" ]]; then
   printf '\n[FATAL] row-count floor: only %d row(s) ran, declared %d.\n' "$ASSERTED" "$EXPECTED_ROWS" >&2
   echo "=== Results: $PASS passed, $FAIL failed ($ASSERTED rows) ==="

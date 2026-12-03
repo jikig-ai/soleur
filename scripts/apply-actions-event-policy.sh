@@ -26,26 +26,36 @@
 # each finding is one `actions-event-policy: <class> <name>: <detail>` line. Drift classes: missing,
 # mismatch, unmanaged, parent (an org/enterprise policy also governing this repo), duplicate-name.
 # An unverifiable result is ONE classified line — `actions-event-policy: unverifiable <class>`,
-# class token-empty | http=<code> | non-json | count-mismatch | internal — and never echoes
+# class token-empty | http=<code> | non-json | count-mismatch | detail-mismatch | internal — and
+# never echoes
 # response bytes, because the report is posted to a public issue.
 #
 # READ: GET repos/<repo>/actions/policies?has_parents=true&per_page=100 (total_count must equal the
-# number of items, else unverifiable), then one detail GET per Repository-sourced policy. A parent
-# policy is classified from the LIST alone: a repo-path detail GET on an org policy id may 404.
+# number of items, else unverifiable), then one detail GET per Repository-sourced policy; a detail
+# whose .id is not the requested id or whose source_type is not Repository is unverifiable
+# detail-mismatch. A parent policy is classified from the LIST alone: a repo-path detail GET on an
+# org policy id may 404.
 #
-# COMPARISON: name, target, enforcement, the WHOLE conditions object and the WHOLE rules array, after
-# sorting include / exclude / allowed_events and rules by type. Arrays are sorted, NOT
-# de-duplicated (a repeated event is a mismatch). An absent or null exclude equals []. Ignored:
-# id, node_id, created_at, updated_at, _links, source, source_type.
+# COMPARISON: the WHOLE live policy object minus the ignored server metadata keys (id, node_id,
+# created_at, updated_at, _links, source, source_type) against the whole canonical policy object
+# (which carries none of those keys), after sorting include / exclude / allowed_events and rules by
+# type. Any other top-level key, including one GitHub adds later, takes part in the comparison, so
+# an unknown live key reads as mismatch. Arrays are sorted, NOT de-duplicated (a repeated event is
+# a mismatch). An absent or null exclude equals [].
 #
-# AUTH: GH_TOKEN from the environment, or GH_TOKEN_FILE naming a mode-0600 file holding it (so the
-# token never sits on an argv). An empty token is unverifiable before any call, which also stops gh
-# from falling back to an ambient credential. Every request pins X-GitHub-Api-Version below.
+# AUTH: GH_TOKEN from the environment, or GH_TOKEN_FILE naming a caller-created file holding it (the
+# drift workflow writes it under umask 077), so the token never sits on an argv. An empty token is
+# unverifiable before any call. gh is then pinned to github.com with a private, empty config dir
+# (GH_HOST, GH_CONFIG_DIR) and GH_ENTERPRISE_TOKEN / GITHUB_ENTERPRISE_TOKEN are unset, so gh cannot
+# fall back to an ambient or enterprise credential. Every request pins X-GitHub-Api-Version below.
 #
 # ROLLBACK (a deliberate act: it restores GitHub's default block for that scope, so the CLA checks
 # stop starting and merges stop again):
 #   gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>
 set -euo pipefail
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 
 readonly API_VERSION=2026-03-10
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -106,6 +116,11 @@ if [[ -n "${GH_TOKEN_FILE:-}" ]]; then
 fi
 if [[ -z "${GH_TOKEN:-}" ]]; then unverifiable token-empty; fi
 export GH_TOKEN
+# Pin gh to github.com with an empty private config dir ($WORK exists, mode 0700 from mktemp -d),
+# and drop the enterprise tokens: GH_TOKEN is the only credential gh can use.
+mkdir -p "$WORK/gh" || unverifiable internal
+export GH_HOST=github.com GH_CONFIG_DIR="$WORK/gh"
+unset GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
 
 command -v gh > /dev/null 2>&1 || unverifiable internal
@@ -136,25 +151,26 @@ api_get() { # <endpoint> <outfile>
   if ! jq -e 'type == "object"' "$2" > /dev/null 2>&1; then unverifiable non-json; fi
 }
 
-# The normalized comparison form. A non-array where an array is expected is left as-is, so a
-# malformed live value compares unequal (mismatch) rather than crashing the comparison.
+# The normalized comparison form: the whole object minus the ignored server metadata keys, so any
+# other top-level key (a new or unknown one included) takes part in the comparison. A non-array
+# where an array is expected is left as-is, so a malformed live value compares unequal (mismatch)
+# rather than crashing the comparison.
 readonly JQ_NORM='
   def srt: if type == "array" then sort else . end;
   def safe: tostring | gsub("[^A-Za-z0-9._-]"; "?") | .[0:100];
-  def norm: {
-    name, target, enforcement,
-    conditions: (.conditions
-      | if type == "object" and (.workflow_path | type) == "object"
-        then .workflow_path |= ((.include |= srt) | (.exclude |= ((. // []) | srt)))
-        else . end),
-    rules: (.rules
-      | if type == "array"
-        then map(if type == "object" and (.parameters | type) == "object"
-                    and (.parameters | has("allowed_events"))
-                 then .parameters.allowed_events |= srt else . end)
-             | sort_by(if type == "object" then (.type | tostring) else "" end)
-        else . end)
-  };'
+  def norm:
+    if type != "object" then . else
+      del(.id, .node_id, .created_at, .updated_at, ._links, .source, .source_type)
+      | if (.conditions | type) == "object" and (.conditions.workflow_path | type) == "object"
+        then .conditions.workflow_path |= ((.include |= srt) | (.exclude |= ((. // []) | srt)))
+        else . end
+      | if (.rules | type) == "array"
+        then .rules |= (map(if type == "object" and (.parameters | type) == "object"
+                               and (.parameters | has("allowed_events"))
+                            then .parameters.allowed_events |= srt else . end)
+                        | sort_by(if type == "object" then (.type | tostring) else "" end))
+        else . end
+    end;'
 
 # classify -> $WORK/findings.tsv, one "<class>\t<name>\t<id or ->\t<detail>" line per finding.
 classify() {
@@ -181,6 +197,9 @@ classify() {
   while IFS= read -r id; do
     [[ "$id" =~ ^[0-9]+$ ]] || unverifiable non-json
     api_get "repos/${REPO}/actions/policies/${id}" "$WORK/detail-${id}.json"
+    jq -r --argjson id "$id" 'if .id == $id and .source_type == "Repository" then "ok" else "bad" end' \
+      "$WORK/detail-${id}.json" > "$WORK/detail-ok.txt" || unverifiable internal
+    [[ "$(cat "$WORK/detail-ok.txt")" == ok ]] || unverifiable detail-mismatch
     printf '%s\n' "$WORK/detail-${id}.json" >> "$WORK/detail-files.txt"
   done < "$WORK/repo-ids.txt"
 
@@ -208,8 +227,7 @@ classify() {
               ($m[0] | norm) as $l | ($w | norm) as $c
               | ["mismatch", $w.name, ($m[0].id | tostring),
                  "live differs from the canonical in: "
-                 + ([["name", "target", "enforcement", "conditions", "rules"][]
-                     | select($l[.] != $c[.])] | join(","))]
+                 + ([($l, $c) | keys[]] | unique | map(select($l[.] != $c[.]) | safe) | join(","))]
             else empty end ),
         ( $live[] | . as $p
           | select([$names[] | select(. == $p.name)] | length == 0)

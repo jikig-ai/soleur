@@ -20,7 +20,9 @@
 # directly before the label step, its gating, its fold-in into every reporter `if:` and the
 # Sentry `ok` branch (Guard 2 rows 9-10), and T5 EXECUTES its `run:` body against a fake script
 # exiting 0/1/2/127 (row 13). Each variant was mutation-verified RED on a sandbox copy via
-# TERRAFORM_DRIFT_WF.
+# TERRAFORM_DRIFT_WF. T4 also pins the policy issue's verdict-split titles, its fail-closed
+# dedupe, and the close-on-recovery step, and carries an in-suite must-FAIL positive control
+# (the extractor re-run on two mutants must emit >= 1 FAIL row each).
 #
 # Registration: auto-globbed by scripts/test-all.sh via plugins/soleur/test/*.test.sh — unlike
 # scripts/*.test.sh, this directory needs no explicit run_suite line. Verified by running the
@@ -141,7 +143,8 @@ fi
 echo "T4: the actions_event_policy probe is placed, gated and folded into every reporter"
 T4_TMP="$(mktemp -d)" || { echo "FATAL: T4 sandbox" >&2; exit 2; }
 trap 'rm -rf "$T4_TMP"' EXIT
-if ! python3 -I - "$WF" "$T4_TMP" > "$T4_TMP/t4.tsv" <<'PY'
+# The extractor is written to a file so the positive control below can re-run it on mutants.
+cat > "$T4_TMP/t4.py" <<'PY'
 import re, sys, yaml
 
 wf, out = sys.argv[1], sys.argv[2]
@@ -149,6 +152,13 @@ steps = [s for s in (yaml.safe_load(open(wf))["jobs"]["drift-check"]["steps"] or
 CLAUSE = "steps.actions_event_policy.outcome == 'failure'"
 SENTRY_TERM = "(matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success')"
 LABEL = "Ensure infra-drift label exists"
+DRIFT_TITLE = "infra: Actions event policy drift (jikig-ai/soleur)"
+UNVERIFIABLE_TITLE = "infra: Actions event policy check unavailable (jikig-ai/soleur)"
+EITHER = 'select(.title == \\"${DRIFT_TITLE}\\" or .title == \\"${UNVERIFIABLE_TITLE}\\")'
+
+def code(run):
+    """The run: text with whole-line shell comments removed: a commented-out line pins nothing."""
+    return "\n".join(l for l in str(run).split("\n") if not l.lstrip().startswith("#"))
 
 def emit(ok, msg):
     print("%s\t%s" % ("PASS" if ok else "FAIL", msg.replace("\t", " ").replace("\n", " ")))
@@ -212,6 +222,7 @@ if probe is not None:
         emit(probe == label - 1, "(a) the probe sits DIRECTLY before '%s' (probe #%d, label #%d)" % (LABEL, probe, label))
     conj = split_top(norm(ps.get("if", "")), "&&")
     emit("always()" in conj, "(a) the probe's if: has always() as a top-level conjunct (got %r)" % ps.get("if"))
+    emit(len(conj) == 2, "(a) the probe's if: has exactly 2 top-level conjuncts — an added `&& x` can disable it (got %d: %r)" % (len(conj), ps.get("if")))
     emit("matrix.directory == 'infra/github'" in conj, "(a) the probe's if: gates on matrix.directory == 'infra/github' (got %r)" % ps.get("if"))
     tm = ps.get("timeout-minutes")
     emit(isinstance(tm, int) and 0 < tm <= 5, "(b) the probe carries timeout-minutes (got %r)" % (tm,))
@@ -230,6 +241,8 @@ if probe is not None:
         emit(mint < probe, "(a) the mint step precedes the probe")
         emit("always()" in split_top(norm(ms.get("if", "")), "&&") and "matrix.directory == 'infra/github'" in split_top(norm(ms.get("if", "")), "&&"),
              "(a) the mint step's if: is always() && matrix.directory == 'infra/github' (got %r)" % ms.get("if"))
+        mconj = split_top(norm(ms.get("if", "")), "&&")
+        emit(len(mconj) == 2, "(a) the mint step's if: has exactly 2 top-level conjuncts (got %d: %r)" % (len(mconj), ms.get("if")))
         emit(ms.get("continue-on-error") is True, "(a) the mint step is continue-on-error (a failed mint becomes unverifiable in the probe)")
         emit(str(ms.get("uses")) == "./.github/actions/mint-infra-app-token" and "doppler-project" not in w
              and str(w.get("permissions")) == '{"administration":"read"}' and str(w.get("repositories")) == "soleur",
@@ -258,10 +271,36 @@ for pred, what in REPORTERS:
 pi = find(lambda s: s.get("id") == "actions_event_policy_issue", "policy-issue step (by id)")
 if pi is not None:
     body = str(steps[pi].get("run", ""))
+    cb = code(body)
     emit(steps[pi].get("continue-on-error") is True, "(c) the policy-issue step is continue-on-error (it must not skip the email)")
-    emit('TITLE="infra: Actions event policy drift (jikig-ai/soleur)"' in body and 'select(.title == \\"${TITLE}\\")' in body,
-         "(c) the policy-issue step dedupes on its own exact title")
+    emit(steps[pi].get("timeout-minutes") == 2, "(c) the policy-issue step carries timeout-minutes: 2 (got %r)" % (steps[pi].get("timeout-minutes"),))
+    emit('DRIFT_TITLE="%s"' % DRIFT_TITLE in cb and 'UNVERIFIABLE_TITLE="%s"' % UNVERIFIABLE_TITLE in cb,
+         "(c) the policy-issue step defines both exact titles in executable (comment-stripped) text")
+    emit('TITLE="$DRIFT_TITLE"' in cb and 'TITLE="$UNVERIFIABLE_TITLE"' in cb,
+         "(c) the policy-issue step picks its title by verdict (drift vs check unavailable)")
+    emit(EITHER in cb, "(c) the policy-issue step dedupes on EITHER exact title (a verdict flip comments, never files a second issue)")
+    emit(re.search(r"(?m)^\s*set -[a-z]*o pipefail\s*$", cb) is not None and "| head" not in cb,
+         "(c) the dedupe query cannot be masked by a pipe: set -o pipefail, no `| head`")
+    emit("::error::actions-event-policy: dedupe query failed" in cb,
+         "(c) a failed dedupe query reports its own slug `actions-event-policy: dedupe query failed`")
     emit("terraform apply" not in body.lower(), "(c) the policy-issue text never says terraform apply")
+
+# (f) close-on-recovery: a clean verdict closes either title; fail-open.
+ci = find(lambda s: s.get("id") == "actions_event_policy_close", "policy-issue close step (id actions_event_policy_close)")
+if ci is not None:
+    cs = steps[ci]
+    cconj = split_top(norm(cs.get("if", "")), "&&")
+    emit(cconj == ["always()", "matrix.directory == 'infra/github'", "steps.actions_event_policy.outputs.verdict == 'clean'"],
+         "(f) the close step's if: is exactly always() && matrix.directory == 'infra/github' && verdict == 'clean' (got %r)" % cs.get("if"))
+    emit(cs.get("continue-on-error") is True and cs.get("timeout-minutes") == 2,
+         "(f) the close step is continue-on-error with timeout-minutes: 2")
+    cc = code(cs.get("run", ""))
+    emit('DRIFT_TITLE="%s"' % DRIFT_TITLE in cc and 'UNVERIFIABLE_TITLE="%s"' % UNVERIFIABLE_TITLE in cc and EITHER in cc and "gh issue close" in cc,
+         "(f) the close step closes open issues carrying either exact title")
+    emit("::warning::" in cc and re.search(r"(?m)^\s*exit [1-9]", cc) is None,
+         "(f) the close step is fail-open (::warning::, never a non-zero exit)")
+    if probe is not None and pi is not None:
+        emit(ci > pi > probe, "(f) the close step runs after the probe and the policy-issue filer")
 
 # (b) the Sentry ok branch: the exact (infra/github → success) term is a top-level conjunct.
 si = find(lambda s: s.get("name") == "Sentry check-in (final)", "Sentry check-in step")
@@ -272,7 +311,7 @@ if si is not None:
     emit(bool(okb) and okb[-1] == "'ok'" and SENTRY_TERM in okb,
          "(b) the Sentry ok branch carries %s as a top-level conjunct (got %r)" % (SENTRY_TERM, status))
 PY
-then
+if ! python3 -I "$T4_TMP/t4.py" "$WF" "$T4_TMP" > "$T4_TMP/t4.tsv"; then
   echo "FATAL: T4 extraction/parse failed" >&2
   exit 2
 fi
@@ -281,10 +320,36 @@ while IFS=$'\t' read -r verdict msg; do
   t4_rows=$((t4_rows + 1))
   if [[ "$verdict" == PASS ]]; then pass "$msg"; else fail "$msg"; fi
 done < "$T4_TMP/t4.tsv"
-# The parser emits 25 rows on the live tree; a crash after the first few would otherwise pass quietly.
-if [[ "$t4_rows" -lt 25 ]]; then
-  fail "T4 emitted only $t4_rows rows (want >= 25) — a lookup failed or the parser stopped early"
+# The parser emits 37 rows on the live tree; a crash after the first few would otherwise pass quietly.
+if [[ "$t4_rows" -lt 37 ]]; then
+  fail "T4 emitted only $t4_rows rows (want >= 37) — a lookup failed or the parser stopped early"
 fi
+
+# Positive control (must-FAIL): the T4 extractor re-run on mutated copies of the workflow has
+# to emit at least one FAIL row each, or the rows above could be passing vacuously.
+#   m1: the probe/mint `if:` gains `&& false` (disables the probe; caught by the conjunct-count pin).
+#   m2: the title assignments are commented out (caught only because the TITLE check strips comments).
+t4_control() { # t4_control <name> <sed-expr>
+  local name="$1" expr="$2" mdir="$T4_TMP/$1" nf
+  mkdir -p "$mdir" || { printf 'FATAL: T4 control %s: sandbox\n' "$name" >&2; exit 2; }
+  sed -e "$expr" "$WF" > "$mdir/wf.yml"
+  if cmp -s "$WF" "$mdir/wf.yml"; then
+    printf 'FATAL: T4 control %s: the mutation matched nothing in %s, so the control is vacuous\n' "$name" "$WF" >&2
+    exit 1
+  fi
+  if ! python3 -I "$T4_TMP/t4.py" "$mdir/wf.yml" "$mdir" > "$mdir/t4.tsv"; then
+    printf 'FATAL: T4 control %s: the extractor crashed on the mutant\n' "$name" >&2
+    exit 1
+  fi
+  nf="$(grep -c '^FAIL' "$mdir/t4.tsv")"
+  if [[ "$nf" -lt 1 ]]; then
+    printf 'FATAL: T4 control %s: the extractor emitted 0 FAIL rows on a mutated workflow, so T4 cannot see the defect\n' "$name" >&2
+    exit 1
+  fi
+  pass "T4 control $name: the mutant yields $nf FAIL row(s)"
+}
+t4_control m1-if-and-false "s/^\(        if: always() && matrix\.directory == 'infra\/github'\)\$/\1 \&\& false/"
+t4_control m2-title-commented 's/^\(          \)\(\(DRIFT\|UNVERIFIABLE\)_TITLE="infra: Actions event policy\)/\1# \2/'
 
 # ─── T5 (#13445): EXECUTE the probe's run: body (Guard 2 row 13) ───
 # The verdict is derived from the script's exit code alone, and the step must exit with that
@@ -371,9 +436,10 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # Anti-vacuity floor. Deleting the assertion calls above yields "0/0 passed, 0 failed" and exit
 # 0, and test-all.sh reads only the exit code — so a suite that ran nothing is indistinguishable
 # from one where everything passed. A FLOOR, not equality: adding a case must not edit this line
-# (raised 6 -> 42 with the #13445 T4/T5 arms: 8 + 25 + 9).
-if [[ "$((PASS + FAIL))" -lt 42 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 42. The suite did not execute what it claims to." >&2
+# (raised 6 -> 42 with the #13445 T4/T5 arms: 8 + 25 + 9; 42 -> 56 with the #13446 review
+# arms: 8 + 37 T4 rows + 2 T4 positive controls + 9).
+if [[ "$((PASS + FAIL))" -lt 56 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 56. The suite did not execute what it claims to." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then exit 1; fi

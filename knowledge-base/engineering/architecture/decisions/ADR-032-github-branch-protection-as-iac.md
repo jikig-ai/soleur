@@ -1249,7 +1249,7 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
   run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
   non-draft ones measured on 2026-11-29.
 
-## Addendum — 2026-12-03 (#13445)
+## Addendum 2026-12-03 (#13445): Actions event policies are script-managed, a bounded AP-001 exception
 
 **Bounded exception: a GitHub setting the provider cannot manage is script-managed.** Since 2026-12-02 GitHub blocks
 `pull_request_target` on public repositories without an Actions event policy, and the required CLA checks stopped
@@ -1259,7 +1259,8 @@ PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 
 (`--check` | `--apply`), a twice-daily read-only `--check` on the `infra/github` leg of
 `scheduled-terraform-drift.yml`, and the required static guard `scripts/lint-actions-event-policy.py` in
 `guards-ruleset`. `--apply` is an operator-authorized live write; no workflow writes these policies. The exception
-covers only a setting with no provider resource; everything with one stays in this root.
+covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
+`knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
 
 | Alternative | Verdict |
 |---|---|
