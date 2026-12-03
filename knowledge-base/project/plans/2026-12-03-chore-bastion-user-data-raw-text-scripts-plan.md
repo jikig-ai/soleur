@@ -59,7 +59,7 @@ onto the new bytes.
 
 **Stacking.** This branch was cut from `origin/feat-one-shot-13157-bastion-kernel-marker` at
 `340817b510` (PR #13376, open, owned by another session). Draft PR #13500 has that branch as base. It
-rebases onto `main` and retargets after #13376 merges. This session never pushes to or edits #13376's
+moves onto `main` (a `git merge origin/main`, Phase 5.2) and retargets after #13376 squash-merges. This session never pushes to or edits #13376's
 branch, nor #13428's (`feat-one-shot-12867-host-edit-pr-b`).
 
 **PR body contract.** `Closes #13414` and `Ref #12867` (never `Closes #12867`). Merge holds: #13376
@@ -281,8 +281,7 @@ precondition and `ignore_changes = [ssh_keys]` are untouched.
 1. `git fetch origin` and confirm `origin/feat-one-shot-13157-bastion-kernel-marker` is still the base
    this branch sits on (`git merge-base --is-ancestor origin/feat-one-shot-13157-bastion-kernel-marker HEAD`).
    If #13376's branch moved, `git rebase origin/feat-one-shot-13157-bastion-kernel-marker` (never edit
-   or push that branch). If #13376 has already merged, rebase onto `origin/main` instead and retarget
-   PR #13500 to `main` (`gh pr edit 13500 --base main`).
+   or push that branch). If #13376 has already squash-merged, update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted.
 2. Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to
    a file) as the baseline.
 
@@ -314,7 +313,7 @@ Edit the pins before the template so the suites go red on the old encoding:
 ### Phase 2 — The change
 
 1. `bastion-cloud-init.yml`: rewrite the three script entries; add one comment above the first explaining
-   the measured choice (#13414; scripts raw, env files base64; values are not re-scanned; byte identity
+   the measured choice (#13414; scripts raw, the credential env files base64, bastion-egress.env raw by design; values are not re-scanned; byte identity
    pinned by `bastion.test.sh` `hb_render_ok`), with no literal `${`/`%{` and no literal
    `indent(6, bastion_` in it (either would break AC2's counts; Kieran). Update the header line
    that lists the rehearsal's scope if it names base64. Per CTO F5 (2026-12-03), the same comment
@@ -337,7 +336,7 @@ Edit the pins before the template so the suites go red on the old encoding:
    updated. No `indent(4, …)` row: probed at plan time, it makes the render unparseable, which every
    row that parses the render already reports (CTO R5).
 2. `bastion-runcmd-rehearsal.test.sh`: `render()` inputs; header sentence ("the three scripts embedded as
-   raw text, the env files base64"); one static `chk` in `do_renders` after the real render: each parsed
+   raw text, the credential env files (heartbeat, kernel-marker) base64"); one static `chk` in `do_renders` after the real render: each parsed
    `/usr/local/sbin/bastion-*.sh` equals its repo file and has no `encoding` key, so a base64 value left
    in a raw slot in this suite's own input map fails before any boot (CTO R8). It runs under
    `BRH_STATIC_ONLY=1`. B1 boot (CTO T7): add one `fact` (the existing `fact() { X sh -c … }` /
@@ -391,8 +390,8 @@ the rc files:
 
 1. Push this branch only. Update PR #13500's body: measured figures, the merge hold text, `Closes #13414`,
    `Ref #12867`. Keep it draft while #13376 is open.
-2. After #13376 merges: rebase onto `origin/main`, retarget to `main`, re-run Phase 4, and refresh every
-   published figure (ADR-327, size-test constant comment, PR body) from the post-rebase run.
+2. After #13376 squash-merges: update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted; re-run Phase 4, and refresh every published figure
+   (ADR-327, size-test constant comment, PR body) from the post-merge run.
 3. Post a one-line note on PR #13428 (comment only, no push to its branch): its fourth script uses the
    raw `*_sh` pattern; the parity value pins fail a `_b64` script key.
 
@@ -531,6 +530,11 @@ changes the encoding of non-secret content only, so no new `exception` block is 
 
 ## Guard Contract
 
+Where each guard runs: `bastion.test.sh` is advisory at merge (run-registered-suites.sh in
+infra-validation.yml, which is not a required check), while the rehearsal's static check and its B1 row also
+run in the bastion-host-create/replace dispatch before any create or destroy, and the parity and size
+TypeScript tests run in the required `test` check.
+
 ### Guard 1 — on-host script bytes equal the repo files, scripts raw, env files base64
 
 **Property.** In the parsed render, each of `/usr/local/sbin/bastion-egress.sh`,
@@ -598,10 +602,12 @@ one pre-existing kernel-marker value pin (converted, not extended) and its key-s
 | 5 | the real egress line deleted and kept only as `# bastion_egress_sh = file(...)` | RED (comment-stripped count 0) |
 | 6 | `bastion_kernel_marker_env_b64` value changed to `file(...)` | RED |
 
-All six rows plus the new "a script key bakes base64" row are parity-test mutant rows; row 3 is also
+All six rows are parity-test mutant rows: rows 1, 4, 5 and 6 are the four new ones (row 1 is the
+"a script key bakes base64" row), and rows 2 and 3 are pre-existing rows re-keyed to `_sh`; row 3 is also
 the converted `tfpin_mut` "the kernel-marker key bakes the collector" (which checks only that the row
-goes red, not why — recorded, acceptable). Adding parity rows moves the file's
-`expect(rows.length).toBe(53)` count in the same change, as well as (if any `test(` is added) the
+goes red, not why — recorded, acceptable). Adding the four rows moves the file's
+`expect(rows.length)` from 53 to 57 in the same change (58 after the review round's computed-key row: a
+map line whose key is not a bare identifier is a violation), as well as (if any `test(` is added) the
 suite-level `test(` cardinality floor.
 
 **Harness rows.** RED: the parity check's script regex replaced by one matching any value makes rows 1-3

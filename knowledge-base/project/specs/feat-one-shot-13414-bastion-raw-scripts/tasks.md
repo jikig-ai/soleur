@@ -4,7 +4,7 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 
 ## Phase 1: Setup
 
-- [x] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376 merged, rebase onto `origin/main` and `gh pr edit 13500 --base main`.
+- [x] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376 squash-merged, update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted.
 - [x] 1.2 Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to a file).
 
 ## Phase 2: Core Implementation
@@ -32,7 +32,7 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 ## Phase 4: Stack hygiene and holds
 
 - [ ] 4.1 PR #13500 body: measured figures, `Closes #13414`, `Ref #12867` (never Closes #12867), "merge replaces no host; scheduled drift reports a must-replace on the bastion, expected".
-- [ ] 4.2 After #13376 merges: rebase onto `origin/main`, retarget, re-run 3.1, refresh figures (size-test comment, ADR-327, PR body).
+- [ ] 4.2 After #13376 squash-merges: update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted; re-run 3.1, refresh figures (size-test comment, ADR-327, PR body).
 - [ ] 4.3 One-line note on PR #13428 (comment only): fourth script uses the raw `*_sh` pattern.
 - [ ] 4.4 File one issue (dedupe first) for the stale byte-identity claim in `cloud-init-git-data.yml`'s comment (do not edit that file: rung-2 evidence hash).
 - [ ] 4.5 HOLD: PR stays draft until #13376 merged and its bastion replace read READY; merge only on the owner's typed go `gh pr merge 13500 --squash`; any bastion replace needs a separate typed go.
