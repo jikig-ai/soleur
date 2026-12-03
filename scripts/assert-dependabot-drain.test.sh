@@ -125,7 +125,7 @@ rt = pkgs([("js-yaml", 3), ("brace-expansion", 1), ("liquidjs", 10), ("minimatch
 rt["node_modules/e/node_modules/js-yaml"] = {"version": "5.999.999"}
 rt["node_modules/a/node_modules/js-yaml"] = {"version": "4.999.999"}
 # The markdown linter pinned by #7927 will not run against brace-expansion 1.x, so its
-# subtree gets a SCOPED ^5.0.8 override; the root's blanket ^1.1.16 Dependabot pin was
+# subtree gets a SCOPED ^5.0.13 override; the root's blanket ^1.1.16 Dependabot pin was
 # removed 2026-11-01 (consumerless once minimatch consolidated on 11.x -- it broke
 # minimatch@11's own ^5.0.12 edge). Only major 5 resolves under the root manifest today;
 # the fixture keeps the 1.x entry so that row's resolved-comparison path stays exercised

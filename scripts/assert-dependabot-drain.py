@@ -129,9 +129,9 @@ REQUIRED = [
     # (join filter, <=10.27.1) -- the strictest first_patched is 10.27.2.
     ("root", "liquidjs", 10, "10.27.2"),
     ("root", "brace-expansion", 1, "1.1.22"),  # union floor incl. GHSA-6jwq-xf8q-xcwh (<1.1.22)
-    # Major 5 reached the ROOT lockfile in #7927: markdownlint-cli 0.49.1 will not run
+    # Major 5 reached the ROOT lockfile in #7927: markdownlint-cli will not run
     # against brace-expansion 1.x, so package.json carries a SCOPED override giving that
-    # subtree ^5.0.8 while the root kept the ^1.1.16 Dependabot pin. 2026-11-01: the
+    # subtree ^5.0.13 while the root kept the ^1.1.16 Dependabot pin. 2026-11-01: the
     # ^1.1.16 pin was REMOVED -- once every minimatch consolidated on 11.x no consumer
     # in the root tree declared a 1.x-compatible range, so the pin had no edge left to
     # govern and actively broke minimatch@11's `brace-expansion: ^5.0.12` dep (it forced
@@ -161,7 +161,7 @@ REQUIRED = [
     ("pen-cli", "fast-uri", 3, "3.1.9"),
     ("pen-cli", "brace-expansion", 5, "5.0.13"),
     ("pen-cli", "undici", 8, "8.12.4"),
-    # 2026-10-31 critical/high batch (#11646 shape). The next 16.4.1 bump
+    # 2026-10-31 critical/high batch (#11646 shape). The next 16.4.x bump
     # (GHSA-2464-fhr4-w9xw + GHSA-673q-mjm6-r5xr CRITICAL + GHSA-p3m5-59mp-jv5r
     # HIGH) was SPLIT OUT after e2e showed a deterministic dev-server crash on
     # the bumped tree; the crash was the benign inbound-abort signature hitting
