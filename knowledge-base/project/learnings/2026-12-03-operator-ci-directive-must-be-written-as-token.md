@@ -43,7 +43,7 @@ It can be narrowed, summarised away by compaction, or skipped, and none of that 
   stand down. The infra surface is still owed under the token (#6480).
 - **The reader is unchanged:** `plugins/soleur/skills/ship/scripts/battery-owed.sh` already honours
   a token written mid-session (T21a in `plugins/soleur/test/ship-battery-owed.test.sh`). Contract:
-  Phase 3 of `knowledge-base/project/plans/2026-12-03-chore-retro-13415-ci-gate-token-phase7-absent-checks-plan.md`.
+  Phase 3 of `knowledge-base/project/plans/archive/20261203-211904-2026-12-03-chore-retro-13415-ci-gate-token-phase7-absent-checks-plan.md`.
 
 This supersedes Session Errors item 5 of
 `2026-12-03-a-comment-only-sweep-of-one-stale-state-needs-the-subject-grep-not-the-edited-lines.md`,

@@ -39,7 +39,7 @@ queue.
   sync. On `state=hit` they print `[ship.phase7.required_absent_startup_failure]`, exit the poll
   without syncing, and point at the startup_failure bullet of
   `plugins/soleur/skills/ship/references/ready-run-wait.md`. Contract: the plan's Phase 1 and
-  Guard 1 (`knowledge-base/project/plans/2026-12-03-chore-retro-13415-ci-gate-token-phase7-absent-checks-plan.md`).
+  Guard 1 (`knowledge-base/project/plans/archive/20261203-211904-2026-12-03-chore-retro-13415-ci-gate-token-phase7-absent-checks-plan.md`).
 - **The probe's fail direction is today's behaviour.** `none` and `error` both fall back to the
   sync, so a missed stop costs one CI cycle, not a stranded PR.
 - **What the probe does not cover:** a required run that was cancelled, not `startup_failure`, also

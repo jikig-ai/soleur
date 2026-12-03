@@ -494,7 +494,7 @@ rc-file launch pattern below) only after any `test-all.sh` already running in th
 never alongside one — this is the existing "`... is NOT covered above` — then, and only then, run it
 explicitly" branch of the "Do NOT unconditionally run" paragraph, cited by that content anchor, not a
 third route (CTO G2: under the token the main battery is skipped, so the run is not concurrent); if that run is signal-killed under contention, follow the contention
-receipt path in [affected-gate-contract.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/affected-gate-contract.md#rc-1-runner-signal-under-contention)
+receipt path in [affected-gate-contract.md](../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/affected-gate-contract.md#rc-1-runner-signal-under-contention)
 (anchor valid once `origin/main` is merged in; #13441 is merged);
 never mark the PR ready on an infra shard that was not run. (CTO F5.) Do not name `--token-only` or
 `gate-or-skip` in ship/SKILL.md (T19h's closed caller set). Do not touch the dispatch fence (T16) or
