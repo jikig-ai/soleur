@@ -2,7 +2,7 @@
  * The expected tier of EVERY platform MCP tool, written out by hand (#11303).
  *
  * This table is deliberately NOT derived from `TOOL_TIER_MAP`: a test that builds its expectation from the map it is
- * checking passes when the map is edited. Flipping a tool between `gated` and `auto-approve` therefore needs a second,
+ * checking passes when the map is edited. Flipping a tool between `gated`, `auto-approve` and `blocked` therefore needs a second,
  * visible edit here, which is what a reviewer sees in the diff. Keyed by short tool name (no `mcp__soleur_platform__`).
  */
 export const PLATFORM_PREFIX = "mcp__soleur_platform__";
@@ -63,8 +63,15 @@ export const EXPECTED_GATED: readonly string[] = [
   "account_delete_initiate",
 ];
 
-/** FQN -> tier, for every tool in the two lists above. */
-export const EXPECTED_TOOL_TIERS: Readonly<Record<string, "auto-approve" | "gated">> = Object.freeze({
+/**
+ * Blocked names: never registered by any runner, denied before any approval or card code. The credential broker's vend
+ * name (#11637) is an approval-required name that is not a tool; `blocked` is the backstop behind the default deny.
+ */
+export const EXPECTED_BLOCKED: readonly string[] = ["credential_vend"];
+
+/** FQN -> tier, for every tool in the three lists above. */
+export const EXPECTED_TOOL_TIERS: Readonly<Record<string, "auto-approve" | "gated" | "blocked">> = Object.freeze({
   ...Object.fromEntries(EXPECTED_AUTO_APPROVE.map((n) => [`${PLATFORM_PREFIX}${n}`, "auto-approve" as const])),
   ...Object.fromEntries(EXPECTED_GATED.map((n) => [`${PLATFORM_PREFIX}${n}`, "gated" as const])),
+  ...Object.fromEntries(EXPECTED_BLOCKED.map((n) => [`${PLATFORM_PREFIX}${n}`, "blocked" as const])),
 });
