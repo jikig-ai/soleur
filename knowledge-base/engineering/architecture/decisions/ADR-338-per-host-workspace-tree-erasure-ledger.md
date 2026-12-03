@@ -341,6 +341,14 @@ These take precedence over items 1 to 28 where they differ.
       (item 21 b) catches it. The call also runs on the solo path only (item 29).
     - account-delete's step-3.0 comment and the ledger JSDoc give item 29's reason (the workspace is
       being erased), not "every invitation is the deleting user's" (R6-10).
+    - Two edits to the unfrozen 196 files that item 23 (R4-1) does not list (R7-16):
+      `verify/196_workspace_tree_erasure_retained_and_paging.sql` dropped its row for the composite
+      `(requested_at, workspace_id)` index, because every verify file runs against the live state
+      after every migration and 197 re-creates that index partial; the check is now a row of
+      `verify/197_workspace_tree_erasure_hosts_and_late_members.sql`. And
+      `196_workspace_tree_erasure_retained_and_paging.down.sql` gained a refusal while 197 is
+      applied (`workspace_tree_erasure_hosts` or `workspace_tree_erasure_user_rows_gone` exists),
+      so the downs run 197, then 196.
 31. **R5-4, R6-2: retiring a host does not erase its disk.** A web-N host (N >= 2) keeps
     `/workspaces` on `hcloud_volume.workspaces["web-N"]` (`apps/web-platform/infra/server.tf`),
     which carries `prevent_destroy`. Destroying the server leaves the volume and every tree on it.
@@ -362,7 +370,11 @@ These take precedence over items 1 to 28 where they differ.
     Doppler `prd_terraform` config. Until the record is filed the key stays on the roster, requests
     stay open and escalate, and Condition A of `lb-weight-gate.sh` (every roster key must be a
     committed `var.web_hosts` key) keeps every pooling flip shut with `A_roster_key_not_web_host`.
-    The runbook's "Retiring a web host" section has the reads, the expected destroys and the exit.
+    The full-scope plan runs on the retirement PR's head before the merge. Besides the host's
+    destroys it always replaces the proxy certificate (its SANs cover every host) and the Inngest
+    host (its `user_data` lists every host's private IP), and the Inngest replace runs in a
+    maintenance window through its own dispatch (R7-2). The runbook's "Retiring a web host" section
+    has the reads, the expected destroys and replaces, the web-2 pins and the exit.
 
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.

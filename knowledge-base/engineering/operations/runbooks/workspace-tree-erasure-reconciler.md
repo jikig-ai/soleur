@@ -6,7 +6,7 @@ deletion from the ledger of migrations 195, 196 and 197, and its reconciler reap
 there. Design and rulings: ADR-338. Legal record: Art. 30 register PA-39.
 
 None of these steps needs SSH. The reads (status probe, retained counts, Sentry) run from an agent
-shell. Four kinds of write do not:
+shell. Five kinds of write do not:
 
 - creating and flipping the pause flag needs a person to type `yes` in their own terminal
   ([Emergency stop](#emergency-stop));
@@ -14,7 +14,10 @@ shell. Four kinds of write do not:
   operator's go;
 - a down migration, removing an abandoned deletion's request row, and deleting a retired host's
   heartbeat row are production database writes that run only on the operator's explicit go
-  ([Rollback](#rollback), [Retiring a web host](#retiring-a-web-host));
+  ([Rollback](#rollback), [Retiring a web host](#retiring-a-web-host)); the shared dev
+  counterparts are dev writes on the same go;
+- a host retirement's Inngest host replace (a cron outage) and its `SOLEUR_HOST_ROSTER` edit in
+  Doppler `prd` run only on the operator's go ([Retiring a web host](#retiring-a-web-host));
 <!-- lint-infra-ignore start -->
 - a host retirement's Terraform apply runs in the operator's own terminal
   ([Retiring a web host](#retiring-a-web-host)): no dispatch target destroys a web host's volume.
@@ -416,22 +419,62 @@ destroyed together, the volume confirmed gone, and the record filed.
    The destroy is the operator-local full-scope plan and apply in `apps/web-platform/infra`, under
    the Doppler `prd_terraform` config with the loaders, `-var` flags and state credentials of
    `infra-credential-tiers-8209.md`, section "Local Terraform invocation" (an apply writes state,
-   so it needs the read/write state pair that section names). Before the apply, the plan's destroy
-   lines must be exactly the ten instances keyed `["web-<N>"]`, and nothing must be replaced:
+   so it needs the read/write state pair that section names).
+
+   **Plan on the retirement PR's head, before the merge**, so that any stop happens before `main`
+   changes:
 
    ```bash
    terraform plan -input=false -no-color | grep -E '^  # .+ (will be destroyed|must be replaced)'
    ```
 
-   - `hcloud_server.web`, `hcloud_server_network.web`;
-   - `hcloud_volume.workspaces`, `hcloud_volume_attachment.workspaces`;
-   - `betteruptime_heartbeat.web_zot_consumer`, `betteruptime_heartbeat.web_nic_guard`,
-     `betteruptime_heartbeat.web_bash_synthetic`;
-   - `doppler_secret.web_zot_consumer_url`, `doppler_secret.web_nic_guard_url`,
-     `doppler_secret.web_bash_synthetic_url`.
+   Expect exactly these lines:
 
-   Other resources (the load balancer pool's origins, for one) change in place. Any other destroy
-   or replace: stop.
+   - destroyed, the ten instances keyed `["web-<N>"]`:
+     - `hcloud_server.web`, `hcloud_server_network.web`;
+     - `hcloud_volume.workspaces`, `hcloud_volume_attachment.workspaces`;
+     - `betteruptime_heartbeat.web_zot_consumer`, `betteruptime_heartbeat.web_nic_guard`,
+       `betteruptime_heartbeat.web_bash_synthetic`;
+     - `doppler_secret.web_zot_consumer_url`, `doppler_secret.web_nic_guard_url`,
+       `doppler_secret.web_bash_synthetic_url`;
+   - replaced on every retirement, because both derive from every `var.web_hosts` entry:
+     - `tls_self_signed_cert.proxy_server[0]`: its SANs are every host's private IP and key
+       (`proxy-tls.tf`). `doppler_secret.proxy_tls_cert[0]` changes in place with it (a new
+       `PROXY_TLS_CERT`); the private key is not replaced. The apply below handles both. A host
+       loads the new cert at its next container start, and step 5's redeploy restarts every
+       remaining host (ADR-118, amendment "Roster changes are an ordinary ackable delete+create").
+     - `hcloud_server.inngest`: its `user_data` carries `web_host_private_ips` and it has no
+       `ignore_changes` by design (`inngest-host.tf`), so a roster change replaces it. It is the
+       only scheduler, so the replace is a cron outage: it runs in a maintenance window, as
+       `inngest-host.tf` requires, through the `inngest-host-replace` dispatch and its preflights
+       rather than this local apply. The dispatch below handles it, before the apply;
+   - web-2 only (N = 2): web-2 is also pinned by name. Before the plan can run, the PR removes or
+     re-points every line that
+     `grep -n 'hcloud_server.web\["web-2"\]\|var.web_hosts\["web-2"\]' *.tf` prints in
+     `apps/web-platform/infra`, or the plan fails on an invalid index:
+     - `outputs.tf`: the outputs `web_2_server_ip` and `web_2_private_ip` (no plan line; no
+       workflow or script reads either, and `web-host-replace.md` names `web_2_server_ip`);
+     - `server.tf`: `terraform_data.web_bash_synthetic_install_web2`,
+       `terraform_data.host_kernel_marker_install_web2`, `terraform_data.journald_persistent_web2`,
+       `terraform_data.deploy_pipeline_fix_web2`, `terraform_data.nonlocal_bind_sysctl_web2` and
+       `terraform_data.egress_gateway_web2`. Removing them adds their six destroy lines.
+
+     web-2 also holds `tunnel_connector = true`, which `variables.tf` requires on exactly one host
+     and which reaches a host only at its birth (`hcloud_server.web` ignores `user_data` changes),
+     so the connector moves to another host before web-2 retires.
+
+   Other resources (the load balancer pool's origins and the Better Stack queries that count
+   `var.web_hosts`, for two) change in place. Any other destroy or replace: stop, and do not merge.
+
+   **After the merge, in a maintenance window, replace the Inngest host** on the operator's go,
+   through the dispatch `inngest-server.md` describes (its strict-SSL and inherited-`done`
+   preflights, then `cutover-inngest.yml -f op=resume`, then its post-replace checks):
+
+   ```bash
+   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f reason='retire web-<N>: web_host_private_ips'
+   ```
+
+   Then run the same plan on `main`. Expect the same lines without `hcloud_server.inngest`.
 
    <!-- lint-infra-ignore start -->
    No workflow target can run this apply (see above), so the operator runs `terraform apply` in
@@ -467,10 +510,39 @@ destroyed together, the volume confirmed gone, and the record filed.
    `prevent_destroy` if the first one did not, the full-scope apply, the two reads and the record),
    then step 5.
 5. **Remove its key from the Doppler `prd` `SOLEUR_HOST_ROSTER`** (an operator-gated production
-   write) and redeploy the remaining hosts on the operator's go
+   write), then redeploy the remaining hosts on the operator's go
    (`gh workflow run web-platform-release.yml -f bump_type=patch`). Condition A (it runs only when
    web-2 is being pooled) requires every `SOLEUR_HOST_ROSTER` key to be a committed `var.web_hosts`
    key, so it reopens once the roster matches.
+
+   First read both sides (agent; read-only). The roster is a JSON object of host key to private IP
+   and still holds `web-<N>`; the second command prints the committed `var.web_hosts` keys on
+   `main` (the same block `lb-weight-gate-with-marker.sh` reads), which lack it:
+
+   ```bash
+   doppler secrets get SOLEUR_HOST_ROSTER -p soleur -c prd --plain | jq -c .
+   git fetch -q origin main && git show origin/main:apps/web-platform/infra/variables.tf \
+     | awk '/^variable "web_hosts" \{/ { v = 1 } v && /^  default = \{/ { d = 1; next } d && /^  \}/ { exit } d' \
+     | sed -nE 's/^[[:space:]]*"([a-z][a-z0-9-]*)"[[:space:]]*=.*/\1/p' | jq -Rsc 'split("\n") | map(select(length > 0)) | sort'
+   ```
+
+   On the operator's go, drop the one key and write the result back. The CLI prints every secret
+   of the config on a set, so its stdout is discarded; an empty or non-object result writes
+   nothing:
+
+   ```bash
+   new=$(doppler secrets get SOLEUR_HOST_ROSTER -p soleur -c prd --plain | jq -ce 'del(.["web-<N>"]) | select(type == "object" and length > 0)') \
+     && printf '%s' "$new" | doppler secrets set SOLEUR_HOST_ROSTER -p soleur -c prd --silent > /dev/null; echo "roster set exit=$?"
+   ```
+
+   Read it back separately. Expect `roster set exit=0` above, and here the same key array the
+   `var.web_hosts` read printed; the other entries keep their addresses:
+
+   ```bash
+   doppler secrets get SOLEUR_HOST_ROSTER -p soleur -c prd --plain | jq -c 'keys'
+   ```
+
+   Only then dispatch the redeploy. It also loads the new `PROXY_TLS_CERT` on every remaining host.
 6. **Expect `roster_mismatch` on the remaining hosts.** Finalize refuses until 24 h after the
    retired host's `last_seen_at`. The heartbeat refreshes that time at most hourly, so the stall ends
    within 24 h of the host's last tick, and earlier when its last refresh came before its last tick.
@@ -525,15 +597,20 @@ the status probe, the three migration files with their down files, and their ver
      file again." After the revert no reconciler runs, so only those two clear a request whose
      owner rows are gone. Never call finalize by hand: it is a production write with no runbook
      step, it also finalizes every request whose done rows are complete, and the retained row it
-     writes blocks `196.down.sql` for good. A blocking request whose owner rows still exist (an
-     abandoned deletion: the account was never deleted) is never marked retained, because the mark
-     needs the owner's rows gone. Count both kinds with [Blocking requests](#blocking-requests).
+     writes blocks `196.down.sql` until the co-member erasure follow-up (#13418) erases that
+     workspace. A blocking request whose owner rows still exist (an abandoned deletion: the account
+     was never deleted) is never marked retained, because the mark needs the owner's rows gone.
+     Count both kinds with [Blocking requests](#blocking-requests).
    - `196.down.sql` refuses while 197 is applied, and while any retained row exists. Retained rows are
      kept until the co-member erasure follow-up (#13418) erases those workspaces, so one co-member
      deletion since the merge blocks it.
    - `195.down.sql` refuses while 196 is applied, and while any request row exists. Its message:
-     "Re-land the code; nothing finalizes while it is reverted." A request still open at the revert
-     blocks it until the code re-lands.
+     "Refusing to drop workspace_tree_erasure_requests: it holds open erasure requests. Re-land the
+     code, or clear abandoned deletions (runbook: Blocking requests). Nothing finalizes while it is
+     reverted." A request whose owner rows are gone blocks it until the code re-lands. An abandoned
+     deletion with no co-member (the owner's rows still exist) blocks it too, and no finalize ever
+     closes one: [Blocking requests](#blocking-requests) counts and clears those. Clear them before
+     `196.down.sql`, while the `retained_reason` column still exists.
 
    If any of them holds, the schema from that migration down stays: re-land the code instead.
    Run a down file only after the revert has removed the three migration files and verify/195-197
@@ -599,7 +676,19 @@ the status probe, the three migration files with their down files, and their ver
    procedure in
    `knowledge-base/project/learnings/2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md`),
    run the same three down files from the merge commit against dev in the same order, then delete
-   dev's tracking row of each down that exited 0, as in step 5:
+   dev's tracking row of each down that exited 0, as in step 5.
+
+   Dev's ledger holds only test deletions, so a dev down that refuses on dev's own rows (a
+   co-member, retained or open request, or a counter row) is cleared there rather than waited out.
+   On the operator's go, and only with `-c dev`, never prd's credentials, delete dev's ledger and
+   counter rows, then run the refused down again and the ones after it. Run it before `196.down.sql`
+   and `195.down.sql`; it expects one `DELETE <n>` line per table:
+
+   ```bash
+   doppler run -p soleur -c dev -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR_STOP=1 -c "BEGIN" -c "DELETE FROM public.workspace_tree_erasure_done" -c "DELETE FROM public.workspace_tree_erasure_requests" -c "DELETE FROM public.workspace_tree_erasure_counts" -c "COMMIT"'
+   ```
+
+   The downs against dev:
 
    ```bash
    doppler run -p soleur -c dev -- bash -c 'psql "${DATABASE_URL_POOLER/:6543/:5432}" -v ON_ERROR_STOP=1 -f 197.down.sql'; echo "dev 197 down exit=$?"
@@ -618,15 +707,33 @@ the status probe, the three migration files with their down files, and their ver
    down that refused (or did not run) on dev:
 
    ```bash
+   t0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
    gh workflow run scheduled-dev-migration-drift.yml --ref main
-   run=$(gh run list --workflow scheduled-dev-migration-drift.yml --limit 1 --json databaseId --jq '.[0].databaseId')
-   gh run watch "$run" --exit-status; gh run view "$run" --log | grep -F -e 'No dev-vs-main migration drift detected.' -e 'Missing-on-main'
+   run=""
+   for _ in $(seq 1 24); do
+     run=$(gh run list --workflow scheduled-dev-migration-drift.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt \
+       | jq -r --arg t0 "$t0" '[.[] | select(.createdAt >= $t0)] | sort_by(.createdAt) | .[0].databaseId // empty')
+     [ -n "$run" ] && break
+     sleep 5
+   done
+   if [ -n "$run" ]; then
+     gh run watch "$run" --exit-status; gh run view "$run" --log | grep -F -e 'No dev-vs-main migration drift detected.' -e 'Missing-on-main'
+   else
+     echo "no workflow_dispatch run created since $t0"
+   fi
    ```
+
+   The time is taken before the dispatch, and only a `workflow_dispatch` run created at or after it
+   is watched, so a scheduled run or the previous dispatch is never read as this one.
 
 ### Blocking requests
 
-Counts of the non-retained requests that hold `197.down.sql` back, split by whether the owner's
-user rows are gone (no workspace id). The check uses `workspace_tree_erasure_user_rows_gone`,
+Two kinds of request hold the down files back: one with a co-member blocks `197.down.sql`, and an
+abandoned deletion with no co-member blocks `195.down.sql`. When the schema must go, count both
+before the first down runs.
+
+**Co-member requests (197).** Counts of the non-retained requests that hold `197.down.sql` back,
+split by whether the owner's user rows are gone (no workspace id). The check uses `workspace_tree_erasure_user_rows_gone`,
 which only `service_role` and the table owner can run, so it goes through `psql` in a read-only
 transaction rather than `ro_query`. Run it while 197 is still applied:
 
@@ -646,3 +753,31 @@ doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR
   ```bash
   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR_STOP=1 -c "$0"' "DELETE FROM public.workspace_tree_erasure_requests r WHERE NOT public.workspace_tree_erasure_user_rows_gone(r.workspace_id) AND r.retained_reason IS NULL AND EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.user_id <> r.workspace_id)"
   ```
+
+**Abandoned deletions with no co-member (195).** A non-retained request whose owner still has a row
+in `auth.users` or `public.users`, in a workspace with no co-member row: the account was never
+deleted, so no host reaps the workspace and no finalize closes the request, and it makes
+`195.down.sql` refuse with "Refusing to drop workspace_tree_erasure_requests: it holds open erasure
+requests. Re-land the code, or clear abandoned deletions (runbook: Blocking requests). Nothing
+finalizes while it is reverted." The checks are written inline with `EXISTS`, because
+`197.down.sql` drops `workspace_tree_erasure_user_rows_gone`; they run before or after
+`197.down.sql`, but before `196.down.sql`, which drops `retained_reason` (once 196 is reverted
+every row is non-retained, so drop the `r.retained_reason IS NULL AND` conjunct from both
+commands). Count first:
+
+```bash
+doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "COMMIT"' "SELECT count(*) AS abandoned FROM public.workspace_tree_erasure_requests r WHERE r.retained_reason IS NULL AND NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.user_id <> r.workspace_id) AND (EXISTS (SELECT 1 FROM auth.users u WHERE u.id = r.workspace_id) OR EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = r.workspace_id))"
+```
+
+Removing them is a production write: run it only on the operator's explicit go in this session,
+and record the count on the revert-period issue. The guard repeats every condition, so it cannot
+touch a request whose owner rows are gone, one with a co-member, or one that is retained. Expect
+`DELETE <n>`, with `<n>` the `abandoned` count:
+
+```bash
+doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR_STOP=1 -c "$0"' "DELETE FROM public.workspace_tree_erasure_requests r WHERE r.retained_reason IS NULL AND NOT EXISTS (SELECT 1 FROM public.workspace_members m WHERE m.workspace_id = r.workspace_id AND m.user_id <> r.workspace_id) AND (EXISTS (SELECT 1 FROM auth.users u WHERE u.id = r.workspace_id) OR EXISTS (SELECT 1 FROM public.users pu WHERE pu.id = r.workspace_id))"
+```
+
+A request whose owner rows are gone and that has no co-member blocks `195.down.sql` until the code
+re-lands and its hosts reap and finalize it; never delete one by hand, because it is the only record
+of an erasure still owed on a peer host.
