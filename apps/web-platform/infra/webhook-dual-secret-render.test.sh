@@ -62,8 +62,11 @@ rendered = "".join(out)
 rendered = rendered.replace("${jsonencode(webhook_deploy_secret)}", json.dumps(primary))
 rendered = rendered.replace("${jsonencode(webhook_deploy_secret_next)}", json.dumps(next_secret))
 hooks = json.loads(rendered)
-if len(hooks) != 14:
-    raise SystemExit(f"expected 14 hooks, got {len(hooks)}")
+# The population is the template's own hook list, never a hand count (#13382 review:
+# a hook merged in from main stayed single-arm while a hard-coded 14 hid the cause).
+expected = sum(1 for line in src.splitlines() if line.startswith('    "id": '))
+if expected == 0 or len(hooks) != expected:
+    raise SystemExit(f"expected {expected} hooks (one per template id), got {len(hooks)}")
 for hook in hooks:
     if hook.get("trigger-signature-soft-failures") is not True:
         raise SystemExit(f"{hook.get('id')}: trigger-signature-soft-failures is not true")
@@ -137,13 +140,14 @@ PYEXTRACT
       python3 "$renderer" "$src" "$dst" >/dev/null 2>&1 || rc=1
   fi
   if [[ "$rc" -eq 0 ]]; then
-    python3 - "$dst" "$mode" <<'PYGRADE' || rc=1
+    python3 - "$dst" "$mode" "$src" <<'PYGRADE' || rc=1
 import json, sys
 hooks = json.loads(open(sys.argv[1]).read())
+expected = sum(1 for line in open(sys.argv[3]) if line.startswith('    "id": '))
 primary = "a" * 128
 next_secret = "b" * 128 if sys.argv[2] == "dual" else ""
 want = [primary] + ([next_secret] if next_secret else [])
-if len(hooks) != 14:
+if expected == 0 or len(hooks) != expected:
     raise SystemExit(1)
 for hook in hooks:
     arms = hook.get("trigger-rule", {}).get("or", [])
@@ -167,7 +171,7 @@ check "variables.tf declares sensitive webhook_deploy_secret_next" \
 check "server.tf passes the next secret into the delivered hooks render" \
   grep -q 'webhook_deploy_secret_next = var.webhook_deploy_secret_next' "$SERVER"
 check "server.tf has keyless dual and empty hooks renders" \
-  bash -c 'grep -q "hooks_json_keyless = templatefile" "$1" && grep -q "hooks_json_keyless_empty = templatefile" "$1" && test "$(grep -c "local.hooks_json_keyless_empty," "$1")" -eq 3' _ "$SERVER"
+  bash -c 'grep -q "hooks_json_keyless = templatefile" "$1" && grep -q "hooks_json_keyless_empty = templatefile" "$1" && test "$(grep -cx "    local.hooks_json_keyless_empty," "$1")" -eq 3 && test "$(grep -cx "    local.hooks_json_keyless," "$1")" -eq 3' _ "$SERVER"
 check "deploy triggers share one committed webhook_secret_generation scalar across all three delivery resources" \
   python3 - "$SERVER" <<'PYGEN'
 import re, sys
@@ -184,15 +188,15 @@ check "bootstrap renders only the empty-next birth shape" \
 check "server.tf shape-gates both webhook HMAC variables without echoing them" \
   grep -q 'webhook_hmac_next_shape_ok' "$SERVER"
 
-if render_and_grade dual >/dev/null 2>&1; then
-  pass "non-empty next renders valid JSON with both HMAC arms on all 14 hooks"
+if out="$(render_and_grade dual 2>&1)"; then
+  pass "non-empty next renders valid JSON with both HMAC arms on every hook"
 else
-  fail "non-empty next renders valid JSON with both HMAC arms on all 14 hooks"
+  fail "non-empty next renders valid JSON with both HMAC arms on every hook (${out##*$'\n'})"
 fi
-if render_and_grade empty >/dev/null 2>&1; then
-  pass "empty next renders valid JSON with one one-arm HMAC or rule on all 14 hooks"
+if out="$(render_and_grade empty 2>&1)"; then
+  pass "empty next renders valid JSON with one one-arm HMAC or rule on every hook"
 else
-  fail "empty next renders valid JSON with one one-arm HMAC or rule on all 14 hooks"
+  fail "empty next renders valid JSON with one one-arm HMAC or rule on every hook (${out##*$'\n'})"
 fi
 if bootstrap_render_and_grade empty >/dev/null 2>&1; then
   pass "the production bootstrap renderer emits one primary arm in empty mode"

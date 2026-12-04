@@ -406,15 +406,32 @@
       { "source": "payload", "name": "mode", "envname": "INNGEST_ARCHIVE_MODE" },
       { "source": "payload", "name": "hook", "envname": "INNGEST_ARCHIVE_HOOK" }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {

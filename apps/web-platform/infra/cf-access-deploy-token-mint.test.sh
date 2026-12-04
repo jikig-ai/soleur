@@ -57,6 +57,7 @@ if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets get --plain --raw -p -c" ]]; t
     *) no "$@" ;;
   esac
   f="$(key "$7" "$9" "$3")"
+  printf '%s %s %s\n' "$7" "$9" "$3" >>"$D/reads.log"
   [[ -f "$f" ]] || exit 1
   cat "$f"; printf '\n'; exit 0
 fi
@@ -205,6 +206,18 @@ r=1; [[ "$RC" -eq 1 ]] && has "written=$W1 failed=$W2 not_attempted=$W3,$W4" && 
 check "$r" "a Doppler read-back whose digest differs stops the run at that holder"
 r=1; has 'delete token' && has "$UUID" && r=0
 check "$r" "the partial failure says how to recover (delete the token, re-run)"
+# #13382 review: the corrupt fixture above only ever hit the privileged holder, so a mismatch ignored for the
+# deploy-channel holder alone stayed green. The #13187 holder must be compared too.
+new_case part-digest-deploy; : >"$D/corrupt.soleur-deploy-channel.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
+r=1; [[ "$RC" -eq 1 ]] && has "written=$W1,$W2,$W3 failed=$W4 not_attempted=" && has 'cause=digest-mismatch' && r=0
+check "$r" "a corrupted deploy-channel read-back (#13187 holder) stops the run at that holder too"
+# ...and each read-back reads the holder it just wrote: a read-back from the privileged copy would compare a value
+# with itself and never see the deploy-channel write.
+new_case readback-target; run --apply
+r=1; [[ "$RC" -eq 0 && -s "$D/reads.log" ]] && r=0
+while read -r wp wc wk; do grep -qx "$wp $wc $wk" "$D/reads.log" || r=1; done <"$D/writes.log"
+[[ "$(grep -c '^soleur-deploy-channel prd CF_ACCESS_CLIENT_' "$D/reads.log")" -ge 2 ]] || r=1
+check "$r" "every holder written is read back from that same holder (deploy-channel included)"
 
 printf '\n[inputs]\n'
 new_case badarg; run --force
@@ -251,7 +264,7 @@ r=1; [[ -z "$bad" ]] && r=0
 check "$r" "no stub refused an unmodeled call in any run${bad:+ (in:${bad##*/})}"
 
 printf '\ncf-access-deploy-token-mint: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=32
+MIN_CASES=35
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
