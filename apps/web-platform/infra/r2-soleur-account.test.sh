@@ -217,7 +217,7 @@ p_alias_binding() {
       if [ "$(attr "$blk" alias)" = '"r2_soleur"' ]; then
         n=$((n + 1))
         [ "$(attr "$blk" api_token)" = 'var.cf_api_token_r2_soleur' ] || ok=0
-      elif printf '%s' "$blk" | grep -q 'cf_api_token_r2_soleur'; then
+      elif grep -q 'cf_api_token_r2_soleur' <<<"$blk"; then
         ok=0   # any OTHER cloudflare provider block naming the Soleur R2 token, under any alias, is refused
       fi
       blk=""
