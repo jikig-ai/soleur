@@ -171,6 +171,7 @@ command_merge_lexed() {
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
             case "${items[$ai]}" in -c|--command|-c=*|--command=*) inline_code=1 ;; esac
+            [[ "${items[$ai]}" != --* && "${items[$ai]}" == -*c* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
         php)
