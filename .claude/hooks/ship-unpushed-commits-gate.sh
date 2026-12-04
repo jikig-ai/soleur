@@ -184,17 +184,17 @@ if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]];
 fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
-  PR_NUMBER_COUNT=0
+  MERGE_INVOCATION_COUNT=$(printf '%s
+' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}')
   PR_NUMBER=""
-  while IFS= read -r merge_number; do
-    PR_NUMBER_COUNT=$((PR_NUMBER_COUNT + 1))
-    PR_NUMBER="$merge_number"
-  done < <(printf '%s
-' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+' 2>/dev/null | awk '{print $NF}')
+  if [[ "$MERGE_INVOCATION_COUNT" -eq 1 ]]; then
+    PR_NUMBER=$(printf '%s
+' "$SCAN" | sed -nE 's/.*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+)([[:space:];&|)]|$).*/\1/p' | head -1)
+  fi
   PR_VIEW=""
   PR_HEAD=""
   PR_BRANCH=""
-  if [[ "$PR_NUMBER_COUNT" -eq 1 && "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+  if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
     PR_VIEW=$(cd "$WORK_DIR" 2>/dev/null && gh pr view "$PR_NUMBER" --json headRefName,headRefOid,baseRefName 2>/dev/null || true)
     if [[ -n "$PR_VIEW" ]]; then
       PR_HEAD=$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
@@ -203,7 +203,7 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
     fi
   fi
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  if [[ "$PR_NUMBER_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
+  if [[ "$MERGE_INVOCATION_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
     jq -n '{
       hookSpecificOutput: {

@@ -702,6 +702,40 @@ t22_orchestrated_chained_target_deny() {
   rm -rf "$tmp"
 }
 
+# --- T23: non-numeric chained merge target → DENY --------------------------
+# Counting only numeric targets is insufficient: a non-numeric first merge is
+# still a merge invocation and must make the whole command unbindable.
+t23_orchestrated_nonnumeric_chain_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-nonnumeric")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-nonnumeric" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-nonnumeric"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge victim-branch --squash --auto; gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T23 orchestrated non-numeric chained target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T24: numeric-looking non-number merge target → DENY -------------------
+# `134x` must not validate as PR 134: the numeric target needs a shell-token
+# boundary, not merely a digit prefix.
+t24_orchestrated_numeric_prefix_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-numeric-prefix")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-numeric-prefix" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-numeric-prefix"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134x --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T24 orchestrated numeric-prefix target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -743,11 +777,13 @@ for _case in t1_unpushed_commits_deny \
              t19_orchestrated_wrong_base_deny \
              t20_orchestrated_scope_deny \
              t21_orchestrated_scope_pass \
-             t22_orchestrated_chained_target_deny; do
+             t22_orchestrated_chained_target_deny \
+             t23_orchestrated_nonnumeric_chain_deny \
+             t24_orchestrated_numeric_prefix_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=23
+EXPECTED_CASES=25
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
