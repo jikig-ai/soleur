@@ -1226,6 +1226,10 @@ t47_orchestrated_lexer_indirection_deny() {
     'env $G pr merge 149 --squash --auto' \
     'V=/x/echo "g"h pr merge 149 --squash --auto' \
     'bash -c '\''gh -R other/repo pr merge 149 --squash --auto'\''' \
+    "env '-Sgh pr merge 149 --squash --auto'" \
+    "env '--split-string=gh pr merge 149 --squash --auto'" \
+    "env '--split=gh pr merge 149 --squash --auto'" \
+    "env -iS'gh pr merge 149 --squash --auto'" \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
