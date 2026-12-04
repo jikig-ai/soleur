@@ -31,7 +31,8 @@ Run the budget lint after every ship/SKILL.md edit, in the same Bash call:
 
 ### 2.2 s1 pre-ready pointer (plan Phase 1)
 
-- [ ] 2.2.1 Fold the `./references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards` link into the start
+- [ ] 2.2.1 Fold the `${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards`
+  link into the start
   of the "If the PR is a draft" paragraph, saying "as separate Bash calls".
 
 ### 2.3 s3 disarm first (plan Phase 2)
@@ -41,11 +42,14 @@ Run the budget lint after every ship/SKILL.md edit, in the same Bash call:
 - [ ] 2.3.2 Delete the false "Re-queuing auto-merge is sufficient" note.
 - [ ] 2.3.3 Edit `ship/references/cto-ruling-armed-push.md`:
   - drop "push armed or disarm first" and the armed-push re-queue clause;
+  - change the load line to "(auto-merge already disarmed)" and "disarm and return" to "return to the operator
+    (auto-merge stays off)";
   - keep the pre-push condition and the push bound;
   - re-arm goes through the arm check.
 - [ ] 2.3.4 In `review/references/review-evidence-comment.md`:
   - change "before pushing a fix" to "before editing for a fix";
-  - add the #13490 reason and cite the merge-queue-ejections learning;
+  - add the #13490 reason, cite the merge-queue-ejections learning by its full one-line path, and add "Tracked in
+    #13490";
   - change the `--match-head-commit` bullet to "before a later fix".
 - [ ] 2.3.5 Comment on #13490 asking that the review-evidence-comment.md clause be removed when it closes.
 
@@ -57,22 +61,26 @@ Run the budget lint after every ship/SKILL.md edit, in the same Bash call:
 ## Phase 3 — Testing and the fence (plan Phase 4, test first)
 
 - [ ] 3.1 RED commit in `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`:
-  - [ ] 3.1.1 Add the QGH modes `staggered`, `hostile` and `same_tick` and the `MOCK_SHARD_*_FROM` /
-    `MOCK_REQ_FAIL_FROM` knobs, and document them in the mock header.
-  - [ ] 3.1.2 Add rows S1, S1e, S2 and S3 (`MOCK_MSS=UNSTABLE`), and a `WANTS` row-set pin.
-  - [ ] 3.1.3 Add a V16 `ONCE` for `shard_red\] check='test'`, and add `shard_red` to the must-not patterns of
-    V1, V2 and V7.
-  - [ ] 3.1.4 Add the canonical token `'[ship.phase7.shard_red]'`.
+  - [ ] 3.1.1 Add the QGH modes `staggered` (a cumulative, fixed-order list), `hostile` and `same_tick`, and the
+    `MOCK_SHARD_*_FROM` / `MOCK_REQ_FAIL_FROM` knobs. Document them and the order in the mock header.
+  - [ ] 3.1.2 Add rows S1, S2 and S3 and a `WANTS` row-set pin. S2 runs under `SCENARIO_SET_E=1` and `LC_ALL=C.UTF-8`.
+    Every S row sets `MOCK_RULES=noqueue MOCK_MSS=UNSTABLE SCEN_ROOT="" Q_TAIL="" MOCK_MERGED_AT=8`.
+    Tick-anchored patterns go in must-match and bare-name patterns in `ONCE`. S1 pins the exact first line,
+    tail included.
+  - [ ] 3.1.3 V16: append the bare `shard_red\] check='test'` to its newline-separated `ONCE`, and add a `[1/90]`
+    must-match. Add `shard_red` to the must-not patterns of V1 and V2.
+  - [ ] 3.1.4 Add three tokens to the both-fence queue-mode list: the marker, the `shard_names=$'\n'` init, and the
+    sanitizer literal.
   - [ ] 3.1.5 Run the suite in the background with a 600000 ms timeout. Record the failing count in the commit
     message.
 - [ ] 3.2 GREEN in both fences (ship `phase-7-poll-block` and merge-pr §5.2):
-  - [ ] 3.2.1 Change the init line to `; shard_names=$'\n'`, and add the sanitized once-per-name shard_red echo after
-    the inner required loop.
+  - [ ] 3.2.1 Append `; shard_names=$'\n'` to the init line. After the inner required loop, add the shard_red echo,
+    sanitized with `${n//[^A-Za-z0-9 ._\/(),-]/}` + `${n:0:100}` and printed once per name.
   - [ ] 3.2.2 Run the `MOCK_CHECKS=` census and list the affected rows in the commit message.
   - [ ] 3.2.3 Re-run the suite: 0 fail, and the pass count is above 2966.
 - [ ] 3.3 ship prose:
   - the `**Required-check failure exit.**` shard_red clause;
-  - "React to the final state" excludes shard_red;
+  - "React to the final state" says `shard_red` and `queue_wait` lines are not final;
   - the bounded re-arm clause, with a link to monitor-hygiene.md.
 - [ ] 3.4 merge-pr prose: add a shard_red sentence after the `required_failed`/`dirty` sentence, and add the S rows
   to the Mirror invariant.
