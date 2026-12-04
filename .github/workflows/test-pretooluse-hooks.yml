@@ -77,7 +77,7 @@ jobs:
           # nothing about WHAT is exercised — but the monorepo clone measures 329 s against
           # the CLI's 120 s default (measurements.md §1.6/2B.6), so the next run on the old
           # entry would have timed out.
-          plugin_marketplaces: 'https://github.com/jikig-ai/soleur-marketplace.git'
+          plugin_marketplaces: 'https://github.com/soleur-ai/soleur-marketplace.git'
           plugins: 'soleur@soleur-marketplace'
           claude_args: '--model claude-sonnet-5-5 --max-turns 20 --allowedTools Bash,Read,Write,Edit,Glob,Grep'
           prompt: |

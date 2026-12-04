@@ -8,7 +8,7 @@
 #       GitHub repo secret only.
 #   --profile iac SENTRY_IAC_AUTH_TOKEN, the `iac-terraform-prd` token that the Sentry
 #       Terraform roots, the alert-drift fidelity check, the monitors audit and operator issue
-#       reads consume. Stored to the GitHub repo secret (jikig-ai/soleur), then Doppler
+#       reads consume. Stored to the GitHub repo secret (soleur-ai/soleur), then Doppler
 #       soleur/prd, then Doppler soleur/prd_terraform. A Doppler branch config either inherits
 #       the root's value or holds its own copy, so prd_terraform is written explicitly (it holds
 #       the new value either way) and each Doppler store is read back by digest. After a green
@@ -84,7 +84,7 @@ readonly REGION_HOST_PINNED="https://de.sentry.io"
 readonly DOPPLER_PROJECT="soleur"
 readonly DOPPLER_API_HOST_PINNED="https://api.doppler.com"
 readonly DOPPLER_TIMEOUT_S=60
-readonly GH_REPO_PINNED="github.com/jikig-ai/soleur"   # host included: GH_HOST cannot redirect the store
+readonly GH_REPO_PINNED="github.com/soleur-ai/soleur"   # host included: GH_HOST cannot redirect the store
 # sha256 of the empty string: an empty Doppler read-back hashes to this, and it is a READ
 # FAILURE, never a match (CTO ruling, plan item 8).
 readonly EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

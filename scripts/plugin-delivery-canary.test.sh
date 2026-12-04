@@ -764,7 +764,7 @@ assert_eq   "net: all three conjuncts are green"                  "completeness=
 canary_run $(net_seam "$r/trees.json" "$SHA_OLD") "CANARY_DELIVERED_SHA=$SHA_OLD"
 assert_eq   "net/pin: only freshness is red"                "completeness=green integrity=green freshness=red" "$(conjuncts)"
 assert_eq   "net/pin: every raw fetch used the delivered commit" "4" \
-  "$(grep -cE "^https://raw\.githubusercontent\.com/jikig-ai/soleur/${SHA_OLD}/plugins/soleur/" "$r/curl.log" || true)"
+  "$(grep -cE "^https://raw\.githubusercontent\.com/soleur-ai/soleur/${SHA_OLD}/plugins/soleur/" "$r/curl.log" || true)"
 assert_eq   "net/pin: no raw fetch used main HEAD"          "0" \
   "$(grep -cE "^https://raw\.githubusercontent\.com/[^ ]*/${SHA_CURRENT}/" "$r/curl.log" || true)"
 assert_eq   "net/pin: the trees listing used the delivered commit too" "1" \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Report every marketplace registration and every installed/enabled plugin on
-# this machine that resolves to a target repository (default jikig-ai/soleur).
+# this machine that resolves to a target repository (default: soleur-ai/soleur
+# and legacy pre-cutover jikig-ai/soleur).
 #
 # WHY THIS EXISTS (#7489). The legacy `soleur@soleur` marketplace entry cannot be
 # revoked remotely: `autoUpdate` is client-side state. So the tracker's closing
@@ -49,7 +50,8 @@
 
 set -euo pipefail
 
-TARGET_REPO="jikig-ai/soleur"
+TARGET_REPO="soleur-ai/soleur"
+TARGET_REPO_EXPLICIT=0
 OUT_JSON=0
 REDACT=0
 PROBE_HOME="${HOME:-}"
@@ -67,7 +69,7 @@ usage() {
 Usage: plugin-legacy-resolver-probe.sh [options]
 
   --json               Emit the full reading as JSON (default: human-readable)
-  --repo <owner/name>  Target repository (default: jikig-ai/soleur)
+  --repo <owner/name>  Target repository (default: soleur-ai/soleur + legacy jikig-ai/soleur)
   --home <path>        HOME to probe (default: $HOME)
   --project <path>     Project directory for project-scope settings (default: $PWD)
   --managed <path>     Managed-policy settings file (default: platform path)
@@ -80,7 +82,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --json) OUT_JSON=1; shift ;;
     --redact) REDACT=1; shift ;;
-    --repo) TARGET_REPO="${2:?--repo needs a value}"; shift 2 ;;
+    --repo) TARGET_REPO="${2:?--repo needs a value}"; TARGET_REPO_EXPLICIT=1; shift 2 ;;
     --home) PROBE_HOME="${2:?--home needs a value}"; shift 2 ;;
     --project) PROBE_PROJECT="${2:?--project needs a value}"; shift 2 ;;
     --managed) MANAGED_PATH="${2:?--managed needs a value}"; shift 2 ;;
@@ -91,6 +93,18 @@ done
 
 command -v jq >/dev/null 2>&1 || { echo "FATAL: jq is required" >&2; exit 2; }
 [[ -n "$PROBE_HOME" ]] || { echo "FATAL: no HOME resolved; pass --home" >&2; exit 2; }
+[[ -n "$TARGET_REPO" ]] || { echo "FATAL: target repo must be non-empty" >&2; exit 2; }
+
+if [[ "$TARGET_REPO_EXPLICIT" -eq 1 ]]; then
+  TARGET_REPOS_JSON="$(jq -n -c --arg t "$TARGET_REPO" '[$t]')"
+else
+  # Default detects both the post-cutover repo and pre-cutover jikig-ai/soleur registrations (#13472).
+  TARGET_REPOS_JSON="$(jq -n -c --arg t "$TARGET_REPO" '[$t, "jikig-ai/soleur"]')"
+fi
+if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' >/dev/null 2>&1 <<<"$TARGET_REPOS_JSON"; then
+  echo "FATAL: target repository list is empty or invalid" >&2
+  exit 2
+fi
 
 # ---------------------------------------------------------------------------
 # Site reader. Emits one JSON object per site, ALWAYS — including for a site
@@ -131,6 +145,7 @@ RESULT="$({
   site_json "installed-plugins"     "$PROBE_HOME/.claude/plugins/installed_plugins.json" "installs"
 } | jq -s \
   --arg target "$TARGET_REPO" \
+  --argjson targets "$TARGET_REPOS_JSON" \
   --arg home "$PROBE_HOME" \
   --arg project "$PROBE_PROJECT" \
   --argjson redact "$REDACT" '
@@ -166,7 +181,7 @@ def registrations:
             autoUpdate: (if (.value | type) == "object" and (.value | has("autoUpdate"))
                          then .value.autoUpdate else null end)
           })
-        | map(. + { matches_target: same_repo(.repo; $target) })
+        | map(. + { matches_target: ((.repo) as $r | any($targets[]; same_repo($r; .))) })
       else [] end
   end;
 
@@ -282,6 +297,7 @@ def redact_path:
 
 | {
   target_repo: $target,
+  target_repos: $targets,
   verdict:
     # A positive resolution outranks an ambiguous one: if anything definitely
     # points at the target, that is the finding, and the unknowns are detail.

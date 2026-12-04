@@ -1,5 +1,5 @@
 {
-  "repository": "jikig-ai/soleur",
+  "repository": "soleur-ai/soleur",
   "policies": [
     {
       "name": "allow-pull_request_target-cla",

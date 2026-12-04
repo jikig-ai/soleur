@@ -44,10 +44,20 @@
 # NOT set -e (collect failure modes, single-pass emit).
 set -uo pipefail
 
+# REFUSE TO RUN UNDER XTRACE (#7797): GH_TOKEN is expanded in fetch_live().
+case "$-" in
+  *x*)
+    if [[ -n "${GH_TOKEN:+x}" ]]; then
+      printf '[FATAL] refusing to run under xtrace with GH_TOKEN set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
+
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CANONICAL_FILE="${AUDIT_CANONICAL_FILE_OVERRIDE:-${SCRIPT_DIR}/ci-required-ruleset-canonical-bypass-actors.json}"
 CANONICAL_RSC_FILE="${AUDIT_RSC_CANONICAL_FILE_OVERRIDE:-${SCRIPT_DIR}/ci-required-ruleset-canonical-required-status-checks.json}"
-RULESET_URL="https://api.github.com/repos/jikig-ai/soleur/rulesets/14145388"
+RULESET_URL="https://api.github.com/repos/soleur-ai/soleur/rulesets/14145388"
 
 # Shared jq projections (must match scripts/update-ci-required-ruleset.sh
 # post-PUT verification).
@@ -95,7 +105,7 @@ LIVE_FILE_OWNED=0  # set when we mktemp'd it ourselves (governs trap cleanup)
 # /proc/<pid>/cmdline visibility. Pinned --max-time 15 (Sharp Edge).
 fetch_live() {
   HTTP_CODE=$(printf 'Authorization: Bearer %s' "$GH_TOKEN" \
-    | curl -s --max-time 15 -w '%{http_code}' \
+    | curl --disable --noproxy '*' -s --max-time 15 -w '%{http_code}' \
       -o "$LIVE_FILE" \
       -H 'Accept: application/vnd.github+json' \
       -H 'X-GitHub-Api-Version: 2022-11-28' \

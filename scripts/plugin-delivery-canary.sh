@@ -95,8 +95,8 @@ set -euo pipefail
 # configuration — an operator who needs to change one of them is changing what
 # the canary is a canary FOR.
 # ---------------------------------------------------------------------------
-REPO="jikig-ai/soleur"
-MARKETPLACE_REPO="jikig-ai/soleur-marketplace"
+REPO="soleur-ai/soleur"
+MARKETPLACE_REPO="soleur-ai/soleur-marketplace"
 PLUGIN_ID="soleur@soleur-marketplace"
 PLUGIN_SUBDIR="plugins/soleur"
 

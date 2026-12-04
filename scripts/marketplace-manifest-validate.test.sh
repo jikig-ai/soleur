@@ -2,7 +2,7 @@
 # Guard 4 — pre-merge validation of the marketplace manifest SOURCE.
 #
 # WHY THIS EXISTS. `infra/github/soleur-marketplace-manifest.json` is the content
-# Terraform publishes to `jikig-ai/soleur-marketplace`. After that publication path exists,
+# Terraform publishes to `soleur-ai/soleur-marketplace`. After that publication path exists,
 # whatever merges into this file reaches every installed user's `claude plugin marketplace add`
 # on the next apply. Nothing else validates it: the daily drift workflow reads the PUBLISHED
 # artifact, so it can only report a bad manifest AFTER it is live — and once arm C's reconcile
@@ -105,13 +105,13 @@ expect_rc "canonical manifest passes" "$CANONICAL" 0
 # The fix is must-PASS fixtures that DIFFER from the canonical in ways the contract explicitly
 # permits. Each row below is a spelling the validator's own regex or key set accepts, and none
 # was exercised before. They are what force the guard to encode a contract rather than a hash.
-jq '.plugins[0].source.url = "https://github.com/jikig-ai/soleur"' "$CANONICAL" > "$TMP/ok-no-dotgit.json"
+jq '.plugins[0].source.url = "https://github.com/soleur-ai/soleur"' "$CANONICAL" > "$TMP/ok-no-dotgit.json"
 expect_rc "control: accepts the https URL without the .git suffix" "$TMP/ok-no-dotgit.json" 0
 
-jq '.plugins[0].source.url = "git@github.com:jikig-ai/soleur.git"' "$CANONICAL" > "$TMP/ok-ssh.json"
+jq '.plugins[0].source.url = "git@github.com:soleur-ai/soleur.git"' "$CANONICAL" > "$TMP/ok-ssh.json"
 expect_rc "control: accepts the ssh URL spelling" "$TMP/ok-ssh.json" 0
 
-jq '.plugins[0].source.url = "https://github.com/jikig-ai/soleur.git/"' "$CANONICAL" > "$TMP/ok-slash.json"
+jq '.plugins[0].source.url = "https://github.com/soleur-ai/soleur.git/"' "$CANONICAL" > "$TMP/ok-slash.json"
 expect_rc "control: accepts a trailing slash on the URL" "$TMP/ok-slash.json" 0
 
 # Cosmetic metadata is deliberately UNGOVERNED — the delivery contract is the source coordinates

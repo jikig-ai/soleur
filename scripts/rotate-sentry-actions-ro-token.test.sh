@@ -78,7 +78,7 @@ case "${1:-} ${2:-}" in
       head -c "$len" /dev/zero | tr '\0' 'A'; printf '\n'
       exit 0
     fi
-    [[ "$#" -eq 3 || ( "$#" -eq 5 && "$4" == "-R" && "$5" == "github.com/jikig-ai/soleur" ) ]] || refuse "gh bad set argv: $*"
+    [[ "$#" -eq 3 || ( "$#" -eq 5 && "$4" == "-R" && "$5" == "github.com/soleur-ai/soleur" ) ]] || refuse "gh bad set argv: $*"
     timeout 2 cat > "$STUB_STATE/rec/$n.stdin"
     rc="${STUB_GH_SET_RC:-0}"; [[ "$rc" -eq 0 ]] || exit "$rc"
     [[ -n "${STUB_GH_SET_NOOP:-}" ]] && exit 0
@@ -96,7 +96,7 @@ case "${1:-} ${2:-}" in
     if set_done; then rc="${STUB_GH_LIST_RC:-0}"; else rc="${STUB_GH_LIST_RC_PRE:-0}"; fi
     [[ "$rc" -eq 0 ]] || { echo "HTTP 401: Bad credentials" >&2; exit "$rc"; }
     if [[ "$#" -eq 2 ]]; then cat "$S"; exit 0; fi
-    [[ "$#" -eq 6 && "$3 $4 $5 $6" == "-R github.com/jikig-ai/soleur --json name,updatedAt" ]] || refuse "gh bad list argv: $*"
+    [[ "$#" -eq 6 && "$3 $4 $5 $6" == "-R github.com/soleur-ai/soleur --json name,updatedAt" ]] || refuse "gh bad list argv: $*"
     src="$S"
     # STUB_GH_LIST_STALE=N: the first N lists after the write still show the pre-write state.
     if set_done && [[ -n "${STUB_GH_LIST_STALE:-}" ]]; then
@@ -420,14 +420,14 @@ run_iac
 check_exit 0
 check "curl URLs are /api/0/ plus the four iac probes, in order, org host only" test "$(url_list)" == "$IAC_URLS"
 check "five curl calls, every one the exact modelled argv" test "$(calls_of curl)" -eq 5
-check "one gh store, SENTRY_IAC_AUTH_TOKEN -R github.com/jikig-ai/soleur, no body flag" \
-  test "$(grep -c '^gh secret set SENTRY_IAC_AUTH_TOKEN -R github.com/jikig-ai/soleur$' "$T/rec/calls")" -eq 1 -a "$(grep -c -- '--body' "$T/rec/calls")" -eq 0
+check "one gh store, SENTRY_IAC_AUTH_TOKEN -R github.com/soleur-ai/soleur, no body flag" \
+  test "$(grep -c '^gh secret set SENTRY_IAC_AUTH_TOKEN -R github.com/soleur-ai/soleur$' "$T/rec/calls")" -eq 1 -a "$(grep -c -- '--body' "$T/rec/calls")" -eq 0
 check "gh store stdin is the token, byte-exact" stdin_is '^gh secret set SENTRY_IAC_AUTH_TOKEN ' "$TOKEN"
 check "the repo secret's updatedAt moved" test "$(gh_updated SENTRY_IAC_AUTH_TOKEN)" != "2026-05-19T19:50:38Z"
 check "the GitHub proof line names the exact before/after updatedAt" \
   grep -qxF '[ok] stored GitHub repo secret SENTRY_IAC_AUTH_TOKEN (updatedAt 2026-05-19T19:50:38Z -> 2026-11-13T00:00:01Z; GitHub cannot read it back)' "$T/all"
 check "exactly two GitHub lists (one before, one after the write)" \
-  test "$(grep -c '^gh secret list -R github.com/jikig-ai/soleur --json name,updatedAt$' "$T/rec/calls")" -eq 2
+  test "$(grep -c '^gh secret list -R github.com/soleur-ai/soleur --json name,updatedAt$' "$T/rec/calls")" -eq 2
 check "no pre-run divergence note when the values match" absent 'held DIFFERENT values before this run'
 check "exactly two Doppler writes, prd then prd_terraform, exact argv" test "$(dop_writes)" == "$DOP_WRITES_WANT"
 check "Doppler prd write stdin is the token, byte-exact" stdin_is ' -c prd --no-interactive$' "$TOKEN"
@@ -644,7 +644,7 @@ setup_iac
 STUB_GH_LIST_STALE=2 run_iac
 check_exit 0
 check "three post-write lists were needed" \
-  test "$(grep -c '^gh secret list -R github.com/jikig-ai/soleur --json name,updatedAt$' "$T/rec/calls")" -eq 4
+  test "$(grep -c '^gh secret list -R github.com/soleur-ai/soleur --json name,updatedAt$' "$T/rec/calls")" -eq 4
 rm -rf "$T"
 
 echo "== I19: a carrier unreadable after the store is 'unreadable', never 'own copy'"

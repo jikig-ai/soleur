@@ -2,7 +2,7 @@
 # Discoverability test for the marketplace manifest (#7493, AC17).
 #
 # Answers ONE question an operator can ask from their own machine, with no SSH and no
-# credentials: does the manifest published to jikig-ai/soleur-marketplace still equal the source
+# credentials: does the manifest published to soleur-ai/soleur-marketplace still equal the source
 # that Terraform publishes from?
 #
 # WHY THIS IS A SCRIPT RATHER THAN A ONE-LINER IN THE PLAN.
@@ -18,7 +18,7 @@
 # and needs no credentials.
 set -uo pipefail
 
-RAW_URL="${MARKETPLACE_RAW_URL:-https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json}"
+RAW_URL="${MARKETPLACE_RAW_URL:-https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${MARKETPLACE_SOURCE:-${HERE}/../infra/github/soleur-marketplace-manifest.json}"
 
