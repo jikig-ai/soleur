@@ -6771,6 +6771,8 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
+  # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
+  run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
   # registration reason as the three above (tests/scripts/ is outside both auto-globs).
   run_suite "tests/scripts/bastion-host-birth-gate" bash tests/scripts/test-bastion-host-birth-gate.sh

@@ -1086,6 +1086,7 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/affected-glob.sh"
   "scripts/lint-trap-tempfile-ownership.py"
   "scripts/lint-supabase-deprecated-endpoints.sh"
   "scripts/lint-diagnosis-claims.sh"
@@ -1820,6 +1821,15 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-boot-signal-poll.sh"
+)
+
+# tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
+# path inside an embedded python3 block; neither is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/git-data-birth-disclosure.yml"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
