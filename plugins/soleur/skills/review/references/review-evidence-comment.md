@@ -39,7 +39,11 @@ Under a merge queue, the head the comment covers must be the head that enters th
 the comment and left unreviewed rides the queue, and this repo's queue builds one entry at a time
 (`max_entries_to_build = 1`), so pulling the PR out and re-entering puts it at the back. Re-review the new commits
 and post a fresh comment before arming or re-arming auto-merge; when auto-merge is already armed,
-run `gh pr merge <number> --disable-auto` before pushing a fix. **Why:** #12518 — four CI-guard fix commits entered
+run `gh pr merge <number> --disable-auto` before editing for a fix, while the tree is clean and nothing is
+unpushed: some merge gates still refuse a disarm on a dirty or unpushed tree (#13490), and a red check does not
+cancel auto-merge (see
+`knowledge-base/project/learnings/workflow-issues/merge-queue-ejections-two-causes-and-fix-pr-guard-survivors-20261005.md`).
+Tracked in #13490. **Why:** #12518 — four CI-guard fix commits entered
 the queue past the evidence head, and their P3 findings had to be fixed forward in #12633.
 
 ## Arm check
@@ -101,7 +105,7 @@ when it reaches `git rev-list`, so a shell that already holds `R` from another P
 - Only the latest comment counts: a re-review that finds P1s, or one that ran degraded, refuses until a later
   `coverage=full` comment with `unresolved-P1-P2=0` replaces it. An older passing comment never re-qualifies.
 - `--match-head-commit "$H"` (gh: "Commit SHA that the pull request head must match to allow merge") ties the arm
-  to the head the check read. It is not a substitute for `--disable-auto` before a later push (merge-queue
+  to the head the check read. It is not a substitute for `--disable-auto` before a later fix (merge-queue
   paragraph above).
 - Not covered: a merge of any branch, not only main, passes, because `--no-merges` drops the merge commit and
   `--first-parent` drops what its second parent brought; so does code changed while resolving a conflict inside a

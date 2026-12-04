@@ -2161,7 +2161,7 @@ retired both the driver and AC17.)
 
 After confirming mergeability — and, for a draft, a passing `wait-ready-run` below — queue auto-merge and let GitHub handle waiting for CI.
 
-If the PR is a draft, mark it ready with a user token (`GITHUB_TOKEN` cannot ready a PR) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
+If the PR is a draft, first run [the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards) on this head as separate Bash calls, then mark it ready with a user token (`GITHUB_TOKEN` cannot ready a PR) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
 
 ```bash
 K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER) && gh pr ready PR_NUMBER \
@@ -2188,20 +2188,14 @@ else
   gh pr merge <number> --squash --auto --match-head-commit "${H:?run the arm check in this call}"
   rc=$?
 fi
-# rc=99 comes only from `with_lock` — but it means "the lock could not be
-# TAKEN", which is broader than contention: `acquire_lock` also returns 99 when
-# the lock FILE cannot be opened (EROFS/ENOSPC/EMFILE). The guard above removes
-# the third cause (a missing flock(1)) by routing it to the degrade-open arm,
-# because otherwise a host without util-linux reports ">600s contention" on an
-# uncontended lock and exits 1 forever. Do not report 99 as contention without
-# saying it may be an unopenable lock file.
+# rc=99: lock not TAKEN (contention or an unopenable lock file); never report contention alone.
 if [[ "$rc" -eq 99 ]]; then
   echo "merge-main lock contended >600s — another session is queueing auto-merge. Retry: re-run soleur:ship after that session completes."
   exit 1
 fi
 ```
 
-The `with_lock <name> <timeout_s> -- <cmd> [args...]` wrapper acquires the lock, runs the command inline (so the lock fd stays open for the duration), and releases on exit. **The `--` separator is required** — it terminates `with_lock`'s positional arguments. Returns 99 on `>timeout_s` contention; check `$?` and surface to the operator rather than silently failing the merge.
+`with_lock <name> <timeout_s> -- <cmd> [args...]` holds the lock for the command; **the `--` separator is required**. On rc 99, surface it to the operator; never fail the merge silently.
 
 Do NOT use `gh pr checks --watch` -- it exits immediately with "no checks reported" when CI hasn't registered yet, causing premature merge attempts.
 
@@ -2623,6 +2617,8 @@ The agent maintains a `fix_attempt_count` counter (agent-level state, not a bash
 
 4. **If `fix_attempt_count == 0`:** Increment `fix_attempt_count`. Attempt autonomous fix:
 
+   Before editing any file, if `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` prints `true`, run `gh pr merge <number> --disable-auto`: a merge-queue red does not cancel auto-merge.
+
    a. If the failure is in tests or lint: invoke `skill: soleur:test-fix-loop` to diagnose, fix, and commit. After test-fix-loop completes, push and re-queue auto-merge:
 
       ```bash
@@ -2633,15 +2629,13 @@ The agent maintains a `fix_attempt_count` counter (agent-level state, not a bash
 
       Re-arm only through the arm check in [review-evidence-comment.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md#arm-check): the fix commit needs `soleur:review` first. **Why:** #12619.
 
-      Note: `gh pr reopen` is NOT needed — when auto-merge is cancelled due to CI failure, the PR remains OPEN. Re-queuing auto-merge is sufficient.
-
    b. If the failure is in a flaky or unrelated check (not reproducible locally): **Headless mode:** abort. **Interactive mode:** ask whether to wait for a re-run or abort.
 
 5. After re-queuing auto-merge, re-invoke the Phase 7 Monitor poll loop from the beginning. The agent carries `fix_attempt_count` across poll invocations.
 
 **Ask-before-push instruction:** read [cto-ruling-armed-push.md](./references/cto-ruling-armed-push.md) before pushing.
 
-Note: The DIRTY (merge conflict) exit is already handled inside the poll block — do not duplicate merge conflict resolution here. The CI auto-fix logic is OUTSIDE the Phase 7 poll block (`<!-- phase-7-poll-block:start/end -->` markers) and does NOT affect the mirror in `merge-pr/SKILL.md §5.2`.
+Note: DIRTY is handled inside the poll block; this fix path sits outside it, so merge-pr §5.2's mirror is unaffected.
 
 **CRITICAL: Do NOT use `--delete-branch` on merge.** The guardrails hook blocks `--delete-branch` whenever ANY worktree exists in the repo -- not just the one for the branch being merged -- so the restriction applies unconditionally during parallel development. Merge with `--squash` only, then `cleanup-merged` handles branch deletion after removing the worktree.
 
