@@ -244,6 +244,151 @@ count of sync pushes per merged PR. The apply workflow's verify step asserts nei
 the `merge_queue` count nor the CI Required count (pre-existing), so the canary
 commands above are the check.
 
+<a id="actions-event-policies"></a>
+
+## Actions event policies (not Terraform-managed, #13445)
+
+This section is the single source for why these policies exist, why they live outside
+this Terraform root, and how to change them. ADR-032's 2026-12-03 addendum, the learnings
+note and the comment lines in the three workflow files point here.
+
+**What and why.** Since 2026-12-02 GitHub blocks the `pull_request_target` event on public
+repositories that have no applicable Actions event policy. From about 07:54Z on 2026-12-03
+every `pull_request_target` workflow here failed at startup (`startup_failure`, run
+47079195740), and the required CLA checks never started, so no PR could merge. Two
+repository-level policies, both `enforcement: active` and each with one
+`restrict_action_events` rule scoped by `conditions.workflow_path`, fix it (live ids as of
+2026-12-03; the script matches by name, so a re-created policy gets a new id):
+
+| Live id (as of 2026-12-03) | Name | `workflow_path.include` | `allowed_events` |
+|---|---|---|---|
+| 20687 | `allow-pull_request_target-cla` | `.github/workflows/cla.yml`, `.github/workflows/cla-evidence.yml` | `pull_request_target`, `issue_comment` |
+| 20709 | `allow-pull_request_target-dev-ledger-reconcile` | `.github/workflows/dev-ledger-reconcile.yml` | `pull_request_target`, `workflow_dispatch` |
+
+Settings page: `https://github.com/jikig-ai/soleur/settings/actions/rules/<id>`. API:
+`/repos/jikig-ai/soleur/actions/policies[/<id>]` with header
+`X-GitHub-Api-Version: 2026-03-10` (the endpoint may 404 under the default version).
+Writes need repository Administration write; reads need Administration read.
+
+**The committed form.**
+
+- `scripts/actions-event-policy-canonical.json`: the canonical bodies (`name`, `target`,
+  `enforcement`, `conditions`, `rules`), equal to the live policies above.
+- `scripts/apply-actions-event-policy.sh`: `--check` (read-only drift check) or `--apply`
+  (create or update by name). No argument is a usage error (exit 64).
+- `scripts/lint-actions-event-policy.py`: the static guard, a member of the required
+  `guards-ruleset` context in `ci.yml`.
+- The `infra/github` leg of `scheduled-terraform-drift.yml` runs `--check` twice daily with
+  an `administration:read` token from `mint-infra-app-token`. Drift files the
+  `infra: Actions event policy drift (jikig-ai/soleur)` issue and an unreadable state files
+  `infra: Actions event policy check unavailable (jikig-ai/soleur)` (label `infra-drift`;
+  a verdict flip comments on the open one instead of filing a second). Either sends the ops
+  email and turns the Sentry check-in to `error`. A later `verdict=clean` run closes the
+  open issue with a link to that run. What this check protects is availability and the
+  audit record, not the `pull_request_target` boundary (see the next paragraph but one): a
+  narrowed policy, or removing all of them, stops the CLA checks, so merges stop, or
+  silently stops `dev-ledger-reconcile`.
+
+**Why not Terraform.** The `integrations/github` provider has no Actions-policy resource:
+not in the locked 6.12.1 (`~> 6.10` in `versions.tf`), not in the latest 6.13.0. The
+upstream PR (integrations/terraform-provider-github#3725) closed unmerged on 2026-11-25.
+Rejected alternatives:
+
+| Alternative | Why rejected |
+|---|---|
+| Generic REST provider (`Mastercard/restapi`) in this root | Third-party code in the process holding the soleur-infra App key (`administration:write` on the rulesets); no App auth, so a token would sit in state and in plan output that the drift leg posts to a public issue; weakens `-lockfile=readonly`. |
+| `terraform_data` + `local-exec` | Runs the write with the apply credential and hides the API call inside HCL. |
+| Auto-apply on merge | Needs a standing `administration:write` token on `soleur`. |
+| One catch-all default-deny policy | Must enumerate every event of every workflow, and relies on an undocumented wildcard. |
+
+**The default block is lifted repo-wide (measured).** `dev-ledger-reconcile.yml` started on
+`pull_request_target` (run 47081720184, 10:00:34Z, queued with a job, not
+`startup_failure`) while only the CLA-scoped policy 20687 existed (created 10:00:22Z).
+Creating any policy lifted the default block for the whole repository, not per path. So
+GitHub no longer stops a new `pull_request_target` workflow here, and
+`scripts/lint-actions-event-policy.py` is the **sole control** that does. It reads the `on:`
+block of the **entry-point workflows**, the top-level files in `.github/workflows/`. It fails
+when:
+
+- an entry-point workflow declares `pull_request_target` and no policy includes its path, or
+  a policy includes a path whose file does not declare it;
+- a covered file's full trigger set differs from its policy's `allowed_events`;
+- a policy is not `active`, is not exact-path scoped, has a non-empty `exclude`, or carries
+  any rule other than one `restrict_action_events`.
+
+It judges triggers, not the code a trigger runs: a covered workflow that calls a reusable
+workflow or a composite action runs code the guard does not see. Review those callees as part
+of the covered workflow.
+
+The 20709 policy is kept even though the lift makes it redundant today: GitHub documents the
+default as running "in evaluate mode", so per-workflow scoping may still arrive.
+
+**Residual paths** (not closed by the guard or the twice-daily `--check`):
+
+- **Admin bypass merge.** The ruleset's bypass actors (`bypass_mode = pull_request`) can merge
+  a PR whose `guards-ruleset` is red, landing an unlisted `pull_request_target` workflow.
+- **Changing the repository default branch.** Since the GitHub changelog of 2025-11-07
+  (effective 2025-12-08), `pull_request_target` always takes the workflow file and the
+  checkout commit from the repository's default branch, whatever the PR's base. Stale
+  branches carrying old workflow copies are therefore inert, but switching the default
+  branch to one the guard never ran on brings its copies live.
+- **Org-level required workflows** run outside this repository's `.github/workflows/` and are
+  not read by the guard.
+- **The gap between probes.** `--check` runs about every 12h; a live change between two runs
+  is unseen until the next one.
+- **GitHub changing policy semantics.** The probe compares configuration only. It cannot see a
+  workflow that GitHub now refuses at startup (`startup_failure`) under an unchanged policy
+  set (follow-up: see PR #13446 body).
+- **Org or enterprise parent policies.** `--check` reads them (`has_parents=true`) and
+  classifies each as `parent` drift, so one keeps the probe red until it is removed at the
+  org or enterprise level; the script never deletes one.
+
+**Commands.**
+
+```bash
+# Read-only; prints verdict=clean|drift|unverifiable, exit 0|1|2. Needs Administration read.
+GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check
+```
+
+`bash scripts/apply-actions-event-policy.sh --apply` is an **operator-authorized live write**.
+No workflow runs it and an agent never runs it on its own. A PR that needs it carries the
+line `- Hold: Operator-authorizes: bash scripts/apply-actions-event-policy.sh --apply`, so
+the ship gate surfaces it. The apply is idempotent and re-checks itself afterwards. It
+never deletes an unmanaged or org-level policy and never writes a name that appears twice.
+
+**Order of operations for a canonical change.**
+
+- **Widening** (a new `pull_request_target` workflow, or a new event on a covered one):
+  run `--apply` after review, before or together with the merge. Otherwise, should GitHub
+  ever scope the lift per workflow, the new trigger is blocked; `--check` reports drift
+  until the merge lands.
+- **Narrowing** (removing a path or an event): merge first, then `--apply`.
+- Either way, the twice-daily `--check` closes the window.
+- **Renaming a policy never settles by `--apply` alone.** `--apply` matches by name, so it
+  creates the new name and leaves the old live policy in place, which `--check` then reports
+  as `unmanaged` drift. After renaming, an operator deletes the old live policy id (see
+  Rollback for the command and its effect).
+
+**Rollback.**
+
+```bash
+gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>
+```
+
+Deleting one policy only drops its event restriction: while any policy remains, GitHub's
+default `pull_request_target` block stays lifted for the whole repository. Only deleting all
+of them re-blocks `pull_request_target`, which brings the 2026-12-03 `startup_failure` back,
+stops the CLA checks, and so **merges stop again**. This is a deliberate act, not a cleanup.
+Re-create with `--apply`. The drift issue body points here instead of printing this command:
+the drift workflow prints no runnable write (ADR-282 2026-10-15 addendum +
+`plugins/soleur/test/token-drift-workflow-causes.test.sh` R1).
+
+**Revisit when** `integrations/github` ships an Actions-policy resource (move these into
+this root and retire the script), or GitHub ships a deny-list rule type (a repo-wide
+"deny `pull_request_target` except" policy would move the control from the static guard to
+GitHub itself). The follow-up to migrate off `pull_request_target` altogether is tracked
+separately (filed at ship).
+
 ## Phase 0 -- Doppler setup (one-time, App-auth)
 
 The provider authenticates as a GitHub App per AGENTS.rules.md

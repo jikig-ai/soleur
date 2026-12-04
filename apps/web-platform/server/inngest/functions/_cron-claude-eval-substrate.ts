@@ -27,6 +27,7 @@ import {
   deployLeaseAgeMsIfFresh,
   formatTailForSentry,
   redactToken,
+  REPO_OWNER,
   resolveCronWorkspaceRoot,
   warnIfCronWorkspaceLowOnDisk,
   type HandlerArgs,
@@ -490,6 +491,7 @@ export const CRON_BASH_ALLOWLISTS: Record<string, string[]> = {
     "gh pr create",
     "gh pr comment",
     "gh api repos/jikig-ai/soleur/",
+    "gh api repos/soleur-ai/soleur/",
     "gh label list",
     "gh label create",
     "git status",
@@ -1545,7 +1547,7 @@ export async function setupEphemeralWorkspace(args: {
     // cloneResult.stderr is already trimmed by spawnSimple.
     const reason = redactToken(cloneResult.stderr, installationToken);
     throw new Error(
-      `git clone failed (exit ${cloneResult.exitCode}, signal ${cloneResult.signal}) for jikig-ai/soleur` +
+      `git clone failed (exit ${cloneResult.exitCode}, signal ${cloneResult.signal}) for ${REPO_OWNER}/soleur` +
         (reason ? `: ${reason}` : ""),
     );
   }

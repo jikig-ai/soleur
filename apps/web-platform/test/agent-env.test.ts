@@ -56,6 +56,8 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   // Plugin PreToolUse hook `destructive-command-guard.sh` (ADR-093/ADR-277): switched off for hosted sessions by decision D8 (the hosted
   // `ask` path is unmeasured; see the comment at the override in agent-env.ts for what actually gates hosted Bash).
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
+  // Plugin PreToolUse hook `review-seat-guard.sh` (ADR-339): off in hosted sessions because its prefix would overwrite the GIT_CONFIG_COUNT hardening.
+  SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check refuses to file issues or write its report when unattended; a hosted session is unattended (ADR-314).
   LAUNCH_CHECK_HEADLESS: "1",
   // #9600 git config-carrier pin, applied to every session (git-auth or not): see the describe below.
