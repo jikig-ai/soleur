@@ -40,16 +40,19 @@ copies. Only the `suite-shard-legs*.tsv` file of each group prints a `# regen:` 
 rewrites the paired durations table too:
 
 ```bash
-# during `git merge origin/main` and before `git commit`: main's side is --theirs and MERGE_HEAD exists
+# during `git merge origin/main` and before `git commit`, conflicted or not (rerere may have resolved it silently)
 D=apps/web-platform/infra/suite-durations.tsv L=apps/web-platform/infra/suite-shard-legs.tsv
-git checkout --theirs -- "$D" "$L"
+git checkout MERGE_HEAD -- "$D" "$L"        # main's copy, whatever state the merge left
 python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # light: no --group; heavy: --group heavy
-for f in "$D" "$L"; do s="$(git show MERGE_HEAD:"$f" | grep -m1 '^# generated-at=')"; sed -i "s|^# generated-at=.*|$s|" "$f"; done
-# the branch's own durations rows the regeneration did not reproduce; must print nothing
-git diff MERGE_HEAD...HEAD -- "$D" | grep '^+[^+#]' | cut -c2- | grep -vxFf "$D"
+for f in "$D" "$L"; do s="$(git show MERGE_HEAD:"$f" | grep -m1 '^# generated-at=')"; t="$(mktemp)"
+  sed "s|^# generated-at=.*|$s|" "$f" > "$t" && cat "$t" > "$f"; rm -f "$t"; done
+# the branch's own rows the regeneration did not reproduce; pass = empty output
+git diff MERGE_HEAD...HEAD -- "$D" | grep '^+[^+#]' | cut -c2- | grep -vxFf "$D" || true
+git diff MERGE_HEAD...HEAD -- "$L" | grep '^+[^+#]' | cut -c2- | cut -f1 | grep -vxFf <(grep -v '^#' "$L" | cut -f1) || true
+git add "$D" "$L"
 ```
 
-Every row the last command prints (a hand-set `src=estimate` weight, for one) has to be re-applied by hand.
+Every durations row the first check prints (a hand-set `src=estimate` weight, for one) has to be re-applied by hand.
 Replaying merge `8c34ff36da` in a scratch worktree, it printed exactly `bastion.test.sh 77000 estimate`. The
 shard-legs table is checked by suite label only, since `--incremental` may put a new suite on a different shard
 than the branch did. The 2026-12-01 learning on generated-header conflicts already prescribed take main's
@@ -122,6 +125,12 @@ Three things made the half-resolution easy:
     `generated-at` line on every run.** Recovery: a fix-round panel found both; the recipe was replayed against
     `8c34ff36da` before being written down. **Prevention:** grep the claim's subject (`model.likec4.json`) across
     `plugins/`, not the corrected files only; run a prescribed check against the real incident before shipping it.
+15. **This session: the first replay of the recipe reported no conflicted files, and I did not ask why.** The
+    checkout has `rerere.enabled=true`, which replayed a recorded take-main resolution so the shard tables merged
+    silently; a recipe keyed on "conflicted" would never have run. A fix-round seat found it. Whether rerere also
+    resolved `8c34ff36da` is not recorded. **Prevention:** the recipe now runs whenever the branch's own delta
+    touches the tables, conflicted or not; treat an empty conflict list in a merge you expected to conflict as a
+    finding.
 
 ## Tags
 
