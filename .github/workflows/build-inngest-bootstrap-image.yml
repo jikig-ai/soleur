@@ -336,7 +336,7 @@ jobs:
       - name: Build + verify + push
         if: ${{ !inputs.mirror_only }}
         env:
-          IMAGE: ghcr.io/jikig-ai/soleur-inngest-bootstrap
+          IMAGE: ghcr.io/soleur-ai/soleur-inngest-bootstrap
           TAG: ${{ steps.tag.outputs.tag }}
           INNGEST_VERSION: ${{ steps.pin.outputs.inngest_version }}
           INNGEST_SHA256: ${{ steps.pin.outputs.inngest_sha256 }}
@@ -561,7 +561,7 @@ jobs:
       - name: Cosign-sign the GHCR digest (keyless)
         id: sign
         env:
-          IMAGE: ghcr.io/jikig-ai/soleur-inngest-bootstrap
+          IMAGE: ghcr.io/soleur-ai/soleur-inngest-bootstrap
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -uo pipefail
@@ -665,7 +665,7 @@ jobs:
         # the failure mode this PR exists to remove.
         continue-on-error: ${{ !inputs.mirror_only }}
         env:
-          IMAGE: ghcr.io/jikig-ai/soleur-inngest-bootstrap
+          IMAGE: ghcr.io/soleur-ai/soleur-inngest-bootstrap
           TAG: ${{ steps.tag.outputs.tag }}
           # Typed boolean, consumed only as a string comparison below — never interpolated
           # into the script body.
@@ -826,114 +826,97 @@ jobs:
           esac
           rm -f /tmp/crane.tgz
 
-          # Full org namespace (jikig-ai/…) to match the ci-deploy.sh pull path
-          # (zot_ref="${ZOT_REGISTRY_URL}/${IMAGE#ghcr.io/}") and the host probe. A bare
-          # `soleur-inngest-bootstrap` is an orphan repo nothing reads (#6122 namespace fix).
-          ZOT="127.0.0.1:5000/${IMAGE#ghcr.io/}"
-          # Registry -> registry, so this reads the PUBLISHED GHCR manifest and needs no
-          # local image. crane inherits both logins from ~/.docker/config.json (GHCR from
-          # docker/login-action above, zot from the bridge action).
-          retry crane copy "$IMAGE:$TAG" "$ZOT:$TAG" || degraded copy "$?" "crane copy GHCR->zot failed after 3 attempts"
-
-          # Digest parity is the entire point of using crane, so ASSERT it — do not infer it
-          # from a zero exit. An empty source digest counts as failure: a failed capture
-          # yields "", and "" == "" would otherwise read as a match and certify nothing.
-          #
-          # stderr is CAPTURED, not discarded. `2>/dev/null` collapsed 404 (tag absent), 401
-          # (the credential can push but not read manifests) and connection-reset into one
-          # undifferentiated "unresolvable" with the evidence destroyed — and under
-          # mirror_only that stderr is the ONLY evidence an operator has for a RED backfill.
-          #
-          # Read through a FILE, never `$(retry crane digest …)`: retry's ::notice:: goes to
-          # stdout and would be captured AS the digest, manufacturing a bogus MISMATCH.
+          # Live-first non-starving dual-org Zot mirroring (#13472, CTO Ruling 2, ADR-340):
+          # Hosts still pull jikig-ai/soleur-inngest-bootstrap until #13477 retires the pin
+          # interlock, while post-cutover GHCR publishes under soleur-ai/. Mirror the LIVE
+          # namespace (jikig-ai) FIRST, then soleur-ai, against a single SRC_DIGEST capture,
+          # without letting a failure on one leg starve the other. Both legs MUST pass for
+          # mirror_status=ok; under mirror_only=true either leg failing exits 1.
           digest_read() {
             # $1 = ref, $2 = out file, $3 = err file
             retry crane digest "$1" >"$2" 2>"$3"
           }
           digest_read "$IMAGE:$TAG" "$RUNNER_TEMP/src.digest" "$RUNNER_TEMP/src.err" || true
-          digest_read "$ZOT:$TAG"   "$RUNNER_TEMP/dst.digest" "$RUNNER_TEMP/dst.err" || true
           # `retry`'s ::notice:: lines land on stdout too, so keep only a sha256: token.
           SRC_DIGEST=$(grep -oE '^sha256:[0-9a-f]{64}$' "$RUNNER_TEMP/src.digest" | head -1 || true)
-          DST_DIGEST=$(grep -oE '^sha256:[0-9a-f]{64}$' "$RUNNER_TEMP/dst.digest" | head -1 || true)
           # The `tr '\n' ' '` is a WORKFLOW-COMMAND INJECTION GUARD, not formatting — do not
           # "keep the linebreaks for readability". This stderr is externally-influenced text
-          # from a registry, and it is interpolated into `echo "::error::…"` below. GitHub
-          # parses workflow commands per LINE, so a newline followed by `::add-mask::` or
-          # `::error::` in that stderr would be executed as a command. Collapsing newlines
-          # makes the whole capture a single un-parseable payload.
+          # from a registry, and it is interpolated into `echo "::error::…"` below.
           SRC_ERR=$(tail -c 400 "$RUNNER_TEMP/src.err" 2>/dev/null | tr '\n' ' ' || true)
-          DST_ERR=$(tail -c 400 "$RUNNER_TEMP/dst.err" 2>/dev/null | tr '\n' ' ' || true)
-          echo "ghcr=${SRC_DIGEST:-<none>} zot=${DST_DIGEST:-<none>}"
           echo "ghcr_digest=$SRC_DIGEST" >> "$GITHUB_OUTPUT"
-          echo "zot_digest=$DST_DIGEST" >> "$GITHUB_OUTPUT"
-          # The discriminating values go to the step summary on BOTH paths. They used to be
-          # appended only AFTER mirror_status=ok, i.e. published on success and withheld on
-          # failure — inverted, since the summary is the layer that survives log truncation.
           {
             echo "### inngest-bootstrap zot mirror"
             echo ""
             echo "| ref | digest |"
             echo "| --- | --- |"
             echo "| \`$IMAGE:$TAG\` | \`${SRC_DIGEST:-<none>}\` |"
-            echo "| \`$ZOT:$TAG\` | \`${DST_DIGEST:-<none>}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # "could not measure" and "measured, and they differ" are NOT the same fault and
-          # must not collapse into one bucket: the first is usually auth/reachability and a
-          # re-dispatch may clear it; the second means the copy landed wrong and pinning is
-          # unsafe. Splitting them is why stderr is captured above.
-          if [ -z "$SRC_DIGEST" ] || [ -z "$DST_DIGEST" ]; then
-            echo "::error::zot digest parity UNMEASURABLE for $TAG — ghcr=${SRC_DIGEST:-<none>} zot=${DST_DIGEST:-<none>}. This is not a proven mismatch: one or both reads failed."
-            degraded parity_unmeasured 1 "ghcr_err=${SRC_ERR:-<none>} zot_err=${DST_ERR:-<none>}"
-          fi
-          if [ "$SRC_DIGEST" != "$DST_DIGEST" ]; then
-            echo "::error::zot digest parity FAILED for $TAG — ghcr=${SRC_DIGEST} zot=${DST_DIGEST}. A cloud-init @sha256 pin on this tag would not resolve on zot."
-            degraded parity_mismatch 1 "ghcr=${SRC_DIGEST} zot=${DST_DIGEST}"
-          fi
+          _fail_reason=""
+          _fail_rc=0
+          _fail_detail=""
+          _blob_all_ok=1
+          LAST_DST_DIGEST=""
+          record_fail() {
+            if [ -z "$_fail_reason" ]; then
+              _fail_reason="$1"
+              _fail_rc="$2"
+            fi
+            _fail_detail="${_fail_detail:+${_fail_detail}; }$3"
+          }
+          # SOLEUR-DEBT(#13477): collapse dual-org Zot mirror loop to soleur-ai only once
+          # cloud-init*.yml / ci-deploy.sh / web-probe.tf flip in #13477 (upgrade trigger: #13477 closes).
+          for _ns in jikig-ai soleur-ai; do
+            ZOT="127.0.0.1:5000/${_ns}/soleur-inngest-bootstrap"
+            _copy_rc=0
+            retry crane copy "$IMAGE:$TAG" "$ZOT:$TAG" || _copy_rc=$?
+            if [ "$_copy_rc" -ne 0 ]; then
+              record_fail copy "$_copy_rc" "${_ns}: crane copy GHCR->zot failed (rc=${_copy_rc})"
+              echo "| \`$ZOT:$TAG\` | \`<copy-failed>\` |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
 
-          # A matching digest proves zot holds the MANIFEST. It does not prove zot still holds
-          # the BLOBS: zot runs gc + dedupe, `crane digest` is a manifest HEAD, and `crane
-          # copy` skips blob upload when the destination HEADs the blob as present — so a
-          # reclaimed layer yields green parity and a `blob unknown` on the host's docker pull.
-          # `crane validate --remote` fetches the manifest AND every blob, which is the
-          # property a pin actually depends on.
-          #
-          # DARK-LAUNCHED, NON-BLOCKING (wg-dark-launch-deploy-gates). This check has never
-          # run against this zot: `crane copy`/`crane digest` are known to work over the
-          # loopback bridge, but whether `validate` applies the same localhost-insecure
-          # heuristic is UNVERIFIED, and it could not be verified before merge because the
-          # bridge itself is down (#7242). A gate proven only against a mock is
-          # runtime-unvalidated, and if the heuristic differs this would degrade EVERY release
-          # and hard-red every backfill — a self-inflicted outage in the workflow that exists
-          # to prevent one.
-          #
-          # PROMOTION CRITERION: once `blob_validate=ok` has been observed on >=1 real run
-          # (any trigger), delete this branch and restore the blocking form:
-          #   retry crane validate --remote "$ZOT:$TAG" \
-          #     || degraded blobs_missing "$?" "manifest digest matches but blobs are missing"
-          # Until then a failure is recorded and reported, and nothing is gated on it.
-          # `timeout 300` is load-bearing, not hygiene. "Non-blocking" holds for EXIT CODES;
-          # it does not hold for wall clock, and this job declares no `timeout-minutes` (so it
-          # inherits GitHub's 360-minute default). The unverified case named above — crane
-          # guessing the wrong scheme against the tunnelled loopback listener — fails as a
-          # STALL, not a clean non-zero: the local port binds and accepts, then the origin hop
-          # hangs. Three retried stalls would burn the job timeout and RED a release run
-          # from a check documented as unable to affect the outcome. `timeout` exits 124,
-          # which the else-arm reports as blob_validate=failed with the rc — better promotion
-          # evidence than a job timeout, and it keeps the dark-launch property intact.
-          blob_rc=0
-          retry timeout 300 crane validate --remote "$ZOT:$TAG" || blob_rc=$?
-          if [ "$blob_rc" = 0 ]; then
+            digest_read "$ZOT:$TAG" "$RUNNER_TEMP/dst.${_ns}.digest" "$RUNNER_TEMP/dst.${_ns}.err" || true
+            DST_DIGEST=$(grep -oE '^sha256:[0-9a-f]{64}$' "$RUNNER_TEMP/dst.${_ns}.digest" | head -1 || true)
+            DST_ERR=$(tail -c 400 "$RUNNER_TEMP/dst.${_ns}.err" 2>/dev/null | tr '\n' ' ' || true)
+            if [ -n "$DST_DIGEST" ]; then LAST_DST_DIGEST="$DST_DIGEST"; fi
+            echo "ghcr=${SRC_DIGEST:-<none>} zot(${_ns})=${DST_DIGEST:-<none>}"
+            echo "| \`$ZOT:$TAG\` | \`${DST_DIGEST:-<none>}\` |" >> "$GITHUB_STEP_SUMMARY"
+
+            if [ -z "$SRC_DIGEST" ] || [ -z "$DST_DIGEST" ]; then
+              echo "::error::zot digest parity UNMEASURABLE for $TAG (${_ns}) — ghcr=${SRC_DIGEST:-<none>} zot=${DST_DIGEST:-<none>}. This is not a proven mismatch: one or both reads failed."
+              record_fail parity_unmeasured 1 "${_ns}: ghcr_err=${SRC_ERR:-<none>} zot_err=${DST_ERR:-<none>}"
+              continue
+            fi
+            if [ "$SRC_DIGEST" != "$DST_DIGEST" ]; then
+              echo "::error::zot digest parity FAILED for $TAG (${_ns}) — ghcr=${SRC_DIGEST} zot=${DST_DIGEST}. A cloud-init @sha256 pin on this tag would not resolve on zot."
+              record_fail parity_mismatch 1 "${_ns}: ghcr=${SRC_DIGEST} zot=${DST_DIGEST}"
+              continue
+            fi
+
+            # DARK-LAUNCHED, NON-BLOCKING (wg-dark-launch-deploy-gates): verify blobs on both legs.
+            blob_rc=0
+            retry timeout 300 crane validate --remote "$ZOT:$TAG" || blob_rc=$?
+            if [ "$blob_rc" -ne 0 ]; then
+              _blob_all_ok=0
+              echo "::warning::[dark-launch, NON-BLOCKING] crane validate --remote failed for ${ZOT}:${TAG} (rc=${blob_rc}). Either zot gc'd a layer (a pin would fail at docker pull with 'blob unknown') OR crane validate does not speak plain-HTTP to the loopback bridge the way copy/digest do. Resolve which BEFORE promoting this to a gate, and before pinning cloud-init to this tag."
+              echo "⚠️ blob validation failed for \`${ZOT}:${TAG}\` (rc=${blob_rc}) — NON-BLOCKING while dark-launched; see the run log before pinning." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          echo "zot_digest=$LAST_DST_DIGEST" >> "$GITHUB_OUTPUT"
+          if [ -n "$_fail_reason" ]; then
+            degraded "$_fail_reason" "$_fail_rc" "$_fail_detail"
+          fi
+          if [ "$_blob_all_ok" = 1 ]; then
             echo "blob_validate=ok" >> "$GITHUB_OUTPUT"
           else
             echo "blob_validate=failed" >> "$GITHUB_OUTPUT"
-            echo "::warning::[dark-launch, NON-BLOCKING] crane validate --remote failed for ${ZOT}:${TAG} (rc=${blob_rc}). Either zot gc'd a layer (a pin would fail at docker pull with 'blob unknown') OR crane validate does not speak plain-HTTP to the loopback bridge the way copy/digest do. Resolve which BEFORE promoting this to a gate, and before pinning cloud-init to this tag."
-            echo "⚠️ blob validation failed for \`${TAG}\` (rc=${blob_rc}) — NON-BLOCKING while dark-launched; see the run log before pinning." >> "$GITHUB_STEP_SUMMARY"
           fi
 
           echo "mirror_status=ok" >> "$GITHUB_OUTPUT"
           echo "mirror_reason=ok" >> "$GITHUB_OUTPUT"
-          echo "Mirrored $ZOT:$TAG at $SRC_DIGEST (digest-preserving, blobs validated)"
+          echo "Mirrored jikig-ai + soleur-ai soleur-inngest-bootstrap:$TAG at $SRC_DIGEST (digest-preserving, blobs validated)"
 
           # WHAT THIS GATE DOES NOT PROVE — state this wherever the gate is described.
           # It asserts the manifest and blobs are in zot AND readable by the PUSH credential
@@ -1184,7 +1167,7 @@ jobs:
         uses: ./.github/actions/mint-infra-app-token
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}
-          installation-id: "166065653"
+          installation-id: "188937241"
           permissions: '{"contents":"write","pull_requests":"write"}'
           repositories: soleur
 

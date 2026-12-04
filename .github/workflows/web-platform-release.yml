@@ -127,7 +127,7 @@ jobs:
       # at the moment of divergence rather than at 03:00.
       path_filter: "apps/web-platform/ plugins/soleur/ :(exclude)plugins/soleur/docs/ :(exclude)plugins/soleur/test/"
       tag_prefix: "web-v"
-      docker_image: "ghcr.io/jikig-ai/soleur-web-platform"
+      docker_image: "ghcr.io/soleur-ai/soleur-web-platform"
       docker_context: "apps/web-platform"
       vendor_plugin: true
       bump_type: ${{ inputs.bump_type || '' }}
@@ -1632,7 +1632,7 @@ jobs:
           # WEB_HOST_PRIVATE_IPS is inherited from the job-level env above (the
           # single canonical copy, shared with `Verify peer deploy completion`).
         run: |
-          PAYLOAD=$(printf '{"command":"deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v%s","peers":"%s"}' "$VERSION" "$WEB_HOST_PRIVATE_IPS")
+          PAYLOAD=$(printf '{"command":"deploy web-platform ghcr.io/soleur-ai/soleur-web-platform v%s","peers":"%s"}' "$VERSION" "$WEB_HOST_PRIVATE_IPS")
           # ADR-280 inline wrapper (the checkout exists for the credential loader; the inline wrapper stays because migrating it to the shared library needs its own semantic audit): the signature and the
           # Cloudflare Access pair ride curl's stdin config, never its argument list. A refused value
           # makes zero requests and returns 2, so the assignment below aborts the step red before

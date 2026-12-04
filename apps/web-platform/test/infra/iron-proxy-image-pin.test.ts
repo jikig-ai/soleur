@@ -131,7 +131,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
 
   it("repos are well formed", () => {
     expect(pin.upstream_repo).toMatch(/^docker\.io\/[a-z0-9._-]+\/[a-z0-9._-]+$/);
-    expect(pin.mirror_repo).toMatch(/^jikig-ai\/[a-z0-9._-]+$/);
+    expect(pin.mirror_repo).toMatch(/^soleur-ai\/[a-z0-9._-]+$/);
   });
 
   it("mirror tag is a v-semver tag that zot's retention keeps while it is among the newest pushes", () => {
@@ -395,7 +395,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       writeFileSync(path.join(bin, "sleep"), `#!/usr/bin/env bash\nprintf '%s ' "$1" >> "${dir}/sleeps"\n`);
       chmodSync(path.join(bin, "curl"), 0o755);
       chmodSync(path.join(bin, "sleep"), 0o755);
-      const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
+      const script = `set -euo pipefail\nMIRROR_REPO=soleur-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: token, HOME: dir } as unknown as NodeJS.ProcessEnv,
@@ -423,7 +423,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdout).toContain("REACHED-NEXT-STEP");
     expect(r.argv).toContain("--config -");
     expect(r.argv.trim().split("\n"), "one read, of the mirror package's own URL").toEqual([
-      expect.stringMatching(/ https:\/\/api\.github\.com\/orgs\/jikig-ai\/packages\/container\/iron-proxy$/),
+      expect.stringMatching(/ https:\/\/api\.github\.com\/orgs\/soleur-ai\/packages\/container\/iron-proxy$/),
     ]);
     expect(r.argv).not.toContain("fake_token");
     expect(r.stdin).toContain("Authorization: Bearer fake_token");
@@ -519,8 +519,8 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
     const r = run("rehearse", "assert_ghcr_private", [PRIVATE], "selftest-pkg");
     expect(r.rc).toBe(0);
-    expect(r.argv.trim().split("\n")).toEqual([expect.stringMatching(/\/orgs\/jikig-ai\/packages\/container\/selftest-pkg$/)]);
-    expect(r.stdout).toContain("package=jikig-ai/selftest-pkg visibility=private");
+    expect(r.argv.trim().split("\n")).toEqual([expect.stringMatching(/\/orgs\/soleur-ai\/packages\/container\/selftest-pkg$/)]);
+    expect(r.stdout).toContain("package=soleur-ai/selftest-pkg visibility=private");
   });
 
   it("verify: a public mirror package fails at once with the delete remedy", () => {

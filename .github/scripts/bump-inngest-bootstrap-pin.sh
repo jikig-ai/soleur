@@ -72,7 +72,7 @@
 #
 # ENV
 #   GH_TOKEN         soleur-infra installation token (required unless BUMP_PUSH_URL set)
-#   REPO             owner/name (default: $GITHUB_REPOSITORY or jikig-ai/soleur)
+#   REPO             owner/name (default: $GITHUB_REPOSITORY or soleur-ai/soleur)
 #   BUMP_REPO_DIR    repo to rewrite (default: cwd) — the job checks out main
 #   BUMP_PUSH_URL    push remote override (fixture suites point at a bare repo)
 #   GITHUB_OUTPUT / GITHUB_STEP_SUMMARY — honored when set
@@ -136,24 +136,28 @@ BOT_PR_LOGIN='app/soleur-infra'
 # these) would otherwise re-author the commit past `git config user.*`.
 export GIT_AUTHOR_NAME="$BOT_NAME" GIT_AUTHOR_EMAIL="$BOT_EMAIL"
 export GIT_COMMITTER_NAME="$BOT_NAME" GIT_COMMITTER_EMAIL="$BOT_EMAIL"
-IMAGE='ghcr.io/jikig-ai/soleur-inngest-bootstrap'
+IMAGE='ghcr.io/soleur-ai/soleur-inngest-bootstrap'
+# SOLEUR-DEBT(#13477): cloud-init*.yml / ci-deploy.sh / variables.tf / web-probe.tf keep the
+# jikig-ai/soleur-inngest-bootstrap pin namespace until #13477 retires the 5-way interlock
+# (upgrade trigger: #13477 closes; flip PIN_REPO to soleur-ai/soleur-inngest-bootstrap).
+readonly PIN_REPO='jikig-ai/soleur-inngest-bootstrap'
 ISSUE_REF='Ref #8359'
 F_WEB='apps/web-platform/infra/cloud-init.yml'
 F_DED='apps/web-platform/infra/cloud-init-inngest.yml'
-# The anchor carries the org path (jikig-ai/…) and every match is bounded on
+# The anchor carries the org path (${PIN_REPO}) and every match is bounded on
 # BOTH sides: a ref must not be glued to identifier chars on the left
 # (`pre-jikig-ai/…` is a different image name) nor continue on the right
 # (`v1.2.3rc1`, `v1.2.3.4`, a 65-hex digest). An unbounded match would rewrite
 # the well-formed prefix and leave corrupt residue that passes every count
 # check — a silent, self-masking fixed point (data-integrity review, #8360).
-ANCHOR='jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?'
+ANCHOR="${PIN_REPO}:v[0-9]+\\.[0-9]+\\.[0-9]+(@sha256:[0-9a-f]{64})?"
 LEFT_B='(^|[^[:alnum:]_.@-])'        # the org path follows /, =, ", space or BOL
 RIGHT_B='([^[:alnum:]_.:@=-]|$)'     # nothing may continue the tag or digest
 BOUNDED="${LEFT_B}${ANCHOR}${RIGHT_B}"
 # Token extraction for the noop/post checks: the full whitespace-or-quote
 # delimited ref token, so leftover residue (`rc1`, a 65th hex char) fails the
 # comparison instead of substring-matching into a false noop.
-TOKRE="jikig-ai/soleur-inngest-bootstrap:[^[:space:]\"']*"
+TOKRE="${PIN_REPO}:[^[:space:]\"']*"
 
 # Redirects go straight to the CI sink NAMES (GITHUB_OUTPUT /
 # GITHUB_STEP_SUMMARY), never through an alias: fixture-scan's relative-operand
@@ -239,7 +243,7 @@ REPO_DIR=$(cd "$REPO_DIR" 2>/dev/null && pwd) \
 : "${REPO_DIR:?BUMP_REPO_DIR resolved empty}"
 git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 \
   || die args "BUMP_REPO_DIR '$REPO_DIR' is not a git repository"
-REPO="${REPO:-${GITHUB_REPOSITORY:-jikig-ai/soleur}}"
+REPO="${REPO:-${GITHUB_REPOSITORY:-soleur-ai/soleur}}"
 AUTH_HDR=""   # a shell variable, never exported and never read from the caller's environment (unset up top, see there)
 if [[ -n "${BUMP_PUSH_URL:-}" ]]; then
   PUSH_URL="$BUMP_PUSH_URL"
@@ -305,8 +309,8 @@ TARGET=$(git -C "$REPO_DIR" tag --merged HEAD --list 'vinngest-v*' 2>/dev/null \
   || die resolve "no vinngest-v* tag is merged into HEAD (the ref: main checkout) — nothing can be pinned; the checkout needs fetch-tags: true"
 # The highest tag main pins today, over BOTH files: the downgrade refusal below
 # must see a dedicated-host pin that sits above the web-host one.
-PIN_TAG=$( { grep -hoE 'jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$REPO_DIR/$F_WEB" 2>/dev/null | head -1
-  grep -hoE 'jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$REPO_DIR/$F_DED" 2>/dev/null | head -1; } \
+PIN_TAG=$( { grep -hoE "${PIN_REPO}:v[0-9]+\\.[0-9]+\\.[0-9]+" "$REPO_DIR/$F_WEB" 2>/dev/null | head -1
+  grep -hoE "${PIN_REPO}:v[0-9]+\\.[0-9]+\\.[0-9]+" "$REPO_DIR/$F_DED" 2>/dev/null | head -1; } \
   | sed 's/.*bootstrap://' | sort -V | tail -1 || true)
 
 # --- ancestry: bind the merged target to the commit the build built ----------
@@ -427,8 +431,8 @@ for f in "$F_WEB" "$F_DED"; do
   [[ "$n" == "2" ]] \
     || die rewrite "$f carries $n well-formed soleur-inngest-bootstrap ref(s), expected exactly 2 — refusing a partial or over-broad rewrite"
 done
-NEWREF="jikig-ai/soleur-inngest-bootstrap:${TARGET}@${RESOLVED}"
-OLD_TAG=$(grep -hoE 'jikig-ai/soleur-inngest-bootstrap:v[0-9]+\.[0-9]+\.[0-9]+' "$REPO_DIR/$F_WEB" | head -1 | sed 's/.*bootstrap://' || true)
+NEWREF="${PIN_REPO}:${TARGET}@${RESOLVED}"
+OLD_TAG=$(grep -hoE "${PIN_REPO}:v[0-9]+\\.[0-9]+\\.[0-9]+" "$REPO_DIR/$F_WEB" | head -1 | sed 's/.*bootstrap://' || true)
 [[ -n "$OLD_TAG" ]] || die rewrite "could not read the current pin tag from $F_WEB"
 
 all_match=1
@@ -533,7 +537,7 @@ else
     "- digest: \`${RESOLVED}\`" \
     "- publishing run: ${RUN_URL:-n/a}" \
     "- sites: 4 refs across \`apps/web-platform/infra/cloud-init.yml\` and \`apps/web-platform/infra/cloud-init-inngest.yml\`" \
-    "- decision record: [ADR-232](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/architecture/decisions/ADR-232-inngest-bootstrap-pin-bumps-are-authored-by-the-publish-workflow.md)")
+    "- decision record: [ADR-232](https://github.com/soleur-ai/soleur/blob/main/knowledge-base/engineering/architecture/decisions/ADR-232-inngest-bootstrap-pin-bumps-are-authored-by-the-publish-workflow.md)")
   if [[ "$MIRROR_ONLY" == "true" ]]; then
     body+=$(printf '\n%s\n' "" \
       "Auto-merge is **not** armed: a mirror_only backfill cannot attest provenance — it skips the build's ancestry refusal and its signature covers whatever the tag resolves to. Confirm \`${RESOLVED}\` was built from commit \`${TARGET_COMMIT}\` before merging.")

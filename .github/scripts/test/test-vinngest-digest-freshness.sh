@@ -52,7 +52,7 @@ git_fixture_env "$TMP" || { echo "FATAL: git_fixture_env refused fixture root $T
 
 PASS=0
 FAIL=0
-MIN_ASSERTIONS=100  # anti-vacuity floor = the green run's exact count (75 on 2026-10-14 initial battery; 100 after the review fix-round arms J-M + Guard-2 pins); raise when adding rows, never lower it silently
+MIN_ASSERTIONS=110  # anti-vacuity floor = the green run's exact count (75 initial; 100 after J-M + Guard-2; 110 after #13472 VDF_MIN_TAG floor arms N1-N3); raise when adding rows, never lower it silently
 
 pass() { echo "PASS [$1]"; PASS=$((PASS+1)); }
 fail() { echo "FAIL [$1]: $2"; FAIL=$((FAIL+1)); }
@@ -475,6 +475,45 @@ assert_result 'M:pinned-never-recorded-result' findings
 verdict_row 'M:v9.9.3-never-recorded' v9.9.3 never-recorded
 assert_out_has 'M:warning-annotation' '::warning::'
 assert_out_lacks 'M:no-error-annotation' '::error::'
+
+# ---------------------------------------------------------------------------
+# Arms N1-N3 (#13472): VDF_MIN_TAG cutover floor (default v1.1.77).
+# ---------------------------------------------------------------------------
+new_fixture_repo cutover-floor-skip
+write_fixture_cloud_inits "$F_REPO" v1.1.76 "$DIG_1"
+fixture_commit "pre-cutover pin v1.1.76"
+seed_tag vinngest-v1.1.76
+write_fixture_cloud_inits "$F_REPO" v1.1.77 "$DIG_2"
+fixture_commit "post-cutover pin v1.1.77"
+seed_tag vinngest-v1.1.77
+crane_serve v1.1.77 "$DIG_2"
+run_vdf cutover-floor-skip
+assert_rc 'N1:unpinned-pre-cutover-skipped-rc' 0
+assert_result 'N1:unpinned-pre-cutover-skipped-result' ok
+assert_out_has 'N1:pre-cutover-skipped-line' 'tag=v1.1.76 verdict=skipped-pre-cutover'
+if ! grep -qF ':v1.1.76' "$MOCK_CRANE_LOG" && grep -qF 'ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$MOCK_CRANE_LOG"; then
+  pass 'N1:crane-called-only-for-post-cutover-soleur-ai'
+else
+  fail 'N1:crane-called-only-for-post-cutover-soleur-ai' "crane log: $(cat "$MOCK_CRANE_LOG")"
+fi
+
+new_fixture_repo cutover-floor-pinned-old
+write_fixture_cloud_inits "$F_REPO" v1.1.76 "$DIG_1"
+fixture_commit "pinned below cutover floor"
+seed_tag vinngest-v1.1.76
+run_vdf cutover-floor-pinned-old
+assert_rc 'N2:pinned-pre-cutover-fails-loud-rc' 1
+assert_result 'N2:pinned-pre-cutover-fails-loud-result' findings
+assert_out_has 'N2:pinned-pre-cutover-error' '::error::tag=v1.1.76'
+
+new_fixture_repo cutover-floor-invalid
+write_fixture_cloud_inits "$F_REPO" v1.1.77 "$DIG_2"
+fixture_commit "valid pin for invalid floor check"
+seed_tag vinngest-v1.1.77
+VDF_MIN_TAG="not-a-semver" run_vdf cutover-floor-invalid
+assert_rc 'N3:invalid-min-tag-rc' 2
+assert_result 'N3:invalid-min-tag-result' unmeasurable
+assert_out_has 'N3:invalid-min-tag-msg' 'not a valid vX.Y.Z semver tag'
 
 echo ""
 echo "=== Guard 2: workflow + script wiring shape ==="

@@ -189,7 +189,7 @@ REPO_DIR=$(cd "$REPO_DIR" 2>/dev/null && pwd) \
 : "${REPO_DIR:?MINT_REPO_DIR resolved empty}"
 git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 \
   || die args bad-repo-dir "MINT_REPO_DIR '$REPO_DIR' is not a git repository"
-REPO="${MINT_REPO:-${GITHUB_REPOSITORY:-jikig-ai/soleur}}"
+REPO="${MINT_REPO:-${GITHUB_REPOSITORY:-soleur-ai/soleur}}"
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die args bad-repo "MINT_REPO '$REPO' is not owner/name"
 
 WORK=$(mktemp -d)

@@ -160,7 +160,7 @@ err422() {
   exit 1
 }
 case "$path" in
-  repos/jikig-ai/soleur/git/tags)
+  repos/soleur-ai/soleur/git/tags)
     case "${MOCK_GH_TAGS_FAIL:-}" in
       workflows) err422 'refusing to allow a GitHub App to create or update workflow `.github/workflows/build-inngest-bootstrap-image.yml` without `workflows` permission' ;;
       plain)     err422 'Validation Failed' ;;
@@ -179,14 +179,14 @@ case "$path" in
     [[ "${MOCK_GH_TAG_MISMATCH:-0}" == 1 ]] && tag=vinngest-v9.9.9
     jq -n --arg sha "$sha" --arg tag "$tag" --arg msg "$msg" --arg obj "$obj" --arg tn "$tn" --arg te "$te" '{
       node_id: "TAG_fixture", tag: $tag, sha: $sha,
-      url: ("https://api.github.com/repos/jikig-ai/soleur/git/tags/" + $sha),
+      url: ("https://api.github.com/repos/soleur-ai/soleur/git/tags/" + $sha),
       message: $msg,
       tagger: {name: $tn, email: $te, date: "2026-09-27T00:00:00Z"},
-      object: {type: "commit", sha: $obj, url: ("https://api.github.com/repos/jikig-ai/soleur/git/commits/" + $obj)},
+      object: {type: "commit", sha: $obj, url: ("https://api.github.com/repos/soleur-ai/soleur/git/commits/" + $obj)},
       verification: {verified: false, reason: "unsigned", signature: null, payload: null}
     }'
     ;;
-  repos/jikig-ai/soleur/git/refs)
+  repos/soleur-ai/soleur/git/refs)
     ref=$(jq -r '.ref // empty' <<<"$body"); sha=$(jq -r '.sha // empty' <<<"$body")
     [[ "$ref" == refs/tags/* ]] || err422 'Invalid request: ref'
     git -C "$O" cat-file -e "$sha" 2>/dev/null || err422 'Object does not exist'
@@ -200,11 +200,11 @@ case "$path" in
     [[ "${MOCK_GH_REF_HANG:-0}" == 1 ]] && sleep 8
     jq -n --arg ref "$ref" --arg sha "$sha" '{
       ref: $ref, node_id: "REF_fixture",
-      url: ("https://api.github.com/repos/jikig-ai/soleur/git/" + $ref),
-      object: {sha: $sha, type: "tag", url: ("https://api.github.com/repos/jikig-ai/soleur/git/tags/" + $sha)}
+      url: ("https://api.github.com/repos/soleur-ai/soleur/git/" + $ref),
+      object: {sha: $sha, type: "tag", url: ("https://api.github.com/repos/soleur-ai/soleur/git/tags/" + $sha)}
     }'
     ;;
-  repos/jikig-ai/soleur/actions/workflows/build-inngest-bootstrap-image.yml/dispatches)
+  repos/soleur-ai/soleur/actions/workflows/build-inngest-bootstrap-image.yml/dispatches)
     if [[ "${MOCK_GH_DISPATCH_FAIL:-0}" == 1 ]]; then
       jq -n '{message: "Server Error", status: "500"}'
       printf 'gh: Server Error (HTTP 500)\n' >&2
@@ -353,7 +353,7 @@ run_mint() {
   LAST_RC=0
   env -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY -u MINT_TAG_TOKEN -u MINT_DISPATCH_TOKEN \
       -u GH_TOKEN -u GITHUB_TOKEN -u GH_DEBUG -u DEBUG \
-    PATH="$BIN:$PATH" MINT_REPO_DIR="$F_REPO" MINT_REPO=jikig-ai/soleur \
+    PATH="$BIN:$PATH" MINT_REPO_DIR="$F_REPO" MINT_REPO=soleur-ai/soleur \
     MOCK_ORIGIN="$F_ORIGIN" MOCK_GH_LOG="$MOCK_GH_LOG" MOCK_GH_BODIES="$MOCK_GH_BODIES" \
     GITHUB_OUTPUT="$LAST_GOUT" GITHUB_STEP_SUMMARY="$LAST_GSUM" \
     ${MINT_ENV[@]+"${MINT_ENV[@]}"} \
@@ -1005,7 +1005,7 @@ a_eq 'fl.dispatch:no-tag-token-on-dispatch' "$(grep '/dispatches' "$MOCK_GH_LOG"
 # The App token is revoked with itself, once, AFTER the dispatch POST.
 a_eq 'fl.dispatch:revoke' "$(grep -c "^gh api --method DELETE installation/token | token=$DSP_TOK |" "$MOCK_GH_LOG" || true)" 1
 a_eq 'fl.dispatch:revoke-after-post' "$(grep -E '/dispatches|installation/token' "$MOCK_GH_LOG" | awk '{print $5}' | paste -sd' ' -)" \
-  'repos/jikig-ai/soleur/actions/workflows/build-inngest-bootstrap-image.yml/dispatches installation/token'
+  'repos/soleur-ai/soleur/actions/workflows/build-inngest-bootstrap-image.yml/dispatches installation/token'
 
 # A failed revoke is a warning: the dispatch happened and the run says so.
 g2_changed_fixture fl-revoke-fail
@@ -1412,7 +1412,7 @@ exact("doppler-install", inst, {"if": WOULD, "env": None, "run": None, "uses": A
 exact("doppler-check", chk, {"if": WOULD, "uses": None, "run": ANY,
                              "env": {"DOPPLER_TOKEN_CHECK": "${{ secrets.DOPPLER_TOKEN_INFRA_APP }}"}})
 exact("app", app, {"id": "app", "if": WOULD, "env": None, "run": None, "uses": "./.github/actions/mint-infra-app-token",
-                   "with": {"doppler-token": "${{ secrets.DOPPLER_TOKEN_INFRA_APP }}", "installation-id": "166065653",
+                   "with": {"doppler-token": "${{ secrets.DOPPLER_TOKEN_INFRA_APP }}", "installation-id": "188937241",
                             "permissions": '{"actions":"write"}', "repositories": "soleur"}})
 exact("tag", tag, {"id": "tag", "if": WOULD, "uses": None, "run": SCRIPT + " --tag",
                    "env": {"MINT_TAG_TOKEN": "${{ github.token }}"}})
@@ -1422,7 +1422,7 @@ exact("dispatch", dsp, {"if": "steps.tag.outputs.result == 'tagged'", "uses": No
 aw = app.get("with") or {}
 try: perms = json.loads(str(aw.get("permissions", "")))
 except Exception: perms = None  # noqa: BLE001
-(ok if perms == {"actions": "write"} and aw.get("repositories") == "soleur" and str(aw.get("installation-id")) == "166065653" else bad)("app-scope", "the App mint must be scoped to permissions {\"actions\":\"write\"} and repositories soleur" + AUTH)
+(ok if perms == {"actions": "write"} and aw.get("repositories") == "soleur" and str(aw.get("installation-id")) == "188937241" else bad)("app-scope", "the App mint must be scoped to permissions {\"actions\":\"write\"} and repositories soleur" + AUTH)
 # Every steps.X.outputs.Y names a real step id and an output that step emits:
 # the mint script's GITHUB_OUTPUT keys, or a local composite's declared outputs.
 script_keys = set(re.findall(r"printf '([a-z_]+)=[^']*'[^\n]*>>\s*\"\$GITHUB_OUTPUT\"", open(mint_sh).read()))
@@ -1568,12 +1568,12 @@ g3_mut g3.w14-env-not-tier-b 'mwf' '    environment: infra-privileged' '    envi
 g3_mut g3.w15-no-env 'mwf' $'    environment: infra-privileged\n' ''
 g3_mut g3.w17-workflow-env-tier-a 'mwf' $'\npermissions:\n  contents: read\n' $'\nenv:\n  LEAK: ${{ secrets.DOPPLER_TOKEN }}\npermissions:\n  contents: read\n'
 g3_mut g3.w18-bracket-tier-a 'mwf' 'DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}' $'DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}\n          LEAK: ${{ secrets[\'DOPPLER_TOKEN\'] }}'
-g3_mut g3.w16b-second-minter-tier-b 'mwf' $'          repositories: soleur\n' $'          repositories: soleur\n      - name: Second mint\n        id: app2\n        if: steps.decide.outputs.result == \'would-mint\'\n        timeout-minutes: 1\n        uses: ./.github/actions/mint-infra-app-token\n        with:\n          doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}\n          installation-id: "166065653"\n          permissions: \'{"administration":"write"}\'\n          repositories: soleur\n'
+g3_mut g3.w16b-second-minter-tier-b 'mwf' $'          repositories: soleur\n' $'          repositories: soleur\n      - name: Second mint\n        id: app2\n        if: steps.decide.outputs.result == \'would-mint\'\n        timeout-minutes: 1\n        uses: ./.github/actions/mint-infra-app-token\n        with:\n          doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}\n          installation-id: "188937241"\n          permissions: \'{"administration":"write"}\'\n          repositories: soleur\n'
 # ...and the row that catches it must be one-minter (the narrow token passes no-tier-a and no-broad-tier-b).
 w16b_out=$(g3_wf "$MUTDIR/g3.w16b-second-minter-tier-b.$(basename "$MINT_WF")" "$BUILD_WF")
 if grep -q '^BAD one-minter ' <<<"$w16b_out"; then pass 'g3.w16b:caught-by-one-minter'
 else fail 'g3.w16b:caught-by-one-minter' "the second minter was not caught by one-minter"; fi
-g3_mut g3.w16-second-minter 'mwf' $'          repositories: soleur\n' $'          repositories: soleur\n      - name: Second mint\n        id: app2\n        if: steps.decide.outputs.result == \'would-mint\'\n        timeout-minutes: 1\n        uses: ./.github/actions/mint-infra-app-token\n        with:\n          doppler-token: ${{ secrets.DOPPLER_TOKEN }}\n          installation-id: "166065653"\n          permissions: \'{"actions":"write"}\'\n          repositories: soleur\n'
+g3_mut g3.w16-second-minter 'mwf' $'          repositories: soleur\n' $'          repositories: soleur\n      - name: Second mint\n        id: app2\n        if: steps.decide.outputs.result == \'would-mint\'\n        timeout-minutes: 1\n        uses: ./.github/actions/mint-infra-app-token\n        with:\n          doppler-token: ${{ secrets.DOPPLER_TOKEN }}\n          installation-id: "188937241"\n          permissions: \'{"actions":"write"}\'\n          repositories: soleur\n'
 # #9321 narrow-source rows. w19: the mint step's token regresses to the broad Tier-B
 # secret. The exact-shape row AND no-broad-tier-b must both see it (explicit greps:
 # g3_mut only requires at least one BAD).
@@ -1696,7 +1696,7 @@ run_comp() {
   CRC=0
   env -u SCOPE_PERMISSIONS -u SCOPE_REPOSITORIES -u CURL_RESP -u DOPPLER_PROJECT -u DOPPLER_CONFIG ${CURL_FAIL:+CURL_FAIL="$CURL_FAIL"} \
     ${4:+CURL_RESP="$4"} PATH="$CBIN:$PATH" CURL_LOG="$CLOG" DOPPLER_LOG="$DLOG" \
-    DOPPLER_TOKEN="${5-fixture}" INSTALLATION_ID="${6-166065653}" DOPPLER_SOURCE="${COMP_SOURCE-$COMP_DEFAULT}" \
+    DOPPLER_TOKEN="${5-fixture}" INSTALLATION_ID="${6-188937241}" DOPPLER_SOURCE="${COMP_SOURCE-$COMP_DEFAULT}" \
     SCOPE_PERMISSIONS="$2" SCOPE_REPOSITORIES="$3" RUNNER_TEMP="$CDIR" GITHUB_OUTPUT="$COUT" GITHUB_WORKSPACE="$REPO_ROOT" \
     bash --noprofile --norc -eo pipefail "${7:-$CDIR/run.sh}" > "$CDIR/$1.stdout" 2>&1 || CRC=$?
 }
@@ -1721,7 +1721,7 @@ a_eq 'comp.scoped:default-source' "$COMP_DEFAULT" soleur-infra-app
 # The source is the validated project: exactly these two reads, project and config in argv.
 a_eq 'comp.scoped:doppler-argv' "$(cat "$DLOG")" $'secrets get GITHUB_INFRA_APP_ID --plain --project soleur-infra-app --config prd\nsecrets get GITHUB_INFRA_APP_PRIVATE_KEY --plain --project soleur-infra-app --config prd'
 # Per-run evidence (runbook O4c): the identity, installation, granted scope and source.
-a_eq 'comp.scoped:notice' "$(grep -c '^::notice title=app-token::app=soleur-infra installation=166065653 permissions={"actions":"write","metadata":"read"} source=soleur-infra-app/prd$' "$CDIR/scoped.stdout" || true)" 1
+a_eq 'comp.scoped:notice' "$(grep -c '^::notice title=app-token::app=soleur-infra installation=188937241 permissions={"actions":"write","metadata":"read"} source=soleur-infra-app/prd$' "$CDIR/scoped.stdout" || true)" 1
 # The explicit broad source (the apply-github-infra caller's shape): reads that project
 # (the stub expects it for this run) and succeeds; the notice names it.
 DOPPLER_EXPECT_PROJECT=soleur-infra-privileged COMP_SOURCE=soleur-infra-privileged run_comp privileged '{"actions":"write"}' soleur "$R_OK"
@@ -1885,7 +1885,7 @@ PY
 # M0 (Tier-A / wrong project): every `--project` argv moved to the Tier-A `soleur`
 # project must turn the scoped row RED: the stub refuses it.
 if comp_mut project '--project "$DOPPLER_SOURCE"' '--project soleur'; then
-  run_comp mut-project '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-project.sh"
+  run_comp mut-project '{"actions":"write"}' soleur "$R_OK" fixture 188937241 "$CDIR/run.mut-project.sh"
   a_eq 'comp.mut-project:caught' "$( (( CRC != 0 )) && [[ ! -s "$COUT" ]] && echo yes || echo "no (rc=$CRC, token-out=$(wc -c < "$COUT"))")" yes
 fi
 # M1: the composite's DEFAULT flipped to the broad project. The runner would hand that
@@ -1894,20 +1894,20 @@ fi
 if comp_mut default-flip 'default: soleur-infra-app' 'default: soleur-infra-privileged'; then
   mut_default=$(comp_default "$CDIR/action.mut-default-flip.yml")
   a_eq 'comp.mut-default-flip:default-is-broad' "$mut_default" soleur-infra-privileged
-  COMP_SOURCE="$mut_default" run_comp mut-default-flip '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-default-flip.sh"
+  COMP_SOURCE="$mut_default" run_comp mut-default-flip '{"actions":"write"}' soleur "$R_OK" fixture 188937241 "$CDIR/run.mut-default-flip.sh"
   a_eq 'comp.mut-default-flip:caught' "$( (( CRC != 0 )) && [[ ! -s "$COUT" ]] && echo yes || echo "no (rc=$CRC, token-out=$(wc -c < "$COUT"))")" yes
 fi
 # M2: the allow-list widened to accept `soleur`: the unlisted-value row must go RED. The
 # widened copy no longer refuses it BEFORE a Doppler call (the stub then refuses at the
 # read, after logging it), so zero Doppler calls is the property that catches it.
 if comp_mut allowlist-widened 'soleur-infra-app|soleur-infra-privileged)' 'soleur-infra-app|soleur-infra-privileged|soleur)'; then
-  COMP_SOURCE=soleur run_comp mut-allowlist-widened '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-allowlist-widened.sh"
+  COMP_SOURCE=soleur run_comp mut-allowlist-widened '{"actions":"write"}' soleur "$R_OK" fixture 188937241 "$CDIR/run.mut-allowlist-widened.sh"
   a_eq 'comp.mut-allowlist-widened:caught' "$( (( $(dcalls) > 0 )) && echo yes || echo "no (dcalls=$(dcalls))")" yes
 fi
 # M3: `--config prd` dropped from the SECOND read only (nth-occurrence replacement; the
 # stub then refuses the second read and the argv equality of the scoped row differs).
 if comp_mut config-dropped-second ' --config prd 2>/dev/null' ' 2>/dev/null' 2; then
-  run_comp mut-config-dropped-second '{"actions":"write"}' soleur "$R_OK" fixture 166065653 "$CDIR/run.mut-config-dropped-second.sh"
+  run_comp mut-config-dropped-second '{"actions":"write"}' soleur "$R_OK" fixture 188937241 "$CDIR/run.mut-config-dropped-second.sh"
   a_eq 'comp.mut-config-dropped-second:caught' "$([[ "$(cat "$DLOG")" != "$(cat "$CDIR/scoped.doppler")" ]] && echo yes || echo no)" yes
   a_eq 'comp.mut-config-dropped-second:refused' "$(refused)" yes
 fi
