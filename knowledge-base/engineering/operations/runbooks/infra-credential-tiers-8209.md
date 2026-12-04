@@ -34,10 +34,17 @@ from its root, which is how these became branch-reachable in the first place; le
 GitHub **environment secrets**, on environments whose deployment-branch policy admits `main` only:
 `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`.
 
-The Tier-B names are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN` (read/write), `CF_API_TOKEN_R2`, the
+The Tier-B names in the Doppler project (the census's `TIER_B_NAMES`,
+`tests/scripts/test-infra-privileged-tier-census.sh`) are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN`
+(read/write), `CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` (Soleur-account R2, #13199), the
 Terraform GitHub App identity (`GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_INSTALLATION_ID` /
-`GITHUB_INFRA_APP_PRIVATE_KEY`), `DOPPLER_TOKEN_WRITE`, `DOPPLER_TOKEN_GIT_DATA_ROOT` and the
-read/write R2 state pair `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY`.
+`GITHUB_INFRA_APP_PRIVATE_KEY`), the read/write R2 state pairs `TF_STATE_AWS_ACCESS_KEY_ID` /
+`TF_STATE_AWS_SECRET_ACCESS_KEY` and `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` /
+`GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY`, and the deploy-channel trio `WEBHOOK_DEPLOY_SECRET` /
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (copied one-way into `soleur-deploy-channel`, which
+is what the loader's deploy-channel arm reads; ADR-241). `DOPPLER_TOKEN_WRITE` and
+`DOPPLER_TOKEN_GIT_DATA_ROOT` are GitHub secrets read directly by their jobs (the census still
+classes both as repo-scoped), not keys of the Doppler project.
 
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`

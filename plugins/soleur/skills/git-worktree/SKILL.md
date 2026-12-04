@@ -110,6 +110,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" cre
 4. **Copies all .env files from main repo** (.env, .env.local, .env.test, etc.)
 5. Shows path for cd-ing to the worktree
 
+**Stacked branch (`create <name> <base-branch>`): after the base PR squash-merges, do not rebase or hand-resolve a merge of `origin/main`.** Compute the replay tree `T=$(git merge-tree --write-tree --merge-base=$(git merge-base HEAD <base headRefOid>) origin/main HEAD)`, `git merge origin/main`, take every conflicting file from `$T`, and before pushing require equal `--name-only` lists and equal `git patch-id --stable` between `origin/main..HEAD` and the pre-merge diff against that merge-base. **Why:** #13500 — a plain merge conflicted in 8 files; a plain rebase replays the base's commits. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
+
 **Opt-in: also update local `<from-branch>`**
 
 Pass `--update-local-main` (as a global flag, before `create`) to additionally fast-forward the local `<from-branch>` ref. Default behavior leaves the local ref untouched.

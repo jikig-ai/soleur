@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-04T02:10:59Z
+# generated-at=2026-12-04T08:19:51Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -97,6 +97,7 @@ apps/web-platform/scripts/seed-live-verify-user.test.sh	416	measured
 apps/web-platform/scripts/sentry-monitors-audit.test.sh	11541	measured
 apps/web-platform/scripts/supabase-local.test.sh	536	measured
 apps/web-platform/scripts/verify-required-secrets.test.sh	185	measured
+apps/web-platform/scripts/workspace-tree-erasure-status.test.sh	1535	floor
 apps/web-platform/test/parse-gitleaks-allowlists	217	measured
 plugins/soleur/scripts/admin-merge-ready.test.sh	13758	measured
 plugins/soleur/scripts/affected-tests.test.sh	33236	measured
@@ -369,6 +370,7 @@ plugins/soleur/test/worktree-manager-atomic-config.test.sh	2956	measured
 plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh	1116	measured
 plugins/soleur/test/worktree-manager-bare-sync.test.sh	2164	measured
 plugins/soleur/test/worktree-manager-cleanup-merged-no-worktree.test.sh	5100	measured
+plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh	1535	floor
 plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	245	measured
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	8741	measured
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	301	measured
@@ -404,6 +406,7 @@ scripts/betterstack-ingest-parity	129	measured
 scripts/board/set-board-status	527	measured
 scripts/capture-web-1-host-key	452	measured
 scripts/capture-web-2-host-key	470	measured
+scripts/cf-lb-predispatch-audit-check	1535	floor
 scripts/cf-tunnel-liveness-gate-mutations	122907	measured
 scripts/check-backstop-revision	1506	measured
 scripts/check-cloudflare-token-drift	17574	measured

@@ -965,15 +965,103 @@ A PreToolUse(Bash) hook on `gh pr merge`. GitHub's issue-closing parser reads th
 **PR title, the PR body and the squash commit body**, so a closing keyword in any
 of the three auto-closes on merge. Two checks, evaluated in this order:
 
-**Squash-body override.** On `--squash`, a `--body-file <path>` replaces the
-concatenated branch commit messages, so those never land on `main`. The hook
-scans that file **instead of** the commit bodies — the override is scanned, never
-trusted, so a contaminated one is denied exactly as a contaminated commit body
-is. It must be `--body-file`, not inline `--body`: quoted command bodies are
-blanked before scanning, so an inline override is one the hook cannot read.
-Non-`--squash` merges, and unreadable paths, fall back to the commit bodies.
-Added in #7516, where the hook denied the very remedy its own deny text
-prescribed.
+**Body file, subject and commit bodies.** A `--body-file <path>` is scanned
+**in addition to** the PR's commit bodies, never instead of them. Every pflag
+spelling counts: `--body-file p`, `--body-file=p`, `-F p`, `-Fp`, `-F=p`, and a
+boolean bundle ending in `F` (`-sF p`, `-dsFp`). The path may be quoted or
+backslash-escaped (`--body-file "/p/sp ace/b.md"`, `-F '/p/b.md'`): the value is
+read from the quote-token copy of the merge segment, in which each quoted span is
+one opaque token, so quoted text inside a commit message still cannot forge a
+merge or an override. A relative path is always scanned at the payload cwd (where
+gh runs unless the command moves it), not the hook's own cwd, when that file
+exists. The hook does not model the shell's directory: when any command text
+precedes the merge's `gh` (a `cd`, a subshell, `env -C`, a launcher, an
+assignment), it also announces that gh may run elsewhere and asks for an absolute
+path. Scanning a file gh may not send can only add a block; the file gh does send
+from another directory is not read (the stated residual). Only the `gh pr merge` segment counts: in
+`git commit -F x && gh pr merge`, `x` is a commit message file. The
+`--subject`/`-t` value (the squash commit subject) is scanned as a further
+surface. The repo's squash message setting is `COMMIT_MESSAGES` and merges go
+through a `SQUASH` merge queue, so the branch commit messages can still reach
+`main` whatever the body file says (#13373). The commits are read from
+`gh pr view --json commits`, not local `HEAD`; a failed read or an empty list
+denies with `reason=commit_bodies_unreadable`, and a list of 100 or more (gh's
+page cap, so possibly truncated) denies with `reason=commit_list_truncated`. A
+contaminated body file is denied exactly as a contaminated commit body is. It
+must be `--body-file`, not inline `--body`: an inline override, a body file
+named `-` (stdin), and a path the hook cannot read (one carrying an unexpanded
+`$VAR`) are announced and the commit bodies are scanned regardless. The PR
+scanned is the first positional argument of `gh pr merge` wherever it sits
+(`gh pr merge --squash --auto 5`); one carrying an unexpanded `$VAR` falls back to
+the current branch's PR, announced. The command-position anchor
+(`lib/gh-merge-anchor.sh`) is shared with `ship-kb-archive-gate.sh`; that hook's
+header says which of the two misses which spelling. Added in #7516; widened to
+always scan both surfaces in #13373.
+
+**The shared anchor lib (#13387 R5-2, R5-3, R6-3 to R6-8, R7-6 to R7-9, R8-2 to R8-4).**
+`lib/gh-merge-anchor.sh` carries the anchor fragments, the whole anchor
+`_MERGE_RE`, its one terminator `_MERGE_END` (`merge` then a space, `;`, `&`,
+`|`, `)`, a redirection `<` or `>`, or the line end, so `gh pr merge; echo ok`,
+`(gh pr merge)` and `gh pr merge>log` are merges and `gh pr merge-x` is not),
+the test `gh_merge_has`, the counter `gh_merge_count`, the continuation join
+`gh_merge_join`, `gh_merge_subst_copy` and `gh_merge_anchor_ready`, for these
+two hooks only (`ship-unpushed-commits-gate.sh`, `pre-merge-rebase.sh` and
+`guardrails.sh` keep their own anchor for now; #13456 moves them). Both hooks'
+gates and counts go through `gh_merge_has` and `gh_merge_count`; the archive
+gate's census readers append a named argument tail to `_MERGE_RE`; the tails
+are not terminators, so those readers rely on `gh_merge_has` having matched
+first. `gh_merge_join` deletes each line continuation as bash does: a
+backslash-newline counts only when that backslash is not itself escaped
+(`a\\` then a newline is a literal backslash and a separator) and not in a `#`
+comment (a comment ends at its newline). It runs perl only for text holding a
+backslash-newline. The scan hook joins its quote-blanked text with it; the
+archive gate joins its raw command once, and its plain copy's merge flag and
+count, its substitution copy and its census all read that joined text, so a
+merge a continuation hides from one reading cannot cancel a hidden one in
+another (`echo \` then a newline then `gh pr merge 1` is an echo argument in
+both hooks).
+`gh_merge_subst_copy` reads each unquoted `$(...)` or `$((...))` as one
+placeholder word, so `GH_TOKEN=$(gh auth token) gh pr merge 5`,
+`env GH_TOKEN=$(…) gh pr merge 5` and `timeout $((60)) gh pr merge 5` are seen.
+It keeps a substitution, `$(...)` or `$((...))`, as is only when its body holds
+a `gh … pr merge` in command position (`out=$(gh pr merge 5)`); a body that
+merely names `merge` (`$(git merge-base HEAD main)`) is collapsed like any
+other. That copy only adds a deny, never clears one: when the plain copy holds
+no merge, the copy is judged; when the copy holds more merges than a plain copy
+that holds one, a merge sits behind the substitution where neither hook can
+check it, so both deny with `reason=hidden_merge`. The archive gate judges the
+copy in the same process (one census per call). Each hook builds a copy only
+when its continuation-joined text holds `$(` (bash deletes a backslash-newline
+before it reads `$(`, so `GH_TOKEN=$\<newline>(gh auth token)` counts): the scan
+hook tests its two plain copies, the archive gate its joined command. When the
+lib is missing or was sourced before
+`lib/incidents.sh`, each hook stands down through `hook_stand_down` (in
+`lib/incidents.sh`, so it exists when the anchor lib does not), and only for a
+command that names `merge`: exit 0, a `[<hook>]`-prefixed `systemMessage`
+naming the remedy (restore the lib from main or fix the source order; do not
+merge until the hook runs) and a `degraded` incident row with no command text,
+not a stderr line nobody sees. When `hook_stand_down` is unavailable, each hook
+prints a fixed `systemMessage` saying so: the scan hook, which sources
+`lib/incidents.sh` optionally, says `lib/incidents.sh missing or lacks
+hook_stand_down`; the archive gate, which sources it fail-hard, says
+`lib/incidents.sh lacks hook_stand_down (out of date)`. The `merge` check for
+that stand-down reads different text in each hook: the scan hook tests its
+quote-blanked command (`$SCAN_J`, so a quoted commit message that names merge
+does not count), the archive gate its raw command. Both hooks also stand down
+this way before the payload is parsed: the scan hook when jq or
+`lib/hook-input.sh` is missing, the archive gate when `lib/hook-input.sh` lacks
+`hook_parse_input`. There the `merge` check reads only the payload's command
+(`hook_payload_command` in `lib/incidents.sh`: jq where it runs, the
+`"command":"…"` field's text otherwise), never `cwd`, the transcript path or
+the description, so a worktree path that names merge does not fire it. Only the
+first merge of a command is scanned here; a command holding more says so in a
+`systemMessage`.
+
+**Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
+pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This
+hook and the canonical scanner do not parse negation either; they flag the line.
+Because the commit messages land on `main`, clearing one takes a message-only
+history rewrite plus `git push --force-with-lease`, and both deny texts say so.
 
 1. **follow-through label gate** — denies a close of any form (standalone or
    prose-embedded) when the target issue is **OPEN** and carries

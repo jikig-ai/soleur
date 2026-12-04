@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { SlidingWindowCounter } from "../server/rate-limiter";
+import { routeRevokeRead } from "./helpers/account-delete-ledger-fakes";
 
 // ---------------------------------------------------------------------------
 // Mock Supabase service client — must be defined before importing the module
@@ -20,7 +21,7 @@ const mockStorageFrom = vi.fn();
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({
     from: mockFrom,
-    rpc: mockRpc,
+    rpc: routeRevokeRead(mockRpc), // step 3.0's revoke + member read answers solo (R4-2)
     auth: mockAuth,
     storage: { from: mockStorageFrom },
   }),
@@ -35,7 +36,7 @@ vi.mock("@/server/agent-runner", () => ({
 // Mock workspace deletion
 const mockDeleteWorkspace = vi.fn();
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: (...args: unknown[]) => mockDeleteWorkspace(...args),
+  reapWorkspaceTenantArtifacts: (...args: unknown[]) => mockDeleteWorkspace(...args),
 }));
 
 // Art. 17 erasure of the shared git-data bare repo (#5274 Sub-PR 3.D, DL-1/AC9).

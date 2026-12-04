@@ -1,4 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import { REVOKE_READ_RPC, REVOKE_READ_SOLO } from "../../helpers/account-delete-ledger-fakes";
 
 // PR-G (#3947) Phase 9.3 / AC5 — account-delete cascade ordering.
 //
@@ -72,6 +73,7 @@ vi.mock("@/lib/supabase/service", () => ({
       },
     },
     rpc: (name: string, args: unknown) => {
+      if (name === REVOKE_READ_RPC) return Promise.resolve(REVOKE_READ_SOLO); // step 3.0 (R4-2), not under test here
       callOrder.push(name);
       return mockRpc(name, args);
     },
@@ -85,7 +87,9 @@ vi.mock("@/lib/supabase/service", () => ({
       // mig 068 #4318 step 3.901 ordering-guard probe.
       select: (_cols: string, _opts?: unknown) => ({
         eq: (_col: string, _val: unknown) =>
-          Promise.resolve({ count: 1, data: null, error: null }),
+          // data: [] — a non-head select returns an array; the pre-deletion membership read (#13364 E1) fails
+          // closed on anything else. Empty = solo workspace.
+          Promise.resolve({ count: 1, data: [], error: null }),
       }),
     }),
     storage: {
@@ -102,7 +106,7 @@ vi.mock("@/server/agent-runner", () => ({
 }));
 
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: mockDeleteWorkspace,
+  reapWorkspaceTenantArtifacts: mockDeleteWorkspace,
 }));
 
 vi.mock("@/server/logger", () => ({
