@@ -105,7 +105,7 @@ command_merge_lexed() {
   # candidate: host languages accept many delimiters (/, [], comma-like qword
   # delimiters, sed/perl/ruby quoting forms) that a boundary allowlist cannot
   # enumerate safely.
-  embedded_merge_re="[\"']?gh[\"']?([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]\"']+)?|-R[^[:space:]\"']+)([[:space:]]+[^-[:space:]\"'][^[:space:]\"']*)?)*[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
+  embedded_merge_re="gh.*pr[[:space:]]+merge"
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
@@ -309,7 +309,10 @@ command_merge_lexed() {
         # word or a global flag/value. If no literal pr survives, an x word
         # between gh and a literal merge is still enough to fail closed.
         fw="${a##*/}"
-        [[ "$fw" == "gh" ]] && gh_seen=1
+        # shellcheck disable=SC2053 # glob capability is intentional pattern matching here
+        if [[ "$fw" == "gh" ]] || { [[ "$fw" == *"*"* || "$fw" == *"?"* || "$fw" == *"["* ]] && [[ "gh" == $fw ]]; }; then
+          gh_seen=1
+        fi
         [[ "$ff" == *x* ]] && { x_before=1; (( gh_seen == 1 )) && x_after_gh=1; }
         if (( gh_seen == 1 )) && [[ "$fw" != "gh" ]]; then
           if (( gh_repo_pending == 1 )); then
@@ -406,6 +409,7 @@ command_merge_lexed() {
               fi
             fi
             if [[ -n "$nested" ]]; then
+              nested=${nested//\\_/ }
               nested_rc=0
               command_merge_lexed "$nested" "$((depth + 1))" && return 0 || nested_rc=$?
               [[ "$nested_rc" -eq 2 || "$nested_rc" -eq 3 ]] && return "$nested_rc"
