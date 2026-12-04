@@ -40,15 +40,19 @@ copies. Only the `suite-shard-legs*.tsv` file of each group prints a `# regen:` 
 rewrites the paired durations table too:
 
 ```bash
-# during `git merge origin/main`, main's side is --theirs (under a rebase it is --ours)
-git checkout --theirs apps/web-platform/infra/suite-durations.tsv apps/web-platform/infra/suite-shard-legs.tsv
+# during `git merge origin/main` and before `git commit`: main's side is --theirs and MERGE_HEAD exists
+D=apps/web-platform/infra/suite-durations.tsv L=apps/web-platform/infra/suite-shard-legs.tsv
+git checkout --theirs -- "$D" "$L"
 python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # light: no --group; heavy: --group heavy
-# put main's `# generated-at=` line back in both files, then check against the BRANCH's delta:
-git diff MERGE_HEAD...HEAD -- apps/web-platform/infra/suite-*.tsv   # every row this lists must still be in the result
+for f in "$D" "$L"; do s="$(git show MERGE_HEAD:"$f" | grep -m1 '^# generated-at=')"; sed -i "s|^# generated-at=.*|$s|" "$f"; done
+# the branch's own durations rows the regeneration did not reproduce; must print nothing
+git diff MERGE_HEAD...HEAD -- "$D" | grep '^+[^+#]' | cut -c2- | grep -vxFf "$D"
 ```
 
-Any row in that branch delta that the regeneration did not reproduce (a hand-set `src=estimate` weight, for one)
-has to be re-applied by hand. The 2026-12-01 learning on generated-header conflicts already prescribed take main's
+Every row the last command prints (a hand-set `src=estimate` weight, for one) has to be re-applied by hand.
+Replaying merge `8c34ff36da` in a scratch worktree, it printed exactly `bastion.test.sh 77000 estimate`. The
+shard-legs table is checked by suite label only, since `--incremental` may put a new suite on a different shard
+than the branch did. The 2026-12-01 learning on generated-header conflicts already prescribed take main's
 copies, regenerate, and restore main's `# generated-at=` line. In #13376 only the first step ran.
 
 ## Key Insight
@@ -90,8 +94,8 @@ Three things made the half-resolution easy:
 7. **CI turned red on two round-4 rows and on a `read_pair` name collision** (`bbc1c4e451`, `f005e5217f`).
    **Prevention:** one-off; CI caught both.
 8. **A review trailer did not parse and had to be restated** (`eabfabcb19`). **Prevention:** one-off.
-9. **This session (2026-12-04): task 5.4's dispatch precondition failed.** A plan_only rehearsal (run 47294328811,
-   pin 178730068) had already passed at `85af3093c6`, and a second dispatch (run 47296484060) sat queued behind a
+9. **This session (2026-12-04): task 5.4's dispatch precondition failed.** A plan_only rehearsal (run 47294328811;
+   plan_only and pin 178730068 read from its log, not its jobs list) had already passed at `85af3093c6`, and a second dispatch (run 47296484060) sat queued behind a
    repo-wide runner backlog. Its jobs show the bastion-host-replace route (`bastion_host_replace /
    bastion-boot-rehearsal` queued, every other route skipped); whether it is plan_only or a real apply cannot be read
    from the jobs. Nothing was dispatched from this session. **Prevention:** the 5.4 check ("no
@@ -113,6 +117,11 @@ Three things made the half-resolution easy:
     `plugins/soleur/test/components.test.ts` ("No backtick file references in skills") rejects; it was committed
     without running that suite.** Recovery: reworded, suite green. **Prevention:** run
     `bun test plugins/soleur/test/components.test.ts` after any SKILL.md edit, before committing.
+14. **This session: the review fix still missed a fourth copy of the false claim
+    (`ship/references/settle-then-admin-merge.md`), and its 3.2b check would have flagged the branch's own
+    `generated-at` line on every run.** Recovery: a fix-round panel found both; the recipe was replayed against
+    `8c34ff36da` before being written down. **Prevention:** grep the claim's subject (`model.likec4.json`) across
+    `plugins/`, not the corrected files only; run a prescribed check against the real incident before shipping it.
 
 ## Tags
 
