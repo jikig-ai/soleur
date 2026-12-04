@@ -153,7 +153,10 @@ fi
 case "$mode" in
   ok) cat "$FIX/$wf.$rd.json"; exit 0 ;;
   empty) exit 0 ;;
-  term) kill -TERM "$PPID"; cat "$FIX/$wf.$rd.json"; exit 0 ;;
+  term) # signal only the script under test (or its $(...) subshell), never whatever else spawned this stub
+    parent_cmd="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2> /dev/null)"
+    [[ "$parent_cmd" == *cla-startup-failure-check.sh* ]] || refuse "term mode: parent $PPID is not the script under test"
+    kill -TERM "$PPID"; cat "$FIX/$wf.$rd.json"; exit 0 ;;
   net)
     printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2
     exit 1 ;;
