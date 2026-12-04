@@ -27,3 +27,6 @@
 
 - constraint: The PR body must say Closes 13457. Do not put 13520 in the PR body.
 - constraint: After the merge, close 13520 by comment.
+
+## Work Phase
+- Implemented and committed ab6c31b2ab; pushed. Operator chose CI over the local gate-or-skip run (stopped mid-run, no failures in its partial log); covering suites + tree-wide ratchets green locally.
