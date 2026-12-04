@@ -137,3 +137,8 @@ command for the leftover branch; otherwise the next scheduled run takes a new da
 - 2026-11-10 — third `WM_COMPOSITE_PIN` re-pin (PR #12561, #12348): the run body gained a
   `python3 -I scripts/lint-cve-safe-status.py --paths` earned-green block over the staged paths (ADR-322). Pin moved
   `5f6a943e…71c1` → `8d799113…3758`; the change is logged in the composite CHANGELOG.
+- 2026-12-04 — `WM_OPENPR_JOB_PIN` re-pin (Epic `#13478`, Phase B Cutover `#13472`, ADR-340): `weakness-miner.yml`'s
+  `open-pr` job switched `installation-id` from `jikig-ai` (`166065653`) to lowercase `soleur-ai` (`188937241`) for
+  `soleur-infra` ahead of the Wave 1 repository transfer (`#13473`). `WM_OPENPR_JOB_PIN` moved
+  `2fc9dc34…19c7` → `9db4d193…8539` in lockstep in `tests/scripts/test-weakness-miner.sh`; no permissions, branches,
+  or composite steps changed.

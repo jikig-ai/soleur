@@ -136,7 +136,7 @@
 "external"
 ],
 "description": {
-"txt": "Any unauthenticated reader of the public jikig-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
+"txt": "Any unauthenticated reader of the public soleur-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
 },
 "title": "Public Issue Reader",
 "kind": "actor",
@@ -253,7 +253,7 @@
 "external"
 ],
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to soleur-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "title": "npm registry (npmjs.org)",
 "kind": "system",
@@ -268,7 +268,7 @@
 "external"
 ],
 "description": {
-"txt": "jikig-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
+"txt": "soleur-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
 },
 "title": "soleur-marketplace (distribution)",
 "kind": "system",
@@ -418,7 +418,7 @@
 "external"
 ],
 "description": {
-"txt": "PRIVATE GHCR registry (ghcr.io/jikig-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
+"txt": "PRIVATE GHCR registry (ghcr.io/soleur-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
 },
 "title": "GitHub Container Registry",
 "kind": "system",
@@ -463,7 +463,7 @@
 "external"
 ],
 "description": {
-"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/jikig-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
+"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/soleur-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
 },
 "title": "project-zot upstream registry (public)",
 "kind": "system",
@@ -1411,6 +1411,17 @@
 }
 },
 "relations": {
+"100psrnps6o9r": {
+"technology": "Docker/zot (private-net, plain-HTTP + insecure-registries)",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "zotRegistry"
+},
+"id": "100psrnps6o9r",
+"title": "Pulls app image + baked bootstrap scripts/hooks + the cosign .sig (verified on the deploy path only) +, for the inngest host, the soleur-ai/cosign verifier image itself (mirrored from gcr by the bundle producer's zot_mirror leg — #10390 defect 2, 2026-10-21; the inngest host is deny-all-public so its config-refresh verify pulls cosign @sha256-pinned from zot, the same pinned digest as the gcr ref the web deploy path uses) — at fresh boot from the baked endpoint + baked pull credential, zot-only for digest-pinned (integrity) refs after a bounded private-NIC wait (a tag-only ref is never sent to zot and fails the boot as cause=unpinned), no Doppler read and no /v2/ probe on the app-image path (#8651; the earlier Doppler-gated form was tokenless and never selected zot, #6985); the SAME @sha256 digest dual-pushed from CI; verify is offline against the unchanged pinned root, no live sigstore call (ADR-096, #6122). NO LONGER 'zot-primary' ON THE DEPLOY PATH — SOLE, since #8036 1c (2026-09-23): the deploy path's private-package `hetzner -> ghcr` fallback is deleted, so when this edge does not serve a deploy there is no second registry to attempt. SOLE AT FRESH BOOT TOO since #8036 1d (2026-09-24): the seed pull's login-gated GHCR leg is deleted, so a zot miss ends the boot with the stage=pull fatal (paged by web_terminal_boot_fatal). A deploy whose zot pull fails now has exactly one tier left (the #6512 local-cache reload, which rescues ONLY a same-version reload of the RUNNING image) and then ends image_pull_failed with the old container live. Read the earlier 'zot-primary' framing as retired, not as a synonym: it implied a secondary that has not been able to authenticate since 2026-07-29 and no longer exists in code. The bounded transient retry (#6525) moved onto THIS edge in the same change — it used to live inside the deleted GHCR leg. WRITE DIRECTION TOO under the break-glass procedure (#11424, ADR-096 amendment 2026-10-28; recorded on this existing edge per ruling D3 rather than drawn as a new edge, because model edges depict standing relationships): soleur:registry-breakglass-mirror's crane push of the assembled OCI layout also flows host -> zot over this same private-net plain-HTTP transport — today the only standing writer is CI via the tunnel bridge"
+},
 "11l15c18hxs15": {
 "technology": "HTTPS (unauthenticated GET /health)",
 "source": {
@@ -1487,17 +1498,6 @@
 },
 "id": "12uwtp6e65sao",
 "title": "Watchdog dispatch clock (#8495, ADR-248): an in-process poll on each deployed web host (NOT an Inngest function — it watches Inngest) dispatches scheduled-inngest-health.yml every 15 min, scheduled-zot-restart-loop.yml hourly and scheduled-inngest-probe-heartbeat.yml every 15 min (#9703), scheduled-betterstack-incident-mirror.yml every 15 min (#10390 — the Better Stack incident mirror, deliberately not Inngest-scheduled since it observes the Inngest/Better Stack paging substrate) and scheduled-deadman-heartbeat-feeder.yml hourly (#11631 — the archive-fed feeder for the luks-monitor and cost-capture dead-man heartbeats, dispatched from the clock so a scheduler outage cannot false-page them) via workflow_dispatch, with an actions:write App token scoped to this repo; a slot-scoped runs read plus per-slot jitter keeps the two hosts from double-dispatching; the workflows keep their `schedule:` crons as fallback, and their check-ins still flow github -> sentry"
-},
-"13qyr2ft1u6ct": {
-"technology": "Docker/zot (private-net, plain-HTTP + insecure-registries)",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "zotRegistry"
-},
-"id": "13qyr2ft1u6ct",
-"title": "Pulls app image + baked bootstrap scripts/hooks + the cosign .sig (verified on the deploy path only) +, for the inngest host, the jikig-ai/cosign verifier image itself (mirrored from gcr by the bundle producer's zot_mirror leg — #10390 defect 2, 2026-10-21; the inngest host is deny-all-public so its config-refresh verify pulls cosign @sha256-pinned from zot, the same pinned digest as the gcr ref the web deploy path uses) — at fresh boot from the baked endpoint + baked pull credential, zot-only for digest-pinned (integrity) refs after a bounded private-NIC wait (a tag-only ref is never sent to zot and fails the boot as cause=unpinned), no Doppler read and no /v2/ probe on the app-image path (#8651; the earlier Doppler-gated form was tokenless and never selected zot, #6985); the SAME @sha256 digest dual-pushed from CI; verify is offline against the unchanged pinned root, no live sigstore call (ADR-096, #6122). NO LONGER 'zot-primary' ON THE DEPLOY PATH — SOLE, since #8036 1c (2026-09-23): the deploy path's private-package `hetzner -> ghcr` fallback is deleted, so when this edge does not serve a deploy there is no second registry to attempt. SOLE AT FRESH BOOT TOO since #8036 1d (2026-09-24): the seed pull's login-gated GHCR leg is deleted, so a zot miss ends the boot with the stage=pull fatal (paged by web_terminal_boot_fatal). A deploy whose zot pull fails now has exactly one tier left (the #6512 local-cache reload, which rescues ONLY a same-version reload of the RUNNING image) and then ends image_pull_failed with the old container live. Read the earlier 'zot-primary' framing as retired, not as a synonym: it implied a secondary that has not been able to authenticate since 2026-07-29 and no longer exists in code. The bounded transient retry (#6525) moved onto THIS edge in the same change — it used to live inside the deleted GHCR leg. WRITE DIRECTION TOO under the break-glass procedure (#11424, ADR-096 amendment 2026-10-28; recorded on this existing edge per ruling D3 rather than drawn as a new edge, because model edges depict standing relationships): soleur:registry-breakglass-mirror's crane push of the assembled OCI layout also flows host -> zot over this same private-net plain-HTTP transport — today the only standing writer is CI via the tunnel bridge"
 },
 "14ce6wxvtg2ak": {
 "source": {
@@ -1683,17 +1683,6 @@
 "id": "1c618krbm4m37",
 "title": "Art. 17 erasure of the user's bare repo over the REMOVE key's forced command (git-data-remove.sh), reached from account deletion (the API route and the agent's account tool, both via server/account-delete.ts); NOT gated on GIT_DATA_STORE_ENABLED, so a repo left by a flag-on window is still erased. Host key pinned (ADR-237); an absent or malformed pin returns `unconfigured` without dialing (#5914)"
 },
-"1d3me9ksz1bvh": {
-"technology": "gh CLI (HTTPS)",
-"source": {
-"model": "founder"
-},
-"target": {
-"model": "github"
-},
-"id": "1d3me9ksz1bvh",
-"title": "cve-exposure gap issues in jikig-ai/soleur only, written solely through plugins/soleur/skills/cve-exposure/scripts/file-gap-issue.sh: CVE id + generalized class + the single status exposure-review-needed; never versions, hosts or 'not affected'; visible to publicReader (ADR-322)"
-},
 "1eaio9u8uvb3o": {
 "source": {
 "model": "platform.engine.claude.composition"
@@ -1757,28 +1746,6 @@
 },
 "id": "1g1s2vcjdplnn",
 "title": "Places/routes sessions (lease-keyed)"
-},
-"1gpyh0umep7aw": {
-"technology": "HTTPS (git clone)",
-"source": {
-"model": "founder"
-},
-"target": {
-"model": "soleurMarketplace"
-},
-"id": "1gpyh0umep7aw",
-"title": "claude plugin marketplace add jikig-ai/soleur-marketplace — fetches the manifest only (~39 KB, ~13s)"
-},
-"1h201sq0dwd47": {
-"technology": "SSH",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "1h201sq0dwd47",
-"title": "Transport and root authentication LIVE (ADR-220 D1b accepted 2026-09-27). Reviewer-gated root SSH from git-data-cutover.yml (job `cutover`, environment web-platform-infra-apply, main only, serialized on git-data-state): through the ssh. tunnel to web-1 (10.0.1.10 via the bridge NAT rule), then a web-1 direct-tcpip channel (-W 10.0.1.20:22, literal target), authenticating end-to-end with the dedicated root key so no key or agent socket lands on web-1. The key is Terraform-minted in its own root (git-data-root-key), read at run time from the separate Doppler project soleur-git-data-root, and reaches the host only through a create of hcloud_server.git_data checked against a committed fingerprint. After the access gate the proof mode only reads the store (served by the LUKS mapper with its store marker bound, not frozen, empty) and the shape of its pre-receive fence, and exits. The flip, rollback, unfreeze and redeploy modes (#8211 PR2) write the freeze sentinel and clear it, write the prd flag through a windowed write token and redeploy the web fleet through the deploy webhook; the flip and the rollback end with a transactional probe over the same SSH path (provision, fenced push and remove with a synthetic id, zero residue) that proves erasure still works. The refs_assert mode (#11431, same job, store flag off) is read-only (it writes nothing to the store; the host session makes and removes one transient /dev/shm scratch directory): after the store probes one host session reads the replicated refs and prints counts and at most two commit ids, never a name. None of the cutover-job modes copies or mounts a volume: the store is born on LUKS (ADR-239) and rollback is flag-off only. Since #10138 the same environment, bridge and root key also serve a second root-SSH consumer, the `wipe` job (modes wipe_check, wipe, wipe_finish, snapshot_clear; the cutover job is skipped for them): its host verb (MODE=wipe_assert, one ssh session) writes nothing to the store or to the retired plaintext volume and prints fixed words and per-type counts only, never a name; wipe_finish and the post-detach read create nothing on the host, but in mode=wipe_check and mode=wipe the pre-detach read creates and removes one transient host-local device-mapper snapshot of the kernel read-only plaintext device (its copy-on-write file in RAM) and mounts that snapshot read-only to count top-level entry types, and mode=snapshot_clear removes a leftover one of those (no volume operation). No mode copies a volume, and the retired plaintext volume is deleted through the Hetzner API edge, never through the host. A failed, stranded or cancelled run is reported by the separate notify-failure job (an issue plus an ops email) and never by this edge. Host keys PINNED on both hops (ADR-237, accepted 2026-09-27): web-1 by its committed ECDSA-P256 pin, git-data by its Terraform-minted ED25519 key, rotated on every replace and published as the TF-owned prd secret GIT_DATA_SSH_HOST_KEY, which the flag precheck reads with the prd token it already holds. web-1 can no longer impersonate git-data; a pinned key authenticates the host, not its answers (ADR-220 amendment log). THE READ CREDENTIAL'S SCOPE CHANGES (#8209, ADR-241 D7), and it is the half ADR-220 explicitly deferred: DOPPLER_TOKEN_GIT_DATA_ROOT stops being a REPO secret — which any workflow on any branch of this PUBLIC repo could name, so 'reviewer-gated, main only' described the cutover JOB and never the credential — and becomes an ENVIRONMENT secret on web-platform-infra-apply under the SAME NAME. Same name deliberately: this workflow is #8211-owned and needs no edit, because its cutover job already declares that environment and an environment secret overrides a repo secret of the same name. The Terraform-minted token and the repo secret are FORGOTTEN by Terraform (removed blocks carrying lifecycle destroy = false, so both live objects keep serving until they are replaced — that is what makes the change safe to merge ahead of any out-of-band step), then revoked. The second path to the same key moves too: web-platform/git-data-root-key/terraform.tfstate, which the prd_terraform backend keys could read, relocates to the soleur-terraform-state-privileged bucket that only a bucket-scoped Tier-B token reads (see the github -> cloudflare edge). Both paths ADR-220's D4 'repo-secret reach' residual named are therefore closed AS TO BRANCH-WORKFLOW REACH, and NOT as to a prd repo-secret holder: that holder still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can rewrite the very deployment-branch policy the new carrier rests on. That is ADR-241 residual R1, filed at p1, and it is why ADR-241 D2 is `proposed` rather than `accepted` and why ADR-220's D4 residual is addressed but not closed"
 },
 "1hqe3x15cq7z6": {
 "technology": "HTTPS (flagsmith-nodejs, edge API)",
@@ -1866,6 +1833,17 @@
 },
 "id": "1lhs1dhaddyly",
 "title": "Born via the bastion-host-create dispatch (apply-web-platform-infra.yml job bastion_host_create, which calls the reusable bastion-host-create.yml; environment web-platform-infra-apply, confirm=BIRTH-bastion): a scoped Terraform plan over tests/scripts/lib/bastion-resources.txt, an inverted birth gate and the stock gate, plan_only first. CI never connects to the host; it reads the boot from Sentry and powers a not-ready host off through the Hetzner API (never a server that existed before the apply). Replaced via the bastion-host-replace dispatch (job bastion_host_replace, which calls the reusable bastion-host-replace.yml; same environment, confirm=REPLACE-bastion, expected_bastion_server_id pinned against the Hetzner API and the plan, a replace gate and the stock gate, plan_only first)"
+},
+"1ltxyjrknmim6": {
+"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "1ltxyjrknmim6",
+"title": "Tier-B Terraform credentials (#8209, ADR-241 D2/D3): a Tier-B job loads the WHOLE soleur-infra-privileged/prd project through .github/actions/infra-credentials, using a read service token that is a GitHub ENVIRONMENT secret (DOPPLER_TOKEN_INFRA_PRIVILEGED) on an environment whose deployment-branch policy admits `main` ONLY — infra-privileged (no reviewers, for the unattended apply-on-merge and drift paths and, since #9262, the inngest pin bump and auto-mint, and, since #9454 item 4, the weekly weakness-digest PR author), web-platform-infra-apply, inngest-cutover and workspaces-luks-cutover; since #9294 PR-B deploy-channel joins the same main-only set, served by the NARROW arm on the next edge (DOPPLER_TOKEN_DEPLOY_CHANNEL), never by this whole-project arm. Since #10138 the `wipe` job of git-data-cutover.yml (environment web-platform-infra-apply) is a loader consumer too, and the first one in that workflow: it calls the loader once, with only the Tier-B token (no legacy token), and every step after the loader runs under an exec env -i allow-list (ADR-241 amendment 2026-10-14). Since #10540 inngest-key-rotate.yml (environment infra-privileged, dispatch-only, ADR-307) is a loader consumer in its apply1, apply2 and reboot jobs; its guard job holds the Tier-A token only, and its redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm (the next edge). Since #11294 key-rotate.yml (environment infra-privileged, dispatch-only, ADR-317) is a loader consumer in its apply and clear jobs: its guard, redeploy and notify jobs hold no whole-project Doppler credential (the guard reads the GitHub API only, the redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm in one step, the notify job holds the issues scope). The boundary is the BRANCH POLICY, not the reviewer gate: GitHub evaluates it before the job starts and before the secret is materialized, which is the one thing a repo secret cannot do (any workflow on any branch of this PUBLIC repo can name a repo secret, and that is how DOPPLER_TOKEN_TF, HCLOUD_TOKEN, CF_API_TOKEN_R2 and a soleur-ai App key became branch-reachable). A PROJECT, never a prd_* branch config: a branch config resolves its root's secrets, which is how prd_terraform inherited prd. Terraform declares the project and its environment and mints NOTHING into them — the web-platform root's state is Tier-A readable, so a doppler_secret or doppler_service_token declared there would land in exactly the tier this edge exists to evict it from; the containers are IaC, the values are supplied out of band. Every doppler run in a Tier-B job carries --preserve-env, so a value planted in the Tier-A-writable prd_terraform can never shadow a loaded Tier-B value (doppler run OVERRIDES the environment by default; the flag is what makes precedence a property of the code). Enforced on every PR by tests/scripts/test-infra-privileged-tier-census.sh, which derives the Tier-B job set from references to the secret and the environment set from what those jobs declare, never from a hand-kept list. NOMINAL UNTIL R1: a holder of a prd repo-secret token still reads the soleur-ai runtime key, whose App carries administration:write on soleur-ai/soleur and can therefore rewrite the branch policy this edge rests on — which is why ADR-241 D2 is `proposed`, not `accepted`. SINCE #8609 (ADR-241 D10) the project also carries GITHUB_APP_RUNTIME_DOPPLER_TOKEN, the web host's read token for the isolated soleur-github-app project (see the doppler -> hetzner edge). It is operator-minted into Tier B, never Terraform-minted (ADR-241 D3). The loader always exports its TF_VAR_ name and fills it only for the jobs that opt in (the deploy-pipeline push and the web-host create/replace jobs), so the Tier-A prd_terraform arm can never supply it. R1 is CLOSING with this mechanism; the NOMINAL clause above holds until the old key's JWT gets 401 (runbook R7) and D2 flips. SINCE #9262 two unattended App-token consumers on infra-privileged — build-inngest-bootstrap-image.yml's bump-cloud-init-pin and mint-inngest-bootstrap-tag.yml's mint — and, since #9454 item 4 (ADR-285), a third, weakness-miner.yml's open-pr, which mints a contents+pull_requests token to author, push and arm the weekly digest PR as the App, do NOT load the project through infra-credentials: the ./.github/actions/mint-infra-app-token composite makes a single-key read of GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY (doppler secrets get with --project and --config prd in argv, the project one of two validated names). SINCE #9321 (ADR-241 D11) those consumers read the NARROW Doppler project soleur-infra-app/prd, which holds a copy of only the two App values (Terraform declares the empty project; an operator-run script copies the values and mints its read token) and is reached with a read token that is the environment secret DOPPLER_TOKEN_INFRA_APP, so none of those jobs holds the whole-project token or can reach GITHUB_APP_RUNTIME_DOPPLER_TOKEN. SINCE #13445 a fourth narrow-source consumer: scheduled-terraform-drift.yml's drift-check job, on its infra/github leg only, mints an administration:read token on soleur through the composite (DOPPLER_TOKEN_INFRA_APP, no doppler-project input) for the read-only Actions event policy --check (scripts/apply-actions-event-policy.sh --check against /repos/soleur-ai/soleur/actions/policies). Unlike the three above, that job also loads the whole project for its Terraform plan through infra-credentials, so the narrow read there scopes the probe's token, not the job; the minted token reaches only the probe step's env, never $GITHUB_ENV or the Terraform provider. The composite's one broad-source caller, apply-github-infra.yml, names the whole project explicitly and keeps DOPPLER_TOKEN_INFRA_PRIVILEGED, which it already holds for Terraform. The narrowing is least privilege by reference under the main-only policy, not a boundary against a change merged to main"
 },
 "1mdu5fywiy7vj": {
 "technology": "HTTPS",
@@ -2228,6 +2206,17 @@
 "id": "22vonxt7ks16t",
 "title": "Replay buffer + control state"
 },
+"23hqdip83909f": {
+"technology": "HTTPS (Better Stack Uptime API GET → gh issue create/comment)",
+"source": {
+"model": "betterstack"
+},
+"target": {
+"model": "github"
+},
+"id": "23hqdip83909f",
+"title": "Incident mirror (ADR-298, epic #10390): scheduled-betterstack-incident-mirror.yml runs every 15 min (watchdog-dispatch primary — it watches the paging substrate, so it cannot be Inngest-scheduled — plus schedule: fallback), reads GET /api/v2/incidents?resolved=false with BETTERSTACK_API_TOKEN_READONLY (GET-only; bearer on curl stdin config, never argv; projected {id,name,cause,started_at} — ping URLs never echo) and files/dedupes/resolves [ci/betterstack-incident] issues on soleur-ai/soleur keyed on a <!-- betterstack-incident id= --> body marker, never title alone (the #10918 title-confusion class). Read failures are fail-loud: error Sentry check-in on sentry_cron_monitor.scheduled_betterstack_incident_mirror (unrouted at first apply, two-PR rule) + ::error::. The issue WRITE is github-internal (github.token, issues:write) — a github -> github self-relation LikeC4 refuses, recorded here per the #8359/ADR-232 convention"
+},
 "23kkap9mcmyiz": {
 "technology": "curl -u (private-net, plain-HTTP GET /v2/<repo>/tags/list; web-1 also HEAD /v2/<repo>/manifests/<digest>)",
 "source": {
@@ -2282,17 +2271,6 @@
 },
 "id": "26c9aw13zugvx",
 "title": "Host-side fatal + deploy telemetry, POSTed straight to the store API with the baked ${sentry_dsn} — the boot fatal-emit trap armed at the TOP of `runcmd:` in cloud-init.yml (before Doppler exists), ci-deploy.sh's deploy/sandbox-canary/cosign-verify/zot-fallback events, and container-restart-monitor.sh. Fail-open and SSH-free by construction: this is how a host that never finished booting still pages"
-},
-"282zc17fqprmv": {
-"technology": "HTTPS (GitHub REST: rulesets + contents; git refs/tags write via POST git/tags + git/refs; Actions workflow_dispatch API); git push x-access-token + gh CLI for the internal write. The vinngest tag write is a SEPARATE credential: the mint job's GITHUB_TOKEN, not the soleur-infra App token",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "soleurMarketplace"
-},
-"id": "282zc17fqprmv",
-"title": "Authenticated WRITE from apply-github-infra.yml as the soleur-infra App (ADR-241 D5 infra mode, through the loader since #8209 O3; since #9360 the post-apply verify mints its marketplace token through the same ./.github/actions/mint-infra-app-token composite, administration:write on soleur-marketplace only): declares the default-branch ruleset AND publishes .claude-plugin/marketplace.json from infra/github/soleur-marketplace-manifest.json. Fires on merge to main touching infra/github/, and on a reconcile dispatched by the daily drift check. ALSO (github-internal, different target repo, and since #9262 the Tier-B soleur-infra App key, the same identity the ruleset write uses — ADR-232, #8359): build-inngest-bootstrap-image.yml's bump-cloud-init-pin job (environment: infra-privileged, main-only; #9262) mints a soleur-infra App installation token via the ./.github/actions/mint-infra-app-token composite action (RS256 JWT -> /app/installations/166065653/access_tokens, scoped to contents:write + pull_requests:write on soleur; GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY read from the narrow Doppler project soleur-infra-app/prd, the composite's default source, with the environment secret DOPPLER_TOKEN_INFRA_APP (ADR-241 D11, since #9321); NOT GITHUB_TOKEN — App-token pushes fire pull_request, so required checks run on the PR) and, on every dispatched vinngest-v* publish, runs .github/scripts/bump-inngest-bootstrap-pin.sh against THIS repo: recomputes the target as the semver-max vinngest-v* tag merged into main (git tag --merged HEAD on the ref: main checkout; an off-main tag is never a candidate, #8782), resolves the digest via crane against ghcr.io/jikig-ai/soleur-inngest-bootstrap, rewrites all four tag@sha256 cloud-init pins atomically, and opens/reuses a soleur/inngest-pin-v* PR as soleur-infra[bot] (the PR-author filters match app/soleur-infra, the form gh reports for an App author) — never a direct push to main. Auto-merge (--auto --squash) is armed ONLY when the same run's zot-mirror push reported ok, and NEVER on a mirror_only run (which cannot attest provenance; it also disarms auto-merge an earlier run armed on the reused PR); a degraded mirror or a mirror_only run leaves the PR visibly held. Stale bot-authored soleur/inngest-pin-* PRs are superseded (comment + close); a human-authored branch tip is never force-pushed or closed. Idempotent: pins already at target emit result=noop and touch nothing. It REFUSES (before crane; ADR-232 section 7, #8747, #8782) a shallow or unreadable history, a checkout with no merged tag, and a pin that sits above every merged tag, binds the pin to the commit the build job checked out (--signed-commit), and requires the resolved image's org.opencontainers.image.revision label to name the target's commit (unlabelled legacy images open held, no auto-merge); the build job itself refuses to build an off-main HEAD, except under mirror_only. Ancestry is an accident control, not a secret boundary: admitting this job to a main-only environment through a vinngest-v* tag deployment policy would run branch-written YAML with Tier-B secrets. THE IDENTITY ON BOTH WRITES CHANGED (#8209, ADR-241 D5) — this edge previously read 'as the soleur-ai App' as though that were a fixed property, and it is the property #8209 is changing. Terraform's GitHub identity is now selected by WHICH VARIABLES ARE NON-EMPTY, because Terraform cannot tell a plan from an apply and so cannot be given a tier flag to precondition on: infra mode (a DEDICATED soleur-infra App, installed on jikig-ai alone on the repositories Terraform manages, with environments:write among its scopes — its key reaches a job only as a main-only environment secret), token mode (the PR plan job's own read-only GITHUB_TOKEN, enough for a -refresh=false plan), and legacy mode (the evicted soleur-ai key name in prd_terraform, which resolves to the EVICTED_SEE_ADR_241 sentinel; no CI runner of this root selects it while its environment secret is present). The dynamic app_auth for_each is the exact COMPLEMENT of the token condition so exactly one always resolves — load-bearing, because integrations/github v6 otherwise falls back to an ambient GITHUB_TOKEN or `gh auth token` and authenticates as whoever the runner happens to be rather than failing. The github-internal pin-bump write named above is Tier B and, since #9262, mints as the infra App: the composite takes no identity input and reads only the two GITHUB_INFRA_APP_* names, from one of two named projects: soleur-infra-app/prd by default (the two release jobs, weakness-miner.yml's open-pr and, since #13445, scheduled-terraform-drift.yml's drift-check job on its infra/github leg, which mints an administration:read token on soleur for the read-only Actions event policy --check), or soleur-infra-privileged/prd when a caller names it through the validated doppler-project input (apply-github-infra.yml's marketplace verify does, with DOPPLER_TOKEN_INFRA_PRIVILEGED, because that job already holds the whole project for Terraform), with an exact-grant check on every scoped token. The build's push: tags trigger is REMOVED (ADR-232 alternative A5, adopted in #9262), because a main-only environment refuses a tag-ref run and a tag-pattern policy is forbidden (ADR-232 section 7): every build is a workflow_dispatch; the auto-mint and runbook dispatch from main (a dispatch from another ref runs that ref's build job, but infra-privileged refuses its bump job), and a hand-pushed tag starts nothing. On a push to main that changes the image inputs (#4326, ADR-232 section 8), mint-inngest-bootstrap-tag.yml (also environment: infra-privileged, still job-gated to refs/heads/main) creates the tag with GITHUB_TOKEN and dispatches the build from main as the soleur-infra App, scoped to actions:write on soleur, minted before the tag step and revoked right after the dispatch. The soleur-infra App's committed manifest carries actions:write and pull_requests:write for these two consumers (ADR-241 D5); the live App is widened by #8209 runbook step O4c. BOARD SYNC DELIBERATELY DOES NOT FOLLOW: it runs on pull_request/issues, stays Tier A, and mints from its own least-privilege soleur-board App (organization_projects:write plus read scopes), because handing an administration-capable App to a fork-triggerable job was the largest new attack surface in the first draft. After the eviction step the legacy variable resolves to the non-PEM sentinel EVICTED_SEE_ADR_241, which the one remaining reader of that name (board-status-sync's legacy arm; census row G4e, an exact pin of 1 since #9360) refuses with verdict=legacy_app_key_evicted — the pin-bump composite no longer reads it — and the soleur-ai key that prd_terraform held is deleted in the App settings UI — a click with no API, on a list where it is distinguishable from the App's LIVE RUNTIME key by fingerprint alone (ADR-241 U2). KNOWN GAP (#9360): the marketplace ruleset's App bypass actor is still the soleur-ai App, so a manifest write made as soleur-infra is refused (409, repository rule violations) until #9361 swaps it"
 },
 "28ncyewnpfx2m": {
 "source": {
@@ -2357,6 +2335,28 @@
 },
 "id": "2aasddmmd3vt1",
 "title": "Polls the SOLEUR_ZOT_DISK + SOLEUR_PRIVATE_NIC Logs sources (ClickHouse SQL via betterstack-query.sh) for the zot restart-loop recurrence alarm, the private-NIC convergence alarm (#6415), and follow-through soak probes, and — since #11631 — scheduled-deadman-heartbeat-feeder.yml reads the Logs archive hourly (remote() UNION s3Cluster, via betterstack-query.sh) and, only when a qualifying luks-monitor or cost-marker row exists, sends one beat to the matching dead-man heartbeat (URL resolved through the read-only heartbeats API; a withheld beat is the page), and reads the Uptime API read-only (GET /api/v2/monitors + GET /api/v2/heartbeats) for the live reconcile. SINCE #8178 it also polls git-data's OWN Logs source 2734275 (t520508_soleur_git_data_prd_logs) for stage:boot_complete, from both the birth job (since #6982) and the replace job; that read pins the source rather than taking betterstack-query.sh's default (the shared 2457081, which holds no git-data rows) and resolves its credentials through doppler run -c prd_terraform, because the repository-secret connection does not cover this source (#7867). The heartbeats read (GET /api/v2/heartbeats) comes from the scheduled-terraform-drift.yml heartbeat-live-reconcile job (#6549 item 2): it reconciles the LIVE paused/existence of each monitored heartbeat against the executable MANIFEST (heartbeat-manifest.ts) and flags fed-but-paused (the #6537 shape) or non-count-gated-absent-live (the #6548 git-data shape) — the live-state layer ADR-117's static guard cannot see. SINCE #7884/ADR-222 the same job also reads GET /api/v2/monitors and reconciles every live monitor (by literal declared url) and heartbeat (by declared name, for_each/count resolved from literal variable defaults) against the apps/web-platform/infra declarations: reason=unmanaged-live for a live object no declaration accounts for (issue also labeled infra-drift), reason=monitor-config-drift when a declared monitor's live monitor_type, required_keyword or paused differs, or a declared alerting/cadence attribute (email, call, sms, push, confirmation_period, check_frequency, request_timeout, recovery_period, verify_ssl, follow_redirects) differs, or a maintenance window is live (the vendor-side disarm of the database-readiness alarm; emails every run), and a SOLEUR_HEARTBEAT_RECONCILE_INVENTORY monitors=<n> heartbeats=<n> total=<n> line every run in which both reads succeed — a measured object count in place of an asserted vendor cap. Distinct surface from the Logs poll above. SINCE #6178/ADR-146 this edge also carries a SAFETY-CRITICAL read: cutover-inngest.yml op=verify derives the double-fire scan window's trust anchor from the on-host flip-FSM transition row via the same Logs query path, so a retention miss or query failure degrades the anchor and ultimately FAILS the verify closed. SINCE #8054 (ADR-100 addendum 2026-09-11) op=execute step 2.0 is a SECOND safety-critical read on this edge: when the webhook's GQL forward returns non-200 (the EXPECTED pre-arm state under P1-5), 2.0 reads the dedicated host's SOLEUR_INNGEST_SERVER_PROBE row and the inngest-cutover-flip heartbeat as TWO separate --grep reads (an OR-combined read was measured starving the hourly probe row out of a 500-row window) and grades a POSITIVELY dark host through tests/scripts/lib/inngest-host-dark-gate.sh's inngest_execute_registry_gate; a retention miss, a query failure, an absent row or a stale boot each REFUSE 2.0 closed, exactly as they fail verify closed. Both reads go through scripts/betterstack-query.sh, so the --disable/--noproxy obligation below is inherited, not re-implemented. SINCE #7278/ADR-172 THIS EDGE IS NO LONGER READ-ONLY: registry-zot-inventory.yml POSTs a SOLEUR_ZOT_INVENTORY marker to the Logs INGEST endpoint (https://s2457081.eu-fsn-3.betterstackdata.com/, Authorization: Bearer BETTERSTACK_LOGS_TOKEN). READ THE CONFIG NAME: CI reads that token from the **soleur/prd** root via secrets.DOPPLER_TOKEN_PRD — NOT from soleur-registry/prd, which is what the zotRegistry -> betterstack edge names for the HOST's copy. A reader who takes the isolated project's credential as CI's requirement will conclude, wrongly, that this needs a new Doppler grant; it needs none, and that is why the design is zero-Terraform (the soleur/prd copy is out-of-band and deliberately NOT Terraform-declared — ADR-172 §6). The POST is measured, not assumed: 202 on ingest, ~17 s POST->queryable, and the run is green only after the SAME ClickHouse read path returns the line carrying this run's run_id with enumeration_complete=true. AND THE ADR-172 WRITE IS NOT THE ONLY ONE — an older one goes unnamed above: apply-web-platform-infra.yml's measured-beat ARM gate PATCHes /api/v2/heartbeats/<id> with {paused:false} to begin arming and {paused:true} to roll back, from apps/web-platform/infra/arm-heartbeats.sh (extracted out of the workflow in #7587) and from the if: always() re-pause sweep step beside it. It authenticates with a DEDICATED write credential — BETTERSTACK_API_TOKEN read via secrets.DOPPLER_TOKEN_WEB_ARM (doppler_service_token.web_arm_write) — NOT the DOPPLER_TOKEN_PRD path the ingest write above names, and its blast radius is account-wide and recorded in ADR-117. Zero SOLEUR_ZOT_DISK control rows in the poll window means channel_dark, never marker_absent. SINCE #7873 every credentialed curl on this edge is REQUIRED to be TRANSPORT-CONFINED (--disable first, --noproxy '*'): a pinned URL alone does not pin a destination, because curl honours ALL_PROXY/HTTPS_PROXY and ~/.curlrc before the host it was given. Stated as an OBLIGATION, not as an accomplished fact (ADR-202): Rule D of lint-shell-trace-credential-refusal.py blocks on any file the PR touches (--changed bypasses the baseline), but repo-wide it carries a baselined remainder of 65 files (measured 2026-09-11; #8054 drew scripts/cutover-inngest.sh, the cutover orchestrator with 24 credentialed curls, down to zero) -- including arm-heartbeats.sh, a writer named on THIS edge. Drawdown tracked in #7898. SINCE #8386 a further follow-through probe reads this source: scripts/followthroughs/registry-luks-live-8386.sh polls SOLEUR_ZOT_DISK for the store_luks / store_mount_devid posture fields. Treat it as a SAFETY-CRITICAL INPUT in the ADR-146 sense — its verdict gates an encryption-posture LEDGER ROW (hcloud_volume.registry), so a retention miss, a query failure or an absent row must degrade to ACTION REQUIRED rather than to a pass. It is deliberately NOT auto-closing: source 2457081 is shared and multi-tenant with one ingest token and host=/boot_id are producer-controlled inside the message, so three producer-shaped rows are forgeable and that is not adequate authority to close a security tracker unattended (its V7 exits 5). It uses the BETTERSTACK_QUERY_* credentials the sweeper already holds and issues no GitHub Actions call, because the sweeper has no actions: read. ENROLMENT IS NOT AUTOMATIC: the sweeper selects on `--label follow-through --state open` plus a column-0 `<!-- soleur:followthrough -->` directive in #8386's body, so this read begins only once that label and that directive land — at merge it polls nothing. From 2026-10-07 until its retirement on 2026-10-12 (#9372) the `observe` job of web-host-reboot.yml also polled web-2's journald boot, probe and readiness rows through scripts/web-host-reboot-evidence.sh (read-only, rows only, no statement about the volume). SINCE #6931/ADR-263 the daily workspaces-luks-verify.yml `web2_marker` leg and the web2-luks-live-6931 follow-through also read web-2's `luks-monitor` probe row (host_name soleur-web-2) and its once-per-instance SOLEUR_FRESH_BOOT_READY row through scripts/lib/web2-luks-rows.sh (a raw SELECT with an explicit host predicate; the readiness row has no host dimension, only a host= token in its message). Both rows are producer-shaped and host-forgeable, so the verdict is advisory evidence for the soak marker, not an authority. SINCE #12849 (ADR-263 addendum 2026-11-18) the cf-lb-overlay.yml ga-pool-update serve arm also runs web2-luks-live-6931.sh, in its `per-instance soak grader (serve only)` step before plan, as a FAIL-CLOSED VETO: any verdict other than PASS refuses the flip, and a PASS never authorizes it (the gate chain, relay evidence and health precondition still decide); it reads with the BETTERSTACK_QUERY_* credentials the job's relay bind probe already holds, handed to the grader under env -i with no other job credential. SINCE #11704 git-data-cutover.yml mode=flip reads the per-host new-sessions pause line in its flip-preconditions step (verdicts pause_not_on and pause_unread; a precondition-time check, not a lock). scripts/followthroughs/git-data-replication-signal.sh is a second, OPERATOR-RUN reader here (no workflow references it; its test runs on fixtures only): it grades the replication-success marker against the reporter line (ADR-068 addendum 2026-10-31). SINCE #12007 (ADR-322 addendum 2026-11-08) scheduled-deadman-heartbeat-feeder.yml carries four more targets, soleur-host-kernel-<web-1|web-2|inngest|registry>-prd: each beats only while that host has its own valid SOLEUR_HOST_KERNEL row inside a literal 36 hour window read from the hot table UNION the archive, so a dark host withholds its beat and pages (about 40 hours worst case). The four heartbeats are born paused and the targets join the workflow loop only at the arming change (#12386), so until then this part of the edge is declared but inert"
+},
+"2bm2pdcob8ta5": {
+"technology": "gh CLI (HTTPS)",
+"source": {
+"model": "founder"
+},
+"target": {
+"model": "github"
+},
+"id": "2bm2pdcob8ta5",
+"title": "cve-exposure gap issues in soleur-ai/soleur only, written solely through plugins/soleur/skills/cve-exposure/scripts/file-gap-issue.sh: CVE id + generalized class + the single status exposure-review-needed; never versions, hosts or 'not affected'; visible to publicReader (ADR-322)"
+},
+"2c24w92bdyrs9": {
+"technology": "HTTPS (git ls-remote, GitHub REST API, gh CLI)",
+"source": {
+"model": "platform.plugin"
+},
+"target": {
+"model": "github"
+},
+"id": "2c24w92bdyrs9",
+"title": "Opt-in release lookup (SOLEUR_UPDATE_CHECK=1 at session start) and the explicit, user-started /soleur:version compare: git ls-remote --tags against github.com/soleur-ai/soleur and, for a commit-hash or local-checkout install only, one unauthenticated compare API request whose URL carries the installed commit hash (for a local checkout, its current commit, possibly one never pushed). Git config isolated (no user config, no ssh, no credentials, https only), each request time-limited, retried at most once per 10 minutes while failing, result cached per install (all commits of a local checkout share one entry) and treated as fresh for 24 hours. Jikigai receives nothing; GitHub sees the user's IP address and user agent. SEPARATELY (ADR-289), the delegation verifier, the hold evaluator, the ship gate (read-only gh api of the epic's comments for execution receipts) and the overlap preflight read the epic's Standing Delegation comment, receipts, workflow runs and open pull requests of the USER'S OWN repository through the user's own authenticated gh CLI, read-only; they run on the user's machine and Jikigai receives nothing."
 },
 "2ckn9umyvfiqq": {
 "technology": "crane digest + crane copy (GHCR read, packages: read)",
@@ -2443,6 +2443,17 @@
 },
 "id": "2h9xbajlmlyfd",
 "title": "Loads via .grok/config.toml; the plugin root resolves from the loader-substituted ${CLAUDE_PLUGIN_ROOT} token first, then GROK_PLUGIN_ROOT, then the two managed Devin plugin caches by manifest identity (ADR-179 decision 11 as amended by A16, #8401 — the cache arms are no longer confined to the cloud-mode gate)"
+},
+"2hce7jfvyi9c1": {
+"technology": "SSH",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "2hce7jfvyi9c1",
+"title": "Transport and root authentication LIVE (ADR-220 D1b accepted 2026-09-27). Reviewer-gated root SSH from git-data-cutover.yml (job `cutover`, environment web-platform-infra-apply, main only, serialized on git-data-state): through the ssh. tunnel to web-1 (10.0.1.10 via the bridge NAT rule), then a web-1 direct-tcpip channel (-W 10.0.1.20:22, literal target), authenticating end-to-end with the dedicated root key so no key or agent socket lands on web-1. The key is Terraform-minted in its own root (git-data-root-key), read at run time from the separate Doppler project soleur-git-data-root, and reaches the host only through a create of hcloud_server.git_data checked against a committed fingerprint. After the access gate the proof mode only reads the store (served by the LUKS mapper with its store marker bound, not frozen, empty) and the shape of its pre-receive fence, and exits. The flip, rollback, unfreeze and redeploy modes (#8211 PR2) write the freeze sentinel and clear it, write the prd flag through a windowed write token and redeploy the web fleet through the deploy webhook; the flip and the rollback end with a transactional probe over the same SSH path (provision, fenced push and remove with a synthetic id, zero residue) that proves erasure still works. The refs_assert mode (#11431, same job, store flag off) is read-only (it writes nothing to the store; the host session makes and removes one transient /dev/shm scratch directory): after the store probes one host session reads the replicated refs and prints counts and at most two commit ids, never a name. None of the cutover-job modes copies or mounts a volume: the store is born on LUKS (ADR-239) and rollback is flag-off only. Since #10138 the same environment, bridge and root key also serve a second root-SSH consumer, the `wipe` job (modes wipe_check, wipe, wipe_finish, snapshot_clear; the cutover job is skipped for them): its host verb (MODE=wipe_assert, one ssh session) writes nothing to the store or to the retired plaintext volume and prints fixed words and per-type counts only, never a name; wipe_finish and the post-detach read create nothing on the host, but in mode=wipe_check and mode=wipe the pre-detach read creates and removes one transient host-local device-mapper snapshot of the kernel read-only plaintext device (its copy-on-write file in RAM) and mounts that snapshot read-only to count top-level entry types, and mode=snapshot_clear removes a leftover one of those (no volume operation). No mode copies a volume, and the retired plaintext volume is deleted through the Hetzner API edge, never through the host. A failed, stranded or cancelled run is reported by the separate notify-failure job (an issue plus an ops email) and never by this edge. Host keys PINNED on both hops (ADR-237, accepted 2026-09-27): web-1 by its committed ECDSA-P256 pin, git-data by its Terraform-minted ED25519 key, rotated on every replace and published as the TF-owned prd secret GIT_DATA_SSH_HOST_KEY, which the flag precheck reads with the prd token it already holds. web-1 can no longer impersonate git-data; a pinned key authenticates the host, not its answers (ADR-220 amendment log). THE READ CREDENTIAL'S SCOPE CHANGES (#8209, ADR-241 D7), and it is the half ADR-220 explicitly deferred: DOPPLER_TOKEN_GIT_DATA_ROOT stops being a REPO secret — which any workflow on any branch of this PUBLIC repo could name, so 'reviewer-gated, main only' described the cutover JOB and never the credential — and becomes an ENVIRONMENT secret on web-platform-infra-apply under the SAME NAME. Same name deliberately: this workflow is #8211-owned and needs no edit, because its cutover job already declares that environment and an environment secret overrides a repo secret of the same name. The Terraform-minted token and the repo secret are FORGOTTEN by Terraform (removed blocks carrying lifecycle destroy = false, so both live objects keep serving until they are replaced — that is what makes the change safe to merge ahead of any out-of-band step), then revoked. The second path to the same key moves too: web-platform/git-data-root-key/terraform.tfstate, which the prd_terraform backend keys could read, relocates to the soleur-terraform-state-privileged bucket that only a bucket-scoped Tier-B token reads (see the github -> cloudflare edge). Both paths ADR-220's D4 'repo-secret reach' residual named are therefore closed AS TO BRANCH-WORKFLOW REACH, and NOT as to a prd repo-secret holder: that holder still reads the soleur-ai runtime key, whose App carries administration:write on soleur-ai/soleur and can rewrite the very deployment-branch policy the new carrier rests on. That is ADR-241 residual R1, filed at p1, and it is why ADR-241 D2 is `proposed` rather than `accepted` and why ADR-220's D4 residual is addressed but not closed"
 },
 "2hx5cdjc3tumy": {
 "technology": "HTTPS release-asset download (github.com, sha256-pinned, anonymous)",
@@ -2837,17 +2848,6 @@
 "id": "365kkodtctu11",
 "title": "CI reaches upstream releases twice: build-inngest-bootstrap-image.yml downloads the same pinned tarball (with the checksums-file verify) when the bootstrap image is rebuilt, and the `Detect inngest CLI pin drift` step in rule-audit.yml reads releases on the 1st + 15th to measure the pinned-version delta and file one idempotent `inngest-pin-drift` issue (#7463). Read-only; no credential"
 },
-"36klyihxdij7s": {
-"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "doppler"
-},
-"id": "36klyihxdij7s",
-"title": "Tier-B Terraform credentials (#8209, ADR-241 D2/D3): a Tier-B job loads the WHOLE soleur-infra-privileged/prd project through .github/actions/infra-credentials, using a read service token that is a GitHub ENVIRONMENT secret (DOPPLER_TOKEN_INFRA_PRIVILEGED) on an environment whose deployment-branch policy admits `main` ONLY — infra-privileged (no reviewers, for the unattended apply-on-merge and drift paths and, since #9262, the inngest pin bump and auto-mint, and, since #9454 item 4, the weekly weakness-digest PR author), web-platform-infra-apply, inngest-cutover and workspaces-luks-cutover; since #9294 PR-B deploy-channel joins the same main-only set, served by the NARROW arm on the next edge (DOPPLER_TOKEN_DEPLOY_CHANNEL), never by this whole-project arm. Since #10138 the `wipe` job of git-data-cutover.yml (environment web-platform-infra-apply) is a loader consumer too, and the first one in that workflow: it calls the loader once, with only the Tier-B token (no legacy token), and every step after the loader runs under an exec env -i allow-list (ADR-241 amendment 2026-10-14). Since #10540 inngest-key-rotate.yml (environment infra-privileged, dispatch-only, ADR-307) is a loader consumer in its apply1, apply2 and reboot jobs; its guard job holds the Tier-A token only, and its redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm (the next edge). Since #11294 key-rotate.yml (environment infra-privileged, dispatch-only, ADR-317) is a loader consumer in its apply and clear jobs: its guard, redeploy and notify jobs hold no whole-project Doppler credential (the guard reads the GitHub API only, the redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm in one step, the notify job holds the issues scope). The boundary is the BRANCH POLICY, not the reviewer gate: GitHub evaluates it before the job starts and before the secret is materialized, which is the one thing a repo secret cannot do (any workflow on any branch of this PUBLIC repo can name a repo secret, and that is how DOPPLER_TOKEN_TF, HCLOUD_TOKEN, CF_API_TOKEN_R2 and a soleur-ai App key became branch-reachable). A PROJECT, never a prd_* branch config: a branch config resolves its root's secrets, which is how prd_terraform inherited prd. Terraform declares the project and its environment and mints NOTHING into them — the web-platform root's state is Tier-A readable, so a doppler_secret or doppler_service_token declared there would land in exactly the tier this edge exists to evict it from; the containers are IaC, the values are supplied out of band. Every doppler run in a Tier-B job carries --preserve-env, so a value planted in the Tier-A-writable prd_terraform can never shadow a loaded Tier-B value (doppler run OVERRIDES the environment by default; the flag is what makes precedence a property of the code). Enforced on every PR by tests/scripts/test-infra-privileged-tier-census.sh, which derives the Tier-B job set from references to the secret and the environment set from what those jobs declare, never from a hand-kept list. NOMINAL UNTIL R1: a holder of a prd repo-secret token still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can therefore rewrite the branch policy this edge rests on — which is why ADR-241 D2 is `proposed`, not `accepted`. SINCE #8609 (ADR-241 D10) the project also carries GITHUB_APP_RUNTIME_DOPPLER_TOKEN, the web host's read token for the isolated soleur-github-app project (see the doppler -> hetzner edge). It is operator-minted into Tier B, never Terraform-minted (ADR-241 D3). The loader always exports its TF_VAR_ name and fills it only for the jobs that opt in (the deploy-pipeline push and the web-host create/replace jobs), so the Tier-A prd_terraform arm can never supply it. R1 is CLOSING with this mechanism; the NOMINAL clause above holds until the old key's JWT gets 401 (runbook R7) and D2 flips. SINCE #9262 two unattended App-token consumers on infra-privileged — build-inngest-bootstrap-image.yml's bump-cloud-init-pin and mint-inngest-bootstrap-tag.yml's mint — and, since #9454 item 4 (ADR-285), a third, weakness-miner.yml's open-pr, which mints a contents+pull_requests token to author, push and arm the weekly digest PR as the App, do NOT load the project through infra-credentials: the ./.github/actions/mint-infra-app-token composite makes a single-key read of GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY (doppler secrets get with --project and --config prd in argv, the project one of two validated names). SINCE #9321 (ADR-241 D11) those consumers read the NARROW Doppler project soleur-infra-app/prd, which holds a copy of only the two App values (Terraform declares the empty project; an operator-run script copies the values and mints its read token) and is reached with a read token that is the environment secret DOPPLER_TOKEN_INFRA_APP, so none of those jobs holds the whole-project token or can reach GITHUB_APP_RUNTIME_DOPPLER_TOKEN. SINCE #13445 a fourth narrow-source consumer: scheduled-terraform-drift.yml's drift-check job, on its infra/github leg only, mints an administration:read token on soleur through the composite (DOPPLER_TOKEN_INFRA_APP, no doppler-project input) for the read-only Actions event policy --check (scripts/apply-actions-event-policy.sh --check against /repos/jikig-ai/soleur/actions/policies). Unlike the three above, that job also loads the whole project for its Terraform plan through infra-credentials, so the narrow read there scopes the probe's token, not the job; the minted token reaches only the probe step's env, never $GITHUB_ENV or the Terraform provider. The composite's one broad-source caller, apply-github-infra.yml, names the whole project explicitly and keeps DOPPLER_TOKEN_INFRA_PRIVILEGED, which it already holds for Terraform. The narrowing is least privilege by reference under the main-only policy, not a boundary against a change merged to main"
-},
 "36xjvj0kap0mf": {
 "technology": "PostgreSQL / PostgREST",
 "source": {
@@ -2913,6 +2913,17 @@
 },
 "id": "3an6790vo2eq8",
 "title": "Optional passive phase-boundary recall (adrs, specs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
+},
+"3bjgs12ywpffw": {
+"technology": "HTTPS (git clone)",
+"source": {
+"model": "founder"
+},
+"target": {
+"model": "soleurMarketplace"
+},
+"id": "3bjgs12ywpffw",
+"title": "claude plugin marketplace add soleur-ai/soleur-marketplace — fetches the manifest only (~39 KB, ~13s)"
 },
 "3c6kfm3l8vxav": {
 "technology": "PostgreSQL session pooler :5432",
@@ -2999,17 +3010,6 @@
 "id": "3h3onvei382c5",
 "title": "Binds runs before dispatch and persists events"
 },
-"3idpj0g67ih89": {
-"technology": "HTTPS (Better Stack Uptime API GET → gh issue create/comment)",
-"source": {
-"model": "betterstack"
-},
-"target": {
-"model": "github"
-},
-"id": "3idpj0g67ih89",
-"title": "Incident mirror (ADR-298, epic #10390): scheduled-betterstack-incident-mirror.yml runs every 15 min (watchdog-dispatch primary — it watches the paging substrate, so it cannot be Inngest-scheduled — plus schedule: fallback), reads GET /api/v2/incidents?resolved=false with BETTERSTACK_API_TOKEN_READONLY (GET-only; bearer on curl stdin config, never argv; projected {id,name,cause,started_at} — ping URLs never echo) and files/dedupes/resolves [ci/betterstack-incident] issues on jikig-ai/soleur keyed on a <!-- betterstack-incident id= --> body marker, never title alone (the #10918 title-confusion class). Read failures are fail-loud: error Sentry check-in on sentry_cron_monitor.scheduled_betterstack_incident_mirror (unrouted at first apply, two-PR rule) + ::error::. The issue WRITE is github-internal (github.token, issues:write) — a github -> github self-relation LikeC4 refuses, recorded here per the #8359/ADR-232 convention"
-},
 "3iwk8dw7n1ck1": {
 "technology": "HTTPS (Flagsmith Admin API)",
 "source": {
@@ -3075,17 +3075,6 @@
 },
 "id": "3l5r1fws1vcau",
 "title": "Bootstrap downloads the pinned inngest CLI tarball (inngest_<ver>_linux_<arch>.tar.gz, arch from local.inngest_arch) and sha256-verifies it against the committed inngest_cli_sha256{,_arm64} before extracting/running — live edge on first boot, host replace, and version bump (the version file short-circuits same-version reboots) (#7463). Trust anchor is the reviewed embed in inngest.tf, not upstream's checksums.txt (release-shipped, unsigned). Anonymous GET, no credential"
-},
-"3mxkvx15xswfp": {
-"technology": "HTTPS (git ls-remote, GitHub REST API, gh CLI)",
-"source": {
-"model": "platform.plugin"
-},
-"target": {
-"model": "github"
-},
-"id": "3mxkvx15xswfp",
-"title": "Opt-in release lookup (SOLEUR_UPDATE_CHECK=1 at session start) and the explicit, user-started /soleur:version compare: git ls-remote --tags against github.com/jikig-ai/soleur and, for a commit-hash or local-checkout install only, one unauthenticated compare API request whose URL carries the installed commit hash (for a local checkout, its current commit, possibly one never pushed). Git config isolated (no user config, no ssh, no credentials, https only), each request time-limited, retried at most once per 10 minutes while failing, result cached per install (all commits of a local checkout share one entry) and treated as fresh for 24 hours. Jikigai receives nothing; GitHub sees the user's IP address and user agent. SEPARATELY (ADR-289), the delegation verifier, the hold evaluator, the ship gate (read-only gh api of the epic's comments for execution receipts) and the overlap preflight read the epic's Standing Delegation comment, receipts, workflow runs and open pull requests of the USER'S OWN repository through the user's own authenticated gh CLI, read-only; they run on the user's machine and Jikigai receives nothing."
 },
 "3ni0kpcaquucx": {
 "technology": "stdio JSON-RPC (newline-delimited)",
@@ -3840,6 +3829,17 @@
 "id": "z47jvim9cbvr",
 "title": "Writes learnings, promotes to constitution"
 },
+"zm98psf88mx8": {
+"technology": "HTTPS (GitHub REST: rulesets + contents; git refs/tags write via POST git/tags + git/refs; Actions workflow_dispatch API); git push x-access-token + gh CLI for the internal write. The vinngest tag write is a SEPARATE credential: the mint job's GITHUB_TOKEN, not the soleur-infra App token",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "soleurMarketplace"
+},
+"id": "zm98psf88mx8",
+"title": "Authenticated WRITE from apply-github-infra.yml as the soleur-infra App (ADR-241 D5 infra mode, through the loader since #8209 O3; since #9360 the post-apply verify mints its marketplace token through the same ./.github/actions/mint-infra-app-token composite, administration:write on soleur-marketplace only): declares the default-branch ruleset AND publishes .claude-plugin/marketplace.json from infra/github/soleur-marketplace-manifest.json. Fires on merge to main touching infra/github/, and on a reconcile dispatched by the daily drift check. ALSO (github-internal, different target repo, and since #9262 the Tier-B soleur-infra App key, the same identity the ruleset write uses — ADR-232, #8359): build-inngest-bootstrap-image.yml's bump-cloud-init-pin job (environment: infra-privileged, main-only; #9262) mints a soleur-infra App installation token via the ./.github/actions/mint-infra-app-token composite action (RS256 JWT -> /app/installations/188937241/access_tokens, scoped to contents:write + pull_requests:write on soleur; GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY read from the narrow Doppler project soleur-infra-app/prd, the composite's default source, with the environment secret DOPPLER_TOKEN_INFRA_APP (ADR-241 D11, since #9321); NOT GITHUB_TOKEN — App-token pushes fire pull_request, so required checks run on the PR) and, on every dispatched vinngest-v* publish, runs .github/scripts/bump-inngest-bootstrap-pin.sh against THIS repo: recomputes the target as the semver-max vinngest-v* tag merged into main (git tag --merged HEAD on the ref: main checkout; an off-main tag is never a candidate, #8782), resolves the digest via crane against ghcr.io/soleur-ai/soleur-inngest-bootstrap, rewrites all four tag@sha256 cloud-init pins atomically, and opens/reuses a soleur/inngest-pin-v* PR as soleur-infra[bot] (the PR-author filters match app/soleur-infra, the form gh reports for an App author) — never a direct push to main. Auto-merge (--auto --squash) is armed ONLY when the same run's zot-mirror push reported ok, and NEVER on a mirror_only run (which cannot attest provenance; it also disarms auto-merge an earlier run armed on the reused PR); a degraded mirror or a mirror_only run leaves the PR visibly held. Stale bot-authored soleur/inngest-pin-* PRs are superseded (comment + close); a human-authored branch tip is never force-pushed or closed. Idempotent: pins already at target emit result=noop and touch nothing. It REFUSES (before crane; ADR-232 section 7, #8747, #8782) a shallow or unreadable history, a checkout with no merged tag, and a pin that sits above every merged tag, binds the pin to the commit the build job checked out (--signed-commit), and requires the resolved image's org.opencontainers.image.revision label to name the target's commit (unlabelled legacy images open held, no auto-merge); the build job itself refuses to build an off-main HEAD, except under mirror_only. Ancestry is an accident control, not a secret boundary: admitting this job to a main-only environment through a vinngest-v* tag deployment policy would run branch-written YAML with Tier-B secrets. THE IDENTITY ON BOTH WRITES CHANGED (#8209, ADR-241 D5) — this edge previously read 'as the soleur-ai App' as though that were a fixed property, and it is the property #8209 is changing. Terraform's GitHub identity is now selected by WHICH VARIABLES ARE NON-EMPTY, because Terraform cannot tell a plan from an apply and so cannot be given a tier flag to precondition on: infra mode (a DEDICATED soleur-infra App, installed on soleur-ai alone on the repositories Terraform manages, with environments:write among its scopes — its key reaches a job only as a main-only environment secret), token mode (the PR plan job's own read-only GITHUB_TOKEN, enough for a -refresh=false plan), and legacy mode (the evicted soleur-ai key name in prd_terraform, which resolves to the EVICTED_SEE_ADR_241 sentinel; no CI runner of this root selects it while its environment secret is present). The dynamic app_auth for_each is the exact COMPLEMENT of the token condition so exactly one always resolves — load-bearing, because integrations/github v6 otherwise falls back to an ambient GITHUB_TOKEN or `gh auth token` and authenticates as whoever the runner happens to be rather than failing. The github-internal pin-bump write named above is Tier B and, since #9262, mints as the infra App: the composite takes no identity input and reads only the two GITHUB_INFRA_APP_* names, from one of two named projects: soleur-infra-app/prd by default (the two release jobs, weakness-miner.yml's open-pr and, since #13445, scheduled-terraform-drift.yml's drift-check job on its infra/github leg, which mints an administration:read token on soleur for the read-only Actions event policy --check), or soleur-infra-privileged/prd when a caller names it through the validated doppler-project input (apply-github-infra.yml's marketplace verify does, with DOPPLER_TOKEN_INFRA_PRIVILEGED, because that job already holds the whole project for Terraform), with an exact-grant check on every scoped token. The build's push: tags trigger is REMOVED (ADR-232 alternative A5, adopted in #9262), because a main-only environment refuses a tag-ref run and a tag-pattern policy is forbidden (ADR-232 section 7): every build is a workflow_dispatch; the auto-mint and runbook dispatch from main (a dispatch from another ref runs that ref's build job, but infra-privileged refuses its bump job), and a hand-pushed tag starts nothing. On a push to main that changes the image inputs (#4326, ADR-232 section 8), mint-inngest-bootstrap-tag.yml (also environment: infra-privileged, still job-gated to refs/heads/main) creates the tag with GITHUB_TOKEN and dispatches the build from main as the soleur-infra App, scoped to actions:write on soleur, minted before the tag step and revoked right after the dispatch. The soleur-infra App's committed manifest carries actions:write and pull_requests:write for these two consumers (ADR-241 D5); the live App is widened by #8209 runbook step O4c. BOARD SYNC DELIBERATELY DOES NOT FOLLOW: it runs on pull_request/issues, stays Tier A, and mints from its own least-privilege soleur-board App (organization_projects:write plus read scopes), because handing an administration-capable App to a fork-triggerable job was the largest new attack surface in the first draft. After the eviction step the legacy variable resolves to the non-PEM sentinel EVICTED_SEE_ADR_241, which the one remaining reader of that name (board-status-sync's legacy arm; census row G4e, an exact pin of 1 since #9360) refuses with verdict=legacy_app_key_evicted — the pin-bump composite no longer reads it — and the soleur-ai key that prd_terraform held is deleted in the App settings UI — a click with no API, on a list where it is distinguishable from the App's LIVE RUNTIME key by fingerprint alone (ADR-241 U2). KNOWN GAP (#9360): the marketplace ruleset's App bypass actor is still the soleur-ai App, so a manifest write made as soleur-infra is refused (409, repository rule violations) until #9361 swaps it"
+},
 "zwq65c0ft453": {
 "technology": "HTTPS",
 "source": {
@@ -3928,7 +3928,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 3896,
+"x": 3903,
 "y": 0,
 "width": 331,
 "height": 180,
@@ -4198,7 +4198,7 @@
 "tags": [],
 "notation": "Person",
 "kind": "actor",
-"x": 3881,
+"x": 3888,
 "y": 360,
 "width": 362,
 "height": 180,
@@ -4406,7 +4406,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Any unauthenticated reader of the public jikig-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
+"txt": "Any unauthenticated reader of the public soleur-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
 },
 "tags": [
 "external"
@@ -4442,7 +4442,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to soleur-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
@@ -4481,7 +4481,7 @@
 "size": "md"
 },
 "description": {
-"txt": "jikig-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
+"txt": "soleur-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
 },
 "tags": [
 "external"
@@ -4553,7 +4553,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/jikig-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
+"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/soleur-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
 },
 "tags": [
 "external"
@@ -5145,7 +5145,7 @@
 "size": "md"
 },
 "description": {
-"txt": "PRIVATE GHCR registry (ghcr.io/jikig-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
+"txt": "PRIVATE GHCR registry (ghcr.io/soleur-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
 },
 "tags": [
 "external"
@@ -5513,15 +5513,15 @@
 "label": "Invokes Soleur skills and company \nworkflows",
 "points": [
 [
-3881,
+3887,
 451
 ],
 [
-3440,
+3445,
 454
 ],
 [
-2322,
+2323,
 473
 ],
 [
@@ -5758,15 +5758,15 @@
 "label": "Runs Soleur sessions locally in the CLI \nor remotely in Devin Cloud",
 "points": [
 [
-3880,
+3887,
 458
 ],
 [
-3483,
-476
+3489,
+475
 ],
 [
-2560,
+2561,
 523
 ],
 [
@@ -5967,15 +5967,15 @@
 "label": "Runs Soleur from the local Cursor CLI",
 "points": [
 [
-4243,
-455
+4250,
+456
 ],
 [
-4501,
+4507,
 465
 ],
 [
-4988,
+4991,
 497
 ],
 [
@@ -6016,15 +6016,15 @@
 "label": "[...]",
 "points": [
 [
-4243,
+4250,
 458
 ],
 [
-4654,
+4660,
 474
 ],
 [
-5648,
+5649,
 520
 ],
 [
@@ -6080,11 +6080,11 @@
 "label": "[...]",
 "points": [
 [
-4243,
+4250,
 452
 ],
 [
-5396,
+5402,
 460
 ],
 [
@@ -6141,7 +6141,7 @@
 "parent": null,
 "relations": [
 "14e78jcrtpvgn",
-"1d3me9ksz1bvh",
+"2bm2pdcob8ta5",
 "vbhbq1beo76i"
 ],
 "color": "gray",
@@ -6152,19 +6152,19 @@
 "id": "1v21mpy",
 "source": "founder",
 "target": "soleurMarketplace",
-"label": "claude plugin marketplace add \njikig-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
+"label": "claude plugin marketplace add \nsoleur-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
 "points": [
 [
-3880,
+3888,
 509
 ],
 [
-3579,
-612
+3585,
+611
 ],
 [
-2963,
-847
+2965,
+845
 ],
 [
 2524,
@@ -6234,12 +6234,12 @@
 "labelBBox": {
 "x": 2525,
 "y": 1233,
-"width": 231,
+"width": 245,
 "height": 73
 },
 "parent": null,
 "relations": [
-"1gpyh0umep7aw"
+"3bjgs12ywpffw"
 ],
 "color": "gray",
 "line": "dashed",
@@ -6253,11 +6253,11 @@
 "label": "Approves, per exact command, an \nagent-run staged operator script's \nDoppler writes (secret copy into a \ncontainer, service-token mint) at the \nharness approval prompt; the agent runs ",
 "points": [
 [
-4243,
+4250,
 451
 ],
 [
-5460,
+5466,
 453
 ],
 [
@@ -6315,24 +6315,24 @@
 "label": "Closes the terminal (stopping its \nscope), or runs `systemctl --user stop \nsoleur.slice` as an explicit fallback — \nwhich stops EVERY agent session on the \nmachine (ADR-161)",
 "points": [
 [
-4174,
+4180,
 540
 ],
 [
-4457,
+4462,
 765
 ],
 [
-5199,
+5201,
 1353
 ],
 [
-5490,
+5491,
 1585
 ]
 ],
 "labelBBox": {
-"x": 4891,
+"x": 4894,
 "y": 1011,
 "width": 262,
 "height": 106
@@ -6353,16 +6353,16 @@
 "label": "cve-exposure host-state read: fixed \nread-only ClickHouse SQL through \nscripts/betterstack-query.sh under the \nDoppler prd_terraform credential via the \nupstream-verified reader (byte-identical ",
 "points": [
 [
-4243,
+4250,
 452
 ],
 [
-5494,
+5501,
 461
 ],
 [
-12808,
-515
+12809,
+516
 ],
 [
 13020,
@@ -6427,28 +6427,28 @@
 "label": "Production flag and segment writes via \nthe flag-* operator scripts, gated on a \nTTY ack in the founder's own terminal. \nThis is the LEGACY TTY path (ADR-249, \nunchanged by ADR-264): the flag scripts ",
 "points": [
 [
-3966,
+3974,
 540
 ],
 [
-3763,
-722
+3773,
+723
 ],
 [
-3271,
-1139
+3285,
+1142
 ],
 [
-2785,
+2799,
 1361
 ],
 [
-2681,
-1408
+2689,
+1410
 ],
 [
-2625,
-1351
+2630,
+1347
 ],
 [
 2535,
@@ -6463,12 +6463,12 @@
 1526
 ],
 [
-2428,
-1581
+2427,
+1582
 ]
 ],
 "labelBBox": {
-"x": 3368,
+"x": 3393,
 "y": 1011,
 "width": 260,
 "height": 106
@@ -6489,24 +6489,24 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-4062,
+4069,
 180
 ],
 [
-4062,
+4069,
 232
 ],
 [
-4062,
+4069,
 297
 ],
 [
-4062,
+4069,
 350
 ]
 ],
 "labelBBox": {
-"x": 4063,
+"x": 4070,
 "y": 241,
 "width": 241,
 "height": 56
@@ -6555,15 +6555,15 @@
 600
 ],
 [
-5525,
-499
+5527,
+500
 ],
 [
-4636,
+4643,
 466
 ],
 [
-4253,
+4260,
 455
 ]
 ],
@@ -6642,14 +6642,14 @@
 ],
 [
 1678,
-507
+506
 ],
 [
-3306,
+3312,
 466
 ],
 [
-3870,
+3877,
 455
 ]
 ],
@@ -6727,15 +6727,15 @@
 600
 ],
 [
-1708,
-472
+1709,
+471
 ],
 [
-3314,
+3321,
 454
 ],
 [
-3870,
+3877,
 451
 ]
 ],
@@ -6825,15 +6825,15 @@
 600
 ],
 [
-1848,
-497
+1849,
+496
 ],
 [
-3335,
+3341,
 463
 ],
 [
-3870,
+3877,
 454
 ]
 ],
@@ -7285,8 +7285,8 @@
 "15jcg8gdjqck",
 "1sqwkvp8bvaqw",
 "21oqpwt1wvybl",
+"2c24w92bdyrs9",
 "33oelk4lvl3u7",
-"3mxkvx15xswfp",
 "3q20kgm5yx0v",
 "mej2q3j6su6b"
 ],
@@ -7998,7 +7998,7 @@
 },
 "parent": null,
 "relations": [
-"13qyr2ft1u6ct",
+"100psrnps6o9r",
 "23kkap9mcmyiz",
 "351viohfkymya"
 ],
@@ -8429,11 +8429,11 @@
 "parent": null,
 "relations": [
 "11l15c18hxs15",
-"1h201sq0dwd47",
 "1lhs1dhaddyly",
 "1ofrp838pka8h",
 "1p9p2q3cf0u6q",
 "2g0w538bran25",
+"2hce7jfvyi9c1",
 "2tj8f33jl4xt5",
 "2yr82vu9vvbf7",
 "33ci096wc63n6",
@@ -9193,7 +9193,7 @@
 },
 "parent": null,
 "relations": [
-"282zc17fqprmv"
+"zm98psf88mx8"
 ],
 "color": "gray",
 "line": "dashed",
@@ -9341,9 +9341,9 @@
 },
 "parent": null,
 "relations": [
+"1ltxyjrknmim6",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
-"36klyihxdij7s",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -10321,7 +10321,7 @@
 },
 "parent": null,
 "relations": [
-"3idpj0g67ih89"
+"23hqdip83909f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -10528,7 +10528,7 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 14928,
+"width": 14942,
 "height": 3026
 },
 "nodes": [
@@ -10557,7 +10557,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 13512,
+"x": 13526,
 "y": 818,
 "width": 331,
 "height": 180,
@@ -10629,7 +10629,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 8854,
+"x": 8868,
 "y": 0,
 "width": 327,
 "height": 180,
@@ -10746,7 +10746,7 @@
 "size": "md"
 },
 "description": {
-"txt": "jikig-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
+"txt": "soleur-ai/soleur-marketplace — a public repo holding ONLY .claude-plugin/marketplace.json, README and LICENSE (~39 KB). Its single plugin entry is a keyless, unpinned git-subdir source pointing at plugins/soleur in the monorepo, so an install materialises the plugin subtree alone (~10 MiB) instead of the whole repository. Its contents are OWNED BY TERRAFORM (#7493): github_repository_file.marketplace_manifest publishes the manifest from infra/github/soleur-marketplace-manifest.json in the monorepo, so the artifact carries that repo's CI (the always-run marketplace-manifest-guard context), its required checks and the CODEOWNERS pin on /infra/github/. A default-branch ruleset requires a PR with one approval and blocks deletion and force-push, bypassed only by the org admin, the Admin repo role and the soleur-ai App. That removes the DIRECT unreviewed push path for the two other org-wide contents:write Apps (claude, entire); it does not close them — they could still collude via PR-and-approve, and the ruleset governs this repo only, so the manifest is additionally protected at apply time by a ref guard and a tree-equals-main assertion in apply-github-infra.yml. Superseded: this element previously stated it had no CI, no review and no CODEOWNERS, with scheduled-marketplace-drift.yml as its only control. Since #7490 the drift workflow carries a second job that installs the published plugin in CI and asserts delivered content (ADR-182 Decision 6). KNOWN GAP (#9360): the CI apply writes as the soleur-infra App (loader infra mode since #8209 O3), which is not a bypass actor, so a manifest write is refused (409) until #9361 swaps the App bypass actor to soleur-infra."
 },
 "tags": [
 "external"
@@ -11412,7 +11412,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8841,
+"x": 8855,
 "y": 377,
 "width": 353,
 "height": 180,
@@ -11478,14 +11478,14 @@
 "size": "md"
 },
 "description": {
-"txt": "Any unauthenticated reader of the public jikig-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
+"txt": "Any unauthenticated reader of the public soleur-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
 },
 "tags": [
 "external"
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 9291,
+"x": 9305,
 "y": 818,
 "width": 361,
 "height": 180,
@@ -11602,7 +11602,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8333,
+"x": 8347,
 "y": 818,
 "width": 411,
 "height": 180,
@@ -11712,14 +11712,14 @@
 "size": "md"
 },
 "description": {
-"txt": "PRIVATE GHCR registry (ghcr.io/jikig-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
+"txt": "PRIVATE GHCR registry (ghcr.io/soleur-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
 },
 "tags": [
 "external"
 ],
 "notation": "System",
 "kind": "system",
-"x": 9763,
+"x": 9777,
 "y": 818,
 "width": 356,
 "height": 180,
@@ -11748,14 +11748,14 @@
 "size": "md"
 },
 "description": {
-"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/jikig-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
+"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/soleur-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
 },
 "tags": [
 "external"
 ],
 "notation": "System",
 "kind": "system",
-"x": 10230,
+"x": 10244,
 "y": 818,
 "width": 364,
 "height": 180,
@@ -11791,7 +11791,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10704,
+"x": 10718,
 "y": 818,
 "width": 347,
 "height": 180,
@@ -11827,7 +11827,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11162,
+"x": 11176,
 "y": 817,
 "width": 344,
 "height": 182,
@@ -11863,7 +11863,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11616,
+"x": 11630,
 "y": 817,
 "width": 336,
 "height": 182,
@@ -11902,7 +11902,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8855,
+"x": 8869,
 "y": 818,
 "width": 325,
 "height": 180,
@@ -11938,7 +11938,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12062,
+"x": 12076,
 "y": 818,
 "width": 358,
 "height": 180,
@@ -11976,7 +11976,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12530,
+"x": 12544,
 "y": 818,
 "width": 411,
 "height": 180,
@@ -12005,14 +12005,14 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to soleur-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
 ],
 "notation": "System",
 "kind": "system",
-"x": 13052,
+"x": 13066,
 "y": 818,
 "width": 350,
 "height": 180,
@@ -12089,7 +12089,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8994,
+"x": 9008,
 "y": 2092,
 "width": 354,
 "height": 180,
@@ -12131,7 +12131,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 7966,
+"x": 7977,
 "y": 2503,
 "width": 388,
 "height": 180,
@@ -12189,40 +12189,40 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-13513,
+13527,
 983
 ],
 [
-13494,
+13508,
 989
 ],
 [
-13476,
+13490,
 995
 ],
 [
-13457,
+13471,
 999
 ],
 [
-12305,
+12319,
 1251
 ],
 [
-9332,
+9346,
 1173
 ],
 [
-8153,
+8167,
 1229
 ],
 [
-7601,
-1255
+7610,
+1256
 ],
 [
-6949,
-1290
+6951,
+1291
 ],
 [
 6633,
@@ -12230,7 +12230,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13062,
+"x": 13076,
 "y": 1085,
 "width": 241,
 "height": 55
@@ -12971,7 +12971,7 @@
 "id": "1v21mpy",
 "source": "founder",
 "target": "soleurMarketplace",
-"label": "claude plugin marketplace add \njikig-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
+"label": "claude plugin marketplace add \nsoleur-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
 "points": [
 [
 6623,
@@ -13005,12 +13005,12 @@
 "labelBBox": {
 "x": 7032,
 "y": 1487,
-"width": 231,
+"width": 245,
 "height": 72
 },
 "parent": null,
 "relations": [
-"1gpyh0umep7aw"
+"3bjgs12ywpffw"
 ],
 "color": "gray",
 "line": "dashed",
@@ -13099,35 +13099,35 @@
 "points": [
 [
 6623,
-1330
+1328
 ],
 [
-6799,
-1345
+6802,
+1342
 ],
 [
-7071,
-1381
+7081,
+1377
 ],
 [
-7291,
+7305,
 1469
 ],
 [
-7404,
+7415,
 1514
 ],
 [
-7516,
+7523,
 1593
 ],
 [
-7596,
-1655
+7600,
+1656
 ]
 ],
 "labelBBox": {
-"x": 7485,
+"x": 7493,
 "y": 1505,
 "width": 246,
 "height": 35
@@ -13603,36 +13603,36 @@
 "label": "[...]",
 "points": [
 [
-6407,
+6409,
 1229
 ],
 [
-6356,
-1081
+6362,
+1080
 ],
 [
-6282,
-782
+6295,
+781
 ],
 [
-6438,
+6452,
 617
 ],
 [
-6520,
-530
+6535,
+531
 ],
 [
-8253,
-484
+8267,
+485
 ],
 [
-8832,
+8846,
 472
 ]
 ],
 "labelBBox": {
-"x": 6368,
+"x": 6381,
 "y": 895,
 "width": 25,
 "height": 18
@@ -13640,7 +13640,7 @@
 "parent": null,
 "relations": [
 "14e78jcrtpvgn",
-"1d3me9ksz1bvh",
+"2bm2pdcob8ta5",
 "vbhbq1beo76i"
 ],
 "color": "gray",
@@ -13654,24 +13654,24 @@
 "label": "Opens untrusted PR — head code runs in \nfix-constraints Stage A (pull_request, \ncontents:read, no write token) (ADR-074)",
 "points": [
 [
-9018,
+9032,
 180
 ],
 [
-9018,
+9032,
 236
 ],
 [
-9018,
+9032,
 309
 ],
 [
-9018,
+9032,
 367
 ]
 ],
 "labelBBox": {
-"x": 9019,
+"x": 9033,
 "y": 241,
 "width": 262,
 "height": 72
@@ -13708,15 +13708,15 @@
 617
 ],
 [
-2142,
-492
+2143,
+491
 ],
 [
-7731,
+7744,
 471
 ],
 [
-8831,
+8845,
 468
 ]
 ],
@@ -13797,15 +13797,15 @@
 617
 ],
 [
-6331,
-498
+6334,
+497
 ],
 [
-8227,
+8240,
 474
 ],
 [
-8832,
+8846,
 469
 ]
 ],
@@ -13864,35 +13864,35 @@
 1310
 ],
 [
-5719,
-1200
+5718,
+1199
 ],
 [
 5797,
 1059
 ],
 [
-5927,
-824
+5930,
+822
 ],
 [
-5965,
+5972,
 730
 ],
 [
-6207,
+6218,
 617
 ],
 [
-6444,
-506
+6456,
+508
 ],
 [
-8241,
-476
+8255,
+477
 ],
 [
-8831,
+8846,
 470
 ]
 ],
@@ -13905,7 +13905,7 @@
 "parent": null,
 "relations": [
 "15jcg8gdjqck",
-"3mxkvx15xswfp"
+"2c24w92bdyrs9"
 ],
 "color": "gray",
 "line": "dashed",
@@ -13918,60 +13918,60 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-8842,
+8856,
 468
 ],
 [
-8448,
+8462,
 471
 ],
 [
-7510,
+7524,
 491
 ],
 [
-7222,
+7236,
 617
 ],
 [
-7156,
+7170,
 646
 ],
 [
-7169,
+7183,
 699
 ],
 [
-7102,
+7116,
 727
 ],
 [
-7068,
+7082,
 742
 ],
 [
-6967,
+6981,
 719
 ],
 [
-6934,
+6948,
 735
 ],
 [
-6721,
+6732,
 840
 ],
 [
-6565,
-1083
+6570,
+1084
 ],
 [
-6490,
+6492,
 1220
 ]
 ],
 "labelBBox": {
-"x": 6935,
+"x": 6949,
 "y": 853,
 "width": 261,
 "height": 106
@@ -13992,36 +13992,36 @@
 "label": "Publishes the zot restart-loop alarm \nverdict, and since #8038 the weekly \nissue-flow measurement, which updates \none standing public issue with aggregate \ncounts (find-or-update, never re-filed) ",
 "points": [
 [
-9195,
+9209,
 543
 ],
 [
-9232,
+9246,
 563
 ],
 [
-9269,
+9283,
 588
 ],
 [
-9299,
+9313,
 617
 ],
 [
-9356,
+9370,
 671
 ],
 [
-9401,
+9415,
 748
 ],
 [
-9431,
+9445,
 809
 ]
 ],
 "labelBBox": {
-"x": 9386,
+"x": 9400,
 "y": 628,
 "width": 257,
 "height": 85
@@ -14041,15 +14041,15 @@
 "label": "[...]",
 "points": [
 [
-8842,
+8856,
 468
 ],
 [
-7820,
+7833,
 468
 ],
 [
-2703,
+2704,
 477
 ],
 [
@@ -14105,16 +14105,16 @@
 "label": "CI installs a pinned Grok CLI (versioned \nx.ai binary, sha256 content pin) and \nruns the inspect-contract + golden-path \neval (grok-fidelity, ADR-245)",
 "points": [
 [
-8842,
+8856,
 469
 ],
 [
-8298,
+8311,
 473
 ],
 [
-6604,
-495
+6609,
+494
 ],
 [
 5206,
@@ -14203,28 +14203,28 @@
 "label": "[...]",
 "points": [
 [
-8842,
+8856,
 467
 ],
 [
-8279,
-467
+8293,
+468
 ],
 [
-6553,
-477
+6567,
+479
 ],
 [
-6347,
+6360,
 617
 ],
 [
-6012,
-844
+6021,
+843
 ],
 [
-6261,
-1231
+6264,
+1230
 ],
 [
 5897,
@@ -14280,7 +14280,7 @@
 ]
 ],
 "labelBBox": {
-"x": 6130,
+"x": 6134,
 "y": 1101,
 "width": 25,
 "height": 18
@@ -14301,51 +14301,51 @@
 "label": "Authenticated WRITE from \napply-github-infra.yml as the \nsoleur-infra App (ADR-241 D5 infra mode, \nthrough the loader since #8209 O3; since \n#9360 the post-apply verify mints its ",
 "points": [
 [
-8842,
+8856,
 470
 ],
 [
-8539,
+8553,
 477
 ],
 [
-7935,
+7950,
 505
 ],
 [
-7759,
+7774,
 617
 ],
 [
-7528,
+7544,
 764
 ],
 [
-7402,
+7422,
 908
 ],
 [
-7486,
+7504,
 1169
 ],
 [
-7548,
-1365
+7565,
+1364
 ],
 [
-7842,
+7856,
 1432
 ],
 [
-7699,
+7713,
 1579
 ],
 [
-7691,
+7704,
 1589
 ],
 [
-7483,
+7484,
 1583
 ],
 [
@@ -14366,14 +14366,14 @@
 ]
 ],
 "labelBBox": {
-"x": 7487,
+"x": 7505,
 "y": 1060,
 "width": 265,
 "height": 106
 },
 "parent": null,
 "relations": [
-"282zc17fqprmv"
+"zm98psf88mx8"
 ],
 "color": "gray",
 "line": "dashed",
@@ -14387,48 +14387,48 @@
 "label": "CI installs a pinned CLI (versioned \nstatic.devin.ai setup script) and \nasserts it registers the manifest's \ndeclared skill set (harness-discovery, \nADR-245)",
 "points": [
 [
-8842,
+8856,
 478
 ],
 [
-8534,
+8548,
 498
 ],
 [
-7928,
+7942,
 546
 ],
 [
-7862,
+7876,
 617
 ],
 [
-7572,
+7586,
 932
 ],
 [
-7946,
-1171
+7971,
+1175
 ],
 [
-7816,
+7830,
 1579
 ],
 [
-7808,
+7821,
 1605
 ],
 [
-7795,
-1630
+7807,
+1631
 ],
 [
-7781,
+7791,
 1654
 ]
 ],
 "labelBBox": {
-"x": 7808,
+"x": 7827,
 "y": 1060,
 "width": 234,
 "height": 106
@@ -14449,28 +14449,28 @@
 "label": "CI Claude turns (claude-code-action, \nci.yml real-turn gates) on the \nsoleur-ci-eval workspace key — \nspend-limited, never a prd key \n(ADR-244); the non-blocking real-SDK ask ",
 "points": [
 [
-8842,
+8856,
 486
 ],
 [
-8674,
-512
+8688,
+513
 ],
 [
-8426,
-577
+8441,
+578
 ],
 [
-8278,
+8292,
 735
 ],
 [
-7907,
-1134
+7918,
+1133
 ],
 [
-8358,
-1561
+8361,
+1562
 ],
 [
 7943,
@@ -14478,7 +14478,7 @@
 ],
 [
 7765,
-2065
+2064
 ],
 [
 6082,
@@ -14502,7 +14502,7 @@
 ]
 ],
 "labelBBox": {
-"x": 8132,
+"x": 8138,
 "y": 1265,
 "width": 268,
 "height": 106
@@ -14539,32 +14539,32 @@
 735
 ],
 [
-2829,
+2831,
 585
 ],
 [
-6225,
-639
+6238,
+638
 ],
 [
-6706,
+6720,
 670
 ],
 [
-7294,
+7308,
 708
 ],
 [
-7981,
+7995,
 814
 ],
 [
-8323,
+8337,
 870
 ]
 ],
 "labelBBox": {
-"x": 6440,
+"x": 6454,
 "y": 618,
 "width": 265,
 "height": 106
@@ -14585,36 +14585,36 @@
 "label": "apply-web-platform-infra.yml issues \nREAD-ONLY GETs to the Cloudflare \nrulesets API (ADR-136, #6767): the \npre-apply entrypoint gate (a step AFTER \n`terraform plan` and BEFORE the main ",
 "points": [
 [
-8842,
+8856,
 543
 ],
 [
-8804,
+8818,
 564
 ],
 [
-8766,
+8780,
 588
 ],
 [
-8734,
+8748,
 617
 ],
 [
-8674,
+8688,
 671
 ],
 [
-8623,
+8637,
 748
 ],
 [
-8589,
+8603,
 809
 ]
 ],
 "labelBBox": {
-"x": 8735,
+"x": 8749,
 "y": 618,
 "width": 255,
 "height": 106
@@ -14635,27 +14635,27 @@
 "label": "Tunnel, DNS, CDN",
 "points": [
 [
-8334,
+8348,
 875
 ],
 [
-8014,
+8028,
 826
 ],
 [
-7378,
+7392,
 736
 ],
 [
-6835,
+6849,
 703
 ],
 [
-6587,
+6600,
 688
 ],
 [
-2607,
+2608,
 659
 ],
 [
@@ -14676,7 +14676,7 @@
 ]
 ],
 "labelBBox": {
-"x": 6711,
+"x": 6725,
 "y": 651,
 "width": 122,
 "height": 39
@@ -14821,40 +14821,40 @@
 "label": "[...]",
 "points": [
 [
-8842,
+8856,
 474
 ],
 [
-8510,
+8524,
 487
 ],
 [
-7806,
+7822,
 525
 ],
 [
-7582,
+7598,
 617
 ],
 [
-7159,
-790
+7175,
+791
 ],
 [
-7575,
-1292
+7590,
+1293
 ],
 [
-7219,
+7233,
 1579
 ],
 [
-7201,
-1594
+7214,
+1595
 ],
 [
-7031,
-1580
+7032,
+1579
 ],
 [
 7008,
@@ -14874,16 +14874,16 @@
 ]
 ],
 "labelBBox": {
-"x": 7380,
+"x": 7395,
 "y": 1101,
 "width": 25,
 "height": 18
 },
 "parent": null,
 "relations": [
+"1ltxyjrknmim6",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
-"36klyihxdij7s",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -15422,15 +15422,15 @@
 "label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfourteen Resend emitters under .github/ ",
 "points": [
 [
-8842,
+8856,
 468
 ],
 [
-7759,
+7772,
 473
 ],
 [
-2056,
+2057,
 501
 ],
 [
@@ -15622,36 +15622,36 @@
 "label": "[...]",
 "points": [
 [
-9195,
+9209,
 480
 ],
 [
-9332,
+9346,
 496
 ],
 [
-9524,
+9538,
 532
 ],
 [
-9670,
+9684,
 617
 ],
 [
-9753,
+9767,
 664
 ],
 [
-9826,
+9840,
 745
 ],
 [
-9875,
+9889,
 810
 ]
 ],
 "labelBBox": {
-"x": 9805,
+"x": 9819,
 "y": 659,
 "width": 25,
 "height": 18
@@ -15673,36 +15673,36 @@
 "label": "zot-image-mirror.yml builds the boot \nasset from upstream: fetches manifest D \nand every blob anonymously, verifies \neach digest, packages them reproducibly \nand publishes the immutable prerelease ",
 "points": [
 [
-9195,
+9209,
 480
 ],
 [
-9431,
+9445,
 502
 ],
 [
-9856,
+9870,
 565
 ],
 [
-10174,
+10188,
 735
 ],
 [
-10215,
+10229,
 757
 ],
 [
-10257,
+10271,
 785
 ],
 [
-10294,
+10308,
 812
 ]
 ],
 "labelBBox": {
-"x": 10147,
+"x": 10161,
 "y": 618,
 "width": 258,
 "height": 106
@@ -15723,36 +15723,36 @@
 "label": "iron-proxy-image-mirror.yml (dispatch \nfrom main only; mirror mode needs the \noperator's go-ahead) reads the pinned \niron-proxy image index and copies it \nunchanged to the private GHCR package ",
 "points": [
 [
-9195,
+9209,
 478
 ],
 [
-9522,
+9536,
 497
 ],
 [
-10207,
+10221,
 546
 ],
 [
-10433,
+10447,
 617
 ],
 [
-10560,
+10574,
 656
 ],
 [
-10685,
+10699,
 743
 ],
 [
-10770,
+10784,
 811
 ]
 ],
 "labelBBox": {
-"x": 10654,
+"x": 10668,
 "y": 618,
 "width": 260,
 "height": 106
@@ -15773,36 +15773,36 @@
 "label": "CI reaches upstream releases twice: \nbuild-inngest-bootstrap-image.yml \ndownloads the same pinned tarball (with \nthe checksums-file verify) when the \nbootstrap image is rebuilt, and the ",
 "points": [
 [
-9195,
+9209,
 469
 ],
 [
-9607,
+9621,
 475
 ],
 [
-10623,
+10637,
 501
 ],
 [
-10941,
+10955,
 617
 ],
 [
-11055,
+11069,
 658
 ],
 [
-11163,
+11177,
 743
 ],
 [
-11237,
+11251,
 810
 ]
 ],
 "labelBBox": {
-"x": 11128,
+"x": 11142,
 "y": 618,
 "width": 254,
 "height": 106
@@ -15823,36 +15823,36 @@
 "label": "image-cve-scan.yml (W3, epic #9601, \nADVISORY — nothing in the release or \ndeploy path depends on it) downloads the \npinned Grype release tarball \n(SHA256-literal verify) and fetches the ",
 "points": [
 [
-9195,
+9209,
 473
 ],
 [
-9713,
+9727,
 488
 ],
 [
-11204,
+11218,
 540
 ],
 [
-11409,
+11423,
 617
 ],
 [
-11518,
+11532,
 658
 ],
 [
-11622,
+11636,
 742
 ],
 [
-11692,
+11706,
 809
 ]
 ],
 "labelBBox": {
-"x": 11589,
+"x": 11603,
 "y": 618,
 "width": 263,
 "height": 106
@@ -15873,48 +15873,48 @@
 "label": "RESTORE path, added 2026-08-05 \n(#7277/ADR-169). After the recut \ndestroys the store, a needs:-chained job \ncopies the required pin set GHCR -> zot \nover the CF Tunnel bridge and verifies ",
 "points": [
 [
-9195,
+9209,
 469
 ],
 [
-9908,
+9922,
 474
 ],
 [
-12577,
+12591,
 502
 ],
 [
-13412,
+13426,
 617
 ],
 [
-13633,
+13647,
 647
 ],
 [
-13762,
+13776,
 560
 ],
 [
-13899,
+13913,
 735
 ],
 [
-14502,
+14516,
 1502
 ],
 [
-10306,
+10320,
 2047
 ],
 [
-9359,
+9373,
 2160
 ]
 ],
 "labelBBox": {
-"x": 13646,
+"x": 13660,
 "y": 1265,
 "width": 253,
 "height": 106
@@ -15951,20 +15951,20 @@
 1914
 ],
 [
-7368,
-2053
+7371,
+2054
 ],
 [
-8528,
-2140
+8539,
+2141
 ],
 [
-8984,
+8998,
 2170
 ]
 ],
 "labelBBox": {
-"x": 7511,
+"x": 7514,
 "y": 1923,
 "width": 304,
 "height": 106
@@ -15985,60 +15985,60 @@
 "label": "Fetches its OWN zot image at first boot \nas the pinned release asset \nzot-image-<version>-<D12> (a prerelease \nof this repo) - NEVER from itself \n(bootstrap paradox) and NEVER from ",
 "points": [
 [
-9349,
+9363,
 2176
 ],
 [
-10244,
+10258,
 2147
 ],
 [
-14232,
+14246,
 2003
 ],
 [
-14232,
+14246,
 1753
 ],
 [
-14232,
+14246,
 907
 ],
 [
-14232,
+14246,
 907
 ],
 [
-14232,
+14246,
 907
 ],
 [
-14232,
+14246,
 651
 ],
 [
-13985,
+13999,
 672
 ],
 [
-13735,
+13749,
 617
 ],
 [
-13288,
+13302,
 518
 ],
 [
-10026,
+10040,
 478
 ],
 [
-9205,
+9219,
 470
 ]
 ],
 "labelBBox": {
-"x": 14233,
+"x": 14247,
 "y": 1265,
 "width": 265,
 "height": 106
@@ -16100,14 +16100,14 @@
 ],
 [
 6618,
-2512
+2513
 ],
 [
-7539,
+7547,
 2563
 ],
 [
-7956,
+7967,
 2583
 ]
 ],
@@ -16133,72 +16133,72 @@
 "label": "[...]",
 "points": [
 [
-8842,
+8856,
 477
 ],
 [
-8641,
+8655,
 492
 ],
 [
-8333,
+8347,
 529
 ],
 [
-8260,
+8274,
 617
 ],
 [
-8228,
-656
+8243,
+655
 ],
 [
-8227,
-844
+8243,
+843
 ],
 [
-8278,
+8292,
 999
 ],
 [
-8317,
-1115
+8329,
+1113
 ],
 [
-8394,
-1112
+8402,
+1113
 ],
 [
-8428,
+8434,
 1229
 ],
 [
-8451,
+8456,
 1306
 ],
 [
-8437,
+8443,
 1330
 ],
 [
-8428,
+8434,
 1409
 ],
 [
-8383,
+8389,
 1818
 ],
 [
-8251,
-2291
+8260,
+2292
 ],
 [
-8191,
+8201,
 2493
 ]
 ],
 "labelBBox": {
-"x": 8422,
+"x": 8428,
 "y": 1511,
 "width": 25,
 "height": 18
@@ -16219,36 +16219,36 @@
 "label": "Ships disk-state observability — df% of \n/var/lib/zot + resize2fs before/after + \nzot health — as one SOLEUR_ZOT_DISK \nevent, plus a SOLEUR_PRIVATE_NIC \nprivate-NIC convergence event (#6415), ",
 "points": [
 [
-9106,
+9120,
 2272
 ],
 [
-9058,
+9072,
 2330
 ],
 [
-8989,
+9003,
 2401
 ],
 [
-8911,
+8925,
 2443
 ],
 [
-8741,
+8754,
 2534
 ],
 [
-8522,
-2569
+8534,
+2570
 ],
 [
-8365,
+8376,
 2583
 ]
 ],
 "labelBBox": {
-"x": 9046,
+"x": 9060,
 "y": 2333,
 "width": 264,
 "height": 106
@@ -16269,16 +16269,16 @@
 "label": "Pages the operator INDEPENDENTLY of \nSentry — the second source. The apex \nuptime monitor, the database-readiness \nkeyword monitor on app.soleur.ai/health \n(#7884/ADR-222: pages when the /health ",
 "points": [
 [
-7966,
-2575
+7977,
+2576
 ],
 [
-7615,
-2533
+7624,
+2535
 ],
 [
-6881,
-2390
+6884,
+2394
 ],
 [
 6552,
@@ -16319,67 +16319,67 @@
 "label": "Incident mirror (ADR-298, epic #10390): \nscheduled-betterstack-incident-mirror.yml \nruns every 15 min (watchdog-dispatch \nprimary — it watches the paging \nsubstrate, so it cannot be ",
 "points": [
 [
-8355,
+8365,
 2590
 ],
 [
-9436,
+9446,
 2579
 ],
 [
-14665,
+14679,
 2508
 ],
 [
-14665,
+14679,
 2183
 ],
 [
-14665,
+14679,
 907
 ],
 [
-14665,
+14679,
 907
 ],
 [
-14665,
+14679,
 907
 ],
 [
-14665,
+14679,
 594
 ],
 [
-14329,
+14343,
 687
 ],
 [
-14024,
+14038,
 617
 ],
 [
-13549,
+13563,
 507
 ],
 [
-10057,
+10071,
 475
 ],
 [
-9205,
+9219,
 469
 ]
 ],
 "labelBBox": {
-"x": 14666,
+"x": 14680,
 "y": 1470,
 "width": 261,
 "height": 106
 },
 "parent": null,
 "relations": [
-"3idpj0g67ih89"
+"23hqdip83909f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -16409,44 +16409,44 @@
 735
 ],
 [
-2871,
-572
+2872,
+571
 ],
 [
-6576,
+6588,
 659
 ],
 [
-7101,
+7115,
 670
 ],
 [
-7479,
+7493,
 677
 ],
 [
-8446,
+8460,
 604
 ],
 [
-8800,
+8814,
 735
 ],
 [
-8845,
+8859,
 752
 ],
 [
-8888,
+8902,
 781
 ],
 [
-8923,
+8937,
 811
 ]
 ],
 "labelBBox": {
-"x": 6840,
+"x": 6854,
 "y": 618,
 "width": 260,
 "height": 106
@@ -16467,24 +16467,24 @@
 "label": "CI is both an emitter and the applier: \nthe ./.github/actions/sentry-heartbeat \ncomposite posts ok|error check-ins from \n20 workflows, in two groups — 14 \nGHA-`schedule:`-fired (image-cve-scan ",
 "points": [
 [
-9018,
+9032,
 557
 ],
 [
-9018,
+9032,
 629
 ],
 [
-9018,
+9032,
 732
 ],
 [
-9018,
+9032,
 807
 ]
 ],
 "labelBBox": {
-"x": 9019,
+"x": 9033,
 "y": 618,
 "width": 252,
 "height": 106
@@ -16505,60 +16505,60 @@
 "label": "Pages the operator — the LARGER of two \nindependent exits (betterstack is the \nother; a Sentry outage is survivable BY \nDESIGN). Issue alerts route to email → \ntarget_type issue owners with ",
 "points": [
 [
-8856,
+8870,
 983
 ],
 [
-8837,
+8851,
 989
 ],
 [
-8819,
+8833,
 995
 ],
 [
-8800,
+8814,
 999
 ],
 [
-8591,
+8605,
 1044
 ],
 [
-7068,
+7082,
 965
 ],
 [
-6876,
+6890,
 1059
 ],
 [
-6818,
+6832,
 1087
 ],
 [
-6835,
+6849,
 1131
 ],
 [
-6783,
+6797,
 1169
 ],
 [
-6738,
-1203
+6748,
+1205
 ],
 [
-6684,
-1231
+6689,
+1235
 ],
 [
 6632,
-1253
+1258
 ]
 ],
 "labelBBox": {
-"x": 6877,
+"x": 6891,
 "y": 1060,
 "width": 265,
 "height": 106
@@ -16763,36 +16763,36 @@
 "label": "[...]",
 "points": [
 [
-9195,
+9209,
 471
 ],
 [
-9780,
+9794,
 481
 ],
 [
-11629,
+11643,
 522
 ],
 [
-11879,
+11893,
 617
 ],
 [
-11987,
+12001,
 658
 ],
 [
-12087,
+12101,
 743
 ],
 [
-12154,
+12168,
 810
 ]
 ],
 "labelBBox": {
-"x": 12063,
+"x": 12077,
 "y": 659,
 "width": 25,
 "height": 18
@@ -16813,60 +16813,60 @@
 "label": "Places the ACME order for the Pages \ncustom-domain cert whenever the cname is \n(re-)set — so every cname toggle \nconsumes a validation attempt against \nlimits that are hourly and COMPOUNDING ",
 "points": [
 [
-9195,
+9209,
 468
 ],
 [
-9766,
+9780,
 469
 ],
 [
-11556,
+11570,
 482
 ],
 [
-12116,
+12130,
 617
 ],
 [
-12233,
+12247,
 645
 ],
 [
-12246,
+12260,
 698
 ],
 [
-12362,
+12376,
 727
 ],
 [
-12411,
+12425,
 740
 ],
 [
-12427,
+12441,
 719
 ],
 [
-12475,
+12489,
 735
 ],
 [
-12526,
+12540,
 752
 ],
 [
-12577,
+12591,
 782
 ],
 [
-12620,
+12634,
 812
 ]
 ],
 "labelBBox": {
-"x": 12363,
+"x": 12377,
 "y": 618,
 "width": 275,
 "height": 106
@@ -16887,36 +16887,36 @@
 "label": "ACME HTTP-01 validation of the \nsoleur.ai/www Pages custom domain — \nreaches GitHub's origin ONLY while \napex+www are DNS-only (proxied=false)",
 "points": [
 [
-12739,
+12753,
 818
 ],
 [
-12736,
+12750,
 751
 ],
 [
-12720,
+12734,
 664
 ],
 [
-12661,
+12675,
 617
 ],
 [
-12526,
+12540,
 507
 ],
 [
-9930,
+9944,
 476
 ],
 [
-9205,
+9219,
 469
 ]
 ],
 "labelBBox": {
-"x": 12726,
+"x": 12740,
 "y": 626,
 "width": 258,
 "height": 89
@@ -17185,16 +17185,16 @@
 "label": "Incident alerts (native integration)",
 "points": [
 [
-7966,
+7977,
 2624
 ],
 [
-7550,
+7559,
 2689
 ],
 [
-6575,
-2842
+6576,
+2843
 ],
 [
 6168,
@@ -17202,7 +17202,7 @@
 ]
 ],
 "labelBBox": {
-"x": 7204,
+"x": 7210,
 "y": 2744,
 "width": 214,
 "height": 38
@@ -17445,36 +17445,36 @@
 "label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
 "points": [
 [
-9195,
+9209,
 470
 ],
 [
-9946,
+9960,
 481
 ],
 [
-12841,
+12855,
 527
 ],
 [
-13012,
+13026,
 617
 ],
 [
-13091,
+13105,
 658
 ],
 [
-13148,
+13162,
 742
 ],
 [
-13184,
+13198,
 809
 ]
 ],
 "labelBBox": {
-"x": 13128,
+"x": 13142,
 "y": 618,
 "width": 256,
 "height": 106
@@ -18664,7 +18664,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Any unauthenticated reader of the public jikig-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
+"txt": "Any unauthenticated reader of the public soleur-ai/soleur GitHub repository. Receives whatever automation publishes into issue bodies and comments. Not a data subject relationship — a PUBLICATION surface, and the one egress in this model that cannot be retracted once written."
 },
 "tags": [
 "external"
@@ -18815,7 +18815,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/jikig-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
+"txt": "The PUBLIC upstream registry (ghcr.io/project-zot/zot-linux-{amd64,arm64}) that publishes zot. Since #8714 step 5.3b-iii (2026-09-28) the registry host NO LONGER pulls from it: the zot-image-mirror workflow packages the exact upstream image (manifest D and every blob) into a GitHub release asset, and the host boots from that asset with ghcr.io name-resolution-denied (ADR-096 amendment 2026-09-28, part 2). So this node is now reached only by CI (the mirror build and the PR rehearsal), never by a host. Added 2026-08-05 (#7282) because the edge was unmodeled while the sibling ghcr node (our PRIVATE ghcr.io/soleur-ai/* packages) is DEAD on the pull path; reading the two as one node let a live dependency hide behind a dead one. Distinct trust boundary: third-party code, trusted at digest D; the asset sha256 T and config digest C in zot-registry.tf are re-derived from D on every PR (zot-image-mirror.yml rehearse), and the host refuses any other bytes. No cosign verification of the zot binary itself. No bot mutates the pin."
 },
 "tags": [
 "external"
@@ -18962,7 +18962,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to soleur-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
@@ -19939,7 +19939,7 @@
 "size": "md"
 },
 "description": {
-"txt": "PRIVATE GHCR registry (ghcr.io/jikig-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
+"txt": "PRIVATE GHCR registry (ghcr.io/soleur-ai/soleur-web-platform + soleur-inngest-bootstrap) — the ORIGINAL host pull source, now WRITE-ONLY: still dual-pushed by CI, but DEAD AS A FALLBACK since the Phase-5 retirement — the read PAT is revoked (GET api.github.com/user -> 401) and the minter was disabled (GHCR_MINTER_DISABLED=true; pull-token mint -> 403 DENIED), verified 2026-07-30 (#7071); the minter, the PAT variables and their Doppler keys were deleted by ADR-096 task 5.4 (#8714). It receives every image and can serve none of its PRIVATE packages TO HOSTS (the host pull of the PUBLIC cosign verifier image was a separate edge until #8714 moved it to gcr.io — `hetzner -> sigstore`). Scope that precisely: since #7277 it demonstrably serves CI, which reads it under packages: read to re-materialise the zot store (ADR-169). The dead edge is host->GHCR, not GHCR itself. SINCE #8036 1c (2026-09-23) THE DEPLOY-PATH HOST-SIDE CODE IS DELETED, not merely dead, AND SINCE #8036 1d (2026-09-24, ADR-096 5.3b-i) THE FRESH-BOOT CODE TOO: no host presents a GHCR credential at boot — the web and inngest templates and the baked bootstrap script carry no GHCR login and no GHCR pull, and no templatefile() passes the GHCR credential into user_data (true of the templates at merge; of each host once it is replaced from them). The inngest templates keep the ghcr.io/…soleur-inngest-bootstrap tag@sha256 literal only as the bump bot's pin carrier; it is never pulled. ci-deploy.sh has no `docker login ghcr.io`, no auth-recovery re-fetch and no fallback branch, and it sweeps the revoked inline credential out of the deploy docker config on every deploy. So “dead edge” is now a statement about code that no longer exists rather than about a credential that cannot authenticate. This is STRUCTURAL, not a lapsed chore: App installation tokens authenticate docker login but are DENIED docker pull on private repo-linked packages (ADR-088 arm-b), so no zero-touch GHCR pull credential can exist FOR A HOST — only a personal one. This is scoped to App installation tokens on hosts and must not be read as absolute: a CI job's GITHUB_TOKEN in this repo's context is a different credential class, and it is what ADR-169's restore path uses. Consequence: zot is the SOLE pull path and the CI zot mirror is now release-blocking (ADR-096 amendment 2026-07-30). DOCUMENTED EXCEPTION (#11424, ADR-096 amendment 2026-10-28): soleur:registry-breakglass-mirror is the sanctioned MANUAL exception — an operator-driven break-glass pull that presents an operator-supplied read:packages PAT and scopes name resolution per-command via `curl --resolve` past the hosts-file sinkhole (zero persistent config, no standing credential, no host code path), so “dead edge” names the absence of a STANDING pull capability and is not absolute against a deliberate human procedure. Still bakes the host bootstrap scripts + hooks.json.tmpl, extracted via docker cp at first boot to keep cloud-init user_data under Hetzner's 32,768-byte cap (ADR-080, #5921)."
 },
 "tags": [
 "external"
@@ -23247,7 +23247,7 @@
 "parent": null,
 "relations": [
 "14e78jcrtpvgn",
-"1d3me9ksz1bvh",
+"2bm2pdcob8ta5",
 "vbhbq1beo76i"
 ],
 "color": "gray",
@@ -24095,7 +24095,7 @@
 },
 "parent": null,
 "relations": [
-"1h201sq0dwd47"
+"2hce7jfvyi9c1"
 ],
 "color": "gray",
 "line": "dashed",
@@ -24819,9 +24819,9 @@
 },
 "parent": null,
 "relations": [
+"1ltxyjrknmim6",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
-"36klyihxdij7s",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -26279,7 +26279,7 @@
 },
 "parent": null,
 "relations": [
-"13qyr2ft1u6ct",
+"100psrnps6o9r",
 "23kkap9mcmyiz"
 ],
 "color": "gray",
@@ -27517,7 +27517,7 @@
 },
 "parent": null,
 "relations": [
-"3idpj0g67ih89"
+"23hqdip83909f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -29980,7 +29980,7 @@
 "parent": null,
 "relations": [
 "15jcg8gdjqck",
-"3mxkvx15xswfp"
+"2c24w92bdyrs9"
 ],
 "color": "gray",
 "line": "dashed",
