@@ -4,12 +4,14 @@
 # WHAT IT IS. A deliberately narrow pre-push net: fetch origin/main, materialize
 # the merged branch+main tree in a scratch git worktree (the operator's branch is
 # never mutated), and run only the cheap ratchet/lint members a diff can trip —
-# the highwater family, plugin-root anchor-debt, the fixture-scan suites, and the
-# merge-base byte/body lints — plus a condition-triggered kb-consumers member
-# (fires only when a registered suite in the diff GAINS a knowledge-base/ read
-# or a declared input moved) and a branch-touched suite tier run in the
-# deps-free, disk-backed-TMPDIR scratch (the vitest-absent + non-tmpfs CI
-# shape), gated to the runner's `scripts` TEST_GROUP so deps-requiring suites
+# the highwater family, plugin-root anchor-debt, the fixture-scan suites, the
+# merge-base byte/body lints, the corpus-weight budget and the context-sanitize
+# drift sentinel (repo-wide ratchets the ci-is-the-gate token never waives; both
+# first went red at ready on #13467 and #13216) — plus a condition-triggered
+# kb-consumers member (fires only when a registered suite in the diff GAINS a
+# knowledge-base/ read or a declared input moved) and a branch-touched suite
+# tier run in the deps-free, disk-backed-TMPDIR scratch (the vitest-absent +
+# non-tmpfs CI shape), gated to the runner's `scripts` TEST_GROUP so deps-requiring suites
 # SKIP rather than false-RED. ~1–2 min for the common case. The
 # required `test` context remains the merge gate (ADR-183) — this lane is the
 # cheap local net, not a claimed equivalent.
@@ -101,6 +103,8 @@ LANE_MEMBERS=(
   "fixture-cd-containment|fast|bash plugins/soleur/test/fixture-cd-containment.test.sh"
   "skill-body-budget|fast|python3 scripts/lint-skill-body-budget.py --base __BASE__"
   "rule-bodies|fast|python3 scripts/lint-rule-bodies.py --check --base __BASE__"
+  "test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh"
+  "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
 )
 # __LANE_MEMBERS_END__
