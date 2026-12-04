@@ -46,6 +46,10 @@ def strip_past_notes(t):
 
 
 args = sys.argv[1:]
+_known = {"--date", "--apply", "--verify-applied", "--allow-past-date"}
+_unknown = [a for k, a in enumerate(args) if a not in _known and not (k > 0 and args[k - 1] == "--date")]
+if _unknown or ("--apply" in args and "--verify-applied" in args):
+    sys.exit(f"unknown or conflicting arguments {_unknown or ['--apply', '--verify-applied']}; usage: clo-check.py --date YYYY-MM-DD [--apply | --verify-applied] [--allow-past-date]")
 if "--date" not in args:
     sys.exit("usage: clo-check.py --date YYYY-MM-DD [--apply | --verify-applied]  (--date is required: the merge day, UTC)")
 i = args.index("--date") + 1
@@ -59,6 +63,11 @@ except ValueError:
 if date != d.isoformat():
     sys.exit(f"--date must be YYYY-MM-DD, got {date!r}")  # fromisoformat also takes 20261205 / 2026-W49-6
 long_date = f"{d.strftime('%B')} {d.day}, {d.year}"
+# P-1: the spans are dated the MERGE day (UTC). --apply and --verify-applied are merge-day steps, so a --date that is not
+# today's UTC date is refused unless --allow-past-date says the caller is checking an old tree on purpose.
+_today = datetime.datetime.now(datetime.timezone.utc).date()
+if ("--apply" in args or "--verify-applied" in args) and d != _today and "--allow-past-date" not in args:
+    sys.exit(f"--date {date} is not today's UTC date ({_today.isoformat()}); P-1 dates the spans the merge day. Re-run with --date {_today.isoformat()}, or pass --allow-past-date to check an old tree on purpose.")
 
 g = {}
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clo-drafts.py")).read(), g)
@@ -95,13 +104,14 @@ if "--verify-applied" in args:
 apply = "--apply" in args
 if apply and subprocess.run(["git", "-C", R, "merge-base", "--is-ancestor", "origin/main", "HEAD"]).returncode != 0:
     sys.exit("refusing --apply: origin/main is not an ancestor of HEAD; run `git fetch origin main && git rebase origin/main` first")
+span_drift = False
 files = {}
 for path, old, new in edits:
     if path not in files:
         files[path] = subprocess.check_output(["git", "-C", R, "show", f"origin/main:{path}"], text=True)
     c = files[path].count(old)
     if c != 1:
-        print("SPAN COUNT", c, path, old[:90]); ok = False; continue
+        print("SPAN COUNT", c, path, old[:90]); ok = False; span_drift = True; continue
     files[path] = files[path].replace(old, new)
 for path in g["HERO_MIRRORS"]:
     files[path], n = HERO.subn(lambda m: m.group(1) + long_date + m.group(2), files[path])
@@ -114,10 +124,15 @@ for key, path in (("privacy-policy", g["PP"]), ("data-protection-disclosure", g[
     if n != 1:
         print("SHA KEY COUNT", n, key); ok = False
 files[SHAS] = shas
+if span_drift:
+    print("SPAN COUNT != 1 means origin/main changed a drafted span (CTO-T3): STOP. Do not hand-patch the target files. Get a new CLO ruling, put the corrected span in clo-drafts.py, re-run --apply, then a new CLO read is required.")
 if ok and apply:
+    _targets = sorted(files)
+    if subprocess.run(["git", "-C", R, "diff", "--quiet", "HEAD", "--", *_targets]).returncode != 0:
+        sys.exit("refusing --apply: a target file has uncommitted edits that --apply would overwrite; commit or discard them first (corrections belong in clo-drafts.py)")
     for path, s2 in files.items():
         with open(R + path, "w", encoding="utf-8") as fh:
             fh.write(s2)
     print("APPLIED", len(edits), "span edits + 2 heroes + 2 sha pins to", len(files), "files")
-print("ALL OK" if ok else "FAIL")
-sys.exit(0 if ok else 1)
+print(("ALL OK" if apply else "ALL OK (dry run: nothing written)") if ok else "FAIL")
+sys.exit(0 if ok else (3 if span_drift else 1))
