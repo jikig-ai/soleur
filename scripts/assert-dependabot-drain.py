@@ -795,7 +795,7 @@ def main():
                 # The entry's own inBundle flag means npm may source it from a
                 # parent. Its own bundleDependencies/hasShrinkwrap do NOT make
                 # that entry itself decorative: they affect only descendants.
-                bundled = bool(meta.get("inBundle"))
+                bundled = js_truthy(meta.get("inBundle"))
                 shrinkwrapped = False
                 for candidate_key in ancestors_of(key):
                     # Root bundle/shrinkwrap flags do not make root dependencies
