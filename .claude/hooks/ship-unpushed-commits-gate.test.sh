@@ -1258,6 +1258,10 @@ t47_orchestrated_lexer_indirection_deny() {
     "node -p 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
     "gawk 'BEGIN{system(\"gh pr merge 149 --squash --auto\")}'" \
     "php -r 'system(\"gh pr merge 149 --squash --auto\");'" \
+    '/usr/bin/g[h] pr merge 149 --squash --auto' \
+    '/usr/*/g? pr merge 149 --squash --auto' \
+    'gh pr merg[e] 149 --squash --auto' \
+    'gh p? merge 149 --squash --auto' \
     'gh pr m{er,}ge 149 --squash --auto' \
     '{gh,} pr merge 149 --squash --auto' \
     'gh pr {merge,} 149 --squash --auto' \

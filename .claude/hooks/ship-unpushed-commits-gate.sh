@@ -107,7 +107,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -211,12 +211,16 @@ command_merge_lexed() {
           (( shell_has_c == 0 )) && shell_seen=1 ;;
       esac
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; brace_seen=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
         [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
+        if [[ "$ff" != *q* ]] && [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+          glob_before=1
+          (( gh_seen == 1 && pr_scope == 1 )) && return 0
+        fi
         # Wrapper/interpreter payloads carry code as one argv word, so the
         # inner tokens are not separate records. Applications that merely
         # carry documentation (gh, bd, node/python/ruby script operands) do not
@@ -253,12 +257,12 @@ command_merge_lexed() {
         fi
         if [[ "$a" == "pr" ]] && (( w + 1 < argc )); then
           nw="${items[$((ai + 2))]}"
-          if (( gh_seen == 1 || x_before == 1 )) \
+          if (( gh_seen == 1 || x_before == 1 || glob_before == 1 )) \
             && { [[ "$nw" == "merge" ]] || [[ "${items[$((ai + 1))]}" == *x* ]]; }; then
             return 0
           fi
         fi
-        if [[ "$a" == "merge" && "$gh_seen" == 1 && "$x_after_gh" == 1 ]]; then
+        if [[ "$a" == "merge" && "$gh_seen" == 1 && ( "$x_after_gh" == 1 || "$glob_before" == 1 ) ]]; then
           return 0
         fi
         if (( x_operand == 1 )); then
