@@ -5,7 +5,7 @@
 # PROPERTY. No input in which any host row is past its cadence prints the all-clear line; no unknown, stale,
 # absent, misshapen or unreadable evidence is ever read as within-cadence; an ignored role is never graded; stdout
 # is always exactly one of three fixed lines (no class name, no digit, no reader stderr), and the probe never
-# exits 0 or 1. The cadence numbers are READ from the probe's constants (the owner edits those four lines), so
+# exits 0 or 1. The cadence numbers are READ from the probe's constants (the owner edits those five lines), so
 # this suite pins the mechanism at whatever value the owner sets, not the values themselves.
 #
 # The probe reads the reader (plugins/soleur/skills/cve-exposure/scripts/host-state.sh) through a stub that
@@ -22,7 +22,7 @@
 #   M13 kernel column shape check dropped  M14 age column shape check dropped
 #   M15 field-count floor lowered to 3     M16 kernel_age shape check dropped
 #   M17-M19 marker_state / kernel_state / uptime shape checks dropped (graded on an ignored role's row)
-#   M20 bastion dropped from IGNORED_ROLES  M21 bastion moved to REQUIRED_ROLES
+#   M20 bastion dropped from REQUIRED_ROLES  M21 bastion moved back to IGNORED_ROLES (#13157)
 # Floors: the case count, the mutant count and the assertion count are reported with printf + exit.
 
 set -uo pipefail
@@ -44,17 +44,17 @@ trap 'chmod -R u+rwx "$D" 2>/dev/null; rm -rf "$D"' EXIT
 export TMPDIR="$D"
 
 SEC=86400
-ALL_ROLES='web-1 web-2 inngest registry git-data'
+ALL_ROLES='web-1 web-2 inngest registry git-data bastion'
 LINE_REVIEW='host-kernel-cadence: review-needed'
 LINE_CLEAR='host-kernel-cadence: nothing-to-report'
 LINE_CANNOT='host-kernel-cadence: cannot-establish'
 
 row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" 5 kern-x "$4" 5 src-x; }
-sumline() { printf 'SOLEUR_CVE_HOST_STATE hosts=5 fresh=5 stale=0 silent=0 unknown=0\n'; }
-# Cadence days are READ from the probe's four constants; a value that is not a plain number fails the suite.
+sumline() { printf 'SOLEUR_CVE_HOST_STATE hosts=6 fresh=6 stale=0 silent=0 unknown=0\n'; }
+# Cadence days are READ from the probe's five constants; a value that is not a plain number fails the suite.
 cad() { sed -n "s/^readonly CADENCE_DAYS_$1=\([0-9]\{1,3\}\)\$/\1/p" "$PROBE" | head -1; }
-CAD_WEB="$(cad WEB)"; CAD_INNGEST="$(cad INNGEST)"; CAD_REGISTRY="$(cad REGISTRY)"; CAD_GIT_DATA="$(cad GIT_DATA)"
-cad_of() { case "$1" in git-data) echo "$CAD_GIT_DATA" ;; inngest) echo "$CAD_INNGEST" ;; registry) echo "$CAD_REGISTRY" ;; *) echo "$CAD_WEB" ;; esac; }
+CAD_WEB="$(cad WEB)"; CAD_INNGEST="$(cad INNGEST)"; CAD_REGISTRY="$(cad REGISTRY)"; CAD_GIT_DATA="$(cad GIT_DATA)"; CAD_BASTION="$(cad BASTION)"
+cad_of() { case "$1" in git-data) echo "$CAD_GIT_DATA" ;; inngest) echo "$CAD_INNGEST" ;; registry) echo "$CAD_REGISTRY" ;; bastion) echo "$CAD_BASTION" ;; *) echo "$CAD_WEB" ;; esac; }
 up_w() { echo "$SEC"; }
 up_o() { echo $((($(cad_of "$1") + 1) * SEC)); }
 mkcase() { # name reader-exit-code ; rows on stdin
@@ -111,7 +111,7 @@ pass=$_p; fail=$_f; FAILURES=()
 CASES=0
 case_decision() {
   CASES=$((CASES + 1))
-  build all_within 0;                         expect "all five rows within cadence" "$PROBE" all_within 2 "$LINE_CLEAR"
+  build all_within 0;                         expect "all six rows within cadence" "$PROBE" all_within 2 "$LINE_CLEAR"
   local r
   for r in $ALL_ROLES; do
     build "over_$r" 0 "$r=fresh/observed/o";  expect "$r alone past cadence" "$PROBE" "over_$r" 5 "$LINE_REVIEW"
@@ -131,12 +131,12 @@ case_precedence() {
 case_boundary() {
   CASES=$((CASES + 1))
   local r
-  for r in web-1 web-2 inngest registry git-data; do
+  for r in web-1 web-2 inngest registry git-data bastion; do
     build "b_eq_$r" 0 "$r=fresh/observed/$(($(cad_of "$r") * SEC))";     expect "$r: uptime exactly at its cadence is within" "$PROBE" "b_eq_$r" 2 "$LINE_CLEAR"
     build "b_plus_$r" 0 "$r=fresh/observed/$(($(cad_of "$r") * SEC + 1))"; expect "$r: one second over its cadence is overdue" "$PROBE" "b_plus_$r" 5 "$LINE_REVIEW"
   done
-  [[ "$CAD_WEB$CAD_INNGEST$CAD_REGISTRY$CAD_GIT_DATA" =~ ^[0-9]+$ ]] && [ "$CAD_WEB" -ge 1 ] && [ "$CAD_INNGEST" -ge 1 ] && [ "$CAD_REGISTRY" -ge 1 ] && [ "$CAD_GIT_DATA" -ge 1 ] \
-    && ok "the four cadence constants are plain positive day counts" || bad "a cadence constant is missing or not a plain positive number"
+  [[ "$CAD_WEB$CAD_INNGEST$CAD_REGISTRY$CAD_GIT_DATA$CAD_BASTION" =~ ^[0-9]+$ ]] && [ "$CAD_WEB" -ge 1 ] && [ "$CAD_INNGEST" -ge 1 ] && [ "$CAD_REGISTRY" -ge 1 ] && [ "$CAD_GIT_DATA" -ge 1 ] && [ "$CAD_BASTION" -ge 1 ] \
+    && ok "the five cadence constants are plain positive day counts" || bad "a cadence constant is missing or not a plain positive number"
   build b_big 0 "web-1=fresh/observed/1234567890123"; expect "a 13-digit uptime is unknown, not within" "$PROBE" b_big 3 "$LINE_CANNOT"
 }
 case_reader_problems() {
@@ -196,10 +196,12 @@ case_census() {
   expect "the reader's default-off dogfood row is skipped, so the all-clear stays reachable against the real row set" "$PROBE" ign 2 "$LINE_CLEAR"
   build ign2 0; row grok-dogfood fresh observed "$((900 * SEC))" >> "$D/ign2/rows"
   expect "an ignored role is never graded, even with an old uptime" "$PROBE" ign2 2 "$LINE_CLEAR"
-  build ign_b 0; printf 'bastion\tunknown\tunknown\tunknown\tunknown\tunknown\tunknown\tnone\n' >> "$D/ign_b/rows"
-  expect "the reader's bastion row (no emitter until #13157) is skipped, so it alone never blocks the all-clear" "$PROBE" ign_b 2 "$LINE_CLEAR"
-  build ign_b2 0; row bastion fresh observed "$((900 * SEC))" >> "$D/ign_b2/rows"
-  expect "the bastion row is never graded, even with an old uptime" "$PROBE" ign_b2 2 "$LINE_CLEAR"
+  # (#13157) the bastion is required now: its pre-mint and pre-first-post rows are cannot-establish, never the all-clear, and an
+  # observed bastion past its cadence is review-needed like any other host
+  build ign_b 0 "bastion=DROP"; printf 'bastion\tunknown\tunknown\tunknown\tunknown\tunknown\tunknown\tsource-unreadable\tread_class=source-not-in-connection\n' >> "$D/ign_b/rows"
+  expect "the reader's bastion row before its source is connected (unknown, a ninth read_class column) is cannot-establish" "$PROBE" ign_b 3 "$LINE_CANNOT"
+  build ign_bs 0 "bastion=silent/unknown/unknown"; expect "the bastion row before its first post (silent) is cannot-establish" "$PROBE" ign_bs 3 "$LINE_CANNOT"
+  build ign_b2 0 "bastion=fresh/observed/$(up_o bastion)"; expect "an observed bastion one day past its own cadence is review-needed" "$PROBE" ign_b2 5 "$LINE_REVIEW"
   build ign_b3 0; row bastion-2 fresh observed 5 >> "$D/ign_b3/rows"
   expect "a near-miss of an ignored role (bastion-2) is an unknown role, not ignored" "$PROBE" ign_b3 3 "$LINE_CANNOT"
 }
@@ -213,6 +215,7 @@ case_non_canonical() {
     printf '\n'
     row web-1 fresh observed "$(up_w web-1)"
     printf '\n'
+    row bastion fresh observed "$(up_w bastion)"
   } | mkcase noncanon 0
   expect "reordered rows, the summary first, extra trailing fields and a blank line still resolve" "$PROBE" noncanon 2 "$LINE_CLEAR"
 }
@@ -288,28 +291,27 @@ tie_row() { # label want probe-sed census-sed ('' leaves that copy untouched) : 
 }
 case_tie() {
   CASES=$((CASES + 1))
-  local del_i="/^IGNORED_ROLES=/ s/\bbastion\b//" add_r="/^REQUIRED_ROLES=/ s/='/='bastion /" k rev
+  # (#13157) the arm emits and bastion is required; the rows below drive every way the two can move apart
+  local del_r="/^REQUIRED_ROLES=/ s/ bastion\b//" add_i="/^IGNORED_ROLES=/ s/='/='bastion /" k rev arms
   local arm='/^km_census\(\) \{/,/^}/'
-  local no_arm="$arm { /^[[:space:]]*bastion\)/,/;;[[:space:]]*\$/d }"
-  local flip="$arm { /^[[:space:]]*bastion\)/,/;;[[:space:]]*\$/d; s/^([[:space:]]*)web \| inngest\)/\1web | inngest | bastion)/ }"
+  local ratchet="$arm s/^([[:space:]]*bastion\).*)\$/\1\n        false \&\& echo \"STALE-BASTION-EXEMPTION\"/"
   k="$(tie "$PROBE" "$CENSUS_SUITE")"
   [ -z "$k" ] && ok "tie: the probe and the census agree about the bastion" || bad "tie: the probe and the census disagree about the bastion: $k"
-  [ "$(head -1 <<<"$(bastion_arms "$CENSUS_SUITE")")" = 'ARM bastion' ] && ok "tie: the census bastion arm was read (the exemption stands today)" || bad "tie: the census bastion arm was not read"
-  [ "$(grep -c '#13157' <<<"$(sed -n '/^km_census() {/,/^}/p' "$CENSUS_SUITE")")" -ge 1 ] && [ "$(grep -c '^#.*#13157' "$PROBE")" -ge 1 ] \
-    && ok "tie: the census and the probe header both name the issue that ends the exemption" || bad "tie: the census or the probe header does not name #13157"
+  arms="$(bastion_arms "$CENSUS_SUITE")"
+  [ "$(head -1 <<<"$arms")" = 'ARM bastion' ] && [ "$(grep -cF 'NO-BASTION-BAKE' <<<"$arms")" -ge 1 ] && [ "$(grep -cF 'STALE-BASTION-EXEMPTION' <<<"$arms")" -eq 0 ] \
+    && ok "tie: the census bastion arm was read and it emits (bake check present, no exemption ratchet)" || bad "tie: the census bastion arm was not read, or it is not the emitting arm"
+  [ "$(role_set "$PROBE" REQUIRED_ROLES | grep -cw bastion)" -eq 1 ] && ok "tie: the probe requires the bastion" || bad "tie: the probe does not require the bastion"
   tie_row "untouched copies" "" "" ""
-  rev="$(role_set "$PROBE" IGNORED_ROLES | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')"
-  tie_row "IGNORED_ROLES reordered" "" "s/^IGNORED_ROLES='.*'\$/IGNORED_ROLES='$rev'/" ""
-  tie_row "the marker shipped: bastion emits and is required" "" "$del_i; $add_r" "$flip"
-  tie_row "bastion required while the exemption stands" REQUIRED-WHILE-EXEMPT "$del_i; $add_r" ""
-  tie_row "bastion in neither set" IN-NEITHER-SET "$del_i" ""
-  tie_row "bastion in both sets" IN-BOTH-SETS "$add_r" ""
-  tie_row "the exemption arm removed while bastion stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$no_arm"
-  tie_row "bastion flipped to emits while it stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$flip"
-  tie_row "the ratchet commented out while bastion stays ignored" IGNORED-WITHOUT-EXEMPTION "" "$arm s/^([[:space:]]*)(.*echo \"STALE-BASTION-EXEMPTION\".*)\$/\1: ;; # \2/"
-  tie_row "bastion emits in an earlier arm, the exempt arm left dead below it" AMBIGUOUS-ARMS "" "$arm s/^([[:space:]]*)web \| inngest\)/\1web | inngest | bastion)/"
+  rev="$(role_set "$PROBE" REQUIRED_ROLES | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')"
+  tie_row "REQUIRED_ROLES reordered" "" "s/^REQUIRED_ROLES='.*'\$/REQUIRED_ROLES='$rev'/" ""
+  tie_row "the exemption restored together: bastion ignored and the arm a ratchet again" "" "$del_r; $add_i" "$ratchet"
+  tie_row "bastion moved back to ignored while the arm emits (M21)" IGNORED-WITHOUT-EXEMPTION "$del_r; $add_i" ""
+  tie_row "an exemption ratchet re-added while bastion stays required" REQUIRED-WHILE-EXEMPT "" "$ratchet"
+  tie_row "bastion in neither set" IN-NEITHER-SET "$del_r" ""
+  tie_row "bastion in both sets" IN-BOTH-SETS "$add_i" ""
+  tie_row "bastion also named in an earlier arm" AMBIGUOUS-ARMS "" "$arm s/^([[:space:]]*)web \| inngest\)/\1web | inngest | bastion)/"
   tie_row "the census function renamed (the tie would go blind)" NO-CENSUS "" 's/^km_census\(\) \{/km_census2() {/'
-  tie_row "a role list in a shape the tie cannot read" UNREADABLE-ROLES "s/^IGNORED_ROLES='(.*)'\$/IGNORED_ROLES=\"\1\"/" ""
+  tie_row "a role list in a shape the tie cannot read" UNREADABLE-ROLES "s/^REQUIRED_ROLES='(.*)'\$/REQUIRED_ROLES=\"\1\"/" ""
 }
 case_units() { # the two decision functions, extracted from the probe and driven directly
   CASES=$((CASES + 1))
@@ -336,6 +338,11 @@ case_override_gate() {
   OUT="$(env -i PATH="$shim:$PATH" TMPDIR="$D" HKC_TEST=0 HKC_READER="$D/ovr/reader.sh" bash "$PROBE" 2>/dev/null)"; RC=$?
   [ "$OUT" = "$LINE_CANNOT" ] && [ "$RC" -eq 3 ] && ok "HKC_TEST=0 does not open the override" || bad "override honoured under HKC_TEST=0: rc=$RC out='$OUT'"
 }
+days_by_name() { # <probe>: each role's cadence_days with the five constants set to distinct values
+  ( eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' "$1" \
+      | sed -E 's/^readonly CADENCE_DAYS_WEB=.*/readonly CADENCE_DAYS_WEB=61/; s/^readonly CADENCE_DAYS_INNGEST=.*/readonly CADENCE_DAYS_INNGEST=62/; s/^readonly CADENCE_DAYS_REGISTRY=.*/readonly CADENCE_DAYS_REGISTRY=63/; s/^readonly CADENCE_DAYS_GIT_DATA=.*/readonly CADENCE_DAYS_GIT_DATA=64/; s/^readonly CADENCE_DAYS_BASTION=.*/readonly CADENCE_DAYS_BASTION=65/')"
+    for r in web-1 web-2 inngest registry git-data bastion; do printf '%s=%s ' "$r" "$(cadence_days "$r")"; done ) 2>/dev/null | sed 's/ $//'
+}
 case_invocation() {
   CASES=$((CASES + 1))
   build inv 0
@@ -347,7 +354,20 @@ case_invocation() {
   m="$(git -C "$HERE" ls-files -s -- host-kernel-cadence-12008.sh 2>/dev/null | awk '{print $1}')"
   if [ -z "$m" ]; then [ -x "$PROBE" ] && ok "probe is executable (untracked checkout)" || bad "probe is not executable"
   else [ "$m" = 100755 ] && ok "probe is committed with mode 100755" || bad "probe mode is $m, want 100755"; fi
-  [ "$(grep -c '^readonly CADENCE_DAYS_' "$PROBE")" -eq 4 ] && ok "four cadence constants, one per class" || bad "cadence constant count is not four"
+  [ "$(grep -c '^readonly CADENCE_DAYS_' "$PROBE")" -eq 5 ] && ok "five cadence constants, one per class" || bad "cadence constant count is not five"
+  [[ "$( (eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' "$PROBE")"; cadence_days bastion) )" =~ ^[0-9]+$ ]] && ok "cadence_days bastion prints a day count" || bad "cadence_days bastion prints no day count"
+  # (#13157) the bastion row reads CADENCE_DAYS_BASTION by name: with every constant distinct, each role prints its
+  # own. Equal values (today 30 = web's) would let an arm aliased to another class's constant pass every graded row.
+  local m22="$D/mut-alias.sh"
+  [ "$(days_by_name "$PROBE")" = "web-1=61 web-2=61 inngest=62 registry=63 git-data=64 bastion=65" ] \
+    && ok "cadence_days: every role reads its own constant by name (distinct values)" || bad "cadence_days: a role reads another class's constant: $(days_by_name "$PROBE")"
+  sed -E 's/^([[:space:]]*bastion\) printf .%s. )"\$CADENCE_DAYS_BASTION"/\1"$CADENCE_DAYS_WEB"/' "$PROBE" > "$m22"
+  if cmp -s "$PROBE" "$m22"; then bad "cadence_days alias mutant did not land"
+  else [ "$(days_by_name "$m22")" != "web-1=61 web-2=61 inngest=62 registry=63 git-data=64 bastion=65" ] \
+    && ok "cadence_days: a bastion arm aliased to CADENCE_DAYS_WEB is caught" || bad "cadence_days: a bastion arm aliased to CADENCE_DAYS_WEB is not caught"; fi
+  # A cadence written with a leading zero (08, 09) is a decimal day count, never an octal error.
+  [ "$( (eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' -e '/^classify_row()/,/^}/p' "$PROBE" | sed -E 's/^readonly CADENCE_DAYS_WEB=[0-9]+$/readonly CADENCE_DAYS_WEB=08/')"; classify_row web-1 fresh observed $((8 * SEC)); classify_row web-1 fresh observed $((8 * SEC + 1))) 2>&1 | tr '\n' ' ')" = "within overdue " ] \
+    && ok "a leading-zero cadence (08) is read as decimal days, not octal" || bad "a leading-zero cadence (08) is not read as decimal days"
   grep -q '^# soleur:followthrough-stub v1' "$PROBE" && ok "carries the follow-through stub marker" || bad "stub marker missing"
 }
 case_env_i() {
@@ -428,7 +448,7 @@ grade() { # probe-copy -> prints KILLED:<case> for the first discriminating case
   local mp="$1" killed="" spec n wrc
   for spec in "all_within:2" "over_web-1:5" "over_git-data:5" "unk_silent:3" "unk_stale:3" "unk_ks:3" "unk_ks2:3" "unk_ms:3" "unk_ms2:3" "prec_a:5" "prec_b:5" \
               "b_eq_web-1:2" "b_plus_web-1:5" "rd4:3" "zero:3" "extra_role:3" "drop_row:3" "dup:3" "nan:3" \
-              "sh2:3" "sh3:3" "sh4:3" "sh5:3" "sh6:3" "sh7:3" "sh_nf:3" "junk:3" "ign3:3" "ign_b:2" "ign_c2:3" "ign_c3:3" "ign_c6:3" "b_big:3"; do
+              "sh2:3" "sh3:3" "sh4:3" "sh5:3" "sh6:3" "sh7:3" "sh_nf:3" "junk:3" "ign3:3" "ign_b:3" "ign_b2:5" "ign_c2:3" "ign_c3:3" "ign_c6:3" "b_big:3"; do
     n="${spec%%:*}"; wrc="${spec##*:}"
     run_probe "$mp" "$n"
     [ "$RC" -eq "$wrc" ] || killed="$n"
@@ -459,7 +479,7 @@ if [ -f "$PROBE" ]; then
   mutate M2  's/= overdue \]/= __X__ ]/; s/= unknown \]/= overdue ]/; s/= __X__ \]/= unknown ]/'
   mutate M3  's/^\[ "\$rc" -eq 0 \] \|\| emit cannot-establish$/true/'
   mutate M4  's/^(.*)\[ -n "\$\{SEEN\[\$r\]:-\}" \] \|\| classes\+=\("unknown"\)/\1true/'
-  mutate M5  's/-le \$\(\(days \* 86400\)\)/-lt $((days * 86400))/'
+  mutate M5  's/-le \$\(\(10#\$days \* 86400\)\)/-lt $((10#$days * 86400))/'
   mutate M6  's/\[ "\$ms" = fresh \] && //'
   mutate M7  's/ && \[ "\$ks" = observed \]//'
   mutate M8  's/(!= within \].*)echo cannot-establish/\1echo nothing-to-report/'
@@ -474,8 +494,8 @@ if [ -f "$PROBE" ]; then
   mutate M17 's# && \$2 ~ /\^\(fresh\|stale\|silent\|unknown\)\$/##'
   mutate M18 's# && \$3 ~ /\^\(observed\|stale\|unknown\)\$/##'
   mutate M19 's# && \$6 ~ /\^\(\[0-9\]\+\|unknown\)\$/##'
-  mutate M20 '/^IGNORED_ROLES=/ s/\bbastion\b//'
-  mutate M21 "/^IGNORED_ROLES=/ s/\bbastion\b//; /^REQUIRED_ROLES=/ s/='/='bastion /"
+  mutate M20 '/^REQUIRED_ROLES=/ s/ bastion\b//'
+  mutate M21 "/^REQUIRED_ROLES=/ s/ bastion\b//; /^IGNORED_ROLES=/ s/='/='bastion /"
 fi
 
 # ---- anti-vacuity floors (reported with printf + exit, not through the helpers) ------------------
@@ -489,7 +509,7 @@ if [ "$MUTANTS" -lt "$EXPECTED_MUTANTS" ]; then
   printf '[FATAL] mutant-count floor: ran %s mutants, want >= %s\n' "$MUTANTS" "$EXPECTED_MUTANTS" >&2
   exit 1
 fi
-MIN_ASSERTIONS=134
+MIN_ASSERTIONS=140
 if [ "$pass" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: %s passed, want >= %s (an assertion was deleted)\n' "$pass" "$MIN_ASSERTIONS" >&2
   exit 1

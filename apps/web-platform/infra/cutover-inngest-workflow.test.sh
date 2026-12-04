@@ -93,6 +93,11 @@ assert "choice includes backup (#5509)" "grep -qE '^[[:space:]]+-[[:space:]]*bac
 assert "choice includes inventory (#5509)" "grep -qE '^[[:space:]]+-[[:space:]]*inventory$' '$WF'"
 assert "choice includes capture (#5542)" "grep -qE '^[[:space:]]+-[[:space:]]*capture$' '$WF'"
 assert "capture arm POSTs mode=capture" "grep -qE '\"mode\":\"capture\"' '$WF'"
+# #12742 — the two stale-app ops are constrained choices (forward-only: no restore op, CTO Q1). Their ONE combined
+# case arm is pinned by _G2_LABELS and the Guard 2 arm-labels == table-ops row below.
+for _aop in archive-stale-apps-dry-run archive-stale-apps; do
+  assert "#12742 choice includes $_aop" "grep -qE '^[[:space:]]+-[[:space:]]*$_aop\$' '$WF_YAML'"
+done
 
 # op is passed via env, never interpolated into a run: command (injection-safe).
 # FIX L2 — scan the WHOLE file, not `grep -A200 'run:'` from the FIRST run: (the body is
@@ -146,7 +151,10 @@ assert "enumerate emits reminder_id list, not bodies" "grep -qE 'reminder_id\] \
 HOOKS_TMPL="$REPO_ROOT/apps/web-platform/infra/hooks.json.tmpl"
 # #6178 — op=execute/verify add the registry-probe (2.0/precondition) and the
 # doublefire-probe (2.6) web-host hooks; both MUST be real hook ids AND targeted.
-HOOK_IDS=(inngest-enumerate-reminders inngest-rearm-reminders inngest-wiped-volume-verify inngest-verify-status inngest-inventory inngest-registry-probe inngest-doublefire-probe)
+# #12742 — op=archive-stale-apps* add the inngest-archive-stale-apps POST hook; the deploy-path hooks the
+# quiesce-web/rollback arms call (deploy, deploy-status, infra-config-status) join so this list is the ONE closed set
+# the Guard 2 transport census (below) classifies every "$BASE/<id>" target against.
+HOOK_IDS=(inngest-enumerate-reminders inngest-rearm-reminders inngest-wiped-volume-verify inngest-verify-status inngest-inventory inngest-registry-probe inngest-doublefire-probe inngest-archive-stale-apps deploy deploy-status infra-config-status)
 assert "hook-existence loop has >=1 hook (min-cardinality)" "[[ '${#HOOK_IDS[@]}' -ge 1 ]]"
 for hook in "${HOOK_IDS[@]}"; do
   # #6919 — the doublefire URL now carries a ?from=&function_ids= query string, so the name may
@@ -160,6 +168,56 @@ done
 # host script via pass-environment (capture vs rearm). Without this, op=capture
 # cannot reach the script and the pre-deploy capture never persists.
 assert "rearm hook bridges mode via pass-environment (INNGEST_REARM_MODE)" "grep -qE 'INNGEST_REARM_MODE' '$HOOKS_TMPL'"
+# #12742 — the archive hook bridges mode and the hook name from the SIGNED payload (D2: a GET would sign the empty body).
+_ASA_HOOK_BLOCK="$(awk '/"id": "inngest-archive-stale-apps"/{f=1} f{print} f && /^  }/{exit}' "$HOOKS_TMPL")"
+assert "#12742 archive hook forwards payload mode -> INNGEST_ARCHIVE_MODE and hook -> INNGEST_ARCHIVE_HOOK, nothing else, POST only" \
+  "grep -qF '{ \"source\": \"payload\", \"name\": \"mode\", \"envname\": \"INNGEST_ARCHIVE_MODE\" }' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '{ \"source\": \"payload\", \"name\": \"hook\", \"envname\": \"INNGEST_ARCHIVE_HOOK\" }' <<<\"\$_ASA_HOOK_BLOCK\" && [[ \"\$(grep -c '\"source\": \"payload\"' <<<\"\$_ASA_HOOK_BLOCK\")\" == 2 ]] && grep -qF '\"http-methods\": [\"POST\"]' <<<\"\$_ASA_HOOK_BLOCK\""
+# The hook-binding field means something only because the body is signed: pin the block's own HMAC trigger-rule
+# (payload-hmac-sha256 over the X-Signature-256 header, the shared deploy secret, 403 on a mismatch), as the
+# deploy-peer / deploy-status / registry-probe rows do for theirs.
+assert "#12742 archive hook block carries its own HMAC trigger-rule (payload-hmac-sha256, header X-Signature-256, the deploy secret, 403 on mismatch)" \
+  "grep -qF '\"type\": \"payload-hmac-sha256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"source\": \"header\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"name\": \"X-Signature-256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"secret\": \${jsonencode(webhook_deploy_secret)}' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"trigger-rule-mismatch-http-response-code\": 403' <<<\"\$_ASA_HOOK_BLOCK\""
+# Review round 2 (P3-5): the token row above stays green when the HMAC match is wrapped in an `or` with an always-true
+# clause. The structural row: the block's whole trigger-rule object, verbatim, equals the canonical single-match form
+# (a literal here, never read from the file under test) AND the rearm-reminders sibling's.
+_hook_trigger_rule_of() {  # <hooks tmpl> <hook id> -> that hook block's trigger-rule object, verbatim (empty when the block has none)
+  awk -v id="\"id\": \"$2\"" 'index($0, id) {f = 1} f && !t && /^  }/ {exit} f && /^    "trigger-rule": \{$/ {t = 1} t {print} t && /^    }$/ {exit}' "$1"
+}
+# shellcheck disable=SC2016  # a template literal: ${jsonencode(...)} is Terraform, not a shell expansion
+_ASA_TR_CANON='    "trigger-rule": {
+      "match": {
+        "type": "payload-hmac-sha256",
+        "secret": ${jsonencode(webhook_deploy_secret)},
+        "parameter": {
+          "source": "header",
+          "name": "X-Signature-256"
+        }
+      }
+    }'
+_asa_trigger_rule_ok() {  # <hooks tmpl>
+  local got; got="$(_hook_trigger_rule_of "$1" inngest-archive-stale-apps)"
+  [[ -n "$got" && "$got" == "$_ASA_TR_CANON" && "$got" == "$(_hook_trigger_rule_of "$1" inngest-rearm-reminders)" ]]
+}
+assert "#12742 archive hook trigger-rule is EXACTLY the canonical single payload-hmac-sha256 match (byte-equal to the literal and to the rearm-reminders sibling; no or/and wrapper)" \
+  "_asa_trigger_rule_ok '$HOOKS_TMPL'"
+# Mutation row: the HMAC match wrapped in an `or` with an always-true clause (a header the caller chooses) must go RED.
+_ASA_TR_MUT="$(mktemp)"; SCRATCH+=("$_ASA_TR_MUT")
+python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+i = s.index("\"id\": \"inngest-archive-stale-apps\"")
+j = s.index("    \"trigger-rule\": {\n", i)
+k = s.index("\n    }\n", j) + len("\n    }")
+inner = s[j + len("    \"trigger-rule\": "):k].strip()
+new = ("    \"trigger-rule\": {\n      \"or\": [\n        " + inner + ",\n"
+       "        { \"match\": { \"type\": \"value\", \"value\": \"x\", \"parameter\": { \"source\": \"header\", \"name\": \"X-Any\" } } }\n"
+       "      ]\n    }")
+open(sys.argv[2], "w").write(s[:j] + new + s[k:])' "$HOOKS_TMPL" "$_ASA_TR_MUT" || cp "$HOOKS_TMPL" "$_ASA_TR_MUT"
+assert "#12742 MUTATION: the archive hook's HMAC match wrapped in an or with an always-true clause is RED on the structural row (and still green on the token row, which is why the structural row exists)" \
+  "! cmp -s '$_ASA_TR_MUT' '$HOOKS_TMPL' && ! _asa_trigger_rule_ok '$_ASA_TR_MUT' && grep -qF '\"type\": \"payload-hmac-sha256\"' '$_ASA_TR_MUT'"
+# _archive_call reads every non-200 outcome from the body's fixed-token line and the 200 outcome from the JSON body,
+# so the block must return output on success AND on error (the file-wide flag rows can be satisfied by another hook).
+assert "#12742 archive hook block returns the command output on success and on error" \
+  "grep -qF '\"include-command-output-in-response\": true' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"include-command-output-in-response-on-error\": true' <<<\"\$_ASA_HOOK_BLOCK\""
 
 # ============================================================================
 # #6178 Phase D — op=execute / op=verify / op=rollback arms + quiesce hard-gate
@@ -295,7 +353,8 @@ BUILD_IMG="$REPO_ROOT/.github/workflows/build-inngest-bootstrap-image.yml"
 OCI_SURFACES=("$BUILD_IMG" "$INFRA_DIR/inngest-bootstrap.sh" "$INFRA_DIR/cloud-init-inngest.yml")
 WEBHOOK_SURFACES=("$INFRA_DIR/server.tf" "$INFRA_DIR/hooks.json.tmpl" "$INFRA_DIR/push-infra-config.sh" "$INFRA_DIR/infra-config-apply.sh" "$INFRA_DIR/infra-config-install.sh")
 FLIP_TRIO=(inngest-cutover-flip.sh inngest-cutover-flip.service inngest-cutover-flip.timer cat-inngest-cutover-state.sh inngest-server-flip-guard.sh)
-PROBES=(inngest-registry-probe.sh inngest-doublefire-probe.sh)
+# #12742: the archive hook is a web-host webhook script of the same class (delivered by the infra-config push only).
+PROBES=(inngest-registry-probe.sh inngest-doublefire-probe.sh inngest-archive-stale-apps.sh)
 assert "disjointness: >=1 OCI surface + >=1 webhook surface (min-cardinality)" "[[ '${#OCI_SURFACES[@]}' -ge 1 && '${#WEBHOOK_SURFACES[@]}' -ge 1 ]]"
 # (a) flip trio + guard PRESENT on the OCI surface union. ABSENT from every webhook
 # surface — EXCEPT refresh-set members (#6780): the signed config-bundle channel installs
@@ -1571,10 +1630,14 @@ assert "#7228 the environment: expression was located (else these pins are vacuo
   "[[ -n \"\$ENV_EXPR\" ]]"
 # #9755 adds op=backup to the loop: a Hetzner create_image with a read/write token is the same
 # prod-write class as arm — it belongs INSIDE the reviewer gate, not outside it.
-for _op in rollback resume backup; do
-  assert "#7228/#9755 prod-writing op '\$_op' is INSIDE the required-reviewer gate" \
+# #12742 adds op=archive-stale-apps (deleteApp): a prod write, same gate (forward-only: no restore op).
+for _op in rollback resume backup archive-stale-apps; do
+  assert "#7228/#9755/#12742 prod-writing op '\$_op' is INSIDE the required-reviewer gate" \
     "printf '%s' \"\$ENV_EXPR\" | grep -cF \"inputs.op == '\$_op'\" >/dev/null"
 done
+# NEGATIVE row (CTO D1): the read-only dry-run stays OUTSIDE the gate — its output is what the reviewer compares before approving.
+assert "#12742 op=archive-stale-apps-dry-run is NOT in the required-reviewer gate (read-only, ungated by design)" \
+  "! printf '%s' \"\$ENV_EXPR\" | grep -cF \"inputs.op == 'archive-stale-apps-dry-run'\" >/dev/null"
 assert "#7228 the gate still resolves to the inngest-cutover environment" \
   "printf '%s' \"\$ENV_EXPR\" | grep -cF \"'inngest-cutover'\" >/dev/null"
 # THE CREDENTIALED OP SET LIVES IN THREE EXPRESSIONS AND NOTHING TIED THEM TOGETHER (#7674 review,
@@ -1590,14 +1653,19 @@ TOK_OPS=$(printf '%s' "$TOK_EXPR" | grep -oE "inputs\.op == '[a-z-]+'" | sort -u
 PRIV_EXPR=$(grep -E 'doppler-token-infra-privileged:' "$WF_YAML" | sed -n '1p' || true)
 PRIV_OPS=$(printf '%s' "$PRIV_EXPR" | grep -oE "inputs\.op == '[a-z-]+'" | sort -u) || true
 CRED_OPS=$(printf '%s\n%s\n' "$TOK_OPS" "$PRIV_OPS" | sort -u) || true
+# #12742 (CTO D5): the webhook-write ops are gated with NO credential of their own — their write rides the ambient
+# deploy-channel trio every op already has. They are a LITERAL list (never derived from the workflow), so widening
+# the gate set takes a reviewed edit here as well as in the workflow.
+WEBHOOK_WRITE_OPS="archive-stale-apps"
+GATE_OPS=$( { printf '%s\n' "$CRED_OPS"; for _w in $WEBHOOK_WRITE_OPS; do printf "inputs.op == '%s'\n" "$_w"; done; } | grep . | sort -u) || true
 assert "#7674 the token expression was located (else the parity row below is vacuous)" \
   "[[ -n '$TOK_EXPR' ]]"
 assert "#9755 the Tier-B loader input expression was located (else the parity row below is vacuous)" \
   "[[ -n '$PRIV_EXPR' ]]"
 assert "#7674 the reviewer-gated op set is non-empty (anti-vacuity for the parity row)" \
   "[[ -n '$ENV_OPS' ]]"
-assert "#9755 environment: and the credentialed op set (arm-token UNION Tier-B loader) gate the SAME ops — a credentialed-but-ungated or a gated-but-uncredentialed op breaks the equality" \
-  "[[ '$ENV_OPS' == '$CRED_OPS' ]]"
+assert "#9755/#12742 environment: gates EXACTLY the credentialed op set (arm-token UNION Tier-B loader) UNION the literal WEBHOOK_WRITE_OPS — a credentialed-but-ungated or a gated-but-uncredentialed op outside the webhook-write list breaks the equality" \
+  "[[ '$ENV_OPS' == '$GATE_OPS' ]]"
 assert "#9755 op=backup is NOT in the arm-token ternary (over-grant: DOPPLER_TOKEN_INNGEST_ARM is soleur-inngest/prd scope, not Hetzner)" \
   "! printf '%s' \"\$TOK_OPS\" | grep -cF \"inputs.op == 'backup'\" >/dev/null"
 # A single `continue-on-error: true` on the one run: step turns EVERY guard's exit 1 into a green
@@ -4325,8 +4393,8 @@ assert "#7777 the off-host transition reader keys on the new emit reasons (parit
 # =============================================================================================
 _G2_RETIRED="arm reflush luks-cutover"
 _G2_TOKEN_OPS="resume rollback"
-_G2_ENV_OPS="backup resume rollback"
-_G2_LABELS="backup capture doublefire-probe enumerate execute inventory quiesce-web rearm registry-probe resume rollback verify verify-wiped-volume"
+_G2_ENV_OPS="archive-stale-apps backup resume rollback"
+_G2_LABELS="archive-stale-apps archive-stale-apps-dry-run backup capture doublefire-probe enumerate execute inventory quiesce-web rearm registry-probe resume rollback verify verify-wiped-volume"
 # Non-comment YAML lines only, so a retained comment naming a verb neither masks nor fakes a hit.
 _G2_YAML_CODE="$(mktemp)"; SCRATCH+=("$_G2_YAML_CODE")
 grep -vE '^[[:space:]]*#' "$WF_YAML" > "$_G2_YAML_CODE"
@@ -4484,6 +4552,365 @@ assert "#9927 D2-2 the new token is declared read/write by-reference with a name
 assert "#9927 D2-2 non-vacuity: a widened write-token ternary is no longer equal to the literal set (judged RED)" \
   "[[ \"\$(printf '%s' \"DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: \\\${{ (inputs.op == 'rollback' || inputs.op==\\\"backup\\\" || inputs.op == 'resume') && 1 }}\" | _g2_ops)\" != '$_G2_TOKEN_OPS' ]]"
 
+# =============================================================================================
+# #12742 GUARD 2 — the reviewer gate covers the archive-stale-apps WRITE mode.
+# Property: every op that maps to the hook's `apply` mode resolves to the `inngest-cutover` environment, and no
+# other request reaches the inngest-archive-stale-apps hook. The op is forward-only (CTO ruling Q1, 2026-12-02):
+# there is no restore mode or op.
+# Assembly (CTO R3): the `environment:` ternary (judged by the #9927 G2 row `G2_ENV_SET == _G2_ENV_OPS` above,
+# re-run here on mutated copies through _g2_env_set_of); the literal WEBHOOK_WRITE_OPS (beside the ENV_OPS parity
+# row); the op -> mode `case "$OP"` table inside `_archive_call` (parsed from the function body after full-line AND
+# trailing comments are stripped: each `<op>) mode=<m> ;;` line is a row, the `*)` default must refuse); and a
+# census of every transport site of the orchestrator (`curl` / `_sig_curl` / `_bearer_curl`). Every site must be
+# classified (CTO ruling Q3): a `$BASE/<id>` target whose id is in HOOK_IDS (above), a literal https host, or the
+# wrappers' own `"$@"`. Any target whose path is /hooks/<id> (a literal https://deploy.soleur.ai/hooks/<id>, any scheme
+# or host case, an explicit port, or a variable host such as `$HOOK_HOST/hooks/<id>`) is the same hook target as
+# `$BASE/<id>` and is classified the same way (review round 2). Anything else (a variable-built `"$BASE/$hook"`, a hook id outside HOOK_IDS) lands in the
+# red UNCLASSIFIED bucket. Owners are pinned ONLY for the archive hook (_G2A_CENSUS_TABLE): exactly one site, in
+# `_archive_call`. Every mutation and harness row below is a permanent case (R5).
+# Anchor: WEBHOOK_WRITE_OPS, _G2_ENV_OPS, HOOK_IDS and the census table are literals, never derived from the files under test.
+# =============================================================================================
+# class -> the owners (column-0 function, or main-case arm label) allowed to send it. Literal; only the archive hook is pinned.
+_G2A_CENSUS_TABLE="hook:inngest-archive-stale-apps=_archive_call"
+_G2A_PY="$(cat <<'G2A_PY_EOF'
+import re, sys
+body, hook_ids = sys.argv[1], set(sys.argv[2].split())
+B = open(body).read().split("\n")
+facts = {}
+rows, default, unparsed = [], None, []
+start = next((i for i, l in enumerate(B) if l == "_archive_call() {"), None)
+if start is not None:
+    end = next((i for i in range(start + 1, len(B)) if B[i] == "}"), len(B))
+    code = [re.sub(r"\s+#.*$", "", l) for l in B[start + 1:end] if not re.match(r"^\s*#", l)]
+    cs = next((i for i, l in enumerate(code) if re.match(r'^\s*case "\$OP" in\s*$', l)), None)
+    if cs is not None:
+        for l in code[cs + 1:]:
+            if re.match(r"^\s*esac\s*$", l):
+                break
+            if not l.strip():
+                continue
+            m = re.match(r"^\s*([a-z0-9-]+)\)\s*mode=([a-z-]+)\s*;;\s*$", l)
+            if m:
+                rows.append((m.group(1), m.group(2)))
+            elif re.match(r"^\s*\*\)", l):
+                default = l
+            else:
+                unparsed.append(l.strip())
+facts["ROWS"] = str(len(rows))
+facts["TABLE_OPS"] = " ".join(sorted(o for o, _ in rows))
+facts["WRITE_OPS"] = " ".join(sorted(o for o, m in rows if m == "apply"))
+facts["DRYRUN_MODE"] = ",".join(m for o, m in rows if o == "archive-stale-apps-dry-run") or "none"
+facts["BAD_MODES"] = " ".join(sorted(set(m for _, m in rows if m not in ("dry-run", "apply"))))
+facts["UNPARSED"] = str(len(unparsed))
+facts["DEFAULT_REFUSES"] = "yes" if default is not None and "exit 1" in default and "mode=" not in default else "no"
+LABEL = re.compile(r"""^  \(?["']?[A-Za-z0-9_*-]+["']?(\s*\|\s*["']?[A-Za-z0-9_*-]+["']?)*\s*\)""")
+owners, fn, incase, arm = [], None, False, "toplevel"
+for l in B:
+    if fn is None:
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", l)
+        if m:
+            owners.append(m.group(1))
+            if not l.rstrip().endswith("}"):
+                fn = m.group(1)
+            continue
+        if l == 'case "$OP" in':
+            incase = True
+        elif l == "esac":
+            incase, arm = False, "toplevel"
+        elif incase and LABEL.match(l):
+            arm = "|".join(re.sub(r"[\"'() ]", "", x) for x in LABEL.match(l).group(0).split("|"))
+        owners.append(arm if incase else "toplevel")
+    else:
+        owners.append(fn)
+        if l == "}":
+            fn = None
+labels, calls = set(), False
+for i, l in enumerate(B):
+    if any(x.startswith("archive-") for x in owners[i].split("|")):
+        labels.update(x for x in owners[i].split("|") if x.startswith("archive-"))
+        if re.sub(r"\s+#.*$", "", l).strip() == "_archive_call":
+            calls = True
+facts["ARM_LABELS"] = " ".join(sorted(labels))
+facts["ARM_CALLS"] = "yes" if calls else "no"
+assign = {}
+for l in B:
+    if re.match(r"^\s*#", l):
+        continue
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)=\"\$\{?BASE\}?/([^\"]*)\"", l):
+        assign.setdefault(m.group(1), []).append(m.group(2))
+TOK = re.compile(r"(^|[^A-Za-z0-9_-])(_sig_curl|_bearer_curl|curl)\s")
+def hook_class(path):
+    h = path.split("?")[0]
+    return "hook:" + h if (h and "$" not in h and h in hook_ids) else "UNCLASSIFIED"
+pairs, uncl = [], []
+i = 0
+while i < len(B):
+    l = B[i]
+    if re.match(r"^\s*#", l) or not TOK.search(l) or re.search(r"(_sig_curl|_bearer_curl)\(\)", l):
+        i += 1
+        continue
+    own, s, j = owners[i], l, i
+    while s.endswith("\\") and j + 1 < len(B):
+        j += 1
+        s = s[:-1] + " " + B[j].strip()
+    bases = re.findall(r"\$\{?BASE\}?/([^\"'\s)]*)", s)
+    classes = [hook_class(p) for p in bases]
+    urls = re.findall(r"(?i)\bhttps?://([^/\"'\s]+)([^\"'\s)]*)", s)
+    for h, path in urls:
+        # A /hooks/<id> path IS a hook target, whatever the scheme, host spelling, port or variable host: it is
+        # classified like $BASE/<id> (and counted for the archive owner check). Any other path on the deploy host
+        # (host compared case-insensitively, port stripped) is UNCLASSIFIED.
+        m = re.match(r"^/hooks/([^?#]*)", path)
+        hn = h.lower().rsplit(":", 1)[0] if "$" not in h else h
+        if m:
+            classes.append(hook_class(m.group(1)))
+        elif hn == "deploy.soleur.ai":
+            classes.append("UNCLASSIFIED")
+        elif not bases:
+            classes.append("ext:" + hn)
+    # Scheme-less variable host ("$HOST/hooks/<id>", "${H}/hooks/<id>"): a hook target too. $BASE already ends in
+    # /hooks, so `$BASE/<id>` never reaches this; a `://$HOST/hooks/` URL was read above (the lookbehind skips it).
+    for m in re.finditer(r"(?<!://)\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/hooks/([^\"'\s)?#]*)", s):
+        classes.append(hook_class(m.group(1)))
+    if not bases and not urls:
+        for v in re.findall(r"\"\$\{?([A-Za-z_][A-Za-z0-9_]*|@)\}?\"", s):
+            if v == "@" and own in ("_sig_curl", "_bearer_curl"):
+                classes.append("wrapper")
+            elif v in assign:
+                classes += [hook_class(p) for p in assign[v]]
+        if not classes:
+            classes.append("UNCLASSIFIED")
+    if not classes:
+        classes.append("UNCLASSIFIED")
+    for c in classes:
+        pairs.append("%s %s" % (c, own))
+        if c == "UNCLASSIFIED":
+            uncl.append("line%d" % (i + 1))
+    i = j + 1
+facts["SITES"] = str(len(pairs))
+facts["UNCLASSIFIED"] = " ".join(uncl)
+facts["ARCHIVE_SITES"] = str(sum(1 for p in pairs if p.startswith("hook:inngest-archive-stale-apps ")))
+for k, v in facts.items():
+    print("%s=%s" % (k, v))
+for p in sorted(set(pairs)):
+    print("PAIR=" + p)
+G2A_PY_EOF
+)"
+_g2a_facts() { python3 -I -c "$_G2A_PY" "$1" "${HOOK_IDS[*]}"; } # <orchestrator> -> KEY=VALUE facts + PAIR=<class> <owner> lines
+_g2a_fact() { sed -n "s/^$1=//p" <<<"$2" | head -1; }
+# _g2a_verdict <orchestrator>: prints the space-separated RED reasons (empty = the property holds).
+_g2a_verdict() {
+  local f r="" p cls own allowed
+  f="$(_g2a_facts "$1")" || { echo "facts_unreadable"; return 0; }
+  [[ "$(_g2a_fact ROWS "$f")" == 2 ]] || r+=" rows"
+  [[ "$(_g2a_fact UNPARSED "$f")" == 0 ]] || r+=" unparsed_table_line"
+  [[ "$(_g2a_fact WRITE_OPS "$f")" == "$WEBHOOK_WRITE_OPS" ]] || r+=" write_set"
+  [[ "$(_g2a_fact DRYRUN_MODE "$f")" == dry-run ]] || r+=" dryrun_mode"
+  [[ -z "$(_g2a_fact BAD_MODES "$f")" ]] || r+=" bad_modes"
+  [[ "$(_g2a_fact DEFAULT_REFUSES "$f")" == yes ]] || r+=" default_arm"
+  [[ "$(_g2a_fact ARM_LABELS "$f")" == "$(_g2a_fact TABLE_OPS "$f")" && "$(_g2a_fact ARM_CALLS "$f")" == yes ]] || r+=" arm_table"
+  [[ -z "$(_g2a_fact UNCLASSIFIED "$f")" ]] || r+=" census_unclassified"
+  [[ "$(_g2a_fact ARCHIVE_SITES "$f")" == 1 ]] || r+=" archive_sites"
+  while IFS= read -r p; do
+    cls="${p%% *}"; own="${p#* }"
+    allowed="$(sed -n "s/^${cls//./\\.}=//p" <<<"$_G2A_CENSUS_TABLE")"
+    [[ -z "$allowed" || " $allowed " == *" $own "* ]] || { r+=" census_misplaced"; break; }
+  done < <(sed -n 's/^PAIR=//p' <<<"$f")
+  printf '%s' "${r# }"
+}
+# _g2_env_set_of <workflow yaml>: the #9927 G2 environment-set extraction (non-comment lines, first environment:, _g2_ops),
+# as a function of a FILE so the mutation rows below judge a mutated copy with the SAME code as the live row.
+_g2_env_set_of() { grep -vE '^[[:space:]]*#' "$1" | grep -E '^[[:space:]]+environment:' | sed -n '1p' | _g2_ops || true; }
+# _g2a_row <desc> <ok 0|1> <detail>: one assertion, its detail printed only on failure.
+_g2a_row() { if [[ "$2" == 1 ]]; then assert "$1" "true"; else assert "$1" "false"; echo "    detail: $3"; fi; }
+G2A_FACTS="$(_g2a_facts "$BODY_SH")"
+_g2a_row "#12742 G2 the op -> mode table in _archive_call parses to EXACTLY 2 rows, no unparsed line (anti-vacuity floor; a renamed function reads 0)" \
+  "$([[ "$(_g2a_fact ROWS "$G2A_FACTS")" == 2 && "$(_g2a_fact UNPARSED "$G2A_FACTS")" == 0 ]] && echo 1 || echo 0)" "rows=$(_g2a_fact ROWS "$G2A_FACTS") unparsed=$(_g2a_fact UNPARSED "$G2A_FACTS")"
+_g2a_row "#12742 G2 the table's ops whose mode is the write (apply) equal the literal WEBHOOK_WRITE_OPS: $WEBHOOK_WRITE_OPS" \
+  "$([[ "$(_g2a_fact WRITE_OPS "$G2A_FACTS")" == "$WEBHOOK_WRITE_OPS" && -z "$(_g2a_fact BAD_MODES "$G2A_FACTS")" ]] && echo 1 || echo 0)" "write=$(_g2a_fact WRITE_OPS "$G2A_FACTS") bad_modes=$(_g2a_fact BAD_MODES "$G2A_FACTS")"
+_g2a_row "#12742 G2 the dry-run op maps to mode=dry-run (and only that)" \
+  "$([[ "$(_g2a_fact DRYRUN_MODE "$G2A_FACTS")" == dry-run ]] && echo 1 || echo 0)" "dry-run mode=$(_g2a_fact DRYRUN_MODE "$G2A_FACTS")"
+_g2a_row "#12742 G2 the table's default arm refuses (exit 1, sets no mode)" \
+  "$([[ "$(_g2a_fact DEFAULT_REFUSES "$G2A_FACTS")" == yes ]] && echo 1 || echo 0)" "default refuses=$(_g2a_fact DEFAULT_REFUSES "$G2A_FACTS")"
+_g2a_row "#12742 G2 the combined case arm's archive labels equal the table's ops, and the arm calls _archive_call" \
+  "$([[ "$(_g2a_fact ARM_LABELS "$G2A_FACTS")" == "$(_g2a_fact TABLE_OPS "$G2A_FACTS")" && "$(_g2a_fact ARM_CALLS "$G2A_FACTS")" == yes ]] && echo 1 || echo 0)" "arm=$(_g2a_fact ARM_LABELS "$G2A_FACTS") table=$(_g2a_fact TABLE_OPS "$G2A_FACTS") calls=$(_g2a_fact ARM_CALLS "$G2A_FACTS")"
+# Exact, measured on the real orchestrator (32 at #12742 review round 1): a site the scanner stops seeing (a curl
+# rewritten through a form TOK cannot match) moves this count, which the UNCLASSIFIED bucket cannot see.
+_G2A_SITES_EXACT=32
+_g2a_row "#12742 G2 census non-vacuity: EXACTLY $_G2A_SITES_EXACT transport sites classified (the census reads the real script)" \
+  "$([[ "$(_g2a_fact SITES "$G2A_FACTS")" == "$_G2A_SITES_EXACT" ]] && echo 1 || echo 0)" "sites=$(_g2a_fact SITES "$G2A_FACTS") want=$_G2A_SITES_EXACT"
+_g2a_row "#12742 G2 census: no transport site lands in the UNCLASSIFIED bucket (every target is \$BASE/<HOOK_IDS member>, a literal https host, or a wrapper's \"\$@\")" \
+  "$([[ -z "$(_g2a_fact UNCLASSIFIED "$G2A_FACTS")" ]] && echo 1 || echo 0)" "unclassified=$(_g2a_fact UNCLASSIFIED "$G2A_FACTS")"
+_g2a_row "#12742 G2 census: exactly ONE site targets the inngest-archive-stale-apps hook, and it is inside _archive_call" \
+  "$([[ "$(_g2a_fact ARCHIVE_SITES "$G2A_FACTS")" == 1 && -z "$(_g2a_verdict "$BODY_SH" | tr ' ' '\n' | grep -x census_misplaced)" ]] && echo 1 || echo 0)" "archive sites=$(_g2a_fact ARCHIVE_SITES "$G2A_FACTS") pairs=$(sed -n 's/^PAIR=hook:inngest-archive-stale-apps /&/p' <<<"$G2A_FACTS" | paste -sd, -)"
+G2A_LIVE="$(_g2a_verdict "$BODY_SH")"
+_g2a_row "#12742 G2 the whole verdict is GREEN on the real orchestrator (the control every mutation row below is judged against)" \
+  "$([[ -z "$G2A_LIVE" ]] && echo 1 || echo 0)" "red reasons: $G2A_LIVE"
+
+# --- mutation matrix (each a permanent case; a mutation that fails to land leaves the copy identical, which reads GREEN and fails its row) ---
+G2A_DIR="$(mktemp -d)"; SCRATCH+=("$G2A_DIR")
+# _g2a_mut <tag> <wf|body> <python transform reading s, writing s>: a mutated copy of ONE file; the other stays real.
+_g2a_mut() {
+  local src out
+  if [[ "$2" == wf ]]; then src="$WF_YAML"; out="$G2A_DIR/$1.yml"; else src="$BODY_SH"; out="$G2A_DIR/$1.sh"; fi
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+o = s
+exec(sys.argv[3])
+if s == o:
+    sys.exit(3)
+open(sys.argv[2], "w").write(s)' "$src" "$out" "$3" || cp "$src" "$out"
+  printf '%s' "$out"
+}
+# _g2a_mrow <desc> <body file> <required red reason>...: RED, and red FOR the named reason(s).
+_g2a_mrow() {
+  local d="$1" b="$2" v miss="" x; shift 2
+  v="$(_g2a_verdict "$b")"
+  for x in "$@"; do [[ " $v " == *" $x "* ]] || miss+=" $x"; done
+  _g2a_row "$d" "$([[ -n "$v" && -z "$miss" ]] && echo 1 || echo 0)" "verdict='$v' missing reason(s):$miss"
+}
+# _g2a_envrow <desc> <mutated workflow>: RED by the #9927 G2 environment-set row (the mutant landed and its set != _G2_ENV_OPS).
+_g2a_envrow() {
+  local got; got="$(_g2_env_set_of "$2")"
+  _g2a_row "$1" "$([[ "$got" != "$_G2_ENV_OPS" ]] && ! cmp -s "$2" "$WF_YAML" && echo 1 || echo 0)" "env set='$got' want!='$_G2_ENV_OPS'"
+}
+# Mutations 1 and 7 edit the archive term wherever it sits among the ternary's || terms (harness H1 makes reordering legal).
+_G2A_ENVLINE_PY="import re
+def envline(f):
+    global s
+    m = re.search(r'(?m)^[ \\t]+environment:.*\$', s)
+    s = s[:m.start()] + f(m.group(0)) + s[m.end():]
+T = \"inputs.op == 'archive-stale-apps'\"
+"
+G2A_M1="$(_g2a_mut m1 wf "$_G2A_ENVLINE_PY
+envline(lambda l: l.replace(' || ' + T, '', 1) if (' || ' + T) in l else l.replace(T + ' || ', '', 1))")"
+_g2a_envrow "#12742 G2 MUTATION 1: dropping inputs.op == 'archive-stale-apps' from the ternary is RED (G2_ENV_SET != _G2_ENV_OPS)" "$G2A_M1"
+G2A_M2="$(_g2a_mut m2 body "s = s.replace('archive-stale-apps-dry-run) mode=dry-run ;;', 'archive-stale-apps-dry-run) mode=apply ;;', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 2: mapping archive-stale-apps-dry-run to mode=apply is RED (a write mode outside WEBHOOK_WRITE_OPS)" "$G2A_M2" write_set dryrun_mode
+G2A_M3="$(_g2a_mut m3 body "s = s.replace('    archive-stale-apps) mode=apply ;;\n', '    archive-stale-apps) mode=apply ;;\n    archive-stale-apps-force) mode=apply ;;\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 3 (second member): a table row archive-stale-apps-force) mode=apply ;; after the apply row, not gated by the ternary, is RED" "$G2A_M3" write_set rows
+G2A_M4="$(_g2a_mut m4 body "import re; s = re.sub(r'(?m)^(    \*\) )echo \"::error::_archive_call: no mode.*\$', r'\1mode=dry-run ;;', s, count=1)")"
+_g2a_mrow "#12742 G2 MUTATION 4 (own dispatch): the table's default arm setting a mode instead of refusing is RED" "$G2A_M4" default_arm
+G2A_M5="$(_g2a_mut m5 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"\$BASE/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 5: a raw _sig_curl to \$BASE/inngest-archive-stale-apps outside _archive_call (in capture)) is RED (census)" "$G2A_M5" census_misplaced archive_sites
+G2A_M6="$(_g2a_mut m6 body "s = s.replace('  capture)\n', '  capture)\n    hook=inngest-archive-stale-apps\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"\$BASE/\$hook\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 6: a _sig_curl whose target is \"\$BASE/\$hook\" (hook=inngest-archive-stale-apps) is RED (UNCLASSIFIED bucket)" "$G2A_M6" census_unclassified
+G2A_M7="$(_g2a_mut m7 wf "$_G2A_ENVLINE_PY
+envline(lambda l: l.replace(T, T + \" || inputs.op == 'archive-stale-apps-dry-run'\", 1))")"
+_g2a_envrow "#12742 G2 MUTATION 7 (negative row, CTO D1): adding archive-stale-apps-dry-run to the ternary is RED (the dry-run stays ungated)" "$G2A_M7"
+G2A_M8="$(_g2a_mut m8 body "s = s.replace('\n_archive_call() {\n', '\n_archive_call_v2() {\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 8 (floor): the table function renamed (zero parsed rows) is RED (exactly 2 rows expected)" "$G2A_M8" rows
+G2A_M9="$(_g2a_mut m9 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://deploy.soleur.ai/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 9: a raw _sig_curl to the LITERAL https://deploy.soleur.ai/hooks/inngest-archive-stale-apps outside _archive_call is RED (census)" "$G2A_M9" census_misplaced archive_sites
+# Review round 2 (P3-4): other spellings of the same target. Each read as ext:<host> before, so a second sender stayed green.
+G2A_M10="$(_g2a_mut m10 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://DEPLOY.soleur.ai:443/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 10: a raw _sig_curl to https://DEPLOY.soleur.ai:443/hooks/inngest-archive-stale-apps (upper-case host, explicit port) outside _archive_call is RED (census)" "$G2A_M10" census_misplaced archive_sites
+G2A_M11="$(_g2a_mut m11 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://\$HOOK_HOST/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 11: a raw _sig_curl to https://\$HOOK_HOST/hooks/inngest-archive-stale-apps (variable host) outside _archive_call is RED (census)" "$G2A_M11" census_misplaced archive_sites
+G2A_M12="$(_g2a_mut m12 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"\$HOOK_HOST/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 12: a raw _sig_curl to \"\$HOOK_HOST/hooks/inngest-archive-stale-apps\" (scheme-less variable host) outside _archive_call is RED (census)" "$G2A_M12" census_misplaced archive_sites
+# --- harness rows: must-PASS shapes ---
+G2A_H1="$(_g2a_mut h1 wf "import re
+m = re.search(r'environment: \\\$\{\{ \((.*?)\) &&', s)
+terms = m.group(1).split(' || ')
+s = s.replace(m.group(1), ' || '.join(reversed(terms)), 1)")"
+_g2a_row "#12742 G2 HARNESS must-PASS: the ternary's || terms in reverse order keep G2_ENV_SET == _G2_ENV_OPS (the mutant really reordered them)" \
+  "$([[ "$(_g2_env_set_of "$G2A_H1")" == "$_G2_ENV_OPS" ]] && ! cmp -s "$G2A_H1" "$WF_YAML" && echo 1 || echo 0)" "env set='$(_g2_env_set_of "$G2A_H1")'"
+G2A_H2="$(_g2a_mut h2 body "s = s.replace('  archive-stale-apps|archive-stale-apps-dry-run)\n', '  archive-stale-apps|archive-stale-apps-dry-run)\n    # this comment names mode=apply and archive-stale-apps-x) mode=apply ;; and must not count\n', 1)
+s = s.replace('    archive-stale-apps-dry-run) mode=dry-run ;;\n', '    # archive-stale-apps-dry-run) mode=apply ;;\n    archive-stale-apps-dry-run) mode=dry-run ;;  # never mode=apply\n', 1)")"
+_g2a_row "#12742 G2 HARNESS must-PASS: a comment naming apply inside the combined arm, and full-line and trailing comments in the table, stay GREEN" \
+  "$([[ -z "$(_g2a_verdict "$G2A_H2")" ]] && ! cmp -s "$G2A_H2" "$BODY_SH" && echo 1 || echo 0)" "verdict='$(_g2a_verdict "$G2A_H2")'"
+
+# --- behaviour of _archive_call, driven with a recording _sig_curl stub (the real function text, extracted at column 0) ---
+# The body grammar is parsed by its fixed tokens; HTTP 000 on the write op is "state unknown"; the next action is the
+# runbook's reason table (CTO ruling Q2), never a per-reason copy in the orchestrator.
+G2A_DRV="$G2A_DIR/drv.sh"
+{
+  echo 'set -euo pipefail'
+  grep -E '^_body_head\(\) \{' "$BODY_SH"
+  awk '/^_archive_call\(\) \{$/{f=1} f{print} f && /^}$/{exit}' "$BODY_SH" | sed 's|/tmp/archive-stale-apps-body|"$DRV_OUT"|g'
+  cat <<'G2A_STUB_EOF'
+BASE="https://deploy.soleur.ai/hooks"
+_sig_curl() {
+  local v="$1" a prev="" o=""; shift
+  for a in "$@"; do
+    [[ "$prev" == "-o" ]] && o="$a"
+    [[ "$prev" == "--data-binary" ]] && printf '%s' "$a" > "$DRV_CALLS.payload"
+    prev="$a"
+  done
+  { printf 'CALL'; printf ' %s' "$@"; printf '\n'; } >> "$DRV_CALLS"
+  printf '%s' "${!v:-}" > "$DRV_CALLS.sig"
+  [[ -n "$o" ]] && printf '%s' "${STUB_BODY:-}" > "$o"
+  printf '%s' "${STUB_CODE:-200}"
+  return "${STUB_RC:-0}"
+}
+_archive_call
+G2A_STUB_EOF
+} > "$G2A_DRV"
+_G2A_KEY="synthetic-archive-key-12742"
+# _g2a_drv <op> <http code> <transfer rc> <body>: sets DRV_RC, DRV_TXT (stdout+stderr), DRV_N (requests made).
+_g2a_drv() {
+  : > "$G2A_DIR/calls"; rm -f "$G2A_DIR/calls.payload" "$G2A_DIR/calls.sig"
+  DRV_RC=0
+  DRV_TXT="$(env -i PATH="$PATH" OP="$1" STUB_CODE="$2" STUB_RC="$3" STUB_BODY="$4" \
+    WEBHOOK_DEPLOY_SECRET="$_G2A_KEY" DRV_OUT="$G2A_DIR/out" DRV_CALLS="$G2A_DIR/calls" bash "$G2A_DRV" 2>&1)" || DRV_RC=$?
+  DRV_N="$(grep -c '^CALL' "$G2A_DIR/calls" || true)"
+}
+_g2a_said() { grep -qF -- "$1" <<<"$DRV_TXT"; }
+G2A_ID1="11111111-1111-4111-8111-111111111111"; G2A_ID2="22222222-2222-4222-8222-222222222222"
+# _archive_call relays the URL as an opaque string; web-3 here is not a stale target (the real ones are
+# STALE_URLS in inngest-archive-stale-apps.sh), it only keeps the IP_CEIL literal ratchet in web-hosts-generic.test.sh flat.
+G2A_U1="http://10.0.1.12:3000/api/inngest"; G2A_U2="http://localhost:3000/api/inngest"
+G2A_RB="the runbook reason table, knowledge-base/engineering/operations/runbooks/inngest-server.md, section \"Stale app rows\"."
+_g2a_drv archive-stale-apps-force 200 0 '{}'
+_g2a_row "#12742 _archive_call (own dispatch): an op the table does not name refuses with no mode, exit 1, ZERO requests" \
+  "$([[ "$DRV_RC" == 1 && "$DRV_N" == 0 ]] && _g2a_said '_archive_call: no mode for op=archive-stale-apps-force' && echo 1 || echo 0)" "rc=$DRV_RC calls=$DRV_N"
+G2A_APPLY_BODY="{\"mode\":\"apply\",\"outcome\":\"archived\",\"archived\":[{\"id\":\"$G2A_ID1\",\"url\":\"$G2A_U1\"},{\"id\":\"$G2A_ID2\",\"url\":\"$G2A_U2\"}],\"public\":{},\"functions_total_before\":42,\"functions_total_after\":42}"
+_g2a_drv archive-stale-apps 200 0 "$G2A_APPLY_BODY"
+_g2a_row "#12742 _archive_call: apply sends ONE POST to \$BASE/inngest-archive-stale-apps with --max-time 60 and the payload {hook,mode:apply} (no other field)" \
+  "$([[ "$DRV_RC" == 0 && "$DRV_N" == 1 && "$(cat "$G2A_DIR/calls.payload" 2>/dev/null)" == '{"hook":"inngest-archive-stale-apps","mode":"apply"}' ]] && grep -qE '^CALL .*--max-time 60 .*-X POST .* https://deploy\.soleur\.ai/hooks/inngest-archive-stale-apps$' "$G2A_DIR/calls" && echo 1 || echo 0)" "rc=$DRV_RC calls=$DRV_N payload=$(cat "$G2A_DIR/calls.payload" 2>/dev/null) call=$(head -1 "$G2A_DIR/calls")"
+_g2a_row "#12742 _archive_call: apply 200 prints the hook's JSON once (compact, scrubbed) and the next-probe read, and names no restore" \
+  "$([[ "$DRV_RC" == 0 ]] && _g2a_said "::notice::archive-stale-apps apply: $G2A_APPLY_BODY" && _g2a_said 'read the SOLEUR_INNGEST_SERVER_PROBE row with scripts/betterstack-query.sh' && ! grep -qi 'restore' <<<"$DRV_TXT" && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+G2A_DRY_BODY="{\"mode\":\"dry-run\",\"outcome\":\"would_archive\",\"selected\":[{\"id\":\"$G2A_ID1\",\"url\":\"$G2A_U1\"},{\"id\":\"$G2A_ID2\",\"url\":\"$G2A_U2\"}],\"public\":{\"id\":\"33333333-3333-4333-8333-333333333333\",\"function_count\":42},\"functions_total\":42}"
+_g2a_drv archive-stale-apps-dry-run 200 0 "$G2A_DRY_BODY"
+_G2A_SIG_WANT="$(printf '%s' "$(cat "$G2A_DIR/calls.payload" 2>/dev/null)" | openssl dgst -sha256 -hmac "$_G2A_KEY" | sed 's/.*= //')"
+_g2a_row "#12742 _archive_call: the dry-run sends {hook,mode:dry-run} signed with the canonical HMAC over the exact payload bytes (independent openssl oracle)" \
+  "$([[ "$DRV_N" == 1 && "$(cat "$G2A_DIR/calls.payload" 2>/dev/null)" == '{"hook":"inngest-archive-stale-apps","mode":"dry-run"}' && -n "$_G2A_SIG_WANT" && "$(cat "$G2A_DIR/calls.sig" 2>/dev/null)" == "$_G2A_SIG_WANT" ]] && echo 1 || echo 0)" "calls=$DRV_N payload=$(cat "$G2A_DIR/calls.payload" 2>/dev/null)"
+_g2a_row "#12742 _archive_call: dry-run 200 prints the hook's JSON verbatim in one ::notice:: (what the runbook compares word for word) and the approve-only-if-it-matches line, exit 0" \
+  "$([[ "$DRV_RC" == 0 ]] && _g2a_said "::notice::archive-stale-apps dry-run: $G2A_DRY_BODY" && _g2a_said "Approve the write only if this matches the runbook's expected dry-run output, function_count == functions_total == registry_fns" && _g2a_said 'bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS' && _g2a_said 'must show a mode=dry-run row from this run' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 600 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 000 28 ''
+_g2a_ok=0; [[ "$DRV_RC" == 1 ]] && _g2a_said 'STATE UNKNOWN' && _g2a_said 'Do NOT re-dispatch op=archive-stale-apps yet' && _g2a_said 'Wait about 2 minutes' && _g2a_said 'op=archive-stale-apps-dry-run' && _g2a_ok=1
+_g2a_drv archive-stale-apps-dry-run 000 28 ''
+{ [[ "$DRV_RC" == 1 ]] && ! _g2a_said 'STATE UNKNOWN' && _g2a_said 'Nothing is written by a dry-run; re-run it (gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run)' && _g2a_said 'op=inventory (gh workflow run cutover-inngest.yml --ref main -f op=inventory)'; } || _g2a_ok=0
+_g2a_row "#12742 _archive_call: HTTP 000 on the write op is 'state unknown: wait, then run the dry-run', exit 1; on the dry-run it is a plain re-run" \
+  "$_g2a_ok" "last rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 500 0 "inngest-archive-stale-apps: PARTIAL mode=apply reason=delete_failed postcheck=functions_changed archived=$G2A_ID1@$G2A_U1"
+_g2a_ok=0; [[ "$DRV_RC" == 1 ]] && _g2a_said "::error::op=archive-stale-apps: PARTIAL reason=delete_failed (HTTP 500). Next action: $G2A_RB postcheck=functions_changed archived=$G2A_ID1@$G2A_U1." && _g2a_ok=1
+_g2a_drv archive-stale-apps 500 0 "inngest-archive-stale-apps: POSTCHECK_FAILED mode=apply reason=stale_remaining archived=$G2A_ID1@$G2A_U1"
+{ [[ "$DRV_RC" == 1 ]] && _g2a_said "::error::op=archive-stale-apps: POSTCHECK_FAILED reason=stale_remaining (HTTP 500). Next action: $G2A_RB archived=$G2A_ID1@$G2A_U1."; } || _g2a_ok=0
+_g2a_row "#12742 _archive_call: PARTIAL / POSTCHECK_FAILED bodies print ONE ::error:: with the status, the reason, the runbook reason table and the archived set, exit 1" \
+  "$_g2a_ok" "last rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 500 0 'inngest-archive-stale-apps: REFUSED mode=apply reason=not_stale'
+_g2a_row "#12742 _archive_call: a refusal prints exactly the status, reason and the runbook reason table pointer (no per-reason copy, no archived=, no restore), exit 1" \
+  "$([[ "$DRV_RC" == 1 && "$(grep -c '^::error::' <<<"$DRV_TXT")" == 1 ]] && _g2a_said "::error::op=archive-stale-apps: REFUSED reason=not_stale (HTTP 500). Next action: $G2A_RB" && ! _g2a_said 'archived=' && ! grep -qi 'restore' <<<"$DRV_TXT" && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps-dry-run 502 0 '<html>bad gateway</html>'
+_g2a_row "#12742 _archive_call: a dry-run non-200 without the fixed-token line is a webhook-path failure (isolate with op=inventory), exit 1" \
+  "$([[ "$DRV_RC" == 1 ]] && _g2a_said 'without its fixed-token line' && _g2a_said 'isolate it with op=inventory (gh workflow run cutover-inngest.yml --ref main -f op=inventory)' && ! _g2a_said 'STATE UNKNOWN' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 502 0 '<html>bad gateway</html>'
+_g2a_row "#12742 _archive_call: an APPLY non-200 without the fixed-token line is STATE UNKNOWN (a write may have happened): wait, then the dry-run, exit 1" \
+  "$([[ "$DRV_RC" == 1 ]] && _g2a_said 'HTTP 502 without its fixed-token line' && _g2a_said 'STATE UNKNOWN' && _g2a_said 'Do NOT re-dispatch op=archive-stale-apps yet' && _g2a_said 'then run the dry-run (gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run)' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps-dry-run 404 0 'Hook not found.'
+_g2a_row "#12742 _archive_call: HTTP 404 names the undelivered hook and the delivery run to check (apply-deploy-pipeline-fix.yml), exit 1" \
+  "$([[ "$DRV_RC" == 1 ]] && _g2a_said 'the hook is not delivered to the host yet' && _g2a_said 'gh run list --workflow apply-deploy-pipeline-fix.yml -L 3' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 500 0 "inngest-archive-stale-apps: FAILED mode=apply reason=internal rc=1 line=260 archived=$G2A_ID1@$G2A_U1"$'\n'"inngest-archive-stale-apps: REFUSED mode=apply reason=not_stale"
+_g2a_row "#12742 _archive_call: FAILED internal prints rc/line and the archived set from the FIRST fixed-token line only (one anchored parse), exit 1" \
+  "$([[ "$DRV_RC" == 1 && "$(grep -c '^::error::' <<<"$DRV_TXT")" == 1 ]] && _g2a_said "::error::op=archive-stale-apps: FAILED reason=internal (HTTP 500). Next action: $G2A_RB rc=1 line=260 archived=$G2A_ID1@$G2A_U1." && ! _g2a_said 'not_stale' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+_g2a_drv archive-stale-apps 200 0 '{"mode":"apply","outcome":"would_archive","archived":[]}'
+_g2a_row "#12742 _archive_call: an HTTP 200 whose outcome is outside the mode's closed set is not accepted (state unknown, run the dry-run), exit 1" \
+  "$([[ "$DRV_RC" == 1 ]] && _g2a_said "HTTP 200 but the body is not the hook's mode=apply JSON object" && ! _g2a_said '::notice::archive-stale-apps apply' && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
+# The Guard 3 static backstop (the forbidden by-name mutation never ships) lives in inngest-archive-stale-apps.test.sh
+# (case_g3_repo_static), so this suite need not name the token and the plan's AC3 git grep holds as written.
+
 _DISPATCHED=$((PASS + FAIL))
 # 628 -> 630 (+2) at PR #8204 review: the clean-fixture parse-rc and numeric-count rows on the two
 # dupe-detector programs (a jq crash on CLEAN_FIXTURE must not read as 'clean').
@@ -4617,7 +5044,27 @@ _DISPATCHED=$((PASS + FAIL))
 #   pin and the single-block co-location pin were replaced by the ONE two-loader census row (loader count,
 #   backup loader if:/input wiring, deploy-channel loader project/token wiring) (-1); the #7674 reader pin
 #   was reworded for the bs-wrapper shape (same count).
-_EXACT_FLOOR=994
+# 994 -> 1042 (+48) at #12742 (op=archive-stale-apps*), measured from the STALE FLOOR FATAL line: 3 choice rows, the combined
+#   case-arm row, the restore_app_ids input row, the HOOK_IDS member (+2: targeted + exists), the hook pass-environment row, the
+#   CUTOVER_RESTORE_APP_IDS env row, the reviewer-gate loop's two new iterations (+2) and the dry-run NEGATIVE row (the
+#   ENV_OPS == CRED_OPS UNION WEBHOOK_WRITE_OPS row replaced ENV_OPS == CRED_OPS, same count), and the Guard 2 block (+36: 10 live
+#   table/ternary/census rows, 8 mutation rows, 2 harness rows, 13 _archive_call behaviour rows, 3 Guard 3 static rows).
+# 1042 -> 1035 (-7) at the #12742 CTO rulings (forward-only op, Q1-Q3 + the simplicity P3s), measured from the anti-deletion
+#   FATAL line: the restore choice row, the combined-arm grep -qxF row (pinned by _G2_LABELS), the restore_app_ids input row, the
+#   CUTOVER_RESTORE_APP_IDS env row and the restore gate-loop iteration (-5); HOOK_IDS gains deploy, deploy-status and
+#   infra-config-status so the census classifies against one closed set (+6: targeted + exists each); the ENV_ARCHIVE live row
+#   (-1, mutations 1 and 7 now judge the G2_ENV_SET row); _archive_call behaviour rows 13 -> 9 (-4: the two
+#   restore_ids_unexpected rows, the bad_ids row and the id_match row, with the remaining rows reworded); the three Guard 3
+#   static rows moved to inngest-archive-stale-apps.test.sh (-3).
+# 1035 -> 1046 (+11) at #12742 review round 1, measured from the STALE FLOOR FATAL line: the archive hook block's own HMAC
+#   trigger-rule row and its include-output row (+2), the archive script in the web-host PROBES disjointness array (+4: present
+#   on a webhook surface, absent from the three OCI/cloud-init surfaces), Guard 2 MUTATION 9 (a literal deploy-host URL, +1),
+#   and four _archive_call behaviour rows (apply 502 without the line is STATE UNKNOWN, 404 names the delivery run, FAILED
+#   internal prints rc/line/archived from the first line only, an HTTP 200 outcome outside the closed set is refused).
+# 1046 -> 1051 (+5) at #12742 review round 2, measured from the STALE FLOOR FATAL line: the archive hook's structural
+#   trigger-rule row and its `or`-wrapper mutation row (+2), and Guard 2 MUTATIONS 10-12 (an upper-case host with :443, a
+#   variable host behind https://, a scheme-less variable host; +3). The census site count stays exactly 32.
+_EXACT_FLOOR=1051
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

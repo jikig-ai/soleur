@@ -178,7 +178,8 @@ resource "github_actions_secret" "doppler_token_inngest_arm" {
 # The arm token above is NOT touched: it stays the live credential until the #12158 step-4
 # revoke change removes it, its secret, their two -target lines and the export step (the
 # owner-gated destroy then applies). This file is never deleted whole — it also defines the
-# inngest_cutover environment that still gates op=backup, rollback and resume.
+# inngest_cutover environment that still gates op=backup, rollback, resume and archive-stale-apps
+# (#12742: gated with no credential step of its own; its write rides the deploy-channel webhook trio).
 #
 # Rotation / staleness: `terraform apply -replace=doppler_service_token.inngest_cutover_write`
 # mints a new key and LEAVES THE ENVIRONMENT SECRET STALE — after a -replace, re-run the relay

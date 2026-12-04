@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-02T13:49:14Z
+# generated-at=2026-12-04T02:10:59Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -126,6 +126,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	12
 plugins/soleur/skills/community/test/community-argv.test.sh	7
 plugins/soleur/skills/community/test/github-community.test.sh	11
 plugins/soleur/skills/compound/test/phase-16.test.sh	11
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	2
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	5
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	1
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	2
@@ -316,6 +317,7 @@ plugins/soleur/test/redact-class-parity.test.sh	6
 plugins/soleur/test/regenerate-shard-manifest.test.sh	11
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	10
 plugins/soleur/test/render-c4-model.test.sh	2
+plugins/soleur/test/required-absent-startup-failure.test.sh	2
 plugins/soleur/test/required-checks-canonical-parity.test.sh	8
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	3
 plugins/soleur/test/resolve-debt.test.sh	8
@@ -326,6 +328,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	8
 plugins/soleur/test/reusable-release-idempotency.test.sh	9
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	12
+plugins/soleur/test/review-seat-guard-hook.test.sh	2
 plugins/soleur/test/roadmap-reconcile.test.sh	3
 plugins/soleur/test/rtk-grammar-parity.test.sh	6
 plugins/soleur/test/schedule-skill-once.test.sh	5
@@ -379,6 +382,7 @@ plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1
 plugins/soleur/test/zot-bridge-marker-emission.test.sh	10
 plugins/soleur/test/zot-http-deadlines-required.test.sh	3
 plugins/soleur/test/zot-image-mirror-publish.test.sh	8
+scripts/actions-event-policy	2
 scripts/actions-queue-health	6
 scripts/actions-queue-tail-8450	7
 scripts/alarm-issue-filing-guard	1
@@ -458,6 +462,7 @@ scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
+scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
@@ -466,10 +471,12 @@ scripts/followthroughs/post-deploy-incident-soak	9
 scripts/followthroughs/pr-battery-gate-saving-9323	9
 scripts/followthroughs/registry-clientip-alert-7530	3
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
+scripts/followthroughs/soleur-repo-owner-13473	2
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
+scripts/gh-org-transfer-snapshot	2
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4
 scripts/git-data-reboot-evidence-landed-8210	6
@@ -620,6 +627,7 @@ scripts/rename-guard	6
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2
+scripts/rule-audit	2
 scripts/rule-metrics-aggregate	4
 scripts/rules-loader-stamp-probe	1
 scripts/run-report-exit-first-contact-8076	11
@@ -704,6 +712,7 @@ tests/scripts/bastion-boot-verify	3
 tests/scripts/bastion-host-birth-gate	7
 tests/scripts/bastion-host-replace-gate	9
 tests/scripts/bastion-host-replace-workflow	11
+tests/scripts/bastion-logs-bootstrap	2
 tests/scripts/betterstack-absence-classifier	8
 tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
@@ -726,6 +735,7 @@ tests/scripts/dev-suite-mutex	8
 tests/scripts/dev-suite-mutex-wiring	5
 tests/scripts/dispatch-web-redeploy	3
 tests/scripts/eu-location-allowset-parity	8
+tests/scripts/git-data-birth-disclosure-wiring	2
 tests/scripts/git-data-birth-readiness-gate	7
 tests/scripts/git-data-boot-signal-poll	6
 tests/scripts/git-data-host-birth-gate	11
