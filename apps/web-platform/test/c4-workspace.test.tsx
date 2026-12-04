@@ -30,6 +30,7 @@ function flagSnapshot(c4Edit: boolean): Record<FlagName, boolean> {
     "new-sessions-paused": false,
     "approval-queue": false,
     "credential-broker": false,
+    "kb-semantic-search": false,
   };
 }
 

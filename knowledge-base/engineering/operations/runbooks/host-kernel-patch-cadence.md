@@ -9,7 +9,7 @@ tags: [kernel, patching, cadence, hosts, follow-through, exposure]
 **Status:** current as of 2026-11-09 (#12008, items 2 and 3). Items 1 and 4 of that issue (patching the web hosts when the
 distro ships a fix, and the newer-LTS evaluation) stay open on the issue and are not covered here.
 
-**What this is.** A written cadence for each host class (web, inngest, registry, git-data), the route that applies it, who
+**What this is.** A written cadence for each host class (web, inngest, registry, git-data, bastion), the route that applies it, who
 authorizes it and how to verify it, plus the two machine checks that back it. **What this is not.** It performs, schedules
 and authorizes nothing: every act below is owner-authorized, one typed go naming the exact command
 (`hr-menu-option-ack-not-prod-write-auth`). A host is replaced, never patched in place (`hr-prod-host-config-change-immutable-redeploy`),
@@ -26,7 +26,7 @@ written into a file, a tracker comment or an issue.
 | Cadence probe | `scripts/followthroughs/host-kernel-cadence-12008.sh` (suite: the `.test.sh` beside it) | Is any host row's uptime past its cadence? One fixed line, notify-only. |
 | Exposure suite | `scripts/host-tcp-exposure.test.sh` | Does the Terraform still declare deny-all inbound on the non-web firewalls, with every server bound? |
 
-The cadence numbers (one per class) are the four `CADENCE_DAYS_*` constants at the top of the probe. This runbook never copies
+The cadence numbers (one per class) are the `CADENCE_DAYS_*` constants at the top of the probe. This runbook never copies
 them: edit the constants, nothing else.
 
 ## Class table
@@ -39,6 +39,7 @@ them: edit the constants, nothing else.
 | web (row with no sanctioned act) | none | the replace path refuses that key at input validation and in the plan gate (see the web section) | owner decision, not an act | n/a |
 | inngest | `inngest-host-replace`, then the separately human-approved cutover resume | scheduler pause window, resume approval | owner, per dispatch | a fresh reader run, then the scheduler health the cutover runbook names |
 | registry | `registry-host-replace` (or the dispatcher re-fire; neither form has a reviewer gate, they are main-only with the destroy guard) | registry preflight; the registry is the only image pull path and a replace destroys before it creates, so deploys are blocked while it is down | owner, per dispatch; an agent never dispatches either form without a typed go naming the command | a fresh reader run, then a read of an existing image pull or deploy log (never a new deploy) |
+| bastion | `bastion-host-replace` (`plan_only=true` with `confirm=REPLACE-bastion` first, then `confirm=REPLACE-bastion@<sha>` from that run's summary, with `expected_bastion_server_id`) | the replace gate (host key, private IP and firewall pinned no-op), the readiness interlock and the stock preflight; an armed heartbeat pages about 21 minutes after the last beat if the new host is not beating by then | owner, per dispatch (typed go for each of the two dispatches) | a fresh reader run: the `bastion` row reads `fresh` and `observed` with `age_hours=0`, an `uptime_s` no larger than the seconds since the replace reported READY, and a changed kernel |
 | git-data | `git-data-host-replace` only | three interlocks (see the git-data section); volumes and the volume passphrase are preserved by omission | owner, per dispatch | a fresh reader run once the git-data emitter is delivered and the reader reads that source (#12385) |
 
 <!-- lint-infra-ignore end -->
@@ -96,6 +97,14 @@ touches any of the three wakes the registry delivery gate, which replaces the ho
 no reviewer gate ([registry-host-replace-dispatch.md](./registry-host-replace-dispatch.md)). Anything that needs a change to those
 files is its own owner-authorized plan, not a cadence act.
 
+## bastion
+
+Replace through its own route; the exact commands, the go for each dispatch and the refusals are in "Replacing the bastion" of
+[bastion-host.md](./bastion-host.md), and the delivery read is its step 4. The bastion serves no users, so the owner picks the
+window only for the page: once its heartbeat is armed, a replace pages about 21 minutes after the last beat if the new host is
+not beating by then ("Heartbeat" in that runbook). Its row is gradable only after the replace that delivers its emitter (#13157);
+what each earlier reading means, and its remedy, is "Kernel marker" in the same runbook.
+
 ## git-data (its own path)
 
 <!-- lint-infra-ignore start: describes the owner-authorized git-data route and why no reboot route exists; it prescribes no act -->
@@ -130,7 +139,11 @@ doppler run -p soleur -c prd_terraform -- bash plugins/soleur/skills/cve-exposur
 ```
 
 Only a row with `marker_state=fresh` and `kernel_state=observed` and a numeric uptime is gradable; every other row is unknown.
-The roles the probe ignores (default-off hosts, and the bastion until #13157 gives it a kernel report) and the roles it requires are listed in the probe header. The reader's output
+The roles the probe ignores (default-off hosts) and the roles it requires are listed in the probe header. Since #13157 the bastion is
+a required role, graded against `CADENCE_DAYS_BASTION`, from its own Logs source. Until its source is minted, the query
+connection covers it and the owner-gated replace delivers its emitter, its row is `unknown` (`source-unreadable`, then `silent`),
+so for that whole window the probe prints `cannot-establish` (exit 3) unless another host is overdue: an overdue row still
+prints `review-needed` (exit 5), which is never "expected" in this window. The bastion's `unknown` says nothing about the other hosts. The reader's output
 stays in the session. There is no table script and no stored view, deliberately: a stored per-host table is the exposure register
 ADR-322 rejected.
 

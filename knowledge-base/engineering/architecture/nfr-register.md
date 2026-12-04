@@ -495,6 +495,8 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 **Category:** Security | **Scope:** Link | **System-Level Status:** Partially Implemented (the Web Host -> Owner Host row is Adopting; the Cloudflare edge to web-host origin link for `app.soleur.ai` is Implemented since 2026-11-07, #10479; the private-network Inngest `sdk_url` poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538)
 
+> **Amended 2026-12-03 (#12742, PR #13479):** the `sdk_url` poll is no longer private-network plain HTTP. Since the 2026-12-02 `inngest-host-replace` and the 2026-12-03T14:03Z archive of the stale private app rows, the dedicated host polls `https://app.soleur.ai/api/inngest`: public-CA TLS to the Cloudflare edge, then `strict` to the origin (the Cloudflare edge to web-host origin link above). Hop 1 is measured for Inngest v1.45.1 linux amd64 only. The authoritative row is `scripts/encryption-posture-ledger.json`, 'dedicated inngest host -> web-platform app sdk_url poll'.
+
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Founder -> Dashboard | Implemented | Cloudflare | TLS terminated at Cloudflare edge |
@@ -625,13 +627,13 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-048: Local Semantic Retrieval & Index Integrity
 
-**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Not Implemented
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Implemented
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
 | Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic-cli.mjs` + `kb-semantic-recall.sh` + `hydrate-kb-semantic-deps.sh` + `kb-semantic.test.ts` + `kb-semantic-stage2.test.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 (`#13310`, PR `#13344`) wired `kb-search --semantic`, `--deps-dir` standalone hydration, and passive phase-boundary recall hooks (`--no-embed-sync`, hosted `ENOENT` silence, fail-loud integrity) |
-| API Routes | Not Implemented | Flagsmith + Stage 3 mirror (Planned) | Zero `apps/web-platform` kb-semantic runtime wiring in Stages 1–2; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in `#13311` (`#12525`, `#1715`) |
+| API Routes | Implemented (Dark-Launched behind kb-semantic-search) | `apps/web-platform/server/kb-semantic-service.ts` + `lib/kb-semantic/{paths,store,embedder,search}.mjs` + `lib/feature-flags/server.ts` + `Dockerfile` + `kb-semantic-mirror.test.ts` + `kb-semantic-service.test.ts` + `kb-semantic-oom-soak-13311.sh` | Stage 3 (`#13311`, PR `#13450`) dark-launched behind Flagsmith `"kb-semantic-search"` (default OFF): byte-identical 4-file mirror, build-time SHA256-verified weights under `/usr/local/share/soleur/models/`, non-blocking canary probe, `/api/kb/search` hybrid routing + `command_center`-only Concierge `kb_semantic_search`, unconditional Art. 17 prune + reap abort + SIGTERM dispose, debounced Sentry static-code warnings, multi-mount `disk-monitor.sh` + `web-2` twin, and 72h OOM soak follow-through |
 
 ---
 
@@ -647,5 +649,5 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 1 | 0 | 4 |
-| **Total** | **10** | **10** | **25** | **4** | **49** |
+| Data Quality | 1 | 3 | 0 | 0 | 4 |
+| **Total** | **11** | **10** | **24** | **4** | **49** |

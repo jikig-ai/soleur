@@ -33,6 +33,9 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
   [[ "${ARGS[$i]}" == https://* ]] && URL="${ARGS[$i]}"
   [[ "${ARGS[$i]}" == "-d" ]] && PAYLOAD="${ARGS[$((i+1))]}"
 done
+printf 'CURL_ARG1:%s\n' "${1:-}" >> "$MOCK_CURL_FILE"
+printf 'CURL_URL:%s\n' "$URL" >> "$MOCK_CURL_FILE"
+[[ " $* " == *" --noproxy * "* ]] && printf 'CURL_NOPROXY\n' >> "$MOCK_CURL_FILE"
 [[ "$URL" == *"/store/"* ]] && printf 'CURL_STORE:%s\n' "$PAYLOAD" >> "$MOCK_CURL_FILE"
 exit 0
 EOF
@@ -52,7 +55,7 @@ run_alert() {
 T=$(mktemp -d -p "$SUITE_TMP")
 export MOCK_GH_FILE="$T/gh.txt"; : > "$MOCK_GH_FILE"
 export MOCK_CURL_FILE="$T/curl.txt"; : > "$MOCK_CURL_FILE"
-export SENTRY_INGEST_DOMAIN="sentry.example" SENTRY_PROJECT_ID="42" SENTRY_PUBLIC_KEY="pk"
+export SENTRY_INGEST_DOMAIN="o1.ingest.sentry.io" SENTRY_PROJECT_ID="42" SENTRY_PUBLIC_KEY="pk"
 export SECCOMP_ALERT_RUN_URL="https://ci/run/1" SECCOMP_ALERT_SHA="abc123"
 unset MOCK_EXISTING_ISSUE
 mk_mocks "$T"
@@ -118,6 +121,69 @@ else
 fi
 unset MOCK_GH_WRITE_FAIL
 rm -rf "$T"
+
+# --- (5) #13331: the DIRECT-EXEC form writes only with --apply; the sourced function is unchanged ---
+# Each row runs the SUT as a program against fresh stubs. A refusal must leave BOTH stub logs empty:
+# rc 64 alone is not the property (a gate that writes first and then exits 64 would pass it).
+CASES=0
+row() { CASES=$((CASES+1)); if eval "$2"; then PASS=$((PASS+1)); echo "  PASS: $1"; else FAIL=$((FAIL+1)); echo "  FAIL: $1"; echo "    rc=$DRC"; echo "    gh:"; sed 's/^/      /' "$MOCK_GH_FILE"; echo "    curl:"; sed 's/^/      /' "$MOCK_CURL_FILE"; echo "    err:"; sed 's/^/      /' "$T/err"; fi; }
+direct() {  # direct [env-assignments...] -- <SUT args...>
+  T=$(mktemp -d -p "$SUITE_TMP")
+  export MOCK_GH_FILE="$T/gh.txt"; : > "$MOCK_GH_FILE"
+  export MOCK_CURL_FILE="$T/curl.txt"; : > "$MOCK_CURL_FILE"
+  mk_mocks "$T"
+  local envs=()
+  while [[ "$#" -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
+  shift
+  DRC=0
+  env -u MOCK_EXISTING_ISSUE PATH="$T:$PATH" SENTRY_INGEST_DOMAIN=o1.ingest.sentry.io SENTRY_PROJECT_ID=42 SENTRY_PUBLIC_KEY=pk \
+    ${envs[@]+"${envs[@]}"} bash ${XFLAG:-} "$SCRIPT" "$@" >"$T/out" 2>"$T/err" || DRC=$?
+}
+stubs_empty() { [[ ! -s "$MOCK_GH_FILE" && ! -s "$MOCK_CURL_FILE" ]]; }
+
+direct --
+row "no args: exit 64, usage on stderr, no gh/curl call" '[[ $DRC -eq 64 ]] && grep -qi usage "$T/err" && stubs_empty'
+direct -- "image_pull_failed on v1"
+row "legacy bare-detail form (no --apply): exit 64, no gh/curl call" '[[ $DRC -eq 64 ]] && stubs_empty'
+direct -- --bogus
+row "unknown flag: exit 64, no gh/curl call" '[[ $DRC -eq 64 ]] && stubs_empty'
+for args in "--apply" "--apply --dry-run" "--apply d extra" "--help extra"; do
+  # shellcheck disable=SC2086  # word-split on purpose: each string is one argv
+  direct -- $args
+  row "'$args': exit 64, no gh/curl call (a detail is required, extra words refuse)" '[[ $DRC -eq 64 ]] && stubs_empty'
+done
+direct -- --help
+row "--help: exit 0, usage on stdout, no gh/curl call" '[[ $DRC -eq 0 ]] && grep -qi usage "$T/out" && stubs_empty'
+direct -- --apply "image_pull_failed on v1"
+row "--apply: files the issue and posts to the pinned Sentry host" '[[ $DRC -eq 0 ]] && grep -q "GH:issue create" "$MOCK_GH_FILE" && grep -qxF "CURL_URL:https://o1.ingest.sentry.io/api/42/store/" "$MOCK_CURL_FILE"'
+row "--apply: the Sentry curl carries --disable FIRST and --noproxy" 'grep -qxF "CURL_ARG1:--disable" "$MOCK_CURL_FILE" && grep -qx CURL_NOPROXY "$MOCK_CURL_FILE"'
+direct SENTRY_INGEST_DOMAIN=collector.example -- --apply "d"
+row "a non-Sentry ingest domain is refused: no curl, issue still filed" '[[ $DRC -eq 0 ]] && [[ ! -s "$MOCK_CURL_FILE" ]] && grep -q "GH:issue create" "$MOCK_GH_FILE"'
+direct SENTRY_PROJECT_ID=42/../x -- --apply "d"
+row "a non-numeric project id is refused: no curl, issue still filed" '[[ $DRC -eq 0 ]] && [[ ! -s "$MOCK_CURL_FILE" ]] && grep -q "GH:issue create" "$MOCK_GH_FILE"'
+XFLAG=-x direct -- --apply "d"
+row "under xtrace: exit 78, no gh/curl call" '[[ $DRC -eq 78 ]] && stubs_empty'
+# Sourced under xtrace: `return 78` ends the source (exit would kill the caller's step) and defines nothing.
+SRC_OUT="$( ( set -x; source "$SCRIPT" 2>/dev/null; echo "RC:$?"; declare -F seccomp_unenforced_alert >/dev/null && echo DEFINED ) 2>/dev/null )"
+DRC=0; T=$(mktemp -d -p "$SUITE_TMP"); : > "$T/err"; MOCK_GH_FILE=/dev/null; MOCK_CURL_FILE=/dev/null
+row "sourced under xtrace: source returns 78 and defines no function" '[[ "$SRC_OUT" == "RC:78" ]]'
+
+# The appended block above is floored on its own call-site count, so deleting rows cannot pass silently.
+# Known-negative self-test: drive the REAL row() with a false check and assert WHICH counter moved.
+# A swapped or neutered row() is invisible to every count; only this sees it (as in
+# infra-config-red-alert.test.sh). Subshell, so the tally is untouched.
+if ( _p0="$PASS"; _f0="$FAIL"; DRC=0; T=$(mktemp -d -p "$SUITE_TMP"); : > "$T/err"; MOCK_GH_FILE=/dev/null; MOCK_CURL_FILE=/dev/null
+     row "self-test (expected -- proves row() records a FAILURE)" 'false' >/dev/null 2>&1
+     [[ "$FAIL" -eq $((_f0 + 1)) && "$PASS" -eq "$_p0" ]] ); then :
+else
+  echo "harness self-test: row() does not record a failing check into FAIL; every gate verdict above is unverifiable." >&2
+  exit 1
+fi
+GATE_MIN_ROWS=14
+if [[ "$CASES" -lt "$GATE_MIN_ROWS" ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d gate row(s) ran, expected >= %d.\n' "$CASES" "$GATE_MIN_ROWS" >&2
+  exit 1
+fi
 
 echo ""
 echo "=== seccomp-unenforced-alert: $PASS passed, $FAIL failed ==="
