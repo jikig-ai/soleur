@@ -29,3 +29,12 @@ The review skill ran a fixed 11+ seat panel on every diff regardless of blast ra
 - Fix commits now get deterministic re-review instead of none-or-everything; the two-round cap prevents a targeted-review treadmill.
 - `resolve-pr-parallel` wiring is deferred (follow-up #9412); the trailer field has no consumer by design.
 - Three copies of the contract (reference table, workflow gating, shell map) are pinned by `review-tier-parity.test.ts`; a fourth `SENSITIVE_PATH_RE`/`GDPR_PATH_RE` literal lives in `fix-round-seats.sh` and is byte-pinned to the canonical sources.
+
+## Addendum 2026-11-27: lens-only conditional seats
+
+The workflow's `nextjs-react` dimension (from `soleur:nextjs-react`) is the first conditional seat
+with neither an `agentType` nor a `deterministic` tool: a lens over the default agent, whose checklist
+lives in the skill. It has no `SEAT_REGISTRY` row and no `fix-round-seats.sh` arm, so a `--fix-round`
+does not re-run it (`--finding-seats nextjs-react` prints `unknown-seat`). Accepted for now: the seat
+is advisory framework guidance, and a fix round still runs the path-mapped seats that own
+correctness. Revisit if a second lens-only seat lands or a fix round misses a Next.js regression.

@@ -98,7 +98,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 |-----------|-------|
 | Agents | 69 |
 | Commands | 4 |
-| Skills | 108 |
+| Skills | 110 |
 | MCP Servers | 5 |
 
 ## Agents
@@ -288,6 +288,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 |-------|-------------|
 | `agent-native-architecture` | Build AI agents using prompt-native architecture |
 | `agent-native-audit` | Run comprehensive agent-native architecture review |
+| `ai-elements` | Build AI chat and agent screens in React/Next.js with AI Elements, the project's brand, and visible progress |
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `atdd-developer` | Acceptance Test Driven Development with RED/GREEN/REFACTOR permission gates |
 | `code-to-prd` | Reverse-engineer a Next.js codebase into a redacted PRD for buyer/investor handoff |
@@ -295,6 +296,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
+| `nextjs-react` | Next.js and React guidance for plan, work and review, deferring to the project's own Next.js docs |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
 | `user-story-writer` | Decompose features into INVEST-compliant stories using Elephant Carpaccio |

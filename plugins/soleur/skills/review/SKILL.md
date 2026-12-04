@@ -384,6 +384,8 @@ Tier resolution + the no-double-invoke rule: [risk-tier-and-fix-rounds.md](refer
 
 17. Domain-model register drift note — run when `git diff main...HEAD --name-only` matches `(^|/)apps/web-platform/supabase/migrations/.*\.sql$`, `(^|/)apps/web-platform/server/workspace-resolver\.ts$`, or `(^|/)knowledge-base/engineering/architecture/domain-model\.md$` (same surface as preflight Check 11). Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/domain-model-drift.sh" drift --repo . --register knowledge-base/engineering/architecture/domain-model.md` and surface **one informational line** in the review summary: `domain-model register: N stale citation(s), M undocumented table(s) — see soleur:sync domain-model`. Purely informational — the blocking enforcement is preflight Check 11 (stale-only); the non-redundant value here is the **undocumented-facts** pointer, which the ship gate deliberately does not surface (the register is a curated subset). Never blocks; no coordination logic.
 
+**Next.js/React (`soleur:nextjs-react`), every review:** run `bash "${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)" --changed-files "$(git rev-parse --git-dir)/review-changed.txt"`; on `review_trigger=true` or a non-zero exit, spawn a general-purpose Task that applies `${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/references/review-checklist.md` to the diff, given the `stack=` and `app_dirs=` lines.
+
 #### Boundary disambiguation — gdpr-gate vs. soleur:engineering:review:data-integrity-guardian vs. soleur:engineering:review:security-sentinel {#boundaries}
 
 Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; use `soleur:engineering:review:data-integrity-guardian` for migration safety and judgment-based PII review; use `soleur:engineering:review:security-sentinel` for OWASP/CWE security-of-processing flaws AND multi-org / workspace boundary integrity (the R1–R6 checklist — RLS routing through `is_workspace_member()`, JWT `current_organization_id` consumption, attestation owner-checks, SECURITY DEFINER `search_path` pinning, write-boundary sentinel on workspace_id-bearing tables). The three reviewers complement each other and may all fire on the same migration PR — each owns a distinct lens. This is the **canonical disambiguation prose**; sibling agent files reference back here as the single source of truth.
@@ -391,6 +393,10 @@ Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; u
 ### Anti-slop Scanner Hook
 
 **Read `${CLAUDE_PLUGIN_ROOT}/skills/review/references/anti-slop-scanner-hook.md` now** and follow it when the diff touches `apps/web-platform/(app|components)/.*\.(tsx|jsx|css)$`, `apps/web-platform/server/.*\.(ts|tsx)$`, or `plugins/soleur/docs/.*\.(njk|css)$` — it carries the NUL-safe collector, the Tier 1 gate inventory, and the brand-high required-fix contract. If that path is not absolute, or begins with `/skills/`, the root was not substituted: stop, and never Read a repository copy instead.
+
+### AI Chat Screen Progress Check
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)" --files-from "$(git rev-parse --git-dir)/review-changed.txt"`. On `AI_CHAT_SCREEN=yes`, or when it prints no token line, read [ai-chat-progress-check.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/ai-chat-progress-check.md) now and apply it: a chat screen that shows no progress mid-reply or during a tool call is a P1. If either path is not absolute, the root was not substituted: stop, and never use a repository copy.
 
 </conditional_agents>
 
@@ -489,55 +495,11 @@ Run the Task soleur:engineering:review:code-simplicity-reviewer() to see if we c
 
 ### 4.5. CLI-Verification Check (user-facing docs only)
 
-When reviewing a PR that changes `*.njk`, `*.md`, `README`, or content under
-`apps/**`, scan every fenced code block tagged `bash`, `sh`, `shell`, or
-untagged-but-CLI-shaped. For each `<command> <subcommand>` pair:
-
-1. If the tool is well-known (git, gh, npm, bun, curl, ollama, supabase,
-   doppler, etc.), verify the subcommand exists. Cross-reference the tool's
-   official docs via `WebFetch` or run `<tool> --help`. If unsure, flag as
-   `cli-verification-unverified` and require an explicit annotation or
-   citation before approving.
-2. If the tool is project-local (`./scripts/*`,
-   `plugins/soleur/skills/*/scripts/*`), verify the script exists at the
-   path.
-3. If the snippet names a model or registry tag (`<model>:<tag>`,
-   `@<version>`), fetch the registry or cite the registry URL.
-
-Flag any unverified CLI invocation as **P1 (docs-trust)** — NOT P3 polish. A
-fabricated CLI command on a high-intent landing page breaks first-touch
-trust (#1810/#2550).
-
-**Workspaces-flag precondition:** When the diff documents an `npm run -w <workspace> <script>` invocation, grep the repo-root `package.json` for `"workspaces"` and refuse the documented form if the field is absent. Without a root `workspaces:` declaration, `npm` aborts with "No workspaces found". The grep is one line; the false-negative cost is an operator runbook that returns the error on first use. **Why:** PR #3751 — see `knowledge-base/project/learnings/2026-05-13-npm-workspaces-flag-fails-without-root-workspaces-declaration.md`.
+When the PR changes `*.njk`, `*.md`, `README`, or content under `apps/**`, **read [cli-verification-check.md](./references/cli-verification-check.md) now** and verify every documented CLI invocation; an unverified one is **P1 (docs-trust)**.
 
 ### 4.6. Build-step Gate Claim Verification
 
-When a review agent claims that a build-step CI gate (e.g., post-Eleventy
-`grep -rEn ... _site/`, post-Webpack chunk regex, post-`tsc` output scan)
-will fail on rendered output, **rebuild the artifact directory BEFORE
-running the gate locally**. Never run the gate against an existing
-`_site/`, `dist/`, `build/`, or `.next/` from a prior session — those
-predate the source change under review and return false-pass (zero
-matches) even when the rendered output post-rebuild contains the flagged
-strings.
-
-The verification command order is non-negotiable:
-
-```bash
-<rebuild command> && <literal CI gate command>
-```
-
-Examples:
-
-- Eleventy: `npx @11ty/eleventy --quiet && grep -rEn '<regex>' _site/`
-- Next.js: `bun run build && grep -rEn '<regex>' .next/`
-
-If the rebuild step is unfamiliar, read the corresponding `.github/workflows/`
-job to find the exact build command the gate runs against — match it, do
-not invent one. A stale-artifact false-pass is the most common dismissal
-class for build-output gates (PR #3296 → #3347 hotfix). Treat any agent
-finding of the form "rendered/built artifact X contains Y" as a
-fresh-build-required claim by default.
+When a review agent claims a build-step CI gate (post-Eleventy `grep ... _site/`, post-Webpack chunk regex, post-`tsc` output scan) will fail on rendered output, **read [build-step-gate-claims.md](./references/build-step-gate-claims.md) now**: rebuild the artifact directory BEFORE running the gate, never against a stale `_site/`, `dist/`, `build/` or `.next/`.
 
 ### 5. Findings Synthesis and GitHub Issue Creation
 
