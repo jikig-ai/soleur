@@ -167,9 +167,9 @@ fi
 # refs resolve to one local image). The move retires this host's last ghcr.io pull; the digest pin,
 # not the registry, is the trust anchor. A pull failure from gcr.io classifies as cosign_absent below.
 readonly COSIGN_IMAGE="gcr.io/projectsigstore/cosign@sha256:57c0e93a829ae213ab4273b5bd31bc24812043183040882d7cc215a12b5a6870" # v3.1.1
-readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/jikig-ai/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
+readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/(jikig-ai|soleur-ai)/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
 readonly COSIGN_WORKFLOW_REF="refs/heads/main"
-readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"
+readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")
 readonly COSIGN_OIDC_ISSUER='https://token.actions.githubusercontent.com'
 IMAGE_VERIFY_MODE="${IMAGE_VERIFY_MODE:-enforce}" # enforce (default since #6129, after the #6122 zot soak) | warn (override only)
 # #6129: fail CLOSED on anything but the two known values. The consumers test `== "enforce"`, so a
@@ -3198,26 +3198,40 @@ verify_image_signature() {
   # daemon-side pull failure (the transient network/rate-limit class the cosign_absent classifier
   # below matches) gets ONE retry. A cosign-side failure (unsigned, wrong identity, bad signature)
   # is never retried.
-  local _v_attempt _v_ok=0
-  for _v_attempt in 1 2; do
-    if "${verify_env[@]}" docker run --rm --network host --quiet \
-         --user "$cosign_user" -e "DOCKER_CONFIG=$cosign_cfg_dir" \
-         -v "$GHCR_DOCKER_CONFIG:$cosign_cfg_dir/config.json:ro" \
-         -v "$COSIGN_TRUSTED_ROOT_HOST:/etc/cosign/trusted_root.json:ro" \
-         "$COSIGN_IMAGE" verify --offline \
-         ${zot_insecure:+--allow-insecure-registry} \
-         --trusted-root=/etc/cosign/trusted_root.json \
-         --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
-         --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
-         --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
-         --certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY" \
-         "$repo_digest" >/dev/null 2>"$err" 200>&-; then
-      _v_ok=1; break
-    fi
-    [[ "$_v_attempt" == "1" ]] || break
-    grep -qiE '^docker: Error response from daemon: .*(toomanyrequests|received unexpected HTTP status: 5[0-9][0-9]|no such host|dial tcp|i/o timeout|connection reset by peer|TLS handshake timeout|Client\.Timeout|context deadline exceeded)' "$err" 2>/dev/null || break
-    logger -t "$LOG_TAG" "IMAGE_VERIFY_RETRY: verifier image pull failed; retrying once (#6129)"
-    sleep 5
+  local _pull_retried=0 _v_ok=0 _wf_repo
+  for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do
+    while true; do
+      if "${verify_env[@]}" docker run --rm --network host --quiet \
+           --user "$cosign_user" -e "DOCKER_CONFIG=$cosign_cfg_dir" \
+           -v "$GHCR_DOCKER_CONFIG:$cosign_cfg_dir/config.json:ro" \
+           -v "$COSIGN_TRUSTED_ROOT_HOST:/etc/cosign/trusted_root.json:ro" \
+           "$COSIGN_IMAGE" verify --offline \
+           ${zot_insecure:+--allow-insecure-registry} \
+           --trusted-root=/etc/cosign/trusted_root.json \
+           --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
+           --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
+           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
+           --certificate-github-workflow-repository="$_wf_repo" \
+           "$repo_digest" >/dev/null 2>"$err" 200>&-; then
+        _v_ok=1; break 2
+      fi
+      if grep -qiE '^docker: Error response from daemon: .*(toomanyrequests|received unexpected HTTP status: 5[0-9][0-9]|no such host|dial tcp|i/o timeout|connection reset by peer|TLS handshake timeout|Client\.Timeout|context deadline exceeded)' "$err" 2>/dev/null; then
+        if [[ "$_pull_retried" == "0" ]]; then
+          _pull_retried=1
+          logger -t "$LOG_TAG" "IMAGE_VERIFY_RETRY: verifier image pull failed; retrying once (#6129)"
+          sleep 5
+          continue
+        fi
+        break 2
+      fi
+      # Fall through to the next allowed workflow repository ONLY on an exact workflow-repository
+      # mismatch (empirically verified on Cosign v3.1.1: "expected GithubWorkflowRepository to be ...";
+      # legacy/mock: "expected GitHub Workflow Repository"). Keeps unsigned at exact 1 attempt (#6129).
+      if grep -qiE 'expected (GitHub Workflow Repository|GithubWorkflowRepository)' "$err" 2>/dev/null; then
+        break
+      fi
+      break 2
+    done
   done
   if [[ "$_v_ok" == "1" ]]; then
     logger -t "$LOG_TAG" "IMAGE_VERIFY: ok ref=$repo_digest"
@@ -3230,8 +3244,8 @@ verify_image_signature() {
   # best-effort string match on cosign stderr; never load-bearing).
   local result="verify_failed" tail
   tail="$(tail -c 400 "$err" 2>/dev/null || true)"
-  if   printf '%s' "$tail" | grep -ciE 'no matching signatures|no signatures found' >/dev/null; then result="unsigned"
-  elif printf '%s' "$tail" | grep -ciE 'certificate identity|none of the expected identities|subject.*mismatch|expected GitHub Workflow' >/dev/null; then result="wrong_identity"
+  if   printf '%s' "$tail" | grep -ciE 'certificate identity|none of the expected identities|subject.*mismatch|expected (GitHub Workflow|GithubWorkflow)' >/dev/null; then result="wrong_identity"
+  elif printf '%s' "$tail" | grep -ciE 'no matching signatures|no signatures found' >/dev/null; then result="unsigned"
   elif printf '%s' "$tail" | grep -ciE 'rekor|tlog|transparency|tuf' >/dev/null; then result="rekor_unreachable"
   elif printf '%s' "$tail" | grep -ciE 'Unable to find image|manifest unknown|pull access denied|no such image' >/dev/null; then result="cosign_absent"
   # #8714: a daemon-side PULL failure of the verifier image (gcr.io rate limit or 5xx, DNS, TLS, reset, timeout).
@@ -4804,6 +4818,7 @@ declare -A ALLOWED_IMAGES=(
   [web-platform]="ghcr.io/jikig-ai/soleur-web-platform"
   [inngest]="ghcr.io/jikig-ai/soleur-inngest-bootstrap"
 )
+readonly -a ALLOWED_IMAGE_ORGS=("jikig-ai" "soleur-ai")
 
 # Log truncated command to avoid persisting attacker payloads to syslog
 logger -t "$LOG_TAG" "SSH_ORIGINAL_COMMAND: ${SSH_ORIGINAL_COMMAND:0:200}"
@@ -4877,8 +4892,16 @@ else
     exit 1
   fi
 
-  # Validate image matches exact expected value for this component
-  if [[ "$IMAGE" != "${ALLOWED_IMAGES[$COMPONENT]}" ]]; then
+  # Validate image matches exact expected value for this component across allowed orgs (#13471)
+  _img_allowed=0
+  _img_suffix="${ALLOWED_IMAGES[$COMPONENT]#ghcr.io/*/}"
+  for _org in "${ALLOWED_IMAGE_ORGS[@]}"; do
+    if [[ "$IMAGE" == "ghcr.io/${_org}/${_img_suffix}" ]]; then
+      _img_allowed=1
+      break
+    fi
+  done
+  if [[ "$_img_allowed" != "1" ]]; then
     logger -t "$LOG_TAG" "REJECTED: invalid image '$IMAGE' for component '$COMPONENT'"
     echo "Error: invalid image" >&2
     final_write_state 1 "image_mismatch"
