@@ -232,4 +232,4 @@ also: RECONCILER_DEGRADED hosts=web-3 reasons=heartbeat_absent,retained_late_mem
   && ok "the round-4 words read DEGRADED (or PAUSED on a paused tick), never OK (R4-5, R4-7)" || ko "round-4 words (got rc=$RC '$OUT')"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ] && [ "$pass" -eq 28 ]
+[ "$fail" -eq 0 ] && [ "$pass" -eq 33 ]
