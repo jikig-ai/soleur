@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-04T04:55:03Z
+# generated-at=2026-12-04T02:10:59Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -321,6 +321,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	120	measured
 plugins/soleur/test/reusable-release-idempotency.test.sh	3374	measured
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2543	measured
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	802	measured
+plugins/soleur/test/review-seat-guard-hook.test.sh	1535	floor
 plugins/soleur/test/roadmap-reconcile.test.sh	6244	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	92	measured
 plugins/soleur/test/schedule-skill-once.test.sh	56	measured
@@ -619,6 +620,7 @@ scripts/rename-guard	4463	measured
 scripts/review-reminder-liveness	91	measured
 scripts/rotate-sentry-actions-ro-token	9283	measured
 scripts/rotate-supabase-db-credential	463	measured
+scripts/rule-audit	1535	floor
 scripts/rule-metrics-aggregate	2223	measured
 scripts/rules-loader-stamp-probe	117	measured
 scripts/run-report-exit-first-contact-8076	942	measured
