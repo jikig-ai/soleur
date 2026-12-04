@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-03T23:44:20Z
+# generated-at=2026-12-03T22:43:25Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -468,6 +468,7 @@ scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
+scripts/gh-org-transfer-snapshot	2
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4
 scripts/git-data-reboot-evidence-landed-8210	6
