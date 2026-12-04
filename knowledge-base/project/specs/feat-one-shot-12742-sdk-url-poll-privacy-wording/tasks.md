@@ -15,7 +15,7 @@ Never dispatch `inngest-host-replace`, `inngest-host`, `cutover-inngest.yml` (an
 - [ ] 2.2 Same with `--apply` (writes 8 target files + `legal-doc-shas.ts`); commit
 - [ ] 2.3 Insert the Phase 2 ADR-294 note after the 2026-11-17 Superseded paragraph; commit
 - [ ] 2.4 Check `main`/#12742 for the #13203 session's row-6 edit and web-1 Rejected-origin read; if absent, post the #13203 comment that assigns both owed steps to the #13203 session (before merge); record its URL
-- [ ] 2.5 File the dispatch-order preflight issue (separate issue, CLO R2); link it from #13203
+- [ ] 2.5 File the dispatch-order preflight issue (separate issue, CLO R2; `--milestone "Post-MVP / Later" --label domain/engineering --label type/chore --label priority/p2-medium`); link it from #13203
 
 ## Phase 3 — Testing and legal read
 

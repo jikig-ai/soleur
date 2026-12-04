@@ -15,6 +15,38 @@ lane: cross-domain
 
 # legal: narrow the published job-scheduler TLS carve-out (#12742 item 7)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-04 (after plan review and the CLO R1-R5 rulings)
+**Sections enhanced:** 4 (Observability, Phase 3, Acceptance Criteria/Test Scenarios carried from review, Appendix A regenerated)
+**Gates run:** 4.6 User-Brand Impact (pass, `aggregate pattern`), 4.7 Observability (was a "Skipped"
+stub although Files to Edit holds `legal-doc-shas.ts` and the ledger JSON; replaced with the 5-field
+schema, `grep` probe), 4.8 PAT (no hits), 4.9 UI (no UI file), 4.10 Encryption Posture (no new store or
+connection), 4.11 Guard Contract (no guard shipped: `clo-check.py` is a spec-dir apply/verify helper,
+the CI gates it relies on already exist), 4.12 Scope Check (one live section, 7 mapped asks, every
+inferred row justified, `Recommendation: single PR`), 4.13 task design (no autonomous task).
+
+### Key Improvements
+
+1. PA-13 Article 30 marker no longer states a per-build hop-1 measurement the ledger row does not
+   record (CLO R1, option (c)); verified the rollback-coupling counts and the register lint stay green.
+2. `clo-check.py` is now one route: `--date` required, `--apply` refuses unless `origin/main` is an
+   ancestor of `HEAD`, `--verify-applied` checks every new span plus heroes and the retired clause;
+   duplicated CI checks removed.
+3. Observability section made schema-compliant; preflight-issue labels and milestone pinned to
+   values verified live.
+
+### Verified live in this pass
+
+```text
+PR #13387 OPEN head 0efb311 | PR #13416 OPEN | PR #13479 MERGED | PR #12876 MERGED | PR #13531 OPEN
+#12742 #13203 #10390 #10538 #12887 OPEN | #13203 milestone "Post-MVP / Later"
+6eee3fd1b4 on origin/main = PR #12876 merge ("feat(inngest): sdk_sync evidence on the probe row ...")
+a1677013c7 on origin/main
+clo-check.py --date 2026-12-04 (dry run on origin/main 85af3093c6): ALL OK
+throwaway apply: APPLIED 19 span edits + 2 heroes + 2 sha pins to 9 files; register lint 0; vitest 131/131
+```
+
 ## Overview
 
 Item 7 of #12742 asks the CLO to revisit the sentence in Privacy Policy Section 11 and Data
@@ -170,8 +202,9 @@ Insert this blockquote as a new paragraph directly after the `> **Superseded 202
    2026-12-04 host, then the row-6 build-scope edit in the shape #12742 comment 7406150498 Q2
    requires (cite Q2 and Q3 by reference, not by copy). Post it BEFORE merge (CLO-Q9) and record its
    URL in the PR body next to `Closes #12742`.
-2. File the dispatch-order preflight issue (milestone per `knowledge-base/product/roadmap.md`;
-   label `deferred-scope-out` or the inngest area label in use): `inngest-host-replace` and
+2. File the dispatch-order preflight issue with `--milestone "Post-MVP / Later"` (the milestone of
+   #13203) and `--label domain/engineering --label type/chore --label priority/p2-medium` (all four
+   verified to exist 2026-12-04; it is a new gap, not a scope-out, so not `deferred-scope-out`): `inngest-host-replace` and
    `deploy-inngest-image.yml` refuse a dispatch whose pinned Inngest version is not the build named
    in row 6's `verified for Inngest vX.Y.Z` sentence; Why: run 47266976435 booted v1.53.0 before
    its hop-1 re-take (#12742 comment 7406150498). A separate issue, not a paragraph on #13203,
@@ -299,8 +332,39 @@ copy only, no new interactive surface). Marketing, Operations, Sales, Finance, S
 
 ## Observability
 
-Skipped: pure legal/docs change (no file under `apps/*/server|src|infra` or `plugins/*/scripts`, no
-new infrastructure). The ledger edit is one prose sentence in a JSON string.
+Not a pure-docs plan under deepen-plan Phase 4.7: it edits `apps/web-platform/lib/legal/legal-doc-shas.ts`
+and `scripts/encryption-posture-ledger.json`. Nothing runs at runtime; the surface is the CI gates
+over the published text and the live published page.
+
+```yaml
+liveness_signal:
+  what: "required CI over the legal docs: the tc-document-sha-guard member step of the guards-ruleset job (check-tc-document-sha.sh), test-webplat (legal-doc-consistency, seo-config-rules rollback coupling), encryption-posture (lint-encryption-posture.py --repo-sweep)"
+  cadence: "per PR / per push to main"
+  alert_target: "red required check on the PR; ci-required aggregate fails"
+  configured_in: ".github/workflows/ci.yml: guards-ruleset step id tc-document-sha-guard; jobs test-webplat and encryption-posture"
+error_reporting:
+  destination: "GitHub Actions check annotations and job logs"
+  fail_loud: "non-zero exit from check-tc-document-sha.sh (SHA mismatch line), vitest assertion failure naming the file and count, FAIL lines from lint-encryption-posture.py"
+failure_modes:
+  - mode: "canonical edited without re-pinning LEGAL_DOC_SHAS (hand edit after --apply)"
+    detection: "check-tc-document-sha.sh exits non-zero"
+    alert_route: "red guards-ruleset check (member tc-document-sha-guard)"
+  - mode: "canonical and mirror Last Updated dates or hero date diverge (merge-day slip, partial re-date)"
+    detection: "apps/web-platform/test/legal-doc-consistency.test.ts date-equality assertions"
+    alert_route: "red test-webplat check"
+  - mode: "a reword adds or removes a TLS/cert claim phrase outside a past-tense note"
+    detection: "rollback-coupling counts 36/21 in apps/web-platform/test/seo-config-rules.test.ts"
+    alert_route: "red test-webplat check"
+  - mode: "ledger sentence edit breaks the row schema or a citation"
+    detection: "scripts/lint-encryption-posture.py --repo-sweep"
+    alert_route: "red encryption-posture check"
+logs:
+  where: "GitHub Actions job logs for the three jobs; the published page at https://soleur.ai/legal/privacy-policy/ after the docs deploy"
+  retention: "GitHub Actions default (90 days)"
+discoverability_test:
+  command: "grep -c 'in some conditions this includes traffic between our web servers and our job scheduler' docs/legal/privacy-policy.md"
+  expected_output: "1"
+```
 
 ## Encryption Posture
 
