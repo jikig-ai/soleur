@@ -765,9 +765,16 @@ def main():
                             bundled = True
                     return bundled, shrinkwrapped
 
-                bundled = False
+                # The entry's own inBundle flag means npm may source it from a
+                # parent. Its own bundleDependencies/hasShrinkwrap do NOT make
+                # that entry itself decorative: they affect only descendants.
+                bundled = bool(meta.get("inBundle"))
                 shrinkwrapped = False
-                for candidate_key in list(ancestors_of(key)) + [key]:
+                for candidate_key in ancestors_of(key):
+                    # Root bundle/shrinkwrap flags do not make root dependencies
+                    # inDepBundle; npm still fetches those entries normally.
+                    if not candidate_key:
+                        continue
                     container_meta = pkgs.get(candidate_key)
                     if not isinstance(container_meta, dict):
                         continue
