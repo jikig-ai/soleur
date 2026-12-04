@@ -103,7 +103,7 @@ Draft PR: #13545. The technical forks were ruled by the CTO agent on 2026-12-04 
 | >= 5 | 3 | 6 | 3 |
 | >= 8 | 0 | 0 | 0 |
 
-The unanchored colon-optional pattern measured the same within one session (489 sessions: 40 at >= 2, 17 at >= 3). Ruled by CTO agent, 2026-12-04: colon optional, default threshold 3 (near the old calibrated rate), exit code 1 still counts (bun, vitest, pytest report real failures as 1). Dissent recorded: a hand-labelled sample of the sessions that fire at 2 but not at 3 could flip this. This table goes into the PR body.
+The unanchored colon-optional pattern measured the same within one session (489 sessions: 40 at >= 2, 17 at >= 3). Ruled by CTO agent, 2026-12-04: colon optional, default threshold 3 (near the old pattern's 2.8% at threshold 2), exit code 1 still counts (bun, vitest, pytest report real failures as 1). Dissent recorded: a hand-labelled sample of the sessions that fire at 2 but not at 3 could flip this. This table goes into the PR body.
 
 **Relevant files (verified on the branch).**
 
