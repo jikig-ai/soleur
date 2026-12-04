@@ -1823,8 +1823,9 @@ jobs:
             # Well-formed but inert. The FORMATS were measured in M8 because a malformed
             # value fails provider CONFIGURATION (which a -refresh=false plan still does)
             # rather than an API call (which it does not): `dp.pt.` is the Doppler
-            # personal-token prefix, and an R2 token placeholder is 40 chars of the provider's
-            # rule, 40+ of [A-Za-z0-9_-] (also the cf_api_token_r2_soleur validation, #13199).
+            # personal-token prefix, and each R2 token placeholder is exactly 40 characters
+            # from [A-Za-z0-9_-]: the provider's 40-char token check, and also the
+            # cf_api_token_r2_soleur validation (40+ of that set, #13199).
             printf 'TF_VAR_doppler_token_tf=%s\n' "dp.pt.tierAplaceholderNotARealToken0000000000"
             printf 'TF_VAR_cf_api_token_r2=%s\n' "0000000000tierAplaceholder0000000000zzzz"
             printf 'TF_VAR_cf_api_token_r2_soleur=%s\n' "0000000000tierAplaceholder0000000000zzzz"

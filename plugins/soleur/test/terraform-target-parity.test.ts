@@ -2262,6 +2262,23 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
     }
   });
 
+  test("#13199 P2: the three Soleur-account R2 buckets are created by the DEFAULT push apply, never an exclusion", () => {
+    // Merging P2 IS the apply (r2-soleur-account.tf). Pinned by address so the exclusion-set route, a move to a
+    // dispatch job or a stray echo cannot silently stop the push from creating them.
+    const soleurBuckets = [
+      "cloudflare_r2_bucket.terraform_state_privileged_soleur",
+      "cloudflare_r2_bucket.workspaces_luks_header_soleur",
+      "cloudflare_r2_bucket.workspaces_luks_header_web_soleur",
+    ];
+    for (const a of soleurBuckets) {
+      expect(allResources, `${a} must be a declared resource`).toContain(a);
+      expect(allTargets.has(a), `${a} must be in the default push-apply -target list`).toBe(true);
+      expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
+      expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
+      expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+    }
+  });
+
   test("every github_actions_secret + doppler_service_token is targeted (CI-publish types), except operator-applied host tokens", () => {
     const ciPublish = allResources.filter(
       (a) =>

@@ -234,8 +234,10 @@ provider "cloudflare" {
 # Separate provider for Cloudflare R2 (object storage). The default cf_api_token is scoped
 # "Tunnel, Access, DNS, Notifications" and lacks Workers R2 Storage:Edit (verified 2026-07-18
 # by a live 403 on GET /accounts/<id>/r2/buckets). This alias uses a narrow token scoped to
-# Workers R2 Storage:Edit only. Current consumer:
+# Workers R2 Storage:Edit only. Current consumers (all on the legacy account, var.cf_r2_account_id):
 #   - workspaces-luks-header.tf (cloudflare_r2_bucket.workspaces_luks_header) — #6649 / #6604
+#   - workspaces-luks-header-web.tf (cloudflare_r2_bucket.workspaces_luks_header_web)
+#   - infra-privileged-environment.tf (cloudflare_r2_bucket.terraform_state_privileged)
 provider "cloudflare" {
   alias     = "r2"
   api_token = var.cf_api_token_r2

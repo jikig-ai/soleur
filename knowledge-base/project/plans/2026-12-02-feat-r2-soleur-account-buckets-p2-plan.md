@@ -492,7 +492,8 @@ push to the PR invalidates the evidence: re-run Phase 4 before any go request.
 - Hold: Operator-authorizes: any `terraform apply` of this root, any workflow dispatch, and any write to
   Doppler, Cloudflare or GitHub secrets. None is part of this plan; all evidence is read-only.
 - Hold: Operator-authorizes: the `soleur-terraform-state` bootstrap (outside Terraform, own go) — not in
-  this PR.
+  this PR. Tracked on #13199 (CTO ruling 7279117255 item 5 and comment 7359531352: its own typed go,
+  before the P3 state cutover).
 <!-- lint-infra-ignore end -->
 
 ## Infrastructure (IaC)

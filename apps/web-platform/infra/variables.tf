@@ -427,7 +427,13 @@ variable "cf_api_token_r2" {
 # DELIVERY: like CF_API_TOKEN_R2, to every step of every job that runs the Tier-B loader
 #   (.github/actions/infra-credentials); the PR plan gets an inert placeholder.
 # OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
-#   reads only project soleur) -> follow-up issue for Tier-B drift coverage.
+#   reads project soleur by default, DOPPLER_PROJECT overrides, never soleur-infra-privileged) ->
+#   Tier-B drift coverage and the expiry warning are tracked in #13505. After the token expires,
+#   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
+#   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
+#   birth dispatches exclude these addresses from -target and keep working).
+# REACH: the infra-credentials export loop hands this account-wide token to every Tier-B job.
+#   Narrowing it is a P3 precondition (#13199).
 # ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
@@ -528,7 +534,7 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers (state backends, LUKS header escrow, CLA evidence) still use cf_r2_account_id until their cutover."
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends and the apps/cla-evidence root through literal legacy endpoints."
   type        = string
 
   validation {
@@ -542,8 +548,10 @@ variable "cf_account_id" {
   }
 }
 
-# R2 stays on the legacy account (ADR-329): the Terraform state buckets, the LUKS header
-# escrow buckets and the privileged state bucket live there, and moving them buys nothing.
+# The LIVE R2 data stays on the legacy account until each group's cutover (ADR-329 as amended
+# 2026-12-01, #13199): the Terraform state buckets, the LUKS header escrow buckets and the
+# privileged state bucket live there today. The empty target buckets of #13199 P2 are on the
+# Soleur account (r2-soleur-account.tf, var.cf_account_id), not on this variable.
 # No default (ADR-065 sequencing): Doppler prd_terraform CF_R2_ACCOUNT_ID must exist before
 # this lands, or every plan of this root fails at variable resolution.
 # PINNED to the legacy account (CTO ruling D8): this id also builds the LUKS header escrow

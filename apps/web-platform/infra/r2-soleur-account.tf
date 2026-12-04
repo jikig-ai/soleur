@@ -14,10 +14,17 @@
 # `*_soleur` suffix), not on the name. `account_id = var.cf_account_id` is the point of this file,
 # not a typo: do NOT "fix" it back to var.cf_r2_account_id.
 #
-# THE ADDRESSES ARE PERMANENT. `name` and `location` force replacement in cloudflare provider 4.52.7,
-# and prevent_destroy turns that into a plan-time error. A later rename or move is a new address plus
-# `moved {}` blocks, with the push-apply -target= list, the encryption-posture ledger rows and
-# r2-soleur-account.test.sh edited in the same PR.
+# THE ADDRESSES ARE PERMANENT. `account_id`, `name` and `location` force replacement in cloudflare
+# provider 4.52.7 (stringplanmodifier.RequiresReplace in internal/framework/service/r2_bucket/schema.go
+# at tag v4.52.7), and prevent_destroy turns that into a plan-time error. A later rename or move is a new
+# address plus `moved {}` blocks, with the push-apply -target= list, the encryption-posture ledger rows
+# and r2-soleur-account.test.sh edited in the same PR.
+#
+# ROLLBACK IS FIX-FORWARD, NEVER `git revert`. Reverting this PR removes the alias, the variable and
+# these blocks while the buckets stay in state bound to cloudflare.r2_soleur, so every full root plan
+# then fails with "Provider configuration not present" (and prevent_destroy no longer applies once the
+# block is gone). To stop managing them: keep the alias and the variable, and replace each resource with
+# `removed { from = cloudflare_r2_bucket.<name>  lifecycle { destroy = false } }`.
 #
 # WEUR is a PLACEMENT HINT, not a jurisdiction (the workspaces-luks-header.tf paragraph, #7624): these
 # buckets sit on Cloudflare's `default` (non-EU-tier) jurisdiction, and custody by Cloudflare, Inc. (US)
