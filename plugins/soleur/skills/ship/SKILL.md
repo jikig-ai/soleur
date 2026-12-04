@@ -1616,7 +1616,10 @@ The PreToolUse hook [`.claude/hooks/ship-unpushed-commits-gate.sh`](../../../../
 For headless or non-hooked contexts (CI workflows, direct shell invocations), run the equivalent check before `gh pr merge`:
 
 ```bash
+# resolve-ship-branch (#13384)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName 2>/dev/null)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || { echo "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName pr=${PR:-}"; exit 2; }
 git fetch origin "$BRANCH" 2>/dev/null || true
 UNPUSHED=$(git rev-list "origin/${BRANCH}..HEAD" --count 2>/dev/null || echo 0)
 if [[ "$UNPUSHED" -gt 0 ]]; then
@@ -1722,7 +1725,7 @@ Abort Phase 6 if rc != 0. The gate mirrors reproducible CI: fast required jobs, 
 
 **Pipeline tally gate — BEFORE pushing (#9403):** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init` (standalone ship writes no ledger otherwise), `gate ci_cycles` — `STOP` → `budget-capped` session-state write per the [render spec](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/pipeline-tally-render.md) and exit; `WARN`/`UNKNOWN` → continue; `incr ci_cycles` after a successful push.
 
-**`ci_wall_s` (#11775):** every `incr ci_cycles` site posts `incr ci_wall_s <s>` for that push's run once `completed` — recipe + `unmeasured` marker in the [render spec](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/pipeline-tally-render.md); skip when unreadable.
+**`ci_wall_s` (#11775):** every `incr ci_cycles` site posts `incr ci_wall_s <s>` for that push's run once `completed` — recipe + `unmeasured` marker in the [render spec](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/pipeline-tally-render.md).
 
 **Secret scan — BEFORE every `git push` (also 6.45, 6.5, 7):** `bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh"; echo "SCAN_RC=$?"`, Bash `timeout: 400000` ([contract](./scripts/prepush-secret-scan.sh)); 43 is not an error. 0 continue; 43 append the printed `secret-scan:` line to the PR body (re-add after any body rewrite), continue; else STOP (44: show the operator the reason; 127: plugin root unset, see Cloud Mode). Headless FINDINGS/44: abort, never rewrite history or edit the gitleaks config.
 
@@ -2113,7 +2116,8 @@ retired both the driver and AC17.)
    ```
 
    **If the only conflicts are on generated artifacts, regenerate from the MERGED sources** — side-picking
-   yields an artifact matching neither. The abort is a precondition (the resolver needs a clean tree); it
+   yields an artifact matching neither. The resolver below refuses the shard
+   tables; they follow merge-pr 3.2b. The abort is a precondition (the resolver needs a clean tree); it
    fails closed on anything else.
 
    ```bash
@@ -2231,13 +2235,12 @@ PR="<number>"  # bare digits: a pasted `#8474` would print a false "pushed" down
 [[ $PR =~ ^[0-9]+$ ]] || { echo "[ship.phase7.precondition] PR='$PR' is not a bare PR number — set PR to digits only (no #), then re-arm the poll"; exit 2; }
 prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned=0; shard_names=$'\n'
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
-# Minutes to poll before giving up (one iteration = one `sleep 60`).
-# DERIVED, not chosen: a full CI run on main takes min 22 / median 32 / p90 43 /
-# max 54 min. Under the merge queue a healthy merge is PR CI (~32) THEN a merge_group
-# run (up to ~50) plus queue wait, so 60 timed out on merging PRs: 90. A BACKSTOP
-# (early exits: MERGED, a failed required check, DIRTY). Re-derive if CI changes.
+# Poll minutes (1 per `sleep 60`): PR CI + merge_group + queue. Backstop; see merge-pr.
 MAX_POLL_MIN=90
+# resolve-ship-branch (#13384)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName 2>/dev/null)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || { echo "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName pr=${PR:-}"; exit 2; }
 # Worktree precondition: the BEHIND auto-sync calls `git merge origin/main`
 # + `git push` which require a checked-out work tree. Bare-repo invocation
 # would silently corrupt state or fail mid-sync. soleur:ship always runs
@@ -2553,7 +2556,7 @@ done
 # <!-- phase-7-poll-block:end -->
 ```
 
-**Tally re-render (#9403):** if the poll pushed syncs or halted on a `ci_cycles` STOP, first post `incr ci_wall_s <s>` for each completed sync run (Phase-6 recipe; skip unreadable), then re-render `## Pipeline Tally` + `Pipeline-Tally:` via `gh pr edit` per the [render spec](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/pipeline-tally-render.md) — Phase 6's body predates Phase-7 cycles; `SOLEUR_TALLY_CAP_IGNORED` is reachable only here.
+**Tally re-render (#9403):** after poll syncs or a `ci_cycles` STOP, run the [render spec](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/pipeline-tally-render.md)'s Phase-7 re-render.
 
 **Monitor hygiene (post-merge, release and deploy watches).** Never host the watched work inside the Monitor, floor a poll whose population can shrink, raise `--limit` rather than drop `--branch`, and run POST-merge Monitors from a detached `origin/main` worktree or `/var/tmp` (the pre-merge Phase 7 poll is the exception): read [monitor-hygiene.md](./references/monitor-hygiene.md) before arming one.
 
@@ -2588,7 +2591,7 @@ Do NOT invert this into "ignore failures that look transient". The discriminator
 
 **DIRTY exit (server-side merge conflict).** When `mergeStateStatus == DIRTY`, GitHub has computed a merge conflict that may or may not be visible locally. The loop first runs `git fetch origin main` and `git merge-tree --write-tree origin/main HEAD` (exit code only). A clean merge-tree means the server saw a conflict local git does not, and the loop rewrites state to `OPEN BEHIND` and falls through to the existing auto-sync (counts against `MAX_BEHIND_SYNCS`). A non-zero merge-tree gets ONE attempt at [resolve-regenerable-conflicts.sh](../../scripts/resolve-regenerable-conflicts.sh): if every conflicted path is regenerable it merges, regenerates from the merged sources and commits, then the loop pushes and keeps polling. It fails closed, so real conflicts are unchanged — the loop exits, prints merge-tree's `CONFLICT` lines (no merge is in progress, so `--diff-filter=U` would be empty), and points at `git merge origin/main`. A rejected push after a regen means `main` moved; the loop exits, commit local. The admin-merge hatch stays BEHIND-only.
 
-- **A DIRTY that recurs on every landing is a file in YOUR diff that `main` rewrites every merge — name it before resolving it twice, and ask whether it should be committed AT ALL.** Intersect `git diff --name-only origin/main...HEAD` with `main`'s last 20 merge paths. DIRTY is the one state the `--admin` hatch cannot cross, so a generated artifact with one producer per PR conflicts on every landing. The two files that motivated this (`INDEX.md`, `rule-metrics.json`) are untracked caches since #8377 / ADR-235 — the loop is closed at the source, because a file that is never committed cannot conflict. `model.likec4.json` is the one still committed, and `resolve-regenerable-conflicts.sh` above handles it. Also re-run `check-adr-ordinals.sh` after EVERY sync, not once at ship start. **Why:** #8301 — three DIRTY cycles (~4 h) before the cause was named, then an ADR-225 → ADR-229 renumber three syncs in. See `knowledge-base/project/learnings/2026-09-19-a-generated-artifact-in-my-diff-made-every-landing-on-main-a-conflict.md`.
+- **A DIRTY that recurs on every landing is a file in YOUR diff that `main` rewrites every merge — name it before resolving it twice, and ask whether it should be committed AT ALL.** Intersect `git diff --name-only origin/main...HEAD` with `main`'s last 20 merge paths. DIRTY is the one state the `--admin` hatch cannot cross, so a generated artifact with one producer per PR conflicts on every landing. The two files that motivated this (`INDEX.md`, `rule-metrics.json`) are untracked caches since #8377 / ADR-235 — the loop is closed at the source, because a file that is never committed cannot conflict. `resolve-regenerable-conflicts.sh` above handles `model.likec4.json`; the six committed shard tables follow merge-pr 3.2b. Also re-run `check-adr-ordinals.sh` after EVERY sync, not once at ship start. **Why:** #8301 — three DIRTY cycles (~4 h) before the cause was named, then an ADR-225 → ADR-229 renumber three syncs in. See `knowledge-base/project/learnings/2026-09-19-a-generated-artifact-in-my-diff-made-every-landing-on-main-a-conflict.md`.
 - **After a hand-resolved merge, re-test by consumer, not by conflict.** A sibling's new test merges cleanly, so it is not in the conflict list, and the pre-commit full gate skips merge commits (`lefthook.yml` `bun-test` `skip: merge`). Before pushing, run every suite that references a script your branch changes, derived as in `work/SKILL.md` ("derive the list from CONSUMERS, not memory"). **Why:** #8474 — see `knowledge-base/project/learnings/workflow-issues/2026-09-22-the-test-my-merge-broke-merged-cleanly-so-it-was-never-in-my-conflict-list.md`.
 
 This complements the PreToolUse hook [`.claude/hooks/pre-merge-rebase.sh`](../../../../.claude/hooks/pre-merge-rebase.sh) which fires on certain Bash invocations during the ship flow (commit, push, merge). The hook handles the pre-merge case (branch is behind when auto-merge is FIRST queued); this loop handles the post-merge-queue case (branch becomes behind WHILE the queued auto-merge is waiting on CI). On a merge-queue repo the hook also skips its sync for an armed BEHIND PR that is not enqueued yet (the queue makes it current; this loop's expiry fallback is the sanctioned sync). The two surfaces don't overlap — the hook fires on operator-triggered git/gh commands; the poll loop fires on a fixed 60-second cadence regardless of operator activity.
@@ -3073,4 +3076,4 @@ This detects `[gone]` branches (where the remote was deleted after merge), remov
 - **Register / policy update PRs:** When the PR diff is bounded to `knowledge-base/legal/**` or `docs/legal/**` and documents controls introduced by an upstream PR (typical for follow-through register updates per Phase 7 Step 3.5), load [register-update-pr-pattern.md](./references/register-update-pr-pattern.md) before authoring the PR body. The pattern: cite by semantic identifier (function / RPC / migration anchor), not by plain-prose file path, to avoid the `Block PR body citing files not in diff` (#2905) gate firing on legitimate cross-references. Inline-backtick file references are exempt as of PR #3882's follow-up.
 - **A commit gate that diffs against `origin/main`'s TIP can red on drift that isn't yours — re-merge before treating a base-side failure as yours, and when `git merge` refuses over staged overlap (no stash in worktrees), checkpoint `git diff --cached --binary` then `git reset --hard` + merge + `git apply --3way`.** The `test-all --affected` battery reads the moving tip, so a `.tf` file added on main after your last merge reads as a resource your branch deleted (G4c, PR #8904; merge-base now, #10053). Merge commits skip the battery (`lefthook.yml` `bun-test` `skip: merge`), so ordering is merge → reapply → commit. See `knowledge-base/project/learnings/workflow-issues/2026-09-27-a-blocking-gate-diffing-against-moving-main-fails-on-drift-and-staging-then-merging-deadlocks.md`.
 
-**Completion floor gate (12527):** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/completion-floor.sh" --phase ship` before advancing; on failure parse `missing=`, one retry, then halt `SOLEUR_FLOOR_HALT`.
+**Completion floor gate (12527):** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/completion-floor.sh" --phase ship --pr "$PR" --branch "$BRANCH"` before advancing; on failure parse `missing=`, one retry, then halt `SOLEUR_FLOOR_HALT`.

@@ -496,6 +496,8 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 **Category:** Security | **Scope:** Link | **System-Level Status:** Partially Implemented (the Web Host -> Owner Host row is Adopting; the Cloudflare edge to web-host origin link for `app.soleur.ai` is Implemented since 2026-11-07, #10479; the private-network Inngest `sdk_url` poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538)
 
 > **Amended 2026-12-03 (#12742, PR #13479):** the `sdk_url` poll is no longer private-network plain HTTP. Since the 2026-12-02 `inngest-host-replace` and the 2026-12-03T14:03Z archive of the stale private app rows, the dedicated host polls `https://app.soleur.ai/api/inngest`: public-CA TLS to the Cloudflare edge, then `strict` to the origin (the Cloudflare edge to web-host origin link above). Hop 1 is measured for Inngest v1.45.1 linux amd64 only. The authoritative row is `scripts/encryption-posture-ledger.json`, 'dedicated inngest host -> web-platform app sdk_url poll'.
+>
+> **Amended 2026-12-04 (#12742, PR #13544):** Inngest v1.53.0 linux amd64 has run on the dedicated host since the 2026-12-04T04:31Z `inngest-host-replace` and has served the leg since the 08:09:31Z `op=resume`; hop 1 was measured for it for the first time at 08:26:35Z to 08:29:57Z (#12742 comments 7406037537 and 7406150498, CLO ruling 7408001826). The measurement came after the replace, not before it, and the ledger row records that ordering. Hop 1 is now measured for v1.45.1 and v1.53.0, both linux amd64.
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
