@@ -1146,9 +1146,10 @@ CMDS = ['if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :;
         "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"]
 seen = [l.strip() for l in cmds if re.search(r"\bnft\s+[a-z-]|/etc/soleur|/usr/local/sbin|bastion-[\w*?\[\]-]*\.sh\b", l)]
 assert seen == CMDS, "a runcmd line touches nft or /etc/soleur, or a runcmd/bootcmd line names an installed script: unexpected %r, missing %r" % ([l for l in seen if l not in CMDS], [l for l in CMDS if l not in seen])
-# One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
-# inside the unit's timeout, the timeout inside the beat period. The refresh carries systemd's default 60 s
-# timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 480.
+# One missed refresh never sends /fail (2 x refresh <= max age), one refresh that lands keeps the beat inside
+# grace (refresh < grace), and a dead host pages; the request sits inside the unit's timeout, the timeout inside
+# the beat period. The refresh carries systemd's default 60 s timer slack (no AccuracySec pin, #13157 ruling
+# R3): 2 x (300 + 60) = 720 <= 900 and 360 < 480.
 def one(rx, text):
     m = re.findall(rx, text, re.M)
     assert len(m) == 1, "not exactly one %s" % rx
