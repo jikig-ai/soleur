@@ -190,6 +190,8 @@
 1	apps/cla-evidence/scripts/sentinel-pr.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
+1	apps/web-platform/infra/bastion-kernel-marker.test.sh
+1	apps/web-platform/infra/bastion.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
@@ -356,6 +358,7 @@
 1	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12600/probe8.sh
 4	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12600/probe9.sh
 5	knowledge-base/project/specs/archive/20261118-222343-feat-one-shot-12600-syncpush-owner-approval/probes-12718-12714/probe1.sh
+1	knowledge-base/project/specs/archive/20261203-110740-feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh
 2	plugins/soleur/hooks/lib/log-rotation.sh
 3	plugins/soleur/hooks/memory-backstop.sh
 1	plugins/soleur/hooks/operator-stage-approval.sh
@@ -638,6 +641,7 @@
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
 7	tests/scripts/test-bastion-host-replace-workflow.sh
+4	tests/scripts/test-bastion-logs-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
 9	tests/scripts/test-cf-account-migration-scope.sh
 1	tests/scripts/test-cf-old-login-token-remint-browser.sh

@@ -53,7 +53,7 @@ gate probes registration, not presence.
 | rc | Meaning | Skill action |
 |----|---------|--------------|
 | 0 | Selected tests passed, or `NO_TESTS_AFFECTED` (all-inert diff) | proceed |
-| 1 | A selected test failed / runner signal-killed / the content-trigger command failed (`reason=content-trigger-failed`) / the budget killed the runner AFTER it printed a red (`reason=failed-before-budget`) | stop; report failures (for `content-trigger-failed`, re-run the `content_trigger_command` directly; for `failed-before-budget`, re-run each suite whose `[run] … done (rc=N` line shows a non-zero rc in the log (pool mode), or whose `[FAIL]` line printed (serial mode)) |
+| 1 | A selected test failed / runner signal-killed / the content-trigger command failed (`reason=content-trigger-failed`) / the budget killed the runner AFTER it printed a red (`reason=failed-before-budget`) | stop; report failures (for `content-trigger-failed`, re-run the `content_trigger_command` directly; for `failed-before-budget`, re-run each suite whose `[run] … done (rc=N` line shows a non-zero rc in the log (pool mode), or whose `[FAIL]` line printed (serial mode)); `runner-signal` under contention with no red: see [rc 1 runner-signal under contention](#rc-1-runner-signal-under-contention) |
 | 4 | `AFFECTED_GATE_REFUSED reason=<no-stack\|bad-config\|vacuous-test-command\|no-base-ref\|not-a-repo\|toolchain-missing\|runner-refused>` + a `remedy:` line | stop; fix the named cause — never retry blindly |
 | 6 | `AFFECTED_GATE_BUDGET_DEFERRED` — budget expired AND a CI test workflow exists AND the runner had recorded no red before the kill (with `content_trigger=deferred` the selected tests passed and only the content-trigger command is owed to CI) | proceed to CI; record CI as the authoritative gate; never label the run passed |
 | 7 | No test suite detected at all | proceed with the disclosed note; never label passed |
@@ -61,6 +61,19 @@ gate probes registration, not presence.
 Multi-stack aggregation: worst-of `1 > 4 > 6 > 0`; `7` only when every adapter
 finds no suite. Delegated-runner codes map in: runner `4` → `reason=runner-refused`,
 runner `3` → rc 1 `reason=runner-signal`.
+
+### rc 1 runner-signal under contention
+
+A runner killed by the host is a missing measurement, not a verdict. This path applies only when all three hold: the gate exits rc 1 with `reason=runner-signal`; the runner was signal-killed (137/143) and no red was printed (no `[FAIL]` line, no completed suite with a non-zero `rc=`); and the host was contended, shown by printed evidence (a `[contention] BANNER CAPACITY_CONTENDED` line, or the run or kernel log shows the OOM killer). Then:
+
+1. Do not retry locally on the same box while the contention banner holds. Do not ask the operator to free memory (`hr-technical-fork-is-not-an-operator-question`).
+2. Push the branch to its draft PR.
+3. Read the CI workflow run that runs the same suites on that exact SHA (in this repo: Infra Validation, `.github/workflows/infra-validation.yml`; list runs with `gh run list --workflow infra-validation.yml --branch <branch> --json databaseId,headSha,event,conclusion`). A run counts only if its `headSha` equals `git rev-parse HEAD`; a later push needs a new run. A `pull_request` run tests the merge ref, so it counts only while `origin/main` is an ancestor of HEAD (`git fetch --no-tags --quiet origin main && git merge-base --is-ancestor origin/main HEAD`). If no run counts, dispatch one on the branch (`gh workflow run infra-validation.yml --ref <branch>`; a dispatched run tests HEAD itself) and arm a watch on it (`hr-dispatch-async-must-arm-watch`).
+4. The run is a receipt only for suites it actually ran. A suite the local shard selected counts only if that run's logs show it ran: a `PASS <path>` or `RED  <path>` line (in this repo: in the `deploy-script-tests` legs, `deploy-script-tests-fixed` or `bastion-boot-rehearsal`). Any selected suite the run skipped, cancelled or does not include stays owed. Pay each owed suite with a CI run that includes it, or run it alone once the contention banner clears. Until then the gate is not passed and ship does not mark the PR ready.
+5. Compare each red suite, never a whole leg, by suite name to main's latest run in which that suite ran, on a commit at or after `git merge-base origin/main HEAD`. A red suite stops the pipeline, the same as a local red. It is pre-existing only when main's run shows it red with the same `FAIL` lines, read from the full per-suite logs (`gh run download <id> -n infra-suite-logs-<idx>`), never from the job-log excerpt. A pre-existing red still needs a tracking issue, filed and linked in the PR Test plan before going on (`wg-when-tests-fail-and-are-confirmed-pre`).
+6. Record in session-state and the PR Test plan: "local infra shard not completed (signal-killed under contention); receipt = <workflow> run <id> on <sha>".
+
+If the repo has no such workflow, rc 1 stays stop-and-fix. This path does not change `battery-owed.sh`. An operator `ci-is-the-gate` token still does not waive the infra surface while #6480 is open.
 
 ## Token-aware front door (`gate-or-skip.sh`, #12247)
 

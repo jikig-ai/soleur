@@ -1001,7 +1001,7 @@ write_files:
       # its own: its off-host signature is provision-unit-armed for an iid followed by NO
       # provision-attempt-start, which the follow-through probe reads as FAIL. Copied from
       # inngest-bootstrap.sh's own refusal (#7797).
-      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision refuses to run under xtrace: every attempt pipes the zot pull token to a registry login and this journal is persistent (#8562)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision: xtrace refused (#8562)\n' >&2; exit 78 ;; esac
       STATE=/var/lib/soleur-inngest-provision
       LATCH="$STATE/done"
       attempt=0
@@ -1077,7 +1077,7 @@ write_files:
       [ -n "$${DOPPLER_TOKEN:-}" ] || _missing="$_missing.DOPPLER_TOKEN"
       [ -n "$${DOPPLER_CONFIG_DIR:-}" ] || _missing="$_missing.DOPPLER_CONFIG_DIR"
       if [ -n "$_missing" ]; then
-        echo "[inngest] FATAL: the unit environment lacks $_missing (EnvironmentFile=/etc/default/inngest-doppler or Environment= did not deliver it)" >&2
+        echo "[inngest] FATAL: missing env $_missing" >&2
         last_stage=provision-env-MISSING
         /usr/local/bin/inngest-boot-phone-home.sh provision-env-MISSING "keys=$_missing attempt=$attempt iid=$IID" || true
         exit 1
@@ -1131,7 +1131,7 @@ write_files:
             echo "[inngest] zot login ok"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-ok "$ZOT_EP"
           else
             last_stage=zot-login-FAILED
-            echo "[inngest] zot login failed (the bootstrap pull will miss and end this attempt)"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
+            echo "[inngest] zot login failed"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
           fi
         else
           last_stage=zot-creds-EMPTY
@@ -1328,7 +1328,7 @@ write_files:
       # guard reads the tag from it. Deleting it would break the bump bot and disarm the guard;
       # pulling it would be the retired GHCR leg. On a zot hit IREF is re-pointed at the zot ref,
       # and every consumer below follows IREF.
-      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.75@sha256:c66c914d4f1eb27f939aa5ab2e7d41b2c48c0324390d04d071a1011231ce974b
+      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0
       # --- #7462 (ADR-096): resolve the effective ref ONCE, from zot ----------------------------
       # THE DEFECT THIS CLOSED. Every other pull site in the fleet was flipped to prefer the
       # self-hosted zot registry in the ADR-096 Phase-3 dark launch; this one was missed. ADR-096
@@ -1378,7 +1378,7 @@ write_files:
       # mirror_only=true` is picked up by the NEXT attempt on the same host, without a replace.
       set +e
       if [ -n "$ZOT_EP" ]; then
-        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.75@sha256:c66c914d4f1eb27f939aa5ab2e7d41b2c48c0324390d04d071a1011231ce974b"
+        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0"
         last_stage=pre-zot-pull
         /usr/local/bin/inngest-boot-phone-home.sh pre-zot-pull "$ZIREF"
         install -m 600 /dev/null /var/log/inngest-zot-pull.log
@@ -1879,7 +1879,7 @@ write_files:
       # path while the traced `docker login` leak stayed open. Every attempt
       # pipes the token to a registry login and this journal is persistent
       # (soleur-inngest-provision's shape — unconditional for the same reason).
-      case "$-" in *x*) printf '[FATAL] inngest-config-refresh refuses to run under xtrace: the pull pipes the zot token to a registry login and this journal is persistent (#7797)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] inngest-config-refresh: xtrace refused (#7797)\n' >&2; exit 78 ;; esac
 
       # --- SEAM GATE (#7761) -----------------------------------------------------------
       # A `doppler run` child inherits whatever the config injects; a REFRESH_* name in the
@@ -1914,7 +1914,7 @@ write_files:
       TRUSTED_ROOT="$${REFRESH_TRUSTED_ROOT:-/etc/soleur/cosign-trusted-root.json}"
       BUNDLE_REPO="$${REFRESH_BUNDLE_REPO:-jikig-ai/soleur-inngest-config}"
       # Provenance is pinned to the bundle producer's workflow on main — nothing else may sign.
-      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/jikig-ai/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
+      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
       OIDC_ISSUER="https://token.actions.githubusercontent.com"
       NOOP_THROTTLE_S="$${REFRESH_NOOP_THROTTLE_S:-300}"
       PULL_TIMEOUT_S="$${REFRESH_PULL_TIMEOUT_S:-180}"
@@ -2025,7 +2025,7 @@ write_files:
       # throttled on the same fail-open 300 s window — a persisting seam env emits
       # once per window, not ~1,440 rows/day. Bare logger, the registered shape.
       if [ "$${SEAM_REFUSED_COUNT:-0}" -gt 0 ] && emit_due "$SEAM_STAMP"; then
-        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seam names present without --fixture-seams argv; unset and ignored (#7761)" 2>/dev/null || true
+        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seams without --fixture-seams, unset (#7761)" 2>/dev/null || true
         touch "$SEAM_STAMP" 2>/dev/null || true
       fi
 

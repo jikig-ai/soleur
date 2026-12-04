@@ -137,8 +137,9 @@ function gitignoreCoversCache(content) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith("#"));
-  return lines.some(
-    (l) =>
+  let covered = false;
+  for (const l of lines) {
+    if (
       l === "*" ||
       l === "/*" ||
       l === "cache" ||
@@ -147,8 +148,17 @@ function gitignoreCoversCache(content) {
       l === "cache/**" ||
       l === "cache/kb-semantic" ||
       l === "cache/kb-semantic/" ||
-      l === "/cache/kb-semantic/",
-  );
+      l === "/cache/kb-semantic/"
+    ) {
+      covered = true;
+    } else if (
+      l.startsWith("!") &&
+      /^(?:!\*|!\/\*|!\/?cache(?:\/|$|\*)|!\/?cache\/kb-semantic(?:\/|$|\*)|!.*index\.sqlite)/.test(l)
+    ) {
+      covered = false;
+    }
+  }
+  return covered;
 }
 
 export function resolveCachePaths(workspaceRoot) {
