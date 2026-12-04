@@ -17,7 +17,7 @@ run-name: Build inngest-bootstrap ${{ inputs.ref || github.ref_name }}
 # Builds a scratch-based image
 # embedding the pinned inngest-cli binary + inngest-bootstrap.sh + a minimal
 # entrypoint shim. The deploy webhook fires:
-#   `deploy inngest ghcr.io/jikig-ai/soleur-inngest-bootstrap vX.Y.Z`
+#   `deploy inngest ghcr.io/soleur-ai/soleur-inngest-bootstrap vX.Y.Z`
 # and ci-deploy.sh's `case "inngest")` branch pulls + runs this image.
 #
 # Versioning: the tag's `vX.Y.Z` portion is the OCI image tag (not the

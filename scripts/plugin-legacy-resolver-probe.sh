@@ -82,7 +82,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --json) OUT_JSON=1; shift ;;
     --redact) REDACT=1; shift ;;
-    --repo) TARGET_REPO="${2:?--repo needs a value}"; TARGET_REPO_EXPLICIT=1; shift 2 ;;
+    --repo)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "FATAL: --repo needs a non-empty value" >&2
+        exit 2
+      fi
+      TARGET_REPO="$2"; TARGET_REPO_EXPLICIT=1; shift 2 ;;
     --home) PROBE_HOME="${2:?--home needs a value}"; shift 2 ;;
     --project) PROBE_PROJECT="${2:?--project needs a value}"; shift 2 ;;
     --managed) MANAGED_PATH="${2:?--managed needs a value}"; shift 2 ;;

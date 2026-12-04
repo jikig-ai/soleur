@@ -233,8 +233,8 @@ v(re.search(r'record_leg_fail "\$\{pfx\}copy"', body) is not None
   "the cosign copy routes failure through record_leg_fail / degraded cosign_copy")
 v(re.search(r'record_leg_fail "\$\{pfx\}digest_mismatch"', body) is not None,
   "the cosign zot digest is equality-checked against the pinned digest (cosign_digest_mismatch)")
-v("DO NOT PROMOTE" in body,
-  "degraded() summary carries DO NOT PROMOTE when any mirror leg degrades")
+v(re.search(r'^\s*echo\s+"[^"]*DO NOT PROMOTE[^"]*"\s*>>\s*"\$GITHUB_STEP_SUMMARY"', body, re.M) is not None,
+  "degraded() summary echo carries DO NOT PROMOTE when any mirror leg degrades")
 b1 = body.find('mirror_leg "" "${IMAGE}:v${VERSION}" "127.0.0.1:5000/jikig-ai/soleur-inngest-config')
 b2 = body.find('mirror_leg "" "${IMAGE}:v${VERSION}" "127.0.0.1:5000/soleur-ai/soleur-inngest-config')
 cc = body.find('mirror_leg "cosign_"')

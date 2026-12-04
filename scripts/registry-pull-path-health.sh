@@ -193,10 +193,10 @@ trap 'rm -rf "$WORK"' EXIT
 # new required image.
 #
 # FLOOR = 4:
-#   jikig-ai/soleur-web-platform        at production's own /health version     (required)
-#   jikig-ai/soleur-web-platform        at production's own /health build_sha    (required)
-#   jikig-ai/soleur-web-platform        at `latest`                             (required)
-#   jikig-ai/soleur-inngest-bootstrap   at the cloud-init.yml pin               (required)
+#   soleur-ai/soleur-web-platform        at production's own /health version     (required)
+#   soleur-ai/soleur-web-platform        at production's own /health build_sha    (required)
+#   soleur-ai/soleur-web-platform        at `latest`                             (required)
+#   soleur-ai/soleur-inngest-bootstrap   at the cloud-init.yml pin               (required)
 #
 # WHY THREE web-platform TAGS AND NOT ONE. reusable-release.yml pushes THREE tags to zot per
 # release — `v${VERSION}`, `${COMMIT_SHA}` and `latest` — and `variables.tf` defaults

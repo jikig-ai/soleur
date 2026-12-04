@@ -1411,17 +1411,6 @@
 }
 },
 "relations": {
-"100psrnps6o9r": {
-"technology": "Docker/zot (private-net, plain-HTTP + insecure-registries)",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "zotRegistry"
-},
-"id": "100psrnps6o9r",
-"title": "Pulls app image + baked bootstrap scripts/hooks + the cosign .sig (verified on the deploy path only) +, for the inngest host, the soleur-ai/cosign verifier image itself (mirrored from gcr by the bundle producer's zot_mirror leg — #10390 defect 2, 2026-10-21; the inngest host is deny-all-public so its config-refresh verify pulls cosign @sha256-pinned from zot, the same pinned digest as the gcr ref the web deploy path uses) — at fresh boot from the baked endpoint + baked pull credential, zot-only for digest-pinned (integrity) refs after a bounded private-NIC wait (a tag-only ref is never sent to zot and fails the boot as cause=unpinned), no Doppler read and no /v2/ probe on the app-image path (#8651; the earlier Doppler-gated form was tokenless and never selected zot, #6985); the SAME @sha256 digest dual-pushed from CI; verify is offline against the unchanged pinned root, no live sigstore call (ADR-096, #6122). NO LONGER 'zot-primary' ON THE DEPLOY PATH — SOLE, since #8036 1c (2026-09-23): the deploy path's private-package `hetzner -> ghcr` fallback is deleted, so when this edge does not serve a deploy there is no second registry to attempt. SOLE AT FRESH BOOT TOO since #8036 1d (2026-09-24): the seed pull's login-gated GHCR leg is deleted, so a zot miss ends the boot with the stage=pull fatal (paged by web_terminal_boot_fatal). A deploy whose zot pull fails now has exactly one tier left (the #6512 local-cache reload, which rescues ONLY a same-version reload of the RUNNING image) and then ends image_pull_failed with the old container live. Read the earlier 'zot-primary' framing as retired, not as a synonym: it implied a secondary that has not been able to authenticate since 2026-07-29 and no longer exists in code. The bounded transient retry (#6525) moved onto THIS edge in the same change — it used to live inside the deleted GHCR leg. WRITE DIRECTION TOO under the break-glass procedure (#11424, ADR-096 amendment 2026-10-28; recorded on this existing edge per ruling D3 rather than drawn as a new edge, because model edges depict standing relationships): soleur:registry-breakglass-mirror's crane push of the assembled OCI layout also flows host -> zot over this same private-net plain-HTTP transport — today the only standing writer is CI via the tunnel bridge"
-},
 "11l15c18hxs15": {
 "technology": "HTTPS (unauthenticated GET /health)",
 "source": {
@@ -3753,6 +3742,17 @@
 },
 "id": "vbhbq1beo76i",
 "title": "Approves a queued production-mutating rotate dispatch at the reviewer-gated `key-rotate-approval` environment: the credential-free `approve` job of key-rotate.yml (mode=rotate) and inngest-key-rotate.yml (rotate + converge) parks in `Waiting` until a listed reviewer approves in the Actions UI — `mode=plan` never gates. The environment carries NO secrets (the approve job holds none and DOPPLER_TOKEN_INFRA_PRIVILEGED stays on infra-privileged), so no github -> doppler carrier row is needed. The guard live-reads the env's `protection_rules` and refuses `approval_environment_unprotected` when required_reviewers or the main branch policy is absent; the PAT-dispatch residual is bounded by this distinct human act (ADR-317 amendment 2026-11-05, #11923); since the 2026-11-08 ruling the parked dispatch may be owner- or agent-initiated under the owner's fresh, per-command, in-session go naming the exact full command, and the click stays the owner's"
+},
+"wbgg3pw77sw6": {
+"technology": "Docker/zot (private-net, plain-HTTP + insecure-registries)",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "zotRegistry"
+},
+"id": "wbgg3pw77sw6",
+"title": "Pulls app image + baked bootstrap scripts/hooks + the cosign .sig (verified on the deploy path only) +, for the inngest host, the jikig-ai/cosign verifier image itself (dual-mirrored with soleur-ai/cosign pending #13477; mirrored from gcr by the bundle producer's zot_mirror leg — #10390 defect 2, 2026-10-21; the inngest host is deny-all-public so its config-refresh verify pulls cosign @sha256-pinned from zot, the same pinned digest as the gcr ref the web deploy path uses) — at fresh boot from the baked endpoint + baked pull credential, zot-only for digest-pinned (integrity) refs after a bounded private-NIC wait (a tag-only ref is never sent to zot and fails the boot as cause=unpinned), no Doppler read and no /v2/ probe on the app-image path (#8651; the earlier Doppler-gated form was tokenless and never selected zot, #6985); the SAME @sha256 digest dual-pushed from CI; verify is offline against the unchanged pinned root, no live sigstore call (ADR-096, #6122). NO LONGER 'zot-primary' ON THE DEPLOY PATH — SOLE, since #8036 1c (2026-09-23): the deploy path's private-package `hetzner -> ghcr` fallback is deleted, so when this edge does not serve a deploy there is no second registry to attempt. SOLE AT FRESH BOOT TOO since #8036 1d (2026-09-24): the seed pull's login-gated GHCR leg is deleted, so a zot miss ends the boot with the stage=pull fatal (paged by web_terminal_boot_fatal). A deploy whose zot pull fails now has exactly one tier left (the #6512 local-cache reload, which rescues ONLY a same-version reload of the RUNNING image) and then ends image_pull_failed with the old container live. Read the earlier 'zot-primary' framing as retired, not as a synonym: it implied a secondary that has not been able to authenticate since 2026-07-29 and no longer exists in code. The bounded transient retry (#6525) moved onto THIS edge in the same change — it used to live inside the deleted GHCR leg. WRITE DIRECTION TOO under the break-glass procedure (#11424, ADR-096 amendment 2026-10-28; recorded on this existing edge per ruling D3 rather than drawn as a new edge, because model edges depict standing relationships): soleur:registry-breakglass-mirror's crane push of the assembled OCI layout also flows host -> zot over this same private-net plain-HTTP transport — today the only standing writer is CI via the tunnel bridge"
 },
 "wpmscbozq4n1": {
 "technology": "WebSocket",
@@ -7998,9 +7998,9 @@
 },
 "parent": null,
 "relations": [
-"100psrnps6o9r",
 "23kkap9mcmyiz",
-"351viohfkymya"
+"351viohfkymya",
+"wbgg3pw77sw6"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26279,8 +26279,8 @@
 },
 "parent": null,
 "relations": [
-"100psrnps6o9r",
-"23kkap9mcmyiz"
+"23kkap9mcmyiz",
+"wbgg3pw77sw6"
 ],
 "color": "gray",
 "line": "dashed",

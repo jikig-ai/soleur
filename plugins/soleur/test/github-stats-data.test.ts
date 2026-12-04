@@ -158,7 +158,6 @@ describe("githubStats.js data file", () => {
   });
 
   test("defaults API URLs to soleur-ai/soleur when GITHUB_REPOSITORY is unset or arbitrary", async () => {
-    process.env.GITHUB_REPOSITORY = "someone-else/fork";
     const seenUrls: string[] = [];
     globalThis.fetch = (async (url: string) => {
       seenUrls.push(url);
@@ -167,7 +166,12 @@ describe("githubStats.js data file", () => {
     }) as typeof fetch;
 
     await githubStats();
+    __resetCache();
+    process.env.GITHUB_REPOSITORY = "someone-else/fork";
+    await githubStats();
     expect(seenUrls).toEqual([
+      "https://api.github.com/repos/soleur-ai/soleur",
+      "https://api.github.com/repos/soleur-ai/soleur/contributors?per_page=1&anon=1",
       "https://api.github.com/repos/soleur-ai/soleur",
       "https://api.github.com/repos/soleur-ai/soleur/contributors?per_page=1&anon=1",
     ]);

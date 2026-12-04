@@ -594,19 +594,21 @@ PY
     || no "degraded() did not write mirror_reason (the Slack message and step summary key on it)"
 
   # --- behavioral leg 2: live-first non-starving dual-org Zot mirroring (#13472) ---
-  # Skip the crane download/sha256/sudo-install call in the test copy (crane is stubbed below;
-  # avoids stubbing sha256sum/curl/sudo or touching /tmp/crane.tgz).
+  # Skip the crane download/sha256/sudo-install call and /tmp/crane.tgz rm in the test copy
+  # (crane is stubbed below; avoids stubbing sha256sum/curl/sudo or touching /tmp/crane.tgz).
   BODY_DUAL="$SCRATCH/mirror-body-dual.sh"
-  sed 's/^retry install_crane || rc=\$?$/rc=0/' "$BODY" > "$BODY_DUAL"
-  if cmp -s "$BODY" "$BODY_DUAL"; then
-    no "dual-org mirror harness: failed to bypass install_crane in extracted step body"
-  fi
-  mkdir -p "$SCRATCH/dualbin"
-  cat > "$SCRATCH/dualbin/sleep" <<'STUB'
+  sed -e 's/^retry install_crane || rc=\$?$/rc=0/' \
+      -e 's|^rm -f /tmp/crane\.tgz$|: # test copy skips /tmp/crane.tgz cleanup|' \
+      "$BODY" > "$BODY_DUAL"
+  if cmp -s "$BODY" "$BODY_DUAL" || grep -q '^retry install_crane' "$BODY_DUAL"; then
+    no "dual-org mirror harness: failed to bypass install_crane in extracted step body (skipping run_dual to avoid unhermetic curl/sudo)"
+  else
+    mkdir -p "$SCRATCH/dualbin"
+    cat > "$SCRATCH/dualbin/sleep" <<'STUB'
 #!/usr/bin/env bash
 exit 0
 STUB
-  cat > "$SCRATCH/dualbin/crane" <<'STUB'
+    cat > "$SCRATCH/dualbin/crane" <<'STUB'
 #!/usr/bin/env bash
 echo "crane $*" >> "$DUAL_LOG"
 DIG="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -621,48 +623,52 @@ case "${1:-}" in
 esac
 exit 64
 STUB
-  chmod +x "$SCRATCH/dualbin/"*
+    chmod +x "$SCRATCH/dualbin/"*
 
-  run_dual() {
-    local slot="$1" mo="$2" fail_ns="${3:-}" rc=0
-    local d="$SCRATCH/dual-$slot"; mkdir -p "$d"
-    : > "$d/gho"; : > "$d/sum"; : > "$d/log"
-    (
-      PATH="$SCRATCH/dualbin:$PATH" DUAL_LOG="$d/log" FAIL_COPY_NS="$fail_ns" \
-        GITHUB_OUTPUT="$d/gho" GITHUB_STEP_SUMMARY="$d/sum" RUNNER_TEMP="$d" \
-        IMAGE="ghcr.io/soleur-ai/soleur-inngest-bootstrap" TAG="v1.1.77" \
-        MIRROR_ONLY="$mo" BRIDGE_OUTCOME="success" \
-        bash --noprofile --norc "$BODY_DUAL"
-    ) > "$d/stdout" 2>&1 || rc=$?
-    echo "$rc" > "$d/rc"
-  }
+    run_dual() {
+      local slot="$1" mo="$2" fail_ns="${3:-}" rc=0
+      local d="$SCRATCH/dual-$slot"; mkdir -p "$d"
+      : > "$d/gho"; : > "$d/sum"; : > "$d/log"
+      (
+        PATH="$SCRATCH/dualbin:$PATH" DUAL_LOG="$d/log" FAIL_COPY_NS="$fail_ns" \
+          GITHUB_OUTPUT="$d/gho" GITHUB_STEP_SUMMARY="$d/sum" RUNNER_TEMP="$d" \
+          IMAGE="ghcr.io/soleur-ai/soleur-inngest-bootstrap" TAG="v1.1.77" \
+          MIRROR_ONLY="$mo" BRIDGE_OUTCOME="success" \
+          bash --noprofile --norc "$BODY_DUAL"
+      ) > "$d/stdout" 2>&1 || rc=$?
+      echo "$rc" > "$d/rc"
+    }
 
-  run_dual both-ok true ""
-  if [[ "$(cat "$SCRATCH/dual-both-ok/rc")" == 0 ]] \
-     && grep -qx 'mirror_status=ok' "$SCRATCH/dual-both-ok/gho" \
-     && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log" \
-     && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log"; then
-    ok "dual-org mirror: both jikig-ai and soleur-ai succeed -> mirror_status=ok (rc=0)"
-  else
-    no "dual-org mirror: both-ok failed (rc=$(cat "$SCRATCH/dual-both-ok/rc"))"
-  fi
+    run_dual both-ok true ""
+    live_ln="$(grep -nF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log" | head -1 | cut -d: -f1 || true)"
+    new_ln="$(grep -nF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log" | head -1 | cut -d: -f1 || true)"
+    if [[ "$(cat "$SCRATCH/dual-both-ok/rc")" == 0 ]] \
+       && grep -qx 'mirror_status=ok' "$SCRATCH/dual-both-ok/gho" \
+       && [[ -n "$live_ln" && -n "$new_ln" && "$live_ln" -lt "$new_ln" ]]; then
+      ok "dual-org mirror: both jikig-ai (live-first) and soleur-ai succeed -> mirror_status=ok (rc=0)"
+    else
+      no "dual-org mirror: both-ok failed or wrong order (rc=$(cat "$SCRATCH/dual-both-ok/rc"), live_ln=${live_ln:-none}, new_ln=${new_ln:-none})"
+    fi
 
-  run_dual fail-live true jikig-ai
-  if [[ "$(cat "$SCRATCH/dual-fail-live/rc")" == 1 ]] \
-     && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-live/gho" \
-     && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-live/log"; then
-    ok "dual-org mirror: jikig-ai leg fails -> soleur-ai leg still runs (non-starving) AND mirror_only exits 1 (degraded)"
-  else
-    no "dual-org mirror: fail-live starved soleur-ai or failed to exit 1 (rc=$(cat "$SCRATCH/dual-fail-live/rc"))"
-  fi
+    run_dual fail-live true jikig-ai
+    if [[ "$(cat "$SCRATCH/dual-fail-live/rc")" == 1 ]] \
+       && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-live/gho" \
+       && grep -qx 'mirror_reason=copy' "$SCRATCH/dual-fail-live/gho" \
+       && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-live/log"; then
+      ok "dual-org mirror: jikig-ai leg fails -> soleur-ai leg still runs (non-starving) AND mirror_only exits 1 (degraded, reason=copy)"
+    else
+      no "dual-org mirror: fail-live starved soleur-ai or failed to degrade with reason=copy (rc=$(cat "$SCRATCH/dual-fail-live/rc"))"
+    fi
 
-  run_dual fail-new true soleur-ai
-  if [[ "$(cat "$SCRATCH/dual-fail-new/rc")" == 1 ]] \
-     && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-new/gho" \
-     && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-new/log"; then
-    ok "dual-org mirror: soleur-ai leg fails -> jikig-ai leg already ran AND mirror_only exits 1 (degraded)"
-  else
-    no "dual-org mirror: fail-new failed to degrade under mirror_only=true (rc=$(cat "$SCRATCH/dual-fail-new/rc"))"
+    run_dual fail-new true soleur-ai
+    if [[ "$(cat "$SCRATCH/dual-fail-new/rc")" == 1 ]] \
+       && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-new/gho" \
+       && grep -qx 'mirror_reason=copy' "$SCRATCH/dual-fail-new/gho" \
+       && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-new/log"; then
+      ok "dual-org mirror: soleur-ai leg fails -> jikig-ai leg already ran AND mirror_only exits 1 (degraded, reason=copy)"
+    else
+      no "dual-org mirror: fail-new failed to degrade with reason=copy under mirror_only=true (rc=$(cat "$SCRATCH/dual-fail-new/rc"))"
+    fi
   fi
 fi
 
