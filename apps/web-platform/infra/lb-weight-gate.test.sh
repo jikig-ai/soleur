@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for lb-weight-gate.sh — the rebuilt fail-closed, SHAPE-ONLY ADR-068 §(c) / ADR-143 D3
-# anti-pooling gate (#6575 rebuild, #6459). Asserts on EXIT CODES **and** the structured
+# serving-weight gate, formerly anti-pooling (#6575 rebuild, #6459). Asserts on EXIT CODES **and** the structured
 # `gate_fail sub_condition=…` stderr line (the machine-readable contract a future orchestrator
 # parses), accumulate-then-exit. Asserting the sub_condition — not just a non-zero rc — makes a
 # refactor that rejects for the WRONG reason go RED.
@@ -12,10 +12,10 @@
 # SECTIONS:
 #   §0 TOP-GUARD (ADR-143 D3): the standby PASS branch (weight==0 & web-2 ∉ rotation) + the
 #      fail-closed weight/rotation cases + AC7 (weight>0 pre-flip with unmet A/B → FAIL).
-#   §1-8 Condition A + B flip-authorization shape (run only when web-2 is being pooled), incl. the
+#   §1-8 Condition A + B flip-authorization shape (run only when web-2 is being put into serving), incl. the
 #      §6459 WORKSPACES_LUKS precondition (coupling #2).
-#   §C Condition C — STATIC committed-HCL anti-pooling assertions over the real .tf tree (the CI
-#      regression guard: catches an accidental COMMIT that pools web-2; CTO ruling 2b). Fail-closed
+#   §C Condition C — STATIC committed-HCL serving-weight assertions over the real .tf tree (the CI
+#      regression guard: catches an accidental COMMIT that puts web-2 into serving (weight > 0); CTO ruling 2b). Fail-closed
 #      on parse failure.
 set -euo pipefail
 
@@ -108,7 +108,7 @@ echo "=== lb-weight-gate.sh test suite (rebuilt #6575 / ADR-143 D3) ==="
 # §0 — TOP-GUARD (ADR-143 D3): the serving-weight polarity fix.
 # =============================================================================
 
-# 0a. THE #6575-FLAW FIX: the correct out-of-band standby state — web-2 weight==0, NOT in the
+# 0a. THE #6575-FLAW FIX: the correct non-serving standby state — web-2 weight==0, NOT in the
 #     serving rotation — PASSES, even with NO valid flip-time roster/relay env at all (proving the
 #     short-circuit runs BEFORE Condition A/B). A correct pre-flip config CAN pass this gate.
 reset_def
@@ -365,8 +365,8 @@ reset_def; DEF[GIT_DATA_LUKS_CUTOVER_AT]="$TZOFFSET_CUTOVER"; run_with_def
 assert_zero "tz-offset (+02:00) git-data cutover marker accepted & elapsed → exit 0"
 
 # =============================================================================
-# §C — Condition C: STATIC committed-HCL anti-pooling assertions (CTO ruling 2b). The env-driven
-#      gate above cannot catch an accidental COMMIT that pools web-2 — the actual single-user-
+# §C — Condition C: STATIC committed-HCL serving-weight assertions (CTO ruling 2b). The env-driven
+#      gate above cannot catch an accidental COMMIT that puts web-2 into serving (weight > 0) — the actual single-user-
 #      incident vector. These grep the REAL .tf tree; fail-closed on parse failure (file moved).
 # =============================================================================
 assert_grep() { # $1=desc $2=file $3=ERE that MUST match

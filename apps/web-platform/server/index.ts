@@ -68,6 +68,9 @@ import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
 import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
+import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
+import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
+import { startDsarExportTempReaper, stopDsarExportTempReaper } from "./dsar-workspace-source";
 // NOTE: do NOT statically import "@/server/inngest/client" here — it throws at
 // module-load when INNGEST_SIGNING_KEY is unset (client.ts), which would crash
 // the server at startup in environments without Inngest configured (e2e CI,
@@ -287,6 +290,18 @@ app.prepare().then(() => {
   // every tick is fenced so it can never take this process down.
   const watchdogClock = startWatchdogDispatchClock();
 
+  // ── #13364 per-host Art. 17 loops (start) ──────────────────────────────────────────────────
+  // The workspace-tree erasure reconciler (one tick at boot, then every 5 min) and the
+  // report-only orphan sweep (10 min after boot, then every 6 h) run on EVERY web host; each
+  // gates itself on describeHostIdentity().source === "web-host-key" (the deploy canary and an
+  // unkeyed first-boot container work on nothing). Both unref'd and fenced; stopped on SIGTERM.
+  // The #13366 DSAR export temp-dir reaper (every 1 h, removes `.dsar-export-*` dirs older than 2 h) is a
+  // per-host loop of the same kind and gates itself the same way. Further per-host loops start here.
+  const workspaceTreeErasureReconciler = startWorkspaceTreeErasureReconciler();
+  const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();
+  startDsarExportTempReaper();
+  // ── #13364 per-host Art. 17 loops (end) ────────────────────────────────────────────────────
+
   // Self-arm the one-time #4650 monitor-close oneshot (#4654). boot == deploy
   // (web-platform-release.yml restarts the container on every apps/web-platform/**
   // merge), so this re-fires each deploy; the stable event `id` dedups within
@@ -480,6 +495,11 @@ app.prepare().then(() => {
     // #8495 — stop the watchdog dispatch clock (synchronous; an in-flight tick is
     // bounded at 90 s and the other web host covers its slot).
     watchdogClock.stop();
+    // ── #13364 per-host Art. 17 loops: stop (an in-flight tick finishes on its own; nothing awaits it)
+    workspaceTreeErasureReconciler.stop();
+    workspaceTreeOrphanSweep.stop();
+    stopDsarExportTempReaper();
+    // ── #13364 per-host Art. 17 loops: stop (end)
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".
@@ -521,6 +541,15 @@ app.prepare().then(() => {
       if (client.readyState === WebSocket.OPEN) {
         client.close(WS_CLOSE_CODES.SERVER_GOING_AWAY, "Server shutting down");
       }
+    }
+
+    // Stage 3 KB semantic (#13311, CTO T2-r): abort background indexing, close active
+    // SQLite handles, clear vectorMatrixLru, and dispose ONNX embedder within 2s bound.
+    try {
+      const { disposeHostedKbSemanticRuntime } = await import("./kb-semantic-service");
+      await disposeHostedKbSemanticRuntime();
+    } catch {
+      // Never block graceful shutdown.
     }
 
     await Sentry.flush(2_000);

@@ -211,7 +211,7 @@ ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER
 # contiguous literal trio stem would key census rows here. Name-keyed rather than
 # positional: appending another Tier-B name must never change which names G1l owns.
 DEPLOY_CHANNEL_TRIO_NAMES = ["WEBHOOK_" + "DEPLOY_SECRET", "CF_ACCESS_" + "CLIENT_ID", "CF_ACCESS_" + "CLIENT_SECRET"]
-TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2",
+TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR",
                 "GITHUB_INFRA_APP_ID", "GITHUB_INFRA_APP_INSTALLATION_ID", "GITHUB_INFRA_APP_PRIVATE_KEY",
                 "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY",
                 "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY",
@@ -2248,6 +2248,9 @@ check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # 3 -> 4 (2026-10-11, #9454 item 4, ADR-285): weakness-miner.yml::open-pr, the third narrow-shape caller
 # (the fourth overall; apply-github-infra.yml is the broad one). Unlike the two release jobs it
 # authors the weekly digest PR as the App.
+# 4 -> 5 (2026-12-03, #13445): scheduled-terraform-drift.yml::drift-check, the fourth narrow-shape caller
+# (infra/github leg only, administration:read on soleur) for the read-only Actions event policy --check.
+# 5 -> 4 (2026-12-04, #13457 / #13520): scheduled-terraform-drift.yml::drift-check no longer mints (its admin-scoped Actions event policy probe was removed; the CLA outcome check uses GITHUB_TOKEN with actions: read).
 G7F_COMP_REL = "actions/mint-infra-app-token/action.yml"
 G7F_NARROW, G7F_BROAD = "soleur-infra-app", "soleur-infra-privileged"
 G7F_NARROW_TOK, G7F_BROAD_TOK = "DOPPLER_TOKEN_INFRA_APP", "DOPPLER_TOKEN_INFRA_PRIVILEGED"
@@ -2530,14 +2533,15 @@ check("G6q: exactly the delivering jobs opt in to the token (github-app-runtime-
       % (len(g6_optin), len(G6_OPTIN_EXPECTED)), g6_optin == G6_OPTIN_EXPECTED,
       "missing=%s extra=%s" % (sorted(G6_OPTIN_EXPECTED - g6_optin), sorted(g6_optin - G6_OPTIN_EXPECTED)))
 
-# G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b)).
+# G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b),
+# widened for #13471 dual-org soak: jikig-ai/soleur + soleur-ai/soleur).
 # Every cosign verify inside ci-deploy.sh's verify_image_signature carries
 # --certificate-github-workflow-ref=refs/heads/main and --certificate-github-workflow-repository=
-# jikig-ai/soleur (the CALLER's run, which a branch cannot forge), and its identity regexp has no
-# `refs/tags` arm. `"$NAME"` operands resolve to the file's single assignment of NAME.
+# "$_wf_repo" enclosed inside `for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do ... done`
+# (tracking do/done nesting depth, zero _wf_repo= reassignments), where COSIGN_WORKFLOW_REPOSITORIES
+# is literally ("jikig-ai/soleur" "soleur-ai/soleur"), and its identity regexp has no `refs/tags` arm.
 G6S_REL = os.path.join("apps", "web-platform", "infra", "ci-deploy.sh")
-G6S_WANT = {"--certificate-github-workflow-ref": "refs/heads/main",
-            "--certificate-github-workflow-repository": "jikig-ai/soleur"}
+G6S_WANT_REPOS = ('readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")')
 g6s_path = os.path.join(REPO, G6S_REL)
 g6s_bad, g6s_calls = [], 0
 if os.path.isfile(g6s_path):
@@ -2554,25 +2558,49 @@ if os.path.isfile(g6s_path):
         if len(defs) != 1:
             return "\x00%d assignments of %s\x00" % (len(defs), vm.group(1))
         return g6s_val(defs[0])
+    repo_arr_defs = re.findall(r"^\s*readonly\s+-a\s+COSIGN_WORKFLOW_REPOSITORIES=\([^\n]*\)\s*$", g6s_text, re.M)
+    if len(repo_arr_defs) != 1 or repo_arr_defs[0].strip() != G6S_WANT_REPOS:
+        g6s_bad.append("COSIGN_WORKFLOW_REPOSITORIES=%r (want exact %s)" % (repo_arr_defs, G6S_WANT_REPOS))
     if not g6s_fm:
         g6s_bad.append("no verify_image_signature() function")
     else:
-        for ln in g6s_fm.group(1).replace("\\\n", " ").split("\n"):
+        body = g6s_fm.group(1)
+        if re.search(r"\b_wf_repo\s*=", body):
+            g6s_bad.append("disallowed assignment to _wf_repo inside verify_image_signature")
+        wf_loop_depth = 0
+        in_wf_loop = False
+        for ln in body.replace("\\\n", " ").split("\n"):
+            stripped = ln.strip()
+            if stripped.startswith("#"):
+                continue
+            code = ln.split("#", 1)[0]
+            if re.search(r'\bfor\s+_wf_repo\s+in\s+"\$\{COSIGN_WORKFLOW_REPOSITORIES\[@\]\}"\s*;\s*do\b', code):
+                in_wf_loop = True
+                wf_loop_depth = 1
+                continue
+            if in_wf_loop:
+                wf_loop_depth += len(re.findall(r'(?:^|[;\s])do(?=$|[;\s])', code))
+                wf_loop_depth -= len(re.findall(r'(?:^|[;\s])done(?=$|[;\s])', code))
+                if wf_loop_depth <= 0:
+                    in_wf_loop = False
+                    wf_loop_depth = 0
             if "#" in ln.split("--certificate", 1)[0] or "--certificate-identity" not in ln:
                 continue
             g6s_calls += 1
-            flags = {fm.group(1): g6s_val(fm.group(2)) for fm in
-                     re.finditer(r"(--certificate-[a-z-]+)=(\"[^\"]*\"|'[^']*'|\S+)", ln)}
-            for f, want in G6S_WANT.items():
-                if flags.get(f) != want:
-                    g6s_bad.append("%s=%r (want %s)" % (f, flags.get(f), want))
-            idv = flags.get("--certificate-identity-regexp", flags.get("--certificate-identity", ""))
+            raw_flags = {fm.group(1): fm.group(2).strip().strip("\"'") for fm in
+                         re.finditer(r"(--certificate-[a-z-]+)=(\"[^\"]*\"|'[^']*'|\S+)", ln)}
+            if g6s_val(raw_flags.get("--certificate-github-workflow-ref", "")) != "refs/heads/main":
+                g6s_bad.append("--certificate-github-workflow-ref=%r (want refs/heads/main)" % raw_flags.get("--certificate-github-workflow-ref"))
+            if raw_flags.get("--certificate-github-workflow-repository") != "$_wf_repo" or not in_wf_loop:
+                g6s_bad.append("--certificate-github-workflow-repository=%r in_wf_loop=%s (want $_wf_repo inside COSIGN_WORKFLOW_REPOSITORIES loop)"
+                               % (raw_flags.get("--certificate-github-workflow-repository"), in_wf_loop))
+            idv = g6s_val(raw_flags.get("--certificate-identity-regexp", raw_flags.get("--certificate-identity", "")))
             if not idv or "refs/tags" in idv or "\x00" in idv:
                 g6s_bad.append("identity=%r (must resolve, with no refs/tags arm)" % idv[:120])
 else:
     g6s_bad.append("%s not found" % G6S_REL)
 check("G6s: every cosign verify in ci-deploy.sh verify_image_signature (the key decision) pins the caller's "
-      "workflow ref to refs/heads/main and the repository to jikig-ai/soleur, with no refs/tags identity arm "
+      "workflow ref to refs/heads/main and loops repository over exact (jikig-ai/soleur soleur-ai/soleur), with no refs/tags identity arm "
       "[%d verify calls]" % g6s_calls, g6s_calls >= 1 and not g6s_bad, g6s_bad[:5])
 
 # G6u -- every systemd unit or drop-in that loads the web host's credential file unsets the
@@ -3421,19 +3449,25 @@ EOF
 # G6s: the key decision's cosign verify, pinned on the caller's run (post-review ci-deploy.sh shape).
 cat > "$FIX/tree/apps/web-platform/infra/ci-deploy.sh" <<'EOF'
 #!/usr/bin/env bash
-readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/jikig-ai/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
+readonly COSIGN_IDENTITY_REGEXP='^https://github\.com/(jikig-ai|soleur-ai)/soleur/\.github/workflows/reusable-release\.yml@refs/heads/main$'
 readonly COSIGN_WORKFLOW_REF="refs/heads/main"
-readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"
+readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")
 verify_image_signature() {
-  if docker run --rm "$COSIGN_IMAGE" verify --offline \
-       --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
-       --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
-       --certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY" \
-       --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
-       "$repo_digest" >/dev/null; then
-    printf '%s' "$repo_digest"
-    return 0
-  fi
+  local _wf_repo
+  for _wf_repo in "${COSIGN_WORKFLOW_REPOSITORIES[@]}"; do
+    while true; do
+      if docker run --rm "$COSIGN_IMAGE" verify --offline \
+           --certificate-identity-regexp="$COSIGN_IDENTITY_REGEXP" \
+           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \
+           --certificate-github-workflow-repository="$_wf_repo" \
+           --certificate-oidc-issuer="$COSIGN_OIDC_ISSUER" \
+           "$repo_digest" >/dev/null; then
+        printf '%s' "$repo_digest"
+        return 0
+      fi
+      break
+    done
+  done
   return 3
 }
 EOF
@@ -5007,9 +5041,14 @@ if mutate g6s-identity-tag-arm "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.s
   mutant_red g6s-identity-tag-arm wf_row "$T/mut/g6s-tag.tsv" "G6s:"
 fi
 MUTDIR="$(fixcopy g6s-repo)"; assert_fixture_dir "$MUTDIR"
-if mutate g6s-repository-value "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai\/soleur"$/readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai\/soleur-fork"/'; then
+if mutate g6s-repository-value "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly -a COSIGN_WORKFLOW_REPOSITORIES=\("jikig-ai\/soleur" "soleur-ai\/soleur"\)$/readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai\/soleur-fork" "soleur-ai\/soleur")/'; then
   fixcensus "$MUTDIR" "$T/mut/g6s-repo.tsv" ""
   mutant_red g6s-repository-value wf_row "$T/mut/g6s-repo.tsv" "G6s:"
+fi
+MUTDIR="$(fixcopy g6s-repo3)"; assert_fixture_dir "$MUTDIR"
+if mutate g6s-repository-third-entry "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 2 's/^readonly -a COSIGN_WORKFLOW_REPOSITORIES=\("jikig-ai\/soleur" "soleur-ai\/soleur"\)$/readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai\/soleur" "soleur-ai\/soleur" "evil-fork\/soleur")/'; then
+  fixcensus "$MUTDIR" "$T/mut/g6s-repo3.tsv" ""
+  mutant_red g6s-repository-third-entry wf_row "$T/mut/g6s-repo3.tsv" "G6s:"
 fi
 # Row u — a credential-file loader without the unset.
 MUTDIR="$(fixcopy g6u)"; assert_fixture_dir "$MUTDIR"
@@ -5711,7 +5750,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=204  # union: 196 (188 + main's #12873 g1-8b..g1-8i) + 5 (#9294 PR-B G1l boundary rows)
+MUTANT_FLOOR=205  # union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -5799,7 +5838,8 @@ _ran=$((passes + fails))
 #   had sat at 474 while the suite measured 501+ — exactly the drift the test-design reviewer flagged: the
 #   floor is a minimum-only backstop, so it must be raised in the same diff as the rows it counts.
 #   Measured: 507 ran.
-FLOOR=507
+# 507 -> 509 (#13471): g6s-repository-third-entry mutant (1 landing + 1 verdict).
+FLOOR=509
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

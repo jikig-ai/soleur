@@ -870,9 +870,9 @@ resource "betteruptime_heartbeat" "host_kernel_registry" {
 # owner-authorized bastion-host-replace, so an arm line would wait, roll back and fail every merge until
 # then. heartbeat-manifest.ts carries arming_pending meanwhile.
 #
-# grace 1200 covers one 15-minute refresh window in which the vendor's address can leave the allow set,
-# so the page lands about 21 minutes after the last beat. #12867 must revisit it when the bastion gains
-# a consumer.
+# grace 1200 covers one 5-minute refresh window (#13157; it was 15 minutes) plus the timer's default
+# 60 s slack, in which the vendor's address can leave the allow set, so the page lands about 21 minutes
+# after the last beat. #12867 must revisit it when the bastion gains a consumer.
 resource "betteruptime_heartbeat" "bastion" {
   name      = "soleur-bastion-prd"
   period    = 60

@@ -57,6 +57,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/conversations-update-grep-detector.test.ts",
   "test/cron-plugin-hooks-no-posttooluse.test.ts",
   "test/destroy-ask-hook-parity.test.ts",
+  "test/dsar-workspace-source.test.ts",
   "test/dsar-worm-guc-sites.test.ts",
   "test/ensure-workspace-repo-ancestry-real-git.test.ts",
   "test/eslint-config.test.ts",
@@ -78,6 +79,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-reader.test.ts",
   "test/kb-rename.test.ts",
   "test/kb-route-helpers.test.ts",
+  "test/kb-semantic-mirror.test.ts",
   "test/kb-serve.test.ts",
   "test/kb-upload.test.ts",
   "test/leader-document-resolver.test.ts",
@@ -169,6 +171,8 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/supabase-migrations/117-reconcile-ownership-rpc-comments-multi-owner.test.ts",
   "test/workspace-cleanup.test.ts",
   "test/workspace-resolver-id-shape-guard.test.ts",
+  // PR #13387 review (E10): reads the flag-set-role flip map under plugins/ to pin the pause-flag wiring
+  "test/workspace-tree-erasure-wiring.test.ts",
   "test/worktree-config-seed.test.ts",
   "test/worktree-id-validation.test.ts",
   "test/ws-context-validation.test.ts",
@@ -183,4 +187,9 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-sync-pull.test.ts",
   "test/session-sync-pull-isolated-real-git.test.ts",
   "test/workspace-sync-self-heal-real-git.test.ts",
+  // PR #13387 review (R8-11): the direct-add sentinel's temp-repo walk takes gitFixtureEnv from the same re-export
+  "test/workspace-direct-member-add-sentinel.test.ts",
+  // PR #13387 review: both read runbooks under knowledge-base/ (vocabulary and guard contracts)
+  "test/dsar-export-runbook-vocabulary.test.ts",
+  "test/sentry-workspace-tree-erasure-kinds-op-contract.test.ts",
 ];

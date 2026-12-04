@@ -26,6 +26,7 @@ import { createChildLogger } from "../logger";
 import { warnSilentFallback } from "@/server/observability";
 import { isRetryableGithubError } from "@/server/github-retry";
 import { normalizeAppPrivateKey, readAppId } from "./app-private-key";
+import { getSoleurRepoOwner } from "./soleur-repo-owner";
 
 const log = createChildLogger("probe-octokit");
 
@@ -96,7 +97,7 @@ function extractGitHubErrorDiag(err: unknown): GitHubErrorDiag {
 // Operator repo the probe files issues against. The probe is repo-scoped
 // by design — its tracking issues live where the operator looks. If the
 // repo is ever forked or renamed, update both constants in one edit.
-export const PROBE_ISSUE_OWNER = "jikig-ai";
+export const PROBE_ISSUE_OWNER = getSoleurRepoOwner();
 export const PROBE_ISSUE_REPO = "soleur";
 
 function readEnv(name: string): string {

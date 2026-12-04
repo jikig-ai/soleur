@@ -548,13 +548,26 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "plugins/soleur/skills/community/test/community-argv.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# compound route step 3 budget-fit pins (#13353 retro): reads SKILL.md step 3 and the fit reference.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
+  "plugins/soleur/skills/compound/SKILL.md"
+  "plugins/soleur/skills/compound/references/route-budget-fit.md"
+  "plugins/soleur/skills/compound/test/route-budget-fit.test.sh"
+  "plugins/soleur/skills/compound-capture/SKILL.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion.tf"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"  # km_census reads its BKM= line and bastion_parity call
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/server.tf"
   "apps/web-platform/infra/variables.tf"
+  "glob:apps/web-platform/infra/*.tf"  # km_census reads every hcloud_server block in infra/*.tf
   "plugins/soleur/skills/cve-exposure/SKILL.md"
   "plugins/soleur/skills/cve-exposure/references/component-map.md"
   "plugins/soleur/skills/cve-exposure/references/disclosure-and-verdicts.md"
@@ -630,6 +643,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_ARM_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/test/destructive-command-guard-hook.test.sh:1029
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# plugins/soleur/test/review-seat-guard-hook.test.sh — its `find .` / `git ls-files` text is row DATA fed to the
+# hook on stdin, never run; the suite reads only the files below (ADR-339).
+AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
+  "plugins/soleur/hooks/review-seat-guard.sh"
+  "plugins/soleur/hooks/lib/shell-argv.pl"
+  "plugins/soleur/hooks/destructive-command-guard.sh"
+  "plugins/soleur/test/fixtures/review-seat-envelope.json"
+  "plugins/soleur/test/review-seat-guard-probe.sh"
+  "plugins/soleur/test/review-seat-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
@@ -717,6 +741,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TECHNICAL_RULING_GATE_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_IMAGE_MIRROR_PUBLISH_TEST_SH_PATHS=(
   ".github/workflows/zot-image-mirror.yml"  # plugins/soleur/test/zot-image-mirror-publish.test.sh:3
   "plugins/soleur/test/zot-image-mirror-publish.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_SCRIPTS_CLA_STARTUP_FAILURE_CHECK_PATHS=(
+  "scripts/actions-event-policy-canonical.json"  # scripts/cla-startup-failure-check.test.sh canonical pin (#13457; #13480 edits only this file)
+  "scripts/cla-startup-failure-check.sh"
+  "scripts/cla-startup-failure-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_SCRIPTS_COMPOUND_PROMOTE_PATHS=(
@@ -1076,6 +1106,7 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/affected-glob.sh"
   "scripts/lint-trap-tempfile-ownership.py"
   "scripts/lint-supabase-deprecated-endpoints.sh"
   "scripts/lint-diagnosis-claims.sh"
@@ -1537,6 +1568,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
   "apps/web-platform/infra/inngest-doublefire-probe.sh"
@@ -1809,6 +1841,15 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-boot-signal-poll.sh"
+)
+
+# tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
+# path inside an embedded python3 block; neither is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/git-data-birth-disclosure.yml"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
@@ -4618,6 +4659,7 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/affected-tests.sh"
   "plugins/soleur/scripts/affected-tests.test.sh"
   "plugins/soleur/scripts/lib/affected-tests/"
+  "plugins/soleur/skills/ship/references/affected-gate-contract.md"  # F4n/F4n2 pin its rc 1 contended runner-signal text
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
@@ -5380,6 +5422,15 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
+# through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
+  "apps/web-platform/infra/bastion-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
@@ -5458,6 +5509,17 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
   "apps/web-platform/infra/doppler-config-inventory.txt"  # real read: the D2 census floor (B load_targets; S INV_CFGS)
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-old-login-token-remint-bootstrap.sh"
+)
+# tests/scripts/bastion-logs-bootstrap — the #13157 bastion Logs-source bootstrap suite, which finds bootstrap.sh by
+# glob; the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_BASTION_LOGS_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/betterstack-read-classify.sh"  # real read: copied into the fixture repo
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-logs-bootstrap.sh"
 )
 # tests/scripts/cf-old-login-token-remint-browser — the #12931 Phase 5 dashboard browser bodies and sink beside
 # that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.

@@ -105,6 +105,9 @@ variables {
   # real ingest token, because an empty or stub value renders `BETTERSTACK_LOGS_TOKEN=` and
   # darkens eight of the nine git-data boot stages on a HASH-VALID boot (#7460).
   betterstack_logs_token = "stub-NOT-A-REAL-TOKEN-000000000000"
+  # (#13157) the bastion's own source token: the same every-run-block resolution reason as
+  # git-data's directly below (a new no-default variable fails every run block).
+  bastion_betterstack_logs_token = "stub-NOT-A-REAL-BASTION-TOKEN-000"
   # (#7772) git-data's own source token. Same length-bearing rationale as the shared sibling
   # directly above — it feeds the SAME module validation. It needs a value here for a reason
   # `terraform validate` cannot surface: a run block resolves EVERY root variable before it
@@ -118,6 +121,7 @@ variables {
   cf_api_token_bot_management     = "0123456789012345678901234567890123456789"
   cf_api_token_dns_edit           = "0123456789012345678901234567890123456789"
   cf_api_token_r2                 = "0123456789012345678901234567890123456789"
+  cf_api_token_r2_soleur          = "0123456789012345678901234567890123456789"
   cf_api_token_pages              = "0123456789012345678901234567890123456789"
   cf_api_token_rulesets           = "0123456789012345678901234567890123456789"
   cf_api_token_zone_settings      = "0123456789012345678901234567890123456789"
@@ -133,7 +137,7 @@ variables {
   resend_receiving_api_key        = "dummy"
   supabase_access_token           = "dummy"
   anthropic_api_key_ci            = "sk-ant-test-ci-dummy" # #8505: must satisfy the sk-ant- validation
-  webhook_deploy_secret           = "dummy"
+  webhook_deploy_secret           = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   # command=plan evaluates file(var.ssh_key_path) (hcloud_ssh_key.default). The
   # default ~/.ssh/id_ed25519.pub does not exist in CI, so point at a committed
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is

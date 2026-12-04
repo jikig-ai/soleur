@@ -467,6 +467,22 @@ describe("reconcile — ignored internal repo (stop the source)", () => {
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
   });
 
+  it("also ignores soleur-ai/soleur by default during the dual-org bridge (#13471)", async () => {
+    WORKSPACE_ROWS = [];
+    const handler = await importHandler();
+    const result = await handler({
+      event: makeEvent({ fullName: "soleur-ai/soleur" }),
+      step: makeStep(),
+      logger,
+    });
+
+    expect(result).toEqual({ ok: false, reason: "ignored-internal-repo" });
+    expect(syncWorkspaceSpy).not.toHaveBeenCalled();
+    expect(loggerInfoSpy).not.toHaveBeenCalled();
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
   it("RECONCILES an ignored repo that HAS a connected workspace, logs at info, does not page (regression: dogfood KB freeze + #4706 over-warn)", async () => {
     // The bug: the ignore check ran BEFORE resolution, so a real connected
     // workspace on an ignored repo (founder dogfooding their KB from the

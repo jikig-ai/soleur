@@ -103,3 +103,26 @@ committed file, so there is no render step to strip at.
 - **The #8385 counter has tripped.** The file measured 489,485 bytes before the relocation, at or above the
   485,000 trigger.
 - **The next PR that adds caller bytes must take the split.** It gets no further relocation round.
+
+## Addendum — 2026-12-03 (#8385): the split's second slice
+
+- **The job moved is `git_data_birth_disclosure`.** Its body is now `.github/workflows/git-data-birth-disclosure.yml`
+  (`on: workflow_call`, one job on `ubuntu-24.04`, `timeout-minutes: 5`, `contents: read`, steps copied byte for
+  byte). The apply file keeps a thin caller with the same job id, `name`, `if` and `contents: read`, so
+  `git_data_host_create`'s `needs: [git_data_birth_disclosure]` edge is unchanged. The `# Rationale:` pointer
+  above the job stays where it was.
+- **The job's header comment moved with it.** It now sits on the job in the called file, as the bastion callees'
+  did in the first slice, rather than in the job-rationale runbook. No suite named the job or its step text, so none
+  needed re-pointing. `tests/scripts/test-git-data-birth-disclosure-wiring.sh` now pins the caller, the `needs:`
+  edge, and the called file's trigger, runner, timeout, permissions and lack of concurrency.
+- **Measured with `wc -c`.** `apply-web-platform-infra.yml` went from 487,998 bytes to 480,954 bytes (7,044 freed;
+  the caller is 300 bytes, its six lines without the blank line after it). The 488,000 per-file ceiling in
+  workflow-file-size.test.ts is unchanged.
+- **Why now.** The 2026-11-28 addendum said the next PR that adds caller bytes must take the split. #13199 P2
+  (draft PR #13416) adds three `-target` lines, 233 bytes, which measured 231 bytes over the ceiling, so this
+  slice lands first.
+- **The merge skips the push-apply.** `apply-web-platform-infra.yml` is in its own push `paths`, so the squash
+  commit body carries the line `[skip-web-platform-apply]` (the preflight `kill_switch` step;
+  `scripts/apply-delivery-gap.sh` reads the same token). The repository squashes with the branch's commit messages,
+  so the line must be in a commit body, not only in the PR body. `git-data-birth-disclosure.yml` is not in those
+  `paths`, like the bastion callees, so an edit to it alone starts no push-apply.

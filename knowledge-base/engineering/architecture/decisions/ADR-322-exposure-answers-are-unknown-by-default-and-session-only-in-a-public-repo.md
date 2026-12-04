@@ -262,3 +262,24 @@ separately in #12569. This check is disclosure hygiene for public repository tex
 representation, it does not assess or attest whether Soleur or any dependency is or was exposed to any
 vulnerability, and a passing run means only that no listed phrase was found beside an advisory identifier in the
 files it scanned. Where this section disagrees with that bullet, this section governs.
+
+## Addendum 2026-12-02 (#13157): the bastion joins the marker hosts
+
+**Rollout status: adopting.** The bastion emits once its replace boots from template PR A and its source is minted and
+connected; until then its row reads `unknown` with `source_marker=source-unreadable` (and a `read_class=` token), then
+`silent`, which is the honest state and not a defect.
+
+1. **The bastion is a marker host.** It prints `SOLEUR_HOST_KERNEL v=1 role=bastion` every 6 hours (ADR-327's 2026-12-02
+   addendum) and posts it to its OWN Logs source, `soleur-bastion-logs-prd`. It is no longer among the hosts that stay
+   `unknown` by design.
+2. **Identity is the single-purpose source.** The source has one writer, so a row is the bastion's only when it comes from
+   that source's own read and its whole message matches the anchored grammar with `role=bastion` and no `host=`. A
+   `role=bastion` row in the primary table fails every other identity rule and stays unmapped. The residual is decision 5's:
+   a holder of the bastion's ingest token can forge a bastion row.
+3. **A second source is read in isolation.** `host-state.sh` reads it through `SECOND_SOURCES` with explicit
+   `--table`/`--table-s3`; a failed or unparseable read makes only that role `unknown`
+   (`source_marker=source-unreadable read_class=<token>`) and never degrades the other hosts. Every query names its table,
+   so an exported `BS_TABLE` cannot redirect a read. Prefix rows of which none passes the grammar read
+   `unknown source_marker=invalid-marker`, never `silent` and never `observed`.
+4. **Decisions 1 to 6 and the earlier addenda are otherwise unchanged.** git-data (#12385) and grok-dogfood stay `unknown`
+   by design.

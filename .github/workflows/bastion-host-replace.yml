@@ -277,6 +277,15 @@ jobs:
           fi
           while IFS= read -r line; do if [[ -n "$line" ]]; then printf '::add-mask::%s\n' "$line"; fi; done <<<"$keys"
           unset keys
+          # (#13157) The bastion Logs ingest token is a root variable, so it sits in clear in the plan JSON's
+          # variables block too. Mask it the same way (no value pre-mint: the placeholder is empty).
+          rc=0; tok="$(jq -r '.variables.bastion_betterstack_logs_token.value // empty | strings' "$PLAN_DIR/tfplan.json")" || rc=$?
+          if [[ "$rc" -ne 0 ]]; then
+            echo "::error::could not read the plan JSON to mask the Logs token (jq exit ${rc}). Fail-closed: nothing was destroyed."
+            exit 1
+          fi
+          if [[ -n "$tok" ]]; then printf '::add-mask::%s\n' "$tok"; fi
+          unset tok
           # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh"
           if ! bastion_host_replace_gate "$PLAN_DIR/tfplan.json" "$EXPECTED_ID" "$PLAN_DIR/hetzner-servers.json"; then
