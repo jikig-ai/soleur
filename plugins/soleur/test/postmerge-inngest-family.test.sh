@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016  # A && B || why is the assertion idiom; jq programs are single-quoted on purpose
 # Suite for plugins/soleur/skills/postmerge/scripts/inngest-open-incidents.sh -- Guard 3 of the
-# plan's Guard Contract (knowledge-base/project/plans/2026-12-04-fix-retro-13415-batch-proposals-and-13494-plan.md):
+# plan's Guard Contract (knowledge-base/project/plans/archive/20261204-171624-2026-12-04-fix-retro-13415-batch-proposals-and-13494-plan.md):
 # postmerge P3.5 prints every open issue carrying ANY `ci/inngest-*` label, once each, as one
 # sanitized line, and prints a could-not-read line instead of nothing when a read fails.
 #
