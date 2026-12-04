@@ -623,6 +623,35 @@ no per-rule allow, and the kill switch is all-or-nothing and is read when the pr
 agents that load this plugin outside the hosted session environment are covered by the guard too, and an ask there blocks the
 same way (ADR-277).
 
+## Review-Seat Guard
+
+`plugins/soleur/hooks/review-seat-guard.sh` is a `PreToolUse` hook on the Bash tool that acts only inside a review
+agent (`soleur:engineering:review:*`, plus `git-history-analyzer`, which every review panel spawns). Those agents
+report; they never write. Every one of their Bash calls must begin with a fixed prefix that points `HOME`, the XDG
+directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers. Tools that
+find your logins through `HOME` (GitHub, Doppler, git credentials, the netrc file, Docker, npm) then find none, and on
+Linux the keyring is closed too (measured; macOS and Windows keychains are not measured). The guard denies a call
+without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one that reaches the network through a
+named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a script named by a variable or read from
+a file, writes your repository with git (the agent's scratch sandbox has its own checked path), or is only a `cd`.
+Each deny names the retry. Your own commands and every other agent are not affected.
+
+It is a seatbelt, not a sandbox (ADR-339 lists what it does not cover): credentials held in environment variables or
+files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable; ssh keys stay usable by `rsync`,
+`ansible` and any script that calls `ssh` or `scp` (OpenSSH does not find them through `HOME`); and tools it does not
+name (`npx`, `node -e`) can still reach the network. Toolchains that keep their cache or data under `HOME` fail inside
+a review agent with an error naming `/dev/null/soleur-seat`, and the agent reports "could not run". Give them absolute
+paths for the session (`UV_CACHE_DIR`; `XDG_DATA_HOME` and `MISE_GLOBAL_CONFIG_FILE` for mise; `RUSTUP_HOME` and
+`CARGO_HOME`; `GOCACHE` and `GOMODCACHE`; `PLAYWRIGHT_BROWSERS_PATH`), or turn the guard off. A review agent writes
+git only in its scratch sandbox through `scripts/soleur-sandbox.sh`, which this repository ships and yours does not:
+in your repository it compares files with `diff -r` instead. It is off in Soleur-hosted
+sessions, where its prefix would overwrite the hosted git hardening.
+
+It needs `bash`, `jq` and `perl`; without `jq` or `perl` it denies every review-agent call and says so.
+`SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` turns it off, set the same way as the destructive guard's switch (read when the
+session starts). If git refuses the repository as "dubious ownership" inside a review agent (a checkout trusted only
+through a global `safe.directory`), the agent retries with `git -c safe.directory="$PWD" …`.
+
 ## Known Issues
 
 ### Updating the Marketplace Does Not Update the Installed Plugin

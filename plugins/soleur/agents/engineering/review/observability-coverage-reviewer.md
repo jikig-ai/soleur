@@ -42,9 +42,9 @@ Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" origin/main...HEAD` a
   the file lives, so a `plugins/` producer needs BOTH answers: what reaches the
   operator on the CLI, and whether the hosted path is covered by layers 1–6.
 
-### Step 1.5: Pull live signal yourself (you can read Better Stack + Sentry)
+### Step 1.5: Use live signal from the brief (Better Stack + Sentry)
 
-You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, read it yourself inline (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`):
+You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, use the query output your spawn prompt carries (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`). A review seat runs without Doppler or GitHub logins and the review-seat guard (ADR-339) denies `doppler`, so do not run these yourself: name the exact command below in your report for the orchestrator to run, and when the brief does not carry its output write "live signal: not provided" rather than retrying. The read paths:
 
 - **Better Stack logs** (host/app pino over a time window): `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep <symptom>` (runbook `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`).
 - **Sentry issue/event by id**: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh <id>` / `--latest-event <id>` (runbook `knowledge-base/engineering/operations/runbooks/sentry-issue-read.md`).

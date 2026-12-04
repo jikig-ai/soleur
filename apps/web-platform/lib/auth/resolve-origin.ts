@@ -9,7 +9,8 @@ import { getAllowedOrigins } from "./validate-origin";
 // #7665 — the rejection warn is deduplicated per distinct origin per process.
 //
 // Measured on prod: the dedicated inngest host's --sdk-url sync poll
-// (http://10.0.1.10:3000/api/inngest, ~120/hr) and the deploy canary's localhost
+// (http://10.0.1.10:3000/api/inngest, ~120/hr; it stopped with the 2026-12-03
+// archive of the private app rows, #12742) and the deploy canary's localhost
 // probes are legitimately REJECTED — they are not admitted because
 // `x-forwarded-host` is client-supplied, so whitelisting an internal literal
 // would let any internet request claim a private-net origin. But each rejection

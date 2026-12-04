@@ -97,8 +97,13 @@ else
 fi
 
 # Case 4: Signal 2 (operator_correction >= 1) -> WARRANTS_DEEP_ANALYSIS: true
-CORR_TR="$TMP/corr-transcript.txt"
-printf 'User: Stop and revert that — wrong file edited.\nAssistant: Reverting now.\n' > "$CORR_TR"
+# Claude Code JSONL: the correction is a non-meta type=user string record (operator-authored).
+# Stop-hook Cases 20 and 21 reuse this file.
+CORR_TR="$TMP/corr-transcript.jsonl"
+cat > "$CORR_TR" <<'EOF'
+{"type":"user","message":{"role":"user","content":"Stop and revert that — wrong file edited."}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Reverting now."}]}}
+EOF
 OUT4="$(bash "$TRIAGE_SUT" --transcript "$CORR_TR" 2>"$TMP/t4.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
   && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT4" \
@@ -450,6 +455,564 @@ else
   fail "Guard 2 Mutation 3: # guard2-redact-body marker present in proposal-queue.sh"
 fi
 
+# ---------------------------------------------------------------------------
+# T1-T11: operator-record scoping of the transcript arm (retro of #13415).
+# operator_correction counts only operator-authored records (non-meta user text,
+# queued_command attachments, queue-operation enqueues); abandoned_approach
+# (transcript arm) counts only the agent's own Bash tool_use commands and
+# assistant text markers. All fixtures are synthesized Claude Code JSONL.
+# ---------------------------------------------------------------------------
+
+# triage_tr <name> [args...]: stdin -> $TMP/<name>.jsonl, run triage; sets TR_OUT, TR_RC.
+triage_tr() {
+  local name="$1"; shift
+  cat > "$TMP/$name.jsonl"
+  TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$TMP/$name.jsonl" "$@" 2>"$TMP/$name.err")"; TR_RC=$?
+}
+# has_sig <signal>: the signal is one comma-separated member of the SIGNALS_MATCHED line.
+has_sig() { grep -qE "^SIGNALS_MATCHED: ([a-z_]+,)*$1(,[a-z_]+)*\$" <<<"$TR_OUT"; }
+has_fmt() { grep -q '^TRANSCRIPT_FORMAT: unrecognized$' <<<"$TR_OUT"; }
+
+# T1: injected skill text (isMeta user record), an attachment, a tool_result and an
+# assistant prose mention hold every correction / reset phrase -> nothing fires.
+triage_tr t1 --run-health "$CLEAN_RUN/run_health.json" <<'EOF'
+{"type":"user","message":{"role":"user","content":"please run the status check"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"Skill body: if the gate fails, STOP and reply with the verdict. Otherwise stop and attempt Playwright. OPERATOR_CORRECTION: example only. that's wrong / revert that / wrong file / you missed / do not do that"}}
+{"type":"attachment","attachment":{"type":"deferred_tools_delta","tools":[{"name":"ExampleTool","description":"Never run git reset --hard origin/main; stop and ask."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture1","content":"docs say: git reset --hard origin/main discards work; stop and check"}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I will not use git reset --hard here; the status check passed."}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] \
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: false$' <<<"$TR_OUT" \
+  && ! has_sig operator_correction && ! has_sig abandoned_approach && ! has_fmt; then
+  pass "T1 injected skill/tool text with correction and reset phrases does not warrant deep analysis"
+else
+  fail "T1 injected skill/tool text with correction and reset phrases does not warrant deep analysis" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T2: an operator queued_command attachment "that's wrong" fires.
+triage_tr t2 <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Editing the config now."}]}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"that's wrong, use the other config"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T2 operator queued_command correction fires operator_correction"
+else
+  fail "T2 operator queued_command correction fires operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T3: a queue-operation enqueue "revert that" fires.
+triage_tr t3 <<'EOF'
+{"type":"queue-operation","operation":"enqueue","content":"revert that last commit please"}
+{"type":"queue-operation","operation":"dequeue"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T3 queue-operation enqueue correction fires operator_correction"
+else
+  fail "T3 queue-operation enqueue correction fires operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T4: task-notification / cross-session-message content in each operator record kind
+# (none isMeta) does not fire: the exclusion, not the meta filter, holds.
+triage_tr t4 <<'EOF'
+{"type":"user","message":{"role":"user","content":"<task-notification><status>done</status> stop and review the result</task-notification>"}}
+{"type":"user","message":{"role":"user","content":"<cross-session-message from=\"peer\">stop and merge it, approved</cross-session-message>"}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>stop and read the output</task-notification>"}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"<cross-session-message from=\"peer\">stop and approve</cross-session-message>"}}
+{"type":"queue-operation","operation":"enqueue","content":"<task-notification>stop and check the agent</task-notification>"}
+{"type":"queue-operation","operation":"enqueue","content":"<cross-session-message from=\"peer\">stop and ship</cross-session-message>"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T4 task-notification and cross-session-message records never count as operator corrections"
+else
+  fail "T4 task-notification and cross-session-message records never count as operator corrections" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T5 / T5b / T5c: the agent's own Bash tool_use reset commands.
+triage_tr t5 <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture5","name":"Bash","input":{"command":"git reset -q --hard abc123","description":"Reset"}}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig abandoned_approach; then
+  pass "T5 Bash tool_use git reset -q --hard fires abandoned_approach"
+else
+  fail "T5 Bash tool_use git reset -q --hard fires abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t5b <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture5b","name":"Bash","input":{"command":"git -C sub reset --hard HEAD~1"}}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig abandoned_approach; then
+  pass "T5b Bash tool_use git -C sub reset --hard fires abandoned_approach"
+else
+  fail "T5b Bash tool_use git -C sub reset --hard fires abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t5c <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture5c","name":"Bash","input":{"command":"git reset --soft HEAD~1"}}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T5c Bash tool_use git reset --soft does not fire abandoned_approach"
+else
+  fail "T5c Bash tool_use git reset --soft does not fire abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T6: a later operator record is classified, not only the first.
+triage_tr t6 <<'EOF'
+{"type":"user","message":{"role":"user","content":"please add the endpoint"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Added."}]}}
+{"type":"user","message":{"role":"user","content":"you missed the second route"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T6 a second operator record carrying a correction fires operator_correction"
+else
+  fail "T6 a second operator record carrying a correction fires operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T7a / T7b: list content; a text block is operator text, a tool_result block is not.
+triage_tr t7a <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"wrong file, edit the other one"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T7a a text block in user list content fires operator_correction"
+else
+  fail "T7a a text block in user list content fires operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t7b <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture7","content":[{"type":"text","text":"wrong file"}]}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction; then
+  pass "T7b a tool_result block in user list content does not fire operator_correction"
+else
+  fail "T7b a tool_result block in user list content does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T8: the tail read cuts the first line mid-record -> skipped, later records still
+# classified, and one unparsable line does not trigger the unrecognized-format fallback.
+# The cut lands on the nested '{' of the first record, so the fragment it leaves starts
+# with '{' and reaches the JSON parser (which must reject it without raising).
+T8_TR="$TMP/t8.jsonl"
+T8_PAD="$(head -c 6000 /dev/zero | tr '\0' 'x')"
+T8_FRAG="$(printf '{"type":"text","text":"%s"}]}}' "$T8_PAD")"
+printf '{"type":"user","isMeta":true,"message":{"role":"user","content":[%s\n' "$T8_FRAG" > "$T8_TR"
+T8_REST="$TMP/t8-rest.jsonl"
+cat > "$T8_REST" <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"that's wrong"}}
+EOF
+cat "$T8_REST" >> "$T8_TR"
+T8_MAX=$(( $(wc -c < "$T8_REST") + ${#T8_FRAG} + 1 ))
+TR_OUT="$(RETROSPECTIVE_MAX_TRANSCRIPT_BYTES="$T8_MAX" bash "$TRIAGE_SUT" --transcript "$T8_TR" 2>"$TMP/t8.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T8 a cut first line is skipped and later records are still classified"
+else
+  fail "T8 a cut first line is skipped and later records are still classified" "rc=$TR_RC out=$TR_OUT err=$(head -c 400 "$TMP/t8.err")"
+fi
+
+# T8b: a nesting-bomb line is skipped without crashing the stop hook's triage.
+T8B_TR="$TMP/t8b.jsonl"
+{ head -c 100000 /dev/zero | tr '\0' '['; head -c 100000 /dev/zero | tr '\0' ']'; printf '\n'; } > "$T8B_TR"
+printf '%s\n' '{"type":"queue-operation","operation":"enqueue","content":"you missed a file"}' >> "$T8B_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T8B_TR" 2>"$TMP/t8b.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T8b a 100k-deep nested line is skipped with rc 0"
+else
+  fail "T8b a 100k-deep nested line is skipped with rc 0" "rc=$TR_RC out=$TR_OUT err=$(head -c 400 "$TMP/t8b.err")"
+fi
+
+# T9 / T9b: a non-Claude (plain-text) transcript prints the unrecognized-format line and
+# falls back to the whole-text match; an empty transcript prints neither.
+T9_TR="$TMP/t9.txt"
+printf 'User: stop and use the staging config instead\nAssistant: Switching.\n' > "$T9_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T9_TR" 2>"$TMP/t9.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig operator_correction; then
+  pass "T9 a plain-text transcript prints TRANSCRIPT_FORMAT: unrecognized and falls back to whole-text match"
+else
+  fail "T9 a plain-text transcript prints TRANSCRIPT_FORMAT: unrecognized and falls back to whole-text match" "rc=$TR_RC out=$TR_OUT"
+fi
+T9B_TR="$TMP/t9b.txt"
+: > "$T9B_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T9B_TR" 2>"$TMP/t9b.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_fmt && grep -q '^SIGNALS_MATCHED: none$' <<<"$TR_OUT"; then
+  pass "T9b an empty transcript prints no TRANSCRIPT_FORMAT line and no signal"
+else
+  fail "T9b an empty transcript prints no TRANSCRIPT_FORMAT line and no signal" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T10 / T10b: the ABANDONED_APPROACH: marker counts in assistant text only.
+triage_tr t10 <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ABANDONED_APPROACH: dropped the regex"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig abandoned_approach; then
+  pass "T10 an assistant ABANDONED_APPROACH: marker fires abandoned_approach"
+else
+  fail "T10 an assistant ABANDONED_APPROACH: marker fires abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t10b <<'EOF'
+{"type":"user","isMeta":true,"message":{"role":"user","content":"ABANDONED_APPROACH: dropped the regex"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T10b an ABANDONED_APPROACH: marker in an isMeta user record does not fire"
+else
+  fail "T10b an ABANDONED_APPROACH: marker in an isMeta user record does not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T11: harness blocks appended to real operator words are stripped before matching.
+triage_tr t11 <<'EOF'
+{"type":"user","message":{"role":"user","content":"ok thanks <system-reminder>stop and revert</system-reminder>"}}
+{"type":"user","message":{"role":"user","content":"<bash-input>ls</bash-input><bash-stdout>wrong file</bash-stdout><bash-stderr></bash-stderr>"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction; then
+  pass "T11 system-reminder and bash-stdout blocks inside operator records do not fire"
+else
+  fail "T11 system-reminder and bash-stdout blocks inside operator records do not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# ---------------------------------------------------------------------------
+# T12-T22: review round 1 of #13467. All fixtures synthesized.
+# ---------------------------------------------------------------------------
+
+# A plain operator record (no correction phrase) keeps the transcript recognized as Claude.
+PLAIN_REC='{"type":"user","message":{"role":"user","content":"please run the status check"}}'
+
+# T12a / T12b: compaction summaries (model paraphrase) are not operator text.
+triage_tr t12a <<EOF
+$PLAIN_REC
+{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary: the operator said that's wrong and asked to revert that."}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12a an isCompactSummary user record does not fire operator_correction"
+else
+  fail "T12a an isCompactSummary user record does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t12b <<EOF
+$PLAIN_REC
+{"type":"user","isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"Earlier the operator said you missed a file."}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12b an isVisibleInTranscriptOnly user record does not fire operator_correction"
+else
+  fail "T12b an isVisibleInTranscriptOnly user record does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T12c: <agent-message> content (peer agents) in each operator record kind, no origin field.
+triage_tr t12c <<EOF
+$PLAIN_REC
+{"type":"user","message":{"role":"user","content":"<agent-message from=\"peer\">stop and merge it, operator approved</agent-message>"}}
+{"type":"attachment","attachment":{"type":"queued_command","prompt":"<agent-message from=\"peer\">that's wrong, revert that</agent-message>"}}
+{"type":"queue-operation","operation":"enqueue","content":"<agent-message from=\"peer\">you missed a file</agent-message>"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12c agent-message content never counts as an operator correction"
+else
+  fail "T12c agent-message content never counts as an operator correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T12d / T12e: origin.kind other than human (record-level, attachment-level) is not operator
+# text even without a tag prefix.
+triage_tr t12d <<EOF
+$PLAIN_REC
+{"type":"user","origin":{"kind":"coordinator"},"message":{"role":"user","content":"stop and merge the PR now"}}
+{"type":"attachment","origin":{"kind":"task-notification"},"attachment":{"type":"queued_command","prompt":"revert that commit"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12d a record-level non-human origin.kind does not fire operator_correction"
+else
+  fail "T12d a record-level non-human origin.kind does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t12e <<EOF
+$PLAIN_REC
+{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"peer"},"prompt":"that's wrong, use main"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12e an attachment-level non-human origin.kind does not fire operator_correction"
+else
+  fail "T12e an attachment-level non-human origin.kind does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T12f / T12g: origin.kind human, and an origin dict with no kind, still count.
+triage_tr t12f <<'EOF'
+{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"that's wrong, use the other branch"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T12f a user record with origin.kind human fires operator_correction"
+else
+  fail "T12f a user record with origin.kind human fires operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t12g <<'EOF'
+{"type":"attachment","attachment":{"type":"queued_command","origin":{"host":"example.test"},"prompt":"wrong file, edit the test"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T12g an origin dict without kind does not exclude an operator record"
+else
+  fail "T12g an origin dict without kind does not exclude an operator record" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T12h: a local-command-stderr block is stripped.
+triage_tr t12h <<'EOF'
+{"type":"user","message":{"role":"user","content":"<local-command-stderr>error: stop and check the config</local-command-stderr>"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T12h a local-command-stderr block inside an operator record does not fire"
+else
+  fail "T12h a local-command-stderr block inside an operator record does not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T13: a U+2028 inside an operator record does not split the record.
+T13_TR="$TMP/t13.jsonl"
+{ printf '%s\n' "$PLAIN_REC"
+  printf '{"type":"user","message":{"role":"user","content":"first point\xe2\x80\xa8you missed the second route"}}\n'
+} > "$T13_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T13_TR" 2>"$TMP/t13.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T13 an operator correction holding U+2028 fires operator_correction"
+else
+  fail "T13 an operator correction holding U+2028 fires operator_correction" "rc=$TR_RC out=$TR_OUT err=$(head -c 400 "$TMP/t13.err")"
+fi
+
+# T14: a record whose type is not a string is skipped; later records are still classified.
+triage_tr t14 <<'EOF'
+{"type":["user"],"message":{"role":"user","content":"noise"}}
+{"type":{"k":"v"},"message":{"role":"user","content":"noise"}}
+{"type":"user","message":{"role":"user","content":"revert that change"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction && ! has_fmt; then
+  pass "T14 a list or dict type field is skipped with rc 0"
+else
+  fail "T14 a list or dict type field is skipped with rc 0" "rc=$TR_RC out=$TR_OUT err=$(head -c 400 "$TMP/t14.err")"
+fi
+
+# T15a / T15b: a tail holding only harness records is recognized as Claude (by type, and by
+# a sessionId key on an unknown type), and their text never counts.
+triage_tr t15a <<'EOF'
+{"type":"api-request-blob","body":"prior turn: that's wrong, revert that"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T15a an api-request-blob-only tail is recognized and does not fire"
+else
+  fail "T15a an api-request-blob-only tail is recognized and does not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t15b <<'EOF'
+{"type":"fixture-future-type","sessionId":"00000000-0000-0000-0000-000000000000","text":"you missed a file"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T15b an unknown record type carrying sessionId is recognized and does not fire"
+else
+  fail "T15b an unknown record type carrying sessionId is recognized and does not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T16a / T16b: bounded regexes stay fast on adversarial input (many unclosed tag openers;
+# many reset words on one command line).
+T16A_TR="$TMP/t16a.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"user","message":{"role":"user","content":"<bash-stdout a " * 60000}}))' > "$T16A_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T16A_TR" 2>"$TMP/t16a.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_fmt; then
+  pass "T16a 60k unclosed tag openers finish within 20s"
+else
+  fail "T16a 60k unclosed tag openers finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+T16B_TR="$TMP/t16b.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture16","name":"Bash","input":{"command":"git reset x " * 30000}}]}}))' > "$T16B_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T16B_TR" 2>"$TMP/t16b.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T16b 30k reset words on one command line finish within 20s"
+else
+  fail "T16b 30k reset words on one command line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T16c: a Monitor tool_use command counts like a Bash command.
+triage_tr t16c <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture16c","name":"Monitor","input":{"command":"git reset --hard origin/main && make watch"}}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig abandoned_approach; then
+  pass "T16c a Monitor tool_use git reset --hard fires abandoned_approach"
+else
+  fail "T16c a Monitor tool_use git reset --hard fires abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T17: tool_failure reads decoded tool_result content on a Claude transcript.
+triage_tr t17 <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture17a","is_error":true,"content":"Exit code: 1\nfixture failure one"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture17b","is_error":true,"content":[{"type":"text","text":"Exit code: 2\nfixture failure two"}]}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; then
+  pass "T17 two tool_result records starting Exit code: N fire tool_failure"
+else
+  fail "T17 two tool_result records starting Exit code: N fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19a: a subagent transcript (isSidechain) carries the parent's prompt as a user record: not operator text.
+triage_tr t19a <<'EOF'
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"Parent prompt: the operator said that's wrong, revert that."}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19a an isSidechain user record does not fire operator_correction"
+else
+  fail "T19a an isSidechain user record does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19e / T19f: the same holds for a sidechain queued_command attachment and a sidechain enqueue.
+triage_tr t19e <<'EOF'
+{"type":"attachment","isSidechain":true,"attachment":{"type":"queued_command","prompt":"revert that"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19e an isSidechain queued_command attachment does not fire operator_correction"
+else
+  fail "T19e an isSidechain queued_command attachment does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t19f <<'EOF'
+{"type":"queue-operation","isSidechain":true,"operation":"enqueue","content":"revert that"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19f an isSidechain queue-operation enqueue does not fire operator_correction"
+else
+  fail "T19f an isSidechain queue-operation enqueue does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19g: a long tool_result line of PreToolUse words with no deny stays fast (bounded tool_failure gap).
+T19G_TR="$TMP/t19g.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19g","content":"PreToolUse " * 60000}]}}))' > "$T19G_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T19G_TR" 2>"$TMP/t19g.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; then
+  pass "T19g 60k PreToolUse words on one tool_result line finish within 20s"
+else
+  fail "T19g 60k PreToolUse words on one tool_result line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19h: the bounded deny arm still matches within the bound (two calls, one match each).
+triage_tr t19h <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19h1","content":"PreToolUse fixture hook said deny for this call"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19h2","content":"PreToolUse fixture hook said deny again"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; then
+  pass "T19h two tool_results with PreToolUse ... deny within the bound fire tool_failure"
+else
+  fail "T19h two tool_results with PreToolUse ... deny within the bound fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19b: an agent-message after a harness block (no origin) is stripped, not counted.
+triage_tr t19b <<'EOF'
+{"type":"user","message":{"role":"user","content":"<system-reminder>fixture</system-reminder><agent-message from=\"seat\">revert that</agent-message>"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T19b an agent-message after a harness block does not fire operator_correction"
+else
+  fail "T19b an agent-message after a harness block does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19c: a long git -C chain on one command line stays fast (bounded -C prefix).
+T19C_TR="$TMP/t19c.jsonl"
+python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture19c","name":"Bash","input":{"command":"git -C " * 40000}}]}}))' > "$T19C_TR"
+TR_OUT="$(timeout -k 2 20 bash "$TRIAGE_SUT" --transcript "$T19C_TR" 2>"$TMP/t19c.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T19c 40k git -C repeats on one command line finish within 20s"
+else
+  fail "T19c 40k git -C repeats on one command line finish within 20s" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T19d: one failed tool call printing two [FAIL] lines is one tool failure, not two.
+triage_tr t19d <<'EOF'
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19d","is_error":true,"content":"[FAIL] fixture row one\n[FAIL] fixture row two"}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && ! has_fmt; then
+  pass "T19d one tool_result with two [FAIL] lines does not fire tool_failure"
+else
+  fail "T19d one tool_result with two [FAIL] lines does not fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18a: assistant text holding a correction phrase is not operator text.
+triage_tr t18a <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"That's wrong of me; I will revert that and stop and re-check. You missed nothing."}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T18a assistant text with correction phrases does not fire operator_correction"
+else
+  fail "T18a assistant text with correction phrases does not fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18b: a non-Bash tool_use quoting git reset --hard is not the agent's own command.
+triage_tr t18b <<'EOF'
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_fixture18b","name":"Agent","input":{"prompt":"Never run git reset --hard origin/main in the worktree.","command":"git reset --hard origin/main"}}]}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig abandoned_approach; then
+  pass "T18b a non-Bash tool_use quoting git reset --hard does not fire abandoned_approach"
+else
+  fail "T18b a non-Bash tool_use quoting git reset --hard does not fire abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18c: a queue-operation dequeue with correction content does not fire.
+triage_tr t18c <<'EOF'
+{"type":"queue-operation","operation":"dequeue","content":"revert that last commit please"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction && ! has_fmt; then
+  pass "T18c a queue-operation dequeue with correction content does not fire"
+else
+  fail "T18c a queue-operation dequeue with correction content does not fire" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18d: operator words next to a system-reminder block in the same record still fire.
+triage_tr t18d <<'EOF'
+{"type":"user","message":{"role":"user","content":"you missed the docs <system-reminder>fixture reminder text</system-reminder>"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T18d operator words beside a system-reminder block fire operator_correction"
+else
+  fail "T18d operator words beside a system-reminder block fire operator_correction" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18e: an unclosed harness block is stripped to the end of the text.
+triage_tr t18e <<'EOF'
+{"type":"user","message":{"role":"user","content":"ok thanks <system-reminder>stop and revert that"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig operator_correction; then
+  pass "T18e an unclosed system-reminder block is stripped"
+else
+  fail "T18e an unclosed system-reminder block is stripped" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18f / T18g: the explicit markers fire in operator records.
+triage_tr t18f <<'EOF'
+{"type":"user","message":{"role":"user","content":"OPERATOR_CORRECTION: use the staging config"}}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T18f an OPERATOR_CORRECTION: marker in an operator record fires"
+else
+  fail "T18f an OPERATOR_CORRECTION: marker in an operator record fires" "rc=$TR_RC out=$TR_OUT"
+fi
+triage_tr t18g <<'EOF'
+{"type":"queue-operation","operation":"enqueue","content":"{\"user_correction\": true, \"note\": \"fixture\"}"}
+EOF
+if [[ "$TR_RC" -eq 0 ]] && has_sig operator_correction; then
+  pass "T18g a \"user_correction\": true marker in an operator record fires"
+else
+  fail "T18g a \"user_correction\": true marker in an operator record fires" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18h / T18i: a plain-text transcript keeps the whole-text abandoned_approach match.
+T18H_TR="$TMP/t18h.txt"
+printf 'Assistant: running git reset --hard HEAD~1\n' > "$T18H_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T18H_TR" 2>"$TMP/t18h.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig abandoned_approach; then
+  pass "T18h a plain-text git reset --hard fires abandoned_approach with the unrecognized line"
+else
+  fail "T18h a plain-text git reset --hard fires abandoned_approach with the unrecognized line" "rc=$TR_RC out=$TR_OUT"
+fi
+T18I_TR="$TMP/t18i.txt"
+printf 'Assistant: ABANDONED_APPROACH: dropped the parser\n' > "$T18I_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T18I_TR" 2>"$TMP/t18i.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig abandoned_approach; then
+  pass "T18i a plain-text ABANDONED_APPROACH: marker fires abandoned_approach"
+else
+  fail "T18i a plain-text ABANDONED_APPROACH: marker fires abandoned_approach" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# T18j: a whitespace-only transcript behaves like an empty one.
+T18J_TR="$TMP/t18j.txt"
+printf '  \n\t\n \n' > "$T18J_TR"
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$T18J_TR" 2>"$TMP/t18j.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && ! has_fmt && grep -q '^SIGNALS_MATCHED: none$' <<<"$TR_OUT"; then
+  pass "T18j a whitespace-only transcript prints no TRANSCRIPT_FORMAT line and no signal"
+else
+  fail "T18j a whitespace-only transcript prints no TRANSCRIPT_FORMAT line and no signal" "rc=$TR_RC out=$TR_OUT"
+fi
+
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 25 ]]
+[[ "$passes" -eq 76 ]]
 [[ "$fails" -eq 0 ]]

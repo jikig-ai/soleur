@@ -105,6 +105,9 @@ variables {
   # real ingest token, because an empty or stub value renders `BETTERSTACK_LOGS_TOKEN=` and
   # darkens eight of the nine git-data boot stages on a HASH-VALID boot (#7460).
   betterstack_logs_token = "stub-NOT-A-REAL-TOKEN-000000000000"
+  # (#13157) the bastion's own source token: the same every-run-block resolution reason as
+  # git-data's directly below (a new no-default variable fails every run block).
+  bastion_betterstack_logs_token = "stub-NOT-A-REAL-BASTION-TOKEN-000"
   # (#7772) git-data's own source token. Same length-bearing rationale as the shared sibling
   # directly above — it feeds the SAME module validation. It needs a value here for a reason
   # `terraform validate` cannot surface: a run block resolves EVERY root variable before it
