@@ -43,15 +43,15 @@ hand-written adopter manifest; the derived population now differed from it, whic
   frame every cheap gap closed: a plain `crane` substring scan, a dequoted view, exact
   `retry()`/`copy()` bodies, every retry call's shape, the one `bc_curl` line and the one zot `curl`
   line compared as exact literals, a widened writer/dispatch denylist, a scan of the library, and
-  every mutant asserting its expected reason (43 mutants).
+  every mutant asserting its expected reason (50 mutants after the fix round).
 - Guard 2c: no library function may be redefined in the engine (the harness lifts only the source
   line, so a shadow would run in production and never in the test); all 13 variables the library
   strips are asserted absent from the transfer; a row runs the engine without the library and
   asserts the `stage=setup` annotation (proving `fail()` precedes the `source` line).
 - S4 manifest: the engine joins it through `git ls-files 'scripts/*-image-mirror.sh'`, because its
   file name is an A-5 no-reference token outside the allowlist.
-- The library-wide question (should `bc_curl` refuse `-X`/`-T`?) is the library's contract with ~14
-  consumers and was filed as #13546 rather than changed here.
+- The library-wide question (should `bc_curl` refuse `-X`/`-T`?) is the library's contract with ~30
+  consumers (the argv-bearer sweep's S3 + S4 populations) and was filed as #13546 rather than changed here.
 
 ## Key Insight
 
@@ -99,6 +99,18 @@ mutant on its expected reason: "any problem" lets one broad clause certify every
     measured a dirty file and had to re-run on a pristine copy of PANEL_SHA. Recovery: the seat
     re-ran. **Prevention:** apply fixes only after the last seat reports, or have seats read
     `git show <PANEL_SHA>:<path>` copies.
+13. **The fix round found a second-order gap in every class the first panel closed** (a duplicate
+    `retry()` definition, a `function bc_ok` shadow, `docker --context x push`, a long line ending
+    the arm-F window early): each first-round fix closed the shape it was shown, not every spelling
+    of it. Recovery: one definition counter for both spellings, a tool-name denylist on raw and
+    dequoted text, a no-early-exit flag after a skipped line; 50 mutants, 5 window fixtures.
+    **Prevention:** the plan-sharp-edges bullet now requires exactly one definition in every
+    spelling; for each fix, write one mutant in a spelling the reviewer did not use.
+14. **An interrupted fix-round run left `scripts/.h1probe.*.sh` behind again** (a fix agent had one
+    run hit `timeout 900` and stopped a second; which one leaked was not determined). The suite's
+    comment says only SIGKILL leaves one; that was not re-measured. Recovery: deleted it.
+    **Prevention:** one-off; stop suite runs with SIGTERM (`kill <pid>`), never `kill -9`, and
+    check `git status` for `??` files before committing.
 
 ## Tags
 
