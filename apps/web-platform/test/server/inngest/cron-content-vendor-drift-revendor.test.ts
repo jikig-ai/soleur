@@ -27,8 +27,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
 import { gitFixtureEnv } from "../../../../../plugins/soleur/test/lib/git-fixture-env";
+import { gitBlobSha } from "../../helpers/git-blob-id";
 
 vi.hoisted(() => {
   process.env.NEXT_PHASE = "phase-production-build";
@@ -160,14 +160,8 @@ const SCRIPTS_DIR = join(
 );
 const SKILL_DIR = "plugins/soleur/skills/gdpr-gate";
 
-/** `git hash-object --no-filters` without a repo: sha1("blob <len>\0" + bytes). */
-function blobSha(content: string): string {
-  const buf = Buffer.from(content, "utf8");
-  return createHash("sha1")
-    .update(`blob ${buf.length}\0`)
-    .update(buf)
-    .digest("hex");
-}
+/** `git hash-object --no-filters` of a UTF-8 string, without a repo. */
+const blobSha = (content: string): string => gitBlobSha(Buffer.from(content, "utf8"));
 
 function git(dir: string, args: string): string {
   return execSync(`git ${args}`, {
