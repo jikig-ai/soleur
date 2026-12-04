@@ -1091,6 +1091,7 @@ hbr_pin() { # <label> <from> <to> <want>
      || ! mutate "$WORK/hbp$n.fn" "$WORK/hbp$n.fn2" "$2" "$3" >> "$WORK/m.out"; then
     fail "heartbeat pin mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
   render "$WORK/hbp$n.yml" "$EGRESS_SH" "$WORK/hbp$n.raw"; body "$WORK/hbp$n.raw" > "$WORK/hbp$n.out"
+  # shellcheck source=/dev/null # the edited copy of hb_render_ok, written above
   if ( source "$WORK/hbp$n.fn2" && hb_render_ok "$WORK/hbp$n.out" ) > "$WORK/m.out" 2>&1; then
     if [[ "$4" == PASS ]]; then pass "heartbeat pin control: $1 stays green"; else fail "heartbeat pin mutant: $1 is NOT caught"; fi
   elif [[ "$4" != PASS && "$(tail -1 "$WORK/m.out")" == *"AssertionError: $4"* ]]; then pass "heartbeat pin mutant: $1 is caught"
