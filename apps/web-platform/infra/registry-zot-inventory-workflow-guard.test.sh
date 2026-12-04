@@ -694,6 +694,7 @@ def glob_selftest():
         m("docs/**/*.md", "docs/README.md"),     # a middle `/**/` matches zero directories
         m("docs/**/*.md", "docs/a/b/c.md"),
         not m("docs/**/*.md", "docsx/a.md"),
+        not m("x/**/foo.yml", "x/barfoo.yml"),   # `/(?:.*/)?` not `/.*`: the name must start a path segment
         not gh_paths_include(["x/**", "!x/**/foo.yml"], "x/foo.yml"),  # so a `!` with it excludes
         raises("a\\*.yml"),                       # an escape raises, it does not mis-compile
     ])
@@ -754,7 +755,7 @@ assert "every bridge caller (EXPECTED_CALLERS) is in that workflow's pull_reques
   "[[ \$(EXPECTED_CALLERS=\"\$EXPECTED_CALLERS\" probe_infra callers_paths) == 'yes' ]]"
 
 # Guard 3 (#13327): the path probe fails CLOSED on glob syntax it does not implement.
-assert "glob_selftest: the production gh_glob honours **/ (zero dirs), *, **, ! and raises on ? + [ ]" \
+assert "glob_selftest: the production gh_glob honours a leading **/ and a middle /**/ (zero or more dirs), *, **, ! and raises on ? + [ ] and a backslash escape" \
   "[[ \$(probe_infra glob_selftest) == 'yes' ]]"
 # The fixture puts a supported catch-all FIRST, so a probe that short-circuits on the first hit
 # (or still compiles `?`) answers yes; only compile-every-pattern + raise answers no.
