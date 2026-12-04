@@ -317,7 +317,9 @@ command_merge_lexed() {
           elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
             :
           elif (( gh_first_operand == 0 )); then
-            [[ "$ff" == *x* ]] && x_operand=1
+            if [[ "$ff" == *x* || "$a" == *"{"* || "$a" == *"}"* || "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+              return 0
+            fi
             gh_first_operand=1
           fi
         fi
@@ -351,6 +353,8 @@ command_merge_lexed() {
             pr_repo_value=1
           elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
             :
+          elif [[ "$ff" == *x* || "$a" == *"{"* || "$a" == *"}"* || "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+            return 0
           elif [[ "$a" != "pr" ]]; then
             pr_scope=0
           fi
@@ -366,7 +370,7 @@ command_merge_lexed() {
       # a gh/pr invocation, is therefore a merge candidate whenever the raw
       # shape carries the merge evidence; the strict arm rejects it.
       if (( brace_seen == 1 )); then
-        if [[ "$first" == *"{"* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )) \
+        if [[ "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); } \
           || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); } \

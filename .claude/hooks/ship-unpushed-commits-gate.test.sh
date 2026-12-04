@@ -1328,6 +1328,10 @@ t47_orchestrated_lexer_indirection_deny() {
     "nohup env --split-string=\"g''h pr merge 149 --squash --auto\"" \
     'gh p{r..r} merge 149 --squash --auto' \
     'g{h..h} pr merge 149 --squash --auto' \
+    'gh p{r..r} m{e..e}rge 149 --squash --auto' \
+    'g{h..h} p{r..r} m{e..e}rge 149 --squash --auto' \
+    'gh p[r] m[e]rge 149 --squash --auto' \
+    'gh p? m? 149 --squash --auto' \
     '\/usr/bin/g[h] pr merge 149 --squash --auto' \
     '"/usr/bin/"g[h] pr merge 149 --squash --auto' \
     "taskset 1 python3 -c 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
