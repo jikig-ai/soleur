@@ -12,6 +12,8 @@ SERVER="$SCRIPT_DIR/server.tf"
 VARIABLES="$SCRIPT_DIR/variables.tf"
 CLOUD_INIT="$SCRIPT_DIR/cloud-init.yml"
 BOOTSTRAP="$SCRIPT_DIR/soleur-host-bootstrap.sh"
+WORK="$(mktemp -d -t webhook-dual-secret-render.XXXXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
 
 PASS=0
 FAIL=0
@@ -106,7 +108,7 @@ PY
 
 bootstrap_render_and_grade() {
   local mode="$1" tmp renderer src dst primary next_secret rc=0
-  tmp="$(mktemp -d -t webhook-bootstrap-render.XXXXXXXX)"
+  tmp="$(mktemp -d "$WORK/bootstrap-render.XXXXXXXX")"
   renderer="$tmp/renderer.py"
   src="$tmp/hooks.json.tmpl"
   dst="$tmp/hooks.json"
