@@ -34,7 +34,7 @@ things went wrong around that discipline, not inside it:
 ## Solution
 
 - The ops text is now a **pointer**. It says the flag is cleared and points to Art 30 PA-13 (g)(14)
-  and the counsel record. It makes no legal claim of its own.
+  and the counsel record. It states that a correction is owed and where; it does not restate which documents or routes.
 - The pointer prints only when the flag was actually cleared (`off_ok=1` on REVERT-INCOMPLETE). It
   also goes into the step summary, and the run emits `legal_duty=1`.
 - Tests B16h/B16i/B17d/B17e pin all of this, and the mutations on the gate and on the OFF line are
@@ -42,14 +42,14 @@ things went wrong around that discipline, not inside it:
 - Detection at the deploy layer (failed `off`, a direct Doppler delete, a lapsed lease) went to
   #10556 as added scope, because it needs `issues: write` and an alert route.
 - `clo-check.py` now rejects unknown arguments. It refuses a `--date` that is not today's UTC date
-  on `--apply` and `--verify-applied`, refuses to overwrite target files with uncommitted edits, and
+  on `--apply` and `--verify-applied` (unless `--allow-past-date` is passed), refuses to overwrite target files with uncommitted edits, and
   fails `--verify-applied` when a replaced span survives. A `SPAN COUNT` drift exits 3 with the
   CTO-T3 instructions.
 
 ## Key Insight
 
 A hash-bound legal read covers a **path set**, not a **topic**. Any obligation-shaped sentence
-written later in a file outside that path set is unread legal text. The masked-diff rule cannot
+in a file outside that path set is unread legal text, whenever it was written. The masked-diff rule cannot
 see it, because the rule is defined over the same path set. The cheapest fix is structural: ops
 files point to the legal record and never restate the record.
 
