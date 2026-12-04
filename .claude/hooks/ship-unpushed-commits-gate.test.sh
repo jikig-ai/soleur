@@ -1262,6 +1262,11 @@ t47_orchestrated_lexer_indirection_deny() {
     'M="gh pr merge 149"; $M --squash --auto' \
     '${M:-gh pr merge 149} --squash --auto' \
     'M="gh pr merge 149"; sh -c "$M --squash --auto"' \
+    'env gh pr $X 149 --squash --auto' \
+    'FOO=1 gh pr $X 149 --squash --auto' \
+    'gh -R other/repo pr $X 149 --squash --auto' \
+    "python3 -c 'import os;os.system(\"gh -R other/repo pr merge 149 --squash --auto\")'" \
+    "perl -e 'system(\"true;gh pr merge 149 --squash --auto\")'" \
     'gh${IFS}pr${IFS}merge 149 --squash --auto' \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
@@ -1276,6 +1281,25 @@ t47_orchestrated_lexer_indirection_deny() {
     assert_deny "T47 orchestrated lexer indirection [$merge_cmd]" "$incidents" "$out" "$exit_code"
     rm -rf "$tmp"
   done
+}
+
+# --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
+t48_orchestrated_lexer_bound_deny() {
+  local tmp work origin incidents payload out exit_code=0 deep i
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-lexer-bound")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-lexer-bound" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-lexer-bound" "release"
+  deep="g''h pr m''erge 149 --squash --auto"
+  for (( i = 0; i < 17; i++ )); do
+    deep="echo \$($deep)"
+  done
+  payload=$(make_payload "$work" "$deep")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T48 orchestrated lexer bound fail-closed" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
 }
 
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
@@ -1344,11 +1368,12 @@ for _case in t1_unpushed_commits_deny \
              t44_orchestrated_application_documentation_pass \
              t45_orchestrated_detached_head_deny \
              t46_orchestrated_missing_upstream_deny \
-             t47_orchestrated_lexer_indirection_deny; do
+             t47_orchestrated_lexer_indirection_deny \
+             t48_orchestrated_lexer_bound_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=48
+EXPECTED_CASES=49
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

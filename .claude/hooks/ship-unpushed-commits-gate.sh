@@ -103,7 +103,7 @@ command_merge_lexed() {
   # Inline-code and wrapper payload text is not split into shell argv by the
   # host interpreter. Include quote, parenthesis and shell-bang characters as
   # payload boundaries so system("…"), sed …e, and git alias '!…' forms are seen.
-  embedded_merge_re="(^|[[:space:]!(\"'])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
+  embedded_merge_re="(^|[[:space:]!(\"';&|\`])[\"']?gh[\"']?([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]\"']+)?|-R[^[:space:]\"']+)([[:space:]]+[^-[:space:]\"'][^[:space:]\"']*)?)*[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
@@ -112,7 +112,11 @@ command_merge_lexed() {
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
   (( n >= 2 )) || return 2
-  [[ "${items[$((n - 2))]}" == "RC" && "${items[$((n - 1))]}" == "0" ]] || return 2
+  if [[ "${items[$((n - 2))]}" == "RC" ]]; then
+    [[ "${items[$((n - 1))]}" == "0" ]] || return 3
+  else
+    return 2
+  fi
 
   i=0
   local saw_ok=0
@@ -233,7 +237,8 @@ command_merge_lexed() {
         fi
         if [[ "$a" == "pr" ]] && (( w + 1 < argc )); then
           nw="${items[$((ai + 2))]}"
-          if [[ "$nw" == "merge" ]] && (( gh_seen == 1 || x_before == 1 )); then
+          if (( gh_seen == 1 || x_before == 1 )) \
+            && { [[ "$nw" == "merge" ]] || [[ "${items[$((ai + 1))]}" == *x* ]]; }; then
             return 0
           fi
         fi
@@ -333,11 +338,14 @@ command_merge_lexed() {
 # Residual runtime-indirection non-goals (shared with the sibling lexer hooks):
 # commands read from files or stdin produced elsewhere, shell functions/aliases,
 # xargs-generated argv, remote execution, non-POSIX shells such as fish,
-# host-specific command launchers such as su/runuser/script/tmux, and arbitrary
-# behavior of host programs whose operands are data rather than visible inline
-# code. This hook is a deterministic seatbelt over lexer-visible execution
-# shapes, not a complete shell or application security boundary; the strict
-# orchestrated arm is fail-closed for every merge candidate it can identify.
+# host-specific command launchers such as su/runuser/script/tmux, argv-array or
+# concatenated interpreter payload construction, programs fed to non-shell
+# interpreters through stdin, non-enumerated interpreters, environment-injected
+# git configuration, `gh api .../merge`, and arbitrary behavior of host programs
+# whose operands are data rather than visible inline code. This hook is a
+# deterministic seatbelt over lexer-visible execution shapes, not a complete
+# shell, language, or application security boundary; the strict orchestrated arm
+# is fail-closed for every merge candidate it can identify.
 # Word-boundary anchored regex prevents false positives on substrings like
 # `echo "gh pr merge example"`. The trigger enumeration covers shell execution
 # positions (chains, pipes, substitutions, groups, control words, and common
@@ -362,6 +370,11 @@ else
   MERGE_LEX_RC=0
   command_merge_lexed "$CMD" || MERGE_LEX_RC=$?
   if [[ "$MERGE_LEX_RC" -eq 0 ]]; then
+    MERGE_TRIGGERED=1
+  elif [[ "$MERGE_LEX_RC" -eq 3 ]]; then
+    # A definite lexer parse/bound failure is inconclusive even when quote
+    # splitting hides the raw gh/merge substrings. Missing perl or malformed
+    # framing remains rc=2 below and requires raw evidence.
     MERGE_TRIGGERED=1
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
