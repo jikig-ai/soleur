@@ -50,7 +50,7 @@ Three surfaces:
 
 Fix commits are the least-audited surface in the pipeline (learnings 2026-09-23, 2026-08-16, 2026-08-10 all measure defects landing *in* fixes), and re-running the full class panel per fix round is the cost this mechanism removes.
 
-1. **Snapshot at panel spawn:** record `PANEL_SHA=$(git rev-parse HEAD)` when the full panel is dispatched, and persist it to `"$(git rev-parse --git-dir)/soleur-review/panel-sha-<PR#>"` with a Bash redirect (review/SKILL.md, Parallel Agents); a later session reads it back as `--since`.
+1. **Snapshot at panel spawn:** record `PANEL_SHA=$(git rev-parse HEAD)` when the full panel is dispatched, and persist it to `"$(git rev-parse --git-dir)/soleur-review/panel-sha-<PR#>"` with a Bash redirect after `mkdir -p` (the Write tool is refused there); a later session reads it back as `--since`. Never redirect into `.git` itself: in a worktree it is a one-line gitfile, and `>> .git` breaks every git command (#12742).
 2. **Seat set per fix round:** `{seats that reported the findings these commits close} ∪ {path-mapped seats} ∪ {conditional seats}`, resolved mechanically:
 
    ```bash
