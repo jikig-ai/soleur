@@ -20,6 +20,44 @@ Ref #12867, Ref #9421. Never `Closes` either: #12867 is the epic step, not this 
 
 The spec has no valid `lane:`, so this plan defaults to cross-domain (TR2, fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-04
+**Gates run:** 4.6 User-Brand Impact, 4.7 Observability (probe-verb gate rc=0), 4.8 PAT sweep (no hits),
+4.10 Encryption Posture, 4.11 Guard Contract (`lint-guard-contract.py` green), and 4.12 Scope Check. All passed.
+4.5, 4.55, 4.9 and 4.13 do not fire: there is no SSH provisioner, no downtime-inducing operation, no UI
+surface and no new autonomous task.
+**Agents used:** `soleur:engineering:review:observability-coverage-reviewer`, a read-only verification
+agent (scratch-dir runs), and the plan-phase panel (CTO T1-T7; DHH, Kieran and simplicity).
+**Attribution checks:** 85af3093c6 and a33a2654f9 are ancestors of `origin/main`, and #13154 is MERGED
+at a33a2654f9. The cited rule ids `hr-observability-layer-citation` and `hr-dispatch-async-must-arm-watch`
+are active in AGENTS.md.
+
+### Key improvements
+
+1. Guard 1 row 5, the rollback rule's in-tree check, was tested in a scratch dir. Two facts come out of
+   the run:
+   - Reaching "interval order" also needs `hb_render_ok`'s own `UNITS` timer pin moved to 15min.
+     Otherwise it reds earlier, at "bastion-egress.timer text".
+   - With the pin moved, grace 480 reds and grace 1200 passes.
+   The plan's row and the Phase 2 step now say how to drive it.
+2. Each Observability failure mode now cites a layer: the workflow run log (layer 6) via
+   `notify-apply-failure` and the boot-verify verdict. A new mode covers an apply that re-paused or
+   replaced the monitor.
+3. The `discoverability_test` is now the runbook's real doppler-wrapped status form. It asserts the
+   whole line, `paused=false status=up period=60 grace=480`, through `grep -c`, with expected `1`.
+   `grace=480` alone would pass on a paused monitor.
+
+### New considerations discovered
+
+- The observability reviewer's live read-only status read printed `paused=false status=up period=60
+  grace=1200`, so the plan's premise still holds.
+- The mutation anchors were simulated on a scratch copy at 480: `grace     = 480` matches once in the
+  file, and `= 480\n` matches once in the block. The only other `480` in `uptime-alerts.tf` is a comment
+  at :683.
+- No other consumer reads the bastion grace. `heartbeat-manifest.ts` has no grace field, the reconcile
+  code has no bastion literal, and `arm-heartbeats.sh` reads grace live.
+
 ## Overview
 
 The grace PR of #12867 session A. The bastion's Better Stack heartbeat (`betteruptime_heartbeat.bastion`,
@@ -238,9 +276,12 @@ and any session-state or `knowledge-base/INDEX.md` the pipeline writes.
    `harness "the grace mutation did not land"`, and the parity suite reds on `heartbeat grace reads
    ["480"], want 1200`. That proves the pins see the value.
 2. **Pins.** Move the from-text literals and the pin, and add the 360 boundary row. Both suites go green,
-   and the new row reports "is caught". Run Guard 1 row 5 and its must-PASS twin once by hand, by driving
-   `hb_render_ok` over a scratch render with both `15min` and `MAX_AGE_S=2700` mutated. It must be red at 480
-   and green at 1200. Record both results in the PR body.
+   and the new row reports "is caught". Re-run Guard 1 row 5 and its must-PASS twin once by hand on the
+   final tree. Drive `hb_render_ok <render>` with `BEAT_SH=<scratch beat, MAX_AGE_S=2700>` and
+   `HBR_TF=<scratch tf at 480, then 1200>`. The render comes from `render`/`body` over a scratch template
+   with `OnUnitActiveSec=15min` (`terraform console` and `templatefile`, no network). Use a scratch copy of
+   the function whose `UNITS` timer pin reads 15min. It must be red at 480 and green at 1200. Record both
+   results in the PR body.
 3. **Comment and prose.** Write the uptime-alerts.tf comment, the runbook edits (:94, :135, rollback
    paragraph, :185, triage sentence), the cadence runbook, model.c4 with its regenerated JSON, and the
    ADR-327 pointers.
@@ -295,13 +336,16 @@ error_reporting:
 
 failure_modes:
   - mode: "the per-merge apply did not apply the grace (skipped, failed or superseded)"
-    detection: "post-merge status read prints grace=1200; the apply run's own conclusion"
-    alert_route: "the agent's post-merge read reports it to the owner; remedy is the manual-rerun dispatch on the owner's typed go"
+    detection: "workflow run log (layer 6): the apply job's conclusion in apply-web-platform-infra.yml, routed by its notify-apply-failure job; then the post-merge status read prints grace=1200"
+    alert_route: "notify-apply-failure on a failed apply; the agent's post-merge read reports a skipped or superseded one to the owner; remedy is the manual-rerun dispatch on the owner's typed go"
+  - mode: "the apply re-paused or replaced the monitor (a new id and URL the host does not ping)"
+    detection: "the status read (vendor API, read-only) prints paused=true, a status other than up, or an id other than the pre-merge one"
+    alert_route: "the agent's post-merge read reports it to the owner; a replaced monitor is the runbook's Recreating the monitor case"
   - mode: "a replace is slower than about 9 minutes"
-    detection: "Better Stack incident on soleur-bastion-prd; boot-verify verdict in the replace run log"
+    detection: "workflow run log (layer 6): the boot-verify verdict of the bastion-host-replace run, next to the Better Stack incident on soleur-bastion-prd"
     alert_route: "owner email; expected and self-clearing on a green run (ADR-327 2026-12-01 Grace)"
   - mode: "vendor address rotation plus a missed refresh (silence up to about 780 s)"
-    detection: "Better Stack incident that clears within about 15 minutes with no boot-verify fault"
+    detection: "Better Stack incident that clears within about 15 minutes, with the workflow run log (layer 6) of any recent replace showing no boot-verify fault"
     alert_route: "owner email; runbook Triage of a page names the pattern"
   - mode: "a template with a 15-minute refresh goes live against 480 s"
     detection: "bastion.test.sh interval order reds the tree; both bastion gates refuse a replace while live grace differs"
@@ -312,8 +356,8 @@ logs:
   retention: "GitHub Actions logs 90 days; Better Stack incident history per plan"
 
 discoverability_test:
-  command: "bash -c 'BS_TOKEN=$BETTERSTACK_API_TOKEN_READONLY exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'"
-  expected_output: "grace=480"
+  command: 'bash -c "doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- bash -c ''BS_TOKEN=\$BETTERSTACK_API_TOKEN_READONLY exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'' | grep -c ''paused=false status=up period=60 grace=480''"'
+  expected_output: "1"
   credentials_required: "BETTERSTACK_API_TOKEN_READONLY (Doppler soleur/prd_terraform, run through the runbook's doppler run status form) - a heartbeat's live grace has no unauthenticated read"
 ```
 
@@ -371,7 +415,7 @@ mutated tf, beat script or render.
 | 2 | `grace = 360` (refresh + 60 == grace): the new boundary row | RED "interval order" |
 | 3 | `<` changed to `<=` at :1028, with row 2 in place (the guard's own comparison) | row 2 reports "is NOT caught" |
 | 4 | a second `grace =` line added to the heartbeat block after the compliant first | RED "not exactly one" (design row: `hbr_src` accepts only "interval order", so this runs by hand through `hb_render_ok` directly) |
-| 5 | the real pre-#13157 pairing restored, `OnUnitActiveSec=15min` AND `MAX_AGE_S=2700` (as at `85af3093c6^`), with grace 480 | RED "interval order" (960 < 480 fails). Paired must-PASS: the same pair with grace 1200 passes (1920 <= 2700, 960 < 1200). A refresh-only mutation would be red even at 1200 (2 x 960 > 900), so it proves nothing about the rollback rule (plan review, Kieran) |
+| 5 | the real pre-#13157 pairing restored: `OnUnitActiveSec=15min` AND `MAX_AGE_S=2700` (as at `85af3093c6^`), plus the function's own `UNITS["bastion-egress.timer"]` pin moved to 15min, as a full template revert would do; grace 480 | RED "interval order" (960 < 480 fails). Paired must-PASS: the same set with grace 1200 passes (1920 <= 2700, 960 < 1200). A refresh-only mutation would be red even at 1200 (2 x 960 > 900) and proves nothing about the rollback rule (plan review, Kieran). Without the `UNITS` move it is red at "bastion-egress.timer text" before the interval check (:905-913; the existing row at :1149 depends on this). Measured 2026-12-04 by scratch run (deepen-plan): 480 gave rc=1 `interval order`, 1200 gave rc=0, and the unmodified function gave rc=1 `bastion-egress.timer text` at both |
 | 6 | the from-text of row 1 left at `grace     = 1200` after the value moves (harness row) | harness exit "the grace mutation did not land" |
 
 Must-PASS: the real tree with `grace = 480` passes. Rows 1, 2 and 6 run in the suite. Rows 3, 4 and 5
@@ -515,7 +559,7 @@ infra alert timing.
 
 - unit: given the real tree at grace 480, `hb_render_ok` passes (`360 < 480`, `720 <= 900`).
 - unit: given grace 300 or 360 in a mutated tf, `hb_render_ok` fails with "interval order".
-- unit: given the pre-#13157 pairing (`OnUnitActiveSec=15min`, `MAX_AGE_S=2700`) with grace 480,
+- unit: given the pre-#13157 pairing (`OnUnitActiveSec=15min`, `MAX_AGE_S=2700`, and the function's `UNITS` timer pin at 15min) with grace 480,
   `hb_render_ok` fails with "interval order"; with grace 1200 it passes (the rollback rule's in-tree
   check; run once by hand in Phase 2).
 - unit: given the parity tree at grace 480, `bastionHeartbeatViolations` returns `[]`; with 86400 or 30

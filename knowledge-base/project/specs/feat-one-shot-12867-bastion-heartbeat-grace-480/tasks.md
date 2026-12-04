@@ -20,8 +20,9 @@ Ref #12867, Ref #9421, never Closes. Draft PR #13540.
     unsafe.
 - [ ] 2.3 `plugins/soleur/test/terraform-target-parity.test.ts`: set `BASTION_HB_PINS.grace` to `"480"`,
   and set both `10 grace` rows to from-text `"= 480\n"`.
-- [ ] 2.4 Run Guard 1 row 5 by hand: the pre-#13157 pair (`15min` + `MAX_AGE_S=2700`) is red at 480 and
-  green at 1200. Record the result for the PR body.
+- [ ] 2.4 Run Guard 1 row 5 by hand, as the plan's Phase 2 describes, on scratch copies. Use the
+  pre-#13157 pair (`15min` + `MAX_AGE_S=2700`) and a scratch `hb_render_ok` whose `UNITS` timer pin reads
+  15min. It must be red ("interval order") at 480 and green at 1200. Record the result for the PR body.
 - [ ] 2.5 Rewrite the `uptime-alerts.tf` reason comment in about four lines: the window, the page time,
   boot-verify plus the run 47296484060 first boot, the history, and a pointer to the runbook rollback
   paragraph.
