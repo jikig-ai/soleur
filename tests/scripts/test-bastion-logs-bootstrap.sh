@@ -249,7 +249,7 @@ clause_stamp() { printf 'It is not the read delay after a mint from this machine
 clause_nostamp() { printf 'No mint stamp was found on this machine: if the source may be under %s s old, run this verify stage again after that.' "$1"; }
 clause_future() { printf 'The mint stamp on this machine is in the future and proves nothing: if the source may be under %s s old, run this verify stage again after that.' "$1"; }
 # The exact prose after state=read-failed (every class but sources-lib-unreadable), and after sources-lib-unreadable.
-RF_TEXT='A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner. If the class is credentials-rejected, credentials-absent or reader-refusal, the remedy is the owner-gated re-mint in betterstack-log-query.md §"Re-minting the query connection" (by hand until #13504).'
+RF_TEXT='A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner. credentials-rejected: the remedy is the owner-gated re-mint in betterstack-log-query.md §"Re-minting the query connection" (by hand until #13504). credentials-absent: no re-mint; the owner restores the previous set from the Doppler prd_terraform config history (the repository secrets are not touched). reader-refusal: no re-mint; verify discards the reader'"'"'s stderr, so the owner runs the reader directly and reads its own error line.'
 LIB_TEXT='No read happened: the control or git-data table could not be read from scripts/lib/betterstack-sources.sh (the repository identity module), so nothing is known about the connection. The fix is a PR to scripts/lib/betterstack-sources.sh; take it to the owner.'
 RUNBOOK="${REPO_ROOT}/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
 # blind_old: the password Doppler holds at world start belongs to a connection that predates the bastion
@@ -287,10 +287,14 @@ chk "NEXT TOKENS lists no token that no bkm_next line uses (next_for_class suppl
 # script is archived and frozen while the runbook keeps changing on main, so the heading is pinned here.
 chk "the runbook holds the section verify routes the owner to (## Re-minting the query connection)" '[[ -r "$RUNBOOK" ]] && grep -qE "^## Re-minting the query connection( \(.*\))?$" "$RUNBOOK"'
 RM_SEC="$(awk '/^## Re-minting the query connection/ { f = 1; print; next } f && /^## / { exit } f' "$RUNBOOK" 2>/dev/null)"
-rm_line() { awk -v s="$1" 'index($0, s) { print NR; exit }' <<<"$RM_SEC"; } # the first line of the section holding <s>
-RM_UP="$(rm_line "secrets upload /dev/stdin")"; RM_HTTP="$(rm_line "%{http_code}")"; RM_JQE="$(rm_line "jq -e")"
-RM_READ="$(rm_line "scripts/betterstack-query.sh")"; RM_GH="$(rm_line "gh secret set BETTERSTACK_QUERY_PASSWORD")"
-chk "the re-mint procedure checks the create (201, three non-empty values) and reads the bastion, control and git-data tables with the NEW values before the Doppler upload, then sets the repository secrets" '[[ -n "$RM_UP" && -n "$RM_HTTP" && -n "$RM_JQE" && -n "$RM_READ" && -n "$RM_GH" ]] && (( RM_HTTP < RM_UP && RM_JQE < RM_UP && RM_READ < RM_UP && RM_GH > RM_UP )) && grep -qF "BS_BASTION_TABLE" <<<"$RM_SEC" && grep -qF "BS_CONTROL_TABLE" <<<"$RM_SEC" && grep -qF "BS_GIT_DATA_TABLE" <<<"$RM_SEC" && ! grep -qF "Fully automated" <<<"$RM_SEC"'
+# Q1 (round 7b, CTO ruling): until #13504 ships the tool, the section is owner-gated constraints in prose, with no
+# command block an agent could paste out of order. The two lines below are pinned whole: the rollback exception and the
+# empty-stdin rule.
+RM_EXC='- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.'
+RM_EMPTY='- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.'
+chk "the re-mint section holds no fenced command block (no write command to paste until #13504 ships the tool)" '[[ -n "$RM_SEC" ]] && ! grep -q "^\`\`\`" <<<"$RM_SEC"'
+chk "the re-mint section holds the rollback exception line: a re-mint for credentials-rejected is never rolled back (exact line)" 'grep -qxF -- "$RM_EXC" <<<"$RM_SEC"'
+chk "the re-mint section holds the empty-stdin rule line: no failing producer is ever piped into gh secret set (exact line)" 'grep -qxF -- "$RM_EMPTY" <<<"$RM_SEC"'
 # D3 (round 7): the rollback line pairs the source DELETE with deleting the Doppler key; a refusal that points at it can
 # lead an agent to delete the key a kept source uses. Every refusal names its own route instead.
 chk "no line of bootstrap.sh routes to the stage's rollback line" '! grep -q "rollback line" "$SCRIPT_SRC"'
@@ -371,6 +375,16 @@ chk "mint: a token refusal while resuming the source the repository pins never s
 DUP_ROW="${SRC_ROW/\"id\":\"9900001\"/\"id\":\"9900007\"}"
 world mint-dup 1 0; printf '{"data":[%s,%s]}' "$SRC_ROW" "$DUP_ROW" > "$STUB_D/fx/sources.json"; approve mint
 chk "mint: duplicate sources name the pinned one to keep, keep its Doppler key, and name the DELETE for the other id only" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=2 keep=9900001 next=owner" && has "Keep source 9900001" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 ]] && has "so do not delete that key" && has "the others (9900007)" && has "api/v2/sources/<id>" && ! has "rollback line"'
+# C1 (round 7b): duplicates while the pinned source is gone. Naming the pin as the one to "Keep" and every live id as a
+# DELETE candidate would send the owner to delete live sources; this is a pins-drift refusal that names neither.
+FIX_LIB_ID=2868384 world mint-dupdrift 1 0; printf '{"data":[%s,%s]}' "$SRC_ROW" "$DUP_ROW" > "$STUB_D/fx/sources.json"; approve mint
+chk "mint: duplicate sources none of which is the pinned one are refused pins-drift, with no Keep, no DELETE and no list of others" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=2868384 count=2 next=owner" <<<"$OUT" && ! has "Keep source" && ! has "others (" && ! has "api/v2/sources/" && ! has "reason=duplicate-sources" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 && "$(settle)" == "refused 1" ]]'
+# C3 (round 7b): a charset refusal on the create path whose answer names no id prints no DELETE (never sources/unknown);
+# on the resume path (this run created nothing) the line carries next=owner, so the stage never closes on "run it again".
+FIX_LIB_ID=0000000 world mint-badtok-noid 0 0; printf '{"data":{"attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad-tok"}}}' > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a charset refusal whose create answer names no source id prints no DELETE URL (never sources/unknown) and points at --stage preflight" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && ! has "/sources/unknown" && ! has "DELETE https://" && has "Run --stage preflight" && has "do not delete the Doppler key" && has "AFTER it may have changed production" && [[ ! -s "$STUB_D/writes.log" ]]'
+FIX_LIB_ID=0000000 world mint-rbadtok 1 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad-tok"}}}' > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a charset refusal while resuming a source the pins do not name ends with next=owner, never run-the-stage-again" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=9900001 pinned=no next=owner" <<<"$OUT" && has "Follow the SOLEUR_BKM line above that carries next=" && ! has "Run the stage again" && ! has "/sources/unknown" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 ]]'
 
 echo "== verify (read) =="
 world verify 1 1; run --stage verify
@@ -422,7 +436,7 @@ world verify-transport 1 1; printf 28 > "$STUB_D/fx/reader.rc.$CONTROL_T.$(p12 "
 chk "verify: a transport read failure says next=verify-later (the precheck's mapping), not owner" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY state=read-failed table=$CONTROL_T read_class=transport next=verify-later" && ! has "Run the stage again"'
 world verify-noqkey 1 1; rm -f "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD"; run --stage verify
 chk "verify: a query key missing from Doppler reaches the reader as credentials-absent (--no-exit-on-missing-only-secrets is passed; without it doppler run exits 1)" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$BKM_T read_class=credentials-absent" && grep -q "^doppler run .*--no-exit-on-missing-only-secrets" "$STUB_D/argv.log"'
-chk "verify: credentials-absent goes to the owner with the re-mint named for its class (exact prose)" 'has "SOLEUR_BKM_VERIFY state=read-failed table=$BKM_T read_class=credentials-absent next=owner" && has_line "$RF_TEXT"'
+chk "verify: credentials-absent goes to the owner with the Doppler config-history restore named for its class, not the re-mint (exact prose)" 'has "SOLEUR_BKM_VERIFY state=read-failed table=$BKM_T read_class=credentials-absent next=owner" && has_line "$RF_TEXT"'
 CHILD_ENV+=("BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com" "BETTERSTACK_QUERY_USERNAME=$OLD_USER" "BETTERSTACK_QUERY_PASSWORD=$OLD_PASS"); run --stage verify
 chk "verify: an inherited query-credential export never stands in for a key Doppler lacks" '[[ $RC -eq 1 ]] && ! has "SOLEUR_BKM_CONNECTION ok" && has "read_class=credentials-absent"'
 world verify-nokey 1 0; run --stage verify
@@ -469,6 +483,6 @@ chk "no token, password or username sentinel in any world's credentials file, ap
 chk "jq calls were recorded (the argv sentinel row covers jq too)" '[[ "$(grep -c "^jq " <<<"$ARGV_ALL")" -ge 10 ]]'
 chk "every curl call starts with --disable and carries --noproxy" '[[ -z "$(grep "^curl " <<<"$ARGV_ALL" | grep -vE "^curl --disable --noproxy \*")" ]]'
 
-if [[ "$PASS" -lt 94 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 94)\n' "$PASS"; exit 1; fi
+if [[ "$PASS" -lt 99 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 99)\n' "$PASS"; exit 1; fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'bastion-logs-bootstrap: FAIL (%s passed, %s failed)\n' "$PASS" "$FAIL"; exit 1; fi
 printf 'bastion-logs-bootstrap: PASS (%s)\n' "$PASS"

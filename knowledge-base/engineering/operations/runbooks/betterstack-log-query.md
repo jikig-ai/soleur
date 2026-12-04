@@ -763,95 +763,58 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-**Owner-gated, and by hand until #13504 ships the rotation tool.** It replaces the team-wide read credential: 12
-workflow files read the three repository secrets (`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`),
-and 4 more read the same three values from Doppler through `doppler run`. Run it only on the owner's go, and only when one
-of these holds:
+**Status: owner-gated, by hand, and untested.** #13504 tracks the rotation tool. Until it ships, this section is a
+list of constraints, not a procedure: it holds no command that writes, and nothing here has been run end to end. If a
+rotation is needed and #13504 has not shipped, the preferred path is to ship #13504 first. A hand rotation is for when
+the readers are already dead. Each write in it is a production write that needs the owner's approval in that session.
 
-- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on a re-run
-  after the read delay (~10 minutes, §"Connection details") and once more later. One failed read is not enough: a vendor
-  fault, or a source younger than the read delay, looks the same.
-- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`, `credentials-absent` or
-  `reader-refusal`.
+The credential is team-wide. 12 files under `.github` read the three repository secrets
+(`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`). 6 more name the same values and read
+them from Doppler through `doppler run`: 5 workflows and the composite action `cf-tunnel-registry-bridge`
+(`git grep -lE 'BETTERSTACK_QUERY_' -- .github` lists 18 files in all; both counts measured 2026-12-04).
 
-Keep the old connection until both stores (Doppler and the repository secrets) read OK through the new one. No step
-here deletes a connection; retiring the old one is a separate owner decision. The API token reaches curl only on stdin
-(`-K -`), never on argv or in a shell variable, and the response (it holds the password) goes to a 0600 file. Run every
-block from the repository root, in one shell.
+**When.** Only one of these qualifies:
 
-**1. Create the connection, and stop unless it answered 201 with three non-empty values:**
+- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on the
+  re-runs its text asks for (after the read delay, ~10 minutes, §"Connection details", and once more later). One failed
+  read is not enough: a vendor fault, or a source younger than the read delay, looks the same.
+- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`.
 
-```bash
-umask 077; out="$(mktemp)"
-code="$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain \
-  | awk '{ printf "header = \"Authorization: Bearer %s\"\n", $0 }' \
-  | curl --disable --noproxy '*' --proto '=https' -sS -X POST -H "Content-Type: application/json" \
-      --data '{"client_type":"clickhouse","team_ids":[520508]}' -o "$out" -w '%{http_code}' -K - \
-      --url https://logs.betterstack.com/api/v1/connections)"
-# → 201 {data:{attributes:{host,port,username,password,data_region}}}
-if [[ "$code" == 201 ]] && jq -e '.data.attributes | [.host, .username, .password] | all(type == "string" and length > 0)' "$out" >/dev/null; then
-  echo "created"
-else
-  echo "STOP: create http=$code or an incomplete answer; nothing was written"; rm -f "$out"
-fi
-```
+Nothing else qualifies. `credentials-absent` (the reader got an empty value; the credential still exists at the
+vendor) is fixed by an owner-gated restore of the previous set from the Doppler `prd_terraform` config history, and the
+repository secrets are not involved. `reader-refusal` (a usage error, the xtrace refusal, the host pin or the
+credential-shape refusal) goes to the owner with the reader's own error line from a direct run, because verify discards
+the reader's stderr. A new credential fixes neither.
 
-On `STOP`, write nothing. After a 201 with an incomplete answer, the connection exists but is unused: list the
-connections (below) and take its id to the owner.
+**MUST rules.** They bind whoever composes the commands, and the owner checks them before approving each write:
 
-**2. Wait out the read delay, then read the bastion, control and git-data tables with the NEW values.** They go into the
-reader's environment from the 0600 file, never onto argv:
+- **a.** The API token reaches curl only on stdin (`-K -`). No credential value goes on argv, in `--body`, in an echoed variable or in a log.
+- **b.** The create response (it holds the password) goes to a 0600 file, and that file is removed on every exit path: success, stop or failure. On any stop, note the new connection's id (never the password) for the owner.
+- **c.** Write nothing unless the create returned 201 and host, username and password are all non-empty strings.
+- **d.** Before any write, wait out the read delay, then read the bastion, control and git-data tables with the NEW values. The values go into the reader's environment from the file, never onto argv. Write nothing unless all three read. The wait is a floor, not a measurement: the ~10 minutes was measured for a new source on 2026-12-03, never for a new connection.
+- **e.** Doppler `prd_terraform` gets all three values in one upload, so it never holds a mixed set.
+- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.
+- **g.** The whole act runs in one sitting. A new shell or a resumed attempt starts again from Doppler, never from variables or files left by an earlier attempt.
+- **h.** Delete no connection. Retiring the old one is a separate owner decision.
 
-```bash
-sleep 600   # the read delay after a create (measured 2026-12-03, §"Connection details")
-. scripts/lib/betterstack-sources.sh
-ok=1
-for pair in "$BS_BASTION_TABLE:$BS_BASTION_TABLE_S3" "$BS_CONTROL_TABLE:$BS_CONTROL_TABLE_S3" "$BS_GIT_DATA_TABLE:$BS_GIT_DATA_TABLE_S3"; do
-  ( BETTERSTACK_QUERY_HOST="$(jq -r '.data.attributes.host' "$out")"
-    BETTERSTACK_QUERY_USERNAME="$(jq -r '.data.attributes.username' "$out")"
-    BETTERSTACK_QUERY_PASSWORD="$(jq -r '.data.attributes.password' "$out")"
-    export BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
-    bash scripts/betterstack-query.sh --table "${pair%%:*}" --table-s3 "${pair#*:}" \
-      'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' >/dev/null ) \
-    || { echo "read failed: ${pair%%:*}"; ok=0; }
-done
-echo "ok=$ok"
-```
+**Half-done states.** Each is a named risk until #13504 ships:
 
-Go on only with `ok=1`. Otherwise write nothing: the new connection is unused, so take it and the failed table to the
-owner (the old credentials still serve every reader).
+- Doppler is rotated and the repository secrets are not: the Doppler readers use the new set, the repository-secret
+  readers the old one.
+- A repository secret is EMPTY: every reader of it exits 3 (`credentials-absent`), and its alert reads stop.
+- A new connection exists and nothing uses it: an unused team-wide read credential (607388 was one). Its id goes to
+  the owner.
 
-**3. Store all three in Doppler in ONE call** (Doppler never holds a mixed set; its stdout lists every secret, so
-discard it):
+**Proof.** verify's `SOLEUR_BKM_CONNECTION ok` proves the Doppler store only. The repository store is proven only by a
+workflow run that reads the secrets. A fresh update time in `gh secret list` is not a read proof.
 
-```bash
-jq -c '{BETTERSTACK_QUERY_HOST: .data.attributes.host, BETTERSTACK_QUERY_USERNAME: .data.attributes.username,
-  BETTERSTACK_QUERY_PASSWORD: .data.attributes.password}' "$out" \
-  | doppler secrets upload /dev/stdin -p soleur -c prd_terraform --silent >/dev/null
-```
+**Rollback.**
 
-**4. Set the three repository secrets**, one `gh secret set` each with the value on stdin (never `--body`), then check
-that all three show the update time of this run, and delete the file:
+- Trigger: the new set fails a read AFTER a write.
+- Remedy: restore the previous set from the Doppler `prd_terraform` config history, then the repository secrets from those values under rule f.
+- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.
 
-```bash
-jq -j '.data.attributes.host' "$out" | gh secret set BETTERSTACK_QUERY_HOST
-jq -j '.data.attributes.username' "$out" | gh secret set BETTERSTACK_QUERY_USERNAME
-jq -j '.data.attributes.password' "$out" | gh secret set BETTERSTACK_QUERY_PASSWORD
-gh secret list | grep '^BETTERSTACK_QUERY_'
-rm -f "$out"
-```
-
-A rotation is not complete until step 4 is done: between steps 3 and 4, Doppler holds the new set and the repository
-secrets hold the old one (#13504 tracks the tool that does both as one act).
-
-**5. Prove it:** run `--stage verify` of the #13157 `bootstrap.sh` and expect `SOLEUR_BKM_CONNECTION ok`.
-
-**Rollback:** Doppler keeps every earlier version of the config. `doppler configs logs -p soleur -c prd_terraform`
-lists the upload entry, and `doppler configs logs rollback <the upload entry> -p soleur -c prd_terraform` restores the
-previous set. Then set the three repository secrets back from it, each value on stdin, for example
-`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain | gh secret set BETTERSTACK_QUERY_HOST`,
-and the same for `USERNAME` and `PASSWORD`. The old connection still exists (no step deletes it), so the restored set
-reads.
+Outside that exception the restored set reads, because the old connection still exists (rule h).
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
 

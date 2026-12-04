@@ -837,10 +837,14 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
 - **The connection fallback (removed):** the `connection` and `connection-resync` stages, and with them every
   `BETTERSTACK_QUERY_*` write in Doppler and the repository secrets, were removed from the bootstrap (CTO ruling,
   review round 6, 2026-12-03), and #13504 carries them to a standalone reviewed tool. The risks did not leave with
-  them: a rotation now runs by hand per betterstack-log-query.md §"Re-minting the query connection" (owner-gated; it
-  checks the create, reads all three tables with the new values before the Doppler upload, then sets the repository
-  secrets), and verify's `next=owner` lines route there. Its half-done state (Doppler rotated, the repository secrets
-  not) stays a risk until #13504 ships the tool that does both as one act.
+  them. Until #13504 ships, a rotation is done by hand under betterstack-log-query.md §"Re-minting the query
+  connection": a list of owner-gated constraints (CTO ruling, review round 7b, 2026-12-04), not a tested procedure. It
+  holds no write command, and no hand rotation has been run. verify's `next=owner` lines route there, and only
+  `read_class=credentials-rejected` (or a repeated `not-covering-persistent`) qualifies. Its named risks are three
+  half-done states: Doppler rotated and the repository secrets not; an EMPTY repository secret (a failing producer
+  piped into `gh secret set` stores an empty value, so every reader of it exits 3 `credentials-absent` and its alert
+  reads stop), which the round 7b user-impact review found uncovered; and a new connection that nothing uses. The
+  plan accepts these three risks until #13504 ships the tool that does the rotation as one tested act.
 - **If this leaks, the user's workflow is exposed via:** a leaked bastion Logs token lets its holder
   write false bastion kernel rows, but only into the bastion's own source. That could make an
   unpatched bastion read `observed`, and the bastion will be the jump to git-data, where users'
