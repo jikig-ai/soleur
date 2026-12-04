@@ -190,6 +190,7 @@ apps/web-platform/infra/web-private-nic-guard.test.sh	18000	measured
 apps/web-platform/infra/web-probes-token-rotation.test.sh	17000	measured
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	13000	measured
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	1500	measured
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	4000	floor
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	808000	measured
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1000	measured
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	58500	measured
