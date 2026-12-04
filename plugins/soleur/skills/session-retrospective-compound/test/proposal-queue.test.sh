@@ -1349,7 +1349,7 @@ fi
 # passes --live-run and the retro forwards it; a hand-run retro never does.
 SHIP_MD="$PLUGIN_DIR/skills/ship/SKILL.md"
 # shellcheck disable=SC2016
-if grep -qF 'Invoke `soleur:session-retrospective-compound` with `--live-run` (a parent one-shot may still own the ledger)' "$SHIP_MD" \
+if grep -qF 'Invoke `soleur:session-retrospective-compound` with `--live-run` (one-shot may still own the ledger)' "$SHIP_MD" \
   && grep -qF 'forward `--live-run` to triage only when your caller passed it (ship 3.95' "$SKILL_MD" \
   && grep -qF 'a hand-run retro never passes it' "$SKILL_MD"; then
   pass "W1 ship 3.95 passes --live-run and the retro forwards it only from that caller"

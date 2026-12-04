@@ -1609,12 +1609,14 @@ ASSERTED=$((ASSERTED + 1))
 CW_PROBE="$SEED/plugins/soleur/test/zz-lane-probe-unweighted.test.sh"
 assert_fixture_dir "$CW_PROBE"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$CW_PROBE" 2>/dev/null || true
+A25_LOG="$A25/seed.log"
+assert_fixture_dir "$A25_LOG"
 A25_RC=0
 ( source "$FENV" && git_fixture_env "$SEED" || exit 9
   cd "$SEED" || exit 9
   git add plugins/soleur/test/zz-lane-probe-unweighted.test.sh && git commit -qm probe-unweighted \
     && git ls-files --error-unmatch plugins/soleur/test/zz-lane-probe-unweighted.test.sh ) \
-  >>"$A25/seed.log" 2>&1 || A25_RC=$?
+  >>"$A25_LOG" 2>&1 || A25_RC=$?
 if [[ $A25_RC -eq 0 && -f "$CW_PROBE" ]]; then
   pass "arm 25 (precondition) the unweighted probe suite exists and is committed"
 else

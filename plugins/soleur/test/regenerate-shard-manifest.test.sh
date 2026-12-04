@@ -947,8 +947,8 @@ fi
 # T1f (must-PASS, non-canonical): a damaged stamp (two values, as a hand-merged
 # header leaves it) is replaced by one well-formed stamp, not kept forever.
 GA_BM="$FGA/badstamp-manifest.tsv"; GA_BD="$FGA/badstamp-durations.tsv"
-sed 's/^# generated-at=.*/# generated-at=2026-12-04T02:10:59Z 2026-12-05T00:00:00Z/' "$GA_M" > "$GA_BM"
-cp "$GA_D" "$GA_BD"
+sed 's/^# generated-at=.*/# generated-at=2026-12-04T02:10:59Z 2026-12-05T00:00:00Z/' "$GA_M" > "$FGA/badstamp-manifest.tsv"
+cp "$GA_D" "$FGA/badstamp-durations.tsv"
 { cat "$FGA/registered.txt"; printf 'ga-m4\n'; } > "$FGA/registered-badstamp.txt"
 inc "$FGA/registered-badstamp.txt" "$GA_BM" "$GA_BD" --write > /dev/null 2> "$FGA/t1f-err.txt" || true
 GA_BM_S="$(ga_stamps "$GA_BM")"
