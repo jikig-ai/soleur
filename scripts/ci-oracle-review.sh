@@ -3,10 +3,14 @@
 #
 # WHAT IT DECIDES. The oracle surface (scripts/ci-oracle-surface.txt — the committed oracle list, moved off the
 # retired S4 replay module's RATCHET_ORACLE by the retirement ruling of 2026-11-09) merges only after a
-# bound owner-review act:
-#   * pull_request — the merge-ref diff touches a BASE oracle-list member AND (author == deruelle OR an APPROVED
-#     review by deruelle whose commit_id is the PR head SHA exists). GitHub bars self-approval, so the author arm is
-#     the release valve for owner-authored oracle repairs. The classification list is resolved at run time from the
+# bound admin/maintainer review act (ADR-276 amendment 2026-12-04):
+#   * pull_request — the merge-ref diff touches a BASE oracle-list member AND (the author is a human repository
+#     admin/maintainer OR an APPROVED review by a human repository admin/maintainer whose commit_id is the PR head
+#     SHA exists). GitHub bars self-approval, so the author arm is the release valve for admin/maintainer-authored
+#     oracle changes. Repository role is resolved live via `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
+#     (requiring `user.type == "User"` and `admin` or `maintain`; bots and plain `write`/`triage`/`read`/`none`
+#     accounts are excluded; HTTP 404 is definitively untrusted; any other API/shape failure fails closed as `api`).
+#     The classification list is resolved at run time from the
 #     BASE commit in canonical-first order (the surface file wins wherever the two sources coexist on a branch —
 #     they never coexist on main): `git show <base>:scripts/ci-oracle-surface.txt` -> the base's legacy
 #     `git show <base>:<legacy replay path>` RATCHET_ORACLE import (transition bases, including the
@@ -60,7 +64,6 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_OPTIONAL_LOCKS=0
 
 readonly ORACLE_CONTEXT="oracle-review-required"
-readonly REQUIRED_REVIEWER="deruelle"
 readonly ORACLE_SURFACE="scripts/ci-oracle-surface.txt"
 # the path is assembled, never literal: the residual-zero census greps the retired name
 readonly ORACLE_REPLAY="scripts/ci-pr-"'affected-replay.py'   # legacy transition-base fallback only (deleted by the S4 retirement)
@@ -129,6 +132,70 @@ gh_read() {
     [[ "$attempt" -eq 2 ]] || sleep "$RETRY_DELAY"
   done
   die "gh api failed reading ${label}"
+}
+
+# actor_is_trusted <login> -> sets ACTOR_TRUSTED to yes|no; fails closed (api) on API or shape errors.
+# Resolves live effective repository permission via GitHub's collaborators permission endpoint (requires only
+# implicit Metadata:read on GITHUB_TOKEN, independent of private org-membership visibility). Memoized per
+# lowercased login in $PERM_CACHE (bash 3.2+ portable, zero temp files).
+PERM_CACHE=$'\n'
+ACTOR_TRUSTED="no"
+actor_is_trusted() {
+  local login="$1" key attempt raw verdict ok=0
+  ACTOR_TRUSTED="no"
+  # Bots are never trusted human oracle authors/reviewers; skip API lookup entirely.
+  case "$login" in
+    *"[bot]") return 0 ;;
+  esac
+  # Login shape guard before URL interpolation (prevents path traversal from review payloads).
+  [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || finish fail api
+  key="$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')"
+  case "$PERM_CACHE" in
+    *$'\n'"${key}=yes"$'\n'*) ACTOR_TRUSTED="yes"; return 0 ;;
+    *$'\n'"${key}=no"$'\n'*)  ACTOR_TRUSTED="no";  return 0 ;;
+  esac
+
+  raw=""
+  for attempt in 1 2; do
+    if raw="$(timeout 25 gh api "repos/${REPO}/collaborators/${login}/permission" 2>/dev/null)"; then
+      ok=1
+      break
+    fi
+    # Definitive HTTP 404 (deleted or non-user account) — untrusted, never retried, never an API outage.
+    if jq -e 'type == "object" and (.status == "404" or .status == 404)' <<<"$raw" >/dev/null 2>&1; then
+      PERM_CACHE="${PERM_CACHE}${key}=no"$'\n'
+      ACTOR_TRUSTED="no"
+      return 0
+    fi
+    [[ "$attempt" -eq 2 ]] || sleep "$RETRY_DELAY"
+  done
+  [ "$ok" -eq 1 ] || die "gh api failed reading collaborator permission"
+
+  verdict="$(jq -er '
+    if (type != "object")
+       or ((.user | type) != "object")
+       or ((.user.type | type) != "string")
+       or ((.user.permissions | type) != "object")
+       or ((.user.permissions.admin | type) != "boolean")
+       or ((.user.permissions.maintain | type) != "boolean")
+       or ((.role_name | type) != "string")
+    then error("shape")
+    elif (.user.type == "User")
+         and ((.user.permissions.admin == true)
+              or (.user.permissions.maintain == true)
+              or (.role_name == "admin")
+              or (.role_name == "maintain"))
+    then "yes"
+    else "no"
+    end
+  ' <<<"$raw" 2>/dev/null)" || finish fail api
+  case "$verdict" in
+    yes|no) ;;
+    *) finish fail api ;;
+  esac
+  PERM_CACHE="${PERM_CACHE}${key}=${verdict}"$'\n'
+  ACTOR_TRUSTED="$verdict"
+  return 0
 }
 
 # ---- pull_request arm -----------------------------------------------------------------------------------------
@@ -206,20 +273,39 @@ PY
   [ "$oracle_diff" = 1 ] || finish pass not-oracle
 
   # Oracle diff: the author arm (GitHub bars self-approval), then the bound-approval arm.
-  [ "$author" = "$REQUIRED_REVIEWER" ] && finish pass author
+  actor_is_trusted "$author"
+  [ "$ACTOR_TRUSTED" = yes ] && finish pass author
 
   gh_read "the reviews of PR #${PR_NUMBER}" --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews"
-  local reviews="$REPLY_JSON" bound any
+  local reviews="$REPLY_JSON" bound_logins any_logins reviewer
   # --paginate concatenates one JSON array per page; slurp and flatten. An unparseable reply is fail-closed `api`.
-  bound="$(jq -rs --arg who "$REQUIRED_REVIEWER" --arg sha "$PR_HEAD_SHA" \
-    '[.[][] | select(.user.login == $who and .state == "APPROVED" and .commit_id == $sha)] | length' \
-    <<<"$reviews" 2>/dev/null)" || finish fail api
-  [[ "$bound" =~ ^[0-9]+$ ]] || finish fail api
-  if [ "$bound" -ge 1 ]; then approved=1; finish pass approved; fi
-  any="$(jq -rs --arg who "$REQUIRED_REVIEWER" \
-    '[.[][] | select(.user.login == $who and .state == "APPROVED")] | length' \
-    <<<"$reviews" 2>/dev/null)" || finish fail api
-  [ "${any:-0}" -ge 1 ] && finish fail stale-approval
+  bound_logins="$(jq -rs --arg sha "$PR_HEAD_SHA" '
+    if any(.[]; type != "array") then error("shape") else . end
+    | [.[][] | if type != "object" then error("shape") else . end
+       | select(.state == "APPROVED" and .commit_id == $sha)
+       | select(.user != null)
+       | if (.user | type) != "object" or (.user.login | type) != "string" then error("shape") else .user.login end]
+    | unique[]
+  ' <<<"$reviews" 2>/dev/null)" || finish fail api
+  while IFS= read -r reviewer; do
+    [ -n "$reviewer" ] || continue
+    actor_is_trusted "$reviewer"
+    if [ "$ACTOR_TRUSTED" = yes ]; then approved=1; finish pass approved; fi
+  done <<< "$bound_logins"
+
+  any_logins="$(jq -rs '
+    if any(.[]; type != "array") then error("shape") else . end
+    | [.[][] | if type != "object" then error("shape") else . end
+       | select(.state == "APPROVED")
+       | select(.user != null)
+       | if (.user | type) != "object" or (.user.login | type) != "string" then error("shape") else .user.login end]
+    | unique[]
+  ' <<<"$reviews" 2>/dev/null)" || finish fail api
+  while IFS= read -r reviewer; do
+    [ -n "$reviewer" ] || continue
+    actor_is_trusted "$reviewer"
+    if [ "$ACTOR_TRUSTED" = yes ]; then finish fail stale-approval; fi
+  done <<< "$any_logins"
   finish fail review-required
 }
 
