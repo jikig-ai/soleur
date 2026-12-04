@@ -41,8 +41,9 @@ Constraints for every task: never SSH, never `git stash`, no `doppler run` (none
 
 ## 4. Checks (pre-merge ACs)
 
-- [ ] 4.1 Added-lines census: every added line containing `178730068` is either the expenses note
-  or a tick citation.
+- [ ] 4.1 Added-lines census: run `git diff origin/main...HEAD -U0 -- . ':!knowledge-base/project/plans/'
+  ':!*bastion-replace-verify-pins*' ':!knowledge-base/project/learnings/' | grep '^+' | grep 178730068`.
+  Every line it prints is either the expenses note or a tick citation.
 - [ ] 4.2 Run `expenses-verify-by-check.sh` on the edited ledger and on a copy of the origin/main
   ledger, on the same day. The exit codes must match, `tail -n +2` of the outputs must match, and
   neither run may exit 2.

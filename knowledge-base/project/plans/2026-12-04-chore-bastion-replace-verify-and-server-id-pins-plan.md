@@ -34,6 +34,51 @@ This plan:
 The PR says `Ref #12867`, `Ref #9421`, `Ref #12008`, `Ref #13489`, `Ref #13504`. It never says
 Closes, Fixes or Resolves for any of them, and the frontmatter has no `closes:`.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-04
+**Sections enhanced:** 3 (Acceptance Criteria, Phase 2, Sharp Edges)
+**Agents used in this pass:** none newly spawned. The plan had already been reviewed by the
+eng panel (DHH, Kieran, code-simplicity), the advisor consult, the CTO agent (R1-R6) and the
+learnings researcher. This is a 2-file pure-docs plan, so a wider fan-out would have added cost
+without adding coverage. The deepen pass ran the halt gates and the verification sweeps inline.
+
+### Gate results
+
+- 4.6 User-Brand Impact: pass. Threshold is `none`, and no Files to Edit path matches the
+  sensitive-path regex.
+- 4.7 Observability: skipped (pure docs).
+- 4.8 PAT sweep: 0 hits.
+- 4.12 Scope Check: one unfenced section with all three subsections, and no `unmapped` status.
+  Both `inferred` rows carry a ruling-backed justification.
+- Skipped (no trigger): 4.9 UI, 4.10 encryption, 4.11 guard, 4.13 task design and 4.55 downtime.
+  The replace already ran; this plan dispatches nothing.
+- 4.5 network-outage: the word "SSH" appears only as the "never SSH" constraint. There is no
+  network symptom, so the checklist does not apply.
+
+### Key improvements
+
+1. The census AC now also excludes this branch's artifacts under their archived path
+   (`':!*bastion-replace-verify-pins*'`; pathspec checked: 3 tracked files without it, 0 with it).
+   It also excludes `knowledge-base/project/learnings/`, so compound's learning may quote the old
+   pin as history.
+2. The silent-skip guard is verified: `bastion.test.sh:205` prints `[skip] terraform not installed
+   locally; EGRESS/HOSTKEY/BUDGET rows not executed`. The `[skip]`=0 count in Phase 2.1 catches it.
+3. Every cited fact was checked live: run, PR, issue and SHA, plus the attribution claims.
+   - Runs 47296484060 and 47294328811 succeeded at 85af3093c6. Run 47303262624 contains the
+     94-over line.
+   - #13376 merged as 85af3093c6. #13540's head is `7add11fdb7`, and its session-state lines were
+     read at that SHA. #13562 was filed (labels `type/bug`, `domain/engineering`,
+     `priority/p3-low`, `meta/machinery`; milestone "Phase 4: Validate + Scale").
+   - The plan cites no AGENTS rule ids.
+
+### Negative claims verified
+
+- "No workflow, test, fixture or code input hard-codes the live id": `git grep 178730068
+  origin/main` has 5 hits, all docs or a code comment.
+- "No file pins the old public IPv4": `git grep 2.29.124.45 origin/main` has 0 hits.
+- "host-state.sh prints no row timestamp": its header gives the row shape without a time field.
+
 ## Research Reconciliation — Brief vs. Codebase
 
 | Brief claim | Reality (verified 2026-12-04) | Plan response |
@@ -319,7 +364,7 @@ signals and changes none:
 - [ ] Phase 1.1 prints the two recorded read lines from SHA `7add11fdb7`, or the PR #13540 body
   fallback does.
 - [ ] Every added line that names the destroyed server is a record of the replace.
-  `git diff origin/main...HEAD -U0 -- . ':!knowledge-base/project/plans/' ':!knowledge-base/project/specs/feat-one-shot-bastion-replace-verify-pins/' | grep '^+' | grep 178730068`
+  `git diff origin/main...HEAD -U0 -- . ':!knowledge-base/project/plans/' ':!*bastion-replace-verify-pins*' ':!knowledge-base/project/learnings/' | grep '^+' | grep 178730068`
   must match only two kinds of line: the expenses note containing `destroyed server 178730068`, and
   the 5.4/5.5 tick citations, which contain `pin 178730068`.
   `git diff origin/main...HEAD -- knowledge-base/operations/expenses.md` shows only the REPLACED note
