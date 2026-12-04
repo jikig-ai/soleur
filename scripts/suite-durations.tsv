@@ -375,6 +375,7 @@ plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1496	measured
 plugins/soleur/test/zot-bridge-marker-emission.test.sh	1539	floor
 plugins/soleur/test/zot-http-deadlines-required.test.sh	174	measured
 plugins/soleur/test/zot-image-mirror-publish.test.sh	290	measured
+scripts/actions-event-policy	1535	floor
 scripts/actions-queue-health	2593	measured
 scripts/actions-queue-tail-8450	2039	measured
 scripts/alarm-issue-filing-guard	1563	measured

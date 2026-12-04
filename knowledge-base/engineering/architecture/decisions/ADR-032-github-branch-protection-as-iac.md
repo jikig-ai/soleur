@@ -1248,3 +1248,30 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
 - **Landing.** A pull request with live rows that is open when this lands keeps its earlier green until a new (not re-run)
   run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
   non-draft ones measured on 2026-11-29.
+
+## Addendum 2026-12-03 (#13445): Actions event policies are script-managed, a bounded AP-001 exception
+
+**Bounded exception: a GitHub setting the provider cannot manage is script-managed.** Since 2026-12-02 GitHub blocks
+`pull_request_target` on public repositories without an Actions event policy, and the required CLA checks stopped
+starting. The `integrations/github` provider has no Actions-policy resource (locked 6.12.1, latest 6.13.0; upstream
+PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 and 20709) live as
+`scripts/actions-event-policy-canonical.json`, the idempotent `scripts/apply-actions-event-policy.sh`
+(`--check` | `--apply`), a twice-daily read-only `--check` on the `infra/github` leg of
+`scheduled-terraform-drift.yml`, and the required static guard `scripts/lint-actions-event-policy.py` in
+`guards-ruleset`. `--apply` is an operator-authorized live write; no workflow writes these policies. The exception
+covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
+`knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
+
+| Alternative | Verdict |
+|---|---|
+| `Mastercard/restapi` provider in `infra/github` | Rejected: third-party code beside the App key, token in state and posted plan output, weaker `-lockfile=readonly` |
+| `terraform_data` + `local-exec` | Rejected: runs the write with the apply credential, hides the API in HCL |
+| Auto-apply on merge | Rejected: needs a standing `administration:write` token |
+| Catch-all default-deny policy | Rejected: enumerates every workflow's events, relies on an undocumented wildcard |
+
+Measured: creating any policy lifts GitHub's default block for the whole repository, so the static guard is the sole
+control against a new `pull_request_target` workflow. Residual: one diff can add such a workflow together with its
+canonical entry (or edit the guard), and code-owner review is not ruleset-enforced on this repo.
+
+**Revisit** when `integrations/github` ships an Actions-policy resource, or GitHub ships a deny-list rule type. Detail,
+commands and rollback: `infra/github/README.md#actions-event-policies`.
