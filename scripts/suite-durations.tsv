@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1539
-# generated-at=2026-12-02T10:32:51Z
+# default-weight-ms=1535
+# generated-at=2026-12-04T02:10:59Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -123,6 +123,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	14697	measured
 plugins/soleur/skills/community/test/community-argv.test.sh	92043	measured
 plugins/soleur/skills/community/test/github-community.test.sh	2024	measured
 plugins/soleur/skills/compound/test/phase-16.test.sh	1444	measured
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	1535	floor
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	7097	measured
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	2681	measured
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	284	measured
@@ -309,6 +310,7 @@ plugins/soleur/test/redact-class-parity.test.sh	110	measured
 plugins/soleur/test/regenerate-shard-manifest.test.sh	2654	measured
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	1719	measured
 plugins/soleur/test/render-c4-model.test.sh	8259	measured
+plugins/soleur/test/required-absent-startup-failure.test.sh	1535	floor
 plugins/soleur/test/required-checks-canonical-parity.test.sh	6609	measured
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	9313	measured
 plugins/soleur/test/resolve-debt.test.sh	935	measured
@@ -319,6 +321,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	120	measured
 plugins/soleur/test/reusable-release-idempotency.test.sh	3374	measured
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2543	measured
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	802	measured
+plugins/soleur/test/review-seat-guard-hook.test.sh	1535	floor
 plugins/soleur/test/roadmap-reconcile.test.sh	6244	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	92	measured
 plugins/soleur/test/schedule-skill-once.test.sh	56	measured
@@ -372,6 +375,7 @@ plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1496	measured
 plugins/soleur/test/zot-bridge-marker-emission.test.sh	1539	floor
 plugins/soleur/test/zot-http-deadlines-required.test.sh	174	measured
 plugins/soleur/test/zot-image-mirror-publish.test.sh	290	measured
+scripts/actions-event-policy	1535	floor
 scripts/actions-queue-health	2593	measured
 scripts/actions-queue-tail-8450	2039	measured
 scripts/alarm-issue-filing-guard	1563	measured
@@ -451,6 +455,7 @@ scripts/followthroughs/inngest-cli-version-12787	1535	floor
 scripts/followthroughs/inngest-hostmetrics-trim-11602	3272	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	57425	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
+scripts/followthroughs/kb-semantic-oom-soak-13311	1535	floor
 scripts/followthroughs/main-health-monitor-mutations-12626	736	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	592	measured
 scripts/followthroughs/parked-green-synthesis-11362	142	measured
@@ -459,10 +464,12 @@ scripts/followthroughs/post-deploy-incident-soak	1197	measured
 scripts/followthroughs/pr-battery-gate-saving-9323	134645	measured
 scripts/followthroughs/registry-clientip-alert-7530	40902	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1253	measured
+scripts/followthroughs/soleur-repo-owner-13473	1535	floor
 scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
 scripts/ga-lb-pool-soak-6027	1539	floor
 scripts/generate-kb-index-live	2052	measured
+scripts/gh-org-transfer-snapshot	1535	floor
 scripts/ghcr-read-retired-8036	1745	measured
 scripts/git-data-boot-poll-8178	2086	measured
 scripts/git-data-reboot-evidence-landed-8210	1407	measured
@@ -613,6 +620,7 @@ scripts/rename-guard	4463	measured
 scripts/review-reminder-liveness	91	measured
 scripts/rotate-sentry-actions-ro-token	9283	measured
 scripts/rotate-supabase-db-credential	463	measured
+scripts/rule-audit	1535	floor
 scripts/rule-metrics-aggregate	2223	measured
 scripts/rules-loader-stamp-probe	117	measured
 scripts/run-report-exit-first-contact-8076	942	measured
@@ -697,6 +705,7 @@ tests/scripts/bastion-boot-verify	1530	measured
 tests/scripts/bastion-host-birth-gate	5196	measured
 tests/scripts/bastion-host-replace-gate	27000	estimate
 tests/scripts/bastion-host-replace-workflow	234924	estimate
+tests/scripts/bastion-logs-bootstrap	1535	floor
 tests/scripts/betterstack-absence-classifier	54	measured
 tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured
@@ -719,6 +728,7 @@ tests/scripts/dev-suite-mutex	10736	measured
 tests/scripts/dev-suite-mutex-wiring	59	measured
 tests/scripts/dispatch-web-redeploy	1320	measured
 tests/scripts/eu-location-allowset-parity	15	measured
+tests/scripts/git-data-birth-disclosure-wiring	1535	floor
 tests/scripts/git-data-birth-readiness-gate	183846	measured
 tests/scripts/git-data-boot-signal-poll	4083	measured
 tests/scripts/git-data-host-birth-gate	17890	measured

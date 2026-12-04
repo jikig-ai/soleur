@@ -548,6 +548,16 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "plugins/soleur/skills/community/test/community-argv.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# compound route step 3 budget-fit pins (#13353 retro): reads SKILL.md step 3 and the fit reference.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
+  "plugins/soleur/skills/compound/SKILL.md"
+  "plugins/soleur/skills/compound/references/route-budget-fit.md"
+  "plugins/soleur/skills/compound/test/route-budget-fit.test.sh"
+  "plugins/soleur/skills/compound-capture/SKILL.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
@@ -632,6 +642,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# plugins/soleur/test/review-seat-guard-hook.test.sh — its `find .` / `git ls-files` text is row DATA fed to the
+# hook on stdin, never run; the suite reads only the files below (ADR-339).
+AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
+  "plugins/soleur/hooks/review-seat-guard.sh"
+  "plugins/soleur/hooks/lib/shell-argv.pl"
+  "plugins/soleur/hooks/destructive-command-guard.sh"
+  "plugins/soleur/test/fixtures/review-seat-envelope.json"
+  "plugins/soleur/test/review-seat-guard-probe.sh"
+  "plugins/soleur/test/review-seat-guard-hook.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
@@ -639,6 +660,35 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings). Same root list as the #11810
+  # block in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS; the th6
+  # census in scripts/test-all-affected.test.sh checks both against the live
+  # top-level roots, so a NEW top-level dir reds there until re-enumerated.
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -1047,6 +1097,7 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/affected-glob.sh"
   "scripts/lint-trap-tempfile-ownership.py"
   "scripts/lint-supabase-deprecated-endpoints.sh"
   "scripts/lint-diagnosis-claims.sh"
@@ -1508,6 +1559,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
   "apps/web-platform/infra/inngest-doublefire-probe.sh"
@@ -1780,6 +1832,15 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-boot-signal-poll.sh"
+)
+
+# tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
+# path inside an embedded python3 block; neither is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/git-data-birth-disclosure.yml"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
@@ -3373,7 +3434,9 @@ AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS=(
   # it mints a root-only edge matching dir-less lines, masquerading as coverage.
   # A `.gitignore` under a NEW
   # top-level dir stays uncovered until re-enumerated — same residual as the
-  # #11648 enumeration above; the th6 census bounds it.
+  # #11648 enumeration above; the th6 census (its `.gitignore` arm) bounds it.
+  # The gitleaks-rules T13 edges in
+  # AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS repeat this list.
   ".gitignore"
   "glob:.agents/**.gitignore"
   "glob:.claude/**.gitignore"
@@ -4587,6 +4650,7 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_AFFECTED_TESTS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/affected-tests.sh"
   "plugins/soleur/scripts/affected-tests.test.sh"
   "plugins/soleur/scripts/lib/affected-tests/"
+  "plugins/soleur/skills/ship/references/affected-gate-contract.md"  # F4n/F4n2 pin its rc 1 contended runner-signal text
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
@@ -5349,6 +5413,15 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
+# through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
+  "apps/web-platform/infra/bastion-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
@@ -5427,6 +5500,17 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
   "apps/web-platform/infra/doppler-config-inventory.txt"  # real read: the D2 census floor (B load_targets; S INV_CFGS)
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-old-login-token-remint-bootstrap.sh"
+)
+# tests/scripts/bastion-logs-bootstrap — the #13157 bastion Logs-source bootstrap suite, which finds bootstrap.sh by
+# glob; the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_BASTION_LOGS_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/betterstack-read-classify.sh"  # real read: copied into the fixture repo
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-logs-bootstrap.sh"
 )
 # tests/scripts/cf-old-login-token-remint-browser — the #12931 Phase 5 dashboard browser bodies and sink beside
 # that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.

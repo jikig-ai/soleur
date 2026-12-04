@@ -27,30 +27,21 @@ locals {
   # .50 reserved); the precondition below and bastion.test.sh SHAPE both check it.
   bastion_private_ip = "10.0.1.70"
   bastion_host_name  = "soleur-bastion"
-}
 
-data "hcloud_server_type" "bastion" {
-  name = "cx23"
-}
+  # (#13157) The bastion's OWN Better Stack Logs source (soleur-bastion-logs-prd, team 520508,
+  # eu-central-1a, 90 d): the ingest URL copied from the POST /api/v2/sources create response, the
+  # git-data.tf precedent (local.git_data_betterstack_ingest_url). Not Terraform-managed (ADR-198
+  # addendum). Minted 2026-12-03 (source 2868384, bootstrap.sh mint stage SOLEUR_BKM_PINS line);
+  # scripts/betterstack-ingest-parity.test.sh carries the sentinel row that goes red if a
+  # placeholder comes back.
+  bastion_betterstack_ingest_url  = "https://s2868384.eu-central-1a.betterstackdata.com/"
+  bastion_betterstack_ingest_host = regex("^https://([a-z0-9.-]+)/$", local.bastion_betterstack_ingest_url)[0]
 
-resource "hcloud_server" "bastion" {
-  name = local.bastion_host_name
-  # A literal, not a variable (F4): a type change is the owner's money decision, and a variable
-  # invites a silent -var. If cx23 is out of stock the stock gate refuses; do not switch type here.
-  server_type = "cx23"
-  location    = var.location
-  image       = "ubuntu-24.04"
-  # git-data's shape: the default key, so Hetzner never mints a root password. Create-time only.
-  ssh_keys = [hcloud_ssh_key.default.id]
-
-  # (F8) A public IPv4 for egress only (no NAT gateway exists in this account). No IPv6, so no path
-  # bypasses the IPv4 allowlist.
-  public_net {
-    ipv4_enabled = true
-    ipv6_enabled = false
-  }
-
-  user_data = templatefile("${path.module}/bastion-cloud-init.yml", {
+  # (#13157) The whole render, stored base64gzip'd (git-data.tf and ADR-080's decode chain: cloud-init
+  # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
+  # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
+  # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
+  bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
     sentry_dsn = var.sentry_dsn
     # The egress allowlist's Sentry row. server.tf's one DSN parser; "" for an empty DSN, which the
@@ -65,13 +56,45 @@ resource "hcloud_server" "bastion" {
     # bastion plan shows it as no-op.
     bastion_heartbeat_env_b64 = base64encode("HEARTBEAT_URL=${betteruptime_heartbeat.bastion.url}\n")
     bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
+    # (#13157) The kernel-marker emitter, its 0600 env file (base64 for the same reason as the
+    # heartbeat's) and the Logs ingest host for the egress allowlist's one optional row.
+    bastion_kernel_marker_b64       = base64encode(file("${path.module}/bastion-kernel-marker.sh"))
+    bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
+    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
   })
+  bastion_user_data = base64gzip(local.bastion_user_data_plain)
+}
+
+data "hcloud_server_type" "bastion" {
+  name = "cpx12"
+}
+
+resource "hcloud_server" "bastion" {
+  name = local.bastion_host_name
+  # A literal, not a variable (F4): a type change is the owner's money decision, and a variable
+  # invites a silent -var. If cpx12 is out of stock the stock gate refuses; do not switch type here.
+  # Was cx23 until 2026-12-02: cx23 sold out in every EU location, and the owner chose cpx12 (1 vCPU AMD x86,
+  # 2 GB, 40 GB, EUR 9.49) over waiting (#13113).
+  server_type = "cpx12"
+  location    = var.location
+  image       = "ubuntu-24.04"
+  # git-data's shape: the default key, so Hetzner never mints a root password. Create-time only.
+  ssh_keys = [hcloud_ssh_key.default.id]
+
+  # (F8) A public IPv4 for egress only (no NAT gateway exists in this account). No IPv6, so no path
+  # bypasses the IPv4 allowlist.
+  public_net {
+    ipv4_enabled = true
+    ipv6_enabled = false
+  }
+
+  user_data = local.bastion_user_data
 
   lifecycle {
     # Also the referencing edge that keeps data.hcloud_server_type.bastion alive under -target.
     precondition {
       condition     = data.hcloud_server_type.bastion.architecture == "x86"
-      error_message = "cx23 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
+      error_message = "cpx12 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
     }
     # Same shape check as inngest-host.tf: the DSN is interpolated raw into the cloud-config, so a
     # trailing newline makes the whole document unparseable. Empty stays legal here so bare
@@ -87,6 +110,13 @@ resource "hcloud_server" "bastion" {
         !contains([local.git_data_private_ip, local.registry_private_ip, local.inngest_private_ip, var.grok_dogfood_private_ip], local.bastion_private_ip)
       )
       error_message = "local.bastion_private_ip=${local.bastion_private_ip} must be inside ${hcloud_network_subnet.private.ip_range} and distinct from every web host and fixed host private IP."
+    }
+    # (#13157, Guard 5) The STORED bytes against Hetzner's cap, and the header cloud-init needs. Both
+    # nonsensitive() calls unmark only a boolean and a byte count, never the token; without the one in
+    # error_message a failing check prints no message at all (inngest-host.tf:504/:589 shape).
+    precondition {
+      condition     = nonsensitive(length(local.bastion_user_data) <= 32768 && startswith(local.bastion_user_data_plain, "#cloud-config\n"))
+      error_message = "bastion user_data is ${nonsensitive(length(local.bastion_user_data))} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would destroy the host and then fail the create."
     }
     ignore_changes = [ssh_keys]
   }

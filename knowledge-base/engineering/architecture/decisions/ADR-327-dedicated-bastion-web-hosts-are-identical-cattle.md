@@ -85,6 +85,8 @@ acts are in `knowledge-base/engineering/operations/runbooks/bastion-host.md`.
   `user_data` as the metadata endpoint serves it to root on the host) stays valid until a deliberate rotation, which the runbook defines.
 - **Cost.** The bastion is EUR 5.99 per month (cx23 plus its primary IPv4), not the EUR 4–5 above.
   The owner's go on the real birth accepts it; the ledger rows land in this PR.
+  Since 2026-12-02 it is EUR 9.99 (cpx12 plus its IPv4): cx23 sold out in every EU location, and the owner chose
+  cpx12 over waiting, at the first replace (#13113).
 
 ## Addendum — 2026-11-20 (#12941, first-boot rehearsal)
 
@@ -201,8 +203,8 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 
 ## Addendum — 2026-11-29 (#13113, the heartbeat)
 
-The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: adopting, until the monitor
-is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
+The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: accepted. The monitor was
+armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx12 bastion, server 178730068, at READY). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
 
 - **The monitor is not a bastion resource.** `betteruptime_heartbeat.bastion` lives in `uptime-alerts.tf`. The per-merge
   apply creates it, paused. `bastion-resources.txt` is not widened: the monitor's URL is read by the bastion's user data,
@@ -334,7 +336,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
   resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
 - **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
-  grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
+  grace from 1200 s (set by #13154, on `main` since 2026-12-02) to 480 s by the per-merge apply, read back live: the reverse order
   would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
   target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
   expected, the monitor is not paused for it, boot-verify stays the verdict, and the grace PR changes the runbook's
@@ -364,3 +366,39 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   - each merge of B, the jump PR and the connector PR;
   - #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the heartbeat; the
     out-of-band Logs source.
+
+## Addendum — 2026-12-02 (#13157, the kernel marker)
+
+**Status: adopting until the post-merge replace.** The repository carries the target state from template PR A's merge; the
+marker is live only once the owner-approved bastion replace boots from this template and the source is minted and connected.
+
+- **Its own emitter, held to the shared collector.** The bastion ships no Vector and no Docker, so it cannot run the shared
+  collector through the journald path. `apps/web-platform/infra/bastion-kernel-marker.sh` reuses the collector's measurement
+  logic with `role=bastion` and no `host=`, refuses any line outside one anchored grammar (exit 65) and POSTs the one-key
+  body `{"message": <line>}`. `host-kernel-marker.test.sh` runs every `run_hkm --role web` case through both programs and requires the
+  same line, so a drift in either reds there. The token reaches curl only on stdin (`-K -`); the unit loads no
+  `EnvironmentFile=` (ruling W1). Timer: 2 minutes after boot, then every 6 hours.
+- **A single-purpose Logs source, minted, with no Terraform resource.** `soleur-bastion-logs-prd` (team 520508,
+  `eu-central-1a`, 90 days) has one writer, the emitter, so the source is the identity. It is minted by the staged
+  `bootstrap.sh` in the #13157 spec directory after the owner's typed go, per ADR-198's 2026-12-02 addendum; the token
+  is the sensitive variable `bastion_betterstack_logs_token`, baked into a 0600 root file.
+- **The bootstrap probe row.** The source carries one historical extra row: the
+  `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` row a bootstrap connection stage posted on 2026-12-03 to prove a
+  new SQL connection read the table (the run that left orphan 607388; no connection was rotated to, see the #13157 note in
+  `betterstack-log-query.md`). That stage was removed (CTO ruling, review round 6, 2026-12-03; #13504), so no
+  other probe row is written. The
+  reader's prefix filter (`SOLEUR_HOST_KERNEL v=1 role=bastion` and a space) ignores it.
+- **Egress: the AS10922 family and the single optional row.** "Egress rows land with the consumer they serve" (2026-11-18)
+  gains one optional row: the Logs ingest host, cited to `bastion-kernel-marker.service`, resolved into a third root-only set
+  `soleur_egress_logs` (tcp/443). The addresses are Better Stack's multi-tenant ingest (AS10922): root on the bastion can
+  reach any tenant's source there, the same exfiltration class the Sentry row already accepts. The row is the only one
+  allowed the `optional` field (`lib/bastion-lint.py` requires exactly one, citing that unit): a lookup that answers
+  nothing, or anything other than public IPv4, logs `SKIP: <host>` and leaves its own set empty rather than failing the
+  refresh, so a failed or non-public Logs lookup degrades the marker only, never the heartbeat or the host's other egress.
+- **Refresh figures.** The egress refresh moves to every 5 minutes and the heartbeat's `MAX_AGE_S` to 900 s. The interval check
+  models systemd's 60 s timer slack: `2 × (refresh + 60) <= max_age` and `refresh + 60 < grace`. Grace stays 1200 s here;
+  the 2026-12-01 "Grace" bullet's later PR moves it.
+- **The stored budget.** `user_data` is `base64gzip()` of the whole render (compression, not encryption), with a plan-time
+  precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 49.3 KB raw, 26.5 KB stored
+  (after the #13376 review round; 45.9 KB / 24.9 KB before it).
+  `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.

@@ -150,6 +150,7 @@ says so; commands and results are in
 | Upgrade, rollback and restart on shared state | **HOLDS** — all four version pairs and v1.45.1 → v1.53.0 → v1.45.1, graceful and hard kill, short and 75 s outages; see the rollback section for the hard-kill repeat |
 | `inngest-trace-retention` SQL | **HOLDS** on both stores, after a fix: on SQLite the spans join matched nothing (text against blob run ids), on both binaries. `traces` rows with a zero run id are never deleted (see the reference document) |
 | Goose migrations on `start` | **NONE** — the Postgres migration directories are identical |
+| `apps` read excludes archived rows; `deleteApp(id)` sets `archived_at` on that id and returns the id (`inngest-archive-stale-apps.sh`) | **HOLDS** — the hook's two GraphQL literals (`apps` read, `deleteApp`) replayed on 2026-12-02 against v1.45.1 and v1.53.0 (`inngest start`, SQLite, two unreachable `--sdk-url` values, local only): identical responses. The evidence is the fixture provenance header of `inngest-archive-stale-apps.test.sh`, not the reference document |
 
 ## Version-scoped claim register
 
@@ -158,15 +159,15 @@ the pinned version. **The claim phrasing contract is `inngest vX.Y.Z` (or
 `inngest (vX.Y.Z)`)** — alternate phrasings (`inngest-server v…`, `pinned v…`, a bare
 `vX.Y.Z`) are invisible to the regex; write the canonical form when re-stamping. The
 REQUIRED claim locations (each must carry >=1 claim) are `inngest-inventory.sh`,
-`inngest-doublefire-probe.sh`, `inngest-host.tf`, and `betterstack-logs-alerts.tf`.
+`inngest-doublefire-probe.sh`, `inngest-host.tf`, `betterstack-logs-alerts.tf`, and `inngest-archive-stale-apps.sh`.
 
 | Claim | Location | Status |
 |---|---|---|
-| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh` | Re-verified vs v1.53.0 — see the reference document |
+| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh`, `inngest-archive-stale-apps.sh` | Re-verified vs v1.53.0 — the probes: see the reference document; the archive hook: its two GraphQL literals (the `apps` read and `deleteApp`; four at capture time, the restore pair was removed by CTO ruling Q1) were replayed against `inngest/inngest:v1.53.0` on 2026-12-02 and every response matched the v1.45.1 capture (the `apps`/`deleteApp` row of the re-verification table) |
 | Step-524 error-text needles | `betterstack-logs-alerts.tf` | Re-verified vs v1.53.0 source |
 | Idle-time flag is MINUTES | `inngest-bootstrap.sh` | Re-verified vs v1.53.0 `pkg/devserver` source |
 | `inngest start` host topology | `inngest-host.tf` | Re-stamped |
-| Companion test-file comments (flag units, GQL shapes, 404 route) | `inngest.test.sh`, `inngest-inventory.test.sh`, `inngest-enumerate-reminders.test.sh`, `inngest-doublefire-probe.test.sh`, `inngest-wiped-volume-verify.test.sh` | Re-stamped — in the follower list |
+| Companion test-file comments (flag units, GQL shapes, 404 route) | `inngest.test.sh`, `inngest-inventory.test.sh`, `inngest-enumerate-reminders.test.sh`, `inngest-doublefire-probe.test.sh`, `inngest-wiped-volume-verify.test.sh`, `inngest-archive-stale-apps.test.sh` | Re-stamped — in the follower list |
 
 Outside check 7's regex, re-stamped by hand and covered only by the old-version sweep
 in the reference document: `inngest-trace-retention.{sh,sql,sqlite.sql}`, `inngest-tls.tf`,

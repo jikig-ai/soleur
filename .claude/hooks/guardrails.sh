@@ -783,7 +783,7 @@ _gate_one_filing() {
   # EXEMPT ONLY a positively-identified OWNER/REPO whose owner is not ours:
   # anything else -- an expansion, an unrecognized spelling -- stays gated.
   if [[ "$has_repo" == 1 && "$repo" =~ ^([A-Za-z0-9-]+)/[A-Za-z0-9._-]+$ \
-        && "${BASH_REMATCH[1]}" != "jikig-ai" ]]; then
+        && "${BASH_REMATCH[1]}" != "jikig-ai" && "${BASH_REMATCH[1]}" != "soleur-ai" ]]; then
     return 0
   fi
 
