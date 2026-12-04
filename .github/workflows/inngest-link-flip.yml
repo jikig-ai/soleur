@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "flip = pending lease, canary-then-prod redeploy, verify, then flag 1. off = remove the flag and redeploy on http (rollback)."
+        description: "flip = pending lease, canary-then-prod redeploy, verify, then flag 1. off = remove the flag and redeploy on http (rollback); plain HTTP then becomes the normal state of the web-to-scheduler link, so Privacy Policy s11, DPD 8.1(c), the DPA template and the Art 30 PA-13 markers are corrected the same day (knowledge-base/legal/audits/2026-12-counsel-review-12742.md)."
         required: true
         type: choice
         options:

@@ -75,7 +75,7 @@ ok = True
 
 if "--verify-applied" in args:
     tree = {}
-    for path, _old, new in edits:
+    for path, old, new in edits:
         t = tree.setdefault(path, open(R + path, encoding="utf-8").read())
         n = t.count(new)
         if n != 1:
