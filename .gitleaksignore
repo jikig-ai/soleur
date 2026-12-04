@@ -53,8 +53,8 @@ ef981119625be9a680e32812455644261bd6f5ac:knowledge-base/project/learnings/2026-1
 # #13382: hooks_json_keyless renders hooks.json.tmpl with fixed non-empty sentinels
 # ("0123456789abcdef..." / "fedcba98...", 128 chars) so the trigger hash carries no credential material.
 # Not a credential (comment above the locals in server.tf). Git-mode entries cover the introducing commit; at the
-# tip server.tf computes the sentinel (local.webhook_hmac_sentinel), so only the tftest literal needs a path-form entry.
+# tip server.tf computes the sentinel (local.webhook_hmac_sentinel) and the tftest uses a zero-entropy value, so no
+# path-form (line-numbered) entry is needed.
 52ce693f5a1805ceee148531509c4edf31d0815d:apps/web-platform/infra/server.tf:generic-api-key:20
 52ce693f5a1805ceee148531509c4edf31d0815d:apps/web-platform/infra/server.tf:generic-api-key:29
 52ce693f5a1805ceee148531509c4edf31d0815d:apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl:generic-api-key:140
-apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl:generic-api-key:139
