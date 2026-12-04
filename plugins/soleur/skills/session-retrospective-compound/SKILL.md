@@ -18,7 +18,7 @@ Session-end retrospective that mines a session transcript and `run_health.json` 
 ## Trigger (tiered, cross-harness — `#12577`)
 
 - **Claude Code:** Stop hook (`plugins/soleur/hooks/stop-hook.sh`) auto-runs `maybe_trigger_retrospective` at true session end using stdin `stop_hook_active` (zero on-disk marker files).
-- **All harnesses:** Pipeline skills (`soleur:one-shot`, `soleur:test-fix-loop`, `soleur:ship`) invoke this skill as their final step after sealing `run_health.json`.
+- **All harnesses:** Pipeline skills (`soleur:one-shot`, `soleur:test-fix-loop`, `soleur:ship`) invoke this skill as their final step (one-shot and test-fix-loop after sealing `run_health.json`; ship before cleanup, with `--live-run`).
 - **All harnesses:** Manual invocation (`soleur:session-retrospective-compound`) anytime.
 
 ## Input & Cost Control (`#12575`, `#12576`)
@@ -42,7 +42,7 @@ Session-end retrospective that mines a session transcript and `run_health.json` 
    ```bash
    bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/triage-session.sh" \
      --run-dir "$RUN_DIR" \
-     --transcript "$TRANSCRIPT_PATH"
+     --transcript "$TRANSCRIPT_PATH" ${LIVE_RUN:+--live-run}
    ```
 
 3. When subagent spawning is available and further transcript header disambiguation is needed, spawn `soleur:engineering:research:session-retrospective-analyst` with ONLY the transcript path, `run_health.json` path, pre-computed `triage-session.sh` output, and framing note (zero conversation history).

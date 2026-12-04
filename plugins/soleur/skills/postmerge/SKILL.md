@@ -589,6 +589,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Sentry monitors: <HEALTHY/WARNING/SKIPPED>
 - Sentry error-count delta: <AUTO-RESOLVED/STOPPED/STILL-FIRING/SKIPPED>
 - Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
+- Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 - File freshness: <PASSED/N files checked>
 - Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
@@ -617,6 +618,7 @@ Production health: <PASSED/SKIPPED/FAILED>
 Sentry monitors: <HEALTHY/WARNING/SKIPPED>
 Sentry error-count delta: <AUTO-RESOLVED/STOPPED/STILL-FIRING/SKIPPED>
 Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
+Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 File freshness: <N files verified>
 Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
