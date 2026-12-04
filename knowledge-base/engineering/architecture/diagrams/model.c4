@@ -225,7 +225,7 @@ model {
 
       skills = container "Skills" {
         technology "Markdown SKILL.md"
-        description "108 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+        description "109 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
       }
       agents = container "Agents" {
         technology "Markdown Agent Defs"
