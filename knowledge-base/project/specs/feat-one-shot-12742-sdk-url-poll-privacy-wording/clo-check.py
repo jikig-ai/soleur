@@ -48,12 +48,23 @@ def strip_past_notes(t):
 args = sys.argv[1:]
 if "--date" not in args:
     sys.exit("usage: clo-check.py --date YYYY-MM-DD [--apply | --verify-applied]  (--date is required: the merge day, UTC)")
-date = args[args.index("--date") + 1]
-d = datetime.date.fromisoformat(date)
+i = args.index("--date") + 1
+if i >= len(args):
+    sys.exit("--date needs a value: YYYY-MM-DD")
+date = args[i]
+try:
+    d = datetime.date.fromisoformat(date)
+except ValueError:
+    sys.exit(f"--date must be YYYY-MM-DD, got {date!r}")
+if date != d.isoformat():
+    sys.exit(f"--date must be YYYY-MM-DD, got {date!r}")  # fromisoformat also takes 20261205 / 2026-W49-6
 long_date = f"{d.strftime('%B')} {d.day}, {d.year}"
 
 g = {}
 exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clo-drafts.py")).read(), g)
+for name in g["DATE_BOUND"]:  # a re-date must not silently no-op on a span whose sentinel text was edited
+    if "Updated 2026-12-04, ref #12742" not in g[name] and "December 4, 2026" not in g[name]:
+        sys.exit(f"DATE_BOUND span {name} carries no 2026-12-04 sentinel; re-dating would be a no-op")
 edits = []
 for path, old, new in g["EDITS"]:
     for name in g["DATE_BOUND"]:
@@ -69,6 +80,8 @@ if "--verify-applied" in args:
         n = t.count(new)
         if n != 1:
             print("NEW SPAN COUNT", n, path, new[:90]); ok = False
+        if old not in new and t.count(old) != 0:  # a replaced span must be gone (e.g. kept by a conflict resolution)
+            print("OLD SPAN SURVIVES", t.count(old), path, old[:90]); ok = False
     for path in g["HERO_MIRRORS"]:
         if f"| Last Updated {long_date}</p>" not in tree[path]:
             print("HERO DATE MISSING", long_date, path); ok = False

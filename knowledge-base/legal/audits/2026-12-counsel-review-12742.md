@@ -8,17 +8,19 @@ related: [10390, 10136, 10538, 10479, 12887, 13203, 13479, 13535, 13387, 10540, 
 status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1)"
 signed_off_at: 2026-12-04
 signed_off_by: "CLO agent function run via subagent as the CLO-Q7 pre-merge read of PR #13531 (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). It can stand as the ship Phase 5.5 Counsel-Review CLO-Attestation Gate if that gate fires on this PR."
-disposition: "DISCHARGED for the merge of PR #13531, conditioned on pre-merge conditions P-1 to P-4 below. These are conditions, and this review satisfies none of them. No in-PR text correction is required. Every published, template and register claim in the diff matches the ledger rows, the code named in the Method section and the cited #12742 comments. The narrowed wording claims no TLS for either scheduler leg and names no Inngest build, so it does not depend on the v1.53.0 scope that ledger row 6 does not yet record. Not external counsel."
+disposition: "DISCHARGED for the merge of PR #13531, conditioned on pre-merge conditions P-1 to P-4 below. These are conditions, and this review satisfies none of them. No in-PR text correction is required. Every published, template and register claim in the diff matches the ledger rows, the code named in the Method section and the cited #12742 comments. The narrowed wording claims no TLS for either scheduler leg and names no Inngest build, so it does not depend on the v1.53.0 scope that ledger row 6 does not yet record. Not external counsel. [Amended 2026-12-04, review-panel round (L1 to L8, see 'Panel round' below): the panel found in-PR corrections, now drafted in clo-drafts.py, so 'No in-PR text correction is required' no longer holds. Under P-2 a clo-drafts.py change requires a new CLO read. That re-read, against the diff re-applied from the amended drafts, is PENDING. Until it is recorded here, this disposition does not cover the diff that will merge.]"
 tier_classification: Tier 2
 non_blocking:
   - "N1 — knowledge-base/engineering/architecture/nfr-register.md, the in-transit NFR's System-Level Status, still says 'the private-network Inngest sdk_url poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538'. That sentence became stale with PR #13479 and the 2026-12-03 archive, not with this PR, and CLO-Q8 ruled the NFR register out of scope. It is an engineering register, not a legal record, and it is not published. File a tracking issue for the CTO (wg-when-an-audit-identifies-pre-existing). No open issue found on 2026-12-04."
   - "N2 — The PA-13 (g)(14) marker, limb (ii), says 'Until the 2026-12-03T14:03Z archive of the private app rows, the errored private app row also received a plain-HTTP poll'. The interval's start is anchored only by context: the limb opens 'since the 2026-12-02 inngest-host-replace', and 'also' ties the clause to it. Ledger row 6 ('from that replace') and the A7 addendum (c) ('After the 2026-12-02 replace') anchor it explicitly. The superseded 2026-11-13 statement stays in the cell as history, so nothing earlier is over-written. Left as drafted. A later edit to the cell should open the clause with 'From that replace'."
   - "N3 — The same limb says the public poll was 'first measured by the 2026-12-03T14:18:05Z probe row'. That row measured the registered app URL (sdk_app_url https://app.soleur.ai/api/inngest!ok), not a handshake. Hop 1 was measured offline on 2026-12-01 (v1.45.1) and 2026-12-04 (v1.53.0), and hop 2 is ledger row 7. Read as 'the live https URL was first measured', the clause is true. Left as drafted."
-  - "N4 — The new ledger row 6 sentence says PP s11 and DPD 8.1(c) 'say only that traffic between the web servers and the job scheduler is not TLS-encrypted in some conditions'. Both sections also claim verified TLS from Cloudflare to the web servers, which is hop 2 of this leg. That claim is anchored on row 7 (disclosed_as docs/legal/privacy-policy.md:Encryption in transit), and 'only' reads as 'only, as to scheduler traffic'. True as to the leg as a whole and as to hop 1. The #13203 session edits the same cell and may add a pointer to row 7. Not legal prose."
+  - "N4 — The new ledger row 6 sentence says PP s11 and DPD 8.1(c) 'say only that traffic between the web servers and the job scheduler is not TLS-encrypted in some conditions'. Both sections also claim verified TLS from Cloudflare to the web servers, which is hop 2 of this leg. That claim is anchored on row 7 (disclosed_as docs/legal/privacy-policy.md:Encryption in transit), and 'only' reads as 'only, as to scheduler traffic'. True as to the leg as a whole and as to hop 1. The #13203 session edits the same cell and may add a pointer to row 7. Not legal prose. [Superseded 2026-12-04 (panel L6), as to 'Left as drafted' in effect and 'True as to the leg as a whole': 'No published document claims TLS for this leg' is false as to the leg as a whole, because PP s11 claims Cloudflare-to-origin TLS, which is hop 2 of this leg. LEDGER_NEW now scopes the opening to hop 1 and names hop 2 as the published claim anchored on row 7.]"
+  - "N7 — Ledger leg-1 row ('web-platform app (web hosts) -> dedicated inngest host') `does_not_defend`, which this PR does not touch, still says 'a single pinned CA file' (the artifact is a pinned self-signed CA:FALSE certificate added through NODE_EXTRA_CA_CERTS) and 'its rotation is tracked separately, #10540' (#10540 is CLOSED; it built the rotation route). The PA-13 marker no longer repeats either phrase (L5, L7). Engineering record, not published. Route to the CTO with #13203's row edits."
+  - "N8 — The plan's Appendix A no longer matches clo-drafts.py after the panel round. Under the DHH-P1 ruling, clo-drafts.py wins on drift. Regenerating Appendix A is a plan-hygiene item, not a legal one."
   - "N5 — #12742 comment 7406161806 records that every web deploy since 2026-12-04T04:24Z was refused at the inngest_link self-gate. That is the fail-closed path of premise 1. While it lasts, a newly born web host would keep the http literal past its usual window. The published condition covers that ('until our first deployment to it completes': a refused deployment has not completed). No wording change. The self-gate refusals belong to the CTO."
   - "N6 — #13535 carries type/bug where the plan specified type/chore. The label does not change R2 (see 'R2: does #13535 satisfy the ruling')."
-open_follow_ups: ["F-1: #13203 owns two steps by the handover of 2026-12-04 (issue comment 7407002661). First, the web-1 'Rejected origin' read for host hetzner-178926546 from the first web-1 container start after a successful deploy (v0.420.0 or later). Then the ledger row 6 build-scope edit adding Inngest v1.53.0 linux amd64, in the shape #12742 comment 7406150498 Q2 requires and the order Q3 sets. Until that edit lands, row 6 records v1.45.1 only while v1.53.0 has served since 2026-12-04T04:31Z. Nothing published depends on it.", "F-2: #13535, the dispatch-order preflight. inngest-host-replace, inngest-host and deploy-inngest-image.yml refuse a pinned Inngest build that row 6 does not record as verified. Not a merge gate.", "F-3: the leg-1 residual conditions the published wording now names: the born-host http literal in cloud-init.yml, resolve_inngest_link's http_default and http_lease_expired states, and the legacy :8288 listener (#12887; key rotation #10540). Each is a re-evaluation trigger below.", "F-4: Q-3 of 2026-11-counsel-review-10479.md, the owner's own words for the 2026-11-13 acceptance, stays owner-pending on #12742 after #12742 closes. This review does not discharge it.", "F-5: N1 tracking issue for the NFR register sentence."]
-re_evaluation_triggers: "Any change to sdk_url (inngest-host.tf), a private-URL app row re-created by any route, or a rollback of the adopted Cloudflare rule away from strict OR an Inngest CLI version or server-architecture change (before ledger row 6 records the new build) OR the legacy :8288 listener closing OR the born-host http literal removed from cloud-init.yml OR the http fallback states removed from resolve_inngest_link (any of these three lets the scheduler clause narrow again; all three are needed to drop it as to leg 1) OR TLS on the zot registry link (#10136, accepted to 2027-01-31) OR a merge day other than 2026-12-04 (P-1) OR first arms-length user OR EEA-out data subject OR regulated-industry user"
+open_follow_ups: ["F-1: #13203 owns two steps by the handover of 2026-12-04 (issue comment 7407002661). First, the web-1 'Rejected origin' read for host hetzner-178926546 from the first web-1 container start after a successful deploy (v0.420.0 or later). Then the ledger row 6 build-scope edit adding Inngest v1.53.0 linux amd64, in the shape #12742 comment 7406150498 Q2 requires and the order Q3 sets. Until that edit lands, row 6 records v1.45.1 only, while v1.53.0 has been the live build since its host booted at 2026-12-04T04:31Z and has served the leg since the server started serving at 08:09:31Z (#12742 comments 7406037537 and 7406150498). Nothing published depends on it.", "F-2: #13535, the dispatch-order preflight. inngest-host-replace, inngest-host and deploy-inngest-image.yml refuse a pinned Inngest build that row 6 does not record as verified. Not a merge gate.", "F-3: the leg-1 residual conditions the PA-13 marker now names: the born-host http literal in cloud-init.yml, resolve_inngest_link's http_default and http_lease_expired states, the legacy :8288 listener (#12887), and the web hosts' Inngest probes' plain-HTTP fallback (_link_env_resolve). The key-rotation route is built (#10540, closed); whether to rotate is the CTO's call under #12887. Each condition is a re-evaluation trigger below.", "F-4: Q-3 of 2026-11-counsel-review-10479.md, the owner's own words for the 2026-11-13 acceptance, is owner-pending. #12742 closes on the merge of PR #13531. From that merge, Q-3's home is #10538 (OPEN; the 2026-11-13 acceptance was posted there, comment 6846245981), which stays open until Q-3 is recorded. The 10479 record carries the matching Q-3 bracket and blockquote. If PR #13531 closes unmerged, Q-3 stays on #12742. This review does not discharge it.", "F-5: N1 is tracked in #13541 (OPEN)."]
+re_evaluation_triggers: "Any change to sdk_url (inngest-host.tf), a private-URL app row re-created by any route, or a rollback of the adopted Cloudflare rule away from strict OR an Inngest CLI version or server-architecture change (before ledger row 6 records the new build) OR the legacy :8288 listener closing OR the born-host http literal removed from cloud-init.yml OR the http fallback states removed from resolve_inngest_link (any of these three lets the scheduler clause narrow again; all three are needed to drop it as to leg 1) OR INNGEST_LINK_TLS cleared or left absent as a standing state (inngest-link-flip.yml action=off, which redeploys on http, or the Doppler secret deleted so that the next web deploy resolves http_default): correct PP s11, DPD 8.1(c), the DPA template and the PA-13 markers the same day OR TLS on the zot registry link (#10136, accepted to 2027-01-31) OR a merge day other than 2026-12-04 whose P-2 masked diff is not empty OR first arms-length user OR EEA-out data subject OR regulated-industry user"
 ---
 
 # Counsel review audit — #12742 item 7 (PR #13531)
@@ -31,8 +33,14 @@ correction would go into `clo-drafts.py` and be re-applied by `clo-check.py`, ne
 **Method.** The final diff (`git diff origin/main...HEAD` over `docs/`, `plugins/soleur/docs/`, `knowledge-base/legal/`,
 `knowledge-base/engineering/`, `scripts/encryption-posture-ledger.json` and `apps/web-platform/lib/legal/`) was read at
 word level on both surfaces. Read at HEAD `3d9efd2f20` on `origin/main` `85af3093c6` (ancestor check passed after a
-fetch). The diff's sha256 is `7eebcc8f2baba093f925ff593fa05acd847e78f61849638584309b67b4b71ffa`. Each claim was
-checked against these sources:
+fetch). The diff's sha256 is `7eebcc8f2baba093f925ff593fa05acd847e78f61849638584309b67b4b71ffa`. The exact command,
+which excludes this record so that it does not hash itself (at `3d9efd2f20` the record was not yet in the diff), is:
+
+```bash
+git diff origin/main...HEAD -- docs/ plugins/soleur/docs/ knowledge-base/legal/ knowledge-base/engineering/ scripts/encryption-posture-ledger.json apps/web-platform/lib/legal/ ':!knowledge-base/legal/audits/2026-12-counsel-review-12742.md' | sha256sum
+```
+
+Each claim was checked against these sources:
 
 - `scripts/encryption-posture-ledger.json` `connections`, by `connection` name: 'web hosts -> zot registry
   (10.0.1.30:5000)' (zot), 'web-platform app (web hosts) -> dedicated inngest host' (leg 1), 'dedicated inngest host
@@ -66,7 +74,8 @@ Live state was not re-read by this review. Measurements are cited from the recor
 - `check-tc-document-sha.sh`: exit 0.
 - `lint-legal-scope-block-placement.sh --base origin/main`: exit 0.
 - vitest `seo-config-rules.test.ts` with `legal-doc-consistency.test.ts`: 125/125 pass.
-- `[DRAFT — pending CLO/counsel review` markers: 6 in each of the four published files, the same count as `origin/main`.
+- `[DRAFT — pending CLO/counsel review` markers (`grep -o ... | wc -l`): 6 in each Privacy Policy file and 7 in each
+  Data Protection Disclosure file (on 6 lines), the same counts as `origin/main`.
 
 The session reported the mirror-drift ratchet, `lint-legal-registers`, `lint-encryption-posture` (sweep and test),
 `legal-doc-shas-guard.test.ts` and markdown lint green. This review did not re-run them. Per #7349 these gates measure
@@ -135,14 +144,21 @@ deployment to it completes"). The "Minimum protocol version to be verified befor
 Annex row's `[Draft note: reconcile with Privacy Policy Section 11 ...]` are kept word for word (CLO-Q4). Both rows are TRUE against premises 2 to 4 and 8. **Verdict:
 accurate.**
 
-## Artifact 5 — Article 30 register (six 2026-12-04 Superseded markers)
+## Artifact 5 — Article 30 register (thirteen 2026-12-04 Superseded markers, as drafted after the panel round)
+
+*(Corrected 2026-12-04, panel L1: this heading read "six 2026-12-04 Superseded markers". The first read missed the
+seven 2026-10-15 `[Added ... crosses the plain-HTTP hop described at PA-13 (g)(14) ...]` notes, in PA-3, PA-17, PA-16,
+PA-21, PA-22, PA-27 and PA-29. Each is a live copy of the superseded characterisation of the hop, so R4 ("a marker
+under every copy") required a marker under each. The drafts now add seven, one per cell, from `HOP_HEAD`/`HOP_TAIL`.)*
 
 | Check | Result |
 |---|---|
-| Every quoted superseded phrase occurs exactly once in its own cell, before the marker | TRUE for PA-1 (two quotes), PA-2, PA-3, PA-4, PA-13 (g)(14) (three quotes) and the Cross-Cutting blockquote (two quotes), counted programmatically |
-| Every live copy of the superseded scheduler sentence has a marker (#7791, #8153) | TRUE in the register. The only other copy outside the published documents and their notes is the NFR register (N1). The GDPR Policy, compliance-posture and the breach register carry none |
-| Each marker is conditioned "This marker fires on the merge of PR #13531" (#8207) | TRUE, all six. No past-tense claim about the merge |
-| PA-13 (i): TLS 1.2+ to :8443 since 2026-10-26; single pinned CA; fail-closed with `INNGEST_LINK_TLS` set (`resolve_inngest_link`); three plaintext conditions "code and configuration read 2026-12-04, not a wire capture" | Premises 1 to 4 | TRUE. The read is labelled as a read |
+| Every quoted superseded phrase occurs exactly once in its own cell, before the marker | As drafted (in-memory apply from `origin/main` `85af3093c6`, counted programmatically on the text before each marker): TRUE for PA-1 (two quotes), PA-2, PA-3 (the 2026-11-13 quote and the Stripe-note quote), PA-4, PA-13 (g)(14) (three quotes), PA-16, PA-17, PA-21, PA-22 (two quotes, including "a forwarded copy of the original event plus the error message also crosses it"), PA-27, PA-29 and the Cross-Cutting blockquote (two quotes). Each hop-note marker quotes its own cell's wording ("cross" in PA-17, "for manual runs, the run event" in PA-29). To be re-confirmed on the applied diff |
+| Every live copy of the superseded scheduler sentence has a marker (#7791, #8153) | As drafted: TRUE in the register, 13 markers. After the in-memory apply, no `plain-HTTP hop described at PA-13` note is left without a 2026-12-04 marker. The only other copy outside the published documents and their notes is the NFR register (N1, #13541). The GDPR Policy, compliance-posture and the breach register carry none. *(Corrected 2026-12-04, panel L1: this cell read "TRUE in the register" for six markers; that verdict was false.)* |
+| Each marker is conditioned "This marker fires on the merge of PR #13531" (#8207) | TRUE, all thirteen as drafted. No past-tense claim about the merge |
+| The pointer markers (PA-1 to PA-4, the seven hop notes, Cross-Cutting) make no TLS claim of their own | As drafted: each says only that the link "is not TLS-encrypted in some conditions" and defers "those conditions, where and for which builds it is TLS-encrypted, and the measurements" to PA-13 (g)(14). *(Panel L2: the first drafts said the link "is TLS-encrypted in the normal state", a summary written in parallel to PA-13's limbs, unscoped to build and inconsistent with CLO-Q1 in a record producible under Art. 30(4). Corrected in `M_PA1`, `M_PA234`, `M_CC`, the hop-note template and the `M_PA13` opener.)* |
+| PA-13 (i): TLS 1.2+ to :8443 since 2026-10-26; a pinned self-signed certificate (CA:FALSE, SAN IP:10.0.1.40) that `NODE_EXTRA_CA_CERTS` adds to Node's default trust store; fail-closed with `INNGEST_LINK_TLS` set (`resolve_inngest_link`); four plaintext conditions "code and configuration read 2026-12-04, not a wire capture" | Premises 1 to 4; `inngest-tls.tf` header (one self-signed leaf, `is_ca_certificate = false`, the only SAN the private IP); `_link_env_resolve` in `inngest-registry-probe.sh` and `inngest-doublefire-probe.sh` (missing or invalid `inngest-link.env` gives `http://10.0.1.40:8288`; the probes' curl carries only `Content-Type`; the queries select functions, or run id, function id, status and times); `hashSigningKey` and the `Authorization: Bearer` header in `apps/web-platform/lib/inngest/list-runs.ts` | As drafted: TRUE. The read is labelled as a read. *(Panel L5: the first draft said "a single pinned CA", "three conditions" and "the signing key"; it omitted the probe fallback and did not say the bearer is the hashed key.)* |
+| PA-13 (i): clearing `INNGEST_LINK_TLS` as a standing state makes plain HTTP the normal state and corrects this marker, PP s11, DPD 8.1(c) and the DPA template the same day | `inngest-link-flip.yml` input `action` ("off = remove the flag and redeploy on http"); `resolve_inngest_link` `http_default`. Same form as the existing same-day duty in the PA-13 2026-11-13 marker | As drafted: conforms (panel L3) |
 | PA-13 (i): 12 packets on 2026-11-16, breach register 2026-11-17 row, #12887 | Premise 5 | TRUE |
 | PA-13 (ii): https through Cloudflare on both hops since the 2026-12-02 replace (inferred); private poll until the 2026-12-03T14:03Z archive, then measured stopped; the 2026-12-04 host's probe lists only the public URL | Premise 6; 7406161806 | TRUE (N2, N3) |
 | PA-13 (ii): the certificate check "holds only for the builds that ledger row records as verified"; a CLI version change, a non-amd64 server type or a trust-store override re-opens it | Row 6 `does_not_defend`; R1 option (c) | TRUE. No per-build statement in the marker |
@@ -151,24 +167,31 @@ accurate.**
 | Cross-Cutting: "The line 'TLS 1.2+ enforced everywhere' is still not asserted." | The 2026-10-15 marker under that line | TRUE |
 | No `last_reviewed` bump | CLO-Q5 | Conforms |
 
-**Verdict: accurate.**
+**Verdict: accurate as drafted after the panel round; to be re-confirmed on the applied diff (P-5).**
 
 ## Artifact 6 — Ledger row 6 `in_transit.does_not_defend`, the replaced sentence
 
 | Claim | Checked against | Verdict |
 |---|---|---|
 | Old: "The published documents over-disclose this leg ... until #12742 item 7 (CLO)." | Becomes false on merge (CLO-Q6c) | Replacing it in the same commit is correct |
-| New: "No published document claims TLS for this leg" | Premise 11; `disclosed_as` stays `not-publicly-claimed` (CLO-Q6a) | TRUE (N4) |
+| New (as drafted after the panel round): "No published document claims TLS for this leg's hop 1 (the dedicated inngest host to the Cloudflare edge); hop 2 is the published Cloudflare-to-origin claim, anchored on the 'Cloudflare edge -> web hosts origin' row. As to scheduler traffic, ..." | Premise 11; row 7 `disclosed_as` `docs/legal/privacy-policy.md:Encryption in transit`; row 6 `disclosed_as` stays `not-publicly-claimed` (CLO-Q6a) | TRUE as drafted. *(Corrected 2026-12-04, panel L6: the first draft opened "No published document claims TLS for this leg", which is false as to hop 2; this cell read "TRUE (N4)".)* |
 | "... not TLS-encrypted in some conditions, which covers a re-created private-URL app row" | A private-URL poll is traffic between the scheduler and a web server | TRUE |
 | The sentence does not contain "verified for Inngest" | CTO-T3 (`hop1ScopeViolations` reads the first match) | Conforms |
 
-**Verdict: accurate.**
+**Verdict: accurate as drafted after the panel round (L6); to be re-confirmed on the applied diff (P-5).**
 
 ## Artifact 7 — `2026-11-counsel-review-10479.md` (Q-4 bracket and `addenda` entry) and the ADR-294 note
 
 - The Q-4 bracket is conditioned "discharged on the merge of PR #13531 ... If PR #13531 closes unmerged, Q-4 stays
   open." It names this file, so this file must land in the same PR (P-4). The `addenda` pointer follows the #8207
   practice (R3 ruling). TRUE.
+- As drafted after the panel round (L8, L7): a body blockquote under the Q-1 blockquote that follows "Q-1 to Q-6, as
+  listed in the frontmatter `open_follow_ups`" supersedes, as to Q-4, both that line and "Q-2 to Q-6 stay open as
+  written", on the same merge condition. It continues the existing blockquote rather than starting a new one, so
+  that it does not leave a blank line between two blockquotes. Q-3 gets a frontmatter bracket and a body blockquote
+  under "Q-3 in particular: ... go on #12742". Both move Q-3 to #10538 on the merge of PR #13531, which closes
+  #12742, and keep it on #12742 if the PR closes unmerged. The `addenda` entry now points at both. In-memory apply:
+  the frontmatter parses as YAML (6 `open_follow_ups`, 3 `addenda`).
 - ADR-294 note: both superseded quotes are greppable in the ADR (each occurs once in the source and once in the note).
   "the leg-2 acceptance ended by cure on the merge of PR #13479" matches A7 addendum (a), and #13479 merged
   2026-12-04T05:51:57Z. The note states no build and defers to row 6. It is a CTO record; no legal defect.
@@ -185,7 +208,20 @@ instead of filing a duplicate is correct. The label difference (N6) is immateria
 
 ## Required in-PR corrections
 
-None.
+None at the first read. *(Superseded 2026-12-04, panel round: the corrections below are required. The first six are
+drafted in `clo-drafts.py`, and they reach the target files only through `clo-check.py --apply`.)*
+
+1. L1: seven hop-note markers (`M_HOP_PA3`, `M_HOP_PA17`, `M_HOP_SPAWN` twice, `M_HOP_PA22`, `M_HOP_PA27`,
+   `M_HOP_PA29`, built from `HOP_HEAD`/`HOP_TAIL`).
+2. L2: no TLS claim in any pointer marker (`M_PA1`, `M_PA234`, `M_CC`, the hop-note template), and the `M_PA13`
+   opener now derives from limbs (i) and (ii).
+3. L3: the same-day correction duty on clearing `INNGEST_LINK_TLS` (`M_PA13`), mirrored in `re_evaluation_triggers`.
+4. L5: `M_PA13` limb (i): the pinned self-signed certificate, the hashed signing key, and the fourth condition (the
+   probe fallback).
+5. L6: `LEDGER_NEW` opening scoped to hop 1.
+6. L7 and L8: `CR_Q4_BODY_*`, `CR_Q3_*`, `CR_Q3_BODY_*` and the amended `CR_ADD_NEW` in the 10479 record.
+7. L3 (not a drafted span; outside the hashed scope): the `action` input description of
+   `.github/workflows/inngest-link-flip.yml` gains the duty. The operator makes this one-line edit.
 
 ## Pre-merge conditions (not satisfied by this review)
 
@@ -204,6 +240,13 @@ None.
   was done in commit `6eee3fd1b4` and that item 8 is superseded. It must not use a closing keyword for #10538, which
   closes only as "not planned, superseded by #12742".
 - **P-4. This record ships in PR #13531,** because the 10479 Q-4 bracket cites it.
+- **P-5. The CLO re-read of the re-applied diff is recorded here** (panel round). It follows the operator's
+  `clo-check.py --date <merge-day> --apply` from the amended drafts and the operator's `--verify-applied`. The
+  re-read records the new diff sha256, using the command in Method, and the new HEAD. P-2's masked-diff exemption
+  does not apply to this round, because `clo-drafts.py` changed.
+- **P-6. #10538 is told that it holds Q-3** (panel L7). Before merge, a comment on #10538 records that, from the
+  merge of PR #13531, it is the home of Q-3 of the 10479 review and is not to be closed until Q-3 is recorded. It
+  cites this record and the 10479 Q-3 bracket. P-3's ban on a closing keyword for #10538 stands.
 
 ## Open conditions carried (not merge-gating)
 
@@ -214,12 +257,16 @@ None.
 
 ## `[DRAFT — pending CLO/counsel review` markers
 
-Six in each of the four published files, the same count as `origin/main`. None sits in a span this PR touches. This
+Six in each Privacy Policy file and seven in each Data Protection Disclosure file (two share one line), the same counts
+as `origin/main`. *(Corrected 2026-12-04, panel L7: this line read "Six in each of the four published files"; the DPD
+count was taken per line, not per occurrence.)* None sits in a span this PR touches. This
 review does not discharge them.
 
 ## Decision record
 
 **Decision:** discharge the CLO-Q7 pre-merge read for PR #13531 on the text as drafted, conditioned on P-1 to P-4.
+*(Amended 2026-12-04, panel round: conditioned on P-1 to P-6. The discharge covers the amended drafts and is not
+effective for the merging diff until the P-5 re-read is recorded.)*
 
 **Rationale:** the retired clause stated, without condition, that some scheduler traffic is not TLS-encrypted. Since
 leg 2 moved to https, that reads as a standing plaintext link. The new text discloses the real residuals: one example
@@ -228,6 +275,26 @@ scheduler leg, so it holds whichever Inngest build is live and whatever row 6's 
 scheduler from the sentence would under-disclose leg 1, and this text does not. The internal records (DPA, Art 30
 markers, ledger sentence, 10479 Q-4 and ADR-294) agree with the published text. Each merge-dependent statement is
 conditioned on the merge of PR #13531.
+
+## Panel round — 2026-12-04 (rulings on the review panel's legal findings L1 to L8)
+
+Ruled by the CLO agent at about 10:05Z on 2026-12-04, on `origin/main` `85af3093c6` and HEAD `3aa4f5836f`. The merge
+day stays 2026-12-04. `clo-check.py --date 2026-12-04` (dry run) printed ALL OK on the amended drafts. **A re-read
+against the diff re-applied from these drafts is pending (P-5).** The verdicts above marked "as drafted" describe
+the drafts as checked in memory. They do not describe the applied files.
+
+| Item | Ruling | Reason |
+|---|---|---|
+| L1 | Uphold | R4 requires a marker under every copy, and the seven 2026-10-15 hop notes are copies. The first read's "every live copy ... TRUE" was false. |
+| L2 | Amend (adopted, with "those conditions" kept) | An unscoped TLS claim in a record producible under Art. 30(4) contradicts CLO-Q1, and it was a summary written in parallel to PA-13's limbs. The M_PA13 opener changed with it. |
+| L3 | Uphold (trigger, M_PA13 duty and the workflow description) | With the flag cleared, plain HTTP becomes the normal state, so "in some conditions" would understate it. The only signal is an unrouted Sentry warning (#10556). |
+| L4 | Amend (reworded, not deleted) | Re-dating with an empty masked diff needs no new read (CTO row 34; P-2). The reword keeps the trigger for a re-dated diff whose masked diff is not empty. |
+| L5 | Uphold | Verified against `inngest-tls.tf`, `list-runs.ts` (`hashSigningKey`) and `_link_env_resolve` in both probe scripts. The doublefire probe's fallback is included. |
+| L6 | Uphold | PP s11's Cloudflare-to-origin claim is hop 2 of this leg. The new opening does not contain "verified for Inngest". |
+| L7 | Uphold (all six) | Each was verified: the `grep -o` counts, comments 7406037537 and 7406150498, #13541 OPEN, #10540 CLOSED, #10538 OPEN and the PR body's "#10538 is not closed by this PR". Extended to the 10479 record's own Q-3 home (P-6). |
+| L8 | Uphold | A marker under every copy applies to the record's body as well as to its frontmatter. |
+
+Premise 1's "against a pinned CA" quotes the leg-1 ledger row. Read it as the pinned self-signed certificate (N7).
 
 ## External counsel re-review triggers
 
