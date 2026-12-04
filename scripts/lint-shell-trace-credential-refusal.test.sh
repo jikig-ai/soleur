@@ -3078,6 +3078,13 @@ _ghs_census_scan() {
   # returns to 0. A nested `case … esac` or a comment naming `esac` cannot end
   # the window early (`sed /esac/q` did, hiding a later stale glob). The awk
   # program holds no apostrophe (it would close the shell quote): \047 is one.
+  # A line over 4096 bytes (a minified or base64 line) is printed whole and not
+  # parsed: its depth is not counted, so it can only lengthen the window, which
+  # over-flags (fails closed); parsing it char by char costs O(length^2).
+  # A backtick separates words (`` x=`case "$GH_TOKEN" in `` counts its case),
+  # and on the head line an `esac` before its first `case` closes an earlier
+  # case, not this one. Residual (fails open, ends the window early): an `esac`
+  # word in a heredoc body, in a string spanning lines, or in a `(esac)` pattern.
   _ghs_arm_f_rc=0;  _ghs_arm_f="";  _ghs_f_files=()
   if _ghs_f_list="$(mktemp "$WORK/ghs-f.XXXXXX")"; then
     LC_ALL=C git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
@@ -3099,18 +3106,23 @@ _ghs_census_scan() {
 "
       done < <(LC_ALL=C sed -n "${_fl},$(( _fl + 30 ))p" "$1/$_ff" | LC_ALL=C awk '
         {
-          out = ""; bare = ""; q = ""; n = length($0)
+          n = length($0)
+          if (n > 4096) { print; next }
+          bare = ""; q = ""
           for (i = 1; i <= n; i++) {
             c = substr($0, i, 1)
-            if (c == "\\" && q != "\047") { out = out c substr($0, i + 1, 1); bare = bare "  "; i++; continue }
-            if (q != "") { if (c == q) q = ""; out = out c; bare = bare " "; continue }
-            if (c == "\"" || c == "\047") { q = c; out = out c; bare = bare " "; continue }
+            if (c == "\\" && q != "\047") { bare = bare "  "; i++; continue }
+            if (q != "") { if (c == q) q = ""; bare = bare " "; continue }
+            if (c == "\"" || c == "\047") { q = c; bare = bare " "; continue }
             if (c == "#" && (i == 1 || substr($0, i - 1, 1) ~ /[ \t;&|()]/)) break
-            out = out c; bare = bare c
+            bare = bare c
           }
-          print out
-          nw = split(bare, w, /[ \t;&|()<>]+/)
-          for (j = 1; j <= nw; j++) { if (w[j] == "case") d++; else if (w[j] == "esac") d-- }
+          print substr($0, 1, i - 1)
+          nw = split(bare, w, /[ \t;&|()<>`]+/)
+          for (j = 1; j <= nw; j++) {
+            if (NR == 1 && !seen && w[j] != "case") continue
+            if (w[j] == "case") { d++; seen = 1 } else if (w[j] == "esac") d--
+          }
           if (d <= 0) exit
         }' | LC_ALL=C grep -aoE '\*\[[!^][^]]{1,80}\]' || true)
     done <<< "$_ghs_f_heads"

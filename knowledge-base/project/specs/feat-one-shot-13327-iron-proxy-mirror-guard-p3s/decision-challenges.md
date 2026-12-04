@@ -18,3 +18,13 @@
 ## Addendum — 2026-12-04 (work phase)
 
 F3, selection-edge half, reversed by the implementer on measurement: adding `scripts/lib/bearer-curl.sh` to `AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS` is an INDEX-SHAPE edit outside the runner's registration grammar, which forces `runner-changed` (a full ~254 min local battery) on every affected run of this branch. CI runs fixed group shards, not `--affected`, so the edge only changes local selection, and CI's bundle run already covers the pin test (the block's own comment says so). The workflow `pull_request.paths` half of F3 stands.
+
+## Addendum — 2026-12-04 (review)
+
+| Decision | Kind | Ruling |
+|---|---|---|
+| R1 Guard 2b property and scope | technical | Ruled by CTO agent, 2026-12-04: (a) accidental-drift guard - substring crane scan, dequoted view, exact retry()/copy() bodies and retry call shape, exact bc_curl and zot curl lines, widened writer/dispatch denylist, library scan, per-mutant reasons; Property reworded with residuals - (b) is unattainable by text and an editable harness; bc_curl method-flag refusal filed separately |
+| R2 AC3 selection edge for bearer-curl.sh | technical | Ruled by CTO agent, 2026-12-04: keep dropped (supersedes F3's edge half) - CI test-webplat runs on every library diff (oracle surface excludes the library; draft-light owes the battery at ready), the workflow's paths cover rehearse, and a bundle-level edge would select the whole web-platform bundle on every future library edit |
+
+The work-phase addendum's "~254 min" figure has no recorded source in this branch; ADR-280 S9 records
+~126 min for the full local battery. R2 rests on CI coverage, not on either figure.

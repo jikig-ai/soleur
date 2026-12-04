@@ -175,7 +175,7 @@ main already provides P1-P3 or P6. Item 4 of the tracker (bundle-edge comment) w
 |---|---|---|
 | Phases 1-4 core edits | asked | quoted above |
 | Phase 1.4 workflow `pull_request.paths` + pin-test list entry for the library | inferred | once the engine runs library code, a library-only change can break rehearse's live GitHub read; the pin test itself says a dropped path "silently stops the rehearsal" (CTO F3) |
-| Phase 1.5 selection edge in test-affected-paths.sh | inferred | the pin test's Guard 2c now executes library code; without the edge a library-only PR skips the suite that pins the engine's use of it (CTO F3) |
+| Phase 1.5 selection edge in test-affected-paths.sh (DROPPED, CTO R2) | inferred | the pin test's Guard 2c now executes library code; without the edge a library-only PR skips the suite that pins the engine's use of it (CTO F3) |
 | Phase 1.6 fan-out ledger row wording | inferred | its row states the path filter; touched only if a ledger suite pins the wording or it becomes false |
 | Phase 3.3 `MIN_ASSERTIONS` raise | inferred | the suite's own floor must cover the new rows or deleting them stays green (Guard 3 harness row) |
 
@@ -210,9 +210,10 @@ Write the failing pin-test rows first (Phase 2's Guard 2c changes), then:
    config.
 4. `.github/workflows/iron-proxy-image-mirror.yml` `pull_request.paths`: append
    `'scripts/lib/bearer-curl.sh'`; update the pin test's exact list (Guard 2) to match.
-5. `scripts/lib/test-affected-paths.sh` `AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS`: add
-   `"scripts/lib/bearer-curl.sh"  # test/infra/<image>-pin.test.ts › Guard 2c runs the engine's
-   functions, which call this library` — never spell the image name in this file (gate A-5).
+5. ~~`scripts/lib/test-affected-paths.sh` selection edge~~ — not added (CTO R2, decision-challenges.md):
+   a bundle-level edge selects the whole web-platform bundle on every library edit; CI's test-webplat
+   leg runs on any library diff (not oracle-skippable) and the workflow's `pull_request.paths` covers
+   rehearse.
 6. `scripts/pr-fanout-ledger.txt` row for the mirror workflow says "path-filtered to the engine, the pins
    and the guard test": extend to name the library if a ledger suite pins the wording (check with
    `grep -n 'image-mirror.yml' scripts/pr-fanout-ledger.txt` and the ledger's test).
@@ -287,7 +288,9 @@ Write the failing pin-test rows first (Phase 2's Guard 2c changes), then:
 - `apps/web-platform/infra/registry-zot-inventory-workflow-guard.test.sh`
 - `scripts/lint-shell-trace-credential-refusal.test.sh`
 - `.github/workflows/iron-proxy-image-mirror.yml`
-- `scripts/lib/test-affected-paths.sh`
+- ~~`scripts/lib/test-affected-paths.sh`~~ (dropped, CTO R2)
+- `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh` (the S4 library-user manifest gains
+  the engine through a glob, never its name; review finding)
 - `scripts/pr-fanout-ledger.txt` (only if its row's wording is pinned or now false)
 - `scripts/guard-vacuity-floor.test.sh` (only if CI names a touched suite as a new floor-bearing file:
   add it to `PROMOTED_FILES`; never raise `MAX_DEFERRED`)
@@ -317,6 +320,15 @@ refuses xtrace, and the pin test asserts both.
 ## Guard Contract
 
 ### Guard 1 — crane registry writes live only in copy() (pin test Guard 2b)
+
+> **Superseded 2026-12-04 (review, CTO R1):** the Property, Assembly, matrix and harness rows below
+> describe the work-phase guard. The guard now reads: against accidental drift, outside copy(), neither
+> the engine nor the library it sources contains a registry-writing command spelled with a literal tool
+> name, in any quoting, escaping, comment or continuation form; the engine's network calls are exactly
+> the pinned lines. It scans every `crane` substring, a dequoted view, the exact retry()/copy() bodies,
+> every retry call's shape, the exact bc_curl and zot curl lines and a widened writer/dispatch denylist;
+> every mutant asserts its reason; the always-true harness row is gone. The Guard 2b header in the pin
+> test owns the current wording and its residuals.
 
 **Property.** Outside `copy()`, the engine invokes no registry-writing command in any spelling.
 **Assembly.** Chokepoint: the normalised engine text (comment-stripped, continuations joined, fail
@@ -460,8 +472,8 @@ discoverability_test:
   'Authorization:Bearer :GITHUB_TOKEN' -- …`; the pin test's refusal rows assert the marker reason per
   token, the trailing-newline row passes, the byte sweep is unchanged and green.
 - [ ] AC3 The workflow's `pull_request.paths` and the pin test's pinned list both end with
-  `scripts/lib/bearer-curl.sh`; `scripts/lib/test-affected-paths.sh` declares the library as a pin-test
-  edge without spelling the image name.
+  `scripts/lib/bearer-curl.sh`; the library is deliberately not a local selection edge (CTO R2); CI's
+  test-webplat leg covers library-only diffs.
 - [ ] AC4 Guard 2b is an allowlist; every Guard 1 and Guard 2 matrix row runs as an executed mutant and
   goes RED; must-PASS rows pass.
 - [ ] AC5 `gh_glob` raises on `?`, `+`, `[`, `]`; a leading `**/` matches zero directories;

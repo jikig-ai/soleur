@@ -620,18 +620,21 @@ class Unsupported(Exception):
 
 # GitHub filter-pattern compiler, FAIL-CLOSED (#13327, CTO ruling). `?` is zero-or-one of the
 # preceding char, `+` one-or-more, `[...]` a class: no consumer uses them and a home-made
-# emulation is a bug surface, so they RAISE instead of compiling to a guess. A leading `**/`
-# matches ZERO or more directories (`**/x.yml` matches a top-level `x.yml`), GitHub's real
-# behaviour; elsewhere `**` crosses `/` and `*` stops at it.
+# emulation is a bug surface, so they RAISE instead of compiling to a guess, and so does `\`
+# (an escape this compiler does not model). A leading `**/` and a middle `/**/` match ZERO or
+# more directories (`**/x.yml` matches a top-level `x.yml`, `docs/**/*.md` matches
+# `docs/README.md`), GitHub's real behaviour; elsewhere `**` crosses `/` and `*` stops at it.
 def gh_glob(p):
-    for c in "?+[]":
+    for c in "?+[]\\":
         if c in p:
             raise Unsupported("unsupported glob syntax %r in paths pattern %r" % (c, p))
     out, i = "", 0
     if p.startswith("**/"):
         out, i = "(?:.*/)?", 3
     while i < len(p):
-        if p.startswith("**", i):
+        if p.startswith("/**/", i):
+            out += "/(?:.*/)?"; i += 4
+        elif p.startswith("**", i):
             out += ".*"; i += 2
         elif p[i] == "*":
             out += "[^/]*"; i += 1
@@ -688,6 +691,11 @@ def glob_selftest():
         raises("a+.yml"),
         raises("[ab].yml"),
         raises_list(["a/**", "a?.yml"], "a/b.yml"),  # supported first, unsupported second
+        m("docs/**/*.md", "docs/README.md"),     # a middle `/**/` matches zero directories
+        m("docs/**/*.md", "docs/a/b/c.md"),
+        not m("docs/**/*.md", "docsx/a.md"),
+        not gh_paths_include(["x/**", "!x/**/foo.yml"], "x/foo.yml"),  # so a `!` with it excludes
+        raises("a\\*.yml"),                       # an escape raises, it does not mis-compile
     ])
 
 
