@@ -27,3 +27,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents: legal:clo, engineer
 
 - constraint: Never dispatch inngest-host-replace, inngest-host, cutover-inngest, any op, or any production-mutating workflow without a fresh typed owner go that names the exact command.
 - constraint: Do not touch .mcp.json in the bare root.
+- ci-is-the-gate: shall we rely on CI instead as the machine is contended
