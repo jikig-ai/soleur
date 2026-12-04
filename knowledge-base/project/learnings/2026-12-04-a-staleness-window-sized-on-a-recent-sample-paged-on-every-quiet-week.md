@@ -12,7 +12,7 @@ pr: 13526
 
 ## Problem
 
-PR #13526 replaced an admin-scoped Actions-policy probe with a `GITHUB_TOKEN` check of CLA run outcomes
+PR #13526 replaces an admin-scoped Actions-policy probe with a `GITHUB_TOKEN` check of CLA run outcomes
 (`scripts/cla-startup-failure-check.sh`). Three design choices made during review each looked sound on the
 evidence in hand and were wrong once the right population was measured:
 
@@ -37,7 +37,7 @@ evidence in hand and were wrong once the right population was measured:
   shortening the stale window look necessary.
 - One more GET per watched workflow: `event=pull_request_target&status=skipped&created=>=<since>`. It shares
   the window read's bounds, created filter, event check and allowlist gate (`window_read <status>`).
-- The runbook matches blocked PRs by commit SHA against `gh pr list --json headRefOid`, and matches titles as
+- The runbook matches blocked PRs by commit SHA against `gh pr list --state open -L 1000 --json number,headRefOid`, and matches titles as
   jq data (`--slurpfile`, `IN(...)`). No fork-controlled string reaches a shell. Run live, it returned
   exactly the three blocked PRs (#13438, #13428, #12833).
 
