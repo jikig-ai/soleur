@@ -40,10 +40,15 @@ done
 [[ "$SINCE" =~ ^[0-9]+[mhd]$ ]] || { printf 'bad --since: %s\n' "$SINCE" >&2; exit 2; }
 [ -z "$BUILD" ] || [[ "$BUILD" =~ ^[0-9a-f]{7,40}$|^dev$ ]] || { printf 'bad --build\n' >&2; exit 2; }
 
+# Container selection (#8875 census): --grep is a substring match, so a row another emitter wrote that
+# QUOTES a tick line (doppler event-log rows quote issue and PR text verbatim) would otherwise count as a
+# reconciler tick. Only rows the web container wrote count. The axis is CONTAINER_NAME, not
+# SYSLOG_IDENTIFIER: the container runs on docker's journald driver with no tag option, so its
+# SYSLOG_IDENTIFIER is the short container ID, which changes on every deploy (live rows, 2026-12-04).
 out="$(bash "$QUERY" --since "$SINCE" --grep 'workspace_tree_erasure_reconciler host=' --limit 400)" \
   || { printf 'betterstack query failed\n' >&2; exit 6; }
 # One "<dt>\t<message>" row per tick line, sorted by dt (stable), so the last match per host is its latest.
-rows="$(printf '%s\n' "$out" | jq -r 'select(.raw != null) | [(.dt // "" | tostring), (.raw | fromjson | (.message // .msg // "") | if type == "string" then . else tostring end)] | @tsv')" \
+rows="$(printf '%s\n' "$out" | jq -r 'select(.raw != null) | (.raw | fromjson) as $r | select(($r | type) == "object" and $r.CONTAINER_NAME == "soleur-web-platform") | [(.dt // "" | tostring), ($r | (.message // .msg // "") | if type == "string" then . else tostring end)] | @tsv')" \
   || { printf 'could not decode the query output\n' >&2; exit 6; }
 rows="$(printf '%s\n' "$rows" | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1)"
 

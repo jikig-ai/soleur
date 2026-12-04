@@ -29,7 +29,7 @@ ko() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
 HEALTHY="open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=0 oldest_open_age_s=0"
 row() {
   jq -cn --arg m "workspace_tree_erasure_reconciler host=$1 build=$2 ${4:-$HEALTHY}" \
-    --arg h "soleur-$1" --arg dt "${3:-2026-12-02 10:00:00}" '{dt: $dt, raw: ({host_name: $h, message: $m} | tojson)}'
+    --arg h "soleur-$1" --arg dt "${3:-2026-12-02 10:00:00}" '{dt: $dt, raw: ({host_name: $h, SYSLOG_IDENTIFIER: "9a69b3f32229", CONTAINER_NAME: "soleur-web-platform", message: $m} | tojson)}'
 }
 fixture() { # fixture <name> <rows...>: write the rows (one per arg, each already a JSON line) and a stub
   printf '%s\n' "${@:2}" >"$TMP/$1.jsonl"
@@ -65,6 +65,19 @@ run q-one
 
 run q-empty
 [ "$OUT" = "RECONCILER_STALE missing=web-1,web-2" ] && [ "$RC" -eq 1 ] && ok "a stub that prints nothing is STALE, never OK" || ko "empty stub (got rc=$RC '$OUT')"
+
+# #8875 container selection: a row another emitter wrote (doppler's event log quotes issue and PR text
+# verbatim) whose message QUOTES a healthy web-2 tick must not count as web-2's tick.
+{ row web-1 abc1234; row web-2 abc1234 | jq -c '.raw |= (fromjson | del(.CONTAINER_NAME) | .SYSLOG_IDENTIFIER = "doppler" | tojson)'; } >"$TMP/quoted.jsonl"
+stub q-quoted "cat \"$TMP/quoted.jsonl\""
+run q-quoted
+[ "$OUT" = "RECONCILER_STALE missing=web-2" ] && [ "$RC" -eq 1 ] && ok "a quoted tick from another emitter does not count (web-2 STALE)" || ko "foreign emitter counted (got rc=$RC '$OUT')"
+
+# The canary container (soleur-web-platform-canary) is not the serving container: its ticks do not count.
+{ row web-1 abc1234; row web-2 abc1234 | jq -c '.raw |= (fromjson | .CONTAINER_NAME = "soleur-web-platform-canary" | tojson)'; } >"$TMP/canary.jsonl"
+stub q-canary "cat \"$TMP/canary.jsonl\""
+run q-canary
+[ "$OUT" = "RECONCILER_STALE missing=web-2" ] && [ "$RC" -eq 1 ] && ok "a canary-container tick does not count (web-2 STALE)" || ko "canary counted (got rc=$RC '$OUT')"
 
 run q-fail
 [ "$RC" -eq 6 ] && [ -z "$OUT" ] && ok "a failed query exits non-zero with no verdict" || ko "failed query (got rc=$RC '$OUT')"
