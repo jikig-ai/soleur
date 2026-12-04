@@ -859,3 +859,8 @@ change with no user-facing surface, cost, vendor or data-processing change).
 - Related: #13157 / PR #13376 (base64gzip, kernel marker), #13428 (PR B), #12867 (step 3), #12941
   (rehearsal), #13113 (heartbeat), #6982 (git-data raw scripts).
 - Rulings: `knowledge-base/project/specs/feat-one-shot-13414-bastion-raw-scripts/decision-challenges.md`.
+
+## Operator Holds
+
+- Hold: Operator-authorizes: merge PR #13500 with `gh pr merge 13500 --squash` — the owner's typed go naming that exact command, given only after #13376 has merged (done 2026-12-04) and its bastion replace reads READY.
+- Hold: Operator-authorizes: replace the bastion onto these bytes via `apply-web-platform-infra.yml` `apply_target=bastion-host-replace` (alone, or batched with PR B #13428's replace; CTO T5 rules batching safe) — a separate typed go naming that dispatch.
