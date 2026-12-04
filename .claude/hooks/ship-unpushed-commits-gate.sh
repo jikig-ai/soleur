@@ -99,10 +99,14 @@ command_merge_lexed() {
   local lexer embedded_merge_re
   lexer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/hooks/lib/shell-argv.pl"
   command -v perl >/dev/null 2>&1 && [[ -r "$lexer" ]] || return 2
-  embedded_merge_re="(^|[[:space:]])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
+  # Inline-code and wrapper payload text is not split into shell argv by the
+  # host interpreter. Include quote, parenthesis and shell-bang characters as
+  # payload boundaries so system("…"), sed …e, and git alias '!…' forms are seen.
+  embedded_merge_re="(^|[[:space:]!(\"'])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
-  local x n i argc pair_end w ai first base a b c
+  local x n i argc pair_end w ai first base a b c embedded_ok inline_code git_has_commit
+  local a0 a1 a2 f0 f1 f2 a0base
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
@@ -120,15 +124,52 @@ command_merge_lexed() {
       first="${items[$((i + 4))]}"
       base="${first##*/}"
       case "$base" in
-        echo|printf|grep|rg|cat|sed|awk|perl|jq|git|test|true|false)
+        echo|printf|grep|rg|cat|jq|test|true|false)
           i=$pair_end; continue ;;
       esac
+
+      embedded_ok=0
+      case "$base" in
+        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|sed)
+          embedded_ok=1 ;;
+        perl|ruby)
+          inline_code=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            [[ "${items[$ai]}" == -*e* ]] && inline_code=1
+          done
+          (( inline_code == 1 )) && embedded_ok=1 ;;
+        node)
+          inline_code=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            case "${items[$ai]}" in -e|--eval|-e=*|--eval=*) inline_code=1 ;; esac
+          done
+          (( inline_code == 1 )) && embedded_ok=1 ;;
+        python|python3)
+          inline_code=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            case "${items[$ai]}" in -c|--command|-c=*|--command=*) inline_code=1 ;; esac
+          done
+          (( inline_code == 1 )) && embedded_ok=1 ;;
+        git)
+          git_has_commit=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            [[ "${items[$ai]}" == commit ]] && git_has_commit=1
+          done
+          (( git_has_commit == 0 )) && embedded_ok=1 ;;
+      esac
+
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         a="${items[$ai]}"
-        # Wrapper payloads such as env -S carry the shell string as one argv
-        # word, so the inner gh/pr/merge tokens are not separate records.
-        if [[ "$a" =~ $embedded_merge_re ]]; then
+        # Wrapper/interpreter payloads carry code as one argv word, so the
+        # inner tokens are not separate records. Applications that merely
+        # carry documentation (gh, bd, node/python/ruby script operands) do not
+        # enable this check unless their own inline-code form is present.
+        if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
         fi
         if (( w + 2 < argc )); then
@@ -139,6 +180,22 @@ command_merge_lexed() {
           fi
         fi
       done
+
+      # Name/operand indirection cannot be expanded statically, but the lexer
+      # marks those words with x. When the literal neighbors are consistent
+      # with a merge invocation, treat the command as a merge candidate and let
+      # the strict raw-shape arm fail it closed.
+      if (( argc >= 3 )); then
+        f0="${items[$((i + 3))]}"; a0="${items[$((i + 4))]}"
+        f1="${items[$((i + 5))]}"; a1="${items[$((i + 6))]}"
+        f2="${items[$((i + 7))]}"; a2="${items[$((i + 8))]}"
+        a0base="${a0##*/}"
+        if [[ "$f0" == *x* && "$a1" == "pr" && "$a2" == "merge" ]] \
+          || [[ "$a0base" == "gh" && "$f1" == *x* && "$a2" == "merge" ]] \
+          || [[ "$a0base" == "gh" && "$a1" == "pr" && "$f2" == *x* ]]; then
+          return 0
+        fi
+      fi
       i=$pair_end
     elif [[ "${items[$i]}" == "OK" && $i -eq $((n - 3)) ]]; then
       saw_ok=1
@@ -151,6 +208,13 @@ command_merge_lexed() {
   return 1
 }
 
+# Residual runtime-indirection non-goals (shared with the sibling lexer hooks):
+# commands read from files or stdin produced elsewhere, shell functions/aliases,
+# xargs-generated argv, remote execution, and arbitrary behavior of host programs
+# whose operands are data rather than visible inline code. This hook is a
+# deterministic seatbelt over lexer-visible execution shapes, not a complete shell
+# or application security boundary; the strict orchestrated arm is fail-closed for
+# every merge candidate it can identify.
 # Word-boundary anchored regex prevents false positives on substrings like
 # `echo "gh pr merge example"`. The trigger enumeration covers shell execution
 # positions (chains, pipes, substitutions, groups, control words, and common
@@ -173,6 +237,15 @@ else
   MERGE_LEX_RC=0
   command_merge_lexed "$CMD" || MERGE_LEX_RC=$?
   if [[ "$MERGE_LEX_RC" -eq 0 ]]; then
+    MERGE_TRIGGERED=1
+  elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
+    && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
+    && { grep -qE '\|[[:space:]]*(bash|sh|zsh|dash|ksh)([[:space:]]|$)' <<<"$CMD" \
+      || grep -qE '(^|[;&|(][[:space:]]*)(bash|sh|zsh|dash|ksh)([[:space:]]+-[A-Za-z]+)*[[:space:]]+<<' <<<"$CMD"; }; then
+    # A shell fed a merge through stdin or a heredoc has no argv payload for
+    # the lexer to re-enter. The raw mention plus the stdin-shell shape is
+    # enough to enter the fail-closed arm; benign documentation is not piped
+    # to an interactive shell in a correct merge workflow.
     MERGE_TRIGGERED=1
   elif [[ "$MERGE_LEX_RC" -eq 2 && "$CMD" == *gh* && "$CMD" == *merge* ]]; then
     # A lexer bound/crash is inconclusive; a raw mention then fails closed.
@@ -205,6 +278,21 @@ fi
 # "HEAD" and exits zero). The non-zero exit makes the empty-string fallthrough
 # unambiguous across git versions.
 CURRENT_BRANCH=$(git -C "$WORK_DIR" symbolic-ref --short -q HEAD 2>/dev/null || echo "")
+ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
+deny_orchestrated_state() {
+  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD"
+  jq -n '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "BLOCKED: orchestrated-child merge state is detached, on a protected branch, or missing its upstream tracking ref. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."
+    }
+  }'
+  exit 0
+}
+if [[ -f "$ORCHESTRATED_METADATA" ]]   && { [[ -z "$CURRENT_BRANCH" ]] || [[ "$CURRENT_BRANCH" == "main" ]] || [[ "$CURRENT_BRANCH" == "master" ]]; }; then
+  deny_orchestrated_state
+fi
 if [[ -z "$CURRENT_BRANCH" ]] || [[ "$CURRENT_BRANCH" == "main" ]] || [[ "$CURRENT_BRANCH" == "master" ]]; then
   exit 0
 fi
@@ -212,13 +300,17 @@ fi
 # rev-list. Git's check-ref-format disallows leading `-`, but a manually
 # crafted ref could bypass that. Allow only standard refname characters.
 if [[ ! "$CURRENT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$CURRENT_BRANCH" == -* ]]; then
+  [[ -f "$ORCHESTRATED_METADATA" ]] && deny_orchestrated_state
   exit 0
 fi
 
-# No upstream tracking ref → branch was never pushed → out of this gate's
-# scope (gh pr merge against a never-pushed branch fails earlier with a
-# clearer error than anything we could emit).
+# No upstream tracking ref is an ordinary pass-through for an uncontrolled
+# branch, but never for an orchestrated child: its merge target and scope are
+# control-plane invariants even when the child branch itself was never pushed.
 if ! git -C "$WORK_DIR" rev-parse --verify "origin/$CURRENT_BRANCH" >/dev/null 2>&1; then
+  if [[ -f "$ORCHESTRATED_METADATA" ]] || [[ "$CURRENT_BRANCH" == feat-orc-* ]]; then
+    deny_orchestrated_state
+  fi
   exit 0
 fi
 
@@ -255,7 +347,6 @@ if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
 # reads only .soleur/orchestrated-child.json plus git; missing metadata was
 # already impossible for a well-formed child, and verifier failure is a hard
 # merge stop rather than a warning.
-ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
 SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
 if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]]; then
   emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child metadata MUST be present" "$CMD"

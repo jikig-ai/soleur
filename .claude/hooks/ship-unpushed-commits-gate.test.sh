@@ -1100,6 +1100,121 @@ t41_orchestrated_env_s_payload_deny() {
   rm -rf "$tmp"
 }
 
+
+# --- T42: expansion-hidden executable merge shapes → DENY ---------------------
+t42_orchestrated_expansion_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'g=gh; $g pr merge 144 --squash --auto' \
+    'x=merge; gh pr $x 144 --squash --auto' \
+    'gh pr $(printf merge) 144 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-expansion-trigger")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-expansion-trigger" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-expansion-trigger" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T42 orchestrated expansion trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T43: interpreter, alias, and stdin-shell merge payloads → DENY -----------
+t43_orchestrated_interpreter_stdin_trigger_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    "printf 'gh pr merge 145 --squash --auto' | sh" \
+    "git -c alias.m='!gh pr merge 145 --squash --auto' m" \
+    "perl -e 'system(\"gh pr merge 145 --squash --auto\")'" \
+    "awk 'BEGIN{system(\"gh pr merge 145 --squash --auto\")}'"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-interpreter-payload")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-interpreter-payload" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-interpreter-payload" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T43 orchestrated interpreter/stdin payload [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-stdin-heredoc")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
+  cmd=$(printf '%s\n' "bash <<'EOF'" 'gh pr merge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T44: merge documentation in application arguments → PASS -----------------
+t44_orchestrated_application_documentation_pass() {
+  local doc_cmd
+  for doc_cmd in \
+    'gh pr create --body "use gh pr merge 146 after review"' \
+    'gh issue comment 5 --body "use gh pr merge 146 after review"' \
+    'bd create "document gh pr merge 146 usage"' \
+    'node script.mjs "document gh pr merge 146 usage"'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-application-docs")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-application-docs" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-application-docs"
+    payload=$(make_payload "$work" "$doc_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_pass "T44 orchestrated application documentation [$doc_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+
+# --- T45: orchestrated detached HEAD does not fail open → DENY ----------------
+t45_orchestrated_detached_head_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-detached-state")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-detached-state" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-detached-state"
+  git -C "$work" checkout -q --detach HEAD
+  payload=$(make_payload "$work" "gh pr merge 147 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T45 orchestrated detached HEAD" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T46: orchestrated missing upstream does not fail open → DENY -------------
+t46_orchestrated_missing_upstream_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-no-upstream")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-no-upstream" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-no-upstream"
+  git -C "$work" push -q origin ":feat-orc-no-upstream"
+  git -C "$work" update-ref -d refs/remotes/origin/feat-orc-no-upstream
+  payload=$(make_payload "$work" "gh pr merge 148 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T46 orchestrated missing upstream" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -1160,11 +1275,16 @@ for _case in t1_unpushed_commits_deny \
              t38_orchestrated_hidden_executable_trigger_deny \
              t39_orchestrated_prefix_retarget_deny \
              t40_orchestrated_unquoted_heredoc_substitution_deny \
-             t41_orchestrated_env_s_payload_deny; do
+             t41_orchestrated_env_s_payload_deny \
+             t42_orchestrated_expansion_trigger_deny \
+             t43_orchestrated_interpreter_stdin_trigger_deny \
+             t44_orchestrated_application_documentation_pass \
+             t45_orchestrated_detached_head_deny \
+             t46_orchestrated_missing_upstream_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=42
+EXPECTED_CASES=47
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
