@@ -651,6 +651,30 @@ Anchor: the expected names and the account variable are literals in the suite; c
 and the suite in one diff is visible in review, and `cf_account_id`'s `!= legacy` validation in
 `variables.tf` is an independent second check.
 
+> **Addendum — 2026-12-04 (#13199 P2 review, PR #13416).** The review widened Guard 1. The text above is
+> kept as the plan-time record. The structural review seat found that the stated property covers the whole
+> root, while the predicates read one file (18 sandbox escapes stayed green). Three fix rounds followed.
+> The suite (`apps/web-platform/infra/r2-soleur-account.test.sh`, 44 assertions) now has:
+>
+> - **G1** pins each block to its exact ruled lines, with each attribute assigned once.
+> - **G4** checks root isolation across every top-level `*.tf`:
+>   - no override or `.tf.json` file;
+>   - no binding to the alias outside the file, whether `=` or `:`, quoted or not;
+>   - no non-legacy R2 bucket elsewhere;
+>   - no `moved`/`import`/`removed` block naming a `_soleur` address;
+>   - an identifier census that pins `var.cf_api_token_r2_soleur` to one reference in `main.tf` and one in
+>     `variables.tf`.
+> - **G3** refuses any other provider block naming the token.
+> - **L1**, a positive control: the comment stripper keeps every real block header and assignment line.
+> - An ADR-193 harness self-test.
+>
+> "No new parser" no longer holds. `strip_comments` is now a small HCL lexer with a stack of string,
+> interpolation and brace states, blanked heredoc bodies, and a fail-closed sentinel for an unterminated
+> comment. Rounds 1 and 2 each found a real blinding in the lexer, which is why L1 exists. The suite
+> header states its residuals: `terraform validate` and the CI plan are the engine of record, and a new
+> mis-read shape becomes a G4 row. Matrix rows 1-9 above remain, now joined by the G1, G2, G3 and G4
+> rows listed in the suite.
+
 ### Guard 2 — drift-scanner account binding for `*R2_SOLEUR*`
 
 **Property.** A token stored under a key containing `R2_SOLEUR` is verified at the Soleur account, never
