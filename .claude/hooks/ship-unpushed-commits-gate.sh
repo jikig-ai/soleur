@@ -184,12 +184,17 @@ if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]];
 fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
-  PR_NUMBER=$(printf '%s
-' "$SCAN" | sed -nE 's/.*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+).*/\1/p' | head -1)
+  PR_NUMBER_COUNT=0
+  PR_NUMBER=""
+  while IFS= read -r merge_number; do
+    PR_NUMBER_COUNT=$((PR_NUMBER_COUNT + 1))
+    PR_NUMBER="$merge_number"
+  done < <(printf '%s
+' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+' 2>/dev/null | awk '{print $NF}')
   PR_VIEW=""
   PR_HEAD=""
   PR_BRANCH=""
-  if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+  if [[ "$PR_NUMBER_COUNT" -eq 1 && "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
     PR_VIEW=$(cd "$WORK_DIR" 2>/dev/null && gh pr view "$PR_NUMBER" --json headRefName,headRefOid,baseRefName 2>/dev/null || true)
     if [[ -n "$PR_VIEW" ]]; then
       PR_HEAD=$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
@@ -198,13 +203,13 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
     fi
   fi
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  if [[ -z "$PR_NUMBER" || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
+  if [[ "$PR_NUMBER_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
     jq -n '{
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound to this exact branch, pushed head, and main base through gh pr view. Do not merge; reconcile the PR correlation before retrying."
+        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound exactly once to this branch, pushed head, and main base through gh pr view. Run one merge command at a time; do not merge or chain another target."
       }
     }'
     exit 0

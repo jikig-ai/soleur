@@ -684,6 +684,24 @@ JSON
   rm -rf "$tmp"
 }
 
+# --- T22: orchestrated-child chained merge target → DENY -------------------
+# A valid child merge named last must not validate an unrelated merge earlier in
+# the same shell command. Conservative denial is required whenever one command
+# carries more than one merge target.
+t22_orchestrated_chained_target_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-chain")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-chain" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-chain"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 999 --squash --auto; gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T22 orchestrated chained merge target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -724,11 +742,12 @@ for _case in t1_unpushed_commits_deny \
              t18_orchestrated_missing_metadata_deny \
              t19_orchestrated_wrong_base_deny \
              t20_orchestrated_scope_deny \
-             t21_orchestrated_scope_pass; do
+             t21_orchestrated_scope_pass \
+             t22_orchestrated_chained_target_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=22
+EXPECTED_CASES=23
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
