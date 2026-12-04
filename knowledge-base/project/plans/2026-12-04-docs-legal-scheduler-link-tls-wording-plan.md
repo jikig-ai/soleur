@@ -180,8 +180,12 @@ python3 -I $S --date <merge-day-UTC> --verify-applied    # every new span once, 
 - **Corrections go into `clo-drafts.py`, never into the target files** (a hand edit is wiped by the
   next `--apply`). That includes every BLOCKED fix from the Phase 5 CLO read.
 - Re-run it after every rebase and as the last step before Phase 5. After the CLO read, a rebase
-  needs a NEW CLO read only if the re-applied diff differs from the read diff outside the
-  `DATE_BOUND` dates, the `Previous:` tail of the Last Updated lines and the two SHA literals.
+  needs a NEW CLO read unless a mechanical masked diff is empty: mask the `DATE_BOUND` dates, the
+  two `HERO`-regex mirror hero dates, the `Previous:` tail of the Last Updated lines and the two
+  64-hex SHA literals in both the read diff and the re-applied `origin/main...HEAD` diff, then diff
+  them. Any other delta, any `SPAN COUNT` other than 1, or any `clo-drafts.py` change means a new
+  read (CTO ruling 2026-12-04, decision-challenges row 34). Phase 1's first command stays
+  `git fetch origin main` (the ancestor check does not fetch).
 - `SPAN COUNT 0` on a body span (s11, 8.1(c), DPA, Art 30, ledger sentence, 10479) means `main`
   rewrote text the CLO drafted against: stop and get a new CLO ruling; never patch by hand.
 
@@ -190,7 +194,7 @@ python3 -I $S --date <merge-day-UTC> --verify-applied    # every new span once, 
 Insert this blockquote as a new paragraph directly after the `> **Superseded 2026-11-17 (#12742), as to "the acceptance runs to 2026-11-20":** …` paragraph (before `## Context`), with one blank line on each side. Do not edit the `This ADR covers **leg 1 only**` paragraph or the `- **Residual plaintext remains**` bullet in place.
 
 ````text
-> **Superseded 2026-12-04 (#12742), as to "Leg 2 (the Inngest server polling the app's `sdk_url` over plain HTTP) is a dated disposition to 2026-12-10, tracked as #10538" above and "Residual plaintext remains on leg 2 until the dated step (#10538)" under Consequences:** leg 2 no longer travels as plain HTTP. Since the 2026-12-02 `inngest-host-replace` the server polls `https://app.soleur.ai/api/inngest` through Cloudflare, and the leg-2 acceptance ended by cure on the merge of PR #13479. The authoritative record, with its measurements and per-build hop-1 scope, is the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' (`scripts/encryption-posture-ledger.json`). The leg-1 residuals in this ADR are unchanged; the published wording is narrowed, not turned into a TLS claim, by PR #13531.
+> **Superseded 2026-12-04 (#12742), as to "Leg 2 (the Inngest server polling the app's `sdk_url` over plain HTTP) is a dated disposition to 2026-12-10, tracked as #10538" above and "on leg 2 until the dated step (#10538)" under Consequences:** leg 2 no longer travels as plain HTTP. Since the 2026-12-02 `inngest-host-replace` the server polls `https://app.soleur.ai/api/inngest` through Cloudflare, and the leg-2 acceptance ended by cure on the merge of PR #13479. The authoritative record, with its measurements and per-build hop-1 scope, is the ledger row 'dedicated inngest host -> web-platform app sdk_url poll' (`scripts/encryption-posture-ledger.json`). The leg-1 residuals in this ADR are unchanged; the published wording is narrowed, not turned into a TLS claim, by PR #13531.
 ````
 
 #### Phase 3 — Hand-over and follow-up issue (CTO-T4, CLO-Q9)
