@@ -16,10 +16,11 @@ import {
   isAnthropicCreditExhausted,
   reportAnthropicCreditExhausted,
 } from "@/server/anthropic-credit";
+import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import type { SpawnResult } from "./_cron-claude-eval-substrate";
 import type { Octokit } from "@octokit/core";
 
-export const REPO_OWNER = "jikig-ai";
+export const REPO_OWNER = getSoleurRepoOwner();
 export const REPO_NAME = "soleur";
 
 /**

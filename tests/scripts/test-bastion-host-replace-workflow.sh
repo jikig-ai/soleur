@@ -249,6 +249,7 @@ TFPLAN_LINES = [
     ('plan', 'terraform show -no-color "$PLAN_DIR/tfplan" > "$PLAN_DIR/tfplan.txt"'),
     ('plan', 'terraform show -json "$PLAN_DIR/tfplan" > "$PLAN_DIR/tfplan.json"'),
     ('plan', 'rc=0; keys="$(jq -r \'.. | objects | to_entries[] | select(.key | startswith("private_key_")) | .value | strings\' "$PLAN_DIR/tfplan.json")" || rc=$?'),
+    ('plan', 'rc=0; tok="$(jq -r \'.variables.bastion_betterstack_logs_token.value // empty | strings\' "$PLAN_DIR/tfplan.json")" || rc=$?'),
     ('plan', 'if ! bastion_host_replace_gate "$PLAN_DIR/tfplan.json" "$EXPECTED_ID" "$PLAN_DIR/hetzner-servers.json"; then'),
     ('plan', 'grep -E \'will be destroyed|must be replaced|will be updated in-place|Plan:\' "$PLAN_DIR/tfplan.txt" | head -30 >&2'),
     ('plan', 'if ! stock_preflight_gate tfplan.json; then'),
