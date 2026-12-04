@@ -146,7 +146,8 @@ Each cut names the property it would have served, what already covers it, and th
 - **Posting #13376's 26,512 B figure next to the measured one.** Serves no property when the two
   match. Cite it only if it differs (R6(e)).
 - **A dated note on the `Hetzner Primary IPv4 (bastion)` expenses row.** Serves no property: the row
-  carries no server id, and its "recreated with it by the 2026-12-02 replace" is still true history.
+  carries no server id, and its "recreated with it by the 2026-12-02 replace" is still true history. Reversed at review (finding (c)): the 2026-12-02 replace set the precedent of noting it, so the row
+  now names the 2026-12-04 replace too.
 - **Fixing the runbook step-4 predicate's false negative here.** Serves no property of this task.
   It would collide with #13540 and #13500, so it is filed as #13562 (R6(d)).
 
@@ -368,7 +369,7 @@ signals and changes none:
   must match only two kinds of line: the expenses note containing `destroyed server 178730068`, and
   the 5.4/5.5 tick citations, which contain `pin 178730068`.
   `git diff origin/main...HEAD -- knowledge-base/operations/expenses.md` shows only the REPLACED note
-  and `last_updated: 2026-12-04`. The amount, the status, the renewal date and `verify_by=2027-01-15`
+  and `last_updated: 2026-12-04` (and, per review finding (c), the IPv4 row's replace note). The amount, the status, the renewal date and `verify_by=2027-01-15`
   are unchanged.
 - [x] The ledger check gives the same verdict before and after the edit. On the same UTC day, run
   `scripts/expenses-verify-by-check.sh` on the edited ledger, and on a copy of origin/main's ledger
