@@ -76,7 +76,8 @@
 # Stated here rather than implied away, because a guard that reads complete is
 # more dangerous than one whose limits are written down. A structural
 # enumeration (2026-09-07) established residuals 0-6; residual 7 is a 2026-09-30
-# scope decision, not part of that enumeration:
+# scope decision, not part of that enumeration; residuals 8-10 belong to the
+# 2026-11-26 closing-summary arm:
 #
 #   0. THE PARKED ARM IS NARROWER THAN ITS NAME, in ways measured by a structural
 #      enumeration (2026-09-17) rather than guessed. It catches only a turn that
@@ -129,6 +130,35 @@
 #      The unkept-promise duty is therefore currently UNOWNED in web: no Concierge
 #      prompt carries an end-of-turn follow-through rule. That gap is tracked in
 #      #9289 (which also covers the non-Stop plugin hooks); it is not closed here.
+#   8. THE CLOSING-SUMMARY ARM IS BLIND INSIDE A RALPH LOOP (2026-11-26, ruled by the CTO
+#      agent). stop-hook.sh blocks every Stop while a loop is active, so every later Stop
+#      of that chain carries stop_hook_active=true and this hook exits before the arm.
+#      The loop also ends silently on its own: every one of its termination paths (the
+#      iteration caps, the stale-state timeout, a dead owner, corrupted state, and stuck,
+#      repetition and similarity detection) prints one stderr line and nothing the operator
+#      reads. stop-hook.sh is left unchanged (its REMINDER is byte-pinned, ADR-084 B3c); a
+#      measured silent end inside a loop reopens that ruling.
+#   9. THE ARM READS AN UNDOCUMENTED FILE FORMAT (ADR-334: a transcript-shape reader may
+#      block only where a shape change fails OPEN, which it does here: no L or T reads as
+#      not-woken). Measured on Claude Code 2.1.332; the plugin's engines floor is 2.1.139,
+#      unmeasured. Only the last 4 MiB is read, so an agent launched before that cut never
+#      wakes a turn. Agent-written result text that forges a whole notification block
+#      (a closing tag, then a new header) can name a REAL launched id: it can then wake a
+#      turn, or hide that agent's real report. Ids are held to [A-Za-z0-9_-]+, so it cannot
+#      inject token lines. Also unmodelled, all failing toward ALLOW: a local slash command
+#      reads as the operator speaking; a prompt still queued at Stop is not read; an API
+#      error that writes no turn end merges two turns; the harness's synthetic API-error
+#      text counts as new text; agents launched from a sub-agent's own transcript never
+#      wake this one. The path is checked as a regular file and then read (a swap to a
+#      FIFO in between hangs until the hook timeout; the harness owns that path). The
+#      suite's parity rows pin the notification defs this reader shares with
+#      monitor-supersede-guard.sh as byte-equal, and name the intended differences.
+#  10. A NON-EMPTY CLOSING IS NOT GRADED. The arm blocks a woken turn that wrote no new
+#      text after the last finished-agent notification; "Done." passes. A carried-over
+#      message is matched by trimmed equality with the transcript's last assistant text,
+#      so a payload that joins text blocks differently fails open. A stale pause written
+#      AFTER every notification ("Paused: waiting on the agents." once all reported) passes
+#      too: it has no measured miss, and #11382 widens only on one.
 #
 # What it DOES buy: the common case, which is a plain closing sentence naming
 # the next action. Measured against the five real 2026-09-07 instances, it
@@ -179,6 +209,197 @@ ACTIVE=$(printf '%s' "$HOOK_INPUT" | jq -r '.stop_hook_active // false' 2>/dev/n
 [[ "$ACTIVE" == "true" ]] && exit 0
 
 LAST_MSG=$(printf '%s' "$HOOK_INPUT" | jq -r '.last_assistant_message // ""' 2>/dev/null) || exit 0
+
+# THE CLOSING-SUMMARY ARM (2026-11-26)
+# ------------------------------------
+# THE DEFECT: a turn ended "Paused: waiting for the two agents". The agents then
+# finished, their work was committed, and the turn their completion woke ended with no
+# new readable text. The operator's last readable message still said the run was paused.
+#
+# WHY HERE: this hook already owns how a turn may end and the Paused: vocabulary the
+# pause was written in. No one skill owns the turn after a background agent finishes
+# (agents are spawned from every skill and from none), and stop-hook.sh acts only inside
+# a ralph loop, where every Stop is blocked anyway (residual 8).
+#
+# THE PREDICATE IS STRUCTURAL, NOT A VOCABULARY. It blocks a WOKEN turn that wrote NO NEW
+# TEXT. It does not grade a non-empty closing: a keyword test for "done / left / where"
+# would block real summaries phrased another way and pass keyword soup, so those three
+# facets are taught in the block reason instead (residual 10).
+#
+# WOKEN, read from `transcript_path`. The Stop payload says nothing about background work;
+# the transcript does. Record shapes, measured on real transcripts of this harness (Claude
+# Code 2.1.332). Only the <task-notification> block shapes are shared with
+# .claude/hooks/monitor-supersede-guard.sh; every other shape below is measured here alone:
+#   P  operator prompt  type=user, origin.kind=human; a prompt typed mid-turn,
+#                       type=attachment, attachment.type=queued_command,
+#                       commandMode=prompt; or (older runtimes) a non-meta, non-compact
+#                       user record whose content is a plain string with no notification
+#   E  turn ended       type=system, subtype stop_hook_summary or turn_duration. Both
+#                       are written AFTER the Stop hooks of that turn, so the current
+#                       turn's own end is never in the file while this runs
+#   A  assistant text   type=assistant, the text blocks of message.content
+#   L  agent launched   a tool result whose toolUseResult.status is async_launched; its
+#                       agentId is the <task-id> of that agent's notifications
+#   R  agent resumed    a tool result carrying toolUseResult.resumedAgentId (SendMessage):
+#                       the agent is running again, so its earlier report no longer counts
+#   F  agent reported   a <task-notification> block (in a type=user record with
+#                       origin.kind=task-notification, or an attachment queued_command
+#                       with commandMode=task-notification) whose HEADER status is
+#                       completed, failed, killed or stopped, and whose summary is not
+#                       the interim "is waiting on its own background work"
+#   T  agent finished   the same, status completed, failed or killed only (measured:
+#                       stopped is the resume-time summary of a previous session's
+#                       orphaned shells), and the task-id must belong to an L or R earlier
+#                       in the window, so background shells, monitors and blocks with an
+#                       unknown id never trigger
+# The status is read from the block HEADER (the text before <summary>, <result>, <event>,
+# <note> and <usage>), so an agent's own result text cannot set it. Every id is held to
+# [A-Za-z0-9_-]+ before it is printed, so text inside a block cannot inject a token line
+# into the reduction. A turn is WOKEN when, after the last E, a T arrived and no P did:
+# launched agents finished and the operator has not spoken since.
+#
+# NO NEW TEXT needs two signals to agree, because neither is measured on its own: the
+# transcript shows no A after the last E or the last T (whichever is later), AND the
+# payload is either empty of prose or equal (trimmed) to the last A before that point --
+# text the operator already saw, carried over. Requiring both means a payload/transcript
+# disagreement can only fail OPEN. One exception: a carried-over Paused:/Blocked: final
+# sentence while a launched agent is still out is still true, and passes.
+#
+# Fail OPEN on every doubt: no transcript_path, a missing or unreadable file, lines that
+# are not JSON. Bounded to the last 4 MiB of the transcript, and the jq pass is skipped
+# unless that tail holds an agent launch AND a notification after the last turn end
+# (one awk pass, about 2 ms; measured jq pass about 50 ms on a 6.5 MB real transcript).
+BG_SCANNED=0
+BG_WOKEN=0
+BG_LAUNCHED=0
+BG_OUTSTANDING=0
+BG_NEWTEXT=0
+BG_PREV="-"
+# Linear trim. The obvious gsub("^[[:space:]]+|[[:space:]]+$"; "") backtracks across every
+# interior whitespace run and measured 34 s on one 100k-space run (past the hook timeout).
+# shellcheck disable=SC2016  # jq programs, not shell expansion
+BG_TRIM_DEF='def trimmed: if test("[^[:space:]]") then (capture("^[[:space:]]*(?<b>[\\s\\S]*[^[:space:]])").b) else "" end;'
+# shellcheck disable=SC2016
+BG_JQ="$BG_TRIM_DEF"'
+  def okid: strings | select(test("^[A-Za-z0-9_-]+$"));
+  def blocks: split("</task-notification>") | .[:-1][]
+    | select(contains("<task-notification>")) | split("<task-notification>") | last;
+  def header:
+      reduce ("<summary>", "<event>", "<result>", "<note>", "<usage>") as $t
+        (.; if contains($t) then split($t) | .[0] else . end);
+  def interim: (split("<summary>") | .[1] // "") | (split("</summary>")[0] // "")
+    | test("waiting on its own background work");
+  def note: { i: ((header | capture("<task-id>(?<i>[A-Za-z0-9_-]+)</task-id>") | .i) // ""),
+              s: ((header | capture("<status>(?<s>[a-z_]+)</status>") | .s) // ""),
+              w: interim };
+  def emit: [blocks | note] | .[] | select(.i != "" and (.w | not))
+    | (select(.s | test("^(completed|failed|killed|stopped)$")) | "F " + .i),
+      (select(.s | test("^(completed|failed|killed)$")) | "T " + .i);
+  fromjson? | objects
+  | if .type == "system" and (.subtype == "turn_duration" or .subtype == "stop_hook_summary") then "E"
+    elif .type == "assistant" then
+      (.message | objects | .content | arrays
+       | map(objects | select(.type == "text") | .text | strings) | join("")
+       | trimmed | select(length > 0) | "A " + @base64)
+    elif .type == "attachment" then
+      (.attachment | objects | select(.type == "queued_command")
+       | if .commandMode == "task-notification" then (.prompt | strings | emit)
+         elif .commandMode == "prompt" then "P" else empty end)
+    elif .type == "user" then
+      ((.toolUseResult | objects | select(.status == "async_launched") | .agentId | okid | "L " + .),
+       (.toolUseResult | objects | .resumedAgentId | okid | "R " + .),
+       ((if (.origin | type) == "object" then .origin.kind else null end) as $k
+        | if $k == "human" then "P"
+          elif $k == "task-notification" then (.message | objects | .content | strings | emit)
+          elif $k == null and .isMeta != true and .isCompactSummary != true then
+            (.message | objects | .content | strings
+             | select(contains("<task-notification>") | not) | "P")
+          else empty end))
+    else empty end'
+bg_state() {
+  local tp summary pre
+  tp=$(printf '%s' "$HOOK_INPUT" | jq -r '.transcript_path // "" | strings' 2>/dev/null) || return 0
+  [[ -n "$tp" && -f "$tp" && -r "$tp" ]] || return 0
+  # One pass over the tail: is there an agent launch at all, and a notification after the
+  # last turn end? Otherwise the turn cannot be woken and the jq pass is skipped.
+  pre=$(tail -c 4194304 "$tp" 2>/dev/null \
+    | awk '/"subtype":"(turn_duration|stop_hook_summary)"/ { e = NR }
+           /async_launched|resumedAgentId/ { l = 1 }
+           /task-notification/ { t = NR }
+           END { print ((l && t > e) ? 1 : 0) }')
+  if [[ "$pre" == 1 ]]; then
+    BG_SCANNED=1
+    summary=$(tail -c 4194304 "$tp" 2>/dev/null | jq -R -r "$BG_JQ" 2>/dev/null \
+      | awk '$1 == "E" { prev = last_a; woke = 0; spoke = 0; newtext = 0 }
+             $1 == "P" { spoke = 1 }
+             $1 == "A" { last_a = $2; newtext = 1 }
+             $1 == "L" || $1 == "R" { l[$2] = 1; delete f[$2] }
+             $1 == "F" { f[$2] = 1 }
+             $1 == "T" { if ($2 in l) { woke = 1; prev = last_a; newtext = 0 } }
+             END { n = 0; o = 0; for (k in l) { n++; if (!(k in f)) o++ }
+                   print ((woke && !spoke) ? 1 : 0), n, o, newtext + 0, (prev == "" ? "-" : prev) }')
+    read -r BG_WOKEN BG_LAUNCHED BG_OUTSTANDING BG_NEWTEXT BG_PREV <<<"$summary"
+    if ! [[ "$BG_WOKEN" =~ ^[01]$ && "$BG_LAUNCHED" =~ ^[0-9]+$ && "$BG_OUTSTANDING" =~ ^[0-9]+$ && "$BG_NEWTEXT" =~ ^[01]$ ]]; then
+      BG_WOKEN=0; BG_LAUNCHED=0; BG_OUTSTANDING=0; BG_NEWTEXT=0; BG_PREV="-"
+    fi
+  fi
+  # Test-only, opt-in, stderr (see the trace marker above): lets the suite prove an ALLOW row
+  # allowed for the reason it names, not because the transcript was never read.
+  [ -n "${SOLEUR_HOOK_TRACE:-}" ] && printf 'SOLEUR_BG_STATE scanned=%s woken=%s launched=%s outstanding=%s newtext=%s\n' \
+    "$BG_SCANNED" "$BG_WOKEN" "$BG_LAUNCHED" "$BG_OUTSTANDING" "$BG_NEWTEXT" >&2
+  return 0
+}
+BG_REASON="Background agents this run was waiting on have finished, and this turn is ending
+without any new text for the operator. Their last readable message may still say the run
+is paused, so from where they sit the run stopped part-way.
+
+End the run now with a short summary in plain prose that says:
+  - what was done, including what the background agents produced,
+  - what is left, or that nothing is left,
+  - where the results are: file paths, branch, worktree, commit, PR or issue.
+
+Only if an agent you launched is still running, end instead with ONE plain sentence
+that starts with the label and names it:
+  Paused: the agent you are still waiting on."
+# The label vocabulary (see VOCABULARY in the header; the parked arm below uses it too).
+# The sentence prep's bullet strip eats one `*` of a leading `**`, hence `[*]*`; both
+# `**Paused**:` and `**Paused:**` match.
+STOP_MARK_RE='^[*]*(paused|blocked)[*[:space:]]*:'
+# A label whose content is empty or a negative status ("Blocked: none.").
+STOP_NOOP_RE='^[^:]*:[*[:space:]]*((no|none|nothing|n/?a)[[:punct:][:space:]]*)?$'
+is_stop_mark() { grep -qiE "$STOP_MARK_RE" <<<"$1" && ! grep -qiE "$STOP_NOOP_RE" <<<"$1"; }
+# Called ONCE, before every exit arm below, so no exit can skip it.
+bg_gate() {
+  bg_state
+  [[ "$BG_WOKEN" == 1 && "$BG_NEWTEXT" == 0 ]] || return 0
+  local prose now last_line last_sentence kind=""
+  # The whole message, not a byte tail: a tail can cut an opening fence and invert the toggle.
+  prose=$(printf '%s\n' "$LAST_MSG" | awk '/^[[:space:]]*```/{f=!f; next} !f')
+  if [[ -z "${prose//[[:space:]]/}" ]]; then
+    kind=empty
+  else
+    now=$(printf '%s' "$HOOK_INPUT" | jq -r "$BG_TRIM_DEF"' .last_assistant_message // "" | strings
+          | trimmed | @base64' 2>/dev/null) || return 0
+    [[ "$BG_PREV" != "-" && "$now" == "$BG_PREV" ]] || return 0
+    # A carried-over pause is still true while a launched agent is still out. Judged on the
+    # final SENTENCE of the last prose line, exactly as the label exit below judges it.
+    last_line=$(printf '%s\n' "$prose" | grep -v '^[[:space:]]*$' | tail -n 1)
+    last_sentence=$(printf '%s\n' "$last_line" | sed 's/\([.!?]\)[[:space:]]/\1\n/g' \
+      | sed 's/^[[:space:]]*//; s/^[-*+][[:space:]]*//; s/^\*\*//; s/[[:space:]]*$//' \
+      | grep -v '^$' | tail -n 1)
+    if (( BG_OUTSTANDING > 0 )) && is_stop_mark "$last_sentence"; then
+      return 0
+    fi
+    kind=carried
+  fi
+  [ -n "${SOLEUR_HOOK_TRACE:-}" ] && printf 'SOLEUR_BG_NONEW kind=%s\n' "$kind" >&2
+  jq -n --arg r "$BG_REASON" \
+    '{"decision":"block","reason":$r,"systemMessage":"unkept-promise-hook: background agents finished with no closing summary"}' 2>/dev/null \
+    || exit 0
+  exit 0
+}
+bg_gate
+
 [[ -n "$LAST_MSG" ]] || exit 0
 
 # Split into sentences, newest last. Markdown bullets and headings end a line
@@ -242,10 +463,8 @@ CLOSING=$(printf '%s' "$SENTENCES" | tail -n 4)
 # The declaration marker: a sentence that STARTS with `Paused:` or `Blocked:`. The
 # sentence prep's bullet strip eats one `*` of a leading `**`, hence `[*]*`; both
 # `**Paused**:` and `**Paused:**` match. See VOCABULARY above.
-STOP_MARK_RE='^[*]*(paused|blocked)[*[:space:]]*:'
-# A label whose content is empty or a negative status ("Blocked: none.").
-STOP_NOOP_RE='^[^:]*:[*[:space:]]*((no|none|nothing|n/?a)[[:punct:][:space:]]*)?$'
-is_stop_mark() { grep -qiE "$STOP_MARK_RE" <<<"$1" && ! grep -qiE "$STOP_NOOP_RE" <<<"$1"; }
+# STOP_MARK_RE, STOP_NOOP_RE and is_stop_mark are defined above bg_gate (the closing-summary
+# arm uses them too).
 
 # AGENT-OWNED PIPELINE ACTS (2026-11-03). Marking a PR ready, editing its body, filing a follow-up issue and
 # running compound/ship are the agent's own steps; "waiting for your go" on them parks finished work on the
@@ -357,15 +576,28 @@ GERUND_RE='^(implementing|running|building|writing|committing|pushing|shipping|f
 # it had nothing to do with.
 #   conditional : the promise is contingent on the operator
 #   pending     : the promise is contingent on work already in flight
+#   estimate    : the sentence is a conditional-mood estimate ("Implementing all ten would
+#                 take about two days.") and carries no first-person commitment
 # `let me know` is matched by PROMISE_RE, so CONDITIONAL must be tested first.
-CONDITIONAL_RE='(say the word|if you|once you|when you|whenever you|let me know|tell me|your call|up to you|on your (go|signal|say))'
+# `after you\b` was added 2026-11-26 on a measured miss: an answer to the operator closing
+# "After you set it, I'll check again and file and push straight away." was blocked and the
+# forced follow-up was a needless Blocked: line. The word boundary keeps "after your review"
+# out: merging a reviewed PR is the agent's own act. Widened on that one miss only (#11382).
+CONDITIONAL_RE='(say the word|if you|once you|when you|whenever you|after you\b|let me know|tell me|your call|up to you|on your (go|signal|say))'
 PENDING_RE='(report (what|back)|(when|once|as soon as|after) (it|they|those|the (run|tests|ci|build|merge))|(they|it|those) (find|finds|land|lands|complete|completes|merge|merges|return|returns)|still running|in flight|notification arrives)'
+# Narrow on purpose: bare would/could/might, durations and "about N" each let a real promise
+# through in plan review ("I'll check CI again in 10 minutes."), so only the conditional mood
+# with a cost verb counts, and only when PROMISE_RE does not also match the sentence.
+HYPOTHETICAL_RE='^[a-z]+ing [^;,:]*\b(would|could) (take|need|cost|require)\b'
 
 FIRED=""
 while IFS= read -r s; do
   [[ -n "$s" ]] || continue
   grep -qiE "$CONDITIONAL_RE" <<<"$s" && continue
   grep -qiE "$PENDING_RE" <<<"$s" && continue
+  if grep -qiE "$HYPOTHETICAL_RE" <<<"$s" && ! grep -qiE "$PROMISE_RE" <<<"$s"; then
+    continue
+  fi
   if grep -qiE "$PROMISE_RE" <<<"$s"; then
     FIRED="a first-person commitment to act"; break
   fi
@@ -390,6 +622,9 @@ a queued lock, a vendor reply) or (b) the next step is an operator-reserved act 
 legal, brand, production-mutating authorization). Waiting for the operator's go or approval on
 your own pipeline steps (mark a PR ready, edit its body, file a follow-up, run review, compound
 or ship, merge a green PR) is not a legitimate stop: do the step.
+
+If this turn only answered the operator's question or gave an estimate, and committed to
+nothing, do NOT add a Paused: or Blocked: line.
 
 Stopping is allowed. Stopping silently is not -- an operator who cannot see the
 pipeline has no way to tell a finished task from an abandoned one."
