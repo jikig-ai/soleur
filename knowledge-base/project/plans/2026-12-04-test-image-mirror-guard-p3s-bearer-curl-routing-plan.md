@@ -313,7 +313,7 @@ delaying the iron-proxy image rollout (PR-3 of #11637).
 **If this leaks, the user's workflow is exposed via:** the job's `GITHUB_TOKEN` (packages: read/write
 scoped to this repo), only if the token reached argv or a trace; the library keeps it on stdin config and
 refuses xtrace, and the pin test asserts both.
-**Brand-survival threshold:** none
+- **Brand-survival threshold:** none
 - threshold: none, reason: CI-only test and tooling change; the one credential path changed moves to the
   repo's tested library with the same stdin channel, and no user data or production host is touched.
 

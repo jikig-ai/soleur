@@ -21,7 +21,7 @@ F3, selection-edge half, reversed by the implementer on measurement: adding `scr
 
 ## Addendum — 2026-12-04 (review)
 
-| Decision | Kind | Ruling |
+| Item | Class | Ruling |
 |---|---|---|
 | R1 Guard 2b property and scope | technical | Ruled by CTO agent, 2026-12-04: (a) accidental-drift guard - substring crane scan, dequoted view, exact retry()/copy() bodies and retry call shape, exact bc_curl and zot curl lines, widened writer/dispatch denylist, library scan, per-mutant reasons; Property reworded with residuals - (b) is unattainable by text and an editable harness; bc_curl method-flag refusal filed separately |
 | R2 AC3 selection edge for bearer-curl.sh | technical | Ruled by CTO agent, 2026-12-04: keep dropped (supersedes F3's edge half) - CI test-webplat runs on every library diff (oracle surface excludes the library; draft-light owes the battery at ready), the workflow's paths cover rehearse, and a bundle-level edge would select the whole web-platform bundle on every future library edit |
