@@ -25,6 +25,7 @@ import {
   type ApprovalNotifyKind,
 } from "@/lib/approval-copy";
 import type { FailureReason } from "@/lib/failure-reason";
+import type { DsarExportFailureReason } from "@/server/dsar-failure-reason";
 import type { WSMessage } from "@/lib/types";
 import { isConversationViewed } from "./session-registry";
 
@@ -1268,8 +1269,9 @@ export async function notifyTaskCompleted(opts: {
 // ---------------------------------------------------------------------------
 
 // Internal code -> user-facing copy. Codes themselves never reach the
-// body (they would leak internal taxonomy and rot under refactor).
-const DSAR_FAILURE_COPY: Record<string, string> = {
+// body (they would leak internal taxonomy and rot under refactor). Keyed by
+// DsarExportFailureReason, so a new failure_reason fails the build until it has copy.
+const DSAR_FAILURE_COPY: Record<DsarExportFailureReason, string> = {
   job_timeout:
     "We weren't able to package your data within the time limit. Please request the export again — if it keeps failing, contact legal@jikigai.com.",
   // 'account_deleted_during_export' is referenced for completeness but
@@ -1283,11 +1285,15 @@ const DSAR_FAILURE_COPY: Record<string, string> = {
     "Your account contains more data than the self-serve export currently supports. Please email legal@jikigai.com and we will package your bundle manually within 7 business days.",
   archive_error:
     "We hit an unexpected error while packaging your data. Please request the export again.",
+  // #13366 (CPO C2): no archive was built, so an incomplete export never looks complete. No internal term.
+  workspace_source_unavailable:
+    "We could not include your workspace files in the export right now, so we stopped rather than send you an incomplete copy. Please request the export again later. If it keeps failing, contact legal@jikigai.com.",
 };
 
-function dsarFailureCopy(reason: string): string {
+/** Exported for the #13366 wording test; the email body uses it. */
+export function dsarFailureCopy(reason: string): string {
   return (
-    DSAR_FAILURE_COPY[reason] ??
+    (DSAR_FAILURE_COPY as Readonly<Record<string, string | undefined>>)[reason] ??
     "We weren't able to complete your data export. Please request it again or contact legal@jikigai.com."
   );
 }

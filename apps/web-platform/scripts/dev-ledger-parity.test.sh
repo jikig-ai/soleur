@@ -4115,6 +4115,8 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 176_users_restrictive_policy_subqueries.down.sql
 181_messages_owner_draft_update.down.sql
 188_workspace_kb_sync_pull_blocked.down.sql
+196_workspace_tree_erasure_retained_and_paging.down.sql
+197_workspace_tree_erasure_hosts_and_late_members.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \

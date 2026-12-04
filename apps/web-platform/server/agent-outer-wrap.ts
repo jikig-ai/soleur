@@ -114,8 +114,9 @@ export const HOME_SESSION_DIRS = [
   "file-history",
 ] as const;
 
-/** The CLI's transcript dir encoding: cwd path with `/` → `-`. */
-function claudeProjectSlug(cwd: string): string {
+/** The CLI's transcript dir encoding: cwd path with `/` → `-`. Exported (never duplicated) for the
+ *  Art. 17 transcript reap in `reapWorkspaceTenantArtifacts` (server/workspace.ts, #13364 T1). */
+export function claudeProjectSlug(cwd: string): string {
   return cwd.replaceAll("/", "-");
 }
 
