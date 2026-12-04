@@ -523,3 +523,12 @@ text was ever published on December 2, so each now reads December 3, 2026, in `d
 covers every "Since December 3, 2026" phrase, every inline "(added …" or "(qualified … December 3, 2026,
 ref #13365, #13366 or #13387)" annotation, and each `**Last Updated:**` date, in both copies. The
 pre-existing `ref #13173` annotations dated December 2 are unchanged: they were published that day.
+
+**Merge-date addendum — 2026-12-04 (condition (1) applied).** The PR did not merge on 2026-12-03 UTC: CI on
+the armed head found further gaps after 22:00 UTC. Under condition (1), every date phrase that this PR adds
+and that read December 3, 2026 now reads December 4, 2026, in both `docs/legal/` and
+`plugins/soleur/docs/pages/legal/`: each "Since …" phrase, each inline "(added …" or "(qualified …" annotation
+with ref #13365, #13366 or #13387, and each `**Last Updated:**` date. `legal-doc-shas.ts` is re-pinned. The
+one line left at December 3 in each copy is the `**Amended:** December 3, 2026` notice for hosted semantic
+search (#13311), which `main` published that day; this PR does not change it. Condition (2), a same-day
+deploy, now means December 4, 2026 UTC. If the merge slips again, apply condition (1) again before merging.
