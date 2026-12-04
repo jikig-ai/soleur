@@ -89,11 +89,13 @@ WORK_DIR="$HOOK_CWD"
 
 # Word-boundary anchored regex prevents false positives on substrings like
 # `echo "gh pr merge example"`. Chain-operator clause `(^|&&|\|\||;)` catches
-# chained invocations. Pattern matches the sibling pre-merge-rebase.sh verbatim.
-# scans $SCAN (commit bodies/heredocs stripped — see lib/incidents.sh) so a
-# commit message documenting `gh pr merge` is not mistaken for one (#5192).
+# chained invocations. The gh shape also admits one global -R/--repo operand:
+# those are valid spellings of the same merge command, and missing them here
+# would skip every merge gate. scans $SCAN (commit bodies/heredocs stripped —
+# see lib/incidents.sh) so a commit message documenting `gh pr merge` is not
+# mistaken for one (#5192).
 SCAN=$(strip_command_bodies "$CMD")
-if ! grep -qE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh\s+pr\s+merge(\s|$)' <<<"$SCAN"; then
+if ! grep -qE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh([[:space:]]+(-R[^[:space:]]*|--repo(=[^[:space:]]+)?)([[:space:]]+[^[:space:]]+)?)?[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' <<<"$SCAN"; then
   exit 0
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
@@ -195,7 +197,7 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   MERGE_INVOCATION_COUNT=0
   if [[ "$COMMAND_SHAPE_UNSAFE" -eq 0 ]]; then
     MERGE_INVOCATION_COUNT=$(printf '%s
-' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}')
+' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}' || true)
   fi
   PR_NUMBER=""
   if [[ "$MERGE_INVOCATION_COUNT" -eq 1 ]]; then

@@ -771,6 +771,27 @@ t26_orchestrated_process_substitution_deny() {
   rm -rf "$tmp"
 }
 
+# --- T27: globally-qualified single gh merge target → DENY ------------------
+# Global -R/--repo spellings are valid gh syntax. They must not bypass the
+# trigger; because they are not the canonical exactly-bindable shape, an
+# orchestrated child fails closed rather than silently skipping the gate.
+t27_orchestrated_global_single_target_deny() {
+  local repo_flag
+  for repo_flag in "--repo jikig-ai/soleur" "--repo=jikig-ai/soleur" "-R jikig-ai/soleur" "-Rjikig-ai/soleur"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-global-single")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-global-single" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-global-single"
+    payload=$(make_payload "$work" "gh $repo_flag pr merge 134 --squash --auto")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T27 orchestrated global single target [$repo_flag]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -816,11 +837,12 @@ for _case in t1_unpushed_commits_deny \
              t23_orchestrated_nonnumeric_chain_deny \
              t24_orchestrated_numeric_prefix_deny \
              t25_orchestrated_global_flag_chain_deny \
-             t26_orchestrated_process_substitution_deny; do
+             t26_orchestrated_process_substitution_deny \
+             t27_orchestrated_global_single_target_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=27
+EXPECTED_CASES=28
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
