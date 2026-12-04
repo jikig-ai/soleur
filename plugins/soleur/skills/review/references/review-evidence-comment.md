@@ -16,6 +16,7 @@ ruling route in [technical-ruling-delegation.md](../../brainstorm-techniques/ref
 and recorded in the comment's `domain-ruling` field:
 
 - legal text, the Art. 30 register, privacy, terms or DPA: `soleur:legal:clo`;
+  a legal duty or obligation written into an ops file (script message, workflow description) after the CLO read is legal text too: make it a pointer to the legal record, or extend the read's scope (PR #13531, where a verdict line restated a duty the CLO never read);
 - `infra/`, terraform, migrations, production writes, destructive operations or `.github/workflows`:
   `soleur:engineering:cto`, plus the review panel's infra and data seats;
 - auth, secrets and URL or input-validation code: `soleur:engineering:review:security-sentinel` is in the panel;
