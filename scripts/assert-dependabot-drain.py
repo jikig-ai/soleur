@@ -19,8 +19,12 @@ clean run; enumerated by the structural-enumeration review seat, #11823):
   * advisories on packages not in WATCHED_PACKAGES: the completeness sweep is closed
     over the table -- a new Dependabot alert on an unwatched package is invisible
     until a row is added (the manual batch-drain loop).
+  * opaque out-of-registry payloads: a file:/git:/mirror URL whose path does not
+    advertise a watched tarball can still serve one, and repackaged code carries no
+    package identity a lockfile-only census can recognize.
 """
-import json, re, sys
+import json, posixpath, re, sys
+from urllib.parse import unquote, urlsplit
 
 LOCKS = {
     "web-platform": "apps/web-platform/package-lock.json",
@@ -354,15 +358,72 @@ def entry_name(key, meta):
     return meta.get("name") or key.split("node_modules/")[-1]
 
 
-def registry_url_package(url):
-    """Package name encoded in an npmjs tarball URL, or None."""
-    if not isinstance(url, str) or not url.startswith("https://registry.npmjs.org/"):
-        return None
-    rest = url[len("https://registry.npmjs.org/"):]
-    marker = "/-/" 
-    if marker not in rest:
-        return None
-    return rest.split(marker, 1)[0] or None
+def resolved_url_packages(url):
+    """Package identities a tarball-like resolved URL advertises.
+
+    This parser is for census, not acceptance: the exact provenance check below
+    still requires the canonical registry.npmjs.org URL. It deliberately
+    over-censuses rather than reproducing one URL parser: npm uses WHATWG/Node
+    semantics, Python uses urllib, mirrors can decode differently, and a miss is
+    a supply-chain bypass while an extra candidate only makes a noncanonical
+    watched tarball fail closed. Scan the raw and percent-decoded forms of both
+    the whole URL and urllib's path, before and after dot-segment normalization.
+    """
+    if not isinstance(url, str) or not url:
+        return set()
+    # WHATWG URL parsing treats ASCII tabs/newlines as absent and backslashes in
+    # special-scheme URLs as slashes. Normalize those before every census surface.
+    text = re.sub(r"[\t\n\r]", "", url).strip().replace("\\", "/").lower()
+    surfaces = {text, unquote(text)}
+    try:
+        raw_path = urlsplit(text).path
+    except ValueError:
+        raw_path = ""
+    if raw_path:
+        surfaces.add(raw_path)
+        surfaces.add(unquote(raw_path))
+
+    def dot_normalized(path):
+        # posixpath.normpath is not WHATWG path normalization: it collapses
+        # empty segments before resolving `..`, while URL parsing keeps those
+        # empty segments available to be popped. Preserve them here; empty
+        # segments are filtered only when the census reads package-shaped parts.
+        out_segments = []
+        for segment in path.split("/"):
+            if segment in (".", "%2e"):
+                continue
+            if segment in ("..", ".%2e", "%2e.", "%2e%2e"):
+                if out_segments:
+                    out_segments.pop()
+                continue
+            out_segments.append(segment)
+        return "/".join(out_segments)
+
+    out = set()
+    for surface in surfaces:
+        for variant in {surface, posixpath.normpath(surface), dot_normalized(surface)}:
+            raw_parts = variant.split("/")
+            parts = [part for part in raw_parts if part]
+            # Do not depend on perfectly reproducing every URL parser's dot-segment
+            # semantics. A canonical registry tarball path never contains a dot
+            # segment; when one appears in a tarball-like URL (raw or encoded),
+            # treat every watched identity as censused. The exact-provenance check
+            # then rejects that noncanonical URL, regardless of which parser-pop
+            # edge case an attacker chose.
+            dot_segments = {".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"}
+            if "-" in parts and any(part in dot_segments for part in raw_parts):
+                out.update(WATCHED_PACKAGES)
+            for marker, part in enumerate(parts):
+                if part != "-" or marker == 0:
+                    continue
+                # Use the package-shaped suffix adjacent to every marker, so path
+                # padding or a repeated marker cannot launder the advertised identity
+                # either. Scoped tarballs carry the scope as the penultimate segment.
+                if marker >= 2 and parts[marker - 2].startswith("@"):
+                    out.add(parts[marker - 2] + "/" + parts[marker - 1])
+                else:
+                    out.add(parts[marker - 1])
+    return out
 
 
 def npm_alias_target(spec):
@@ -651,9 +712,29 @@ def main():
                 all_names = {path_name}
                 if meta_name:
                     all_names.add(meta_name)
-            resolved_pkg = registry_url_package(meta.get("resolved"))
-            if resolved_pkg:
-                all_names.add(resolved_pkg)
+            resolved_spec_value = meta.get("resolved")
+            # `resolved` is not merely a cache hint: npm composes install specs
+            # from it. A non-URL spec such as npm:minimatch@x parses as an
+            # alias and can fetch a watched registry tarball while carrying no
+            # tarball path for the census. Only the spec families npm lockfiles
+            # use for transportable code are interpretable here; anything else
+            # fails closed for every entry because its fetch semantics are unknown.
+            if isinstance(resolved_spec_value, str) and resolved:
+                spec = re.sub(r"[\t\n\r]", "", resolved_spec_value).strip().lower()
+                if spec.startswith("npm:"):
+                    alias = npm_alias_target(spec)
+                    if alias:
+                        all_names.add(alias[0])
+                scheme = spec.split(":", 1)[0] if ":" in spec else ""
+                schemeless_link = not scheme and meta.get("link") is True
+                if not schemeless_link and scheme not in {"http", "https", "file", "link", "workspace", "ssh", "git"} and not scheme.startswith("git+"):
+                    failures.append(
+                        f"{manifest}: {key} carries unrecognized resolved spec "
+                        f"{resolved_spec_value!r}. npm can interpret non-URL resolved values as "
+                        f"install specs, so this guard cannot establish what package "
+                        f"would be fetched; use registry, file/link/workspace, or git provenance.")
+                    continue
+            all_names.update(resolved_url_packages(resolved_spec_value))
             hit = all_names & watched
             version_for_provenance = meta.get("version")
             if (hit or legitimate_alias) and version_for_provenance:

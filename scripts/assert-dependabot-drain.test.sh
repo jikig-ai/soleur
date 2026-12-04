@@ -219,7 +219,7 @@ fi
 asserted=$((asserted + 1))
 python3 -c '
 import sys; s = sys.stdin.read()
-sys.stdout.write(s.replace("import json, re, sys", "import json, re, sys  # benign edit", 1))
+sys.stdout.write(s.replace("import json, posixpath, re, sys", "import json, posixpath, re, sys  # benign edit", 1))
 ' < "$SANDBOX/pristine.py" > "$SANDBOX/benign.py"
 if cmp -s "$SANDBOX/pristine.py" "$SANDBOX/benign.py"; then
   fail "must-pass: the benign edit did not land"
@@ -772,6 +772,191 @@ if build_fixture '{"node_modules/evil": {"version":"1.0.0","dependencies":{"mini
 else fail "could not build versionless reverse-alias fixture"; fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# Noncanonical registry spellings are census inputs, never accepted provenance: host
+# case and dot segments are normalized by URL consumers, so they must not smuggle a
+# watched tarball past the package census.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://REGISTRY.NPMJS.ORG/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an uppercase-registry watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "an uppercase-registry watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build uppercase-registry fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/minimatch/../minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a dot-segment-padded watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a dot-segment-padded watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build dot-segment fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Mirror hosts are not npmjs provenance, but their path still advertises package
+# identity. Census that identity so a mirror serving a watched tarball fails closed.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://mirror.example.test/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a mirror-hosted watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a mirror-hosted watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build mirror-hosted fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# WHATWG URL parsing treats a post-host backslash as a slash. Splitting before
+# normalizing it leaves the package path inside urllib's netloc and blinds the census.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org\\minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a backslash-separated watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a backslash-separated watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build backslash-separated fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Scoped tarball identity is scope+leaf, not just the leaf.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://mirror.example.test/@babel/generator/-/generator-7.0.0.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a scoped watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a scoped watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build scoped watched-tarball fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Encoded query/fragment characters are path characters under WHATWG URL parsing;
+# decoding them before urlsplit would amputate the path Python censuses.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x%3f/../minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an encoded-query dot-segment watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "an encoded-query dot-segment watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build encoded-query fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x%23/../minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an encoded-fragment dot-segment watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "an encoded-fragment dot-segment watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build encoded-fragment fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Every tarball marker is enumerated; an innocent first marker must not hide a
+# watched package-shaped suffix at a later marker.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://mirror.example.test/a/-/b/minimatch/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a repeated-marker watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a repeated-marker watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build repeated-marker fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Empty path segments remain segments under WHATWG dot-segment normalization,
+# so `//../` pops the empty segment rather than the package name.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/minimatch//../-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an empty-segment dot-normalized watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "an empty-segment dot-normalized watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build empty-segment fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@babel/generator//%2e%2e/-/generator-7.0.0.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a scoped encoded-empty-segment watched tarball behind an innocent name exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a scoped encoded-empty-segment watched tarball behind an innocent name is seen"
+  fi
+else fail "could not build scoped encoded-empty-segment fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# Encoded slash is not a segment separator for WHATWG dot-segment popping.
+# The raw encoded dot segment must still make the shape fail closed.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/minimatch/a%2fb/%2e%2e/-/minimatch-3.0.4.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an encoded-slash watched-tarball dot-segment laundering shape exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "an encoded-slash watched-tarball dot-segment laundering shape is seen"
+  fi
+else fail "could not build encoded-slash dot fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@babel/generator/a%2fb/%2e%2e/-/generator-7.0.0.tgz", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a scoped encoded-slash watched-tarball dot-segment laundering shape exited 0"
+  elif ! grep -qF "exact registry.npmjs.org tarball plus integrity provenance" "$SANDBOX/last.out"; then
+    fail "reddened, but not via exact registry provenance"
+  else
+    pass "a scoped encoded-slash watched-tarball dot-segment laundering shape is seen"
+  fi
+else fail "could not build scoped encoded-slash dot fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+# npm accepts an alias spec in `resolved` itself. That spec has no tarball path,
+# so only fail-closed spec validation can see what would be fetched.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "npm:minimatch@3.0.4", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an npm:-resolved watched package behind an innocent name exited 0"
+  elif ! grep -qF "unrecognized resolved spec" "$SANDBOX/last.out"; then
+    fail "reddened, but not via unrecognized resolved-spec validation"
+  else
+    pass "an npm:-resolved watched package behind an innocent name is rejected"
+  fi
+else fail "could not build npm-resolved fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "npm:@babel/generator@7.0.0", "integrity": "sha512-real"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a scoped npm:-resolved watched package behind an innocent name exited 0"
+  elif ! grep -qF "unrecognized resolved spec" "$SANDBOX/last.out"; then
+    fail "reddened, but not via unrecognized resolved-spec validation"
+  else
+    pass "a scoped npm:-resolved watched package behind an innocent name is rejected"
+  fi
+else fail "could not build scoped npm-resolved fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -789,7 +974,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=74
+MIN_ASSERTIONS=88
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
