@@ -107,10 +107,16 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
+  normalized_cmd="$cmd"
+  normalized_cmd=${normalized_cmd//\//}
+  normalized_cmd=${normalized_cmd//\'/}
+  normalized_cmd=${normalized_cmd//\"/}
+  shell_text_evidence=0
+  [[ "$normalized_cmd" =~ gh[[:space:]]+pr[[:space:]]+merge ]] && shell_text_evidence=1
 
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
@@ -140,11 +146,13 @@ command_merge_lexed() {
       done
       (( first_index < argc )) || { i=$pair_end; continue; }
       base="${first##*/}"
+      first_ff="${items[$((first_ai - 1))]}"
       case "$base" in
         echo|printf|grep|rg|cat|jq|test|true|false)
-          i=$pair_end; continue ;;
+          if [[ "$first_ff" != *x* ]]; then
+            i=$pair_end; continue
+          fi ;;
       esac
-      first_ff="${items[$((first_ai - 1))]}"
       # A command-position expansion may evaluate to the whole invocation
       # (`M="gh pr merge"; $M`, `${M:-gh pr merge}`, or IFS-joined words).
       # That is undecidable without raw-text evidence, so require the ordered
@@ -312,7 +320,7 @@ command_merge_lexed() {
         fi
       done
 
-      if (( shell_seen == 1 && cmd_merge_evidence == 1 )); then
+      if (( shell_seen == 1 )) && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )); then
         return 0
       fi
 
