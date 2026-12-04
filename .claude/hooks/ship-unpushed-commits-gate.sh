@@ -101,7 +101,8 @@ if ! grep -qE '(^|&&|\|\||;|\|)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*'"$
   # quoted strings, so use RAW input for this backup trigger. The pair is broad
   # by design: once both a substitution marker and a merge spelling are present,
   # the merge gates fail closed rather than trying to parse nested shell quoting.
-  if ! grep -qE '\$\(|`|<\(|>\(' <<<"$CMD" || ! grep -qE "$GH_MERGE_SHAPE" <<<"$CMD"; then
+  SUBST_MERGE_RE="\\$\\([^)]*$GH_MERGE_SHAPE|\`[^\`]*$GH_MERGE_SHAPE|<\\([^)]*$GH_MERGE_SHAPE|>\\([^)]*$GH_MERGE_SHAPE"
+  if ! grep -qE "$SUBST_MERGE_RE" <<<"$CMD"; then
     exit 0
   fi
 fi

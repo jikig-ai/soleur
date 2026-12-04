@@ -918,6 +918,24 @@ t33_orchestrated_shell_expansion_deny() {
   done
 }
 
+# --- T34: heredoc merge mention in orchestrated child → PASS ----------------
+t34_orchestrated_heredoc_mention_pass() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-heredoc-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-heredoc-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-heredoc-mention"
+  # shellcheck disable=SC2016  # heredoc row is literal input, never expanded here
+  cmd=$(printf '%s
+' 'git commit -m "$(cat <<'"'"'EOF'"'"'' 'note: gh pr merge 134 --squash --auto' 'EOF' ')"')
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T34 orchestrated heredoc merge mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -970,11 +988,12 @@ for _case in t1_unpushed_commits_deny \
              t30_orchestrated_substitution_only_deny \
              t31_orchestrated_process_substitution_only_deny \
              t32_orchestrated_repo_retarget_deny \
-             t33_orchestrated_shell_expansion_deny; do
+             t33_orchestrated_shell_expansion_deny \
+             t34_orchestrated_heredoc_mention_pass; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=34
+EXPECTED_CASES=35
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
