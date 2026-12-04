@@ -92,7 +92,8 @@ interface HandlerArgs {
 // makes a misconfigured env override fail loudly (no match → normal path) rather
 // than silently dropping a customer's reconcile.
 const RECONCILE_IGNORED_REPO_SLUGS = (
-  process.env.WORKSPACE_RECONCILE_IGNORE_REPOS ?? "jikig-ai/soleur"
+  process.env.WORKSPACE_RECONCILE_IGNORE_REPOS ??
+  "jikig-ai/soleur,soleur-ai/soleur"
 )
   .split(",")
   .map((s) => s.trim())

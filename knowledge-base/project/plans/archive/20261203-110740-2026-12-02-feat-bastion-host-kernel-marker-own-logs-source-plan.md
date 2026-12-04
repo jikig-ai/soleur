@@ -38,8 +38,11 @@ sweep, and a network-outage deep-dive.
 
 - The PAT halt's `var.*_token` branch matches the Better Stack token: a recorded false positive
   (#8127), with the #4144 failure mode closed by the names-only Doppler gate.
-- 16 workflows (not "at least 10") read `secrets.BETTERSTACK_QUERY_*`; none uses another Doppler
-  config, and none pairs them with an `environment:`.
+- 12 workflow files (not "at least 10") read the repository secrets `secrets.BETTERSTACK_QUERY_*`
+  (`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`); none uses another Doppler
+  config, and none pairs them with an `environment:`. (Corrected in review round 7: this line said 16, from
+  `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`, whose unescaped `.` also matched
+  `--only-secrets BETTERSTACK_QUERY_*` in 4 more files that read the same values from Doppler through `doppler run`.)
 - The verify-the-negative sweep found no contradiction between the plan and the code it cites; all
   18 cited issue and PR numbers resolve.
 
@@ -252,8 +255,8 @@ None. Checked against 98 open `code-review` issues on 2026-12-02. None names a f
 ## Operator Holds
 
 - Hold: Operator-authorizes: running the mint script's write stage (the Better Stack Logs source create plus the Doppler `prd_terraform` write), `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage mint --apply --plan-digest <D>` (or its archived path, re-resolved at ask time), only after the owner's typed go naming the exact command.
-- Hold: Operator-authorizes: running the connection stage, `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection --apply --plan-digest <D>` (a new SQL API connection, then rotation of `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in Doppler `prd_terraform` and in the repo secrets), only after the owner's typed go naming that exact command. It is separate from the mint go (K1-b). Not needed (2026-12-03): `--stage verify` reports the existing connection reads every table, so the stage would refuse `already-reads-both`; its one run, before the settle wait existed, left orphan 607388 and rotated nothing. **Withdrawn (2026-12-03): the stage was removed (CTO ruling, review round 6); #13504 tracks a standalone rotation tool.**
-- Hold: Operator-authorizes: running `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection-orphan-delete --apply --plan-digest <D>` (deletes the unused orphan SQL connection 607388, which can read every team table; the Doppler-held connection is untouched), only after the owner's typed go naming that exact command.  Done 2026-12-03 on the owner's typed go: 607388 deleted, verify `connection ok` (connection_ids=424104,260227).
+- Hold: Operator-authorizes: running the connection stage, `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection --apply --plan-digest <D>` (a new SQL API connection, then rotation of `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in Doppler `prd_terraform` and in the repo secrets), only after the owner's typed go naming that exact command. It is separate from the mint go (K1-b). Not needed (2026-12-03): `--stage verify` reports the existing connection reads every table, so the stage would refuse `already-reads-both`; its one run, before the settle wait existed, left orphan 607388 and rotated nothing. **Withdrawn (K1 second amendment, removed in round 6): the stage was removed (CTO ruling, 2026-12-03); #13504 tracks a standalone rotation tool.**
+- Hold: Operator-authorizes: running `bash knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh --stage connection-orphan-delete --apply --plan-digest <D>` (deletes the unused orphan SQL connection 607388, which can read every team table; the Doppler-held connection is untouched), only after the owner's typed go naming that exact command.  Done 2026-12-03 on the owner's typed go: 607388 deleted, verify `connection ok` (connection_ids=424104,260227). **Withdrawn (K1 amendment ruling, removed in round 3): the stage was removed after its one run (decision-challenges.md, "K1 amendment ruling").**
 - Hold: Operator-authorizes: any workflow dispatch or bastion replace for A, `plan_only` included, in the `confirm=REPLACE-bastion@<sha>` form for the bastion, one typed go per exact command.
 - Hold: The merge of A waits on D5 (`arming_pending` gone, #13113 closed) and on the heartbeat monitor `soleur-bastion-prd` reading `paused=false status=up`. The PR stays a draft until then. [Gate to add (added by the plan's author): `pr-merged <D5 PR>` once that PR number exists.]
 
@@ -365,8 +368,8 @@ test before its code (`cq-write-failing-tests-before`).
        Doppler secrets-upload call fed JSON on stdin, with its stdout sent to `/dev/null` (the CLI
        otherwise prints every remaining secret), then confirm with a names-only listing. Doppler
        never holds a mixed set (S1);
-    4. rotate the same three repo secrets with `gh secret set`, values on stdin (16 workflows read
-       them: `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`). The separate write stage
+    4. rotate the same three repo secrets with `gh secret set`, values on stdin (12 workflow files read
+       them: `git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`; corrected from 16 in review round 7). The separate write stage
        `connection-resync` (ruling W2) re-syncs the repo secrets from Doppler without a new POST, so a half-done `gh secret set` can
        always be finished (S1);
     5. re-read both tables with the credentials read back from Doppler.
@@ -832,9 +835,16 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
   `mint` re-run in that state re-reads the existing source's token and writes Doppler behind the
   same gated write, instead of refusing `source-exists`.
 - **The connection fallback (removed):** the `connection` and `connection-resync` stages, and with them every
-  `BETTERSTACK_QUERY_*` write in Doppler and the repository secrets and the risks that came with it (a half-done
-  repository-secret rotation, a created or cut team-wide read credential), were removed from the bootstrap (CTO ruling,
-  review round 6, 2026-12-03), and #13504 carries them to a standalone reviewed tool.
+  `BETTERSTACK_QUERY_*` write in Doppler and the repository secrets, were removed from the bootstrap (CTO ruling,
+  review round 6, 2026-12-03), and #13504 carries them to a standalone reviewed tool. The risks did not leave with
+  them. Until #13504 ships, a rotation is done by hand under betterstack-log-query.md §"Re-minting the query
+  connection": a list of owner-gated constraints (CTO ruling, review round 7b, 2026-12-04), not a tested procedure. It
+  holds no write command, and no hand rotation has been run. verify's `next=owner` lines route there, and only
+  `read_class=credentials-rejected` (or a repeated `not-covering-persistent`) qualifies. Its named risks are three
+  half-done states: Doppler rotated and the repository secrets not; an EMPTY repository secret (a failing producer
+  piped into `gh secret set` stores an empty value, so every reader of it exits 3 `credentials-absent` and its alert
+  reads stop), which the round 7b user-impact review found uncovered; and a new connection that nothing uses. The
+  plan accepts these three risks until #13504 ships the tool that does the rotation as one tested act.
 - **If this leaks, the user's workflow is exposed via:** a leaked bastion Logs token lets its holder
   write false bastion kernel rows, but only into the bastion's own source. That could make an
   unpatched bastion read `observed`, and the bastion will be the jump to git-data, where users'

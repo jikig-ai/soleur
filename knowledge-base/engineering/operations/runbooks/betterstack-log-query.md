@@ -763,30 +763,58 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-Fully automated via the Telemetry API — **no dashboard click-path needed**. The token reaches curl only on stdin
-(`-K -`), never on argv or in a shell variable, and the response (it holds the password) goes to a 0600 file:
+**Status: owner-gated, by hand, and untested.** #13504 tracks the rotation tool. Until it ships, this section is a
+list of constraints, not a procedure: it holds no command that writes, and nothing here has been run end to end. If a
+rotation is needed and #13504 has not shipped, the preferred path is to ship #13504 first. A hand rotation is for when
+the readers are already dead. Each write in it is a production write that needs the owner's approval in that session.
 
-```bash
-umask 077; out="$(mktemp)"
-doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain \
-  | awk '{ printf "header = \"Authorization: Bearer %s\"\n", $0 }' \
-  | curl --disable --noproxy '*' --proto '=https' -sS -X POST -H "Content-Type: application/json" \
-      --data '{"client_type":"clickhouse","team_ids":[520508]}' -o "$out" -K - \
-      --url https://logs.betterstack.com/api/v1/connections
-# → 201 {data:{attributes:{host,port,username,password,data_region}}}
-```
+The credential is team-wide. 12 files under `.github` read the three repository secrets
+(`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`). 6 more name the same values and read
+them from Doppler through `doppler run`: 5 workflows and the composite action `cf-tunnel-registry-bridge`
+(`git grep -lE 'BETTERSTACK_QUERY_' -- .github` lists 18 files in all; both counts measured 2026-12-04).
 
-Then store all three in ONE call (Doppler never holds a mixed set; its stdout lists every secret, so discard it), and
-delete the file:
+**When.** Only one of these qualifies:
 
-```bash
-jq -c '{BETTERSTACK_QUERY_HOST: .data.attributes.host, BETTERSTACK_QUERY_USERNAME: .data.attributes.username,
-  BETTERSTACK_QUERY_PASSWORD: .data.attributes.password}' "$out" \
-  | doppler secrets upload /dev/stdin -p soleur -c prd_terraform --silent >/dev/null
-rm -f "$out"
-```
+- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on the
+  re-runs its text asks for (after the read delay, ~10 minutes, §"Connection details", and once more later). One failed
+  read is not enough: a vendor fault, or a source younger than the read delay, looks the same.
+- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`.
 
-A rotation is not complete until the three `BETTERSTACK_QUERY_*` repository secrets match Doppler (16 workflows read them); #13504 tracks the tool that does both.
+Nothing else qualifies. `credentials-absent` (the reader got an empty value; the credential still exists at the
+vendor) is fixed by an owner-gated restore of the previous set from the Doppler `prd_terraform` config history, and the
+repository secrets are not involved. `reader-refusal` (a usage error, the xtrace refusal, the host pin or the
+credential-shape refusal) goes to the owner with the reader's own error line from a direct run, because verify discards
+the reader's stderr. A new credential fixes neither.
+
+**MUST rules.** They bind whoever composes the commands, and the owner checks them before approving each write:
+
+- **a.** The API token reaches curl only on stdin (`-K -`). No credential value goes on argv, in `--body`, in an echoed variable or in a log.
+- **b.** The create response (it holds the password) goes to a 0600 file, and that file is removed on every exit path: success, stop or failure. On any stop, note the new connection's id (never the password) for the owner.
+- **c.** Write nothing unless the create returned 201 and host, username and password are all non-empty strings.
+- **d.** Before any write, wait out the read delay, then read the bastion, control and git-data tables with the NEW values. The values go into the reader's environment from the file, never onto argv. Write nothing unless all three read. The wait is a floor, not a measurement: the ~10 minutes was measured for a new source on 2026-12-03, never for a new connection.
+- **e.** Doppler `prd_terraform` gets all three values in one upload, so it never holds a mixed set.
+- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.
+- **g.** The whole act runs in one sitting. A new shell or a resumed attempt starts again from Doppler, never from variables or files left by an earlier attempt.
+- **h.** Delete no connection. Retiring the old one is a separate owner decision.
+
+**Half-done states.** Each is a named risk until #13504 ships:
+
+- Doppler is rotated and the repository secrets are not: the Doppler readers use the new set, the repository-secret
+  readers the old one.
+- A repository secret is EMPTY: every reader of it exits 3 (`credentials-absent`), and its alert reads stop.
+- A new connection exists and nothing uses it: an unused team-wide read credential (607388 was one). Its id goes to
+  the owner.
+
+**Proof.** verify's `SOLEUR_BKM_CONNECTION ok` proves the Doppler store only. The repository store is proven only by a
+workflow run that reads the secrets. A fresh update time in `gh secret list` is not a read proof.
+
+**Rollback.**
+
+- Trigger: the new set fails a read AFTER a write.
+- Remedy: restore the previous set from the Doppler `prd_terraform` config history, then the repository secrets from those values under rule f.
+- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.
+
+Outside that exception the restored set reads, because the old connection still exists (rule h).
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
 

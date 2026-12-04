@@ -7,7 +7,8 @@
 # ASSEMBLY. A fixture git repository per world holds a copy of bootstrap.sh at its real relative path, a stub
 # scripts/betterstack-query.sh and the REAL scripts/lib/betterstack-read-classify.sh. PATH-stubbed `curl` and
 # `doppler` record their ARGV (one line per call) and keep state in files; `gh` is a stand-in that records any call
-# and exits 64 (no stage calls gh); `jq` is a logging pass-through shim (it logs its argv, then execs the real jq).
+# and exits 64 (no stage calls gh); `jq` is a logging pass-through shim (it logs its argv, then execs the real jq);
+# `date` is the real date except that `date -u +%s` answers FAKE_NOW when a row sets it (the settle-boundary rows).
 # Each world has its own TMPDIR. The write stage (mint) runs through the REAL operator-stage-approval hook (it mints a
 # receipt for the exact apply command) and the REAL operator-script library. Nothing reaches a network. Values are
 # synthesized sentinels (cq-test-fixtures-synthesized-only). The connection and connection-resync stages were removed
@@ -60,12 +61,15 @@ BKM_T=t520508_soleur_bastion_logs_prd_logs
 # the sentinels (each distinct, each greppable)
 API_TOK=ApiTok3nSentinel0001; SRC_TOK=SrcTok3nSentinel0002; NEW_USER=newuser_sentinel_0004
 OLD_PASS=OldPassSentinel0005; OLD_USER=olduser_sentinel_0006
-SECRETS_RE="${API_TOK}|${SRC_TOK}|${NEW_USER}|${OLD_PASS}|${OLD_USER}"
+# The other team source's ingest token: a real sources page carries every source's token, not only the bastion's.
+OTH_TOK=OtherSourceTok0099
+SECRETS_RE="${API_TOK}|${SRC_TOK}|${NEW_USER}|${OLD_PASS}|${OLD_USER}|${OTH_TOK}"
 
 SB="$(mktemp -d -t soleur-bkm-bootstrap-test.XXXXXXXX)"
 trap 'rm -rf "$SB"' EXIT
 
 REAL_JQ="$(command -v jq)"; [[ -x "$REAL_JQ" ]] || { printf 'HARNESS: no jq binary\n' >&2; exit 2; }
+REAL_DATE="$(command -v date)"; [[ -x "$REAL_DATE" ]] || { printf 'HARNESS: no date binary\n' >&2; exit 2; }
 write_stubs() { # <bin-dir>
   mkdir -p "$1"
   cat > "$1/doppler" <<'DOP'
@@ -151,7 +155,14 @@ GH
 printf 'jq %s\n' "\$*" >> "\$STUB_D/jq-argv.log"
 exec $(printf '%q' "$REAL_JQ") "\$@"
 JQ
-  chmod +x "$1"/doppler "$1"/curl "$1"/gh "$1"/jq
+  # date: the real date, except that `date -u +%s` (the only form bootstrap.sh calls) answers FAKE_NOW when it is set,
+  # so the settle-boundary row can hold the source age at exactly the settle wait.
+  cat > "$1/date" <<DATE
+#!/usr/bin/env bash
+if [[ -n "\${FAKE_NOW:-}" && "\$*" == "-u +%s" ]]; then printf '%s\\n' "\$FAKE_NOW"; exit 0; fi
+exec $(printf '%q' "$REAL_DATE") "\$@"
+DATE
+  chmod +x "$1"/doppler "$1"/curl "$1"/gh "$1"/jq "$1"/date
 }
 
 make_repo() { # <repo-dir>
@@ -167,6 +178,8 @@ make_repo() { # <repo-dir>
 t=""; while [[ $# -gt 1 ]]; do case "$1" in --table) t="$2"; shift 2 ;; --table-s3) shift 2 ;; *) break ;; esac; done
 printf 'table=%s pass=%s api=%s\n' "$t" "$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}" | sha256sum | cut -c1-12)" "${BETTERSTACK_API_TOKEN:+set}" >> "$STUB_D/reader.log"
 [[ -n "${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 3
+# reader.block: the read hangs (an agent's tool-call timeout then TERMs the stage).
+[[ ! -f "$STUB_D/fx/reader.block" ]] || sleep 60
 if [[ -f "$STUB_D/fx/reader.fail.$t" ]]; then cat "$STUB_D/fx/reader.fail.$t"; exit 22; fi
 p12="$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}" | sha256sum | cut -c1-12)"
 if [[ -f "$STUB_D/fx/reader.rc.$t.$p12" ]]; then exit "$(cat "$STUB_D/fx/reader.rc.$t.$p12")"; fi        # a curl exit (28: timeout)
@@ -184,12 +197,12 @@ RD
 UNSET_ENV=()
 for _v in CLAUDE_PLUGIN_ROOT CLAUDE_CODE_ENTRYPOINT CLAUDECODE SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK BASH_XTRACEFD \
           DOPPLER_TOKEN DOPPLER_PROJECT DOPPLER_CONFIG BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD \
-          BS_TABLE BS_TABLE_S3 SOLEUR_BKM_SETTLE_WAIT_S HTTPS_PROXY https_proxy BASH_ENV ENV $(compgen -e | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)$/\1/p'); do
+          BS_TABLE BS_TABLE_S3 SOLEUR_BKM_SETTLE_WAIT_S FAKE_NOW HTTPS_PROXY https_proxy BASH_ENV ENV $(compgen -e | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)$/\1/p'); do
   UNSET_ENV+=(-u "$_v")
 done
 
 SRC_ROW='{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"soleur_bastion_logs_prd","data_region":"eu-central-1a","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","logs_retention":90,"token":"'"$SRC_TOK"'"}}'
-OTHER_ROW='{"id":"2457081","attributes":{"name":"soleur-inngest-vector-prd","table_name":"soleur_inngest_vector_prd_3","data_region":"eu-central-1a","ingesting_host":"s2457081.eu-fsn-3.betterstackdata.com","logs_retention":90,"token":"OtherSourceTok0099"}}'
+OTHER_ROW='{"id":"2457081","attributes":{"name":"soleur-inngest-vector-prd","table_name":"soleur_inngest_vector_prd_3","data_region":"eu-central-1a","ingesting_host":"s2457081.eu-fsn-3.betterstackdata.com","logs_retention":90,"token":"'"$OTH_TOK"'"}}'
 
 world() { # world <name> <with-source 0|1> <with-key 0|1>
   W="$SB/w-$1"; rm -rf "$W"; mkdir -p "$W/xdg" "$W/state/doppler" "$W/state/fx" "$W/tmp"
@@ -221,10 +234,24 @@ approve() {
   in="$(jq -nc --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c},permission_mode:"default",session_id:"s",cwd:"/",hook_event_name:"PreToolUse"}')"
   newc="$(printf '%s' "$in" | env "${UNSET_ENV[@]}" "XDG_STATE_HOME=$W/xdg" CLAUDE_CODE_ENTRYPOINT=cli bash "$HOOK" | jq -r '.hookSpecificOutput.updatedInput.command // empty')"
   [[ -n "$newc" ]] || { OUT="approve(): the hook minted nothing for: $cmd"; RC=98; return; }
-  OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" timeout -k 5 "${APPROVE_TO:-120}" bash -c "$newc" </dev/null 2>&1)"; RC=$?
+  OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" timeout -k 5 120 bash -c "$newc" </dev/null 2>&1)"; RC=$?
   ALLOUT+="$OUT"$'\n'; ARGV_ALL+="$(cat "$STUB_D/argv.log" "$STUB_D/jq-argv.log" 2>/dev/null)"$'\n'
 }
 has() { grep -qF -- "$1" <<<"$OUT"; }
+# has_line <text>: the output holds <text> as one WHOLE line (a closed-set pin: an added clause or sentence fails it).
+has_line() { grep -qxF -- "$1" <<<"$OUT"; }
+# The exact prose verify prints after state=not-covering-persistent: <clause> says what the local mint stamp shows, and
+# <settle> is the world's settle wait. Copied from bootstrap.sh on purpose: any change to that text must change this too.
+persist_text() { # <clause> <settle>
+  printf 'The query connection Doppler prd_terraform holds cannot read the bastion table. %s The cause is a vendor fault, a source younger than the read delay, or a connection that does not cover the bastion source. Before taking it to the owner, run this verify stage again after the read delay (%s s) and once more later: only a failure that repeats is persistent. Then take it to the owner, who decides whether to re-mint per betterstack-log-query.md §"Re-minting the query connection" (owner-gated, by hand until #13504). This script creates no connection and cannot fix it. Delete no connection. This line says nothing about the other tables.' "$1" "$2"
+}
+clause_stamp() { printf 'It is not the read delay after a mint from this machine (none in the last %s s).' "$1"; }
+clause_nostamp() { printf 'No mint stamp was found on this machine: if the source may be under %s s old, run this verify stage again after that.' "$1"; }
+clause_future() { printf 'The mint stamp on this machine is in the future and proves nothing: if the source may be under %s s old, run this verify stage again after that.' "$1"; }
+# The exact prose after state=read-failed (every class but sources-lib-unreadable), and after sources-lib-unreadable.
+RF_TEXT='A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner. credentials-rejected: the remedy is the owner-gated re-mint in betterstack-log-query.md §"Re-minting the query connection" (by hand until #13504). credentials-absent: no re-mint; the owner restores the previous set from the Doppler prd_terraform config history (the repository secrets are not touched). reader-refusal: no re-mint; verify discards the reader'"'"'s stderr, so the owner runs the reader directly and reads its own error line.'
+LIB_TEXT='No read happened: the control or git-data table could not be read from scripts/lib/betterstack-sources.sh (the repository identity module), so nothing is known about the connection. The fix is a PR to scripts/lib/betterstack-sources.sh; take it to the owner.'
+RUNBOOK="${REPO_ROOT}/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
 # blind_old: the password Doppler holds at world start belongs to a connection that predates the bastion
 # source, so it cannot read the bastion table (the real pre-connection state).
 blind_old() { printf '%s\n' "$BKM_T" > "$STUB_D/fx/blind.$(printf '%s' "$OLD_PASS" | sha256sum | cut -c1-12)"; }
@@ -256,6 +283,21 @@ NEXT_USED="$(awk -v h="$HDR_END" "NR > h && /bkm_next '/" "$SCRIPT_SRC" | grep -
 NEXT_LISTED="$(awk -v h="$HDR_END" "NR < h" "$SCRIPT_SRC" | sed -n "s/^#   \(next=[^ ]*\) .*/\1/p" | sort -u)"
 chk "every SOLEUR_BKM line that carries next= is a bkm_next call, and every token it uses is listed in NEXT TOKENS" '[[ -n "$HDR_END" && -z "$NEXT_PLAIN" && "$(wc -l <<<"$NEXT_USED")" -ge 5 && -z "$(comm -23 <(printf "%s\n" "$NEXT_USED") <(printf "%s\n" "$NEXT_LISTED"))" ]]'
 chk "NEXT TOKENS lists no token that no bkm_next line uses (next_for_class supplies verify-later and owner)" '[[ -n "$NEXT_LISTED" && -z "$(comm -13 <(printf "%s\n" "$NEXT_USED" next=verify-later next=owner | sort -u) <(printf "%s\n" "$NEXT_LISTED"))" ]]'
+# THE OWNER ROUTE (round 7): verify's next=owner prose sends the owner to a runbook section of this exact name. The
+# script is archived and frozen while the runbook keeps changing on main, so the heading is pinned here.
+chk "the runbook holds the section verify routes the owner to (## Re-minting the query connection)" '[[ -r "$RUNBOOK" ]] && grep -qE "^## Re-minting the query connection( \(.*\))?$" "$RUNBOOK"'
+RM_SEC="$(awk '/^## Re-minting the query connection/ { f = 1; print; next } f && /^## / { exit } f' "$RUNBOOK" 2>/dev/null)"
+# Q1 (round 7b, CTO ruling): until #13504 ships the tool, the section is owner-gated constraints in prose, with no
+# command block an agent could paste out of order. The two lines below are pinned whole: the rollback exception and the
+# empty-stdin rule.
+RM_EXC='- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.'
+RM_EMPTY='- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.'
+chk "the re-mint section holds no fenced command block (no write command to paste until #13504 ships the tool)" '[[ -n "$RM_SEC" ]] && ! grep -q "^\`\`\`" <<<"$RM_SEC"'
+chk "the re-mint section holds the rollback exception line: a re-mint for credentials-rejected is never rolled back (exact line)" 'grep -qxF -- "$RM_EXC" <<<"$RM_SEC"'
+chk "the re-mint section holds the empty-stdin rule line: no failing producer is ever piped into gh secret set (exact line)" 'grep -qxF -- "$RM_EMPTY" <<<"$RM_SEC"'
+# D3 (round 7): the rollback line pairs the source DELETE with deleting the Doppler key; a refusal that points at it can
+# lead an agent to delete the key a kept source uses. Every refusal names its own route instead.
+chk "no line of bootstrap.sh routes to the stage's rollback line" '! grep -q "rollback line" "$SCRIPT_SRC"'
 run --stage mint
 chk "mint plan: two operations, no credential read, no network" '[[ $RC -eq 0 && "$(ops)" -eq 2 && ! -s "$STUB_D/argv.log" ]] && has "op=create-logs-source target=soleur-bastion-logs-prd" && has "op=doppler-secret-set target=soleur/prd_terraform/BASTION_BETTERSTACK_LOGS_TOKEN"'
 D_MINT="$(digest)"
@@ -317,8 +359,8 @@ FIX_LIB_ID=0000000 world mint-422 0 0; printf 422 > "$STUB_D/fx/create.code"; pr
 chk "mint: a 4xx stops before Doppler, says nothing was created, and its body is printed without the token or a username" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_FAILED http=422" && has "no source was created" && [[ ! -s "$STUB_D/writes.log" ]] && ! grep -qF "$SRC_TOK" <<<"$OUT" && ! grep -qF "$NEW_USER" <<<"$OUT"'
 FIX_LIB_ID=0000000 world mint-000 0 0; printf 000 > "$STUB_D/fx/create.code"; approve mint
 chk "mint: a create with no answer (000) says the source MAY have been created and points at preflight" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_FAILED http=000" && has "MAY have been created" && ! has "no source was created" && has "AFTER it may have changed production"'
-FIX_LIB_ID=0000000 world mint-badtok 0 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad\"tok"}}}' > "$STUB_D/fx/created.json"; approve mint
-chk "mint: a token outside ^[A-Za-z0-9]+$ is never stored, exits 1 (not the xtrace code 78), and the trap says production may have changed" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && [[ ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=mint rc=1" && has "AFTER it may have changed production: the Better Stack source soleur-bastion-logs-prd may have been created" && [[ "$(settle)" == "failed 1" ]]'
+FIX_LIB_ID=0000000 world mint-badtok 0 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad\\\"tok"}}}' > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a token outside ^[A-Za-z0-9]+$ is never stored, exits 1 (not the xtrace code 78), and the trap says production may have changed" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && [[ ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=mint rc=1" && has "AFTER it may have changed production: the Better Stack source soleur-bastion-logs-prd may have been created" && [[ "$(settle)" == "failed 1" ]] && has "do not delete the Doppler key" && has "owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/9900001," && ! has "rollback line"'
 FIX_LIB_ID=0000000 world mint-dset 0 0; touch "$STUB_D/flag.doppler-set-fail"; approve mint
 chk "mint: a failed Doppler write raises the may-have-landed sentence" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_DOPPLER_WRITE_FAILED" && has "A credential may already have been written" && [[ "$(settle)" == "failed 1" ]]'
 world mint-filled 0 0; approve mint
@@ -330,8 +372,19 @@ FIX_LIB_ID=2868384 world mint-rdrift 1 0; approve mint
 chk "mint: resuming a source the pins do not name is refused pins-drift, and nothing is stored" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=2868384 live_source_id=9900001" && [[ ! -s "$STUB_D/writes.log" ]]'
 world mint-badpin 1 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad-tok"}}}' > "$STUB_D/fx/created.json"; approve mint
 chk "mint: a token refusal while resuming the source the repository pins never says to delete it (next=owner)" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=9900001 pinned=yes next=owner" && has "never delete it" && ! has "Delete soleur-bastion-logs-prd" && [[ ! -s "$STUB_D/writes.log" ]] && ! has "Run the stage again"'
-world mint-dup 1 0; printf '{"data":[%s,%s]}' "$SRC_ROW" "$SRC_ROW" > "$STUB_D/fx/sources.json"; approve mint
-chk "mint: duplicate sources name the pinned one to keep" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=2 keep=9900001 next=owner" && has "Keep source 9900001" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 ]]'
+DUP_ROW="${SRC_ROW/\"id\":\"9900001\"/\"id\":\"9900007\"}"
+world mint-dup 1 0; printf '{"data":[%s,%s]}' "$SRC_ROW" "$DUP_ROW" > "$STUB_D/fx/sources.json"; approve mint
+chk "mint: duplicate sources name the pinned one to keep, keep its Doppler key, and name the DELETE for the other id only" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=2 keep=9900001 next=owner" && has "Keep source 9900001" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 ]] && has "so do not delete that key" && has "the others (9900007)" && has "api/v2/sources/<id>" && ! has "rollback line"'
+# C1 (round 7b): duplicates while the pinned source is gone. Naming the pin as the one to "Keep" and every live id as a
+# DELETE candidate would send the owner to delete live sources; this is a pins-drift refusal that names neither.
+FIX_LIB_ID=2868384 world mint-dupdrift 1 0; printf '{"data":[%s,%s]}' "$SRC_ROW" "$DUP_ROW" > "$STUB_D/fx/sources.json"; approve mint
+chk "mint: duplicate sources none of which is the pinned one are refused pins-drift, with no Keep, no DELETE and no list of others" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=2868384 count=2 next=owner" <<<"$OUT" && ! has "Keep source" && ! has "others (" && ! has "api/v2/sources/" && ! has "reason=duplicate-sources" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 && "$(settle)" == "refused 1" ]]'
+# C3 (round 7b): a charset refusal on the create path whose answer names no id prints no DELETE (never sources/unknown);
+# on the resume path (this run created nothing) the line carries next=owner, so the stage never closes on "run it again".
+FIX_LIB_ID=0000000 world mint-badtok-noid 0 0; printf '{"data":{"attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad-tok"}}}' > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a charset refusal whose create answer names no source id prints no DELETE URL (never sources/unknown) and points at --stage preflight" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && ! has "/sources/unknown" && ! has "DELETE https://" && has "Run --stage preflight" && has "do not delete the Doppler key" && has "AFTER it may have changed production" && [[ ! -s "$STUB_D/writes.log" ]]'
+FIX_LIB_ID=0000000 world mint-rbadtok 1 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad-tok"}}}' > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a charset refusal while resuming a source the pins do not name ends with next=owner, never run-the-stage-again" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=9900001 pinned=no next=owner" <<<"$OUT" && has "Follow the SOLEUR_BKM line above that carries next=" && ! has "Run the stage again" && ! has "/sources/unknown" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 ]]'
 
 echo "== verify (read) =="
 world verify 1 1; run --stage verify
@@ -360,9 +413,9 @@ world verify-nodop 1 1; touch "$STUB_D/flag.doppler-names-fail"; run --stage ver
 chk "verify: an unreadable Doppler is unreadable, not an absent key (no mint advice)" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY doppler_key=unreadable next=verify-later" && ! has "next=mint" && ! has "next=retry"'
 world verify-persist 1 1; blind_old; run --stage verify
 chk "verify: a not-covering bastion read with no fresh mint stamp is not the read delay: rc 1, next=owner" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=unknown next=owner" && ! has "next=verify-again" && ! has "Run the stage again" && has "Follow the SOLEUR_BKM line above that carries next="'
-chk "verify not-covering-persistent: names the owner-gated re-mint procedure, and no connection stage, no resync, no DELETE" 'has "Re-minting the query connection" && has "cannot fix it" && has "Delete no connection." && ! has "--stage connection" && ! has "connection-resync" && ! has "DELETE" && ! has "Run the stage again"'
+chk "verify not-covering-persistent, no mint stamp: exactly the closed prose (re-run first, then the owner, by hand per the runbook; delete nothing), and no claim about the last 2 s" 'has_line "$(persist_text "$(clause_nostamp 2)" 2)" && ! has "none in the last" && ! has "Run the stage again"'
 (umask 077; printf 'BKM_MINTED_AT=%s\n' "$(( $(date -u +%s) - 120 ))" > "$W/xdg/.env"); CHILD_ENV+=("SOLEUR_BKM_SETTLE_WAIT_S=60"); run --stage verify
-chk "verify: a mint stamp older than the settle window (120 s against 60 s, not the 600 s default) is not the read delay either" '[[ $RC -eq 1 ]] && grep -qE "state=not-covering-persistent source_age_s=1[2-9][0-9] next=owner$" <<<"$OUT"'
+chk "verify: a mint stamp older than the settle window (120 s against 60 s, not the 600 s default) is not the read delay either" '[[ $RC -eq 1 ]] && grep -qE "state=not-covering-persistent source_age_s=1[2-9][0-9] next=owner$" <<<"$OUT" && has_line "$(persist_text "$(clause_stamp 60)" 60)"'
 world verify-stale 1 1; blind_old; (umask 077; printf 'BKM_MINTED_AT=%s\n' "$(date -u +%s)" > "$W/xdg/.env"); CHILD_ENV+=("SOLEUR_BKM_SETTLE_WAIT_S=60"); run --stage verify
 chk "verify right after mint: rc 0, state=minted, next=verify-again (the read delay), not a failure" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again" && has "run this verify stage again" && has "SOLEUR_BOOTSTRAP_STAGE_OK stage=verify"'
 DEFAULT_ENV=("${CHILD_ENV[@]/#SOLEUR_BKM_SETTLE_WAIT_S=*/SOLEUR_TEST_UNSET=1}")
@@ -370,22 +423,56 @@ DEFAULT_ENV=("${CHILD_ENV[@]/#SOLEUR_BKM_SETTLE_WAIT_S=*/SOLEUR_TEST_UNSET=1}")
 # (always 600) fails, and a slow runner (a larger age) still passes.
 (umask 077; printf 'BKM_MINTED_AT=%s\n' "$(( $(date -u +%s) - 30 ))" > "$W/xdg/.env")
 OUT="$(env "${UNSET_ENV[@]}" "${DEFAULT_ENV[@]}" timeout -k 5 120 bash "$S" --stage verify </dev/null 2>&1)"; RC=$?
+ALLOUT+="$OUT"$'\n'; ARGV_ALL+="$(cat "$STUB_D/argv.log" "$STUB_D/jq-argv.log" 2>/dev/null)"$'\n'   # this run joins the hygiene sweep, like run()
 RE_AFTER='next=verify-again-after-([0-9]+)s then=owner source_age_s=([0-9]+)'
 chk "the settle wait defaults to 600 s when SOLEUR_BKM_SETTLE_WAIT_S is unset, and the wait verify names is 600 s minus the source age" '[[ $RC -eq 0 && " ${DEFAULT_ENV[*]} " != *" SOLEUR_BKM_SETTLE_WAIT_S="* && $OUT =~ $RE_AFTER ]] && (( BASH_REMATCH[1] + BASH_REMATCH[2] == 600 && BASH_REMATCH[2] >= 30 && BASH_REMATCH[2] < 600 )) && has "when the source is 600 s old"'
 (umask 077; printf 'BKM_MINTED_AT=%s\n' "$(( $(date -u +%s) + 3600 ))" > "$W/xdg/.env"); run --stage verify
-chk "verify: a mint stamp in the future (a clock stepped back) is no fresh mint: not-covering-persistent, never a wait longer than the window" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=future next=owner" && ! has "next=verify-again"'
+chk "verify: a mint stamp in the future (a clock stepped back) is no fresh mint: not-covering-persistent, never a wait longer than the window" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=future next=owner" && ! has "next=verify-again" && has_line "$(persist_text "$(clause_future 60)" 60)"'
 world verify-ctl 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T"; run --stage verify
-chk "verify: a control-table read failure fails the stage through STAGE_FAILED and a failed settle line" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$CONTROL_T read_class=source-not-in-connection" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=verify rc=1" && has "Stopped during stage verify" && [[ "$(settle)" == "failed 1" ]] && has "SOLEUR_BKM_VERIFY state=read-failed table=$CONTROL_T read_class=source-not-in-connection next=owner" && ! has "connection stage" && ! has "--stage connection"'
+chk "verify: a control-table read failure fails the stage through STAGE_FAILED and a failed settle line" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$CONTROL_T read_class=source-not-in-connection" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=verify rc=1" && has "Stopped during stage verify" && [[ "$(settle)" == "failed 1" ]] && has "SOLEUR_BKM_VERIFY state=read-failed table=$CONTROL_T read_class=source-not-in-connection next=owner" && has_line "$RF_TEXT"'
 world verify-gd 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$GIT_T"; run --stage verify
 chk "verify: a git-data-table read failure fails the stage" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$GIT_T"'
 world verify-transport 1 1; printf 28 > "$STUB_D/fx/reader.rc.$CONTROL_T.$(p12 "$OLD_PASS")"; run --stage verify
 chk "verify: a transport read failure says next=verify-later (the precheck's mapping), not owner" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY state=read-failed table=$CONTROL_T read_class=transport next=verify-later" && ! has "Run the stage again"'
 world verify-noqkey 1 1; rm -f "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD"; run --stage verify
 chk "verify: a query key missing from Doppler reaches the reader as credentials-absent (--no-exit-on-missing-only-secrets is passed; without it doppler run exits 1)" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$BKM_T read_class=credentials-absent" && grep -q "^doppler run .*--no-exit-on-missing-only-secrets" "$STUB_D/argv.log"'
+chk "verify: credentials-absent goes to the owner with the Doppler config-history restore named for its class, not the re-mint (exact prose)" 'has "SOLEUR_BKM_VERIFY state=read-failed table=$BKM_T read_class=credentials-absent next=owner" && has_line "$RF_TEXT"'
 CHILD_ENV+=("BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com" "BETTERSTACK_QUERY_USERNAME=$OLD_USER" "BETTERSTACK_QUERY_PASSWORD=$OLD_PASS"); run --stage verify
 chk "verify: an inherited query-credential export never stands in for a key Doppler lacks" '[[ $RC -eq 1 ]] && ! has "SOLEUR_BKM_CONNECTION ok" && has "read_class=credentials-absent"'
 world verify-nokey 1 0; run --stage verify
 chk "verify: a source without its key names the mint resume" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY doppler_key=absent next=mint"'
+world verify-nolib 1 1; sed -i '/^BS_CONTROL_TABLE_S3=/d' "$W/repo/scripts/lib/betterstack-sources.sh"; run --stage verify
+chk "verify: an unreadable identity module is no read at all: table=none, next=owner, and the fix named is a PR to the module (exact prose)" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_VERIFY state=read-failed table=none read_class=sources-lib-unreadable next=owner" <<<"$OUT" && has_line "$LIB_TEXT" && ! has_line "$RF_TEXT" && [[ ! -s "$STUB_D/reader.log" ]]'
+# The source-count and other non-routing stops (round 7): each names the owner, so the closing line never says to run
+# the same read again. one_source's -eq 1 had no row since the connection stages went (a neutered guard read count=0 as
+# retention=wrong, and two sources as pins=match on the first).
+world verify-nosrc 0 1; run --stage verify
+chk "verify: no source is count=0 next=owner, never a wrong-retention or pins diagnosis, and never run-the-stage-again" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_SOURCE count=0 next=owner" <<<"$OUT" && ! has "retention=wrong" && ! has "SOLEUR_BKM_PINS" && has "Follow the SOLEUR_BKM line above that carries next=" && ! has "Run the stage again"'
+world verify-dupsrc 1 1; printf '{"data":[%s,%s,%s]}' "$OTHER_ROW" "$SRC_ROW" "$DUP_ROW" > "$STUB_D/fx/sources.json"; run --stage verify
+chk "verify: two sources of the name are count=2 next=owner (verify never picks the first one)" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_SOURCE count=2 next=owner" <<<"$OUT" && ! has "pins=match" && ! has "Run the stage again"'
+world verify-ret 1 1; printf '{"data":[%s,%s]}' "$OTHER_ROW" "${SRC_ROW/\"logs_retention\":90/\"logs_retention\":3}" > "$STUB_D/fx/sources.json"; run --stage verify
+chk "verify: a retention other than 90 days names both values and the owner" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_VERIFY retention=wrong logs_retention=3 want=90 next=owner" <<<"$OUT" && ! has "Run the stage again"'
+world verify-noreader 1 1; rm -f "$W/repo/scripts/betterstack-query.sh"; run --stage verify
+chk "verify: a checkout without the reader says so with next=owner before any vendor call, never run-the-stage-again" '[[ $RC -eq 1 ]] && grep -qE "^SOLEUR_BKM_READER_MISSING path=/.*/scripts/betterstack-query.sh next=owner$" <<<"$OUT" && ! grep -q "^curl " "$STUB_D/argv.log" && ! has "Run the stage again"'
+# The partial state (a mint that stopped after the create, pins still unfilled): the one next step is the mint resume.
+# A pin copied from a source with no stored token would turn the parity sentinel green while Terraform lacks the value.
+FIX_LIB_ID=0000000 world verify-partial 1 0; run --stage verify
+chk "verify: unfilled pins with no Doppler key say next=mint only, never next=fill-pins first" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY doppler_key=absent next=mint" && ! has "next=fill-pins"'
+FIX_LIB_ID=0000000 world verify-unfilled 1 1; run --stage verify
+chk "verify: unfilled pins with the key stored say next=fill-pins, and the stage still reads every table" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY pins=unfilled next=fill-pins" && has "SOLEUR_BKM_CONNECTION ok"'
+# THE SETTLE BOUNDARY: a source exactly SETTLE_WAIT_S old is past the read delay (persistent); one second younger is not.
+# FAKE_NOW holds `date -u +%s` still, so the age is exact on any runner.
+world verify-edge 1 1; blind_old; FN="$(date -u +%s)"; CHILD_ENV+=("SOLEUR_BKM_SETTLE_WAIT_S=60" "FAKE_NOW=$FN")
+(umask 077; printf 'BKM_MINTED_AT=%s\n' "$((FN - 60))" > "$W/xdg/.env"); run --stage verify
+chk "verify: a source exactly the settle wait old (60 s of 60) is not-covering-persistent next=owner, not a wait of 0 s" '[[ $RC -eq 1 ]] && grep -qx "SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=60 next=owner" <<<"$OUT" && ! has "next=verify-again" && has_line "$(persist_text "$(clause_stamp 60)" 60)"'
+(umask 077; printf 'BKM_MINTED_AT=%s\n' "$((FN - 59))" > "$W/xdg/.env"); run --stage verify
+chk "verify: a source one second short of the settle wait (59 s of 60) is still the read delay: wait 1 s" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again-after-1s then=owner source_age_s=59"'
+# THE TERM TRAP: an agent's tool-call timeout TERMs a stage mid-read. bash skips the EXIT trap on a signal, so without
+# `trap 'exit 143' TERM` the stage would end with no STAGE_FAILED line and no settled ledger row.
+world verify-term 1 1; touch "$STUB_D/fx/reader.block"
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" timeout --preserve-status -k 5 -s TERM 5 bash "$S" --stage verify </dev/null 2>&1)"; RC=$?
+ALLOUT+="$OUT"$'\n'; ARGV_ALL+="$(cat "$STUB_D/argv.log" "$STUB_D/jq-argv.log" 2>/dev/null)"$'\n'
+chk "verify: a TERM during the read exits 143 through the trap: STAGE_FAILED rc=143 and a failed settle line" '[[ $RC -eq 143 ]] && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=verify rc=143" && [[ "$(settle)" == "failed 143" ]] && grep -q "^table=$BKM_T " "$STUB_D/reader.log"'
 
 echo "== hygiene (S2): no credential in any argv or any output =="
 chk "the stubs recorded calls (the property is not vacuous), and no stage called gh" '[[ "$(grep -c "^curl " <<<"$ARGV_ALL")" -ge 10 && "$(grep -c "^doppler " <<<"$ARGV_ALL")" -ge 10 ]] && ! grep -q "^gh " <<<"$ARGV_ALL"'
@@ -396,6 +483,6 @@ chk "no token, password or username sentinel in any world's credentials file, ap
 chk "jq calls were recorded (the argv sentinel row covers jq too)" '[[ "$(grep -c "^jq " <<<"$ARGV_ALL")" -ge 10 ]]'
 chk "every curl call starts with --disable and carries --noproxy" '[[ -z "$(grep "^curl " <<<"$ARGV_ALL" | grep -vE "^curl --disable --noproxy \*")" ]]'
 
-if [[ "$PASS" -lt 80 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 80)\n' "$PASS"; exit 1; fi
+if [[ "$PASS" -lt 99 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 99)\n' "$PASS"; exit 1; fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'bastion-logs-bootstrap: FAIL (%s passed, %s failed)\n' "$PASS" "$FAIL"; exit 1; fi
 printf 'bastion-logs-bootstrap: PASS (%s)\n' "$PASS"

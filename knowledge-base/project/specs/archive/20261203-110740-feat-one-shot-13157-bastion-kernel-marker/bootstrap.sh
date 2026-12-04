@@ -330,17 +330,10 @@ on_exit() {
   # this sentence defers to it.
   if [[ -n "${BKM_NEXT_GIVEN:-}" ]]; then
     # The stage printed its own next step (a next= token; see bkm_next): a generic "revoke it" or "run the stage
-    # again" here would contradict it.
-    if [[ -n "$STAGE_CHANGED" ]]; then
-      printf 'Stopped during stage %s AFTER it may have changed production: %s. Follow the SOLEUR_BKM line above that carries next=: it names the next step. Revoke or delete nothing it does not name.\n' \
-        "$CURRENT_STAGE_NAME" "$STAGE_CHANGED"
-    elif [[ -n "${SOLEUR_OP_WRITE_MAY_HAVE_LANDED:-}" ]]; then
-      printf 'Stopped during stage %s. A credential may already have been written. Follow the SOLEUR_BKM line above that carries next=: it names the next step. Revoke or delete nothing it does not name.\n' \
-        "$CURRENT_STAGE_NAME"
-    else
-      printf 'Stopped during stage %s. Nothing else was changed. Follow the SOLEUR_BKM line above that carries next=: it names the next step.\n' \
-        "$CURRENT_STAGE_NAME"
-    fi
+    # again" here would contradict it. Every bkm_next call fires before any write of its stage (mint refuses before
+    # its create and store; verify writes nothing), so "Nothing else was changed" holds on this arm.
+    printf 'Stopped during stage %s. Nothing else was changed. Follow the SOLEUR_BKM line above that carries next=: it names the next step.\n' \
+      "$CURRENT_STAGE_NAME"
   elif [[ -n "${SOLEUR_OP_WRITE_MAY_HAVE_LANDED:-}" ]]; then
     printf 'Stopped during stage %s. A credential may already have been written — check it and revoke it if you did not mean to. Run the stage again to see where it stands: bash %s --stage %s\n' \
       "$CURRENT_STAGE_NAME" "$SCRIPT_PATH" "$CURRENT_STAGE_NAME"
@@ -415,7 +408,7 @@ CLASSIFY_LIB="${REPO_TOP:-/nonexistent}/scripts/lib/betterstack-read-classify.sh
 SOURCES_LIB="${REPO_TOP:-/nonexistent}/scripts/lib/betterstack-sources.sh"
 SCR=""
 scratch() { [[ -n "$SCR" ]] || SCR="$(mktemp -d -t soleur-bkm-bootstrap.XXXXXXXX)"; }
-# The scratch tree can hold a vendor response that carries a token or a password (curl writes the body to a
+# The scratch tree can hold a vendor response that carries a source token (curl writes the body to a
 # 0600 file under umask 077); it is removed on every exit, the failure exits included. The exit code is
 # handed to on_exit as an argument: a `( exit "$rc" )` re-raise under `set -e` would end the shell first.
 trap 'rc=$?; [[ -z "$SCR" ]] || rm -rf "$SCR"; on_exit "$rc"' EXIT
@@ -626,7 +619,15 @@ one_source() {
   local mine n
   list_sources || return 1
   mine="$(ours)"; n="$(jq 'length' <<<"$mine")"
-  [[ "$n" -eq 1 ]] || { printf 'SOLEUR_BKM_SOURCE count=%s\n' "$n"; return 1; }
+  if [[ "$n" -ne 1 ]]; then
+    bkm_next 'SOLEUR_BKM_SOURCE count=%s next=owner\n' "$n"
+    if [[ "$n" -eq 0 ]]; then
+      printf 'No source named %s exists at Better Stack, so there is nothing to verify. Take it to the owner: only the owner decides whether a source is minted or replaced (the repository pins and the Doppler key may still name an old one).\n' "$SRC_NAME"
+    else
+      printf '%s sources are named %s, so verify cannot tell which one the repository pins mean. Take it to the owner, who decides which one to keep before anything is deleted.\n' "$n" "$SRC_NAME"
+    fi
+    return 1
+  fi
   pins "$(jq -c '.[0]' <<<"$mine")"
 }
 
@@ -668,7 +669,7 @@ plan_mint() {
   soleur_op_plan_op doppler-secret-set "${PROJ}/${CFG}/${TOKEN_KEY} (value on stdin)"
 }
 apply_mint() {
-  local code n hk=0 id lib_id
+  local code n hk=0 id lib_id others
   soleur_op_require_bins curl jq doppler
   list_sources || return 1
   n="$(jq 'length' <<<"$(ours)")"
@@ -695,7 +696,7 @@ apply_mint() {
         return 1
       fi
       # The source the repository pins (lib_id == id) is live: a token refusal must never say to delete it.
-      store_token "$SCR/created.json" "$([[ "$lib_id" != "$id" ]] || printf '%s' "$id")"
+      store_token "$SCR/created.json" "$([[ "$lib_id" != "$id" ]] || printf '%s' "$id")" "$id"
       return
     fi
     case "$n:$hk" in
@@ -703,9 +704,17 @@ apply_mint() {
            printf 'A source named %s already exists and Doppler holds its key, so nothing was created. Run: bash %s --stage verify\n' "$SRC_NAME" "$SCRIPT_PATH" ;;
       1:*) printf 'SOLEUR_BKM_MINT_REFUSED reason=doppler-unreadable\n'
            printf 'A source named %s exists and Doppler could not be read, so nothing was written. Run --stage preflight once Doppler answers.\n' "$SRC_NAME" ;;
-      *)   bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=%s keep=%s next=owner\n' "$n" "${lib_id:-none-pinned}"
+      *)   if [[ -n "$lib_id" ]] && ! jq -e --arg k "$lib_id" 'any(.[]; (.id | tostring) == $k)' <<<"$(ours)" >/dev/null 2>&1; then
+             # The pinned source is not among the live ones: no source to keep, so name no Keep and no DELETE.
+             bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=pins-drift lib_source_id=%s count=%s next=owner\n' "$lib_id" "$n"
+             printf '%s sources are named %s and none of them is source %s, the one the repository pins (bastion.tf posts to it, host-state.sh reads it); nothing was written. Find out why the source changed first. Take it to the owner, and delete nothing until the owner has decided.\n' "$n" "$SRC_NAME" "$lib_id"
+             SOLEUR_OP_REFUSED=1; return 1
+           fi
+           bkm_next 'SOLEUR_BKM_MINT_REFUSED reason=duplicate-sources count=%s keep=%s next=owner\n' "$n" "${lib_id:-none-pinned}"
            if [[ -n "$lib_id" ]]; then
-             printf '%s sources are named %s; nothing was written. Keep source %s: the repository pins it, bastion.tf posts to it and host-state.sh reads it. The owner decides which of the others to delete (this stage'"'"'s rollback line names the command), then run --stage preflight.\n' "$n" "$SRC_NAME" "$lib_id"
+             # The other ids, from the vendor's list (an id of another shape prints as `unexpected`, never verbatim).
+             others="$(jq -r --arg k "$lib_id" '[.[].id | tostring | select(. != $k) | if test("^[0-9]{1,12}$") then . else "unexpected" end] | unique | join(",")' <<<"$(ours)")"
+             printf '%s sources are named %s; nothing was written. Keep source %s: the repository pins it, bastion.tf posts to it, host-state.sh reads it, and Doppler %s, if present, is its token, so do not delete that key. The owner decides which of the others (%s) to delete, each by hand with an owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/<id> (BETTERSTACK_API_TOKEN as the bearer, read from stdin, never on argv; it destroys that source'"'"'s stored logs), then run --stage preflight.\n' "$n" "$SRC_NAME" "$lib_id" "$TOKEN_KEY" "${others:-none}"
            else
              printf '%s sources are named %s and the repository pins none of them; nothing was written. Take it to the owner, who decides which one to keep, before anything is deleted.\n' "$n" "$SRC_NAME"
            fi ;;
@@ -734,18 +743,29 @@ apply_mint() {
   soleur_op_env_upsert "$ENV_FILE" BKM_MINTED_AT "$(date -u +%s)" >/dev/null || printf 'SOLEUR_BKM_RECORD failed key=BKM_MINTED_AT\n'
   store_token "$SCR/created.json"
 }
-# store_token <response-file> [<pinned-source-id>] — the source token from a vendor answer into Doppler,
-# digest-verified, then the pins. Called as the last command of apply_mint, so errexit stays on; every refusal still
-# returns explicitly. The second argument is set when the source is the one the repository pins (a resume).
+# store_token <response-file> [<pinned-source-id>] [<resumed-source-id>] — the source token from a vendor answer into
+# Doppler, digest-verified, then the pins. Called as the last command of apply_mint, so errexit stays on; every refusal
+# still returns explicitly. The second argument is set when the source is the one the repository pins (a resume); the
+# third is the already-validated id on every resume.
 store_token() {
-  local f="$1" pinned="${2:-}"
+  local f="$1" pinned="${2:-}" resumed="${3:-}" sid
   if ! jq -e '.data.attributes.token | type == "string" and test("^[A-Za-z0-9]+$")' "$f" >/dev/null 2>&1; then
     if [[ -n "$pinned" ]]; then
       bkm_next 'SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=%s pinned=yes next=owner\n' "$pinned"
       printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored. Source %s is the one the repository pins (bastion.tf posts to it, host-state.sh reads it, and it holds the bastion logs): never delete it. Take it to the owner.\n' "$pinned"
+    elif [[ -z "$STAGE_CHANGED" ]]; then
+      # The resume path: this run created nothing, so the line carries next=owner (on_exit then defers to it).
+      bkm_next 'SOLEUR_BKM_TOKEN_REFUSED reason=charset source_id=%s pinned=no next=owner\n' "$resumed"
+      printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored and Doppler was not written. This run created nothing. Take it to the owner, who decides whether source %s is deleted by hand (owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/%s, BETTERSTACK_API_TOKEN as the bearer, read from stdin, never on argv) before the mint stage is planned again.\n' "$resumed" "$resumed"
     else
+      # A plain printf, not bkm_next: on the create path production may have changed, and on_exit says so.
+      sid="$(jq -r '.data.id // empty' "$f" 2>/dev/null || true)"
       printf 'SOLEUR_BKM_TOKEN_REFUSED reason=charset\n'
-      printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored. Delete %s with the command in this stage'"'"'s rollback line, then run --stage mint again.\n' "$SRC_NAME"
+      if [[ "$sid" =~ ^[0-9]{1,12}$ ]]; then
+        printf 'The source exists but its token is not ^[A-Za-z0-9]+$, so it was NOT stored and Doppler was not written: do not delete the Doppler key. Take it to the owner, who deletes source %s by hand (owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/%s, BETTERSTACK_API_TOKEN as the bearer, read from stdin, never on argv), then runs --stage mint again.\n' "$sid" "$sid"
+      else
+        printf 'The source may exist but its token is not ^[A-Za-z0-9]+$, so it was NOT stored and Doppler was not written: do not delete the Doppler key. The answer named no source id, so no DELETE is printed. Run --stage preflight to see whether a source named %s exists, and take it to the owner, who finds its id at Better Stack before anything is deleted.\n' "$SRC_NAME"
+      fi
     fi
     return 1
   fi
@@ -766,18 +786,27 @@ store_token() {
 
 # verify (read): the vendor again, the key by name and length, the pins, the connections, the read.
 read_verify() {
-  local len n ids hk=0 live_id minted age shown
+  local len n ids hk=0 live_id minted age shown ret why
   soleur_op_require_bins curl jq doppler
-  [[ -f "$READER" ]] || { printf 'SOLEUR_BKM_READER_MISSING\n'; return 1; }
+  if [[ ! -f "$READER" ]]; then
+    bkm_next 'SOLEUR_BKM_READER_MISSING path=%s next=owner\n' "$READER"
+    printf 'The query reader scripts/betterstack-query.sh is not in the checkout this script runs from, so no read can be made; nothing was read. Run this script from its tracked path in a current checkout of the repository (git ls-files '"'"'*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh'"'"'). If the reader is missing there too, take it to the owner.\n'
+    return 1
+  fi
   one_source || return 1
-  [[ "$(jq -r '.[0].logs_retention' <<<"$(ours)")" == "$SRC_RETENTION" ]] || { printf 'SOLEUR_BKM_VERIFY retention=wrong\n'; return 1; }
+  ret="$(jq -r '.[0].logs_retention' <<<"$(ours)")"
+  if [[ "$ret" != "$SRC_RETENTION" ]]; then
+    bkm_next 'SOLEUR_BKM_VERIFY retention=wrong logs_retention=%s want=%s next=owner\n' "$(shape '^[0-9]{1,6}$' "$ret")" "$SRC_RETENTION"
+    printf 'The source keeps its logs for a period other than the %s days it was minted with. Nothing was changed. Take it to the owner, who decides whether the source or the records that state %s days change.\n' "$SRC_RETENTION" "$SRC_RETENTION"
+    return 1
+  fi
   # PINS: the repository's pinned source (what host-state.sh reads and bastion.tf posts to) must be the one the
   # vendor holds; a read through Doppler below proves the vendor's table, not the pinned one.
   live_id="$(jq -r '.[0].id' <<<"$(ours)")"; pins_verdict "$live_id"
   case "$PV" in
-    unfilled)
-      bkm_next 'SOLEUR_BKM_VERIFY pins=unfilled next=fill-pins\n'
-      printf 'The repository does not pin a bastion source yet: copy the SOLEUR_BKM_PINS line above into scripts/lib/betterstack-sources.sh, host-state.sh and bastion.tf (a PR).\n' ;;
+    # unfilled: said only after the key check below. Without the Doppler key the one next step is the mint resume; a pin
+    # copied from a source with no stored token would turn the parity sentinel green while Terraform lacks the value.
+    unfilled) : ;;
     match) printf 'SOLEUR_BKM_VERIFY pins=match source_id=%s\n' "$live_id" ;;
     unreadable)
       bkm_next 'SOLEUR_BKM_VERIFY pins=unreadable next=owner\n'
@@ -791,7 +820,10 @@ read_verify() {
   esac
   has_key "$TOKEN_KEY" || hk=$?
   case "$hk" in
-    0) : ;;
+    0) if [[ "$PV" == unfilled ]]; then
+         bkm_next 'SOLEUR_BKM_VERIFY pins=unfilled next=fill-pins\n'
+         printf 'The repository does not pin a bastion source yet: copy the SOLEUR_BKM_PINS line above into scripts/lib/betterstack-sources.sh, host-state.sh and bastion.tf (a PR).\n'
+       fi ;;
     1) bkm_next 'SOLEUR_BKM_VERIFY doppler_key=absent next=mint\n'
        printf 'The source exists without its Doppler key: the mint stage resumes it (plan first): bash %s --stage mint\n' "$SCRIPT_PATH"
        return 1 ;;
@@ -812,7 +844,11 @@ read_verify() {
   # read on the bastion table is the read delay measured 2026-12-03, not a failure. Any later, it is not a delay.
   if [[ "$BT_TABLE" != "$BKM_TABLE" || "$BT_CLASS" != source-not-in-connection ]]; then
     bkm_next 'SOLEUR_BKM_VERIFY state=read-failed table=%s read_class=%s next=%s\n' "${BT_TABLE:-none}" "${BT_CLASS:-none}" "$(next_for_class "$BT_CLASS")"
-    printf 'A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner; if the class is credentials-rejected, the query credentials need the re-mint procedure in betterstack-log-query.md §"Re-minting the query connection".\n'
+    if [[ "$BT_CLASS" == sources-lib-unreadable ]]; then
+      printf 'No read happened: the control or git-data table could not be read from scripts/lib/betterstack-sources.sh (the repository identity module), so nothing is known about the connection. The fix is a PR to scripts/lib/betterstack-sources.sh; take it to the owner.\n'
+    else
+      printf 'A read through the connection Doppler holds failed (the line above names the table and the class). next=verify-later: a transport fault or a failed doppler run; run this stage again later. next=owner: take it to the owner. credentials-rejected: the remedy is the owner-gated re-mint in betterstack-log-query.md §"Re-minting the query connection" (by hand until #13504). credentials-absent: no re-mint; the owner restores the previous set from the Doppler prd_terraform config history (the repository secrets are not touched). reader-refusal: no re-mint; verify discards the reader'"'"'s stderr, so the owner runs the reader directly and reads its own error line.\n'
+    fi
     return 1
   fi
   minted="$(env_val BKM_MINTED_AT)"; age=""; shown=unknown
@@ -821,7 +857,14 @@ read_verify() {
   if [[ -n "$age" && "$age" -lt 0 ]]; then age=""; shown=future; fi
   if [[ -z "$age" || "$age" -ge "$SETTLE_WAIT_S" ]]; then
     bkm_next 'SOLEUR_BKM_VERIFY state=not-covering-persistent source_age_s=%s next=owner\n' "$shown"
-    printf 'The query connection Doppler prd_terraform holds cannot read the bastion table, and this is not the read delay after a mint from this machine (none in the last %s s). This script creates no connection and cannot fix it. The fix is a new query connection, then a rotation of the three BETTERSTACK_QUERY_* values in Doppler AND the three repository secrets: owner-gated, per betterstack-log-query.md §"Re-minting the query connection" (and #13504). Delete no connection. This line says nothing about the other tables.\n' "$SETTLE_WAIT_S"
+    # What the local stamp shows. No stamp (or one in the future) proves nothing about a mint from another checkout, or a
+    # mint whose stamp write failed: such a source can still be inside its read delay.
+    case "$shown" in
+      unknown) printf -v why 'No mint stamp was found on this machine: if the source may be under %s s old, run this verify stage again after that.' "$SETTLE_WAIT_S" ;;
+      future) printf -v why 'The mint stamp on this machine is in the future and proves nothing: if the source may be under %s s old, run this verify stage again after that.' "$SETTLE_WAIT_S" ;;
+      *) printf -v why 'It is not the read delay after a mint from this machine (none in the last %s s).' "$SETTLE_WAIT_S" ;;
+    esac
+    printf 'The query connection Doppler prd_terraform holds cannot read the bastion table. %s The cause is a vendor fault, a source younger than the read delay, or a connection that does not cover the bastion source. Before taking it to the owner, run this verify stage again after the read delay (%s s) and once more later: only a failure that repeats is persistent. Then take it to the owner, who decides whether to re-mint per betterstack-log-query.md §"Re-minting the query connection" (owner-gated, by hand until #13504). This script creates no connection and cannot fix it. Delete no connection. This line says nothing about the other tables.\n' "$why" "$SETTLE_WAIT_S"
     return 1
   fi
   bkm_next 'SOLEUR_BKM_VERIFY state=minted connection=not-covering next=verify-again-after-%ss then=owner source_age_s=%s\n' "$((SETTLE_WAIT_S - age))" "$age"
