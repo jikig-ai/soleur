@@ -427,13 +427,15 @@ variable "cf_api_token_r2" {
 # DELIVERY: like CF_API_TOKEN_R2, to every step of every job that runs the Tier-B loader
 #   (.github/actions/infra-credentials); the PR plan gets an inert placeholder.
 # OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
-#   reads project soleur by default, DOPPLER_PROJECT overrides, never soleur-infra-privileged) ->
+#   reads project soleur unless DOPPLER_PROJECT overrides it, and no workflow points it at
+#   soleur-infra-privileged) ->
 #   Tier-B drift coverage and the expiry warning are tracked in #13505. After the token expires,
 #   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
-# REACH: the infra-credentials export loop hands this account-wide token to every Tier-B job.
-#   Narrowing it is a P3 precondition (#13199).
+# REACH: the infra-credentials export loop hands this account-wide token to every job that runs the
+#   loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing
+#   it is a P3 precondition (#13199 comment 7405905577).
 # ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
@@ -534,7 +536,7 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends and the apps/cla-evidence root through literal legacy endpoints."
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends through literal legacy endpoints, and the apps/cla-evidence root (its own backend and variables)."
   type        = string
 
   validation {

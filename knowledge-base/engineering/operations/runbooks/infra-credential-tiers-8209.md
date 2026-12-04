@@ -41,9 +41,10 @@ Terraform GitHub App identity (`GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_INSTALL
 `GITHUB_INFRA_APP_PRIVATE_KEY`), the read/write R2 state pairs `TF_STATE_AWS_ACCESS_KEY_ID` /
 `TF_STATE_AWS_SECRET_ACCESS_KEY` and `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` /
 `GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY`, and the deploy-channel trio `WEBHOOK_DEPLOY_SECRET` /
-`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. `DOPPLER_TOKEN_WRITE` and
-`DOPPLER_TOKEN_GIT_DATA_ROOT` are Tier-B environment secrets read directly by their jobs, not keys
-of the Doppler project.
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (copied one-way into `soleur-deploy-channel`, which
+is what the loader's deploy-channel arm reads; ADR-241). `DOPPLER_TOKEN_WRITE` and
+`DOPPLER_TOKEN_GIT_DATA_ROOT` are GitHub secrets read directly by their jobs (the census still
+classes both as repo-scoped), not keys of the Doppler project.
 
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`

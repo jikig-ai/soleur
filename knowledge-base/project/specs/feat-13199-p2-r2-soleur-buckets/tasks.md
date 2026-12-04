@@ -45,6 +45,9 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 
 - [x] 6.1 Re-check duplicates, then file ONE issue: Tier-B drift-scanner coverage of `CF_API_TOKEN_R2` + `CF_API_TOKEN_R2_SOLEUR`, #13086 `expires_on` AC, milestone Post-MVP / Later, "Re-evaluate by 2027-02-01". **Filed #13505 (2026-12-03).**
 - [x] 6.2 Comment on #13086 noting the 2027-03-02 expiry. **Posted 2026-12-03 (comment 7394635774).**
+- [x] 6.2a CTO ruling 2026-12-04 (review security F1): P3 scope addition posted on #13199 — loader withholds `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2` by default, R2-managing jobs opt in, loader test row, bucket-scoped S3 creds for object consumers. **Posted 2026-12-04 (comment 7405905577).**
+- [x] 6.2b CTO ruling 2026-12-04 (review architecture F1): expiry consequence added to the #13505 body (edited 2026-12-04).
+- [ ] 6.2c Separate small PR (Ref #13505, does not gate this merge): notify-only follow-through script `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` modelled on `arm-token-revisit-12229.sh` (exit 5 within 30 days of the recorded 2027-03-02 expiry, never 0), plus the `follow-through` label and `<!-- soleur:followthrough script=scripts/followthroughs/r2-soleur-token-expiry-13505.sh earliest=2027-02-01T00:00:00Z -->` directive on #13505.
 - [ ] 6.3 PR body: production-mutation first line; `Ref #13199`, `Ref #12931`; Go evidence + head SHA; blast-radius line; same-names note; follow-up issue; go command `gh pr merge 13416 --squash`.
 - [ ] 6.4 `gh pr ready 13416` and stop: no `--auto`, no merge.
 

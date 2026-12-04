@@ -13,9 +13,11 @@
 # exactly three cloudflare_r2_bucket resources and nothing else; the one provider "cloudflare" block with
 # alias = "r2_soleur" (across every top-level *.tf: Terraform merges the directory) binds
 # api_token = var.cf_api_token_r2_soleur; and across that whole directory (G4) nothing else binds to the alias,
-# no other R2 bucket leaves the legacy account, and no override or .tf.json file can rewrite any of it.
-# Out of scope: module directories and sibling roots (separate state); a module call that maps the alias is
-# caught by G4 at the call site.
+# no other R2 bucket leaves the legacy account, no moved/import/removed block elsewhere names a _soleur
+# address, and no override or .tf.json file can rewrite any of it.
+# Residuals (stated, not checked): sibling roots (separate state); module DIRECTORIES, which share this root's
+# state but are not read here — a module call that maps the alias is caught by G4 at the call site, and a
+# bucket inside a module on the default provider fails at apply (the default token has no R2 scope).
 #
 # Every assertion is MUTATION-TESTED with the helpers of workspaces-luks-header-web.test.sh: the predicate is
 # re-run against a deliberately broken copy and MUST flip to failing, and a row is only graded when the
@@ -53,29 +55,49 @@ fails=0
 pass() { passes=$((passes + 1)); }
 fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 
-# strip_comments drops `/* ... */` comments (single- AND multi-line: a multi-line block removes the code it
-# wraps from the Terraform config, so it must remove it from what the predicates read too) and full-line
-# `#`/`//` comments, so a comment naming cloudflare.r2 cannot satisfy or break a predicate (H2).
+# strip_comments is a small HCL lexer: it drops `#` and `//` line comments and `/* ... */` block comments
+# (single- AND multi-line: a multi-line block removes the code it wraps from the Terraform config, so it must
+# remove it from what the predicates read too), but ONLY outside double-quoted strings and heredoc bodies, so a
+# `/*` inside a string ("/api/shared/*") or a comment ("# /etc/default/*") opens nothing. Strings cannot span
+# lines in HCL, so a mis-tracked quote is bounded to its line. An unterminated block comment fails CLOSED:
+# the lexer emits the sentinel line @@UNTERMINATED@@ and every predicate refuses on it.
 strip_comments() {
   [ -f "$1" ] || return 0
   awk '
     {
-      line = $0; out = ""
-      while (1) {
-        if (inblk) {
-          i = index(line, "*/")
-          if (i == 0) { line = ""; break }
-          line = substr(line, i + 2); inblk = 0
-        } else {
-          i = index(line, "/*")
-          if (i == 0) { out = out line; break }
-          out = out substr(line, 1, i - 1); line = substr(line, i + 2); inblk = 1
-        }
+      line = $0
+      if (hd != "") {
+        t = line; sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t)
+        if (t == hd) hd = ""
+        print line; next
       }
-      if (out ~ /^[[:space:]]*(#|\/\/)/) out = ""
+      out = ""; n = length(line); i = 1; instr = 0; pend = ""
+      while (i <= n) {
+        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        if (blk) { if (c2 == "*/") { blk = 0; i += 2 } else { i++ }; continue }
+        if (instr) {
+          out = out c
+          if (c == "\\") { out = out substr(line, i + 1, 1); i += 2; continue }
+          if (c == "\"") instr = 0
+          i++; continue
+        }
+        if (c == "\"") { instr = 1; out = out c; i++; continue }
+        if (c == "#" || c2 == "//") break
+        if (c2 == "/*") { blk = 1; i += 2; continue }
+        if (c2 == "<<") {
+          rest = substr(line, i + 2)
+          if (match(rest, /^-?[A-Za-z_][A-Za-z0-9_]*/)) { pend = substr(rest, RSTART, RLENGTH); sub(/^-/, "", pend) }
+        }
+        out = out c; i++
+      }
       print out
-    }' "$1"
+      if (pend != "") hd = pend
+    }
+    END { if (blk) print "@@UNTERMINATED@@" }' "$1"
 }
+
+# Refuse a lexed text carrying the unterminated-comment sentinel (helper for every predicate).
+unterminated() { grep -q '^@@UNTERMINATED@@$' <<<"$1"; }
 
 # Brace-depth extraction (an `awk /^}/` range truncates at the first column-0 `}` of a nested block).
 # Headers may be indented or tab-separated: `terraform fmt` normalises them, the guard must not depend on it.
@@ -133,6 +155,7 @@ BUCKETS=(
 # depends_on or second lifecycle setting can change whether or how it is created).
 p_bucket_shape() {
   local f="$1" row rname bname b extra
+  unterminated "$(strip_comments "$f")" && { echo 0; return; }
   for row in "${BUCKETS[@]}"; do
     IFS='|' read -r rname bname <<<"$row"
     b="$(block_of "$f" cloudflare_r2_bucket "$rname")"
@@ -159,6 +182,7 @@ p_bucket_shape() {
 p_exact_set() {
   local code
   code="$(strip_comments "$1")"
+  unterminated "$code" && { echo 0; return; }
   [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]')" = "3" ] || { echo 0; return; }
   [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"')" = "3" ] || { echo 0; return; }
   if grep -Eq '^[[:space:]]*(variable|output|module|data|locals|provider|terraform|import|moved|removed|check)[[:space:]]*[{"]' <<<"$code"; then echo 0; return; fi
@@ -168,8 +192,12 @@ p_exact_set() {
 # G3 — exactly one cloudflare provider block with alias = "r2_soleur" across the given files, and its
 # api_token is var.cf_api_token_r2_soleur (never the legacy var.cf_api_token_r2 or the default token).
 p_alias_binding() {
-  local all blk n=0 ok=1 line
-  all="$(provider_blocks "$@")"
+  local all blk n=0 ok=1 line f files=()
+  # Only a file whose raw text names r2_soleur can declare the alias (a raw grep is a superset of the lexed
+  # text), so the lexer runs on those files alone.
+  for f in "$@"; do grep -q 'r2_soleur' "$f" 2>/dev/null && files+=("$f"); done
+  for f in "${files[@]}"; do unterminated "$(strip_comments "$f")" && { echo 0; return; }; done
+  all="$(provider_blocks "${files[@]}")"
   blk=""
   while IFS= read -r line; do
     if [ "$line" = "@@END@@" ]; then
@@ -196,9 +224,10 @@ p_alias_with_main() { p_alias_binding "$1" "${OTHER_TF[@]}"; }
 # G4 — root isolation, over the whole directory Terraform merges (the property is root-wide; G1-G2 read one
 # file): (a) no *_override.tf / override.tf / *.tf.json file exists (each rewrites a block invisibly to a text
 # guard; the root has none); (b) outside r2-soleur-account.tf no top-level *.tf binds anything to
-# cloudflare.r2_soleur (a resource `provider =` or a module `providers = { cloudflare = ... }` mapping); and
-# (c) every cloudflare_r2_bucket outside it stays on the legacy var.cf_r2_account_id, so a Soleur-account
-# bucket cannot appear in another file through the default provider either.
+# cloudflare.r2_soleur (a resource `provider =`, quoted or not, or a module `providers` map entry written with
+# `=` or `:`); (c) every cloudflare_r2_bucket outside it stays on the legacy var.cf_r2_account_id, so a
+# Soleur-account bucket cannot appear in another file through the default provider either; and (d) no
+# moved/import/removed block outside it names a *_soleur bucket address.
 p_root_isolation() {
   local d="$1" f base code
   for f in "$d"/*override.tf "$d"/*override.tf.json "$d"/*.tf.json; do
@@ -207,8 +236,14 @@ p_root_isolation() {
   for f in "$d"/*.tf; do
     base="$(basename "$f")"
     [ "$base" = "r2-soleur-account.tf" ] && continue
+    # A file whose RAW text names neither the alias nor an R2 bucket can violate neither check (the raw text is
+    # a superset of the lexed text, and an unterminated comment there hides only that file), so skip lexing it.
+    grep -Eq 'r2_soleur|cloudflare_r2_bucket|_soleur' "$f" || continue
     code="$(strip_comments "$f")"
-    if grep -Eq '=[[:space:]]*cloudflare\.r2_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
+    unterminated "$code" && { echo 0; return; }
+    if grep -Eq '[=:][[:space:]]*"?cloudflare\.r2_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
+    # (d) no moved/import/removed block outside the bucket file re-points or forgets a *_soleur address.
+    if grep -Eq '^[[:space:]]*(to|from)[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.[A-Za-z0-9_]+_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
     if ! awk '
       /^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"/ { inb = 1; d = 0 }
       inb {
@@ -272,7 +307,13 @@ assert_root_mutation() {
   root="$(mktemp -d "$R2S_SCR/root.XXXXXX")"
   assert_fixture_dir "$root"
   ln -s "${ALL_TF[@]}" "$root/" || { fail "$name: could not link the real root"; rm -rf "$root"; return; }
-  printf '%s\n' "$text" > "$root/$added"
+  if [ -L "$root/$added" ]; then
+    # Appending to a REAL root file: replace its symlink with a copy so the edit lands in scratch only.
+    rm -f "$root/$added"; cp "$DIR/$added" "$root/$added"
+    printf '%s\n' "$text" >> "$root/$added"
+  else
+    printf '%s\n' "$text" > "$root/$added"
+  fi
   got="$(p_root_isolation "$root")"
   if [ "$got" = "0" ]; then pass; else fail "$name: MUTATION (added $added) did not flip G4 to failing"; fi
   rm -rf "$root"
@@ -289,7 +330,7 @@ assert_permitted_variant() {
   assert_fixture_dir "$tmp"
   {
     awk '
-      /^resource "cloudflare_r2_bucket"/ { print; print "  # provider = cloudflare.r2   (the legacy alias; NOT this file)"; next }
+      /^resource "cloudflare_r2_bucket"/ { print; print "  # provider = cloudflare.r2   (the legacy alias; NOT this file; glob soleur.ai/* opens no comment)"; next }
       /^[[:space:]]*provider[[:space:]]*=/ { held = $0; next }
       /^[[:space:]]*name[[:space:]]*=/ { print; if (held != "") { print held; held = "" }; next }
       { print }
@@ -415,6 +456,24 @@ assert_root_mutation "G4 (a bucket in another file on var.cf_account_id through 
   account_id = var.cf_account_id
   name       = "soleur-extra"
 }'
+assert_root_mutation "G4 (a bucket bound to the alias in the legacy QUOTED provider form)" zz-extra.tf \
+  'resource "cloudflare_r2_bucket" "extra" {
+  provider   = "cloudflare.r2_soleur"
+  account_id = var.cf_r2_account_id
+  name       = "soleur-extra"
+}'
+assert_root_mutation "G4 (a module providers map written with ':')" zz-extra.tf \
+  'module "extra" {
+  source    = "./modules/git-data-userdata"
+  providers = {
+    cloudflare: cloudflare.r2_soleur
+  }
+}'
+assert_root_mutation "G4 (a moved block in another file re-points a _soleur address)" zz-extra.tf \
+  'moved {
+  from = cloudflare_r2_bucket.workspaces_luks_header_soleur
+  to   = cloudflare_r2_bucket.elsewhere
+}'
 assert_root_mutation "G4 (a module call mapping its cloudflare provider to cloudflare.r2_soleur)" zz-extra.tf \
   'module "extra" {
   source    = "./modules/git-data-userdata"
@@ -425,15 +484,45 @@ assert_root_mutation "G4 (a module call mapping its cloudflare provider to cloud
 assert_root_mutation "G4 (an override file next to the bucket file)" r2-soleur-account_override.tf \
   '# an override file, empty or not, is refused'
 assert_root_mutation "G4 (a .tf.json config file)" zz-extra.tf.json '{}'
+assert_root_mutation "G4 (a bound bucket appended to server.tf, BELOW its '# .../etc/default/*' comment)" server.tf \
+  'resource "cloudflare_r2_bucket" "extra" {
+  provider   = cloudflare.r2_soleur
+  account_id = var.cf_account_id
+  name       = "soleur-extra"
+}'
+assert_root_mutation "G4 (a bound bucket appended to cache.tf, BELOW its \"/api/shared/*\" string)" cache.tf \
+  'resource "cloudflare_r2_bucket" "extra" {
+  provider   = cloudflare.r2_soleur
+  account_id = var.cf_account_id
+  name       = "soleur-extra"
+}'
+assert_root_mutation "G4 (an unterminated /* block comment in a root file fails closed)" zz-extra.tf \
+  '/* opened and never closed
+resource "cloudflare_r2_bucket" "hidden" {
+  provider = cloudflare.r2_soleur
+}'
+
+# L1 — the lexer hides no real code: for EVERY top-level *.tf, each column-0 block header a plain grep finds
+# survives strip_comments. A lexer that swallows a file (a `/*` inside a string or a comment read as an
+# opener) blinds G3/G4 to everything below it; this row is the positive control that would have caught it.
+lexer_keeps_headers() {
+  local f raw kept
+  for f in "${ALL_TF[@]}"; do
+    raw="$(grep -Ec '^(resource|module|provider|data|variable|output|locals|moved|removed|import|terraform|check)[[:space:]]' "$f")"
+    kept="$(strip_comments "$f" | grep -Ec '^(resource|module|provider|data|variable|output|locals|moved|removed|import|terraform|check)[[:space:]]')"
+    [ "$raw" = "$kept" ] || { printf 'lexer dropped %s of %s headers in %s\n' "$((raw - kept))" "$raw" "$(basename "$f")" >&2; return 1; }
+  done
+}
+if lexer_keeps_headers; then pass; else fail "L1 strip_comments hides real block headers in a top-level *.tf"; fi
 
 assert_permitted_variant "H2 G1 permitted variant (order, whitespace, comments) stays green" p_bucket_shape "$TF"
 assert_permitted_variant "H2 G2 permitted variant stays green" p_exact_set "$TF"
 
 # --- Minimum-cardinality guard (a silent-empty harness must fail loud) ---------------------------
-# G1 1+10, G2 1+5, G3 1+4, G4 1+5, H2 2 = 11 + 6 + 5 + 6 + 2 = 30.
+# G1 1+10, G2 1+5, G3 1+4, G4 1+11, L1 1, H2 2 = 11 + 6 + 5 + 12 + 1 + 2 = 37.
 total=$((passes + fails))
-if [ "$total" -lt 30 ]; then
-  printf 'FAIL: ran only %s assertions (<30) — suite did not execute fully\n' "${total}" >&2
+if [ "$total" -lt 37 ]; then
+  printf 'FAIL: ran only %s assertions (<37) — suite did not execute fully\n' "${total}" >&2
   exit 1
 fi
 

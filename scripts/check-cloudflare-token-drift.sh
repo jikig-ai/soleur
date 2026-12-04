@@ -124,8 +124,8 @@
 #   success:false) and verifies only at /accounts/<id>/tokens/verify. This script
 #   used to know only the first, which is account-agnostic and so carried no
 #   account at all. After the Soleur-account migration the non-R2 tokens (and,
-#   since #13199 P2, CF_API_TOKEN_R2_SOLEUR) are minted on the NEW account, and any of them minted account-owned would grade
-#   DEAD here: a false stale-token alert on a healthy credential, the exact
+#   since #13199 P2, CF_API_TOKEN_R2_SOLEUR) are minted on the NEW account,
+#   and any of them minted account-owned would grade DEAD here: a false stale-token alert on a healthy credential, the exact
 #   "rotate a healthy token" misdirection this detector exists to prevent.
 #   So a value the user endpoint does not accept is re-asked at the account
 #   endpoint of the account its KEY belongs to:

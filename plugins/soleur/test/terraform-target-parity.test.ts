@@ -2263,8 +2263,9 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
   });
 
   test("#13199 P2: the three Soleur-account R2 buckets are created by the DEFAULT push apply, never an exclusion", () => {
-    // Merging P2 IS the apply (r2-soleur-account.tf). Pinned by address so the exclusion-set route, a move to a
-    // dispatch job or a stray echo cannot silently stop the push from creating them.
+    // Merging P2 IS the apply (r2-soleur-account.tf). Pinned by address so declaring them operator-applied or
+    // audit-pending turns this row red. It does NOT prove the -target lines sit in the push `apply` job:
+    // allTargets matches -target= anywhere outside the stripped dispatch jobs.
     const soleurBuckets = [
       "cloudflare_r2_bucket.terraform_state_privileged_soleur",
       "cloudflare_r2_bucket.workspaces_luks_header_soleur",

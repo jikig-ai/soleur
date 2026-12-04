@@ -24,12 +24,16 @@
 # these blocks while the buckets stay in state bound to cloudflare.r2_soleur, so every full root plan
 # then fails with "Provider configuration not present" (and prevent_destroy no longer applies once the
 # block is gone). To stop managing them: keep the alias and the variable, and replace each resource with
-# `removed { from = cloudflare_r2_bucket.<name>  lifecycle { destroy = false } }`.
+# a multi-line `removed` block with `lifecycle { destroy = false }` (template: doppler-write-token.tf).
+# Keep the three -target= lines until that forget has applied (a `removed` block is planned only when
+# its address is targeted; census Guard 4), and edit the #13199 P2 row of terraform-target-parity.test.ts,
+# the encryption-posture ledger rows and r2-soleur-account.test.sh in the same PR. After the token's
+# 2027-03-02 expiry, re-mint it first: the forget rides the push-apply plan, which refreshes these buckets.
 #
 # WEUR is a PLACEMENT HINT, not a jurisdiction (the workspaces-luks-header.tf paragraph, #7624): these
 # buckets sit on Cloudflare's `default` (non-EU-tier) jurisdiction, and custody by Cloudflare, Inc. (US)
-# is a Chapter V transfer irrespective of where the bytes rest. cloudflare_r2_bucket in provider 4.x has
-# no `jurisdiction` argument. Do NOT cite these lines as an EU-residency safeguard.
+# is a Chapter V transfer irrespective of where the bytes rest. cloudflare_r2_bucket in provider 4.52.7 (the pinned
+# version) has no `jurisdiction` argument. Do NOT cite these lines as an EU-residency safeguard.
 #
 # autonomy-considered: provider-mint-applied (cloudflare.r2_soleur alias; its token CF_API_TOKEN_R2_SOLEUR was minted into Tier B before merge, #13199 comment 7358108628).
 
