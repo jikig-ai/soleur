@@ -492,9 +492,14 @@ row H1 "harness: B1's contract reds under a terraform stub that ignores STUB_TF_
 # ---------------------------------------------------------------------------
 # EMAIL + ISSUE STEPS
 # ---------------------------------------------------------------------------
+# EMAIL_CLA_REPORT, when set, is copied to RUNNER_TEMP/cla-startup-failure.txt (the check's report).
+EMAIL_CLA_REPORT=""
 run_email() { # run_email <plan-output-file|-> <exit-code> <stack-name> <matrix-dir> [NAME=value ...]
   new_run
   if [[ "$1" != "-" ]]; then cp "$1" "$RUN_RT/plan-output.txt" || { echo "FATAL: email fixture"; exit 2; }; fi
+  if [[ -n "$EMAIL_CLA_REPORT" ]]; then
+    cp "$EMAIL_CLA_REPORT" "$RUN_RT/cla-startup-failure.txt" || { echo "FATAL: CLA report fixture"; exit 2; }
+  fi
   ( cd "$TMP" && env GITHUB_OUTPUT="$RUN_GO" RUNNER_TEMP="$RUN_RT" EXIT_CODE="$2" \
       STACK_NAME="$3" MATRIX_DIR="$4" GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=o/r \
       GITHUB_RUN_ID=1 "${@:5}" bash --noprofile --norc -e "$TMP/email-step.sh" ) > "$RUN_OUT" 2>&1
@@ -570,6 +575,84 @@ e5() {
   return "$bad"
 }
 row E5 "T6': a failed CLA check with an empty verdict mails [ERROR] ... CLA startup_failure check unavailable" e5
+
+# E6-E9 (#13526): the CLA arm of the email. Reports are contract-shaped (the finding-line
+# prefixes scripts/cla-startup-failure-check.sh prints), every value synthesized. The drift kinds
+# come from CLA_KINDS (the check step's `kinds` output), never from re-grepping the report.
+CLA_RB="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+CLA_SHA="cccccccccccccccccccccccccccccccccccccccc"
+printf '%s\n' \
+  "cla-startup-failure: drift .github/workflows/cla.yml ongoing: newest completed pull_request_target run 201 at 2026-12-01T10:00:00Z head_sha $CLA_SHA concluded startup_failure (1 in 26h); clears when a newer completed run is not startup_failure" \
+  "verdict=drift" > "$TMP/cla-ongoing.txt"
+printf '%s\n' \
+  "cla-startup-failure: drift .github/workflows/cla-evidence.yml past: 1 issue_comment startup_failure in 26h; newest run 202 at 2026-12-01T09:00:00Z head_sha $CLA_SHA; ages out at 2026-12-02T11:00:00Z" \
+  "verdict=drift" > "$TMP/cla-past.txt"
+printf '%s\n' \
+  "CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never" \
+  "verdict=no-evidence" > "$TMP/cla-noev.txt"
+email_subj() { sed -n 's/^subject=//p' "$RUN_GO"; }
+
+e6() {
+  local bad=0 subj
+  EMAIL_CLA_REPORT=""
+  run_email - 2 infra/github infra/github CLA_FAILED=false CLA_VERDICT= CLA_KINDS= CLA_ISSUE_OUTCOME=
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] Infrastructure drift detected in infra/github" ]] || { echo "    subject: $subj"; bad=1; }
+  [[ "$subj" != *CLA* ]] || { echo "    a passing CLA check reached the subject: $subj"; bad=1; }
+  ! grep -qF '<h3>CLA' "$RUN_GO" || { echo "    a passing CLA check rendered a CLA section"; bad=1; }
+  return "$bad"
+}
+row E6 "plan drift with the CLA check passing: [DRIFT] subject with no CLA part, no CLA section" e6
+
+e7() {
+  local bad=0 subj
+  EMAIL_CLA_REPORT="$TMP/cla-ongoing.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS=ongoing CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] CLA check drift (ongoing) on jikig-ai/soleur" ]] || { echo "    subject: $subj"; bad=1; }
+  grep -qF '<strong>Drift kinds:</strong> <code>ongoing</code>' "$RUN_GO" || { echo "    the body does not name the drift kinds"; bad=1; }
+  grep -qF 'head_sha cccccccccccccccccccccccccccccccccccccccc concluded startup_failure' "$RUN_GO" || { echo "    the body lacks the report snippet"; bad=1; }
+  grep -qF "the <a href=\"$CLA_RB\">recovery runbook</a>" "$RUN_GO" || { echo "    the remedy does not link the runbook"; bad=1; }
+  grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    a written issue is not named as the remedy"; bad=1; }
+  return "$bad"
+}
+row E7 "CLA drift (ongoing), issue written: [DRIFT] subject names the kinds; body names kinds, report, issue and runbook" e7
+
+e8() {
+  local bad=0 subj
+  # The report carries an `ongoing` line but CLA_KINDS says past: the subject must follow CLA_KINDS.
+  { cat "$TMP/cla-ongoing.txt"; cat "$TMP/cla-past.txt"; } > "$TMP/cla-mixed.txt"
+  EMAIL_CLA_REPORT="$TMP/cla-mixed.txt"
+  run_email - 2 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS=past CLA_ISSUE_OUTCOME=failure
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] Infrastructure drift detected in infra/github + CLA check drift (past) on jikig-ai/soleur" ]] \
+    || { echo "    subject: $subj"; bad=1; }
+  grep -qF "Remedy: no CLA issue was written this run; follow the <a href=\"$CLA_RB\">recovery runbook</a> ($CLA_RB)." "$RUN_GO" \
+    || { echo "    with no issue written, the remedy does not point at the runbook"; bad=1; }
+  ! grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    the remedy names an issue that was not written"; bad=1; }
+  return "$bad"
+}
+row E8 "CLA drift (past) + plan drift, issue NOT written: joined [DRIFT] subject from CLA_KINDS; remedy is the runbook" e8
+
+e9() {
+  local bad=0 subj
+  EMAIL_CLA_REPORT="$TMP/cla-noev.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=no-evidence CLA_KINDS= CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[ERROR] CLA checks may not be running (no completed run in 2 days)" ]] || { echo "    subject: $subj"; bad=1; }
+  grep -qF 'CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never' "$RUN_GO" \
+    || { echo "    the body lacks the no-evidence report line"; bad=1; }
+  ! grep -qF 'Drift kinds:' "$RUN_GO" || { echo "    an empty CLA_KINDS rendered a kinds line"; bad=1; }
+  return "$bad"
+}
+row E9 "CLA no-evidence: [ERROR] subject (2-day window); body carries the report line, no kinds line" e9
 
 run_issue() { # run_issue <matrix-dir> <stack>
   new_run
@@ -664,15 +747,16 @@ if [[ "$R_RAN" -eq 1 ]]; then echo "R-arms: ran (terraform $("$TF_REAL" version 
 echo "=== $PASS passed / $FAIL failed ==="
 # The exact row set, so deleting a row call (or an R row when terraform is present) is a
 # failure rather than a smaller green total.
-EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 I1 I2"
+EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 E6 E7 E8 E9 I1 I2"
 [[ "$R_RAN" -eq 0 ]] || EXPECTED_ROWS="$EXPECTED_ROWS R1 R2 R3 R4"
 if [[ "${ROWS[*]}" != "$EXPECTED_ROWS" ]]; then
   printf 'FATAL: rows run: %s\n       expected: %s\n' "${ROWS[*]}" "$EXPECTED_ROWS"
   exit 1
 fi
-# Anti-vacuity floor: the unconditional rows (20 -> 21 with T6' E5, #13457). A floor, not an
+# Anti-vacuity floor: the unconditional rows (20 -> 21 with T6' E5, #13457; 21 -> 28 with
+# E6-E9, #13526, which also counts the 24 unconditional rows that predated them). A floor, not an
 # equality; the row-set check above is the exact one.
-FLOOR=21
+FLOOR=28
 if (( PASS + FAIL < FLOOR )); then
   printf 'FATAL: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$FLOOR"
   exit 1

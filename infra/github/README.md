@@ -246,7 +246,9 @@ commands above are the check.
 
 <a id="actions-event-policies"></a>
 
-## Actions event policies (not Terraform-managed, #13445)
+## Actions event policies
+
+Not Terraform-managed (#13445).
 
 This section is the single source for why these policies exist, why they live outside
 this Terraform root, and how to change them. ADR-032's 2026-12-03 addendum, the learnings
@@ -287,14 +289,42 @@ admin's user token works for a local `--check`.
   boundary; the required lint is).
 - Instead, the `infra/github` leg of `scheduled-terraform-drift.yml` runs
   `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`).
-  It reads the `pull_request_target` runs of `cla.yml` and `cla-evidence.yml` and returns one
-  verdict: `drift` when a run ended `startup_failure` in the last 26h or the newest completed
-  run is a `startup_failure`; `no-evidence` when a watched workflow has no completed
-  `pull_request_target` run in 7 days; `unverifiable` when a read failed (never clean);
-  otherwise `clean`. Any non-clean verdict files or comments on
+  It makes 9 GETs per run. For each of `cla.yml` and `cla-evidence.yml`: the workflow's
+  `state`; its `pull_request_target` runs that ended `startup_failure` in the last 26h; its
+  `issue_comment` runs that ended `startup_failure` in the last 26h; and its newest completed
+  `pull_request_target` run. Plus one positive control (below). It returns one verdict:
+  - `drift` when a workflow's state is not `active` (a disabled CLA workflow never starts);
+    when a `pull_request_target` or `issue_comment` run ended `startup_failure` in the last
+    26h (`past`: the finding gives the time it `ages out at`); when the newest completed
+    `pull_request_target` run is a `startup_failure` (`ongoing`: it clears only when a newer
+    completed run is not `startup_failure`); or when that newest completed run concluded
+    `skipped` (a skipped required check counts as passing, so a CLA job skipped on every PR
+    lets unsigned PRs merge). `issue_comment` is covered by the 26h window only: there is no
+    staleness or newest-run arm for it, because an `issue_comment` run only follows a PR
+    comment.
+  - `no-evidence` when a watched workflow has no completed `pull_request_target` run in 2
+    days (`STALE_DAYS`; the longest gap measured over 60 days was 20.74h);
+  - `unverifiable` when a read failed or a response was malformed (never clean);
+  - otherwise `clean`.
+
+  The **positive control** lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound, and expects at least one, whose conclusion is
+  `startup_failure`. It proves GitHub still honours that undocumented `status` filter (if
+  the filter were silently ignored, the window reads would return other runs, or none, and
+  read as clean). It depends on the historical 2026-12-03 `startup_failure` runs: once
+  GitHub's run retention drops them, the control finds none and every run reports
+  `unverifiable` (loud, never a silent clean). How long GitHub keeps those runs listed is
+  unverified; when it happens, the control needs a new reference.
+
+  Any non-clean verdict files or comments on
   `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)` (label
   `infra-drift`, verdict on the body's first line), sends the ops email and turns the Sentry
-  check-in to `error`. A later `clean` run closes the open issue with a link to that run.
+  check-in to `error`. That Sentry monitor slug is shared by the sibling drift legs, so a
+  sibling leg's `ok` can resolve this leg's `error`; the issue and the email are the durable
+  channels (per-leg liveness is #13538). A later `clean` run closes the
+  open issue with a link to that run. A clean verdict means no refused CLA start in 26h; it
+  does NOT recover PRs blocked earlier (see
+  [CLA startup_failure recovery](#cla-startup-failure-recovery)).
   What this check protects is availability, not the `pull_request_target` boundary (see the
   next paragraph but one): a narrowed CLA policy, or removing all of them, makes the CLA
   runs fail at startup, so merges stop.
@@ -345,7 +375,7 @@ default as running "in evaluate mode", so per-workflow scoping may still arrive.
 - **Org-level required workflows** run outside this repository's `.github/workflows/` and are
   not read by the guard.
 - **Policy configuration is not compared by automation.** The outcome check sees refused CLA
-  starts within 26h (about two 12h runs) and a stopped CLA pair within 7 days. It does not
+  starts within 26h (about two 12h runs) and a stopped CLA pair within 2 days. It does not
   compare the live policies with the canonical, so a narrowed or removed
   `dev-ledger-reconcile` policy is unseen (that workflow is not watched, #13528), as is any
   change that leaves the CLA runs starting. A local `--check` shows the configuration
@@ -360,6 +390,9 @@ default as running "in evaluate mode", so per-workflow scoping may still arrive.
 # Read-only; prints verdict=clean|drift|unverifiable, exit 0|1|2. Needs a token that can read
 # the policies: a repo admin's `gh auth token`, or an App token with Administration: write.
 GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check
+
+# Read-only; the drift leg's CLA run-outcome check, run locally. Any token with Actions read works.
+GH_TOKEN=$(gh auth token) GH_REPO=jikig-ai/soleur bash scripts/cla-startup-failure-check.sh   # exit 0 clean | 1 drift | 3 no-evidence | 2 unverifiable
 ```
 
 `bash scripts/apply-actions-event-policy.sh --apply` is an **operator-authorized live write**.
@@ -400,6 +433,49 @@ this root and retire the script), or GitHub ships a deny-list rule type (a repo-
 "deny `pull_request_target` except" policy would move the control from the static guard to
 GitHub itself). The follow-up to migrate off `pull_request_target` altogether is tracked
 separately (filed at ship).
+
+<a id="cla-startup-failure-recovery"></a>
+
+### CLA startup_failure recovery
+
+The single source of recovery steps for the
+`infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)` issue and its ops
+email. A `startup_failure` creates no check run, so the PR it belonged to shows `cla-check`
+or `cla-evidence` as absent and can never merge until the CLA pair runs again on it.
+
+1. **Enumerate every affected PR.** The report shows only the newest run (one `head_sha`)
+   per workflow and event; other PRs may be blocked too. List the head branches of the
+   refused `pull_request_target` runs, for both workflows:
+
+   ```bash
+   gh run list -w cla.yml -e pull_request_target -s startup_failure -L 100 --json headBranch,createdAt --jq '.[].headBranch' | sort -u
+   gh run list -w cla-evidence.yml -e pull_request_target -s startup_failure -L 100 --json headBranch,createdAt --jq '.[].headBranch' | sort -u
+   ```
+
+   then, per branch, `gh pr list --head <branch> --state open`. An `issue_comment` run
+   attaches to main's commit (#12821), so its `headBranch` is `main`; its `displayTitle` is
+   the commented PR's title instead:
+
+   ```bash
+   gh run list -w cla.yml -e issue_comment -s startup_failure -L 100 --json displayTitle,createdAt --jq '.[].displayTitle' | sort -u
+   ```
+
+   (and the same with `-w cla-evidence.yml`), then `gh pr list --search "<title> in:title" --state open -L 100`.
+2. **Recover each blocked PR** per `plugins/soleur/skills/ship/references/ready-run-wait.md`,
+   the bullet "**An absent `cla-check` or `cla-evidence` that hit `startup_failure`**": it
+   detects the refused run at the PR's head and re-fires the CLA pair on a PR event once (a PR
+   comment does not re-fire it).
+3. **Find the cause.** Compare the live Actions event policies with the canonical:
+   `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` (needs an
+   admin-capable token: a repo admin's `gh auth token`, or an App token with Administration:
+   write). For a `disabled` finding, re-enable the workflow: `gh workflow enable cla.yml` (or
+   `cla-evidence.yml`). A `skipped` finding means the CLA job's `if:` skipped the newest PR
+   run: read that run and the job condition in the workflow file. Changing the policies is
+   the operator-authorized `--apply` (see Commands above).
+4. **Re-verify** after the finding's `ages out at` time (an `ongoing` finding has none: it
+   clears only when a newer completed run is not `startup_failure`): run the local command in
+   Commands above, or `gh workflow run scheduled-terraform-drift.yml`. A `clean` verdict
+   closes the issue but does NOT recover PRs blocked earlier; step 2 does that.
 
 ## Phase 0 -- Doppler setup (one-time, App-auth)
 

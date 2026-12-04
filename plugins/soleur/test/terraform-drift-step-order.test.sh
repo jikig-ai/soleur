@@ -22,7 +22,9 @@
 # persist-credentials, its fold-in into every reporter `if:` and the Sentry `ok` branch, its own
 # issue filer (exact title, fail-closed dedupe) and close-on-recovery arm, and the absence of
 # every piece of the removed probe. T5' EXECUTES the check's `run:` body against a fake script
-# exiting 0/1/3/2/127. Each Guard 2 mutation row was verified RED on a sandbox copy via
+# exiting 0/1/3/2/127 with contract-shaped reports (verdict, kinds=, annotation slug). T6'
+# EXECUTES the CLA issue filer and close arm against an exact-argv fake gh that refuses anything
+# unmodelled. Each Guard 2 mutation row was verified RED on a sandbox copy via
 # TERRAFORM_DRIFT_WF. T4' carries an in-suite must-FAIL positive control (the extractor re-run on
 # a mutant must FAIL the row that pins the mutated property).
 #
@@ -41,6 +43,21 @@ PASS=0
 FAIL=0
 pass() { echo "  pass: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+# INSTRUMENT SELF-TEST (X0/X1). Each helper must move its own counter and only its own: a
+# pass() that also bumps FAIL, or a fail() that bumps nothing, would leave every row below
+# reporting a verdict the totals do not carry. Reported through printf + exit, never through
+# fail(), which is the thing under test.
+{
+  pass "X1 self-test (must pass)"
+  fail "X0 self-test (must fail)"
+} > /dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 ]]; then
+  printf 'FATAL: instrument self-test: PASS=%s FAIL=%s after one pass() and one fail(), want 1/1\n' "$PASS" "$FAIL" >&2
+  exit 2
+fi
+PASS=0
+FAIL=0
 
 [[ -f "$WF" ]] || { echo "FATAL: workflow not found at $WF" >&2; exit 2; }
 
@@ -170,6 +187,8 @@ SENTRY_TERM = "(matrix.directory != 'infra/github' || steps.cla_startup_failure.
 INVOKE = 'GH_REPO="$GITHUB_REPOSITORY" bash "${GITHUB_WORKSPACE}/scripts/cla-startup-failure-check.sh"'
 DEDUPE_JQ = '--jq "[.[] | select(.title == \\"${TITLE}\\")][0].number // empty"'
 CLOSE_JQ = '--jq ".[] | select(.title == \\"${TITLE}\\") | .number"'
+RUNBOOK = "https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+KINDS_EXPR = "steps.cla_startup_failure.outputs.kinds"
 
 def code(run):
     """The run: text with whole-line shell comments removed: a commented-out line pins nothing."""
@@ -255,6 +274,11 @@ if chk is not None:
     emit(re.search(r"(?<!\|)\|(?!\|)", cr) is None, "(a) the check step's run: has no pipe (it runs as bash -e without pipefail)")
     emit(len(re.findall(r'(?m)^\s*exit "\$step_rc"\s*$', cr)) == 1 and len(re.findall(r"(?m)^\s*exit\b", cr)) == 1,
          "(a) the check step's run: has exactly one exit line, `exit \"$step_rc\"`")
+    emit(len(re.findall(r"(?m)^\s*printf 'kinds=%s\\n' \"\$kinds\" >> \"\$GITHUB_OUTPUT\"\s*$", cr)) == 1,
+         "(a) the check step's run: writes `kinds=` to GITHUB_OUTPUT exactly once")
+    emit(re.search(r"(?m)^\s*printf '::error::cla_startup_failure_%s: %s\\n' \"\$\{verdict//-/_\}\"", cr) is not None
+         and "::error::cla-startup-failure-" not in cr,
+         "(a) the check step's annotation slug is snake_case ::error::cla_startup_failure_<verdict with _>")
     open(out + "/check-run.sh", "w").write(run)
 
 # (a) token scope: the job-level permissions map, exactly; the checkout does not persist it.
@@ -265,6 +289,11 @@ co = find(lambda s: str(s.get("uses", "")).startswith("actions/checkout@"), "dri
 if co is not None:
     emit((steps[co].get("with") or {}).get("persist-credentials") is False,
          "(a) the drift-check checkout sets persist-credentials: false (got with=%r)" % (steps[co].get("with"),))
+
+# (b) the label step is bounded: a hung `gh label create` must not eat the job's 15 minutes.
+if label is not None:
+    ltm = steps[label].get("timeout-minutes")
+    emit(ltm == 1 and not isinstance(ltm, bool), "(b) the label step carries timeout-minutes: 1 (got %r)" % (ltm,))
 
 # (b) the three reporters: always() plus the full clause as one top-level disjunct.
 REPORTERS = [
@@ -292,6 +321,9 @@ if em is not None:
          and eenv.get("CLA_ISSUE_OUTCOME") == "steps.cla_startup_failure_issue.outcome",
          "(b) the email-prepare env carries CLA_FAILED, CLA_VERDICT and CLA_ISSUE_OUTCOME from the check and its filer (got %r)"
          % ({k: v for k, v in eenv.items() if k.startswith("CLA_")},))
+    emit(eenv.get("CLA_KINDS") == KINDS_EXPR, "(b) the email-prepare env carries CLA_KINDS from the check's kinds output (got %r)" % (eenv.get("CLA_KINDS"),))
+    emit(" ongoing: " not in code(steps[em].get("run", "")),
+         "(b) the email-prepare run: never re-greps the report for a drift kind (it reads CLA_KINDS)")
 
 # (c) the CLA issue filer.
 fi_ = find(lambda s: s.get("id") == ISSUE_ID, "CLA issue filer (id %s)" % ISSUE_ID)
@@ -310,6 +342,8 @@ if fi_ is not None:
     fenv = {k: norm(v).replace(" ", "") for k, v in (fs.get("env") or {}).items()}
     emit(fenv.get("GH_TOKEN") == "github.token" and fenv.get("VERDICT") == "steps.cla_startup_failure.outputs.verdict",
          "(c) the filer's env carries GH_TOKEN from github.token and VERDICT from the check step")
+    emit(fenv.get("KINDS") == KINDS_EXPR and " ongoing: " not in cb,
+         "(c) the filer reads KINDS from the check's kinds output and never re-greps the report (got KINDS=%r)" % (fenv.get("KINDS"),))
     emit(re.search(r'(?m)^\s*TITLE="%s"\s*$' % re.escape(TITLE), cb) is not None,
          "(c) the filer defines the exact title in executable (comment-stripped) text")
     emit(DEDUPE_JQ in cb and "LIST_RC=$?" in cb and "--limit 100" in cb,
@@ -323,9 +357,15 @@ if fi_ is not None:
     emit(all(s in cb for s in ("::error::cla_startup_failure_issue_list_failed", "::error::cla_startup_failure_issue_create_failed",
                                "::error::cla_startup_failure_issue_comment_failed")),
          "(c) each failed issue operation reports its own cla_startup_failure_issue_*_failed slug")
-    emit('--label "infra-drift"' in cb and '--milestone "Post-MVP / Later"' in cb,
-         "(c) the filer files under the infra-drift label and the Post-MVP / Later milestone")
+    emit(re.search(r'(?m)^\s*gh issue create --title "\$TITLE" --label "infra-drift" --label action-required --label priority/p1-high --milestone "Post-MVP / Later" --body-file "\$BODY" \\$', cb) is not None,
+         "(c) the filer's create carries infra-drift, action-required and priority/p1-high and the Post-MVP / Later milestone")
+    emit(re.search(r'(?m)^\s*gh issue edit "\$EXISTING" --add-label action-required --add-label priority/p1-high >/dev/null 2>&1 \|\| true\s*$', cb) is not None,
+         "(c) the filer's comment path re-asserts action-required + priority/p1-high as a separate best-effort `|| true` call")
+    steps_txt = re.search(r"(?ms)<<'CLA_STEPS'\n(.*?)^\s*CLA_STEPS\s*$", body)
+    emit(steps_txt is not None and RUNBOOK in steps_txt.group(1) and "NEWEST run per workflow" in steps_txt.group(1),
+         "(c) the filer's Next Steps say the report shows only the newest run and point at the recovery runbook")
     emit("terraform apply" not in body.lower(), "(c) the filer's text never says terraform apply")
+    open(out + "/filer-run.sh", "w").write(body)
     if chk is not None:
         emit(fi_ > chk, "(c) the filer runs AFTER the check")
     if em is not None:
@@ -339,8 +379,9 @@ if ci is not None and ci_n is not None:
 if ci is not None:
     xs = steps[ci]
     cconj = split_top(norm(xs.get("if", "")), "&&")
-    emit(cconj == ["always()", "matrix.directory == 'infra/github'", "steps.cla_startup_failure.outputs.verdict == 'clean'"],
-         "(f) the close arm's if: is exactly always() && matrix.directory == 'infra/github' && verdict == 'clean' (got %r)" % xs.get("if"))
+    emit(cconj == ["always()", "matrix.directory == 'infra/github'", "steps.cla_startup_failure.outputs.verdict == 'clean'",
+                   "steps.cla_startup_failure.outcome == 'success'"],
+         "(f) the close arm's if: is exactly always() && matrix.directory == 'infra/github' && verdict == 'clean' && outcome == 'success' (got %r)" % xs.get("if"))
     emit(xs.get("continue-on-error") is True and xs.get("timeout-minutes") == 2,
          "(f) the close arm is continue-on-error with timeout-minutes: 2")
     cc = code(xs.get("run", ""))
@@ -348,6 +389,7 @@ if ci is not None:
          "(f) the close arm closes open issues carrying the exact title")
     emit("::warning::" in cc and re.search(r"(?m)^\s*exit [1-9]", cc) is None,
          "(f) the close arm is fail-open (::warning::, never a non-zero exit)")
+    open(out + "/close-run.sh", "w").write(str(xs.get("run", "")))
     if fi_ is not None:
         emit(ci > fi_, "(f) the close arm runs after the filer")
 
@@ -363,7 +405,7 @@ if si is not None:
 # (g) absence pins: the removed probe stays removed (comment-stripped workflow text).
 CODE = code(RAW)
 for ident in ("actions_event_policy_token", "actions_event_policy", "actions_event_policy_issue", "actions_event_policy_close",
-              "POLICY_FAILED", "POLICY_VERDICT", "POLICY_MINT_OUTCOME", "POLICY_ISSUE_OUTCOME", "CLA_CHECK_NOW_FOR_TEST"):
+              "POLICY_FAILED", "POLICY_VERDICT", "POLICY_MINT_OUTCOME", "POLICY_ISSUE_OUTCOME"):
     emit(re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % ident, CODE) is None,
          "(g) `%s` is absent from the workflow's executable text" % ident)
 emit(not any("mint-infra-app-token" in str(s.get("uses", "")) for s in steps),
@@ -389,9 +431,9 @@ while IFS=$'\t' read -r verdict msg; do
   t4_rows=$((t4_rows + 1))
   if [[ "$verdict" == PASS ]]; then pass "$msg"; else fail "$msg"; fi
 done < "$T4_TMP/t4.tsv"
-# The parser emits 52 rows on the live tree; a crash after the first few would otherwise pass quietly.
-if [[ "$t4_rows" -lt 52 ]]; then
-  fail "T4' emitted only $t4_rows rows (want >= 52) — a lookup failed or the parser stopped early"
+# The parser emits 59 rows on the live tree (52 -> 59 with the #13526 review rows); a crash after the first few would otherwise pass quietly.
+if [[ "$t4_rows" -lt 59 ]]; then
+  fail "T4' emitted only $t4_rows rows (want >= 59) — a lookup failed or the parser stopped early"
 fi
 
 # Positive control (must-FAIL): the T4' extractor re-run on a mutated copy of the workflow has
@@ -426,15 +468,41 @@ t4_control m1-if-and-false \
 # ─── T5' (#13457): EXECUTE the check step's run: body (Guard 2 rows 6-8, 13; P1) ───
 # The verdict is derived from the script's exit code alone (0 clean, 1 drift, 3 no-evidence,
 # anything else unverifiable), and every non-clean verdict must fail the step: a body rewritten
-# to end `exit 0` would turn drift into a green step and a Sentry `ok`. Run under the runner's
-# own shell (`bash -e`, NO pipefail) against a fake script at
-# $GITHUB_WORKSPACE/scripts/cla-startup-failure-check.sh.
+# to end `exit 0` would turn drift into a green step and a Sentry `ok`. `kinds=` is the ONE
+# derivation from the report: unique drift kinds in first-appearance order. Run under the
+# runner's own shell (`bash -e`, NO pipefail) against a fake script at
+# $GITHUB_WORKSPACE/scripts/cla-startup-failure-check.sh that prints a contract-shaped report
+# (scripts/cla-startup-failure-check.sh's finding-line prefixes; every value synthesized).
 echo "T5': the check run: body maps the script's exit code to a verdict and fails on non-clean"
 T5_REPO="t5-owner/t5-repo"
-run_check() { # run_check <body-file> <fake-rc> [runner-temp] -> sets CR_RC, CR_DIR
-  local body="$1" frc="$2" rt
-  CR_DIR="$T4_TMP/run-$(basename "$body")-$frc-${3:+rtmissing}"
-  rt="${3:-$CR_DIR/rt}"
+SHA_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+SHA_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+FX="$T4_TMP/fx"
+mkdir -p "$FX" || { echo "FATAL: T5' fixtures" >&2; exit 2; }
+: > "$FX/clean"
+cat > "$FX/drift" <<FXEOF
+cla-startup-failure: drift .github/workflows/cla.yml ongoing: newest completed pull_request_target run 101 at 2026-12-01T10:00:00Z head_sha $SHA_A concluded startup_failure (2 in 26h); clears when a newer completed run is not startup_failure
+cla-startup-failure: drift .github/workflows/cla-evidence.yml past: 1 pull_request_target startup_failure in 26h; newest run 102 at 2026-12-01T09:00:00Z head_sha $SHA_B; ages out at 2026-12-02T11:00:00Z
+cla-startup-failure: drift .github/workflows/cla.yml ongoing: newest completed pull_request_target run 103 at 2026-12-01T10:05:00Z head_sha $SHA_A concluded startup_failure (2 in 26h); clears when a newer completed run is not startup_failure
+cla-startup-failure: drift .github/workflows/cla.yml past: 1 issue_comment startup_failure in 26h; newest run 104 at 2026-12-01T08:00:00Z head_sha $SHA_B; ages out at 2026-12-02T10:00:00Z
+FXEOF
+# Kind filter: a non-contract kind, an indented line and a non-drift line carrying ` ongoing: `
+# contribute nothing; disabled then skipped keep their order.
+cat > "$FX/drift2" <<FXEOF
+cla-startup-failure: drift .github/workflows/cla-evidence.yml disabled: workflow state disabled_manually
+cla-startup-failure: drift .github/workflows/cla.yml bogus: synthetic non-contract kind
+  cla-startup-failure: drift .github/workflows/cla.yml ongoing: indented, not a finding line
+cla-startup-failure: unverifiable .github/workflows/cla.yml: comment read failed http=503 ongoing: synthetic
+cla-startup-failure: drift .github/workflows/cla.yml skipped: newest completed pull_request_target run 105 at 2026-12-01T10:00:00Z head_sha $SHA_A concluded skipped (a skipped required check counts as passing)
+FXEOF
+echo "CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never" > "$FX/noev"
+echo "cla-startup-failure: unverifiable control: control read failed http=503" > "$FX/unv"
+DRIFT_L1="$(head -1 "$FX/drift")"
+
+run_check() { # run_check <body-file> <fake-rc> <fixture> [runner-temp] -> sets CR_RC, CR_DIR
+  local body="$1" frc="$2" fx="$3" rt
+  CR_DIR="$T4_TMP/run-$(basename "$body")-$frc-$(basename "$fx")-${4:+rtmissing}"
+  rt="${4:-$CR_DIR/rt}"
   mkdir -p "$CR_DIR/ws/scripts" "$CR_DIR/rt" "$CR_DIR/home" || { echo "FATAL: T5' dirs" >&2; exit 2; }
   : > "$CR_DIR/go"
   cat > "$CR_DIR/ws/scripts/cla-startup-failure-check.sh" <<FAKE
@@ -445,7 +513,7 @@ run_check() { # run_check <body-file> <fake-rc> [runner-temp] -> sets CR_RC, CR_
   printf 'REPO %s\n' "\${GH_REPO:-}"
   printf 'ARGS %s\n' "\$#"
 } > "$CR_DIR/seen"
-echo "cla-startup-failure: fake finding rc=$frc"
+cat "$fx"
 echo "verdict=fake"
 exit $frc
 FAKE
@@ -454,53 +522,69 @@ FAKE
       bash --noprofile --norc -e "$body" ) > "$CR_DIR/out" 2>&1
   CR_RC=$?
 }
+go_val() { sed -n "s/^$1=//p" "$CR_DIR/go"; }
 CHECK_RUN="$T4_TMP/check-run.sh"
 if [[ ! -s "$CHECK_RUN" ]] || ! grep -q 'cla-startup-failure-check.sh' "$CHECK_RUN"; then
   fail "T5': the check step's run: body was not extracted — nothing to execute"
 else
-  for triple in 0:clean:0 1:drift:1 3:no-evidence:1 2:unverifiable:1 127:unverifiable:1; do
-    IFS=: read -r frc want wrc <<<"$triple"
-    run_check "$CHECK_RUN" "$frc"
-    got="$(sed -n 's/^verdict=//p' "$CR_DIR/go")"
+  # rc : fixture : verdict : step rc : kinds : exact annotation ('-' = none)
+  T5_CASES=(
+    "0|clean|clean|0||-"
+    "1|drift|drift|1|ongoing,past|::error::cla_startup_failure_drift: ${DRIFT_L1#cla-startup-failure: }"
+    "1|drift2|drift|1|disabled,skipped|::error::cla_startup_failure_drift: drift .github/workflows/cla-evidence.yml disabled: workflow state disabled_manually"
+    "3|noev|no-evidence|1||::error::cla_startup_failure_no_evidence: $(cat "$FX/noev")"
+    "2|unv|unverifiable|1||::error::cla_startup_failure_unverifiable: unverifiable control: control read failed http=503"
+    "127|unv|unverifiable|1||::error::cla_startup_failure_unverifiable: unverifiable control: control read failed http=503"
+  )
+  for c in "${T5_CASES[@]}"; do
+    IFS='|' read -r frc fx want wrc wkinds wann <<<"$c"
+    run_check "$CHECK_RUN" "$frc" "$FX/$fx"
+    got="$(go_val verdict)"
     nerr="$(grep -c '^::error::' "$CR_DIR/out")"
-    if [[ "$want" == clean ]]; then
+    if [[ "$wann" == - ]]; then
       ann_ok=$([[ "$nerr" -eq 0 ]] && echo 1 || echo 0)
     else
-      ann_ok=$([[ "$nerr" -eq 1 ]] && grep -qxF "::error::cla-startup-failure-${want}: cla-startup-failure: fake finding rc=$frc" "$CR_DIR/out" && echo 1 || echo 0)
+      ann_ok=$([[ "$nerr" -eq 1 ]] && grep -qxF -- "$wann" "$CR_DIR/out" && echo 1 || echo 0)
     fi
     if [[ "$CR_RC" -eq "$wrc" && "$got" == "$want" && "$(grep -c '^verdict=' "$CR_DIR/go")" -eq 1 && "$ann_ok" -eq 1 ]]; then
-      pass "(e) fake script rc=$frc -> step rc=$CR_RC, verdict=$got, annotation as expected"
+      pass "(e) fake script rc=$frc ($fx) -> step rc=$CR_RC, verdict=$got, annotation exactly as expected"
     else
-      fail "(e) fake script rc=$frc -> step rc=$CR_RC (want $wrc), verdict='$got' (want $want), annotation ok=$ann_ok; output: $(tr '\n' ' ' < "$CR_DIR/out" | cut -c1-300)"
+      fail "(e) fake script rc=$frc ($fx) -> step rc=$CR_RC (want $wrc), verdict='$got' (want $want), annotation ok=$ann_ok (want '$wann'); output: $(tr '\n' ' ' < "$CR_DIR/out" | cut -c1-400)"
+    fi
+    if [[ "$(grep -c '^kinds=' "$CR_DIR/go")" -eq 1 && "$(go_val kinds)" == "$wkinds" ]]; then
+      pass "(e) rc=$frc ($fx): kinds='$wkinds', written exactly once"
+    else
+      fail "(e) rc=$frc ($fx): kinds='$(go_val kinds | tr '\n' ' ')' x$(grep -c '^kinds=' "$CR_DIR/go"), want exactly one kinds='$wkinds'"
     fi
     if grep -qxF 'TOKEN set' "$CR_DIR/seen" 2>/dev/null && grep -qxF "REPO $T5_REPO" "$CR_DIR/seen" 2>/dev/null \
        && grep -qxF 'ARGS 0' "$CR_DIR/seen" 2>/dev/null; then
-      pass "(e) rc=$frc: the script saw a non-empty GH_TOKEN, GH_REPO == GITHUB_REPOSITORY and no arguments"
+      pass "(e) rc=$frc ($fx): the script saw a non-empty GH_TOKEN, GH_REPO == GITHUB_REPOSITORY and no arguments"
     else
-      fail "(e) rc=$frc: the script's env/argv contract is wrong: $(tr '\n' ' ' < "$CR_DIR/seen" 2>/dev/null)"
+      fail "(e) rc=$frc ($fx): the script's env/argv contract is wrong: $(tr '\n' ' ' < "$CR_DIR/seen" 2>/dev/null)"
     fi
   done
   # The report lands where the filer and the email read it.
-  run_check "$CHECK_RUN" 1
-  if grep -qxF 'cla-startup-failure: fake finding rc=1' "$CR_DIR/rt/cla-startup-failure.txt" 2>/dev/null; then
-    pass "(e) the script's report lands in RUNNER_TEMP/cla-startup-failure.txt"
+  run_check "$CHECK_RUN" 1 "$FX/drift"
+  if cmp -s <(cat "$FX/drift"; echo "verdict=fake") "$CR_DIR/rt/cla-startup-failure.txt"; then
+    pass "(e) the script's report lands verbatim in RUNNER_TEMP/cla-startup-failure.txt"
   else
-    fail "(e) the script's report is not in RUNNER_TEMP/cla-startup-failure.txt"
+    fail "(e) the script's report is not verbatim in RUNNER_TEMP/cla-startup-failure.txt"
   fi
   # Row 13: a report file that cannot be written is unverifiable, never drift (a failed
   # redirect exits 1, which is the drift code). A NON-EXISTENT path, not chmod 000, so the row
   # holds when CI runs as root.
-  run_check "$CHECK_RUN" 1 "$T4_TMP/no-such-dir/rt"
-  got="$(sed -n 's/^verdict=//p' "$CR_DIR/go")"
-  if [[ "$CR_RC" -eq 1 && "$got" == unverifiable && ! -e "$CR_DIR/seen" ]] && grep -q '^::error::cla-startup-failure-unverifiable: ' "$CR_DIR/out"; then
-    pass "(e) an unwritable report path -> verdict=unverifiable, step rc 1, the script never runs"
+  run_check "$CHECK_RUN" 1 "$FX/drift" "$T4_TMP/no-such-dir/rt"
+  got="$(go_val verdict)"
+  if [[ "$CR_RC" -eq 1 && "$got" == unverifiable && "$(go_val kinds)" == "" && ! -e "$CR_DIR/seen" ]] \
+     && grep -qxF '::error::cla_startup_failure_unverifiable: see this step log and the infra-drift issue' "$CR_DIR/out"; then
+    pass "(e) an unwritable report path -> verdict=unverifiable, empty kinds, step rc 1, the script never runs"
   else
     fail "(e) an unwritable report path -> step rc=$CR_RC, verdict='$got' (want unverifiable, rc 1, script not run); output: $(tr '\n' ' ' < "$CR_DIR/out" | cut -c1-300)"
   fi
   # Harness self-check: the rc assertion above must notice a body that ends `exit 0`.
   if [[ "$(grep -cx 'exit "\$step_rc"' "$CHECK_RUN")" -eq 1 ]]; then
     sed 's/^exit "\$step_rc"$/exit 0/' "$CHECK_RUN" > "$T4_TMP/check-run-exit0.sh"
-    run_check "$T4_TMP/check-run-exit0.sh" 1
+    run_check "$T4_TMP/check-run-exit0.sh" 1 "$FX/drift"
     if [[ "$CR_RC" -ne 1 ]]; then
       pass "(e) harness: a body ending 'exit 0' is told apart (step rc=$CR_RC for a drift script)"
     else
@@ -511,6 +595,122 @@ else
   fi
 fi
 
+# ─── T6' (#13457): EXECUTE the CLA issue filer and the close arm against an exact-argv fake gh ───
+# The structural rows above pin the text; these run it. The fake gh answers ONLY the argv
+# vectors modelled below, compared whole (every argument, in order); anything else is logged
+# as REFUSED and exits 99, so an added flag, a dropped label or a stray call is a failure, not
+# a pass. Settings come from a conf file because the bodies run under `env -i`.
+echo "T6': the CLA issue filer and close arm, executed against an exact-argv fake gh"
+T6_TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
+T6_RB="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+T6_RUN_URL="https://github.example/o/r/actions/runs/4242"
+mkdir -p "$T4_TMP/ghbin" || { echo "FATAL: T6' bin" >&2; exit 2; }
+cat > "$T4_TMP/ghbin/gh" <<'GHEOF'
+#!/usr/bin/env bash
+. "$GH_FAKE_CONF"
+got="$(printf '%s\x1f' "$@")"
+printf 'ARGV%s\n' "$(printf ' %q' "$@")" >> "$GH_LOG"
+case "$got" in
+  "$X_LIST_FILER"|"$X_LIST_CLOSE") printf 'CALL list\n' >> "$GH_LOG"; [[ -z "$LIST_OUT" ]] || printf '%s\n' "$LIST_OUT"; exit "$LIST_RC" ;;
+  "$X_CREATE") printf 'CALL create\n' >> "$GH_LOG"; cp "$BODY_PATH" "$GH_BODY_CAP"; exit "$CREATE_RC" ;;
+  "$X_EDIT") printf 'CALL edit\n' >> "$GH_LOG"; exit "$EDIT_RC" ;;
+  "$X_COMMENT") printf 'CALL comment\n' >> "$GH_LOG"; cp "$BODY_PATH" "$GH_BODY_CAP"; exit "$COMMENT_RC" ;;
+  "$X_CLOSE") printf 'CALL close\n' >> "$GH_LOG"; exit 0 ;;
+  *) printf 'REFUSED\n' >> "$GH_LOG"; echo "fake gh: unmodelled argv" >&2; exit 99 ;;
+esac
+GHEOF
+chmod +x "$T4_TMP/ghbin/gh" || { echo "FATAL: T6' chmod" >&2; exit 2; }
+joinv() { printf '%s\x1f' "$@"; }
+# run_gh_step <body-file> <name> [KEY=VALUE ...]: conf overrides -> sets GS_RC, GS_DIR
+run_gh_step() {
+  local body="$1" name="$2" kv
+  shift 2
+  GS_DIR="$T4_TMP/t6-$name"
+  mkdir -p "$GS_DIR/rt" "$GS_DIR/home" || { echo "FATAL: T6' dirs" >&2; exit 2; }
+  cp "$FX/drift" "$GS_DIR/rt/cla-startup-failure.txt"
+  : > "$GS_DIR/gh.log"
+  {
+    printf 'GH_LOG=%q\n' "$GS_DIR/gh.log"
+    printf 'GH_BODY_CAP=%q\n' "$GS_DIR/body.md"
+    printf 'BODY_PATH=%q\n' "$GS_DIR/rt/cla-startup-failure-issue.md"
+    printf 'X_LIST_FILER=%q\n' "$(joinv issue list --label infra-drift --state open --limit 100 --json number,title \
+      --jq "[.[] | select(.title == \"$T6_TITLE\")][0].number // empty")"
+    printf 'X_LIST_CLOSE=%q\n' "$(joinv issue list --label infra-drift --state open --limit 100 --json number,title \
+      --jq ".[] | select(.title == \"$T6_TITLE\") | .number")"
+    printf 'X_CREATE=%q\n' "$(joinv issue create --title "$T6_TITLE" --label infra-drift --label action-required \
+      --label priority/p1-high --milestone "Post-MVP / Later" --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
+    printf 'X_EDIT=%q\n' "$(joinv issue edit 42 --add-label action-required --add-label priority/p1-high)"
+    printf 'X_COMMENT=%q\n' "$(joinv issue comment 42 --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
+    printf 'X_CLOSE=%q\n' "$(joinv issue close 42 --comment "No refused CLA start in the last 26h (verdict=clean, run $T6_RUN_URL). PRs blocked earlier may still lack cla-check/cla-evidence: see $T6_RB. Auto-closed.")"
+    printf 'LIST_OUT=\nLIST_RC=0\nCREATE_RC=0\nEDIT_RC=0\nCOMMENT_RC=0\n'
+    for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done
+  } > "$GS_DIR/conf" || { echo "FATAL: T6' conf" >&2; exit 2; }
+  ( env -i PATH="$T4_TMP/ghbin:$PATH" HOME="$GS_DIR/home" RUNNER_TEMP="$GS_DIR/rt" GH_FAKE_CONF="$GS_DIR/conf" \
+      GH_TOKEN=synthetic-github-token VERDICT=drift KINDS=ongoing,past RUN_NUMBER=7 SERVER_URL=https://github.example \
+      REPOSITORY=o/r RUN_ID=4242 RUN_URL="$T6_RUN_URL" \
+      bash --noprofile --norc -e "$body" ) > "$GS_DIR/out" 2>&1
+  GS_RC=$?
+}
+calls() { sed -n 's/^CALL //p' "$GS_DIR/gh.log" | tr '\n' ' ' | sed 's/ $//'; }
+FILER_RUN="$T4_TMP/filer-run.sh"
+CLOSE_RUN="$T4_TMP/close-run.sh"
+# Harness: the fake refuses an argv it does not model (one dropped label), and logs it.
+run_gh_step /dev/null harness
+if ( GH_FAKE_CONF="$GS_DIR/conf" "$T4_TMP/ghbin/gh" issue create --title "$T6_TITLE" --label infra-drift \
+       --milestone "Post-MVP / Later" --body-file "$GS_DIR/rt/cla-startup-failure-issue.md" ) 2>/dev/null; then
+  fail "T6' harness: the fake gh accepted a create without action-required/priority labels"
+elif grep -qx 'REFUSED' "$GS_DIR/gh.log" && ! grep -q '^CALL ' "$GS_DIR/gh.log"; then
+  pass "T6' harness: the fake gh refuses and logs an unmodelled argv (a create missing two labels)"
+else
+  fail "T6' harness: the fake gh did not log its refusal: $(tr '\n' ' ' < "$GS_DIR/gh.log")"
+fi
+if [[ ! -s "$FILER_RUN" || ! -s "$CLOSE_RUN" ]]; then
+  fail "T6': the filer or close-arm run: body was not extracted — nothing to execute"
+else
+  run_gh_step "$FILER_RUN" f1-create
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list create" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log" \
+     && grep -qxF 'CLA check drift (ongoing,past): contributor PRs may be waiting on a required CLA check that never ran.' "$GS_DIR/body.md" \
+     && grep -qF "$T6_RB" "$GS_DIR/body.md" && grep -qF 'NEWEST run per workflow' "$GS_DIR/body.md" \
+     && grep -qxF "$DRIFT_L1" "$GS_DIR/body.md"; then
+    pass "(T6' F1) no open issue -> one create carrying infra-drift + action-required + priority/p1-high; body names the kinds, the report and the runbook"
+  else
+    fail "(T6' F1) no open issue: rc=$GS_RC calls='$(calls)' (want 'list create'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-400)"
+  fi
+  run_gh_step "$FILER_RUN" f2-comment LIST_OUT=42
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list edit comment" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log" \
+     && grep -qF 'Still failing as of ' "$GS_DIR/body.md" && ! grep -qF '## Next Steps' "$GS_DIR/body.md"; then
+    pass "(T6' F2) an open issue -> label re-assert, then one comment (no create, no Next Steps)"
+  else
+    fail "(T6' F2) an open issue: rc=$GS_RC calls='$(calls)' (want 'list edit comment'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+  run_gh_step "$FILER_RUN" f2b-edit-fails LIST_OUT=42 EDIT_RC=1
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list edit comment" ]] && ! grep -q '^::error::' "$GS_DIR/out"; then
+    pass "(T6' F2b) a failed label re-assert is best-effort: the comment still lands, step rc 0"
+  else
+    fail "(T6' F2b) a failed label re-assert: rc=$GS_RC calls='$(calls)' (want 'list edit comment', rc 0); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+  run_gh_step "$FILER_RUN" f3-list-fails LIST_RC=1
+  if [[ "$GS_RC" -eq 1 && "$(calls)" == "list" && "$(grep -c '^::error::' "$GS_DIR/out")" -eq 1 ]] \
+     && grep -q '^::error::cla_startup_failure_issue_list_failed (gh exit 1)' "$GS_DIR/out"; then
+    pass "(T6' F3) a failed dedupe list declines to file: ::error::cla_startup_failure_issue_list_failed, step rc 1, no create/comment"
+  else
+    fail "(T6' F3) a failed dedupe list: rc=$GS_RC calls='$(calls)' (want 'list', rc 1); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+  run_gh_step "$CLOSE_RUN" c1-close LIST_OUT=42
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list close" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log"; then
+    pass "(T6' C1) the close arm closes the open issue with the no-refused-start + runbook comment, exactly"
+  else
+    fail "(T6' C1) close arm: rc=$GS_RC calls='$(calls)' (want 'list close'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-500)"
+  fi
+  run_gh_step "$CLOSE_RUN" c2-list-fails LIST_RC=1
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list" ]] && grep -q '^::warning::cla-startup-failure: close-on-recovery query failed (gh exit 1)' "$GS_DIR/out" \
+     && ! grep -q '^::error::' "$GS_DIR/out"; then
+    pass "(T6' C2) a failed close-arm list is a ::warning:: and step rc 0 (fail-open), no close"
+  else
+    fail "(T6' C2) close-arm list fails: rc=$GS_RC calls='$(calls)' (want 'list', rc 0, ::warning::); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+fi
+
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # Anti-vacuity floor. Deleting the assertion calls above yields "0/0 passed, 0 failed" and exit
@@ -518,9 +718,10 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # from one where everything passed. A FLOOR, not equality: adding a case must not edit this line
 # (raised 6 -> 42 with the #13445 T4/T5 arms: 8 + 25 + 9; 42 -> 56 with the #13446 review
 # arms: 8 + 37 T4 rows + 2 T4 positive controls + 9; 56 -> 74 with the #13457 T4'/T5' rewrite:
-# 8 + 52 T4' rows + 1 T4' positive control + 13 T5' rows).
-if [[ "$((PASS + FAIL))" -lt 74 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 74. The suite did not execute what it claims to." >&2
+# 8 + 52 T4' rows + 1 T4' positive control + 13 T5' rows; 74 -> 96 with the #13526 review:
+# 8 + 59 T4' rows + 1 T4' positive control + 21 T5' rows + 7 T6' rows).
+if [[ "$((PASS + FAIL))" -lt 96 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 96. The suite did not execute what it claims to." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then exit 1; fi

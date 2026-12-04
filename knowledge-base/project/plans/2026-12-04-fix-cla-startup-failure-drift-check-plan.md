@@ -631,6 +631,11 @@ planned file.
   population of contributor PRs (the pre-#13446 state), not one user's data or money, so it is
   not a single-user incident; it is above `none` because silent CLA outages stop every
   external merge.
+- **Out of scope: recovering PRs blocked earlier.** The alert lifetime is 26h for a `past`
+  finding (an `ongoing` one lasts until a newer completed run is not `startup_failure`), and
+  a `clean` verdict closes the issue without re-running CLA on any PR. Recovering the PRs a
+  refused start blocked is a manual runbook step:
+  `infra/github/README.md#cla-startup-failure-recovery`.
 
 ## Observability
 

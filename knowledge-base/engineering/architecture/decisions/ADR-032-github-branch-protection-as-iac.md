@@ -1323,3 +1323,32 @@ close arm, the three reporter `if:` disjuncts, the Sentry status term and the jo
 open issue with the CLA title (the check's test pins its watched paths to the canonical, so that PR goes red until
 it does). Also revisit if GitHub scopes the default block per policy: the policies would then become a boundary and
 an automated configuration comparison would earn its admin-write cost.
+
+**Review round, 2026-12-04 (PR #13526; ruled by CTO agent, appended rather than rewritten).** The check described
+above gained these reads and arms before merge; it now makes 9 GETs per run:
+
+- **R1, `issue_comment` window.** A third read per watched workflow: `issue_comment` runs that ended
+  `startup_failure` in the last 26h are `drift`. `issue_comment` is covered by that window only, with no staleness
+  or newest-run arm, because its runs follow PR comments, not every PR.
+- **R2, `STALE_DAYS` 7 -> 2.** `no-evidence` now fires when a watched workflow has no completed
+  `pull_request_target` run in 2 days (the longest gap over 60 days was 20.74h). The "none in 7 days" bullet above
+  reads "none in 2 days" from this round on.
+- **R7, workflow state.** One GET per watched workflow (`repos/{owner}/{repo}/actions/workflows/<file>`): a `state`
+  other than `active` is `drift` (a disabled CLA workflow never starts); a failed or malformed read is
+  `unverifiable`.
+- **R8, `skipped`.** A newest completed `pull_request_target` run that concluded `skipped` is `drift`: a skipped
+  required check counts as passing, so it would let unsigned PRs merge. `cancelled` stays clean.
+- **R9, positive control.** One GET per run lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound; zero results, or a result whose conclusion is not `startup_failure`,
+  is `unverifiable`. It proves the undocumented `status=startup_failure` filter is still honoured. It goes loud
+  (`unverifiable` on every run) once the historical `startup_failure` runs leave GitHub's run retention; how long
+  GitHub keeps them listed is unverified.
+
+Recovery steps for blocked PRs live in `infra/github/README.md#cla-startup-failure-recovery`.
+
+**Correction note, 2026-12-04.** The opening paragraph's "the first scheduled run after the policies PR merged (run
+47282951228, 2026-12-04 06:39 UTC)" is inexact: that run was the first after the merge but was dispatched manually
+by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z), not scheduled. Its result
+(HTTP 403, `verdict=unverifiable`) stands. And "sets the Sentry check-in to `error`" needs a qualifier: the
+check-in's monitor slug is shared by the sibling drift legs, so a sibling leg's `ok` can resolve this leg's
+`error`; the CLA issue and the ops email are the durable channels (per-leg liveness is #13538).

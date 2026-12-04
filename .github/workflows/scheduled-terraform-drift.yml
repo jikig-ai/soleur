@@ -1500,21 +1500,25 @@ jobs:
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # (#13457) CLA pull_request_target startup_failure check — infra/github leg ONLY. When
-      # GitHub refuses to start cla.yml or cla-evidence.yml on pull_request_target (an Actions
-      # event policy narrowed or removed), the run ends `startup_failure` and creates no check
+      # GitHub refuses to start cla.yml or cla-evidence.yml (an Actions event policy narrowed or
+      # removed, or the workflow disabled), the run ends `startup_failure` and creates no check
       # run, so contributor PRs wait on an absent required check and nothing else reports it.
-      # scripts/cla-startup-failure-check.sh reads recent pull_request_target runs of both
-      # workflows with this job's own GITHUB_TOKEN (`actions: read`, job-level permissions
-      # above) and prints one verdict: clean (exit 0), drift (1: a startup_failure in the last
-      # 26h, or the newest completed run is one), no-evidence (3: no completed run, or none in
-      # 7 days) or unverifiable (anything else). It replaced the live Actions event policy probe
-      # of #13445, whose GET needs an App token with Administration: write; a maintainer runs
+      # scripts/cla-startup-failure-check.sh makes 9 read-only GETs with this job's own
+      # GITHUB_TOKEN (`actions: read`, job-level permissions above): a positive control that the
+      # status=startup_failure filter still works, then per workflow its state, its
+      # pull_request_target and issue_comment startup_failure runs in the last 26h, and its newest
+      # completed pull_request_target run. Verdict: clean (exit 0), drift (1: kinds
+      # disabled|ongoing|past|skipped), no-evidence (3: no completed run in 2 days) or
+      # unverifiable (anything else). It replaced the live Actions event policy probe of #13445,
+      # whose GET needs an App token with Administration: write; a maintainer runs
       # scripts/apply-actions-event-policy.sh --check locally instead (infra/github/README.md#actions-event-policies).
       #
       # A bare failure (no continue-on-error) keeps the leg red; every non-clean verdict fails
       # the step, so it reaches the label, issue, email and Sentry `error` below. The verdict
-      # comes from the exit code ONLY. The report pre-check keeps a redirect failure (bash exit
-      # 1) from reading as drift. The body has no pipe: `run:` is `bash -e` without pipefail.
+      # comes from the exit code ONLY; `kinds` (the drift kinds, first-appearance order) is the
+      # one derivation from the report, so the filer and the email never re-grep it. The report
+      # pre-check keeps a redirect failure (bash exit 1) from reading as drift. The body has no
+      # pipe: `run:` is `bash -e` without pipefail.
       # Pinned by plugins/soleur/test/terraform-drift-step-order.test.sh, which also executes
       # this `run:` body against a fake script.
       - name: CLA pull_request_target startup_failure check
@@ -1538,13 +1542,26 @@ jobs:
             3) verdict=no-evidence ;;
             *) verdict=unverifiable ;;
           esac
+          # Drift kinds, unique, in first-appearance order, comma-joined (empty when none).
+          kinds=""
+          kind_re='^cla-startup-failure: drift [^ ]+ ([a-z]+): '
+          if [[ -s "$report" ]]; then
+            while IFS= read -r line; do
+              [[ "$line" =~ $kind_re ]] || continue
+              k="${BASH_REMATCH[1]}"
+              [[ " disabled ongoing past skipped " == *" $k "* ]] || continue
+              [[ ",$kinds," == *",$k,"* ]] || kinds="${kinds:+$kinds,}$k"
+            done < "$report"
+          fi
           printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
+          printf 'kinds=%s\n' "$kinds" >> "$GITHUB_OUTPUT"
           step_rc=0
           if [[ "$verdict" != clean ]]; then
             first=""
             { read -r first < "$report"; } 2>/dev/null || true
             [[ "$first" == verdict=* ]] && first=""
-            printf '::error::cla-startup-failure-%s: %s\n' "$verdict" "${first:-see this step log and the infra-drift issue}"
+            first="${first#cla-startup-failure: }"
+            printf '::error::cla_startup_failure_%s: %s\n' "${verdict//-/_}" "${first:-see this step log and the infra-drift issue}"
             step_rc=1
           fi
           exit "$step_rc"
@@ -1564,6 +1581,7 @@ jobs:
         # (a cancelled or skipped check reports too).
         if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         continue-on-error: true
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh label create "infra-drift" --description "Terraform detected infrastructure drift" --color "D93F0B" 2>/dev/null || true
@@ -1679,11 +1697,13 @@ jobs:
           fi
 
       # (#13457) The CLA startup_failure check's own issue: a separate title, so its next steps
-      # are the CLA recovery and never `terraform apply` (nothing here is in Terraform). One
-      # title for every verdict; the verdict is the body's first line and each comment's. Dedupe
-      # is fail-closed on that exact title. A new issue gets the full body, an existing one a
-      # short comment. The report file holds only the script's validated lines (counts, run ids,
-      # timestamps, commit SHAs, constant workflow paths), never response bytes.
+      # are the CLA recovery runbook and never `terraform apply` (nothing here is in Terraform).
+      # One title for every verdict; the verdict is the body's first line and each comment's.
+      # Dedupe is fail-closed on that exact title. A new issue gets the full body and the
+      # action-required + priority/p1-high labels (operator-digest harvests action-required); an
+      # existing one a short comment plus a best-effort label re-assert. The report file holds
+      # only the script's validated lines (counts, run ids, timestamps, commit SHAs, constant
+      # workflow paths), never response bytes.
       - name: Create or update CLA startup_failure issue
         id: cla_startup_failure_issue
         if: always() && matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'
@@ -1692,6 +1712,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERDICT: ${{ steps.cla_startup_failure.outputs.verdict }}
+          KINDS: ${{ steps.cla_startup_failure.outputs.kinds }}
           RUN_NUMBER: ${{ github.run_number }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
@@ -1713,8 +1734,7 @@ jobs:
           esac
           case "$VERDICT" in
             drift)
-              if grep -q ' ongoing: ' "$REPORT" 2>/dev/null; then WHEN=ongoing; else WHEN=past; fi
-              LINE1="CLA pull_request_target runs were refused at startup (verdict drift, ${WHEN})."
+              LINE1="CLA check drift (${KINDS:-unclassified}): contributor PRs may be waiting on a required CLA check that never ran."
               ;;
             no-evidence)
               LINE1=$(grep -m1 '^CLA checks may not be running:' "$REPORT" 2>/dev/null) || LINE1='CLA checks may not be running (report unavailable).'
@@ -1758,11 +1778,9 @@ jobs:
               echo "## Next Steps"
               echo ""
               cat <<'CLA_STEPS'
-          1. Read the runs: `gh run list -w cla.yml -e pull_request_target -s startup_failure -L 10` (and `-w cla-evidence.yml`).
-          2. Find the blocked PRs: for each `head_sha` in the report, `gh pr list --search <sha> --state open`. A `startup_failure` creates no check run, so each such PR needs the recovery in `plugins/soleur/skills/ship/references/ready-run-wait.md` (startup_failure bullet) even after the failures stop.
-          3. To compare the live Actions event policies with the canonical, run locally with a repo admin's own token: `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` (a GitHub App token needs Administration: write for this GET).
-          4. `no-evidence` means no CLA run finished in 7 days: contributor PRs may be getting no CLA check. `unverifiable` means the read failed (see `http=`). Neither means clean.
-          5. See `infra/github/README.md#actions-event-policies`. This issue closes on the next run whose verdict is `clean`; `clean` means no new refused starts in 26h, not that no PR is still blocked (step 2).
+          1. The report above shows only the NEWEST run per workflow and event; more PRs may be blocked than it names.
+          2. Follow the recovery runbook: https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery (it enumerates every blocked branch, recovers each, re-runs the check locally, and re-verifies after the report's `ages out at` time).
+          3. This issue closes on the next `clean` run. `clean` means no refused start in 26h, not that every blocked PR recovered.
           CLA_STEPS
               echo ""
               echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
@@ -1770,11 +1788,14 @@ jobs:
           } > "$BODY"
 
           if [[ -n "$EXISTING" ]]; then
+            # Best-effort label re-assert, a separate `|| true` call (the tunnel-zone filer's idiom):
+            # if triage strips action-required, operator-digest stops harvesting the open issue.
+            gh issue edit "$EXISTING" --add-label action-required --add-label priority/p1-high >/dev/null 2>&1 || true
             gh issue comment "$EXISTING" --body-file "$BODY" \
               || { echo "::error::cla_startup_failure_issue_comment_failed — could not comment on issue #${EXISTING}; verdict '${VERDICT}' reached no issue channel this run."; rm -f "$BODY"; exit 1; }
             echo "Commented on the CLA startup_failure issue #${EXISTING} (verdict ${VERDICT})"
           else
-            gh issue create --title "$TITLE" --label "infra-drift" --milestone "Post-MVP / Later" --body-file "$BODY" \
+            gh issue create --title "$TITLE" --label "infra-drift" --label action-required --label priority/p1-high --milestone "Post-MVP / Later" --body-file "$BODY" \
               || { echo "::error::cla_startup_failure_issue_create_failed — could not file the CLA startup_failure issue; verdict '${VERDICT}' reached no issue channel this run."; rm -f "$BODY"; exit 1; }
             echo "Created the CLA startup_failure issue (verdict ${VERDICT})"
           fi
@@ -1784,10 +1805,11 @@ jobs:
       # clean verdict closes every open infra-drift issue carrying the exact title. Fail-open: a
       # failed query or close is a ::warning:: and the issue stays open until the next clean
       # run — it never turns the leg red or skips a reporter below. `clean` means no refused
-      # start in 26h, not that every blocked PR recovered (the issue's Next Steps say so).
+      # start in 26h, not that every blocked PR recovered (the close comment says so). The
+      # outcome conjunct keeps a step that wrote `clean` and then failed from closing.
       - name: Close CLA startup_failure issue on recovery
         id: cla_startup_failure_close
-        if: always() && matrix.directory == 'infra/github' && steps.cla_startup_failure.outputs.verdict == 'clean'
+        if: always() && matrix.directory == 'infra/github' && steps.cla_startup_failure.outputs.verdict == 'clean' && steps.cla_startup_failure.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1795,6 +1817,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -o pipefail
+          RUNBOOK="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
           TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
           # dedupe: benign — a failed close read leaves the issue open (visible).
           LIST_RC=0
@@ -1808,7 +1831,7 @@ jobs:
             exit 0
           fi
           for n in $OPEN; do
-            if gh issue close "$n" --comment "Recovered: run ${RUN_URL} (verdict=clean). Auto-closed."; then
+            if gh issue close "$n" --comment "No refused CLA start in the last 26h (verdict=clean, run ${RUN_URL}). PRs blocked earlier may still lack cla-check/cla-evidence: see ${RUNBOOK}. Auto-closed."; then
               echo "Closed CLA startup_failure issue #${n}."
             else
               echo "::warning::cla-startup-failure: the check is clean but issue #${n} could not be closed."
@@ -1828,6 +1851,7 @@ jobs:
           # wrote no verdict (an empty CLA_VERDICT then reads as the check being unavailable).
           CLA_FAILED: ${{ matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success' }}
           CLA_VERDICT: ${{ steps.cla_startup_failure.outputs.verdict }}
+          CLA_KINDS: ${{ steps.cla_startup_failure.outputs.kinds }}
           CLA_ISSUE_OUTCOME: ${{ steps.cla_startup_failure_issue.outcome }}
         run: |
           # A leg whose `terraform init` (or an earlier credentials step) fails skips the plan
@@ -1865,13 +1889,13 @@ jobs:
           if [[ "${CLA_FAILED:-}" == "true" ]]; then
             case "${CLA_VERDICT:-}" in
               drift)
-                if grep -q ' ongoing: ' "$CLA_REPORT" 2>/dev/null; then CLA_WHEN=ongoing; else CLA_WHEN=past; fi
-                SUBJ_PARTS+=("CLA pull_request_target startup_failure (${CLA_WHEN}) on jikig-ai/soleur")
-                TYPE_PARTS+=("CLA pull_request_target startup_failure (${CLA_WHEN})")
+                # Kinds come from the check step's `kinds` output (disabled, ongoing, past, skipped).
+                SUBJ_PARTS+=("CLA check drift (${CLA_KINDS:-unclassified}) on jikig-ai/soleur")
+                TYPE_PARTS+=("CLA check drift (${CLA_KINDS:-unclassified})")
                 ;;
               no-evidence)
                 PREFIX="ERROR"
-                SUBJ_PARTS+=("CLA checks may not be running (no completed run in 7 days)")
+                SUBJ_PARTS+=("CLA checks may not be running (no completed run in 2 days)")
                 TYPE_PARTS+=("CLA checks may not be running (no-evidence)")
                 ;;
               *)
@@ -1913,13 +1937,19 @@ jobs:
               # The issue is this check's only other durable channel and its step is
               # continue-on-error, so its outcome is printed here: an unreachable issue channel
               # is visible in the email.
-              echo "<h3>CLA pull_request_target runs (#13457)</h3>"
+              echo "<h3>CLA check (#13457)</h3>"
               echo "<p><strong>Verdict:</strong> <code>${CLA_VERDICT:-none (the check wrote no verdict)}</code><br>"
+              if [[ -n "${CLA_KINDS:-}" ]]; then echo "<strong>Drift kinds:</strong> <code>${CLA_KINDS}</code><br>"; fi
               echo "<strong>CLA issue step:</strong> <code>${CLA_ISSUE_OUTCOME:-unknown}</code> (anything but <code>success</code> means the infra-drift issue was not written)</p>"
               if [[ "${CLA_ISSUE_OUTCOME:-}" != "success" ]]; then
                 echo "<p>The CLA issue step log names the failed operation: <code>cla_startup_failure_issue_list_failed</code>, <code>cla_startup_failure_issue_create_failed</code> or <code>cla_startup_failure_issue_comment_failed</code>.</p>"
               fi
-              echo "<p>Remedy: the Next Steps on the infra-drift issue <code>infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)</code>; see infra/github/README.md#actions-event-policies.</p>"
+              CLA_RUNBOOK="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+              if [[ "${CLA_ISSUE_OUTCOME:-}" == "success" ]]; then
+                echo "<p>Remedy: the infra-drift issue <code>infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)</code> and the <a href=\"${CLA_RUNBOOK}\">recovery runbook</a>.</p>"
+              else
+                echo "<p>Remedy: no CLA issue was written this run; follow the <a href=\"${CLA_RUNBOOK}\">recovery runbook</a> (${CLA_RUNBOOK}).</p>"
+              fi
               if [[ -s "$CLA_REPORT" ]]; then
                 CLA_SNIPPET=$(head -c 4000 "$CLA_REPORT" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
                 echo "<details><summary>Check report (truncated)</summary>"

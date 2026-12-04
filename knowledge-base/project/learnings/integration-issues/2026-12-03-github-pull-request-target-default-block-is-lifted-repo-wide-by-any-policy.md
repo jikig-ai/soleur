@@ -109,7 +109,7 @@ in `infra/github/README.md#actions-event-policies`, and ADR-032 carries a dated 
 
 ## 2026-12-04: the policy GET needs Administration write
 
-The first scheduled drift run after the policies PR merged (run 47282951228, 2026-12-04 06:39 UTC) reported
+The first drift run after the policies PR merged, dispatched manually by an operator (run 47282951228, `workflow_dispatch`, 2026-12-04 06:39 UTC), reported
 `verdict=unverifiable` with `http=403` on the `infra/github` leg, and filed #13520. GitHub's "Permissions required
 for GitHub Apps" page lists repository **Administration: write** for `GET /repos/{owner}/{repo}/actions/policies`
 and `.../{policy_id}`: reading these policies needs the write grant. The drift job minted an `administration` read
@@ -121,10 +121,15 @@ minted twice a day for a read with no security impact is the wrong trade: any on
 repo-wide (above), so the policies are not the boundary; the required lint `scripts/lint-actions-event-policy.py` is.
 The `infra/github` drift leg now runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN`
 (`actions: read`). It reports `drift` when a `cla.yml` or `cla-evidence.yml` `pull_request_target` run ended
-`startup_failure` in the last 26h or the newest completed one did, `no-evidence` when a watched workflow has no
-completed run in 7 days, and `unverifiable` when a read fails (never clean). Non-clean verdicts file
+`startup_failure` in the last 26h or the newest completed one did, when an `issue_comment` run ended
+`startup_failure` in the last 26h (window only), when a watched workflow's state is not `active`, or when the newest
+completed `pull_request_target` run concluded `skipped` (a skipped required check counts as passing);
+`no-evidence` when a watched workflow has no completed run in 2 days; and `unverifiable` when a read fails or the
+positive control on the `status=startup_failure` filter finds nothing (never clean). Non-clean verdicts file
 `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`, email ops and set the Sentry check-in to
-`error`; a `clean` run closes the issue. ADR-032 carries the 2026-12-04 addendum (#13457).
+`error` (that monitor slug is shared by the sibling drift legs, so a sibling's `ok` can resolve it; the issue and
+email are the durable channels, #13538); a `clean` run closes the issue. ADR-032 carries the 2026-12-04 addendum
+(#13457).
 
 **Prevention.**
 
