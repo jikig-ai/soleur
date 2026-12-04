@@ -1302,6 +1302,9 @@ t47_orchestrated_lexer_indirection_deny() {
     "python3 -c'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
     "node -p 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
     "gawk 'BEGIN{system(\"gh pr merge 149 --squash --auto\")}'" \
+    "sed 's/x/gh pr merge 149 --squash --auto/e'" \
+    "perl -e 'qx/gh pr merge 149 --squash --auto/'" \
+    "ruby -e '%x[gh pr merge 149 --squash --auto]'" \
     "php -r 'system(\"gh pr merge 149 --squash --auto\");'" \
     '/usr/bin/g[h] pr merge 149 --squash --auto' \
     '/usr/*/g? pr merge 149 --squash --auto' \

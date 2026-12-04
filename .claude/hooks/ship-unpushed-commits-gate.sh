@@ -101,9 +101,11 @@ command_merge_lexed() {
   lexer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/hooks/lib/shell-argv.pl"
   command -v perl >/dev/null 2>&1 && [[ -r "$lexer" ]] || return 2
   # Inline-code and wrapper payload text is not split into shell argv by the
-  # host interpreter. Include quote, parenthesis and shell-bang characters as
-  # payload boundaries so system("…"), sed …e, and git alias '!…' forms are seen.
-  embedded_merge_re="(^|[[:space:]!(\"';&|\`])[\"']?gh[\"']?([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]\"']+)?|-R[^[:space:]\"']+)([[:space:]]+[^-[:space:]\"'][^[:space:]\"']*)?)*[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
+  # host interpreter. Any ordered merge text inside such a payload is a
+  # candidate: host languages accept many delimiters (/, [], comma-like qword
+  # delimiters, sed/perl/ruby quoting forms) that a boundary allowlist cannot
+  # enumerate safely.
+  embedded_merge_re="[\"']?gh[\"']?([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]\"']+)?|-R[^[:space:]\"']+)([[:space:]]+[^-[:space:]\"'][^[:space:]\"']*)?)*[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
