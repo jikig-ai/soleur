@@ -1263,6 +1263,8 @@ t47_orchestrated_lexer_indirection_deny() {
     'gh pr merg[e] 149 --squash --auto' \
     'gh p? merge 149 --squash --auto' \
     'gh pr m{er,}ge 149 --squash --auto' \
+    'gh {pr,merge} 149 --squash --auto' \
+    'gh {pr,} merge 149 --squash --auto' \
     '{gh,} pr merge 149 --squash --auto' \
     'gh pr {merge,} 149 --squash --auto' \
     '{gh,pr,merge} 149 --squash --auto' \

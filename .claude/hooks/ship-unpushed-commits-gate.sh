@@ -297,7 +297,8 @@ command_merge_lexed() {
       # shape carries the merge evidence; the strict arm rejects it.
       if (( brace_seen == 1 )); then
         if [[ "$first" == *"{"* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )) \
-          || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; }; then
+          || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
+          || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); }; then
           return 0
         fi
       fi
