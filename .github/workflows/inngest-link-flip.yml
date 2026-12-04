@@ -22,6 +22,11 @@
 # typo-guard or the idle guard writes nothing and reverts nothing; a failed `off` run is not reverted (re-run it: `off` is
 # idempotent, an already-absent flag is a green apply and the redeploy still follows).
 #
+# LEGAL DUTY (#12742, PR #13531). `off` AND the automatic `revert` both leave plain HTTP as the normal state of the link,
+# which the published "not TLS-encrypted in some conditions" wording then understates: correct Privacy Policy s11, DPD 8.1(c),
+# the DPA template and the Art 30 PA-13 markers the same day (knowledge-base/legal/audits/2026-12-counsel-review-12742.md).
+# The OFF, REVERTED and REVERT-INCOMPLETE verdict lines print this as their LEGAL: sentence.
+#
 # TIMEOUTS come from ONE table, the BUDGET TABLE in scripts/inngest-link-flip.sh, and inngest-link-flip-workflow.test.sh
 # (A40-A42) pins them: the revert step is sized for an off apply plus a redeploy bounded by the pipeline's 4800 s ceiling,
 # the job for a flip that fails at its last stage plus that revert. A CANCELLED run is different: GitHub force-terminates a

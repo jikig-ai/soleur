@@ -116,6 +116,9 @@ FLIP_ACTION=""
 # its guards) and the run did not finish; the success verdicts are set only by the last line of a subcommand.
 FLIP_VERDICT="refused"
 FLIP_NOT_VERIFIED="NOT VERIFIED by this run: web-2's own canary and swap, and the scheme the running containers resolved (no deploy-status field or hook carries either)."
+# #12742 (PR #13531): every verdict that leaves the fleet on http says so in legal terms. The published wording says the
+# web-to-scheduler link "is not TLS-encrypted in some conditions"; a standing flag-absent state makes that understate it.
+FLIP_LEGAL_DUTY="LEGAL: plain HTTP is now the normal state of the web-to-scheduler link until a flip lands, so Privacy Policy s11, DPD 8.1(c), the DPA template and the Art 30 PA-13 markers are corrected the same day (knowledge-base/legal/audits/2026-12-counsel-review-12742.md)."
 
 flip_now() { $FLIP_NOW; }
 flip_sleep() { $FLIP_SLEEP "$1"; }
@@ -367,7 +370,7 @@ flip_cmd_off() {
   flip_apply_flag off
   flip_dispatch_redeploy
   FLIP_VERDICT=off
-  flip_log "OFF: the flag-absent apply job finished green (its plan held exactly one delete, or the flag was already absent) and the fleet redeploy was confirmed by track.sh (web-1 swapped, web-2 accepted the trigger). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+  flip_log "OFF: the flag-absent apply job finished green (its plan held exactly one delete, or the flag was already absent) and the fleet redeploy was confirmed by track.sh (web-1 swapped, web-2 accepted the trigger). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http'). ${FLIP_LEGAL_DUTY}"
 }
 
 flip_cmd_revert() {
@@ -382,9 +385,9 @@ flip_cmd_revert() {
   fi
   if [[ "$off_ok" == 1 && "$redeploy_ok" == 1 ]]; then
     FLIP_VERDICT=reverted
-    flip_log "REVERTED: the flag-absent apply finished green and the fleet redeploy was confirmed by track.sh. ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+    flip_log "REVERTED: the flag-absent apply finished green and the fleet redeploy was confirmed by track.sh. ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http'). ${FLIP_LEGAL_DUTY}"
   else
-    flip_log "REVERT-INCOMPLETE: flag off applied=${off_ok}, fleet redeployed=${redeploy_ok} (1 = yes). The fleet may still be dialling https: run the workflow with action=off (idempotent). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http')."
+    flip_log "REVERT-INCOMPLETE: flag off applied=${off_ok}, fleet redeployed=${redeploy_ok} (1 = yes). The fleet may still be dialling https: run the workflow with action=off (idempotent). ${FLIP_NOT_VERIFIED} $(flip_read_line 'state=http_default scheme=http'). ${FLIP_LEGAL_DUTY}"
   fi
   return 0
 }
