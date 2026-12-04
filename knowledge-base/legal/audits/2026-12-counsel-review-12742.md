@@ -8,7 +8,7 @@ related: [10390, 10136, 10538, 10479, 12887, 13203, 13479, 13535, 13387, 10540, 
 status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1)"
 signed_off_at: 2026-12-04
 signed_off_by: "CLO agent function run via subagent as the CLO-Q7 pre-merge read of PR #13531 (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). It can stand as the ship Phase 5.5 Counsel-Review CLO-Attestation Gate if that gate fires on this PR."
-disposition: "DISCHARGED for the merge of PR #13531, conditioned on pre-merge conditions P-1 to P-4 below. These are conditions, and this review satisfies none of them. No in-PR text correction is required. Every published, template and register claim in the diff matches the ledger rows, the code named in the Method section and the cited #12742 comments. The narrowed wording claims no TLS for either scheduler leg and names no Inngest build, so it does not depend on the v1.53.0 scope that ledger row 6 does not yet record. Not external counsel. [Amended 2026-12-04, review-panel round (L1 to L8, see 'Panel round' below): the panel found in-PR corrections, now drafted in clo-drafts.py, so 'No in-PR text correction is required' no longer holds. Under P-2 a clo-drafts.py change requires a new CLO read. That re-read, against the diff re-applied from the amended drafts, is PENDING. Until it is recorded here, this disposition does not cover the diff that will merge.]"
+disposition: "DISCHARGED for the merge of PR #13531, conditioned on pre-merge conditions P-1 to P-4 below. These are conditions, and this review satisfies none of them. No in-PR text correction is required. Every published, template and register claim in the diff matches the ledger rows, the code named in the Method section and the cited #12742 comments. The narrowed wording claims no TLS for either scheduler leg and names no Inngest build, so it does not depend on the v1.53.0 scope that ledger row 6 does not yet record. Not external counsel. [Amended 2026-12-04, review-panel round (L1 to L8, see 'Panel round' below): the panel found in-PR corrections, now drafted in clo-drafts.py, so 'No in-PR text correction is required' no longer holds. Under P-2 a clo-drafts.py change requires a new CLO read. That re-read, against the diff re-applied from the amended drafts, is PENDING. Until it is recorded here, this disposition does not cover the diff that will merge.] [Re-read 2026-12-04 (P-5): DISCHARGED on the re-applied diff at HEAD 47857b48fe on origin/main 6bc43458c3, Method sha256 4ed0ab94a7454f59798ccb85b8b83bd3ca5d0340e68a1ccbda800c2cd7060653. No further correction. P-5 is met. P-1 to P-4 and P-6 remain conditions. See 'P-5 re-read' below.]"
 tier_classification: Tier 2
 non_blocking:
   - "N1 — knowledge-base/engineering/architecture/nfr-register.md, the in-transit NFR's System-Level Status, still says 'the private-network Inngest sdk_url poll between the web hosts and the job scheduler is plain HTTP and has no row here, #10538'. That sentence became stale with PR #13479 and the 2026-12-03 archive, not with this PR, and CLO-Q8 ruled the NFR register out of scope. It is an engineering register, not a legal record, and it is not published. File a tracking issue for the CTO (wg-when-an-audit-identifies-pre-existing). No open issue found on 2026-12-04."
@@ -167,7 +167,8 @@ under every copy") required a marker under each. The drafts now add seven, one p
 | Cross-Cutting: "The line 'TLS 1.2+ enforced everywhere' is still not asserted." | The 2026-10-15 marker under that line | TRUE |
 | No `last_reviewed` bump | CLO-Q5 | Conforms |
 
-**Verdict: accurate as drafted after the panel round; to be re-confirmed on the applied diff (P-5).**
+**Verdict: accurate as drafted after the panel round; to be re-confirmed on the applied diff (P-5).** *(Re-read
+2026-12-04: confirmed on the applied diff at HEAD `47857b48fe`.)*
 
 ## Artifact 6 — Ledger row 6 `in_transit.does_not_defend`, the replaced sentence
 
@@ -178,7 +179,8 @@ under every copy") required a marker under each. The drafts now add seven, one p
 | "... not TLS-encrypted in some conditions, which covers a re-created private-URL app row" | A private-URL poll is traffic between the scheduler and a web server | TRUE |
 | The sentence does not contain "verified for Inngest" | CTO-T3 (`hop1ScopeViolations` reads the first match) | Conforms |
 
-**Verdict: accurate as drafted after the panel round (L6); to be re-confirmed on the applied diff (P-5).**
+**Verdict: accurate as drafted after the panel round (L6); to be re-confirmed on the applied diff (P-5).** *(Re-read
+2026-12-04: confirmed on the applied diff at HEAD `47857b48fe`.)*
 
 ## Artifact 7 — `2026-11-counsel-review-10479.md` (Q-4 bracket and `addenda` entry) and the ADR-294 note
 
@@ -234,7 +236,10 @@ drafted in `clo-drafts.py`, and they reach the target files only through `clo-ch
   the same files and both Last Updated lines), re-run `clo-check.py --apply`. A new CLO read is required unless the
   masked diff against this read's diff (sha256 above) is empty. The mask covers the `DATE_BOUND` dates, the two hero
   dates, the `Previous:` tail and the two 64-hex SHA literals. Any `SPAN COUNT` other than 1, or any `clo-drafts.py`
-  change, also requires a new read (CTO ruling, decision-challenges).
+  change, also requires a new read (CTO ruling, decision-challenges). *(Amended 2026-12-04, P-5 re-read: from that
+  re-read on, "this read's diff" means the diff at HEAD `47857b48fe` on `origin/main` `6bc43458c3`, sha256
+  `4ed0ab94a7454f59798ccb85b8b83bd3ca5d0340e68a1ccbda800c2cd7060653` by the Method command. The PR head on GitHub was
+  `47857b48fe` at the time of the re-read.)*
 - **P-3. PR body (CLO-Q9).** The body is a placeholder at the time of this read. Before merge it must carry
   `Closes #12742` with the handover URL (#13203 comment 7407002661) and #13535 beside it. It must state that item 9
   was done in commit `6eee3fd1b4` and that item 8 is superseded. It must not use a closing keyword for #10538, which
@@ -243,7 +248,8 @@ drafted in `clo-drafts.py`, and they reach the target files only through `clo-ch
 - **P-5. The CLO re-read of the re-applied diff is recorded here** (panel round). It follows the operator's
   `clo-check.py --date <merge-day> --apply` from the amended drafts and the operator's `--verify-applied`. The
   re-read records the new diff sha256, using the command in Method, and the new HEAD. P-2's masked-diff exemption
-  does not apply to this round, because `clo-drafts.py` changed.
+  does not apply to this round, because `clo-drafts.py` changed. **MET 2026-12-04** by the 'P-5 re-read' section
+  below.
 - **P-6. #10538 is told that it holds Q-3** (panel L7). Before merge, a comment on #10538 records that, from the
   merge of PR #13531, it is the home of Q-3 of the 10479 review and is not to be closed until Q-3 is recorded. It
   cites this record and the 10479 Q-3 bracket. P-3's ban on a closing keyword for #10538 stands.
@@ -266,7 +272,8 @@ review does not discharge them.
 
 **Decision:** discharge the CLO-Q7 pre-merge read for PR #13531 on the text as drafted, conditioned on P-1 to P-4.
 *(Amended 2026-12-04, panel round: conditioned on P-1 to P-6. The discharge covers the amended drafts and is not
-effective for the merging diff until the P-5 re-read is recorded.)*
+effective for the merging diff until the P-5 re-read is recorded.)* *(Re-read 2026-12-04: recorded. DISCHARGED on the
+diff at HEAD `47857b48fe`, conditioned on P-1 to P-4 and P-6.)*
 
 **Rationale:** the retired clause stated, without condition, that some scheduler traffic is not TLS-encrypted. Since
 leg 2 moved to https, that reads as a standing plaintext link. The new text discloses the real residuals: one example
@@ -281,7 +288,9 @@ conditioned on the merge of PR #13531.
 Ruled by the CLO agent at about 10:05Z on 2026-12-04, on `origin/main` `85af3093c6` and HEAD `3aa4f5836f`. The merge
 day stays 2026-12-04. `clo-check.py --date 2026-12-04` (dry run) printed ALL OK on the amended drafts. **A re-read
 against the diff re-applied from these drafts is pending (P-5).** The verdicts above marked "as drafted" describe
-the drafts as checked in memory. They do not describe the applied files.
+the drafts as checked in memory. They do not describe the applied files. *(Superseded 2026-12-04, as to "is
+pending (P-5)" and "They do not describe the applied files": the P-5 re-read below found the applied files byte-equal
+to these drafts, so the "as drafted" verdicts now describe the applied files at HEAD `47857b48fe`.)*
 
 | Item | Ruling | Reason |
 |---|---|---|
@@ -295,6 +304,34 @@ the drafts as checked in memory. They do not describe the applied files.
 | L8 | Uphold | A marker under every copy applies to the record's body as well as to its frontmatter. |
 
 Premise 1's "against a pinned CA" quotes the leg-1 ledger row. Read it as the pinned self-signed certificate (N7).
+
+## P-5 re-read — 2026-12-04 (CLO agent, on the re-applied diff)
+
+**Disposition: DISCHARGED.** No correction is required, and `clo-drafts.py` is unchanged by this re-read.
+
+Read at HEAD `47857b48fe`, which is also the PR head on GitHub (PR #13531 OPEN, draft). `origin/main` is `6bc43458c3`,
+and the ancestor check passed after a fetch. The Method command gives sha256
+`4ed0ab94a7454f59798ccb85b8b83bd3ca5d0340e68a1ccbda800c2cd7060653`, which matches the coordinator's figure.
+
+| Check | Result |
+|---|---|
+| `origin/main` movement `85af3093c6..6bc43458c3` inside the hashed scope | None (empty `--stat`). The rebase brought in nothing that the legal text depends on |
+| Hashed-scope delta from the first read's HEAD (`3d9efd2f20`) to `47857b48fe`, this record excluded | Four files: the Art 30 register (12 lines), the 10479 record, the ledger (one line) and the ADR-294 note. The published documents, the DPA template and both `LEGAL_DOC_SHAS` pins are unchanged since the first read |
+| Every target regenerated in memory from `origin/main` with the committed `clo-drafts.py` (HERO rewrite at December 4, 2026), compared with `HEAD` | Byte-equal for all eight files: PP and DPD on both surfaces, the DPA template, the Art 30 register, the ledger and the 10479 record. Both SHA pins equal the regenerated files' sha256. The working-tree `clo-drafts.py` equals `HEAD`'s |
+| `clo-check.py --date 2026-12-04 --verify-applied` (hardened version, re-run by this review) | ALL OK. The retired clause occurs 0 times outside past-tense notes on all four published files |
+| Art 30: 13 markers dated 2026-12-04, one quote per cell, all before the marker; no unmarked `plain-HTTP hop described at PA-13` note | TRUE on the applied file. "normal state" occurs once among the 2026-12-04 markers, in the intended flag-clear duty in PA-13 (i) |
+| Ledger row 6: the new opening (hop 1 / hop 2) | Applied as drafted. It does not contain "verified for Inngest"; the hop-1 scope sentence ("verified for Inngest v1.45.1 linux amd64 only") and its v1.53.0 tracker (#13203) are untouched |
+| 10479 record: the Q-4 body blockquote, the Q-3 bracket and blockquote, the amended `addenda` entry | Applied as drafted, each conditioned on the merge of PR #13531 |
+| ADR-294 note (commit `9f1171ed67`; inside the hashed scope) | Confirmed. "Leg 2 no longer travels as plain HTTP while no private-URL app row exists" is true today (premise 6; 7406161806). "The errored private app row was still polled in plain HTTP on each 60 s tick until its 2026-12-03T14:03Z archive" anchors its start through "Since the 2026-12-02 `inngest-host-replace` ... still". This is the N2 pattern, and it matches row 6's "from that replace ... until the 2026-12-03T14:03Z archive". The note leaves to row 6 the label that the start is inferred from the stored row, and it names row 6 as the authoritative record. "A private-URL app row re-created later would bring that poll back" matches row 6. Both superseded quotes stay greppable. No legal defect |
+| `.github/workflows/inngest-link-flip.yml` `action` description (outside the hashed scope) | Carries the L3 text byte for byte |
+| Gates reported by the coordinator, not re-run here except `--verify-applied`: `check-tc-document-sha`, `lint-encryption-posture --repo-sweep` and its test (139/139), `lint-legal-registers`, the mirror-drift baseline, markdownlint on the three legal files, and vitest 131/131 | Accepted. Per #7349 they measure agreement, not truth, so the prose was read as set out above |
+
+`clo-check.py` hardening (date normalisation, the `DATE_BOUND` sentinel, and the check that a replaced old span does
+not survive) changes how the drafts are applied and verified, not what they say. It does not change this ruling.
+
+**Remaining pre-merge conditions:** P-1 (merge on 2026-12-04 UTC, or re-date under P-1 and P-2 against the new
+baseline above), P-2 (the merging diff is this diff), P-3 (PR body), P-4 (this record ships in PR #13531) and P-6
+(the #10538 Q-3 comment, which the coordinator owns). P-5 is met.
 
 ## External counsel re-review triggers
 
