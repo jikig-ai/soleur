@@ -297,7 +297,7 @@ const BC_CURL_LINE =
 const RISKY_TAIL = /crane|\bcopy\b|\bcurl\b|\$\(|`|\beval\b/;
 const WRITERS: [RegExp, string][] = [
   [/\b(?:oras|skopeo|gcrane|regctl)\b/, "another registry-writing tool"],
-  [/\b(?:docker|podman|buildah)\s+push\b/, "another registry-writing tool"],
+  [/\b(?:docker|podman|buildah|nerdctl)\s+(?:image\s+)?push\b/, "another registry-writing tool"],
   [/\b(?:docker|podman)\s+(?:manifest\s+push|buildx\s+imagetools\s+create)\b/, "another registry-writing tool"],
   [/--push\b/, "another registry-writing tool"],
   [/\bgh\s+api\b/, "gh api"],
@@ -421,6 +421,8 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["6c docker push", () => insertAfter(text, VT, "  docker push x"), /another registry-writing tool/],
     ["6d docker manifest push", () => insertAfter(text, VT, "  docker manifest push x"), /another registry-writing tool/],
     ["6e docker buildx imagetools create", () => insertAfter(text, VT, "  docker buildx imagetools create -t x y"), /another registry-writing tool/],
+    ["6g docker image push", () => insertAfter(text, VT, "  docker image push x"), /another registry-writing tool/],
+    ["6h nerdctl push", () => insertAfter(text, VT, "  nerdctl push x"), /another registry-writing tool/],
     ["6f gh api -X DELETE", () => insertAfter(text, VT, "  gh api -X DELETE /orgs/x/packages/container/y"), /gh api/],
     ["7 a bad call after a compliant one", () => insertAfter(text, VT, '  crane digest "$1"\n  crane edit manifest y'), /crane edit is not an allowed/],
     ["8a a double-quoted name", () => insertAfter(text, VT, '  "crane" push x y'), NOT_ALLOWED],
@@ -598,6 +600,9 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   const text = read(ENGINE);
   const stripped = text.split("\n").map(stripComment).join("\n");
   const FUNCS = ["fail", "ghcr_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
+  // The variables bc_curl strips from the credentialed curl's environment (scripts/lib/bearer-curl.sh).
+  const UNSET_VARS = ["SSLKEYLOGFILE", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_HOME", "OPENSSL_CONF", "OPENSSL_MODULES",
+    "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS"];
 
   it("each visibility function and the remedy are defined exactly once", () => {
     for (const f of FUNCS) {
@@ -605,6 +610,13 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       expect(n, `${f} definitions`).toBe(1);
     }
     expect((stripped.match(/^\s*REMEDY=/gm) ?? []).length, "REMEDY assignments").toBe(1);
+    // The harness lifts the engine's source line and FUNCS only, so an engine-local redefinition of a
+    // library function would run in production and never in this harness.
+    for (const f of ["bc_curl", "bc_ok_var", "bc_refuse", "bc_ok", "_bc_send", "_bc_tail_ok"]) {
+      const n = (stripped.match(new RegExp(`^\\s*(function\\s+)?${f}\\s*\\(\\)`, "gm")) ?? []).length;
+      expect(n, `${f} redefined in the engine`).toBe(0);
+    }
+    expect((stripped.match(/^\s*(source|\.)\s/gm) ?? []).length, "source lines").toBe(1);
   });
 
   const extract = (): string => {
@@ -616,7 +628,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     return parts.join("\n");
   };
 
-  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string; keylog: string };
+  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string; leaked: string };
   type RunOpts = { pkg?: string; token?: string; env?: Record<string, string> };
   const run = (mode: string, fn: string, answers: string[], { pkg = "iron-proxy", token = "fake_token", env: extraEnv = {} }: RunOpts = {}): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
@@ -627,11 +639,11 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       writeFileSync(path.join(dir, "calls"), "0");
       // The fake answers in order: `404`, `500`, `unreachable` (curl exits 7), or a JSON body served
       // with HTTP 200. It records its argv and stdin so the token's channel can be asserted, and
-      // whether SSLKEYLOGFILE reached it (the library unsets it for the transfer).
+      // which of the variables the library unsets for the transfer reached it anyway.
       writeFileSync(
         path.join(bin, "curl"),
         `#!/usr/bin/env bash\ncat >> "${dir}/stdin"\nprintf '%s\\n' "$*" >> "${dir}/argv"\n` +
-          `printf '%s\\n' "\${SSLKEYLOGFILE-UNSET}" >> "${dir}/keylog"\n` +
+          `for v in ${UNSET_VARS.join(" ")}; do [[ -n "\${!v+x}" ]] && printf '%s\\n' "$v" >> "${dir}/leaked"; done\n` +
           `n=$(cat "${dir}/calls"); echo $((n + 1)) > "${dir}/calls"\n` +
           `a=$(sed -n "$((n + 1))p" "${dir}/answers")\n` +
           `case "$a" in unreachable) exit 7 ;; [0-9][0-9][0-9]) printf '{}\\n%s' "$a" ;; *) printf '%s\\n200' "$a" ;; esac\n`,
@@ -653,7 +665,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
         sleeps: opt("sleeps").trim(),
         argv: opt("argv"),
         stdin: opt("stdin"),
-        keylog: opt("keylog"),
+        leaked: opt("leaked"),
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -717,10 +729,11 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdin).toContain('Authorization: Bearer ghs_trailing"\n');
   });
 
-  it("SSLKEYLOGFILE set by an earlier step does not reach the credentialed transfer", () => {
-    const r = run("mirror", "assert_ghcr_private", [PRIVATE], { env: { SSLKEYLOGFILE: "/var/tmp/keys" } });
+  it("SSLKEYLOGFILE and the other TLS, loader and resolver variables set by an earlier step do not reach the credentialed transfer", () => {
+    const env = Object.fromEntries(UNSET_VARS.map((v) => [v, v.startsWith("LD_") ? "" : "/var/tmp/x"]));
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], { env });
     expect([r.rc, r.calls]).toEqual([0, 1]);
-    expect(r.keylog.trim()).toBe("UNSET");
+    expect(r.leaked.trim()).toBe("");
   });
 
   it("every byte 0x01-0x7f is sent or refused exactly as the bearer alphabet says", () => {
