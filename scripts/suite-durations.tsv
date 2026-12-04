@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-04T02:06:36Z
+# generated-at=2026-12-04T04:55:03Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -310,6 +310,7 @@ plugins/soleur/test/redact-class-parity.test.sh	110	measured
 plugins/soleur/test/regenerate-shard-manifest.test.sh	2654	measured
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	1719	measured
 plugins/soleur/test/render-c4-model.test.sh	8259	measured
+plugins/soleur/test/required-absent-startup-failure.test.sh	1535	floor
 plugins/soleur/test/required-checks-canonical-parity.test.sh	6609	measured
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	9313	measured
 plugins/soleur/test/resolve-debt.test.sh	935	measured
@@ -462,6 +463,7 @@ scripts/followthroughs/post-deploy-incident-soak	1197	measured
 scripts/followthroughs/pr-battery-gate-saving-9323	134645	measured
 scripts/followthroughs/registry-clientip-alert-7530	40902	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1253	measured
+scripts/followthroughs/soleur-repo-owner-13473	1535	floor
 scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
 scripts/ga-lb-pool-soak-6027	1539	floor

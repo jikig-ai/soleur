@@ -1443,27 +1443,28 @@ gak_row 7.14b "WARN-mode cosign FAILURE (digest ref, rc 3) is treated as verifie
 gak_row 7.14c "the digest-shape gate accepts any non-empty ref again (a matching tag ref gets the key)" tagref boot \
   "*) if printf '%s\\n' \"\$2\" | grep -cxE '([A-Za-z0-9._:/-]+@)?sha256:[0-9a-f]{64}' >/dev/null; then _gak_ref_ok=1; fi ;;" "*) _gak_ref_ok=1 ;;"
 
-# (b) the key decision's signing identity: main of jikig-ai/soleur only (verifier-side pin).
+# (b) the key decision's signing identity: main of jikig-ai/soleur or soleur-ai/soleur only (verifier-side pin, #13471).
 gak_row 7.b1 "the workflow-REF pin is dropped: a branch run calling reusable-release.yml@main gets the key" sigbranch ci \
-  $'       --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \\\n' ''
+  $'           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \\\n' ''
 gak_row 7.b2 "the workflow-REPOSITORY pin is dropped: a fork run calling this repo's reusable workflow gets the key" sigfork ci \
-  $'       --certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY" \\\n' ''
+  $'           --certificate-github-workflow-repository="$_wf_repo" \\\n' ''
 gak_row 7.b3 "the tag arm is back and the ref pin is gone: a pushed v* tag's release gets the key" sigtag ci \
-  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/jikig-ai/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'
+  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'
 readonly COSIGN_WORKFLOW_REF=\"refs/heads/main\"" \
-  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/jikig-ai/soleur/\\.github/workflows/reusable-release\\.yml@(refs/heads/main|refs/tags/v[0-9].+)\$'
+  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/reusable-release\\.yml@(refs/heads/main|refs/tags/v[0-9].+)\$'
 readonly COSIGN_WORKFLOW_REF=\"\""
-# 7.b4 static: the identity the key decision uses, pinned literally (a drift in any of the three
+# 7.b4 static: the identity the key decision uses, pinned literally (a drift in any of the pins
 # reads RED here before a behavioural row could miss it).
 _gak_identity_ok() {  # <ci-file>
   local f="$1" call
-  grep -qxF "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/jikig-ai/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'" "$f" \
-    || { GAK_WHY="COSIGN_IDENTITY_REGEXP is not the main-only literal"; return 1; }
+  grep -qxF "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'" "$f" \
+    || { GAK_WHY="COSIGN_IDENTITY_REGEXP is not the dual-org main-only literal"; return 1; }
   grep -qxF 'readonly COSIGN_WORKFLOW_REF="refs/heads/main"' "$f" || { GAK_WHY="COSIGN_WORKFLOW_REF is not refs/heads/main"; return 1; }
-  grep -qxF 'readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"' "$f" || { GAK_WHY="COSIGN_WORKFLOW_REPOSITORY is not jikig-ai/soleur"; return 1; }
+  grep -qxF 'readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")' "$f" || { GAK_WHY="COSIGN_WORKFLOW_REPOSITORIES is not exact (jikig-ai/soleur soleur-ai/soleur)"; return 1; }
+  grep -qxF 'readonly -a ALLOWED_IMAGE_ORGS=("jikig-ai" "soleur-ai")' "$f" || { GAK_WHY="ALLOWED_IMAGE_ORGS is not exact (jikig-ai soleur-ai)"; return 1; }
   call="$(awk '/^verify_image_signature\(\) \{/,/^\}/' "$f")"
   [[ "$(grep -cF -- '--certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF"' <<<"$call")" == 1 \
-     && "$(grep -cF -- '--certificate-github-workflow-repository="$COSIGN_WORKFLOW_REPOSITORY"' <<<"$call")" == 1 ]] \
+     && "$(grep -cF -- '--certificate-github-workflow-repository="$_wf_repo"' <<<"$call")" == 1 ]] \
     || { GAK_WHY="the verify argv does not carry both workflow pins exactly once"; return 1; }
 }
 TOTAL=$((TOTAL + 1))
@@ -1471,23 +1472,92 @@ _b4_bad=""
 _gak_identity_ok "$DEPLOY_SCRIPT" || _b4_bad="$_b4_bad [control: $GAK_WHY]"
 _b4m="$(mktemp)"
 _b4_old=(
-  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/jikig-ai/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'"
-  'readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/soleur"'
-  '       --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \'
+  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/reusable-release\\.yml@refs/heads/main\$'"
+  'readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur")'
+  '           --certificate-github-workflow-ref="$COSIGN_WORKFLOW_REF" \'
+  'readonly -a ALLOWED_IMAGE_ORGS=("jikig-ai" "soleur-ai")'
 )
 _b4_new=(
-  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/jikig-ai/soleur/\\.github/workflows/reusable-release\\.yml@(refs/heads/main|refs/tags/v[0-9].+)\$'"
-  'readonly COSIGN_WORKFLOW_REPOSITORY="jikig-ai/.*"'
-  '       --certificate-github-workflow-ref="" \'
+  "readonly COSIGN_IDENTITY_REGEXP='^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/reusable-release\\.yml@(refs/heads/main|refs/tags/v[0-9].+)\$'"
+  'readonly -a COSIGN_WORKFLOW_REPOSITORIES=("jikig-ai/soleur" "soleur-ai/soleur" "evil-fork/soleur")'
+  '           --certificate-github-workflow-ref="" \'
+  'readonly -a ALLOWED_IMAGE_ORGS=("jikig-ai" "soleur-ai" "evil-fork")'
 )
-for _i in 0 1 2; do
+for _i in 0 1 2 3; do
   gak_mut "$DEPLOY_SCRIPT" "$_b4m" "${_b4_old[$_i]}" "${_b4_new[$_i]}"
   if cmp -s "$DEPLOY_SCRIPT" "$_b4m"; then _b4_bad="$_b4_bad [mutant $_i did not land]"
   elif _gak_identity_ok "$_b4m"; then _b4_bad="$_b4_bad [mutant $_i stayed GREEN]"; fi
 done
 rm -f "$_b4m"
-if [[ -z "$_b4_bad" ]]; then PASS=$((PASS + 1)); echo "  PASS: 7.b4 the key identity is pinned literally (main-only SAN, workflow ref + repository flags once each); 3 mutants RED"
+if [[ -z "$_b4_bad" ]]; then PASS=$((PASS + 1)); echo "  PASS: 7.b4 the key identity is pinned literally (dual-org main-only SAN, workflow ref + 2-repo array + 2-org allowlist); 4 mutants RED"
 else FAIL=$((FAIL + 1)); echo "  FAIL: 7.b4 key identity pin —$_b4_bad"; fi
+
+# 7.b5 positive dual-org test (#13471): soleur-ai/soleur signed image on refs/heads/main verifies under both legacy and empirical Cosign v3.1.1 stderr formats
+TOTAL=$((TOTAL + 1))
+_b5_dir="$(mktemp -d)"
+mkdir -p "$_b5_dir/bin" "$_b5_dir/deploy-cfg"
+create_docker_mock "$_b5_dir/bin"
+create_mock_logger "$_b5_dir/bin"
+printf '{"auths":{}}\n' > "$_b5_dir/deploy-cfg/config.json"
+_b5_bad=""
+for _v3_mode in 0 1; do
+  _b5_out="$(IMAGE_VERIFY_MODE=enforce MOCK_COSIGN_IDENTITY_SIM=1 MOCK_COSIGN_V3_STDERR="$_v3_mode" \
+    MOCK_COSIGN_SAN_REPO=soleur-ai/soleur MOCK_COSIGN_WF_REPO=soleur-ai/soleur \
+    MOCK_ZOT_CONFIGURED=0 MOCK_GHCR_CONFIGURED=1 \
+    DEPLOY_DOCKER_CONFIG_DIR="$_b5_dir/deploy-cfg" DOCKER_CONFIG="$_b5_dir/deploy-cfg" \
+    PATH="$_b5_dir/bin:$TEST_PATH_BASE" bash -c '
+      set -euo pipefail
+      . <(awk "/^_cosign_anon_cleanup\(\) \{/,/^\}/" "$1")
+      . <(awk "/^verify_image_signature\(\) \{/,/^\}/" "$1")
+      . <(grep -E "^readonly (-a )?COSIGN_(IMAGE|IDENTITY_REGEXP|OIDC_ISSUER|WORKFLOW_REF|WORKFLOW_REPOSITORIES)=" "$1")
+      LOG_TAG=ci-deploy; ZOT_REGISTRY_URL=""; GHCR_DOCKER_CONFIG="$DOCKER_CONFIG/config.json"
+      COSIGN_TRUSTED_ROOT_HOST=/nonexistent/tr.json
+      cosign_verify_event() { :; }
+      verify_image_signature "ghcr.io/soleur-ai/soleur-web-platform:v1.2.3"
+    ' _ "$DEPLOY_SCRIPT" 2>&1)" && _b5_rc=0 || _b5_rc=$?
+  if [[ "$_b5_rc" != "0" || "$_b5_out" != "ghcr.io/soleur-ai/soleur-web-platform@sha256:"* ]]; then
+    _b5_bad="$_b5_bad [v3=$_v3_mode rc=$_b5_rc out=$_b5_out]"
+  fi
+done
+rm -rf "$_b5_dir"
+if [[ -z "$_b5_bad" ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: 7.b5 soleur-ai/soleur signed image on refs/heads/main verifies rc=0 under enforce (legacy + Cosign v3.1.1 stderr, #13471)"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: 7.b5 soleur-ai/soleur verify failed —$_b5_bad"
+fi
+
+# 7.b6 runtime ALLOWED_IMAGE_ORGS admission test (#13471): exercises the live loop in ci-deploy.sh
+TOTAL=$((TOTAL + 1))
+_b6_bad=""
+_b6_check() {
+  local want_rc="$1" img="$2" out="" rc=0
+  out="$(bash -c '
+    set -euo pipefail
+    declare -A ALLOWED_IMAGES=([web-platform]="ghcr.io/jikig-ai/soleur-web-platform")
+    . <(grep -m1 -E "^readonly -a ALLOWED_IMAGE_ORGS=" "$1")
+    LOG_TAG=ci-deploy; COMPONENT="web-platform"; IMAGE="$2"
+    logger() { :; }
+    final_write_state() { printf "STATE:%s:%s\n" "$1" "$2"; }
+    eval "$(awk "/# Validate image matches exact expected value/,/final_write_state 1 \"image_mismatch\"/{print} /final_write_state 1 \"image_mismatch\"/{getline; print; getline; print; exit}" "$1")"
+    printf "ACCEPTED:%s\n" "$IMAGE"
+  ' _ "$DEPLOY_SCRIPT" "$img" 2>&1)" && rc=0 || rc=$?
+  if [[ "$rc" != "$want_rc" ]]; then
+    _b6_bad="$_b6_bad [$img: want rc=$want_rc got rc=$rc out=$out]"
+  elif [[ "$want_rc" == "1" && "$out" != *"STATE:1:image_mismatch"* ]]; then
+    _b6_bad="$_b6_bad [$img: missing image_mismatch sentinel, got $out]"
+  elif [[ "$want_rc" == "0" && "$out" != *"ACCEPTED:$img"* ]]; then
+    _b6_bad="$_b6_bad [$img: missing ACCEPTED marker, got $out]"
+  fi
+}
+_b6_check 0 "ghcr.io/jikig-ai/soleur-web-platform"
+_b6_check 0 "ghcr.io/soleur-ai/soleur-web-platform"
+_b6_check 1 "ghcr.io/evil-fork/soleur-web-platform"
+_b6_check 1 "ghcr.io/soleur-ai/other-image"
+if [[ -z "$_b6_bad" ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: 7.b6 runtime ALLOWED_IMAGE_ORGS loop accepts jikig-ai + soleur-ai and rejects foreign org/image with image_mismatch (#13471)"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: 7.b6 runtime ALLOWED_IMAGE_ORGS —$_b6_bad"
+fi
 
 # (c) boot: the key only for the digest ci-deploy last verified.
 gak_row 7.c1 "boot: no verified-digest record, and the Terraform-pinned image gets the key anyway" norec boot \
