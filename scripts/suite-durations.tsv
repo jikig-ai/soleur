@@ -310,6 +310,7 @@ plugins/soleur/test/redact-class-parity.test.sh	110	measured
 plugins/soleur/test/regenerate-shard-manifest.test.sh	2654	measured
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	1719	measured
 plugins/soleur/test/render-c4-model.test.sh	8259	measured
+plugins/soleur/test/required-absent-startup-failure.test.sh	1535	floor
 plugins/soleur/test/required-checks-canonical-parity.test.sh	6609	measured
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	9313	measured
 plugins/soleur/test/resolve-debt.test.sh	935	measured
@@ -320,6 +321,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	120	measured
 plugins/soleur/test/reusable-release-idempotency.test.sh	3374	measured
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2543	measured
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	802	measured
+plugins/soleur/test/review-seat-guard-hook.test.sh	1535	floor
 plugins/soleur/test/roadmap-reconcile.test.sh	6244	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	92	measured
 plugins/soleur/test/schedule-skill-once.test.sh	56	measured
@@ -617,6 +619,7 @@ scripts/rename-guard	4463	measured
 scripts/review-reminder-liveness	91	measured
 scripts/rotate-sentry-actions-ro-token	9283	measured
 scripts/rotate-supabase-db-credential	463	measured
+scripts/rule-audit	1535	floor
 scripts/rule-metrics-aggregate	2223	measured
 scripts/rules-loader-stamp-probe	117	measured
 scripts/run-report-exit-first-contact-8076	942	measured

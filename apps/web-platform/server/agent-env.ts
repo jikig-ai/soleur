@@ -109,6 +109,11 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK: "1",
   // `destructive-command-guard.sh` is a no-op in hosted sessions by decision D8 (ADR-277), which also states what actually gates hosted Bash. Hosted `canUseTool` asks, through a must-ask lane, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (ADR-284, #9776); the hook itself stays off here and enabling it is a later consolidation.
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
+  // `review-seat-guard.sh` (ADR-339, #13331) makes a review subagent run every Bash call under a credential-strip prefix. It is off
+  // here NOT because a hosted session holds no login (it holds the founder's installation GH_TOKEN) but because that prefix sets
+  // GIT_CONFIG_COUNT and would overwrite the safe.bareRepository pair above, and the hosted ask path is unmeasured (ADR-277 D8).
+  // The hosted exposure is an ADR-339 residual with its own follow-up.
+  SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check files issues in a customer's tracker, so the skill refuses `issues --create` and the report write when the run is unattended (CI set,
   // or this variable). A hosted session has no human at a terminal, so the refusal is switched on here: a seatbelt against an ambient or accidental run, and
   // not a mechanical gate (a Bash call can set the variable inline; no hosted Bash deny is added for it, ADR-314 L9). With it a hosted session may scan,

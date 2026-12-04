@@ -312,6 +312,7 @@ plugins/soleur/test/redact-class-parity.test.sh	6
 plugins/soleur/test/regenerate-shard-manifest.test.sh	11
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	10
 plugins/soleur/test/render-c4-model.test.sh	2
+plugins/soleur/test/required-absent-startup-failure.test.sh	2
 plugins/soleur/test/required-checks-canonical-parity.test.sh	8
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	3
 plugins/soleur/test/resolve-debt.test.sh	8
@@ -322,6 +323,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	8
 plugins/soleur/test/reusable-release-idempotency.test.sh	9
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	12
+plugins/soleur/test/review-seat-guard-hook.test.sh	2
 plugins/soleur/test/roadmap-reconcile.test.sh	3
 plugins/soleur/test/rtk-grammar-parity.test.sh	6
 plugins/soleur/test/schedule-skill-once.test.sh	5
@@ -619,6 +621,7 @@ scripts/rename-guard	6
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2
+scripts/rule-audit	2
 scripts/rule-metrics-aggregate	4
 scripts/rules-loader-stamp-probe	1
 scripts/run-report-exit-first-contact-8076	11

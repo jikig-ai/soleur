@@ -642,6 +642,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# plugins/soleur/test/review-seat-guard-hook.test.sh — its `find .` / `git ls-files` text is row DATA fed to the
+# hook on stdin, never run; the suite reads only the files below (ADR-339).
+AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
+  "plugins/soleur/hooks/review-seat-guard.sh"
+  "plugins/soleur/hooks/lib/shell-argv.pl"
+  "plugins/soleur/hooks/destructive-command-guard.sh"
+  "plugins/soleur/test/fixtures/review-seat-envelope.json"
+  "plugins/soleur/test/review-seat-guard-probe.sh"
+  "plugins/soleur/test/review-seat-guard-hook.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"

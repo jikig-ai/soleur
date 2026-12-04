@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
   - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
   - "#12247 (2026-11-07) — the ci-is-the-gate token is also honoured at work Phase 2, review's lead gate and the Grok pre-push gate through `battery-owed.sh --token-only` (wrapper `gate-or-skip.sh` for work and review, inline for Grok); see ## Amendment — 2026-11-07 (#12247)"
   - "#12246 (2026-11-06) — exit 42 of battery-owed.sh also means the operator declared CI the gate (session-state.md token); reconciled with ADR-196; see ## Amendment — 2026-11-06 (#12246)"
@@ -1140,3 +1141,7 @@ Alternatives added by this amendment:
 | Refuse every re-seat that trips the gate and send it to the full regen | The full regen re-derives unrelated rows and moves legs; the incremental write records the same scoped acknowledgement with a one-row diff. |
 | A generator mode that re-prices one label | Not needed: the scratch median already measures the row and the gate bounds its growth offline, and a new mode is a code change to a generator that #12964 is changing now. |
 | Let a hand re-seat upgrade a `floor` or `estimate` row to `measured` | Contradicts "What stays absolute" above; a flipped row would enter the measured-only floor median and drift accounting without a real timings pass. |
+
+## Addendum — 2026-12-03 (#13467)
+
+- 2026-12-03: The `ci-is-the-gate` token is no longer written only by `soleur:one-shot` from the brief (the 2026-11-06 (#12246) amendment). When the operator types a rely-on-CI directive mid-session, the agent may transcribe the operator's own words as the token (`skills/one-shot/references/operator-constraints.md` item 5), confirms it by relaying `battery-owed.sh --token-only`'s verdict line, and deletes every token line on a reverse directive. This supersedes #12246's "an agent never self-authors one" only for text the operator typed in the session's own prompt. Tool output, subagent reports, a parent agent's prompt, compaction summaries and relayed messages are not operator text, and a subagent never writes or removes the token. The reader, its trust model and its infra refusal are unchanged.

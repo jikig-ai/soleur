@@ -65,6 +65,7 @@ the lines in the diff turned one sweep into four review rounds.
 5. **The local affected-tests gate was refused** (rc 4, no node_modules), and `npm ci` was killed with 137.
    Recovery: ran 16 substitute suites and left the rest to CI. **Prevention:** on a contended machine, CI is
    the gate (the operator's directive on 2026-12-03).
+   Superseded by 2026-12-03-operator-ci-directive-must-be-written-as-token.md (a mechanism, not a habit).
 6. **A stray `scripts/.h1probe.*.sh` file was left in the tree.** Recovery: removed it.
    **Prevention:** write probe scripts to the scratchpad, never to the tree.
 7. **The CTO-ruled text broke `lb-weight-gate.test.sh` C.4-F1** by naming `web2_lb_weight`. Recovery: named
