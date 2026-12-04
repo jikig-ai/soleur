@@ -80,6 +80,13 @@ gh workflow run cutover-inngest.yml -f op=resume
 > Recorded because the previous wording — "one dispatch, no data loss" — is what an engineer
 > reads mid-outage, and an unexplained `Waiting` invites a second remediation on top of a
 > recovery that is already in flight.
+>
+> **Until that approval, nothing deploys.** Every web-platform release is refused at the
+> `inngest_link` self-gate (`inngest_link_selfgate_failed`, phase `request`), and the dedicated-host
+> watchdog reports this state as `not-serving` "UNEXPLAINED" (#13534). So approve the waiting
+> `op=resume` promptly after a replace. A release whose deploy was refused needs
+> `gh run rerun <run> --failed` once the host serves. **Why:** 2026-12-04, a replace at 04:29Z and
+> its `op=resume` approved at 08:09Z; five releases were refused in between.
 
 `op=resume` exists for exactly this state. Its G1 requires the flag to be `done` (only that
 evidences a completed flip), G3 requires the host to be audible, G4 (#9177) requires the current
