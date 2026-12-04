@@ -383,7 +383,7 @@ signals and changes none:
 - [ ] The PR body says `Ref #12867`, `Ref #9421`, `Ref #12008`, `Ref #13489`, `Ref #13504`.
   `gh pr view --json closingIssuesReferences --jq '.closingIssuesReferences|length'` prints `0`.
   Commit subjects carry no bare `#N`, so ship's associated-issue detection cannot add a `Closes`.
-- [ ] `soleur:compound` has captured the #13536 tail (Phase 4). Any skill-instruction change it
+- [x] `soleur:compound` has captured the #13536 tail (Phase 4). Any skill-instruction change it
   proposes is a filed issue, not an edit under `plugins/`.
 
 ### Post-merge

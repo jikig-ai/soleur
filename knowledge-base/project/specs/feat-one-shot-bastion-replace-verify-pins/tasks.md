@@ -53,7 +53,7 @@ Constraints for every task: never SSH, never `git stash`, no `doppler run` (none
 
 ## 5. Learning capture
 
-- [ ] 5.1 `soleur:compound` captures two lessons from the end of #13536:
+- [x] 5.1 `soleur:compound` captures two lessons from the end of #13536:
   - the `lint-skill-body-budget` failure: ship/SKILL.md was 94 B over the limit (run 47303262624),
     and the lesson is to run `--base origin/main` before pushing;
   - runner under-assignment slowed the merge queue (#13555).
