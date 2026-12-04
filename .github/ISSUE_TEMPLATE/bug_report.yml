@@ -32,7 +32,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version
-      description: "Check https://github.com/jikig-ai/soleur/releases for the latest version"
+      description: "Check https://github.com/soleur-ai/soleur/releases for the latest version"
       placeholder: "e.g. 3.9.0"
     validations:
       required: true

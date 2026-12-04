@@ -78,7 +78,7 @@ echo "git $*" >> "${STUB_CALLS:-/dev/null}"
   done
   echo "--"
 } >> "${STUB_GITLOG:-/dev/null}"
-if [[ " $* " == *" ls-remote "* && "$*" == *"refs/tags/v[0-9]*"* && "$*" == *"https://github.com/jikig-ai/soleur.git"* ]]; then
+if [[ " $* " == *" ls-remote "* && "$*" == *"refs/tags/v[0-9]*"* && "$*" == *"https://github.com/soleur-ai/soleur.git"* ]]; then
   [[ -n "${STUB_GIT_SLEEP:-}" ]] && exec sleep "$STUB_GIT_SLEEP"
   [[ "${STUB_GIT_RC:-0}" != 0 ]] && exit "$STUB_GIT_RC"
   cat "$STUB_LSREMOTE"; exit 0
@@ -276,8 +276,8 @@ printf '%s\t%s\n' \
 body_pretty() { # top-level-status file-entry-status
   cat <<EOF
 {
-  "url": "https://api.github.com/repos/jikig-ai/soleur/compare/b78d30e919ff...v3.335.10",
-  "html_url": "https://github.com/jikig-ai/soleur/compare/b78d30e919ff...v3.335.10",
+  "url": "https://api.github.com/repos/soleur-ai/soleur/compare/b78d30e919ff...v3.335.10",
+  "html_url": "https://github.com/soleur-ai/soleur/compare/b78d30e919ff...v3.335.10",
   "base_commit": {
     "sha": "b78d30e919ff0000000000000000000000000000",
     "commit": { "message": "base" }
@@ -307,7 +307,7 @@ STUB_CALLS=/dev/null "$STUBS/curl" -q https://example.test/x >/dev/null 2>&1; _r
 check stub-curl-rejects-non-compare-url 64 "$_rc"
 : > "$GITLOG"
 GIT_SSH_COMMAND=probe STUB_CALLS=/dev/null STUB_GITLOG="$GITLOG" STUB_LSREMOTE="$EMPTYF" \
-  "$STUBS/git" ls-remote --tags https://github.com/jikig-ai/soleur.git 'refs/tags/v[0-9]*' >/dev/null 2>&1
+  "$STUBS/git" ls-remote --tags https://github.com/soleur-ai/soleur.git 'refs/tags/v[0-9]*' >/dev/null 2>&1
 check_has stub-git-records-set-env "GIT_SSH_COMMAND=probe" "$(cat "$GITLOG")"
 check_has stub-git-records-unset-env "GIT_DIR=<unset>" "$(cat "$GITLOG")"
 
@@ -434,7 +434,7 @@ check tags-status ok "$(val latest_status)"
 check_lacks tags-no-web-tag web-v "$OUT"; check_lacks tags-no-other-families-above-max v9.9.9 "$OUT"
 check_lacks tags-no-prerelease -rc1 "$OUT"; check_lacks tags-no-short-prerelease v99.0.0 "$OUT"
 check tags-ls-remote-called 1 "$(ncalls git)"
-check tags-fixed-url 1 "$(grep -c 'https://github.com/jikig-ai/soleur.git' "$CALLS")"
+check tags-fixed-url 1 "$(grep -c 'https://github.com/soleur-ai/soleur.git' "$CALLS")"
 check_has tags-glob-is-v-digit "refs/tags/v[0-9]*" "$(glog argv)"
 # numeric, not lexical or length-based
 printf '%s\t%s\n' "$SHA1" refs/tags/v9.9.9 "$SHA2" refs/tags/v10.0.0 "$SHA1" refs/tags/v2.20.0 "$SHA1" refs/tags/v2.3.0 > "$SANDBOX/ls.numeric"
@@ -803,7 +803,7 @@ check_has iso-argv-protocol-allow-never "-c protocol.allow=never" "$_argv"
 check_has iso-argv-https-allowed "-c protocol.https.allow=always" "$_argv"
 check_has iso-argv-lowspeed-limit "-c http.lowSpeedLimit=1" "$_argv"
 check_has iso-argv-lowspeed-time "-c http.lowSpeedTime=8" "$_argv"
-check_has iso-argv-ls-remote-tags "ls-remote --tags https://github.com/jikig-ai/soleur.git refs/tags/v[0-9]*" "$_argv"
+check_has iso-argv-ls-remote-tags "ls-remote --tags https://github.com/soleur-ai/soleur.git refs/tags/v[0-9]*" "$_argv"
 check iso-hostile-project-untouched ".git " "$(dirlist "$HOSTILE")"
 check iso-curl-first-arg -q "$(head -1 "$CURLARGS")"
 # the same call from an ordinary cwd with a clean env

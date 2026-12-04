@@ -9,7 +9,7 @@ Install the plugin:
 **Devin CLI:**
 
 ```bash
-devin plugins install jikig-ai/soleur#plugins/soleur -y
+devin plugins install soleur-ai/soleur#plugins/soleur -y
 ```
 
 Start a Devin session and use `/soleur:go <what you want to do>`. Use `-y` to skip the confirmation prompt. If the install hangs or fails, clone the repository and install from `./soleur/plugins/soleur`.
@@ -17,7 +17,7 @@ Start a Devin session and use `/soleur:go <what you want to do>`. Use `-y` to sk
 **Claude Code (recommended, via the published marketplace):**
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin marketplace add soleur-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 ```
 
@@ -43,12 +43,12 @@ directory self-ignores in git and nothing leaves your machine). Opt out with
 `SOLEUR_DISABLE_DECISION_LOG=1`. See
 [ADR-254](../../knowledge-base/engineering/architecture/decisions/ADR-254-tester-owned-local-decision-log.md).
 
-**Codex:** install with `codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur`,
+**Codex:** install with `codex plugin marketplace add soleur-ai/soleur --sparse .agents/plugins --sparse plugins/soleur`,
 then `codex plugin add soleur@soleur`. Start a new session, review `/hooks`,
 and use `$soleur:go <intent>`. Codex shares the same skills and agent
 definitions; see [compatibility instructions](codex/INSTRUCTIONS.md).
 
-**Devin CLI:** install with `devin plugins install jikig-ai/soleur#plugins/soleur -y` and update with `devin plugins update soleur`. To work
+**Devin CLI:** install with `devin plugins install soleur-ai/soleur#plugins/soleur -y` and update with `devin plugins update soleur`. To work
 on the plugin from this checkout, run `bash scripts/setup-devin.sh`, start a Devin session,
 and use `/soleur:go <intent>`. Devin shares the same skills and agent definitions; see
 [compatibility instructions](devin/INSTRUCTIONS.md). Devin **Cloud** sessions run under
@@ -393,7 +393,7 @@ The `agent-browser` skill provides comprehensive documentation on usage.
 **Devin CLI:**
 
 ```bash
-devin plugins install jikig-ai/soleur#plugins/soleur -y
+devin plugins install soleur-ai/soleur#plugins/soleur -y
 ```
 
 Use `-y` to skip the confirmation prompt. You must be signed in (`devin auth login`) for plugin installation. If the remote install hangs or fails, clone the repository and install from `./soleur/plugins/soleur`.
@@ -401,7 +401,7 @@ Use `-y` to skip the confirmation prompt. You must be signed in (`devin auth log
 **Claude Code (recommended, via the published marketplace):**
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin marketplace add soleur-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 ```
 
@@ -419,13 +419,13 @@ Use `/go <intent>` (Grok's bare entry name), not `/soleur:go`. If `grok inspect`
 <details>
 <summary>Installing from the monorepo directly (slower, and may time out)</summary>
 
-A first-time `claude plugin marketplace add jikig-ai/soleur` clones the whole repository
+A first-time `claude plugin marketplace add soleur-ai/soleur` clones the whole repository
 (~181 MiB), which takes about 329 seconds — well past the CLI's 120-second default. Add `--sparse`
 so it fetches only what a plugin install needs; that completes in about 78 seconds, inside the
 default limit:
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur --sparse .claude-plugin plugins
+claude plugin marketplace add soleur-ai/soleur --sparse .claude-plugin plugins
 claude plugin install soleur@soleur
 ```
 
@@ -445,7 +445,7 @@ cannot update in place and restarts as a re-clone.
 monorepo, so it is not subject to the timeout:
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin marketplace add soleur-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 claude plugin uninstall soleur@soleur
 claude plugin marketplace remove soleur
@@ -519,7 +519,7 @@ Code settings (`~/.claude/settings.json`), not in a checked-in project `.claude/
 
 Remove the key to turn the check off. Do not enable it in CI or ephemeral containers: the lookup
 uses unauthenticated GitHub requests, which GitHub limits to 60 per hour per IP address. A lookup
-runs `git ls-remote --tags` against github.com/jikig-ai/soleur and, for a commit-hash or local-checkout install
+runs `git ls-remote --tags` against github.com/soleur-ai/soleur and, for a commit-hash or local-checkout install
 only, one unauthenticated GitHub compare API request whose URL includes the installed commit hash (for a
 local checkout, its current commit, which may be one you have never pushed). It runs
 with git configuration isolated (no user git config, no ssh, no credentials of its own, https only; a
@@ -734,7 +734,7 @@ canonical grammar table: [known-external-tools](https://soleur.ai/known-external
 
 ## Version History
 
-See [GitHub Releases](https://github.com/jikig-ai/soleur/releases) for detailed version history.
+See [GitHub Releases](https://github.com/soleur-ai/soleur/releases) for detailed version history.
 
 ## License
 

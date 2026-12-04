@@ -54,8 +54,8 @@
 # Env: SOLEUR_FETCH_TIMEOUT (seconds per request, default 8, must be >= 1).
 set -uo pipefail
 
-REPO_URL="https://github.com/jikig-ai/soleur.git"
-COMPARE_API="https://api.github.com/repos/jikig-ai/soleur/compare"
+REPO_URL="https://github.com/soleur-ai/soleur.git"
+COMPARE_API="https://api.github.com/repos/soleur-ai/soleur/compare"
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 DIR_RE='^[0-9a-f]{12}(-[0-9a-f]{8})?$'

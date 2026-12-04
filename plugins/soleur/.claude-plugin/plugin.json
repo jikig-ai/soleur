@@ -7,7 +7,7 @@
     "url": "https://github.com/deruelle"
   },
   "homepage": "https://soleur.ai",
-  "repository": "https://github.com/jikig-ai/soleur",
+  "repository": "https://github.com/soleur-ai/soleur",
   "license": "BUSL-1.1",
   "engines": {
     "claude-code": ">=2.1.139"

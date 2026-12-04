@@ -1,9 +1,12 @@
-const REPO_URL = "https://api.github.com/repos/jikig-ai/soleur";
-const CONTRIBUTORS_URL = `${REPO_URL}/contributors?per_page=1&anon=1`;
-
 // Build-time fetch timeout — a hung GitHub endpoint otherwise stalls the
 // full Eleventy build. Manual AbortController per cq-abort-signal-timeout-vs-fake-timers.
 const FETCH_TIMEOUT_MS = 5000;
+
+function resolveRepo() {
+  return process.env.GITHUB_REPOSITORY === "jikig-ai/soleur"
+    ? "jikig-ai/soleur"
+    : "soleur-ai/soleur";
+}
 
 let cached;
 
@@ -40,10 +43,13 @@ async function fetchGithubStats() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
+  const repoUrl = `https://api.github.com/repos/${resolveRepo()}`;
+  const contributorsUrl = `${repoUrl}/contributors?per_page=1&anon=1`;
+
   try {
     const [repoRes, contribRes] = await Promise.all([
-      fetch(REPO_URL, { headers, signal: controller.signal }),
-      fetch(CONTRIBUTORS_URL, { headers, signal: controller.signal }),
+      fetch(repoUrl, { headers, signal: controller.signal }),
+      fetch(contributorsUrl, { headers, signal: controller.signal }),
     ]);
     if (!repoRes.ok) {
       throw new Error(`GitHub API ${repoRes.status}: ${repoRes.statusText}`);
