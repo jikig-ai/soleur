@@ -1152,12 +1152,17 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   assert_fixture_dir "$work"
   write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
   write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
-  cmd=$(printf '%s\n' "bash <<'EOF'" 'gh pr merge 145 --squash --auto' 'EOF')
-  payload=$(make_payload "$work" "$cmd")
-  exit_code=0
-  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
-  exit_code=${exit_code:-0}
-  assert_deny "T43 orchestrated stdin heredoc shell payload" "$incidents" "$out" "$exit_code"
+  local shell_prefix shell_idx=0 incident_case
+  for shell_prefix in 'bash' '/bin/bash --posix' '/bin/bash -o pipefail'; do
+    shell_idx=$((shell_idx + 1))
+    incident_case="$incidents/case-$shell_idx"
+    cmd=$(printf '%s\n' "$shell_prefix <<'EOF'" 'gh pr merge 145 --squash --auto' 'EOF')
+    payload=$(make_payload "$work" "$cmd")
+    exit_code=0
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T43 orchestrated stdin heredoc shell payload [$shell_prefix]" "$incident_case" "$out" "$exit_code"
+  done
   rm -rf "$tmp"
 }
 
@@ -1198,6 +1203,12 @@ t45_orchestrated_detached_head_deny() {
   out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   exit_code=${exit_code:-0}
   assert_deny "T45 orchestrated detached HEAD" "$incidents" "$out" "$exit_code"
+  mkdir -p "$work/subdir"
+  payload=$(make_payload "$work/subdir" "gh pr merge 147 --squash --auto")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents/subdir-cwd" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T45 orchestrated detached HEAD subdirectory cwd" "$incidents/subdir-cwd" "$out" "$exit_code"
   rm -rf "$tmp"
 }
 
@@ -1235,6 +1246,13 @@ t47_orchestrated_lexer_indirection_deny() {
     'gh pr -R other/repo merge 149 --squash --auto' \
     'gh pr --repo=other/repo merge 149 --squash --auto' \
     'gh pr -Rother/repo merge 149 --squash --auto' \
+    'a="pr merge 149"; gh $a --squash --auto' \
+    'gh $A $B 149 --squash --auto' \
+    "perl -E 'system(\"gh pr merge 149 --squash --auto\")'" \
+    "python3.12 -c 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "node -p 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
+    "gawk 'BEGIN{system(\"gh pr merge 149 --squash --auto\")}'" \
+    "php -r 'system(\"gh pr merge 149 --squash --auto\");'" \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")

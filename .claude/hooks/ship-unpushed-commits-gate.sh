@@ -107,7 +107,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value nw nested nested_rc env_long
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
@@ -139,27 +139,35 @@ command_merge_lexed() {
 
       embedded_ok=0
       case "$base" in
-        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|sed)
+        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed)
           embedded_ok=1 ;;
-        perl|ruby)
+        perl|perl[0-9]*|ruby|ruby[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
-            [[ "${items[$ai]}" == -*e* ]] && inline_code=1
+            [[ "${items[$ai]}" != --* && "${items[$ai]}" == -*[eE]* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
         node)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
-            case "${items[$ai]}" in -e|--eval|-e=*|--eval=*) inline_code=1 ;; esac
+            case "${items[$ai]}" in -e|--eval|-e=*|--eval=*|-p|--print|-p=*|--print=*) inline_code=1 ;; esac
+            [[ "${items[$ai]}" != --* && "${items[$ai]}" == -*[ep]* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
-        python|python3)
+        python|python[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
             case "${items[$ai]}" in -c|--command|-c=*|--command=*) inline_code=1 ;; esac
+          done
+          (( inline_code == 1 )) && embedded_ok=1 ;;
+        php)
+          inline_code=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            [[ "${items[$ai]}" == -r || "${items[$ai]}" == -r?* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
         git)
@@ -172,7 +180,7 @@ command_merge_lexed() {
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
@@ -195,6 +203,18 @@ command_merge_lexed() {
         fw="${a##*/}"
         [[ "$fw" == "gh" ]] && gh_seen=1
         [[ "$ff" == *x* ]] && { x_before=1; (( gh_seen == 1 )) && x_after_gh=1; }
+        if (( gh_seen == 1 )) && [[ "$fw" != "gh" ]]; then
+          if (( gh_repo_pending == 1 )); then
+            gh_repo_pending=0
+          elif [[ "$a" == "-R" || "$a" == "--repo" ]]; then
+            gh_repo_pending=1
+          elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
+            :
+          elif (( gh_first_operand == 0 )); then
+            [[ "$ff" == *x* ]] && x_operand=1
+            gh_first_operand=1
+          fi
+        fi
         if [[ "$a" == "pr" ]] && (( gh_seen == 1 || x_before == 1 )); then
           pr_scope=1
           pr_repo_value=0
@@ -206,6 +226,9 @@ command_merge_lexed() {
           fi
         fi
         if [[ "$a" == "merge" && "$gh_seen" == 1 && "$x_after_gh" == 1 ]]; then
+          return 0
+        fi
+        if (( x_operand == 1 )); then
           return 0
         fi
         # `gh pr` accepts its persistent repo selector before the merge
@@ -319,7 +342,7 @@ else
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
     && { grep -qE "\|[[:space:]]*${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]|$)" <<<"$CMD" \
-      || grep -qE "(^|[;&|(][[:space:]]*)${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]+-[A-Za-z]+)*[[:space:]]+<<" <<<"$CMD"; }; then
+      || grep -qE "(^|[;&|(][[:space:]]*)${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]+-[A-Za-z]+|[[:space:]]+--posix|[[:space:]]+-o[[:space:]]+pipefail)*[[:space:]]+<<" <<<"$CMD"; }; then
     # A shell fed a merge through stdin or a heredoc has no argv payload for
     # the lexer to re-enter. The raw mention plus the stdin-shell shape is
     # enough to enter the fail-closed arm; benign documentation is not piped
@@ -356,7 +379,8 @@ fi
 # "HEAD" and exits zero). The non-zero exit makes the empty-string fallthrough
 # unambiguous across git versions.
 CURRENT_BRANCH=$(git -C "$WORK_DIR" symbolic-ref --short -q HEAD 2>/dev/null || echo "")
-ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
+REPO_ROOT=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")
+ORCHESTRATED_METADATA="$REPO_ROOT/.soleur/orchestrated-child.json"
 deny_orchestrated_state() {
   emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD"
   jq -n '{
@@ -438,7 +462,7 @@ if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]];
   exit 0
 fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
-  SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
+  SCOPE_OUT="$REPO_ROOT/.soleur/orchestrated-scope-verification.json"
   # Static counting cannot prove which merge a chained or substituted shell
   # command will execute (global gh flags can move `pr merge` out of the
   # literal shape). Orchestrated children therefore get one unchained command.
@@ -495,7 +519,7 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
     }'
     exit 0
   fi
-  if ! (cd "$WORK_DIR" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
+  if ! (cd "$REPO_ROOT" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD"
     jq -n '{
       hookSpecificOutput: {
