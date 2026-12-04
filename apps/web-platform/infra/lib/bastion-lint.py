@@ -13,6 +13,9 @@ Called by apps/web-platform/infra/bastion.test.sh. Each mode prints one violatio
   settle  <cloud-init.yml> <bastion.yml>     Guard 3: the ADR-326 blocks are the web hosts' bytes
   hostkey <render.yml> <pub> <priv-file>     Guard 4: the only host key is the Terraform key
   shape   <infra-dir> <repo-root>            SHAPE: firewall, IP, type, literals, push filters
+  script-bytes <script>                      #13414: the script rides a raw `content: |` slot byte for
+                                             byte (strict UTF-8, no CR, YAML-safe characters, one final
+                                             LF, no trailing blank line, an unindented non-blank first line)
 """
 import base64
 import ipaddress
@@ -432,6 +435,34 @@ def hostkey(render, pub, priv_file):
     return bad
 
 
+# (#13414, CTO ruling B) The one definition of a script that rides raw in a `content: |` slot. PyYAML's
+# Reader printable set, minus NEL, the two Unicode line separators and the BOM (each a line break or a
+# stripped byte to some YAML reader); CR has its own fact. Escapes only, never literal separators.
+YAML_UNSAFE = re.compile(r"[^\t\n\x20-\x7e\xa0-‧‪-퟿-﻾＀-�\U00010000-\U0010ffff]")
+
+
+def script_bytes(path):
+    """One fact naming why `path` would not survive a clip-chomped literal block byte for byte."""
+    name = os.path.basename(path)
+    with open(path, "rb") as f:
+        b = f.read()
+    try:
+        t = b.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return ["%s: invalid UTF-8" % name]
+    first = t.split("\n", 1)[0]
+    m = YAML_UNSAFE.search(t)
+    for bad, fact in (("\r" in t, "CR"),
+                      (m, "YAML-unsafe character U+%04X" % ord(m.group()) if m else ""),
+                      (not t.endswith("\n"), "no final LF"),
+                      (t.endswith("\n\n"), "trailing blank line"),
+                      (not first.strip(" \t"), "blank first line"),
+                      (first[:1] in (" ", "\t"), "indented first line")):
+        if bad:
+            return ["%s: %s" % (name, fact)]
+    return []
+
+
 def glob_re(pat):
     out, i = "", 0
     while i < len(pat):
@@ -597,6 +628,8 @@ def main(argv):
             bad = emitter(*args)
         elif mode == "egresswhy":
             bad = egresswhy(*args)
+        elif mode == "script-bytes":
+            bad = script_bytes(*args)
         else:
             print("HARNESS: unknown mode %s" % mode, file=sys.stderr)
             return 2

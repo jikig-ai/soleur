@@ -134,13 +134,12 @@ write_files:
   # width-6 indent interpolation (the content column) of a file() value. templatefile does not re-scan
   # an interpolated value, so the scripts' own interpolation-like text passes through as data; only
   # this file's own text is scanned, so no dollar-brace or percent-brace pair may appear in these
-  # comments. bastion.test.sh hb_render_ok pins the render of that suite's own input map (each script
-  # byte-identical to its repo file); bastion.tf's values for the three keys are held by
-  # terraform-target-parity.test.ts (the kernel-marker value also by bastion.test.sh tfpin). A new
-  # bastion script changes these together: the
-  # bastion.tf templatefile map entry bastion_<x>_sh = file(...), bastion.test.sh hb_render_ok and
-  # tpl_inputs, bastion-runcmd-rehearsal.test.sh render() and its B1 sha256 fact, and the bastion
-  # value pins in plugins/soleur/test/terraform-target-parity.test.ts.
+  # comments. The contract's four layers are in bastion.test.sh's header; bastion.tf's raw-script
+  # precondition holds the real render. A new bastion script changes these together: in bastion.tf
+  # the templatefile map entry bastion_<x>_sh = file(...) and the precondition's path map; in
+  # bastion.test.sh SCRIPTS and tpl_inputs; in bastion-runcmd-rehearsal.test.sh the render() map,
+  # the scripts_raw args and the B1 sha256 fact; and the bastion pins in
+  # plugins/soleur/test/terraform-target-parity.test.ts.
   - path: /usr/local/sbin/bastion-egress.sh
     content: |
       ${indent(6, bastion_egress_sh)}
