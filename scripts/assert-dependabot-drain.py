@@ -672,6 +672,28 @@ def main():
     watched = WATCHED_PACKAGES
     covered = {(m, pkg, major) for m, pkg, major, _ in REQUIRED}
     for manifest, pkgs in packages.items():
+        # Arborist resolves lock keys as paths; raw-string lookup is not enough.
+        # Reject noncanonical spellings and collisions rather than emulating path
+        # resolution ambiguously. Skip the root key, whose empty spelling is normal.
+        normalized_keys = {}
+        malformed_keys = []
+        for lock_key in pkgs:
+            if lock_key == "":
+                continue
+            normalized = posixpath.normpath(lock_key)
+            segments = lock_key.split("/")
+            if lock_key != normalized or any(part in {"", ".", ".."} for part in segments):
+                malformed_keys.append(lock_key)
+                continue
+            prior = normalized_keys.setdefault(normalized, lock_key)
+            if prior != lock_key:
+                malformed_keys.append(f"{lock_key} (collides with {prior})")
+        if malformed_keys:
+            failures.append(
+                f"{manifest}: noncanonical or colliding lockfile key(s) {malformed_keys}. "
+                f"npm/arborist resolves these as paths, so raw-key provenance checks can "
+                f"disconnect a child from the parent metadata that governs how it installs.")
+            continue
         aliases = npm_aliases(pkgs)
         for key, meta in pkgs.items():
             if "node_modules/" not in key:
@@ -755,10 +777,15 @@ def main():
                             current += "/node_modules/" + piece
                             yield current
 
+                def js_truthy(value):
+                    # JavaScript truthiness differs from Python for empty arrays
+                    # and objects: both are truthy in JS. npm uses JS semantics here.
+                    return bool(value) or isinstance(value, (list, dict))
+
                 def truthy_container_flags(container_meta):
-                    bundled = bool(container_meta.get("inBundle"))
-                    shrinkwrapped = bool(container_meta.get("hasShrinkwrap") or
-                                         container_meta.get("_hasShrinkwrap"))
+                    bundled = js_truthy(container_meta.get("inBundle"))
+                    shrinkwrapped = (js_truthy(container_meta.get("hasShrinkwrap")) or
+                                     js_truthy(container_meta.get("_hasShrinkwrap")))
                     for field in ("bundleDependencies", "bundledDependencies"):
                         value = container_meta.get(field)
                         if value is True or (isinstance(value, list) and value):

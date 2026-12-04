@@ -1046,6 +1046,68 @@ if build_fixture '{"node_modules/parent": {"version": "1.0.0", "_hasShrinkwrap":
 else fail "could not build legacy-shrinkwrap fixture"; fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# JavaScript truthiness makes empty arrays/objects true, and arborist resolves
+# lock keys as paths rather than raw strings.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "hasShrinkwrap": []}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an empty-list-shrinkwrap-shadowed watched package exited 0"
+  elif ! grep -qF "hasShrinkwrap" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the empty-list-shrinkwrap check"
+  else
+    pass "an empty-list-shrinkwrap-shadowed watched package is rejected"
+  fi
+else fail "could not build empty-list-shrinkwrap fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "_hasShrinkwrap": {}}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an empty-object-shrinkwrap-shadowed watched package exited 0"
+  elif ! grep -qF "hasShrinkwrap" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the empty-object-shrinkwrap check"
+  else
+    pass "an empty-object-shrinkwrap-shadowed watched package is rejected"
+  fi
+else fail "could not build empty-object-shrinkwrap fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent/": {"version": "1.0.0", "hasShrinkwrap": true}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a trailing-slash parent-key laundering shape exited 0"
+  elif ! grep -qF "noncanonical or colliding lockfile key" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the trailing-slash-key check"
+  else
+    pass "a trailing-slash parent-key laundering shape is rejected"
+  fi
+else fail "could not build trailing-slash-key fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "hasShrinkwrap": true}, "node_modules/q/../parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a dot-segment child-key laundering shape exited 0"
+  elif ! grep -qF "noncanonical or colliding lockfile key" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the dot-segment-key check"
+  else
+    pass "a dot-segment child-key laundering shape is rejected"
+  fi
+else fail "could not build dot-segment-key fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0"}, "node_modules/parent/": {"version": "1.0.0", "hasShrinkwrap": true}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a colliding parent-key laundering shape exited 0"
+  elif ! grep -qF "noncanonical or colliding lockfile key" "$SANDBOX/last.out"; then
+    fail "reddened, but not via the colliding-key check"
+  else
+    pass "a colliding parent-key laundering shape is rejected"
+  fi
+else fail "could not build colliding-key fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -1063,7 +1125,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=95
+MIN_ASSERTIONS=100
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
