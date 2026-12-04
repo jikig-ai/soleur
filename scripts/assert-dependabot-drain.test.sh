@@ -957,6 +957,32 @@ if build_fixture '{"node_modules/innocent": {"version": "1.0.0", "resolved": "np
 else fail "could not build scoped npm-resolved fixture"; fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# Bundled/shrinkwrapped code comes from the parent tarball; child resolved+integrity
+# fields are decorative claims npm does not fetch.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "bundleDependencies": ["minimatch"]}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "inBundle": true, "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a bundled watched package with decorative registry provenance exited 0"
+  elif ! grep -qF "bundleDependencies/inBundle" "$SANDBOX/last.out"; then
+    fail "reddened, but not via bundled-provenance validation"
+  else
+    pass "a bundled watched package with decorative registry provenance is rejected"
+  fi
+else fail "could not build bundled fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "hasShrinkwrap": true}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a shrinkwrap-shadowed watched package with decorative registry provenance exited 0"
+  elif ! grep -qF "hasShrinkwrap" "$SANDBOX/last.out"; then
+    fail "reddened, but not via shrinkwrap provenance validation"
+  else
+    pass "a shrinkwrap-shadowed watched package with decorative registry provenance is rejected"
+  fi
+else fail "could not build shrinkwrap fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -974,7 +1000,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=88
+MIN_ASSERTIONS=90
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1

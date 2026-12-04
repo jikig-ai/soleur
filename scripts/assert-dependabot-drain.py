@@ -719,7 +719,7 @@ def main():
             # tarball path for the census. Only the spec families npm lockfiles
             # use for transportable code are interpretable here; anything else
             # fails closed for every entry because its fetch semantics are unknown.
-            if isinstance(resolved_spec_value, str) and resolved:
+            if isinstance(resolved_spec_value, str) and resolved_spec_value:
                 spec = re.sub(r"[\t\n\r]", "", resolved_spec_value).strip().lower()
                 if spec.startswith("npm:"):
                     alias = npm_alias_target(spec)
@@ -736,6 +736,33 @@ def main():
                     continue
             all_names.update(resolved_url_packages(resolved_spec_value))
             hit = all_names & watched
+            if hit:
+                bundled = meta.get("inBundle") is True
+                shrinkwrapped = False
+                for parent_key, parent_meta in pkgs.items():
+                    if parent_key == key:
+                        continue
+                    bundle_lists = []
+                    for field in ("bundleDependencies", "bundledDependencies"):
+                        value = parent_meta.get(field)
+                        if value is True:
+                            bundle_lists.append(sorted(hit))
+                        elif isinstance(value, list):
+                            bundle_lists.append(value)
+                    prefix = parent_key + "/node_modules/" if parent_key else "node_modules/"
+                    below_parent = key.startswith(prefix) or (parent_key == "" and key.count("node_modules/") == 1)
+                    if below_parent and any(name in hit for deps in bundle_lists for name in deps):
+                        bundled = True
+                    if below_parent and parent_key and parent_meta.get("hasShrinkwrap") is True:
+                        shrinkwrapped = True
+                if bundled or shrinkwrapped:
+                    reason = "a bundleDependencies/inBundle" if bundled else "a hasShrinkwrap"
+                    failures.append(
+                        f"{manifest}: {key} is watched package(s) {sorted(hit)} inside {reason} "
+                        f"tree. npm installs bundled/shrinkwrapped code from the parent tarball, "
+                        f"not from this entry's resolved+integrity claims, so version and registry "
+                        f"provenance here are unverified; vendor through normal lockfile resolution.")
+                    continue
             version_for_provenance = meta.get("version")
             if (hit or legitimate_alias) and version_for_provenance:
                 identity = meta_name if legitimate_alias else entry_name(key, meta)
