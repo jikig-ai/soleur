@@ -11968,11 +11968,14 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     if (refs.length) v.push(`closure: heartbeat references ${refs.join(", ")}`);
   }
 
-  // Baked by exactly one real reference, base64, inside the user_data template map.
+  // Baked by exactly one real reference, base64, inside the user_data template map. Since #13157 the map is
+  // the local bastion_user_data_plain, stored base64gzip'd as local.bastion_user_data, which the server uses.
   const src = g2eStrip(t.bastion);
   const server = g2eResource(src, "hcloud_server", "bastion");
   if ("defect" in server) return [...v, `hcloud_server.bastion ${server.defect}`];
-  const map = /^\s*user_data\s*=\s*templatefile\("\$\{path\.module\}\/bastion-cloud-init\.yml", \{\n([\s\S]*?)^\s*\}\)\s*$/m.exec(server.body)?.[1] ?? "";
+  const map = /^\s*bastion_user_data_plain\s*=\s*templatefile\("\$\{path\.module\}\/bastion-cloud-init\.yml", \{\n([\s\S]*?)^\s*\}\)\s*$/m.exec(src)?.[1] ?? "";
+  if ([...server.body.matchAll(/^\s*user_data\s*=\s*local\.bastion_user_data\s*$/gm)].length !== 1) v.push("the server's user_data is not local.bastion_user_data");
+  if ([...src.matchAll(/^\s*bastion_user_data\s*=\s*base64gzip\(local\.bastion_user_data_plain\)\s*$/gm)].length !== 1) v.push("local.bastion_user_data is not base64gzip of the template map");
   if (!/^\s*host_name\s*=/m.test(map)) v.push("user_data template map not found");
   const baked = [...map.matchAll(/^\s*bastion_heartbeat_env_b64\s*=\s*base64encode\("HEARTBEAT_URL=\$\{betteruptime_heartbeat\.bastion\.url\}\\n"\)\s*$/gm)].length;
   if (baked !== 1) v.push(`user_data bakes the URL ${baked} times, want 1`);
@@ -11984,6 +11987,18 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     const keys = (map.match(new RegExp(`\\bbastion_${s}_b64\\b`, "g")) ?? []).length;
     const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_b64\\s*=\\s*base64encode\\(file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\)\\s*$`, "gm"))].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
+  }
+
+  // (#13157) The kernel marker: its script, its 0600 env file (the dedicated token and the ingest URL local), and the
+  // egress Logs host read from that same local, each exactly once. bastion.test.sh pins the same values in its own map.
+  {
+    const keys = (map.match(/\bbastion_kernel_marker_b64\b/g) ?? []).length;
+    const script = [...map.matchAll(/^\s*bastion_kernel_marker_b64\s*=\s*base64encode\(file\("\$\{path\.module\}\/bastion-kernel-marker\.sh"\)\)\s*$/gm)].length;
+    if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-kernel-marker.sh ${script} times over ${keys} keys, want 1 over 1`);
+    const env = [...map.matchAll(/^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$/gm)].length;
+    if (env !== 1 || (map.match(/\bbastion_kernel_marker_env_b64\b/g) ?? []).length !== 1) v.push(`the marker env file is baked ${env} times, want 1`);
+    const host = [...map.matchAll(/^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$/gm)].length;
+    if (host !== 1 || (map.match(/\bbastion_betterstack_ingest_host\s*=/g) ?? []).length !== 1) v.push(`the egress Logs host is passed ${host} times, want 1`);
   }
 
   // user_data must stay replace-forcing: an ignored user_data would never deliver a changed beat.
@@ -12021,6 +12036,9 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
   const ENV_VALUE = String.raw`base64encode("HEARTBEAT_URL=${"$"}{betteruptime_heartbeat.bastion.url}\n")`;
   const URL_REF = "betteruptime_heartbeat.bastion.url";
   const SCRIPT_VALUE = String.raw`base64encode(file("${"$"}{path.module}/bastion-heartbeat.sh"))`;
+  const KM_SCRIPT_VALUE = String.raw`base64encode(file("${"$"}{path.module}/bastion-kernel-marker.sh"))`;
+  const KM_ENV_VALUE = String.raw`base64encode("LOGS_TOKEN=${"$"}{var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n")`;
+  const KM_HOST_LINE = "bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host\n";
   const SSH_STAGE = "            terraform apply -auto-approve -input=false \\\n";
   const CALLEE_TARGET = /^( *)(-target=['"]?hcloud_server\.bastion['"]?)( \\)?$/m;
 
@@ -12035,7 +12053,7 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
     expect([...c].filter((a) => /^(hcloud|tls)_/.test(a))).toEqual([]);
   });
 
-  test("every mutation of the delivery shape is RED for its own reason (rows 1-12)", () => {
+  test("every mutation of the delivery shape is RED for its own reason (rows 1-13)", () => {
     const planted = tree.callees.map((c, i) => {
       expect([i, CALLEE_TARGET.test(c)]).toEqual([i, true]);
       return c.replace(CALLEE_TARGET, (_l, ind) => `${_l}\n${ind}-target=${BASTION_HB} \\`);
@@ -12089,8 +12107,14 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["5 an arm line by monitor name only", { arm: `${tree.arm}\narm_one 'soleur-bastion-prd' 200 || rc=1\n` }, /arm-heartbeats\.sh arms it/],
       ["6 the block references the host key", { alerts: inHb('= "soleur-bastion-prd"', "= tls_private_key.bastion_host_ssh.id") }, /closure: heartbeat references tls_private_key\.bastion_host_ssh/],
       ["8 the map of another template", { bastion: sub(tree.bastion, 'templatefile("${path.module}/bastion-cloud-init.yml"', 'templatefile("${path.module}/cloud-init.yml"') }, /user_data template map not found/],
+      ["8 the server bypasses the stored local", { bastion: sub(tree.bastion, "user_data = local.bastion_user_data\n", "user_data = local.bastion_user_data_plain\n") }, /server's user_data is not local\.bastion_user_data/],
+      ["8 the stored local loses base64gzip", { bastion: sub(tree.bastion, "base64gzip(local.bastion_user_data_plain)", "base64encode(local.bastion_user_data_plain)") }, /not base64gzip of the template map/],
+      ["13 the kernel-marker key ships another script", { bastion: sub(tree.bastion, KM_SCRIPT_VALUE, KM_SCRIPT_VALUE.replace("bastion-kernel-marker", "host-kernel-marker")) }, /ships bastion-kernel-marker\.sh 0 times/],
+      ["13 the marker env file carries another variable", { bastion: sub(tree.bastion, KM_ENV_VALUE, KM_ENV_VALUE.replace("var.bastion_betterstack_logs_token", "var.git_data_betterstack_logs_token")) }, /marker env file is baked 0 times/],
+      ["13 the marker env file loses its URL line", { bastion: sub(tree.bastion, KM_ENV_VALUE, KM_ENV_VALUE.replace(String.raw`LOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n`, "")) }, /marker env file is baked 0 times/],
+      ["13 the egress Logs host is a literal", { bastion: sub(tree.bastion, KM_HOST_LINE, 'bastion_betterstack_ingest_host = "logs.example"\n') }, /egress Logs host is passed 0 times/],
     ];
-    expect(rows.length).toBe(47);
+    expect(rows.length).toBe(53);
     for (const [label, edit, want] of rows) {
       for (const [k, val] of Object.entries(edit)) expect([label, val === tree[k as keyof BastionHbTree]]).toEqual([label, false]);
       const v = bastionHeartbeatViolations({ ...tree, ...edit });

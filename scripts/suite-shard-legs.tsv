@@ -707,6 +707,7 @@ tests/scripts/bastion-boot-verify	3
 tests/scripts/bastion-host-birth-gate	7
 tests/scripts/bastion-host-replace-gate	9
 tests/scripts/bastion-host-replace-workflow	11
+tests/scripts/bastion-logs-bootstrap	2
 tests/scripts/betterstack-absence-classifier	8
 tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2

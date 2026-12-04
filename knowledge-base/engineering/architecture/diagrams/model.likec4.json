@@ -1325,7 +1325,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -1639,6 +1639,17 @@
 "id": "1apgbd4u4mbk",
 "title": "Loads canonical skills, command wrappers, agent instructions, MCP connections, and compatible hooks"
 },
+"1axp5evk7qezf": {
+"technology": "curl -> Better Stack Logs (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "1axp5evk7qezf",
+"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157)"
+},
 "1axywp01wt5rs": {
 "technology": "HTTPS",
 "source": {
@@ -1944,17 +1955,6 @@
 "id": "1qaph839sxqkq",
 "title": "CONNECT tunnel per entitled session — Proxy-Authorization Basic <workspaceId>:<sessionToken>; TLS handshake metadata only, payloads end-to-end"
 },
-"1rxatw5u5t1nb": {
-"technology": "curl (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "1rxatw5u5t1nb",
-"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 2700 s of uptime, and posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 21 minutes. Armed 2026-12-02 (runbook bastion-host.md, D4): born paused, armed after the replace delivered the beat. No log shipper: the kernel marker is #13157"
-},
 "1ry39ri4r59sx": {
 "technology": "curl -> Sentry store API (HTTPS)",
 "source": {
@@ -2128,17 +2128,6 @@
 },
 "id": "1xrpzrr8q19ef",
 "title": "Injects secrets"
-},
-"20907t23auq5h": {
-"technology": "HTTPS (ClickHouse SQL)",
-"source": {
-"model": "founder"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "20907t23auq5h",
-"title": "cve-exposure host-state read: fixed read-only ClickHouse SQL through scripts/betterstack-query.sh under the Doppler prd_terraform credential via the upstream-verified reader (byte-identical to main); output is session-only; the same read now also decodes the periodic SOLEUR_HOST_KERNEL kernel marker (#12007), so a host reports `observed` only from a valid row at most 48 hours old, `stale` from an older periodic row or a failed-deploy row alone, and `unknown` otherwise; the query is documented in the betterstack-log-query runbook"
 },
 "20mxc9i97mhst": {
 "technology": "File I/O",
@@ -2881,6 +2870,17 @@
 "id": "387i48ce28fsa",
 "title": "Pages the operator — the LARGER of two independent exits (betterstack is the other; a Sentry outage is survivable BY DESIGN). Issue alerts route to email → target_type issue owners with fallthrough_type ActiveMembers; a few rules set fallthrough_type NoOne instead (issue-alerts.tf is the authoritative list). Every rule is a `sentry_alert` carrying the route as `action_filters[].actions[].email` with a lowercase `target_type = issue_owners`; since #8451 the two rules whose `event_unique_user_frequency_count` trigger the pinned provider cannot express (`auth_per_user_loop` and `sandbox_startup_failure`) are FROZEN `sentry_alert` blocks (`legacy_trigger_conditions`, `ignore_changes = all`), no longer `sentry_issue_alert`. `scripts/sentry-alert-live-fidelity.sh` checks every `sentry_alert` field-for-field against the plan-derived reference (#8050) after each apply and daily. One further rule is live in the project and ABSENT FROM IaC: the Sentry-default `Send a notification for high priority issues` — empty filters, null environment, NotifyEmailAction with target_type IssueOwners and fallthrough_type ActiveMembers. Its conditions are New/ExistingHighPriorityIssueCondition, i.e. FIRST-SEEN and ESCALATED-TO — NOT a recurrence of an issue that is already high priority. Since Sentry derives high priority from level, it is what actually routes a level=error event carrying no matching tag filter (the release-outcome mirror among them), and a repeat of an identical event is silent on this route. It is UI-managed, so ADR-031's IaC-is-the-source-of-truth posture does not cover it; tracked as #7142. NB IssueOwners has no ownership rule on this project, so the fallthrough is what actually reaches a human: a NoOne rule fires and pages nobody, by design only where issue-alerts.tf says so and a defect anywhere else. The cron monitors open an issue on a missed/failed check-in (per-monitor failure_issue_threshold). Since #8630 those issues reach email through one more `sentry_alert`, `cron_monitor_failure` in cron-monitor-alerts.tf, which binds every routed cron detector in `monitor_ids` (first-seen, reappeared and regression triggers; at most one email per monitor per 24 h) with the same issue_owners → ActiveMembers route. A MUTED monitor environment creates no issue, so it pages nobody even though it is routed; mute is not expressible in the provider. The uptime monitors open an issue on downtime, but their detectors are bound to no workflow, so this edge claims no route for them"
 },
+"389h5k0528vdx": {
+"technology": "HTTPS (ClickHouse SQL)",
+"source": {
+"model": "founder"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "389h5k0528vdx",
+"title": "cve-exposure host-state read: fixed read-only ClickHouse SQL through scripts/betterstack-query.sh under the Doppler prd_terraform credential via the upstream-verified reader (byte-identical to main); output is session-only; the same read now also decodes the periodic SOLEUR_HOST_KERNEL kernel marker (#12007), so a host reports `observed` only from a valid row at most 48 hours old, `stale` from an older periodic row or a failed-deploy row alone, and `unknown` otherwise; since #13157 it also reads the bastion's own Logs source soleur-bastion-logs-prd in isolation (explicit table pins; a failed read makes only the bastion `unknown` with a read_class); the query is documented in the betterstack-log-query runbook"
+},
 "394luvufs3uia": {
 "technology": "PreToolUse hook (deny disposition, ADR-162)",
 "source": {
@@ -3333,6 +3333,17 @@
 },
 "id": "8p9oloc4osac",
 "title": "Phase 0.5 assessment"
+},
+"9see6o8off9z": {
+"technology": "curl (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "9see6o8off9z",
+"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 900 s of uptime (refresh every 5 min) on a host born from the #13157 template; a host born earlier refreshes every 15 min and allows 2700 s until that replace; it posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 21 minutes. Armed 2026-12-02 (runbook bastion-host.md, D4): born paused, armed after the replace delivered the beat"
 },
 "ajv7s70947f": {
 "technology": "Slack push",
@@ -6402,7 +6413,7 @@
 },
 "parent": null,
 "relations": [
-"20907t23auq5h"
+"389h5k0528vdx"
 ],
 "color": "gray",
 "line": "dashed",
@@ -8112,10 +8123,11 @@
 },
 "parent": null,
 "relations": [
+"1axp5evk7qezf",
 "1eiqdhwmybug3",
-"1rxatw5u5t1nb",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
+"9see6o8off9z",
 "olj1xtpe9msz"
 ],
 "color": "gray",
@@ -16107,7 +16119,7 @@
 },
 "parent": null,
 "relations": [
-"20907t23auq5h"
+"389h5k0528vdx"
 ],
 "color": "gray",
 "line": "dashed",
@@ -19136,7 +19148,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "tags": [],
 "notation": "Container",
@@ -26611,7 +26623,7 @@
 },
 "parent": null,
 "relations": [
-"20907t23auq5h"
+"389h5k0528vdx"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26892,7 +26904,7 @@
 "id": "1rzyg9h",
 "source": "platform.infra.bastion",
 "target": "betterstack",
-"label": "Heartbeat soleur-bastion-prd (#13113): a \n60 s timer beats while the egress \nallowlist was refreshed within 2700 s of \nuptime, and posts /fail with \nreason=egress_refresh_stale otherwise; ",
+"label": "[...]",
 "points": [
 [
 14392,
@@ -27009,18 +27021,18 @@
 ],
 "labelBBox": {
 "x": 12321,
-"y": 1735,
-"width": 258,
-"height": 106
+"y": 1776,
+"width": 25,
+"height": 18
 },
 "parent": null,
 "relations": [
-"1rxatw5u5t1nb"
+"1axp5evk7qezf",
+"9see6o8off9z"
 ],
 "color": "gray",
 "line": "dashed",
-"head": "normal",
-"technology": "curl (HTTPS)"
+"head": "normal"
 },
 {
 "id": "1gm5lip",

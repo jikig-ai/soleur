@@ -95,7 +95,7 @@
    "kind": "log-sink",
    "at_rest": {
     "mechanism": "provider-managed:betterstack-encrypted-at-rest",
-    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); source 2457081",
+    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
     "attestation_url": "https://betterstack.com/security",
     "retrieved_on": "2026-07-24",
     "defends_against": "physical-media compromise of the log store",
@@ -411,15 +411,15 @@
    "kind": "secret-store",
    "at_rest": {
     "mechanism": "plaintext-exception",
-    "evidence": "apps/web-platform/infra/bastion-cloud-init.yml: ssh_keys (ed25519_private/ed25519_public from tls_private_key.bastion_host_ssh, bastion.tf) written by cloud-init to /etc/ssh at 0600 root, the Sentry DSN baked into the runcmd _emit helper, and the Better Stack heartbeat URL in /etc/soleur/bastion-heartbeat.env at 0600 root (#13113). No volume, no LUKS; the root disk holds the OS, journald and cloud-init's own copies of user_data (/var/lib/cloud/instance/user-data.txt and cloud-config.txt hold the host private key; /var/lib/cloud/instance/scripts/runcmd holds the DSN; the user-data copies also hold the heartbeat URL), all root-only. All three values also sit in hcloud_server.bastion.user_data at Hetzner; Terraform state holds user_data only as a hash, but carries the host private key (tls_private_key.bastion_host_ssh) and the heartbeat URL (betteruptime_heartbeat.bastion.url) in clear (the EXPOSURE note in bastion.tf).",
+    "evidence": "apps/web-platform/infra/bastion-cloud-init.yml: ssh_keys (ed25519_private/ed25519_public from tls_private_key.bastion_host_ssh, bastion.tf) written by cloud-init to /etc/ssh at 0600 root, the Sentry DSN baked into the runcmd _emit helper, the Better Stack heartbeat URL in /etc/soleur/bastion-heartbeat.env at 0600 root (#13113), and the Better Stack Logs ingest token of the bastion-only source soleur-bastion-logs-prd in /etc/soleur/bastion-kernel-marker.env at 0600 root (LOGS_TOKEN, #13157). No volume, no LUKS; the root disk holds the OS, journald and cloud-init's own copies of user_data (/var/lib/cloud/instance/user-data.txt and cloud-config.txt hold the host private key; /var/lib/cloud/instance/scripts/runcmd holds the DSN; the user-data copies also hold the heartbeat URL and the Logs token), all root-only. All four values also sit in hcloud_server.bastion.user_data at Hetzner, stored as base64gzip since #13157 (compression, not encryption); Terraform state holds user_data only as a hash, but carries the host private key (tls_private_key.bastion_host_ssh) and the heartbeat URL (betteruptime_heartbeat.bastion.url) in clear (the EXPOSURE note in bastion.tf). The Logs token is the sensitive variable bastion_betterstack_logs_token: state holds it only inside the user_data hash, and the replace workflow's plan JSON holds it in clear under umask 077, never printed or uploaded, deleted on always().",
     "defends_against": "nothing at rest; there is no user data on this disk to protect",
-    "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key, the Sentry DSN and the heartbeat URL (which can only send beats or a /fail for that one monitor); a reader of main-root Terraform state reads the host private key and the heartbeat URL in clear",
+    "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key, the Sentry DSN, the heartbeat URL (which can only send beats or a /fail for that one monitor) and the Logs token (which can only write rows, forged bastion kernel rows included, to the bastion-only source); a reader of main-root Terraform state reads the host private key and the heartbeat URL in clear",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:no inbound path to the bastion in step 2a (sshd masked, zero-rule Hetzner firewall); born 2026-11-28 (bastion-host-create run 46196464336), planned with no inbound path (birth gate fw_rules=0)",
     "exception": {
-     "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secrets are its own host key, the write-only Sentry DSN and one heartbeat URL, so it would move the plaintext rather than remove it",
+     "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secrets are its own host key, the write-only Sentry DSN, one heartbeat URL and one write-only Logs ingest token, so it would move the plaintext rather than remove it",
      "tracking_issue": "#12867",
-     "reevaluate_when": "the bastion stores anything beyond the OS, journald, its host key, the Sentry DSN and the Better Stack heartbeat URL (the last two accepted here; for example a cached credential in ADR-327 step 3)",
+     "reevaluate_when": "the bastion stores anything beyond the OS, journald, its host key, the Sentry DSN, the Better Stack heartbeat URL and the bastion-only Logs ingest token (the last three accepted here; for example a cached credential in ADR-327 step 3)",
      "expires_on": "2027-02-15"
     }
    }
@@ -585,6 +585,16 @@
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
     "does_not_defend": "a leaked heartbeat URL: its holder can send false beats or a false /fail for this one monitor; certificate validation trusts the system CA bundle with no pin, so a CA in that bundle can impersonate the vendor",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "bastion -> Better Stack Logs ingest (kernel marker)",
+   "enforced_at": "apps/web-platform/infra/bastion-kernel-marker.sh (curl --proto =https --tlsv1.2, Authorization on stdin config) over the soleur_egress_logs set in bastion-egress.sh (root only, tcp/443)",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a leaked token: its holder can write bastion rows to the bastion-only source; certificate validation trusts the system CA bundle with no pin, so a CA in that bundle can impersonate the vendor; root on the bastion can exfiltrate to any tenant's source on Better Stack's multi-tenant AS10922 ingest addresses",
     "disclosed_as": "not-publicly-claimed"
    }
   }
