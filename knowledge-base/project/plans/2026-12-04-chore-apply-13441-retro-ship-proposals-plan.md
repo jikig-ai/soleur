@@ -665,3 +665,5 @@ The review panel changed four pieces of prose quoted above. The original text in
 - **#13490 reason.** The reason no longer says "dirty". The five gates refuse once an unpushed fix commit exists (#13484 already lets a disarm through the dirty-tree check).
 
 Ship headroom after these changes: 102 B (AC1 asks for at least 100).
+- **Fixture hardening (test-design seat).** The seat ran mutation tests against the fence. Three allowlist mutants survived: dropping `A-Z`, keeping shell metacharacters, and keeping `\`/`$`. A fourth survived by cutting the name to 100 characters before cleaning it. The S2 row now has 13 names: it adds a name full of shell metacharacters and an uppercase name, and the 150-character name now starts with control bytes. New prose pins check the shard_red sentences in both SKILL.md files. `MIN_VERDICTS` was 2966, which still passed when every S row was switched off; it is now 3061, the measured green total.
+- **Dedup contract.** The fence prints one `shard_red` line per cleaned name per poll invocation. Two checks whose names clean to the same string share one line. That is acceptable, because fix step 1 lists every raw red check anyway.
