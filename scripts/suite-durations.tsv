@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-03T22:41:08Z
+# generated-at=2026-12-04T02:06:36Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -466,6 +466,7 @@ scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
 scripts/ga-lb-pool-soak-6027	1539	floor
 scripts/generate-kb-index-live	2052	measured
+scripts/gh-org-transfer-snapshot	1535	floor
 scripts/ghcr-read-retired-8036	1745	measured
 scripts/git-data-boot-poll-8178	2086	measured
 scripts/git-data-reboot-evidence-landed-8210	1407	measured
