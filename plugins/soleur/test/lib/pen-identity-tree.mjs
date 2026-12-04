@@ -188,7 +188,7 @@ export function buildPenTree(home, layout, opts = {}) {
   return { home, prefix, pkgDir, binPen: join(bin, "pen"), fakeBin: join(home, "fakebin") };
 }
 
-/** Copy the repo's committed install manifest set next to a prefix (what check_deps.sh installs from). */
+/** Copy the repo's committed lockfile pair next to a prefix (what check_deps.sh installs from). */
 export function copyLockPair(fromDir, prefix) {
   mkdirSync(prefix, { recursive: true });
   for (const f of ["package.json", "package-lock.json"]) copyFileSync(join(fromDir, f), join(prefix, f));

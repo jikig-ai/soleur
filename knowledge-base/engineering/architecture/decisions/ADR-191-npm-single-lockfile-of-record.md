@@ -249,3 +249,14 @@ design-tool cases that the pen.dev account's plan usage limit refused ("plan usa
 identically on the control. So 0.3.321 matches the control on everything the quota allowed: install, `pen status` Active, the
 REPL surface and prompt, `save()`, the removed-tool hints. The 16 quota-blocked cases are unmeasured on either version, and the
 condition stays open until a run with quota is green.
+
+**Addendum 2026-12-04 (#13370): pen-cli regeneration floor and dependency overrides.** The 2026-10-26 statement that
+pen-cli carries no `.npmrc` "by design" is superseded. `pen-cli/.npmrc` now carries `min-release-age=3` for one reason only:
+future lockfile regeneration must not resolve a package version published moments earlier. It is not an install-time control —
+`npm ci` ignores that setting, and the install remains pinned by the committed lockfile plus `--ignore-scripts`. Because npm
+packing strips nested `.npmrc` files, the published adapter payload cannot be required to contain it; installers copy it only
+when the source checkout carries it. The same regeneration now records seven pen-cli override entries: `undici` 8.12.4,
+`sharp` 0.35.5, `minimatch` 11.0.10, `@anthropic-ai/claude-agent-sdk` 0.3.321, `cross-spawn` 7.1.2, `qs` 6.17.1, and scoped
+`@earendil-works/pi-coding-agent › brace-expansion` 5.0.13. The refreshed engine-contract probe evidence records 145 passing
+checks on 2026-12-03; the quota-blocked design-tool cases remain the same pre-existing unmeasured surface described in the
+2026-11-10 addendum, not a regression introduced by these overrides.

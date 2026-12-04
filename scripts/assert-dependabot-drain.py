@@ -123,9 +123,9 @@ REQUIRED = [
     ("web-platform", "@opentelemetry/propagator-jaeger", 2, "2.9.0"),
     ("root", "js-yaml", 3, "3.15.2"),
     ("root", "js-yaml", 4, "4.3.2"),
-    # markdownlint-cli@0.50.1 declares js-yaml ~5.5.0. The v5 row is a
-    # completeness/support floor for that consumer, not a new advisory floor; v3/v4
-    # retain their GHSA-2883-xcg3-v3hh rows above.
+    # markdownlint-cli@0.50.1 declares js-yaml ~5.5.0. The v5 row is both a
+    # completeness/support floor for that consumer and a security floor: js-yaml v5
+    # has its own advisories, so FLOOR_ANCHORS pins the row at 5.5.0 as well.
     ("root", "js-yaml", 5, "5.5.0"),
     # liquidjs sits only in the ROOT lockfile, reached via @11ty/eleventy@3.1.5
     # ("liquidjs": "^10.25.0"). Three HIGH advisories: GHSA-g357 (pop filter,
@@ -274,6 +274,7 @@ FLOOR_ANCHORS = {
     ("brace-expansion", 5): "5.0.13",   # GHSA-6jwq-xf8q-xcwh (HIGH)
     ("js-yaml", 3): "3.15.2",     # GHSA-2883-xcg3-v3hh (HIGH; #7970/#8065)
     ("js-yaml", 4): "4.3.2",      # GHSA-2883-xcg3-v3hh (HIGH; #7970/#8065)
+    ("js-yaml", 5): "5.5.0",      # v5 advisory union/support floor
     ("liquidjs", 10): "10.27.2",  # GHSA-4r6h (HIGH) strictest of three #8065 advisories
     ("undici", 7): "7.30.2",          # CVE-2026-116592 / GHSA-mqg3-3v4r-cm32
     ("nanoid", 3): "3.3.18",

@@ -261,7 +261,7 @@ done
 
 # The anchors are the floor under the CVE thresholds. Source-grepped here so that lowering
 # a threshold AND its anchor together is a three-file edit rather than a two-line one.
-for spec in "brace-expansion:1:1.1.22" "brace-expansion:2:2.1.8" "brace-expansion:5:5.0.13" "js-yaml:3:3.15.2" "js-yaml:4:4.3.2" "liquidjs:10:10.27.2" "undici:7:7.30.2" "undici:8:8.12.4" "nanoid:3:3.3.18" "@opentelemetry/propagator-jaeger:2:2.9.0" "@hono/node-server:2:2.1.11" "@sentry/nextjs:10:10.77.1" "body-parser:2:2.4.0" "zod:4:4.6.6" "next:16:16.4.5" "hono:4:4.13.23" "ip-address:10:10.7.4" "fast-uri:3:3.1.9" "minimatch:11:11.0.10" "glob:14:14.0.6" "@vitest/mocker:4:4.1.12" "browserslist:4:4.28.7" "postcss:8:8.5.23" "postcss-selector-parser:7:7.1.8" "@babel/generator:7:7.29.15" "sharp:0:0.35.5" "cross-spawn:7:7.1.1" "ws:8:8.23.0" "terser:5:5.51.3" "@opentelemetry/instrumentation-http:0:0.222.0" "qs:6:6.16.2"; do
+for spec in "brace-expansion:1:1.1.22" "brace-expansion:2:2.1.8" "brace-expansion:5:5.0.13" "js-yaml:3:3.15.2" "js-yaml:4:4.3.2" "js-yaml:5:5.5.0" "liquidjs:10:10.27.2" "undici:7:7.30.2" "undici:8:8.12.4" "nanoid:3:3.3.18" "@opentelemetry/propagator-jaeger:2:2.9.0" "@hono/node-server:2:2.1.11" "@sentry/nextjs:10:10.77.1" "body-parser:2:2.4.0" "zod:4:4.6.6" "next:16:16.4.5" "hono:4:4.13.23" "ip-address:10:10.7.4" "fast-uri:3:3.1.9" "minimatch:11:11.0.10" "glob:14:14.0.6" "@vitest/mocker:4:4.1.12" "browserslist:4:4.28.7" "postcss:8:8.5.23" "postcss-selector-parser:7:7.1.8" "@babel/generator:7:7.29.15" "sharp:0:0.35.5" "cross-spawn:7:7.1.1" "ws:8:8.23.0" "terser:5:5.51.3" "@opentelemetry/instrumentation-http:0:0.222.0" "qs:6:6.16.2"; do
   IFS=: read -r pkg major want <<< "$spec"
   asserted=$((asserted + 1))
   n="$(grep -cE "^ *\(\"${pkg}\", ${major}\): \"[0-9.]+\"," "$GUARD" || true)"
@@ -1177,7 +1177,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=103
+MIN_ASSERTIONS=104
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
