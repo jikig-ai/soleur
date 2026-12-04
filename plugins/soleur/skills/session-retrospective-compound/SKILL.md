@@ -23,7 +23,7 @@ Session-end retrospective that mines a session transcript and sealed `run_health
 
 ## Input & Cost Control (`#12575`, `#12576`)
 
-- **Two-tier trigger:** [scripts/triage-session.sh](./scripts/triage-session.sh) and the cheap-tier triage agent (`soleur:engineering:research:session-retrospective-analyst`, `model: haiku`) evaluate five calibrated signals (`run_health_non_clean`, `operator_correction >= 1`, `tool_failure >= 2`, `abandoned_approach >= 1`, `long_duration > 1800s`) and emit `WARRANTS_DEEP_ANALYSIS: true|false`. Judgment-tier deep forensic analysis (`soleur:engineering:review:session-forensics-analyst`, `model: inherit`) runs only when triage outputs `WARRANTS_DEEP_ANALYSIS: true`.
+- **Two-tier trigger:** [scripts/triage-session.sh](./scripts/triage-session.sh) and the cheap-tier triage agent (`soleur:engineering:research:session-retrospective-analyst`, `model: haiku`) evaluate six calibrated signals (`run_health_non_clean`, `run_health_unsealed`, `operator_correction >= 1`, `tool_failure >= 3`, `abandoned_approach >= 1`, `long_duration > 1800s`) and emit `WARRANTS_DEEP_ANALYSIS: true|false`. Judgment-tier deep forensic analysis (`soleur:engineering:review:session-forensics-analyst`, `model: inherit`) runs only when triage outputs `WARRANTS_DEEP_ANALYSIS: true`.
 - **Input:** Raw transcript plus optional `.soleur/runs/<run-id>/run_health.json` and `phase_prompts/` for maximum signal fidelity.
 - **Output:** Scrubbed by the fail-closed ADR-095 redaction gate [scripts/retrospective-redact.sh](./scripts/retrospective-redact.sh) before persistence to [scripts/proposal-queue.sh](./scripts/proposal-queue.sh) (raw in, scrubbed out).
 
@@ -36,7 +36,7 @@ Session-end retrospective that mines a session transcript and sealed `run_health
 
 ### Phase 1: Calibrated Cheap-Tier Triage (`#12575`)
 
-1. Locate the newest sealed `.soleur/runs/<run-id>/run_health.json` (or `--run-dir` passed by the caller) and any available session transcript path.
+1. Pick the ledger, first match wins: the caller's `--run-dir`; the last `run_health_dir:` line in `knowledge-base/project/specs/<branch>/session-state.md` if it is a non-symlink directory under `.soleur/runs/`; the newest `.soleur/runs/<branch>-<YYYYMMDDTHHMMSSZ>/run_health.json` whose suffix after `<branch>-` is exactly that stamp (`feat-x` never picks `feat-x-2-<stamp>`); else no `--run-dir`. Never another branch's ledger. Keep an unsealed ledger (triage reports `run_health_unsealed`); never pass `--live-run` here. Also find the session transcript path.
 2. Run deterministic pre-evaluation via [scripts/triage-session.sh](./scripts/triage-session.sh):
 
    ```bash

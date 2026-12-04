@@ -3,7 +3,9 @@
 # Usage:
 #   triage-session.sh [--run-dir <dir>] [--run-health <path>] [--transcript <path>] \
 #                     [--session-state <path>] [--duration-threshold-sec <N>] \
-#                     [--tool-failure-threshold <N>] [--discover]
+#                     [--tool-failure-threshold <N>] [--live-run] [--discover]
+# --live-run: the caller runs mid-session (hooks/stop-hook.sh on every turn end) and cannot
+#   tell an in-flight ledger from an abandoned one; it suppresses run_health_unsealed only.
 # Output contract (stdout):
 #   WARRANTS_DEEP_ANALYSIS: true|false
 #   SIGNALS_MATCHED: <comma-separated signal names or none>
@@ -32,8 +34,9 @@ RUN_HEALTH=""
 TRANSCRIPT=""
 SESSION_STATE=""
 DURATION_THRESHOLD_SEC="${RETROSPECTIVE_DURATION_THRESHOLD_SEC:-1800}"
-TOOL_FAILURE_THRESHOLD="${RETROSPECTIVE_TOOL_FAILURE_THRESHOLD:-2}"
+TOOL_FAILURE_THRESHOLD="${RETROSPECTIVE_TOOL_FAILURE_THRESHOLD:-3}"
 DISCOVER=0
+LIVE_RUN=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -57,8 +60,10 @@ while [[ $# -gt 0 ]]; do
       TOOL_FAILURE_THRESHOLD="$2"; shift 2 ;;
     --discover)
       DISCOVER=1; shift ;;
+    --live-run)
+      LIVE_RUN=1; shift ;;
     -h|--help)
-      echo "usage: triage-session.sh [--run-dir <dir>] [--run-health <path>] [--transcript <path>] [--session-state <path>] [--duration-threshold-sec <N>] [--tool-failure-threshold <N>] [--discover]"
+      echo "usage: triage-session.sh [--run-dir <dir>] [--run-health <path>] [--transcript <path>] [--session-state <path>] [--duration-threshold-sec <N>] [--tool-failure-threshold <N>] [--live-run] [--discover]"
       exit 0 ;;
     *)
       echo "triage-session: unknown argument: $1" >&2
@@ -91,7 +96,7 @@ if [[ -n "$RUN_DIR" && ! -L "$RUN_DIR" && -z "$RUN_HEALTH" ]]; then
   RUN_HEALTH="$RUN_DIR/run_health.json"
 fi
 
-python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" "${RETROSPECTIVE_MAX_TRANSCRIPT_BYTES:-2097152}" <<'PY'
+python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" "${RETROSPECTIVE_MAX_TRANSCRIPT_BYTES:-2097152}" "$LIVE_RUN" <<'PY'
 import datetime
 import glob
 import json
@@ -99,7 +104,8 @@ import os
 import re
 import sys
 
-run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s = sys.argv[1:8]
+run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s, live_run_s = sys.argv[1:9]
+live_run = live_run_s == "1"
 try:
     dur_thresh = int(dur_thresh_s)
     tf_thresh = int(tf_thresh_s)
@@ -110,6 +116,10 @@ except ValueError:
 
 signals = []
 details = []
+
+# Phase ids one-shot writes before any implementation (one-shot/references/run-health-schema.md):
+# a ledger holding only these under-reports the session.
+PLAN_ONLY_PHASES = {"0d", "1-2"}
 
 def parse_iso(ts: str):
     if not ts or not isinstance(ts, str):
@@ -159,6 +169,20 @@ if isinstance(rh, dict):
         details.append(
             f"status={status or 'unknown'}, errors={len(errors)}, goto_count={goto_count}, escalated={escalated}"
         )
+
+    phase_ids = {
+        p.get("phase")
+        for p in (rh.get("phases") if isinstance(rh.get("phases"), list) else [])
+        if isinstance(p, dict) and isinstance(p.get("phase"), str)
+    }
+    if not live_run and (
+        rh.get("sealed") is not True
+        or (phase_ids and phase_ids <= PLAN_ONLY_PHASES)
+    ):
+        signals.append("run_health_unsealed")
+        # Ledger values are untrusted: keep RATIONALE one line.
+        shown = ",".join(sorted(re.sub(r"[^A-Za-z0-9._-]", "?", i)[:32] for i in phase_ids))
+        details.append(f"sealed={json.dumps(rh.get('sealed'))[:32]}, phases={shown or 'none'}")
 
     started_dt = parse_iso(rh.get("started_at", ""))
     completed_dt = parse_iso(rh.get("completed_at", ""))
@@ -350,7 +374,9 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             details.append(f"operator_corrections={corr_hits}")
 
         tf_patterns = [
-            r"(?m)^Exit code:[ \t]*[1-9][0-9]*\b",
+            # Claude Code's Bash result starts `Exit code N` on its own line, no colon (#13494).
+            # The line-end anchor keeps prose ("Exit code 1 means ...") out of the fallback.
+            r"(?m)^Exit code(?::[ \t]*|[ \t]+)[1-9][0-9]*[ \t]*$",
             r"\bpermission\.rejected\b",
             r"(?i)\bPreToolUse\b[^\n]{0,512}\bdeny\b",  # bounded: an unbounded gap is quadratic
             r"\bSOLEUR_FLOOR_HALT\b",

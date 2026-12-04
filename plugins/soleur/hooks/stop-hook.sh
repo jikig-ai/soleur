@@ -99,7 +99,8 @@ maybe_trigger_retrospective() {
   if [[ -z "$transcript_path" || ! -f "$transcript_path" || -L "$transcript_path" ]] && [[ -z "$run_dir" || ! -d "$run_dir" || -L "$run_dir" ]]; then
     return 0
   fi
-  local -a triage_args=()
+  # Runs on every turn end and cannot tell an in-flight ledger from an abandoned one.
+  local -a triage_args=(--live-run)
   [[ -n "$transcript_path" && -f "$transcript_path" && ! -L "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
   [[ -n "$run_dir" && -d "$run_dir" && ! -L "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
   triage_out=$(bash "$triage_script" "${triage_args[@]}" 2>/dev/null || true)
