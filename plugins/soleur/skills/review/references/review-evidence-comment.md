@@ -23,7 +23,7 @@ and recorded in the comment's `domain-ruling` field:
 - the `single-user incident` and `aggregate pattern` tiers add `soleur:engineering:review:user-impact-reviewer`.
 
 A CLO read bound to a set of legal paths does not cover duty prose in an ops file outside that set, whenever it was
-written. Check with `git diff origin/main...HEAD -- scripts/ .github/workflows/ apps/*/infra/` for obligation-shaped
+written. Check with `git diff origin/main...HEAD -- scripts/ infra/ .github/workflows/ apps/*/infra/` for obligation-shaped
 wording, then make each hit a pointer to the legal record or add its file to the read's scope (PR #13531, where a
 verdict line restated a duty the CLO never read).
 
