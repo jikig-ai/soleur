@@ -28,9 +28,9 @@ set -euo pipefail
 
 # Verified 2026-12-01: root, apps/web-platform, plugins/soleur/skills/pencil-setup/scripts,
 # plugins/soleur/skills/pencil-setup/scripts/pen-cli (the pinned headless engine's lockfile pair,
-# #11156), plugins/soleur/lib/kb-semantic (#4206 / #12525), spike. The pen-cli prefix has no .npmrc
-# supply-chain floor by design (ADR-191 addendum): its single dependency is pinned exactly and
-# installed with `npm ci --ignore-scripts`.
+# #11156), plugins/soleur/lib/kb-semantic (#4206 / #12525), spike. The pen-cli prefix carries an
+# .npmrc release-age floor for lockfile regeneration only; installation remains the pinned
+# lockfile pair plus `npm ci --ignore-scripts` (ADR-191 addendum).
 MIN_PACKAGE_LOCK_DIRS=6
 
 root=$(git rev-parse --show-toplevel)
