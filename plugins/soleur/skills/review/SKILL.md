@@ -272,6 +272,8 @@ These agents run ONLY when the PR matches the criteria below:
 
 **If project is a Rails app (Gemfile AND config/routes.rb exist at repo root):**
 
+(`bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.sh"` prints `rails=yes` exactly when this check holds; plan-review uses the same script.)
+
 9. Task soleur:engineering:review:kieran-rails-reviewer(PR content) - Rails conventions and quality bar
 10. Task soleur:engineering:review:dhh-rails-reviewer(PR title) - Rails philosophy and anti-patterns
 
@@ -285,6 +287,10 @@ These agents run ONLY when the PR matches the criteria below:
 
 - `soleur:engineering:review:kieran-rails-reviewer`: Strict Rails conventions, naming clarity, controller complexity, Turbo patterns
 - `soleur:engineering:review:dhh-rails-reviewer`: Rails philosophy adherence, JavaScript framework contamination, unnecessary abstraction
+
+**If the diff touches TypeScript** (`TS_RE` arm): run `REVIEW_TMP="$(git rev-parse --git-dir)"; bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"`; output listing the seat of soleur:engineering:review:typescript-reviewer, a non-zero exit, or a missing or empty `review-changed.txt` (fail toward review) spawns:
+
+14. Task soleur:engineering:review:typescript-reviewer(PR content) - TypeScript/Node.js conventions per the `typescript-node` skill
 
 **If PR contains database migrations (db/migrate/*.rb files) or data backfills:**
 
@@ -489,55 +495,11 @@ Run the Task soleur:engineering:review:code-simplicity-reviewer() to see if we c
 
 ### 4.5. CLI-Verification Check (user-facing docs only)
 
-When reviewing a PR that changes `*.njk`, `*.md`, `README`, or content under
-`apps/**`, scan every fenced code block tagged `bash`, `sh`, `shell`, or
-untagged-but-CLI-shaped. For each `<command> <subcommand>` pair:
-
-1. If the tool is well-known (git, gh, npm, bun, curl, ollama, supabase,
-   doppler, etc.), verify the subcommand exists. Cross-reference the tool's
-   official docs via `WebFetch` or run `<tool> --help`. If unsure, flag as
-   `cli-verification-unverified` and require an explicit annotation or
-   citation before approving.
-2. If the tool is project-local (`./scripts/*`,
-   `plugins/soleur/skills/*/scripts/*`), verify the script exists at the
-   path.
-3. If the snippet names a model or registry tag (`<model>:<tag>`,
-   `@<version>`), fetch the registry or cite the registry URL.
-
-Flag any unverified CLI invocation as **P1 (docs-trust)** — NOT P3 polish. A
-fabricated CLI command on a high-intent landing page breaks first-touch
-trust (#1810/#2550).
-
-**Workspaces-flag precondition:** When the diff documents an `npm run -w <workspace> <script>` invocation, grep the repo-root `package.json` for `"workspaces"` and refuse the documented form if the field is absent. Without a root `workspaces:` declaration, `npm` aborts with "No workspaces found". The grep is one line; the false-negative cost is an operator runbook that returns the error on first use. **Why:** PR #3751 — see `knowledge-base/project/learnings/2026-05-13-npm-workspaces-flag-fails-without-root-workspaces-declaration.md`.
+When the PR changes `*.njk`, `*.md`, `README`, or content under `apps/**`, **read [cli-verification-check.md](./references/cli-verification-check.md) now** and verify every documented CLI invocation; an unverified one is **P1 (docs-trust)**.
 
 ### 4.6. Build-step Gate Claim Verification
 
-When a review agent claims that a build-step CI gate (e.g., post-Eleventy
-`grep -rEn ... _site/`, post-Webpack chunk regex, post-`tsc` output scan)
-will fail on rendered output, **rebuild the artifact directory BEFORE
-running the gate locally**. Never run the gate against an existing
-`_site/`, `dist/`, `build/`, or `.next/` from a prior session — those
-predate the source change under review and return false-pass (zero
-matches) even when the rendered output post-rebuild contains the flagged
-strings.
-
-The verification command order is non-negotiable:
-
-```bash
-<rebuild command> && <literal CI gate command>
-```
-
-Examples:
-
-- Eleventy: `npx @11ty/eleventy --quiet && grep -rEn '<regex>' _site/`
-- Next.js: `bun run build && grep -rEn '<regex>' .next/`
-
-If the rebuild step is unfamiliar, read the corresponding `.github/workflows/`
-job to find the exact build command the gate runs against — match it, do
-not invent one. A stale-artifact false-pass is the most common dismissal
-class for build-output gates (PR #3296 → #3347 hotfix). Treat any agent
-finding of the form "rendered/built artifact X contains Y" as a
-fresh-build-required claim by default.
+When a review agent claims a build-step CI gate (post-Eleventy `grep ... _site/`, post-Webpack chunk regex, post-`tsc` output scan) will fail on rendered output, **read [build-step-gate-claims.md](./references/build-step-gate-claims.md) now**: rebuild the artifact directory BEFORE running the gate, never against a stale `_site/`, `dist/`, `build/` or `.next/`.
 
 ### 5. Findings Synthesis and GitHub Issue Creation
 

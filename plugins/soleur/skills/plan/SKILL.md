@@ -299,9 +299,9 @@ echo 'SOLEUR_RULE_APPLIED rule=hr-ssh-diagnosis-verify-firewall note=When a plan
 
 This step is a single file read, not a subagent spawn. If the feature description does not match any trigger pattern, skip this step silently.
 
-### 1.5. Community Discovery Check (Conditional)
+### 1.5. Stack Skills and Community Discovery
 
-**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure (stack detection, coverage gap check, soleur:engineering:discovery:agent-finder). Skip if no uncovered stacks detected.
+**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 
@@ -941,7 +941,7 @@ has already paid for once.
 
 After writing the plan file, automatically run `/plan_review <plan_file_path>` to get feedback from the reviewer panel in parallel:
 
-- **Eng panel (always):** DHH Rails Reviewer (challenges overengineering), Kieran Rails Reviewer (correctness, convention), Code Simplicity Reviewer (YAGNI) — escalating to +soleur:engineering:review:architecture-strategist +soleur:product:spec-flow-analyzer at the single-user-incident threshold.
+- **Eng panel (stack-gated, see `plan-review/SKILL.md`):** Code Simplicity Reviewer always; DHH + Kieran for Rails; soleur:engineering:review:typescript-reviewer for TypeScript; else soleur:engineering:review:architecture-strategist. The single-user-incident threshold adds the architecture seat (once) and spec-flow.
 - **Named CEO/design/devex panel (relevance-gated):** `soleur:product:cpo`/`soleur:marketing:cmo` (business), `soleur:product:design:ux-design-lead` (design), `soleur:engineering:cto` (devex) — spawned only when the plan is relevant to the lens, by an independent content scan (see `plan-review/SKILL.md`). Their findings are frequently **taste**, so `plan-review` tags each consolidated decision `decisionClass ∈ {mechanical, taste, user-challenge}` per [decision-principles.md](../brainstorm-techniques/references/decision-principles.md) (ADR-084).
 
 **After review completes**, present the consolidated feedback (agreements first, then disagreements), then apply by class:
