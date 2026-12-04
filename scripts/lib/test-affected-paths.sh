@@ -567,6 +567,7 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/server.tf"
   "apps/web-platform/infra/variables.tf"
+  "glob:apps/web-platform/infra/*.tf"  # km_census reads every hcloud_server block in infra/*.tf
   "plugins/soleur/skills/cve-exposure/SKILL.md"
   "plugins/soleur/skills/cve-exposure/references/component-map.md"
   "plugins/soleur/skills/cve-exposure/references/disclosure-and-verdicts.md"
