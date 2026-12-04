@@ -122,9 +122,9 @@ repo-wide (above), so the policies are not the boundary; the required lint `scri
 The `infra/github` drift leg now runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN`
 (`actions: read`). It reports `drift` when a `cla.yml` or `cla-evidence.yml` `pull_request_target` run ended
 `startup_failure` in the last 26h or the newest completed one did, when an `issue_comment` run ended
-`startup_failure` in the last 26h (window only), when a watched workflow's state is not `active`, or when the newest
-completed `pull_request_target` run concluded `skipped` (a skipped required check counts as passing);
-`no-evidence` when a watched workflow has no completed run in 2 days; and `unverifiable` when a read fails or the
+`startup_failure` in the last 26h (window only), when a watched workflow's state is not `active`, or when a
+`pull_request_target` run concluded `skipped` in the last 26h or the newest completed one did (a skipped required
+check counts as passing); `no-evidence` when a watched workflow has no completed run in 7 days; and `unverifiable` when a read fails or the
 positive control on the `status=startup_failure` filter finds nothing (never clean). Non-clean verdicts file
 `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`, email ops and set the Sentry check-in to
 `error` (that monitor slug is shared by the sibling drift legs, so a sibling's `ok` can resolve it; the issue and

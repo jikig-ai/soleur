@@ -170,6 +170,7 @@ exit "${STUB_TF_RC:-0}"
 EOF
 
 # H1 harness stub: identical except it IGNORES STUB_TF_RC. B1 must red under it.
+# shellcheck disable=SC2016 # literal stub text: ${STUB_TF_RC:-0} is matched, not expanded
 sed 's/^exit "\${STUB_TF_RC:-0}"$/exit 0/' "$TMP/bin/terraform" > "$TMP/bin-h1/terraform"
 grep -qx 'exit 0' "$TMP/bin-h1/terraform" || { echo "FATAL: H1 stub mutation did not land"; exit 2; }
 
@@ -607,7 +608,9 @@ row E6 "plan drift with the CLA check passing: [DRIFT] subject with no CLA part,
 
 e7() {
   local bad=0 subj
-  EMAIL_CLA_REPORT="$TMP/cla-ongoing.txt"
+  # The report gains a `<invalid>` token: the email embeds the report in HTML, so it must arrive escaped.
+  { echo "cla-startup-failure: unverifiable .github/workflows/cla.yml: window read shape <invalid>"; cat "$TMP/cla-ongoing.txt"; } > "$TMP/cla-e7.txt"
+  EMAIL_CLA_REPORT="$TMP/cla-e7.txt"
   run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS=ongoing CLA_ISSUE_OUTCOME=success
   EMAIL_CLA_REPORT=""
   [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
@@ -617,9 +620,12 @@ e7() {
   grep -qF 'head_sha cccccccccccccccccccccccccccccccccccccccc concluded startup_failure' "$RUN_GO" || { echo "    the body lacks the report snippet"; bad=1; }
   grep -qF "the <a href=\"$CLA_RB\">recovery runbook</a>" "$RUN_GO" || { echo "    the remedy does not link the runbook"; bad=1; }
   grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    a written issue is not named as the remedy"; bad=1; }
+  grep -qF 'window read shape &lt;invalid&gt;' "$RUN_GO" || { echo "    the report's <invalid> token is not HTML-escaped"; bad=1; }
+  ! grep -qF '<invalid>' "$RUN_GO" || { echo "    a raw <invalid> reached the email HTML"; bad=1; }
+  ! grep -qF 'The CLA issue step log names the failed operation' "$RUN_GO" || { echo "    a written issue still names a failed operation"; bad=1; }
   return "$bad"
 }
-row E7 "CLA drift (ongoing), issue written: [DRIFT] subject names the kinds; body names kinds, report, issue and runbook" e7
+row E7 "CLA drift (ongoing), issue written: [DRIFT] subject names the kinds; body names kinds, escaped report, issue and runbook" e7
 
 e8() {
   local bad=0 subj
@@ -635,6 +641,8 @@ e8() {
   grep -qF "Remedy: no CLA issue was written this run; follow the <a href=\"$CLA_RB\">recovery runbook</a> ($CLA_RB)." "$RUN_GO" \
     || { echo "    with no issue written, the remedy does not point at the runbook"; bad=1; }
   ! grep -qF 'Remedy: the infra-drift issue' "$RUN_GO" || { echo "    the remedy names an issue that was not written"; bad=1; }
+  grep -qF '<p>The CLA issue step log names the failed operation: <code>cla_startup_failure_issue_list_failed</code>, <code>cla_startup_failure_issue_create_failed</code> or <code>cla_startup_failure_issue_comment_failed</code>' "$RUN_GO" \
+    || { echo "    with no issue written, the body does not name the three failed-operation slugs"; bad=1; }
   return "$bad"
 }
 row E8 "CLA drift (past) + plan drift, issue NOT written: joined [DRIFT] subject from CLA_KINDS; remedy is the runbook" e8
@@ -646,13 +654,27 @@ e9() {
   EMAIL_CLA_REPORT=""
   [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
   subj=$(email_subj)
-  [[ "$subj" == "[ERROR] CLA checks may not be running (no completed run in 2 days)" ]] || { echo "    subject: $subj"; bad=1; }
+  [[ "$subj" == "[ERROR] CLA checks may not be running (no recent completed CLA run)" ]] || { echo "    subject: $subj"; bad=1; }
   grep -qF 'CLA checks may not be running: no completed pull_request_target run for .github/workflows/cla.yml since never' "$RUN_GO" \
     || { echo "    the body lacks the no-evidence report line"; bad=1; }
   ! grep -qF 'Drift kinds:' "$RUN_GO" || { echo "    an empty CLA_KINDS rendered a kinds line"; bad=1; }
   return "$bad"
 }
-row E9 "CLA no-evidence: [ERROR] subject (2-day window); body carries the report line, no kinds line" e9
+row E9 "CLA no-evidence: [ERROR] subject (no day count); body carries the report line, no kinds line" e9
+
+e10() {
+  local bad=0 subj
+  # A drift verdict whose report carried no allowlisted kind: the subject must say so, not drop the part.
+  EMAIL_CLA_REPORT="$TMP/cla-ongoing.txt"
+  run_email - 0 infra/github infra/github CLA_FAILED=true CLA_VERDICT=drift CLA_KINDS= CLA_ISSUE_OUTCOME=success
+  EMAIL_CLA_REPORT=""
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(email_subj)
+  [[ "$subj" == "[DRIFT] CLA check drift (unclassified) on jikig-ai/soleur" ]] || { echo "    subject: $subj"; bad=1; }
+  ! grep -qF 'Drift kinds:' "$RUN_GO" || { echo "    an empty CLA_KINDS rendered a kinds line"; bad=1; }
+  return "$bad"
+}
+row E10 "CLA drift with empty CLA_KINDS: [DRIFT] subject reads 'CLA check drift (unclassified)'" e10
 
 run_issue() { # run_issue <matrix-dir> <stack>
   new_run
@@ -747,16 +769,16 @@ if [[ "$R_RAN" -eq 1 ]]; then echo "R-arms: ran (terraform $("$TF_REAL" version 
 echo "=== $PASS passed / $FAIL failed ==="
 # The exact row set, so deleting a row call (or an R row when terraform is present) is a
 # failure rather than a smaller green total.
-EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 E6 E7 E8 E9 I1 I2"
+EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 I1 I2"
 [[ "$R_RAN" -eq 0 ]] || EXPECTED_ROWS="$EXPECTED_ROWS R1 R2 R3 R4"
 if [[ "${ROWS[*]}" != "$EXPECTED_ROWS" ]]; then
   printf 'FATAL: rows run: %s\n       expected: %s\n' "${ROWS[*]}" "$EXPECTED_ROWS"
   exit 1
 fi
 # Anti-vacuity floor: the unconditional rows (20 -> 21 with T6' E5, #13457; 21 -> 28 with
-# E6-E9, #13526, which also counts the 24 unconditional rows that predated them). A floor, not an
-# equality; the row-set check above is the exact one.
-FLOOR=28
+# E6-E9, #13526, which also counts the 24 unconditional rows that predated them; 28 -> 29 with
+# E10, #13526 fix round 2). A floor, not an equality; the row-set check above is the exact one.
+FLOOR=29
 if (( PASS + FAIL < FLOOR )); then
   printf 'FATAL: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$FLOOR"
   exit 1

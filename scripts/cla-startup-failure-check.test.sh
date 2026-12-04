@@ -7,14 +7,15 @@
 #
 # FIXTURES ARE SYNTHESIZED (cq-test-fixtures-synthesized-only). The script runs under `env -i`
 # against EXACT-ARGV fakes on PATH:
-#   * gh accepts exactly the modelled reads (control once, then state/window/comment/latest per
-#     watched workflow: full endpoint path, `-X GET`, every -f/-F pair, in order); any other argv
-#     exits 64 and lands in refusals.log, which every row asserts empty. It also refuses when the
-#     script did not pin GH_HOST, a private GH_CONFIG_DIR under its own TMPDIR, or left an
-#     enterprise token set. It records each call's argv NUL-separated (argv-<n>.bin) and serves
-#     fixture JSON per (basename, read);
+#   * gh accepts exactly the modelled reads (control once, then state/window/skipwin/comment/latest
+#     per watched workflow: full endpoint path, `-X GET`, every -f/-F pair, in order); any other
+#     argv exits 64 and lands in refusals.log, which every row asserts empty. It also refuses when
+#     the script did not pin GH_HOST, a private (mode 700) GH_CONFIG_DIR under its own TMPDIR, or
+#     left an enterprise token set. It records each call's argv NUL-separated (argv-<n>.bin) and
+#     serves fixture JSON per (basename, read);
 #   * a failed read reproduces real gh 2.106.0 output: exit 1, the JSON error body on stdout,
-#     `gh: <msg> (HTTP nnn)` on stderr; the network-failure fixture has no `(HTTP nnn)` line;
+#     `gh: <msg> (HTTP nnn)` on stderr; the network-failure fixture has no `(HTTP nnn)` line; the
+#     `raw:` mode writes a fixture file to stderr byte for byte (no trailing newline, CR, ...);
 #   * date accepts exactly `-u +%s` and prints NOW_EPOCH (or a fixture mode); sleep accepts exactly
 #     `5` and only logs it, so the retry costs no wall-clock.
 # The clock is 1764849600 = 2025-12-04T12:00:00Z, and the expected `created=>=` value is the
@@ -64,8 +65,9 @@ EVI=.github/workflows/cla-evidence.yml
 T_1H='2025-12-04T11:00:00Z'
 T_10H='2025-12-04T02:00:00Z'
 T_1D='2025-12-03T12:00:00Z'
-T_1D23H='2025-12-02T13:00:00Z'
-T_2D1H='2025-12-02T11:00:00Z'
+T_6D23H='2025-11-27T13:00:00Z'
+T_7D='2025-11-27T12:00:00Z'
+T_7D1H='2025-11-27T11:00:00Z'
 T_3D='2025-12-01T12:00:00Z'
 T_9D='2025-11-25T12:00:00Z'
 T_FUTURE='2025-12-04T13:00:00Z'
@@ -110,6 +112,7 @@ refuse() {
 [[ "${GH_TOKEN:-}" == "fake-token" ]] || refuse "GH_TOKEN is not the fixture token"
 [[ -z "${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}" ]] || refuse "an enterprise token reached gh"
 [[ "${GH_CONFIG_DIR:-}" == "$TMPDIR"/?*/gh && -d "$GH_CONFIG_DIR" ]] || refuse "GH_CONFIG_DIR is not the script's private dir"
+[[ "$(stat -c %a "$GH_CONFIG_DIR" 2> /dev/null)" == 700 ]] || refuse "GH_CONFIG_DIR is not mode 700"
 R="${STUB_REPO:?STUB_REPO unset}"
 S="${STUB_SINCE:?STUB_SINCE unset}"
 if [[ "$S" == ANY ]]; then # R0 only: accept the one created=>= value the real clock produced
@@ -133,6 +136,8 @@ for b in cla.yml cla-evidence.yml; do
   if same api -X GET "repos/$R/actions/workflows/$b"; then wf="$b"; rd=state; break; fi
   if same api -X GET "repos/$R/actions/workflows/$b/runs" -f event=pull_request_target \
        -f status=startup_failure -f "created=>=$S" -F per_page=1; then wf="$b"; rd=window; break; fi
+  if same api -X GET "repos/$R/actions/workflows/$b/runs" -f event=pull_request_target \
+       -f status=skipped -f "created=>=$S" -F per_page=1; then wf="$b"; rd=skipwin; break; fi
   if same api -X GET "repos/$R/actions/workflows/$b/runs" -f event=issue_comment \
        -f status=startup_failure -f "created=>=$S" -F per_page=1; then wf="$b"; rd=comment; break; fi
   if same api -X GET "repos/$R/actions/workflows/$b/runs" -f event=pull_request_target \
@@ -156,6 +161,10 @@ case "$mode" in
     rest="${mode#http:}"; code="${rest%%:*}"; msg="${rest#*:}"
     printf '{"message":"%s","documentation_url":"https://docs.github.com/rest","status":"%s"}\n' "$msg" "$code"
     printf 'gh: %s (HTTP %s)\n' "$msg" "$code" >&2
+    exit 1 ;;
+  raw:*) # raw:<code> — the JSON error body, then $wf.$rd.stderr verbatim on stderr
+    printf '{"message":"raw","status":"%s"}\n' "${mode#raw:}"
+    cat "$FIX/$wf.$rd.stderr" >&2
     exit 1 ;;
   *) refuse "unknown fixture mode: $mode" ;;
 esac
@@ -204,6 +213,9 @@ sf_window() { # <basename> <count> <id> <created_at> <sha> [event]
   [[ "$ev" == issue_comment ]] && rd=comment
   set_read "$1" "$rd" "$(runs_json "$2" "$(run_obj "$3" completed '"startup_failure"' "$ev" "$4" "$5")")"
 }
+skip_window() { # <basename> <count> <id> <created_at> <sha> — a status=skipped window hit
+  set_read "$1" skipwin "$(runs_json "$2" "$(run_obj "$3" completed '"skipped"' pull_request_target "$4" "$5")")"
+}
 latest_run() { # <basename> <id> <conclusion> <created_at> <sha>
   set_read "$1" latest "$(runs_json 2500 "$(run_obj "$2" completed "\"$3\"" pull_request_target "$4" "$5")")"
 }
@@ -230,6 +242,7 @@ new_fix() {
   for b in cla.yml cla-evidence.yml; do
     set_read "$b" state "$(state_json "$b" active)"
     set_read "$b" window "$(runs_json 0)"
+    set_read "$b" skipwin "$(runs_json 0)"
     set_read "$b" comment "$(runs_json 0)"
     latest_run "$b" 7001 success "$T_1H" "$SHA_A"
   done
@@ -317,17 +330,34 @@ if [[ ! -f "$UNDER_TEST" ]]; then
 fi
 
 # ------------------------------------------------------------------------------------------------
-# Instrument self-test (X0/X1): one row built to fail through expect(), one to pass through
-# check(). Reported with printf + exit, never through fail(): a neutered pass()/fail()/row_problems
-# cannot vouch for itself.
+# Instrument self-test (X0/X1): one must-fail row per row_problems branch (exit code, verdict, call
+# count, missing NEED, present ABSENT, refusal) and one through check(); each must move FAIL by
+# exactly one. X1 rows must pass. Reported with printf + exit 2, never through fail(): a neutered
+# pass()/fail()/row_problems cannot vouch for itself.
 # ------------------------------------------------------------------------------------------------
+x_fatal() { printf 'FATAL: instrument self-test: %s\n' "$1" >&2; exit 2; }
+x_must_fail() { # <label> <fail-before>
+  [[ "$FAIL" -eq $(($2 + 1)) ]] || x_fatal "$1 moved FAIL $2 -> $FAIL, want +1"
+}
 new_fix
 run_script
-expect "X0 self-test (must fail: wants exit 99)" 99 clean 9 > /dev/null
-check "X1 self-test (must pass)" 0 > /dev/null
-if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 || "$ASSERTED" -ne 2 ]]; then
-  printf 'FATAL: instrument self-test: PASS=%s FAIL=%s ASSERTED=%s, want 1/1/2\n' "$PASS" "$FAIL" "$ASSERTED" >&2
-  exit 1
+x0=$FAIL; expect "X0a must fail: wants exit 99" 99 clean 11 > /dev/null; x_must_fail X0a "$x0"
+x0=$FAIL; expect "X0b must fail: wants verdict=drift" 0 drift 11 > /dev/null; x_must_fail X0b "$x0"
+x0=$FAIL; expect "X0c must fail: wants 12 gh calls" 0 clean 12 > /dev/null; x_must_fail X0c "$x0"
+NEED=("cla-startup-failure: no such line")
+x0=$FAIL; expect "X0d must fail: a NEED line is missing" 0 clean 11 > /dev/null; x_must_fail X0d "$x0"
+NEED=(); ABSENT=("verdict=clean")
+x0=$FAIL; expect "X0e must fail: an ABSENT needle is present" 0 clean 11 > /dev/null; x_must_fail X0e "$x0"
+ABSENT=()
+x0=$FAIL; check "X0g must fail: check() with rc 1" 1 > /dev/null; x_must_fail X0g "$x0"
+x0=$PASS; expect "X1a must pass: the clean run as it is" 0 clean 11 > /dev/null
+[[ "$PASS" -eq $((x0 + 1)) ]] || x_fatal "X1a moved PASS $x0 -> $PASS, want +1"
+x0=$PASS; check "X1b must pass: check() with rc 0" 0 > /dev/null
+[[ "$PASS" -eq $((x0 + 1)) ]] || x_fatal "X1b moved PASS $x0 -> $PASS, want +1"
+printf 'REFUSED call 0: injected by X0f\n' >> "$FIX/refusals.log"
+x0=$FAIL; expect "X0f must fail: the fake gh logged a refusal" 0 clean 11 > /dev/null; x_must_fail X0f "$x0"
+if [[ "$PASS" -ne 2 || "$FAIL" -ne 7 || "$ASSERTED" -ne 9 ]]; then
+  x_fatal "PASS=$PASS FAIL=$FAIL ASSERTED=$ASSERTED, want 2/7/9"
 fi
 PASS=0; FAIL=0; ASSERTED=0
 
@@ -339,6 +369,7 @@ new_fix
 stub_direct() { # <label-file-suffix> <argv...> -> rc in STUB_RC
   local sfx="$1"; shift
   mkdir -p "$FIX/tmp/direct/gh"
+  chmod 700 "$FIX/tmp/direct/gh" # the fake gh refuses a GH_CONFIG_DIR that is not mode 700
   STUB_RC=0
   env -i PATH="$BIN:$JQ_DIR:/usr/bin:/bin" GH_HOST=github.com GH_TOKEN=fake-token STUB_FIX="$FIX" \
     TMPDIR="$FIX/tmp" GH_CONFIG_DIR="$FIX/tmp/direct/gh" \
@@ -389,10 +420,10 @@ h3_probe "H3f a control read on cla-evidence.yml is refused" api -X GET \
 # ------------------------------------------------------------------------------------------------
 echo "--- verdicts ---"
 
-# Clean control: exact argv for all nine reads, in order.
+# Clean control: exact argv for all eleven reads, in order.
 new_fix
 run_script
-expect "C1 both workflows clean: verdict=clean, exit 0, exactly 9 gh calls, no retry" 0 clean 9
+expect "C1 both workflows clean: verdict=clean, exit 0, exactly 11 gh calls, no retry" 0 clean 11
 argv_ok=1
 argv_detail=""
 printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/cla.yml/runs" -f event=pull_request_target \
@@ -400,12 +431,14 @@ printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/cla.yml/runs" -f ev
 cmp -s "$FIX/want-1.bin" "$FIX/argv-1.bin" || { argv_ok=0; argv_detail+="call 1 (control) differs; "; }
 i=1
 for b in cla.yml cla-evidence.yml; do
-  for rd in state window comment latest; do
+  for rd in state window skipwin comment latest; do
     i=$((i + 1))
     case "$rd" in
       state) printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/$b" ;;
       window) printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/$b/runs" -f event=pull_request_target \
         -f status=startup_failure -f "created=>=2025-12-03T10:00:00Z" -F per_page=1 ;;
+      skipwin) printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/$b/runs" -f event=pull_request_target \
+        -f status=skipped -f "created=>=2025-12-03T10:00:00Z" -F per_page=1 ;;
       comment) printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/$b/runs" -f event=issue_comment \
         -f status=startup_failure -f "created=>=2025-12-03T10:00:00Z" -F per_page=1 ;;
       latest) printf '%s\0' api -X GET "repos/$REPO_SLUG/actions/workflows/$b/runs" -f event=pull_request_target \
@@ -416,44 +449,44 @@ for b in cla.yml cla-evidence.yml; do
 done
 [[ -s "$FIX/sleep.log" ]] && { argv_ok=0; argv_detail+="slept on a clean run; "; }
 if [[ "$argv_ok" -eq 1 ]]; then row_rc=0; else row_rc=1; fi
-check "C1b the nine argv vectors are exact (-X GET, event, literal created=>=2025-12-03T10:00:00Z, status, per_page=1)" "$row_rc" "$argv_detail"
+check "C1b the eleven argv vectors are exact (-X GET, event, literal created=>=2025-12-03T10:00:00Z, status, per_page=1)" "$row_rc" "$argv_detail"
 
 new_fix
 latest_run cla.yml 7002 cancelled "$T_1D" "$SHA_A"
 run_script
-expect "P1 newest completed run cancelled, windows empty, 1 day old: clean" 0 clean 9
+expect "P1 newest completed run cancelled, windows empty, 1 day old: clean" 0 clean 11
 
 # Row 1: the window read alone shows drift.
 new_fix
 sf_window cla-evidence.yml 2 9002 "$T_10H" "$SHA_B"
 NEED=("cla-startup-failure: drift $EVI past: 2 pull_request_target startup_failure in 26h; newest run 9002 at $T_10H head_sha $SHA_B; ages out at 2025-12-05T04:00:00Z")
 run_script
-expect "1/3 window total_count 2 on the second workflow, newest completed success: drift past" 1 drift 9
+expect "1/3 window total_count 2 on the second workflow, newest completed success: drift past" 1 drift 11
 
 # R1: the issue_comment window (CLA signing comments refused at startup).
 new_fix
 sf_window cla.yml 3 9102 "$T_1H" "$SHA_A" issue_comment
 NEED=("cla-startup-failure: drift $CLA past: 3 issue_comment startup_failure in 26h; newest run 9102 at $T_1H head_sha $SHA_A; ages out at 2025-12-05T13:00:00Z")
 run_script
-expect "R1a issue_comment window total_count 3, pull_request_target clean: drift past (issue_comment)" 1 drift 9
+expect "R1a issue_comment window total_count 3, pull_request_target clean: drift past (issue_comment)" 1 drift 11
 
 new_fix
 set_mode cla-evidence.yml comment "http:403:Forbidden"
 NEED=("cla-startup-failure: unverifiable $EVI: comment read failed http=403")
 run_script
-expect "R1b issue_comment window read 403: unverifiable" 2 unverifiable 9
+expect "R1b issue_comment window read 403: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml comment "$(runs_json 2)"
 NEED=("cla-startup-failure: unverifiable $CLA: comment read shape")
 run_script
-expect "R1c issue_comment window total_count 2 with an empty array: unverifiable" 2 unverifiable 9
+expect "R1c issue_comment window total_count 2 with an empty array: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml comment "$(runs_json 1 "$(run_obj 1 completed '"startup_failure"' pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: comment read shape")
 run_script
-expect "R1d issue_comment window item with event pull_request_target (filter ignored): unverifiable" 2 unverifiable 9
+expect "R1d issue_comment window item with event pull_request_target (filter ignored): unverifiable" 2 unverifiable 11
 
 # Row 2: the latest read alone shows drift.
 new_fix
@@ -461,13 +494,13 @@ latest_run cla.yml 9003 startup_failure "$T_1D" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA ongoing: newest completed pull_request_target run 9003 at $T_1D head_sha $SHA_A concluded startup_failure (0 in 26h); clears when a newer completed run is not startup_failure")
 ABSENT=("ages out")
 run_script
-expect "2 window empty, newest completed run startup_failure 1 day ago: drift ongoing, no ages-out time" 1 drift 9
+expect "2 window empty, newest completed run startup_failure 1 day ago: drift ongoing, no ages-out time" 1 drift 11
 
 new_fix
 latest_run cla.yml 9013 startup_failure "$T_9D" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA ongoing: newest completed pull_request_target run 9013 at $T_9D head_sha $SHA_A concluded startup_failure (0 in 26h); clears when a newer completed run is not startup_failure")
 run_script
-expect "2c newest completed run startup_failure 9 days ago (older than STALE_DAYS): still drift ongoing" 1 drift 9
+expect "2c newest completed run startup_failure 9 days ago (older than STALE_DAYS): still drift ongoing" 1 drift 11
 
 # Both arms at once: ongoing names the newest completed run and carries the window count.
 new_fix
@@ -476,65 +509,132 @@ latest_run cla.yml 9005 startup_failure "$T_1H" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA ongoing: newest completed pull_request_target run 9005 at $T_1H head_sha $SHA_A concluded startup_failure (5 in 26h); clears when a newer completed run is not startup_failure")
 ABSENT=(" past: ")
 run_script
-expect "2b window hit and newest completed startup_failure: one drift ongoing line on the newest run" 1 drift 9
+expect "2b window hit and newest completed startup_failure: one drift ongoing line on the newest run" 1 drift 11
 
 # R7: a disabled workflow.
 new_fix
 set_read cla-evidence.yml state "$(state_json cla-evidence.yml disabled_manually)"
 NEED=("cla-startup-failure: drift $EVI disabled: workflow state disabled_manually")
 run_script
-expect "R7a cla-evidence.yml state disabled_manually: drift disabled" 1 drift 9
+expect "R7a cla-evidence.yml state disabled_manually: drift disabled" 1 drift 11
 
 new_fix
 set_mode cla.yml state "http:404:Not Found"
 NEED=("cla-startup-failure: unverifiable $CLA: state read failed http=404")
 run_script
-expect "R7b state read 404: unverifiable" 2 unverifiable 9
+expect "R7b state read 404: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml state "$(state_json cla-evidence.yml active)"
 NEED=("cla-startup-failure: unverifiable $CLA: state read shape")
 run_script
-expect "R7c state response for another workflow path: unverifiable" 2 unverifiable 9
+expect "R7c state response for another workflow path: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml state '{"id":1,"path":".github/workflows/cla.yml","state":"active\n::notice::x"}'
 NEED=("cla-startup-failure: unverifiable $CLA: state read shape")
 ABSENT=("::notice::")
 run_script
-expect "R7d a state carrying a newline + ::notice:: is shape: unverifiable" 2 unverifiable 9
+expect "R7d a state carrying a newline + ::notice:: is shape: unverifiable" 2 unverifiable 11
+
+new_fix
+set_read cla.yml state '{"id":1,"path":".github/workflows/cla.yml","state":"active x"}'
+NEED=("cla-startup-failure: unverifiable $CLA: state read shape")
+run_script
+expect "R7e state \"active x\" (a second word): unverifiable, never active" 2 unverifiable 11
 
 # R8: a skipped CLA job passes a required check.
 new_fix
 latest_run cla.yml 9201 skipped "$T_1H" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA skipped: newest completed pull_request_target run 9201 at $T_1H head_sha $SHA_A concluded skipped (a skipped required check counts as passing)")
+ABSENT=(" skipped in 26h")
 run_script
-expect "R8 newest completed pull_request_target run skipped: drift skipped" 1 drift 9
+expect "R8a skip only in the newest completed run (skipped window empty): drift skipped" 1 drift 11
+
+# R8': the status=skipped window (a skip followed by a later success is still a skipped check).
+new_fix
+skip_window cla-evidence.yml 3 9401 "$T_10H" "$SHA_B"
+NEED=("cla-startup-failure: drift $EVI skipped: 3 pull_request_target skipped in 26h; newest run 9401 at $T_10H head_sha $SHA_B")
+ABSENT=("concluded skipped")
+run_script
+expect "R8b skip only in the skipped window, newest completed success: drift skipped (window line)" 1 drift 11
+
+new_fix
+set_read cla.yml skipwin "$(runs_json 2 "$(run_obj 9402 completed '"skipped"' pull_request_target "$T_1H" "$SHA_A")" "$(run_obj 9403 completed '"success"' pull_request_target "$T_10H" "$SHA_A")")"
+NEED=("cla-startup-failure: unverifiable $CLA: skipwin read shape")
+ABSENT=(" skipped: ")
+run_script
+expect "R8c skipped window with a mixed conclusion (one success): unverifiable, not drift" 2 unverifiable 11
+
+new_fix
+set_mode cla-evidence.yml skipwin "http:403:Forbidden"
+NEED=("cla-startup-failure: unverifiable $EVI: skipwin read failed http=403")
+run_script
+expect "R8d skipped window read 403: unverifiable" 2 unverifiable 11
+
+new_fix
+set_read cla.yml skipwin "$(runs_json 1 "$(run_obj 9404 completed '"skipped"' pull_request "$T_1H" "$SHA_A")")"
+NEED=("cla-startup-failure: unverifiable $CLA: skipwin read shape")
+run_script
+expect "R8e skipped window item event pull_request (filter ignored): unverifiable" 2 unverifiable 11
+
+new_fix
+skip_window cla.yml 1 9405 "$T_3D" "$SHA_A"
+NEED=("cla-startup-failure: unverifiable $CLA: skipwin read shape")
+ABSENT=(" skipped: ")
+run_script
+expect "R8f skipped window item created 3 days ago (created filter ignored): unverifiable" 2 unverifiable 11
+
+new_fix
+set_read cla.yml skipwin "$(runs_json 1 "$(run_obj 9406 in_progress null pull_request_target "$T_1H" "$SHA_A")")"
+NEED=("cla-startup-failure: unverifiable $CLA: skipwin read shape")
+run_script
+expect "R8g skipped window item status in_progress: unverifiable" 2 unverifiable 11
+
+new_fix
+skip_window cla.yml 1 9407 "$T_10H" "$SHA_A"
+set_mode cla-evidence.yml skipwin "http:404:Not Found"
+NEED=("cla-startup-failure: drift $CLA skipped: 1 pull_request_target skipped in 26h; newest run 9407 at $T_10H head_sha $SHA_A")
+run_script
+expect "R8h one member's skipped window drifts, the other's skipwin 404s: drift outranks unverifiable" 1 drift 11
+
+new_fix
+set_mode cla.yml skipwin "http:500:Internal Server Error"
+latest_run cla.yml 9408 skipped "$T_1H" "$SHA_A"
+NEED=("cla-startup-failure: drift $CLA skipped: newest completed pull_request_target run 9408 at $T_1H head_sha $SHA_A concluded skipped (a skipped required check counts as passing)")
+run_script
+expect "R8i skipwin read fails (after one retry) while the newest run is skipped: drift" 1 drift 12
+
+new_fix
+set_read cla.yml skipwin "$(runs_json 1000000000 "$(run_obj 9409 completed '"skipped"' pull_request_target "$T_1H" "$SHA_A")")"
+NEED=("cla-startup-failure: unverifiable $CLA: skipwin read shape")
+run_script
+expect "R8j skipped window total_count 1000000000 (R6 bound): unverifiable" 2 unverifiable 11
 
 # R9: the positive control.
 new_fix
 set_read cla.yml control "$(runs_json 0)"
 NEED=("cla-startup-failure: unverifiable control: no startup_failure run found at all (the status=startup_failure filter may no longer work)")
 run_script
-expect "R9a control total_count 0: unverifiable" 2 unverifiable 9
+expect "R9a control total_count 0: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml control "$(runs_json 87 "$(run_obj 6002 completed '"success"' pull_request_target "$T_9D" "$SHA_B")")"
 NEED=("cla-startup-failure: unverifiable control: control read shape")
 run_script
-expect "R9b control item conclusion success (filter ignored): unverifiable" 2 unverifiable 9
+expect "R9b control item conclusion success (filter ignored): unverifiable" 2 unverifiable 11
 
 new_fix
 set_mode cla.yml control "http:403:Forbidden"
 NEED=("cla-startup-failure: unverifiable control: control read failed http=403")
 run_script
-expect "R9c control read 403: unverifiable" 2 unverifiable 9
+expect "R9c control read 403: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml control "$(runs_json 0)"
 sf_window cla.yml 1 9301 "$T_10H" "$SHA_A"
 run_script
-expect "R9d control empty while a member shows drift: drift outranks the control" 1 drift 9
+expect "R9d control empty while a member shows drift: drift outranks the control" 1 drift 11
 
 # Row 4: a failed read is never parsed; 5xx/429/unknown are retried once, 4xx are not.
 new_fix
@@ -544,7 +644,7 @@ NEED=("cla-startup-failure: unverifiable $EVI: window read failed http=403")
 # The JSON error body on stdout is never parsed or echoed (gh's own stderr line is, as a diag).
 ABSENT=('"message"')
 run_script
-expect "4 window read exit 1 + JSON body + (HTTP 403): unverifiable, http=403, no retry" 2 unverifiable 9
+expect "4 window read exit 1 + JSON body + (HTTP 403): unverifiable, http=403, no retry" 2 unverifiable 11
 if [[ ! -s "$FIX/sleep.log" ]]; then row_rc=0; else row_rc=1; fi
 check "4a a 403 is not retried (no sleep)" "$row_rc" "sleep.log: $(squash "$FIX/sleep.log")"
 
@@ -552,108 +652,164 @@ new_fix
 set_mode cla-evidence.yml window net
 NEED=("cla-startup-failure: unverifiable $EVI: window read failed http=unknown")
 run_script
-expect "4b window read network failure twice (no (HTTP nnn) line): http=unknown after one retry" 2 unverifiable 10
+expect "4b window read network failure twice (no (HTTP nnn) line): http=unknown after one retry" 2 unverifiable 12
 
 new_fix
 set_mode cla.yml latest "http:404:Not Found"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read failed http=404")
 run_script
-expect "4c latest read 404: unverifiable, http=404" 2 unverifiable 9
+expect "4c latest read 404: unverifiable, http=404" 2 unverifiable 11
 if grep -qFx 'cla-startup-failure: diag latest: gh: Not Found (HTTP 404)' "$FIX/err.txt"; then row_rc=0; else row_rc=1; fi
 check "4d the failed read's gh error line reaches stderr as a diag line" "$row_rc" "stderr: $(squash "$FIX/err.txt")"
 
 new_fix
 set_mode cla.yml window "flaky:502"
 run_script
-expect "4e window read 502 once, then served: retried, clean, 10 calls" 0 clean 10
+expect "4e window read 502 once, then served: retried, clean, 12 calls" 0 clean 12
+if grep -qFx 'cla-startup-failure: diag window (retrying): gh: Flaky (HTTP 502)' "$FIX/err.txt"; then row_rc=0; else row_rc=1; fi
+check "4e2 the retried read's gh error line reaches stderr as a (retrying) diag line" "$row_rc" "stderr: $(squash "$FIX/err.txt")"
 if [[ "$(< "$FIX/sleep.log")" == 5 ]]; then row_rc=0; else row_rc=1; fi
 check "4f the retry slept exactly once, 5s" "$row_rc" "sleep.log: $(squash "$FIX/sleep.log")"
 
 new_fix
 set_mode cla-evidence.yml latest "flaky:429"
 run_script
-expect "4g latest read 429 once, then served: retried, clean" 0 clean 10
+expect "4g latest read 429 once, then served: retried, clean" 0 clean 12
+
+# diag() keeps a last stderr line that has no trailing newline.
+new_fix
+set_mode cla.yml state "raw:404"
+printf 'gh: Not Found (HTTP 404)' > "$FIX/cla.yml.state.stderr"
+NEED=("cla-startup-failure: unverifiable $CLA: state read failed http=404")
+run_script
+expect "4h state read 404 whose gh stderr has no trailing newline: unverifiable http=404" 2 unverifiable 11
+if grep -qFx 'cla-startup-failure: diag state: gh: Not Found (HTTP 404)' "$FIX/err.txt"; then row_rc=0; else row_rc=1; fi
+check "4i a gh stderr line without a trailing newline still reaches stderr as a diag line" "$row_rc" "stderr: $(squash "$FIX/err.txt")"
+
+# The diag sanitiser: a CR + workflow command and an over-long message from gh's stderr.
+new_fix
+set_mode cla.yml window "raw:502"
+{ printf 'gh: x\r::add-mask::y'; printf 'A%.0s' {1..300}; printf ' (HTTP 502)\n'; } > "$FIX/cla.yml.window.stderr"
+NEED=("cla-startup-failure: unverifiable $CLA: window read failed http=502")
+run_script
+expect "4j window read 502 twice with a CR + ::add-mask:: + 300-char gh message: unverifiable http=502" 2 unverifiable 12
+san_ok=1; san_why=""
+if LC_ALL=C grep -q $'\r' "$FIX/err.txt"; then san_ok=0; san_why+="a CR (0x0d) reached stderr; "; fi
+[[ "$(grep -c 'diag' "$FIX/err.txt")" -ge 2 ]] || { san_ok=0; san_why+="fewer than 2 diag lines; "; }
+while IFS= read -r line; do
+  [[ "$line" == "cla-startup-failure: diag "* ]] || { san_ok=0; san_why+="unprefixed diag line; "; }
+  [[ "${#line}" -le 230 ]] || { san_ok=0; san_why+="diag line of ${#line} chars; "; }
+done < <(grep 'diag' "$FIX/err.txt")
+if [[ "$san_ok" -eq 1 ]]; then row_rc=0; else row_rc=1; fi
+check "4k diag lines: no CR byte, every one prefixed 'cla-startup-failure: diag ', each <= 230 chars" "$row_rc" \
+  "$san_why stderr: $(squash "$FIX/err.txt")"
 
 # Row 7 / consistency.
 new_fix
 set_read cla.yml window "$(runs_json 1)"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "7 window total_count 1 with an empty array: unverifiable" 2 unverifiable 9
+expect "7 window total_count 1 with an empty array: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml window "$(runs_json 0 "$(run_obj 1 completed '"startup_failure"' pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "7b window total_count 0 with a non-empty array: unverifiable" 2 unverifiable 9
+expect "7b window total_count 0 with a non-empty array: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml latest "$(runs_json 1)"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
 run_script
-expect "7c latest total_count 1 with an empty array: unverifiable" 2 unverifiable 9
+expect "7c latest total_count 1 with an empty array: unverifiable" 2 unverifiable 11
 
 # Row 8: a window item the filter should have excluded.
 new_fix
 set_read cla.yml window "$(runs_json 1 "$(run_obj 1 completed '"success"' pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "8a window item conclusion success (filter ignored): unverifiable" 2 unverifiable 9
+expect "8a window item conclusion success (filter ignored): unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml window "$(runs_json 1 "$(run_obj 1 completed '"startup_failure"' pull_request "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "8b window item event pull_request (filter ignored): unverifiable" 2 unverifiable 9
+expect "8b window item event pull_request (filter ignored): unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml window '{"total_count":0,"workflow_runs":{}}'
 run_script
-expect "8c workflow_runs is an object: unverifiable" 2 unverifiable 9
+expect "8c workflow_runs is an object: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml window '{"total_count":"0","workflow_runs":[]}'
 run_script
-expect "8d total_count is a string: unverifiable" 2 unverifiable 9
+expect "8d total_count is a string: unverifiable" 2 unverifiable 11
 
 new_fix
 set_read cla.yml latest "$(runs_json 2500 "$(run_obj 1 completed '"success"' push "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
 run_script
-expect "8e latest item event push (filter ignored): unverifiable" 2 unverifiable 9
+expect "8e latest item event push (filter ignored): unverifiable" 2 unverifiable 11
 
 new_fix
 sf_window cla.yml 1 9011 "$T_3D" "$SHA_A"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 ABSENT=(" past: ")
 run_script
-expect "8f window item created 3 days ago (created filter ignored): unverifiable, not drift" 2 unverifiable 9
+expect "8f window item created 3 days ago (created filter ignored): unverifiable, not drift" 2 unverifiable 11
 
 # Row 10.
 new_fix
 set_read cla.yml latest "$(runs_json 2500 "$(run_obj 1 queued null pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
 run_script
-expect "10 latest item status queued: unverifiable" 2 unverifiable 9
+expect "10 latest item status queued: unverifiable" 2 unverifiable 11
+
+new_fix
+set_read cla.yml latest "$(runs_json 2500 "$(run_obj 1 completed null pull_request_target "$T_1H" "$SHA_A")")"
+NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
+run_script
+expect "10b latest item status completed, conclusion null: unverifiable" 2 unverifiable 11
+
+# The unverifiable gate is an allowlist: a parse state a read is not expected to produce is never
+# read as clean or no-evidence (mutated jq programs stand in for a future parser change).
+new_fix
+mk_copy window-none 's|"ok 0 - - - -"|"none 0 - - - -"|'
+NEED=("cla-startup-failure: unverifiable $CLA: window read shape" "cla-startup-failure: unverifiable $CLA: skipwin read shape")
+run_script
+expect "A1 the window parser answers none (not ok): unverifiable, not clean" 2 unverifiable 11
+
+new_fix
+mk_copy latest-empty 's|then "none"$|then "empty"|'
+set_read cla.yml latest "$(runs_json 0)"
+NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
+run_script
+expect "A2 the latest parser answers empty (not ok/none): unverifiable, not no-evidence" 2 unverifiable 11
 
 # Row 11: absence of evidence is never clean.
 new_fix
 set_read cla.yml latest "$(runs_json 0)"
 NEED=("CLA checks may not be running: no completed pull_request_target run for $CLA since never")
 run_script
-expect "11 zero completed runs: no-evidence, exit 3" 3 no-evidence 9
+expect "11 zero completed runs: no-evidence, exit 3" 3 no-evidence 11
 
-# Row 12: the STALE_DAYS=2 boundary pair (R2).
+# Row 12: the STALE_DAYS=7 boundary (R2'): older than 7 days is no-evidence, 7 days exactly is not.
 new_fix
-latest_run cla-evidence.yml 7003 success "$T_2D1H" "$SHA_A"
-NEED=("CLA checks may not be running: no completed pull_request_target run for $EVI since $T_2D1H")
+latest_run cla-evidence.yml 7003 success "$T_7D1H" "$SHA_A"
+NEED=("CLA checks may not be running: no completed pull_request_target run for $EVI since $T_7D1H")
 run_script
-expect "12a newest completed run 2d1h old: no-evidence" 3 no-evidence 9
+expect "12a newest completed run 7d1h old: no-evidence" 3 no-evidence 11
 
 new_fix
-latest_run cla-evidence.yml 7004 success "$T_1D23H" "$SHA_A"
+latest_run cla-evidence.yml 7004 success "$T_6D23H" "$SHA_A"
 run_script
-expect "12b newest completed run 1d23h old: clean" 0 clean 9
+expect "12b newest completed run 6d23h old: clean" 0 clean 11
+
+new_fix
+latest_run cla-evidence.yml 7009 success "$T_7D" "$SHA_A"
+run_script
+expect "12c newest completed run exactly 7d old: clean (stale means strictly older)" 0 clean 11
 
 # Row 13 / 14: precedence.
 new_fix
@@ -661,7 +817,7 @@ sf_window cla.yml 1 9006 "$T_10H" "$SHA_A"
 set_mode cla-evidence.yml window "http:404:Not Found"
 NEED=("cla-startup-failure: drift $CLA past: 1 pull_request_target startup_failure in 26h; newest run 9006 at $T_10H head_sha $SHA_A; ages out at 2025-12-05T04:00:00Z")
 run_script
-expect "13 one member drift + the other 404: drift outranks unverifiable" 1 drift 9
+expect "13 one member drift + the other 404: drift outranks unverifiable" 1 drift 11
 first_line=""
 { IFS= read -r first_line < "$FIX/out.txt"; } 2> /dev/null
 if [[ "$first_line" == "cla-startup-failure: drift "* ]]; then row_rc=0; else row_rc=1; fi
@@ -672,27 +828,27 @@ sf_window cla.yml 1 9007 "$T_10H" "$SHA_A"
 set_mode cla.yml latest "http:500:Internal Server Error"
 NEED=("cla-startup-failure: drift $CLA past: 1 pull_request_target startup_failure in 26h; newest run 9007 at $T_10H head_sha $SHA_A; ages out at 2025-12-05T04:00:00Z")
 run_script
-expect "14 window shows drift while the latest read fails (after one retry): drift" 1 drift 10
+expect "14 window shows drift while the latest read fails (after one retry): drift" 1 drift 12
 
 new_fix
 set_mode cla.yml window "http:502:Bad Gateway"
 latest_run cla.yml 9008 startup_failure "$T_1D" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA ongoing: newest completed pull_request_target run 9008 at $T_1D head_sha $SHA_A concluded startup_failure (<invalid> in 26h); clears when a newer completed run is not startup_failure")
 run_script
-expect "14b window read fails while the newest completed run is startup_failure: drift ongoing" 1 drift 10
+expect "14b window read fails while the newest completed run is startup_failure: drift ongoing" 1 drift 12
 
 new_fix
 set_read cla.yml latest "$(runs_json 0)"
 set_mode cla-evidence.yml latest "http:403:Forbidden"
 run_script
-expect "14c no-evidence + unverifiable: unverifiable outranks no-evidence" 2 unverifiable 9
+expect "14c no-evidence + unverifiable: unverifiable outranks no-evidence" 2 unverifiable 11
 
 new_fix
 latest_run cla.yml 9009 skipped "$T_1H" "$SHA_A"
 sf_window cla.yml 1 9010 "$T_10H" "$SHA_B" issue_comment
 set_read cla.yml state "$(state_json cla.yml disabled_inactivity)"
 run_script
-expect "14d disabled + skipped + issue_comment drift on one workflow: one line each" 1 drift 9
+expect "14d disabled + skipped + issue_comment drift on one workflow: one line each" 1 drift 11
 if [[ "$(grep -c '^cla-startup-failure: drift ' "$FIX/out.txt")" == 3 ]] \
    && grep -qF "drift $CLA disabled: workflow state disabled_inactivity" "$FIX/out.txt" \
    && grep -qF "drift $CLA skipped: " "$FIX/out.txt" \
@@ -723,7 +879,7 @@ new_fix
 mkdir -p "$FIX/hostile-gh"
 EXTRA_ENV=(GH_CONFIG_DIR="$FIX/hostile-gh" GH_ENTERPRISE_TOKEN=ent-x GITHUB_ENTERPRISE_TOKEN=ent-y)
 run_script
-expect "R5 inherited GH_CONFIG_DIR + enterprise tokens are replaced before gh runs: clean" 0 clean 9
+expect "R5 inherited GH_CONFIG_DIR + enterprise tokens are replaced before gh runs: clean" 0 clean 11
 
 # Row 16: xtrace refusal.
 new_fix
@@ -742,86 +898,112 @@ latest_run cla.yml 7005 success '2025-12-04T11:00:00Z\n::notice::x' "$SHA_A"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape created_at <invalid>")
 ABSENT=("::notice::")
 run_script
-expect "17a created_at carrying a newline + ::notice:: is <invalid> and unverifiable" 2 unverifiable 9
+expect "17a created_at carrying a newline + ::notice:: is <invalid> and unverifiable" 2 unverifiable 11
 
 new_fix
 sf_window cla.yml 1 9009 '2025-12-04T02:00:00Z\n::notice::x' "$SHA_A"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape created_at <invalid>")
 ABSENT=("::notice::")
 run_script
-expect "17b a malformed window created_at is <invalid> and unverifiable" 2 unverifiable 9
+expect "17b a malformed window created_at is <invalid> and unverifiable" 2 unverifiable 11
 
 new_fix
 sf_window cla.yml 1 9010 "$T_10H" 'DEADBEEF::notice::x'
 NEED=("cla-startup-failure: drift $CLA past: 1 pull_request_target startup_failure in 26h; newest run 9010 at $T_10H head_sha <invalid>; ages out at 2025-12-05T04:00:00Z")
 ABSENT=("DEADBEEF")
 run_script
-expect "17c head_sha not 40-hex prints <invalid>" 1 drift 9
+expect "17c head_sha not 40-hex prints <invalid>" 1 drift 11
 
 new_fix
 sf_window cla.yml 1 '"12;rm"' "$T_10H" "$SHA_A"
 NEED=("cla-startup-failure: drift $CLA past: 1 pull_request_target startup_failure in 26h; newest run <invalid> at $T_10H head_sha $SHA_A; ages out at 2025-12-05T04:00:00Z")
 ABSENT=("12;rm")
 run_script
-expect "17d a non-numeric run id prints <invalid>" 1 drift 9
+expect "17d a non-numeric run id prints <invalid>" 1 drift 11
 
 new_fix
 set_read cla.yml latest "$(runs_json 2500 "$(run_obj 7006 completed '"success"' pull_request_target '2025-13-45T99:99:99Z' "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape created_at <invalid>")
 run_script
-expect "17e a created_at that matches the pattern but does not parse: unverifiable" 2 unverifiable 9
+expect "17e a created_at that matches the pattern but does not parse: unverifiable" 2 unverifiable 11
 
 # R6: values that would wrap or break bash arithmetic are a read shape, never clean.
 new_fix
 set_read cla.yml window "$(runs_json 18446744073709551616 "$(run_obj 1 completed '"startup_failure"' pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "R6a window total_count 2^64: unverifiable, never clean" 2 unverifiable 9
+expect "R6a window total_count 2^64: unverifiable, never clean" 2 unverifiable 11
 
 new_fix
 set_read cla.yml window "$(runs_json 1e300 "$(run_obj 1 completed '"startup_failure"' pull_request_target "$T_1H" "$SHA_A")")"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "R6b window total_count 1e300: unverifiable" 2 unverifiable 9
+expect "R6b window total_count 1e300: unverifiable" 2 unverifiable 11
+
+new_fix
+sf_window cla.yml 999999999 9501 "$T_10H" "$SHA_A"
+NEED=("cla-startup-failure: drift $CLA past: 999999999 pull_request_target startup_failure in 26h; newest run 9501 at $T_10H head_sha $SHA_A; ages out at 2025-12-05T04:00:00Z")
+run_script
+expect "R6d window total_count 999999999 (nine digits): drift past" 1 drift 11
+
+new_fix
+sf_window cla.yml 1000000000 9502 "$T_10H" "$SHA_A"
+NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
+ABSENT=(" past: ")
+run_script
+expect "R6e window total_count 1000000000 (ten digits): unverifiable" 2 unverifiable 11
+
+# ages_out's jq failure is diagnosed and printed <invalid>, never silently.
+new_fix
+# shellcheck disable=SC2016 # a sed program over a jq program: $e/$h are literal
+mk_copy ages-jq-fail 's/(\$e + \$h \* 3600) | todate/($e + $h * 3600) | todate | error("forced")/'
+sf_window cla.yml 1 9503 "$T_10H" "$SHA_A"
+NEED=("cla-startup-failure: drift $CLA past: 1 pull_request_target startup_failure in 26h; newest run 9503 at $T_10H head_sha $SHA_A; ages out at <invalid>")
+run_script
+expect "R6f ages_out's jq fails: the drift line says ages out at <invalid>" 1 drift 11
+if grep -qE '^cla-startup-failure: diag ages_out jq: ' "$FIX/err.txt"; then row_rc=0; else row_rc=1; fi
+check "R6g ages_out's jq failure reaches stderr as a 'diag ages_out jq' line" "$row_rc" "stderr: $(squash "$FIX/err.txt")"
 
 new_fix
 latest_run cla.yml 7008 success '9999-01-01T00:00:00Z' "$SHA_A"
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
 run_script
-expect "R6c newest run epoch longer than 10 digits: unverifiable" 2 unverifiable 9
+expect "R6c newest run epoch longer than 10 digits: unverifiable" 2 unverifiable 11
 
 # Row 18: per-read jq failure / empty stdout is never zero.
 new_fix
 set_read cla.yml window '{"total_count":'
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "18a truncated JSON on the window read: unverifiable" 2 unverifiable 9
+expect "18a truncated JSON on the window read: unverifiable" 2 unverifiable 11
+if grep -qE '^cla-startup-failure: diag window jq: jq: ' "$FIX/err.txt"; then row_rc=0; else row_rc=1; fi
+check "18a2 the jq parse failure reaches stderr as a 'diag window jq' line" "$row_rc" "stderr: $(squash "$FIX/err.txt")"
 new_fix
 set_read cla.yml latest '{"total_count":'
 NEED=("cla-startup-failure: unverifiable $CLA: latest read shape")
 run_script
-expect "18b truncated JSON on the latest read: unverifiable" 2 unverifiable 9
+expect "18b truncated JSON on the latest read: unverifiable" 2 unverifiable 11
 new_fix
 set_mode cla-evidence.yml window empty
 NEED=("cla-startup-failure: unverifiable $EVI: window read shape")
 run_script
-expect "18c gh exit 0 with empty stdout on the window read: unverifiable" 2 unverifiable 9
+expect "18c gh exit 0 with empty stdout on the window read: unverifiable" 2 unverifiable 11
 new_fix
 set_mode cla-evidence.yml latest empty
 NEED=("cla-startup-failure: unverifiable $EVI: latest read shape")
 run_script
-expect "18d gh exit 0 with empty stdout on the latest read: unverifiable" 2 unverifiable 9
+expect "18d gh exit 0 with empty stdout on the latest read: unverifiable" 2 unverifiable 11
 new_fix
 set_read cla.yml window "$(runs_json 0)$(runs_json 0)"
 NEED=("cla-startup-failure: unverifiable $CLA: window read shape")
 run_script
-expect "18e two JSON documents on one read: unverifiable" 2 unverifiable 9
+expect "18e two JSON documents on one read: unverifiable" 2 unverifiable 11
 
 # Row 19: the EXIT trap owns every exit that did not go through finish().
 new_fix
 mk_copy finish-unmarked 's|^  FINISHED=1$|  FINISHED=0|'
 run_script
-expect "19b finish() exits without marking FINISHED: the EXIT trap reports unverifiable, exit 2" 2 unverifiable 9
+expect "19b finish() exits without marking FINISHED: the EXIT trap reports unverifiable, exit 2" 2 unverifiable 11
 
 # Row 20: the clock (R3: read from `date -u +%s`, validated as 10 digits).
 new_fix
@@ -843,7 +1025,7 @@ new_fix
 latest_run cla.yml 7007 success "$T_FUTURE" "$SHA_A"
 NEED=("cla-startup-failure: unverifiable $CLA: clock")
 run_script
-expect "20c newest run dated after the clock: unverifiable (clock)" 2 unverifiable 9
+expect "20c newest run dated after the clock: unverifiable (clock)" 2 unverifiable 11
 
 # R0: the real /usr/bin/date. Fixtures are dated 2025, so the newest run is stale: no-evidence. The
 # window argv must carry now-26h from the real clock.
@@ -853,7 +1035,7 @@ STUB_SINCE_VAL=ANY
 r0_before="$(date -u +%s)"
 run_script
 r0_after="$(date -u +%s)"
-expect "R0 real date: the script reads the system clock (stale 2025 fixtures: no-evidence)" 3 no-evidence 9
+expect "R0 real date: the script reads the system clock (stale 2025 fixtures: no-evidence)" 3 no-evidence 11
 r0_created="$(tr '\0' '\n' < "$FIX/argv-4.bin" | sed -n 's/^created=>=//p')"
 # shellcheck disable=SC2016 # a jq program: $t is a jq variable
 r0_epoch="$("$REAL_JQ" -nr --arg t "$r0_created" '$t | fromdateiso8601' 2> /dev/null)"
@@ -956,7 +1138,7 @@ if [[ -z "$ROW_SETUP_ERR" && "$pin_rc" -ne 0 ]] && grep -qF 'WATCHED is not exac
 check "P3c control: a script with a one-path WATCHED line FAILS the exactly-two pin" "$row_rc" "pin rc=$pin_rc $ROW_SETUP_ERR"
 
 new_fix
-mk_copy second-watched 's|^readonly STALE_DAYS=2$|readonly STALE_DAYS=2; WATCHED=(.github/workflows/cla.yml)|'
+mk_copy second-watched 's|^readonly STALE_DAYS=7$|readonly STALE_DAYS=7; WATCHED=(.github/workflows/cla.yml)|'
 wf_rc=0
 watched_from "$SCRIPT_UNDER_TEST" "$FIX/watched-2.txt" || wf_rc=$?
 if [[ -z "$ROW_SETUP_ERR" && "$wf_rc" -ne 0 ]]; then row_rc=0; else row_rc=1; fi
@@ -1016,7 +1198,7 @@ if [[ "$((PASS + FAIL))" -ne "$ASSERTED" ]]; then
     "$PASS" "$FAIL" "$ASSERTED" >&2
   exit 1
 fi
-MIN_ROWS=90
+MIN_ROWS=115
 if [[ "$((PASS + FAIL))" -lt "$MIN_ROWS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d row(s) recorded a verdict, floor is %d.\n' "$((PASS + FAIL))" "$MIN_ROWS" >&2
   exit 1

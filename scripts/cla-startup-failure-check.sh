@@ -5,7 +5,7 @@
 # cla-evidence run was refused at startup simply sits with the required check absent and nothing
 # tells the operator. The infra/github leg of scheduled-terraform-drift.yml runs this script with
 # the job's own GITHUB_TOKEN (`actions: read`); it replaced the admin-scoped live Actions event
-# policy probe (#13520 ruling). READ-ONLY: nine GETs, no writes.
+# policy probe (#13520 ruling). READ-ONLY: eleven GETs, no writes.
 #
 # READS, all `gh api -X GET`:
 #   control (once) repos/$GH_REPO/actions/workflows/cla.yml/runs event=pull_request_target
@@ -15,18 +15,22 @@
 #   per watched workflow (basename <b>):
 #     state   repos/$GH_REPO/actions/workflows/<b>                  .state must be "active"
 #     window  .../<b>/runs event=pull_request_target status=startup_failure created=>=<now-26h> per_page=1
+#     skipwin .../<b>/runs event=pull_request_target status=skipped         created=>=<now-26h> per_page=1
 #     comment .../<b>/runs event=issue_comment       status=startup_failure created=>=<now-26h> per_page=1
 #     latest  .../<b>/runs event=pull_request_target status=completed per_page=1
 # A read fails when gh exits non-zero (stdout is NOT parsed; the finding records http=<code> from
 # gh's `(HTTP nnn)` stderr line, or http=unknown), stdout is empty, jq fails on it, or the response
-# is malformed, inconsistent (total_count vs workflow_runs) or ignores a filter. A 5xx, 429 or
-# unknown failure is retried once after 5s.
+# is malformed, inconsistent (total_count vs workflow_runs) or ignores a filter (every returned window
+# item must carry the read's event, status completed, the read's conclusion and created_at >= now-26h).
+# A 5xx, 429 or unknown failure is retried once after 5s.
 #
 # VERDICT per workflow: drift if a successful read shows the workflow is not active, a startup_failure
-# (either window, or the newest completed run), or a newest completed run that was skipped; else
-# unverifiable if a read failed or the newest run is dated after the clock; else no-evidence if there
-# is no completed run or the newest is older than STALE_DAYS; else clean. issue_comment has the window
-# arm only. Combined: drift > unverifiable > no-evidence > clean; a failed control is unverifiable.
+# (either window, or the newest completed run), or a skip (the skipped window, or a newest completed
+# run that was skipped); else unverifiable if any read did not parse to an allowed state (an
+# allowlist: latest ok or none, every other read ok) or the newest run is dated after the clock;
+# else no-evidence if there is no completed run or the newest is older than
+# STALE_DAYS (7 days); else clean. issue_comment has the window arm only. Combined: drift >
+# unverifiable > no-evidence > clean; a failed control is unverifiable.
 #
 # OUTPUT: zero or more finding lines, then exactly one last line `verdict=<v>` (for people).
 # Diagnostics go to stderr, prefixed `cla-startup-failure: diag `. EXIT CODES (the only machine
@@ -44,7 +48,7 @@ case "$-" in
 esac
 
 readonly WINDOW_HOURS=26
-readonly STALE_DAYS=2
+readonly STALE_DAYS=7
 readonly -a WATCHED=(.github/workflows/cla.yml .github/workflows/cla-evidence.yml)
 
 if [[ $# -gt 0 ]]; then
@@ -78,11 +82,14 @@ mkdir -m 700 "$WORK/gh" || exit 2
 export GH_CONFIG_DIR="$WORK/gh"
 unset GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 
-diag() { # <tag> <file> — first line of a tool's stderr, to OUR stderr (the step log), never stdout
-  local line=""
-  { IFS= read -r line < "$2"; } 2> /dev/null || line=""
+diag() { # <tag> <file> — first line of a tool's stderr, to OUR stderr (the step log), never stdout.
+  # A last line without a trailing newline still counts; the whole line is capped at 230 bytes and
+  # every non-printable byte (CR included, so no `::command::` can start a log line) becomes '?'.
+  local line="" msg
+  { IFS= read -r line < "$2" || [[ -n "$line" ]]; } 2> /dev/null
   [[ -n "$line" ]] || return 0
-  printf 'cla-startup-failure: diag %s: %s\n' "$1" "${line:0:200}" | tr -c '[:print:]\n' '?' >&2
+  msg="cla-startup-failure: diag $1: $line"
+  printf '%s\n' "${msg:0:230}" | tr -c '[:print:]\n' '?' >&2
 }
 
 F_DRIFT=()
@@ -155,7 +162,7 @@ gh_get() {
 }
 
 # Shared jq definitions. \A...\z, not ^...$: Oniguruma's $ also matches before a trailing newline.
-# shellcheck disable=SC2016 # jq programs below: $r/$ev/$since/$path are jq variables
+# shellcheck disable=SC2016 # jq programs below: $r/$ev/$since/$path/$concl are jq variables
 readonly JQ_DEFS='
   def iso_ok: type == "string"
     and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")
@@ -166,7 +173,8 @@ readonly JQ_DEFS='
   def envelope_ok: type == "object" and (.total_count | count_ok) and (.workflow_runs | type == "array")
     and ((.total_count > 0) == ((.workflow_runs | length) > 0));
   def run_ok: type == "object" and .event == $ev;
-  def sf_item: (run_ok | not) or .status != "completed" or .conclusion != "startup_failure";
+  def item_bad($c): (run_ok | not) or .status != "completed" or .conclusion != $c;
+  def sf_item: item_bad("startup_failure");
 '
 # Control: "shape" | "empty" | "ok".
 # shellcheck disable=SC2016
@@ -181,13 +189,14 @@ readonly JQ_CONTROL="$JQ_DEFS"'
 readonly JQ_STATE='
   if type == "object" and .path == $path and (.state | type == "string" and test("\\A[a-z_]{1,40}\\z"))
   then "ok \(.state)" else "shape" end'
-# Window: "shape" | "shape-created" | "ok <count> <id> <created_at> <epoch> <sha>" ("-" fields when 0).
-# A run created before $since means the created filter was ignored.
+# Window ($concl: startup_failure or skipped): "shape" | "shape-created" |
+# "ok <count> <id> <created_at> <epoch> <sha>" ("-" fields when 0). Every item must be a completed
+# $ev run that concluded $concl; one created before $since means the created filter was ignored.
 # shellcheck disable=SC2016
 readonly JQ_WINDOW="$JQ_DEFS"'
   if (envelope_ok | not) then "shape"
   elif .total_count == 0 then "ok 0 - - - -"
-  elif any(.workflow_runs[]; sf_item or ((.created_at | type) == "string" and .created_at < $since)) then "shape"
+  elif any(.workflow_runs[]; item_bad($concl) or ((.created_at | type) == "string" and .created_at < $since)) then "shape"
   else .workflow_runs[0] as $r
     | if ($r.created_at | iso_ok | not) then "shape-created"
       else "ok \(.total_count | tostring) \($r.id | id_s) \($r.created_at) \($r.created_at | fromdateiso8601 | tostring) \($r.head_sha | sha_s)"
@@ -216,7 +225,10 @@ parse_read() {
   if [[ "$ghrc" -ne 0 ]]; then R_WHY="read failed http=$(http_code "$WORK/$tag.err")"; return 0; fi
   R_WHY="read shape"
   [[ -s "$WORK/$tag.out" ]] || return 0
-  jq -r "$@" "$prog" < "$WORK/$tag.out" > "$WORK/$tag.parsed" 2> /dev/null || return 0
+  if ! jq -r "$@" "$prog" < "$WORK/$tag.out" > "$WORK/$tag.parsed" 2> "$WORK/$tag.jqerr"; then
+    diag "$tag jq" "$WORK/$tag.jqerr"
+    return 0
+  fi
   mapfile -t lines < "$WORK/$tag.parsed"
   [[ "${#lines[@]}" -eq 1 ]] || return 0
   read -r st R_F1 R_F2 R_F3 R_F4 R_F5 <<< "${lines[0]}"
@@ -229,43 +241,51 @@ parse_read() {
 }
 
 ages_out() { # <epoch> -> created + WINDOW_HOURS as ISO-8601 Z, or <invalid>
-  jq -nr --argjson e "$1" --argjson h "$WINDOW_HOURS" '($e + $h * 3600) | todate' 2> /dev/null || printf '<invalid>'
+  # shellcheck disable=SC2016 # a jq program: $e/$h are jq variables
+  jq -nr --argjson e "$1" --argjson h "$WINDOW_HOURS" '($e + $h * 3600) | todate' 2> "$WORK/ages.jqerr" || {
+    diag "ages_out jq" "$WORK/ages.jqerr"
+    printf '<invalid>'
+  }
 }
 past_line() { # <path> <event> <count> <id> <created_at> <epoch> <sha>
   printf 'cla-startup-failure: drift %s past: %s %s startup_failure in %sh; newest run %s at %s head_sha %s; ages out at %s' \
     "$1" "$3" "$2" "$WINDOW_HOURS" "$4" "$5" "$7" "$(ages_out "$6")"
 }
 
-# window_read <tag> <basename> <event> — a startup_failure window read; sets R_* (count in R_F1,
-# bounded so bash arithmetic on it cannot wrap).
+# window_read <tag> <basename> <event> <status> — a startup_failure or skipped window read; sets R_*
+# (count in R_F1, bounded so bash arithmetic on it cannot wrap).
 window_read() {
   local rc=0
-  gh_get "$1" "repos/${GH_REPO}/actions/workflows/$2/runs" -f "event=$3" -f status=startup_failure \
+  gh_get "$1" "repos/${GH_REPO}/actions/workflows/$2/runs" -f "event=$3" -f "status=$4" \
     -f "created=>=${SINCE}" -F per_page=1 || rc=$?
-  parse_read "$1" "$JQ_WINDOW" "$rc" --arg ev "$3" --arg since "$SINCE"
+  parse_read "$1" "$JQ_WINDOW" "$rc" --arg ev "$3" --arg since "$SINCE" --arg concl "$4"
   if [[ "$R_STATE" == ok && ! "$R_F1" =~ ^[0-9]{1,9}$ ]]; then R_STATE=failed; R_WHY="read shape"; fi
 }
 
-# verdict_for <path> — four reads, one verdict: sets V (clean|drift|no-evidence|unverifiable) and
+# verdict_for <path> — five reads, one verdict: sets V (clean|drift|no-evidence|unverifiable) and
 # appends this member's finding lines.
 V=""
 verdict_for() {
   local p="$1" b="${1##*/}" rc age
   local s_state s_why s_val
   local w_state w_why w_n w_id w_at w_ep w_sha
+  local k_state k_why k_n k_id k_at k_sha
   local c_state c_why c_n c_id c_at c_ep c_sha
   local l_state l_why l_kind l_id l_at l_ep l_sha
-  local -a drift=()
+  local -a drift=() unv=()
 
   rc=0
   gh_get state "repos/${GH_REPO}/actions/workflows/${b}" || rc=$?
   parse_read state "$JQ_STATE" "$rc" --arg path "$p"
   s_state="$R_STATE"; s_why="$R_WHY"; s_val="$R_F1"
 
-  window_read window "$b" pull_request_target
+  window_read window "$b" pull_request_target startup_failure
   w_state="$R_STATE"; w_why="$R_WHY"; w_n="$R_F1"; w_id="$R_F2"; w_at="$R_F3"; w_ep="$R_F4"; w_sha="$R_F5"
 
-  window_read comment "$b" issue_comment
+  window_read skipwin "$b" pull_request_target skipped
+  k_state="$R_STATE"; k_why="$R_WHY"; k_n="$R_F1"; k_id="$R_F2"; k_at="$R_F3"; k_sha="$R_F5"
+
+  window_read comment "$b" issue_comment startup_failure
   c_state="$R_STATE"; c_why="$R_WHY"; c_n="$R_F1"; c_id="$R_F2"; c_at="$R_F3"; c_ep="$R_F4"; c_sha="$R_F5"
 
   rc=0
@@ -285,18 +305,23 @@ verdict_for() {
   elif [[ "$w_state" == ok && "$w_n" -gt 0 ]]; then
     drift+=("$(past_line "$p" pull_request_target "$w_n" "$w_id" "$w_at" "$w_ep" "$w_sha")")
   fi
+  [[ "$k_state" == ok && "$k_n" -gt 0 ]] && drift+=("cla-startup-failure: drift ${p} skipped: ${k_n} pull_request_target skipped in ${WINDOW_HOURS}h; newest run ${k_id} at ${k_at} head_sha ${k_sha}")
   [[ "$l_state" == ok && "$l_kind" == skipped ]] && drift+=("cla-startup-failure: drift ${p} skipped: newest completed pull_request_target run ${l_id} at ${l_at} head_sha ${l_sha} concluded skipped (a skipped required check counts as passing)")
   [[ "$c_state" == ok && "$c_n" -gt 0 ]] && drift+=("$(past_line "$p" issue_comment "$c_n" "$c_id" "$c_at" "$c_ep" "$c_sha")")
   if [[ "${#drift[@]}" -gt 0 ]]; then
     F_DRIFT+=("${drift[@]}")
     V=drift; return 0
   fi
-  # unverifiable: a read failed, or the newest run is dated after the clock.
-  if [[ "$s_state" != ok || "$w_state" == failed || "$c_state" == failed || "$l_state" == failed ]]; then
-    [[ "$s_state" != ok ]] && F_UNV+=("cla-startup-failure: unverifiable ${p}: state ${s_why}")
-    [[ "$w_state" == failed ]] && F_UNV+=("cla-startup-failure: unverifiable ${p}: window ${w_why}")
-    [[ "$c_state" == failed ]] && F_UNV+=("cla-startup-failure: unverifiable ${p}: comment ${c_why}")
-    [[ "$l_state" == failed ]] && F_UNV+=("cla-startup-failure: unverifiable ${p}: latest ${l_why}")
+  # unverifiable (an ALLOWLIST: any state not named here, failed or unforeseen, is unverifiable), or
+  # the newest run is dated after the clock.
+  [[ "$s_state" == ok ]] || unv+=("state ${s_why:-read shape}")
+  [[ "$w_state" == ok ]] || unv+=("window ${w_why:-read shape}")
+  [[ "$k_state" == ok ]] || unv+=("skipwin ${k_why:-read shape}")
+  [[ "$c_state" == ok ]] || unv+=("comment ${c_why:-read shape}")
+  [[ "$l_state" == ok || "$l_state" == none ]] || unv+=("latest ${l_why:-read shape}")
+  if [[ "${#unv[@]}" -gt 0 ]]; then
+    local u
+    for u in "${unv[@]}"; do F_UNV+=("cla-startup-failure: unverifiable ${p}: ${u}"); done
     V=unverifiable; return 0
   fi
   if [[ "$l_state" == none ]]; then
@@ -324,6 +349,7 @@ rc=0
 gh_get control "repos/${GH_REPO}/actions/workflows/cla.yml/runs" -f event=pull_request_target \
   -f status=startup_failure -F per_page=1 || rc=$?
 parse_read control "$JQ_CONTROL" "$rc" --arg ev pull_request_target
+# Allowlist: only ok passes the control.
 case "$R_STATE" in
   ok) ;;
   empty) F_UNV+=("cla-startup-failure: unverifiable control: no startup_failure run found at all (the status=startup_failure filter may no longer work)"); VS+=" unverifiable" ;;

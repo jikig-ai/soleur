@@ -289,21 +289,25 @@ admin's user token works for a local `--check`.
   boundary; the required lint is).
 - Instead, the `infra/github` leg of `scheduled-terraform-drift.yml` runs
   `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`).
-  It makes 9 GETs per run. For each of `cla.yml` and `cla-evidence.yml`: the workflow's
+  It makes 11 GETs per run. For each of `cla.yml` and `cla-evidence.yml`: the workflow's
   `state`; its `pull_request_target` runs that ended `startup_failure` in the last 26h; its
-  `issue_comment` runs that ended `startup_failure` in the last 26h; and its newest completed
+  `pull_request_target` runs that ended `skipped` in the last 26h; its `issue_comment` runs
+  that ended `startup_failure` in the last 26h; and its newest completed
   `pull_request_target` run. Plus one positive control (below). It returns one verdict:
   - `drift` when a workflow's state is not `active` (a disabled CLA workflow never starts);
     when a `pull_request_target` or `issue_comment` run ended `startup_failure` in the last
     26h (`past`: the finding gives the time it `ages out at`); when the newest completed
     `pull_request_target` run is a `startup_failure` (`ongoing`: it clears only when a newer
-    completed run is not `startup_failure`); or when that newest completed run concluded
-    `skipped` (a skipped required check counts as passing, so a CLA job skipped on every PR
-    lets unsigned PRs merge). `issue_comment` is covered by the 26h window only: there is no
+    completed run is not `startup_failure`); or when a `pull_request_target` run ended
+    `skipped` in the last 26h or the newest completed one did (`skipped`: a skipped required
+    check counts as passing, so a CLA job skipped on some PRs lets unsigned PRs merge; the
+    window catches a skip limited to fork PRs that the next bot run would hide). `issue_comment` is covered by the 26h window only: there is no
     staleness or newest-run arm for it, because an `issue_comment` run only follows a PR
     comment.
-  - `no-evidence` when a watched workflow has no completed `pull_request_target` run in 2
-    days (`STALE_DAYS`; the longest gap measured over 60 days was 20.74h);
+  - `no-evidence` when a watched workflow has no completed `pull_request_target` run in 7
+    days (`STALE_DAYS`; quiet gaps of 73h, 96h and 110h with nobody blocked were measured in
+    2026, so a shorter window pages on quiet weeks; a disabled workflow is caught at once by
+    the `state` read instead);
   - `unverifiable` when a read failed or a response was malformed (never clean);
   - otherwise `clean`.
 
@@ -375,7 +379,8 @@ default as running "in evaluate mode", so per-workflow scoping may still arrive.
 - **Org-level required workflows** run outside this repository's `.github/workflows/` and are
   not read by the guard.
 - **Policy configuration is not compared by automation.** The outcome check sees refused CLA
-  starts within 26h (about two 12h runs) and a stopped CLA pair within 2 days. It does not
+  starts within 26h (about two 12h runs), a disabled CLA workflow at once, and a CLA pair that
+  stopped running for another reason within 7 days. It does not
   compare the live policies with the canonical, so a narrowed or removed
   `dev-ledger-reconcile` policy is unseen (that workflow is not watched, #13528), as is any
   change that leaves the CLA runs starting. A local `--check` shows the configuration
@@ -443,24 +448,43 @@ The single source of recovery steps for the
 email. A `startup_failure` creates no check run, so the PR it belonged to shows `cla-check`
 or `cla-evidence` as absent and can never merge until the CLA pair runs again on it.
 
-1. **Enumerate every affected PR.** The report shows only the newest run (one `head_sha`)
-   per workflow and event; other PRs may be blocked too. List the head branches of the
-   refused `pull_request_target` runs, for both workflows:
+0. **Read the verdict first.** A `no-evidence` issue means no completed CLA run in
+   `STALE_DAYS`; check whether any PR was opened in that window
+   (`gh pr list --state all --search "created:>=<since>" -L 100`). None, or only
+   `GITHUB_TOKEN`-created bot PRs (which trigger no workflows), means a quiet period, not an
+   outage. An `unverifiable` finding on `control:` means the positive control found no
+   refused `cla.yml` run: re-point the control at a newer reference, and never delete
+   refused `cla.yml` runs (they are the control's reference). Other `unverifiable` findings
+   name the read that failed. Steps 1-2 apply to `past`/`ongoing` findings; a `skipped`
+   finding means unsigned PRs may have MERGED: audit PRs merged since the skip (step 3).
+1. **Enumerate every blocked PR.** The report shows only the newest run per workflow and
+   event; other PRs may be blocked too. Branch names and PR titles are set by whoever opened
+   the PR: never paste them into a shell. Match by commit SHA and title as data instead.
+   Open PRs whose current head commit had a refused `pull_request_target` run:
 
    ```bash
-   gh run list -w cla.yml -e pull_request_target -s startup_failure -L 100 --json headBranch,createdAt --jq '.[].headBranch' | sort -u
-   gh run list -w cla-evidence.yml -e pull_request_target -s startup_failure -L 100 --json headBranch,createdAt --jq '.[].headBranch' | sort -u
+   R=jikig-ai/soleur; t=$(mktemp -d)
+   for w in cla.yml cla-evidence.yml; do
+     gh run list -R "$R" -w "$w" -e pull_request_target -s startup_failure -L 1000 --json headSha --jq '.[].headSha'
+   done | sort -u > "$t/shas"
+   gh pr list -R "$R" --state open -L 1000 --json number,headRefOid \
+     | jq -r --rawfile s "$t/shas" '($s | split("\n") | map(select(length > 0))) as $r
+         | .[] | select(.headRefOid | IN($r[])) | .number'
    ```
 
-   then, per branch, `gh pr list --head <branch> --state open`. An `issue_comment` run
-   attaches to main's commit (#12821), so its `headBranch` is `main`; its `displayTitle` is
-   the commented PR's title instead:
+   An `issue_comment` run attaches to main's commit (#12821), so its SHA names no PR; its
+   `displayTitle` is the commented PR's title. Match titles as data:
 
    ```bash
-   gh run list -w cla.yml -e issue_comment -s startup_failure -L 100 --json displayTitle,createdAt --jq '.[].displayTitle' | sort -u
+   for w in cla.yml cla-evidence.yml; do
+     gh run list -R "$R" -w "$w" -e issue_comment -s startup_failure -L 1000 --json displayTitle --jq '.[].displayTitle'
+   done | jq -R . | jq -s 'unique' > "$t/titles.json"
+   gh pr list -R "$R" --state open -L 1000 --json number,title \
+     | jq -r --slurpfile x "$t/titles.json" '.[] | select(.title | IN($x[0][])) | .number'
    ```
 
-   (and the same with `-w cla-evidence.yml`), then `gh pr list --search "<title> in:title" --state open -L 100`.
+   A listed PR may already have a successful CLA run at the same head (a re-run); step 2's
+   detect command skips those.
 2. **Recover each blocked PR** per `plugins/soleur/skills/ship/references/ready-run-wait.md`,
    the bullet "**An absent `cla-check` or `cla-evidence` that hit `startup_failure`**": it
    detects the refused run at the PR's head and re-fires the CLA pair on a PR event once (a PR
@@ -469,8 +493,10 @@ or `cla-evidence` as absent and can never merge until the CLA pair runs again on
    `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` (needs an
    admin-capable token: a repo admin's `gh auth token`, or an App token with Administration:
    write). For a `disabled` finding, re-enable the workflow: `gh workflow enable cla.yml` (or
-   `cla-evidence.yml`). A `skipped` finding means the CLA job's `if:` skipped the newest PR
-   run: read that run and the job condition in the workflow file. Changing the policies is
+   `cla-evidence.yml`). A `skipped` finding means the CLA job's `if:` skipped a PR run: read
+   that run and the job condition in the workflow file, then list PRs merged since the skip
+   (`gh pr list --state merged --search "merged:>=<time>" -L 100`) and confirm each author
+   signed the CLA. Changing the policies is
    the operator-authorized `--apply` (see Commands above).
 4. **Re-verify** after the finding's `ages out at` time (an `ongoing` finding has none: it
    clears only when a newer completed run is not `startup_failure`): run the local command in

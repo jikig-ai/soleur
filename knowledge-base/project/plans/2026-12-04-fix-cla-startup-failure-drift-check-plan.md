@@ -683,6 +683,8 @@ discoverability_test:
 rejects the shell metacharacters (`&`, `|`) it needs, and its liveness is covered by the
 post-merge dispatch AC.)
 
+Review round (2026-12-04): annotations renamed to `cla_startup_failure_<verdict with _>`; STALE_DAYS re-ruled to 7 (R2'); skipped 26h window added (R8'); see decision-challenges.md.
+
 ## Architecture Decision (ADR/C4)
 
 ### ADR

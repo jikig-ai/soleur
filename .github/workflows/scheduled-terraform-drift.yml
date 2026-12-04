@@ -1503,13 +1503,14 @@ jobs:
       # GitHub refuses to start cla.yml or cla-evidence.yml (an Actions event policy narrowed or
       # removed, or the workflow disabled), the run ends `startup_failure` and creates no check
       # run, so contributor PRs wait on an absent required check and nothing else reports it.
-      # scripts/cla-startup-failure-check.sh makes 9 read-only GETs with this job's own
+      # scripts/cla-startup-failure-check.sh makes 11 read-only GETs with this job's own
       # GITHUB_TOKEN (`actions: read`, job-level permissions above): a positive control that the
       # status=startup_failure filter still works, then per workflow its state, its
-      # pull_request_target and issue_comment startup_failure runs in the last 26h, and its newest
-      # completed pull_request_target run. Verdict: clean (exit 0), drift (1: kinds
-      # disabled|ongoing|past|skipped), no-evidence (3: no completed run in 2 days) or
-      # unverifiable (anything else). It replaced the live Actions event policy probe of #13445,
+      # pull_request_target and issue_comment startup_failure runs in the last 26h, its
+      # pull_request_target skipped runs in the last 26h (a skipped required check counts as
+      # passing), and its newest completed pull_request_target run. Verdict: clean (exit 0),
+      # drift (1: kinds disabled|ongoing|past|skipped), no-evidence (3: no completed run in 7
+      # days) or unverifiable (anything else). It replaced the live Actions event policy probe of #13445,
       # whose GET needs an App token with Administration: write; a maintainer runs
       # scripts/apply-actions-event-policy.sh --check locally instead (infra/github/README.md#actions-event-policies).
       #
@@ -1734,7 +1735,15 @@ jobs:
           esac
           case "$VERDICT" in
             drift)
-              LINE1="CLA check drift (${KINDS:-unclassified}): contributor PRs may be waiting on a required CLA check that never ran."
+              # A skipped run is a check that PASSED without running, so a skipped-only drift
+              # blocks nobody: it may have let an unsigned PR merge. Say which applies.
+              LINE1="CLA check drift (${KINDS:-unclassified}):"
+              if [[ "$KINDS" != skipped ]]; then
+                LINE1="${LINE1} contributor PRs may be waiting on a required CLA check that never ran."
+              fi
+              if [[ ",${KINDS}," == *,skipped,* ]]; then
+                LINE1="${LINE1} A skipped CLA check counts as passing: unsigned PRs may have merged; audit PRs merged since the skip (runbook step 3)."
+              fi
               ;;
             no-evidence)
               LINE1=$(grep -m1 '^CLA checks may not be running:' "$REPORT" 2>/dev/null) || LINE1='CLA checks may not be running (report unavailable).'
@@ -1778,9 +1787,10 @@ jobs:
               echo "## Next Steps"
               echo ""
               cat <<'CLA_STEPS'
-          1. The report above shows only the NEWEST run per workflow and event; more PRs may be blocked than it names.
-          2. Follow the recovery runbook: https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery (it enumerates every blocked branch, recovers each, re-runs the check locally, and re-verifies after the report's `ages out at` time).
-          3. This issue closes on the next `clean` run. `clean` means no refused start in 26h, not that every blocked PR recovered.
+          1. For a `no-evidence` or `unverifiable` verdict, start at runbook step 0 (quiet period vs outage; never delete refused cla.yml runs: they are the positive control's reference).
+          2. The report above shows only the NEWEST run per workflow and event; more PRs may be blocked than it names.
+          3. Follow the recovery runbook: https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery (it enumerates every blocked branch, recovers each, re-runs the check locally, and re-verifies after the report's `ages out at` time).
+          4. This issue closes on the next `clean` run. `clean` means no refused start in 26h, not that every blocked PR recovered.
           CLA_STEPS
               echo ""
               echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
@@ -1823,7 +1833,7 @@ jobs:
           LIST_RC=0
           OPEN=$(gh issue list --label "infra-drift" --state open --limit 100 --json number,title --jq ".[] | select(.title == \"${TITLE}\") | .number") || LIST_RC=$?
           if (( LIST_RC != 0 )); then
-            echo "::warning::cla-startup-failure: close-on-recovery query failed (gh exit ${LIST_RC}); an open CLA startup_failure issue stays open until the next clean run."
+            echo "::warning::cla_startup_failure_close_list_failed: close-on-recovery query failed (gh exit ${LIST_RC}); an open CLA startup_failure issue stays open until the next clean run."
             exit 0
           fi
           if [[ -z "$OPEN" ]]; then
@@ -1834,7 +1844,7 @@ jobs:
             if gh issue close "$n" --comment "No refused CLA start in the last 26h (verdict=clean, run ${RUN_URL}). PRs blocked earlier may still lack cla-check/cla-evidence: see ${RUNBOOK}. Auto-closed."; then
               echo "Closed CLA startup_failure issue #${n}."
             else
-              echo "::warning::cla-startup-failure: the check is clean but issue #${n} could not be closed."
+              echo "::warning::cla_startup_failure_close_failed: the check is clean but issue #${n} could not be closed."
             fi
           done
 
@@ -1895,7 +1905,7 @@ jobs:
                 ;;
               no-evidence)
                 PREFIX="ERROR"
-                SUBJ_PARTS+=("CLA checks may not be running (no completed run in 2 days)")
+                SUBJ_PARTS+=("CLA checks may not be running (no recent completed CLA run)")
                 TYPE_PARTS+=("CLA checks may not be running (no-evidence)")
                 ;;
               *)

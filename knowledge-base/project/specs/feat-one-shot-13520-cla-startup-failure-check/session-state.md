@@ -30,3 +30,9 @@
 
 ## Work Phase
 - Implemented and committed ab6c31b2ab; pushed. Operator chose CI over the local gate-or-skip run (stopped mid-run, no failures in its partial log); covering suites + tree-wide ratchets green locally.
+
+## Post-merge obligations (recorded 2026-12-04, fix round 1; user-impact P2)
+
+- Recover the PRs whose current head has only a refused CLA run: #13438, #13428, #12833 (enumerated live with the SHA-match command in infra/github/README.md#cla-startup-failure-recovery step 1). The check will never report them: the newest refused start ages out at 2026-12-04T12:00:17Z. Re-fire per plugins/soleur/skills/ship/references/ready-run-wait.md ("An absent `cla-check` or `cla-evidence` that hit `startup_failure`").
+- Dispatch scheduled-terraform-drift.yml on main and verify the CLA step verdict against an independent `gh run list`.
+- Close #13520 by comment (operator constraint), linking the run and PR #13526.

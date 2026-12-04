@@ -22,11 +22,14 @@
 # persist-credentials, its fold-in into every reporter `if:` and the Sentry `ok` branch, its own
 # issue filer (exact title, fail-closed dedupe) and close-on-recovery arm, and the absence of
 # every piece of the removed probe. T5' EXECUTES the check's `run:` body against a fake script
-# exiting 0/1/3/2/127 with contract-shaped reports (verdict, kinds=, annotation slug). T6'
+# exiting 0/1/3/2/127 with contract-shaped reports (verdict, kinds=, annotation slug). T7'
 # EXECUTES the CLA issue filer and close arm against an exact-argv fake gh that refuses anything
-# unmodelled. Each Guard 2 mutation row was verified RED on a sandbox copy via
-# TERRAFORM_DRIFT_WF. T4' carries an in-suite must-FAIL positive control (the extractor re-run on
-# a mutant must FAIL the row that pins the mutated property).
+# unmodelled (every failure branch, and the body's first line per verdict and drift-kind set).
+# T8' pins the recovery runbook anchor and the ship bullet the runbook quotes. Each Guard 2
+# mutation row was verified RED on a sandbox copy via TERRAFORM_DRIFT_WF (and, for the T4'
+# kinds-parity row, CLA_STARTUP_FAILURE_SCRIPT; for T8', CLA_RUNBOOK_README / CLA_READY_RUN_WAIT).
+# T4' carries an in-suite must-FAIL positive control (the extractor re-run on a mutant must FAIL
+# the row that pins the mutated property). (The sentry-leg suite's T6' is its E5 row.)
 #
 # Registration: auto-globbed by scripts/test-all.sh via plugins/soleur/test/*.test.sh — unlike
 # scripts/*.test.sh, this directory needs no explicit run_suite line. Verified by running the
@@ -38,22 +41,42 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 # TERRAFORM_DRIFT_WF points the suite at a sandbox copy (mutation checks).
 WF="${TERRAFORM_DRIFT_WF:-$REPO_ROOT/.github/workflows/scheduled-terraform-drift.yml}"
+# CLA_STARTUP_FAILURE_SCRIPT points the T4' kinds-parity row at a sandbox copy of the script.
+CLA_SCRIPT="${CLA_STARTUP_FAILURE_SCRIPT:-$REPO_ROOT/scripts/cla-startup-failure-check.sh}"
 
 PASS=0
 FAIL=0
 pass() { echo "  pass: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 
+# dispatch_tsv: read `PASS|FAIL<TAB>message` rows on stdin into pass()/fail(); the row count
+# lands in TSV_ROWS. Runs in the current shell (stdin redirected, never piped) so the counters
+# persist. T4' reads its extractor's output through it.
+dispatch_tsv() {
+  local verdict msg
+  TSV_ROWS=0
+  while IFS=$'\t' read -r verdict msg; do
+    TSV_ROWS=$((TSV_ROWS + 1))
+    if [[ "$verdict" == PASS ]]; then pass "$msg"; else fail "$msg"; fi
+  done
+}
+
 # INSTRUMENT SELF-TEST (X0/X1). Each helper must move its own counter and only its own: a
 # pass() that also bumps FAIL, or a fail() that bumps nothing, would leave every row below
-# reporting a verdict the totals do not carry. Reported through printf + exit, never through
-# fail(), which is the thing under test.
+# reporting a verdict the totals do not carry. The TSV dispatcher must count a synthetic FAIL
+# row as a failure (a dispatcher that passed every row would make T4' vacuous). Reported
+# through printf + exit, never through fail(), which is the thing under test.
 {
   pass "X1 self-test (must pass)"
   fail "X0 self-test (must fail)"
 } > /dev/null
 if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 ]]; then
   printf 'FATAL: instrument self-test: PASS=%s FAIL=%s after one pass() and one fail(), want 1/1\n' "$PASS" "$FAIL" >&2
+  exit 2
+fi
+dispatch_tsv < <(printf 'FAIL\tX0 self-test: a synthetic FAIL TSV row (must fail)\n') > /dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 2 || "$TSV_ROWS" -ne 1 ]]; then
+  printf 'FATAL: TSV dispatcher self-test: PASS=%s FAIL=%s rows=%s after one synthetic FAIL row, want 1/2/1\n' "$PASS" "$FAIL" "$TSV_ROWS" >&2
   exit 2
 fi
 PASS=0
@@ -169,7 +192,7 @@ trap 'rm -rf "$T4_TMP"' EXIT
 cat > "$T4_TMP/t4.py" <<'PY'
 import re, sys, yaml
 
-wf, out = sys.argv[1], sys.argv[2]
+wf, out, script = sys.argv[1], sys.argv[2], sys.argv[3]
 RAW = open(wf).read()
 doc = yaml.safe_load(RAW)
 job = doc["jobs"]["drift-check"]
@@ -279,6 +302,18 @@ if chk is not None:
     emit(re.search(r"(?m)^\s*printf '::error::cla_startup_failure_%s: %s\\n' \"\$\{verdict//-/_\}\"", cr) is not None
          and "::error::cla-startup-failure-" not in cr,
          "(a) the check step's annotation slug is snake_case ::error::cla_startup_failure_<verdict with _>")
+    # Kinds parity: the allowlist that filters `kinds=` must be exactly the set of drift kinds the
+    # script prints (`drift ${p} <kind>:` and `drift %s <kind>:` forms). A kind added to the
+    # script but not here would reach the issue and the email as `unclassified`.
+    allow = re.findall(r'\[\[ " ([a-z ]+) " == \*" \$k "\* \]\]', cr)
+    try:
+        src = open(script).read()
+    except OSError:
+        src = ""
+    skinds = set(re.findall(r"drift \$\{p\} ([a-z]+):", src)) | set(re.findall(r"drift %s ([a-z]+):", src))
+    emit(len(allow) == 1 and allow[0].split() == ["disabled", "ongoing", "past", "skipped"] and skinds == set(allow[0].split()),
+         "(a) kinds parity: the check's allowlist is exactly ' disabled ongoing past skipped ' and equals the drift kinds %s prints (allowlist %r, script kinds %r)"
+         % (script.rsplit("/", 1)[-1], allow, sorted(skinds)))
     open(out + "/check-run.sh", "w").write(run)
 
 # (a) token scope: the job-level permissions map, exactly; the checkout does not persist it.
@@ -362,8 +397,9 @@ if fi_ is not None:
     emit(re.search(r'(?m)^\s*gh issue edit "\$EXISTING" --add-label action-required --add-label priority/p1-high >/dev/null 2>&1 \|\| true\s*$', cb) is not None,
          "(c) the filer's comment path re-asserts action-required + priority/p1-high as a separate best-effort `|| true` call")
     steps_txt = re.search(r"(?ms)<<'CLA_STEPS'\n(.*?)^\s*CLA_STEPS\s*$", body)
-    emit(steps_txt is not None and RUNBOOK in steps_txt.group(1) and "NEWEST run per workflow" in steps_txt.group(1),
-         "(c) the filer's Next Steps say the report shows only the newest run and point at the recovery runbook")
+    emit(steps_txt is not None and RUNBOOK in steps_txt.group(1) and "NEWEST run per workflow" in steps_txt.group(1)
+         and "start at runbook step 0" in steps_txt.group(1),
+         "(c) the filer's Next Steps say the report shows only the newest run, send no-evidence/unverifiable to runbook step 0 and point at the recovery runbook")
     emit("terraform apply" not in body.lower(), "(c) the filer's text never says terraform apply")
     open(out + "/filer-run.sh", "w").write(body)
     if chk is not None:
@@ -422,18 +458,16 @@ for jname, j in (doc.get("jobs") or {}).items():
             hits.append("%s::%s" % (jname, s.get("id") or s.get("name")))
 emit(not hits, "(g) no run: body in the workflow names scripts/apply-actions-event-policy.sh outside the filer's quoted CLA_STEPS text (got %r)" % hits)
 PY
-if ! python3 -I "$T4_TMP/t4.py" "$WF" "$T4_TMP" > "$T4_TMP/t4.tsv"; then
+if ! python3 -I "$T4_TMP/t4.py" "$WF" "$T4_TMP" "$CLA_SCRIPT" > "$T4_TMP/t4.tsv"; then
   echo "FATAL: T4' extraction/parse failed" >&2
   exit 2
 fi
-t4_rows=0
-while IFS=$'\t' read -r verdict msg; do
-  t4_rows=$((t4_rows + 1))
-  if [[ "$verdict" == PASS ]]; then pass "$msg"; else fail "$msg"; fi
-done < "$T4_TMP/t4.tsv"
-# The parser emits 59 rows on the live tree (52 -> 59 with the #13526 review rows); a crash after the first few would otherwise pass quietly.
-if [[ "$t4_rows" -lt 59 ]]; then
-  fail "T4' emitted only $t4_rows rows (want >= 59) — a lookup failed or the parser stopped early"
+dispatch_tsv < "$T4_TMP/t4.tsv"
+t4_rows="$TSV_ROWS"
+# The parser emits 60 rows on the live tree (52 -> 59 with the #13526 review rows; 59 -> 60 with
+# the kinds-parity row); a crash after the first few would otherwise pass quietly.
+if [[ "$t4_rows" -lt 60 ]]; then
+  fail "T4' emitted only $t4_rows rows (want >= 60) — a lookup failed or the parser stopped early"
 fi
 
 # Positive control (must-FAIL): the T4' extractor re-run on a mutated copy of the workflow has
@@ -450,7 +484,7 @@ t4_control() { # t4_control <name> <sed-expr> <fixed substring of the FAIL row i
     printf 'FATAL: T4 control %s: the mutation matched nothing in %s, so the control is vacuous\n' "$name" "$WF" >&2
     exit 1
   fi
-  if ! python3 -I "$T4_TMP/t4.py" "$mdir/wf.yml" "$mdir" > "$mdir/t4.tsv"; then
+  if ! python3 -I "$T4_TMP/t4.py" "$mdir/wf.yml" "$mdir" "$CLA_SCRIPT" > "$mdir/t4.tsv"; then
     printf 'FATAL: T4 control %s: the extractor crashed on the mutant\n' "$name" >&2
     exit 1
   fi
@@ -596,16 +630,16 @@ else
   fi
 fi
 
-# ─── T6' (#13457): EXECUTE the CLA issue filer and the close arm against an exact-argv fake gh ───
+# ─── T7' (#13457): EXECUTE the CLA issue filer and the close arm against an exact-argv fake gh ───
 # The structural rows above pin the text; these run it. The fake gh answers ONLY the argv
 # vectors modelled below, compared whole (every argument, in order); anything else is logged
 # as REFUSED and exits 99, so an added flag, a dropped label or a stray call is a failure, not
 # a pass. Settings come from a conf file because the bodies run under `env -i`.
-echo "T6': the CLA issue filer and close arm, executed against an exact-argv fake gh"
-T6_TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
-T6_RB="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
-T6_RUN_URL="https://github.example/o/r/actions/runs/4242"
-mkdir -p "$T4_TMP/ghbin" || { echo "FATAL: T6' bin" >&2; exit 2; }
+echo "T7': the CLA issue filer and close arm, executed against an exact-argv fake gh"
+T7_TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
+T7_RB="https://github.com/jikig-ai/soleur/blob/main/infra/github/README.md#cla-startup-failure-recovery"
+T7_RUN_URL="https://github.example/o/r/actions/runs/4242"
+mkdir -p "$T4_TMP/ghbin" || { echo "FATAL: T7' bin" >&2; exit 2; }
 cat > "$T4_TMP/ghbin/gh" <<'GHEOF'
 #!/usr/bin/env bash
 . "$GH_FAKE_CONF"
@@ -616,39 +650,41 @@ case "$got" in
   "$X_CREATE") printf 'CALL create\n' >> "$GH_LOG"; cp "$BODY_PATH" "$GH_BODY_CAP"; exit "$CREATE_RC" ;;
   "$X_EDIT") printf 'CALL edit\n' >> "$GH_LOG"; exit "$EDIT_RC" ;;
   "$X_COMMENT") printf 'CALL comment\n' >> "$GH_LOG"; cp "$BODY_PATH" "$GH_BODY_CAP"; exit "$COMMENT_RC" ;;
-  "$X_CLOSE") printf 'CALL close\n' >> "$GH_LOG"; exit 0 ;;
+  "$X_CLOSE") printf 'CALL close\n' >> "$GH_LOG"; exit "$CLOSE_RC" ;;
   *) printf 'REFUSED\n' >> "$GH_LOG"; echo "fake gh: unmodelled argv" >&2; exit 99 ;;
 esac
 GHEOF
-chmod +x "$T4_TMP/ghbin/gh" || { echo "FATAL: T6' chmod" >&2; exit 2; }
+chmod +x "$T4_TMP/ghbin/gh" || { echo "FATAL: T7' chmod" >&2; exit 2; }
 joinv() { printf '%s\x1f' "$@"; }
-# run_gh_step <body-file> <name> [KEY=VALUE ...]: conf overrides -> sets GS_RC, GS_DIR
+# run_gh_step <body-file> <name> [KEY=VALUE ...]: conf overrides -> sets GS_RC, GS_DIR.
+# The step's own env comes from T7_VERDICT / T7_KINDS / T7_REPORT, set as a prefix assignment on
+# the call (`T7_VERDICT= run_gh_step ...`); unset means drift / ongoing,past / the drift fixture.
 run_gh_step() {
   local body="$1" name="$2" kv
   shift 2
-  GS_DIR="$T4_TMP/t6-$name"
-  mkdir -p "$GS_DIR/rt" "$GS_DIR/home" || { echo "FATAL: T6' dirs" >&2; exit 2; }
-  cp "$FX/drift" "$GS_DIR/rt/cla-startup-failure.txt"
+  GS_DIR="$T4_TMP/t7-$name"
+  mkdir -p "$GS_DIR/rt" "$GS_DIR/home" || { echo "FATAL: T7' dirs" >&2; exit 2; }
+  cp "${T7_REPORT:-$FX/drift}" "$GS_DIR/rt/cla-startup-failure.txt"
   : > "$GS_DIR/gh.log"
   {
     printf 'GH_LOG=%q\n' "$GS_DIR/gh.log"
     printf 'GH_BODY_CAP=%q\n' "$GS_DIR/body.md"
     printf 'BODY_PATH=%q\n' "$GS_DIR/rt/cla-startup-failure-issue.md"
     printf 'X_LIST_FILER=%q\n' "$(joinv issue list --label infra-drift --state open --limit 100 --json number,title \
-      --jq "[.[] | select(.title == \"$T6_TITLE\")][0].number // empty")"
+      --jq "[.[] | select(.title == \"$T7_TITLE\")][0].number // empty")"
     printf 'X_LIST_CLOSE=%q\n' "$(joinv issue list --label infra-drift --state open --limit 100 --json number,title \
-      --jq ".[] | select(.title == \"$T6_TITLE\") | .number")"
-    printf 'X_CREATE=%q\n' "$(joinv issue create --title "$T6_TITLE" --label infra-drift --label action-required \
+      --jq ".[] | select(.title == \"$T7_TITLE\") | .number")"
+    printf 'X_CREATE=%q\n' "$(joinv issue create --title "$T7_TITLE" --label infra-drift --label action-required \
       --label priority/p1-high --milestone "Post-MVP / Later" --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
     printf 'X_EDIT=%q\n' "$(joinv issue edit 42 --add-label action-required --add-label priority/p1-high)"
     printf 'X_COMMENT=%q\n' "$(joinv issue comment 42 --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
-    printf 'X_CLOSE=%q\n' "$(joinv issue close 42 --comment "No refused CLA start in the last 26h (verdict=clean, run $T6_RUN_URL). PRs blocked earlier may still lack cla-check/cla-evidence: see $T6_RB. Auto-closed.")"
-    printf 'LIST_OUT=\nLIST_RC=0\nCREATE_RC=0\nEDIT_RC=0\nCOMMENT_RC=0\n'
+    printf 'X_CLOSE=%q\n' "$(joinv issue close 42 --comment "No refused CLA start in the last 26h (verdict=clean, run $T7_RUN_URL). PRs blocked earlier may still lack cla-check/cla-evidence: see $T7_RB. Auto-closed.")"
+    printf 'LIST_OUT=\nLIST_RC=0\nCREATE_RC=0\nEDIT_RC=0\nCOMMENT_RC=0\nCLOSE_RC=0\n'
     for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done
-  } > "$GS_DIR/conf" || { echo "FATAL: T6' conf" >&2; exit 2; }
+  } > "$GS_DIR/conf" || { echo "FATAL: T7' conf" >&2; exit 2; }
   ( env -i PATH="$T4_TMP/ghbin:$PATH" HOME="$GS_DIR/home" RUNNER_TEMP="$GS_DIR/rt" GH_FAKE_CONF="$GS_DIR/conf" \
-      GH_TOKEN=synthetic-github-token VERDICT=drift KINDS=ongoing,past RUN_NUMBER=7 SERVER_URL=https://github.example \
-      REPOSITORY=o/r RUN_ID=4242 RUN_URL="$T6_RUN_URL" \
+      GH_TOKEN=synthetic-github-token VERDICT="${T7_VERDICT-drift}" KINDS="${T7_KINDS-ongoing,past}" RUN_NUMBER=7 SERVER_URL=https://github.example \
+      REPOSITORY=o/r RUN_ID=4242 RUN_URL="$T7_RUN_URL" \
       bash --noprofile --norc -e "$body" ) > "$GS_DIR/out" 2>&1
   GS_RC=$?
 }
@@ -657,59 +693,133 @@ FILER_RUN="$T4_TMP/filer-run.sh"
 CLOSE_RUN="$T4_TMP/close-run.sh"
 # Harness: the fake refuses an argv it does not model (one dropped label), and logs it.
 run_gh_step /dev/null harness
-if ( GH_FAKE_CONF="$GS_DIR/conf" "$T4_TMP/ghbin/gh" issue create --title "$T6_TITLE" --label infra-drift \
+if ( GH_FAKE_CONF="$GS_DIR/conf" "$T4_TMP/ghbin/gh" issue create --title "$T7_TITLE" --label infra-drift \
        --milestone "Post-MVP / Later" --body-file "$GS_DIR/rt/cla-startup-failure-issue.md" ) 2>/dev/null; then
-  fail "T6' harness: the fake gh accepted a create without action-required/priority labels"
+  fail "T7' harness: the fake gh accepted a create without action-required/priority labels"
 elif grep -qx 'REFUSED' "$GS_DIR/gh.log" && ! grep -q '^CALL ' "$GS_DIR/gh.log"; then
-  pass "T6' harness: the fake gh refuses and logs an unmodelled argv (a create missing two labels)"
+  pass "T7' harness: the fake gh refuses and logs an unmodelled argv (a create missing two labels)"
 else
-  fail "T6' harness: the fake gh did not log its refusal: $(tr '\n' ' ' < "$GS_DIR/gh.log")"
+  fail "T7' harness: the fake gh did not log its refusal: $(tr '\n' ' ' < "$GS_DIR/gh.log")"
 fi
 if [[ ! -s "$FILER_RUN" || ! -s "$CLOSE_RUN" ]]; then
-  fail "T6': the filer or close-arm run: body was not extracted — nothing to execute"
+  fail "T7': the filer or close-arm run: body was not extracted — nothing to execute"
 else
   run_gh_step "$FILER_RUN" f1-create
   if [[ "$GS_RC" -eq 0 && "$(calls)" == "list create" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log" \
      && grep -qxF 'CLA check drift (ongoing,past): contributor PRs may be waiting on a required CLA check that never ran.' "$GS_DIR/body.md" \
-     && grep -qF "$T6_RB" "$GS_DIR/body.md" && grep -qF 'NEWEST run per workflow' "$GS_DIR/body.md" \
+     && grep -qF "$T7_RB" "$GS_DIR/body.md" && grep -qF 'NEWEST run per workflow' "$GS_DIR/body.md" \
      && grep -qxF "$DRIFT_L1" "$GS_DIR/body.md"; then
-    pass "(T6' F1) no open issue -> one create carrying infra-drift + action-required + priority/p1-high; body names the kinds, the report and the runbook"
+    pass "(T7' F1) no open issue -> one create carrying infra-drift + action-required + priority/p1-high; body names the kinds, the report and the runbook"
   else
-    fail "(T6' F1) no open issue: rc=$GS_RC calls='$(calls)' (want 'list create'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-400)"
+    fail "(T7' F1) no open issue: rc=$GS_RC calls='$(calls)' (want 'list create'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-400)"
   fi
   run_gh_step "$FILER_RUN" f2-comment LIST_OUT=42
   if [[ "$GS_RC" -eq 0 && "$(calls)" == "list edit comment" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log" \
      && grep -qF 'Still failing as of ' "$GS_DIR/body.md" && ! grep -qF '## Next Steps' "$GS_DIR/body.md"; then
-    pass "(T6' F2) an open issue -> label re-assert, then one comment (no create, no Next Steps)"
+    pass "(T7' F2) an open issue -> label re-assert, then one comment (no create, no Next Steps)"
   else
-    fail "(T6' F2) an open issue: rc=$GS_RC calls='$(calls)' (want 'list edit comment'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+    fail "(T7' F2) an open issue: rc=$GS_RC calls='$(calls)' (want 'list edit comment'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
   fi
   run_gh_step "$FILER_RUN" f2b-edit-fails LIST_OUT=42 EDIT_RC=1
   if [[ "$GS_RC" -eq 0 && "$(calls)" == "list edit comment" ]] && ! grep -q '^::error::' "$GS_DIR/out"; then
-    pass "(T6' F2b) a failed label re-assert is best-effort: the comment still lands, step rc 0"
+    pass "(T7' F2b) a failed label re-assert is best-effort: the comment still lands, step rc 0"
   else
-    fail "(T6' F2b) a failed label re-assert: rc=$GS_RC calls='$(calls)' (want 'list edit comment', rc 0); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+    fail "(T7' F2b) a failed label re-assert: rc=$GS_RC calls='$(calls)' (want 'list edit comment', rc 0); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
   fi
   run_gh_step "$FILER_RUN" f3-list-fails LIST_RC=1
   if [[ "$GS_RC" -eq 1 && "$(calls)" == "list" && "$(grep -c '^::error::' "$GS_DIR/out")" -eq 1 ]] \
      && grep -q '^::error::cla_startup_failure_issue_list_failed (gh exit 1)' "$GS_DIR/out"; then
-    pass "(T6' F3) a failed dedupe list declines to file: ::error::cla_startup_failure_issue_list_failed, step rc 1, no create/comment"
+    pass "(T7' F3) a failed dedupe list declines to file: ::error::cla_startup_failure_issue_list_failed, step rc 1, no create/comment"
   else
-    fail "(T6' F3) a failed dedupe list: rc=$GS_RC calls='$(calls)' (want 'list', rc 1); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+    fail "(T7' F3) a failed dedupe list: rc=$GS_RC calls='$(calls)' (want 'list', rc 1); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
   fi
   run_gh_step "$CLOSE_RUN" c1-close LIST_OUT=42
   if [[ "$GS_RC" -eq 0 && "$(calls)" == "list close" ]] && ! grep -qx REFUSED "$GS_DIR/gh.log"; then
-    pass "(T6' C1) the close arm closes the open issue with the no-refused-start + runbook comment, exactly"
+    pass "(T7' C1) the close arm closes the open issue with the no-refused-start + runbook comment, exactly"
   else
-    fail "(T6' C1) close arm: rc=$GS_RC calls='$(calls)' (want 'list close'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-500)"
+    fail "(T7' C1) close arm: rc=$GS_RC calls='$(calls)' (want 'list close'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300); log: $(tr '\n' ' ' < "$GS_DIR/gh.log" | cut -c1-500)"
   fi
   run_gh_step "$CLOSE_RUN" c2-list-fails LIST_RC=1
-  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list" ]] && grep -q '^::warning::cla-startup-failure: close-on-recovery query failed (gh exit 1)' "$GS_DIR/out" \
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list" && "$(grep -c '^::warning::' "$GS_DIR/out")" -eq 1 ]] \
+     && grep -q '^::warning::cla_startup_failure_close_list_failed: close-on-recovery query failed (gh exit 1)' "$GS_DIR/out" \
      && ! grep -q '^::error::' "$GS_DIR/out"; then
-    pass "(T6' C2) a failed close-arm list is a ::warning:: and step rc 0 (fail-open), no close"
+    pass "(T7' C2) a failed close-arm list is one ::warning::cla_startup_failure_close_list_failed and step rc 0 (fail-open), no close"
   else
-    fail "(T6' C2) close-arm list fails: rc=$GS_RC calls='$(calls)' (want 'list', rc 0, ::warning::); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+    fail "(T7' C2) close-arm list fails: rc=$GS_RC calls='$(calls)' (want 'list', rc 0, ::warning::cla_startup_failure_close_list_failed); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
   fi
+  run_gh_step "$CLOSE_RUN" c3-close-fails LIST_OUT=42 CLOSE_RC=1
+  if [[ "$GS_RC" -eq 0 && "$(calls)" == "list close" && "$(grep -c '^::warning::' "$GS_DIR/out")" -eq 1 ]] \
+     && grep -q '^::warning::cla_startup_failure_close_failed: the check is clean but issue #42 could not be closed' "$GS_DIR/out" \
+     && ! grep -q '^::error::' "$GS_DIR/out"; then
+    pass "(T7' C3) a failed close is one ::warning::cla_startup_failure_close_failed and step rc 0 (fail-open)"
+  else
+    fail "(T7' C3) close fails: rc=$GS_RC calls='$(calls)' (want 'list close', rc 0, ::warning::cla_startup_failure_close_failed); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+
+  # The two filer failure branches: each is step rc 1 with exactly one named ::error::.
+  run_gh_step "$FILER_RUN" f4-create-fails CREATE_RC=1
+  if [[ "$GS_RC" -eq 1 && "$(calls)" == "list create" && "$(grep -c '^::error::' "$GS_DIR/out")" -eq 1 ]] \
+     && grep -q '^::error::cla_startup_failure_issue_create_failed ' "$GS_DIR/out"; then
+    pass "(T7' F4) a failed create: step rc 1, exactly one ::error::cla_startup_failure_issue_create_failed"
+  else
+    fail "(T7' F4) a failed create: rc=$GS_RC calls='$(calls)' (want 'list create', rc 1, one create_failed ::error::); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+  run_gh_step "$FILER_RUN" f5-comment-fails LIST_OUT=42 COMMENT_RC=1
+  if [[ "$GS_RC" -eq 1 && "$(calls)" == "list edit comment" && "$(grep -c '^::error::' "$GS_DIR/out")" -eq 1 ]] \
+     && grep -q '^::error::cla_startup_failure_issue_comment_failed ' "$GS_DIR/out"; then
+    pass "(T7' F5) a failed comment: step rc 1, exactly one ::error::cla_startup_failure_issue_comment_failed"
+  else
+    fail "(T7' F5) a failed comment: rc=$GS_RC calls='$(calls)' (want 'list edit comment', rc 1, one comment_failed ::error::); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-300)"
+  fi
+
+  # The body's first line per verdict and per drift-kind set (a new issue, so the full body).
+  # t7_line1 <name> <want-first-line> <want-verdict> <description> (env via T7_* prefix)
+  t7_line1() {
+    local name="$1" want="$2" wverdict="$3" desc="$4" got
+    run_gh_step "$FILER_RUN" "$name"
+    got="$(head -1 "$GS_DIR/body.md" 2>/dev/null)"
+    if [[ "$GS_RC" -eq 0 && "$(calls)" == "list create" && "$got" == "$want" ]] \
+       && grep -qxF "**Verdict:** \`$wverdict\`" "$GS_DIR/body.md" && grep -qF 'start at runbook step 0' "$GS_DIR/body.md"; then
+      pass "(T7' $name) $desc"
+    else
+      fail "(T7' $name) $desc: rc=$GS_RC calls='$(calls)'; first line '$got' (want '$want'); out: $(tr '\n' ' ' < "$GS_DIR/out" | cut -c1-200)"
+    fi
+  }
+  T7_SKIP_TXT="A skipped CLA check counts as passing: unsigned PRs may have merged; audit PRs merged since the skip (runbook step 3)."
+  T7_WAIT_TXT="contributor PRs may be waiting on a required CLA check that never ran."
+  T7_VERDICT='' t7_line1 f6-empty-verdict \
+    "The CLA startup_failure check could not read the run history (verdict unverifiable). This never means clean." unverifiable \
+    "an empty VERDICT (the check died before writing one) files as unverifiable, never clean"
+  T7_VERDICT=no-evidence T7_KINDS='' T7_REPORT="$FX/noev" t7_line1 f7-no-evidence "$(cat "$FX/noev")" no-evidence \
+    "no-evidence: the first line is the report's 'CLA checks may not be running:' line"
+  T7_KINDS=skipped t7_line1 f8-skipped-only "CLA check drift (skipped): $T7_SKIP_TXT" drift \
+    "drift skipped only: the first line says unsigned PRs may have merged, never that PRs are waiting"
+  T7_KINDS=ongoing,skipped t7_line1 f9-ongoing-skipped "CLA check drift (ongoing,skipped): $T7_WAIT_TXT $T7_SKIP_TXT" drift \
+    "drift ongoing+skipped: the first line says both that PRs may be waiting and that unsigned PRs may have merged"
+  T7_KINDS='' t7_line1 f10-empty-kinds "CLA check drift (unclassified): $T7_WAIT_TXT" drift \
+    "drift with empty KINDS: the first line reads 'unclassified'"
+fi
+
+# ─── T8' (#13526): the recovery runbook anchor and the ship bullet it quotes ───
+# The issue, the email and the close comment link #cla-startup-failure-recovery; the runbook's
+# step 2 sends the reader to a ready-run-wait.md bullet by quoting its title. A renamed anchor
+# or bullet breaks every one of those pointers silently.
+echo "T8': the recovery runbook anchor exists once and the ship bullet it quotes exists"
+T8_README="${CLA_RUNBOOK_README:-$REPO_ROOT/infra/github/README.md}"
+T8_RRW="${CLA_READY_RUN_WAIT:-$REPO_ROOT/plugins/soleur/skills/ship/references/ready-run-wait.md}"
+n_anchor="$(grep -cF '<a id="cla-startup-failure-recovery"></a>' "$T8_README" 2>/dev/null)"
+if [[ "$n_anchor" == 1 ]]; then
+  pass "(T8' A1) infra/github/README.md carries <a id=\"cla-startup-failure-recovery\"></a> exactly once"
+else
+  fail "(T8' A1) infra/github/README.md carries the cla-startup-failure-recovery anchor ${n_anchor:-0} times, want exactly 1"
+fi
+# shellcheck disable=SC2016 # literal Markdown backticks in the quoted bullet title
+T8_BULLET='An absent `cla-check` or `cla-evidence` that hit `startup_failure`'
+quoted="$(sed -n 's/.*the bullet "\*\*\(.*\)\*\*".*/\1/p' "$T8_README" 2>/dev/null | head -1)"
+if [[ "$quoted" == "$T8_BULLET" ]] && grep -qF -- "- **${quoted}**" "$T8_RRW" 2>/dev/null; then
+  pass "(T8' A2) the README's quoted bullet '$quoted' is a bullet title in ready-run-wait.md"
+else
+  fail "(T8' A2) the README quotes '${quoted:-<nothing>}' (want '$T8_BULLET'), and ready-run-wait.md must carry it as '- **...**'"
 fi
 
 echo ""
@@ -720,9 +830,10 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # (raised 6 -> 42 with the #13445 T4/T5 arms: 8 + 25 + 9; 42 -> 56 with the #13446 review
 # arms: 8 + 37 T4 rows + 2 T4 positive controls + 9; 56 -> 74 with the #13457 T4'/T5' rewrite:
 # 8 + 52 T4' rows + 1 T4' positive control + 13 T5' rows; 74 -> 96 with the #13526 review:
-# 8 + 59 T4' rows + 1 T4' positive control + 21 T5' rows + 7 T6' rows).
-if [[ "$((PASS + FAIL))" -lt 96 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 96. The suite did not execute what it claims to." >&2
+# 8 + 59 T4' rows + 1 T4' positive control + 21 T5' rows + 7 T7' rows; 96 -> 107 with the
+# #13526 fix round 2: 8 + 60 T4' + 1 control + 21 T5' + 15 T7' + 2 T8').
+if [[ "$((PASS + FAIL))" -lt 107 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 107. The suite did not execute what it claims to." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then exit 1; fi

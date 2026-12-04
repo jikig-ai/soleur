@@ -1346,6 +1346,21 @@ above gained these reads and arms before merge; it now makes 9 GETs per run:
 
 Recovery steps for blocked PRs live in `infra/github/README.md#cla-startup-failure-recovery`.
 
+**Fix round, 2026-12-04 (PR #13526; re-ruled by CTO agent on evidence from the review's fix round; appended, the
+R2 and R8 bullets above stand as the record of the earlier ruling).** The check now makes 11 GETs per run:
+
+- **R2', `STALE_DAYS` back to 7.** Three 2026 gaps with zero completed `pull_request_target` runs on both CLA
+  workflows were measured (73h, 96h and 110h; only `GITHUB_TOKEN`-created bot PRs were opened, which trigger no
+  workflows, so nobody was blocked). At 2 days each would have paged `no-evidence` several times; at 5 days the
+  margin over the longest gap is about one 12h check. The R7 `state` read is the fast detector for a disabled
+  workflow. Dissent: a suppression `state` does not show goes unseen for up to 7 days; flip back to 2 days with
+  lower-severity labels if human PRs get no CLA run while `state` is `active`.
+- **R8', `skipped` window.** One more read per watched workflow: `pull_request_target` runs that ended `skipped`
+  in the last 26h are `drift` (every returned run must have concluded `skipped`, else `unverifiable`). The
+  newest-run term stays. Reason: an `if:` that skips only fork PRs is hidden within minutes by the next bot run
+  when only the newest run is read; zero `skipped` `pull_request_target` runs were ever recorded, so the window
+  raises no false pages.
+
 **Correction note, 2026-12-04.** The opening paragraph's "the first scheduled run after the policies PR merged (run
 47282951228, 2026-12-04 06:39 UTC)" is inexact: that run was the first after the merge but was dispatched manually
 by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z), not scheduled. Its result
