@@ -403,6 +403,6 @@ marker is live only once the owner-approved bastion replace boots from this temp
   (after the #13376 review round; 45.9 KB / 24.9 KB before it).
   `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.
   Since #13414 the three repo scripts (egress, heartbeat, kernel marker) are embedded as raw `content: |` text, not
-  base64 (the credential env files, heartbeat and kernel-marker, stay base64; bastion-egress.env is raw by design), because base64 inside the gzip hid their repetition: measured 2026-12-03
-  (terraform 1.10.5, fixture inputs) at 45.9 KB raw and 20.1 KB stored, from 49.3 KB and 26.5 KB, leaving
+  base64 (the credential env files, heartbeat and kernel-marker, stay base64; bastion-egress.env is raw by design), because base64 inside the gzip hid their repetition: measured 2026-12-04
+  (terraform 1.10.5, fixture inputs) at 46.0 KB raw and 20.2 KB stored, from 49.3 KB and 26.5 KB, leaving
   12.6 KB under the cap.

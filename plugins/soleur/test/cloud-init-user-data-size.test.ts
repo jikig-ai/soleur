@@ -314,11 +314,11 @@ const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // (#13157) The bastion's whole render is stored base64gzip'd (bastion.tf). The byte authority is
 // terraform's own base64gzip; this node-zlib model is the terraform-free arm the #7695 walker below
 // requires, and the cap itself is enforced by bastion.tf's precondition (ADR-327 keeps the #13157 figures).
-// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,128 B stored
-// (terraform 1.10.5, fixture inputs, 2026-12-03; was 26,508 B in the same fixture shape, and the minted-URL
-// render was 26,512 B), and this model reads 19,300 B. The bracket is an early warning, not the cap: model
-// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,108 B (over), and dropping its slot
-// 15,648 B (under).
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,208 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-04; was 26,508 B in the same fixture shape, and the minted-URL
+// render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
+// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
+// 15,716 B (under).
 const BASTION_GZIP_BUDGET = 20_800;
 const BASTION_GZIP_FLOOR = 17_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
