@@ -1144,6 +1144,9 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
     "printf 'gh pr merge 145 --squash --auto' | source /dev/stdin" \
     "printf 'gh pr merge 145 --squash --auto' | . /dev/stdin" \
     "echo g''h p''r mer''ge 145 --squash --auto | bash" \
+    "bash<<<\"gh pr merge 145 --squash --auto\"" \
+    'echo "g\h pr merge 145 --squash --auto" | bash' \
+    "X=\"gh pr merge\"; \$X/echo 145 --squash --auto" \
     "X=\"gh pr merge\"; \$X/echo 145 --squash --auto" \
     "printf 'gh pr merge 145 --squash --auto' | sh;" \
     "(printf 'gh pr merge 145 --squash --auto' | bash)" \
@@ -1171,7 +1174,7 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
   write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
   local shell_prefix shell_idx=0 incident_case
-  for shell_prefix in "bash <<'EOF'" "/bin/bash --posix <<'EOF'" "/bin/bash -o pipefail <<'EOF'" "bash --norc <<'EOF'" "bash -s -- <<'EOF'" "bash<<'EOF'" "bash -s<<'EOF'" "bash 0<<'EOF'"; do
+  for shell_prefix in "bash <<'EOF'" "/bin/bash --posix <<'EOF'" "/bin/bash -o pipefail <<'EOF'" "bash --norc <<'EOF'" "bash -s -- <<'EOF'" "bash<<'EOF'" "bash -s<<'EOF'" "bash 0<<'EOF'" "exec sh<<'EOF'"; do
     shell_idx=$((shell_idx + 1))
     incident_case="$incidents/case-$shell_idx"
     cmd=$(printf '%s\n' "$shell_prefix" 'gh pr merge 145 --squash --auto' 'EOF')
@@ -1190,6 +1193,24 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
   exit_code=${exit_code:-0}
   assert_deny "T43 orchestrated stdin heredoc shell payload [quote-split body]" "$incident_case" "$out" "$exit_code"
+
+  incident_case="$incidents/case-norc-quoted-split"
+  cmd=$(printf '%s
+' "bash --norc <<EOF" 'g""h pr merge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload [--norc quote-split body]" "$incident_case" "$out" "$exit_code"
+
+  incident_case="$incidents/case-backslash-split"
+  cmd=$(printf '%s
+' "bash <<EOF" 'g\h pr merge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload [backslash-split body]" "$incident_case" "$out" "$exit_code"
   rm -rf "$tmp"
 }
 

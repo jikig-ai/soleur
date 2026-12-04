@@ -112,7 +112,7 @@ command_merge_lexed() {
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
   normalized_cmd="$cmd"
-  normalized_cmd=${normalized_cmd//\//}
+  normalized_cmd=${normalized_cmd//\\/}
   normalized_cmd=${normalized_cmd//\'/}
   normalized_cmd=${normalized_cmd//\"/}
   shell_text_evidence=0
@@ -218,7 +218,7 @@ command_merge_lexed() {
             shell_has_c=0
             for (( w = shell_pos + 1; w < argc; w++ )); do
               ai=$((i + 4 + w * 2))
-              [[ "${items[$ai]}" == -*c* ]] && shell_has_c=1
+              [[ "${items[$ai]}" == -*c* && "${items[$ai]}" != --* ]] && shell_has_c=1
             done
             if (( shell_has_c == 1 )); then
               embedded_ok=1
@@ -399,12 +399,13 @@ command_merge_lexed() {
 
 # Residual runtime-indirection non-goals (shared with the sibling lexer hooks):
 # commands read from files or stdin produced elsewhere, shell functions/aliases,
-# xargs-generated argv, remote execution, non-POSIX shells such as fish,
-# host-specific command launchers such as su/runuser/script/tmux, argv-array or
-# concatenated interpreter payload construction, programs fed to non-shell
-# interpreters through stdin, non-enumerated interpreters, environment-injected
-# git configuration, `gh` aliases, fully split-substring variable construction
-# without raw gh/pr/merge evidence, `gh api .../merge`, and arbitrary behavior
+# xargs-generated argv, remote execution, non-enumerated shells such as
+# fish/ash/mksh/rbash/yash/posh, host-specific command launchers such as
+# su/runuser/script/tmux, argv-array or concatenated interpreter payload
+# construction, programs fed to non-shell interpreters through stdin,
+# non-enumerated interpreters, environment-injected git configuration, `gh`
+# aliases, fully split-substring variable/expansion construction without raw
+# gh/pr/merge evidence, `gh api .../merge`, and arbitrary behavior
 # of host programs whose operands are data rather than visible inline code. This hook is a
 # deterministic seatbelt over lexer-visible execution shapes, not a complete
 # shell, language, or application security boundary; the strict orchestrated arm
