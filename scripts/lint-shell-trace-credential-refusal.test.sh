@@ -3292,7 +3292,7 @@ _ghs_fx_out="$(
   printf '#!/usr/bin/env bash\n(LC_ALL=C; case $INSTALL_TOKEN in ""|*[^A-Za-z0-9_]*) exit 1;; esac)\n' > "$_ghs_fx/scripts/case1.sh"
   printf '#!/usr/bin/env bash\ncase "${GH_TOKEN:-}" in # caf\351\n  *[!A-Za-z0-9]*) exit 1 ;; # na\357ve\nesac\ncase "$MODE" in *[!a-z]*) exit 1 ;; esac\n' > "$_ghs_fx/scripts/latin1.sh"
   printf '#!/usr/bin/env bash\n# \000\ncase "$GITHUB_TOKEN" in\n  *[!A-Za-z0-9]*) exit 1 ;; # \000\nesac\n' > "$_ghs_fx/scripts/bin.sh"
-  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; esac ;;\n  # a comment naming esac\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/nest.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; esac ;;\n  # a comment naming esac\n  y) echo " esac " ;;\n  b) echo "a\\" esac " ;;\n  m) x=a#b; case "$y" in\n    z) : ;; esac ;;\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/nest.sh"
   printf '%s\n' 'const a1 = /ghs_[A-Za-z0-9]{36}/;' 'const a2 = /github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}/;' \
     'const b = /(?:ghp|ghs)_[A-Za-z0-9]{36}/;' 'const c = /gh[ps]_[A-Za-z0-9]{36}/;' 'const d = /gh(p|s)_[A-Za-z0-9]{20,}/;' \
     > "$_ghs_fx/scripts/pins.ts"
@@ -3319,7 +3319,7 @@ _ghs_fx_want="$(printf '%s\n' \
   'scripts/pins.ts:5:gh(p|s)_[A-Za-z0-9]' \
   'scripts/stale.sh:2:$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$' | sort)"
 if [ "$_ghs_fx_head" = "$_GHS_FX_HEAD_WANT" ] && [ "$_ghs_fx_rows" = "$_ghs_fx_want" ]; then
-  pass "stale-ghs census end-to-end: the real sweep on a fixture repo flags exactly one stale input per arm (a1 a2 b c d e, and f in both case idioms and past a nested case and a comment naming esac) and no canonical guard"
+  pass "stale-ghs census end-to-end: the real sweep on a fixture repo flags exactly one stale input per arm (a1 a2 b c d e, and f in both case idioms and past a nested case, a comment naming esac, a quoted esac, an escaped quote before one, and a mid-word # before a case) and no canonical guard"
 else
   fail "stale-ghs census end-to-end: the sweep pipeline did not flag exactly the fixture's stale inputs (want head '$_GHS_FX_HEAD_WANT'; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
 fi
