@@ -452,10 +452,12 @@ or `cla-evidence` as absent and can never merge until the CLA pair runs again on
    `STALE_DAYS`; check whether any PR was opened in that window
    (`gh pr list --state all --search "created:>=<since>" -L 100`). None, or only
    `GITHUB_TOKEN`-created bot PRs (which trigger no workflows), means a quiet period, not an
-   outage. An `unverifiable` finding on `control:` means the positive control found no
-   refused `cla.yml` run: re-point the control at a newer reference, and never delete
-   refused `cla.yml` runs (they are the control's reference). Other `unverifiable` findings
-   name the read that failed. Steps 1-2 apply to `past`/`ongoing` findings; a `skipped`
+   outage. `unverifiable control: no startup_failure run found at all` means the
+   `status=startup_failure` filter stopped working, or every refused `cla.yml` run has left
+   GitHub's retention: change the control in `scripts/cla-startup-failure-check.sh`, and
+   never delete refused `cla.yml` runs (the control depends on them). `unverifiable control:
+   control read failed` or `read shape`, like every other `unverifiable` finding, names a
+   read that failed. Steps 1-2 apply to `past`/`ongoing` findings; a `skipped`
    finding means unsigned PRs may have MERGED: audit PRs merged since the skip (step 3).
 1. **Enumerate every blocked PR.** The report shows only the newest run per workflow and
    event; other PRs may be blocked too. Branch names and PR titles are set by whoever opened

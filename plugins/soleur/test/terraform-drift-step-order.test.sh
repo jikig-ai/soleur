@@ -678,7 +678,7 @@ run_gh_step() {
       --label priority/p1-high --milestone "Post-MVP / Later" --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
     printf 'X_EDIT=%q\n' "$(joinv issue edit 42 --add-label action-required --add-label priority/p1-high)"
     printf 'X_COMMENT=%q\n' "$(joinv issue comment 42 --body-file "$GS_DIR/rt/cla-startup-failure-issue.md")"
-    printf 'X_CLOSE=%q\n' "$(joinv issue close 42 --comment "No refused CLA start in the last 26h (verdict=clean, run $T7_RUN_URL). PRs blocked earlier may still lack cla-check/cla-evidence: see $T7_RB. Auto-closed.")"
+    printf 'X_CLOSE=%q\n' "$(joinv issue close 42 --comment "No refused CLA start or skipped CLA run in the last 26h (verdict=clean, run $T7_RUN_URL). PRs blocked earlier may still lack cla-check/cla-evidence: see $T7_RB. If this issue reported skipped, audit PRs merged since the skip (runbook step 3) before treating it as resolved. Auto-closed.")"
     printf 'LIST_OUT=\nLIST_RC=0\nCREATE_RC=0\nEDIT_RC=0\nCOMMENT_RC=0\nCLOSE_RC=0\n'
     for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done
   } > "$GS_DIR/conf" || { echo "FATAL: T7' conf" >&2; exit 2; }

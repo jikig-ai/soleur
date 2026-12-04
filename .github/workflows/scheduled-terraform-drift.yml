@@ -1841,7 +1841,7 @@ jobs:
             exit 0
           fi
           for n in $OPEN; do
-            if gh issue close "$n" --comment "No refused CLA start in the last 26h (verdict=clean, run ${RUN_URL}). PRs blocked earlier may still lack cla-check/cla-evidence: see ${RUNBOOK}. Auto-closed."; then
+            if gh issue close "$n" --comment "No refused CLA start or skipped CLA run in the last 26h (verdict=clean, run ${RUN_URL}). PRs blocked earlier may still lack cla-check/cla-evidence: see ${RUNBOOK}. If this issue reported skipped, audit PRs merged since the skip (runbook step 3) before treating it as resolved. Auto-closed."; then
               echo "Closed CLA startup_failure issue #${n}."
             else
               echo "::warning::cla_startup_failure_close_failed: the check is clean but issue #${n} could not be closed."
