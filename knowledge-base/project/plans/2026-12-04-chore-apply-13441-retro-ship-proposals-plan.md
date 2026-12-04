@@ -582,35 +582,35 @@ count floor.
 
 ## Acceptance Criteria
 
-- [ ] AC1 (P6): `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` prints OK, and
+- [x] AC1 (P6): `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` prints OK, and
   `$(jq .ceilings.ship plugins/soleur/test/skill-body-budget.json) - $(wc -c < plugins/soleur/skills/ship/SKILL.md)`
   is >= 100 on the head marked ready.
-- [ ] AC2 (P1): `awk '/^### CI Status Check/{f=1} f&&/ready-run-wait\.md#before-gh-pr-ready-the-repo-wide-guards/{print "link"; exit} f&&/ready-count PR_NUMBER/{print "fence"; exit}' plugins/soleur/skills/ship/SKILL.md`
+- [x] AC2 (P1): `awk '/^### CI Status Check/{f=1} f&&/ready-run-wait\.md#before-gh-pr-ready-the-repo-wide-guards/{print "link"; exit} f&&/ready-count PR_NUMBER/{print "fence"; exit}' plugins/soleur/skills/ship/SKILL.md`
   prints `link`. On origin/main it prints `fence`.
-- [ ] AC3 (P2): `awk '/^4\. \*\*If .fix_attempt_count == 0/{f=1} f&&/--disable-auto/&&!d{d=NR} f&&/[Bb]efore editing any file/&&!b{b=NR} f&&/soleur:test-fix-loop/{t=NR; exit} END{print (d&&b&&d<=t&&b<=t)?"ok":"bad"}' plugins/soleur/skills/ship/SKILL.md`
+- [x] AC3 (P2): `awk '/^4\. \*\*If .fix_attempt_count == 0/{f=1} f&&/--disable-auto/&&!d{d=NR} f&&/[Bb]efore editing any file/&&!b{b=NR} f&&/soleur:test-fix-loop/{t=NR; exit} END{print (d&&b&&d<=t&&b<=t)?"ok":"bad"}' plugins/soleur/skills/ship/SKILL.md`
   prints `ok` (it prints `bad` on origin/main), and `grep -c 'Re-queuing auto-merge is sufficient' plugins/soleur/skills/ship/SKILL.md`
   prints 0.
-- [ ] AC4 (P2): `grep -c 'push armed or disarm first' plugins/soleur/skills/ship/references/cto-ruling-armed-push.md`
+- [x] AC4 (P2): `grep -c 'push armed or disarm first' plugins/soleur/skills/ship/references/cto-ruling-armed-push.md`
   prints 0. In review-evidence-comment.md, `grep -c 'before pushing a fix'` prints 0, and both
   `before editing for a fix` and `#13490` are present.
-- [ ] AC5 (P3): work-test-harness-sharp-edges.md no longer contains `in test argv`. The new bullet contains
+- [x] AC5 (P3): work-test-harness-sharp-edges.md no longer contains `in test argv`. The new bullet contains
   `non-comment line`, `covering edge`, `always_on` and `test-affected-kb-consumers.baseline.txt`, and it does not
   contain the word `sandbox`. (The bullet lists no exemption words.)
-- [ ] AC6 (P4): `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` ends `... pass, 0 fail`. Every S row
+- [x] AC6 (P4): `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` ends `... pass, 0 fail`. Every S row
   runs against both `:ship` and `:merge-pr`, the `WANTS` pin is green, V16 asserts its shard line, and the pass
   count is above 2966.
-- [ ] AC7 (P4): the RED commit predates the fence edit:
+- [x] AC7 (P4): the RED commit predates the fence edit:
   `git log --reverse --format=%H origin/main..HEAD -- plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh | head -1`
   is an ancestor of `git log --reverse --format=%H -S'shard_names' origin/main..HEAD -- plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/merge-pr/SKILL.md | head -1`.
   Re-run the suite at the RED commit in a `scripts/soleur-sandbox.sh` allocation, not by checking out the live tree.
   It must print its tally line (exit 1, not a crash) and name failures for `S1:ship`, `S1:merge-pr`, the V16 pin and
   the `shard_red` canonical token.
-- [ ] AC8 (P5): ship's "Each meaningful event" paragraph contains `monitor-hygiene.md`, `re-arm` and `at most 3`, and
+- [x] AC8 (P5): ship's "Each meaningful event" paragraph contains `monitor-hygiene.md`, `re-arm` and `at most 3`, and
   `grep -c '^MAX_POLL_MIN=90$'` prints 1 in each of ship/SKILL.md and merge-pr/SKILL.md.
-- [ ] AC9: `grep -cF '\\[ship\\.phase7\\.' plugins/soleur/lib/harness.ts` prints >= 1,
+- [x] AC9: `grep -cF '\\[ship\\.phase7\\.' plugins/soleur/lib/harness.ts` prints >= 1,
   `bun test plugins/soleur/test/pr-merge-poll.test.ts` is green, and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/lib/harness.ts` exits 0.
-- [ ] AC10: the suites in Phase 5.3-5.5 are green.
+- [x] AC10: the suites in Phase 5.3-5.5 are green.
 - [ ] AC11: the tracking issue for the harness.ts Monitor wording exists and is linked in the PR body.
 
 ## Domain Review
