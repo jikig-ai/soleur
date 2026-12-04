@@ -257,7 +257,7 @@ every ship/SKILL.md edit, in the same call.
 
 Fold the pointer into the start of the "If the PR is a draft, mark it ready with a user token" paragraph, so the
 paragraph's final colon still introduces the fence. Example: "If the PR is a draft, first run
-[the repo-wide guards](../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards)
+[the repo-wide guards](../../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards)
 on this head as separate Bash calls, then mark it ready with a user token ...".
 
 "As separate Bash calls" matters: the guards include `tsc` and a 600 s kb-consumers run, so they must not ride
@@ -400,7 +400,7 @@ them to your suite)" with one bullet, wrapped to the file's width. Example:
    - "Each meaningful event": change "React to the final state (the last non-heartbeat event)" to "... (the last
      non-heartbeat event; `shard_red` and `queue_wait` lines are not final)". Naming only `shard_red` would imply
      that the other informational lines are final. Then add "If the watch expires with no terminal line, re-arm per
-     [monitor-hygiene.md](../references/monitor-hygiene.md), at most 3 windows, then treat it as the timeout exit."
+     [monitor-hygiene.md](../../references/monitor-hygiene.md), at most 3 windows, then treat it as the timeout exit."
 4. **merge-pr prose** (unbudgeted):
    - Right after the sentence "On `[ship.phase7.required_failed]` or `[ship.phase7.dirty]`, follow ship/SKILL.md
      Phase 7's handling ..." in the marker paragraph, add: "`[ship.phase7.shard_red]` is informational (a
