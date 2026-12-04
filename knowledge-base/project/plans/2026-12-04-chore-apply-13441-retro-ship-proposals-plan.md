@@ -611,7 +611,7 @@ count floor.
   `bun test plugins/soleur/test/pr-merge-poll.test.ts` is green, and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/lib/harness.ts` exits 0.
 - [x] AC10: the suites in Phase 5.3-5.5 are green.
-- [ ] AC11: the tracking issue for the harness.ts Monitor wording exists and is linked in the PR body.
+- [x] AC11: the tracking issue for the harness.ts Monitor wording exists and is linked in the PR body.
 
 ## Domain Review
 
@@ -670,3 +670,10 @@ Ship headroom after these changes: 102 B (AC1 asks for at least 100).
 - **QA re-run of the ACs at 6281f872c6.** AC2 printed `link`, AC3 printed `ok` with the awk pattern changed as noted above, AC4 printed 0, and AC5 found 0 occurrences of `in test argv`. Two ACs were superseded by the review fixes:
   - AC5: the bullet now names `ALWAYS_ON_SUITES`, the array a reader edits, where it used to say `always_on`. It still contains `non-comment line`, `covering edge` and the baseline file name, and still does not contain `sandbox`.
   - AC8: the paragraph now says `until 90 min after the first arm` where it used to say `at most 3`. `MAX_POLL_MIN=90` appears once in each of the two SKILL.md files.
+
+## Addendum — 2026-12-04 (ship, after the main sync)
+
+- **Main sync.** origin/main brought #13384's branch-resolution lines into both poll fences and left ship/SKILL.md 8 B over its ceiling. Two unpinned Phase 7 sentences were shortened. Headroom on the head marked ready is 112 B (AC1).
+- **Ship advisor consult (two fixes).** The step-4 disarm read "if … prints `true`, run `--disable-auto`", so a `gh` error (no output) let 4a edit while armed. It now reads "unless … prints `false`", which fails closed; Phase 2 above keeps the original wording as a record. "90 min after the first arm" did not say whether a poll re-invoked after a fix push keeps the old clock. ship, merge-pr and monitor-hygiene.md now say it starts a new 90 min. The pinned fragments are unchanged.
+- **AC11.** #13552 is linked in the PR body.
+- **Affected gate.** The local `affected-tests.sh` run was SIGKILLed under host contention (rc 6, `AFFECTED_GATE_BUDGET_DEFERRED`); CI is the authoritative gate for this head.
