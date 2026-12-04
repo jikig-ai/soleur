@@ -880,6 +880,8 @@ t32_orchestrated_repo_retarget_deny() {
   for merge_cmd in \
     'gh pr merge 134 --squash --auto -R other/repo' \
     'gh pr merge 134 --squash --auto --repo=other/repo' \
+    'gh pr merge 134 --squash --auto -sR other/repo' \
+    'gh pr merge 134 --squash --auto -dRother/repo' \
     'GH_REPO=other/repo gh pr merge 134 --squash --auto'; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
@@ -936,6 +938,84 @@ t34_orchestrated_heredoc_mention_pass() {
   rm -rf "$tmp"
 }
 
+# --- T35: control/wrapper merge shapes still enter the gate → DENY ----------
+# Use a wrong-base binding so a trigger miss is visible as a false pass.
+t35_orchestrated_control_wrapper_trigger_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    '(gh pr merge 136 --squash --auto)' \
+    '{ gh pr merge 136 --squash --auto; }' \
+    'if true; then gh pr merge 136 --squash --auto; fi' \
+    'timeout 60 gh pr merge 136 --squash --auto' \
+    'nohup gh pr merge 136 --squash --auto' \
+    'time gh pr merge 136 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-control-wrapper")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-control-wrapper" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-control-wrapper" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T35 orchestrated control/wrapper trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T36: shell-payload merge shapes still enter the gate → DENY -------------
+t36_orchestrated_shell_payload_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    "bash -c 'gh pr merge 136 --squash --auto'" \
+    'sh -c "gh pr merge 136 --squash --auto"' \
+    "eval 'gh pr merge 136 --squash --auto'"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-shell-payload")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-shell-payload" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-shell-payload" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T36 orchestrated shell-payload trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T37: backticked merge documentation → PASS ------------------------------
+t37_orchestrated_backticked_mention_pass() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-backticked-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-backticked-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-backticked-mention"
+  # shellcheck disable=SC2016  # backtick documentation is literal input, never expanded here
+  cmd=$(printf '%s
+' 'git commit -m "$(cat <<'"'"'EOF'"'"'' 'use `gh pr merge 136 --squash` after review' 'EOF' ')"')
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T37 orchestrated heredoc backtick mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-single-quote-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-single-quote-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-single-quote-mention"
+  cmd="git commit -m 'docs: use \`gh pr merge 136 --squash\` after review'"
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T37 orchestrated single-quote backtick mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -989,11 +1069,14 @@ for _case in t1_unpushed_commits_deny \
              t31_orchestrated_process_substitution_only_deny \
              t32_orchestrated_repo_retarget_deny \
              t33_orchestrated_shell_expansion_deny \
-             t34_orchestrated_heredoc_mention_pass; do
+             t34_orchestrated_heredoc_mention_pass \
+             t35_orchestrated_control_wrapper_trigger_deny \
+             t36_orchestrated_shell_payload_trigger_deny \
+             t37_orchestrated_backticked_mention_pass; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=35
+EXPECTED_CASES=38
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

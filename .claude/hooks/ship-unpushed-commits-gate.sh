@@ -88,21 +88,30 @@ WORK_DIR="$HOOK_CWD"
 : "${WORK_DIR:=}"
 
 # Word-boundary anchored regex prevents false positives on substrings like
-# `echo "gh pr merge example"`. Chain-operator clause `(^|&&|\|\||;|\|)` catches
-# chained and piped invocations. The gh shape also admits one global -R/--repo
-# operand: those are valid spellings of the same merge command, and missing them
-# here would skip every merge gate. scans $SCAN (commit bodies/heredocs stripped
+# `echo "gh pr merge example"`. The trigger enumeration covers shell execution
+# positions (chains, pipes, substitutions, groups, control words, and common
+# launchers) plus global gh flags. scans $SCAN (commit bodies/heredocs stripped
 # — see lib/incidents.sh) so a commit message documenting `gh pr merge` is not
 # mistaken for one (#5192).
 SCAN=$(strip_command_bodies "$CMD")
-GH_MERGE_SHAPE='gh([[:space:]]+(-R[^[:space:]]*|--repo(=[^[:space:]]+)?)([[:space:]]+[^[:space:]]+)?)?[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)'
-if ! grep -qE '(^|&&|\|\||;|\|)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*'"$GH_MERGE_SHAPE" <<<"$SCAN"; then
-  # Command substitution is an execution boundary too. SCAN intentionally strips
-  # quoted strings, so use RAW input for this backup trigger. The pair is broad
-  # by design: once both a substitution marker and a merge spelling are present,
-  # the merge gates fail closed rather than trying to parse nested shell quoting.
+# Trigger grammar follows the reviewed sibling enumeration in
+# ship-kb-archive-gate.sh: pipes, substitutions, brace groups, control words,
+# and common argument-taking launchers are execution positions too. The strict
+# orchestrated-child arm below still decides whether the shape is bindable.
+_MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
+_MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
+_GH_GFLAGS='([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]]+)?|-R[^[:space:]]+)([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
+GH_MERGE_SHAPE="gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)"
+if ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
+  # SCAN intentionally strips quoted strings. For substitution backup, strip
+  # heredoc bodies and single-quoted spans but keep double-quoted text: command
+  # substitution still executes inside double quotes, while single-quoted or
+  # quoted-heredoc prose is inert documentation.
+  BACKUP_SCAN=$(strip_heredocs "$CMD" | perl -0777 -pe "s/'[^']*'/ /gs" 2>/dev/null || printf '%s' "$CMD")
   SUBST_MERGE_RE="\\$\\([^)]*$GH_MERGE_SHAPE|\`[^\`]*$GH_MERGE_SHAPE|<\\([^)]*$GH_MERGE_SHAPE|>\\([^)]*$GH_MERGE_SHAPE"
-  if ! grep -qE "$SUBST_MERGE_RE" <<<"$CMD"; then
+  SHELL_PAYLOAD_RE="((bash|sh)[[:space:]]+-c|eval)[[:space:]]+[\"']?[[:space:]]*${GH_MERGE_SHAPE}"
+  if ! grep -qE "$SUBST_MERGE_RE" <<<"$BACKUP_SCAN" \
+    && ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${SHELL_PAYLOAD_RE}" <<<"$CMD"; then
     exit 0
   fi
 fi
@@ -206,7 +215,8 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   fi
   # Repo selectors make the local `gh pr view` binding meaningless: the gate
   # would inspect this repository while gh merged another one.
-  if grep -qE '(^|[[:space:]])(-R([^[:space:]]+)?|--repo(=[^[:space:]]+)?|GH_REPO=[^[:space:]]*)([[:space:]]|$)' <<<"$CMD"; then
+  if grep -qE '(^|[[:space:]])-[A-Za-z]*R' <<<"$CMD" \
+    || grep -qE '(^|[[:space:]])(--repo(=[^[:space:]]+)?|GH_REPO=[^[:space:]]*|GH_HOST=[^[:space:]]*)([[:space:]]|$)' <<<"$CMD"; then
     COMMAND_SHAPE_UNSAFE=1
   fi
   MERGE_INVOCATION_COUNT=0
