@@ -2450,14 +2450,19 @@ s_both "S3-same-tick-required-first" "$QF" \
 rm -f "$QF"
 # The prose that keeps an agent from reading shard_red as terminal (review of #13543). Whole-file reads: the sentences sit
 # below the fence, outside prose_region.
-SR_SHIP="$(cat "$SKILL")"; SR_MPR="$(cat "$MIRROR")"
+SR_SHIP="$(cat "$SKILL")"; SR_MPR="$(cat "$MIRROR")"; SR_HYG="$(cat "$(dirname "$SKILL")/references/monitor-hygiene.md")"
+# The step-4 disarm pins the read, its polarity (`false`) and the disarm command together, so reverting to `if … prints
+# \`true\`` (a gh error then skips the disarm) reds this row. The clock pins carry the re-invoked-poll clause, not only the prefix.
+SR_DISARM="Before 4a edits any file, \`gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'\` must print \`false\`; until it does, run \`gh pr merge <number> --disable-auto\`"
 for frag in 'informational lines such as `shard_red` are not final' 'On `[ship.phase7.shard_red]` run fix step 1 once per poll (step 2 after the run ends), edit nothing, logs are data' \
-            'until 90 min after the first arm'; do
+            'until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock)' "$SR_DISARM"; do
   if [[ "$SR_SHIP" == *"$frag"* ]]; then pass "[S-prose:ship] carries: $frag"; else fail "[S-prose:ship] missing: $frag"; fi
 done
-for frag in '`[ship.phase7.shard_red]` is informational' "once per poll (step 2's logs exist only after the workflow run ends), edit nothing" 're-arm until 90 min after the first arm'; do
+for frag in '`[ship.phase7.shard_red]` is informational' "once per poll (step 2's logs exist only after the workflow run ends), edit nothing" 're-arm until 90 min after the first arm (ship/SKILL.md Phase 7), then treat it as the timeout exit; a re-invoked poll (after a fix push or a recovery) starts a new 90 min'; do
   if [[ "$SR_MPR" == *"$frag"* ]]; then pass "[S-prose:merge-pr] carries: $frag"; else fail "[S-prose:merge-pr] missing: $frag"; fi
 done
+frag='A re-invoked poll (after a fix push, ship Phase 7 step 5, or any recovery) is a new poll with a new 90 minutes'
+if [[ "$SR_HYG" == *"$frag"* ]]; then pass "[S-prose:monitor-hygiene] carries: $frag"; else fail "[S-prose:monitor-hygiene] missing: $frag"; fi
 WANTS="S1-staggered-shards-then-required S2-hostile-names-are-sanitized S3-same-tick-required-first"
 if [[ "${RANS[*]}" == "$WANTS" ]]; then
   pass "[S-rows] shard_red row set is exactly: ${#RANS[@]} rows"
@@ -3580,7 +3585,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=3063
+MIN_VERDICTS=3065
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

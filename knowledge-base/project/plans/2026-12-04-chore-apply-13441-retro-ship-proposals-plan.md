@@ -673,7 +673,13 @@ Ship headroom after these changes: 102 B (AC1 asks for at least 100).
 
 ## Addendum — 2026-12-04 (ship, after the main sync)
 
-- **Main sync.** origin/main brought #13384's branch-resolution lines into both poll fences and left ship/SKILL.md 8 B over its ceiling. Two unpinned Phase 7 sentences were shortened. Headroom on the head marked ready is 112 B (AC1).
-- **Ship advisor consult (two fixes).** The step-4 disarm read "if … prints `true`, run `--disable-auto`", so a `gh` error (no output) let 4a edit while armed. It now reads "unless … prints `false`", which fails closed; Phase 2 above keeps the original wording as a record. "90 min after the first arm" did not say whether a poll re-invoked after a fix push keeps the old clock. ship, merge-pr and monitor-hygiene.md now say it starts a new 90 min. The pinned fragments are unchanged.
+- **Main sync.** origin/main brought #13384's branch-resolution lines into the ship poll fence (main's merge-pr mirror has none) and left ship/SKILL.md 8 B over its ceiling. Two unpinned Phase 7 sentences were shortened. Headroom after this was 112 B; after the fix round below it is 100 B (AC1).
+- **Ship advisor consult (two fixes).** The step-4 disarm read "if … prints `true`, run `--disable-auto`", so a `gh` error (no output) let 4a edit while armed. It now reads "unless … prints `false`", which fails closed; Phase 2 above keeps the original wording as a record. "90 min after the first arm" did not say whether a poll re-invoked after a fix push keeps the old clock. ship, merge-pr and monitor-hygiene.md now say it starts a new 90 min.
 - **AC11.** #13552 is linked in the PR body.
 - **Affected gate.** The local `affected-tests.sh` run was SIGKILLed under host contention (rc 6, `AFFECTED_GATE_BUDGET_DEFERRED`); CI is the authoritative gate for this head.
+- **Fix round over c12504dee4..52c6f576d0 (agent-native, test-design, verifier).** No P1. One P2: neither the disarm sentence nor the new-clock clause was pinned, so reverting either left every suite green. Fixes:
+  - The disarm now reads "`gh pr view … --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto`". This closes the second half of the fail-open: a `--disable-auto` that fails is no longer followed by an edit.
+  - merge-pr and monitor-hygiene.md now match ship: any re-invoked poll (after a fix push or a recovery) starts a new 90 min.
+  - New prose pins in `ship-phase-7-poll-fixtures.test.sh` for the disarm (read, polarity and command together), the full clock clause in ship and merge-pr, and the monitor-hygiene.md sentence. Five reverting mutants were each killed in a sandbox. `MIN_VERDICTS` 3063 -> 3065.
+  - The learning's #13490 reason now names the two gates that depend on the unpushed commit (auto-close-scan, CLA), and its Session Error 11 no longer claims the "quote the body" rule was routed.
+  - Not changed: the merge-pr mirror lacks #13384's branch resolution (true on main, not this PR); `sync_failed` re-invocations have no counter (each needs a new conflict on main); two quoted example links above carry a `../` prefix (cosmetic, this file is archived at ship).

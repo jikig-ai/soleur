@@ -2623,7 +2623,7 @@ The agent maintains a `fix_attempt_count` counter (agent-level state, not a bash
 
 4. **If `fix_attempt_count == 0`:** Increment `fix_attempt_count`. Attempt autonomous fix:
 
-   Before 4a edits any file, unless `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` prints `false`, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge).
+   Before 4a edits any file, `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge).
 
    a. If the failure is in tests or lint: invoke `skill: soleur:test-fix-loop` to diagnose, fix, and commit. After test-fix-loop completes, push and re-queue auto-merge:
 
