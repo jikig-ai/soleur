@@ -106,7 +106,7 @@ command_merge_lexed() {
   embedded_merge_re="(^|[[:space:]!(\"';&|\`])[\"']?gh[\"']?([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]\"']+)?|-R[^[:space:]\"']+)([[:space:]]+[^-[:space:]\"'][^[:space:]\"']*)?)*[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
-  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
   local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai
 
   cmd_merge_evidence=0
@@ -158,7 +158,7 @@ command_merge_lexed() {
 
       embedded_ok=0
       case "$base" in
-        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed)
+        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|.)
           embedded_ok=1 ;;
         perl|perl[0-9]*|ruby|ruby[0-9]*)
           inline_code=0
@@ -202,14 +202,23 @@ command_merge_lexed() {
 
       shell_seen=0
       shell_has_c=0
-      case "$base" in
-        bash|sh|zsh|dash|ksh)
-          for (( w = 1; w < argc; w++ )); do
-            ai=$((i + 4 + w * 2))
-            [[ "${items[$ai]}" == -*c* ]] && shell_has_c=1
-          done
-          (( shell_has_c == 0 )) && shell_seen=1 ;;
-      esac
+      for (( shell_pos = 0; shell_pos < argc; shell_pos++ )); do
+        si=$((i + 4 + shell_pos * 2))
+        sw="${items[$si]##*/}"
+        case "$sw" in
+          bash|sh|zsh|dash|ksh)
+            shell_has_c=0
+            for (( w = shell_pos + 1; w < argc; w++ )); do
+              ai=$((i + 4 + w * 2))
+              [[ "${items[$ai]}" == -*c* ]] && shell_has_c=1
+            done
+            if (( shell_has_c == 1 )); then
+              embedded_ok=1
+            else
+              shell_seen=1
+            fi ;;
+        esac
+      done
 
       gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0
       for (( w = 0; w < argc; w++ )); do
@@ -226,6 +235,14 @@ command_merge_lexed() {
         # carry documentation (gh, bd, node/python/ruby script operands) do not
         # enable this check unless their own inline-code form is present.
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
+          return 0
+        fi
+        # source/. read shell code from their file operand. /dev/stdin or an
+        # expanded process-substitution/fd operand can therefore carry piped
+        # inline code even though no shell command word is present.
+        if { [[ "$base" == "source" ]] || [[ "$base" == "." ]]; } && (( w > 0 )) \
+          && (( cmd_merge_evidence == 1 )) \
+          && { [[ "$a" == "/dev/stdin" ]] || [[ "$ff" == *x* ]]; }; then
           return 0
         fi
 

@@ -1130,6 +1130,15 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
     "printf 'gh pr merge 145 --squash --auto' | sh" \
     "printf 'gh pr merge 145 --squash --auto' | /bin/sh" \
     "printf 'gh pr merge 145 --squash --auto' | env /bin/sh" \
+    "printf 'gh pr merge 145 --squash --auto' | timeout 5 sh" \
+    "printf 'gh pr merge 145 --squash --auto' | nice -n1 bash" \
+    "printf 'gh pr merge 145 --squash --auto' | stdbuf -oL sh" \
+    "printf 'gh pr merge 145 --squash --auto' | setsid sh" \
+    "printf 'gh pr merge 145 --squash --auto' | flock /tmp/soleur-gate-lock sh" \
+    "source <(printf 'gh pr merge 145 --squash --auto')" \
+    ". <(printf 'gh pr merge 145 --squash --auto')" \
+    "printf 'gh pr merge 145 --squash --auto' | source /dev/stdin" \
+    "printf 'gh pr merge 145 --squash --auto' | . /dev/stdin" \
     "printf 'gh pr merge 145 --squash --auto' | sh;" \
     "(printf 'gh pr merge 145 --squash --auto' | bash)" \
     "printf 'gh pr merge 145 --squash --auto' |bash&" \
