@@ -312,6 +312,7 @@ plugins/soleur/test/redact-class-parity.test.sh	6
 plugins/soleur/test/regenerate-shard-manifest.test.sh	11
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	10
 plugins/soleur/test/render-c4-model.test.sh	2
+plugins/soleur/test/required-absent-startup-failure.test.sh	2
 plugins/soleur/test/required-checks-canonical-parity.test.sh	8
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	3
 plugins/soleur/test/resolve-debt.test.sh	8
