@@ -237,6 +237,14 @@ command_merge_lexed() {
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
         fi
+        # Executor operands may themselves be expansion words: launchers run
+        # the expanded argv, and shell/interpreter inline-code flags evaluate
+        # the expanded string. With raw merge evidence present, that operand
+        # is inconclusive and must enter the fail-closed arm.
+        if (( embedded_ok == 1 && w > 0 )) && [[ "$ff" == *x* ]] \
+          && (( cmd_merge_evidence == 1 )); then
+          return 0
+        fi
         # source/. read shell code from their file operand. /dev/stdin or an
         # expanded process-substitution/fd operand can therefore carry piped
         # inline code even though no shell command word is present.
@@ -315,7 +323,8 @@ command_merge_lexed() {
       if (( brace_seen == 1 )); then
         if [[ "$first" == *"{"* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )) \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
-          || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); }; then
+          || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); } \
+          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); }; then
           return 0
         fi
       fi

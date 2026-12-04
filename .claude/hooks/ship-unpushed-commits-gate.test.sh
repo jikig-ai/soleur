@@ -1108,7 +1108,11 @@ t42_orchestrated_expansion_trigger_deny() {
   for merge_cmd in \
     'g=gh; $g pr merge 144 --squash --auto' \
     'x=merge; gh pr $x 144 --squash --auto' \
-    'gh pr $(printf merge) 144 --squash --auto'; do
+    'gh pr $(printf merge) 144 --squash --auto' \
+    'M="gh pr merge"; exec $M 144 --squash --auto' \
+    'M="gh pr merge"; timeout 5 $M 144 --squash --auto' \
+    'M="gh pr merge"; sh -c "$M 144 --squash --auto"' \
+    'exec {gh,} pr merge 144 --squash --auto'; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
     read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-expansion-trigger")
