@@ -41,6 +41,7 @@ locals {
   # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
   # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
   # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
+  # (#13414) The three scripts go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
   bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
     sentry_dsn = var.sentry_dsn
@@ -50,15 +51,15 @@ locals {
     private_ip                   = local.bastion_private_ip
     host_ssh_ed25519_private_key = tls_private_key.bastion_host_ssh.private_key_openssh
     host_ssh_ed25519_public_key  = trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)
-    bastion_egress_b64           = base64encode(file("${path.module}/bastion-egress.sh"))
+    bastion_egress_sh            = file("${path.module}/bastion-egress.sh")
     # Base64, never raw: a newline in the vendor-returned URL would become root cloud-config.
     # betteruptime_heartbeat.bastion (uptime-alerts.tf) is created by the per-merge apply, so a
     # bastion plan shows it as no-op.
     bastion_heartbeat_env_b64 = base64encode("HEARTBEAT_URL=${betteruptime_heartbeat.bastion.url}\n")
-    bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
+    bastion_heartbeat_sh      = file("${path.module}/bastion-heartbeat.sh")
     # (#13157) The kernel-marker emitter, its 0600 env file (base64 for the same reason as the
     # heartbeat's) and the Logs ingest host for the egress allowlist's one optional row.
-    bastion_kernel_marker_b64       = base64encode(file("${path.module}/bastion-kernel-marker.sh"))
+    bastion_kernel_marker_sh        = file("${path.module}/bastion-kernel-marker.sh")
     bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
     bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
   })
@@ -117,6 +118,18 @@ resource "hcloud_server" "bastion" {
     precondition {
       condition     = nonsensitive(length(local.bastion_user_data) <= 32768 && startswith(local.bastion_user_data_plain, "#cloud-config\n"))
       error_message = "bastion user_data is ${nonsensitive(length(local.bastion_user_data))} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would destroy the host and then fail the create."
+    }
+    # (#13414) Each script is exactly one write_files entry of the REAL render, keys {path, content, owner,
+    # permissions}, content byte-identical to its repo file (bastion.test.sh header, layer 2). nonsensitive()
+    # unmarks only the boolean; the message names paths only, never the render (host private key, heartbeat
+    # URL, Logs token). An unknown render (a birth plan's new host key) defers the check to the create.
+    precondition {
+      condition = nonsensitive(alltrue([for p, f in {
+        "/usr/local/sbin/bastion-egress.sh"        = "bastion-egress.sh"
+        "/usr/local/sbin/bastion-heartbeat.sh"     = "bastion-heartbeat.sh"
+        "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
+      } : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
+      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh and bastion-kernel-marker.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
     }
     ignore_changes = [ssh_keys]
   }

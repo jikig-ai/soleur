@@ -27,6 +27,10 @@ written. Check with `git diff origin/main...HEAD -- scripts/ infra/ .github/work
 wording, then make each hit a pointer to the legal record or add its file to the read's scope (PR #13531, where a
 verdict line restated a duty the CLO never read).
 
+## Stacked branch after a squash-merged base
+
+On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By-Soleur` trailers sit in `origin/main..HEAD`, so `emit-review-trailer.sh` skips as "already carries a trailer". Supersede by hand: an empty commit whose body names the inherited trailer commits and why, final paragraph trailers only, verified with `git interpret-trailers --parse`. **Why:** #13500 — #13376's round-3 trailers blocked this PR's own. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
+
 ## The comment
 
 A commit trailer is invisible to a reader of `gh pr merge`, so post one PR comment after the trailer. A comment is

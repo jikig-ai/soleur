@@ -342,6 +342,48 @@
    }
   },
   {
+   "store": "cloudflare_r2_bucket.terraform_state_privileged_soleur",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur); empty until its group's cutover (#13199), when it becomes the Tier-B privileged state bucket.",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-02",
+    "defends_against": "physical-media compromise of stored objects in Cloudflare's infrastructure",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; re-evaluate with bucket-scoped credentials at this group's #13199 cutover); after cutover that reach includes this state bucket, so P3 must re-evaluate before the privileged state moves in; a provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials export loop hands this account-wide token to every job that runs the loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing it is a P3 precondition (#13199 comment 7405905577).",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption"
+   }
+  },
+  {
+   "store": "cloudflare_r2_bucket.workspaces_luks_header_soleur",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur); empty until its group's cutover (#13199), when it becomes the web-1 LUKS header escrow target.",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-02",
+    "defends_against": "physical-media compromise of escrowed LUKS headers in Cloudflare's infrastructure",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; re-evaluate with bucket-scoped credentials at this group's #13199 cutover); a LUKS header alone cannot open a volume without the passphrase held in a separate Doppler config; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials export loop hands this account-wide token to every job that runs the loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing it is a P3 precondition (#13199 comment 7405905577).",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption"
+   }
+  },
+  {
+   "store": "cloudflare_r2_bucket.workspaces_luks_header_web_soleur",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur); empty until its group's cutover (#13199), when it becomes the web-class LUKS header escrow target.",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-02",
+    "defends_against": "physical-media compromise of escrowed LUKS headers in Cloudflare's infrastructure",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; re-evaluate with bucket-scoped credentials at this group's #13199 cutover); the ADR-263 residual of the legacy web-class bucket carries over at cutover (passphrase in the same Doppler config as the bucket credentials); WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials export loop hands this account-wide token to every job that runs the loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing it is a P3 precondition (#13199 comment 7405905577).",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption"
+   }
+  },
+  {
    "store": "supabase.inngest",
    "kind": "provider-db",
    "at_rest": {
