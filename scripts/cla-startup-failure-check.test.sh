@@ -153,9 +153,10 @@ fi
 case "$mode" in
   ok) cat "$FIX/$wf.$rd.json"; exit 0 ;;
   empty) exit 0 ;;
-  term) # signal only the script under test (or its $(...) subshell), never whatever else spawned this stub
-    parent_cmd="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2> /dev/null)"
-    [[ "$parent_cmd" == *cla-startup-failure-check.sh* ]] || refuse "term mode: parent $PPID is not the script under test"
+  term) # signal only this row's script run: its environ carries this row's STUB_FIX (a per-run mktemp
+    # path, never exported to the runner), so the suite or a CI shell can never be the target.
+    { grep -qzFx -- "STUB_FIX=$FIX" "/proc/$PPID/environ"; } 2> /dev/null \
+      || refuse "term mode: parent $PPID is not this row's script run"
     kill -TERM "$PPID"; cat "$FIX/$wf.$rd.json"; exit 0 ;;
   net)
     printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2
@@ -1054,12 +1055,23 @@ run_script
 sig_last=""
 while IFS= read -r line; do sig_last="$line"; done < "$FIX/out.txt"
 leftover="$(find "$FIX/tmp" -mindepth 1 -maxdepth 1 -print -quit)"
-# Never 0/1/3 (the wrapper's clean/drift/no-evidence codes); the EXIT trap prints the verdict.
-case "$RUN_RC" in 0 | 1 | 3) sig_ok=0 ;; *) sig_ok=1 ;; esac
-[[ "$sig_last" == "verdict=unverifiable" && -z "$leftover" ]] || sig_ok=0
+# Exactly 143 (128+SIGTERM): a refused or failed read also ends unverifiable with scratch removed,
+# so only the signal's own exit code and an empty refusal log prove the signal path ran.
+sig_ok=1
+[[ "$RUN_RC" -eq 143 && "$sig_last" == "verdict=unverifiable" && -z "$leftover" && ! -s "$FIX/refusals.log" ]] || sig_ok=0
 if [[ "$sig_ok" -eq 1 ]]; then row_rc=0; else row_rc=1; fi
-check "21 SIGTERM from the fake gh: last line verdict=unverifiable, exit not 0/1/3, scratch removed" "$row_rc" \
-  "rc=$RUN_RC last='$sig_last' leftover='$leftover'"
+check "21 SIGTERM from the fake gh: exit 143, last line verdict=unverifiable, scratch removed, no refusal" "$row_rc" \
+  "rc=$RUN_RC last='$sig_last' leftover='$leftover' refusals='$(squash "$FIX/refusals.log")'"
+
+# Row 21b: term mode under a parent that is not this row's script run (the suite itself) is refused,
+# never signalled: the suite reaching the check below is the "not signalled" half.
+new_fix
+set_mode cla.yml window term
+stub_direct term api -X GET "repos/$REPO_SLUG/actions/workflows/cla.yml/runs" -f event=pull_request_target \
+  -f status=startup_failure -f "created=>=$EXPECTED_SINCE" -F per_page=1
+if [[ "$STUB_RC" -eq 64 ]] && grep -q 'term mode: parent' "$FIX/refusals.log"; then row_rc=0; else row_rc=1; fi
+check "21b term mode with the suite as parent: refused (rc 64), no signal sent" "$row_rc" \
+  "rc=$STUB_RC refusals='$(squash "$FIX/refusals.log")'"
 
 # Usage: any argument.
 new_fix
@@ -1201,7 +1213,7 @@ if [[ "$((PASS + FAIL))" -ne "$ASSERTED" ]]; then
     "$PASS" "$FAIL" "$ASSERTED" >&2
   exit 1
 fi
-MIN_ROWS=115
+MIN_ROWS=116
 if [[ "$((PASS + FAIL))" -lt "$MIN_ROWS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d row(s) recorded a verdict, floor is %d.\n' "$((PASS + FAIL))" "$MIN_ROWS" >&2
   exit 1
