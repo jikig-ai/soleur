@@ -441,3 +441,11 @@ apps/web-platform/server/inngest/functions/cron-agent-spawn-stale-settle.ts
 # the guarded held UPDATE (via writeKbSyncHeldCols: `repo_status = 'ready'`, newer checked_at only) and, for a system
 # caller with no userId (D43), the `repo_url` read on a `ready` row. No gate reads these columns (readers census).
 apps/web-platform/server/kb-sync-held-refresh.ts
+
+# 2026-12-02 (#13364, PR #13387) — the per-host Art. 17 workspace-tree erasure reconciler and its report-only
+# orphan sweep. PERMANENT: process-scoped infrastructure with no founder identity in scope. Both call only
+# the service-role-only SECURITY DEFINER RPCs of migration 195 (list/mark/finalize/owner_gone/open_ages);
+# the reconciler's live-member guard also counts workspace_members rows (head-only, no row read). Neither
+# logs an id: 8-hex hash prefixes only (CLO L1).
+apps/web-platform/server/workspace-tree-erasure-reconciler.ts
+apps/web-platform/server/workspace-tree-orphan-sweep.ts

@@ -2856,10 +2856,9 @@ fi
 _h1="$WORK/h1.sh"
 sed 's/^MIN_ASSERTIONS=[0-9]*$/MIN_ASSERTIONS=99999/' "${BASH_SOURCE[0]}" > "$_h1"
 if [ -s "$_h1" ] && ! diff -q "$_h1" "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
-  # The probe file goes in $WORK (mktemp'd, trap-cleaned), NOT into the tracked
-  # scripts/ dir under a fixed name: an interrupted run used to leave an untracked
-  # .sh behind, and two concurrent runs in one checkout raced on that path.
-  # Runs from scripts/ because the probe resolves REPO_ROOT and its fixtures
+  # The probe file is mktemp'd under scripts/ with a unique name and added to the
+  # EXIT trap (which bash also runs on SIGTERM), so an interrupted run cleans it
+  # up; only SIGKILL can leave one behind. It lives in scripts/ because the probe resolves REPO_ROOT and its fixtures
   # relative to that CWD -- running it from $WORK made it exit 2 during setup,
   # which is NOT the floor firing and would have made this row assert the wrong
   # thing. Unique filename rather than the old fixed .h1probe.tmp.sh: that name
@@ -2867,6 +2866,7 @@ if [ -s "$_h1" ] && ! diff -q "$_h1" "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
   # between two concurrent runs in one checkout.
   _h1err="$WORK/h1.err"
   _h1probe="$(mktemp "$REPO_ROOT/scripts/.h1probe.XXXXXXXX.sh")"
+  trap 'rm -rf "$WORK"; rm -f "$_h1probe"' EXIT
   cp "$_h1" "$_h1probe"
   ( cd "$REPO_ROOT/scripts" && bash "$_h1probe" >/dev/null 2>"$_h1err" )
   _h1rc=$?
@@ -2926,11 +2926,15 @@ fi
 #      `[A-Za-z0-9_]+` this way and CI refused the Actions token; fixed before
 #      merge, the third narrow-class occurrence after #9972 and #9999).
 #      Single-line shell `=~` on a matching name only.
-#   F) the same names in a `case`: `case "$GITHUB_TOKEN" in` followed, up to
-#      `esac` within 30 lines, by negated globs `*[!<class>]*` / `*[^<class>]*`,
-#      each judged (the #13316 image-mirror engine's post-fix guard is the
-#      live member, so a corpus floor pins the arm; its file is not named
-#      here because gate A-5 keeps a closed list of files naming that image).
+#   F) the same names in a `case`: `case "$GITHUB_TOKEN" in` followed by
+#      negated globs `*[!<class>]*` / `*[^<class>]*`, each judged, up to the
+#      `esac` that closes it. The window is depth-tracked: `#` comments are
+#      stripped (word-start, outside quotes) and `case`/`esac` words counted
+#      from the head line, so a nested `case … esac` or a comment naming
+#      `esac` cannot end it early; capped at 30 lines. No live corpus member
+#      since the image-mirror engine moved to scripts/lib/bearer-curl.sh
+#      (ADR-280 inline-wrapper clause, #13327), so arm f carries no corpus
+#      floor and the end-to-end fixture row below is its proof.
 #      Not seen by E or F: a regex held in a variable, a bracketed optional
 #      prefix (`^(gh[ps]_)?[…]`), a token copied to a lowercase or otherwise
 #      non-matching name (GHCR_*, MINT_TAG_TOKEN, REPO_TOKEN, `$token`,
@@ -2938,7 +2942,7 @@ fi
 #      function (bc_ok, bearer_ok), a `grep -E`/`expr` check, and non-shell
 #      guards (TS `.test(process.env…)`, Python `re.*`). Keyed on
 #      names, not data flow, so the list is a floor: scripts that can source
-#      scripts/lib/bearer-curl.sh should (#13327). Fails closed on a
+#      scripts/lib/bearer-curl.sh validate through it (#13327). Fails closed on a
 #      non-credential `*_GH_*_TOKEN_*` name (e.g. a path guard on
 #      GH_TOKEN_FILE): allowlist it in _ghs_census_allow().
 # A class is canonical iff it carries every b64token punctuation byte
@@ -2958,9 +2962,17 @@ fi
 # longer than the arms' 80-byte match window (a cost bound, not a semantic
 # one), a literal `]` class member (`[]a-z]` — invisible to the `[^]]+` arms
 # AND the judge), POSIX-class spellings (`[[:alnum:]._…]` — the judge reads
-# `[:alnum:` as the class and over-flags toward a slot; fails closed), and a
-# member class nested inside an arm-B/D alternation (`(?:ghp|xox[abpr])_` —
-# the inner `[abpr]` is judged as the value class; fails closed).
+# `[:alnum:` as the class and over-flags toward a slot; fails closed; arms E
+# and F cut `*[![:alnum:]._~+/=-]*` and `=~ ^[[:alnum:]…]` at the first `]` the
+# same way, so the row reads `*[![:alnum:]` and flags), a member class nested
+# inside an arm-B/D alternation (`(?:ghp|xox[abpr])_` — the inner `[abpr]` is
+# judged as the value class; fails closed), an earlier `case` on the token
+# head's line (arm F's window starts at that line, so the earlier case's
+# globs are judged as the token's; fails closed), a path holding `:` (the
+# allowlist key is cut at the first `:`, so it can never get a slot; fails
+# closed), and a path holding `"`, a tab or `\` (git grep C-quotes it —
+# core.quotePath=false covers only non-ASCII bytes — so arm F reads a
+# non-numeric line number and returns rc 2; fails closed).
 _G3_PATHS=( '*.sh' '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.md' '*.yml' '*.yaml'
             '*.py' '*.json' '*.toml' '*.tf' '*.conf' '*.txt' '*.tsv'
             ':!knowledge-base' ':!scripts/lint-shell-trace-credential-refusal.test.sh' )
@@ -3024,7 +3036,8 @@ _ghs_census_allow() {
 _GHS_TOKVAR_ERE='(([A-Z0-9]+_)*(GH|GITHUB)(_[A-Z0-9]+)*_TOKEN(_[A-Z0-9]+)*|([A-Z0-9]+_)*INSTALL(ATION)?_TOKEN)([-:=+?#%/,^][^"[:space:]]*)?\}*'
 _GHS_ARM_E_ERE='\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]*=~[[:space:]]*\^?(\(|\([^][()]{1,40}\)[?*]?)*\[[^]]{1,80}\][^[:space:]]*'
 # Arm f: a `case` on the same names; its negated globs (`*[!…]*`, `*[^…]*`) on
-# the next lines up to `esac` (at most 30) are each judged as a row.
+# the next lines up to its closing `esac` (depth-tracked, at most 30 lines) are
+# each judged as a row.
 _GHS_ARM_F_ERE='case[[:space:]]+"?\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]+in([[:space:]]|$)'
 
 # Per-arm sweeps — each rc and each hit count is asserted below: an arm whose
@@ -3058,6 +3071,23 @@ _ghs_census_scan() {
   # Every git grep here also carries LC_ALL=C in its own environment, because
   # the function-wide LC_ALL=C above is a shell variable and is not exported to
   # child processes when the caller had LC_ALL unset.
+  # The window runs from the head line to the `esac` that closes it (at most 30
+  # lines on): the awk drops each `#` comment (a `#` at word start, outside
+  # quotes, a backslash escape skipped), blanks quoted text, counts `case` and
+  # `esac` words on what is left, and stops after the line where the depth
+  # returns to 0. A nested `case … esac` or a comment naming `esac` cannot end
+  # the window early (`sed /esac/q` did, hiding a later stale glob). The awk
+  # program holds no apostrophe (it would close the shell quote): \047 is one.
+  # A line over 4096 bytes (a minified or base64 line) is printed whole and not
+  # parsed (parsing it char by char costs O(length^2)). Its `case`/`esac` words go
+  # uncounted, and an uncounted `case` (the head line itself, or a nested one)
+  # would leave the depth one short and end the window early (fails open). So once
+  # a long line is seen the depth can no longer end the window: it runs the full
+  # 30 lines, which can only over-flag (fails closed).
+  # A backtick separates words (`` x=`case "$GH_TOKEN" in `` counts its case),
+  # and on the head line an `esac` before its first `case` closes an earlier
+  # case, not this one. Residual (fails open, ends the window early): an `esac`
+  # word in a heredoc body, in a string spanning lines, or in a `(esac)` pattern.
   _ghs_arm_f_rc=0;  _ghs_arm_f="";  _ghs_f_files=()
   if _ghs_f_list="$(mktemp "$WORK/ghs-f.XXXXXX")"; then
     LC_ALL=C git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
@@ -3077,7 +3107,27 @@ _ghs_census_scan() {
       while IFS= read -r _fg; do
         [ -n "$_fg" ] && _ghs_arm_f="${_ghs_arm_f}${_ff}:${_fl}:${_fv} case ${_fg}
 "
-      done < <(LC_ALL=C sed -n "${_fl},$(( _fl + 30 ))p" "$1/$_ff" | LC_ALL=C sed '/esac/q' | LC_ALL=C grep -aoE '\*\[[!^][^]]{1,80}\]' || true)
+      done < <(LC_ALL=C sed -n "${_fl},$(( _fl + 30 ))p" "$1/$_ff" | LC_ALL=C awk '
+        {
+          n = length($0)
+          if (n > 4096) { print; long = 1; next }
+          bare = ""; q = ""
+          for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1)
+            if (c == "\\" && q != "\047") { bare = bare "  "; i++; continue }
+            if (q != "") { if (c == q) q = ""; bare = bare " "; continue }
+            if (c == "\"" || c == "\047") { q = c; bare = bare " "; continue }
+            if (c == "#" && (i == 1 || substr($0, i - 1, 1) ~ /[ \t;&|()]/)) break
+            bare = bare c
+          }
+          print substr($0, 1, i - 1)
+          nw = split(bare, w, /[ \t;&|()<>`]+/)
+          for (j = 1; j <= nw; j++) {
+            if (NR == 1 && !seen && w[j] != "case") continue
+            if (w[j] == "case") { d++; seen = 1 } else if (w[j] == "esac") d--
+          }
+          if (d <= 0 && !long) exit
+        }' | LC_ALL=C grep -aoE '\*\[[!^][^]]{1,80}\]' || true)
     done <<< "$_ghs_f_heads"
   done
   _ghs_bad_rc=0
@@ -3125,10 +3175,13 @@ else
   fail "stale-ghs census: a sweep arm exited >= 2 (invalid ERE or grep failure) -- arm results a1=$_ghs_n_a1 a2=$_ghs_n_a2 b=$_ghs_n_b c=$_ghs_n_c d=$_ghs_n_d e=$_ghs_n_e f=$_ghs_n_f"
 fi
 
-if [ "$_ghs_n_a1" -ge 15 ] && [ "$_ghs_n_a2" -ge 8 ] && [ "$_ghs_n_b" -ge 3 ] && [ "$_ghs_n_c" -ge 3 ] && [ "$_ghs_n_f" -ge 1 ]; then
-  pass "stale-ghs census per-arm liveness: a1=$_ghs_n_a1 a2=$_ghs_n_a2 b=$_ghs_n_b c=$_ghs_n_c f=$_ghs_n_f (d=$_ghs_n_d e=$_ghs_n_e) hits"
+# Arm f has no floor here: it has no live corpus member since the image-mirror
+# engine moved to the shared library (ADR-280 inline-wrapper clause, #13327);
+# the end-to-end fixture row below is its proof. f is reported as an observed count.
+if [ "$_ghs_n_a1" -ge 15 ] && [ "$_ghs_n_a2" -ge 8 ] && [ "$_ghs_n_b" -ge 3 ] && [ "$_ghs_n_c" -ge 3 ]; then
+  pass "stale-ghs census per-arm liveness: a1=$_ghs_n_a1 a2=$_ghs_n_a2 b=$_ghs_n_b c=$_ghs_n_c (d=$_ghs_n_d e=$_ghs_n_e f=$_ghs_n_f) hits"
 else
-  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) f=$_ghs_n_f (floor 1: the #13316 image-mirror engine's case guard; when #13327 routes that engine through bc_ok_var, drop this floor, the arms e+f end-to-end row keeps arm f proven) -- an arm went dark"
+  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) (d=$_ghs_n_d e=$_ghs_n_e f=$_ghs_n_f, no floor: proven by the end-to-end fixture row) -- an arm went dark"
 fi
 
 # Arm d is structurally dark today (no gh(…)_ member in the corpus), so a
@@ -3219,8 +3272,10 @@ pass "stale-ghs census corpus non-vacuous: $_ghs_seen classified literals (floor
 # last line of the 30-line window, and the one-line unquoted `(LC_ALL=C; case … esac)` form with a
 # `*[^…]` glob, a head line carrying a non-UTF-8 byte (this input discriminates
 # only under a UTF-8 locale, which the suite inherits), a NUL-bearing file, a `:`
-# in a path with another `$VAR` before the `case`, and a non-token `case` after
-# an `esac` inside a window, which must not be judged), plus canonical `=~` and `case` guards that must stay clean.
+# in a path with another `$VAR` before the `case`, a non-token `case` after
+# an `esac` inside a window, which must not be judged, and a token `case` whose
+# stale glob follows a nested `case … esac` and a comment naming `esac`, both of
+# which a first-`esac` window stops at), plus canonical `=~` and `case` guards that must stay clean.
 # Every arm's count and rc, and the exact stale rows, are asserted. Subshell with
 # the git location and config variables unset, so it cannot read or write the
 # live repo and does not clobber the corpus globals.
@@ -3240,6 +3295,18 @@ _ghs_fx_out="$(
   printf '#!/usr/bin/env bash\n(LC_ALL=C; case $INSTALL_TOKEN in ""|*[^A-Za-z0-9_]*) exit 1;; esac)\n' > "$_ghs_fx/scripts/case1.sh"
   printf '#!/usr/bin/env bash\ncase "${GH_TOKEN:-}" in # caf\351\n  *[!A-Za-z0-9]*) exit 1 ;; # na\357ve\nesac\ncase "$MODE" in *[!a-z]*) exit 1 ;; esac\n' > "$_ghs_fx/scripts/latin1.sh"
   printf '#!/usr/bin/env bash\n# \000\ncase "$GITHUB_TOKEN" in\n  *[!A-Za-z0-9]*) exit 1 ;; # \000\nesac\n' > "$_ghs_fx/scripts/bin.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; esac ;;\n  # a comment naming esac\n  y) echo " esac " ;;\n  b) echo "a\\" esac " ;;\n  m) x=a#b; case "$y" in\n    z) : ;; esac ;;\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/nest.sh"
+  # Window-clause fixtures (#13527 review): each stale glob sits past a point where
+  # dropping one awk clause ends the window early. longhead/longnest: the >4096-byte
+  # skip (the head line itself, or a nested `case`, is long); backtick: the backtick
+  # word separator; preesac: the head-line skip of an `esac` before its `case`;
+  # squote: the single-quote exception in the backslash clause ('x\' closes there).
+  _ghs_long="$(printf '%5000s' '' | tr ' ' x)"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in # %s\n  a) : ;;\n  *[!A-Za-z0-9.]*) exit 1 ;;\nesac\n' "$_ghs_long" > "$_ghs_fx/scripts/longhead.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; # %s\n  esac ;;\n  *[!A-Za-z0-9-]*) exit 1 ;;\nesac\n' "$_ghs_long" > "$_ghs_fx/scripts/longnest.sh"
+  printf '#!/usr/bin/env bash\nx=`case "$GH_TOKEN" in\n  a) echo ok ;;\n  *[!A-Za-z0-9_.]*) echo bad ;;\nesac`\n' > "$_ghs_fx/scripts/backtick.sh"
+  printf '#!/usr/bin/env bash\ncase "$MODE" in\n  a) : ;;\nesac; case "$GH_TOKEN" in\n  *[!A-Za-z0-9+]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/preesac.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  a) echo \047x\\\047; case "$MODE" in b) : ;;\n  esac ;;\n  *[!A-Za-z0-9/]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/squote.sh"
   printf '%s\n' 'const a1 = /ghs_[A-Za-z0-9]{36}/;' 'const a2 = /github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}/;' \
     'const b = /(?:ghp|ghs)_[A-Za-z0-9]{36}/;' 'const c = /gh[ps]_[A-Za-z0-9]{36}/;' 'const d = /gh(p|s)_[A-Za-z0-9]{20,}/;' \
     > "$_ghs_fx/scripts/pins.ts"
@@ -3249,7 +3316,7 @@ _ghs_fx_out="$(
     "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc" "$_ghs_arm_f_rc" \
     "$_ghs_n_a1" "$_ghs_n_a2" "$_ghs_n_b" "$_ghs_n_c" "$_ghs_n_d" "$_ghs_n_e" "$_ghs_n_f" "$_ghs_seen" "$_ghs_stale"
 )" || _ghs_fx_out="setup-or-scan-failed rc=$?"
-_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,6 seen=13"
+_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,12 seen=19"
 _ghs_fx_head="$(head -n1 <<< "$_ghs_fx_out")"
 _ghs_fx_rows="$(sed -n '2,$p' <<< "$_ghs_fx_out" | sed 's/^[[:space:]]*//' | grep '[^[:space:]]' | sort)"
 _ghs_fx_want="$(printf '%s\n' \
@@ -3258,6 +3325,12 @@ _ghs_fx_want="$(printf '%s\n' \
   'scripts/case.sh:2:$GITHUB_TOKEN case *[!A-Za-z0-9_]' \
   'scripts/case1.sh:2:$INSTALL_TOKEN case *[^A-Za-z0-9_]' \
   'scripts/latin1.sh:2:${GH_TOKEN case *[!A-Za-z0-9]' \
+  'scripts/nest.sh:2:$GH_TOKEN case *[!A-Za-z0-9_]' \
+  'scripts/longhead.sh:2:$GH_TOKEN case *[!A-Za-z0-9.]' \
+  'scripts/longnest.sh:2:$GH_TOKEN case *[!A-Za-z0-9-]' \
+  'scripts/backtick.sh:2:$GH_TOKEN case *[!A-Za-z0-9_.]' \
+  'scripts/preesac.sh:4:$GH_TOKEN case *[!A-Za-z0-9+]' \
+  'scripts/squote.sh:2:$GH_TOKEN case *[!A-Za-z0-9/]' \
   'scripts/pins.ts:1:ghs_[A-Za-z0-9]' \
   'scripts/pins.ts:2:github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]' \
   'scripts/pins.ts:3:(?:ghp|ghs)_[A-Za-z0-9]' \
@@ -3265,10 +3338,24 @@ _ghs_fx_want="$(printf '%s\n' \
   'scripts/pins.ts:5:gh(p|s)_[A-Za-z0-9]' \
   'scripts/stale.sh:2:$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$' | sort)"
 if [ "$_ghs_fx_head" = "$_GHS_FX_HEAD_WANT" ] && [ "$_ghs_fx_rows" = "$_ghs_fx_want" ]; then
-  pass "stale-ghs census end-to-end: the real sweep on a fixture repo flags exactly one stale input per arm (a1 a2 b c d e, and f in both case idioms) and no canonical guard"
+  pass "stale-ghs census end-to-end: the real sweep on a fixture repo flags exactly one stale input per arm (a1 a2 b c d e, and f in both case idioms and past a nested case, a comment naming esac, a quoted esac, an escaped quote before one, and a mid-word # before a case) and no canonical guard"
 else
   fail "stale-ghs census end-to-end: the sweep pipeline did not flag exactly the fixture's stale inputs (want head '$_GHS_FX_HEAD_WANT'; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
 fi
+# One row per arm-f window clause, each naming the exact glob it must report, so a
+# dropped clause is attributed (the aggregate row above only says "not exact").
+for _ghs_fx_case in \
+  'long head line (>4096 bytes, uncounted case)|scripts/longhead.sh:2:$GH_TOKEN case *[!A-Za-z0-9.]' \
+  'long nested-case line (>4096 bytes, uncounted case)|scripts/longnest.sh:2:$GH_TOKEN case *[!A-Za-z0-9-]' \
+  'backtick word separator|scripts/backtick.sh:2:$GH_TOKEN case *[!A-Za-z0-9_.]' \
+  'head-line esac before its case|scripts/preesac.sh:4:$GH_TOKEN case *[!A-Za-z0-9+]' \
+  'single-quote exception in the backslash clause|scripts/squote.sh:2:$GH_TOKEN case *[!A-Za-z0-9/]'; do
+  if grep -qxF -- "${_ghs_fx_case#*|}" <<< "$_ghs_fx_rows"; then
+    pass "stale-ghs census arm-f window (${_ghs_fx_case%%|*}): reports ${_ghs_fx_case#*|}"
+  else
+    fail "stale-ghs census arm-f window (${_ghs_fx_case%%|*}): did not report ${_ghs_fx_case#*|} -- the window ended before the stale glob"
+  fi
+done
 
 # Byte-wise matching is a property of every census sweep, not only arm f, and
 # the fixture's non-UTF-8 input reaches arm f alone. Read the PARSED function
@@ -3369,6 +3456,8 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # everything, and here the loss of the positive direction was not even reported.
 # A floor at the measured count makes any row deletion RED. It is a LOWER bound,
 # so adding rows never trips it; re-measure and raise it when rows are added.
+# Raised to 668 (#13527 review: five per-clause arm-f window rows -- long head line, long
+# nested-case line, backtick separator, head-line esac, single-quote backslash -- on top of 663).
 # Re-measured at 661 (#13340: Guard 3 arms e and f, the arm-e probe row and the arms e+f
 # end-to-end fixture row, on top of main's 656 floor and 659 measured rows).
 # Earlier: 651 (merge of #9999's Guard-3 census — five sweep arms over 17 extensions,
@@ -3384,7 +3473,7 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # alternate matrix, the hazard-member and YAML-arm mutant rows, on top of the 219 below). Earlier: 219 (PR #9674 review round 1: the YAML graph-walk, direct-under-.github, census-ceiling and
 # SKIP_SHELLS-parity rows, on top of the 198 below). Earlier: 198 (#9597 S1: the Rule E credential vocabulary and YAML-arm rows, the extractor, discovery, harness and
 # mutation rows added on top of the 119 recorded for the original Rule E rows).
-MIN_ASSERTIONS=663
+MIN_ASSERTIONS=668
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
