@@ -3312,6 +3312,9 @@ _TMP_OWNED+=("$SCEN10_ERR")
   gh() {
     case "$1 $2" in
       "pr view")
+        # resolve-ship-branch (#13384) asks for headRefName on a detached HEAD (rows D, E);
+        # answer it without consuming the state tick, or the poll reads MERGED first.
+        if [[ " $* " == *" headRefName "* ]]; then echo feat; return 0; fi
         if [[ -e "$tmp/tick" ]]; then echo "MERGED CLEAN"; else : > "$tmp/tick"; echo "OPEN BEHIND"; fi ;;
       "pr checks") : ;;
       "api graphql") echo not_queued ;;  # sync-pr-behind.sh --step's merge-queue read (#9454)

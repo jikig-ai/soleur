@@ -332,7 +332,7 @@
 2	.claude/hooks/monitor-arm-recorder.sh
 2	.claude/hooks/pencil-collapse-guard.sh
 1	.claude/hooks/post-dispatch-watch-gate.sh
-1	.claude/hooks/pre-merge-auto-close-scan.test.sh
+3	.claude/hooks/pre-merge-auto-close-scan.test.sh
 1	.claude/hooks/pre-merge-rebase-parity.test.sh
 8	.claude/hooks/pre-merge-rebase.sh
 1	.claude/hooks/prod-write-defer-gate.sh
@@ -402,7 +402,7 @@
 11	plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh
 1	plugins/soleur/skills/eval-harness/scripts/gen-models.sh
 2	plugins/soleur/skills/feature-video/scripts/check_deps.sh
-20	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
+24	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
@@ -491,6 +491,7 @@
 1	plugins/soleur/test/worktree-manager-atomic-config.test.sh
 1	plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
 1	plugins/soleur/test/worktree-manager-bare-sync.test.sh
+12	plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh
 1	plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh
 3	plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh
 1	plugins/soleur/test/worktree-manager-hook-deps.test.sh
