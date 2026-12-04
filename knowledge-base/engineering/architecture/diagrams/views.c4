@@ -100,6 +100,8 @@ views {
       // snapshotGuard; the compound-node rule above applies, so the engine.hooks -> destructiveGuard
       // edge renders only when its descendant endpoint is listed. It has no external counterpart.
       platform.plugin.destructiveGuard,
+      // ADR-339: same rule for engine.hooks -> reviewSeatGuard.
+      platform.plugin.reviewSeatGuard,
       // ADR-310: npmRegistry renders the github -> npmRegistry publish edge —
       // both endpoints listed (#7332).
       npmRegistry
@@ -131,6 +133,8 @@ views {
       platform.plugin.snapshotGuard, playwrightMcp,
       // W2 / ADR-277: both endpoints of engine.hooks -> destructiveGuard are listed here, so the edge renders.
       platform.plugin.destructiveGuard,
+      // ADR-339: both endpoints of engine.hooks -> reviewSeatGuard are listed here, so the edge renders.
+      platform.plugin.reviewSeatGuard,
       // ADR-337 (#4206, #12525, #13310): Stage 2 active local hybrid semantic engine -> kb read-only edge & lifecycle phase-boundary recall edges (platform.plugin.kb and lifecycle skills listed below).
       platform.plugin.kbSemantic,
       platform.engine.claude, platform.engine.hooks, platform.plugin.kb,

@@ -642,6 +642,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# plugins/soleur/test/review-seat-guard-hook.test.sh — its `find .` / `git ls-files` text is row DATA fed to the
+# hook on stdin, never run; the suite reads only the files below (ADR-339).
+AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
+  "plugins/soleur/hooks/review-seat-guard.sh"
+  "plugins/soleur/hooks/lib/shell-argv.pl"
+  "plugins/soleur/hooks/destructive-command-guard.sh"
+  "plugins/soleur/test/fixtures/review-seat-envelope.json"
+  "plugins/soleur/test/review-seat-guard-probe.sh"
+  "plugins/soleur/test/review-seat-guard-hook.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
@@ -5402,6 +5413,15 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
+# through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
+  "apps/web-platform/infra/bastion-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
@@ -5480,6 +5500,17 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
   "apps/web-platform/infra/doppler-config-inventory.txt"  # real read: the D2 census floor (B load_targets; S INV_CFGS)
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-old-login-token-remint-bootstrap.sh"
+)
+# tests/scripts/bastion-logs-bootstrap — the #13157 bastion Logs-source bootstrap suite, which finds bootstrap.sh by
+# glob; the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_BASTION_LOGS_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/betterstack-read-classify.sh"  # real read: copied into the fixture repo
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-logs-bootstrap.sh"
 )
 # tests/scripts/cf-old-login-token-remint-browser — the #12931 Phase 5 dashboard browser bodies and sink beside
 # that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.

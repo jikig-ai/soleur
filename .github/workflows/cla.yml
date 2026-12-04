@@ -18,6 +18,7 @@ on:
     types: [created]
   pull_request_target:
     types: [opened, synchronize, reopened]
+# pull_request_target is allowed by a repo Actions policy — canonical: scripts/actions-event-policy-canonical.json (#13445); a trigger change here must change it too.
 
 # SECURITY: This workflow uses pull_request_target which runs with write access
 # to the base branch. Do NOT add steps that checkout or build PR code.

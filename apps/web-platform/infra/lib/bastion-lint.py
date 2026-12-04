@@ -231,6 +231,16 @@ def egress(render, tf_path):
             bad.append("allowlist hostname without a soleur-egress citation: %s" % " ".join(row))
         elif row[2] not in consumers:
             bad.append("allowlist hostname %s cites '%s', which the render does not install" % (row[0], row[2]))
+        elif len(row) > 4 or (len(row) == 4 and row[3] != "optional"):
+            bad.append("allowlist row %s carries '%s' after its citation; the only fourth field is 'optional'" % (row[0], " ".join(row[3:])))
+    # (#13157, ruling K7/R5) Exactly one row may be optional (a failed lookup empties its own set instead of
+    # failing the load), and it is the Logs ingest row of the kernel marker: an optional Sentry or apt row
+    # would let a boot or refresh silently lose a path the boot trail depends on.
+    optional = [r for r in hosts if len(r) == 4 and r[3] == "optional"]
+    if m and len(optional) != 1:
+        bad.append("the ALLOW list carries %d optional rows; exactly one (the bastion-kernel-marker.service Logs row) may be optional" % len(optional))
+    elif optional and optional[0][2] != "bastion-kernel-marker.service":
+        bad.append("the optional ALLOW row cites '%s'; only bastion-kernel-marker.service's Logs row may be optional" % optional[0][2])
     if hosts and "/etc/systemd/system/bastion-egress.timer" not in files:
         bad.append("hostname rows remain but the refresh timer is not installed")
     if hosts and "/etc/systemd/system/bastion-egress.service" not in files:
@@ -270,6 +280,9 @@ EW_SITES = ("systemctl enable --now nftables.service || { _egress_why; exit 1; }
 # The reads _egress_why makes (journalctl --sync, the reason read, three systemctl show, the unit's
 # last line): each must START its statement or command substitution with `timeout 10 ` (CTO Q29).
 EW_READS = 6
+# The kernel marker's first-post failure arm (#13157): its bounded journal reads are the one exception.
+KM_ARM_OPEN = "timeout 90 systemctl start bastion-kernel-marker.service || {"
+KM_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" kernel_marker_first_post warning'
 EW_TOKEN = re.compile(r"(?<![\w-])(journalctl|systemctl)(?![\w-])")
 EW_BOUNDED = re.compile(r"(?:^|\$\()timeout 10 (journalctl|systemctl)(?![\w-])")
 OPENERS = {"if", "case", "while", "until", "for", "{"}
@@ -298,7 +311,9 @@ def egresswhy(render):
     item's top level (a copy inside a function, brace group, subshell or `if` never runs on the failure
     path), nothing else reads the journal, and every read inside _egress_why is bounded by
     `timeout 10`: a reverted site falls back to systemd boilerplate with every other suite green, and
-    an unbounded read can hang the fatal away (CTO Q29)."""
+    an unbounded read can hang the fatal away (CTO Q29). The one other reader is the kernel marker's
+    first-post failure arm (#13157), from its `systemctl start` to its kernel_marker_first_post warning,
+    and only with every read `timeout 10`-bounded (that arm is a warning; a hang would stall the boot)."""
     bad = []
     doc, _ = load_render(render)
     items = [str(i) for i in doc.get("runcmd") or []]
@@ -317,6 +332,7 @@ def egresswhy(render):
         if dep is not None and top != 1:
             bad.append("the egress_load item carries %d top-level copies of '%s' (expected 1; a copy inside a function, brace group, subshell or if never runs on the failure path)" % (top, site))
     inside = False
+    in_km = False
     fns = 0
     body = []
     for it in items:
@@ -327,8 +343,17 @@ def egresswhy(render):
             if inside and l == "}":
                 inside = False
                 continue
+            if l == KM_ARM_OPEN:
+                in_km = True
+                continue
+            if in_km and l.startswith(KM_ARM_CLOSE):
+                in_km = False
+                continue
             if inside:
                 body.append(l)
+            elif in_km and re.search(r"\bjournalctl\b", l):
+                if len(EW_TOKEN.findall(l)) != len(EW_BOUNDED.findall(l)):
+                    bad.append("an unbounded journalctl in the kernel_marker_first_post arm (every read begins with `timeout 10 `): %s" % l)
             elif re.search(r"\bjournalctl\b", l):
                 bad.append("journalctl outside _egress_why: %s" % l)
     if fns != 1:

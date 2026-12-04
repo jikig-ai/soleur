@@ -503,6 +503,91 @@ for doc in plugins/soleur/skills/work/references/work-scratch-sandboxes.md plugi
 done
 bash "$CLI" rm "$RIS" >/dev/null 2>&1 || true
 
+echo "== git: local git on the sandbox's own repository (the review-seat guard's only git-write path, ADR-339) =="
+GS="$(new_sbx gitverb)"
+cases=$((cases + 1)); rc=0
+GIDX="$DISK_BASE/inherited-index"
+GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- init -q 2>&1 && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_INDEX_FILE="$GIDX" bash "$CLI" git "$GS" -- add -A 2>&1 && bash "$CLI" git "$GS" -- rev-parse --show-toplevel 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && -d "$GS/.git" && -f "$GS/.git/index" && ! -e "$GIDX" && "$(tail -n 1 <<<"$GOUT")" == "$GS" ]]; then pass "git: init and add run inside the sandbox, an inherited GIT_INDEX_FILE is dropped, and its toplevel is the sandbox"; else fail "git happy path (rc=$rc out='$GOUT')"; fi
+GS2="$(new_sbx gitnodot)"
+cases=$((cases + 1)); rc=0
+GOUT="$(GIT_DIR="$REPO_ROOT/.git" GIT_WORK_TREE="$REPO_ROOT" bash "$CLI" git "$GS2" -- rev-parse --show-toplevel 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$GOUT" == *"no repository yet"* && "$GOUT" != *"$REPO_ROOT"* && ! -e "$GS2/.git" ]]; then pass "git: a sandbox with no .git runs no git at all, whatever GIT_DIR/GIT_WORK_TREE it inherits"; else fail "git env scrub (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$GS2" -- -C "$REPO_ROOT" status 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$GOUT" == *"must be a git subcommand"* ]]; then pass "git: a global option before the subcommand (-C, -c, --git-dir) is refused"; else fail "git global option (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$DISK_BASE/soleur-sbx.nomarker.AAAAAAAA" -- init -q 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && ! -e "$DISK_BASE/soleur-sbx.nomarker.AAAAAAAA/.git" ]]; then pass "git: a directory that is not an allocated sandbox is refused and nothing is written"; else fail "git non-sandbox (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$REPO_ROOT" -- status 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 ]]; then pass "git: the live checkout is refused (the guard trusts the value, not the spelling)"; else fail "git live checkout (rc=$rc out='$GOUT')"; fi
+# Round-2 review measured each of these as a write or a network call outside the sandbox.
+GV="$(new_sbx gitvictim)"
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GV" -- init -q >/dev/null 2>&1
+GV_BEFORE="$(find "$GV" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)"
+for gcmd in "push $GV/.git HEAD:refs/heads/x" "fetch $GV/.git" "clone $GV $GS/c" "remote add o $GV" "config core.worktree $GV" \
+            "worktree add $GV/w" "submodule add $GV s" "format-patch -o $GV HEAD" "unknownalias" "init $GV/z"; do
+  cases=$((cases + 1)); rc=0
+  # shellcheck disable=SC2086  # gcmd is a fixed word list
+  GOUT="$(bash "$CLI" git "$GS" -- $gcmd 2>&1)" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then pass "git: '${gcmd%% *}' is refused before git runs"; else fail "git refuse '${gcmd}' (rc=$rc out='$GOUT')"; fi
+done
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$GS" -- diff --output="$GV/out" 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && ! -e "$GV/out" ]]; then pass "git: an output-file option is refused"; else fail "git --output (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GF="$(new_sbx gitfile)"
+assert_fixture_dir "$GF"
+printf 'gitdir: %s/.git\n' "$GV" > "$GF/.git"
+GOUT="$(bash "$CLI" git "$GF" -- add -A 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$GOUT" == *"real directory of its own"* ]]; then pass "git: a .git gitfile pointing at another repository is refused"; else fail "git gitfile (rc=$rc out='$GOUT')"; fi
+# Full-panel review measured these writing another repository: apply's path options (in any abbreviation
+# git accepts), a symlinked .git, a symlink inside .git, a linked-worktree commondir.
+for gcmd in "apply --unsafe-paths p.diff" "apply --unsa p.diff" "apply --directory=$GV p.diff" \
+            "apply --build-fake-ancestor=$GV/.git/index p.diff" "cat-file --textc HEAD:x"; do
+  cases=$((cases + 1)); rc=0
+  # shellcheck disable=SC2086  # gcmd is a fixed word list
+  GOUT="$(bash "$CLI" git "$GS" -- $gcmd 2>&1)" || rc=$?
+  if [[ "$rc" -eq 2 && "$GOUT" == *"option not allowed"* ]]; then pass "git: '${gcmd% *}' is refused, abbreviations included"; else fail "git refuse '${gcmd}' (rc=$rc out='$GOUT')"; fi
+done
+GL="$(new_sbx gitlink)"; GI="$(new_sbx gitinner)"; GC="$(new_sbx gitcommon)"
+assert_fixture_dir "$GC"
+ln -s "$GV/.git" "$GL/.git"
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GI" -- init -q >/dev/null 2>&1
+rm -f "$GI/.git/index"; ln -s "$GV/.git/index" "$GI/.git/index"
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GC" -- init -q >/dev/null 2>&1
+printf '%s\n' "$GV/.git" > "$GC/.git/commondir"
+for spec in "$GL|real directory of its own|a symlinked .git" "$GI|contains a symlink|a symlink inside .git (the index)" \
+            "$GC|real directory of its own|a linked-worktree commondir"; do
+  IFS='|' read -r gdir gwant gname <<<"$spec"
+  cases=$((cases + 1)); rc=0
+  GOUT="$(bash "$CLI" git "$gdir" -- add -A 2>&1)" || rc=$?
+  if [[ "$rc" -eq 2 && "$GOUT" == *"$gwant"* ]]; then pass "git: ${gname} is refused"; else fail "git ${gname} (rc=$rc out='$GOUT')"; fi
+done
+# The seat's environment has no git identity (the prefix points HOME and the global config at nothing);
+# the verb supplies one, so a baseline commit works.
+cases=$((cases + 1)); rc=0
+GOUT="$(env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL HOME=/dev/null/soleur-seat GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  bash "$CLI" git "$GS" -- commit -qm base 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- log --format=%ae/%ce -1 2>/dev/null)" == "sandbox@invalid/sandbox@invalid" ]]; then pass "git: a commit works under the seat prefix's empty identity"; else fail "git commit identity (rc=$rc out='$GOUT')"; fi
+# An inherited GIT_DIR/GIT_WORK_TREE naming another repository is overridden by the pin, never used.
+cases=$((cases + 1)); rc=0
+# Its own baseline commit, so this row does not depend on the identity row above.
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- commit -q --allow-empty -m pinbase >/dev/null 2>&1
+GN_BEFORE="$(bash "$CLI" git "$GS" -- log --format=%H 2>/dev/null | wc -l)"
+GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_DIR="$GV/.git" GIT_WORK_TREE="$GV" bash "$CLI" git "$GS" -- commit -q --allow-empty -m pinned 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- log --format=%H 2>/dev/null | wc -l)" -eq $((GN_BEFORE + 1)) && "$(bash "$CLI" git "$GS" -- log -1 --format=%s 2>/dev/null)" == pinned && GN_BEFORE -ge 1 ]]; then pass "git: an inherited GIT_DIR naming another repository is overridden (the commit lands in the sandbox)"; else fail "git GIT_DIR pin (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1))
+if [[ "$(find "$GV" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)" == "$GV_BEFORE" && ! -e "$GV/w" && ! -e "$GV/z" ]]; then pass "git: the victim repository is unchanged after every refused form"; else fail "git victim repository changed"; fi
+bash "$CLI" rm "$GI" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GC" >/dev/null 2>&1 || true
+rm -f "$GL/.git"; bash "$CLI" rm "$GL" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GS" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GS2" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GV" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GF" >/dev/null 2>&1 || true
+
 echo "== skip policy: no disk-backed base FAILS on CI and is UNRESOLVED (rc 3, never silent/green) elsewhere =="
 cases=$((cases + 1)); rc=0
 env CI=1 SBX_TEST_CANDIDATES="$TESTROOT/no-such-dir" bash "${BASH_SOURCE[0]}" >/dev/null 2>"$TESTROOT/skip-ci.err" || rc=$?
@@ -515,7 +600,7 @@ echo
 # Case floor: the EXACT expected count, compared and exited on directly — deliberately NOT through
 # pass()/fail(), so a deleted/short-circuited arm cannot hide behind a green helper tally. Bump in
 # lockstep when an arm is added or removed.
-EXPECTED_CASES=82
+EXPECTED_CASES=110
 printf 'cases=%s expected=%s\n' "$cases" "$EXPECTED_CASES"
 if [[ "$cases" -ne "$EXPECTED_CASES" ]]; then
   printf 'FAIL: ran %s cases, expected exactly %s (an arm was dropped or added without updating EXPECTED_CASES)\n' "$cases" "$EXPECTED_CASES" >&2
