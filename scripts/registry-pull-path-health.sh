@@ -193,10 +193,10 @@ trap 'rm -rf "$WORK"' EXIT
 # new required image.
 #
 # FLOOR = 4:
-#   jikig-ai/soleur-web-platform        at production's own /health version     (required)
-#   jikig-ai/soleur-web-platform        at production's own /health build_sha    (required)
-#   jikig-ai/soleur-web-platform        at `latest`                             (required)
-#   jikig-ai/soleur-inngest-bootstrap   at the cloud-init.yml pin               (required)
+#   soleur-ai/soleur-web-platform        at production's own /health version     (required)
+#   soleur-ai/soleur-web-platform        at production's own /health build_sha    (required)
+#   soleur-ai/soleur-web-platform        at `latest`                             (required)
+#   soleur-ai/soleur-inngest-bootstrap   at the cloud-init.yml pin               (required)
 #
 # WHY THREE web-platform TAGS AND NOT ONE. reusable-release.yml pushes THREE tags to zot per
 # release — `v${VERSION}`, `${COMMIT_SHA}` and `latest` — and `variables.tf` defaults
@@ -236,10 +236,10 @@ readonly FLOOR=4
 # is no source arity to pin — applying it there would have been cargo-culting an assertion that
 # cannot hold.
 readonly REQUIRED_PINS=(
-  "jikig-ai/soleur-web-platform|health-version"
-  "jikig-ai/soleur-web-platform|health-build-sha"
-  "jikig-ai/soleur-web-platform|latest"
-  "jikig-ai/soleur-inngest-bootstrap|cloud-init-pin"
+  "soleur-ai/soleur-web-platform|health-version"
+  "soleur-ai/soleur-web-platform|health-build-sha"
+  "soleur-ai/soleur-web-platform|latest"
+  "soleur-ai/soleur-inngest-bootstrap|cloud-init-pin"
 )
 readonly CONDITIONAL_PINS=(
   # The derivation is `latest` and is NAMED `latest`. It was called `terraform-digest-pointer`,
@@ -247,7 +247,7 @@ readonly CONDITIONAL_PINS=(
   # string `latest`. The pointer it named (INNGEST_CONFIG_DIGEST in soleur/prd_terraform) is
   # unprovisioned, so the read was not merely unimplemented but impossible. A derivation name
   # that overstates what was measured is the defect class this whole gate exists to remove.
-  "jikig-ai/soleur-inngest-config|latest"
+  "soleur-ai/soleur-inngest-config|latest"
 )
 
 declared_required="${#REQUIRED_PINS[@]}"

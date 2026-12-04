@@ -71,10 +71,10 @@ jobs:
           [[ "$BUNDLE_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]] \
             || { echo "::error::digest input is not a sha256 hex digest: $(printf '%s' "${BUNDLE_DIGEST:0:32}" | tr -d '[:cntrl:]')…"; exit 1; }
           S="$RUNNER_TEMP/diag"; mkdir -p "$S"
-          BREF="ghcr.io/jikig-ai/soleur-inngest-config@sha256:${BUNDLE_DIGEST#sha256:}"
+          BREF="ghcr.io/soleur-ai/soleur-inngest-config@sha256:${BUNDLE_DIGEST#sha256:}"
           # Same digest bytes as the host's zot mirror; CI can reach public gcr directly.
           COSIGN="gcr.io/projectsigstore/cosign@sha256:57c0e93a829ae213ab4273b5bd31bc24812043183040882d7cc215a12b5a6870"
-          IDENTITY_REGEXP='^https://github\.com/jikig-ai/soleur/\.github/workflows/build-inngest-config-bundle\.yml@refs/heads/main$'
+          IDENTITY_REGEXP='^https://github\.com/soleur-ai/soleur/\.github/workflows/build-inngest-config-bundle\.yml@refs/heads/main$'
           OIDC_ISSUER='https://token.actions.githubusercontent.com'
           TRUSTED_ROOT="$GITHUB_WORKSPACE/apps/web-platform/infra/cosign-trusted-root.json"
 

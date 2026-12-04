@@ -295,7 +295,7 @@ mutate "G07 FLOOR silently downgraded to 3" gate \
   'readonly FLOOR=3'
 
 mutate "G08 a required pin silently dropped from the declared set" gate \
-  '  "jikig-ai/soleur-web-platform|latest"
+  '  "soleur-ai/soleur-web-platform|latest"
 ' \
   ''
 

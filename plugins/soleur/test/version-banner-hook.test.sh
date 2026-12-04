@@ -141,15 +141,15 @@ STUB_SHA="0123456789abcdef0123456789abcdef01234567"
 : > "$CALLS"; : > "$RCALLS"; : > "$RENV"; : > "$RFDS"; : > "$REND"
 
 # The exact isolated git argv (plugin-version.sh fetch_latest) and the exact compare curl argv.
-GIT_ARGV='-c protocol.allow=never -c protocol.https.allow=always -c http.lowSpeedLimit=1 -c http.lowSpeedTime=8 ls-remote --tags https://github.com/jikig-ai/soleur.git refs/tags/v[0-9]*'
+GIT_ARGV='-c protocol.allow=never -c protocol.https.allow=always -c http.lowSpeedLimit=1 -c http.lowSpeedTime=8 ls-remote --tags https://github.com/soleur-ai/soleur.git refs/tags/v[0-9]*'
 
 # A REAL-SHAPED compare body: pretty-printed, `"status": "ahead"` with a space after the colon,
 # multi-line, with a per-file `"status"` AFTER the top-level one (the parser must take the first).
 cat > "$BODYTMPL" <<'BODY'
 {
-  "url": "https://api.github.com/repos/jikig-ai/soleur/compare/abcdef012345...v9.9.9",
-  "html_url": "https://github.com/jikig-ai/soleur/compare/abcdef012345...v9.9.9",
-  "permalink_url": "https://github.com/jikig-ai/soleur/compare/jikig-ai:abcdef0...jikig-ai:0123456",
+  "url": "https://api.github.com/repos/soleur-ai/soleur/compare/abcdef012345...v9.9.9",
+  "html_url": "https://github.com/soleur-ai/soleur/compare/abcdef012345...v9.9.9",
+  "permalink_url": "https://github.com/soleur-ai/soleur/compare/soleur-ai:abcdef0...soleur-ai:0123456",
   "base_commit": {
     "sha": "abcdef0123456789abcdef0123456789abcdef01",
     "commit": {
@@ -186,7 +186,7 @@ write_stub_git() {
     cat <<'STUB'
 printf 'git %s\n' "$*" >> "$CALLS"
 t="${SOLEUR_FETCH_TIMEOUT:-8}"
-exp="-c protocol.allow=never -c protocol.https.allow=always -c http.lowSpeedLimit=1 -c http.lowSpeedTime=$t ls-remote --tags https://github.com/jikig-ai/soleur.git refs/tags/v[0-9]*"
+exp="-c protocol.allow=never -c protocol.https.allow=always -c http.lowSpeedLimit=1 -c http.lowSpeedTime=$t ls-remote --tags https://github.com/soleur-ai/soleur.git refs/tags/v[0-9]*"
 if [[ "$*" == "$exp" ]]; then
   : > "$SENT"
   if [[ "$SLEEP" != 0 ]]; then sleep "$SLEEP"; fi
@@ -207,7 +207,7 @@ write_stub_curl() {
     cat <<'STUB'
 printf 'curl %s\n' "$*" >> "$CALLS"
 t="${SOLEUR_FETCH_TIMEOUT:-8}"
-pre="-q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m $t -H Accept: application/vnd.github+json https://api.github.com/repos/jikig-ai/soleur/compare/"
+pre="-q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m $t -H Accept: application/vnd.github+json https://api.github.com/repos/soleur-ai/soleur/compare/"
 if [[ "$*" == "$pre"????????????"...v9.9.9?per_page=1&page=2000" && "$*" =~ compare/[0-9a-f]{12}\.\.\.v9\.9\.9 ]]; then
   : > "$SENT"
   mode="$(cat "$MODEFILE" 2>/dev/null)"; mode="${mode:-ahead}"
@@ -249,18 +249,18 @@ assert "stub self-test: git exits 64 on unexpected argv" '(( git_stub_unexpected
 assert "stub self-test: curl exits 64 on unexpected argv" '(( curl_stub_unexpected_rc == 64 ))' "rc=$curl_stub_unexpected_rc"
 assert "stub self-test: unexpected argv was recorded" 'grep -q "^git status$" "$CALLS" && grep -q "^curl https://example.invalid$" "$CALLS"'
 : > "$CALLS"
-git_old_rc=0; "$STUBBIN/git" ls-remote --tags https://github.com/jikig-ai/soleur.git 'refs/tags/v*' >/dev/null 2>&1 || git_old_rc=$?
+git_old_rc=0; "$STUBBIN/git" ls-remote --tags https://github.com/soleur-ai/soleur.git 'refs/tags/v*' >/dev/null 2>&1 || git_old_rc=$?
 assert "stub self-test: git rejects the pre-isolation argv (no -c protocol pins)" '(( git_old_rc == 64 )) && [[ ! -e "$SENT_GIT" ]]' "rc=$git_old_rc"
 git_ok_rc=0; # shellcheck disable=SC2086
 "$STUBBIN/git" $GIT_ARGV >/dev/null 2>&1 || git_ok_rc=$?
 assert "stub self-test: git accepts exactly the isolated argv and writes its sentinel" '(( git_ok_rc == 0 )) && [[ -e "$SENT_GIT" ]]' "rc=$git_ok_rc"
 curl_ok_rc=0
 "$STUBBIN/curl" -q -fsSL --proto =https --proto-redir =https --max-redirs 5 --compressed -m 8 -H 'Accept: application/vnd.github+json' \
-  'https://api.github.com/repos/jikig-ai/soleur/compare/abcdef012345...v9.9.9?per_page=1&page=2000' >/dev/null 2>&1 || curl_ok_rc=$?
+  'https://api.github.com/repos/soleur-ai/soleur/compare/abcdef012345...v9.9.9?per_page=1&page=2000' >/dev/null 2>&1 || curl_ok_rc=$?
 assert "stub self-test: curl accepts exactly the compare argv and writes its sentinel" '(( curl_ok_rc == 0 )) && [[ -e "$SENT_CURL" ]]' "rc=$curl_ok_rc"
 curl_old_rc=0
 "$STUBBIN/curl" -fsS -H 'Accept: application/vnd.github+json' \
-  'https://api.github.com/repos/jikig-ai/soleur/compare/abcdef012345...v9.9.9?per_page=1' >/dev/null 2>&1 || curl_old_rc=$?
+  'https://api.github.com/repos/soleur-ai/soleur/compare/abcdef012345...v9.9.9?per_page=1' >/dev/null 2>&1 || curl_old_rc=$?
 assert "stub self-test: curl rejects the pre-hardening argv (no -q/--proto/--compressed/-m/page)" '(( curl_old_rc == 64 ))' "rc=$curl_old_rc"
 assert "stub self-test: the compare body is real-shaped (pretty-printed, spaced status, per-file status after)" \
   '[[ "$(grep -c "\"status\": " "$BODYTMPL")" == 2 && "$(sed -n "/\"status\"/{=;q;}" "$BODYTMPL")" -lt "$(grep -n "\"files\"" "$BODYTMPL" | cut -d: -f1)" ]]'

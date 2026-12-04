@@ -156,7 +156,7 @@ fi
 echo "baseline start_ts=${PRIOR_START}"
 
 # --- 3. Dispatch --------------------------------------------------------------------
-PAYLOAD="$(jq -cn --arg cmd "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform ${TARGET_TAG}" --arg peers "$PEERS" \
+PAYLOAD="$(jq -cn --arg cmd "deploy web-platform ghcr.io/soleur-ai/soleur-web-platform ${TARGET_TAG}" --arg peers "$PEERS" \
            'if $peers == "" then {command:$cmd} else {command:$cmd, peers:$peers} end')"
 # shellcheck disable=SC2034 # read by bc_curl / bc_ok_var through indirect expansion
 POST_SIG="$(printf '%s' "$PAYLOAD" | bc_hmac_sha256_hex WEBHOOK_DEPLOY_SECRET)" || POST_SIG=""

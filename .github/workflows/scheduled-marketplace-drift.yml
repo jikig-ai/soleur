@@ -61,7 +61,7 @@
 #       reads two public URLs unauthenticated and touches no tenant surface.
 #
 # WHAT THIS WATCHES, AND WHAT ITS ROLE IS NOW.
-# `jikig-ai/soleur-marketplace` holds one file, `.claude-plugin/marketplace.json`.
+# `soleur-ai/soleur-marketplace` holds one file, `.claude-plugin/marketplace.json`.
 #
 # REWRITTEN by #7493; the previous text said this workflow was "the entire control surface" and
 # that Terraform owned the repo's settings "but explicitly NOT its contents". Both are now false.
@@ -113,9 +113,9 @@
 #      is easy, invisible, and total; that asymmetry is what makes an automated assertion the
 #      only workable control.
 #   2. `.plugins[0].source.path` AND `.source.url`. The entry serves `plugins/soleur` out of
-#      `jikig-ai/soleur` via git-subdir. Either field being edited points installs at the wrong
+#      `soleur-ai/soleur` via git-subdir. Either field being edited points installs at the wrong
 #      subtree or the wrong repository.
-#   3. A SECOND GET, against `jikig-ai/soleur` itself, proving the path the entry names actually
+#   3. A SECOND GET, against `soleur-ai/soleur` itself, proving the path the entry names actually
 #      resolves at `main`. This is the one drift event the marketplace repo cannot observe about
 #      itself: if this monorepo moves `plugins/soleur`, the manifest stays byte-identical and
 #      correct-looking while every install breaks. Assertions 1 and 2 would both still pass.
@@ -341,8 +341,8 @@ jobs:
           # `|| rc=$?` form, so the property survives a future edit that drops this line.
           set +e
 
-          MANIFEST_URL="https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json"
-          PLUGIN_URL="https://raw.githubusercontent.com/jikig-ai/soleur/main/plugins/soleur/.claude-plugin/plugin.json"
+          MANIFEST_URL="https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json"
+          PLUGIN_URL="https://raw.githubusercontent.com/soleur-ai/soleur/main/plugins/soleur/.claude-plugin/plugin.json"
 
           # Applied to EVERY value read out of either fetched document before it is echoed.
           # Deletes NUL/control characters (which is also what stops a value from forging a line
@@ -413,7 +413,7 @@ jobs:
                 findings+=("version_key_present: .plugins[0] | has(\"version\") is '$(sanitize "$has_version")', expected 'false'. plugin update compares version strings, so a constant one always compares equal and the update no-ops while reporting success — every install silently stops receiving changes (#7471)")
               fi
 
-              # ---- Assertion 2: the entry still points at plugins/soleur in jikig-ai/soleur --
+              # ---- Assertion 2: the entry still points at plugins/soleur in soleur-ai/soleur --
               # The `type == "string"` guard collapses absent / null / object-valued fields to
               # "", which then fails the comparison. Without it, a `null` would render as the
               # four-character string "null" and be compared as though it were a real value.
@@ -426,8 +426,8 @@ jobs:
               # Accepts the https and ssh spellings, with or without the `.git` suffix or a
               # trailing slash, because those are the same repository. Anything else — a fork, a
               # rename, a different org — is drift.
-              if [[ ! "$src_url" =~ ^(https://github\.com/|git@github\.com:)jikig-ai/soleur(\.git)?/?$ ]]; then
-                findings+=("source_url: .plugins[0].source.url is '$(sanitize "$src_url")', expected to point at jikig-ai/soleur (empty means absent, null, or not a string)")
+              if [[ ! "$src_url" =~ ^(https://github\.com/|git@github\.com:)soleur-ai/soleur(\.git)?/?$ ]]; then
+                findings+=("source_url: .plugins[0].source.url is '$(sanitize "$src_url")', expected to point at soleur-ai/soleur (empty means absent, null, or not a string)")
               fi
 
               # ---- Assertion 2b: the source TYPE and the absence of a pin -------------------
@@ -467,7 +467,7 @@ jobs:
           fi
 
           # ---- GET 2: the plugin manifest the entry points at --------------------------------
-          # Catches a monorepo reorganisation. If `plugins/soleur` moves in jikig-ai/soleur, the
+          # Catches a monorepo reorganisation. If `plugins/soleur` moves in soleur-ai/soleur, the
           # marketplace manifest stays byte-identical and every assertion above still passes,
           # while every install breaks. This is the only assertion that can see that.
           plugin_body=""
@@ -618,7 +618,7 @@ jobs:
           # Built by appending indented lines: a multi-line literal with lines at column 0 inside
           # a `run: |` block terminates the YAML block scalar.
           BODY="The daily check of the published marketplace manifest reported ${FINDING_COUNT} failing assertion(s)."
-          BODY="${BODY}"$'\n\n'"\`jikig-ai/soleur-marketplace\` is the plugin's sole distribution channel. Its manifest is OWNED BY TERRAFORM: the source of truth is \`infra/github/soleur-marketplace-manifest.json\` in this repo, published by \`github_repository_file.marketplace_manifest\`. So this finding means the PUBLISHED file has diverged from that source, or the source itself is wrong."
+          BODY="${BODY}"$'\n\n'"\`soleur-ai/soleur-marketplace\` is the plugin's sole distribution channel. Its manifest is OWNED BY TERRAFORM: the source of truth is \`infra/github/soleur-marketplace-manifest.json\` in this repo, published by \`github_repository_file.marketplace_manifest\`. So this finding means the PUBLISHED file has diverged from that source, or the source itself is wrong."
           BODY="${BODY}"$'\n\n'"### Findings"
           BODY="${BODY}"$'\n'"\`\`\`"
           BODY="${BODY}"$'\n'"${FINDINGS}"
@@ -633,10 +633,10 @@ jobs:
           fi
           BODY="${BODY}"$'\n\n'"If the SOURCE is what is wrong:"
           BODY="${BODY}"$'\n'"1. Read what is actually published:"
-          BODY="${BODY}"$'\n'"   \`curl -fsS -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json | jq .\`"
+          BODY="${BODY}"$'\n'"   \`curl -fsS -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json | jq .\`"
           BODY="${BODY}"$'\n'"2. Edit \`infra/github/soleur-marketplace-manifest.json\` in this repo and open a PR. The \`guards-ruleset\` required check (its \`marketplace-manifest-guard\` member step) validates it before merge; merging publishes it."
           BODY="${BODY}"$'\n'"3. \`.plugins[0]\` must have NO \`version\` key. \`claude plugin update\` compares version strings: with no key the CLI records the commit SHA so it changes every commit, but a constant version always compares equal and the update short-circuits, reporting success while delivering nothing (#7471). This is the failure with no visible symptom."
-          BODY="${BODY}"$'\n'"4. \`.plugins[0].source\` must stay \`git-subdir\` on \`https://github.com/jikig-ai/soleur.git\` with \`path: plugins/soleur\`, unpinned (no \`ref\`, no \`sha\`), and \`.plugins\` must hold exactly one entry."
+          BODY="${BODY}"$'\n'"4. \`.plugins[0].source\` must stay \`git-subdir\` on \`https://github.com/soleur-ai/soleur.git\` with \`path: plugins/soleur\`, unpinned (no \`ref\`, no \`sha\`), and \`.plugins\` must hold exactly one entry."
           BODY="${BODY}"$'\n'"5. If a \`plugin_manifest_*\` finding fired, the marketplace manifest is CORRECT and \`plugins/soleur/.claude-plugin/plugin.json\` moved or broke in THIS repo. No reconcile is dispatched for that case, deliberately — republishing a correct file would not fix it. Restore the path here."
           BODY="${BODY}"$'\n'"6. Re-run on demand: \`gh workflow run scheduled-marketplace-drift.yml\`"
           BODY="${BODY}"$'\n\n'"This issue closes automatically on the next run where every assertion holds."

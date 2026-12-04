@@ -19,7 +19,7 @@ set -uo pipefail
 WF="inngest-provision-rehearsal.yml"
 command -v jq >/dev/null 2>&1 || { echo "last_run_conclusion=unreachable (jq missing)"; exit 2; }
 out="$(curl --disable --noproxy '*' --connect-timeout 5 -m 20 -sS -f \
-  "https://api.github.com/repos/jikig-ai/soleur/actions/workflows/${WF}/runs?per_page=1" 2>/dev/null)" \
+  "https://api.github.com/repos/soleur-ai/soleur/actions/workflows/${WF}/runs?per_page=1" 2>/dev/null)" \
   || { echo "last_run_conclusion=unreachable"; exit 2; }
 parsed="$(printf '%s' "$out" | jq -r '
   .workflow_runs[0] // empty

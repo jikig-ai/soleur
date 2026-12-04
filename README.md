@@ -4,7 +4,7 @@ The Company-as-a-Service platform. Collapse the friction between a startup idea 
 
 69 agents across engineering, finance, legal, marketing, operations, product, sales, and support -- compounding your company knowledge with every session.
 
-[![Version](https://img.shields.io/github/v/release/jikig-ai/soleur)](https://github.com/jikig-ai/soleur/releases)
+[![Version](https://img.shields.io/github/v/release/soleur-ai/soleur)](https://github.com/soleur-ai/soleur/releases)
 [![License](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-community-5865F2?logo=discord&logoColor=white)](https://discord.gg/PYZbPBKMUY)
 [![Website](https://img.shields.io/badge/website-soleur.ai-C9A962)](https://soleur.ai)
@@ -18,7 +18,7 @@ Soleur gives a single founder the leverage of a full organization. **69 agents**
 **Devin CLI:**
 
 ```bash
-devin plugins install jikig-ai/soleur#plugins/soleur -y
+devin plugins install soleur-ai/soleur#plugins/soleur -y
 ```
 
 Start a Devin session and use `/soleur:go <what you want to do>`. Use `-y` to skip the confirmation prompt. If the install hangs or fails, clone the repository and run `bash scripts/setup-devin.sh` to install from the local checkout.
@@ -30,7 +30,7 @@ The plugin also loads in **Devin Cloud** sessions (`/handoff` or web app). Cloud
 **Codex:**
 
 ```bash
-codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
+codex plugin marketplace add soleur-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
 codex plugin add soleur@soleur
 ```
 
@@ -74,7 +74,7 @@ Start an Antigravity session and use `/soleur:go <what you want to do>`. Tool ca
 **Claude Code (recommended, via the published marketplace):**
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin marketplace add soleur-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 ```
 
@@ -83,13 +83,13 @@ This installs the plugin subtree only — about 10 MiB in well under a minute.
 <details>
 <summary>Installing from this repository directly (slower, and may time out)</summary>
 
-A first-time `claude plugin marketplace add jikig-ai/soleur` clones the whole repository
+A first-time `claude plugin marketplace add soleur-ai/soleur` clones the whole repository
 (~181 MiB), which takes about 329 seconds — well past the CLI's 120-second default. Add `--sparse`
 so it fetches only what a plugin install needs; that completes in about 78 seconds, inside the
 default limit:
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur --sparse .claude-plugin plugins
+claude plugin marketplace add soleur-ai/soleur --sparse .claude-plugin plugins
 claude plugin install soleur@soleur
 ```
 
@@ -109,7 +109,7 @@ cannot update in place and restarts as a re-clone.
 so the migration is not subject to the timeout:
 
 ```bash
-claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin marketplace add soleur-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 claude plugin uninstall soleur@soleur
 claude plugin marketplace remove soleur

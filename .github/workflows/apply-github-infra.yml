@@ -186,8 +186,8 @@ jobs:
           if [[ -z "${GITHUB_INFRA_APP_INSTALLATION_ID:-}" ]]; then
             echo "::error title=infra-app-installation::the loader exported no GITHUB_INFRA_APP_INSTALLATION_ID: it took its legacy arm (DOPPLER_TOKEN_INFRA_PRIVILEGED missing on environment infra-privileged?). Refusing: legacy mode is the evicted soleur-ai key."
             exit 1
-          elif [[ "$GITHUB_INFRA_APP_INSTALLATION_ID" != "166065653" ]]; then
-            echo "::error title=infra-app-installation::soleur-infra-privileged/prd's GITHUB_INFRA_APP_INSTALLATION_ID is not 166065653, the installation the mint step checks. Reconcile the two before applying."
+          elif [[ "$GITHUB_INFRA_APP_INSTALLATION_ID" != "188937241" ]]; then
+            echo "::error title=infra-app-installation::soleur-infra-privileged/prd's GITHUB_INFRA_APP_INSTALLATION_ID is not 188937241, the installation the mint step checks. Reconcile the two before applying."
             exit 1
           fi
 
@@ -205,7 +205,7 @@ jobs:
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-project: soleur-infra-privileged
-          installation-id: "166065653"
+          installation-id: "188937241"
           permissions: '{"administration":"write"}'
           repositories: soleur-marketplace
 
@@ -271,7 +271,7 @@ jobs:
           # from import_ruleset: integrations/github v6.12.1 (the version in
           # infra/github/.terraform.lock.hcl), website/docs/r/repository.html.markdown
           # -- "Repositories can be imported using the `name`". The owner comes
-          # from the `provider "github"` block's `owner = "jikig-ai"`. Passing
+          # from the `provider "github"` block's `owner = "soleur-ai"`. Passing
           # the ruleset's `soleur:14145388` shape here fails at apply.
           import_repository() {
             local addr=$1 name=$2
@@ -292,7 +292,7 @@ jobs:
           import_ruleset github_repository_ruleset.ci_required 14145388
           import_ruleset github_repository_ruleset.cla_required 13304872
           # App-installation scope: the provider authenticates as the soleur-infra App
-          # (installation 166065653, repository_selection=selected). A repository import
+          # (installation 188937241, repository_selection=selected). A repository import
           # 404s -- as "Not Found", not "Forbidden" -- if soleur-marketplace is not among
           # the selected repositories; the mint step above already refuses that case.
           # Diagnose and remedy: the #8209 runbook's Group 2 note. Not a Terraform bug.
@@ -467,7 +467,7 @@ jobs:
           # four properties below while looking thorough. Selecting by NAME rather than a
           # hardcoded id is what makes this work on the FIRST apply, when the id does not
           # yet exist; it also means a rename reddens, which is correct.
-          MP_REPO="jikig-ai/soleur-marketplace"
+          MP_REPO="soleur-ai/soleur-marketplace"
           MP_NAME="Marketplace PR Required"
           MP_LIST=$(GH_TOKEN="$INSTALL_TOKEN" gh api "repos/${MP_REPO}/rulesets" 2>&1) || {
             echo "::error::gh api repos/${MP_REPO}/rulesets failed — the soleur-infra token was refused or the marketplace repo is not covered. Response: ${MP_LIST}"
@@ -513,7 +513,7 @@ jobs:
       - name: Post-apply verify (published manifest matches its source)
         id: verify_manifest
         env:
-          RAW_URL: https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
+          RAW_URL: https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
           SRC: infra/github/soleur-marketplace-manifest.json
         run: |
           set -uo pipefail
@@ -588,7 +588,7 @@ jobs:
             echo "**Status:** ${JOB_STATUS}"
             echo "**Ruleset 14145388 (CI) required_status_checks count:** ${ACTUAL:-n/a}"
             echo "**Ruleset 13304872 (CLA) required_status_checks count:** ${CLA_ACTUAL:-n/a}"
-            echo "**Marketplace ruleset (jikig-ai/soleur-marketplace):** ${MP_ID:-n/a}"
+            echo "**Marketplace ruleset (soleur-ai/soleur-marketplace):** ${MP_ID:-n/a}"
             echo "**Published manifest byte-match:** ${MP_ATTEMPTS:+settled after ${MP_ATTEMPTS} attempt(s)}${MP_ATTEMPTS:-n/a}"
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"

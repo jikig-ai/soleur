@@ -7,7 +7,7 @@ bootstrap; the sibling Sentry README is structured as a reference doc
 because cron-monitors + issue-alerts have parallel lifecycles. State key:
 `github/terraform.tfstate` in R2 bucket `soleur-terraform-state`.
 
-Managed resources (both on the `main` branch of `jikig-ai/soleur`, both adopted
+Managed resources (both on the `main` branch of `soleur-ai/soleur`, both adopted
 via `terraform import` — idempotent, run in CI on first apply, see Phase 1):
 
 - `github_repository_ruleset.ci_required` — ruleset 14145388 ("CI Required"),
@@ -159,7 +159,7 @@ four minutes. If the queue is stalled, merge the rollback with `gh pr merge --ad
 (`plugins/soleur/scripts/admin-merge-ready.sh` is the readiness gate); if the admin
 bypass also fails, PUT the queue-less payload (the DR script's jq-built payload minus the
 `merge_queue` rule) to the EXISTING ruleset id: `gh api -X PUT
-repos/jikig-ai/soleur/rulesets/14145388 --input <payload>`. Do not delete the live
+repos/soleur-ai/soleur/rulesets/14145388 --input <payload>`. Do not delete the live
 ruleset first: that leaves `main` with no required checks until a POST lands. The PUT
 is prose, not rehearsed, and it replaces the whole object, so keep `bypass_actors` and
 `conditions` (ADR-270, "Rollback"). In the queue-off state the merge-group coverage
@@ -220,11 +220,11 @@ depends on this bypass; a failure is an **immediate rollback trigger**. Then:
 
 ```bash
 # Rule is APPLIED (App-auth token; does NOT prove the queue drains):
-gh api repos/jikig-ai/soleur/rulesets/14145388 \
+gh api repos/soleur-ai/soleur/rulesets/14145388 \
   --jq '[.rules[] | select(.type=="merge_queue")] | length'
 # Expected: 1.
 # CodeQL is no longer required; the CI Required count is 23:
-gh api repos/jikig-ai/soleur/rulesets/14145388 \
+gh api repos/soleur-ai/soleur/rulesets/14145388 \
   --jq '[.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context] | index("CodeQL")'
 # Expected: null.
 ```
@@ -265,8 +265,8 @@ repository-level policies, both `enforcement: active` and each with one
 | 20687 | `allow-pull_request_target-cla` | `.github/workflows/cla.yml`, `.github/workflows/cla-evidence.yml` | `pull_request_target`, `issue_comment` |
 | 20709 | `allow-pull_request_target-dev-ledger-reconcile` | `.github/workflows/dev-ledger-reconcile.yml` | `pull_request_target`, `workflow_dispatch` |
 
-Settings page: `https://github.com/jikig-ai/soleur/settings/actions/rules/<id>`. API:
-`/repos/jikig-ai/soleur/actions/policies[/<id>]` with header
+Settings page: `https://github.com/soleur-ai/soleur/settings/actions/rules/<id>`. API:
+`/repos/soleur-ai/soleur/actions/policies[/<id>]` with header
 `X-GitHub-Api-Version: 2026-03-10` (the endpoint may 404 under the default version).
 Writes need repository Administration write; reads need Administration read.
 
@@ -280,8 +280,8 @@ Writes need repository Administration write; reads need Administration read.
   `guards-ruleset` context in `ci.yml`.
 - The `infra/github` leg of `scheduled-terraform-drift.yml` runs `--check` twice daily with
   an `administration:read` token from `mint-infra-app-token`. Drift files the
-  `infra: Actions event policy drift (jikig-ai/soleur)` issue and an unreadable state files
-  `infra: Actions event policy check unavailable (jikig-ai/soleur)` (label `infra-drift`;
+  `infra: Actions event policy drift (soleur-ai/soleur)` issue and an unreadable state files
+  `infra: Actions event policy check unavailable (soleur-ai/soleur)` (label `infra-drift`;
   a verdict flip comments on the open one instead of filing a second). Either sends the ops
   email and turns the Sentry check-in to `error`. A later `verdict=clean` run closes the
   open issue with a link to that run. What this check protects is availability and the
@@ -372,7 +372,7 @@ never deletes an unmanaged or org-level policy and never writes a name that appe
 **Rollback.**
 
 ```bash
-gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/jikig-ai/soleur/actions/policies/<id>
+gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" repos/soleur-ai/soleur/actions/policies/<id>
 ```
 
 Deleting one policy only drops its event restriction: while any policy remains, GitHub's
@@ -396,7 +396,7 @@ The provider authenticates as a GitHub App per AGENTS.rules.md
 non-empty (#8209, ADR-241 D5): the dedicated `soleur-infra` App when
 `GITHUB_INFRA_APP_PRIVATE_KEY` is set, the PR plan job's own read-only
 `GITHUB_TOKEN` when only that is available, and otherwise the legacy
-`soleur-ai` App (id `3261325`, org-wide installation `122213433` on `jikig-ai`).
+`soleur-ai` App (id `3261325`, installation `188936549` on `soleur-ai`).
 
 The sentence here previously said the App credentials "are already mirrored from
 `prd` to `prd_terraform` … so no fresh mint is needed". That mirroring is the
@@ -418,7 +418,7 @@ log, 2026-10-01. Removing the legacy arm from `main.tf` is tracked in #9361.
 > `GITHUB_APP_PRIVATE_KEY` in `prd_terraform` is the `EVICTED_SEE_ADR_241` sentinel, which the first
 > check reports as non-empty, and the "mirror" block would re-create the branch-readable copy of the
 > soleur-ai key that #8209 exists to delete. The CI key is `GITHUB_INFRA_APP_*` in
-> `soleur-infra-privileged/prd`; the installation to check is soleur-infra's, 166065653. Remedies:
+> `soleur-infra-privileged/prd`; the installation to check is soleur-infra's, 188937241. Remedies:
 > knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md. The same holds for
 > the backend's `AWS_*` leg: `prd_terraform`'s pair is read-only post-O5b — state-WRITING
 > invocations export `AWS_*` from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd`
@@ -441,9 +441,9 @@ doppler secrets set GITHUB_APP_PRIVATE_KEY="$(doppler secrets get GITHUB_APP_PRI
   -p soleur -c prd_terraform
 ```
 
-The App MUST have `Administration: Write` permission on `jikig-ai/soleur`
+The App MUST have `Administration: Write` permission on `soleur-ai/soleur`
 (required for ruleset writes). Verify at
-<https://github.com/organizations/jikig-ai/settings/installations/122213433>
+<https://github.com/organizations/soleur-ai/settings/installations/188936549>
 if `terraform plan` errors with `401 "Resource not accessible by integration"`.
 
 ## Phase 1 -- First apply (one-time)
@@ -502,7 +502,7 @@ transformer is still required — this root needs `TF_VAR_github_app_id` and
 > from `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` (§Local Terraform invocation); the blocks
 > below carry that form since 2026-10-24.
 
-### Adopting `jikig-ai/soleur-marketplace` (#7471)
+### Adopting `soleur-ai/soleur-marketplace` (#7471)
 
 `repository-marketplace.tf` declares `github_repository.soleur_marketplace` — the public
 repo that is the plugin's distribution channel (ADR-182). The repo was created out-of-band
@@ -552,7 +552,7 @@ Two resources, which must be read together:
 **The two are coupled by the bypass actor, not by ordering.** `bypass_actors` are attributes of
 the ruleset resource and ship inside its own POST, so there is no window in which the ruleset
 exists without them and a `depends_on` would buy nothing. What breaks is a WRONG bypass — the
-App id `3261325` versus the installation id `122213433` — which leaves the file write rejected
+App id `3261325` versus the installation id `188936549` — which leaves the file write rejected
 and the run red. That is recoverable by a normal merge (the rulesets API is not gated by the
 ruleset), so it is a red pipeline, not a deadlock.
 
@@ -635,7 +635,7 @@ The auto-apply workflow already runs a count probe and writes it to the run
 summary. If you want to manually re-verify the live state:
 
 ```bash
-gh api repos/jikig-ai/soleur/rulesets/14145388 \
+gh api repos/soleur-ai/soleur/rulesets/14145388 \
   | jq '.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks | length'
 # Expected: matches the current ruleset-ci-required.tf set
 # (select-by-type, NOT .rules[0] — GitHub may return rules[] in any order, and the
@@ -645,7 +645,7 @@ gh api repos/jikig-ai/soleur/rulesets/14145388 \
 Spot-check the active contexts:
 
 ```bash
-gh api repos/jikig-ai/soleur/rulesets/14145388 \
+gh api repos/soleur-ai/soleur/rulesets/14145388 \
   | jq -r '.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context' \
   | sort
 ```
@@ -680,11 +680,11 @@ this root manages three of them:
 
 | Ruleset | Live id | Managed here? |
 |---|---|---|
-| CI Required (`jikig-ai/soleur`) | `14145388` | yes — `ruleset-ci-required.tf` |
-| CLA Required (`jikig-ai/soleur`) | `13304872` | yes — `ruleset-cla-required.tf` |
-| Marketplace PR Required (`jikig-ai/soleur-marketplace`) | `20802604` | yes — `ruleset-marketplace-pr-required.tf` |
-| Code Quality Copilot review (`jikig-ai/soleur`) | `19474295` | **no** — not Terraform-managed |
-| Force Push Prevention (`jikig-ai/soleur`) | `13044280` | **no** — not Terraform-managed |
+| CI Required (`soleur-ai/soleur`) | `14145388` | yes — `ruleset-ci-required.tf` |
+| CLA Required (`soleur-ai/soleur`) | `13304872` | yes — `ruleset-cla-required.tf` |
+| Marketplace PR Required (`soleur-ai/soleur-marketplace`) | `20802604` | yes — `ruleset-marketplace-pr-required.tf` |
+| Code Quality Copilot review (`soleur-ai/soleur`) | `19474295` | **no** — not Terraform-managed |
+| Force Push Prevention (`soleur-ai/soleur`) | `13044280` | **no** — not Terraform-managed |
 
 If the thing you lost is one of the last two, nothing in this section applies — none of it will
 recreate them and `scripts/create-ci-required-ruleset.sh` will exit early reporting that "CI
@@ -721,7 +721,7 @@ deadlock three sections above is this exact shape). The way through is the rules
 bypass: `ruleset-ci-required.tf:73` grants `OrganizationAdmin` and `RepositoryRole 5` a
 `bypass_mode = "pull_request"` bypass, so an org admin can merge the revert through a live
 self-lock. Failing that, edit the rule directly at
-<https://github.com/jikig-ai/soleur/rules/14145388> and let the next apply reconcile.
+<https://github.com/soleur-ai/soleur/rules/14145388> and let the next apply reconcile.
 
 ### 5b. A ruleset was deleted outright
 

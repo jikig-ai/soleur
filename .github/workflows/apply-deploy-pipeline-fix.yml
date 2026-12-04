@@ -2352,7 +2352,7 @@ jobs:
           # :latest) so the container restarts and loads the applied profile. No `peers`
           # (single-host reload; fan-out is a dormant no-op at single-host, ADR-068).
           # ci-deploy.sh's flock dedupes any concurrent web-platform-release deploy.
-          PAYLOAD=$(printf '{"command":"deploy web-platform ghcr.io/jikig-ai/soleur-web-platform %s"}' "$TARGET_TAG")
+          PAYLOAD=$(printf '{"command":"deploy web-platform ghcr.io/soleur-ai/soleur-web-platform %s"}' "$TARGET_TAG")
           # shellcheck disable=SC2034  # read by NAME inside bc_curl (indirect expansion)
           POST_SIG="$(printf '%s' "$PAYLOAD" | bc_hmac_sha256_hex WEBHOOK_SECRET)" || POST_SIG=""
           POST_CODE=$(bc_curl apply-deploy-pipeline-fix 'X-Signature-256:sha256=:POST_SIG' 'CF-Access-Client-Id::CF_ACCESS_ID' 'CF-Access-Client-Secret::CF_ACCESS_SECRET' -- \

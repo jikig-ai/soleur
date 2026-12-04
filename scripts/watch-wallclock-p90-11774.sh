@@ -95,7 +95,7 @@ REQ_FILE="${WATCH_REQUIRED:-scripts/required-checks.txt}"
 BOUNDS="${WATCH_BOUNDS:-scripts/required-check-wallclock-bounds.tsv}"
 GOAL_PR_S=1200   # epic #11556: pull_request p90 <= 20 min
 GOAL_MQ_S=900    # epic #11556: merge_group  p90 <= 15 min
-GH_REPO="${GH_REPO:-jikig-ai/soleur}"
+GH_REPO="${GH_REPO:-soleur-ai/soleur}"
 DRY_RUN=0; PRINT_REPORT=0
 case "${1:-}" in
   "") ;;

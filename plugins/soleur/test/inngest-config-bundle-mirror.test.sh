@@ -219,24 +219,28 @@ abody = str(asm[0].get("run", "")) if asm else ""
 v(re.search(r'\\nCMD\s*\[', abody) is not None,
   "the OCI Dockerfile carries a CMD (docker create refuses command-less images)")
 
-# Cosign-verifier staging pin (#10390 defect 2): the host is deny-all-public egress, so its
-# `docker run gcr.io/…cosign@sha256:…` verify dies on the daemon-side pull. The producer must
-# mirror the pinned verifier image into zot inside this step — after the bundle copy (a cosign
-# failure may never starve the owner leg), before mirror_status=ok — and equality-check the
-# mirrored digest against the pin. Anchored on call forms in the body, never comments.
-v(re.search(r'crane copy "gcr\.io/projectsigstore/cosign@sha256:[0-9a-f]{64}"', body) is not None,
+# Cosign-verifier + dual-org staging pins (#10390 defect 2, #13472 CTO Ruling 2):
+# the producer mirrors all 4 legs live-first (jikig-ai then soleur-ai for both bundle
+# and cosign:v3.1.1) via mirror_leg without starving later legs, then routes any failure
+# through degraded() with DO NOT PROMOTE before mirror_status=ok.
+v(re.search(r'COSIGN_SRC="gcr\.io/projectsigstore/cosign@sha256:[0-9a-f]{64}"', body) is not None,
   "the cosign verifier image is copied from the full-digest gcr ref")
-v(re.search(r'127\.0\.0\.1:5000/jikig-ai/cosign:v[0-9]', body) is not None,
-  "the cosign mirror destination is the zot tag ref jikig-ai/cosign:v*")
-v(re.search(r'\|\| degraded cosign_copy ', body) is not None,
-  "the cosign copy routes failure through degraded cosign_copy")
-v(re.search(r'degraded cosign_digest_mismatch', body) is not None,
+v(re.search(r'mirror_leg "cosign_" "\$COSIGN_SRC" "127\.0\.0\.1:5000/jikig-ai/cosign:v[0-9]', body) is not None
+  and re.search(r'mirror_leg "cosign_" "\$COSIGN_SRC" "127\.0\.0\.1:5000/soleur-ai/cosign:v[0-9]', body) is not None,
+  "the cosign mirror destination covers both jikig-ai/cosign:v* and soleur-ai/cosign:v*")
+v(re.search(r'record_leg_fail "\$\{pfx\}copy"', body) is not None
+  and re.search(r'mirror_leg "cosign_"', body) is not None,
+  "the cosign copy routes failure through record_leg_fail / degraded cosign_copy")
+v(re.search(r'record_leg_fail "\$\{pfx\}digest_mismatch"', body) is not None,
   "the cosign zot digest is equality-checked against the pinned digest (cosign_digest_mismatch)")
-dm = body.find("digest_mismatch")
-cc = body.find('crane copy "gcr.io/projectsigstore/cosign')
-ok_i = body.find("mirror_status=ok")
-v(dm != -1 and cc != -1 and ok_i != -1 and dm < cc < ok_i,
-  "the cosign leg sits after the bundle digest check and before mirror_status=ok")
+v(re.search(r'^\s*echo\s+"[^"]*DO NOT PROMOTE[^"]*"\s*>>\s*"\$GITHUB_STEP_SUMMARY"', body, re.M) is not None,
+  "degraded() summary echo carries DO NOT PROMOTE when any mirror leg degrades")
+b1 = body.find('mirror_leg "" "${IMAGE}:v${VERSION}" "127.0.0.1:5000/jikig-ai/soleur-inngest-config')
+b2 = body.find('mirror_leg "" "${IMAGE}:v${VERSION}" "127.0.0.1:5000/soleur-ai/soleur-inngest-config')
+cc = body.find('mirror_leg "cosign_"')
+ok_i = body.find('echo "mirror_status=ok"')
+v(b1 != -1 and b2 != -1 and cc != -1 and ok_i != -1 and b1 < b2 < cc < ok_i,
+  "the live-first bundle legs precede the cosign legs, all before mirror_status=ok")
 open(body_out, "w").write(body)
 PY
 
@@ -333,29 +337,37 @@ echo "crane $*" >> "$STUB_LOG"
 case "${1:-}" in
   copy)
     if [[ "$#" -ne 3 ]]; then echo "REFUSE crane $*" >> "$STUB_LOG"; exit 64; fi
-    if [[ "$2" == "$EXPECT_SRC" && "$3" == "$EXPECT_DST" ]]; then
+    if [[ "$2" == "$EXPECT_SRC" && ( "$3" == "$EXPECT_DST" || "$3" == "$EXPECT_DST_NEW" ) ]]; then
       n=0
       [[ -f "$STUB_COPY_COUNT" ]] && n=$(cat "$STUB_COPY_COUNT")
       n=$((n + 1))
       echo "$n" > "$STUB_COPY_COUNT"
+      if [[ -n "${STUB_FAIL_ONLY_DST:-}" ]]; then
+        [[ "$3" == "$STUB_FAIL_ONLY_DST" ]] && exit "${STUB_CRANE_COPY_RC:-1}"
+        exit 0
+      fi
       [[ "$n" -le "${STUB_CRANE_COPY_FAIL_N:-0}" ]] && exit "${STUB_CRANE_COPY_RC:-1}"
       exit 0
-    elif [[ "$2" == "$EXPECT_COSIGN_SRC" && "$3" == "$EXPECT_COSIGN_DST" ]]; then
+    elif [[ "$2" == "$EXPECT_COSIGN_SRC" && ( "$3" == "$EXPECT_COSIGN_DST" || "$3" == "$EXPECT_COSIGN_DST_NEW" ) ]]; then
       n=0
       [[ -f "$STUB_COSIGN_COPY_COUNT" ]] && n=$(cat "$STUB_COSIGN_COPY_COUNT")
       n=$((n + 1))
       echo "$n" > "$STUB_COSIGN_COPY_COUNT"
+      if [[ -n "${STUB_FAIL_ONLY_DST:-}" ]]; then
+        [[ "$3" == "$STUB_FAIL_ONLY_DST" ]] && exit "${STUB_CRANE_COSIGN_COPY_RC:-1}"
+        exit 0
+      fi
       [[ "$n" -le "${STUB_CRANE_COSIGN_COPY_FAIL_N:-0}" ]] && exit "${STUB_CRANE_COSIGN_COPY_RC:-1}"
       exit 0
     fi
     echo "REFUSE crane $*" >> "$STUB_LOG"; exit 64 ;;
   digest)
     if [[ "$#" -ne 2 ]]; then echo "REFUSE crane $*" >> "$STUB_LOG"; exit 64; fi
-    if [[ "$2" == "$EXPECT_DST" ]]; then
+    if [[ "$2" == "$EXPECT_DST" || "$2" == "$EXPECT_DST_NEW" ]]; then
       [[ "${STUB_DIGEST_RC:-0}" == "0" ]] || exit "$STUB_DIGEST_RC"
       printf '%s\n' "${STUB_ZOT_DIGEST-$GOOD_DIGEST}"
       exit 0
-    elif [[ "$2" == "$EXPECT_COSIGN_DST" ]]; then
+    elif [[ "$2" == "$EXPECT_COSIGN_DST" || "$2" == "$EXPECT_COSIGN_DST_NEW" ]]; then
       [[ "${STUB_COSIGN_DIGEST_RC:-0}" == "0" ]] || exit "$STUB_COSIGN_DIGEST_RC"
       printf '%s\n' "${STUB_COSIGN_ZOT_DIGEST-$COSIGN_PIN_DIGEST}"
       exit 0
@@ -380,14 +392,16 @@ for _c in curl sha256sum sudo crane sleep timeout; do
 done
 GOOD_DIGEST=$(printf 'sha256:%064d' 0 | tr '0' 'a')
 OTHER_DIGEST=$(printf 'sha256:%064d' 0 | tr '0' 'b')
-EXPECT_SRC="ghcr.io/jikig-ai/soleur-inngest-config:v7"
+EXPECT_SRC="ghcr.io/soleur-ai/soleur-inngest-config:v7"
 EXPECT_DST="127.0.0.1:5000/jikig-ai/soleur-inngest-config:v7"
+EXPECT_DST_NEW="127.0.0.1:5000/soleur-ai/soleur-inngest-config:v7"
 # The pinned cosign verifier image (#10390 defect 2). The full 64-hex literal is the integrity
 # anchor — it is asserted whole, never prefix-matched, and lives identically in the workflow src
 # leg, the dst equality check, the cloud-init default and these constants.
 COSIGN_PIN_DIGEST="sha256:57c0e93a829ae213ab4273b5bd31bc24812043183040882d7cc215a12b5a6870"
 EXPECT_COSIGN_SRC="gcr.io/projectsigstore/cosign@${COSIGN_PIN_DIGEST}"
 EXPECT_COSIGN_DST="127.0.0.1:5000/jikig-ai/cosign:v3.1.1"
+EXPECT_COSIGN_DST_NEW="127.0.0.1:5000/soleur-ai/cosign:v3.1.1"
 
 # run_arm <dir> <bridge-outcome|__unset__> [NAME=value knobs...]
 # Executes the extracted body exactly as the runner does (bash -eo pipefail), SOURCED so a
@@ -406,8 +420,8 @@ run_arm() {
   if [[ "$bridge" == "__unset__" ]]; then benv=(-u BRIDGE_OUTCOME); else benv=("BRIDGE_OUTCOME=$bridge"); fi
   local rc=0
   (
-    env "${benv[@]}" "$@" IMAGE="ghcr.io/jikig-ai/soleur-inngest-config" VERSION="7" DIGEST="$GOOD_DIGEST" GOOD_DIGEST="$GOOD_DIGEST" EXPECT_DST="$EXPECT_DST" \
-      EXPECT_SRC="$EXPECT_SRC" EXPECT_COSIGN_SRC="$EXPECT_COSIGN_SRC" EXPECT_COSIGN_DST="$EXPECT_COSIGN_DST" COSIGN_PIN_DIGEST="$COSIGN_PIN_DIGEST" \
+    env "${benv[@]}" "$@" IMAGE="ghcr.io/soleur-ai/soleur-inngest-config" VERSION="7" DIGEST="$GOOD_DIGEST" GOOD_DIGEST="$GOOD_DIGEST" EXPECT_DST="$EXPECT_DST" EXPECT_DST_NEW="$EXPECT_DST_NEW" \
+      EXPECT_SRC="$EXPECT_SRC" EXPECT_COSIGN_SRC="$EXPECT_COSIGN_SRC" EXPECT_COSIGN_DST="$EXPECT_COSIGN_DST" EXPECT_COSIGN_DST_NEW="$EXPECT_COSIGN_DST_NEW" COSIGN_PIN_DIGEST="$COSIGN_PIN_DIGEST" \
       GITHUB_OUTPUT="$d/gho" GITHUB_STEP_SUMMARY="$d/sum" STUB_LOG="$d/log" STUB_COPY_COUNT="$d/copycount" STUB_COSIGN_COPY_COUNT="$d/cosigncopycount" \
       RUNNER_TEMP="$d" PIN_SHA="$PIN_SHA" EXPECT_URL="$EXPECT_URL" PATH="$STUBS:$REAL_PATH" \
       bash --noprofile --norc -eo pipefail -c 'source "$1"; echo SENTINEL_REACHED' _ "$BODY_FILE" > "$d/stdout" 2>&1
@@ -515,17 +529,21 @@ evaluate() {
   [[ "$(count_has "mirror_reason" "$d/ok/gho")" == "0" ]] || ok=0
   [[ ! -s "$d/ok/sum" ]] || ok=0
   [[ "$(count_pfx "::" "$d/ok/stdout")" == "0" ]] || ok=0
-  [[ "$(copies "$d/ok")" == "1" ]] || ok=0
+  [[ "$(copies "$d/ok")" == "2" ]] || ok=0
   [[ "$(count_eq "crane copy $EXPECT_SRC $EXPECT_DST" "$d/ok/log")" == "1" ]] || ok=0
+  [[ "$(count_eq "crane copy $EXPECT_SRC $EXPECT_DST_NEW" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "timeout 180 crane copy $EXPECT_SRC $EXPECT_DST" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "timeout 60 crane digest $EXPECT_DST" "$d/ok/log")" == "1" ]] || ok=0
+  [[ "$(count_eq "timeout 60 crane digest $EXPECT_DST_NEW" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "crane digest $EXPECT_DST" "$d/ok/log")" == "1" ]] || ok=0
-  [[ "$(cosign_copies "$d/ok")" == "1" ]] || ok=0
+  [[ "$(cosign_copies "$d/ok")" == "2" ]] || ok=0
   [[ "$(count_eq "crane copy $EXPECT_COSIGN_SRC $EXPECT_COSIGN_DST" "$d/ok/log")" == "1" ]] || ok=0
+  [[ "$(count_eq "crane copy $EXPECT_COSIGN_SRC $EXPECT_COSIGN_DST_NEW" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "timeout 180 crane copy $EXPECT_COSIGN_SRC $EXPECT_COSIGN_DST" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "timeout 60 crane digest $EXPECT_COSIGN_DST" "$d/ok/log")" == "1" ]] || ok=0
+  [[ "$(count_eq "timeout 60 crane digest $EXPECT_COSIGN_DST_NEW" "$d/ok/log")" == "1" ]] || ok=0
   [[ "$(count_eq "crane digest $EXPECT_COSIGN_DST" "$d/ok/log")" == "1" ]] || ok=0
-  chk "$ok" "bridge success: only mirror_status=ok, no workflow command or summary line, one bounded crane copy of the expected source and destination, one bounded digest lookup, one bounded cosign copy and cosign digest lookup"
+  chk "$ok" "bridge success: only mirror_status=ok, no workflow command or summary line, all 4 bounded crane copy + digest legs (live-first jikig-ai then soleur-ai for bundle and cosign)"
   chk "$([[ "$(count_has "REFUSE" "$d/ok/log")" == "0" ]] && echo 1 || echo 0)" \
     "stub contracts: no stub refused its argv or pinned-value contract (bridge success)"
   chk "$([[ ! -e "$d/ok/crane.tgz" ]] && echo 1 || echo 0)" "archive removed after the step (bridge success)"
@@ -544,46 +562,46 @@ evaluate() {
 
   if want copyfail; then
   run_arm "$d/copyfail" success STUB_CRANE_COPY_FAIL_N=99 STUB_CRANE_COPY_RC=42
-  degraded_ok "$d/copyfail" "crane copy failing every time" copy 42 3 any
-  chk "$([[ "$(count_eq "sleep 3" "$d/copyfail/log")" == "1" && "$(count_eq "sleep 6" "$d/copyfail/log")" == "1" ]] && echo 1 || echo 0)" \
-    "crane copy failing every time: backoff sleeps 3 then 6 between the three attempts"
+  degraded_ok "$d/copyfail" "crane copy failing every time" copy 42 6 any
+  chk "$([[ "$(count_eq "sleep 3" "$d/copyfail/log")" == "2" && "$(count_eq "sleep 6" "$d/copyfail/log")" == "2" ]] && echo 1 || echo 0)" \
+    "crane copy failing every time: backoff sleeps 3 then 6 between the three attempts per leg"
   fi
 
   if want digestbad; then
   run_arm "$d/digestbad" success STUB_ZOT_DIGEST="$OTHER_DIGEST"
-  degraded_ok "$d/digestbad" "digest mismatch after the copy" digest_mismatch 1 1 any
+  degraded_ok "$d/digestbad" "digest mismatch after the copy" digest_mismatch 1 2 any
   fi
   if want digestfail; then
   run_arm "$d/digestfail" success STUB_DIGEST_RC=7
-  degraded_ok "$d/digestfail" "crane digest lookup failing" digest_lookup 7 1 any
+  degraded_ok "$d/digestfail" "crane digest lookup failing" digest_lookup 7 2 any
   fi
   if want digestshape; then
   run_arm "$d/digestshape" success STUB_ZOT_DIGEST="not-a-digest"
-  degraded_ok "$d/digestshape" "crane digest returning garbage" digest_lookup 1 1 any
+  degraded_ok "$d/digestshape" "crane digest returning garbage" digest_lookup 1 2 any
   fi
 
   if want cosigncopyfail; then
   run_arm "$d/cosigncopyfail" success STUB_CRANE_COSIGN_COPY_FAIL_N=99 STUB_CRANE_COSIGN_COPY_RC=42
-  degraded_ok "$d/cosigncopyfail" "cosign copy failing every time" cosign_copy 42 1 any "$EXPECT_COSIGN_DST"
-  chk "$([[ "$(cosign_copies "$d/cosigncopyfail")" == "3" ]] && echo 1 || echo 0)" \
-    "cosign copy failing every time: 3 cosign copy attempts, bundle copy still landed first"
-  chk "$([[ "$(count_eq "sleep 3" "$d/cosigncopyfail/log")" == "1" && "$(count_eq "sleep 6" "$d/cosigncopyfail/log")" == "1" ]] && echo 1 || echo 0)" \
-    "cosign copy failing every time: backoff sleeps 3 then 6 between the three attempts"
+  degraded_ok "$d/cosigncopyfail" "cosign copy failing every time" cosign_copy 42 2 any "$EXPECT_COSIGN_DST"
+  chk "$([[ "$(cosign_copies "$d/cosigncopyfail")" == "6" ]] && echo 1 || echo 0)" \
+    "cosign copy failing every time: 3 cosign copy attempts per leg, bundle copies still landed first"
+  chk "$([[ "$(count_eq "sleep 3" "$d/cosigncopyfail/log")" == "2" && "$(count_eq "sleep 6" "$d/cosigncopyfail/log")" == "2" ]] && echo 1 || echo 0)" \
+    "cosign copy failing every time: backoff sleeps 3 then 6 between the three attempts per leg"
   fi
 
   if want cosigndigestbad; then
   run_arm "$d/cosigndigestbad" success STUB_COSIGN_ZOT_DIGEST="$OTHER_DIGEST"
-  degraded_ok "$d/cosigndigestbad" "cosign digest mismatch after the copy" cosign_digest_mismatch 1 1 any "$EXPECT_COSIGN_DST"
+  degraded_ok "$d/cosigndigestbad" "cosign digest mismatch after the copy" cosign_digest_mismatch 1 2 any "$EXPECT_COSIGN_DST"
   fi
 
   if want cosigndigestfail; then
   run_arm "$d/cosigndigestfail" success STUB_COSIGN_DIGEST_RC=7
-  degraded_ok "$d/cosigndigestfail" "cosign digest lookup failing" cosign_digest_lookup 7 1 any "$EXPECT_COSIGN_DST"
+  degraded_ok "$d/cosigndigestfail" "cosign digest lookup failing" cosign_digest_lookup 7 2 any "$EXPECT_COSIGN_DST"
   fi
 
   if want cosigndigestshape; then
   run_arm "$d/cosigndigestshape" success STUB_COSIGN_ZOT_DIGEST="not-a-digest"
-  degraded_ok "$d/cosigndigestshape" "cosign digest returning garbage" cosign_digest_lookup 1 1 any "$EXPECT_COSIGN_DST"
+  degraded_ok "$d/cosigndigestshape" "cosign digest returning garbage" cosign_digest_lookup 1 2 any "$EXPECT_COSIGN_DST"
   fi
 
   if [[ "$mode" != "full" ]]; then return 0; fi
@@ -594,12 +612,23 @@ evaluate() {
   [[ "$(count_has "mirror_reason" "$d/copyflaky/gho")" == "0" ]] || ok=0
   [[ ! -s "$d/copyflaky/sum" ]] || ok=0
   [[ "$(count_pfx "::" "$d/copyflaky/stdout")" == "0" ]] || ok=0
-  [[ "$(copies "$d/copyflaky")" == "3" ]] || ok=0
-  [[ "$(cosign_copies "$d/copyflaky")" == "1" ]] || ok=0
+  [[ "$(copies "$d/copyflaky")" == "4" ]] || ok=0
+  [[ "$(cosign_copies "$d/copyflaky")" == "2" ]] || ok=0
   [[ "$(count_eq "crane copy $EXPECT_COSIGN_SRC $EXPECT_COSIGN_DST" "$d/copyflaky/log")" == "1" ]] || ok=0
   [[ "$(count_eq "timeout 60 crane digest $EXPECT_COSIGN_DST" "$d/copyflaky/log")" == "1" ]] || ok=0
   [[ "$(count_has "REFUSE" "$d/copyflaky/log")" == "0" ]] || ok=0
-  chk "$ok" "crane copy failing twice then succeeding: mirror_status=ok after 3 attempts, no warning or summary line"
+  chk "$ok" "crane copy failing twice then succeeding: mirror_status=ok after 3 attempts on leg 1 + 1 on leg 2, no warning or summary line"
+
+  # Non-starving dual-org partial-failure arms (#13472):
+  run_arm "$d/partial-live" success STUB_FAIL_ONLY_DST="$EXPECT_DST" STUB_CRANE_COPY_RC=19
+  degraded_ok "$d/partial-live" "partial failure on live jikig-ai bundle leg" copy 19 4 any "$EXPECT_DST"
+  chk "$([[ "$(count_eq "crane copy $EXPECT_SRC $EXPECT_DST_NEW" "$d/partial-live/log")" == "1" && "$(cosign_copies "$d/partial-live")" == "2" && "$(count_has "DO NOT PROMOTE" "$d/partial-live/sum")" == "1" ]] && echo 1 || echo 0)" \
+    "partial failure on jikig-ai bundle leg does not starve soleur-ai or cosign legs and writes DO NOT PROMOTE"
+
+  run_arm "$d/partial-new" success STUB_FAIL_ONLY_DST="$EXPECT_DST_NEW" STUB_CRANE_COPY_RC=23
+  degraded_ok "$d/partial-new" "partial failure on new soleur-ai bundle leg" copy 23 4 any "$EXPECT_DST_NEW"
+  chk "$([[ "$(count_eq "crane copy $EXPECT_SRC $EXPECT_DST" "$d/partial-new/log")" == "1" && "$(cosign_copies "$d/partial-new")" == "2" && "$(count_has "DO NOT PROMOTE" "$d/partial-new/sum")" == "1" ]] && echo 1 || echo 0)" \
+    "partial failure on soleur-ai bundle leg still degrades with DO NOT PROMOTE after jikig-ai succeeded"
 
   run_arm "$d/shabad" success STUB_SHA_RC=3
   degraded_ok "$d/shabad" "checksum mismatch" crane_checksum 3 0 any
@@ -671,9 +700,9 @@ elif name == "degraded-returns":
 elif name == "degraded-exit-1":
     s = must_sub(r"(degraded\(\) \{.*?)exit 0", r"\1exit 1", s)
 elif name == "drop-copy-route":
-    s = must_sub(r"(retry timeout 180 crane copy [^\n]*?) \|\| degraded copy [^\n]*\n", r"\1\n", s)
+    s = must_sub(r'(retry timeout 180 crane copy "\$src" "\$dst") \|\| \{ lrc=\$\?; record_leg_fail "\$\{pfx\}copy" "\$lrc" "\$dst"; return 1; \}\n', r"\1\n", s)
 elif name == "rc-lost":
-    s = must_sub(r'degraded copy "\$\?"', "degraded copy 0", s)
+    s = must_sub(r'record_leg_fail "\$\{pfx\}copy" "\$lrc"', 'record_leg_fail "${pfx}copy" 0', s)
 elif name == "install-before-branch":
     m = BRANCH.search(s)
     if not m:
@@ -705,11 +734,11 @@ elif name == "drop-cleanup":
 elif name == "drop-step-timeout":
     s = must_sub(r"        timeout-minutes: 30\n", "", s)
 elif name == "digest-check-dropped":
-    s = must_sub(r'          \[\[ "\$ZOT_DIGEST" == "\$\{DIGEST:-\}" \]\] \|\| degraded digest_mismatch[^\n]*\n', "", s)
+    s = must_sub(r'            \[\[ "\$ldig" == "\$want" \]\] \|\| \{ record_leg_fail "\$\{pfx\}digest_mismatch" 1 "\$dst"; return 1; \}\n', "", s)
 elif name == "digest-lookup-unrouted":
-    s = must_sub(r' \|\| degraded digest_lookup "\$\?" "crane digest lookup failed after the copy"', "", s)
+    s = must_sub(r' \|\| \{ lrc=\$\?; record_leg_fail "\$\{pfx\}digest_lookup" "\$lrc" "\$dst"; return 1; \}', "", s)
 elif name == "digest-shape-unchecked":
-    s = must_sub(r'          \[\[ "\$ZOT_DIGEST" =~ \^sha256[^\n]*\n', "", s)
+    s = must_sub(r'            \[\[ "\$ldig" =~ \^sha256[^\n]*\n', "", s)
 elif name == "curl-timeout-dropped":
     s = must_sub(r"curl -fsSL --max-time 120 -o", "curl -fsSL -o", s)
 elif name == "copy-timeout-dropped":
@@ -757,17 +786,17 @@ elif name == "push-step-if-always":
 elif name == "dockerfile-cmd-dropped":
     s = must_sub(r'CMD \["true"\]\\n', "", s)
 elif name == "cosign-copy-dropped":
-    s = must_sub(r'          retry timeout 180 crane copy "gcr\.io/projectsigstore/cosign[^\n]*\n', "", s)
+    s = must_sub(r'          COSIGN_SRC="gcr\.io/projectsigstore/cosign[^\n]*\n', "", s)
 elif name == "cosign-copy-route-dropped":
-    s = must_sub(r'(retry timeout 180 crane copy "gcr\.io/projectsigstore/cosign[^\n]*?) \|\| degraded cosign_copy [^\n]*\n', r"\1\n", s)
+    s = must_sub(r'(retry timeout 180 crane copy "\$src" "\$dst") \|\| \{ lrc=\$\?; record_leg_fail "\$\{pfx\}copy" "\$lrc" "\$dst"; return 1; \}\n', r"\1\n", s)
 elif name == "cosign-digest-check-dropped":
-    s = must_sub(r'          \[\[ "\$COSIGN_ZOT_DIGEST" == "sha256:[^\n]*\|\| degraded cosign_digest_mismatch[^\n]*\n', "", s)
+    s = must_sub(r'            \[\[ "\$ldig" == "\$want" \]\] \|\| \{ record_leg_fail "\$\{pfx\}digest_mismatch" 1 "\$dst"; return 1; \}\n', "", s)
 elif name == "cosign-digest-lookup-unrouted":
-    s = must_sub(r' \|\| degraded cosign_digest_lookup "\$\?" "cosign digest lookup failed after the copy"', "", s)
+    s = must_sub(r' \|\| \{ lrc=\$\?; record_leg_fail "\$\{pfx\}digest_lookup" "\$lrc" "\$dst"; return 1; \}', "", s)
 elif name == "cosign-digest-shape-unchecked":
-    s = must_sub(r'          \[\[ "\$COSIGN_ZOT_DIGEST" =~ \^sha256[^\n]*\n', "", s)
+    s = must_sub(r'            \[\[ "\$ldig" =~ \^sha256[^\n]*\n', "", s)
 elif name == "cosign-dst-retargeted":
-    s = must_sub(r'jikig-ai/cosign:v3\.1\.1', "jikig-ai/cosign-tools:v3.1.1", s)
+    s = must_sub(r'mirror_leg "cosign_" "\$COSIGN_SRC" "127\.0\.0\.1:5000/jikig-ai/cosign:v3\.1\.1"', 'mirror_leg "cosign_" "$COSIGN_SRC" "127.0.0.1:5000/jikig-ai/cosign-tools:v3.1.1"', s)
 elif name == "variant-no-if":
     s = must_sub(r"(id: zot_mirror\n)\s+if: [^\n]*\n", r"\1", s)
 elif name == "variant-reworded":
@@ -935,7 +964,7 @@ fi
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # ANTI-VACUITY FLOOR. Equal to the green-run count: raise it in the same edit that adds a case. It sits
 # directly above its `if` so guard-vacuity-floor can slice it.
-MIN_ASSERTIONS=144
+MIN_ASSERTIONS=149
 if (( PASS + FAIL < MIN_ASSERTIONS )); then
   echo "FATAL: only $((PASS + FAIL)) assertions ran (floor $MIN_ASSERTIONS); the suite did not execute what it claims to." >&2
   exit 1

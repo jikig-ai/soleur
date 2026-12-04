@@ -299,7 +299,7 @@ s4_body "$REPO_ROOT/$S4_DII" "Verify deploy completion" "$S4/b-r3v.sh" 'MAX_POLL
 S4_BASE=("${S4_WH_BASE[@]}" TAG=v1.2.3)
 s4_run r3t-ok "$S4/b-r3t.sh" "$S4/real" "${S4_BASE[@]}"
 if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 && "$(s4_markers)" == 0 ]] && s4_calls_ok 3 && s4_wh_ok "$S4_ROW/calls/1.body" 1 && s4_said 'initiated (HTTP 202)' && grep -q '^TRIGGER_TS=' "$S4_ROW/genv" \
-   && grep -qF 'deploy inngest ghcr.io/jikig-ai/soleur-inngest-bootstrap v1.2.3' "$S4_ROW/calls/1.body"; then
+   && grep -qF 'deploy inngest ghcr.io/soleur-ai/soleur-inngest-bootstrap v1.2.3' "$S4_ROW/calls/1.body"; then
   row "S4 row 3 deploy-inngest-image trigger (inline): a well-formed run signs the body it sends (independent digest over the recorded bytes), carries the pair on stdin, none on any argv, and records TRIGGER_TS" ok
 else row "S4 row 3 deploy-inngest-image trigger (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls) markers=$(s4_markers)"; fi
 s4_v_r3t() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 1 ]] && ! s4_said 'Deploy webhook rejected' && ! s4_said 'initiated (HTTP' && ! grep -q '^TRIGGER_TS=' "$S4_ROW/genv" \
@@ -611,7 +611,7 @@ else row "S4 row 16 redeploy (fast path): well-formed run" fail "rc=$S4_RC calls
 S4_BASE=("${S4_DOP_BASE[@]}" "SHIM_STATUS_BODY=$(s4_seccomp_frame false 1700000123)" "SHIM_STATUS_BODY_POST=$(s4_seccomp_frame true 1700000200 ',"sandbox_canary":{"verdict":"pass"}')" 'SHIM_HEALTH_BODY={"version":"1.2.3"}')
 s4_run r16-full "$S4/b-r16.sh" "$S4/real" "${S4_BASE[@]}"
 S4_R16_OK=1; for ci in 1 2 5; do s4_wh_ok "$S4/bodies/empty" "$ci" || S4_R16_OK=0; done; s4_wh_ok "$S4_ROW/calls/4.body" 4 || S4_R16_OK=0
-if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 5 && "$S4_R16_OK" == 1 && "$(s4_markers)" == 0 ]] && grep -qF 'deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.2.3' "$S4_ROW/calls/4.body" \
+if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 5 && "$S4_R16_OK" == 1 && "$(s4_markers)" == 0 ]] && grep -qF 'deploy web-platform ghcr.io/soleur-ai/soleur-web-platform v1.2.3' "$S4_ROW/calls/4.body" \
    && s4_said 'Redeploy initiated (HTTP 202)' && s4_said 'STATE invariant holds'; then
   row "S4 row 16 redeploy (full path): the stale baseline, the settle re-read, the signed POST (independent digest over the recorded payload) and the poll make 4 signed requests, each with the pair on stdin and nothing on any argv, and the committed profile is confirmed live" ok
 else row "S4 row 16 redeploy (full path): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls) signed-ok=$S4_R16_OK markers=$(s4_markers)"; fi

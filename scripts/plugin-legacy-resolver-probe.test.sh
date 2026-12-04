@@ -508,6 +508,37 @@ assert_jq "sites: an untouched machine reports every site absent, none unreadabl
   "$out" '[.sites[] | select(.status == "absent")] | length' "7"
 rm -rf "$r"
 
+# ---------------------------------------------------------------------------
+# DUAL-ORG CUTOVER (#13472): default detects BOTH soleur-ai/soleur (primary)
+# and legacy jikig-ai/soleur, while --repo narrows to the explicit target.
+# ---------------------------------------------------------------------------
+r="$(new_fixture)"
+km_github "soleur" "soleur-ai/soleur" true > "$r/home/.claude/plugins/known_marketplaces.json"
+out="$(run_probe "$r")"
+assert_jq "cutover: default target_repo is soleur-ai/soleur" "$out" '.target_repo' "soleur-ai/soleur"
+assert_jq "cutover: default target_repos covers both orgs"   "$out" '.target_repos | join(",")' "soleur-ai/soleur,jikig-ai/soleur"
+assert_jq "cutover: default detects soleur-ai/soleur"        "$out" '.verdict' "legacy-present"
+rm -rf "$r"
+
+r="$(new_fixture)"
+km_github "other" "soleur-ai/soleur-marketplace" true > "$r/home/.claude/plugins/known_marketplaces.json"
+out="$(run_probe "$r")"
+assert_jq "cutover control: soleur-ai/soleur-marketplace reads clean" "$out" '.verdict' "clean"
+rm -rf "$r"
+
+r="$(new_fixture)"
+km_github "legacy" "jikig-ai/soleur" true > "$r/home/.claude/plugins/known_marketplaces.json"
+out="$(run_probe "$r" --repo "soleur-ai/soleur")"
+assert_jq "cutover override: --repo soleur-ai/soleur narrows target_repos" "$out" '.target_repos | join(",")' "soleur-ai/soleur"
+assert_jq "cutover override: --repo soleur-ai/soleur does not match jikig-ai/soleur" "$out" '.verdict' "clean"
+rm -rf "$r"
+
+r="$(new_fixture)"
+km_github "soleur" "SoLeUr-Ai/Soleur" true > "$r/home/.claude/plugins/known_marketplaces.json"
+out="$(run_probe "$r" --repo "soleur-ai/soleur")"
+assert_jq "cutover override: --repo soleur-ai/soleur matches case-folded soleur-ai/soleur" "$out" '.verdict' "legacy-present"
+rm -rf "$r"
+
 # Minimum-cardinality guard. If the fixture builder or the probe silently
 # stopped producing cases, every loop above would vanish and the suite would
 # exit 0 having asserted nothing.
@@ -518,8 +549,8 @@ rm -rf "$r"
 # `fail` would silence every row above AND this floor, leaving the suite to exit 0
 # having asserted nothing. Report and exit DIRECTLY, so the floor survives the exact
 # fault it exists to detect. Proven by scripts/guard-vacuity-floor.test.sh.
-if [[ "$cases" -lt 48 ]]; then
-  printf '\n[FATAL] vacuity guard: only %d assertions ran; expected >= 48.\n' "$cases" >&2
+if [[ "$cases" -lt 55 ]]; then
+  printf '\n[FATAL] vacuity guard: only %d assertions ran; expected >= 55.\n' "$cases" >&2
   printf 'Either assertions were deleted or short-circuited, or the floor needs a deliberate bump.\n' >&2
   printf 'Total: %d passed, %d failed (%d assertions)\n' "$passes" "$fails" "$cases"
   exit 1

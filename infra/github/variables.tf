@@ -19,7 +19,7 @@ variable "github_app_private_key" {
 variable "gh_owner" {
   description = "GitHub org owning the repo."
   type        = string
-  default     = "jikig-ai"
+  default     = "soleur-ai"
 }
 
 variable "gh_repo" {
@@ -29,7 +29,7 @@ variable "gh_repo" {
 }
 
 variable "actions_integration_id" {
-  description = "GitHub Actions integration_id. Verified 15368 via `gh api repos/jikig-ai/soleur/rulesets/14145388 | jq '.rules[0].parameters.required_status_checks[].integration_id' | sort -u`."
+  description = "GitHub Actions integration_id. Verified 15368 via `gh api repos/soleur-ai/soleur/rulesets/14145388 | jq '.rules[0].parameters.required_status_checks[].integration_id' | sort -u`."
   type        = number
   default     = 15368
 }
@@ -71,7 +71,7 @@ variable "github_infra_app_id" {
 }
 
 variable "github_infra_app_installation_id" {
-  description = "Installation ID of soleur-infra on the jikig-ai org (Tier B). A variable rather than a literal because this installation does not exist until the operator creates it."
+  description = "Installation ID of soleur-infra on the soleur-ai org (Tier B). A variable rather than a literal because this installation does not exist until the operator creates it."
   type        = string
   sensitive   = true
   default     = ""

@@ -2,12 +2,15 @@ import MarkdownIt from "markdown-it";
 
 const md = new MarkdownIt({ html: false });
 
-const RELEASES_URL =
-  "https://api.github.com/repos/jikig-ai/soleur/releases?per_page=30";
-
 // Build-time fetch timeout — a hung GitHub endpoint otherwise stalls the
 // full Eleventy build. Manual AbortController per cq-abort-signal-timeout-vs-fake-timers.
 const FETCH_TIMEOUT_MS = 5000;
+
+function resolveRepo() {
+  return process.env.GITHUB_REPOSITORY === "jikig-ai/soleur"
+    ? "jikig-ai/soleur"
+    : "soleur-ai/soleur";
+}
 
 let cached;
 
@@ -38,9 +41,11 @@ async function fetchGithub() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
+  const releasesUrl = `https://api.github.com/repos/${resolveRepo()}/releases?per_page=30`;
+
   let releases;
   try {
-    const res = await fetch(RELEASES_URL, { headers, signal: controller.signal });
+    const res = await fetch(releasesUrl, { headers, signal: controller.signal });
     if (!res.ok) throw new Error(`GitHub API ${res.status}: ${res.statusText}`);
     const json = await res.json();
     if (!Array.isArray(json)) {

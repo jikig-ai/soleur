@@ -90,7 +90,7 @@ provider "doppler" {
 
 # Copied verbatim from the parent root's App-auth block (hr-github-app-auth-not-pat).
 provider "github" {
-  owner = "jikig-ai"
+  owner = "soleur-ai"
   token = var.github_plan_actions_credential != "" && var.github_infra_app_private_key == "" ? var.github_plan_actions_credential : null
 
   # (#8209, ADR-241) Three auth modes, selected by which variables are non-empty:
@@ -107,9 +107,9 @@ provider "github" {
     for_each = var.github_infra_app_private_key != "" || var.github_plan_actions_credential == "" ? [1] : []
     content {
       id = var.github_infra_app_private_key != "" ? var.github_infra_app_id : var.github_app_id
-      # 122213433 is the soleur-ai INSTALLATION id on jikig-ai, not the App id
+      # 188936549 is the soleur-ai INSTALLATION id on soleur-ai, not the App id
       # (3261325). Literal because it belongs to the legacy mode only.
-      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "122213433"
+      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "188936549"
       pem_file        = var.github_infra_app_private_key != "" ? var.github_infra_app_private_key : var.github_app_private_key
     }
   }

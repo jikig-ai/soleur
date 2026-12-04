@@ -311,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           HOST="${REHEARSAL_PREFIX}${GITHUB_RUN_ID}"
-          RUN_URL="https://github.com/jikig-ai/soleur/actions/runs/${GITHUB_RUN_ID}"
+          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           # --since binds the window to THIS run's apply: a re-run reuses the same run id
           # (same host name), and the previous life's rows must not satisfy this gate.
           SINCE="$(cat "$GITHUB_WORKSPACE/phase-a-since.txt")"
@@ -422,7 +422,7 @@ jobs:
         run: |
           set -euo pipefail
           HOST="${REHEARSAL_PREFIX}${GITHUB_RUN_ID}"
-          RUN_URL="https://github.com/jikig-ai/soleur/actions/runs/${GITHUB_RUN_ID}"
+          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           SINCE="$(cat "$GITHUB_WORKSPACE/phase-b-since.txt")"
           wrapper_fails=0
           deadline=$(( SECONDS + 15 * 60 ))
@@ -517,7 +517,7 @@ jobs:
         run: |
           set -euo pipefail
           HOST="${REHEARSAL_PREFIX}${GITHUB_RUN_ID}"
-          RUN_URL="https://github.com/jikig-ai/soleur/actions/runs/${GITHUB_RUN_ID}"
+          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           SINCE="$(cat "$GITHUB_WORKSPACE/phase-a-since.txt")"
           RB="$(cat "$GITHUB_WORKSPACE/reboot-since.txt")"
           wrapper_fails=0

@@ -100,7 +100,7 @@ provider "logtail" {
 # PR-H (#3244) — GitHub provider for Actions-secret publishing (kb-drift).
 # #4150 + #4144 — switched from PAT auth (var.github_actions_token, deleted) to
 # App-installation auth. The soleur-ai App (id 3261325, org-wide installation
-# 122213433 on jikig-ai) declares `secrets:write` in its permissions; the
+# 188936549 on soleur-ai) declares `secrets:write` in its permissions; the
 # integrations/github provider exchanges App-credentials for a short-lived
 # installation token at each `terraform plan/apply`. Net narrowing vs.
 # long-lived PAT. See AGENTS.rules.md hr-github-app-auth-not-pat.
@@ -127,17 +127,17 @@ provider "logtail" {
 # or `gh auth token` when neither resolves — which would authenticate as whoever the
 # runner happens to be rather than failing.
 provider "github" {
-  owner = "jikig-ai"
+  owner = "soleur-ai"
   token = var.github_plan_actions_credential != "" && var.github_infra_app_private_key == "" ? var.github_plan_actions_credential : null
 
   dynamic "app_auth" {
     for_each = var.github_infra_app_private_key != "" || var.github_plan_actions_credential == "" ? [1] : []
     content {
       id = var.github_infra_app_private_key != "" ? var.github_infra_app_id : var.github_app_id
-      # 122213433 is the soleur-ai INSTALLATION id on jikig-ai — NOT the App id
+      # 188936549 is the soleur-ai INSTALLATION id on soleur-ai — NOT the App id
       # (3261325). It is a literal because it belongs to the legacy mode only; the
       # infra App's installation id is supplied as a variable from Tier B.
-      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "122213433"
+      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "188936549"
       pem_file        = var.github_infra_app_private_key != "" ? var.github_infra_app_private_key : var.github_app_private_key
     }
   }

@@ -227,7 +227,7 @@ ctx() {
 import json, sys
 v, c, t, b = sys.argv[1:5]
 print(json.dumps({
-  "inputs": {"docker_image": "ghcr.io/jikig-ai/soleur-web-platform", "allow_unmirrored_reason": ""},
+  "inputs": {"docker_image": "ghcr.io/soleur-ai/soleur-web-platform", "allow_unmirrored_reason": ""},
   "github": {"sha": "abc123def", "event_name": "push"},
   "secrets": {},
   "steps": {

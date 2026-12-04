@@ -137,8 +137,8 @@ else
       # slash — those are the same repository. Anything else (a fork, a rename, another org) is
       # a repoint.
       src_url="$(jq -r 'if (.plugins[0].source.url | type) == "string" then .plugins[0].source.url else "" end' <<<"$body" 2>/dev/null)"
-      if [[ ! "$src_url" =~ ^(https://github\.com/|git@github\.com:)jikig-ai/soleur(\.git)?/?$ ]]; then
-        finding "source_url: .plugins[0].source.url is '$(sanitize "$src_url")', expected to point at jikig-ai/soleur"
+      if [[ ! "$src_url" =~ ^(https://github\.com/|git@github\.com:)soleur-ai/soleur(\.git)?/?$ ]]; then
+        finding "source_url: .plugins[0].source.url is '$(sanitize "$src_url")', expected to point at soleur-ai/soleur"
       fi
 
       # --- no pin ------------------------------------------------------------------------------

@@ -893,7 +893,7 @@ facet, path = sys.argv[1], sys.argv[2]
 doc = yaml.safe_load(open(path)) or {}
 jobs = doc.get("jobs") or {}
 want = {"contents": "read", "issues": "write"}
-guard = "github.repository == 'jikig-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))"
+guard = "github.repository == 'soleur-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))"
 bad = []
 if "reeval-9730" not in jobs:
     bad.append("job reeval-9730 is missing")
@@ -970,7 +970,7 @@ wf_run perms "$ROOT/wfmut-extraperm.yml"
 wf_mut addjob 's/\z/\n  extra-job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n/' && wf_row_landed=1 || wf_row_landed=0
 wf_run perms "$ROOT/wfmut-addjob.yml"
 [[ "$wf_row_landed" -eq 1 && "$WF_RC" -eq 1 && "$WF_OUT" == *"extra-job"* ]] && pass "G1j mutated copy with an added job that has no permissions block: the permissions facet goes RED" || fail "G1j (landed=$wf_row_landed rc=$WF_RC $WF_OUT)"
-wf_mut noguard "s/github\\.repository == 'jikig-ai\\/soleur' && //" && wf_row_landed=1 || wf_row_landed=0
+wf_mut noguard "s/github\\.repository == 'soleur-ai\\/soleur' && //" && wf_row_landed=1 || wf_row_landed=0
 wf_run if "$ROOT/wfmut-noguard.yml"
 [[ "$wf_row_landed" -eq 1 && "$WF_RC" -eq 1 ]] && pass "G1k mutated copy with the repository condition removed from one job: the if: facet goes RED" || fail "G1k (landed=$wf_row_landed rc=$WF_RC)"
 wf_mut extrauses 's/(bash scripts\/watch-code-quality-reeval-9730\.sh[^\n]*\n)/$1      - uses: actions\/github-script\@v7\n        with:\n          script: ""\n/' && wf_row_landed=1 || wf_row_landed=0

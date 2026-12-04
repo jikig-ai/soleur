@@ -2,7 +2,7 @@
   "requiredPlugins": [
     {
       "source": "git-subdir",
-      "url": "https://github.com/jikig-ai/soleur.git",
+      "url": "https://github.com/soleur-ai/soleur.git",
       "path": "plugins/soleur"
     }
   ],

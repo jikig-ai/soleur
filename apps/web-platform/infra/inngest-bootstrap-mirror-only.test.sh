@@ -192,10 +192,10 @@ def _branch_calls(code, cond_line, call):
     """
     lines = code.splitlines()
     try:
-        start = lines.index(cond_line)
-    except ValueError:
+        start = next(i for i, l in enumerate(lines) if l.strip() == cond_line.strip())
+    except StopIteration:
         return False
-    indent = len(cond_line) - len(cond_line.lstrip())
+    indent = len(lines[start]) - len(lines[start].lstrip())
     want = " " * (indent + 2) + call
     for line in lines[start + 1:]:
         if line.strip() == "fi" and (len(line) - len(line.lstrip())) == indent:
@@ -391,12 +391,15 @@ if mirror:
     MISMATCH_COND = 'if [ "$SRC_DIGEST" != "$DST_DIGEST" ]; then'
     check("the unmeasurable-parity branch tests the exact condition",
           UNMEAS_COND in code, "expected the literal -z SRC/-z DST condition")
-    check("the unmeasurable-parity branch calls degraded parity_unmeasured UNCONDITIONALLY",
-          _branch_calls(code, UNMEAS_COND, "degraded parity_unmeasured"))
+    check("the unmeasurable-parity branch records parity_unmeasured UNCONDITIONALLY",
+          _branch_calls(code, UNMEAS_COND, "record_fail parity_unmeasured"))
     check("the parity-mismatch branch tests the exact condition",
           MISMATCH_COND in code, "expected the literal SRC != DST condition")
-    check("the parity-mismatch branch calls degraded parity_mismatch UNCONDITIONALLY",
-          _branch_calls(code, MISMATCH_COND, "degraded parity_mismatch"))
+    check("the parity-mismatch branch records parity_mismatch UNCONDITIONALLY",
+          _branch_calls(code, MISMATCH_COND, "record_fail parity_mismatch"))
+    check("dual-org mirror loop runs jikig-ai first then soleur-ai and routes accumulated failure to degraded()",
+          'for _ns in jikig-ai soleur-ai; do' in code and 'degraded "$_fail_reason"' in code,
+          "expected live-first `for _ns in jikig-ai soleur-ai; do` and post-loop `degraded \"$_fail_reason\"`")
     # A matching manifest digest does not prove the blobs are still present: zot runs gc +
     # dedupe and `crane copy` skips blobs the destination already HEADs as present.
     #
@@ -529,7 +532,7 @@ PY
       export GITHUB_OUTPUT GITHUB_STEP_SUMMARY
       : > "$GITHUB_OUTPUT"; : > "$GITHUB_STEP_SUMMARY"
       MIRROR_ONLY="$1" TAG="vinngest-v0.0.0-test" ZOT="127.0.0.1:5000/test/image"
-      IMAGE="ghcr.io/jikig-ai/soleur-inngest-bootstrap"
+      IMAGE="ghcr.io/soleur-ai/soleur-inngest-bootstrap"
       export MIRROR_ONLY TAG ZOT IMAGE
       # shellcheck source=/dev/null
       source "$SCRATCH/degraded.sh"
@@ -589,6 +592,84 @@ PY
   grep -q "mirror_reason=test_reason" "$SCRATCH/out.false" \
     && ok "degraded() records the named reason as mirror_reason" \
     || no "degraded() did not write mirror_reason (the Slack message and step summary key on it)"
+
+  # --- behavioral leg 2: live-first non-starving dual-org Zot mirroring (#13472) ---
+  # Skip the crane download/sha256/sudo-install call and /tmp/crane.tgz rm in the test copy
+  # (crane is stubbed below; avoids stubbing sha256sum/curl/sudo or touching /tmp/crane.tgz).
+  BODY_DUAL="$SCRATCH/mirror-body-dual.sh"
+  sed -e 's/^retry install_crane || rc=\$?$/rc=0/' \
+      -e 's|^rm -f /tmp/crane\.tgz$|: # test copy skips /tmp/crane.tgz cleanup|' \
+      "$BODY" > "$BODY_DUAL"
+  if cmp -s "$BODY" "$BODY_DUAL" || grep -q '^retry install_crane' "$BODY_DUAL"; then
+    no "dual-org mirror harness: failed to bypass install_crane in extracted step body (skipping run_dual to avoid unhermetic curl/sudo)"
+  else
+    mkdir -p "$SCRATCH/dualbin"
+    cat > "$SCRATCH/dualbin/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+    cat > "$SCRATCH/dualbin/crane" <<'STUB'
+#!/usr/bin/env bash
+echo "crane $*" >> "$DUAL_LOG"
+DIG="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+case "${1:-}" in
+  copy)
+    if [[ -n "${FAIL_COPY_NS:-}" && "$3" == *"/${FAIL_COPY_NS}/"* ]]; then exit 42; fi
+    exit 0 ;;
+  digest)
+    printf '%s\n' "$DIG"; exit 0 ;;
+  validate)
+    exit 0 ;;
+esac
+exit 64
+STUB
+    chmod +x "$SCRATCH/dualbin/"*
+
+    run_dual() {
+      local slot="$1" mo="$2" fail_ns="${3:-}" rc=0
+      local d="$SCRATCH/dual-$slot"; mkdir -p "$d"
+      : > "$d/gho"; : > "$d/sum"; : > "$d/log"
+      (
+        PATH="$SCRATCH/dualbin:$PATH" DUAL_LOG="$d/log" FAIL_COPY_NS="$fail_ns" \
+          GITHUB_OUTPUT="$d/gho" GITHUB_STEP_SUMMARY="$d/sum" RUNNER_TEMP="$d" \
+          IMAGE="ghcr.io/soleur-ai/soleur-inngest-bootstrap" TAG="v1.1.77" \
+          MIRROR_ONLY="$mo" BRIDGE_OUTCOME="success" \
+          bash --noprofile --norc "$BODY_DUAL"
+      ) > "$d/stdout" 2>&1 || rc=$?
+      echo "$rc" > "$d/rc"
+    }
+
+    run_dual both-ok true ""
+    live_ln="$(grep -nF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log" | head -1 | cut -d: -f1 || true)"
+    new_ln="$(grep -nF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-both-ok/log" | head -1 | cut -d: -f1 || true)"
+    if [[ "$(cat "$SCRATCH/dual-both-ok/rc")" == 0 ]] \
+       && grep -qx 'mirror_status=ok' "$SCRATCH/dual-both-ok/gho" \
+       && [[ -n "$live_ln" && -n "$new_ln" && "$live_ln" -lt "$new_ln" ]]; then
+      ok "dual-org mirror: both jikig-ai (live-first) and soleur-ai succeed -> mirror_status=ok (rc=0)"
+    else
+      no "dual-org mirror: both-ok failed or wrong order (rc=$(cat "$SCRATCH/dual-both-ok/rc"), live_ln=${live_ln:-none}, new_ln=${new_ln:-none})"
+    fi
+
+    run_dual fail-live true jikig-ai
+    if [[ "$(cat "$SCRATCH/dual-fail-live/rc")" == 1 ]] \
+       && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-live/gho" \
+       && grep -qx 'mirror_reason=copy' "$SCRATCH/dual-fail-live/gho" \
+       && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/soleur-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-live/log"; then
+      ok "dual-org mirror: jikig-ai leg fails -> soleur-ai leg still runs (non-starving) AND mirror_only exits 1 (degraded, reason=copy)"
+    else
+      no "dual-org mirror: fail-live starved soleur-ai or failed to degrade with reason=copy (rc=$(cat "$SCRATCH/dual-fail-live/rc"))"
+    fi
+
+    run_dual fail-new true soleur-ai
+    if [[ "$(cat "$SCRATCH/dual-fail-new/rc")" == 1 ]] \
+       && grep -qx 'mirror_status=degraded' "$SCRATCH/dual-fail-new/gho" \
+       && grep -qx 'mirror_reason=copy' "$SCRATCH/dual-fail-new/gho" \
+       && grep -qF 'crane copy ghcr.io/soleur-ai/soleur-inngest-bootstrap:v1.1.77 127.0.0.1:5000/jikig-ai/soleur-inngest-bootstrap:v1.1.77' "$SCRATCH/dual-fail-new/log"; then
+      ok "dual-org mirror: soleur-ai leg fails -> jikig-ai leg already ran AND mirror_only exits 1 (degraded, reason=copy)"
+    else
+      no "dual-org mirror: fail-new failed to degrade with reason=copy under mirror_only=true (rc=$(cat "$SCRATCH/dual-fail-new/rc"))"
+    fi
+  fi
 fi
 
 # --- cross-workflow crane pin parity -------------------------------------------------------
@@ -641,7 +722,7 @@ echo "passed: $pass  failed: $fail"
 # most load-bearing structural checks landed exactly on a floor of 30 and still certified the
 # run. A floor catches total neutering; only a tight one catches attrition. Re-derive it when
 # adding assertions — that is the intended maintenance cost.
-MIN_ASSERTIONS=62
+MIN_ASSERTIONS=66
 if (( pass + fail < MIN_ASSERTIONS )); then
   echo "FAIL - only $((pass + fail)) assertions ran (floor $MIN_ASSERTIONS) — a green run here would be vacuous"
   exit 1

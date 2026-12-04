@@ -1231,7 +1231,7 @@ script = "watch-brand-hex-triggers-11177.sh"
 found = False
 for name, job in jobs.items():
     cond = str(job.get("if", ""))
-    for need_txt in ("github.repository == 'jikig-ai/soleur'", "github.event_name == 'schedule'", "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"):
+    for need_txt in ("github.repository == 'soleur-ai/soleur'", "github.event_name == 'schedule'", "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"):
         if need_txt not in cond: missing.append("if-guard:" + name)
     if job.get("permissions") != {"contents": "read", "issues": "write"}: missing.append("permissions:" + name)
     if job.get("runs-on") != "ubuntu-latest": missing.append("runs-on:" + name)
@@ -1263,7 +1263,7 @@ PY
   if [[ "$wf_res" == OK ]]; then
     WFM="$ROOT/wf-mutant.yml"
     assert_fixture_dir "$WFM"
-    sed "s/github.repository == 'jikig-ai\/soleur' && //" "$WF" > "$WFM"
+    sed "s/github.repository == 'soleur-ai\/soleur' && //" "$WF" > "$WFM"
     if cmp -s "$WF" "$WFM"; then fail "workflow facet witness: the mutation did not land"
     elif [[ "$(python3 -I "$PYF" "$WFM" 2>&1)" == MISSING*if-guard* ]]; then pass "workflow facet witness: dropping the repository condition is caught"
     else fail "workflow facet witness: a guard without the repository condition stayed GREEN"; fi

@@ -64,7 +64,11 @@
 #                  walks history.
 #   VDF_CRANE      crane binary (default: crane) — the fixture battery
 #                  PATH-stubs it.
-#   VDF_IMAGE      image name (default: ghcr.io/jikig-ai/soleur-inngest-bootstrap)
+#   VDF_IMAGE      image name (default: ghcr.io/soleur-ai/soleur-inngest-bootstrap)
+#   VDF_MIN_TAG    semver cutover floor (default: v1.1.77); unpinned tags below this
+#                  floor were published under ghcr.io/jikig-ai/* and are skipped so
+#                  weekly runs do not alert on pre-transfer history; any PINNED tag
+#                  below this floor fails loud (exit 1, result=findings).
 #   GITHUB_OUTPUT / GITHUB_STEP_SUMMARY honored when set.
 set -uo pipefail
 
@@ -102,7 +106,8 @@ unset _gv
 
 F_WEB='apps/web-platform/infra/cloud-init.yml'
 F_DED='apps/web-platform/infra/cloud-init-inngest.yml'
-IMAGE="${VDF_IMAGE:-ghcr.io/jikig-ai/soleur-inngest-bootstrap}"
+IMAGE="${VDF_IMAGE:-ghcr.io/soleur-ai/soleur-inngest-bootstrap}"
+MIN_TAG="${VDF_MIN_TAG:-v1.1.77}"
 CRANE="${VDF_CRANE:-crane}"
 
 # Redirects go straight to the CI sink NAMES (GITHUB_OUTPUT /
@@ -128,6 +133,8 @@ unmeasurable() {
 }
 
 # --- instrument preflight ----------------------------------------------------
+[[ "$MIN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || unmeasurable "VDF_MIN_TAG '${MIN_TAG}' is not a valid vX.Y.Z semver tag — refusing unparseable cutover floor"
 command -v git >/dev/null 2>&1 || unmeasurable "git is required (pin-history derivation)"
 command -v "$CRANE" >/dev/null 2>&1 || unmeasurable "crane is required (live digest resolution) — VDF_CRANE='${CRANE}' is not on PATH"
 
@@ -250,12 +257,26 @@ live_resolve() {
 }
 
 # --- reconcile ----------------------------------------------------------------
+tag_lt_min() { [[ "$1" != "$MIN_TAG" && "$(printf '%s\n%s\n' "$1" "$MIN_TAG" | sort -V | head -1)" == "$1" ]]; }
 N_TAGS=0
 FINDINGS_ERR=0
 FINDINGS_WARN=0
 : > "$WORK/table"
 while IFS= read -r T; do
   [[ -n "$T" ]] || continue
+  if tag_lt_min "$T"; then
+    if is_pinned "$T"; then
+      N_TAGS=$((N_TAGS + 1))
+      printf 'tag=%s verdict=unresolvable recorded=pre-cutover live=none\n' "$T"
+      printf '| `%s` | unresolvable | `pre-cutover (< %s)` | `—` |\n' "$T" "$MIN_TAG" >> "$WORK/table"
+      printf '::error::tag=%s verdict=unresolvable — the PINNED tag %s is below the soleur-ai cutover floor VDF_MIN_TAG=%s (pre-transfer tags live under ghcr.io/jikig-ai/*, not %s). Cut and pin a post-cutover tag >= %s.\n' \
+        "$T" "$T" "$MIN_TAG" "$IMAGE" "$MIN_TAG"
+      FINDINGS_ERR=1
+    else
+      printf 'tag=%s verdict=skipped-pre-cutover floor=%s\n' "$T" "$MIN_TAG"
+    fi
+    continue
+  fi
   N_TAGS=$((N_TAGS + 1))
 
   rec="" rec_status=""

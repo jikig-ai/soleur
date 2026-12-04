@@ -48,7 +48,7 @@ PACKAGE="@soleur/opencode"
 # A value that fails its allowlist falls back to the default AND says so (a silent fallback would
 # print a trust-entry value that does not match the workflow that ran).
 REPO="${GITHUB_REPOSITORY:-}"; fell_back=""
-[[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { [[ -z "$REPO" ]] || fell_back="repository"; REPO="jikig-ai/soleur"; }
+[[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { [[ -z "$REPO" ]] || fell_back="repository"; REPO="soleur-ai/soleur"; }
 WORKFLOW="${GITHUB_WORKFLOW_REF:-}"; WORKFLOW="${WORKFLOW%%@*}"; WORKFLOW="${WORKFLOW##*/}"
 [[ "$WORKFLOW" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$ ]] || { [[ -z "$WORKFLOW" ]] || fell_back="${fell_back:+$fell_back and }workflow"; WORKFLOW="npm-publish.yml"; }
 RUNBOOK="knowledge-base/engineering/operations/runbooks/npm-publish-trusted-publisher.md"

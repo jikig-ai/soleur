@@ -59,7 +59,7 @@ if len(mints) == 1:
     need(m.get("id") == "mint", "mint:id")
     need(w.get("doppler-project") == "soleur-infra-privileged", "mint:doppler-project")
     need(w.get("doppler-token") == "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "mint:doppler-token")
-    need(str(w.get("installation-id")) == "166065653", "mint:installation-id")
+    need(str(w.get("installation-id")) == "188937241", "mint:installation-id")
     need(w.get("permissions") == '{"administration":"write"}', "mint:permissions")
     need(w.get("repositories") == "soleur-marketplace", "mint:repositories")
     need("continue-on-error" not in m and "if" not in m, "mint:may-be-skipped-or-tolerated")
@@ -228,8 +228,8 @@ row tolerated-mint     "mint:may-be-skipped"  "        id: mint
 "
 row revoke-loosened    "revoke:condition"     "if: always() && steps.mint.outcome == 'success'" "if: success()"
 # The token reaching a THIRD step (here the manifest verifier, which needs none).
-row env-token-leak     "token:holders"        "          RAW_URL: https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
-" "          RAW_URL: https://raw.githubusercontent.com/jikig-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
+row env-token-leak     "token:holders"        "          RAW_URL: https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
+" "          RAW_URL: https://raw.githubusercontent.com/soleur-ai/soleur-marketplace/main/.claude-plugin/marketplace.json
           EXTRA_TOKEN: \${{ steps.mint.outputs.token }}
 "
 row job-not-tier-b     "env:job-not-infra-privileged" "    environment: infra-privileged

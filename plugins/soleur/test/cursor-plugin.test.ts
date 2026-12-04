@@ -95,7 +95,7 @@ describe("Cursor CLI plugin package", () => {
   test("repo marketplace lists this plugin and is not a cursor.com submission", () => {
     const marketplace = readJson(join(repoRoot, ".cursor-plugin/marketplace.json"));
     expect(marketplace.name).toBe("soleur");
-    expect(marketplace.owner.name).toBe("jikig-ai");
+    expect(marketplace.owner.name).toBe("soleur-ai");
     expect(marketplace.plugins).toEqual([{ name: "soleur", source: "plugins/soleur" }]);
   });
 

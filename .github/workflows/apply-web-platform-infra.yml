@@ -4645,7 +4645,7 @@ jobs:
     # kernel-currency.test.sh checks that sum against this value.
     timeout-minutes: 40
     env:
-      IMAGE_REPO: "ghcr.io/jikig-ai/soleur-web-platform"
+      IMAGE_REPO: "ghcr.io/soleur-ai/soleur-web-platform"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
@@ -5090,7 +5090,7 @@ jobs:
     # Budget = web_host_create's + one destroy minute (kernel-currency.test.sh checks it).
     timeout-minutes: 40
     env:
-      IMAGE_REPO: "ghcr.io/jikig-ai/soleur-web-platform"
+      IMAGE_REPO: "ghcr.io/soleur-ai/soleur-web-platform"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 

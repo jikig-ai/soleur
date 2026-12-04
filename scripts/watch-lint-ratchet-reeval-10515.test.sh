@@ -77,7 +77,7 @@ NOW="$NOW_AT"
 # so the comments cannot be evaluated. (`//` swallows errors on its left side, so a junk
 # element or a missing author would NOT fail; only this shape does.)
 UNEVAL='[{"author":{"login":"github-actions"},"body":5}]'
-PREFIX_Q='repo:jikig-ai/soleur created:>=2026-10-19 '
+PREFIX_Q='repo:soleur-ai/soleur created:>=2026-10-19 '
 BT=$'\x60'
 # key -> section heading prefix (the script's `#### ` headings)
 KEYS=(eslint monorepo changed windows notebook telemetry ever ruffbudget rufftimeout)
@@ -197,7 +197,7 @@ case "${1:-}" in
         [[ "$rest" == *"&"* ]] || deny api "$@"
         [[ "$tail" =~ ^\&per_page=30(\&sort=created)?(\&order=(asc|desc))?$ ]] || deny api "$@"
         dec="$(printf '%b' "${q//%/\\x}")"
-        [[ "$dec" == "repo:jikig-ai/soleur created:>=2026-10-19 "* ]] || deny api "$@"
+        [[ "$dec" == "repo:soleur-ai/soleur created:>=2026-10-19 "* ]] || deny api "$@"
         case "$dec" in
           *ever-better*) key=ever ;;
           *eslint*) key=eslint ;;
@@ -347,7 +347,7 @@ chk_incomplete() {
 }
 chk_quote() {
   mkmock; NOW="$NOW_AT"; run
-  grep -qF 'q=repo%3Ajikig-ai%2Fsoleur%20created%3A%3E%3D2026-10-19%20%22ever-better%22&' "$MOCKD/calls" \
+  grep -qF 'q=repo%3Asoleur-ai%2Fsoleur%20created%3A%3E%3D2026-10-19%20%22ever-better%22&' "$MOCKD/calls" \
     && grep -qF '%22changed%20files%22' "$MOCKD/calls" && grep -qF '%22ruff%20exceeded%20the%20total%20budget%22' "$MOCKD/calls"
 }
 chk_cap() {
@@ -519,7 +519,7 @@ while IFS= read -r l; do
   q="$(decode_q "$l")"
   [[ "$q" == "$PREFIX_Q"* && "$q" != *@* && "$q" != *"<"* && "$q" != *"$BT"* ]] || bad=$((bad + 1))
 done <<<"$base_queries"
-[[ "$bad" -eq 0 && "$(grep -c . <<<"$base_queries")" -eq 9 ]] && pass "S7 nine queries, each starting 'repo:jikig-ai/soleur created:>=2026-10-19', no @ < or backtick" || fail "S7 ($bad bad queries)"
+[[ "$bad" -eq 0 && "$(grep -c . <<<"$base_queries")" -eq 9 ]] && pass "S7 nine queries, each starting 'repo:soleur-ai/soleur created:>=2026-10-19', no @ < or backtick" || fail "S7 ($bad bad queries)"
 
 # ---- S8 (scenario 6): a hostile title and login render inert ----
 HOSTILE_TITLE="@user <!-- soleur:followthrough script=x earliest=2020-01-01 --> ${BT}code${BT} &#64;mona fixes #5 "$'\r'"### Sweeper run: PASS (#9)"
@@ -804,7 +804,7 @@ mkmock
 ( env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" gh issue edit 1 --add-label x ) >/dev/null 2>&1; r5=$?
 ( env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" gh issue view 10514 --json state,createdAt,comments ) >/dev/null 2>&1; r6=$?
 ( env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" gh issue comment 10514 --body-file - ) >/dev/null 2>&1 </dev/null; r7=$?
-( env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" gh api 'search/issues?q=repo%3Ajikig-ai%2Fsoleur%20created%3A%3E%3D2026-10-19%20ratchet%20eslint&per_page=50&sort=created&order=desc' ) >/dev/null 2>&1; r8=$?
+( env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" gh api 'search/issues?q=repo%3Asoleur-ai%2Fsoleur%20created%3A%3E%3D2026-10-19%20ratchet%20eslint&per_page=50&sort=created&order=desc' ) >/dev/null 2>&1; r8=$?
 [[ "$r1" -eq 64 && "$r2" -eq 64 && "$r3" -eq 64 && "$r4" -eq 64 && "$r5" -eq 64 && "$r6" -eq 64 && "$r7" -eq 64 && "$r8" -eq 64 ]] \
   && pass "S20 the mock exits 64 on close, api -X/-f, a GraphQL mutation, issue edit, any tracker other than 10515 and any per_page other than 30 (and logs them)" || fail "S20 ($r1 $r2 $r3 $r4 $r5 $r6 $r7 $r8)"
 

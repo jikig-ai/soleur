@@ -65,7 +65,7 @@ MIRROR_REPO="$(pin_field mirror_repo)"
 MIRROR_TAG="$(pin_field mirror_tag)"
 [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail pin "digest has the wrong shape"
 [[ "$UPSTREAM_REPO" =~ ^docker\.io/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail pin "upstream_repo has the wrong shape"
-[[ "$MIRROR_REPO" =~ ^jikig-ai/[a-z0-9._-]+$ ]] || fail pin "mirror_repo has the wrong shape"
+[[ "$MIRROR_REPO" =~ ^soleur-ai/[a-z0-9._-]+$ ]] || fail pin "mirror_repo has the wrong shape"
 [[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail pin "mirror_tag has the wrong shape"
 
 if [[ "$MODE" == "print-pin" ]]; then

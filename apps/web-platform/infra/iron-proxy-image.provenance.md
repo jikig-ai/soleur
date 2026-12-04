@@ -16,7 +16,7 @@ unchanged, so the digest is the same at Docker Hub, GHCR and zot.
 |---|---|
 | digest | `sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff` |
 | upstream_repo | `docker.io/ironsh/iron-proxy` |
-| mirror_repo | `jikig-ai/iron-proxy` |
+| mirror_repo | `soleur-ai/iron-proxy` |
 | mirror_tag | `v0.56.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,

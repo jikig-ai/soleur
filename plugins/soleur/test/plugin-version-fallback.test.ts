@@ -34,6 +34,7 @@ const GITHUB_DATA = resolve(import.meta.dir, "../docs/_data/github.js");
 const ORIGINAL_CI = process.env.CI;
 const ORIGINAL_OFFLINE = process.env.SOLEUR_DOCS_OFFLINE;
 const ORIGINAL_TOKEN = process.env.GITHUB_TOKEN;
+const ORIGINAL_GH_REPO = process.env.GITHUB_REPOSITORY;
 const ORIGINAL_FETCH = globalThis.fetch;
 
 function restoreEnv() {
@@ -43,6 +44,8 @@ function restoreEnv() {
   else process.env.SOLEUR_DOCS_OFFLINE = ORIGINAL_OFFLINE;
   if (ORIGINAL_TOKEN === undefined) delete process.env.GITHUB_TOKEN;
   else process.env.GITHUB_TOKEN = ORIGINAL_TOKEN;
+  if (ORIGINAL_GH_REPO === undefined) delete process.env.GITHUB_REPOSITORY;
+  else process.env.GITHUB_REPOSITORY = ORIGINAL_GH_REPO;
   globalThis.fetch = ORIGINAL_FETCH;
 }
 
@@ -62,6 +65,7 @@ describe("plugin version with no manifest sentinel", () => {
     delete process.env.CI;
     delete process.env.SOLEUR_DOCS_OFFLINE;
     delete process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_REPOSITORY;
     github.__resetCache();
   });
 
@@ -161,5 +165,27 @@ describe("plugin version with no manifest sentinel", () => {
     const plugin = await pluginData();
 
     expect(plugin.version).toBe("1.2.3");
+  });
+
+  test("github.js defaults releases URL to soleur-ai/soleur and honors GITHUB_REPOSITORY=jikig-ai/soleur at call time", async () => {
+    const seenUrls: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      seenUrls.push(url);
+      return new Response("[]", { status: 200 });
+    }) as typeof fetch;
+
+    await github();
+    github.__resetCache();
+    process.env.GITHUB_REPOSITORY = "jikig-ai/soleur";
+    await github();
+    github.__resetCache();
+    process.env.GITHUB_REPOSITORY = "other-org/fork";
+    await github();
+
+    expect(seenUrls).toEqual([
+      "https://api.github.com/repos/soleur-ai/soleur/releases?per_page=30",
+      "https://api.github.com/repos/jikig-ai/soleur/releases?per_page=30",
+      "https://api.github.com/repos/soleur-ai/soleur/releases?per_page=30",
+    ]);
   });
 });

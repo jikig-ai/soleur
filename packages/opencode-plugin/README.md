@@ -38,7 +38,7 @@ Skills are loaded with the `skill` tool by bare id (`plan`, `work`, `review`, `o
 
 ## Documentation
 
-Full documentation and OpenCode capability notes: [soleur.ai/getting-started](https://soleur.ai/getting-started/) and [OpenCode instructions](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/opencode/INSTRUCTIONS.md).
+Full documentation and OpenCode capability notes: [soleur.ai/getting-started](https://soleur.ai/getting-started/) and [OpenCode instructions](https://github.com/soleur-ai/soleur/blob/main/plugins/soleur/opencode/INSTRUCTIONS.md).
 
 ## License
 

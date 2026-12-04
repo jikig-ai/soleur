@@ -54,9 +54,9 @@ fail() {
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
 }
 
-WP="jikig-ai/soleur-web-platform"
-IB="jikig-ai/soleur-inngest-bootstrap"
-IC="jikig-ai/soleur-inngest-config"
+WP="soleur-ai/soleur-web-platform"
+IB="soleur-ai/soleur-inngest-bootstrap"
+IC="soleur-ai/soleur-inngest-config"
 D1="sha256:1111111111111111111111111111111111111111111111111111111111111111"
 D2="sha256:2222222222222222222222222222222222222222222222222222222222222222"
 VER="0.249.4"

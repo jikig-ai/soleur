@@ -115,7 +115,7 @@ echo "--- Guard 1: workflow <-> canonical static guard ---"
 SYN_CANON="$SUITE_TMP/synthesized-canonical.json"
 cat > "$SYN_CANON" <<'EOF'
 {
-  "repository": "jikig-ai/soleur",
+  "repository": "soleur-ai/soleur",
   "policies": [
     {
       "name": "allow-pull_request_target-cla",
@@ -493,7 +493,7 @@ set -u
 shopt -s nullglob
 FIX="${STUB_FIX:?STUB_FIX unset}"
 JQ="${STUB_JQ:?STUB_JQ unset}"
-BASE="repos/jikig-ai/soleur/actions/policies"
+BASE="repos/soleur-ai/soleur/actions/policies"
 ARGV="$*"
 refuse() {
   printf 'STUB-UNEXPECTED: %s :: %s\n' "$1" "$ARGV" >> "$FIX/refusals.log"
@@ -576,7 +576,7 @@ case "$method $endpoint" in
     name="$("$JQ" -r '.name' "$input")"
     [[ -f "$FIX/post-fault-$name" ]] && http_fail "$(cat "$FIX/post-fault-$name")" "Internal Server Error"
     id=$(( 30000 + $(find "$FIX/writes" -type f | wc -l) ))
-    "$JQ" --argjson id "$id" '. + {id: $id, source_type: "Repository", source: "jikig-ai/soleur", node_id: "NEW\($id)"}' \
+    "$JQ" --argjson id "$id" '. + {id: $id, source_type: "Repository", source: "soleur-ai/soleur", node_id: "NEW\($id)"}' \
       "$input" > "$FIX/state/90-$id.json"
     cat "$FIX/state/90-$id.json"
     ;;
@@ -640,7 +640,7 @@ live_policy() {
   # shellcheck disable=SC2016 # a jq program: $n/$id/$st are jq variables
   "$REAL_JQ" --arg n "$3" --argjson id "$2" --arg st "${4:-Repository}" '
     .policies[] | select(.name == $n)
-    | {id: $id, name, target, source_type: $st, source: "jikig-ai/soleur", enforcement,
+    | {id: $id, name, target, source_type: $st, source: "soleur-ai/soleur", enforcement,
        conditions: {workflow_path: {exclude: .conditions.workflow_path.exclude,
                                     include: .conditions.workflow_path.include}},
        rules, node_id: "NODE\($id)", created_at: "2026-12-03T00:00:00Z",
@@ -737,7 +737,7 @@ no_calls() { [[ ! -s "$FIX/calls.log" ]] || { echo "expected zero gh calls: $(sq
 new_fix; reset_row_opts
 ASSERTED=$((ASSERTED + 1))
 env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=fake-token GH_HOST=github.com GH_CONFIG_DIR="$SUITE_TMP/home" \
-  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
+  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api "repos/soleur-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
 rc=$?
 if [[ "$rc" == 64 ]] && grep -qF 'missing X-GitHub-Api-Version' "$FIX/refusals.log"; then
   pass "G2.S1 the stub refuses a call without the API-version header"
@@ -746,7 +746,7 @@ else fail "G2.S1 the stub refuses a call without the API-version header" "rc=$rc
 new_fix; reset_row_opts
 ASSERTED=$((ASSERTED + 1))
 env -i PATH="$BIN:/usr/bin:/bin" GH_TOKEN=fake-token GH_HOST=github.com GH_CONFIG_DIR="$SUITE_TMP/home" \
-  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api --paginate -H "$API_HEADER" "repos/jikig-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
+  STUB_FIX="$FIX" STUB_JQ="$REAL_JQ" "$BIN/gh" api --paginate -H "$API_HEADER" "repos/soleur-ai/soleur/actions/policies?has_parents=true&per_page=100" > "$FIX/out.txt" 2>&1
 rc=$?
 if [[ "$rc" == 64 ]] && grep -qF 'unmodeled flag: --paginate' "$FIX/refusals.log"; then
   pass "G2.S2 the stub refuses an unmodeled flag"
@@ -787,7 +787,7 @@ expect_apply "G2.2e jq failing mid-run is unverifiable, never exit 1" 2 "" --che
 
 new_fix; reset_row_opts; seed_clean
 "$REAL_JQ" -n '{id: 30001, name: "allow-everything", target: "actions", source_type: "Repository",
-  source: "jikig-ai/soleur", enforcement: "active",
+  source: "soleur-ai/soleur", enforcement: "active",
   conditions: {workflow_path: {include: ["**"], exclude: []}},
   rules: [{type: "restrict_action_events", parameters: {allowed_events: ["pull_request_target"]}}]}' \
   > "$FIX/state/30-30001.json"
@@ -801,10 +801,10 @@ expect_apply "G2.4 live P1 allowing pull_request too is a mismatch" 1 \
 
 new_fix; reset_row_opts; seed_clean
 "$REAL_JQ" -n '{id: 40001, name: "org-wide-policy", target: "actions", source_type: "Organization",
-  source: "jikig-ai", enforcement: "active"}' > "$FIX/state/05-40001.json"
+  source: "soleur-ai", enforcement: "active"}' > "$FIX/state/05-40001.json"
 : > "$FIX/detail-404-40001"
 no_parent_detail() {
-  if grep -qE '^GET repos/jikig-ai/soleur/actions/policies/40001$' "$FIX/calls.log"; then
+  if grep -qE '^GET repos/soleur-ai/soleur/actions/policies/40001$' "$FIX/calls.log"; then
     echo "a detail GET was issued for the org policy"; return 1; fi
 }
 ROW_CHECK=no_parent_detail
@@ -912,7 +912,7 @@ new_fix; reset_row_opts; seed_clean
 mut_live 10 20687 '.rules[0].parameters.allowed_events += ["pull_request"]'
 one_put_full_body() {
   local puts posts others
-  puts="$(count_calls '^PUT repos/jikig-ai/soleur/actions/policies/20687$')"
+  puts="$(count_calls '^PUT repos/soleur-ai/soleur/actions/policies/20687$')"
   posts="$(count_calls '^POST ')"
   others="$(count_calls '^(PATCH|DELETE) ')"
   [[ "$puts" == 1 && "$posts" == 0 && "$others" == 0 ]] || {
@@ -934,12 +934,12 @@ expect_apply "G2.12b --apply never writes a duplicate name" 1 \
 
 new_fix; reset_row_opts; seed_clean
 "$REAL_JQ" -n '{id: 30001, name: "allow-everything", target: "actions", source_type: "Repository",
-  source: "jikig-ai/soleur", enforcement: "active",
+  source: "soleur-ai/soleur", enforcement: "active",
   conditions: {workflow_path: {include: ["**"], exclude: []}},
   rules: [{type: "restrict_action_events", parameters: {allowed_events: ["pull_request_target"]}}]}' \
   > "$FIX/state/30-30001.json"
 "$REAL_JQ" -n '{id: 40001, name: "org-wide-policy", target: "actions", source_type: "Organization",
-  source: "jikig-ai", enforcement: "active"}' > "$FIX/state/05-40001.json"
+  source: "soleur-ai", enforcement: "active"}' > "$FIX/state/05-40001.json"
 ROW_CHECK=no_writes
 expect_apply "G2.12c --apply never deletes unmanaged or parent policies" 1 \
   "actions-event-policy: unmanaged allow-everything:" --apply
@@ -967,7 +967,7 @@ expect_apply "G2.H1 reverse order, reordered arrays, exclude null, server fields
 new_fix; reset_row_opts
 live_policy 10 20687 allow-pull_request_target-cla
 one_post_then_recheck() {
-  [[ "$(count_calls '^POST repos/jikig-ai/soleur/actions/policies$')" == 1 && "$(count_calls '^(PUT|PATCH|DELETE) ')" == 0 ]] || {
+  [[ "$(count_calls '^POST repos/soleur-ai/soleur/actions/policies$')" == 1 && "$(count_calls '^(PUT|PATCH|DELETE) ')" == 0 ]] || {
     echo "expected exactly one POST: $(squash "$FIX/calls.log")"; return 1; }
   "$REAL_JQ" -S '.policies[] | select(.name == "allow-pull_request_target-dev-ledger-reconcile")' "$SYN_CANON" > "$FIX/want.json"
   "$REAL_JQ" -S . "$FIX/writes/1-POST.json" > "$FIX/got.json" 2> /dev/null || { echo "no POST body recorded"; return 1; }
