@@ -2262,6 +2262,24 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
     }
   });
 
+  test("#13199 P2: the three Soleur-account R2 buckets are created by the DEFAULT push apply, never an exclusion", () => {
+    // Merging P2 IS the apply (r2-soleur-account.tf). Pinned by address so declaring them operator-applied or
+    // audit-pending turns this row red. It does NOT prove the -target lines sit in the push `apply` job:
+    // allTargets matches -target= anywhere outside the stripped dispatch jobs.
+    const soleurBuckets = [
+      "cloudflare_r2_bucket.terraform_state_privileged_soleur",
+      "cloudflare_r2_bucket.workspaces_luks_header_soleur",
+      "cloudflare_r2_bucket.workspaces_luks_header_web_soleur",
+    ];
+    for (const a of soleurBuckets) {
+      expect(allResources, `${a} must be a declared resource`).toContain(a);
+      expect(allTargets.has(a), `${a} must have a -target= line outside the stripped dispatch jobs`).toBe(true);
+      expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
+      expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
+      expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+    }
+  });
+
   test("every github_actions_secret + doppler_service_token is targeted (CI-publish types), except operator-applied host tokens", () => {
     const ciPublish = allResources.filter(
       (a) =>
@@ -11900,6 +11918,12 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 12).
+const BASTION_TPL_KEYS = [
+  "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
+  "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
+  "bastion_betterstack_ingest_host",
+];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
 const BASTION_HB_PINS: Record<string, string> = {
   name: '"soleur-bastion-prd"',
@@ -11977,23 +12001,49 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   if ([...server.body.matchAll(/^\s*user_data\s*=\s*local\.bastion_user_data\s*$/gm)].length !== 1) v.push("the server's user_data is not local.bastion_user_data");
   if ([...src.matchAll(/^\s*bastion_user_data\s*=\s*base64gzip\(local\.bastion_user_data_plain\)\s*$/gm)].length !== 1) v.push("local.bastion_user_data is not base64gzip of the template map");
   if (!/^\s*host_name\s*=/m.test(map)) v.push("user_data template map not found");
+  // (#13414, CTO ruling A) The map's parsed key set is exactly BASTION_TPL_KEYS. Strings are blanked first (so an
+  // `=` or `,` inside a value is not read), then each line that STARTS at bracket depth 0 is an entry: its text before
+  // `=` must be a bare identifier (no `(`, `"` or `$`: a computed key such as `("bastion_egress${"_sh"}")` binds a
+  // script slot no key pin below sees), and no comma may sit at depth 0 (a second, same-line entry). Lines that
+  // start inside an open bracket continue a multi-line value and are not read as entries.
+  {
+    const keys: string[] = [];
+    let depth = 0;
+    for (const raw of map.split("\n")) {
+      const l = raw.replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+      if (depth === 0 && l.trim()) {
+        const eq = l.indexOf("=");
+        const lhs = eq < 0 ? l : l.slice(0, eq);
+        if (eq < 0 || /[("$]/.test(lhs) || !/^\s*[a-z0-9_]+\s*$/.test(lhs)) v.push(`the template map has a non-identifier key line: ${raw.trim()}`);
+        else keys.push(lhs.trim());
+      }
+      for (const c of l) {
+        if ("([{".includes(c)) depth++;
+        else if (")]}".includes(c)) depth--;
+        else if (c === "," && depth === 0) v.push(`the template map has a top-level comma: ${raw.trim()}`);
+      }
+    }
+    if (JSON.stringify([...keys].sort()) !== JSON.stringify([...BASTION_TPL_KEYS].sort())) v.push(`the template map keys read ${[...keys].sort().join(",")}`);
+  }
   const baked = [...map.matchAll(/^\s*bastion_heartbeat_env_b64\s*=\s*base64encode\("HEARTBEAT_URL=\$\{betteruptime_heartbeat\.bastion\.url\}\\n"\)\s*$/gm)].length;
   if (baked !== 1) v.push(`user_data bakes the URL ${baked} times, want 1`);
   if (naming(src) !== 1) v.push(`bastion.tf references it ${naming(src)} times in code, want 1`);
 
   // The script beside it: one key, and that key is the heartbeat script.
   // The egress script that writes its stamp is pinned the same way: bastion.test.sh builds its own map.
+  // (#13414) Raw text: the value is file(...) itself; a base64encode(file(...)) in an indent() slot would
+  // install base64 text as the script.
   for (const s of ["heartbeat", "egress"]) {
-    const keys = (map.match(new RegExp(`\\bbastion_${s}_b64\\b`, "g")) ?? []).length;
-    const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_b64\\s*=\\s*base64encode\\(file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\)\\s*$`, "gm"))].length;
+    const keys = (map.match(new RegExp(`\\bbastion_${s}_sh\\b`, "g")) ?? []).length;
+    const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_sh\\s*=\\s*file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\s*$`, "gm"))].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
   }
 
   // (#13157) The kernel marker: its script, its 0600 env file (the dedicated token and the ingest URL local), and the
   // egress Logs host read from that same local, each exactly once. bastion.test.sh pins the same values in its own map.
   {
-    const keys = (map.match(/\bbastion_kernel_marker_b64\b/g) ?? []).length;
-    const script = [...map.matchAll(/^\s*bastion_kernel_marker_b64\s*=\s*base64encode\(file\("\$\{path\.module\}\/bastion-kernel-marker\.sh"\)\)\s*$/gm)].length;
+    const keys = (map.match(/\bbastion_kernel_marker_sh\b/g) ?? []).length;
+    const script = [...map.matchAll(/^\s*bastion_kernel_marker_sh\s*=\s*file\("\$\{path\.module\}\/bastion-kernel-marker\.sh"\)\s*$/gm)].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-kernel-marker.sh ${script} times over ${keys} keys, want 1 over 1`);
     const env = [...map.matchAll(/^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$/gm)].length;
     if (env !== 1 || (map.match(/\bbastion_kernel_marker_env_b64\b/g) ?? []).length !== 1) v.push(`the marker env file is baked ${env} times, want 1`);
@@ -12035,8 +12085,11 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
   const TARGET = "              -target=betteruptime_heartbeat.bastion \\\n";
   const ENV_VALUE = String.raw`base64encode("HEARTBEAT_URL=${"$"}{betteruptime_heartbeat.bastion.url}\n")`;
   const URL_REF = "betteruptime_heartbeat.bastion.url";
-  const SCRIPT_VALUE = String.raw`base64encode(file("${"$"}{path.module}/bastion-heartbeat.sh"))`;
-  const KM_SCRIPT_VALUE = String.raw`base64encode(file("${"$"}{path.module}/bastion-kernel-marker.sh"))`;
+  const SCRIPT_VALUE = String.raw`file("${"$"}{path.module}/bastion-heartbeat.sh")`;
+  const KM_SCRIPT_VALUE = String.raw`file("${"$"}{path.module}/bastion-kernel-marker.sh")`;
+  const EG_SCRIPT_VALUE = SCRIPT_VALUE.replace("heartbeat", "egress");
+  /** The whole fmt-aligned egress map line, read from the live tree (the alignment is terraform fmt's, not this test's). */
+  const EG_SCRIPT_LINE = new RegExp(String.raw`^[ \t]*bastion_egress_sh[ \t]*= ` + EG_SCRIPT_VALUE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "m").exec(tree.bastion)?.[0] ?? "<no live bastion_egress_sh line>";
   const KM_ENV_VALUE = String.raw`base64encode("LOGS_TOKEN=${"$"}{var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n")`;
   const KM_HOST_LINE = "bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host\n";
   const SSH_STAGE = "            terraform apply -auto-approve -input=false \\\n";
@@ -12085,8 +12138,17 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["8 the reference only in a heredoc", { bastion: env(`base64encode("")\n    note = <<-EOT\n    bastion_heartbeat_env_b64 = ${ENV_VALUE}\n    EOT`) }, /bakes the URL 0/],
       ["9 the script key ships bastion-egress.sh", { bastion: sub(tree.bastion, SCRIPT_VALUE, SCRIPT_VALUE.replace("heartbeat", "egress")) }, /ships bastion-heartbeat\.sh 0 times/],
       ["9 the script key ships nothing", { bastion: sub(tree.bastion, SCRIPT_VALUE, 'base64encode("")') }, /ships bastion-heartbeat\.sh 0 times/],
-      ["9 a second script key after the real one", { bastion: sub(tree.bastion, SCRIPT_VALUE, `${SCRIPT_VALUE}\n    bastion_heartbeat_b64 = base64encode("")`) }, /1 times over 2 keys/],
+      ["9 a second script key after the real one", { bastion: sub(tree.bastion, SCRIPT_VALUE, `${SCRIPT_VALUE}\n    bastion_heartbeat_sh = base64encode("")`) }, /1 times over 2 keys/],
       ["9 the egress key ships another script", { bastion: sub(tree.bastion, SCRIPT_VALUE.replace("heartbeat", "egress"), SCRIPT_VALUE.replace("bastion-heartbeat", "host-kernel-marker")) }, /ships bastion-egress\.sh 0 times/],
+      // (#13414, Guard 2 rows 1, 4, 5) A script key that bakes base64 again, a duplicate raw line, and the live line only in a comment.
+      ["9 a script key bakes base64", { bastion: sub(tree.bastion, EG_SCRIPT_LINE, EG_SCRIPT_LINE.replace(EG_SCRIPT_VALUE, `base64encode(${EG_SCRIPT_VALUE})`)) }, /ships bastion-egress\.sh 0 times over 1 keys/],
+      ["9 a second raw egress line after the real one", { bastion: sub(tree.bastion, EG_SCRIPT_LINE, `${EG_SCRIPT_LINE}\n    bastion_egress_sh = ${EG_SCRIPT_VALUE}`) }, /ships bastion-egress\.sh 2 times over 2 keys/],
+      ["9 the egress line kept only as a comment", { bastion: sub(tree.bastion, EG_SCRIPT_LINE, `    # ${EG_SCRIPT_LINE.trim()}`) }, /ships bastion-egress\.sh 0 times over 0 keys/],
+      // (#13414, CTO ruling A) The map's key set: a computed key on its own line, the same computed key after a
+      // same-line comma, and a plain extra key.
+      ["9 a computed key that bakes base64", { bastion: sub(tree.bastion, EG_SCRIPT_LINE, `${EG_SCRIPT_LINE}\n    ("bastion_egress${"$"}{"_sh"}") = base64encode(${EG_SCRIPT_VALUE})`) }, /non-identifier key line/],
+      ["9 a computed key after a same-line comma", { bastion: sub(tree.bastion, EG_SCRIPT_LINE, `${EG_SCRIPT_LINE}, ("bastion_egress${"$"}{"_sh"}") = base64encode(${EG_SCRIPT_VALUE})`) }, /top-level comma/],
+      ["9 an extra map key", { bastion: sub(tree.bastion, KM_HOST_LINE, `${KM_HOST_LINE}    extra_input = "x"\n`) }, /template map keys read .*extra_input/],
       ["10 a maintenance window", { alerts: inHb("  sort_index = 0\n", '  sort_index = 0\n  maintenance_from = "00:00:00"\n') }, /heartbeat attributes read .*maintenance_from/],
       ["10 a nested block beside lifecycle", { alerts: inHb("  lifecycle {\n", "  timeouts {\n  }\n\n  lifecycle {\n") }, /nested block other than lifecycle/],
       ["10 another team", { alerts: inHb('"Your team"', '"Other team"') }, /heartbeat team_name reads/],
@@ -12112,9 +12174,10 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["13 the kernel-marker key ships another script", { bastion: sub(tree.bastion, KM_SCRIPT_VALUE, KM_SCRIPT_VALUE.replace("bastion-kernel-marker", "host-kernel-marker")) }, /ships bastion-kernel-marker\.sh 0 times/],
       ["13 the marker env file carries another variable", { bastion: sub(tree.bastion, KM_ENV_VALUE, KM_ENV_VALUE.replace("var.bastion_betterstack_logs_token", "var.git_data_betterstack_logs_token")) }, /marker env file is baked 0 times/],
       ["13 the marker env file loses its URL line", { bastion: sub(tree.bastion, KM_ENV_VALUE, KM_ENV_VALUE.replace(String.raw`LOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n`, "")) }, /marker env file is baked 0 times/],
+      ["13 the marker env file bakes a raw file", { bastion: sub(tree.bastion, KM_ENV_VALUE, KM_SCRIPT_VALUE) }, /marker env file is baked 0 times/],
       ["13 the egress Logs host is a literal", { bastion: sub(tree.bastion, KM_HOST_LINE, 'bastion_betterstack_ingest_host = "logs.example"\n') }, /egress Logs host is passed 0 times/],
     ];
-    expect(rows.length).toBe(53);
+    expect(rows.length).toBe(60);
     for (const [label, edit, want] of rows) {
       for (const [k, val] of Object.entries(edit)) expect([label, val === tree[k as keyof BastionHbTree]]).toEqual([label, false]);
       const v = bastionHeartbeatViolations({ ...tree, ...edit });
@@ -12128,6 +12191,10 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
     expect(alerts).not.toBe(tree.alerts);
     const bastion = sub(tree.bastion, ENV_VALUE, `${ENV_VALUE} # ${URL_REF}`);
     expect(bastionHeartbeatViolations({ ...tree, alerts, bastion })).toEqual([]);
+    // (#13414) A legitimate multi-line map value (a call split over lines, a trailing comma inside its parens) is
+    // not read as a computed key or a top-level comma.
+    const multi = sub(tree.bastion, "= var.sentry_dsn\n", "= trimspace(\n      var.sentry_dsn,\n    )\n");
+    expect(bastionHeartbeatViolations({ ...tree, bastion: multi })).toEqual([]);
     // A comment in a dispatch body or in the arm script naming it is prose, not a target or an arm.
     expect(
       bastionHeartbeatViolations({ ...tree, callees: tree.callees.map((c) => `# ${BASTION_HB}\n${c}`), arm: `${tree.arm}\n# ${BASTION_HB}\n` }),
