@@ -254,7 +254,7 @@ The comment holds:
 3.1 In `knowledge-base/operations/expenses.md`, row `Hetzner CPX12 (bastion)`, insert the R1 note
 verbatim after the BORN sentence:
 
-> `**REPLACED 2026-12-04:** owner-gated replace run 47296484060 (commit 85af3093c6) destroyed server 178730068 and created server 178955730 (cpx12, hel1, private_ip 10.0.1.70). Type and amount are unchanged.`
+> `**REPLACED 2026-12-04 (#12867):** owner-gated replace run 47296484060 (rehearsal 47294328811, commit 85af3093c6) destroyed server 178730068 and created server 178955730 (cpx12, hel1, private_ip 10.0.1.70). Type and amount are unchanged.`
 
 Leave the BORN sentence, the amount, the status, the renewal date and the
 `<!-- estimate verify_by=2027-01-15 ... -->` marker as they are. Set front-matter `last_updated:` to
