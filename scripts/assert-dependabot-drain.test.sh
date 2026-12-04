@@ -983,6 +983,69 @@ if build_fixture '{"node_modules/parent": {"version": "1.0.0", "hasShrinkwrap": 
 else fail "could not build shrinkwrap fixture"; fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# npm bundling is transitive through parent/dependency edges and aliases, while
+# shrinkwrap flags are JavaScript-truthy and have a legacy spelling. Container-shaped
+# ancestors must fail closed without reimplementing arborist's graph.
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/zzp": {"version": "1.0.0", "bundleDependencies": ["foo"]}, "node_modules/zzp/node_modules/foo": {"version": "1.0.0", "inBundle": true, "dependencies": {"minimatch": "11.0.10"}}, "node_modules/zzp/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a transitively bundled watched package exited 0"
+  elif ! grep -qF "bundleDependencies/inBundle" "$SANDBOX/last.out"; then
+    fail "reddened, but not via container-provenance validation"
+  else
+    pass "a transitively bundled watched package is rejected"
+  fi
+else fail "could not build transitive-bundle-edge fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/zzp": {"version": "1.0.0", "bundleDependencies": ["foo"]}, "node_modules/zzp/node_modules/foo": {"version": "1.0.0", "inBundle": true}, "node_modules/zzp/node_modules/foo/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a nested transitively bundled watched package exited 0"
+  elif ! grep -qF "bundleDependencies/inBundle" "$SANDBOX/last.out"; then
+    fail "reddened, but not via container-provenance validation"
+  else
+    pass "a nested transitively bundled watched package is rejected"
+  fi
+else fail "could not build nested-transitive-bundle fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "dependencies": {"mm": "npm:minimatch@11.0.10"}, "bundleDependencies": ["mm"]}, "node_modules/parent/node_modules/mm": {"version": "11.0.10", "name": "minimatch", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "an aliased bundled watched package exited 0"
+  elif ! grep -qF "bundleDependencies/inBundle" "$SANDBOX/last.out"; then
+    fail "reddened, but not via container-provenance validation"
+  else
+    pass "an aliased bundled watched package is rejected"
+  fi
+else fail "could not build alias-bundle fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "hasShrinkwrap": 1}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a truthy-shrinkwrap-shadowed watched package exited 0"
+  elif ! grep -qF "hasShrinkwrap" "$SANDBOX/last.out"; then
+    fail "reddened, but not via container-provenance validation"
+  else
+    pass "a truthy-shrinkwrap-shadowed watched package is rejected"
+  fi
+else fail "could not build numeric-shrinkwrap fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "_hasShrinkwrap": true}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}'; then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a legacy-shrinkwrap-shadowed watched package exited 0"
+  elif ! grep -qF "hasShrinkwrap" "$SANDBOX/last.out"; then
+    fail "reddened, but not via container-provenance validation"
+  else
+    pass "a legacy-shrinkwrap-shadowed watched package is rejected"
+  fi
+else fail "could not build legacy-shrinkwrap fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -1000,7 +1063,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=90
+MIN_ASSERTIONS=95
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1

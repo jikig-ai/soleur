@@ -737,24 +737,43 @@ def main():
             all_names.update(resolved_url_packages(resolved_spec_value))
             hit = all_names & watched
             if hit:
-                bundled = meta.get("inBundle") is True
-                shrinkwrapped = False
-                for parent_key, parent_meta in pkgs.items():
-                    if parent_key == key:
-                        continue
-                    bundle_lists = []
+                # npm's bundle test is transitive through both parent nodes and
+                # dependency edges, matches aliases by folder name, treats
+                # shrinkwrap flags by JavaScript truthiness, and also honors
+                # `_hasShrinkwrap`. Reproducing that graph here would invite a
+                # parser-semantics arms race, so any watched entry below a
+                # container-shaped ancestor fails closed. This is intentionally
+                # conservative: the child fields are decorative whenever npm can
+                # source the tree from the parent instead.
+                def ancestors_of(entry_key):
+                    yield ""
+                    pieces = entry_key.split("/node_modules/")
+                    current = pieces[0]
+                    if current != entry_key:
+                        yield current
+                        for piece in pieces[1:-1]:
+                            current += "/node_modules/" + piece
+                            yield current
+
+                def truthy_container_flags(container_meta):
+                    bundled = bool(container_meta.get("inBundle"))
+                    shrinkwrapped = bool(container_meta.get("hasShrinkwrap") or
+                                         container_meta.get("_hasShrinkwrap"))
                     for field in ("bundleDependencies", "bundledDependencies"):
-                        value = parent_meta.get(field)
-                        if value is True:
-                            bundle_lists.append(sorted(hit))
-                        elif isinstance(value, list):
-                            bundle_lists.append(value)
-                    prefix = parent_key + "/node_modules/" if parent_key else "node_modules/"
-                    below_parent = key.startswith(prefix) or (parent_key == "" and key.count("node_modules/") == 1)
-                    if below_parent and any(name in hit for deps in bundle_lists for name in deps):
-                        bundled = True
-                    if below_parent and parent_key and parent_meta.get("hasShrinkwrap") is True:
-                        shrinkwrapped = True
+                        value = container_meta.get(field)
+                        if value is True or (isinstance(value, list) and value):
+                            bundled = True
+                    return bundled, shrinkwrapped
+
+                bundled = False
+                shrinkwrapped = False
+                for candidate_key in list(ancestors_of(key)) + [key]:
+                    container_meta = pkgs.get(candidate_key)
+                    if not isinstance(container_meta, dict):
+                        continue
+                    is_bundled, is_shrinkwrapped = truthy_container_flags(container_meta)
+                    bundled = bundled or is_bundled
+                    shrinkwrapped = shrinkwrapped or is_shrinkwrapped
                 if bundled or shrinkwrapped:
                     reason = "a bundleDependencies/inBundle" if bundled else "a hasShrinkwrap"
                     failures.append(
