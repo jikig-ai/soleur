@@ -229,6 +229,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	181	measured
 plugins/soleur/test/drain-prs.test.sh	550	measured
 plugins/soleur/test/ext-filter-detect-hook.test.sh	120	measured
 plugins/soleur/test/fanout-suite-scope.test.sh	23760	measured
+plugins/soleur/test/feature-orchestrator-graph.test.sh	1539	floor
 plugins/soleur/test/fixture-cd-containment.test.sh	1535	measured
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	11146	measured
 plugins/soleur/test/fixture-env-adoption.test.sh	11601	measured

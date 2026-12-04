@@ -25,10 +25,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SUT="${DEPLOY_ARM_SUT:-$REPO_ROOT/plugins/soleur/scripts/deploy-arm.sh}"
 POSTMERGE="$REPO_ROOT/plugins/soleur/skills/postmerge/SKILL.md"
+POSTMERGE_DEPLOY_WATCH="$REPO_ROOT/plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet.md"
 SHIP="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md"
 RELEASE_WF="$REPO_ROOT/.github/workflows/web-platform-release.yml"
 
 # shellcheck source=lib/git-fixture-env.sh
+# shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/git-fixture-env.sh"
 
 fails=0
@@ -663,7 +665,7 @@ if grep -qE "$FORBID_RE" <<< 'actions/runs?head_sha=${MERGE_SHA}&event=workflow_
   pass "forbidden-selector regex self-test"
 else fail "forbidden-selector regex self-test"; fi
 
-for f in "$POSTMERGE" "$SHIP"; do
+for f in "$POSTMERGE" "$POSTMERGE_DEPLOY_WATCH" "$SHIP"; do
   b="${f#"$REPO_ROOT"/}"
   cases=$((cases + 1))
   if [[ -s "$f" ]] && grep -qE 'deploy-arm\.sh (find|served)' "$f"; then pass "$b calls deploy-arm.sh"
@@ -673,8 +675,12 @@ for f in "$POSTMERGE" "$SHIP"; do
   else fail "$b still selects by head_sha or compares build_sha: $(grep -nE "$FORBID_RE" "$f" | cut -c1-160 | head -3 | tr '\n' '|')"; fi
 done
 cases=$((cases + 1))
-if [[ -s "$POSTMERGE" ]] && grep -qE "^gh pr diff <number> --name-only \| grep -qE '[^']*plugins/soleur/scripts/deploy-arm\\\\\.sh'" "$POSTMERGE"; then pass "postmerge 3.7 gate regex watches deploy-arm.sh"
-else fail "postmerge 3.7 gate regex does not include deploy-arm"; fi
+if [[ -s "$POSTMERGE" ]] && grep -qF '](${CLAUDE_PLUGIN_ROOT}/skills/postmerge/references/deploy-watch-and-feature-tweet.md)' "$POSTMERGE"; then pass "postmerge links the extracted deploy-watch reference"
+else fail "postmerge does not link the extracted deploy-watch reference"; fi
+cases=$((cases + 1))
+expected_gate="gh pr diff <number> --name-only | grep -qE 'plugins/soleur/skills/(ship|postmerge)/SKILL\\.md|plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet\\.md|plugins/soleur/scripts/deploy-arm\\.sh' && PIPELINE_GATE_CHANGE=1"
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF "$expected_gate" "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.7 gate regex watches its reference and deploy-arm.sh"
+else fail "postmerge 3.7 gate regex does not watch its reference and deploy-arm.sh"; fi
 
 # The workflow lines the script keys on.
 cases=$((cases + 1))
