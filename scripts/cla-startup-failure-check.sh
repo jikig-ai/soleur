@@ -48,6 +48,7 @@ readonly STALE_DAYS=2
 readonly -a WATCHED=(.github/workflows/cla.yml .github/workflows/cla-evidence.yml)
 
 if [[ $# -gt 0 ]]; then
+  # shellcheck disable=SC2016 # a literal remedy for the operator to type, not an expansion
   printf 'usage: GH_TOKEN=$(gh auth token) GH_REPO=owner/repo cla-startup-failure-check.sh (no arguments)\n' >&2
   exit 64
 fi

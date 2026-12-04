@@ -855,6 +855,7 @@ run_script
 r0_after="$(date -u +%s)"
 expect "R0 real date: the script reads the system clock (stale 2025 fixtures: no-evidence)" 3 no-evidence 9
 r0_created="$(tr '\0' '\n' < "$FIX/argv-4.bin" | sed -n 's/^created=>=//p')"
+# shellcheck disable=SC2016 # a jq program: $t is a jq variable
 r0_epoch="$("$REAL_JQ" -nr --arg t "$r0_created" '$t | fromdateiso8601' 2> /dev/null)"
 if [[ "$r0_epoch" =~ ^[0-9]+$ ]] && (( r0_epoch >= r0_before - 93600 && r0_epoch <= r0_after - 93600 )); then
   row_rc=0; else row_rc=1; fi

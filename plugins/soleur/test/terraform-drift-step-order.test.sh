@@ -582,6 +582,7 @@ else
     fail "(e) an unwritable report path -> step rc=$CR_RC, verdict='$got' (want unverifiable, rc 1, script not run); output: $(tr '\n' ' ' < "$CR_DIR/out" | cut -c1-300)"
   fi
   # Harness self-check: the rc assertion above must notice a body that ends `exit 0`.
+  # shellcheck disable=SC2016 # literal workflow text: $step_rc is matched, not expanded
   if [[ "$(grep -cx 'exit "\$step_rc"' "$CHECK_RUN")" -eq 1 ]]; then
     sed 's/^exit "\$step_rc"$/exit 0/' "$CHECK_RUN" > "$T4_TMP/check-run-exit0.sh"
     run_check "$T4_TMP/check-run-exit0.sh" 1 "$FX/drift"
