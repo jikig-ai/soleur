@@ -3183,12 +3183,18 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`host-state.sh`) reads the bastion's own
   // Logs table through the Better Stack SQL API under the Doppler prd_terraform read credentials. NO SUBSTITUTE: the
   // marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them. Genuine.
-  // 106 -> 107 on 2026-12-04 (#12867, PR #13540 bastion heartbeat grace 480; re-derived from origin/main at 84eb1afa94, where #13157 took 106):
+  // 106 -> 107 on 2026-12-04 (#13364, PR #13387 cross-host workspace-tree erasure; merged with main where #13157 took 106): measured
+  // by this test before the bump (Received 107, the new entry is `2026-12-02-fix-web2-followups-erasure-export-ship-guards-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/web-platform/scripts/workspace-tree-erasure-status.sh`) wraps `scripts/betterstack-query.sh`, which reads the
+  // Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: per-host reconciler
+  // liveness exists only as container log lines in Better Stack, and an unauthenticated endpoint would publish erasure-ledger state. Genuine.
+  // 107 -> 108 on 2026-12-04 (#12867, PR #13540 bastion heartbeat grace 480; merged with main at 8301f2a57f, where #13387 took 107):
   // the new entry is `2026-12-04-infra-bastion-heartbeat-grace-480-plan.md` (archived under plans/archive/20261204-133309-). PLACEMENT: a correctly-indented child of
   // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
   // soleur-bastion-prd`) reads the live grace through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
   // NO SUBSTITUTE: a heartbeat's live grace has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 107;
+  const BASELINE_DECLARED_PROBES = 108;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
