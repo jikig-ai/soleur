@@ -693,14 +693,13 @@ D="$(fresh no-peers)"; run_script "$D" "$BODY" flip WEB_HOST_PRIVATE_IPS=
 D="$(fresh revert)"; printf '1\n1\n' > "$D/state/watch_rcs"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$(values "$D")" == "off " && "$(tracked "$D")" == 1 ]] && ok "B17 revert exits 0 even when its own flag job fails, and it did try off and the redeploy" || bad "B17 rc=$RC values='$(values "$D")'" "$OUT"
 [[ "$OUT" == *"REVERT-INCOMPLETE:"*"NOT VERIFIED"* ]] && grep -q '^verdict=revert_incomplete$' "$D/github_output" && ok "B17b a revert whose off apply failed ends with REVERT-INCOMPLETE, the NOT VERIFIED sentence and verdict=revert_incomplete" || bad "B17b" "$OUT"
+[[ "$OUT" == *"REVERT-INCOMPLETE:"*"LEGAL: plain HTTP is now the normal state"* ]] && ok "B17e an incomplete revert names the same-day legal correction (#12742)" || bad "B17e" "$OUT"
 D="$(fresh revert-ok)"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$OUT" == *"REVERTED:"* && "$OUT" != *"REVERT-INCOMPLETE"* && "$OUT" == *"NOT VERIFIED"*"web-2"* && "$OUT" == *"state=http_default scheme=http"* ]] && grep -q '^verdict=reverted$' "$D/github_output" \
   && ok "B17c a clean revert ends with REVERTED, the NOT VERIFIED sentence, the resolved-row query and verdict=reverted" || bad "B17c rc=$RC" "$OUT"
 # #12742 (PR #13531 review, user-impact P2): every verdict that leaves the fleet on http (REVERTED, REVERT-INCOMPLETE, OFF)
 # names the same-day legal correction, because the published wording ("in some conditions") understates a standing http state.
 [[ "$OUT" == *"REVERTED:"*"LEGAL: plain HTTP is now the normal state"*"2026-12-counsel-review-12742.md"* ]] && ok "B17d a clean revert names the same-day legal correction" || bad "B17d" "$OUT"
-D="$(fresh revert-legal-incomplete)"; printf '1\n1\n' > "$D/state/watch_rcs"; run_script "$D" "$BODY" revert
-[[ "$OUT" == *"REVERT-INCOMPLETE:"*"LEGAL: plain HTTP is now the normal state"* ]] && ok "B17e an incomplete revert names the same-day legal correction" || bad "B17e" "$OUT"
 D="$(fresh revert-nogh)"; GH_RUN_RC=1 run_script "$D" "$BODY" revert GH_RUN_RC=1
 [[ "$RC" == 0 && "$OUT" == *"REVERT-INCOMPLETE:"* ]] && ok "B18 revert exits 0 when the dispatch itself is refused (and says REVERT-INCOMPLETE)" || bad "B18 rc=$RC" "$OUT"
 
