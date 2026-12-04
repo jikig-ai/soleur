@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-11-28T09:55:36Z
+# generated-at=2026-12-04T06:21:47Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -12,6 +12,7 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	2
 apps/web-platform/infra/apt-bounded.test.sh	1
 apps/web-platform/infra/arm-heartbeats.test.sh	3
 apps/web-platform/infra/audit-bwrap-uid.test.sh	3
+apps/web-platform/infra/bastion-kernel-marker.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2
 apps/web-platform/infra/bwrap-userns-sysctl.test.sh	3
@@ -162,6 +163,7 @@ apps/web-platform/infra/run-registered-suites.test.sh	4
 apps/web-platform/infra/sandbox-canary-soak.test.sh	3
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	3
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	1
+apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	1
 apps/web-platform/infra/seo-redirect-monitors.test.sh	3
 apps/web-platform/infra/server-tf-set-e.test.sh	3
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3

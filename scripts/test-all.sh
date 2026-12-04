@@ -5886,6 +5886,8 @@ if want_scripts; then
   # `fail`, assert the floor still exits non-zero) rather than by inspection.
   # Registered explicitly: it lives under scripts/, which is not auto-globbed.
   run_suite "scripts/guard-vacuity-floor" bash scripts/guard-vacuity-floor.test.sh
+  # #13469 / ADR-340: read-only GitHub org/repo snapshot, fail-closed diff, and Art. 32 org-hardening gate.
+  run_suite "scripts/gh-org-transfer-snapshot" bash scripts/gh-org-transfer-snapshot.test.sh
   # Guard 4 (#7493): validates the manifest SOURCE that Terraform publishes, as opposed to the
   # sibling above which validates the PUBLISHED artifact. Neither subsumes the other — once the
   # drift workflow dispatches a reconcile, a bad SOURCE is republished daily while a
@@ -5896,6 +5898,9 @@ if want_scripts; then
   # fixtures. Its live mutations (flip enforcement, add a 4th bypass actor) cannot be performed
   # in CI, so fixtures are the only honest way to prove the probe reddens.
   run_suite "scripts/verify-marketplace-ruleset" bash scripts/verify-marketplace-ruleset.test.sh
+  # #13445: the pull_request_target Actions event policies — the workflow<->canonical static guard
+  # and the canonical<->live --check/--apply script, driven against a strict stubbed gh.
+  run_suite "scripts/actions-event-policy" bash scripts/actions-event-policy.test.sh
   # ADR-140: Layer A encryption-posture detector (the mechanical resolver behind
   # the "encryption at rest + in transit" design-time gate). TS-1..8,15..17 +
   # the MB-1..MB-12 mutation battery (fixture-isolated, not suite-pass-count).
@@ -6666,6 +6671,8 @@ if want_scripts; then
   # apply-deploy-pipeline-fix.yml). Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
   run_suite "scripts/seccomp-unenforced-alert" bash scripts/seccomp-unenforced-alert.test.sh
   run_suite "scripts/infra-config-red-alert" bash scripts/infra-config-red-alert.test.sh
+  # #13331: rule-audit.sh writes to the issue tracker only under --apply; --dry-run never calls gh.
+  run_suite "scripts/rule-audit" bash scripts/rule-audit.test.sh
   # Drift auto-close decision (called by apply-deploy-pipeline-fix.yml): an `infra-drift` issue
   # with a pending hcloud_server replacement, or an unreadable/incomplete plan, must stay open.
   run_suite "scripts/infra-drift-autoclose" bash scripts/infra-drift-autoclose.test.sh
@@ -6771,6 +6778,8 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
+  # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
+  run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
   # registration reason as the three above (tests/scripts/ is outside both auto-globs).
   run_suite "tests/scripts/bastion-host-birth-gate" bash tests/scripts/test-bastion-host-birth-gate.sh
@@ -6826,6 +6835,9 @@ if want_scripts; then
   # bootstrap (p5-mint.js, p5-revoke.js under a browser_run_code_unsafe emulation in stock node, and the
   # one-shot 127.0.0.1 sink p5-sink.py) plus their p5-browser.sha256 pin; found by glob like its sibling.
   run_suite "tests/scripts/cf-old-login-token-remint-browser" bash tests/scripts/test-cf-old-login-token-remint-browser.sh
+  # (#13157) The bastion Logs-source bootstrap suite (stub curl, doppler and gh that record argv; the real
+  # approval hook and library): every stage, and no credential sentinel in any argv or output (hygiene S2).
+  run_suite "tests/scripts/bastion-logs-bootstrap" bash tests/scripts/test-bastion-logs-bootstrap.sh
   # (#7226 / #5914, ADR-237) SSH host-key pinning guards. Registered HERE for the same
   # reason as the lines above: nothing auto-discovers tests/scripts/. Guard 1 (no unpinned
   # host-key option anywhere in the tree), its mutation harness, and the track.sh
@@ -7362,6 +7374,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/archive-kb-staged-rename-9136" bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh
   # #13311 / ADR-337 Stage 3: 72h hosted KB semantic OOM soak grader (Better Stack + Sentry).
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
+  # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

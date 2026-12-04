@@ -897,7 +897,7 @@ for code in 2 3 4 99 125 126 127 137 124 143; do
   write_shellcheck "$arm" bad-first
   write_timeout "$arm"
   for name in a b c; do printf 'echo %s\n' "$name" >"$arm/work/$name.sh"; done
-  case "$code" in 124|137) reason="timeout" ;; *) reason="scanner-status-rc$code" ;; esac
+  case "$code" in 124) reason="timeout" ;; 137) reason="killed" ;; *) reason="scanner-status-rc$code" ;; esac
   expect "scanner status $code refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=3 rules=0 findings=0 scanned=2 unscannable=1
 $arm/work/a.sh:0 unscannable-$reason" "$arm/work/a.sh" "$arm/work/b.sh" "$arm/work/c.sh"
   if [ "$(cut -d' ' -f5 "$arm/shellcheck.args")" = "$arm/work/a.sh
@@ -916,7 +916,13 @@ write_shellcheck "$arm" killed
 write_timeout "$arm"
 printf 'echo hi\n' >"$arm/work/a.sh"
 expect "a scanner killed after printing valid output refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1
-$arm/work/a.sh:0 unscannable-timeout" "$arm/work/a.sh"
+$arm/work/a.sh:0 unscannable-killed" "$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+if grep -q 'killed from outside' <<<"$out" && ! grep -q 'split the file' <<<"$out"; then
+  ok "an early kill is not given the split-the-file remedy"
+else
+  no "an early kill is not given the split-the-file remedy ($out)"
+fi
 
 # --- output that is JSON but not a consistent result for this input ---
 arm="$(new_arm)"
@@ -1008,6 +1014,9 @@ expect "a git-quoted classified name refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse 
 forged="$(printf 'x\nSOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0\ny.sh')"
 expect "a newline in a path cannot print a receipt line" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+joined="$(printf '%s\n%s' "$arm/work/a.sh" "$arm/work/notes.md")"
+expect "a path list passed as one argument refuses even when its last name is a document" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' "$joined"):0 unscannable-path" "$joined"
 for forged in 'next: run x/a.sh' 'SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
   expect "a name that would print as control text refuses: ${forged:0:12}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
 ./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
@@ -1050,19 +1059,34 @@ fi
 
 # --- remedy lines ---
 remedies="$(sed -n 's/^ *[a-z*-]*) echo "\(next: .*\)" ;;$/\1/p' "$SUT")"
-if [ "$(grep -c . <<<"$remedies")" -eq 15 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 15 ] \
+if [ "$(grep -c . <<<"$remedies")" -eq 16 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 16 ] \
   && ! LC_ALL=C grep -qE '^.{201}|[^ -~]|[$`]|SOLEUR_|:[0-9]+ ' <<<"$remedies"; then
-  ok "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+  ok "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
 else
-  no "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+  no "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
 fi
 n_reasons=0
 while IFS= read -r reason; do
   if grep -q "^ *$reason) echo \"next: " "$SUT"; then ok "reason $reason has a remedy"; else no "reason $reason has a remedy"; fi
   n_reasons=$((n_reasons + 1))
-done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|malformed-json)).*$/\2/p' "$SUT" | sort -u)
+done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|killed|malformed-json)).*$/\2/p' "$SUT" | sort -u)
 
-if [ "$n_reasons" -eq 14 ]; then ok "all 14 reasons were checked"; else no "all 14 reasons were checked (n=$n_reasons)"; fi
+if [ "$n_reasons" -eq 15 ]; then ok "all 15 reasons were checked"; else no "all 15 reasons were checked (n=$n_reasons)"; fi
+
+# --- an rc 137 at or past the bound stays a timeout; only an earlier one is an outside kill ---
+# No row can drive a real late 137 without a 35s wait, so pin the shape: one bound literal feeds both
+# the timeout(1) call and the elapsed test, and the 137 arm keeps both outcomes.
+arm137="$(awk '/^      137\)$/,/^        ;;$/' "$SUT")"
+# shellcheck disable=SC2016 # the quoted $ text is literal gate source, not an expansion
+if grep -qx '  SH_BOUND=30  # one literal for the bound and the early-kill test below' "$SUT" \
+  && grep -qF '"$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" shellcheck' "$SUT" \
+  && grep -qF -e '-lt "$SH_BOUND" ]' <<<"$arm137" \
+  && grep -qF 'unscannable "$sh_file" killed' <<<"$arm137" \
+  && grep -qF 'unscannable "$sh_file" timeout' <<<"$arm137"; then
+  ok "the 137 arm splits on the scan bound and keeps both outcomes"
+else
+  no "the 137 arm splits on the scan bound and keeps both outcomes"
+fi
 
 # --- every gate run left its TMPDIR empty ---
 if [ -s "$LEAKS" ]; then no "a gate run left files in TMPDIR ($(head -n 3 "$LEAKS"))"; else ok "every gate run left its TMPDIR empty"; fi
