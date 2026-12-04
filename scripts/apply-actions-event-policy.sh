@@ -11,7 +11,8 @@
 # MODES (exactly one; anything else prints usage and exits 64 before any gh call):
 #   --check  READ-ONLY. GET the live policy set and compare it with the canonical. For each
 #            missing/mismatch finding it also prints the write --apply would make
-#            (`would POST <name>` / `would update <id> <name>`). The only mode automation runs.
+#            (`would POST <name>` / `would update <id> <name>`). For local use only: no workflow
+#            runs this script since #13457 (the drift leg checks CLA run outcomes instead).
 #   --apply  WRITES. An operator-authorized live write that an agent never runs on its own; a PR
 #            that needs it carries `- Hold: Operator-authorizes: bash scripts/apply-actions-event-policy.sh --apply`.
 #            POSTs each missing policy, then PUTs the FULL canonical body over each mismatched one,
@@ -43,11 +44,15 @@
 # an unknown live key reads as mismatch. Arrays are sorted, NOT de-duplicated (a repeated event is
 # a mismatch). An absent or null exclude equals [].
 #
-# AUTH: GH_TOKEN from the environment, or GH_TOKEN_FILE naming a caller-created file holding it (the
-# drift workflow writes it under umask 077), so the token never sits on an argv. An empty token is
+# AUTH: GH_TOKEN from the environment, or GH_TOKEN_FILE naming a caller-created file holding it (keep
+# it mode 0600), so the token never sits on an argv. An empty token is
 # unverifiable before any call. gh is then pinned to github.com with a private, empty config dir
 # (GH_HOST, GH_CONFIG_DIR) and GH_ENTERPRISE_TOKEN / GITHUB_ENTERPRISE_TOKEN are unset, so gh cannot
 # fall back to an ambient or enterprise credential. Every request pins X-GitHub-Api-Version below.
+# A GitHub App installation token needs repository Administration: write even for --check
+# (GET /repos/{owner}/{repo}/actions/policies and .../{policy_id}); with a read grant the GET is
+# HTTP 403 (`unverifiable http=403`, run 47282951228). A repo admin's own token (`gh auth token`)
+# works for --check.
 #
 # ROLLBACK (a deliberate act: it restores GitHub's default block for that scope, so the CLA checks
 # stop starting and merges stop again):
