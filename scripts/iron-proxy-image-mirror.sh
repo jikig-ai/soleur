@@ -35,15 +35,18 @@ usage() { echo "usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse
 MODE="$2"
 case "$MODE" in mirror|verify|rehearse|print-pin) ;; *) usage ;; esac
 
+# One line, annotated for the Actions log; CR/LF in a message cannot forge a second line.
+fail() { local msg="${2//[$'\r\n']/ }"; echo "::error::IRON_PROXY_MIRROR_FAIL stage=$1 ${msg}" >&2; exit 1; }
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The GitHub token is sent only through the repo's bearer library (ADR-280, inline-wrapper clause:
+# this script knows $ROOT, so the library is the form). A missing library is a hard failure.
+source "$ROOT/scripts/lib/bearer-curl.sh" || fail setup "could not load scripts/lib/bearer-curl.sh"
 SIDECAR="$ROOT/apps/web-platform/infra/iron-proxy-image.provenance.md"
 ZOT="127.0.0.1:5000"
 # Existing private package pushed by this repository's own workflow; the rehearsal reads its
 # visibility to prove the GHCR API path works with GITHUB_TOKEN before the first real mirror.
 VISIBILITY_SELFTEST_PACKAGE="soleur-inngest-bootstrap"
-
-# One line, annotated for the Actions log; CR/LF in a message cannot forge a second line.
-fail() { local msg="${2//[$'\r\n']/ }"; echo "::error::IRON_PROXY_MIRROR_FAIL stage=$1 ${msg}" >&2; exit 1; }
 
 # One row per field in the sidecar's Pin table: `| <field> | `<value>` |`. Zero or two rows refuse.
 # The value is one backticked (or bare) cell, the same strict shape the guard test parses.
@@ -92,26 +95,20 @@ retry() {
 
 # Prints the GHCR package's visibility, or `HTTP404` when the API answers 404 (a token no
 # visibility value can take, so a body reading `absent` cannot pass for a missing package). Any other answer is
-# a failure, never "private". The GitHub token rides curl's stdin config, never argv.
+# a failure, never "private". The GitHub token rides the bearer library's stdin config, never argv.
 ghcr_visibility() {
   local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
-  # The token is written into a curl config line, where a quote, backslash or line break would end
-  # the value or start a second directive (scripts/lib/bearer-curl.sh exists for that reason).
-  # This is the repo's bearer alphabet (bc_ok, ADR-280), matched in the C locale as bc_ok does. It
-  # admits the token formats measured so far: classic, OAuth and fine-grained tokens, and App
-  # installation tokens including the Actions GITHUB_TOKEN, which carry . and - (#9972; this PR's
-  # rehearse run). The refusal names the kind of character, never the token.
-  local LC_ALL=C bad=""
-  case "$GITHUB_TOKEN" in
-    *[[:space:]]*) bad="whitespace or a line break" ;;
-    *[\"\'\\]*) bad="a quote or backslash" ;;
-    *[!A-Za-z0-9._~+/=-]*) bad="a character outside [A-Za-z0-9._~+/=-]" ;;
-  esac
-  [[ -z "$bad" ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (it contains ${bad}); not sent. Locally: export the output of gh auth token (after gh auth refresh -s read:packages). If this is the workflow's own secrets.GITHUB_TOKEN, GitHub changed its token alphabet: widen the class here and in bc_ok (scripts/lib/bearer-curl.sh, ADR-280)"
-  out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
-    "https://api.github.com/orgs/${org}/packages/container/${package}" \
-    < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
+  # Shape first, so a refusal names the remedy instead of reaching bc_curl, whose own refusal (rc 2)
+  # cannot be told from curl's exit 2 (ADR-280 decision 3). bc_ok trims trailing whitespace before
+  # judging and sending; ghcr_login pipes the token to crane untrimmed (the Actions token has none).
+  bc_ok_var GITHUB_TOKEN || {
+    bc_refuse iron-proxy-image-mirror GITHUB_TOKEN || true
+    fail visibility "GITHUB_TOKEN has an unexpected shape; not sent. Locally: export the output of gh auth token (after gh auth refresh -s read:packages). If this is the workflow's own secrets.GITHUB_TOKEN, GitHub changed its token alphabet: widen bc_ok in scripts/lib/bearer-curl.sh (ADR-280)"
+  }
+  out="$(bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- \
+    --proto '=https' -m 30 -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/orgs/${org}/packages/container/${package}")" \
     || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private): re-run the job; if it repeats, check githubstatus.com and the runner's network"
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"

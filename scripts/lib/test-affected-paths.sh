@@ -526,6 +526,7 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
   "glob:scripts/*-image-mirror.sh"
   "glob:.github/workflows/*-image-mirror.yml"
+  "scripts/lib/bearer-curl.sh"  # the engine sources it; Guard 2c lifts its source line (#13327)
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 

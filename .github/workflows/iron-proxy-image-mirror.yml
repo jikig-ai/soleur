@@ -26,6 +26,7 @@ on:
       - 'apps/web-platform/infra/iron-proxy-image.provenance.md'
       - 'apps/web-platform/infra/zot-image.provenance.md'
       - 'apps/web-platform/test/infra/iron-proxy-image-pin.test.ts'
+      - 'scripts/lib/bearer-curl.sh'
   workflow_dispatch:
     inputs:
       mode:
