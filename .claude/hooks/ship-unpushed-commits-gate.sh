@@ -189,7 +189,7 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   # literal shape). Orchestrated children therefore get one unchained command.
   COMMAND_SHAPE_UNSAFE=0
   # shellcheck disable=SC2016  # the command-substitution marker is literal data
-  if [[ "$SCAN" == *$'\n'* || "$SCAN" == *";"* || "$SCAN" == *"&"* || "$SCAN" == *"|"* || "$SCAN" == *'`'* || "$SCAN" == *'$('* ]]; then
+  if [[ "$SCAN" == *$'\n'* || "$SCAN" == *";"* || "$SCAN" == *"&"* || "$SCAN" == *"|"* || "$SCAN" == *'`'* || "$SCAN" == *'$('* || "$SCAN" == *"<("* || "$SCAN" == *">("* ]]; then
     COMMAND_SHAPE_UNSAFE=1
   fi
   MERGE_INVOCATION_COUNT=0

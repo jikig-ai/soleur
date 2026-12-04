@@ -754,6 +754,23 @@ t25_orchestrated_global_flag_chain_deny() {
   rm -rf "$tmp"
 }
 
+# --- T26: process-substitution merge target → DENY --------------------------
+# Process substitution is command execution too. A globally-qualified inner gh
+# invocation must not ride alongside the validated child merge.
+t26_orchestrated_process_substitution_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-procsub")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-procsub" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-procsub"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto <(gh --repo jikig-ai/soleur pr merge 999 --squash --auto)")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T26 orchestrated process-substitution target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -798,11 +815,12 @@ for _case in t1_unpushed_commits_deny \
              t22_orchestrated_chained_target_deny \
              t23_orchestrated_nonnumeric_chain_deny \
              t24_orchestrated_numeric_prefix_deny \
-             t25_orchestrated_global_flag_chain_deny; do
+             t25_orchestrated_global_flag_chain_deny \
+             t26_orchestrated_process_substitution_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=26
+EXPECTED_CASES=27
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
