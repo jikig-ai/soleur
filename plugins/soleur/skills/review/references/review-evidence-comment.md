@@ -40,10 +40,10 @@ the comment and left unreviewed rides the queue, and this repo's queue builds on
 (`max_entries_to_build = 1`), so pulling the PR out and re-entering puts it at the back. Re-review the new commits
 and post a fresh comment before arming or re-arming auto-merge; when auto-merge is already armed,
 run `gh pr merge <number> --disable-auto` before editing for a fix, while the tree is clean and nothing is
-unpushed: some merge gates still refuse a disarm on a dirty or unpushed tree (#13490), and a red check does not
+unpushed: some merge gates still refuse a disarm once an unpushed fix commit exists (#13490), and a red check does not
 cancel auto-merge (see
 `knowledge-base/project/learnings/workflow-issues/merge-queue-ejections-two-causes-and-fix-pr-guard-survivors-20261005.md`).
-Tracked in #13490. **Why:** #12518 — four CI-guard fix commits entered
+**Why:** #12518 — four CI-guard fix commits entered
 the queue past the evidence head, and their P3 findings had to be fixed forward in #12633.
 
 ## Arm check

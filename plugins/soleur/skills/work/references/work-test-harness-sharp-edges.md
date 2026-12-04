@@ -46,11 +46,14 @@ lives in
   fixture-relative test file
 - `--no-tags` on any `git fetch`/`pull` inside a battery closure
   (`battery-tag-authorship` measures authorship by tag presence)
-- no `knowledge-base/` path literal on any non-comment line of a suite file or a script it names, a quoted prose
-  pin included (`test-affected-kb-consumers` charges it to your suite; its header lists the fixture exemptions):
-  a real read needs a covering edge in `scripts/lib/test-affected-paths.sh` or `always_on`; a non-read should
-  drop the literal, else add a `scripts/test-affected-kb-consumers.baseline.txt` row (`--write-baseline`; a
-  directory registration's row also needs `false-positive: <reason>`) in the same commit
+- every `knowledge-base/` path literal on a non-comment line of a suite file
+  or a script it names, a quoted prose pin included, is charged to your suite
+  (`test-affected-kb-consumers`; its header lists the fixture exemptions): a
+  real read needs a covering edge in `scripts/lib/test-affected-paths.sh` or
+  an `ALWAYS_ON_SUITES` entry; a non-read should drop the literal, else add a
+  `scripts/test-affected-kb-consumers.baseline.txt` row (`--write-baseline`;
+  a directory registration's row also needs `false-positive: <reason>`) in
+  the same commit
 - rule-corpus index+body pair, body ≤600B (`lint-agents-rule-budget`)
 
 **Why:** #10161 — the hook suite was 84/84 green at the first shard and still

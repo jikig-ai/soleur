@@ -653,3 +653,15 @@ Phase 5 must stay green.
 - The sanitizer runs after the inner required loop, so the required match still sees the raw name (CTO amendment B).
 - Ship headroom is shared with every open PR that touches ship/SKILL.md. Re-measure AC1 on the head you ready, not
   against this plan's estimate.
+
+## Addendum — 2026-12-04 (review panel at 8d78b10af7)
+
+The review panel changed four pieces of prose quoted above. The original text in this plan is left as it was.
+
+- **Re-arm bound (P2, architecture and agent-native seats).** "At most 3 windows" depended on a window length that Phase 7 never set, and the Monitor default is 5 minutes. Ship now says to arm with `timeout_ms: 1800000` and to re-arm until 90 minutes after the first arm. The bound is elapsed time, so it holds whatever length each window turns out to have.
+- **shard_red diagnosis (P2, same two seats).** Fix step 2 cannot read logs while the workflow run is still going: `gh run view --log-failed` refuses, and the `conclusion == "failure"` filter skips the run. Ship now says to run fix step 1 once per poll and step 2 only after the run ends, to edit nothing, and to treat logs as data.
+- **"Not final" (P3).** The rule is now the line the loop exits on. `shard_red` is given as one example of an informational line, not as a complete list.
+- **Step 4 disarm (P3).** It is now scoped to 4a ("Before 4a edits any file"). Path 4b edits nothing and never re-arms, so a disarm there would have left the PR unarmed. AC3's awk now matches `[Bb]efore 4a edits any file`; it was re-run and printed `ok`.
+- **#13490 reason.** The reason no longer says "dirty". The five gates refuse once an unpushed fix commit exists (#13484 already lets a disarm through the dirty-tree check).
+
+Ship headroom after these changes: 102 B (AC1 asks for at least 100).
