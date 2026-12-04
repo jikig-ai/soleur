@@ -368,6 +368,7 @@ tests/hooks/emissions	knowledge-base/engineering/architecture/decisions/ADR-289-
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md
+tests/scripts/argv-bearer-sweep	knowledge-base/legal/audits/2026-12-counsel-review-12742.md
 tests/scripts/argv-bearer-sweep	knowledge-base/operations/expenses.md
 tests/scripts/argv-bearer-sweep	knowledge-base/project
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks
