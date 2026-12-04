@@ -164,6 +164,35 @@ describe("review-tier parity (ADR-267)", () => {
     expect(wf("hasMigration")).toBe(shellVar("MIGRATION_RE"));
     expect(wf("hasTests")).toBe(shellVar("TEST_RE"));
     expect(wf("antiSlop")).toBe(shellVar("ANTISLOP_RE"));
+    // The TypeScript reviewer's trigger (issue item 5): one arm, two copies.
+    expect(wf("hasTypeScript")).toBe(shellVar("TS_RE"));
+  });
+
+  test("the workflow's own functions select the typescript dimension for TypeScript paths only", () => {
+    // Execute the workflow's code (not its text), so a commented-out line cannot pass.
+    const slice = (from: string, to: string) => {
+      const a = WORKFLOW.indexOf(from);
+      const b = WORKFLOW.indexOf(to, a);
+      expect(a, `workflow carries ${from}`).toBeGreaterThanOrEqual(0);
+      expect(b, `workflow carries ${to} after ${from}`).toBeGreaterThan(a);
+      return WORKFLOW.slice(a, b);
+    };
+    const src =
+      slice("function conditionalDimensions(", "// `none`-tier scaling") +
+      slice("const MECHANICAL_SURFACE_RE = {", "// Tier resolution");
+    const api = new Function(`${src}; return { conditionalDimensions, mechanicalSurfaces };`)() as {
+      conditionalDimensions: (t: Record<string, unknown>) => string[];
+      mechanicalSurfaces: (files: string[]) => Record<string, boolean>;
+    };
+    const picks = (files: string[]) => api.conditionalDimensions(api.mechanicalSurfaces(files)).includes("typescript");
+    for (const p of ["src/index.ts", "c/button.tsx", "src/esm.mts", "src/cjs.cts", "types/env.d.ts", "tsconfig.json", "apps/web/tsconfig.build.json"])
+      expect(picks([p]), `should select: ${p}`).toBe(true);
+    for (const p of ["app/models/user.rb", "Gemfile", "src/index.js", "src/index.mjs", "docs/typescript.md", "tsconfig.json.example", "tsconfig.tsbuildinfo", "fixtures/data.tsv", "foo-tsconfig.json"])
+      expect(picks([p]), `should not select: ${p}`).toBe(false);
+    expect(picks(["app/models/user.rb", "src/index.ts"]), "second member").toBe(true);
+    // The dimension resolves to the real agent (comment-stripped, line-anchored).
+    const code = WORKFLOW.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    expect(code).toMatch(/^\s*typescript:\s*\{ agentType: 'soleur:engineering:review:typescript-reviewer'/m);
   });
 
   test("hasTests narrows e2e matching to terminal test extensions (#9855)", () => {
