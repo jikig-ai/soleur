@@ -3079,8 +3079,11 @@ _ghs_census_scan() {
   # the window early (`sed /esac/q` did, hiding a later stale glob). The awk
   # program holds no apostrophe (it would close the shell quote): \047 is one.
   # A line over 4096 bytes (a minified or base64 line) is printed whole and not
-  # parsed: its depth is not counted, so it can only lengthen the window, which
-  # over-flags (fails closed); parsing it char by char costs O(length^2).
+  # parsed (parsing it char by char costs O(length^2)). Its `case`/`esac` words go
+  # uncounted, and an uncounted `case` (the head line itself, or a nested one)
+  # would leave the depth one short and end the window early (fails open). So once
+  # a long line is seen the depth can no longer end the window: it runs the full
+  # 30 lines, which can only over-flag (fails closed).
   # A backtick separates words (`` x=`case "$GH_TOKEN" in `` counts its case),
   # and on the head line an `esac` before its first `case` closes an earlier
   # case, not this one. Residual (fails open, ends the window early): an `esac`
@@ -3107,7 +3110,7 @@ _ghs_census_scan() {
       done < <(LC_ALL=C sed -n "${_fl},$(( _fl + 30 ))p" "$1/$_ff" | LC_ALL=C awk '
         {
           n = length($0)
-          if (n > 4096) { print; next }
+          if (n > 4096) { print; long = 1; next }
           bare = ""; q = ""
           for (i = 1; i <= n; i++) {
             c = substr($0, i, 1)
@@ -3123,7 +3126,7 @@ _ghs_census_scan() {
             if (NR == 1 && !seen && w[j] != "case") continue
             if (w[j] == "case") { d++; seen = 1 } else if (w[j] == "esac") d--
           }
-          if (d <= 0) exit
+          if (d <= 0 && !long) exit
         }' | LC_ALL=C grep -aoE '\*\[[!^][^]]{1,80}\]' || true)
     done <<< "$_ghs_f_heads"
   done
@@ -3293,6 +3296,17 @@ _ghs_fx_out="$(
   printf '#!/usr/bin/env bash\ncase "${GH_TOKEN:-}" in # caf\351\n  *[!A-Za-z0-9]*) exit 1 ;; # na\357ve\nesac\ncase "$MODE" in *[!a-z]*) exit 1 ;; esac\n' > "$_ghs_fx/scripts/latin1.sh"
   printf '#!/usr/bin/env bash\n# \000\ncase "$GITHUB_TOKEN" in\n  *[!A-Za-z0-9]*) exit 1 ;; # \000\nesac\n' > "$_ghs_fx/scripts/bin.sh"
   printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; esac ;;\n  # a comment naming esac\n  y) echo " esac " ;;\n  b) echo "a\\" esac " ;;\n  m) x=a#b; case "$y" in\n    z) : ;; esac ;;\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/nest.sh"
+  # Window-clause fixtures (#13527 review): each stale glob sits past a point where
+  # dropping one awk clause ends the window early. longhead/longnest: the >4096-byte
+  # skip (the head line itself, or a nested `case`, is long); backtick: the backtick
+  # word separator; preesac: the head-line skip of an `esac` before its `case`;
+  # squote: the single-quote exception in the backslash clause ('x\' closes there).
+  _ghs_long="$(printf '%5000s' '' | tr ' ' x)"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in # %s\n  a) : ;;\n  *[!A-Za-z0-9.]*) exit 1 ;;\nesac\n' "$_ghs_long" > "$_ghs_fx/scripts/longhead.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  x) case "$MODE" in a) : ;; # %s\n  esac ;;\n  *[!A-Za-z0-9-]*) exit 1 ;;\nesac\n' "$_ghs_long" > "$_ghs_fx/scripts/longnest.sh"
+  printf '#!/usr/bin/env bash\nx=`case "$GH_TOKEN" in\n  a) echo ok ;;\n  *[!A-Za-z0-9_.]*) echo bad ;;\nesac`\n' > "$_ghs_fx/scripts/backtick.sh"
+  printf '#!/usr/bin/env bash\ncase "$MODE" in\n  a) : ;;\nesac; case "$GH_TOKEN" in\n  *[!A-Za-z0-9+]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/preesac.sh"
+  printf '#!/usr/bin/env bash\ncase "$GH_TOKEN" in\n  a) echo \047x\\\047; case "$MODE" in b) : ;;\n  esac ;;\n  *[!A-Za-z0-9/]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/squote.sh"
   printf '%s\n' 'const a1 = /ghs_[A-Za-z0-9]{36}/;' 'const a2 = /github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}/;' \
     'const b = /(?:ghp|ghs)_[A-Za-z0-9]{36}/;' 'const c = /gh[ps]_[A-Za-z0-9]{36}/;' 'const d = /gh(p|s)_[A-Za-z0-9]{20,}/;' \
     > "$_ghs_fx/scripts/pins.ts"
@@ -3302,7 +3316,7 @@ _ghs_fx_out="$(
     "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc" "$_ghs_arm_f_rc" \
     "$_ghs_n_a1" "$_ghs_n_a2" "$_ghs_n_b" "$_ghs_n_c" "$_ghs_n_d" "$_ghs_n_e" "$_ghs_n_f" "$_ghs_seen" "$_ghs_stale"
 )" || _ghs_fx_out="setup-or-scan-failed rc=$?"
-_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,7 seen=14"
+_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,12 seen=19"
 _ghs_fx_head="$(head -n1 <<< "$_ghs_fx_out")"
 _ghs_fx_rows="$(sed -n '2,$p' <<< "$_ghs_fx_out" | sed 's/^[[:space:]]*//' | grep '[^[:space:]]' | sort)"
 _ghs_fx_want="$(printf '%s\n' \
@@ -3312,6 +3326,11 @@ _ghs_fx_want="$(printf '%s\n' \
   'scripts/case1.sh:2:$INSTALL_TOKEN case *[^A-Za-z0-9_]' \
   'scripts/latin1.sh:2:${GH_TOKEN case *[!A-Za-z0-9]' \
   'scripts/nest.sh:2:$GH_TOKEN case *[!A-Za-z0-9_]' \
+  'scripts/longhead.sh:2:$GH_TOKEN case *[!A-Za-z0-9.]' \
+  'scripts/longnest.sh:2:$GH_TOKEN case *[!A-Za-z0-9-]' \
+  'scripts/backtick.sh:2:$GH_TOKEN case *[!A-Za-z0-9_.]' \
+  'scripts/preesac.sh:4:$GH_TOKEN case *[!A-Za-z0-9+]' \
+  'scripts/squote.sh:2:$GH_TOKEN case *[!A-Za-z0-9/]' \
   'scripts/pins.ts:1:ghs_[A-Za-z0-9]' \
   'scripts/pins.ts:2:github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]' \
   'scripts/pins.ts:3:(?:ghp|ghs)_[A-Za-z0-9]' \
@@ -3323,6 +3342,20 @@ if [ "$_ghs_fx_head" = "$_GHS_FX_HEAD_WANT" ] && [ "$_ghs_fx_rows" = "$_ghs_fx_w
 else
   fail "stale-ghs census end-to-end: the sweep pipeline did not flag exactly the fixture's stale inputs (want head '$_GHS_FX_HEAD_WANT'; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
 fi
+# One row per arm-f window clause, each naming the exact glob it must report, so a
+# dropped clause is attributed (the aggregate row above only says "not exact").
+for _ghs_fx_case in \
+  'long head line (>4096 bytes, uncounted case)|scripts/longhead.sh:2:$GH_TOKEN case *[!A-Za-z0-9.]' \
+  'long nested-case line (>4096 bytes, uncounted case)|scripts/longnest.sh:2:$GH_TOKEN case *[!A-Za-z0-9-]' \
+  'backtick word separator|scripts/backtick.sh:2:$GH_TOKEN case *[!A-Za-z0-9_.]' \
+  'head-line esac before its case|scripts/preesac.sh:4:$GH_TOKEN case *[!A-Za-z0-9+]' \
+  'single-quote exception in the backslash clause|scripts/squote.sh:2:$GH_TOKEN case *[!A-Za-z0-9/]'; do
+  if grep -qxF -- "${_ghs_fx_case#*|}" <<< "$_ghs_fx_rows"; then
+    pass "stale-ghs census arm-f window (${_ghs_fx_case%%|*}): reports ${_ghs_fx_case#*|}"
+  else
+    fail "stale-ghs census arm-f window (${_ghs_fx_case%%|*}): did not report ${_ghs_fx_case#*|} -- the window ended before the stale glob"
+  fi
+done
 
 # Byte-wise matching is a property of every census sweep, not only arm f, and
 # the fixture's non-UTF-8 input reaches arm f alone. Read the PARSED function
@@ -3423,6 +3456,8 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # everything, and here the loss of the positive direction was not even reported.
 # A floor at the measured count makes any row deletion RED. It is a LOWER bound,
 # so adding rows never trips it; re-measure and raise it when rows are added.
+# Raised to 668 (#13527 review: five per-clause arm-f window rows -- long head line, long
+# nested-case line, backtick separator, head-line esac, single-quote backslash -- on top of 663).
 # Re-measured at 661 (#13340: Guard 3 arms e and f, the arm-e probe row and the arms e+f
 # end-to-end fixture row, on top of main's 656 floor and 659 measured rows).
 # Earlier: 651 (merge of #9999's Guard-3 census — five sweep arms over 17 extensions,
@@ -3438,7 +3473,7 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # alternate matrix, the hazard-member and YAML-arm mutant rows, on top of the 219 below). Earlier: 219 (PR #9674 review round 1: the YAML graph-walk, direct-under-.github, census-ceiling and
 # SKIP_SHELLS-parity rows, on top of the 198 below). Earlier: 198 (#9597 S1: the Rule E credential vocabulary and YAML-arm rows, the extractor, discovery, harness and
 # mutation rows added on top of the 119 recorded for the original Rule E rows).
-MIN_ASSERTIONS=663
+MIN_ASSERTIONS=668
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
