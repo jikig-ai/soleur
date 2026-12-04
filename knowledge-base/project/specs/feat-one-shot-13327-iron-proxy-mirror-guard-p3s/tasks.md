@@ -7,7 +7,7 @@ Rulings: `decision-challenges.md` (F1-F9, CTO agent 2026-12-04).
 - 1.1 Re-read the plan's Guard Contract; write the mutation rows before the guards (RED first).
 
 ## 2. Engine routing (Phase 1)
-- 2.1 Pin test Guard 2c: harness lifts the engine's `source` line; new/changed rows (marker reason, trailing newline, SSLKEYLOGFILE, Accept in argv). Confirm RED on main's engine.
+- 2.1 Pin test Guard 2c: harness lifts the engine's `source` line; new/changed rows (marker reason, trailing newline, SSLKEYLOGFILE via a new extra-env parameter on run(), Accept in argv). Confirm RED on main's engine.
 - 2.2 Engine: source `scripts/lib/bearer-curl.sh` after `ROOT=`; `bc_ok_var` + `bc_refuse … || true` + `fail visibility`; `bc_curl` call; drop the inline `case` and curl.
 - 2.3 Workflow `pull_request.paths` + pin test Guard 2 list: add `scripts/lib/bearer-curl.sh`.
 - 2.4 `scripts/lib/test-affected-paths.sh`: library edge for the pin test (no image name).

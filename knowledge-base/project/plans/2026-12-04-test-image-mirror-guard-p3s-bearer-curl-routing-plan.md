@@ -23,6 +23,33 @@ and four Guard 3 census edges posted from #13340. Once the engine stops carrying
 guard, the stale-ghs census arm f has no live corpus member, so its `f >= 1` per-arm liveness floor is
 dropped in the same change, as the floor's own failure text prescribes.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-04
+**Sections enhanced:** Scope Check (rewritten to the Ask Mapping / Provenance / Split schema), Guard 5
+matrix (rows 3 and 5 corrected to the real failure path), Phase 2.2 (harness change the new env row needs).
+**Research agents used:** CTO agent (9 rulings, F1-F9), learnings-researcher (8 learnings). The full
+per-section research and review-agent fan-out was not run in this pass, to stay inside the planning
+subagent's token budget; the plan is test-and-tooling only with every fork already ruled, and
+`soleur:review` runs the full panel on the diff.
+
+### Key Improvements
+1. Gates checked mechanically: User-Brand Impact (threshold none, sensitive-path scope-out present),
+   Observability (allowlisted `grep` probe, literal expected output), PAT halt (no PAT-shaped variable),
+   Guard Contract (`lint-guard-contract.py`: 5 entries, OK), Scope Check (one live section, all rows mapped
+   or justified), Task Design / Encryption / UI / Downtime (not triggered: no new workflow, store,
+   connection, UI or serving-surface change).
+2. Guard 5's mutation rows now name the path a mutant actually takes: without the pre-guard, bc_curl's
+   rc 2 falls into the existing "could not reach" arm (rc 1), so the discriminator is the message, not
+   the rc.
+3. The SSLKEYLOGFILE row needs `run()` to accept extra environment; added to Phase 2.2.
+
+### New Considerations Discovered
+- Verify-the-negative: "the token never reaches argv" holds by construction in `_bc_send` (the value goes
+  only into the `printf` feeding `--config -`); "assert_zot_reachable's curl carries no credential" holds
+  (engine line 179: no header, no `-u`).
+- `bc_ok` trims trailing whitespace; `ghcr_login` does not. Recorded as an accepted asymmetry.
+
 ## Research Insights
 
 **Premise Validation (Phase 0.6).** #13327 is OPEN (P3, chore). Its body holds items 1-3; its comment thread
@@ -128,21 +155,36 @@ main already provides P1-P3 or P6. Item 4 of the tracker (bundle-edge comment) w
 
 ## Scope Check
 
-| Ask (operator / tracker) | Plan item | Provenance |
-|---|---|---|
-| Close #13327 item 1 (crane-write allowlist) | Phase 2, Guard 2b rewrite | tracker body |
-| Close #13327 item 2 (copy counter) | Phase 2, copy call set | tracker body |
-| Close #13327 item 3 (gh_glob) | Phase 3 | tracker body |
-| Route the engine through `scripts/lib/bearer-curl.sh` (item 5) | Phase 1 | operator brief + tracker comment |
-| Drop Guard 3's f>=1 corpus floor | Phase 4 | operator brief |
-| Close #13327 item 6 (two nits) | Phase 2 | tracker comment |
-| Four arm-F/E census edges posted on #13327 | Phase 4 (item 1 fixed, 2-4 stated residuals) | tracker comment; folded because the PR closes the tracker |
-| Workflow path + selection edge for the library | Phase 1 | inferred — required by P4: once the engine runs library code, a library-only change must re-run rehearse and the pin test (F3) |
+### Ask Mapping
 
-Split assessment: one PR. The routing, the floor drop and the census-window fix are coupled (the floor
-cannot drop before the routing lands, and the window fix is arm f's only remaining proof once it does);
-the test-only items touch the same two suites. Total diff is test-heavy and well under the size where a
-split pays.
+| Ask (quoted from the brief / tracker) | Plan item | Status |
+|---|---|---|
+| "close the deferred review P3s in the iron-proxy mirror guards" — #13327 item 1 (crane-write allowlist) | Phase 2.4 | mapped |
+| same — #13327 item 2 (copy() call counter) | Phase 2.5 | mapped |
+| same — #13327 item 3 (gh_glob semantics) | Phase 3 | mapped |
+| same — #13327 item 6 (two pin-test nits) | Phase 2.3 | mapped |
+| same — the four arm-F/E census edges posted on #13327 | Phase 4.2-4.4 | mapped (item 1 fixed, 2-4 stated as fail-closed residuals, CTO F7) |
+| "route the image-mirror engine through scripts/lib/bearer-curl.sh" (#13327 item 5) | Phase 1.1-1.3, 2.1-2.2 | mapped |
+| "then drop Guard 3's f>=1 corpus floor" | Phase 4.1 | mapped |
+| "If a floor-bearing suite lands in a deferred directory, promote it as a FILE in PROMOTED_FILES; never raise MAX_DEFERRED" | Files to Edit (conditional guard-vacuity-floor entry), task 6.3 | mapped |
+| #13327 item 4 (bundle-edge comment) | none | descoped — justification: already fixed on #13316 in df643cabfe |
+
+### Plan-Item Provenance
+
+| Plan item | Provenance | Justification |
+|---|---|---|
+| Phases 1-4 core edits | asked | quoted above |
+| Phase 1.4 workflow `pull_request.paths` + pin-test list entry for the library | inferred | once the engine runs library code, a library-only change can break rehearse's live GitHub read; the pin test itself says a dropped path "silently stops the rehearsal" (CTO F3) |
+| Phase 1.5 selection edge in test-affected-paths.sh | inferred | the pin test's Guard 2c now executes library code; without the edge a library-only PR skips the suite that pins the engine's use of it (CTO F3) |
+| Phase 1.6 fan-out ledger row wording | inferred | its row states the path filter; touched only if a ledger suite pins the wording or it becomes false |
+| Phase 3.3 `MIN_ASSERTIONS` raise | inferred | the suite's own floor must cover the new rows or deleting them stays green (Guard 3 harness row) |
+
+### Split Assessment
+
+Files to Edit: 6 certain + 2 conditional; Files to Create: 0. The routing, the census floor drop and the
+arm-f window fix are coupled (the floor cannot drop before the routing lands; the window fix becomes arm
+f's only proof once it does); the test-only items touch the same two suites.
+- Recommendation: one PR.
 
 ## Implementation Phases
 
@@ -190,7 +232,9 @@ Write the failing pin-test rows first (Phase 2's Guard 2c changes), then:
    - new row: `zq9x\n` (trailing newline) is sent as `Bearer zq9x` (rc 0, 1 call) — pins bc_ok's trim.
    - byte sweep: unchanged (characters sit mid-token).
    - new row: with `SSLKEYLOGFILE=/tmp/x` in the environment, the fake curl records `env` and the variable
-     is absent (proves the library, not an inline curl, made the request).
+     is absent (proves the library, not an inline curl, made the request). `run()` today passes only
+     PATH, GITHUB_TOKEN and HOME: add an optional extra-env parameter, and have the fake curl append
+     `env` output to a file.
 3. **Nits (item 6).** Reword the é comment to "é pins that bc_ok's class is matched in the C locale";
    move the xtrace `describe` so the Guard 2c header comment sits directly above Guard 2c.
 4. **Guard 2b crane allowlist (item 1, F4).** Build a normalised view of the engine: quote-aware
@@ -369,9 +413,9 @@ carries no credential); the harness lifts the engine's own source line and funct
 |---|---|---|
 | 1 | restore the inline curl | RED (SSLKEYLOGFILE row: variable reaches curl's env) |
 | 2 | delete the engine's `source` line | RED (harness extract throws) |
-| 3 | drop the `bc_ok_var` pre-guard | RED (refusal rows: message lacks `unexpected shape` / gh remedy; calls 0 still, rc 2 vs 1) |
+| 3 | drop the `bc_ok_var` pre-guard | RED (bc_curl's own refusal returns 2, the `|| fail visibility "could not reach …"` arm fires: rc 1 and calls 0 still hold, but stderr lacks `unexpected shape` and the gh remedy) |
 | 4 | `bc_refuse` without `|| true` | RED (rc 2, remedy line missing) |
-| 5 | put the token in `-H` argv | RED (bc_curl refuses with 64; and argv row) |
+| 5 | put the token in `-H` argv | RED (bc_curl's tail check refuses with 64 before any request: the stdin row sees 0 calls) |
 
 **Harness rows.** Must-PASS: a GitHub-format token with `.`, `-`, `~`, `+`, `/`, `=` is sent. Harness
 RED: a fake curl that drops stdin makes the stdin row fail.
