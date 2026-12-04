@@ -29,3 +29,16 @@ The review skill ran a fixed 11+ seat panel on every diff regardless of blast ra
 - Fix commits now get deterministic re-review instead of none-or-everything; the two-round cap prevents a targeted-review treadmill.
 - `resolve-pr-parallel` wiring is deferred (follow-up #9412); the trailer field has no consumer by design.
 - Three copies of the contract (reference table, workflow gating, shell map) are pinned by `review-tier-parity.test.ts`; a fourth `SENSITIVE_PATH_RE`/`GDPR_PATH_RE` literal lives in `fix-round-seats.sh` and is byte-pinned to the canonical sources.
+
+## Addendum — 2026-11-26 (TypeScript reviewer)
+
+Decision 3's "one map, two consumers" understated the map's reach before this change: the workflow's `hasMigration`, `hasTests` and `antiSlop` mechanical predicates already copied its arms to choose main-panel conditional seats. The TypeScript reviewer makes that a named third consumer. `fix-round-seats.sh` gains a `TS_RE` arm (`.ts`/`.tsx`/`.mts`/`.cts`, `tsconfig*.json`) that adds `typescript-reviewer` without counting as an area arm, so TypeScript files keep the `code-quality-analyst` floor. `review/SKILL.md` conditional block 14 runs the map over the changed-file list to choose the seat, `review.workflow.js` mirrors the arm as `hasTypeScript`, and `review-tier-parity.test.ts` pins the copy byte-identical. The principle is unchanged: one committed path→seat map, every copy pinned. A consequence: unlike the Rails pair, which returns to fix rounds only through `--finding-seats`, `typescript-reviewer` re-spawns on every fix round that touches TypeScript.
+
+## Addendum 2026-11-27: lens-only conditional seats
+
+The workflow's `nextjs-react` dimension (from `soleur:nextjs-react`) is the first conditional seat
+with neither an `agentType` nor a `deterministic` tool: a lens over the default agent, whose checklist
+lives in the skill. It has no `SEAT_REGISTRY` row and no `fix-round-seats.sh` arm, so a `--fix-round`
+does not re-run it (`--finding-seats nextjs-react` prints `unknown-seat`). Accepted for now: the seat
+is advisory framework guidance, and a fix round still runs the path-mapped seats that own
+correctness. Revisit if a second lens-only seat lands or a fix round misses a Next.js regression.
