@@ -29,7 +29,7 @@ ko() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
 HEALTHY="open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=0 oldest_open_age_s=0"
 row() {
   jq -cn --arg m "workspace_tree_erasure_reconciler host=$1 build=$2 ${4:-$HEALTHY}" \
-    --arg h "soleur-$1" --arg dt "${3:-2026-12-02 10:00:00}" '{dt: $dt, raw: ({host_name: $h, SYSLOG_IDENTIFIER: "9a69b3f32229", CONTAINER_NAME: "soleur-web-platform", message: $m} | tojson)}'
+    --arg h "soleur-$1" --arg dt "${3:-2026-12-02 10:00:00}" '{dt: $dt, raw: ({host_name: $h, SYSLOG_IDENTIFIER: "9a69b3f32229", CONTAINER_NAME: "soleur-web-platform", _SYSTEMD_UNIT: "docker.service", PRIORITY: "6", message: $m} | tojson)}'
 }
 fixture() { # fixture <name> <rows...>: write the rows (one per arg, each already a JSON line) and a stub
   printf '%s\n' "${@:2}" >"$TMP/$1.jsonl"
@@ -78,6 +78,23 @@ run q-quoted
 stub q-canary "cat \"$TMP/canary.jsonl\""
 run q-canary
 [ "$OUT" = "RECONCILER_STALE missing=web-2" ] && [ "$RC" -eq 1 ] && ok "a canary-container tick does not count (web-2 STALE)" || ko "canary counted (got rc=$RC '$OUT')"
+
+# Security review (round 8): CONTAINER_NAME alone is settable by a local `logger --journald` sender, and a
+# stderr line is PRIORITY 3. Neither a row outside docker.service nor a stderr-priority row counts.
+{ row web-1 abc1234; row web-2 abc1234 | jq -c '.raw |= (fromjson | ._SYSTEMD_UNIT = "user@1000.service" | tojson)'; } >"$TMP/logger.jsonl"
+stub q-logger "cat \"$TMP/logger.jsonl\""
+run q-logger
+[ "$OUT" = "RECONCILER_STALE missing=web-2" ] && [ "$RC" -eq 1 ] && ok "a CONTAINER_NAME row outside docker.service does not count (web-2 STALE)" || ko "logger row counted (got rc=$RC '$OUT')"
+{ row web-1 abc1234; row web-2 abc1234 | jq -c '.raw |= (fromjson | .PRIORITY = "3" | tojson)'; } >"$TMP/stderr.jsonl"
+stub q-stderr "cat \"$TMP/stderr.jsonl\""
+run q-stderr
+[ "$OUT" = "RECONCILER_STALE missing=web-2" ] && [ "$RC" -eq 1 ] && ok "a stderr-priority tick does not count (web-2 STALE)" || ko "stderr row counted (got rc=$RC '$OUT')"
+
+# A line Vector concatenated onto a PAUSED tick's message must not rewrite its fields: only line 1 is read.
+{ row web-1 abc1234; row web-2 abc1234 "" "open=0 done=0 failed=0 skipped_live=0 not_gone=0 finalized=0 root=ok paused=1 oldest_open_age_s=0" | jq -c '.raw |= (fromjson | .message += "\nnoise root=ok paused=0 oldest_open_age_s=0" | tojson)'; } >"$TMP/merged.jsonl"
+stub q-merged "cat \"$TMP/merged.jsonl\""
+run q-merged
+[ "$(printf '%s\n' "$OUT" | head -n1 | cut -d' ' -f1)" = "RECONCILER_PAUSED" ] && [ "$RC" -eq 3 ] && ok "a line merged after a paused tick does not turn it OK (first line only)" || ko "merged line rewrote the tick (got rc=$RC '$OUT')"
 
 run q-fail
 [ "$RC" -eq 6 ] && [ -z "$OUT" ] && ok "a failed query exits non-zero with no verdict" || ko "failed query (got rc=$RC '$OUT')"

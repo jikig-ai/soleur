@@ -966,10 +966,13 @@ describe("R3-6: the reconciler decides 'prod web run' from isProdHostRun alone",
 
 describe("tick line <-> status probe parity (the real line, parsed by the real script)", () => {
   const SCRIPT = resolve(__dirname, "../scripts/workspace-tree-erasure-status.sh");
-  const probe = (tickLines: string[]): { out: string; rc: number } => {
+  // The journald fields the web container's stdout rows carry (live rows, 2026-12-04): the status script counts
+  // only rows with this container, unit and stdout priority.
+  const WEB_ROW = { CONTAINER_NAME: "soleur-web-platform", _SYSTEMD_UNIT: "docker.service", PRIORITY: "6" };
+  const probe = (tickLines: string[], fields: Record<string, string> = WEB_ROW): { out: string; rc: number } => {
     const dir = mkdtempSync(join(tmpdir(), "soleur-wtes-parity-"));
     try {
-      const rows = tickLines.map((m, i) => JSON.stringify({ dt: `2026-12-02 10:0${i}:00`, raw: JSON.stringify({ host_name: "soleur-x", message: m }) }));
+      const rows = tickLines.map((m, i) => JSON.stringify({ dt: `2026-12-02 10:0${i}:00`, raw: JSON.stringify({ host_name: "soleur-x", ...fields, message: m }) }));
       writeFileSync(join(dir, "rows.jsonl"), rows.join("\n") + "\n");
       const stub = join(dir, "q.sh");
       writeFileSync(stub, `#!/usr/bin/env bash\ncat "${join(dir, "rows.jsonl")}"\n`);
@@ -993,6 +996,12 @@ describe("tick line <-> status probe parity (the real line, parsed by the real s
     const r = probe([await tickAs("web-2"), await tickAs("web-3")]);
     expect(r.rc).toBe(0);
     expect(r.out).toMatch(/^RECONCILER_OK open=\d+ failed=0 oldest_open_age_s=60$/);
+  });
+
+  test("the same healthy ticks from another container -> RECONCILER_STALE (the script counts the web container only)", async () => {
+    const r = probe([await tickAs("web-2"), await tickAs("web-3")], { ...WEB_ROW, CONTAINER_NAME: "soleur-web-platform-canary" });
+    expect(r.rc).toBe(1);
+    expect(r.out).toBe("RECONCILER_STALE missing=web-2,web-3");
   });
 
   test("a paused tick -> RECONCILER_PAUSED (not ROOT_UNVERIFIED), with the flag_unavailable reason when it applies", async () => {

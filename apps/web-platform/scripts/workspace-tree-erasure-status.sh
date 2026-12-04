@@ -45,11 +45,19 @@ done
 # reconciler tick. Only rows the web container wrote count. The axis is CONTAINER_NAME, not
 # SYSLOG_IDENTIFIER: the container runs on docker's journald driver with no tag option, so its
 # SYSLOG_IDENTIFIER is the short container ID, which changes on every deploy (live rows, 2026-12-04).
+# CONTAINER_NAME is a field any local `logger --journald` sender can set, so the row must also carry the
+# journald-stamped _SYSTEMD_UNIT=docker.service and PRIORITY 6 (docker maps stdout to 6, stderr to 3; the
+# reconciler writes its tick to stdout only, so a line injected through stderr does not count). Vector's
+# app_container_compaction can concat following lines onto a tick's message, so only the FIRST line is
+# read: a merged line carrying ` root=ok paused=0` must not rewrite the tick's own fields.
 out="$(bash "$QUERY" --since "$SINCE" --grep 'workspace_tree_erasure_reconciler host=' --limit 400)" \
   || { printf 'betterstack query failed\n' >&2; exit 6; }
 # One "<dt>\t<message>" row per tick line, sorted by dt (stable), so the last match per host is its latest.
-rows="$(printf '%s\n' "$out" | jq -r 'select(.raw != null) | (.raw | fromjson) as $r | select(($r | type) == "object" and $r.CONTAINER_NAME == "soleur-web-platform") | [(.dt // "" | tostring), ($r | (.message // .msg // "") | if type == "string" then . else tostring end)] | @tsv')" \
+rows="$(printf '%s\n' "$out" | jq -r 'select(.raw != null) | (.raw | fromjson) as $r | select(($r | type) == "object" and $r.CONTAINER_NAME == "soleur-web-platform" and $r._SYSTEMD_UNIT == "docker.service" and (($r.PRIORITY // "") | tostring) == "6") | [(.dt // "" | tostring), ($r | (.message // .msg // "") | if type == "string" then . else tostring end | split("\n")[0])] | @tsv')" \
   || { printf 'could not decode the query output\n' >&2; exit 6; }
+# One stderr count so a STALE verdict says whether rows matched the needle but none came from the web
+# container (a renamed journald field reads as every host STALE, exit 1, not as a dead host).
+printf 'rows matched=%s kept=%s\n' "$(printf '%s\n' "$out" | grep -c '"raw"')" "$(printf '%s\n' "$rows" | grep -c .)" >&2
 rows="$(printf '%s\n' "$rows" | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1)"
 
 field() { # field <name> <line> -> the value of " <name>=<value>" (empty when absent)

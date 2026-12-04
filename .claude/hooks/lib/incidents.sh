@@ -429,7 +429,7 @@ strip_heredocs() {
 # with every character outside a plain set dropped (so it stays valid JSON), and the stand-down
 # is never silent. It lives here, not in the lib whose absence it reports (lib/gh-merge-anchor.sh), because
 # hooks source this file first; each caller keeps a printf fallback for an out-of-date copy of this
-# file that lacks it. Appended at the end of the file: the boundary-prefix census exempts
+# file that lacks it. Placed below detect_bypass: the boundary-prefix census exempts
 # detect_bypass lines above by line number. The caller exits 0.
 hook_stand_down() {
   local hook="${1:-hook}" rule_id="${2:-}" problem="${3:-}" remedy="${4:-}" msg

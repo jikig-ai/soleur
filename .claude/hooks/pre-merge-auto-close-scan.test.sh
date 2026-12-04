@@ -1083,6 +1083,7 @@ run_case "T16 no PR for the ref → deny (commit bodies unreadable)" deny \
 # working hook DENIES there (a control that only checks for "no notice" passes on a dead hook).
 _lh_run() { # <tree> <command> -> rc, systemMessage, decision, degraded rule_ids, degraded command_snippets (\037-separated)
   local t="$1" rc=0 out
+  [[ "$t" == /* && -d "$t" ]] || return 1   # never rm -rf "/inc" from an empty tree argument
   rm -rf "$t/inc"; mkdir -p "$t/inc"
   out=$(make_input "$2" "$t" \
     | PATH="$t/.binstub:$PATH" INCIDENTS_REPO_ROOT="$t/inc" bash "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?
@@ -1184,6 +1185,7 @@ fi
 # `"command":"…"` field otherwise), never cwd or the transcript path.
 _sd_run() { # <tree> <command> <cwd> <PATH> -> rc, systemMessage, decision, degraded rule_ids (\037-separated)
   local t="$1" rc=0 out
+  [[ "$t" == /* && -d "$t" ]] || return 1   # never rm -rf "/inc" from an empty tree argument
   rm -rf "$t/inc"; mkdir -p "$t/inc"
   out=$(make_input "$2" "$3" \
     | PATH="$4" INCIDENTS_REPO_ROOT="$t/inc" "$_BASH" "$t/.claude/hooks/pre-merge-auto-close-scan.sh" 2>/dev/null) || rc=$?

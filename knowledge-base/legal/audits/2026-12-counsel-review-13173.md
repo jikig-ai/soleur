@@ -525,7 +525,7 @@ ref #13365, #13366 or #13387)" annotation, and each `**Last Updated:**` date, in
 pre-existing `ref #13173` annotations dated December 2 are unchanged: they were published that day.
 
 **Merge-date addendum — 2026-12-04 (condition (1) applied).** The PR did not merge on 2026-12-03 UTC: CI on
-the armed head found further gaps after 22:00 UTC. Under condition (1), every date phrase that this PR adds
+the armed head (98d9fb3f30, CI run started 21:26 UTC) failed late on 2026-12-03 UTC. Under condition (1), every date phrase that this PR adds
 and that read December 3, 2026 now reads December 4, 2026, in both `docs/legal/` and
 `plugins/soleur/docs/pages/legal/`: each "Since …" phrase, each inline "(added …" or "(qualified …" annotation
 with ref #13365, #13366 or #13387, and each `**Last Updated:**` date. `legal-doc-shas.ts` is re-pinned. The
