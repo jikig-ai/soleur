@@ -763,30 +763,95 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-Fully automated via the Telemetry API — **no dashboard click-path needed**. The token reaches curl only on stdin
-(`-K -`), never on argv or in a shell variable, and the response (it holds the password) goes to a 0600 file:
+**Owner-gated, and by hand until #13504 ships the rotation tool.** It replaces the team-wide read credential: 12
+workflow files read the three repository secrets (`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`),
+and 4 more read the same three values from Doppler through `doppler run`. Run it only on the owner's go, and only when one
+of these holds:
+
+- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on a re-run
+  after the read delay (~10 minutes, §"Connection details") and once more later. One failed read is not enough: a vendor
+  fault, or a source younger than the read delay, looks the same.
+- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`, `credentials-absent` or
+  `reader-refusal`.
+
+Keep the old connection until both stores (Doppler and the repository secrets) read OK through the new one. No step
+here deletes a connection; retiring the old one is a separate owner decision. The API token reaches curl only on stdin
+(`-K -`), never on argv or in a shell variable, and the response (it holds the password) goes to a 0600 file. Run every
+block from the repository root, in one shell.
+
+**1. Create the connection, and stop unless it answered 201 with three non-empty values:**
 
 ```bash
 umask 077; out="$(mktemp)"
-doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain \
+code="$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain \
   | awk '{ printf "header = \"Authorization: Bearer %s\"\n", $0 }' \
   | curl --disable --noproxy '*' --proto '=https' -sS -X POST -H "Content-Type: application/json" \
-      --data '{"client_type":"clickhouse","team_ids":[520508]}' -o "$out" -K - \
-      --url https://logs.betterstack.com/api/v1/connections
+      --data '{"client_type":"clickhouse","team_ids":[520508]}' -o "$out" -w '%{http_code}' -K - \
+      --url https://logs.betterstack.com/api/v1/connections)"
 # → 201 {data:{attributes:{host,port,username,password,data_region}}}
+if [[ "$code" == 201 ]] && jq -e '.data.attributes | [.host, .username, .password] | all(type == "string" and length > 0)' "$out" >/dev/null; then
+  echo "created"
+else
+  echo "STOP: create http=$code or an incomplete answer; nothing was written"; rm -f "$out"
+fi
 ```
 
-Then store all three in ONE call (Doppler never holds a mixed set; its stdout lists every secret, so discard it), and
-delete the file:
+On `STOP`, write nothing. After a 201 with an incomplete answer, the connection exists but is unused: list the
+connections (below) and take its id to the owner.
+
+**2. Wait out the read delay, then read the bastion, control and git-data tables with the NEW values.** They go into the
+reader's environment from the 0600 file, never onto argv:
+
+```bash
+sleep 600   # the read delay after a create (measured 2026-12-03, §"Connection details")
+. scripts/lib/betterstack-sources.sh
+ok=1
+for pair in "$BS_BASTION_TABLE:$BS_BASTION_TABLE_S3" "$BS_CONTROL_TABLE:$BS_CONTROL_TABLE_S3" "$BS_GIT_DATA_TABLE:$BS_GIT_DATA_TABLE_S3"; do
+  ( BETTERSTACK_QUERY_HOST="$(jq -r '.data.attributes.host' "$out")"
+    BETTERSTACK_QUERY_USERNAME="$(jq -r '.data.attributes.username' "$out")"
+    BETTERSTACK_QUERY_PASSWORD="$(jq -r '.data.attributes.password' "$out")"
+    export BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD
+    bash scripts/betterstack-query.sh --table "${pair%%:*}" --table-s3 "${pair#*:}" \
+      'SELECT count() AS n FROM remote($BS_TABLE) FORMAT JSONEachRow' >/dev/null ) \
+    || { echo "read failed: ${pair%%:*}"; ok=0; }
+done
+echo "ok=$ok"
+```
+
+Go on only with `ok=1`. Otherwise write nothing: the new connection is unused, so take it and the failed table to the
+owner (the old credentials still serve every reader).
+
+**3. Store all three in Doppler in ONE call** (Doppler never holds a mixed set; its stdout lists every secret, so
+discard it):
 
 ```bash
 jq -c '{BETTERSTACK_QUERY_HOST: .data.attributes.host, BETTERSTACK_QUERY_USERNAME: .data.attributes.username,
   BETTERSTACK_QUERY_PASSWORD: .data.attributes.password}' "$out" \
   | doppler secrets upload /dev/stdin -p soleur -c prd_terraform --silent >/dev/null
+```
+
+**4. Set the three repository secrets**, one `gh secret set` each with the value on stdin (never `--body`), then check
+that all three show the update time of this run, and delete the file:
+
+```bash
+jq -j '.data.attributes.host' "$out" | gh secret set BETTERSTACK_QUERY_HOST
+jq -j '.data.attributes.username' "$out" | gh secret set BETTERSTACK_QUERY_USERNAME
+jq -j '.data.attributes.password' "$out" | gh secret set BETTERSTACK_QUERY_PASSWORD
+gh secret list | grep '^BETTERSTACK_QUERY_'
 rm -f "$out"
 ```
 
-A rotation is not complete until the three `BETTERSTACK_QUERY_*` repository secrets match Doppler (16 workflows read them); #13504 tracks the tool that does both.
+A rotation is not complete until step 4 is done: between steps 3 and 4, Doppler holds the new set and the repository
+secrets hold the old one (#13504 tracks the tool that does both as one act).
+
+**5. Prove it:** run `--stage verify` of the #13157 `bootstrap.sh` and expect `SOLEUR_BKM_CONNECTION ok`.
+
+**Rollback:** Doppler keeps every earlier version of the config. `doppler configs logs -p soleur -c prd_terraform`
+lists the upload entry, and `doppler configs logs rollback <the upload entry> -p soleur -c prd_terraform` restores the
+previous set. Then set the three repository secrets back from it, each value on stdin, for example
+`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain | gh secret set BETTERSTACK_QUERY_HOST`,
+and the same for `USERNAME` and `PASSWORD`. The old connection still exists (no step deletes it), so the restored set
+reads.
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
 
