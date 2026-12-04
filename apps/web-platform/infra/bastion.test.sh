@@ -1049,45 +1049,42 @@ hbr_mut() { # <label> <from> <to> <expected assertion>: a template edit the pins
   else fail "heartbeat render mutant: $1 is red for another reason" "$(tail -2 "$WORK/m.out")"; fi
 }
 # The interval order, driven through its two other sources.
+# grace_tf <value> <out>: the heartbeat block of uptime-alerts.tf with only its grace changed; one anchor for
+# every grace row, so the next grace change edits one line here.
+grace_tf() {
+  mutate "$DIR/uptime-alerts.tf" "$2" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 480" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = $1" > "$WORK/m.out" || harness "the grace $1 mutation did not land"
+}
 hbr_src() { # <label> <render> <beat script> <tf>
   cases=$((cases + 1))
   if BEAT_SH="$3" HBR_TF="$4" hb_render_ok "$2" > "$WORK/m.out" 2>&1; then fail "heartbeat render mutant: $1 is NOT caught"
   elif [[ "$(tail -1 "$WORK/m.out")" == *"interval order"* ]]; then pass "heartbeat render mutant: $1 is caught"
   else fail "heartbeat render mutant: $1 is red for another reason" "$(tail -2 "$WORK/m.out")"; fi
 }
-mutate "$DIR/uptime-alerts.tf" "$WORK/hbr.tf" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 480" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 300" > "$WORK/m.out" || harness "the grace mutation did not land"
+grace_tf 300 "$WORK/hbr.tf"
 hbr_src "a grace below one refresh plus slack" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
 # The boundary: refresh + slack == grace. After a refresh loads the vendor's new address, the next beat can
 # still be up to 60 s away, so equality leaves no margin. A `<` slipped to `<=` lets this mutant through, and
 # the row reports "NOT caught".
-mutate "$DIR/uptime-alerts.tf" "$WORK/hbr-eq.tf" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 480" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 360" > "$WORK/m.out" || harness "the boundary grace mutation did not land"
+grace_tf 360 "$WORK/hbr-eq.tf"
 hbr_src "a grace equal to one refresh plus slack" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr-eq.tf"
 # And one second above it stays green, so the threshold sits exactly there (a stricter check would red a valid
 # grace such as 420).
-mutate "$DIR/uptime-alerts.tf" "$WORK/hbr-gt.tf" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 480" "  name      = \"soleur-bastion-prd\"
-  period    = 60
-  grace     = 361" > "$WORK/m.out" || harness "the above-boundary grace mutation did not land"
+grace_tf 361 "$WORK/hbr-gt.tf"
 cases=$((cases + 1))
 if BEAT_SH="$BEAT_SH" HBR_TF="$WORK/hbr-gt.tf" hb_render_ok "$WORK/real.yml" > "$WORK/m.out" 2>&1; then
   pass "heartbeat render: a grace one second above refresh plus slack stays green"
 else fail "heartbeat render: a grace one second above refresh plus slack is red" "$(tail -2 "$WORK/m.out")"; fi
 # A timer edit made in the template AND in this file's own unit pin moves the exact-text check with it, so only
 # the timer assertions after the interval order can catch it. Each row edits both, then runs the edited copy of
-# hb_render_ok. <want> is PASS or the assertion it must red on; <from>/<to> are unit lines, unindented.
+# hb_render_ok (declare -f prints its heredoc verbatim). <want> is PASS or the assertion it must red on; <from>/<to> are unit lines, unindented.
 hbr_pin() { # <label> <from> <to> <want>
-  local n tf; cases=$((cases + 1)); n="$cases"; tf="${BASH_SOURCE[0]}"
+  local n; cases=$((cases + 1)); n="$cases"
   if ! mutate "$TPL" "$WORK/hbp$n.yml" "      ${2//$'\n'/$'\n'      }" "      ${3//$'\n'/$'\n'      }" > "$WORK/m.out" \
-     || ! { sed -n '/^hb_render_ok() {/,/^PY$/p' "$tf"; echo '}'; } > "$WORK/hbp$n.fn" \
+     || ! declare -f hb_render_ok > "$WORK/hbp$n.fn" \
      || ! mutate "$WORK/hbp$n.fn" "$WORK/hbp$n.fn2" "$2" "$3" >> "$WORK/m.out"; then
     fail "heartbeat pin mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
   render "$WORK/hbp$n.yml" "$EGRESS_SH" "$WORK/hbp$n.raw"; body "$WORK/hbp$n.raw" > "$WORK/hbp$n.out"
@@ -1567,7 +1564,7 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 278 unconditional rows (270 before #12867's grace-boundary row, 271 before its review round's timer rows; 223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
+# 278 unconditional rows (270 before #12867's grace-boundary row, 271 before its review round's six timer-pin rows and grace-361 control; 223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).

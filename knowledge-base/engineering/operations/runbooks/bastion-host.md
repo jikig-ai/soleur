@@ -189,7 +189,7 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
 - `bastion.test.sh`'s interval order reds a tree whose grace does not fit its refresh. It runs in `infra-validation`, which is not a required check, so its red does not block a merge: read it before merging a template change.
 - Both bastion gates refuse any plan that changes the heartbeat ("A plan refused on the heartbeat" above), so a replace is refused while the live grace differs from the Terraform value. They see nothing when the tree itself left the grace unchanged.
 
-The other direction has no check. A grace cut that a faster template allows lands only after the replace that puts that template live (as #13540 did after run 47296484060), never in the same PR: the merge lowers the live grace at once, and the host keeps its old refresh until the replace.
+The other direction has no check. A grace cut that a faster template allows must land only after the replace that puts that template live (as #13540 does, after run 47296484060), never in the same PR: the merge lowers the live grace at once, and the host keeps its old refresh until the replace.
 
 ### Triage of a page (no SSH; the host has no inbound path)
 
