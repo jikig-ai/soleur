@@ -250,6 +250,9 @@ repo_base() { # repo_base <dir> <branch>
   git -C "$1" add a.sh b.sh old.sh
   git -C "$1" commit -q -m "base"
   git -C "$1" update-ref refs/remotes/origin/main HEAD
+  # A configured remote, so these rows test the remote path (the zero-remote arm skips them all).
+  # The URL is never contacted: the script runs no fetch, and gh is the stub.
+  git -C "$1" remote add origin https://example.invalid/example-org/example-repo.git
   git -C "$1" checkout -q -b "$2"
 }
 REPO="$TMP/repo"
@@ -318,6 +321,16 @@ git init -q -b main "$REPO_B"
 printf 'x\n' > "$REPO_B/README.md"
 git -C "$REPO_B" add README.md
 git -C "$REPO_B" commit -q -m "base"
+git -C "$REPO_B" remote add origin https://example.invalid/example-org/example-repo.git
+# A repository with NO git remote at all: no other change can exist, so the check says so and exits 0.
+REPO_Z="$TMP/repo-z"
+mkdir -p "$REPO_Z"
+git_fixture_env "$REPO_Z" || { echo "FATAL: git_fixture_env refused fixture $REPO_Z" >&2; exit 64; }
+git init -q -b main "$REPO_Z"
+printf 'x\n' > "$REPO_Z/README.md"
+git -C "$REPO_Z" add README.md
+git -C "$REPO_Z" commit -q -m "base"
+git -C "$REPO_Z" checkout -q -b feat-local-only
 git_fixture_env "$REPO" || { echo "FATAL: git_fixture_env refused fixture $REPO" >&2; exit 64; }
 
 PF_SCRIPT="$SCRIPT"
@@ -365,7 +378,7 @@ jargon_hits() { # jargon_hits <outfile> -> number of offending lines
 finish_row() { # finish_row <row-name> [expect-machine-prs]
   local name="$1" last ok=0 mcode wn un
   last="$(tail -n 1 "$OUTF")"
-  if grep -qE '^SOLEUR_OVERLAP exit=(0|2|10|11|12|13) prs=(none|[0-9]+(,[0-9]+)*) vehicle=(none|this|[0-9]+)( deadline=hit)?$' <<<"$last"; then ok=1; fi
+  if grep -qE '^SOLEUR_OVERLAP exit=(0|2|10|11|12|13) prs=(none|[0-9]+(,[0-9]+)*) vehicle=(none|this|[0-9]+)( deadline=hit)?( skipped=no-remote)?$' <<<"$last"; then ok=1; fi
   chk_eq 1 "$ok" "$name: last line is the machine line"
   mcode="${last#SOLEUR_OVERLAP exit=}"; mcode="${mcode%% *}"
   chk_eq "$RC" "$mcode" "$name: machine line exit matches the real exit"
@@ -836,6 +849,17 @@ row_nobase() {
   chk_has "$OUTF" "I could not check" "no starting point: says it could not check"
   finish_row nobase
 }
+row_noremote() {
+  new_scn noremote; fx list-clear.json list.json
+  PF_CWD="$REPO_Z"
+  run_pf --mode merge --pr 100 --vehicle 7
+  PF_CWD="$REPO"
+  chk_eq 0 "$RC" "no git remote: exit 0 (no other change can exist)"
+  chk_has "$OUTF" "SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote" "no git remote: machine line carries the skip token"
+  chk_eq 0 "$(wc -l < "$STUB/argv.log" | tr -d ' ')" "no git remote: zero gh calls of any kind"
+  chk_eq 2 "$(wc -l < "$OUTF" | tr -d ' ')" "no git remote: one plain line plus the machine line"
+  finish_row noremote
+}
 row_noise() {
   local nm
   for nm in package-lock.json bun.lock bun.lockb yarn.lock pnpm-lock.yaml scripts/suite-durations.tsv scripts/suite-shard-legs.tsv docs/x/model.likec4.json .claude/rule-body-hashes.txt tests/api.baseline.txt npm-shrinkwrap.json Gemfile.lock Cargo.lock poetry.lock uv.lock composer.lock go.sum; do
@@ -1047,7 +1071,7 @@ row_short_threshold() {
   finish_row s12
 }
 
-ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle"
+ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noremote noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle"
 
 run_rows() { # run_rows "<row names>"
   local r t0
@@ -1294,6 +1318,7 @@ mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!
 mut_expect_red norm 'def norm: clean | sub("\\s*\\(#[0-9]+\\)\\s*$";"") | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13a titles are compared case-sensitively -> the normalisation row red"
 mut_expect_red norm 'def norm: clean | ascii_downcase | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13b a trailing change number stays in the title -> the normalisation row red"
 mut_expect_red clean 'def clean: explode | map(select(. >= 32 and . != 127)) | implode;' "hostile" "M14 only ASCII control characters are stripped -> the hostile-unicode row red"
+mut_expect_red noremote 'if false; then # mut:noremote' "noremote" "M22 the zero-remote arm never fires -> the no-remote row red"
 mut_expect_red noise 'def noise: false;' "noise" "M15 generated files count as shared files -> the noise rows red"
 mut_expect_red assoc 'def trusted: true;' "assoc" "M16a every author can stop a merge -> the stranger rows red"
 mut_expect_red assoc 'def trusted: IN("OWNER","MEMBER");' "assoc" "M16b a collaborator is not a team author -> the collaborator row red"

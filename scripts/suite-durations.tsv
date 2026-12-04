@@ -336,6 +336,7 @@ plugins/soleur/test/shell-argv-parity.test.sh	1106	measured
 plugins/soleur/test/ship-battery-owed.test.sh	34783	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	44522	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	1355	measured
+plugins/soleur/test/ship-local-merge-no-remote.test.sh	1539	floor
 plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh	146915	measured
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	2051	measured
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	34730	measured
