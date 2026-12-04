@@ -12,6 +12,34 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-04
+**Sections enhanced:** 6 (Guard 5 solution, Research Insights baselines, Observability, User-Brand Impact, Phase 4
+rollback, Acceptance Criteria/Test Scenarios via the plan-review pass)
+**Agents used:** plan-review panel (DHH, Kieran, code-simplicity, architecture-strategist, spec-flow-analyzer, CTO
+devex), sharp-edges catalogue pass, advisor consult, user-impact-reviewer, citation verifier, verify-the-negative /
+post-edit self-audit pass. Context7 not queried: the provider schema was read from the pinned 0.15.7 generated source
+and the provider docs of v0.15.7 and v0.18.0, which is stronger evidence than latest-version docs.
+
+### Key Improvements
+
+1. Guard 5's predicate was prototyped in jq and run against a synthesized fixture for every matrix row; outcomes are
+   recorded beside the design, including the own-dispatch row that must make Guard 5 (not Guard 2) error.
+2. `#13559` is referenced, not closed, by the PR: the workflow closes its own auto-filed issue on a green apply.
+3. The constraint's recipes live in one README section; the threshold recipe is marked blocked on the projection's
+   `condition_kinds` mapping (#13563 scope).
+4. The discoverability probe prints only the latest push run's conclusion (`failure` today, `success` after the fix)
+   and passes Check 10's verb and shell-metacharacter gates.
+
+### New Considerations Discovered
+
+- Guard 5 can freeze the whole Sentry root when any legacy rule plans a write (editor change, unknown monitor id,
+  provider bump); the remedy is migrating that rule in the blocking PR.
+- The repair apply of a drifted user-protecting legacy rule (art17) is refused by Guard 5; that drift is a
+  single-user incident to migrate the same day.
+- The gap count must be windowed to the workflow's `dateCreated` and re-run on rollback.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -154,7 +182,8 @@ live rules carrying `event_frequency_count` plans a perpetual in-place update to
 create/update rows, would have refused exactly the one failing write and nothing else.
 
 Baseline: `bash tests/scripts/test-sentry-alert-adoption-guards.sh` on this branch before any edit reports
-`=== 70 passed, 0 failed ===` (2026-12-04). Every existing fixture builds `after:{}` with no `trigger_conditions`, so
+`=== 70 passed, 0 failed ===` (2026-12-04). No existing fixture carries `trigger_conditions` (they use `after:{}`, `monitor_ids`, `legacy_trigger_conditions` or a
+null delete `after`), so
 Guard 5's "absent counts as empty" arm keeps all 70 rows green.
 
 Provider schema (jianyuan/sentry 0.15.7 generated resource schema, `trigger_conditions` block): the list is
@@ -162,6 +191,9 @@ Provider schema (jianyuan/sentry 0.15.7 generated resource schema, `trigger_cond
 `interval`) is `Optional` or `Required`, none `Computed`. So a nested `true` in `after_unknown.trigger_conditions`
 can only come from an unknown config expression, never from the provider, and a literal three-transition create plans
 fully known (spec-flow review gap 7 settled).
+
+`npx vitest run test/sentry-dsar-workspace-source-alert-op-contract.test.ts` (from `apps/web-platform`) on the
+same baseline: 7 passed; it pins the art17 trigger set today, so Phase 1 must turn it RED before the `.tf` edit.
 
 ### Projection / guard machinery (repo research)
 
@@ -337,8 +369,8 @@ Guard 4 is #8451's frozen pin in `sentry-alert-live-fidelity.sh`, so the next fr
     exactly one non-null key (lifecycle types render as `{}`) and the other four as `null`, verified on a real plan;
     shape checks beyond the allowlist were cut at plan review (Terraform type-checks the attribute before any JSON
     exists, and a non-object element makes jq error into the refusal arm);
-- `null`/absent `trigger_conditions` in `after` with nothing unknown counts as empty (every existing suite fixture is
-  `after:{}`, so the 70 baseline rows stay green; a real plan with the attribute omitted renders `after=null` and
+- `null`/absent `trigger_conditions` in `after` with nothing unknown counts as empty (no existing suite fixture
+  carries `trigger_conditions` or `after_unknown.trigger_conditions`, so the 70 baseline rows stay green; a real plan with the attribute omitted renders `after=null` and
   `after_unknown=true`, which the first arm refuses);
 - reads `after` only, not `before`: the write is what Sentry validates, and the migration itself (`before` art17
   shape, `after` `[]`) must pass. This is the opposite of Guard 2's `before` read, and the header says why;
@@ -363,6 +395,38 @@ Guard 4 is #8451's frozen pin in `sentry-alert-live-fidelity.sh`, so the next fr
 
 No workflow edit is needed: the tripwire already runs unconditionally in `plan_pr` and `apply` before
 `terraform apply` (A8-A11 assert it). This PR's own `plan_pr` run exercises Guard 5 against the real full-root plan.
+
+#### Research Insights (deepen-plan, 2026-12-04)
+
+**Precedent diff.** Guard 2's pass (`legacy_writes=$(jq -r '...' "$PLAN") || { ...; exit 1; }`, tripwire lines
+112-126) is the precedent: same row selector, same `after_unknown` object-guard idiom
+(`if type == "object" then (.<attr> // false) else false end`), same finding-line shape and error arm. Guard 5
+differs in two deliberate places: it reads `after` only (Guard 2 also reads `before`), and it quantifies over each
+element's non-null keys against an allowlist (Guard 2 tests list length).
+
+**Implementation sketch, run against synthesized fixtures of every matrix row (jq 1.8.2).**
+
+```jq
+def allow: ["first_seen_event", "reappeared_event", "regression_event", "issue_resolved_trigger"];
+[ .resource_changes[]?
+  | select(.type == "sentry_alert")
+  | select((.change.actions // []) | (index("create") or index("update")))
+  | ((.change.after_unknown // {}) | if type == "object" then (.trigger_conditions // false) else false end
+     | [.. | select(. == true)] | length > 0) as $unknown
+  | ((.change.after // {}) | (.trigger_conditions // [])
+     | [ .[] | to_entries[] | select(.value != null) | .key ]) as $keys
+  | select($unknown or ([ $keys[] | select(. as $k | allow | index($k) | not) ] | length > 0))
+  | "\(.address) actions=\((.change.actions // []) | join(",")) trigger_conditions=\(if $unknown then "(unknown at plan time)" else "[\($keys | join(","))]" end)" ]
+| .[]
+```
+
+Measured outcomes with the real element shape (one non-null key, four `null`) and the real create `after_unknown`:
+G5-1, G5-2, G5-3, both G5-4 orderings, G5-5 (names only `sentry_alert.bad`), G5-6 and both G5-7 variants each emit
+exactly one finding line; G5-8 (`trigger_conditions: [1]`) exits 5 with `number (1) has no keys`, which the
+`|| { ...; exit 1; }` arm turns into a refusal; G5-P1, G5-P2, G5-P3 (two `no-op` rows), G5-P4 (migration update) and G5-P5 (cron
+update with unknown `monitor_ids`) emit nothing; an `update` whose `after` has no `trigger_conditions` (the shape of
+every existing suite fixture) emits nothing. Prototype at `g5.jq` in the planning session's scratchpad; the implementation
+re-derives it under RED-first, it is not pasted as-is.
 
 ## Files to Edit
 
@@ -397,7 +461,7 @@ None.
    [after_unknown-json]` fixture builder (synthesized; real element shape and real create `after_unknown` by default,
    see Guard Contract) and the G5 rows; register each in the run list; bump `EXPECTED_TESTS`. Run
    `bash tests/scripts/test-sentry-alert-adoption-guards.sh`: rows G5-1..8 must FAIL (today's tripwire passes them),
-   rows 9-10 and every must-PASS row must pass. Commit the rows alone and note the failing count for the PR body.
+   rows G5-9 and G5-10 and every must-PASS row (G5-P1..P5) must pass. Commit the rows alone and note the failing count for the PR body.
 2. `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts`: change the trigger assertions to
    the target shape; run `cd apps/web-platform && npx vitest run test/sentry-dsar-workspace-source-alert-op-contract.test.ts`
    and confirm it fails on the current `.tf` (RED).
@@ -450,6 +514,8 @@ None.
 13. Rollback, if Sentry refuses `[]` at create (apply red again, AC17 still reports the address absent): revert this
     PR so `apply` stops retrying a known-bad create, and re-plan under #13563 with option (A) (transitions +
     `legacy_trigger_conditions = ["every_event"]` behind a Guard 2 carve-out), which is the CTO D1 flip path.
+    On rollback, #13559 stays open, step 11 runs with window end = now and re-runs after every later failed apply,
+    and the `action-required` issue gains each new job id until the rule is read back live.
 
 ## Alternative Approaches Considered
 
@@ -486,6 +552,19 @@ None.
   `alert-reference.json`; (3) a silent change of meaning (empty group stored but never fires) is NOT mechanically
   detectable without a synthetic event; the residual is accepted per the precedent above and closed by the
   `every_event` flip criterion recorded in #13563 and in the rule's comment.
+- **Guard 5 can freeze the root (user-impact review).** If any of the 37 legacy rules plans a write (an edit in
+  Sentry's alert editor, an unknown `issue_stream_monitor` id, a provider bump), every Sentry rule change is blocked,
+  including a new rule that protects other users. Remedy: migrate that rule in the blocking PR per the README
+  checklist, or undo the editor change; Guard 5 is never bypassed. Whether the first such red also moves #13563 into
+  the current milestone is the pending operator priority row in `decision-challenges.md`.
+- **Repair of a user-protecting legacy rule is refused.** If `art17-erasure-incomplete` or another legacy rule that
+  pages for one subject (e.g. `ops-email-delivery-failure`) is disabled or changed in the editor, the daily drift
+  issue reports it and Guard 5 refuses the repair apply. That drift issue is a single-user incident for the affected
+  subject; the remedy is migrating the rule (art17 shape -> `[]`) the same day, not waiting for #13563.
+- **The 37 legacy rules depend on vendor leniency.** They page only because Sentry evaluates stored ACTION_FILTER
+  triggers without re-validating them. A change to the stored shape surfaces in the drift probe; a rule that keeps its
+  stored shape but stops firing is not detectable. Accepted until #13563, whose body already says to migrate all 37 "if Sentry starts re-validating or disabling
+  stored workflows".
 - CPO sign-off: approved-with-conditions (2026-12-04); conditions folded in as AC P1 (no runtime app file changes),
   AC M3 (gap count), this bullet (vendor dependency), and decision row "milestone of #13563" (operator, priority).
 - `soleur:engineering:review:user-impact-reviewer` runs at review time (single-user-incident threshold).
@@ -525,8 +604,11 @@ logs:
   retention: "GitHub Actions 90 days; Sentry per plan retention"
 
 discoverability_test:
-  command: "gh run list --workflow apply-sentry-infra.yml --branch main --event push --status completed --limit 1 --json conclusion --jq .[0].conclusion"
+  command: "python3 -c \"print(__import__('json').load(__import__('urllib.request').request.urlopen('https://api.github.com/repos/jikig-ai/soleur/actions/workflows/apply-sentry-infra.yml/runs?' + __import__('urllib.parse').parse.urlencode(dict(branch='main', event='push', status='completed', per_page=1))))['workflow_runs'][0]['conclusion'])\""
   expected_output: "success"
+  # Prints only the latest completed push run's conclusion: "failure" on 2026-12-04 (main broken by #13559), "success"
+  # after the fix applies. Verb python3 (Check 10 allowlist), no shell metacharacters, so the raw-JSON "success"
+  # inside a commit message cannot satisfy it (verified: the curl+raw-JSON form matched "success" on a failed run).
 ```
 
 ## Encryption Posture
@@ -565,32 +647,32 @@ comment records.)
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | `create` row with the art17 trigger set (the exact pre-fix dsar block) | RED, finding line names `sentry_alert.dsar_workspace_source_unavailable actions=create` and `event_frequency_count` |
-| 2 | `update` row on an existing rule whose `after` keeps the art17 set (an unrelated edit to a live rule) | RED |
-| 3 | `create` row whose only trigger is `event_frequency_count {15m, 3}` (frequency-only shape) | RED |
-| 4 | replace row in both orderings (`["delete","create"]`, `["create","delete"]`) with `event_frequency_count` | RED in both |
-| 5 | Multi-row plan: a compliant `[]` create row first, then a row whose `trigger_conditions` is `[first_seen_event, event_frequency_count]` | RED; the finding names only the second row (the first row's address is absent from the findings) |
-| 6 | Key outside the allowlist: `event_unique_user_frequency_count` natively, and separately an `every_event` key | RED in both (fail closed) |
-| 7 | `after_unknown.trigger_conditions = true`, and separately a nested `[false, {"event_frequency_count": true}]` | RED in both, finding says `(unknown at plan time)` |
-| 8 | Own dispatch: `trigger_conditions: [1]` (only Guard 5's jq errors on it: "number has no keys"; a string `actions` does not error because `index` substring-matches, and a malformed `actions` errors in Guard 2's pass first) | RED with Guard 5's own `::error::` text, never PASS |
-| 9 | Own dispatch: zero-row plan | RED (existing vacuity floor, row A6) |
-| 10 | Frozen-pair create: `legacy_trigger_conditions` set, `trigger_conditions` null | RED, and the finding comes from Guard 2 (Guard 5 passes it by design), so narrowing Guard 2 at #7985 cannot silently open a gap |
-| P1 | must-PASS: `create` with `[]` and the real create `after_unknown` (`{"id":true,"monitor_ids":[false],"trigger_conditions":[]}`) | PASS |
-| P2 | must-PASS: `create` with the three transitions, same real `after_unknown` | PASS |
-| P3 | must-PASS: two `no-op` rows, one art17 shape, one frequency-only (live rules untouched) | PASS |
-| P5 | must-PASS: the migration itself, `update` with `before` art17 shape and `after` `[]` | PASS |
-| P7 | must-PASS: `update` of `cron_monitor_failure` (three transitions) with `after_unknown.monitor_ids = [false,true]` (a cron monitor created in the same plan) | PASS |
+| G5-1 | `create` row with the art17 trigger set (the exact pre-fix dsar block) | RED, finding line names `sentry_alert.dsar_workspace_source_unavailable actions=create` and `event_frequency_count` |
+| G5-2 | `update` row on an existing rule whose `after` keeps the art17 set (an unrelated edit to a live rule) | RED |
+| G5-3 | `create` row whose only trigger is `event_frequency_count {15m, 3}` (frequency-only shape) | RED |
+| G5-4 | replace row in both orderings (`["delete","create"]`, `["create","delete"]`) with `event_frequency_count` | RED in both |
+| G5-5 | Multi-row plan: a compliant `[]` create row first, then a row whose `trigger_conditions` is `[first_seen_event, event_frequency_count]` | RED; the finding names only the second row (the first row's address is absent from the findings) |
+| G5-6 | Key outside the allowlist: `event_unique_user_frequency_count` natively, and separately an `every_event` key | RED in both (fail closed) |
+| G5-7 | `after_unknown.trigger_conditions = true`, and separately a nested `[false, {"event_frequency_count": true}]` | RED in both, finding says `(unknown at plan time)` |
+| G5-8 | Own dispatch: `trigger_conditions: [1]` (only Guard 5's jq errors on it: "number has no keys"; a string `actions` does not error because `index` substring-matches, and a malformed `actions` errors in Guard 2's pass first) | RED with Guard 5's own `::error::` text, never PASS |
+| G5-9 | Own dispatch: zero-row plan | RED (existing vacuity floor, row A6) |
+| G5-10 | Frozen-pair create: `legacy_trigger_conditions` set, `trigger_conditions` null | RED, and the finding comes from Guard 2 (Guard 5 passes it by design), so narrowing Guard 2 at #7985 cannot silently open a gap |
+| G5-P1 | must-PASS: `create` with `[]` and the real create `after_unknown` (`{"id":true,"monitor_ids":[false],"trigger_conditions":[]}`) | PASS |
+| G5-P2 | must-PASS: `create` with the three transitions, same real `after_unknown` | PASS |
+| G5-P3 | must-PASS: two `no-op` rows, one art17 shape, one frequency-only (live rules untouched) | PASS |
+| G5-P4 | must-PASS: the migration itself, `update` with `before` art17 shape and `after` `[]` | PASS |
+| G5-P5 | must-PASS: `update` of `cron_monitor_failure` (three transitions) with `after_unknown.monitor_ids = [false,true]` (a cron monitor created in the same plan) | PASS |
 
 `_trow` builds the real element shape by default (one non-null key, the other four `null`, lifecycle keys as `{}`)
 and the real create `after_unknown`. `EXPECTED_TESTS` (line 40 of the suite, today 70) is bumped by the number of
 rows added.
 
 **Harness.** The must-PASS rows are the harness against an over-broad guard: a guard without the create/update
-selector reds P3, one reading `before` reds P5, one scanning all of `after_unknown` reds P1/P2/P7. Against a vacuous
-guard, the Phase 1 run commits rows 1-8 RED against the unmodified tripwire (rows 9-10 already pass today: they
+selector reds G5-P3, one reading `before` reds G5-P4, one scanning all of `after_unknown` reds G5-P1/P2/P5. Against a vacuous
+guard, the Phase 1 run commits rows G5-1..8 RED against the unmodified tripwire (G5-9 and G5-10 already pass today: they
 pin existing Guard A6/Guard 2 behaviour) as their own commit, and the PR
 body quotes that failing count. RED fixtures are built by `_trow` from literals, never as `jq` edits of a must-PASS
-fixture, and P1 differs from row 1 only in its `trigger_conditions`, so a guard keyed on anything else (name, action)
+fixture, and G5-P1 differs from G5-1 only in its `trigger_conditions`, so a guard keyed on anything else (name, action)
 cannot satisfy both. (Neutered-copy harness rows H1/H2 were cut at plan review: DHH and code-simplicity both flagged
 them as testing the test machinery, and the rows above cover the same failure modes.)
 
@@ -670,7 +752,7 @@ annotate #7985 (done).
 **Status:** reviewed
 **Assessment:** CLO agent, 2026-12-04: a monitoring gap, not a personal-data breach; the subject was still emailed.
 Must: count failed exports in the gap from `dsar_export_jobs` and Sentry (AC M3); append a dated note to the #13366
-row of `compliance-posture.md` (Phase 3 step 8). Should: one legal line in the rule comment; no Art. 30 register
+row of `compliance-posture.md` (Phase 3 step 8). Should: one legal line in the rule comment (folded into the compliance-posture note and the runbook sentence); no Art. 30 register
 change; migrate the two art17 rules in place without a paging gap (recorded on #13563). Pre-check done 2026-12-04:
 Sentry has zero `op:dsar-workspace-source-unavailable` issues in the last 14 days.
 
@@ -784,14 +866,14 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
 - [ ] M3. Gap count posted on #13559 (CLO must 1), windowed 2026-12-04T14:57Z to the workflow's `dateCreated`, from
       Sentry issues for `op:dsar-workspace-source-unavailable` and `dsar_export_jobs` rows with
       `failure_reason = 'workspace_source_unavailable'`; non-zero opens the operator-assigned `action-required` issue
-      of Phase 4 step 11. (The art17 rules' survival, once a separate M4, is proven by AC P5's zero updates/deletes
+      of Phase 4 step 11. (The art17 rules' survival is proven by AC P5's zero updates/deletes
       plus M1's live-fidelity probe.)
 
 ## Test Scenarios
 
 - unit (bash suite): Given a synthesized plan with a `create` of the pre-fix dsar shape, when the tripwire runs, then
   exit 1 and the finding line names `sentry_alert.dsar_workspace_source_unavailable actions=create` and
-  `event_frequency_count` (G5-1). Rows G5-2..G5-10 and P1, P2, P3, P5, P7 as in the Guard Contract matrix.
+  `event_frequency_count` (G5-1). Rows G5-2..G5-10 and G5-P1..P5 as in the Guard Contract matrix.
 - unit (vitest): Given `issue-alerts.tf`, the dsar block's triggers are empty and the reference is `[]`/`single`;
   negative controls reject the art17 set, a deleted trigger line and a legacy `every_event`; a multi-line `[]`
   passes.
