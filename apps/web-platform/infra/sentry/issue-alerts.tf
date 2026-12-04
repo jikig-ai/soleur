@@ -648,6 +648,12 @@ resource "sentry_alert" "byok_art_33_breach" {
 #     day per issue is only the ceiling (CLO ruling, #8572). Triggers fire only on an
 #     UNRESOLVED issue: an archived or ignored Art. 17 issue silences every later refusal
 #     that groups into it, so these issues are resolved after the sweep, never archived.
+#
+# (2026-12-04, #13559) DO NOT COPY THE TRIGGER SET BELOW. Since getsentry/sentry PR #129225 (2026-11-19) every
+# workflow create AND update rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+# `event_frequency_count` is an ACTION_FILTER condition. This rule survives only because Terraform never re-PUTs
+# it; any attribute edit is refused by tripwire Guard 5 until the rule is migrated (#13563). Recipes:
+# README.md "Trigger conditions Sentry accepts (#13559)".
 # The erasure report is deliberately NOT tagged `pin_fault`: that tag would also match
 # git-data-host-key-pin-fault below and send two emails for one refusal.
 resource "sentry_alert" "art17_erasure_incomplete" {
@@ -727,11 +733,15 @@ resource "sentry_alert" "art17_workspace_tree_erasure_incomplete" {
 # no repository) the job ends `failed` with failure_reason `workspace_source_unavailable` and NO archive, and
 # server/dsar-workspace-source.ts emits ONE reportSilentFallback with op=dsar-workspace-source-unavailable and a `host`
 # tag. A misconfigured host is an operator fix (moving the job to another host would hide it), so every repeat must
-# re-page: the art17 trigger set (three transitions + event_frequency_count 1h/0, which fires on every event). The
-# filter is the OP ALONE (the art17_workspace_tree_erasure_incomplete shape). Distinct `frequency_minutes = 48`
-# avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-47,60-63,120,240,360,720,1440,1442; keyed on action
-# shape + frequency, not conditions). Events carry the host key, a failure class, an attempt count, a temp-dir uuid
-# and a workspace hash prefix: no path, no content. Contract: test/sentry-dsar-workspace-source-alert-op-contract.test.ts.
+# re-page: the trigger group is EMPTY on purpose (#13559), and an empty group fires on every event the `op` filter
+# matches. Not the art17 set: Sentry refuses `event_frequency_count` as a trigger on create (README.md "Trigger
+# conditions Sentry accepts (#13559)"). This relies on Sentry treating an empty group as always-triggered (workflow
+# engine code and tests, not public docs); switch to a native `every_event` trigger once a provider release models it
+# (#13563). Resolve the Sentry issue after the fix, never archive it (an archived issue fires nothing); runbook
+# dsar-export-failed-job.md. The filter is the OP ALONE (the art17_workspace_tree_erasure_incomplete shape).
+# Distinct `frequency_minutes = 48` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-47,60-63,120,240,360,
+# 720,1440,1442; keyed on action shape + frequency, not conditions). Events carry the host key, a failure class, an
+# attempt count, a temp-dir uuid and a workspace hash prefix: no path, no content. Contract: test/sentry-dsar-workspace-source-alert-op-contract.test.ts.
 resource "sentry_alert" "dsar_workspace_source_unavailable" {
   organization      = var.sentry_org
   name              = "dsar-workspace-source-unavailable"
@@ -739,12 +749,8 @@ resource "sentry_alert" "dsar_workspace_source_unavailable" {
   frequency_minutes = 48
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { first_seen_event = {} },
-    { reappeared_event = {} },
-    { regression_event = {} },
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  # Empty, on purpose (#13559): an empty trigger group fires on EVERY event.
+  trigger_conditions = []
 
   action_filters = [
     {

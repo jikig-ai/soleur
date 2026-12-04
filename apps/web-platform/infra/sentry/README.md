@@ -52,6 +52,42 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   includes one uptime slot and bills each further monitor; marketing-site uptime
   (soleur.ai) is Better Stack's (`../uptime-alerts.tf`).
 
+## Trigger conditions Sentry accepts (#13559)
+
+Since getsentry/sentry PR #129225 (2026-11-19), every workflow create and update rejects a trigger outside Sentry's
+WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filter condition, not a trigger: the
+`dsar-workspace-source-unavailable` create failed on `main` with exactly that 400.
+
+- **The rule.** `trigger_conditions` may carry only `first_seen_event`, `reappeared_event`, `regression_event` and
+  `issue_resolved_trigger` (the WORKFLOW_TRIGGER group as provider 0.15.7 models it). Guard 5 in
+  `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, and a value unknown at plan time, on every
+  create, update and replace in both `plan_pr` and `apply`.
+- **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
+  filters match pages, throttled by `frequency_minutes` per issue. Example: `dsar_workspace_source_unavailable`.
+- **Page past a threshold:** `trigger_conditions = []` plus `event_frequency_count { interval, value }` in
+  `action_filters[].conditions`. **Not usable yet:** the projection maps only `tagged_event` in `condition_kinds`
+  (`tests/scripts/lib/sentry-alert-projection.jq`), so this shape reds the reference gate until both projection sides
+  and a shape-parity row map it (#13563).
+- **Lifecycle triggers plus an action-filter frequency does NOT re-page.** Action filters run only after a trigger
+  fires, so an open issue swallows every later event.
+- **Migrating a legacy rule (Guard 5 refused your edit).** 37 live rules still carry `event_frequency_count` in
+  `trigger_conditions`; they page only because Terraform never re-PUTs them. Any attribute edit re-sends the triggers,
+  so migrate the rule in the same PR:
+  1. art17 shape (three lifecycle triggers + `event_frequency_count {1h, 0}`) -> `trigger_conditions = []`;
+     frequency-only `{i, v>0}` -> blocked on the projection mapping above (#13563); the frozen pair -> #7985.
+  2. Regenerate that rule's `alert-reference.json` entry (`REGEN_CMD` in `scripts/sentry-alert-reference-gate.sh`, or
+     edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
+  3. Update any op-contract test pinning the shape
+     (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
+
+  If the update comes from a change made in Sentry's alert editor that Terraform plans to undo, undo that change
+  instead. Guard 5 is never bypassed.
+- **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop. A downloaded saved-plan JSON
+  can be checked locally with `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
+- **Provider bump.** Re-derive the provider's native trigger keys, then move the Guard 5 allowlist, the suite's
+  set-identity pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`) and the `every_event` RED row
+  (G5-6) together. Once a release models `every_event`, switch `dsar_workspace_source_unavailable` to it (#13563).
+
 ## Diagnostic rule: `agent-auth-failure` (temporary, #10455 / #10548)
 
 `sentry_alert.agent_auth_failure` (`issue-alerts.tf`, `frequency_minutes = 40`) routes the event that
