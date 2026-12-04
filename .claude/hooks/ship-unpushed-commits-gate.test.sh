@@ -1273,6 +1273,8 @@ t47_orchestrated_lexer_indirection_deny() {
     "python3 -c 'import os;os.system(\"gh -R other/repo pr merge 149 --squash --auto\")'" \
     "perl -e 'system(\"true;gh pr merge 149 --squash --auto\")'" \
     'gh${IFS}pr${IFS}merge 149 --squash --auto' \
+    "sudo env -S \"g''h pr merge 149 --squash --auto\"" \
+    "nohup env --split-string=\"g''h pr merge 149 --squash --auto\"" \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")

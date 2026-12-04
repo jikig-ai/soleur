@@ -107,7 +107,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -301,29 +301,33 @@ command_merge_lexed() {
       # env -S reparses one string as its command line. Re-lex that payload
       # (depth-capped) because shell-argv only re-enters shell -c/eval strings
       # when the shell itself is the visible command word.
-      if [[ "$base" == env && "$depth" -lt 2 ]]; then
-        for (( w = 1; w < argc; w++ )); do
-          ai=$((i + 4 + w * 2))
-          nested=""
-          env_arg="${items[$ai]}"
-          env_long="${env_arg%%=*}"
-          if [[ "$env_arg" == "-S" ]] || [[ "$env_long" == --s* && "$env_arg" != *=* && "--split-string" == "$env_long"* ]]; then
-            if (( w + 1 < argc )); then
-              nested="${items[$((ai + 2))]}"
+      if [[ "$depth" -lt 2 ]]; then
+        for (( env_pos = 0; env_pos < argc; env_pos++ )); do
+          env_ai=$((i + 4 + env_pos * 2))
+          [[ "${items[$env_ai]##*/}" == env ]] || continue
+          for (( w = env_pos + 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            nested=""
+            env_arg="${items[$ai]}"
+            env_long="${env_arg%%=*}"
+            if [[ "$env_arg" == "-S" ]] || [[ "$env_long" == --s* && "$env_arg" != *=* && "--split-string" == "$env_long"* ]]; then
+              if (( w + 1 < argc )); then
+                nested="${items[$((ai + 2))]}"
+              fi
+            elif [[ "$env_long" == --s* && "$env_arg" == *=* && "--split-string" == "$env_long"* ]]; then
+              nested="${env_arg#*=}"
+            elif [[ "$env_arg" == -* && "$env_arg" != --* && "$env_arg" == *S* ]]; then
+              nested="${env_arg#*S}"
+              if [[ -z "$nested" ]] && (( w + 1 < argc )); then
+                nested="${items[$((ai + 2))]}"
+              fi
             fi
-          elif [[ "$env_long" == --s* && "$env_arg" == *=* && "--split-string" == "$env_long"* ]]; then
-            nested="${env_arg#*=}"
-          elif [[ "$env_arg" == -* && "$env_arg" != --* && "$env_arg" == *S* ]]; then
-            nested="${env_arg#*S}"
-            if [[ -z "$nested" ]] && (( w + 1 < argc )); then
-              nested="${items[$((ai + 2))]}"
+            if [[ -n "$nested" ]]; then
+              nested_rc=0
+              command_merge_lexed "$nested" "$((depth + 1))" && return 0 || nested_rc=$?
+              [[ "$nested_rc" -eq 2 || "$nested_rc" -eq 3 ]] && return "$nested_rc"
             fi
-          fi
-          if [[ -n "$nested" ]]; then
-            nested_rc=0
-            command_merge_lexed "$nested" "$((depth + 1))" && return 0 || nested_rc=$?
-            [[ "$nested_rc" -eq 2 ]] && return 2
-          fi
+          done
         done
       fi
 
