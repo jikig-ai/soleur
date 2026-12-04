@@ -58,8 +58,9 @@ at the new one. Pin the model's input set closed, and pin every threshold from a
 2. **`test-all.sh --print-selection` ran too long; `pkill -f` was hook-blocked.** Recovery: TaskStop. **Prevention:**
    stop background tasks with TaskStop, never `pkill -f`.
 3. **The lead's first mutation batch timed out (rc=124) on the control and one mutant** because C4, vitest and parity
-   suites ran at the same time. Recovery: re-ran both alone (71 s and 63 s). **Prevention:** run a mutation batch with
-   nothing else on the machine, and treat rc=124 as no verdict.
+   suites ran at the same time. Recovery: re-ran both alone (71 s and 63 s). **Prevention:** start a mutation batch only
+   when `/proc/pressure/memory` reads `full avg60` below 5 and no other suite of this worktree is running (Error 11),
+   and treat rc=124 as no verdict.
 4. **A Python edit script raised `TypeError` (`%` on a function) before writing.** Recovery: re-ran with a string
    template. **Prevention:** none needed; the edit helper wrote nothing on failure.
 5. **`gh issue create` hook-blocked twice** (body file written in the same command; no consequence line).
@@ -75,8 +76,8 @@ at the new one. Pin the model's input set closed, and pin every threshold from a
    (5d8ee60433). **Prevention:** grep the diff for the PR's own number and read each hit's tense before pushing; see
    `2026-09-15-my-legal-record-said-the-change-had-landed-inside-the-pr-that-lands-it.md`.
 9. **Fix commit 96e4fb8553 named the test's own path `tf` and copied the function with a `sed` range.** Recovery:
-   `declare -f` in 5d8ee60433 removed both. **Prevention:** the fix-round seats exist for this; brief them on the fix
-   diff only.
+   `declare -f` in 5d8ee60433 removed both. **Prevention:** before pushing a fix that copies a
+   function, grep the fix diff for `sed -n '/^name()/,/^}/'`-style range copies and replace them with `declare -f`.
 10. **The test-design seat's M8 run was stopped by low memory.** Recovery: none needed; both grace rows had already
     reported "NOT caught". **Prevention:** none (one-off machine load).
 11. **The lead's `test-all.sh --affected` run died with RC=137 after only the Bun version warning,** while the seven
@@ -89,13 +90,17 @@ at the new one. Pin the model's input set closed, and pin every threshold from a
 12. **The plan's `credentials_required` declaration moved a repo-wide ratchet** (`preflight-discoverability-test.test.ts`
     G1, `BASELINE_DECLARED_PROBES` 106 -> 107) and no selected suite referenced the plan, so it surfaced only in the
     ship battery. Recovery: confirmed the declaration is genuine (a live grace has no unauthenticated read) and raised
-    the baseline with its PLACEMENT/TRUTH/NO SUBSTITUTE note. **Prevention:** a plan that adds a
-    `discoverability_test.credentials_required` line raises that baseline in the same PR; grep the test for
-    `BASELINE_DECLARED_PROBES` at plan time.
+    the baseline with its PLACEMENT/TRUTH/NO SUBSTITUTE note. This is the third miss of a rule that
+    `plan-sharp-edges.md` already states twice (the two `BASELINE_DECLARED_PROBES` bullets, #8654 and #8651). Prose did
+    not fire: the plan phase wrote the declaration without the bump, and the affected battery that selects G1 was
+    killed by memory pressure during work (Error 11). **Prevention:** at work exit, run
+    `git diff origin/main...HEAD -- knowledge-base/project/plans | grep -q '^+ *credentials_required:' && ! git diff --name-only origin/main...HEAD | grep -q preflight-discoverability-test && echo BUMP-BASELINE-MISSING`
+    and treat any output as a red.
 13. **A suite wrote the fixture `globals.css` into this worktree's working tree and index** during the memory-starved
     ship battery, which ended before its repo-write boundary re-read. Recovery: `git restore --source=HEAD --staged
     --worktree`, evidence added to #7919. **Prevention:** after any local battery that ends without its boundary
-    re-read, run `git status --short` and treat every path the branch never touched as an escaped write.
+    re-read, run `comm -23 <(git status --short | awk '{print $NF}' | sort) <(git diff --name-only "$(git merge-base origin/main HEAD)" | sort)`
+    and treat every path it prints as an escaped write.
 
 ## Tags
 
