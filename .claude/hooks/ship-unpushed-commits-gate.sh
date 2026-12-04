@@ -96,9 +96,10 @@ WORK_DIR="$HOOK_CWD"
 # utilities are ignored to preserve the documentation false-positive contract.
 command_merge_lexed() {
   local cmd="$1"
-  local lexer
+  local lexer embedded_merge_re
   lexer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/hooks/lib/shell-argv.pl"
   command -v perl >/dev/null 2>&1 && [[ -r "$lexer" ]] || return 2
+  embedded_merge_re="(^|[[:space:]])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
   local x n i argc pair_end w ai first base a b c
@@ -122,12 +123,20 @@ command_merge_lexed() {
         echo|printf|grep|rg|cat|sed|awk|perl|jq|git|test|true|false)
           i=$pair_end; continue ;;
       esac
-      for (( w = 0; w + 2 < argc; w++ )); do
+      for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
-        a="${items[$ai]}"; b="${items[$((ai + 2))]}"; c="${items[$((ai + 4))]}"
-        a="${a##*/}"
-        if [[ "$a" == "gh" && "$b" == "pr" && "$c" == "merge" ]]; then
+        a="${items[$ai]}"
+        # Wrapper payloads such as env -S carry the shell string as one argv
+        # word, so the inner gh/pr/merge tokens are not separate records.
+        if [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
+        fi
+        if (( w + 2 < argc )); then
+          b="${items[$((ai + 2))]}"; c="${items[$((ai + 4))]}"
+          a="${a##*/}"
+          if [[ "$a" == "gh" && "$b" == "pr" && "$c" == "merge" ]]; then
+            return 0
+          fi
         fi
       done
       i=$pair_end

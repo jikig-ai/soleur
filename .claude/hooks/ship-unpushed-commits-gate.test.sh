@@ -1082,6 +1082,24 @@ t40_orchestrated_unquoted_heredoc_substitution_deny() {
   rm -rf "$tmp"
 }
 
+
+# --- T41: env -S shell payload still enters the gate → DENY -------------------
+t41_orchestrated_env_s_payload_deny() {
+  local tmp work origin incidents payload out exit_code=0 merge_cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-env-s-payload")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-env-s-payload" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-env-s-payload" "release"
+  # shellcheck disable=SC2016  # payload row is literal input, never expanded here
+  merge_cmd="env -S 'bash -c \"gh pr merge 143 --squash --auto\"'"
+  payload=$(make_payload "$work" "$merge_cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T41 orchestrated env -S shell payload" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -1141,11 +1159,12 @@ for _case in t1_unpushed_commits_deny \
              t37_orchestrated_backticked_mention_pass \
              t38_orchestrated_hidden_executable_trigger_deny \
              t39_orchestrated_prefix_retarget_deny \
-             t40_orchestrated_unquoted_heredoc_substitution_deny; do
+             t40_orchestrated_unquoted_heredoc_substitution_deny \
+             t41_orchestrated_env_s_payload_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=41
+EXPECTED_CASES=42
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
