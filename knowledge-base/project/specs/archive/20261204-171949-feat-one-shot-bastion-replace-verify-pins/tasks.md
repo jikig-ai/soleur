@@ -47,7 +47,7 @@ Constraints for every task: never SSH, never `git stash`, no `doppler run` (none
 - [x] 4.2 Run `expenses-verify-by-check.sh` on the edited ledger and on a copy of the origin/main
   ledger, on the same day. The exit codes must match, `tail -n +2` of the outputs must match, and
   neither run may exit 2.
-- [ ] 4.3 `git diff --name-only origin/main...HEAD` lists only the two edited files, the planning
+- [x] 4.3 `git diff --name-only origin/main...HEAD` lists only the two edited files, the planning
   artifacts and compound's output.
 - [ ] 4.4 PR body: the five `Ref` lines. `closingIssuesReferences` must have length 0.
 
