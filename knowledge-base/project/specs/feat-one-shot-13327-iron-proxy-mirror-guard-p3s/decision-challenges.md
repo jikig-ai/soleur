@@ -14,3 +14,7 @@
 | F8 two pin-test nits | technical | Ruled by CTO agent, 2026-12-04: keep the é row, reword to "é pins that bc_ok's class is matched in the C locale"; move the xtrace describe beside the visibility rows |
 | F9 ADR-280 amendment | technical | Ruled by CTO agent, 2026-12-04: none - the inline-wrapper clause already says the library is the form everywhere else and never listed this engine; name the clause in the PR body and the census comment |
 | Production mirror/verify dispatch | operator (production-mutating) | Not part of this change: the PR touches no production surface; rehearse (throwaway zot, packages: read) runs on the PR. Any later mirror/verify dispatch still needs the operator's explicit go-ahead |
+
+## Addendum — 2026-12-04 (work phase)
+
+F3, selection-edge half, reversed by the implementer on measurement: adding `scripts/lib/bearer-curl.sh` to `AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS` is an INDEX-SHAPE edit outside the runner's registration grammar, which forces `runner-changed` (a full ~254 min local battery) on every affected run of this branch. CI runs fixed group shards, not `--affected`, so the edge only changes local selection, and CI's bundle run already covers the pin test (the block's own comment says so). The workflow `pull_request.paths` half of F3 stands.
