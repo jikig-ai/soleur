@@ -28,3 +28,10 @@ run_health_dir: .soleur/runs/feat-one-shot-retro-13441-ship-proposals-20261204T0
 - constraint: Do not touch the cancelled scheduled Inngest Health Watchdog run on 51e18c3332.
 - constraint: Leave the uncommitted .mcp.json edit in the main checkout alone.
 cto_spawns=1
+
+### Work Phase (2026-12-04)
+- Implemented s1, s3, s6 (53a888044d), RED fixture rows (a6cadeb3f7, 3011 pass / 46 fail), GREEN fences + prose (e706617f32, 3051 pass / 0 fail). Ship headroom 171 B.
+- Deviation: plan's S1 `X_V_CALLS=1` dropped; under SCEN_ROOT="" the PLUGIN_COPY verdict stub writes no vcalls, so the pin cannot hold.
+- harness.ts unchanged: its AwaitShell pattern `\[ship\.phase7\.` already covers shard_red. Tracking issue #13552 (Monitor wording). Comment posted on #13490.
+- Suites green: fixture 3051/0, ci-head-verdict, arm-check-sites, concurrent-ship, bun (1755/0), kb-consumers 32/32, trio census 652/0, lint-shell-capture-exit, fixture-relative-assert, fixture-dir-operand-assert, budget lint, markdownlint.
+- Affected gate UNRESOLVED at work exit: `--print-selection` was killed (rc 137) on a saturated host (load 95, 4 sibling suites). Re-run at ship Phase 4.
