@@ -1327,6 +1327,10 @@ assert_lacks "$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")" "required conte
 # Both halves of the instruction are pinned: what is owed, and the verdict that discharges it.
 reason_args "$W19b2" "$S19b2" "repo-wide ratchet lane is still owed before ready" "T19b-lane the token verdict says the repo-wide ratchet lane is still owed before ready" "$TOKFLAG"
 reason_args "$W19b2" "$S19b2" "ready only on verdict=PASS" "T19b-lane the token verdict says to ready only on the lane's verdict=PASS" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "the one without member=" "T19b-lane the quoted line is the lane's final verdict, not a member line" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "run bash scripts/pre-push-ratchet-lane.sh from the repo root" "T19b-lane the fallback is a runnable command" "$TOKFLAG"
+# Ship Phase 4 calls the gate with no flag: the bare run carries the same lane instruction.
+reason_args "$W19b2" "$S19b2" "repo-wide ratchet lane is still owed before ready" "T19b-lane (bare run) the token verdict says the ratchet lane is still owed"
 # Control: the CI-evidence SKIPPABLE (T19a's tree, no token, bare run) names no lane. The positive row first, so
 # an empty or refused output cannot pass the absence check.
 O19L="$(run_gate_args_out "$W19a" "$H19a")"
@@ -1867,4 +1871,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 477
+print_results 480

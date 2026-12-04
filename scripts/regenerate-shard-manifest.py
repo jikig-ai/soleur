@@ -872,17 +872,23 @@ def separate_arm_groups(legs, loads, weight_of, n):
             used.add(leg)
 
 
+GENERATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
 def read_generated_at(path):
     """The value of PATH's first `# generated-at=` header line (before the
     first data row); None when the file is absent, has no such line, or the
-    value is empty. The incremental path re-emits it through render()."""
+    value is not a well-formed UTC stamp — a damaged value (a hand-merged
+    header, say) restamps instead of being re-emitted forever. The
+    incremental path re-emits it through render()."""
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as fh:
         for raw in fh:
             line = raw.rstrip("\n")
             if line.startswith(GENERATED_AT_PREFIX):
-                return line[len(GENERATED_AT_PREFIX):] or None
+                value = line[len(GENERATED_AT_PREFIX):]
+                return value if GENERATED_AT_RE.match(value) else None
             if line.strip() and not line.startswith("#"):
                 return None
     return None

@@ -944,6 +944,21 @@ else
   check fail "T1d: stampless incumbent's stamp is wrong: [$GA_NM_S]"
 fi
 
+# T1f (must-PASS, non-canonical): a damaged stamp (two values, as a hand-merged
+# header leaves it) is replaced by one well-formed stamp, not kept forever.
+GA_BM="$FGA/badstamp-manifest.tsv"; GA_BD="$FGA/badstamp-durations.tsv"
+sed 's/^# generated-at=.*/# generated-at=2026-12-04T02:10:59Z 2026-12-05T00:00:00Z/' "$GA_M" > "$GA_BM"
+cp "$GA_D" "$GA_BD"
+{ cat "$FGA/registered.txt"; printf 'ga-m4\n'; } > "$FGA/registered-badstamp.txt"
+inc "$FGA/registered-badstamp.txt" "$GA_BM" "$GA_BD" --write > /dev/null 2> "$FGA/t1f-err.txt" || true
+GA_BM_S="$(ga_stamps "$GA_BM")"
+if [[ "$(printf '%s\n' "$GA_BM_S" | wc -l)" -eq 1 ]] \
+   && printf '%s\n' "$GA_BM_S" | grep -qE "$GA_RE"; then
+  check pass "T1f: a damaged # generated-at= value is restamped well-formed"
+else
+  check fail "T1f: damaged stamp kept or duplicated: [$GA_BM_S] $(tail -2 "$FGA/t1f-err.txt")"
+fi
+
 # === Fixture GA2: two incremental adds from one base merge clean ==============
 # T2: a throwaway repo whose base commit holds a full-regen pair. Branch A
 # registers ga-d5 (sorts after ga-b/ga-c/ga-d); branch B registers ga-z (sorts
@@ -1956,7 +1971,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=183
+MIN_CASES=184
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
