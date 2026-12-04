@@ -87,6 +87,61 @@ WORK_DIR="$HOOK_CWD"
 : "${CMD:=}"
 : "${WORK_DIR:=}"
 
+# Return 0 when the raw command contains an executable simple command whose
+# argv carries consecutive `gh pr merge` words, 1 when the shell lexer proves
+# no such record, and 2 when lexing is unavailable/inconclusive. The lexer
+# dequotes command names, follows substitutions and unquoted heredoc bodies,
+# and re-lexes shell -c/eval payloads; the regex trigger below cannot model
+# those execution positions. Text-producing arguments in common non-executing
+# utilities are ignored to preserve the documentation false-positive contract.
+command_merge_lexed() {
+  local cmd="$1"
+  local lexer
+  lexer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/hooks/lib/shell-argv.pl"
+  command -v perl >/dev/null 2>&1 && [[ -r "$lexer" ]] || return 2
+
+  local -a items=()
+  local x n i argc pair_end w ai first base a b c
+  while IFS= read -r -d '' x; do items+=("$x"); done \
+    < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
+  n=${#items[@]}
+  (( n >= 2 )) || return 2
+  [[ "${items[$((n - 2))]}" == "RC" && "${items[$((n - 1))]}" == "0" ]] || return 2
+
+  i=0
+  local saw_ok=0
+  while (( i < n - 2 )); do
+    if [[ "${items[$i]}" == "C" ]] && (( i + 2 < n - 2 )) \
+       && [[ "${items[$((i + 2))]}" =~ ^[1-9][0-9]*$ ]]; then
+      argc=${items[$((i + 2))]}
+      pair_end=$((i + 3 + argc * 2))
+      (( pair_end <= n - 2 )) || return 2
+      first="${items[$((i + 4))]}"
+      base="${first##*/}"
+      case "$base" in
+        echo|printf|grep|rg|cat|sed|awk|perl|jq|git|test|true|false)
+          i=$pair_end; continue ;;
+      esac
+      for (( w = 0; w + 2 < argc; w++ )); do
+        ai=$((i + 4 + w * 2))
+        a="${items[$ai]}"; b="${items[$((ai + 2))]}"; c="${items[$((ai + 4))]}"
+        a="${a##*/}"
+        if [[ "$a" == "gh" && "$b" == "pr" && "$c" == "merge" ]]; then
+          return 0
+        fi
+      done
+      i=$pair_end
+    elif [[ "${items[$i]}" == "OK" && $i -eq $((n - 3)) ]]; then
+      saw_ok=1
+      break
+    else
+      return 2
+    fi
+  done
+  (( saw_ok == 1 )) || return 2
+  return 1
+}
+
 # Word-boundary anchored regex prevents false positives on substrings like
 # `echo "gh pr merge example"`. The trigger enumeration covers shell execution
 # positions (chains, pipes, substitutions, groups, control words, and common
@@ -102,18 +157,21 @@ _MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
 _MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 _GH_GFLAGS='([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]]+)?|-R[^[:space:]]+)([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
 GH_MERGE_SHAPE="gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)"
-if ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
-  # SCAN intentionally strips quoted strings. For substitution backup, strip
-  # heredoc bodies and single-quoted spans but keep double-quoted text: command
-  # substitution still executes inside double quotes, while single-quoted or
-  # quoted-heredoc prose is inert documentation.
-  BACKUP_SCAN=$(strip_heredocs "$CMD" | perl -0777 -pe "s/'[^']*'/ /gs" 2>/dev/null || printf '%s' "$CMD")
-  SUBST_MERGE_RE="\\$\\([^)]*$GH_MERGE_SHAPE|\`[^\`]*$GH_MERGE_SHAPE|<\\([^)]*$GH_MERGE_SHAPE|>\\([^)]*$GH_MERGE_SHAPE"
-  SHELL_PAYLOAD_RE="((bash|sh)[[:space:]]+-c|eval)[[:space:]]+[\"']?[[:space:]]*${GH_MERGE_SHAPE}"
-  if ! grep -qE "$SUBST_MERGE_RE" <<<"$BACKUP_SCAN" \
-    && ! grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${SHELL_PAYLOAD_RE}" <<<"$CMD"; then
-    exit 0
+MERGE_TRIGGERED=0
+if grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
+  MERGE_TRIGGERED=1
+else
+  MERGE_LEX_RC=0
+  command_merge_lexed "$CMD" || MERGE_LEX_RC=$?
+  if [[ "$MERGE_LEX_RC" -eq 0 ]]; then
+    MERGE_TRIGGERED=1
+  elif [[ "$MERGE_LEX_RC" -eq 2 && "$CMD" == *gh* && "$CMD" == *merge* ]]; then
+    # A lexer bound/crash is inconclusive; a raw mention then fails closed.
+    MERGE_TRIGGERED=1
   fi
+fi
+if [[ "$MERGE_TRIGGERED" -eq 0 ]]; then
+  exit 0
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
 # requires it BEFORE pushing a CI fix, i.e. exactly while commits are unpushed. Judged on the RAW $CMD, and only
@@ -209,6 +267,13 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   # Inspect RAW input for control/execution syntax: double quotes strip from
   # SCAN, but command substitution still executes inside them.
   COMMAND_SHAPE_UNSAFE=0
+  # The one bindable orchestrated merge is canonical from the first command
+  # word. Environment assignments and launchers (`env -C`, `GIT_DIR`, `sudo -D`,
+  # timeout/nohup/time) can retarget repository resolution even when they do not
+  # name -R/--repo, so none of them may precede `gh`.
+  if [[ ! "$CMD" =~ ^[[:space:]]*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+[0-9]+([[:space:]]|$) ]]; then
+    COMMAND_SHAPE_UNSAFE=1
+  fi
   # shellcheck disable=SC2016  # the command-substitution marker is literal data
   if [[ "$CMD" == *$'\n'* || "$CMD" == *";"* || "$CMD" == *"&"* || "$CMD" == *"|"* || "$CMD" == *'`'* || "$CMD" == *'$('* || "$CMD" == *"<("* || "$CMD" == *">("* || "$CMD" == *"'"* || "$CMD" == *'"'* || "$CMD" == *"\\"* || "$CMD" == *'$'* || "$CMD" == *"*"* || "$CMD" == *"?"* || "$CMD" == *"["* || "$CMD" == *"]"* || "$CMD" == *"{"* || "$CMD" == *"}"* ]]; then
     COMMAND_SHAPE_UNSAFE=1

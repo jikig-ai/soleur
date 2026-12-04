@@ -1016,6 +1016,72 @@ t37_orchestrated_backticked_mention_pass() {
   rm -rf "$tmp"
 }
 
+
+# --- T38: hidden executable merge shapes still enter the gate → DENY ----------
+# Use a wrong-base binding so a trigger miss is visible as a false pass.
+t38_orchestrated_hidden_executable_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    '/usr/bin/gh pr merge 140 --squash --auto' \
+    '"gh" pr merge 140 --squash --auto' \
+    '\gh pr merge 140 --squash --auto' \
+    'bash -lc "gh pr merge 140 --squash --auto"' \
+    'zsh -c "gh pr merge 140 --squash --auto"' \
+    'bash -c "cd /tmp && gh pr merge 140 --squash --auto"' \
+    'GH_REPO="other/repo" gh pr merge 140 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-hidden-executable")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-hidden-executable" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-hidden-executable" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T38 orchestrated hidden executable trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T39: launcher/environment repo-context prefixes → DENY -------------------
+t39_orchestrated_prefix_retarget_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'env -C /tmp gh pr merge 141 --squash --auto' \
+    'GIT_DIR=/tmp/other/.git gh pr merge 141 --squash --auto' \
+    'sudo -D /tmp gh pr merge 141 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-prefix-retarget")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-prefix-retarget" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-prefix-retarget"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T39 orchestrated prefix retarget [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T40: substitution inside an unquoted heredoc → DENY ----------------------
+t40_orchestrated_unquoted_heredoc_substitution_deny() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-unquoted-heredoc")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-unquoted-heredoc" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-unquoted-heredoc" "release"
+  # shellcheck disable=SC2016  # the fixture is data for the hook; bash must not execute it here
+  cmd=$'cat <<EOF\n$(gh pr merge 142 --squash --auto)\nEOF'
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T40 orchestrated unquoted-heredoc substitution" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -1072,11 +1138,14 @@ for _case in t1_unpushed_commits_deny \
              t34_orchestrated_heredoc_mention_pass \
              t35_orchestrated_control_wrapper_trigger_deny \
              t36_orchestrated_shell_payload_trigger_deny \
-             t37_orchestrated_backticked_mention_pass; do
+             t37_orchestrated_backticked_mention_pass \
+             t38_orchestrated_hidden_executable_trigger_deny \
+             t39_orchestrated_prefix_retarget_deny \
+             t40_orchestrated_unquoted_heredoc_substitution_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=38
+EXPECTED_CASES=41
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
