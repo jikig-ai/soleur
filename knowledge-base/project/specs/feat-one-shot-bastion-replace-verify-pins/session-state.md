@@ -27,3 +27,8 @@ run_health_dir: .soleur/runs/feat-one-shot-bastion-replace-verify-pins-20261204T
 ## Operator Constraints
 
 - constraint: never SSH, never read live secrets without my go, no git stash, Ref (never Closes) 12867 9421 12008 13489 13504.
+
+## Work Phase
+
+- Status: complete (commit 5e81070e6d). #12867 comment: https://github.com/jikig-ai/soleur/issues/12867#issuecomment-7416180704
+- Affected gate: REFUSED rc=4 (runner-refused: apps/web-platform node_modules absent; npm ci SIGKILLed twice within 11 s under host memory pressure, PSI full avg60 about 52 percent, 3 sibling test-all runs). 139 of 804 selected; every non-webplat suite that ran reported 0 FAIL. Not a pass; CI required test is the gate for the webplat arm. Diff is markdown-only.
