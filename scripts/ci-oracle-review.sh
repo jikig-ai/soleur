@@ -6,10 +6,12 @@
 # bound admin/maintainer review act (ADR-276 amendment 2026-12-04):
 #   * pull_request — the merge-ref diff touches a BASE oracle-list member AND (the author is a human repository
 #     admin/maintainer OR an APPROVED review by a human repository admin/maintainer whose commit_id is the PR head
-#     SHA exists). GitHub bars self-approval, so the author arm is the release valve for admin/maintainer-authored
-#     oracle changes. Repository role is resolved live via `GET /repos/{owner}/{repo}/collaborators/{login}/permission`
-#     (requiring `user.type == "User"` and `admin` or `maintain`; bots and plain `write`/`triage`/`read`/`none`
-#     accounts are excluded; HTTP 404 is definitively untrusted; any other API/shape failure fails closed as `api`).
+#     SHA exists, with no active CHANGES_REQUESTED from a trusted admin/maintainer). GitHub bars self-approval, so
+#     the author arm is the release valve for admin/maintainer-authored oracle changes. Repository role is resolved
+#     live via `GET /repos/{owner}/{repo}/collaborators/{login}/permission` (requiring `user.type == "User"`,
+#     matching `user.login`, and `admin` or `maintain`; bots and plain `write`/`triage`/`read`/`none` accounts are
+#     excluded; user-specific HTTP 404 `"<login> is not a user"` is definitively untrusted; any other API/shape
+#     failure fails closed as `api`).
 #     The classification list is resolved at run time from the
 #     BASE commit in canonical-first order (the surface file wins wherever the two sources coexist on a branch —
 #     they never coexist on main): `git show <base>:scripts/ci-oracle-surface.txt` -> the base's legacy
@@ -51,7 +53,7 @@
 # VERDICT GRAMMAR (pinned by scripts/ci-oracle-review.test.sh):
 #   event      ^[a-z_]+$          (unset renders `unset`)
 #   oracle_diff^(0|1)$            pull_request only; merge_group always 0
-#   author     ^[A-Za-z0-9-]+(\[bot\])?$|-  merge_group renders `-`
+#   author     ^[A-Za-z0-9_-]+(\[bot\])?$|-  merge_group renders `-`
 #   approved   ^(0|1)$
 #   members    ^[0-9]+$           merge_group member count; pull_request 0
 #   verdict    ^(pass|fail)$
@@ -141,14 +143,15 @@ gh_read() {
 PERM_CACHE=$'\n'
 ACTOR_TRUSTED="no"
 actor_is_trusted() {
-  local login="$1" key attempt raw verdict ok=0
+  local login="$1" key attempt raw trust_verdict ok=0
   ACTOR_TRUSTED="no"
+  # Login shape guard before any branching or URL interpolation (prevents path traversal from review payloads;
+  # allows legacy/EMU `_` logins and literal `[bot]` suffix).
+  [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$ ]] || finish fail api
   # Bots are never trusted human oracle authors/reviewers; skip API lookup entirely.
   case "$login" in
     *"[bot]") return 0 ;;
   esac
-  # Login shape guard before URL interpolation (prevents path traversal from review payloads).
-  [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || finish fail api
   key="$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')"
   case "$PERM_CACHE" in
     *$'\n'"${key}=yes"$'\n'*) ACTOR_TRUSTED="yes"; return 0 ;;
@@ -161,8 +164,9 @@ actor_is_trusted() {
       ok=1
       break
     fi
-    # Definitive HTTP 404 (deleted or non-user account) — untrusted, never retried, never an API outage.
-    if jq -e 'type == "object" and (.status == "404" or .status == 404)' <<<"$raw" >/dev/null 2>&1; then
+    # Definitive user-specific HTTP 404 ("<login> is not a user") — untrusted, never retried, never an API outage.
+    # Generic 404 ("Not Found" for repo/endpoint/auth errors) falls through to retry and fails closed as `api`.
+    if jq -e 'type == "object" and (.status == "404" or .status == 404) and ((.message | type) == "string") and (.message | endswith(" is not a user"))' <<<"$raw" >/dev/null 2>&1; then
       PERM_CACHE="${PERM_CACHE}${key}=no"$'\n'
       ACTOR_TRUSTED="no"
       return 0
@@ -171,9 +175,11 @@ actor_is_trusted() {
   done
   [ "$ok" -eq 1 ] || die "gh api failed reading collaborator permission"
 
-  verdict="$(jq -er '
+  trust_verdict="$(jq -er --arg key "$key" '
     if (type != "object")
        or ((.user | type) != "object")
+       or ((.user.login | type) != "string")
+       or ((.user.login | ascii_downcase) != $key)
        or ((.user.type | type) != "string")
        or ((.user.permissions | type) != "object")
        or ((.user.permissions.admin | type) != "boolean")
@@ -189,12 +195,12 @@ actor_is_trusted() {
     else "no"
     end
   ' <<<"$raw" 2>/dev/null)" || finish fail api
-  case "$verdict" in
+  case "$trust_verdict" in
     yes|no) ;;
     *) finish fail api ;;
   esac
-  PERM_CACHE="${PERM_CACHE}${key}=${verdict}"$'\n'
-  ACTOR_TRUSTED="$verdict"
+  PERM_CACHE="${PERM_CACHE}${key}=${trust_verdict}"$'\n'
+  ACTOR_TRUSTED="$trust_verdict"
   return 0
 }
 
@@ -204,7 +210,7 @@ pr_arm() {
   [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || finish fail input
   [[ "${PR_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || finish fail input
   [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || finish fail input
-  [[ "${PR_AUTHOR:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || finish fail input
+  [[ "${PR_AUTHOR:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] || finish fail input
   author="$PR_AUTHOR"
 
   # The merge-ref shape: HEAD is GITHUB_SHA, has exactly two parents, HEAD^2 is the PR head. All 40-hex.
@@ -276,36 +282,51 @@ PY
   actor_is_trusted "$author"
   [ "$ACTOR_TRUSTED" = yes ] && finish pass author
 
-  gh_read "the reviews of PR #${PR_NUMBER}" --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews"
-  local reviews="$REPLY_JSON" bound_logins any_logins reviewer
-  # --paginate concatenates one JSON array per page; slurp and flatten. An unparseable reply is fail-closed `api`.
-  bound_logins="$(jq -rs --arg sha "$PR_HEAD_SHA" '
-    if any(.[]; type != "array") then error("shape") else . end
+  gh_read "the reviews of PR #${PR_NUMBER}" --paginate "repos/${REPO}/pulls/${PR_NUMBER}/reviews?per_page=100"
+  local reviews="$REPLY_JSON" review_summary kind reviewer
+  # --paginate concatenates one JSON array per page; slurp and flatten. An empty or unparseable reply is fail-closed `api`.
+  # Reduce to each reviewer's latest decisive review (APPROVED | CHANGES_REQUESTED | DISMISSED), ordered by
+  # (submitted_at, id); COMMENTED and PENDING do not retract an approval on GitHub.
+  review_summary="$(jq -rs --arg sha "$PR_HEAD_SHA" '
+    if length == 0 or any(.[]; type != "array") then error("shape") else . end
     | [.[][] | if type != "object" then error("shape") else . end
-       | select(.state == "APPROVED" and .commit_id == $sha)
+       | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
        | select(.user != null)
-       | if (.user | type) != "object" or (.user.login | type) != "string" then error("shape") else .user.login end]
-    | unique[]
+       | if (.user | type) != "object"
+            or (.user.login | type) != "string"
+            or ((.user.login | test("^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\\[bot\\])?$")) | not)
+         then error("shape")
+         else . end]
+    | group_by(.user.login | ascii_downcase)
+    | map(sort_by([(.submitted_at // ""), (.id // 0)]) | last)
+    | .[]
+    | if .state == "CHANGES_REQUESTED" then "changes_requested\t" + .user.login
+      elif .state == "APPROVED" and .commit_id == $sha then "bound\t" + .user.login
+      elif .state == "APPROVED" then "stale\t" + .user.login
+      else empty
+      end
   ' <<<"$reviews" 2>/dev/null)" || finish fail api
-  while IFS= read -r reviewer; do
-    [ -n "$reviewer" ] || continue
+
+  # Pass 1: an active CHANGES_REQUESTED from any trusted admin/maintainer blocks merge even if another approved.
+  while IFS=$'\t' read -r kind reviewer; do
+    [ "$kind" = changes_requested ] && [ -n "$reviewer" ] || continue
+    actor_is_trusted "$reviewer"
+    if [ "$ACTOR_TRUSTED" = yes ]; then finish fail review-required; fi
+  done <<< "$review_summary"
+
+  # Pass 2: a SHA-bound APPROVED review from any trusted admin/maintainer satisfies the gate.
+  while IFS=$'\t' read -r kind reviewer; do
+    [ "$kind" = bound ] && [ -n "$reviewer" ] || continue
     actor_is_trusted "$reviewer"
     if [ "$ACTOR_TRUSTED" = yes ]; then approved=1; finish pass approved; fi
-  done <<< "$bound_logins"
+  done <<< "$review_summary"
 
-  any_logins="$(jq -rs '
-    if any(.[]; type != "array") then error("shape") else . end
-    | [.[][] | if type != "object" then error("shape") else . end
-       | select(.state == "APPROVED")
-       | select(.user != null)
-       | if (.user | type) != "object" or (.user.login | type) != "string" then error("shape") else .user.login end]
-    | unique[]
-  ' <<<"$reviews" 2>/dev/null)" || finish fail api
-  while IFS= read -r reviewer; do
-    [ -n "$reviewer" ] || continue
+  # Pass 3: an APPROVED review from a trusted admin/maintainer on an older SHA reports stale-approval.
+  while IFS=$'\t' read -r kind reviewer; do
+    [ "$kind" = stale ] && [ -n "$reviewer" ] || continue
     actor_is_trusted "$reviewer"
     if [ "$ACTOR_TRUSTED" = yes ]; then finish fail stale-approval; fi
-  done <<< "$any_logins"
+  done <<< "$review_summary"
   finish fail review-required
 }
 
