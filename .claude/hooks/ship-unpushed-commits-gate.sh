@@ -184,8 +184,19 @@ if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]];
 fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
-  MERGE_INVOCATION_COUNT=$(printf '%s
+  # Static counting cannot prove which merge a chained or substituted shell
+  # command will execute (global gh flags can move `pr merge` out of the
+  # literal shape). Orchestrated children therefore get one unchained command.
+  COMMAND_SHAPE_UNSAFE=0
+  # shellcheck disable=SC2016  # the command-substitution marker is literal data
+  if [[ "$SCAN" == *$'\n'* || "$SCAN" == *";"* || "$SCAN" == *"&"* || "$SCAN" == *"|"* || "$SCAN" == *'`'* || "$SCAN" == *'$('* ]]; then
+    COMMAND_SHAPE_UNSAFE=1
+  fi
+  MERGE_INVOCATION_COUNT=0
+  if [[ "$COMMAND_SHAPE_UNSAFE" -eq 0 ]]; then
+    MERGE_INVOCATION_COUNT=$(printf '%s
 ' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}')
+  fi
   PR_NUMBER=""
   if [[ "$MERGE_INVOCATION_COUNT" -eq 1 ]]; then
     PR_NUMBER=$(printf '%s
@@ -203,7 +214,7 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
     fi
   fi
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  if [[ "$MERGE_INVOCATION_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
+  if [[ "$COMMAND_SHAPE_UNSAFE" -eq 1 || "$MERGE_INVOCATION_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
     jq -n '{
       hookSpecificOutput: {

@@ -736,6 +736,24 @@ t24_orchestrated_numeric_prefix_deny() {
   rm -rf "$tmp"
 }
 
+# --- T25: chained globally-qualified gh merge target → DENY ----------------
+# Counting literal `gh pr merge` text cannot prove what a chained command will
+# execute: global gh flags can move `pr merge` later in the invocation. An
+# orchestrated merge must be a single unchained command.
+t25_orchestrated_global_flag_chain_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-global-chain")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-global-chain" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-global-chain"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto; gh --repo jikig-ai/soleur pr merge 999 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T25 orchestrated global-flag chained target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -779,11 +797,12 @@ for _case in t1_unpushed_commits_deny \
              t21_orchestrated_scope_pass \
              t22_orchestrated_chained_target_deny \
              t23_orchestrated_nonnumeric_chain_deny \
-             t24_orchestrated_numeric_prefix_deny; do
+             t24_orchestrated_numeric_prefix_deny \
+             t25_orchestrated_global_flag_chain_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=25
+EXPECTED_CASES=26
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
