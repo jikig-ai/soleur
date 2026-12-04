@@ -594,21 +594,14 @@ PY
     || no "degraded() did not write mirror_reason (the Slack message and step summary key on it)"
 
   # --- behavioral leg 2: live-first non-starving dual-org Zot mirroring (#13472) ---
+  # Skip the crane download/sha256/sudo-install call in the test copy (crane is stubbed below;
+  # avoids stubbing sha256sum/curl/sudo or touching /tmp/crane.tgz).
+  BODY_DUAL="$SCRATCH/mirror-body-dual.sh"
+  sed 's/^retry install_crane || rc=\$?$/rc=0/' "$BODY" > "$BODY_DUAL"
+  if cmp -s "$BODY" "$BODY_DUAL"; then
+    no "dual-org mirror harness: failed to bypass install_crane in extracted step body"
+  fi
   mkdir -p "$SCRATCH/dualbin"
-  cat > "$SCRATCH/dualbin/curl" <<'STUB'
-#!/usr/bin/env bash
-out=""; prev=""
-for a in "$@"; do [[ "$prev" == "-o" ]] && out="$a"; prev="$a"; done
-: > "$out"
-STUB
-  cat > "$SCRATCH/dualbin/sha256sum" <<'STUB'
-#!/usr/bin/env bash
-exit 0
-STUB
-  cat > "$SCRATCH/dualbin/sudo" <<'STUB'
-#!/usr/bin/env bash
-exit 0
-STUB
   cat > "$SCRATCH/dualbin/sleep" <<'STUB'
 #!/usr/bin/env bash
 exit 0
@@ -639,7 +632,7 @@ STUB
         GITHUB_OUTPUT="$d/gho" GITHUB_STEP_SUMMARY="$d/sum" RUNNER_TEMP="$d" \
         IMAGE="ghcr.io/soleur-ai/soleur-inngest-bootstrap" TAG="v1.1.77" \
         MIRROR_ONLY="$mo" BRIDGE_OUTCOME="success" \
-        bash --noprofile --norc "$BODY"
+        bash --noprofile --norc "$BODY_DUAL"
     ) > "$d/stdout" 2>&1 || rc=$?
     echo "$rc" > "$d/rc"
   }
