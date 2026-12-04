@@ -2273,7 +2273,7 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
     ];
     for (const a of soleurBuckets) {
       expect(allResources, `${a} must be a declared resource`).toContain(a);
-      expect(allTargets.has(a), `${a} must be in the default push-apply -target list`).toBe(true);
+      expect(allTargets.has(a), `${a} must have a -target= line outside the stripped dispatch jobs`).toBe(true);
       expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
       expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
       expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);

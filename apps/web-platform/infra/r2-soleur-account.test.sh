@@ -18,6 +18,11 @@
 # Residuals (stated, not checked): sibling roots (separate state); module DIRECTORIES, which share this root's
 # state but are not read here — a module call that maps the alias is caught by G4 at the call site, and a
 # bucket inside a module on the default provider fails at apply (the default token has no R2 scope).
+# strip_comments is a STAND-IN for the HCL parser, not the engine of record: `terraform validate` and the plan
+# in CI are. Shapes it may still mis-read, each a parse error or an apply-time failure rather than a silent
+# Soleur-account write: a resource type label spelled with string escapes, an identifier split by a block
+# comment, a `<<` heredoc opener inside an interpolation. Its contract is L1 (no real line lost on this tree)
+# plus fail-closed on an unterminated comment; a new mis-read shape is added as a G4 row, not a new lexer.
 #
 # Every assertion is MUTATION-TESTED with the helpers of workspaces-luks-header-web.test.sh: the predicate is
 # re-run against a deliberately broken copy and MUST flip to failing, and a row is only graded when the
@@ -57,10 +62,12 @@ fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 
 # strip_comments is a small HCL lexer: it drops `#` and `//` line comments and `/* ... */` block comments
 # (single- AND multi-line: a multi-line block removes the code it wraps from the Terraform config, so it must
-# remove it from what the predicates read too), but ONLY outside double-quoted strings and heredoc bodies, so a
-# `/*` inside a string ("/api/shared/*") or a comment ("# /etc/default/*") opens nothing. Strings cannot span
-# lines in HCL, so a mis-tracked quote is bounded to its line. An unterminated block comment fails CLOSED:
-# the lexer emits the sentinel line @@UNTERMINATED@@ and every predicate refuses on it.
+# remove it from what the predicates read too), but ONLY in code: never inside a quoted string, and a `${` or
+# `%{` template interpolation inside a string is code again, with its own nested strings (a stack, so
+# "${f("/*")}" opens nothing). Heredoc bodies are string content and print as blank lines. A quoted string
+# cannot span lines in HCL, so the string stack resets at each line end and a mis-tracked quote is bounded to
+# its line; only a block comment carries across lines. An unterminated block comment fails CLOSED: the lexer
+# emits the sentinel line @@UNTERMINATED@@ and every predicate refuses on it.
 strip_comments() {
   [ -f "$1" ] || return 0
   awk '
@@ -68,23 +75,28 @@ strip_comments() {
       line = $0
       if (hd != "") {
         t = line; sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t)
-        if (t == hd) hd = ""
-        print line; next
+        if (t == hd) { hd = ""; print line } else { print "" }
+        next
       }
-      out = ""; n = length(line); i = 1; instr = 0; pend = ""
+      out = ""; n = length(line); i = 1; pend = ""
+      sp = 0                      # stack depth: 0 = top-level code; st[k] = "s" string, "i" interpolation, "b" brace
       while (i <= n) {
-        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        c = substr(line, i, 1); c2 = substr(line, i, 2); c3 = substr(line, i, 3)
         if (blk) { if (c2 == "*/") { blk = 0; i += 2 } else { i++ }; continue }
-        if (instr) {
-          out = out c
-          if (c == "\\") { out = out substr(line, i + 1, 1); i += 2; continue }
-          if (c == "\"") instr = 0
-          i++; continue
+        if (sp > 0 && st[sp] == "s") {
+          if (c == "\\") { out = out c substr(line, i + 1, 1); i += 2; continue }
+          if (c3 == "$${" || c3 == "%%{") { out = out c3; i += 3; continue }
+          if (c2 == "${" || c2 == "%{") { st[++sp] = "i"; out = out c2; i += 2; continue }
+          if (c == "\"") sp--
+          out = out c; i++; continue
         }
-        if (c == "\"") { instr = 1; out = out c; i++; continue }
+        # code: top level, or inside an interpolation / a brace nested in one
+        if (c == "\"") { st[++sp] = "s"; out = out c; i++; continue }
+        if (sp > 0 && c == "{") { st[++sp] = "b"; out = out c; i++; continue }
+        if (sp > 0 && c == "}") { sp--; out = out c; i++; continue }
         if (c == "#" || c2 == "//") break
         if (c2 == "/*") { blk = 1; i += 2; continue }
-        if (c2 == "<<") {
+        if (sp == 0 && c2 == "<<") {
           rest = substr(line, i + 2)
           if (match(rest, /^-?[A-Za-z_][A-Za-z0-9_]*/)) { pend = substr(rest, RSTART, RLENGTH); sub(/^-/, "", pend) }
         }
@@ -227,9 +239,11 @@ p_alias_with_main() { p_alias_binding "$1" "${OTHER_TF[@]}"; }
 # cloudflare.r2_soleur (a resource `provider =`, quoted or not, or a module `providers` map entry written with
 # `=` or `:`); (c) every cloudflare_r2_bucket outside it stays on the legacy var.cf_r2_account_id, so a
 # Soleur-account bucket cannot appear in another file through the default provider either; and (d) no
-# moved/import/removed block outside it names a *_soleur bucket address.
+# moved/import/removed block outside it names a *_soleur bucket address; and (b') outside it, every
+# `r2_soleur` identifier (string literals blanked) is the single var.cf_api_token_r2_soleur reference in
+# main.tf's alias block or one in variables.tf.
 p_root_isolation() {
-  local d="$1" f base code
+  local d="$1" f base code nostr n_all n_var
   for f in "$d"/*override.tf "$d"/*override.tf.json "$d"/*.tf.json; do
     [ -e "$f" ] && { echo 0; return; }
   done
@@ -242,13 +256,27 @@ p_root_isolation() {
     code="$(strip_comments "$f")"
     unterminated "$code" && { echo 0; return; }
     if grep -Eq '[=:][[:space:]]*"?cloudflare\.r2_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
+    # (b') identifier census: with string literals blanked, every `r2_soleur` token outside the bucket file must
+    # be the variable reference var.cf_api_token_r2_soleur, used once in main.tf (the alias's api_token) and in
+    # variables.tf (its own validation) and nowhere else. This refuses any other spelling of a reference to the
+    # alias (spaces around the dot, a second provider block reusing the token) without enumerating spellings.
+    nostr="$(sed -E 's/"([^"\\]|\\.)*"/""/g' <<<"$code")"
+    n_all="$(grep -o 'r2_soleur' <<<"$nostr" | grep -c '')"
+    n_var="$(grep -oE '(^|[^A-Za-z0-9_.])var\.cf_api_token_r2_soleur([^A-Za-z0-9_]|$)' <<<"$nostr" | grep -c '')"
+    [ "$n_all" = "$n_var" ] || { echo 0; return; }
+    case "$base" in
+      main.tf) [ "$n_all" = "1" ] || { echo 0; return; } ;;
+      variables.tf) : ;;
+      *) [ "$n_all" = "0" ] || { echo 0; return; } ;;
+    esac
     # (d) no moved/import/removed block outside the bucket file re-points or forgets a *_soleur address.
     if grep -Eq '^[[:space:]]*(to|from)[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.[A-Za-z0-9_]+_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
     if ! awk '
       /^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"/ { inb = 1; d = 0 }
       inb {
         if ($0 ~ /^[[:space:]]*account_id[[:space:]]*=/ && $0 !~ /=[[:space:]]*var\.cf_r2_account_id[[:space:]]*$/) bad = 1
-        d += gsub(/\{/, "{"); d -= gsub(/\}/, "}")
+        t = $0; gsub(/"([^"\\]|\\.)*"/, "\"\"", t)
+        d += gsub(/\{/, "{", t); d -= gsub(/\}/, "}", t)
         if (d <= 0 && /\}/) inb = 0
       }
       END { exit bad ? 1 : 0 }' <<<"$code"; then
@@ -441,6 +469,8 @@ assert_mutation_append "G3 (a second r2_soleur alias block, indented)" p_alias_w
     alias     = "r2_soleur"
     api_token = var.cf_api_token_r2
   }'
+assert_mutation "G3 (the api_token line moved into a heredoc body: the block then sets no api_token)" p_alias_with_main "$MAIN_TF" \
+  's/^  api_token = var\.cf_api_token_r2_soleur$/  user_agent_operator_suffix = <<EOT\n  api_token = var.cf_api_token_r2_soleur\nEOT/'
 assert_mutation "G3 (a multi-line /* */ decoy holds the correct api_token above a legacy live line)" p_alias_with_main "$MAIN_TF" \
   's/^  api_token = var\.cf_api_token_r2_soleur$/  \/*\n  api_token = var.cf_api_token_r2_soleur\n  *\/\n  api_token = var.cf_api_token_r2/'
 
@@ -474,6 +504,21 @@ assert_root_mutation "G4 (a moved block in another file re-points a _soleur addr
   from = cloudflare_r2_bucket.workspaces_luks_header_soleur
   to   = cloudflare_r2_bucket.elsewhere
 }'
+assert_root_mutation "G4 (the alias referenced with spaces around the dot)" zz-extra.tf \
+  'resource "cloudflare_r2_bucket_cors" "extra" {
+  provider   = cloudflare . r2_soleur
+  account_id = var.cf_r2_account_id
+}'
+assert_root_mutation "G4 (a second provider block elsewhere reusing var.cf_api_token_r2_soleur)" zz-extra.tf \
+  'provider "cloudflare" {
+  alias     = "other"
+  api_token = var.cf_api_token_r2_soleur
+}'
+assert_root_mutation "G4 (a '}' inside a string ends the block early, hiding a later Soleur account_id)" zz-extra.tf \
+  'resource "cloudflare_r2_bucket" "extra" {
+  name = "soleur-extra}"
+  account_id = var.cf_account_id
+}'
 assert_root_mutation "G4 (a module call mapping its cloudflare provider to cloudflare.r2_soleur)" zz-extra.tf \
   'module "extra" {
   source    = "./modules/git-data-userdata"
@@ -496,33 +541,56 @@ assert_root_mutation "G4 (a bound bucket appended to cache.tf, BELOW its \"/api/
   account_id = var.cf_account_id
   name       = "soleur-extra"
 }'
+assert_root_mutation "G4 (a '/*' inside a string nested in \${...} opens nothing; the mapping below it is seen)" server.tf \
+  'module "extra" {
+  source    = "./modules/git-data-userdata"
+  paths     = ["${trimsuffix(local.edge_base, "/*")}/assets/*"]
+  providers = {
+    cloudflare = cloudflare.r2_soleur
+  }
+  schedule  = "*/30 * * * *"
+}'
 assert_root_mutation "G4 (an unterminated /* block comment in a root file fails closed)" zz-extra.tf \
   '/* opened and never closed
 resource "cloudflare_r2_bucket" "hidden" {
   provider = cloudflare.r2_soleur
 }'
 
-# L1 — the lexer hides no real code: for EVERY top-level *.tf, each column-0 block header a plain grep finds
-# survives strip_comments. A lexer that swallows a file (a `/*` inside a string or a comment read as an
-# opener) blinds G3/G4 to everything below it; this row is the positive control that would have caught it.
-lexer_keeps_headers() {
-  local f raw kept
+# L1 — the lexer hides no real code: for EVERY top-level *.tf, each column-0 block header AND each
+# `name =` assignment line that a comment- and heredoc-aware line count finds survives strip_comments. A lexer
+# that swallows a span (a `/*` inside a string, a comment, or a string nested in `${...}` read as an opener)
+# blinds G3/G4 to everything in it; this is the positive control over the real tree (no file here has a
+# genuine block comment, so the two counts are equal today).
+L1_HDR='^(resource|module|provider|data|variable|output|locals|moved|removed|import|terraform|check)[[:space:]]'
+L1_ASG='^[[:space:]]*[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*='
+raw_code_lines() {
+  awk '{
+    if (hd != "") { t = $0; gsub(/^[ \t]+|[ \t]+$/, "", t); if (t == hd) hd = ""; next }
+    if ($0 ~ /^[ \t]*(#|\/\/)/) next
+    print
+    if (match($0, /<<-?[A-Za-z_][A-Za-z0-9_]*[ \t]*$/)) { m = substr($0, RSTART, RLENGTH); sub(/^<<-?/, "", m); sub(/[ \t]+$/, "", m); hd = m }
+  }' "$1"
+}
+lexer_keeps_code() {
+  local f raw kept re
   for f in "${ALL_TF[@]}"; do
-    raw="$(grep -Ec '^(resource|module|provider|data|variable|output|locals|moved|removed|import|terraform|check)[[:space:]]' "$f")"
-    kept="$(strip_comments "$f" | grep -Ec '^(resource|module|provider|data|variable|output|locals|moved|removed|import|terraform|check)[[:space:]]')"
-    [ "$raw" = "$kept" ] || { printf 'lexer dropped %s of %s headers in %s\n' "$((raw - kept))" "$raw" "$(basename "$f")" >&2; return 1; }
+    for re in "$L1_HDR" "$L1_ASG"; do
+      raw="$(raw_code_lines "$f" | grep -Ec "$re")"
+      kept="$(strip_comments "$f" | grep -Ec "$re")"
+      [ "$raw" = "$kept" ] || { printf 'lexer dropped %s of %s lines matching %s in %s\n' "$((raw - kept))" "$raw" "$re" "$(basename "$f")" >&2; return 1; }
+    done
   done
 }
-if lexer_keeps_headers; then pass; else fail "L1 strip_comments hides real block headers in a top-level *.tf"; fi
+if lexer_keeps_code; then pass; else fail "L1 strip_comments hides real block headers or assignments in a top-level *.tf"; fi
 
 assert_permitted_variant "H2 G1 permitted variant (order, whitespace, comments) stays green" p_bucket_shape "$TF"
 assert_permitted_variant "H2 G2 permitted variant stays green" p_exact_set "$TF"
 
 # --- Minimum-cardinality guard (a silent-empty harness must fail loud) ---------------------------
-# G1 1+10, G2 1+5, G3 1+4, G4 1+11, L1 1, H2 2 = 11 + 6 + 5 + 12 + 1 + 2 = 37.
+# G1 1+10, G2 1+5, G3 1+5, G4 1+15, L1 1, H2 2 = 11 + 6 + 6 + 16 + 1 + 2 = 42.
 total=$((passes + fails))
-if [ "$total" -lt 37 ]; then
-  printf 'FAIL: ran only %s assertions (<37) — suite did not execute fully\n' "${total}" >&2
+if [ "$total" -lt 42 ]; then
+  printf 'FAIL: ran only %s assertions (<42) — suite did not execute fully\n' "${total}" >&2
   exit 1
 fi
 
