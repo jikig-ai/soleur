@@ -792,6 +792,88 @@ t27_orchestrated_global_single_target_deny() {
   done
 }
 
+# --- T28: piped orchestrated merge target → DENY ----------------------------
+# A pipeline executes every command in it. The trigger must not miss a merge
+# merely because it is not the first command in the pipeline.
+t28_orchestrated_pipe_target_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-pipe")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-pipe" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-pipe"
+  payload=$(make_payload "$work" 'true | gh pr merge 134 --squash --auto')
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T28 orchestrated piped target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T29: quoted substitution in orchestrated merge argv → DENY -------------
+# Command substitution still executes inside double quotes. The strict shape
+# must inspect the raw command, not only the quote-stripped scan.
+t29_orchestrated_quoted_substitution_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-quoted-substitution")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-quoted-substitution" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-quoted-substitution"
+  # shellcheck disable=SC2016  # the substitution row is literal input, never expanded here
+  payload=$(make_payload "$work" 'gh pr merge 134 --squash --auto --body "$(gh pr merge 999 --squash --auto)"')
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T29 orchestrated quoted-substitution target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T30: substitution-only orchestrated merge target → DENY ----------------
+# A merge executed only inside command substitution is still a merge. The raw
+# trigger backup must catch substitution forms even when the quote-stripped
+# scan has no boundary-anchored merge command.
+t30_orchestrated_substitution_only_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # substitution rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'echo $(gh pr merge 134 --squash --auto)' \
+    'echo `gh pr merge 134 --squash --auto`' \
+    'echo "$(gh pr merge 134 --squash --auto)"'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-substitution-only")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-substitution-only" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-substitution-only"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T30 orchestrated substitution-only target [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T31: process-substitution-only orchestrated merge target → DENY --------
+# Process substitution is execution even when no boundary-anchored merge command
+# appears in the stripped scan.
+t31_orchestrated_process_substitution_only_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'cat <(gh pr merge 134 --squash --auto)' \
+    'cat >(gh pr merge 134 --squash --auto)'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-process-only")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-process-only" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-process-only"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T31 orchestrated process-substitution-only target [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -838,11 +920,15 @@ for _case in t1_unpushed_commits_deny \
              t24_orchestrated_numeric_prefix_deny \
              t25_orchestrated_global_flag_chain_deny \
              t26_orchestrated_process_substitution_deny \
-             t27_orchestrated_global_single_target_deny; do
+             t27_orchestrated_global_single_target_deny \
+             t28_orchestrated_pipe_target_deny \
+             t29_orchestrated_quoted_substitution_deny \
+             t30_orchestrated_substitution_only_deny \
+             t31_orchestrated_process_substitution_only_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=28
+EXPECTED_CASES=32
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

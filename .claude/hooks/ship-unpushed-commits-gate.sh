@@ -88,15 +88,22 @@ WORK_DIR="$HOOK_CWD"
 : "${WORK_DIR:=}"
 
 # Word-boundary anchored regex prevents false positives on substrings like
-# `echo "gh pr merge example"`. Chain-operator clause `(^|&&|\|\||;)` catches
-# chained invocations. The gh shape also admits one global -R/--repo operand:
-# those are valid spellings of the same merge command, and missing them here
-# would skip every merge gate. scans $SCAN (commit bodies/heredocs stripped —
-# see lib/incidents.sh) so a commit message documenting `gh pr merge` is not
+# `echo "gh pr merge example"`. Chain-operator clause `(^|&&|\|\||;|\|)` catches
+# chained and piped invocations. The gh shape also admits one global -R/--repo
+# operand: those are valid spellings of the same merge command, and missing them
+# here would skip every merge gate. scans $SCAN (commit bodies/heredocs stripped
+# — see lib/incidents.sh) so a commit message documenting `gh pr merge` is not
 # mistaken for one (#5192).
 SCAN=$(strip_command_bodies "$CMD")
-if ! grep -qE '(^|&&|\|\||;)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh([[:space:]]+(-R[^[:space:]]*|--repo(=[^[:space:]]+)?)([[:space:]]+[^[:space:]]+)?)?[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' <<<"$SCAN"; then
-  exit 0
+GH_MERGE_SHAPE='gh([[:space:]]+(-R[^[:space:]]*|--repo(=[^[:space:]]+)?)([[:space:]]+[^[:space:]]+)?)?[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)'
+if ! grep -qE '(^|&&|\|\||;|\|)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*'"$GH_MERGE_SHAPE" <<<"$SCAN"; then
+  # Command substitution is an execution boundary too. SCAN intentionally strips
+  # quoted strings, so use RAW input for this backup trigger. The pair is broad
+  # by design: once both a substitution marker and a merge spelling are present,
+  # the merge gates fail closed rather than trying to parse nested shell quoting.
+  if ! grep -qE '\$\(|`|<\(|>\(' <<<"$CMD" || ! grep -qE "$GH_MERGE_SHAPE" <<<"$CMD"; then
+    exit 0
+  fi
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
 # requires it BEFORE pushing a CI fix, i.e. exactly while commits are unpushed. Judged on the RAW $CMD, and only
@@ -189,9 +196,11 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   # Static counting cannot prove which merge a chained or substituted shell
   # command will execute (global gh flags can move `pr merge` out of the
   # literal shape). Orchestrated children therefore get one unchained command.
+  # Inspect RAW input for control/execution syntax: double quotes strip from
+  # SCAN, but command substitution still executes inside them.
   COMMAND_SHAPE_UNSAFE=0
   # shellcheck disable=SC2016  # the command-substitution marker is literal data
-  if [[ "$SCAN" == *$'\n'* || "$SCAN" == *";"* || "$SCAN" == *"&"* || "$SCAN" == *"|"* || "$SCAN" == *'`'* || "$SCAN" == *'$('* || "$SCAN" == *"<("* || "$SCAN" == *">("* ]]; then
+  if [[ "$CMD" == *$'\n'* || "$CMD" == *";"* || "$CMD" == *"&"* || "$CMD" == *"|"* || "$CMD" == *'`'* || "$CMD" == *'$('* || "$CMD" == *"<("* || "$CMD" == *">("* ]]; then
     COMMAND_SHAPE_UNSAFE=1
   fi
   MERGE_INVOCATION_COUNT=0
