@@ -12,8 +12,10 @@
 #   RATIONALE: <one-line calibrated summary>
 #   TRANSCRIPT_FORMAT: unrecognized   (only when --transcript is non-empty and no line is a
 #                                      Claude Code JSONL record; never a signal)
-# Callers: hooks/stop-hook.sh (Claude Code JSONL transcript) and
-# session-retrospective-compound/SKILL.md step 2 (any harness's transcript).
+# Callers: hooks/stop-hook.sh (Claude Code JSONL transcript; always --live-run),
+# session-retrospective-compound/SKILL.md step 2 (any harness's transcript), and the two
+# post-seal callers one-shot/references/run-health-schema.md and test-fix-loop/SKILL.md,
+# which must NOT pass --live-run: their ledger is sealed, so the signal is real.
 # Transcript arm: on Claude Code JSONL, operator_correction is matched only in
 # operator-authored records: type=user text (not isMeta skill bodies, not isCompactSummary
 # or isVisibleInTranscriptOnly summaries), attachment.type=queued_command prompts, and
@@ -133,6 +135,7 @@ def parse_iso(ts: str):
 
 # 1. Inspect run_health.json
 rh = None
+rh_unreadable = False
 if (
     run_health_path
     and not (run_dir and os.path.islink(run_dir))
@@ -143,7 +146,15 @@ if (
         with open(run_health_path, "r", encoding="utf-8") as fh:
             rh = json.load(fh)
     except Exception:
+        rh_unreadable = True
         sys.stderr.write(f"triage-session: warning: failed to parse {run_health_path}\n")
+if rh is not None and not isinstance(rh, dict):
+    rh_unreadable = True
+# A ledger that is present but unreadable under-reports the session as surely as an
+# unsealed one; staying silent here is the one fail-open input the signal has.
+if rh_unreadable and not live_run:
+    signals.append("run_health_unsealed")
+    details.append("ledger unreadable")
 
 if isinstance(rh, dict):
     status = rh.get("status", "")
@@ -167,7 +178,7 @@ if isinstance(rh, dict):
     ):
         signals.append("run_health_non_clean")
         details.append(
-            f"status={status or 'unknown'}, errors={len(errors)}, goto_count={goto_count}, escalated={escalated}"
+            f"status={re.sub(r'[^A-Za-z0-9._-]', '?', str(status))[:32] or 'unknown'}, errors={len(errors)}, goto_count={goto_count}, escalated={escalated}"
         )
 
     phase_ids = {
@@ -278,6 +289,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         assistant_texts = []
         bash_commands = []
         tool_results = []
+        tool_errors = []  # is_error per tool_result: the exit-code line counts only on a failed call
         claude_records = 0
         # split("\n"), not splitlines(): U+2028/U+0085 may sit inside a JSON string.
         for line in tr_text.split("\n"):
@@ -306,6 +318,7 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "tool_result":
                         tool_results.append(block_text(blk.get("content")))
+                        tool_errors.append(blk.get("is_error") is True)
                 if (
                     rec.get("isMeta") is True
                     or rec.get("isCompactSummary") is True
@@ -367,16 +380,20 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             assistant_texts = [tr_text]
             bash_commands = [tr_text]
             tool_results = [tr_text]
+            tool_errors = [True]
 
         corr_hits = sum(len(re.findall(p, t)) for t in operator_texts for p in corr_patterns)
         if corr_hits >= 1:
             signals.append("operator_correction")
             details.append(f"operator_corrections={corr_hits}")
 
+        # Claude Code's Bash result starts `Exit code N` on its own line, no colon (#13494).
+        # The line-end anchor on the no-colon form keeps prose ("Exit code 1 means ...") out
+        # of the fallback; the colon form keeps its pre-#13494 trailing-text tolerance. On
+        # Claude records it counts only on an is_error result (125/125 real hits carry it),
+        # so text a call merely READ (an issue body, a web page) cannot raise the signal.
+        exit_pattern = r"(?m)^Exit code(?::[ \t]*[1-9][0-9]*\b|[ \t]+[1-9][0-9]*[ \t]*$)"
         tf_patterns = [
-            # Claude Code's Bash result starts `Exit code N` on its own line, no colon (#13494).
-            # The line-end anchor keeps prose ("Exit code 1 means ...") out of the fallback.
-            r"(?m)^Exit code(?::[ \t]*|[ \t]+)[1-9][0-9]*[ \t]*$",
             r"\bpermission\.rejected\b",
             r"(?i)\bPreToolUse\b[^\n]{0,512}\bdeny\b",  # bounded: an unbounded gap is quadratic
             r"\bSOLEUR_FLOOR_HALT\b",
@@ -386,9 +403,10 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         # transcript is matched over its decoded tool_result content.
         # One per failed tool call on Claude records; the whole-text fallback counts matches.
         tf_hits = sum(
-            (1 if any(re.search(p, t) for p in tf_patterns) else 0) if transcript_format != "unrecognized"
-            else sum(len(re.findall(p, t)) for p in tf_patterns)
-            for t in tool_results
+            (1 if (is_err and re.search(exit_pattern, t)) or any(re.search(p, t) for p in tf_patterns) else 0)
+            if transcript_format != "unrecognized"
+            else sum(len(re.findall(p, t)) for p in [exit_pattern] + tf_patterns)
+            for t, is_err in zip(tool_results, tool_errors)
         )
         if tf_hits >= tf_thresh:
             signals.append("tool_failure")

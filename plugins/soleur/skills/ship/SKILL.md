@@ -3050,7 +3050,7 @@ Note: The DIRTY (merge conflict) exit is already handled inside the poll block �
 
 3.9. **Epic-Close Domain-Leader Sweep (conditional — reconcile before cleanup).** Phase 5.5's CMO gate is PR-scoped; aggregate claims, cross-child meta-findings, and deadline-shaped timing exist only at epic scope. **Trigger:** this merge completed a tracked epic — an issue it closed is a child of an epic whose other children are all CLOSED. When the trigger may hold, load [epic-close-sweep.md](./references/epic-close-sweep.md) for detection, the per-child Phase 5.5 disposition census, the arc-level CMO assessment, and the inconclusive-report rule. **If not triggered:** skip to Step 4. **Why:** epic #10397 closed 5/7 briefed with no arc-level assessment — the synthesis surfaced only because the operator asked; the two missed children were partial-ship tails a per-PR gate cannot cover.
 
-3.95. **Session-end retrospective (#12532).** Invoke `soleur:session-retrospective-compound` before cleanup (runs cheap triage first; deep forensics only when warranted; pending-operator proposals only, never auto-applied).
+3.95. **Session-end retrospective (#12532).** Invoke `soleur:session-retrospective-compound` with `--live-run` (a parent one-shot may still own the ledger) before cleanup (runs cheap triage first; deep forensics only when warranted; pending-operator proposals only, never auto-applied).
 
 4. Clean up worktree and local branch:
 

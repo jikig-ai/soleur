@@ -2,6 +2,8 @@
 # Tests for triage-session.sh (#12575), proposal-queue.sh (#12578), and cross-harness session-end triggers (#12577).
 
 set -uo pipefail
+# A shell that exports a triage knob must not move the default-threshold rows.
+unset RETROSPECTIVE_DURATION_THRESHOLD_SEC RETROSPECTIVE_TOOL_FAILURE_THRESHOLD SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1246,6 +1248,115 @@ else
   fail "E7 prose lines starting Exit code 1 do not fire tool_failure" "rc=$TR_RC out=$TR_OUT"
 fi
 
+# U8: a one-shot run that died mid-work: the REAL writer records phases 0d, 1-2 and 3 and never
+# seals. Only the seal arm can fire it (3 is not a plan-only phase), unlike U1.
+U8_RUN="$TMP/u8-run"
+for ph in 0d 1-2 3; do
+  bash "$RH_EMIT" --run-dir "$U8_RUN" --run-id fixture-u8 --branch feat-fixture --harness fixture \
+    --phase "$ph" --status started >/dev/null 2>"$TMP/u8-emit.err"
+done
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$U8_RUN" 2>"$TMP/u8.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && grep -q '"sealed": false' "$U8_RUN/run_health.json" && has_sig run_health_unsealed; then
+  pass "U8 an unsealed ledger past phase 1-2 (real writer) fires run_health_unsealed"
+else
+  fail "U8 an unsealed ledger past phase 1-2 (real writer) fires run_health_unsealed" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# U9: a ledger that is present but unreadable fires; --live-run still suppresses it.
+triage_rh u9 '{"sealed": true,'
+u9_out="$TR_OUT"; u9_rc=$TR_RC
+triage_rh u9 '{"sealed": true,' --live-run
+if [[ "$u9_rc" -eq 0 ]] && grep -qE '^SIGNALS_MATCHED: run_health_unsealed$' <<<"$u9_out" \
+  && grep -q 'ledger unreadable' <<<"$u9_out" && [[ "$TR_RC" -eq 0 ]] && no_signals; then
+  pass "U9 an unreadable ledger fires run_health_unsealed; --live-run suppresses it"
+else
+  fail "U9 an unreadable ledger fires run_health_unsealed; --live-run suppresses it" "plain: rc=$u9_rc out=$u9_out; live: rc=$TR_RC out=$TR_OUT"
+fi
+
+# U10: the plan-only phase set in the SUT is the schema's first two step ids.
+SCHEMA_MD="$PLUGIN_DIR/skills/one-shot/references/run-health-schema.md"
+# shellcheck disable=SC2016
+if grep -qF 'PLAN_ONLY_PHASES = {"0d", "1-2"}' "$TRIAGE_SUT" \
+  && grep -qF 'Call the helper at steps `0d`, `1-2`, `3`,' "$SCHEMA_MD"; then
+  pass "U10 PLAN_ONLY_PHASES matches the first two step ids in run-health-schema.md"
+else
+  fail "U10 PLAN_ONLY_PHASES matches the first two step ids in run-health-schema.md" "schema or SUT phase ids moved"
+fi
+
+# L3: --live-run removes run_health_unsealed and NOTHING else. Every ledger and transcript
+# signal fires here; the two runs' signal sets must differ by exactly that one name.
+L3_DIR="$TMP/l3"; mkdir -p "$L3_DIR"
+printf '%s\n' '{"status":"failed","errors":["fixture"],"sealed":false,"phases":[{"phase":"0d","status":"started"}],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T03:00:00Z"}' > "$L3_DIR/run_health.json"
+{
+  cat "$E1_TR"
+  printf '%s\n' '{"type":"user","message":{"role":"user","content":"OPERATOR_CORRECTION: fixture"}}'
+  printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ABANDONED_APPROACH: fixture"}]}}'
+} > "$TMP/l3.jsonl"
+l3_sigs() { env -u RETROSPECTIVE_TOOL_FAILURE_THRESHOLD -u RETROSPECTIVE_DURATION_THRESHOLD_SEC \
+  bash "$TRIAGE_SUT" --run-dir "$L3_DIR" --transcript "$TMP/l3.jsonl" "$@" 2>/dev/null \
+  | sed -n 's/^SIGNALS_MATCHED: //p' | tr ',' '\n' | sort | paste -sd, -; }
+l3_plain="$(l3_sigs)"; l3_live="$(l3_sigs --live-run)"
+l3_want="abandoned_approach,long_duration,operator_correction,run_health_non_clean,tool_failure"
+if [[ "$l3_live" == "$l3_want" && "$l3_plain" == "abandoned_approach,long_duration,operator_correction,run_health_non_clean,run_health_unsealed,tool_failure" ]]; then
+  pass "L3 --live-run drops run_health_unsealed and keeps every other signal"
+else
+  fail "L3 --live-run drops run_health_unsealed and keeps every other signal" "plain=$l3_plain live=$l3_live"
+fi
+
+# E8 (must not fire): exit code 0, with and without the colon, is not a failure.
+E8_TR="$TMP/e8.jsonl"
+for n in 1 2 3; do
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixtureE8a%s","is_error":true,"content":"Exit code 0\\nfixture"}]}}\n' "$n"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixtureE8b%s","is_error":true,"content":"Exit code: 0\\nfixture"}]}}\n' "$n"
+done > "$E8_TR"
+triage_default "$E8_TR"
+if [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && warrants_false; then
+  pass "E8 Exit code 0 results (both forms) do not fire tool_failure"
+else
+  fail "E8 Exit code 0 results (both forms) do not fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# E9 (must not fire): an exit-code line in a result that did NOT fail (text a call read, such
+# as an issue body) does not count; the same results marked is_error do (E1).
+E9_TR="$TMP/e9.jsonl"
+sed 's/"is_error":true/"is_error":false/' "$E1_TR" > "$E9_TR"
+triage_default "$E9_TR"
+if [[ "$TR_RC" -eq 0 ]] && grep -q '"is_error":false' "$E9_TR" && ! has_sig tool_failure && warrants_false; then
+  pass "E9 Exit code lines in non-error tool_results do not fire tool_failure"
+else
+  fail "E9 Exit code lines in non-error tool_results do not fire tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# E10: the colon form keeps its trailing-text tolerance (pre-#13494 behaviour).
+E10_TR="$TMP/e10.jsonl"
+sed 's/Exit code 2/Exit code: 137 killed/' "$E1_TR" > "$E10_TR"
+triage_default "$E10_TR"
+if [[ "$TR_RC" -eq 0 ]] && grep -q 'Exit code: 137 killed' "$E10_TR" && has_sig tool_failure; then
+  pass "E10 Exit code: N followed by text still fires tool_failure"
+else
+  fail "E10 Exit code: N followed by text still fires tool_failure" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# E11: the operator's env knob still overrides the default (two results fire at 2).
+TR_OUT="$(RETROSPECTIVE_TOOL_FAILURE_THRESHOLD=2 bash "$TRIAGE_SUT" --transcript "$E2_TR" 2>/dev/null)"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; then
+  pass "E11 RETROSPECTIVE_TOOL_FAILURE_THRESHOLD=2 overrides the default of 3"
+else
+  fail "E11 RETROSPECTIVE_TOOL_FAILURE_THRESHOLD=2 overrides the default of 3" "rc=$TR_RC out=$TR_OUT"
+fi
+
+# W1: ship 3.95 runs the retro while a parent one-shot's ledger is still unsealed, so it
+# passes --live-run and the retro forwards it; a hand-run retro never does.
+SHIP_MD="$PLUGIN_DIR/skills/ship/SKILL.md"
+# shellcheck disable=SC2016
+if grep -qF 'Invoke `soleur:session-retrospective-compound` with `--live-run` (a parent one-shot may still own the ledger)' "$SHIP_MD" \
+  && grep -qF 'forward `--live-run` to triage only when your caller passed it (ship 3.95' "$SKILL_MD" \
+  && grep -qF 'a hand-run retro never passes it' "$SKILL_MD"; then
+  pass "W1 ship 3.95 passes --live-run and the retro forwards it only from that caller"
+else
+  fail "W1 ship 3.95 passes --live-run and the retro forwards it only from that caller" "wire sentence missing"
+fi
+
 # Doc pin (extends Case 8): the analyst table and SKILL.md restate the triage contract.
 # The patterns hold literal backticks (markdown code spans), not command substitutions.
 # shellcheck disable=SC2016
@@ -1266,4 +1377,4 @@ fi
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 95 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 104 && "$fails" -eq 0 ]]

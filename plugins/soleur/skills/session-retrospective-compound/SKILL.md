@@ -13,7 +13,7 @@ description: This skill should be used when running session-end retrospectives t
 
 # Skill: session-retrospective-compound
 
-Session-end retrospective that mines a session transcript and sealed `run_health.json` ledger via a **fresh-context agent** and emits improvement proposals as `pending-operator` review items. Never auto-applies, including under `--headless`.
+Session-end retrospective that mines a session transcript and `run_health.json` ledger (sealed or not) via a **fresh-context agent** and emits improvement proposals as `pending-operator` review items. Never auto-applies, including under `--headless`.
 
 ## Trigger (tiered, cross-harness — `#12577`)
 
@@ -36,7 +36,7 @@ Session-end retrospective that mines a session transcript and sealed `run_health
 
 ### Phase 1: Calibrated Cheap-Tier Triage (`#12575`)
 
-1. Pick the ledger, first match wins: the caller's `--run-dir`; the last `run_health_dir:` line in `knowledge-base/project/specs/<branch>/session-state.md` if it is a non-symlink directory under `.soleur/runs/`; the newest `.soleur/runs/<branch>-<YYYYMMDDTHHMMSSZ>/run_health.json` whose suffix after `<branch>-` is exactly that stamp (`feat-x` never picks `feat-x-2-<stamp>`); else no `--run-dir`. Never another branch's ledger. Keep an unsealed ledger (triage reports `run_health_unsealed`); never pass `--live-run` here. Also find the session transcript path.
+1. Pick the ledger, first match wins: the caller's `--run-dir`; the last `run_health_dir:` line in `knowledge-base/project/specs/<branch>/session-state.md` if it is a non-symlink directory under `.soleur/runs/`; the newest `.soleur/runs/<branch>-<YYYYMMDDTHHMMSSZ>/run_health.json` whose suffix after `<branch>-` is exactly that stamp (`feat-x` never picks `feat-x-2-<stamp>`); else no `--run-dir`. Never another branch's ledger. Keep an unsealed ledger (triage reports `run_health_unsealed`); forward `--live-run` to triage only when your caller passed it (ship 3.95: a parent one-shot may still own the ledger); a hand-run retro never passes it. A test-fix-loop ledger (`<branch>-tfl-<utc>`) arrives only through `--run-dir`. Also find the session transcript path.
 2. Run deterministic pre-evaluation via [scripts/triage-session.sh](./scripts/triage-session.sh):
 
    ```bash
@@ -50,7 +50,7 @@ Session-end retrospective that mines a session transcript and sealed `run_health
 
 ### Phase 2: Fresh-Context Deep Forensic Analysis (`#12574`)
 
-When `WARRANTS_DEEP_ANALYSIS: true`, spawn `soleur:engineering:review:session-forensics-analyst` (`model: inherit`) with ONLY the raw transcript path, optional `run_health.json` + `phase_prompts/` directory, and framing note. The analyst correlates prompts to failures and produces proposals across:
+When `WARRANTS_DEEP_ANALYSIS: true`, spawn `soleur:engineering:review:session-forensics-analyst` (`model: inherit`) with ONLY the raw transcript path, optional `run_health.json` + `phase_prompts/` directory, and a framing note that quotes the triage `SIGNALS_MATCHED` and `RATIONALE` lines. When `run_health_unsealed` is among them, the note says the ledger is partial: derive phase outcomes from the transcript, and propose the missing `--seal` as a finding. The analyst correlates prompts to failures and produces proposals across:
 
 1. **Workflow/agent/skill/rule/operator-guidance improvement proposals** — formatted to the `soleur:heal-skill` Step 4 diff preview contract (`**Target:**`, `**Issue discovered:**`, `**Root cause:**`, `**Current (incorrect):**`, `**Corrected:**`, `**Verification:**`).
 2. **New-component proposals** — tagged `file-as: forensics-proposal` (filed as GitHub issues with label `forensics-proposal` only after operator approval).
