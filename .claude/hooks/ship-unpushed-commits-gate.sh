@@ -107,7 +107,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh nw nested nested_rc env_long
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value nw nested nested_rc env_long
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
@@ -172,7 +172,7 @@ command_merge_lexed() {
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
 
-      gh_seen=0; x_before=0; x_after_gh=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
@@ -195,6 +195,10 @@ command_merge_lexed() {
         fw="${a##*/}"
         [[ "$fw" == "gh" ]] && gh_seen=1
         [[ "$ff" == *x* ]] && { x_before=1; (( gh_seen == 1 )) && x_after_gh=1; }
+        if [[ "$a" == "pr" ]] && (( gh_seen == 1 || x_before == 1 )); then
+          pr_scope=1
+          pr_repo_value=0
+        fi
         if [[ "$a" == "pr" ]] && (( w + 1 < argc )); then
           nw="${items[$((ai + 2))]}"
           if [[ "$nw" == "merge" ]] && (( gh_seen == 1 || x_before == 1 )); then
@@ -203,6 +207,23 @@ command_merge_lexed() {
         fi
         if [[ "$a" == "merge" && "$gh_seen" == 1 && "$x_after_gh" == 1 ]]; then
           return 0
+        fi
+        # `gh pr` accepts its persistent repo selector before the merge
+        # subcommand (`gh pr -R o/r merge N` and attached/equals forms). Track
+        # only that pre-subcommand flag window; the first other operand is a
+        # different pr subcommand or target, so it closes the window.
+        if (( pr_scope == 1 )); then
+          if (( pr_repo_value == 1 )); then
+            pr_repo_value=0
+          elif [[ "$a" == "merge" ]]; then
+            return 0
+          elif [[ "$a" == "-R" || "$a" == "--repo" ]]; then
+            pr_repo_value=1
+          elif [[ "$a" == -R?* || "$a" == --repo=* || "$a" == -* ]]; then
+            :
+          elif [[ "$a" != "pr" ]]; then
+            pr_scope=0
+          fi
         fi
       done
 
@@ -264,11 +285,12 @@ command_merge_lexed() {
 
 # Residual runtime-indirection non-goals (shared with the sibling lexer hooks):
 # commands read from files or stdin produced elsewhere, shell functions/aliases,
-# xargs-generated argv, remote execution, and arbitrary behavior of host programs
-# whose operands are data rather than visible inline code. This hook is a
-# deterministic seatbelt over lexer-visible execution shapes, not a complete shell
-# or application security boundary; the strict orchestrated arm is fail-closed for
-# every merge candidate it can identify.
+# xargs-generated argv, remote execution, non-POSIX shells such as fish,
+# host-specific command launchers such as su/runuser/script/tmux, and arbitrary
+# behavior of host programs whose operands are data rather than visible inline
+# code. This hook is a deterministic seatbelt over lexer-visible execution
+# shapes, not a complete shell or application security boundary; the strict
+# orchestrated arm is fail-closed for every merge candidate it can identify.
 # Word-boundary anchored regex prevents false positives on substrings like
 # `echo "gh pr merge example"`. The trigger enumeration covers shell execution
 # positions (chains, pipes, substitutions, groups, control words, and common
@@ -284,6 +306,8 @@ _MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
 _MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 _GH_GFLAGS='([[:space:]]+(--?[A-Za-z0-9-]+(=[^[:space:]]+)?|-R[^[:space:]]+)([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
 GH_MERGE_SHAPE="gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)"
+_STDIN_SHELL='([^[:space:]|;&()]*/)?(bash|sh|zsh|dash|ksh)'
+_STDIN_LAUNCHER='((env|sudo|doas|command|exec|nohup|time)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
 MERGE_TRIGGERED=0
 if grep -qE "${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}${GH_MERGE_SHAPE}" <<<"$SCAN"; then
   MERGE_TRIGGERED=1
@@ -294,8 +318,8 @@ else
     MERGE_TRIGGERED=1
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
-    && { grep -qE '\|[[:space:]]*(bash|sh|zsh|dash|ksh)([[:space:]]|$)' <<<"$CMD" \
-      || grep -qE '(^|[;&|(][[:space:]]*)(bash|sh|zsh|dash|ksh)([[:space:]]+-[A-Za-z]+)*[[:space:]]+<<' <<<"$CMD"; }; then
+    && { grep -qE "\|[[:space:]]*${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]|$)" <<<"$CMD" \
+      || grep -qE "(^|[;&|(][[:space:]]*)${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]+-[A-Za-z]+)*[[:space:]]+<<" <<<"$CMD"; }; then
     # A shell fed a merge through stdin or a heredoc has no argv payload for
     # the lexer to re-enter. The raw mention plus the stdin-shell shape is
     # enough to enter the fail-closed arm; benign documentation is not piped

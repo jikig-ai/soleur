@@ -1128,6 +1128,8 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   local merge_cmd
   for merge_cmd in \
     "printf 'gh pr merge 145 --squash --auto' | sh" \
+    "printf 'gh pr merge 145 --squash --auto' | /bin/sh" \
+    "printf 'gh pr merge 145 --squash --auto' | env /bin/sh" \
     "git -c alias.m='!gh pr merge 145 --squash --auto' m" \
     "perl -e 'system(\"gh pr merge 145 --squash --auto\")'" \
     "awk 'BEGIN{system(\"gh pr merge 145 --squash --auto\")}'"; do
@@ -1230,6 +1232,9 @@ t47_orchestrated_lexer_indirection_deny() {
     "env '--split-string=gh pr merge 149 --squash --auto'" \
     "env '--split=gh pr merge 149 --squash --auto'" \
     "env -iS'gh pr merge 149 --squash --auto'" \
+    'gh pr -R other/repo merge 149 --squash --auto' \
+    'gh pr --repo=other/repo merge 149 --squash --auto' \
+    'gh pr -Rother/repo merge 149 --squash --auto' \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
