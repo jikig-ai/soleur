@@ -609,30 +609,95 @@ echo "  (discovered callers: $(callers_scan list))"
 echo ""
 echo "--- 5.2 / 5.2a: the CI wiring, asserted from PARSED YAML (a grep passes on a comment) ---"
 
+# probe_infra <check> [workflow-file]. The optional second argument points the probe at a
+# synthetic fixture (Guard 3 row below); every other call reads the real infra-validation.yml.
 probe_infra() {
-  python3 - "$INFRA_WF" "$1" <<'PY'
+  python3 - "${2:-$INFRA_WF}" "$1" <<'PY'
 import os, re, sys, yaml
 
+class Unsupported(Exception):
+    pass
+
+# GitHub filter-pattern compiler, FAIL-CLOSED (#13327, CTO ruling). `?` is zero-or-one of the
+# preceding char, `+` one-or-more, `[...]` a class: no consumer uses them and a home-made
+# emulation is a bug surface, so they RAISE instead of compiling to a guess, and so does `\`
+# (an escape this compiler does not model). A leading `**/` and a middle `/**/` match ZERO or
+# more directories (`**/x.yml` matches a top-level `x.yml`, `docs/**/*.md` matches
+# `docs/README.md`), GitHub's real behaviour; elsewhere `**` crosses `/` and `*` stops at it.
 def gh_glob(p):
+    for c in "?+[]\\":
+        if c in p:
+            raise Unsupported("unsupported glob syntax %r in paths pattern %r" % (c, p))
     out, i = "", 0
+    if p.startswith("**/"):
+        out, i = "(?:.*/)?", 3
     while i < len(p):
-        if p.startswith("**", i):
+        if p.startswith("/**/", i):
+            out += "/(?:.*/)?"; i += 4
+        elif p.startswith("**", i):
             out += ".*"; i += 2
         elif p[i] == "*":
             out += "[^/]*"; i += 1
-        elif p[i] == "?":
-            out += "[^/]"; i += 1
         else:
             out += re.escape(p[i]); i += 1
     return re.compile(out + r"\Z")
 
+# Every pattern is compiled BEFORE any is matched, so an unsupported entry anywhere in the list
+# raises even when an earlier supported entry already includes the path. Unsupported propagates.
 def gh_paths_include(patterns, path):
+    compiled = [(p.startswith("!"), gh_glob(p[1:] if p.startswith("!") else p)) for p in patterns]
     included = False
-    for p in patterns:
-        neg = p.startswith("!")
-        if gh_glob(p[1:] if neg else p).match(path):
+    for neg, rx in compiled:
+        if rx.match(path):
             included = not neg
     return included
+
+def callers_paths(patterns):
+    callers = os.environ.get("EXPECTED_CALLERS", "").split()
+    try:
+        return bool(callers) and all(
+            gh_paths_include(patterns, ".github/workflows/" + c) for c in callers)
+    except Unsupported as e:
+        print("callers_paths: %s -- answering no (fail closed)" % e, file=sys.stderr)
+        return False
+
+# Exercises the PRODUCTION gh_glob/gh_paths_include above (not a copy), so reverting either
+# body reds this row.
+def glob_selftest():
+    def raises(p):
+        try:
+            gh_glob(p)
+        except Unsupported:
+            return True
+        return False
+    def raises_list(ps, path):
+        try:
+            gh_paths_include(ps, path)
+        except Unsupported:
+            return True
+        return False
+    m = lambda p, s: bool(gh_glob(p).match(s))
+    return all([
+        m("**/x.yml", "x.yml"),                 # zero directories
+        m("**/x.yml", "a/b/x.yml"),
+        not m("**/x.yml", "a/bx.yml"),
+        m("*.yml", "x.yml"),
+        not m("*.yml", "a/x.yml"),              # `*` does not cross `/`
+        m("a/**", "a/b/c/x.yml"),               # `**` crosses
+        gh_paths_include(["a/**"], "a/b.yml"),
+        not gh_paths_include(["a/**", "!a/b.yml"], "a/b.yml"),   # later `!` excludes
+        gh_paths_include(["a/**", "!a/b.yml"], "a/c.yml"),
+        raises("a?.yml"),
+        raises("a+.yml"),
+        raises("[ab].yml"),
+        raises_list(["a/**", "a?.yml"], "a/b.yml"),  # supported first, unsupported second
+        m("docs/**/*.md", "docs/README.md"),     # a middle `/**/` matches zero directories
+        m("docs/**/*.md", "docs/a/b/c.md"),
+        not m("docs/**/*.md", "docsx/a.md"),
+        not m("x/**/foo.yml", "x/barfoo.yml"),   # `/(?:.*/)?` not `/.*`: the name must start a path segment
+        not gh_paths_include(["x/**", "!x/**/foo.yml"], "x/foo.yml"),  # so a `!` with it excludes
+        raises("a\\*.yml"),                       # an escape raises, it does not mis-compile
+    ])
 
 
 wf = yaml.safe_load(open(sys.argv[1])) or {}
@@ -663,13 +728,14 @@ checks = {
     "alarm_wf_path": ".github/workflows/scheduled-zot-restart-loop.yml" in pr_paths,
     "bridge_action_path": ".github/actions/cf-tunnel-registry-bridge/action.yml" in pr_paths,
     # Every bridge caller trips this suite when edited alone (EXPECTED_CALLERS comes from env).
-    # Matched with GitHub's filter-pattern semantics, not fnmatch: `*` and `?` stop at `/`,
-    # `**` crosses it, and a later `!pattern` excludes what an earlier one included.
-    "callers_paths": bool(os.environ.get("EXPECTED_CALLERS", "").split())
-        and all(gh_paths_include(pr_paths, ".github/workflows/" + c)
-                for c in os.environ["EXPECTED_CALLERS"].split()),
+    # Matched with GitHub's filter-pattern semantics, not fnmatch: `*` stops at `/`, `**`
+    # crosses it, a later `!pattern` excludes what an earlier one included, and `?`/`+`/`[]`
+    # answer `no` (fail closed, #13327).
+    "callers_paths": lambda: callers_paths(pr_paths),
+    "glob_selftest": glob_selftest,
 }
-print("yes" if checks[sys.argv[2]] else "no")
+v = checks[sys.argv[2]]
+print("yes" if (v() if callable(v) else v) else "no")
 PY
 }
 
@@ -687,6 +753,17 @@ assert "cf-tunnel-registry-bridge/action.yml is in that workflow's pull_request.
   "[[ \$(probe_infra bridge_action_path) == 'yes' ]]"
 assert "every bridge caller (EXPECTED_CALLERS) is in that workflow's pull_request.paths" \
   "[[ \$(EXPECTED_CALLERS=\"\$EXPECTED_CALLERS\" probe_infra callers_paths) == 'yes' ]]"
+
+# Guard 3 (#13327): the path probe fails CLOSED on glob syntax it does not implement.
+assert "glob_selftest: the production gh_glob honours a leading **/ and a middle /**/ (zero or more dirs), *, **, ! and raises on ? + [ ] and a backslash escape" \
+  "[[ \$(probe_infra glob_selftest) == 'yes' ]]"
+# The fixture puts a supported catch-all FIRST, so a probe that short-circuits on the first hit
+# (or still compiles `?`) answers yes; only compile-every-pattern + raise answers no.
+printf '%s\n' 'on:' '  pull_request:' '    paths:' \
+  "      - '.github/workflows/**'" "      - '.github/workflows/*-mirror?.yml'" \
+  > "$TMP/infra-unsupported-glob.yml"
+assert "a paths entry '.github/workflows/*-mirror?.yml' makes callers_paths answer no and name the pattern" \
+  "[[ \$(EXPECTED_CALLERS=\"\$EXPECTED_CALLERS\" probe_infra callers_paths '$TMP/infra-unsupported-glob.yml' 2>'$TMP/glob.err') == 'no' ]] && grep -qF -- '*-mirror?.yml' '$TMP/glob.err'"
 
 echo ""
 echo "--- AC6: the two touched files under apps/*/infra/ are Terraform-INERT ---"
@@ -728,7 +805,9 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed ==="
 #
 # A FLOOR, never an equality: `-eq` would turn every legitimately-added assertion into a
 # spurious failure. Raise it in lockstep when assertions are added.
-MIN_ASSERTIONS=63  # 52 before #7377 (label-route asserts swapped for the no-label-route + alarm-producer set)
+# 52 before #7377 (label-route asserts swapped for the no-label-route + alarm-producer set);
+# 63 floor (64 measured) before #13327, + 2 Guard 3 rows (glob_selftest, unsupported-glob fixture).
+MIN_ASSERTIONS=66  # measured: a full run reports 66/66 (#13327)
 if (( PASS + FAIL < MIN_ASSERTIONS )); then
   echo "FAIL: only $((PASS + FAIL)) assertions ran, below the floor of ${MIN_ASSERTIONS}."
   echo "      The suite was truncated or its assert calls were removed. Nothing below this"
