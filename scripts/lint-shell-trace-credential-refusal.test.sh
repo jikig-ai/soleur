@@ -2856,10 +2856,9 @@ fi
 _h1="$WORK/h1.sh"
 sed 's/^MIN_ASSERTIONS=[0-9]*$/MIN_ASSERTIONS=99999/' "${BASH_SOURCE[0]}" > "$_h1"
 if [ -s "$_h1" ] && ! diff -q "$_h1" "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
-  # The probe file goes in $WORK (mktemp'd, trap-cleaned), NOT into the tracked
-  # scripts/ dir under a fixed name: an interrupted run used to leave an untracked
-  # .sh behind, and two concurrent runs in one checkout raced on that path.
-  # Runs from scripts/ because the probe resolves REPO_ROOT and its fixtures
+  # The probe file is mktemp'd under scripts/ with a unique name and added to the
+  # EXIT trap (which bash also runs on SIGTERM), so an interrupted run cleans it
+  # up; only SIGKILL can leave one behind. It lives in scripts/ because the probe resolves REPO_ROOT and its fixtures
   # relative to that CWD -- running it from $WORK made it exit 2 during setup,
   # which is NOT the floor firing and would have made this row assert the wrong
   # thing. Unique filename rather than the old fixed .h1probe.tmp.sh: that name
@@ -2867,6 +2866,7 @@ if [ -s "$_h1" ] && ! diff -q "$_h1" "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
   # between two concurrent runs in one checkout.
   _h1err="$WORK/h1.err"
   _h1probe="$(mktemp "$REPO_ROOT/scripts/.h1probe.XXXXXXXX.sh")"
+  trap 'rm -rf "$WORK"; rm -f "$_h1probe"' EXIT
   cp "$_h1" "$_h1probe"
   ( cd "$REPO_ROOT/scripts" && bash "$_h1probe" >/dev/null 2>"$_h1err" )
   _h1rc=$?
