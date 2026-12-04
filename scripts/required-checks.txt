@@ -172,7 +172,13 @@ skill-security-scan PR gate
 #     members: adr-ordinals, rule-body-lint, tc-document-sha-guard,
 #     marketplace-manifest-guard, service-role-allowlist-gate,
 #     credential-path-guard, cve-safe-status, kb-archive, lockfile-sync,
-#     grok-fidelity.
+#     grok-fidelity, actions-event-policy.
+#       - actions-event-policy (#13445; steps `actions-event-policy` +
+#         `actions-event-policy-selftest`): CONTENT-SCOPED, UNREACHABLE — full
+#         scan of .github/workflows against
+#         scripts/actions-event-policy-canonical.json, independent of the diff,
+#         green whenever main is green. ALLOWED_PATHS = {weakness-digest.md} ∩
+#         that scan surface = ∅.
 #       - cve-safe-status (#12348, ADR-322): REACHABLE — full scan of every
 #         tracked knowledge-base/ file, which includes weakness-digest.md. The
 #         action earns this green by running `lint-cve-safe-status.py --paths`

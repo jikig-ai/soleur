@@ -626,7 +626,9 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # narrowing retired rows 7.2 / 7.2c / 7.2e and the 7.p5/apptwo control: the untrusted multi-line body they mutated no longer exists
 # (`secrets get` of one name cannot answer two key lines, production builds the env line itself, and the python newline encoding makes
 # a `_RETIRED` sibling or a crafted injection line unrepresentable). The derivation is in the Guard-7 row block where they were declared.
-CI_DEPLOY_ASSERT_FLOOR=829
+# #13335 (#12857/#13227 plugin-mount gate): 829 -> 834 (+5), PM-1, PM-2 x3 (rc 11/12/13) and PM-3 (the captured check script run
+# against fixtures), measured 834/834.
+CI_DEPLOY_ASSERT_FLOOR=834
 if [[ "$TOTAL" -lt "$CI_DEPLOY_ASSERT_FLOOR" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'FAIL: assertion-count floor: TOTAL=%s (PASS+FAIL=%s), expected TOTAL >= %s and PASS+FAIL == TOTAL — the suite narrowed or a row miscounted.\n' \
     "$TOTAL" "$((PASS + FAIL))" "$CI_DEPLOY_ASSERT_FLOOR"

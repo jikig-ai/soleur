@@ -98,6 +98,10 @@ trap 'rm -f "$PAYLOAD_FILE"' EXIT
 # hosts they land as inert /usr/local/bin files. Registered in
 # deploy_pipeline_fix's triggers_replace + the ship DEPLOY_PIPELINE_FIX_TRIGGERS
 # array like their siblings.
+#
+# #12742 — inngest-archive-stale-apps.sh (the guarded op=archive-stale-apps
+# hook) is delivered the same way: payload + FILE_MAP + DEST_SPEC, and
+# registered in triggers_replace + DEPLOY_PIPELINE_FIX_TRIGGERS.
 cat > "$PAYLOAD_FILE" <<PAYLOAD
 {
   "ci_deploy_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/ci-deploy.sh")",
@@ -115,6 +119,7 @@ cat > "$PAYLOAD_FILE" <<PAYLOAD
   "git_lock_chardevice_sweep_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/git-lock-chardevice-sweep.sh")",
   "inngest_registry_probe_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-registry-probe.sh")",
   "inngest_doublefire_probe_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-doublefire-probe.sh")",
+  "inngest_archive_stale_apps_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-archive-stale-apps.sh")",
   "inngest_redis_bootstrap_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-redis-bootstrap.sh")",
   "inngest_cutover_flip_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-cutover-flip.sh")",
   "inngest_server_flip_guard_sh_b64": "$(base64 -w0 < "${INFRA_DIR}/inngest-server-flip-guard.sh")",

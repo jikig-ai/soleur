@@ -1843,6 +1843,7 @@ const SEPARATOR_ROWS = SEPARATORS.map(([name, sep]) => ({ name, cmd: `git '${sep
 // shows up here as a diff and must be checked against the command-word positions.
 const KNOWN_ALLOWLIST_GIT_GH_LINES = [
   "gh api repos/jikig-ai/soleur/",
+  "gh api repos/soleur-ai/soleur/",
   "gh issue close",
   "gh issue comment",
   "gh issue create",
