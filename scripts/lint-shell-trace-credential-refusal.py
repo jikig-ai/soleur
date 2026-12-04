@@ -153,6 +153,10 @@ PROLOGUE_ALLOWED = re.compile(r"^\s*(?:set|shopt|readonly\s+-\w+)\b")
 
 EXCLUDE_PATTERNS = (
     re.compile(r"\.test\.sh$"),
+    # ADR-324: sourced fragments of ci-deploy.test.sh are test-suite bytes even
+    # though their names deliberately avoid *.test.sh so suite globs do not run
+    # them standalone. Keep the monolith's historical exclusion exact.
+    re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$"),
     re.compile(r"(?:^|/)tests?/"),
     re.compile(r"(?:^|/)fixtures?/"),
     re.compile(r"^scripts/lib/"),
@@ -200,6 +204,8 @@ def is_executed_unit(rel: str) -> bool:
 
 def excluded(rel: str) -> bool:
     if PRODUCTION_GATE.search(rel) and is_executed_unit(rel):
+        return False
+    if rel.startswith("scripts/lib/") and not rel.endswith(".test.sh") and is_executed_unit(rel):
         return False
     return any(p.search(rel) for p in EXCLUDE_PATTERNS)
 

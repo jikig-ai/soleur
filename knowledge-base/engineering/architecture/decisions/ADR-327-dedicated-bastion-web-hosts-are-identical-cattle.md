@@ -130,3 +130,202 @@ containers on the pinned `ubuntu:24.04` image. It runs in the `bastion-boot-rehe
     st=<ExecMainStatus> last=<the unit's last output line>`, at most 180 bytes. Every journal and
     systemctl read in `_egress_why` is bounded by `timeout 10`, so a stalled journald cannot stop the
     fatal. The bastion ships no journal, so this tag is the only remote signal.
+
+## Addendum — 2026-11-28 (#12879, step 2b)
+
+This PR adds the bastion replace route. Until a post-birth `plan_only` run of it passes against the
+real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. The plan is
+`knowledge-base/project/plans/archive/20261129-003616-2026-11-28-feat-bastion-host-replace-route-plan.md`; the operator acts are in
+`knowledge-base/engineering/operations/runbooks/bastion-host.md` ("Replacing the bastion").
+
+- **The route.** `bastion-host-replace` is an `apply_target` choice. It takes `confirm=REPLACE-bastion` and
+  `expected_bastion_server_id`, and it pins one server id three ways: the dispatch input, the Hetzner API
+  read, and the plan's `before.id` for `hcloud_server.bastion`. All three must agree, compared as
+  strings, before anything is applied. A TOCTOU step re-reads the API just before the apply and aborts if
+  the server's id, name, role label, status or private network changed since the plan, or if the bastion
+  firewall's live `applied_to` holds a label selector or any server other than the pin (review Q-R3).
+- **The recovery arm (a named departure).** `expected_bastion_server_id=none` admits a bare create of the
+  server, but only when the API lists zero `soleur-bastion` servers, the prior state does NOT hold
+  `hcloud_server.bastion` (`prior_has == 0`), and the plan's server carries no `before` (`before.id` reads
+  `none`). Lost state with a live server is the opposite case and is refused (#13117).
+  `web-host-replace-gate.sh` refuses a bare create and sends it to the birth route. The bastion
+  admits it because the issue requires an in-repo exit for a lost server, and because only this gate
+  checks the API for zero servers first.
+- **The firewall's live binding is graded on both arms (review Q-R1, Q-R2, amended on measurement).** An
+  update of `hcloud_firewall_attachment.bastion` removes whatever the zero-rule firewall binds and the new
+  set does not. On the locked provider (hcloud 1.63.0, measured with real plans against a fake API) that is
+  the LIVE binding: the provider's Update diffs the desired set against the firewall it reads from the API.
+  `before.server_ids` is state plus live and never shrinks on refresh, so it keeps dead ids and proves
+  nothing; the first form of this rule, which pinned it, refused every recovery. The live binding is in the
+  plan, as the no-op `hcloud_firewall.bastion`'s `after.apply_to`. The replace arm requires it to be `[]` or
+  exactly one entry, the pinned server with no label selector. The recovery arm requires `[]`; the birth
+  refuses a non-empty or unknown one (null or absent passes there, since no server exists to be bound).
+  On the replace route a missing, unknown or malformed `apply_to`, or a firewall configuration that sets
+  it literally (a `dynamic` block is not seen; the live value still grades it), refuses. A run cut off after the create and before the re-binding therefore passes as a normal
+  replace pinning the new id.
+- **The attachment's before must still be readable.** On both routes an update needs `before.server_ids`
+  (null or an array of canonical integers, values not graded) and `before.label_selectors` (empty), and a
+  `before.firewall_id` that is present must be `hcloud_firewall.bastion`'s id: an update of another
+  firewall's attachment is refused, because the live binding this gate reads is not that firewall's. A
+  create must carry no `before`.
+- **A separate reusable callee.** This amends 2a's "2b's replace job joins it there". The body lives in
+  `bastion-host-replace.yml`, not inside `bastion-host-create.yml`. The reason is that
+  `calledApplyingSteps` in `stock-preflight-coverage.test.ts` reads exactly one applying job per called
+  file, so a second applying job in the birth file would make both callers read as ungated.
+- **The heartbeat moved to #13113.** This amends 2a's "#12879 (2b) adds the replace route and heartbeat".
+  The bastion has no heartbeat until #13113. Not-ready runs are commented on #9421, not #12879.
+  (2026-11-29, #13127: each not-ready run now files its own `action-required` issue, title
+  `BASTION_ALERT_TITLE` in `scripts/lib/bastion-boot-verify.sh`.)
+- **Two cases are refused, not handled.** Rotating the host key is refused by both routes (#13116). Lost
+  Terraform state with a live server is refused (#13117), because a replace would destroy a server the
+  state does not hold.
+- **Shared libraries.** The birth-readiness interlock now lives in `scripts/lib/bastion-birth-readiness.sh`,
+  which both routes call (F1). The birth gate's create-side checks live in
+  `tests/scripts/lib/bastion-gate-common.sh`, which both gates source (R3).
+- **The pre-apply id set.** Both routes read every `soleur-bastion` id before the apply and pass that set
+  to boot-verify and to the cancel power-off. Neither powers off a server in that set; the summary names
+  it as `old_untouched`. A missing or malformed set refuses the power-off (`refused_no_preids`). The set is
+  required on every label and by `_bbv_poweroff` itself: there is no no-argument form (review Q-R8).
+- **The reviewer gate is the owner's own approval.** `web-platform-infra-apply` requires one reviewer, user
+  54279, which is the owner and not a second person. The same is true of the birth.
+- **"Its own replace route bounds that risk" holds only once the route has run.** The bastion was born on
+  2026-11-28 (run 46196464336), before this route merged and before #12942. The route is built and tested on
+  synthesized plans; its first run against the live bastion is the `plan_only` rehearsal, which is an owner act.
+- **Step 3 (#12867) must revisit replace downtime.** The replace destroys before it creates, so the
+  bastion is gone for the length of the run. That is acceptable while nothing dials it. Once step 3 gives it
+  consumers, step 3 must choose either a blue-green design (a second name and IP) or a drain-then-replace
+  with a bounded window.
+- **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
+  ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
+  heartbeat comes before the first consumer, not after.
+
+## Addendum — 2026-11-30 (#12942, the dispatch tie)
+
+Technical forks ruled by soleur:engineering:cto on 2026-11-30. Three 2026-11-20 statements no longer hold:
+"#12942 will gate the birth by running the rehearsal inside the birth run" is done, on both routes, and
+"Until it lands, the runbook's dispatched check is the only gate" is retired with that check, and so is the
+pre-birth check's `bastion-runcmd-rehearsal: PASS (` line (Q28), with the runbook heading that held it. The
+bare `confirm` tokens of the 2026-11-18 and 2026-11-28 addenda are now the `plan_only` form.
+
+- **Both apply jobs need the rehearsal.** `bastion-host-create.yml` and `bastion-host-replace.yml` each
+  carry a `bastion-boot-rehearsal` job equal to the one in `infra-validation.yml` minus `needs:`/`if:`, and
+  the apply job lists it in `needs:`. This amends Q26 item 2, which asked the apply job to test the result:
+  a plain `needs:` with no `if:` already refuses anything but success, and a job-level `if:` would add a
+  way to override it. It runs on `plan_only` and on a real run. There is no check-run lookup.
+- **The SHA rides in `confirm`.** `plan_only=true` takes the bare token; a real run takes `<TOKEN>@<sha>`,
+  equal to the run's own commit. A new dispatch input would spend the caller's last bytes (968 under its
+  ceiling, #8385) on a frozen path; this needed no caller edit. A real run is refused on a re-run, because it
+  keeps the first attempt's commit, and a re-run of failed jobs also keeps its rehearsal result.
+- **What the tie does not prove.** It proves the value names this commit, not that a `plan_only` run
+  happened, passed or was read. It does not bind the pin, and it is checked at the commit the run was dispatched
+  at: a merge after the dispatch does not stop a run that waits for its approval. The value is public (it is a commit on `main`). The control against a
+  wrong act stays the owner's approval, which is not two-party.
+- **The `plan_only` summary is the disclosure.** It prints the value to copy and what the approval accepts.
+  A job of its own before the approval was cut: it would show the same text on a run nobody has read yet.
+- **Identity has two readers.** `test-infra-suite-registration.sh` compares the job's text to the canonical
+  one; `test-bastion-host-replace-workflow.sh` compares the parsed jobs and closes the create callee's
+  top level, jobs, step shape and plan line, as the
+  replace callee's own rows do by name and by execution. It also closes both callees' `on:` and their one caller:
+  a string `plan_only` could pass the confirm check as a rehearsal and not the steps' `if:`.
+- **The recovery arm is gated too, with no bypass.** After a replace whose destroy landed and whose create
+  failed, rebuilding needs two green rehearsals (`plan_only`, then real). The replacement boot shares the Ubuntu
+  archive with the rehearsal but not Docker Hub, the harness or the fixture's tighter apt budget, so a rehearsal
+  can be red while a boot would pass (3 red of 72 `infra-validation.yml` jobs that concluded green or red,
+  2026-11-28 to 2026-11-30 15:37Z, all on one day: two archive timeouts, one boot cap at `apt_update`). Accepted
+  while nothing dials the bastion; #12867 must measure that rate and revisit this together with replace downtime
+  before its first dialer lands.
+- **Cut.** A second firewall read on the birth (no server exists there), `umask` and plan-file masking on
+  the birth (hosted ephemeral runner, no upload step, step list pinned), and a stock-preflight location
+  guard (it feeds advisory text only). Moved: the birth gate's attachment `no-op` and the recovery texts to
+  #13196 (after #12931 step 6), the AWS Doppler stderr to #13197.
+
+## Addendum — 2026-12-01 (#12867, the recovery arm before the first dialer)
+
+Technical forks ruled by soleur:engineering:cto on 2026-12-01, as the 2026-11-30 addendum asked. No dialer, role,
+workflow or Terraform changes here. The query, the per-red table and the method are in the plan,
+`knowledge-base/project/plans/2026-12-01-infra-web-1-retirement-step-3-bastion-roles-rearm-ruling-plan.md`
+(archived with a timestamp prefix when this ships), section "Measurement".
+
+### The rate of record
+
+- **5 red of 174, 2.9%, 95% interval 1.0 to 8.3%** (Wilson at an effective n of about 100, for clustering), for
+  `bastion-boot-rehearsal` as a dispatch grades it, over the job's whole history: 2026-11-20 to 2026-12-01T08:18:31Z.
+- **Counting.** In jobs, not runs, deduplicated (a re-run copies an untouched job into the new attempt), on the suite's
+  verdict line. A suite SKIP leaves a pull-request job green and fails a dispatch, so by job conclusion the same set reads
+  4 of 174, and "3 red of 72" (2026-11-30) omits the 14:56Z SKIP of that day: the same window reads 4 of 72 as a dispatch grades it.
+- **Classes.** 2 are measured false reds: only mutation row M2 (it removes `preserve_sources_list`) was red or skipped, and
+  every row that boots the real template passed in the same job. 3 are indeterminate: the fixture image build's apt step
+  timed out before any template boot (two with the archive unreachable, one with its probe at 200). 0 are true reds. So 2
+  to 5 of 174 are false.
+- **Shape.** One isolated red (2026-11-26) and one episode (2026-11-30: four consecutive executions, at most 3 h 47 min
+  from the last green's end to the next green's start). An execution here is a concluded one; gate-red is FAIL or SKIP.
+- **Not shown.** Sensitivity is unmeasured: no faulty template is known to be among the 174. No rehearsal has run in a
+  real dispatch yet. 33 cancelled executions carry no verdict, so the true rate may be a little higher.
+
+### Recovery arm and replace downtime
+
+- **The recovery arm stays, with no bypass.** Nothing dials the bastion today; with the drain below, a blocked recovery
+  leaves the callers on their fallback; and a plain `needs:` with no `if:` cannot be argued around. The accepted cost: a red
+  may block a recovery that would have booted. A follow-up PR (its issue is filed and linked from #12867 after this merges) makes M2 die without the
+  live archive and moves the fixture build to https with wider apt budgets. Every row keeps grading, because a green must mean the suite could go red.
+- **It reopens on any of:**
+  1. the rehearsal blocks a real recovery or replace for more than 4 h, from the first red's end to the first green's end.
+     The session that dispatched it reads this and writes it on #12867 (on #9421 if #12867 is closed);
+  2. the re-read below is 10% or more gate-red as a point estimate (5 of 50 at the minimum count; its interval is reported,
+     not tested), or has an episode longer than 4 h. The author of each dialer PR's plan reads this;
+  3. the jump PR (fallback: web-1 as `jump_holder`) or the connector and registry PR (fallback: the second live connector,
+     which also carries `registry.`) is about to merge without its fallback; B has none. A criterion in each one's plan;
+  4. step 7 is about to start and the jump fallback is still web-1. A comment on #12871.
+
+  No automated observer exists for these or for the re-read. An *episode* is a maximal run of consecutive gate-red executions with two or more reds,
+  measured from the last green's end before it to the first green's start after it.
+- **A reopened exit** releases the recovery arm only: the replace arm and the birth keep their plain `needs:`, and every
+  other control on the route, listed in an ADR or not, stays. It starts from a credentialed zero-server read inside the
+  approved apply job and zero servers in state, is never bound to the typed input alone, and is its own PR.
+- **Replace downtime is drain-then-replace, with no second bastion.** This ends the 2026-11-28 choice. The bound is
+  30 min, from the start of the destroy to one replace's boot-verify verdict. Missing it, or a not-ready verdict, means
+  only that the callers stay on their fallback. Recovery rehearsals, approvals and archive waits are outside the bound.
+  Blue-green costs a second name, address, pin and tunnel binding, and every gate assumes one server.
+- **A drain or a reversal** is a merge that moves `jump_holder` to its fallback, prepared by the agent and merged on the
+  owner's typed go. It is done only when a read of the live tunnel config names the fallback (a queued apply can be superseded).
+- **The push-apply SSH stage is graded by neither dispatch route's tie.** It stays as it is until the jump PR, whose plan rules on it.
+
+### Role shape, heartbeat grace, and the re-read
+
+- **Roles.** Amends the Decision's "Roles are fields, not key literals" for the two roles the bastion takes, because
+  `hcloud_server.bastion` is not in `var.web_hosts`. `jump_holder` is one string; `tunnel_connector_holders` is a set of
+  one or two. A value is a `var.web_hosts` key or the reserved `bastion`, resolved through one local map; an unknown name
+  fails the plan, and no key may be `bastion`. The map resolves `bastion` to the literal `local.bastion_private_ip`, and
+  nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
+  resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
+- **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
+  grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
+  would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
+  target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
+  expected, the monitor is not paused for it, boot-verify stays the verdict, and the grace PR changes the runbook's
+  21-minute lines.
+- **Re-read.** The rate is read again when PR B's plan is written, refreshed if more than 7 days old at B's merge, and
+  again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
+  the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
+  dispatch runs of `apply-web-platform-infra.yml`. It needs 14 days and 50 executions; if unmet, the PR waits.
+
+### Constraints on the later PRs
+
+- **Order.** Template PR A (#13157 and the refresh figures), then the grace PR. Those and #12867's preconditions, then
+  host-edit PR B (the first dialer PR, though it moves no caller), then the jump PR, then the connector and registry PR.
+  The last three are the dialer PRs.
+- **#12880** is decided before B opens and confirmed at B's sign-off.
+- **Host key.** B lands the on-host proof (#12880, comment 6991610861) before the jump PR pins the key.
+- **Every move of `jump_holder` onto the bastion, first or later,** needs a ready boot-verify, `paused=false status=up`, and
+  the user-facing check #12867 asks for, with at least one dial that crosses the jump and a stop and a reverse rule.
+- **Input, not ruling.** The obligations drafted for each PR are review input (PR 13252, issuecomment-7309334018), copied to
+  #12867 after this merges. Each dialer PR's plan takes or refuses every line by name, with a CTO ruling.
+- **Owner-only.** This addendum authorizes no production act and narrows no existing gate. Each of these, among others, needs
+  the owner's typed go naming the exact command:
+  - every act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included (AC13
+    of #12879's plan is one);
+  - each dispatch of the jump dial in a user-facing check;
+  - each merge that changes `jump_holder` or `tunnel_connector_holders`, in either direction;
+  - each merge of B, the jump PR and the connector PR;
+  - #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the heartbeat; the
+    out-of-band Logs source.

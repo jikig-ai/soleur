@@ -287,6 +287,18 @@ print(m.excluded(sys.argv[1]))" "$1"; }
   && pass "unreadable gate path falls back to EXCLUDED (fail-closed carve-out)" \
   || fail "an unreadable gate path must not be carved in"
 
+[ "$(_pred scripts/lib/doppler-read.sh)" = "False" ] \
+  && pass "executed non-test scripts/lib credential helper is IN scope (shebang + exec bit)" \
+  || fail "executed scripts/lib credential helper must not stay excluded"
+
+[ "$(_pred scripts/lib/bearer-curl.sh)" = "True" ] \
+  && pass "non-executable scripts/lib sourced library stays excluded (runs under the caller's \$-)" \
+  || fail "a non-executable scripts/lib library should stay excluded"
+
+[ "$(_pred apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh)" = "True" ] \
+  && pass "ci-deploy sourced fragments stay excluded as test-suite bytes (ADR-324)" \
+  || fail "a ci-deploy fragment must inherit the monolith's test-suite exclusion"
+
 # --- --write-baseline must never write a TRUNCATED population ----------------
 _bl="$REPO_ROOT/scripts/lint-shell-trace-credential-refusal.baseline.txt"
 _before="$(md5sum "$_bl" | cut -d" " -f1)"
@@ -2880,7 +2892,7 @@ fi
 # drifting apart: every definition, including the prefixed variants of sourced libs, must carry the
 # one canonical body, and the population must not silently collapse.
 _CANON_BODY='{ local LC_ALL=C; case "${1:-}" in '"''"'|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }'
-_copies="$(git -C "$REPO_ROOT" grep -hE '_bearer_ok\(\) *\{' -- '*.sh' ':!*.test.sh' ':!tests/scripts/test-*' ':!scripts/fixtures' | sed -E 's/^[[:space:]]*[A-Za-z0-9_]*_bearer_ok\(\) *//')"
+_copies="$(git -C "$REPO_ROOT" grep -hE '_bearer_ok\(\) *\{' -- '*.sh' ':!*.test.sh' ':!tests/scripts/test-*' ':!tests/scripts/argv-bearer-sweep' ':!scripts/fixtures' | sed -E 's/^[[:space:]]*[A-Za-z0-9_]*_bearer_ok\(\) *//')"
 _n_copies="$(printf '%s\n' "$_copies" | grep -c . || true)"
 _n_off="$(printf '%s\n' "$_copies" | grep -vcxF -- "$_CANON_BODY" || true)"
 if [ "$_n_copies" -ge 63 ] && [ "$_n_off" = "0" ]; then

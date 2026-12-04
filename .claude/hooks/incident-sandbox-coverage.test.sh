@@ -139,7 +139,7 @@ verdict "$rc" "hop 1 (executables reaching an emitter) is non-empty: $n_hop1, fl
 BASES=$(sed 's#.*/##' "$WORK/hop1.txt" | sort -u | sed 's/\./\\./g' | paste -sd'|')
 [ -n "$BASES" ] || { printf '[FATAL] hop 1 produced no basenames\n' >&2; exit 1; }
 
-grep -E '(\.test\.(sh|ts|tsx|py)$|(^|/)test[-_][^/]*\.(sh|py|ts)$|(^|/)[^/]*_test\.(py|ts)$)' \
+grep -E '(\.test\.(sh|ts|tsx|py)$|(^|/)test[-_][^/]*\.(sh|py|ts)$|(^|/)[^/]*_test\.(py|ts)$|^tests/scripts/argv-bearer-sweep/[^/]*\.sh$)' \
   "$WORK/all.txt" > "$WORK/cand.txt"
 n_cand=$(wc -l < "$WORK/cand.txt")
 

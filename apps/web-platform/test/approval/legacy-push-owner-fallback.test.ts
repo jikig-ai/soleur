@@ -9,7 +9,7 @@
  * Settings' PUSH_DISCLOSURE ("nothing is pushed that way unless the workspace owner approves that push") relies on this.
  *
  * The file name keeps "push" (CTO F9: the path is cited in ADR-309 and the mutation battery); it covers all eight tools.
- * Every population comes from the shared lists (`APPROVAL_REQUIRED_TOOLS`, `APPROVAL_EXEMPT_TOOLS`), never a hand-copied one.
+ * Every population comes from the shared lists (`APPROVAL_TOOL_CALL_TOOLS`, `APPROVAL_EXEMPT_TOOLS`), never a hand-copied one.
  *
  * Synthesized data only.
  */
@@ -35,7 +35,7 @@ import { APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters } from "@/server/approval/waiters";
-import { APPROVAL_EXEMPT_TOOLS, APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_EXEMPT_TOOLS, APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import { TOOL_TIER_MAP } from "@/server/tool-tiers";
 import { CONVERSATION_ID, SAMPLES, USER_ID, WORKSPACE_ID } from "./fixtures";
 
@@ -97,7 +97,7 @@ function setup(
     conversationId: CONVERSATION_ID,
     leaderId: "cto",
     workspacePath: "/tmp/ws",
-    platformToolNames: [...APPROVAL_REQUIRED_TOOLS, ...EXEMPT_TOOLS],
+    platformToolNames: [...APPROVAL_TOOL_CALL_TOOLS, ...EXEMPT_TOOLS],
     pluginMcpServerNames: [],
     repoOwner: "example-org",
     repoName: "example-repo",
@@ -148,13 +148,13 @@ const ROLE_FAILED_CONTEXT = (tool: string) =>
 
 describe("legacy fallback: the populations are the shared lists", () => {
   test("every approval-required tool is gated and has a sample; the exempt list is non-empty and disjoint", () => {
-    expect(APPROVAL_REQUIRED_TOOLS.length).toBeGreaterThan(0);
-    for (const tool of APPROVAL_REQUIRED_TOOLS) {
+    expect(APPROVAL_TOOL_CALL_TOOLS.length).toBeGreaterThan(0);
+    for (const tool of APPROVAL_TOOL_CALL_TOOLS) {
       expect(SAMPLES[tool]?.input, tool).toBeDefined();
       expect(TOOL_TIER_MAP[tool], tool).toBe("gated");
     }
     expect(EXEMPT_TOOLS.length).toBeGreaterThan(0);
-    const required = new Set<string>(APPROVAL_REQUIRED_TOOLS);
+    const required = new Set<string>(APPROVAL_TOOL_CALL_TOOLS);
     expect(EXEMPT_TOOLS.filter((t) => required.has(t))).toEqual([]);
     // The role read may hold a turn for at most this long (ADR-309 2026-11-11 addendum: "up to 5 s").
     expect(OWNER_ROLE_READ_DEADLINE_MS).toBeGreaterThan(0);
@@ -163,7 +163,7 @@ describe("legacy fallback: the populations are the shared lists", () => {
 });
 
 describe("legacy fallback: only the Owner may answer the in-memory card for every approval-required tool (#12597)", () => {
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: Owner gets the card and the answer is honoured", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: Owner gets the card and the answer is honoured", async (tool) => {
     let readsWhenCardShown = -1;
     const h = setup("owner", {
       gate: async () => {
@@ -184,7 +184,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     );
   });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: a member gets the static deny, with no card, status write or notification", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: a member gets the static deny, with no card, status write or notification", async (tool) => {
     const h = setup("member");
     const res = await h.call(tool, input(tool));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
@@ -202,7 +202,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     expect(warnsWith("platform-gate-legacy-card-issued")).toEqual([]);
   });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: the flag read throws and the user is a member: static deny, no card", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: the flag read throws and the user is a member: static deny, no card", async (tool) => {
     const h = setup("member-flag-throws");
     const res = await h.call(tool, input(tool));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
@@ -211,7 +211,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     expect(h.viewerRole).toHaveBeenCalledTimes(1);
   });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: the flag read throws and the user is the Owner: the card is still emitted", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: the flag read throws and the user is the Owner: the card is still emitted", async (tool) => {
     let readsWhenCardShown = -1;
     const h = setup("owner-flag-throws", {
       gate: async () => {
@@ -226,7 +226,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     expect(res.behavior).toBe("allow");
   });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: the role read fails: static deny, no card, viewerRoleFailed reported with its stage", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: the role read fails: static deny, no card, viewerRoleFailed reported with its stage", async (tool) => {
     const h = setup("throws");
     await expect(h.call(tool, input(tool))).resolves.toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
     h.expectNoWrites();
@@ -241,7 +241,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     expect(logPermissionDecision).toHaveBeenCalledWith("canUseTool-platform-gated", tool, "deny", "owner required (unavailable)");
   });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: a role read that never settles ends at the deadline: static deny, viewerRoleFailed reported",
     async (tool) => {
       vi.useFakeTimers();
@@ -260,7 +260,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     2_000,
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: no approval dependency: static deny, no card, reported as a wiring defect", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: no approval dependency: static deny, no card, reported as a wiring defect", async (tool) => {
     const h = setup("no-approval");
     const res = await h.call(tool, input(tool));
     expect(reports).toHaveLength(1);
@@ -283,7 +283,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     expect(reports).toEqual([]);
   };
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: Stop pressed while the role is read: denied as aborted, no card, no notification, no status write, no report",
     async (tool) => {
       const callCtl = new AbortController();
@@ -299,7 +299,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     },
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: the session ends while the role is read: denied as aborted, no card, no notification, no status write, no report",
     async (tool) => {
       const session = { ctl: undefined as AbortController | undefined };
@@ -316,7 +316,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     },
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)("%s: the Owner is demoted while the card waits: Approve is refused", async (tool) => {
+  test.each(APPROVAL_TOOL_CALL_TOOLS)("%s: the Owner is demoted while the card waits: Approve is refused", async (tool) => {
     const h = setup("owner");
     h.viewerRole.mockResolvedValueOnce("owner").mockResolvedValueOnce("member");
     const res = await h.call(tool, input(tool));
@@ -344,7 +344,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
       extra: { outcome: "denied-on-answer" },
     });
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: the role read fails after Approve: static deny, viewerRoleFailed reported as denied-on-answer",
     async (tool) => {
       const h = setup("owner");
@@ -364,7 +364,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     },
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: a role read after Approve that never settles ends at the deadline: static deny, viewerRoleFailed reported",
     async (tool) => {
       vi.useFakeTimers();
@@ -385,7 +385,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
     2_000,
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: Stop pressed while the role is read after Approve: denied as aborted at stage owner-role-answer, no report",
     async (tool) => {
       const callCtl = new AbortController();
@@ -411,7 +411,7 @@ describe("legacy fallback: only the Owner may answer the in-memory card for ever
 });
 
 describe("legacy fallback: an abort ends a hung role read at once, not at the deadline (#12597)", () => {
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: Stop pressed while a role read hangs: the call settles without waiting for the deadline",
     async (tool) => {
       vi.useFakeTimers();
@@ -430,7 +430,7 @@ describe("legacy fallback: an abort ends a hung role read at once, not at the de
     2_000,
   );
 
-  test.each(APPROVAL_REQUIRED_TOOLS)(
+  test.each(APPROVAL_TOOL_CALL_TOOLS)(
     "%s: the session ends while the role is read after Approve: denied as aborted at stage owner-role-answer, no report",
     async (tool) => {
       const session = { ctl: undefined as AbortController | undefined };
@@ -460,7 +460,7 @@ describe("legacy fallback: the pending-card cap holds across the role read (#125
     "two Owner calls racing for the last pending slot: one card, one too-many-pending deny",
     async () => {
       const CAP = 5; // MAX_PENDING_GATES in permission-callback.ts (module-private)
-      const tool = APPROVAL_REQUIRED_TOOLS[0];
+      const tool = APPROVAL_TOOL_CALL_TOOLS[0];
       // Every held card stays open until its call signal aborts.
       const h = setup("owner", {
         gate: (...a: unknown[]) =>
