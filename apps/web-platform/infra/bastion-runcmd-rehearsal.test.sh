@@ -127,7 +127,7 @@ declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=set
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
 declare -A ROW_CASES=([B1]=26 [B2]=7 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=12 [HB404]=5)
-STATIC_CASES=105
+STATIC_CASES=106
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -219,8 +219,9 @@ if [ "$_st" != "1 1 1" ]; then printf 'FAIL INSTRUMENT: pass()/fail() self-test 
 # ── Subsets and CI refusals (AC8) ──────────────────────────────────────────────────────────────
 # CI is CI or GITHUB_ACTIONS: a step env `CI: ''` must not switch every refusal off.
 is_ci() { [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; }
-# Only this script sets the subset floor; an inherited value would replace MIN_CASES on a full run.
-PARTIAL=""; BRH_PARTIAL_MIN=""
+# Only this script sets the subset floor; an inherited value would replace MIN_CASES on a full run. The same for
+# RENDER_MAP_EDIT: an inherited one would edit every render's map; the RED control sets it by prefix assignment.
+PARTIAL=""; BRH_PARTIAL_MIN=""; RENDER_MAP_EDIT=""
 if is_ci; then
   for v in BRH_ROWS BRH_STATIC_ONLY BRH_ARCHIVE_PIN; do
     if [ -n "${!v:-}" ]; then printf 'BRH_SUBSET_REFUSED: %s is set under CI; a partial or pinned run can never be read as proof\n' "$v" >&2
@@ -1290,6 +1291,18 @@ PY
     chk "render RED control: a base64encode(file(...)) egress value in this suite's map fails the raw-script check" \
       "$([ "$_r" -ne 0 ] && [[ "$out" == *"bastion-egress.sh differs from"* ]]; echo $?)" "rc=$_r $out"
   else chk "render RED control: a base64encode(file(...)) egress value in this suite's map fails the raw-script check" 1 "$(head -c 300 "$R/b64.yml.err" 2>/dev/null)"; fi
+  # Its second RED control, the has-encoding branch: a template whose egress slot is `encoding: b64` again.
+  if out="$(mutate static "$TPL" "$R/enc.tpl" '  - path: /usr/local/sbin/bastion-egress.sh
+    content: |
+      ${indent(6, bastion_egress_sh)}
+' '  - path: /usr/local/sbin/bastion-egress.sh
+    encoding: b64
+    content: ${base64encode(bastion_egress_sh)}
+')" && render "$R/enc.tpl" "$EGRESS_SH" "$R/enc.yml"; then
+    out="$(scripts_raw "$R/enc.yml")"; _r=$?
+    chk "render RED control: an encoding: b64 egress slot fails the raw-script check" \
+      "$([ "$_r" -ne 0 ] && [[ "$out" == *"bastion-egress.sh has encoding 'b64'"* ]]; echo $?)" "rc=$_r $out"
+  else chk "render RED control: an encoding: b64 egress slot fails the raw-script check" 1 "$out $(head -c 300 "$R/enc.yml.err" 2>/dev/null)"; fi
   mrow() { # <row> <label> <from> <to> <name>
     if out="$(mutate "$1" "$TPL" "$R/$5.tpl" "$3" "$4")" && render "$R/$5.tpl" "$EGRESS_SH" "$R/$5.yml"; then
       chk "render $1: $2 (anchor landed, render ok)" 0; ROW_RENDER[$1]="$R/$5.yml"
@@ -2093,9 +2106,9 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 105 static assertions + 69 row assertions (B1 26, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
+# 106 static assertions + 69 row assertions (B1 26, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
 # subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=174
+MIN_CASES=175
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1
