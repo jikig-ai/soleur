@@ -201,8 +201,9 @@ p_exact_set() {
   echo 1
 }
 
-# G3 — exactly one cloudflare provider block with alias = "r2_soleur" across the given files, and its
-# api_token is var.cf_api_token_r2_soleur (never the legacy var.cf_api_token_r2 or the default token).
+# G3 — exactly one cloudflare provider block with alias = "r2_soleur" across the given files, its api_token is
+# var.cf_api_token_r2_soleur (never the legacy var.cf_api_token_r2 or the default token), and no other
+# cloudflare provider block, under any alias, names that token.
 p_alias_binding() {
   local all blk n=0 ok=1 line f files=()
   # Only a file whose raw text names r2_soleur can declare the alias (a raw grep is a superset of the lexed
@@ -216,6 +217,8 @@ p_alias_binding() {
       if [ "$(attr "$blk" alias)" = '"r2_soleur"' ]; then
         n=$((n + 1))
         [ "$(attr "$blk" api_token)" = 'var.cf_api_token_r2_soleur' ] || ok=0
+      elif printf '%s' "$blk" | grep -q 'cf_api_token_r2_soleur'; then
+        ok=0   # any OTHER cloudflare provider block naming the Soleur R2 token, under any alias, is refused
       fi
       blk=""
     else
@@ -241,7 +244,7 @@ p_alias_with_main() { p_alias_binding "$1" "${OTHER_TF[@]}"; }
 # Soleur-account bucket cannot appear in another file through the default provider either; and (d) no
 # moved/import/removed block outside it names a *_soleur bucket address; and (b') outside it, every
 # `r2_soleur` identifier (string literals blanked) is the single var.cf_api_token_r2_soleur reference in
-# main.tf's alias block or one in variables.tf.
+# main.tf's alias block or the single one in variables.tf's validation.
 p_root_isolation() {
   local d="$1" f base code nostr n_all n_var
   for f in "$d"/*override.tf "$d"/*override.tf.json "$d"/*.tf.json; do
@@ -257,8 +260,8 @@ p_root_isolation() {
     unterminated "$code" && { echo 0; return; }
     if grep -Eq '[=:][[:space:]]*"?cloudflare\.r2_soleur([^A-Za-z0-9_]|$)' <<<"$code"; then echo 0; return; fi
     # (b') identifier census: with string literals blanked, every `r2_soleur` token outside the bucket file must
-    # be the variable reference var.cf_api_token_r2_soleur, used once in main.tf (the alias's api_token) and in
-    # variables.tf (its own validation) and nowhere else. This refuses any other spelling of a reference to the
+    # be the variable reference var.cf_api_token_r2_soleur, used exactly once in main.tf (the alias's api_token)
+    # and exactly once in variables.tf (its own validation), and nowhere else. This refuses any other spelling of a reference to the
     # alias (spaces around the dot, a second provider block reusing the token) without enumerating spellings.
     nostr="$(sed -E 's/"([^"\\]|\\.)*"/""/g' <<<"$code")"
     n_all="$(grep -o 'r2_soleur' <<<"$nostr" | grep -c '')"
@@ -266,7 +269,7 @@ p_root_isolation() {
     [ "$n_all" = "$n_var" ] || { echo 0; return; }
     case "$base" in
       main.tf) [ "$n_all" = "1" ] || { echo 0; return; } ;;
-      variables.tf) : ;;
+      variables.tf) [ "$n_all" = "1" ] || { echo 0; return; } ;;
       *) [ "$n_all" = "0" ] || { echo 0; return; } ;;
     esac
     # (d) no moved/import/removed block outside the bucket file re-points or forgets a *_soleur address.
@@ -504,6 +507,16 @@ assert_root_mutation "G4 (a moved block in another file re-points a _soleur addr
   from = cloudflare_r2_bucket.workspaces_luks_header_soleur
   to   = cloudflare_r2_bucket.elsewhere
 }'
+assert_root_mutation "G4 (a second provider reusing var.cf_api_token_r2_soleur, placed in variables.tf)" variables.tf \
+  'provider "cloudflare" {
+  alias     = "other"
+  api_token = var.cf_api_token_r2_soleur
+}'
+assert_mutation_append "G3 (another cloudflare provider block, any alias, naming the Soleur R2 token)" p_alias_with_main "$MAIN_TF" \
+  'provider "cloudflare" {
+  alias     = "other"
+  api_token = var.cf_api_token_r2_soleur
+}'
 assert_root_mutation "G4 (the alias referenced with spaces around the dot)" zz-extra.tf \
   'resource "cloudflare_r2_bucket_cors" "extra" {
   provider   = cloudflare . r2_soleur
@@ -587,10 +600,10 @@ assert_permitted_variant "H2 G1 permitted variant (order, whitespace, comments) 
 assert_permitted_variant "H2 G2 permitted variant stays green" p_exact_set "$TF"
 
 # --- Minimum-cardinality guard (a silent-empty harness must fail loud) ---------------------------
-# G1 1+10, G2 1+5, G3 1+5, G4 1+15, L1 1, H2 2 = 11 + 6 + 6 + 16 + 1 + 2 = 42.
+# G1 1+10, G2 1+5, G3 1+6, G4 1+16, L1 1, H2 2 = 11 + 6 + 7 + 17 + 1 + 2 = 44.
 total=$((passes + fails))
-if [ "$total" -lt 42 ]; then
-  printf 'FAIL: ran only %s assertions (<42) — suite did not execute fully\n' "${total}" >&2
+if [ "$total" -lt 44 ]; then
+  printf 'FAIL: ran only %s assertions (<44) — suite did not execute fully\n' "${total}" >&2
   exit 1
 fi
 
