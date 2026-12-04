@@ -518,6 +518,22 @@ if cmp -s "$lock_pair/package.json" "$home/.local/share/pen-cli/package.json" \
 else
   assert_eq "identical" "different or missing" "install: the committed lockfile pair is copied byte-identical"
 fi
+# npm pack strips nested .npmrc files, so the packaged-adapter shape must install
+# from the lockfile pair alone. Copy the script and only those two inputs into a
+# clean scripts directory; do not use the repo copy, where .npmrc is always present.
+no_npmrc_scripts="$tmp_dir/no-npmrc-scripts"
+home_no_npmrc=$(make_fake_home no-npmrc-home)
+mkdir -p "$no_npmrc_scripts/pen-cli"
+cp "$CHECK_DEPS" "$no_npmrc_scripts/check_deps.sh"
+cp "$lock_pair/package.json" "$lock_pair/package-lock.json" "$no_npmrc_scripts/pen-cli/"
+out=$(env -u PEN_CLI_KEY -u PENCIL_CLI_KEY HOME="$home_no_npmrc" NVM_DIR="$home_no_npmrc/.nvm" FNM_DIR="$home_no_npmrc/.fnm"   PEN_CLI_KEY=synthetic-canary-1 PENCIL_CLI_KEY=synthetic-canary-2   FAKE_NPM_LOG="$home_no_npmrc/npm.log" FAKE_TREE_HELPER="$TREE" FAKE_NODE="$home/fakenode/node"   bash -c 'f="$1"; set --; source "$f"; AUTO_INSTALL=true; find_node22() { echo "$FAKE_NODE"; }; attempt_headless_install; echo "install_rc=$?"' _ "$no_npmrc_scripts/check_deps.sh" 2>&1 </dev/null)
+assert_contains "$out" "install_rc=0" "install without .npmrc: attempt_headless_install succeeds"
+if cmp -s "$lock_pair/package.json" "$home_no_npmrc/.local/share/pen-cli/package.json"    && cmp -s "$lock_pair/package-lock.json" "$home_no_npmrc/.local/share/pen-cli/package-lock.json"; then
+  assert_eq "ok" "ok" "install without .npmrc: the committed lockfile pair is copied byte-identical"
+else
+  assert_eq "identical" "different or missing" "install without .npmrc: the committed lockfile pair is copied byte-identical"
+fi
+assert_eq "absent" "$([[ -e "$home_no_npmrc/.local/share/pen-cli/.npmrc" ]] && echo present || echo absent)" "install without .npmrc: no npmrc is invented in the prefix"
 assert_eq "legacy-marker" "$(cat "$home/.local/node_modules/.bin/pencil")" "install: the old ~/.local/node_modules/.bin/pencil is left alone"
 # a failing npm is reported, not swallowed
 printf '#!/usr/bin/env bash\nexit 7\n' > "$home/fakenode/npm"
@@ -911,4 +927,4 @@ assert_eq "refuse" "$(verdict_of "$(in_passwd "$h_empty" "$proj2/fakehome" "$pro
 assert_eq "0" "$(grep -c -E '(^|[^A-Za-z0-9])FA[0-9][a-z]?([^A-Za-z0-9]|$)|plan Phase [0-9]' "$CASES" || true)" "pen-identity-cases.tsv names no internal work-package or plan-phase label"
 assert_eq "0" "$(grep -c -E '(^|[^A-Za-z0-9])FA[0-9][a-z]?([^A-Za-z0-9]|$)|plan Phase [0-9]' "$TREE" || true)" "pen-identity-tree.mjs names no internal work-package or plan-phase label"
 
-print_results 276
+print_results 279

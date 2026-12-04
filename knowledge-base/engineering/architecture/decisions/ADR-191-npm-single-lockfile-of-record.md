@@ -258,5 +258,5 @@ packing strips nested `.npmrc` files, the published adapter payload cannot be re
 when the source checkout carries it. The same regeneration now records seven pen-cli override entries: `undici` 8.12.4,
 `sharp` 0.35.5, `minimatch` 11.0.10, `@anthropic-ai/claude-agent-sdk` 0.3.321, `cross-spawn` 7.1.2, `qs` 6.17.1, and scoped
 `@earendil-works/pi-coding-agent › brace-expansion` 5.0.13. The refreshed engine-contract probe evidence records 145 passing
-checks on 2026-12-03; the quota-blocked design-tool cases remain the same pre-existing unmeasured surface described in the
-2026-11-10 addendum, not a regression introduced by these overrides.
+checks on 2026-12-03, including the design-tool cases that were quota-blocked in the 2026-11-10 run; that green run closes the
+open condition recorded there.
