@@ -107,10 +107,14 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence merge_piece_count iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
+  merge_piece_count=0
+  [[ "$cmd" == *gh* ]] && merge_piece_count=$((merge_piece_count + 1))
+  [[ "$cmd" == *pr* ]] && merge_piece_count=$((merge_piece_count + 1))
+  [[ "$cmd" == *merge* ]] && merge_piece_count=$((merge_piece_count + 1))
   normalized_cmd="$cmd"
   normalized_cmd=${normalized_cmd//\\/}
   normalized_cmd=${normalized_cmd//\'/}
@@ -208,6 +212,36 @@ command_merge_lexed() {
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
 
+      for (( w = 0; w < argc; w++ )); do
+        ai=$((i + 4 + w * 2))
+        iw="${items[$ai]##*/}"
+        case "$iw" in
+          awk|gawk|mawk|nawk|sed)
+            embedded_ok=1 ;;
+          perl|perl[0-9]*|ruby|ruby[0-9]*)
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              [[ "${items[$xi]}" != --* && "${items[$xi]}" == -*[eE]* ]] && embedded_ok=1
+            done ;;
+          python|python[0-9]*)
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              [[ "${items[$xi]}" != --* && "${items[$xi]}" == -*c* ]] && embedded_ok=1
+            done ;;
+          node|bun|bun[0-9]*)
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              case "${items[$xi]}" in -e|--eval|-e=*|--eval=*|-p|--print|-p=*|--print=*) embedded_ok=1 ;; esac
+              [[ "${items[$xi]}" != --* && "${items[$xi]}" == -*[ep]* ]] && embedded_ok=1
+            done ;;
+          php)
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              [[ "${items[$xi]}" == -r || "${items[$xi]}" == -r?* ]] && embedded_ok=1
+            done ;;
+        esac
+      done
+
       shell_seen=0
       shell_has_c=0
       for (( shell_pos = 0; shell_pos < argc; shell_pos++ )); do
@@ -234,7 +268,7 @@ command_merge_lexed() {
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
         [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
-        if [[ "$ff" != *q* ]] && [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
+        if [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
           glob_before=1
           (( gh_seen == 1 && pr_scope == 1 )) && return 0
         fi
@@ -243,6 +277,9 @@ command_merge_lexed() {
         # carry documentation (gh, bd, node/python/ruby script operands) do not
         # enable this check unless their own inline-code form is present.
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
+          return 0
+        fi
+        if [[ "${a,,}" == alias.*\!* ]] && [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
         fi
         # Executor operands may themselves be expansion words: launchers run
@@ -332,7 +369,8 @@ command_merge_lexed() {
         if [[ "$first" == *"{"* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )) \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); } \
-          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); }; then
+          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); } \
+          || (( merge_piece_count >= 2 )); then
           return 0
         fi
       fi

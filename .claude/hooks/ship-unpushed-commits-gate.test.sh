@@ -1326,6 +1326,13 @@ t47_orchestrated_lexer_indirection_deny() {
     'gh${IFS}pr${IFS}merge 149 --squash --auto' \
     "sudo env -S \"g''h pr merge 149 --squash --auto\"" \
     "nohup env --split-string=\"g''h pr merge 149 --squash --auto\"" \
+    'gh p{r..r} merge 149 --squash --auto' \
+    'g{h..h} pr merge 149 --squash --auto' \
+    '\/usr/bin/g[h] pr merge 149 --squash --auto' \
+    '"/usr/bin/"g[h] pr merge 149 --squash --auto' \
+    "taskset 1 python3 -c 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "git -c ALIAS.m='!gh pr merge 149 --squash --auto' m" \
+    "git -c 'alias.m=!gh pr merge 149 --squash --auto #' m commit" \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
