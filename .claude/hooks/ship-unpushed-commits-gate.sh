@@ -106,7 +106,7 @@ command_merge_lexed() {
   embedded_merge_re="(^|[[:space:]!(\"'])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
-  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
   local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
@@ -136,6 +136,16 @@ command_merge_lexed() {
         echo|printf|grep|rg|cat|jq|test|true|false)
           i=$pair_end; continue ;;
       esac
+      first_ff="${items[$((first_ai - 1))]}"
+      # A command-position expansion may evaluate to the whole invocation
+      # (`M="gh pr merge"; $M`, `${M:-gh pr merge}`, or IFS-joined words).
+      # That is undecidable without raw-text evidence, so require the ordered
+      # gh/pr/merge evidence in either the command or the expansion word and
+      # let the strict arm reject the non-canonical shape.
+      if [[ "$first_ff" == *x* ]] \
+        && { [[ "$cmd" == *gh*pr*merge* ]] || [[ "$first" == *gh*pr*merge* ]]; }; then
+        return 0
+      fi
 
       embedded_ok=0
       case "$base" in
@@ -180,11 +190,12 @@ command_merge_lexed() {
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; brace_seen=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
+        [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
         # Wrapper/interpreter payloads carry code as one argv word, so the
         # inner tokens are not separate records. Applications that merely
         # carry documentation (gh, bd, node/python/ruby script operands) do not
@@ -249,6 +260,18 @@ command_merge_lexed() {
           fi
         fi
       done
+
+      # Brace expansion happens before command execution but is not modelled
+      # as an x word by the shell lexer. Brace text in command position, or in
+      # a gh/pr invocation, is therefore a merge candidate whenever the raw
+      # shape carries the merge evidence; the strict arm rejects it.
+      if (( brace_seen == 1 )); then
+        if [[ "$first" == *"{"* && "$cmd" == *gh*pr*merge* ]] \
+          || [[ "$first" == *"{"* && "$first" == *gh*pr*merge* ]] \
+          || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; }; then
+          return 0
+        fi
+      fi
 
       # env -S reparses one string as its command line. Re-lex that payload
       # (depth-capped) because shell-argv only re-enters shell -c/eval strings
@@ -342,7 +365,7 @@ else
   elif [[ "$MERGE_LEX_RC" -eq 1 ]] \
     && grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$CMD" \
     && { grep -qE "\|[[:space:]]*${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]|$)" <<<"$CMD" \
-      || grep -qE "(^|[;&|(][[:space:]]*)${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]+-[A-Za-z]+|[[:space:]]+--posix|[[:space:]]+-o[[:space:]]+pipefail)*[[:space:]]+<<" <<<"$CMD"; }; then
+      || grep -qE "(^|[;&|(][[:space:]]*)${_STDIN_LAUNCHER}${_STDIN_SHELL}([[:space:]]+[^<;&|()]+)*[[:space:]]+<<" <<<"$CMD"; }; then
     # A shell fed a merge through stdin or a heredoc has no argv payload for
     # the lexer to re-enter. The raw mention plus the stdin-shell shape is
     # enough to enter the fail-closed arm; benign documentation is not piped

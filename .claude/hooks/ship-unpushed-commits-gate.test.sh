@@ -1153,7 +1153,7 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
   write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
   local shell_prefix shell_idx=0 incident_case
-  for shell_prefix in 'bash' '/bin/bash --posix' '/bin/bash -o pipefail'; do
+  for shell_prefix in 'bash' '/bin/bash --posix' '/bin/bash -o pipefail' 'bash --norc' 'bash -s --'; do
     shell_idx=$((shell_idx + 1))
     incident_case="$incidents/case-$shell_idx"
     cmd=$(printf '%s\n' "$shell_prefix <<'EOF'" 'gh pr merge 145 --squash --auto' 'EOF')
@@ -1253,6 +1253,14 @@ t47_orchestrated_lexer_indirection_deny() {
     "node -p 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
     "gawk 'BEGIN{system(\"gh pr merge 149 --squash --auto\")}'" \
     "php -r 'system(\"gh pr merge 149 --squash --auto\");'" \
+    'gh pr m{er,}ge 149 --squash --auto' \
+    '{gh,} pr merge 149 --squash --auto' \
+    'gh pr {merge,} 149 --squash --auto' \
+    '{gh,pr,merge} 149 --squash --auto' \
+    'M="gh pr merge 149"; $M --squash --auto' \
+    '${M:-gh pr merge 149} --squash --auto' \
+    'M="gh pr merge 149"; sh -c "$M --squash --auto"' \
+    'gh${IFS}pr${IFS}merge 149 --squash --auto' \
     'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
