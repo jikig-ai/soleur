@@ -107,7 +107,11 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence
+
+  cmd_merge_evidence=0
+  [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
+
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
@@ -146,8 +150,9 @@ command_merge_lexed() {
       # That is undecidable without raw-text evidence, so require the ordered
       # gh/pr/merge evidence in either the command or the expansion word and
       # let the strict arm reject the non-canonical shape.
-      if [[ "$first_ff" == *x* ]] \
-        && { [[ "$cmd" == *gh*pr*merge* ]] || [[ "$first" == *gh*pr*merge* ]]; }; then
+      first_merge_evidence=0
+      [[ "$first" == *gh* && "$first" == *pr* && "$first" == *merge* ]] && first_merge_evidence=1
+      if [[ "$first_ff" == *x* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )); then
         return 0
       fi
 
@@ -193,6 +198,17 @@ command_merge_lexed() {
             [[ "${items[$ai]}" == alias.*\!* ]] && git_inline_exec=1
           done
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
+      esac
+
+      shell_seen=0
+      shell_has_c=0
+      case "$base" in
+        bash|sh|zsh|dash|ksh)
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            [[ "${items[$ai]}" == -*c* ]] && shell_has_c=1
+          done
+          (( shell_has_c == 0 )) && shell_seen=1 ;;
       esac
 
       gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; brace_seen=0
@@ -267,13 +283,16 @@ command_merge_lexed() {
         fi
       done
 
+      if (( shell_seen == 1 && cmd_merge_evidence == 1 )); then
+        return 0
+      fi
+
       # Brace expansion happens before command execution but is not modelled
       # as an x word by the shell lexer. Brace text in command position, or in
       # a gh/pr invocation, is therefore a merge candidate whenever the raw
       # shape carries the merge evidence; the strict arm rejects it.
       if (( brace_seen == 1 )); then
-        if [[ "$first" == *"{"* && "$cmd" == *gh*pr*merge* ]] \
-          || [[ "$first" == *"{"* && "$first" == *gh*pr*merge* ]] \
+        if [[ "$first" == *"{"* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )) \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; }; then
           return 0
         fi

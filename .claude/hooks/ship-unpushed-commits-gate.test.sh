@@ -1130,6 +1130,9 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
     "printf 'gh pr merge 145 --squash --auto' | sh" \
     "printf 'gh pr merge 145 --squash --auto' | /bin/sh" \
     "printf 'gh pr merge 145 --squash --auto' | env /bin/sh" \
+    "printf 'gh pr merge 145 --squash --auto' | sh;" \
+    "(printf 'gh pr merge 145 --squash --auto' | bash)" \
+    "printf 'gh pr merge 145 --squash --auto' |bash&" \
     "git -c alias.m='!gh pr merge 145 --squash --auto' m" \
     "perl -e 'system(\"gh pr merge 145 --squash --auto\")'" \
     "awk 'BEGIN{system(\"gh pr merge 145 --squash --auto\")}'"; do
@@ -1153,10 +1156,10 @@ t43_orchestrated_interpreter_stdin_trigger_deny() {
   write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
   write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
   local shell_prefix shell_idx=0 incident_case
-  for shell_prefix in 'bash' '/bin/bash --posix' '/bin/bash -o pipefail' 'bash --norc' 'bash -s --'; do
+  for shell_prefix in "bash <<'EOF'" "/bin/bash --posix <<'EOF'" "/bin/bash -o pipefail <<'EOF'" "bash --norc <<'EOF'" "bash -s -- <<'EOF'" "bash<<'EOF'" "bash -s<<'EOF'" "bash 0<<'EOF'"; do
     shell_idx=$((shell_idx + 1))
     incident_case="$incidents/case-$shell_idx"
-    cmd=$(printf '%s\n' "$shell_prefix <<'EOF'" 'gh pr merge 145 --squash --auto' 'EOF')
+    cmd=$(printf '%s\n' "$shell_prefix" 'gh pr merge 145 --squash --auto' 'EOF')
     payload=$(make_payload "$work" "$cmd")
     exit_code=0
     out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
@@ -1262,6 +1265,8 @@ t47_orchestrated_lexer_indirection_deny() {
     'M="gh pr merge 149"; $M --squash --auto' \
     '${M:-gh pr merge 149} --squash --auto' \
     'M="gh pr merge 149"; sh -c "$M --squash --auto"' \
+    'c=merge; b=pr; a=gh; $a $b $c 149 --squash --auto' \
+    'b=pr; a=gh; $a $b merge 149 --squash --auto' \
     'env gh pr $X 149 --squash --auto' \
     'FOO=1 gh pr $X 149 --squash --auto' \
     'gh -R other/repo pr $X 149 --squash --auto' \
