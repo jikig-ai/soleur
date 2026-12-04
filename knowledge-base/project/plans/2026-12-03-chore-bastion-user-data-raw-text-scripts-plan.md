@@ -71,7 +71,7 @@ exact `gh pr merge 13500 --squash`. Any bastion replace needs a separate typed g
 | Brief / issue claim | Reality (verified 2026-12-03) | Plan response |
 |---|---|---|
 | Raw `content: \|` in templatefile() means `${` / `%{` in the scripts must be escaped | False for this pattern. templatefile() does not re-scan an interpolated VALUE. The scripts arrive as `file(...)` values through `${indent(6, var)}`; their 49 `${` and 2 `%{` pass through. Prototype: `yaml.safe_load` of the new render gives each `/usr/local/sbin/bastion-*.sh` byte-identical to the repo file, on terraform 1.17.2 and on CI's 1.10.5. | No escaping. Sharp edge kept: the template's OWN text (including comments) is still scanned, so new comments must not contain a literal `${` or `%{`. |
-| "about 5 KB" recovered | Measured 6,956 B (fixture inputs): stored 26,508 -> 19,552 B; raw render 49,304 -> 44,568 B. | Published figures come from the post-rebase measurement (CTO T6). |
+| "about 5 KB" recovered | Measured 6,956 B (fixture inputs): stored 26,508 -> 19,552 B; raw render 49,304 -> 44,568 B. | Published figures come from the post-merge measurement (CTO T6). |
 | git-data's raw scripts are byte-identity-pinned by "the byte-identity arm in git-data-luks.test.sh" (that template's own comment) | Wrong. `git-data-luks.test.sh` A27 only greps for `indent(6, …)` and zero `encoding: b64`. The real byte comparison is B1 in `git-data-runcmd-rehearsal.test.sh`, and it compares against comment-stripped sources. | The bastion gets its own byte-identity pin in `hb_render_ok` (it already has one for the b64 form; it is converted, not invented). The stale git-data comment is a pre-existing finding filed as an issue at work time (task 6.3); not fixed here. |
 | Merging "likely forces a bastion replace via push apply" | False. Every bastion host address (the five hcloud/tls ones; `betteruptime_heartbeat.bastion` is per-merge targeted but is not the host) is in `OPERATOR_APPLIED_EXCLUSIONS` (`plugins/soleur/test/terraform-target-parity.test.ts`) and `tests/scripts/lib/bastion-resources.txt`. Only `apply-web-platform-infra.yml` `apply_target=bastion-host-replace` replaces it. `scheduled-terraform-drift.yml` (no exclusion filter) reports `hcloud_server.bastion` as must-be-replaced until then; #13376 opens that same window. | Merge changes no running host. The replace is a separate owner-gated step and may be batched with PR B's replace (CTO T5). |
 | The lint (`lib/bastion-lint.py`) must be updated | `files_of()` base64-decodes only when `encoding` is b64, so every lint mode already reads raw content. | No functional lint change; the existing EGRESS `sh`-mutation RED rows are the evidence it reads the raw script through the render. One fold-in: the `BASTION_FILES` fallback list gains `bastion-kernel-marker.sh` (CTO T2). |
@@ -280,8 +280,8 @@ precondition and `ignore_changes = [ssh_keys]` are untouched.
 
 1. `git fetch origin` and confirm `origin/feat-one-shot-13157-bastion-kernel-marker` is still the base
    this branch sits on (`git merge-base --is-ancestor origin/feat-one-shot-13157-bastion-kernel-marker HEAD`).
-   If #13376's branch moved, `git rebase origin/feat-one-shot-13157-bastion-kernel-marker` (never edit
-   or push that branch). If #13376 has already squash-merged, update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted.
+   If #13376's branch moved, `git merge origin/feat-one-shot-13157-bastion-kernel-marker` (never edit
+   or push that branch). If #13376 has already squash-merged, update this branch with the CTO merge recipe (ruling 2026-12-03): `PRE=$(git rev-parse HEAD)`; `UP=$(git merge-base $PRE <OID>)` with `<OID>` from `gh pr view 13376 --json headRefOid -q .headRefOid`; `T=$(git merge-tree --write-tree --merge-base=$UP origin/main $PRE)` must exit 0 (otherwise stop and resolve only the conflicts it reports). Check `gh pr view 13500 --json baseRefName` and, if it is not `main`, `gh pr edit 13500 --base main` BEFORE pushing. Then `git merge origin/main`, resolving every conflicting file with `git checkout $T -- <file>` (never "ours", never a hand edit). Before pushing, `git diff --name-only origin/main HEAD` must equal `git diff --name-only $UP $PRE`, and `git diff origin/main HEAD | git patch-id --stable` must equal `git diff $UP $PRE | git patch-id --stable`. Push. While the PR is draft the required `test` check is red by design ("draft: full battery owed at ready"); the evidence is test-bun plus infra-validation's deploy-script-tests-done and bastion-boot-rehearsal. Then re-measure (T6) and refresh every published figure.
 2. Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to
    a file) as the baseline.
 
@@ -368,7 +368,7 @@ Edit the pins before the template so the suites go red on the old encoding:
    terraform-measured stored figure and date; give the budget `expect` a failure message: "early-warning
    bracket, not the cap: re-base BASTION_GZIP_BUDGET/FLOOR from bastion.test.sh's BUDGET line (model
    +1.5 KB / -2 KB)" (CTO devex F1, R3).
-7. ADR-327 "The stored budget." bullet: append the #13414 sentence with post-rebase raw/stored figures
+7. ADR-327 "The stored budget." bullet: append the #13414 sentence with post-merge raw/stored figures
    (keep the earlier figures as history).
 
 ### Phase 4 — Verify (detached runs, rc files read)
@@ -390,8 +390,8 @@ the rc files:
 
 1. Push this branch only. Update PR #13500's body: measured figures, the merge hold text, `Closes #13414`,
    `Ref #12867`. Keep it draft while #13376 is open.
-2. After #13376 squash-merges: update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted; re-run Phase 4, and refresh every published figure
-   (ADR-327, size-test constant comment, PR body) from the post-merge run.
+2. After #13376 squash-merges: update this branch with the CTO merge recipe (ruling 2026-12-03): `PRE=$(git rev-parse HEAD)`; `UP=$(git merge-base $PRE <OID>)` with `<OID>` from `gh pr view 13376 --json headRefOid -q .headRefOid`; `T=$(git merge-tree --write-tree --merge-base=$UP origin/main $PRE)` must exit 0 (otherwise stop and resolve only the conflicts it reports). Check `gh pr view 13500 --json baseRefName` and, if it is not `main`, `gh pr edit 13500 --base main` BEFORE pushing. Then `git merge origin/main`, resolving every conflicting file with `git checkout $T -- <file>` (never "ours", never a hand edit). Before pushing, `git diff --name-only origin/main HEAD` must equal `git diff --name-only $UP $PRE`, and `git diff origin/main HEAD | git patch-id --stable` must equal `git diff $UP $PRE | git patch-id --stable`. Push. While the PR is draft the required `test` check is red by design ("draft: full battery owed at ready"); the evidence is test-bun plus infra-validation's deploy-script-tests-done and bastion-boot-rehearsal. Then re-measure (T6): re-run Phase 4, and refresh every published figure
+   (ADR-327, size-test constant comment, PR body) from the measurement after the update.
 3. Post a one-line note on PR #13428 (comment only, no push to its branch): its fourth script uses the
    raw `*_sh` pattern; the parity value pins fail a `_b64` script key.
 
@@ -530,10 +530,14 @@ changes the encoding of non-secret content only, so no new `exception` block is 
 
 ## Guard Contract
 
-Where each guard runs: `bastion.test.sh` is advisory at merge (run-registered-suites.sh in
-infra-validation.yml, which is not a required check), while the rehearsal's static check and its B1 row also
-run in the bastion-host-create/replace dispatch before any create or destroy, and the parity and size
-TypeScript tests run in the required `test` check.
+Where each guard runs (the four layers in bastion.test.sh's header): the parity and size TypeScript tests
+run in the required `test` check. bastion.tf's raw-script precondition on `hcloud_server.bastion` (CTO
+ruling A, 2026-12-04) is the authoritative layer: it reads the real render on prod inputs at every plan
+that reaches the bastion, including the create/replace dispatch, before any destroy or create (an unknown
+render, a birth plan's new host key, defers it to the create). `bastion.test.sh` and the whole rehearsal
+(`bastion-boot-rehearsal`) are advisory at merge (infra-validation.yml, not a required check); the WHOLE
+rehearsal, every static check and every boot row, also runs in the bastion-host-create/replace dispatch,
+whose apply job needs it, before any create or destroy.
 
 ### Guard 1 — on-host script bytes equal the repo files, scripts raw, env files base64
 
@@ -645,7 +649,7 @@ consumes only the token.
 ### Guard 4 — the bastion size bracket tracks the new encoding
 
 **Property.** The node-model stored size of the bastion render lies inside
-[`BASTION_GZIP_FLOOR`, `BASTION_GZIP_BUDGET`], both re-based on the post-rebase model value (budget
+[`BASTION_GZIP_FLOOR`, `BASTION_GZIP_BUDGET`], both re-based on the post-merge model value (budget
 about +1.5 KB, floor about -2 KB), and under `HETZNER_CAP`.
 
 **Assembly.** The one `test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)")` arm
@@ -765,8 +769,9 @@ change with no user-facing surface, cost, vendor or data-processing change).
       `file("${path.module}/bastion-<x>.sh")` and `tfpin`'s converted kernel-marker pin matches; Guard 2
       rows 1-6 are RED and the realignment row passes; the parity file's `rows.length` count and `test(` cardinality floor are
       unchanged or moved in the same change.
-- [x] AC5. `lib/bastion-lint.py` is unchanged in logic, its `BASTION_FILES` fallback lists the two
-      kernel-marker paths, and the EGRESS `sh`-mutation RED rows stay RED through the raw render.
+- [x] AC5. `lib/bastion-lint.py`'s existing modes are unchanged in logic (plus the `script-bytes` mode, CTO
+      ruling B, 2026-12-04), its `BASTION_FILES` fallback lists the two kernel-marker paths, and the EGRESS
+      `sh`-mutation RED rows stay RED through the raw render.
 - [ ] AC6. CI's `bastion-boot-rehearsal` job passes on the PR head (the rehearsal seeds the new stored
       bytes; B1 reaches `fresh_boot_ready`).
 - [x] AC7. `terraform-target-parity.test.ts`, `cloud-init-user-data-size.test.ts`, `host-state.test.sh`,
@@ -774,7 +779,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
       files read); `BASTION_GZIP_BUDGET` / `FLOOR` are re-based on the measured model value per Guard 4.
 - [ ] AC8. Every published figure (size-test constant comment, ADR-327, PR body; the bastion.tf comment
       quotes none and points at the BUDGET line) comes from a
-      run on the final (post-rebase if #13376 merged) head.
+      run on the final (post-merge if #13376 merged) head.
 - [ ] AC9. PR #13500 body carries `Closes #13414` and `Ref #12867`, never `Closes #12867`, and states that
       merging replaces no running host and that the drift report will show the bastion replace line.
 - [ ] AC10. PR #13500 stays draft until #13376 has merged and its replace read READY; the merge runs only
@@ -816,7 +821,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
 
 - **Dependency:** PR #13376 merging (owned by another session). Risk: later #13376 review rounds edit the
   same pin lines in `bastion.test.sh`, `terraform-target-parity.test.ts` or `host-state.test.sh`;
-  mitigation: rebase, re-run Phase 4, re-measure (CTO T6).
+  mitigation: `git merge origin/feat-one-shot-13157-bastion-kernel-marker`, re-run Phase 4, re-measure (CTO T6).
 - **Risk:** PR #13428 lands a `_b64` fourth script after this; mitigation: the Phase 5.3 note, and the
   value pins fail it loudly.
 - **Risk:** a future terraform bump changes `terraform console` display escaping; mitigation: the BUDGET
@@ -825,7 +830,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
 - **Scoped advisor consult (Phase 4.5), applied:** the pin-heavy Phase 3 is the rework risk while
   #13376 is still in review. Implement all phases now (CI's rehearsal on the stacked PR is the early
   proof), but before every push run `git fetch` and compare `origin/feat-one-shot-13157-bastion-kernel-marker`
-  with this branch's base; if it moved, rebase first and re-run Phase 4 rather than patching anchors by
+  with this branch's base; if it moved, `git merge origin/feat-one-shot-13157-bastion-kernel-marker` first and re-run Phase 4 rather than patching anchors by
   hand. Not applied: one shared script-key list read by the bash, Python and TypeScript suites (the two
   independent suites are Guard 2's anchor), and a separate trailing-newline lint (the `hb_render_ok`
   byte pin already fails at unit level, before any boot).
@@ -844,7 +849,7 @@ change with no user-facing surface, cost, vendor or data-processing change).
 - `\bbastion_heartbeat\b`-style regexes are why the keys carry `_sh`: a bare `bastion_heartbeat` key
   would prefix `bastion_heartbeat_env_b64` under a prefix or fixed-string match.
 - Never edit or push `feat-one-shot-13157-bastion-kernel-marker` or `feat-one-shot-12867-host-edit-pr-b`;
-  a rebase onto #13376's branch is a local rebase of this branch only.
+  taking #13376's branch is a `git merge origin/feat-one-shot-13157-bastion-kernel-marker` into this branch only.
 
 ## References & Research
 

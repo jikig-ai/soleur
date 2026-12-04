@@ -4,7 +4,7 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 
 ## Phase 1: Setup
 
-- [x] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376 squash-merged, update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted.
+- [x] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376's branch moved, `git merge origin/feat-one-shot-13157-bastion-kernel-marker`. If #13376 squash-merged, update this branch with the CTO merge recipe (ruling 2026-12-03): `PRE=$(git rev-parse HEAD)`; `UP=$(git merge-base $PRE <OID>)` with `<OID>` from `gh pr view 13376 --json headRefOid -q .headRefOid`; `T=$(git merge-tree --write-tree --merge-base=$UP origin/main $PRE)` must exit 0 (otherwise stop and resolve only the conflicts it reports); check `gh pr view 13500 --json baseRefName` and, if it is not `main`, `gh pr edit 13500 --base main` BEFORE pushing; `git merge origin/main`, resolving every conflicting file with `git checkout $T -- <file>` (never "ours", never a hand edit); before pushing, `git diff --name-only origin/main HEAD` equals `git diff --name-only $UP $PRE` and `git diff origin/main HEAD | git patch-id --stable` equals `git diff $UP $PRE | git patch-id --stable`; push; while draft the required `test` check is red by design ("draft: full battery owed at ready"), the evidence being test-bun plus infra-validation's deploy-script-tests-done and bastion-boot-rehearsal; then re-measure (T6).
 - [x] 1.2 Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to a file).
 
 ## Phase 2: Core Implementation
@@ -21,7 +21,7 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 - [x] 2.9 `host-state.test.sh` `km_census`: `-E` whitespace-class grep on the full fmt-aligned assignment; mutants re-keyed; wrong-value mutant.
 - [x] 2.10 `scripts/lib/test-affected-paths.sh`: add `apps/web-platform/infra/bastion.tf` to the host-state path list.
 - [x] 2.11 `cloud-init-user-data-size.test.ts`: re-base `BASTION_GZIP_BUDGET` (model + ~1.5 KB) and `BASTION_GZIP_FLOOR` (model - ~2 KB); failure message on the budget `expect`; comment with measured figure and date.
-- [x] 2.12 ADR-327 "The stored budget." bullet: #13414 sentence with post-rebase figures.
+- [x] 2.12 ADR-327 "The stored budget." bullet: #13414 sentence with post-merge figures.
 
 ## Phase 3: Testing
 
@@ -32,7 +32,7 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 ## Phase 4: Stack hygiene and holds
 
 - [ ] 4.1 PR #13500 body: measured figures, `Closes #13414`, `Ref #12867` (never Closes #12867), "merge replaces no host; scheduled drift reports a must-replace on the bastion, expected".
-- [ ] 4.2 After #13376 squash-merges: update this branch with `git merge origin/main` (not a plain rebase, which would replay #13376's commits; the merge is how CTO T6's "rebase onto main" is carried out on a branch that already holds merge commits), push, and confirm CI re-runs on the `main` base; then `gh pr edit 13500 --base main` if GitHub has not already retargeted; re-run 3.1, refresh figures (size-test comment, ADR-327, PR body).
+- [ ] 4.2 After #13376 squash-merges: update this branch with the CTO merge recipe (ruling 2026-12-03): `PRE=$(git rev-parse HEAD)`; `UP=$(git merge-base $PRE <OID>)` with `<OID>` from `gh pr view 13376 --json headRefOid -q .headRefOid`; `T=$(git merge-tree --write-tree --merge-base=$UP origin/main $PRE)` must exit 0 (otherwise stop and resolve only the conflicts it reports); check `gh pr view 13500 --json baseRefName` and, if it is not `main`, `gh pr edit 13500 --base main` BEFORE pushing; `git merge origin/main`, resolving every conflicting file with `git checkout $T -- <file>` (never "ours", never a hand edit); before pushing, `git diff --name-only origin/main HEAD` equals `git diff --name-only $UP $PRE` and `git diff origin/main HEAD | git patch-id --stable` equals `git diff $UP $PRE | git patch-id --stable`; push; while draft the required `test` check is red by design ("draft: full battery owed at ready"), the evidence being test-bun plus infra-validation's deploy-script-tests-done and bastion-boot-rehearsal; then re-measure (T6); re-run 3.1, refresh figures (size-test comment, ADR-327, PR body) from the measurement after the update.
 - [ ] 4.3 One-line note on PR #13428 (comment only): fourth script uses the raw `*_sh` pattern.
 - [ ] 4.4 File one issue (dedupe first) for the stale byte-identity claim in `cloud-init-git-data.yml`'s comment (do not edit that file: rung-2 evidence hash).
 - [ ] 4.5 HOLD: PR stays draft until #13376 merged and its bastion replace read READY; merge only on the owner's typed go `gh pr merge 13500 --squash`; any bastion replace needs a separate typed go.
