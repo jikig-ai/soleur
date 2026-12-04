@@ -533,17 +533,18 @@ def tracked_lockfiles():
     return found
 
 
-def read_packages(path):
+def read_lockfile(path):
     # Context-managed rather than `json.load(open(path))`: the bare form leaves four
     # lockfile handles open until the interpreter's refcount happens to drop them, which
     # is CPython-specific behaviour rather than a guarantee. Flagged by github-code-quality
     # on this PR.
     with open(path) as fh:
-        return json.load(fh)["packages"]
+        return json.load(fh)
 
 
 def main():
-    packages = {name: read_packages(path) for name, path in LOCKS.items()}
+    lockfiles = {name: read_lockfile(path) for name, path in LOCKS.items()}
+    packages = {name: data["packages"] for name, data in lockfiles.items()}
     failures = []
     checked = 0
     resolved = 0
@@ -671,6 +672,13 @@ def main():
     # check above now pins them together.
     watched = WATCHED_PACKAGES
     covered = {(m, pkg, major) for m, pkg, major, _ in REQUIRED}
+    for manifest, data in lockfiles.items():
+        lock_version = data.get("lockfileVersion")
+        if not isinstance(lock_version, int) or isinstance(lock_version, bool) or lock_version < 2:
+            failures.append(
+                f"{manifest}: lockfileVersion {lock_version!r} is missing, non-integer, or below 2. "
+                f"npm v1 lock semantics can infer bundle membership from sibling inBundle flags, "
+                f"so dependency resolved+integrity fields cannot be trusted as fetch provenance.")
     for manifest, pkgs in packages.items():
         # Arborist resolves lock keys as paths; raw-string lookup is not enough.
         # Reject noncanonical spellings and collisions rather than emulating path

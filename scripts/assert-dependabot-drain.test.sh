@@ -164,7 +164,7 @@ for rel, p in [("apps/web-platform/package-lock.json", w),
             meta["resolved"] = f"https://registry.npmjs.org/{pkg}/-/{leaf}-{meta['version']}.tgz"
             meta["integrity"] = "sha512-fixture"
     with open(os.path.join(root, rel), "w") as fh:
-        json.dump({"packages": p}, fh)
+        json.dump({"lockfileVersion": 3, "packages": p}, fh)
 PYEOF
 }
 
@@ -538,7 +538,7 @@ sys.stdout.write(s.replace("(" + chr(34) + "web-platform" + chr(34) + ", " + chr
 # Tree-side: a lockfile LOCKS does not read must RED the census -- MIN_LOCKS is a floor,
 # not an equivalence, and a sixth package-lock.json was asserted clean by nobody.
 asserted=$((asserted + 1))
-if build_fixture && mkdir -p "$FIX/tools/rogue" && printf '%s' '{"packages":{}}' > "$FIX/tools/rogue/package-lock.json"; then
+if build_fixture && mkdir -p "$FIX/tools/rogue" && printf '%s' '{"lockfileVersion":3,"packages":{}}' > "$FIX/tools/rogue/package-lock.json"; then
   if run_mutant "$SANDBOX/pristine.py"; then
     fail "a package-lock.json outside LOCKS exited 0 — the census is floor-only, not exhaustive"
   elif ! grep -qF "LOCKS does not read" "$SANDBOX/last.out"; then
@@ -1120,6 +1120,46 @@ if build_fixture '{"node_modules/parent": {"version": "1.0.0", "dependencies": {
 else fail "could not build empty-list-own-bundle fixture"; fi
 build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
 
+# npm v1/missing lockfileVersion semantics infer bundling through sibling inBundle
+# edges, so the guard refuses those manifests rather than reimplementing that graph.
+asserted=$((asserted + 1))
+if build_fixture && python3 - "$FIX/apps/web-platform/package-lock.json" <<'PYEOF'
+import json, sys
+p=sys.argv[1]
+d=json.load(open(p))
+del d["lockfileVersion"]
+json.dump(d, open(p,"w"))
+PYEOF
+then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a missing-lockfileVersion manifest exited 0"
+  elif ! grep -qF "lockfileVersion" "$SANDBOX/last.out"; then
+    fail "reddened, but not via lockfileVersion validation"
+  else
+    pass "a missing-lockfileVersion manifest is rejected"
+  fi
+else fail "could not build missing-lockfileVersion fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
+asserted=$((asserted + 1))
+if build_fixture '{"node_modules/parent": {"version": "1.0.0", "dependencies": {"y": "1.0.0"}}, "node_modules/parent/node_modules/y": {"version": "1.0.0", "inBundle": true, "dependencies": {"minimatch": "11.0.10"}}, "node_modules/parent/node_modules/minimatch": {"version": "11.0.10", "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz", "integrity": "sha512-claimed"}}' && python3 - "$FIX/apps/web-platform/package-lock.json" <<'PYEOF'
+import json, sys
+p=sys.argv[1]
+d=json.load(open(p))
+d["lockfileVersion"] = 1
+json.dump(d, open(p,"w"))
+PYEOF
+then
+  if run_mutant "$SANDBOX/pristine.py"; then
+    fail "a v1 sibling-inBundle laundering shape exited 0"
+  elif ! grep -qF "lockfileVersion" "$SANDBOX/last.out"; then
+    fail "reddened, but not via lockfileVersion validation"
+  else
+    pass "a v1 sibling-inBundle laundering shape is rejected"
+  fi
+else fail "could not build v1 sibling-inBundle fixture"; fi
+build_fixture || { echo "FATAL: could not restore the fixture tree" >&2; exit 2; }
+
 # --- Accounting. Emitted DIRECTLY, never through fail(): a conservation check routed
 # through the verdict helper it exists to police cannot report the fault that corrupted it.
 if [[ $((passes + fails)) -ne $asserted ]]; then
@@ -1137,7 +1177,7 @@ fi
 # an arm. At 20 against a population of 21 the floor carried one arm of slack, so deleting
 # any single arm -- including this PR's own newly-added re-vendor arm -- exited 0. Slack in
 # an anti-vacuity floor is attack budget, not padding.
-MIN_ASSERTIONS=101
+MIN_ASSERTIONS=103
 if [[ $passes -lt $MIN_ASSERTIONS ]]; then
   echo "[FAIL] only ${passes} assertion(s) PASSED, below the floor of ${MIN_ASSERTIONS} — arms were deleted or neutered" >&2
   exit 1
