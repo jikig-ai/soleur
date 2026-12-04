@@ -1323,6 +1323,16 @@ assert_eq "$SKIPPABLE" "$(run_gate_args "$W19b2" "$S19b2" "$TOKFLAG")" "T19b --t
 reason_args "$W19b2" "$S19b2" "operator declared CI the gate" "T19b on green CI the reason is the operator token, not the CI-evidence verdict" "$TOKFLAG"
 assert_lacks "$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")" "required contexts present and green" "T19b the CI-evidence verdict never appears under --token-only"
 
+# --- T19b-lane: the token waives the battery, never the repo-wide ratchet lane --
+# Both halves of the instruction are pinned: what is owed, and the verdict that discharges it.
+reason_args "$W19b2" "$S19b2" "repo-wide ratchet lane is still owed before ready" "T19b-lane the token verdict says the repo-wide ratchet lane is still owed before ready" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "ready only on verdict=PASS" "T19b-lane the token verdict says to ready only on the lane's verdict=PASS" "$TOKFLAG"
+# Control: the CI-evidence SKIPPABLE (T19a's tree, no token, bare run) names no lane. The positive row first, so
+# an empty or refused output cannot pass the absence check.
+O19L="$(run_gate_args_out "$W19a" "$H19a")"
+assert_has "$O19L" "required contexts present and green" "T19b-lane (control precondition) the bare no-token run printed the CI-evidence SKIPPABLE"
+assert_lacks "$O19L" "ratchet lane" "T19b-lane (control) the CI-evidence SKIPPABLE does not name the ratchet lane"
+
 # --- T19c: the infra surface still wins --------------------------------------
 new_fixture_root R19c; W19c="$(build_fixture "$R19c")"; S19c="$R19c/stub"
 in_fixture "$W19c" bash -c 'mkdir -p apps/web-platform/infra && printf x > apps/web-platform/infra/deploy.sh && git add -A && git commit --quiet -m infra' || true
@@ -1857,4 +1867,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 473
+print_results 477
