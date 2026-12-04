@@ -126,6 +126,7 @@ export_valid_env_vars() {
   export GIT_LOCK_CHARDEVICE_SWEEP_SH_B64=$(_payload_file "#!/bin/bash")
   export INNGEST_REGISTRY_PROBE_SH_B64=$(_payload_file "#!/bin/bash")
   export INNGEST_DOUBLEFIRE_PROBE_SH_B64=$(_payload_file "#!/bin/bash")
+  export INNGEST_ARCHIVE_STALE_APPS_SH_B64=$(_payload_file "#!/bin/bash")
   # #6780 — the four dedicated-host carriers (ADR-135 D3 refresh-set members), payload
   # fields mirrored from push-infra-config.sh; on web hosts they land as inert
   # /usr/local/bin files, their real channel being the dedicated host's bundle pull.

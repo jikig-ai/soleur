@@ -33,20 +33,25 @@ const deepReview =
 const fileScopeOuts = typeof args === 'object' && !!args?.file
 const range = 'origin/main...HEAD'
 
-// Parallel-safe diff access: for a PR number every agent reads the diff
-// read-only via `gh pr diff <N>` (concurrent `gh pr checkout` would race on a
-// shared working tree). For a branch/empty target, use the local range.
+// Parallel-safe diff access. Review seats run no gh (review-seat-guard.sh, ADR-339), so for a
+// PR number the classify step (not a seat) fetches the PR head and base into local refs and
+// writes the PR metadata to a file; every seat then reads local git and that file only. No
+// agent checks anything out (a shared working tree). For a branch/empty target, use the local range.
 const isPR = /^\d+$/.test(String(target).trim())
 const prNum = isPR ? String(target).trim() : null
-const diffCmd = isPR ? `gh pr diff ${prNum}` : `git diff ${range}`
-const fileDiffCmd = isPR
-  ? `gh pr diff ${prNum} (locate the file's section; gh pr diff has no pathspec filter)`
-  : `git diff ${range} -- <file>`
-const targetClause = isPR
-  ? `Review target: PR #${prNum}. Read the change READ-ONLY via \`${diffCmd}\` (do NOT \`gh pr checkout\` — other agents share this working tree). For context beyond the diff, read the file on the current branch or \`gh api\` the PR head.`
+const prRef = isPR ? `refs/soleur-review/pr-${prNum}` : null
+const prMeta = isPR ? `"$(git rev-parse --git-dir)/soleur-review/pr-${prNum}.json"` : null
+const diffCmd = isPR ? `git diff ${prRef}-base...${prRef}` : `git diff ${range}`
+const fileDiffCmd = isPR ? `${diffCmd} -- <file>` : `git diff ${range} -- <file>`
+// Every seat runs under the review-seat guard's credential-strip prefix (ADR-339): these two
+// sentences tell it what the prefix's own failures look like, so a seat reports them instead of
+// returning an empty review.
+const seatEnvNote = `If git refuses the repository as "dubious ownership", retry the read with \`git -c safe.directory="$PWD" <command>\` (never change config). A tool error naming /dev/null/soleur-seat comes from the credential-strip prefix, not the change: report "could not run", never a finding.`
+const targetClause = (isPR
+  ? `Review target: PR #${prNum}. Read the change READ-ONLY via \`${diffCmd}\` and a file at the PR head via \`git show ${prRef}:<path>\` (do NOT check anything out — other agents share this working tree). The PR body, draft state, base branch and file list are in \`cat ${prMeta}\`. Run no gh: if something you need is not there, say "not provided".`
   : target
     ? `Review target: branch "${target}". Diff range: ${range} (\`${diffCmd}\`).`
-    : `Review target: the current branch. Diff range: ${range} (\`${diffCmd}\`).`
+    : `Review target: the current branch. Diff range: ${range} (\`${diffCmd}\`).`) + ` ${seatEnvNote}`
 
 // ---------------------------------------------------------------------------
 // Dimension registry. Each lens reuses the REAL Soleur reviewer agent via
@@ -69,7 +74,7 @@ const DIMENSIONS = {
   typescript:     { agentType: 'soleur:engineering:review:typescript-reviewer',          lens: 'TypeScript/Node.js conventions per the typescript-node skill: type safety, promise handling, ESM/package layout, tsconfig strictness, TSDoc' },
   'data-migration': { agentType: 'soleur:engineering:review:data-migration-expert',          lens: 'ID-mapping correctness vs production, swapped values, rollback safety, dual-write' },
   'deploy-verify':  { agentType: 'soleur:engineering:review:deployment-verification-agent',  lens: 'Go/No-Go deploy checklist with SQL verification queries and rollback procedure' },
-  'test-design':    { agentType: 'soleur:engineering:review:test-design-reviewer',           lens: "Farley's 8 properties; weighted Test Quality Score + top improvements; pyramid-layer + fast-feedback verdicts — FAIL on a new e2e-layer test with no justification marker ('pyramid-justified:' file comment or '## Test Pyramid' PR-body block — fetch the body via `gh pr view <N> --json body`; gh pr diff does not carry it)" },
+  'test-design':    { agentType: 'soleur:engineering:review:test-design-reviewer',           lens: "Farley's 8 properties; weighted Test Quality Score + top improvements; pyramid-layer + fast-feedback verdicts — FAIL on a new e2e-layer test with no justification marker ('pyramid-justified:' file comment or '## Test Pyramid' PR-body block — the PR body is in the metadata file the target clause names; when it is absent, treat the block as not provided)" },
   semgrep:          { agentType: 'soleur:engineering:review:semgrep-sast', deterministic: true, lens: 'deterministic SAST — bootstrap via plugins/soleur/skills/review/scripts/ensure-semgrep.sh first, then scan changed source for CWE/secret/taint signatures' },
   'user-impact':    { agentType: 'soleur:engineering:review:user-impact-reviewer',           lens: 'enumerate concrete user-facing failure modes (cross-tenant read, credential leak, data loss, double-charge) vs the plan threshold' },
   // --- deterministic tools (no agentType; run a scanner/skill, taken as ground truth) ---
@@ -278,7 +283,11 @@ const CONCUR_SCHEMA = {
 const classifyPrompt = `You are the change-classification gate for a Soleur code review.
 ${targetClause}
 
-Compute, over the change (source of truth: \`${diffCmd}\`${isPR ? `; file list via \`gh pr view ${prNum} --json files,body\`` : ''}):
+${isPR ? `FIRST, before anything else (you are the only step that may use gh; the review seats cannot), run exactly:
+  mkdir -p "$(git rev-parse --git-dir)/soleur-review" && gh pr view ${prNum} --json number,title,body,isDraft,baseRefName,headRefOid,files > ${prMeta}
+  git fetch --no-tags origin "+pull/${prNum}/head:${prRef}" "+$(jq -r .baseRefName ${prMeta}):${prRef}-base"
+If either command fails, stop and report the error.
+` : ''}Compute, over the change (source of truth: \`${diffCmd}\`${isPR ? `; file list and body via \`cat ${prMeta}\`` : ''}):
 - changedFiles, totalFiles, deleted file/line counts, totalLines = added+deleted
 - hasSource = any changed path matches \\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$
 - anyLockfile = any path matches package-lock.json|bun.lock|yarn.lock|Cargo.lock|go.sum|Gemfile.lock|poetry.lock|uv.lock

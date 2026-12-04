@@ -2,7 +2,8 @@
 # SOURCED FRAGMENT of tests/scripts/test-argv-bearer-sweep.sh -- NOT independently runnable.
 # =====================================================================================
 # STAGE S2-A part 2: the HMAC key of the deploy webhook off `openssl`'s argument list (D1/D3).
-# All 19 `openssl dgst -sha256 -hmac "$WEBHOOK_SECRET"` sites are the CANONICAL SNIPPET: the key rides
+# All 19 former `openssl dgst -sha256 -hmac "$WEBHOOK_SECRET"` sites, plus the #12742 archive-stale-apps POST in `_archive_call` (written
+# canonical; copy 1 in file order, the helper is defined above the `case "$OP"`), are 20 copies of the CANONICAL SNIPPET: the key rides
 # the python3 child's ENVIRONMENT only (per-command prefix). The two sites in the `registry-probe)` and
 # `doublefire-probe)` arms were the last holdouts (the infra suite's tool census counted a python3 token in those arms); #9757 converted
 # them and moved the allowance into the census's single code view (`_probe_arms_code_of` in
@@ -139,15 +140,15 @@ hm_audit() {
   HM_DP="$(hm_arm_count '^[[:space:]]+doublefire-probe[)]$' '^[[:space:]]+rearm[)]$' 'openssl dgst -sha256 -hmac "[$]WEBHOOK_(DEPLOY_)?SECRET"' "$f")"
   HM_PYARMS="$(hm_arm_count '^[[:space:]]+registry-probe[)]$' '^[[:space:]]+rearm[)]$' 'python3' "$f")"
 }
-# hm_audit_ok: the whole parity contract at once (19 identical copies, no -hmac operand anywhere, exactly the two canonical python3 lines in the probe-arm range).
-hm_audit_ok() { [[ -z "$HM_BAD" && "$HM_NCOPY" == 19 && "$HM_NOLD" == 0 && "$HM_RP" == 0 && "$HM_DP" == 0 && "$HM_PYARMS" == 2 ]]; }
+# hm_audit_ok: the whole parity contract at once (20 identical copies, no -hmac operand anywhere, exactly the two canonical python3 lines in the probe-arm range).
+hm_audit_ok() { [[ -z "$HM_BAD" && "$HM_NCOPY" == 20 && "$HM_NOLD" == 0 && "$HM_RP" == 0 && "$HM_DP" == 0 && "$HM_PYARMS" == 2 ]]; }
 hm_audit "$CUT"
-for hm_i in $(seq 1 19); do
+for hm_i in $(seq 1 20); do
   if [[ " $HM_BAD " != *" $hm_i "* && "$hm_i" -le "$HM_NCOPY" ]]; then row "cutover HMAC copy $hm_i equals the canonical snippet, keeps the SIG=\$(printf <body> | ...) || SIG=\"\" shape and signs the body its own request carries" ok
   else row "cutover HMAC copy $hm_i equals the canonical snippet, keeps the SIG=\$(printf <body> | ...) || SIG=\"\" shape and signs the body its own request carries" fail "copy missing or differs from the canonical string, lost its fallback, or signs the wrong body (bad:$HM_BAD copies=$HM_NCOPY)"; fi
 done
-if [[ "$HM_NCOPY" == 19 && -z "$HM_BAD" ]]; then row "cutover HMAC: exactly 19 converted copies (every one of the 19 sites), no extra or divergent copy" ok
-else row "cutover HMAC: exactly 19 converted copies (every one of the 19 sites), no extra or divergent copy" fail "copies=$HM_NCOPY bad:$HM_BAD"; fi
+if [[ "$HM_NCOPY" == 20 && -z "$HM_BAD" ]]; then row "cutover HMAC: exactly 20 converted copies (every one of the 20 sites), no extra or divergent copy" ok
+else row "cutover HMAC: exactly 20 converted copies (every one of the 20 sites), no extra or divergent copy" fail "copies=$HM_NCOPY bad:$HM_BAD"; fi
 if [[ "$HM_NOLD" == 0 && "$HM_RP" == 0 && "$HM_DP" == 0 && "$HM_PYARMS" == 2 ]]; then
   row "cutover HMAC: zero -hmac operands remain in the script (registry-probe) and doublefire-probe) are converted) and the probe-arm range holds exactly the two canonical python3 lines" ok
 else row "cutover HMAC: zero -hmac operands remain in the script (registry-probe) and doublefire-probe) are converted) and the probe-arm range holds exactly the two canonical python3 lines" fail "file=$HM_NOLD registry-probe=$HM_RP doublefire-probe=$HM_DP python3-in-arms=$HM_PYARMS"; fi
@@ -173,7 +174,7 @@ HM_PFX_LEGACY='HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c'      # the host-side sp
 # exactly the line it claims to, so a mutation that landed somewhere else cannot satisfy its row.
 hm_touched() { diff "$1" "$2" | grep -E '^[0-9,]+c[0-9,]+$' | paste -sd' ' -; }
 hm_nth_line() { grep -n -E -e "$3" "$2" | sed -n "${1}p" | cut -d: -f1; } # <n> <file> <ere> -> line number of the n-th match
-for idx in $(seq 1 19); do
+for idx in $(seq 1 20); do
   nth_replace "$CUT" "$BKDIR/hm-mut-$idx.sh" "$HM_PFX" "${HM_PFX/ -I -c/ -c}" "$idx" || fatal "parity mutation $idx did not land"
   hm_audit "$BKDIR/hm-mut-$idx.sh"; hm_ln="$(hm_nth_line "$idx" "$CUT" "$HM_NAME_ERE")"
   if [[ "$HM_BAD" == " $idx" && "$(hm_touched "$CUT" "$BKDIR/hm-mut-$idx.sh")" == "${hm_ln}c${hm_ln}" ]] && ! hm_audit_ok; then row "mutation: dropping -I from copy $idx alone (line $hm_ln only) is caught as exactly copy $idx (parity is per copy, not first copy)" ok
@@ -185,19 +186,19 @@ if [[ "$HM_BAD" == " 7" && "$(hm_touched "$CUT" "$BKDIR/hm-mut-emptykey.sh")" ==
 else row "mutation: dropping the empty-key exit from copy 7 alone (line $hm_ln only) is caught as exactly copy 7" fail "bad:$HM_BAD touched:$(hm_touched "$CUT" "$BKDIR/hm-mut-emptykey.sh")"; fi
 nth_replace "$CUT" "$BKDIR/hm-mut-argvback.sh" "$HM_CANON_DEPLOY" "openssl dgst -sha256 -hmac \"\$WEBHOOK_DEPLOY_SECRET\" | sed 's/.*= //'" 5 || fatal "parity mutation argvback did not land"
 hm_audit "$BKDIR/hm-mut-argvback.sh"
-if [[ "$HM_NCOPY" == 18 && "$HM_NOLD" == 1 ]] && ! hm_audit_ok; then row "mutation: the key put back on openssl's argv in copy 5 is caught (18 copies, a -hmac operand where the script has none)" ok
-else row "mutation: the key put back on openssl's argv in copy 5 is caught (18 copies, a -hmac operand where the script has none)" fail "copies=$HM_NCOPY -hmac=$HM_NOLD"; fi
+if [[ "$HM_NCOPY" == 19 && "$HM_NOLD" == 1 ]] && ! hm_audit_ok; then row "mutation: the key put back on openssl's argv in copy 5 is caught (19 copies, a -hmac operand where the script has none)" ok
+else row "mutation: the key put back on openssl's argv in copy 5 is caught (19 copies, a -hmac operand where the script has none)" fail "copies=$HM_NCOPY -hmac=$HM_NOLD"; fi
 { cat "$CUT"; printf '%s\n' "    SIGX=\$(printf '' | ${HM_CANON_DEPLOY/sha256/sha1})"; } > "$BKDIR/hm-mut-extra.sh"
 hm_audit "$BKDIR/hm-mut-extra.sh"
-if [[ "$HM_NCOPY" == 20 && " $HM_BAD " == *" 20 "* ]] && ! hm_audit_ok; then row "mutation: a 20th inline copy that differs by one byte is caught (copy count and byte comparison)" ok
-else row "mutation: a 20th inline copy that differs by one byte is caught (copy count and byte comparison)" fail "copies=$HM_NCOPY bad:$HM_BAD"; fi
-# The two probe arms (copies 2 and 3, in file order) put back on the argv form: each revert is caught by the parity contract AND by the S4 HMAC census
+if [[ "$HM_NCOPY" == 21 && " $HM_BAD " == *" 21 "* ]] && ! hm_audit_ok; then row "mutation: a 21st inline copy that differs by one byte is caught (copy count and byte comparison)" ok
+else row "mutation: a 21st inline copy that differs by one byte is caught (copy count and byte comparison)" fail "copies=$HM_NCOPY bad:$HM_BAD"; fi
+# The two probe arms (copies 3 and 4, in file order: the #12742 `_archive_call` copy above the case is copy 1, enumerate is 2) put back on the argv form: each revert is caught by the parity contract AND by the S4 HMAC census
 # (the allow-list is empty), pinned to its own arm anchor. The two mutants live on in $BKDIR for the census rows in stage S4.
-for hm_rv in "revert1:2:1:0:registry-probe)" "revert2:3:0:1:doublefire-probe)"; do
+for hm_rv in "revert1:3:1:0:registry-probe)" "revert2:4:0:1:doublefire-probe)"; do
   IFS=: read -r hm_rvn hm_rvi hm_rvrp hm_rvdp hm_rvarm <<< "$hm_rv"
   nth_replace "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh" "$HM_CANON_DEPLOY" "openssl dgst -sha256 -hmac \"\$WEBHOOK_DEPLOY_SECRET\" | sed 's/.*= //'" "$hm_rvi" || fatal "parity mutation $hm_rvn did not land"
   hm_audit "$BKDIR/hm-mut-$hm_rvn.sh"; hm_ln="$(hm_nth_line "$hm_rvi" "$CUT" "$HM_NAME_ERE")"
-  if [[ "$HM_NCOPY" == 18 && "$HM_NOLD" == 1 && "$HM_RP" == "$hm_rvrp" && "$HM_DP" == "$hm_rvdp" && "$HM_PYARMS" == 1 && "$(hm_touched "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh")" == "${hm_ln}c${hm_ln}" ]] && ! hm_audit_ok; then row "mutation: reverting the $hm_rvarm site to openssl dgst -hmac (line $hm_ln only) is caught, pinned by its arm anchor (registry-probe) count $hm_rvrp, doublefire-probe) count $hm_rvdp)" ok
+  if [[ "$HM_NCOPY" == 19 && "$HM_NOLD" == 1 && "$HM_RP" == "$hm_rvrp" && "$HM_DP" == "$hm_rvdp" && "$HM_PYARMS" == 1 && "$(hm_touched "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh")" == "${hm_ln}c${hm_ln}" ]] && ! hm_audit_ok; then row "mutation: reverting the $hm_rvarm site to openssl dgst -hmac (line $hm_ln only) is caught, pinned by its arm anchor (registry-probe) count $hm_rvrp, doublefire-probe) count $hm_rvdp)" ok
   else row "mutation: reverting the $hm_rvarm site to openssl dgst -hmac (line $hm_ln only) is caught, pinned by its arm anchor (registry-probe) count $hm_rvrp, doublefire-probe) count $hm_rvdp)" fail "copies=$HM_NCOPY -hmac=$HM_NOLD registry-probe=$HM_RP doublefire-probe=$HM_DP python3-in-arms=$HM_PYARMS touched:$(hm_touched "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh") want:${hm_ln}c${hm_ln}"; fi
 done
 
@@ -231,7 +232,7 @@ hm_first_idx() { # <file> <literal> -> the index, among the converted copies, of
 }
 hm_audit "$CUT"; hm_last="$HM_NCOPY"
 hm_idx_payload="$(hm_first_idx "$CUT" "printf '%s' \"\$PAYLOAD\" |")"; hm_idx_empty="$(hm_first_idx "$CUT" "printf '' |")"
-[[ -n "$hm_idx_payload" && -n "$hm_idx_empty" && "$hm_last" == 19 && -z "$HM_BAD" ]] || fatal "parity mutations: could not derive a payload-body copy and an empty-body copy from the real script"
+[[ -n "$hm_idx_payload" && -n "$hm_idx_empty" && "$hm_last" == 20 && -z "$HM_BAD" ]] || fatal "parity mutations: could not derive a payload-body copy and an empty-body copy from the real script"
 for hm_k in "nofallback:$hm_last:dropping the || SIG=\"\" fallback from the last copy" "nofallback:1:dropping the || SIG=\"\" fallback from the first copy" \
             "wrongvar:$hm_idx_payload:SHAPE PIN only (behaviourally equivalent to the real fallback, since the assignment has already left its variable empty; not a behaviour catch): a fallback that blanks a different variable (copy $hm_idx_payload)" \
             "body-empty:$hm_idx_payload:signing the empty body in copy $hm_idx_payload, whose request carries -d \"\$PAYLOAD\" (a POST signed over nothing is a 401)" \
