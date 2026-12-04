@@ -361,22 +361,22 @@ signals and changes none:
 
 ### Pre-merge (PR)
 
-- [ ] Phase 1.1 prints the two recorded read lines from SHA `7add11fdb7`, or the PR #13540 body
+- [x] Phase 1.1 prints the two recorded read lines from SHA `7add11fdb7`, or the PR #13540 body
   fallback does.
-- [ ] Every added line that names the destroyed server is a record of the replace.
+- [x] Every added line that names the destroyed server is a record of the replace.
   `git diff origin/main...HEAD -U0 -- . ':!knowledge-base/project/plans/' ':!*bastion-replace-verify-pins*' ':!knowledge-base/project/learnings/' | grep '^+' | grep 178730068`
   must match only two kinds of line: the expenses note containing `destroyed server 178730068`, and
   the 5.4/5.5 tick citations, which contain `pin 178730068`.
   `git diff origin/main...HEAD -- knowledge-base/operations/expenses.md` shows only the REPLACED note
   and `last_updated: 2026-12-04`. The amount, the status, the renewal date and `verify_by=2027-01-15`
   are unchanged.
-- [ ] The ledger check gives the same verdict before and after the edit. On the same UTC day, run
+- [x] The ledger check gives the same verdict before and after the edit. On the same UTC day, run
   `scripts/expenses-verify-by-check.sh` on the edited ledger, and on a copy of origin/main's ledger
   (`git show origin/main:knowledge-base/operations/expenses.md > "$SCRATCH/exp.md"`). The exit codes
   are equal, `tail -n +2` of the two outputs is identical, and neither run exits 2.
-- [ ] The #12867 comment exists and contains `178955730`, `85af3093c6`, `fixture render`,
+- [x] The #12867 comment exists and contains `178955730`, `85af3093c6`, `fixture render`,
   `7add11fdb7` and `Ref #12867`. Its URL is in the archived tasks.md 5.5 citation.
-- [ ] `grep -cE '^- \[x\] 5\.(4|5) .*2026-12-04' knowledge-base/project/specs/archive/20261203-110740-feat-one-shot-13157-bastion-kernel-marker/tasks.md`
+- [x] `grep -cE '^- \[x\] 5\.(4|5) .*2026-12-04' knowledge-base/project/specs/archive/20261203-110740-feat-one-shot-13157-bastion-kernel-marker/tasks.md`
   prints `2`. The archived plan file has no diff.
 - [ ] `git diff --name-only origin/main...HEAD` lists only the two Files to Edit, this branch's
   planning artifacts and compound's learning file (and the archive moves of the plan and spec).
