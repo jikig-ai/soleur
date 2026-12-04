@@ -51,6 +51,7 @@
 
 import {
   redactToken,
+  REPO_OWNER,
   mintInstallationToken,
   digestIssueExistsForDate,
   injectRunDate,
@@ -124,8 +125,8 @@ const ROADMAP_REVIEW_PROMPT = `You are the CPO performing a weekly roadmap consi
 ## Part 1: Issue-to-Milestone Alignment
 
 1. Read knowledge-base/product/roadmap.md
-2. Fetch all GitHub milestones (open and closed): gh api --paginate 'repos/jikig-ai/soleur/milestones?state=all&per_page=100' --jq '.[] | {number, title, state, open_issues, closed_issues}'
-3. Fetch all open issues with milestones: gh api 'repos/jikig-ai/soleur/issues?state=open&per_page=100' --paginate --jq '.[] | {number, title, milestone: .milestone.title}'
+2. Fetch all GitHub milestones (open and closed): gh api --paginate 'repos/${REPO_OWNER}/soleur/milestones?state=all&per_page=100' --jq '.[] | {number, title, state, open_issues, closed_issues}'
+3. Fetch all open issues with milestones: gh api 'repos/${REPO_OWNER}/soleur/issues?state=open&per_page=100' --paginate --jq '.[] | {number, title, milestone: .milestone.title}'
 4. For each open issue, check:
    - Is it assigned to the correct milestone per the roadmap?
    - Is it stale (superseded by roadmap decisions, no activity in 30+ days, references deprecated features)?

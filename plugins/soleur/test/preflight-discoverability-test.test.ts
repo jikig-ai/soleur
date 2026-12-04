@@ -3178,7 +3178,18 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`) reads the Better Stack warehouse with BETTERSTACK_QUERY_* (Doppler
   // soleur/prd_terraform, read-only). NO SUBSTITUTE: the marker is a journald row shipped off the web host by Vector; no
   // unauthenticated read reaches it. Genuine.
-  const BASELINE_DECLARED_PROBES = 105;
+  // 105 -> 106 on 2026-12-03 (#13157, merged over #12742's 105, template PR A, the bastion kernel marker): the new entry is
+  // `2026-12-02-feat-bastion-host-kernel-marker-own-logs-source-plan.md` (archived under plans/archive/20261203-110740-). PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`host-state.sh`) reads the bastion's own
+  // Logs table through the Better Stack SQL API under the Doppler prd_terraform read credentials. NO SUBSTITUTE: the
+  // marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them. Genuine.
+  // 106 -> 107 on 2026-12-04 (#13364, PR #13387 cross-host workspace-tree erasure; merged with main where #13157 took 106): measured
+  // by this test before the bump (Received 107, the new entry is `2026-12-02-fix-web2-followups-erasure-export-ship-guards-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/web-platform/scripts/workspace-tree-erasure-status.sh`) wraps `scripts/betterstack-query.sh`, which reads the
+  // Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: per-host reconciler
+  // liveness exists only as container log lines in Better Stack, and an unauthenticated endpoint would publish erasure-ledger state. Genuine.
+  const BASELINE_DECLARED_PROBES = 107;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
