@@ -868,13 +868,13 @@ resource "betteruptime_heartbeat" "host_kernel_registry" {
 # Created paused by the per-merge apply, before any bastion replace bakes its URL into user_data. It is
 # NOT on the per-merge arm list (arm-heartbeats.sh): the feeder reaches the host only through the
 # owner-authorized bastion-host-replace, so an arm line would wait, roll back and fail every merge until
-# then. heartbeat-manifest.ts carries arming_pending meanwhile.
+# then. Armed 2026-12-02 (heartbeat-manifest.ts, the bastion row).
 #
 # grace 480 (#12867) covers one 5-minute egress refresh plus the timer's default 60 s slack (360 s), in
 # which the vendor's address can leave the allow set; silence pages about 9 minutes (60 + 480 s) after the
-# last beat. Boot-verify, not this page, decides a replace; the #13157 template's first boot took 55 s
-# (run 47296484060). It was 1200 while the refresh ran every 15 minutes: a 15-minute-refresh template needs
-# 1200 back first (bastion-host.md, "Rolling the template back").
+# last beat. Boot-verify, not this page, decides a replace; replace run 47296484060 on the #13157 template
+# took 187 s from apply start to READY. It was 1200 while the refresh ran every 15 minutes: a template whose
+# refresh + 60 s is not below grace needs grace raised first (bastion-host.md, "Rolling the template back").
 resource "betteruptime_heartbeat" "bastion" {
   name      = "soleur-bastion-prd"
   period    = 60

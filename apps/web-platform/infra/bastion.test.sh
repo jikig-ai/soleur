@@ -1011,9 +1011,10 @@ assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/
     'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
     "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
     "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur"
-# One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
-# inside the unit's timeout, the timeout inside the beat period. The refresh carries systemd's default 60 s
-# timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 480.
+# One missed refresh never sends /fail (2 x refresh <= max age), one refresh that lands keeps the beat inside
+# grace (refresh < grace), and a dead host pages; the request sits inside the unit's timeout, the timeout inside
+# the beat period. The refresh carries systemd's default 60 s timer slack (no AccuracySec pin, #13157 ruling
+# R3): 2 x (300 + 60) = 720 <= 900 and 360 < 480.
 def one(rx, text):
     m = re.findall(rx, text, re.M)
     assert len(m) == 1, "not exactly one %s" % rx
@@ -1026,6 +1027,14 @@ grace, period = one(r"^\s*grace\s*=\s*(\d+)", tf), one(r"^\s*period\s*=\s*(\d+)"
 t_start = one(r"^TimeoutStartSec=(\d+)$", UNITS["bastion-heartbeat.service"])
 SLACK = 60
 assert 2 * (refresh + SLACK) <= max_age and refresh + SLACK < grace and curl_m < t_start < 60 == period, "interval order"
+# The order above models the refresh timer as OnUnitActiveSec plus that default slack, and the beat as the
+# Terraform period, so the timers may carry nothing else (#12867 review): no AccuracySec or RandomizedDelaySec
+# on the refresh, a first refresh within one refresh of boot, and a beat timer that fires once per period.
+def timer(unit):
+    return re.search(r"^\[Timer\]\n(.*?)^\[Install\]", UNITS[unit], re.M | re.S).group(1).splitlines()
+assert sorted(l.split("=", 1)[0] for l in timer("bastion-egress.timer")) == ["OnBootSec", "OnUnitActiveSec", "Unit"], "refresh timer keys"
+assert 60 * one(r"^OnBootSec=(\d+)min$", UNITS["bastion-egress.timer"]) <= refresh, "refresh boot delay"
+assert timer("bastion-heartbeat.timer") == ["OnBootSec=%d" % period, "OnUnitActiveSec=%d" % period, "AccuracySec=1s"], "beat timer"
 PY
 }
 cases=$((cases + 1))
@@ -1051,15 +1060,48 @@ mutate "$DIR/uptime-alerts.tf" "$WORK/hbr.tf" "  name      = \"soleur-bastion-pr
   grace     = 480" "  name      = \"soleur-bastion-prd\"
   period    = 60
   grace     = 300" > "$WORK/m.out" || harness "the grace mutation did not land"
-hbr_src "a grace below one refresh" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
+hbr_src "a grace below one refresh plus slack" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
 # The boundary: refresh + slack == grace. After a refresh loads the vendor's new address, the next beat can
-# still be up to 60 s away, so equality leaves no margin; a `<` slipped to `<=` turns this row green.
+# still be up to 60 s away, so equality leaves no margin. A `<` slipped to `<=` lets this mutant through, and
+# the row reports "NOT caught".
 mutate "$DIR/uptime-alerts.tf" "$WORK/hbr-eq.tf" "  name      = \"soleur-bastion-prd\"
   period    = 60
   grace     = 480" "  name      = \"soleur-bastion-prd\"
   period    = 60
   grace     = 360" > "$WORK/m.out" || harness "the boundary grace mutation did not land"
 hbr_src "a grace equal to one refresh plus slack" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr-eq.tf"
+# And one second above it stays green, so the threshold sits exactly there (a stricter check would red a valid
+# grace such as 420).
+mutate "$DIR/uptime-alerts.tf" "$WORK/hbr-gt.tf" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 480" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 361" > "$WORK/m.out" || harness "the above-boundary grace mutation did not land"
+cases=$((cases + 1))
+if BEAT_SH="$BEAT_SH" HBR_TF="$WORK/hbr-gt.tf" hb_render_ok "$WORK/real.yml" > "$WORK/m.out" 2>&1; then
+  pass "heartbeat render: a grace one second above refresh plus slack stays green"
+else fail "heartbeat render: a grace one second above refresh plus slack is red" "$(tail -2 "$WORK/m.out")"; fi
+# A timer edit made in the template AND in this file's own unit pin moves the exact-text check with it, so only
+# the timer assertions after the interval order can catch it. Each row edits both, then runs the edited copy of
+# hb_render_ok. <want> is PASS or the assertion it must red on; <from>/<to> are unit lines, unindented.
+hbr_pin() { # <label> <from> <to> <want>
+  local n tf; cases=$((cases + 1)); n="$cases"; tf="${BASH_SOURCE[0]}"
+  if ! mutate "$TPL" "$WORK/hbp$n.yml" "      ${2//$'\n'/$'\n'      }" "      ${3//$'\n'/$'\n'      }" > "$WORK/m.out" \
+     || ! { sed -n '/^hb_render_ok() {/,/^PY$/p' "$tf"; echo '}'; } > "$WORK/hbp$n.fn" \
+     || ! mutate "$WORK/hbp$n.fn" "$WORK/hbp$n.fn2" "$2" "$3" >> "$WORK/m.out"; then
+    fail "heartbeat pin mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  render "$WORK/hbp$n.yml" "$EGRESS_SH" "$WORK/hbp$n.raw"; body "$WORK/hbp$n.raw" > "$WORK/hbp$n.out"
+  if ( source "$WORK/hbp$n.fn2" && hb_render_ok "$WORK/hbp$n.out" ) > "$WORK/m.out" 2>&1; then
+    if [[ "$4" == PASS ]]; then pass "heartbeat pin control: $1 stays green"; else fail "heartbeat pin mutant: $1 is NOT caught"; fi
+  elif [[ "$4" != PASS && "$(tail -1 "$WORK/m.out")" == *"AssertionError: $4"* ]]; then pass "heartbeat pin mutant: $1 is caught"
+  else fail "heartbeat pin row: $1 (want $4)" "$(tail -2 "$WORK/m.out")"; fi
+}
+hbr_pin "a first refresh one refresh after boot" $'Unit=bastion-egress-refresh.service\nOnBootSec=2min' $'Unit=bastion-egress-refresh.service\nOnBootSec=5min' PASS
+hbr_pin "a first refresh later than one refresh after boot" $'Unit=bastion-egress-refresh.service\nOnBootSec=2min' $'Unit=bastion-egress-refresh.service\nOnBootSec=6min' "refresh boot delay"
+hbr_pin "a randomized delay on the refresh" 'OnUnitActiveSec=5min' $'OnUnitActiveSec=5min\nRandomizedDelaySec=10min' "refresh timer keys"
+hbr_pin "a wider accuracy on the refresh" 'OnUnitActiveSec=5min' $'OnUnitActiveSec=5min\nAccuracySec=3min' "refresh timer keys"
+hbr_pin "a beat every four minutes" 'OnUnitActiveSec=60' 'OnUnitActiveSec=240' "beat timer"
+hbr_pin "the beat's accuracy pin removed" $'OnUnitActiveSec=60\nAccuracySec=1s' 'OnUnitActiveSec=60' "beat timer"
 mutate "$BEAT_SH" "$WORK/hbr-beat.sh" 'MAX_AGE_S=900' 'MAX_AGE_S=700' > "$WORK/m.out" || harness "the max-age mutation did not land"
 BEAT_SH="$WORK/hbr-beat.sh" render "$TPL" "$EGRESS_SH" "$WORK/hbr-beat.raw"; body "$WORK/hbr-beat.raw" > "$WORK/hbr-beat.yml"
 hbr_src "a max age below two refreshes" "$WORK/hbr-beat.yml" "$WORK/hbr-beat.sh" "$DIR/uptime-alerts.tf"
@@ -1524,12 +1566,12 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 271 unconditional rows (270 before #12867's grace-boundary row; 223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
+# 278 unconditional rows (270 before #12867's grace-boundary row, 271 before its review round's timer rows; 223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((271 + 2 * NFT_RAN))
+MIN_CASES=$((278 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

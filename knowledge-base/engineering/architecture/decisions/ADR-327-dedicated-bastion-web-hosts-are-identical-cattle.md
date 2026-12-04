@@ -212,8 +212,8 @@ armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx1
   refused by both bastion gates. So the per-merge apply runs first, and the bastion plan second.
 - **What a beat means.** A 60 s timer beats only while the egress allowlist was loaded within the last 2700 s of uptime.
   An older stamp sends `/fail` with `reason=egress_refresh_stale`. A missing stamp in the first 2700 s sends nothing.
-  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat (now 480 s, about 9 minutes;
-  see the 2026-12-01 "Grace" bullet). The stamp is in `/proc/uptime` seconds, so a clock step cannot fake it.
+  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat (480 s from #13540, about 9
+  minutes; see the 2026-12-01 "Grace" bullet). The stamp is in `/proc/uptime` seconds, so a clock step cannot fake it.
 - **What it cannot tell apart.** `/fail` uses the path it reports on. If DNS is gone, or the frozen address set no longer
   holds the vendor's address, the beat stops and the page reads the same as a dead host.
 - **The vendor's name is a mandatory allowlist row.** A lookup that fails keeps the previous set, as for every other row.
@@ -234,8 +234,8 @@ armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx1
   which must land before step 3 (#12867) gives the bastion a consumer.
 - **Step 3 starts from a live monitor, not from this merge.** #12867 must require the status read to say `paused=false
   status=up` (D4) and `arming_pending` gone from the manifest (D5).
-- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion (now 480 s, about 9
-  minutes; see the 2026-12-01 "Grace" bullet).
+- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion (480 s from
+  #13540, about 9 minutes; see the 2026-12-01 "Grace" bullet).
 
 ## Addendum — 2026-11-30 (#12942, the dispatch tie)
 
@@ -337,11 +337,12 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
   resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
 - **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
-  grace from 1200 s (set by #13154, on `main` since 2026-12-02) to 480 s by the per-merge apply, read back live: the reverse order
+  grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
   would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
   target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
   expected, the monitor is not paused for it, boot-verify stays the verdict, and the grace PR changes the runbook's
-  21-minute lines. Moved to 480 s by #13540 (2026-12-04); live once the per-merge apply reads back `grace=480`.
+  21-minute lines. #13154 reached `main` on 2026-12-02. #13540 (2026-12-04) moves grace to 480 s, live once its
+  per-merge apply reads back `grace=480`.
 - **Re-read.** The rate is read again when PR B's plan is written, refreshed if more than 7 days old at B's merge, and
   again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
   the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
