@@ -143,8 +143,8 @@ lines_naming() { local n; n="$(grep -cF -- "$1" "$ROW/out")"; [[ "$n" == "$2" ]]
 no_refusal() { [[ ! -s "$ROW/refused" ]] || why "stub refused argv: $(head -1 "$ROW/refused")"; }
 calls()      { local n; n="$(grep -c "^$1 " "$ROW/log")"; [[ "$n" == "$2" ]] || why "want $2 '$1' call(s), got $n"; }
 query()      { grep '^issue list ' "$ROW/log" | head -1; }
-query_has()  { query | grep -Fq -- "$1" || why "issue-search argv lacks $1: $(query)"; }
-query_lacks(){ ! query | grep -Fq -- "$1" || why "issue-search argv names $1: $(query)"; }
+query_has()  { grep -Fq -- "$1" <<<"$(query)" || why "issue-search argv lacks $1: $(query)"; }
+query_lacks(){ ! grep -Fq -- "$1" <<<"$(query)" || why "issue-search argv names $1: $(query)"; }
 
 # ── harness self-test: the stub refuses an argv the script must not send ─────────────────────
 echo "== harness"

@@ -917,7 +917,7 @@ cp "$GA_M" "$GA_FM"; cp "$GA_D" "$GA_FD"; ga_sentinel "$GA_FM" "$GA_FD"
 gen "$FGA/timings" "$FGA/registered.base" "$GA_FM" --write > /dev/null 2> "$FGA/t1c-err.txt" || true
 GA_FM_S="$(ga_stamps "$GA_FM")"; GA_FD_S="$(ga_stamps "$GA_FD")"
 if [[ "$GA_FM_S" != "$GA_M_SENT" && "$GA_FD_S" != "$GA_D_SENT" ]] \
-   && printf '%s\n' "$GA_FM_S" | grep -qE "$GA_RE" && printf '%s\n' "$GA_FD_S" | grep -qE "$GA_RE" \
+   && grep -qE "$GA_RE" <<<"$GA_FM_S" && grep -qE "$GA_RE" <<<"$GA_FD_S" \
    && [[ "$(printf '%s\n' "$GA_FM_S" | wc -l)" -eq 1 && "$(printf '%s\n' "$GA_FD_S" | wc -l)" -eq 1 ]]; then
   check pass "T1c: a full --timings-dir regen restamps both # generated-at= lines"
 else
@@ -938,7 +938,7 @@ else
 fi
 GA_NM_S="$(ga_stamps "$GA_NM")"
 if [[ -n "$GA_NM_S" && "$(printf '%s\n' "$GA_NM_S" | wc -l)" -eq 1 ]] \
-   && printf '%s\n' "$GA_NM_S" | grep -qE "$GA_RE"; then
+   && grep -qE "$GA_RE" <<<"$GA_NM_S"; then
   check pass "T1d: a stampless incumbent gets exactly one well-formed # generated-at= line"
 else
   check fail "T1d: stampless incumbent's stamp is wrong: [$GA_NM_S]"
@@ -953,7 +953,7 @@ cp "$GA_D" "$FGA/badstamp-durations.tsv"
 inc "$FGA/registered-badstamp.txt" "$GA_BM" "$GA_BD" --write > /dev/null 2> "$FGA/t1f-err.txt" || true
 GA_BM_S="$(ga_stamps "$GA_BM")"
 if [[ "$(printf '%s\n' "$GA_BM_S" | wc -l)" -eq 1 ]] \
-   && printf '%s\n' "$GA_BM_S" | grep -qE "$GA_RE"; then
+   && grep -qE "$GA_RE" <<<"$GA_BM_S"; then
   check pass "T1f: a damaged # generated-at= value is restamped well-formed"
 else
   check fail "T1f: damaged stamp kept or duplicated: [$GA_BM_S] $(tail -2 "$FGA/t1f-err.txt")"
