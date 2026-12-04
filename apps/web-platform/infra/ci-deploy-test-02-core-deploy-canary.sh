@@ -1426,7 +1426,7 @@ LOG_TAG="ci-deploy"; IMAGE_VERIFY_MODE="warn"; ZOT_REGISTRY_URL=""
 COSIGN_IMAGE="gcr.io/projectsigstore/cosign@sha256:57c0e93a829ae213ab4273b5bd31bc24812043183040882d7cc215a12b5a6870"
 COSIGN_TRUSTED_ROOT_HOST="/nonexistent/trusted_root.json"
 COSIGN_IDENTITY_REGEXP='^x$'; COSIGN_OIDC_ISSUER='https://issuer.invalid'
-COSIGN_WORKFLOW_REF='refs/heads/main'; COSIGN_WORKFLOW_REPOSITORY='jikig-ai/soleur'
+COSIGN_WORKFLOW_REF='refs/heads/main'; COSIGN_WORKFLOW_REPOSITORIES=('jikig-ai/soleur' 'soleur-ai/soleur')
 DEPLOY_DOCKER_CONFIG_DIR="$T1A6_DIR/deploy-cfg"; export DOCKER_CONFIG="$DEPLOY_DOCKER_CONFIG_DIR"
 GHCR_DOCKER_CONFIG="$DOCKER_CONFIG/config.json"
 cosign_verify_event() { :; }
