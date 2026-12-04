@@ -41,6 +41,7 @@ fail() { local msg="${2//[$'\r\n']/ }"; echo "::error::IRON_PROXY_MIRROR_FAIL st
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The GitHub token is sent only through the repo's bearer library (ADR-280, inline-wrapper clause:
 # this script knows $ROOT, so the library is the form). A missing library is a hard failure.
+# shellcheck source=scripts/lib/bearer-curl.sh
 source "$ROOT/scripts/lib/bearer-curl.sh" || fail setup "could not load scripts/lib/bearer-curl.sh"
 SIDECAR="$ROOT/apps/web-platform/infra/iron-proxy-image.provenance.md"
 ZOT="127.0.0.1:5000"
@@ -104,12 +105,14 @@ ghcr_visibility() {
   # judging and sending; ghcr_login pipes the token to crane untrimmed (the Actions token has none).
   bc_ok_var GITHUB_TOKEN || {
     bc_refuse iron-proxy-image-mirror GITHUB_TOKEN || true
-    fail visibility "GITHUB_TOKEN has an unexpected shape; not sent. Locally: export the output of gh auth token (after gh auth refresh -s read:packages). If this is the workflow's own secrets.GITHUB_TOKEN, GitHub changed its token alphabet: widen bc_ok in scripts/lib/bearer-curl.sh (ADR-280)"
+    fail visibility "GITHUB_TOKEN has an unexpected shape; not sent. Read the SOLEUR_CREDENTIAL_REFUSED line above. reason=control_char: the value carries a stray control byte (a paste or file artifact); re-export it. reason=token_shape, locally: export the output of gh auth token (after gh auth refresh -s read:packages). reason=token_shape on the workflow's own secrets.GITHUB_TOKEN: GitHub changed its token alphabet; widen bc_ok in scripts/lib/bearer-curl.sh, which every bearer-curl caller shares, and keep it within the RFC 6750 b64token alphabet (ADR-280)"
   }
+  # rc is reported, never branched on: 64 = a refused argument, 78 = xtrace, 2 = a refusal (its
+  # marker is above) or curl's own exit 2, anything else is curl's transport exit code.
   out="$(bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- \
     --proto '=https' -m 30 -sS -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' \
     "https://api.github.com/orgs/${org}/packages/container/${package}")" \
-    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private): re-run the job; if it repeats, check githubstatus.com and the runner's network"
+    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (rc=$?; no verdict; treat as not private): re-run the job; if it repeats, check githubstatus.com and the runner's network"
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
   case "$code" in

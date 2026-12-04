@@ -253,21 +253,61 @@ describe("Guard 2 — mirror workflow shape", () => {
   });
 });
 
-// Guard 2b's registry-write guard (#13327). The engine is read through one normalised view: line
-// continuations joined, `#` comments dropped (only at a word start and outside quotes), and every
-// `fail <stage> "<message>"` message blanked, so prose naming crane cannot count as a call. In that
-// view every crane token must be classifiable: `command -v crane`, or crane in command position (line
-// start, after `$(`, `|`, `;`, `&`, `{`, `!`, `then`, `do`, `else`, optionally behind `retry` and
-// `timeout [-k N] <secs>`), bare or path-invoked, followed by one of the read/auth subcommands below.
-// The one registry write is `crane copy`, inside copy() only; copy() itself is called exactly by the
-// four reviewed arm lines. Other registry-writing tools are refused outright.
+// Guard 2b's registry-write guard (#13327, CTO ruling R1). Property, against ACCIDENTAL DRIFT: outside
+// copy(), neither the engine nor the library it sources contains a registry-writing command spelled
+// with a literal tool name, in any quoting, escaping, comment or continuation form; the engine's
+// network calls are exactly the pinned lines. The engine is read through one normalised view: line
+// continuations removed as bash removes them, `#` comments dropped (a `#` after whitespace, outside
+// quotes; stricter than bash, so it strips less and hides less; a trailing comment naming crane, copy,
+// curl, `$(`, a backtick or eval is kept and judged), and every `fail <stage> "<message>"` message
+// blanked unless it holds a command substitution (`$((` arithmetic stays blankable). In that view every
+// `crane` substring must be `command -v crane`, an allowed read/auth subcommand, or the one `crane copy`
+// inside copy(); copy() is called exactly by the four reviewed arm lines; the copy() and retry() bodies
+// and every retry call's shape are pinned; other registry writers and dispatchers are refused.
+// Residuals (not caught): a name built at runtime from pieces (`a=cr; "$a"ane`), ANSI-C or hex escapes
+// (`$'\x63rane'`), dispatch through a runner not on the denylist (xargs, find -exec, env, exec, a
+// here-doc fed to a shell), string literals spanning a newline, anything inside an external binary.
+// An author with write access can edit this guard: review is the control.
 const CRANE_READ_SUBCOMMANDS = new Set(["auth", "digest", "manifest", "blob", "validate"]);
 const COPY_CALLS = ['copy "$SRC" "$A"', 'copy "$A" "$B"', 'copy "$SRC" "$GHCR_REF"', 'copy "$GHCR_REF" "$ZOT_REF"'];
 // Measured on the engine: 8 crane calls plus `command -v crane`. A normalised view that loses them
 // (an empty or truncated view) reads below this floor instead of passing with nothing to judge.
 const CRANE_TOKEN_FLOOR = 9;
+const COPY_BODY = [
+  'local src="$1" dst="$2"',
+  'echo "IRON_PROXY_MIRROR_COPY src=${src} dst=${dst}"',
+  'retry timeout -k 5 180 crane copy "$src" "$dst" </dev/null || fail STAGE MSG',
+];
+const RETRY_BODY = [
+  "local n=0 rc=0",
+  'until "$@"; do',
+  "rc=$?; n=$((n + 1))",
+  '[[ $n -ge 3 ]] && return "$rc"',
+  'echo "IRON_PROXY_MIRROR_RETRY attempt=${n} rc=${rc} cmd=${5:-$1}:${6:-}" >&2',
+  "sleep $((n * 5))",
+  "done",
+];
+const CURL_LINES = new Set([
+  `code="$(curl --disable --noproxy '*' -m 15 -s -o /dev/null -w '%{http_code}' "http://\${ZOT}/v2/")" || code="000"`,
+  'source "$ROOT/scripts/lib/bearer-curl.sh" || fail STAGE MSG',
+]);
+const BC_CURL_LINE =
+  `out="$(bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- --proto '=https' -m 30 -sS -w '\\n%{http_code}' ` +
+  `-H 'Accept: application/vnd.github+json' "https://api.github.com/orgs/\${org}/packages/container/\${package}")" || fail STAGE MSG`;
+const RISKY_TAIL = /crane|\bcopy\b|\bcurl\b|\$\(|`|\beval\b/;
+const WRITERS: [RegExp, string][] = [
+  [/\b(?:oras|skopeo|gcrane|regctl)\b/, "another registry-writing tool"],
+  [/\b(?:docker|podman|buildah)\s+push\b/, "another registry-writing tool"],
+  [/\b(?:docker|podman)\s+(?:manifest\s+push|buildx\s+imagetools\s+create)\b/, "another registry-writing tool"],
+  [/--push\b/, "another registry-writing tool"],
+  [/\bgh\s+api\b/, "gh api"],
+  [/\beval\b/, "eval"],
+  [/\b(?:ba|da|z)?sh\s+-c\b/, "a shell -c dispatch"],
+  [/(^|[^\\])`/, "a backtick command substitution"],
+];
 
-function stripComment(line: string): string {
+// Index of the comment-starting `#` (after whitespace or at column 0, outside quotes), or -1.
+function commentAt(line: string): number {
   let q: "" | "'" | '"' = "";
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -275,54 +315,76 @@ function stripComment(line: string): string {
     if (q) { if (c === q) q = ""; continue; }
     if (c === "\\") { i++; continue; }
     if (c === "'" || c === '"') { q = c; continue; }
-    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+    if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return i;
   }
-  return line;
+  return -1;
 }
+const stripComment = (line: string): string => { const at = commentAt(line); return at < 0 ? line : line.slice(0, at); };
 
 function normaliseEngine(text: string): string[] {
   return text
-    .replace(/\\\n/g, " ")
+    .replace(/\\\n/g, "")
     .split("\n")
-    .map(stripComment)
-    .map((l) => l.replace(/\bfail\s+[\w-]+\s+"(?:[^"\\]|\\.)*"/g, "fail STAGE MSG"));
+    .flatMap((l) => {
+      if (/^\s*#/.test(l)) return [""];
+      const at = commentAt(l);
+      return [at < 0 || RISKY_TAIL.test(l.slice(at)) ? l : l.slice(0, at)];
+    })
+    .map((l) =>
+      l.replace(/\bfail\s+[\w-]+\s+"(?:[^"\\]|\\.)*"/g, (m) => (/\$\((?!\()|(^|[^\\])`/.test(m) ? m : "fail STAGE MSG")),
+    );
 }
 
-const CRANE_TOKEN = /(^|[\s;|&(!{])((?:[\w.-]*\/)*crane)(?=\s|$|[;|&)])/g;
-const CMD_POSITION = /(?:^|\$\(|[|;&{!(]|\b(?:then|do|else))\s*(?:retry\s+)?(?:timeout(?:\s+-[A-Za-z]+(?:\s+\d+[smhd]?)?)*\s+\d+[smhd]?\s+)?$/;
+const collapse = (l: string) => l.trim().replace(/\s+/g, " ");
 
-type EngineOpts = { normalise?: (t: string) => string[]; allowed?: (sub: string) => boolean };
-
-function engineProblems(text: string, opts: EngineOpts = {}): string[] {
-  const lines = (opts.normalise ?? normaliseEngine)(text);
-  const allowed = opts.allowed ?? ((sub: string) => CRANE_READ_SUBCOMMANDS.has(sub));
-  const problems: string[] = [];
-  const start = lines.findIndex((l) => l === "copy() {");
+function bodyOf(lines: string[], head: string): { start: number; end: number; body: string[] } {
+  const start = lines.findIndex((l) => l === head);
   const end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && l === "}");
-  if (start < 0 || end < 0) problems.push("copy() body not found");
-  const inCopy = (i: number) => start >= 0 && end >= 0 && i > start && i < end;
+  const body = start < 0 || end < 0 ? [] : lines.slice(start + 1, end).map(collapse).filter(Boolean);
+  return { start, end, body };
+}
+
+function engineProblems(text: string): string[] {
+  const lines = normaliseEngine(text);
+  const problems: string[] = [];
+  const cp = bodyOf(lines, "copy() {");
+  const rt = bodyOf(lines, "retry() {");
+  if (cp.start < 0 || cp.end < 0) problems.push("copy() body not found");
+  else if (JSON.stringify(cp.body) !== JSON.stringify(COPY_BODY)) problems.push(`copy() body changed: ${JSON.stringify(cp.body)}`);
+  if (rt.start < 0 || rt.end < 0) problems.push("retry() body not found");
+  else if (JSON.stringify(rt.body) !== JSON.stringify(RETRY_BODY)) problems.push(`retry() body changed: ${JSON.stringify(rt.body)}`);
+  const inCopy = (i: number) => cp.start >= 0 && cp.end >= 0 && i > cp.start && i < cp.end;
   let tokens = 0;
   let craneCopies = 0;
+  let bcCurl = 0;
   lines.forEach((l, i) => {
-    for (const m of l.matchAll(CRANE_TOKEN)) {
+    const at = `line ${i + 1}`;
+    for (const m of l.matchAll(/crane/g)) {
       tokens++;
-      const at = m.index! + m[1].length;
-      const prefix = l.slice(0, at);
-      if (/\bcommand\s+-v\s+$/.test(prefix)) continue;
-      if (!CMD_POSITION.test(prefix)) { problems.push(`line ${i + 1}: crane in an unclassifiable position`); continue; }
-      const sub = /^\s+(\S+)/.exec(l.slice(at + m[2].length))?.[1] ?? "";
-      if (sub.startsWith("-")) problems.push(`line ${i + 1}: crane flag before its subcommand`);
-      else if (sub === "copy" && inCopy(i)) craneCopies++;
-      else if (!allowed(sub)) problems.push(`line ${i + 1}: crane ${sub || "<none>"} is not an allowed subcommand here`);
+      if (/\bcommand\s+-v\s+$/.test(l.slice(0, m.index))) continue;
+      const sub = /^\s+(\S+)/.exec(l.slice(m.index! + 5))?.[1] ?? "";
+      if (sub === "copy" && inCopy(i)) craneCopies++;
+      else if (!CRANE_READ_SUBCOMMANDS.has(sub)) problems.push(`${at}: crane ${sub || "<none>"} is not an allowed subcommand here`);
     }
-    if (/\b(?:oras|skopeo|gcrane|regctl)\b/.test(l) || /\b(?:docker|podman|buildah)\s+push\b/.test(l)) {
-      problems.push(`line ${i + 1}: another registry-writing tool`);
+    const d = l.replace(/[\\"']/g, "");
+    for (const re of [/crane/g, /\bcopy\b/g]) {
+      if ((d.match(re) ?? []).length > (l.match(re) ?? []).length) problems.push(`${at}: crane or copy spelled through quotes or escapes`);
+    }
+    for (const [re, what] of WRITERS) if (re.test(l)) problems.push(`${at}: ${what}`);
+    if (/\bretry\b/.test(l) && l !== "retry() {" && !/\bretry\s+timeout -k 5 \d+ crane\s/.test(l)) problems.push(`${at}: retry call shape`);
+    if (/\bcurl\b/.test(l) && !CURL_LINES.has(collapse(l))) problems.push(`${at}: a curl call that is not the pinned zot reachability read`);
+    if (/\bbc_curl\b/.test(l)) {
+      bcCurl++;
+      if (collapse(l) !== BC_CURL_LINE) problems.push(`${at}: the bc_curl call is not the pinned visibility read`);
     }
   });
-  if (tokens < CRANE_TOKEN_FLOOR) problems.push(`only ${tokens} crane tokens seen (floor ${CRANE_TOKEN_FLOOR})`);
+  if (tokens < CRANE_TOKEN_FLOOR) {
+    problems.push(`only ${tokens} crane tokens seen (floor ${CRANE_TOKEN_FLOOR}; it is the measured count, so lower it in the same diff if a crane read was removed on purpose)`);
+  }
   if (craneCopies !== 1) problems.push(`${craneCopies} crane copy calls inside copy() (want 1)`);
+  if (bcCurl !== 1) problems.push(`${bcCurl} bc_curl lines (want exactly 1)`);
   const calls = lines
-    .flatMap((l, i) => (i >= start && i <= end && start >= 0 ? [] : /\bcopy\b/.test(l) ? [l.trim()] : []))
+    .flatMap((l, i) => (i >= cp.start && i <= cp.end && cp.start >= 0 ? [] : /\bcopy\b/.test(l) ? [l.trim()] : []))
     .sort();
   if (JSON.stringify(calls) !== JSON.stringify([...COPY_CALLS].sort())) {
     problems.push(`copy calls ${JSON.stringify(calls)} are not exactly the four reviewed arm lines`);
@@ -337,49 +399,86 @@ function insertAfter(text: string, anchor: RegExp, add: string): string {
   return `${text.slice(0, at)}\n${add}${text.slice(at)}`;
 }
 
-describe("Guard 2b self-test — the registry-write guard reds on each reviewed mutant", () => {
+describe("Guard 2b self-test — the registry-write guard reds on each reviewed mutant, for its reason", () => {
   const text = read(ENGINE);
   const VT = /^verify_target\(\) \{$/m;
   const LOGIN = /^ghcr_login\(\) \{$/m;
-  const REAL_A = '    copy "$A" "$B"\n';
-  const mutants: [string, () => string][] = [
-    ["1 a non-allowed subcommand", () => insertAfter(text, VT, "  crane index append a b")],
-    ["2 a flag before the subcommand", () => insertAfter(text, LOGIN, "  crane --insecure copy a b")],
-    ["3 a continuation-split call", () => insertAfter(text, VT, "  retry timeout -k 5 60 crane \\\n    mutate x")],
-    ["4 a quoted # hiding a call", () => `${text}\necho "#"; crane push x y\n`],
-    ["5 a path-invoked crane", () => insertAfter(text, VT, "  /usr/local/bin/crane tag x y")],
-    ["6a skopeo", () => insertAfter(text, VT, "  skopeo copy a b")],
-    ["6b oras", () => insertAfter(text, VT, "  oras push x")],
-    ["6c docker push", () => insertAfter(text, VT, "  docker push x")],
-    ["7 a bad call after a compliant one", () => insertAfter(text, VT, '  crane digest "$1"\n  crane edit manifest y')],
-    ["copy 1 an unquoted copy call", () => insertAfter(text, VT, "  copy $GHCR_REF $ZOT_REF")],
-    ["copy 2 a looped copy call", () => insertAfter(text, VT, '  for r in a b; do copy "$r" x; done')],
-    ["copy 3 a deleted arm call", () => text.replace(REAL_A, "")],
-    ["copy 4 a duplicated arm call", () => text.replace('    copy "$SRC" "$GHCR_REF"\n', '    copy "$SRC" "$GHCR_REF"\n    copy "$SRC" "$GHCR_REF"\n')],
-    ["copy 5 copy() bounds missing", () => text.replace(/^copy\(\) \{$/m, "copy () {")],
-    ["copy 2+3 net count four", () => insertAfter(text.replace(REAL_A, ""), VT, '  for r in a b; do copy "$r" x; done')],
+  const ARM_A_TO_B = '    copy "$A" "$B"\n';
+  const BC_URL = '"https://api.github.com/orgs/${org}/packages/container/${package}")" \\';
+  const NOT_ALLOWED = /is not an allowed subcommand here/;
+  const QUOTED = /spelled through quotes or escapes/;
+  const ARM_SET = /are not exactly the four reviewed arm lines/;
+  const BC = /the bc_curl call is not the pinned visibility read/;
+  const mutants: [string, () => string, RegExp][] = [
+    ["1 a non-allowed subcommand", () => insertAfter(text, VT, "  crane index append a b"), /crane index is not an allowed/],
+    ["2 a flag before the subcommand", () => insertAfter(text, LOGIN, "  crane --insecure copy a b"), /crane --insecure is not an allowed/],
+    ["3 a continuation-split call", () => insertAfter(text, VT, "  retry timeout -k 5 60 crane \\\n    mutate x"), /crane mutate is not an allowed/],
+    ["4 a quoted # hiding a call", () => `${text}\necho "#"; crane push x y\n`, /crane push is not an allowed/],
+    ["4b a spaced quoted # inside $( hiding a call", () => insertAfter(text, VT, '  out="$(echo " #"; crane push x y)"'), /crane push is not an allowed/],
+    ["5 a path-invoked crane", () => insertAfter(text, VT, "  /usr/local/bin/crane tag x y"), /crane tag is not an allowed/],
+    ["6a skopeo", () => insertAfter(text, VT, "  skopeo copy a b"), /another registry-writing tool/],
+    ["6b oras", () => insertAfter(text, VT, "  oras push x"), /another registry-writing tool/],
+    ["6c docker push", () => insertAfter(text, VT, "  docker push x"), /another registry-writing tool/],
+    ["6d docker manifest push", () => insertAfter(text, VT, "  docker manifest push x"), /another registry-writing tool/],
+    ["6e docker buildx imagetools create", () => insertAfter(text, VT, "  docker buildx imagetools create -t x y"), /another registry-writing tool/],
+    ["6f gh api -X DELETE", () => insertAfter(text, VT, "  gh api -X DELETE /orgs/x/packages/container/y"), /gh api/],
+    ["7 a bad call after a compliant one", () => insertAfter(text, VT, '  crane digest "$1"\n  crane edit manifest y'), /crane edit is not an allowed/],
+    ["8a a double-quoted name", () => insertAfter(text, VT, '  "crane" push x y'), NOT_ALLOWED],
+    ["8b a single-quoted name", () => insertAfter(text, VT, "  'crane' tag x y"), NOT_ALLOWED],
+    ["8c a backslash-prefixed name", () => insertAfter(text, VT, "  \\crane delete x"), /crane delete is not an allowed/],
+    ["8d a backslash inside the name", () => insertAfter(text, VT, "  cr\\ane delete x"), QUOTED],
+    ["8e an empty-quote split name", () => insertAfter(text, VT, '  cr""ane delete x'), QUOTED],
+    ["8f a defaulted variable", () => insertAfter(text, VT, '  "${CRANE_BIN:-crane}" push x y'), NOT_ALLOWED],
+    ["8g a variable holding the name", () => insertAfter(text, VT, "  c=crane; $c push x y"), NOT_ALLOWED],
+    ["8h a backtick substitution", () => insertAfter(text, VT, "  x=`crane delete x`"), /a backtick command substitution/],
+    ["8i eval", () => insertAfter(text, VT, '  eval "crane delete x"'), /eval/],
+    ["8j a continuation inside the name", () => insertAfter(text, VT, "  cra\\\nne delete x"), /crane delete is not an allowed/],
+    ["8k sh -c", () => insertAfter(text, VT, '  sh -c "crane push x y"'), /a shell -c dispatch/],
+    ["8l a substitution inside a fail message", () => insertAfter(text, VT, '  : fail x "$(crane delete "$ref")"'), /crane delete is not an allowed/],
+    ["9 retry() rewritten to turn a read into a delete", () => text.replace('  until "$@"; do', '  until "${@/#digest/delete}"; do'), /retry\(\) body changed/],
+    ["9b a retry call of another shape", () => insertAfter(text, VT, '  retry rm -rf "$1"'), /retry call shape/],
+    ["10a a recursive copy inside copy()", () => text.replace('  echo "IRON_PROXY_MIRROR_COPY', '  copy "$dst" "127.0.0.1:5000/x:y"\n  echo "IRON_PROXY_MIRROR_COPY'), /copy\(\) body changed/],
+    ["10b a quote-split copy call", () => insertAfter(text, VT, '  "co"py "$SRC" x'), QUOTED],
+    ["copy 1 an unquoted copy call", () => insertAfter(text, VT, "  copy $GHCR_REF $ZOT_REF"), ARM_SET],
+    ["copy 2 a looped copy call", () => insertAfter(text, VT, '  for r in a b; do copy "$r" x; done'), ARM_SET],
+    ["copy 3 a deleted arm call", () => text.replace(ARM_A_TO_B, ""), ARM_SET],
+    ["copy 4 a duplicated arm call", () => text.replace('    copy "$SRC" "$GHCR_REF"\n', '    copy "$SRC" "$GHCR_REF"\n    copy "$SRC" "$GHCR_REF"\n'), ARM_SET],
+    ["copy 5 copy() bounds missing", () => text.replace(/^copy\(\) \{$/m, "copy () {"), /copy\(\) body not found/],
+    ["copy 2+3 net count four", () => insertAfter(text.replace(ARM_A_TO_B, ""), VT, '  for r in a b; do copy "$r" x; done'), ARM_SET],
+    ["11a bc_curl with -X DELETE", () => text.replace("--proto '=https' -m 30", "-X DELETE --proto '=https' -m 30"), BC],
+    ["11b bc_curl with a second URL", () => text.replace(BC_URL, `https://x.example/y ${BC_URL}`), BC],
+    ["11c bc_curl with a longer timeout", () => text.replace("--proto '=https' -m 30", "--proto '=https' -m 60"), BC],
+    ["11d a second bc_curl", () => insertAfter(text, VT, "  bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- https://x.example"), /2 bc_curl lines/],
+    ["12a a second plain curl", () => insertAfter(text, VT, '  curl -s "http://${ZOT}/v2/"'), /not the pinned zot reachability read/],
+    ["12b curl -X PUT", () => insertAfter(text, VT, '  curl -X PUT "http://${ZOT}/v2/x/manifests/y"'), /not the pinned zot reachability read/],
   ];
 
-  it.each(mutants)("mutant %s is refused", (_label, make) => {
+  it.each(mutants)("mutant %s is refused for its reason", (_label, make, reason) => {
     const mutated = make();
     expect(mutated, "the mutant changed the engine").not.toBe(text);
-    expect(engineProblems(mutated).length).toBeGreaterThan(0);
+    expect(engineProblems(mutated)).toEqual(expect.arrayContaining([expect.stringMatching(reason)]));
   });
 
-  it("an empty normalised view is refused, not passed with nothing to judge", () => {
-    expect(engineProblems(text, { normalise: () => [] })).toEqual(
-      expect.arrayContaining([`only 0 crane tokens seen (floor ${CRANE_TOKEN_FLOOR})`]),
-    );
+  it("an empty engine is refused, not passed with nothing to judge", () => {
+    expect(engineProblems("")).toEqual(expect.arrayContaining([expect.stringMatching(/^only 0 crane tokens seen/)]));
   });
 
-  it("the real engine passes, and so does a new crane read or a comment naming copy", () => {
+  it("the real engine passes, and so does a new crane read, a comment naming copy, or an arithmetic fail message", () => {
     expect(engineProblems(text)).toEqual([]);
     expect(engineProblems(insertAfter(text, VT, '  retry timeout -k 5 60 crane manifest "$1" >/dev/null'))).toEqual([]);
     expect(engineProblems(`${text}\n# copy later\n`)).toEqual([]);
+    expect(engineProblems(insertAfter(text, VT, '  : fail x "checked $((1 + 2)) crane copies"'))).toEqual([]);
   });
+});
 
-  it("mutant 1 is caught by the allowlist itself (an always-true allowlist lets it through)", () => {
-    expect(engineProblems(insertAfter(text, VT, "  crane index append a b"), { allowed: () => true })).toEqual([]);
+describe("Guard 2b — the bearer library the engine sources runs no registry tool", () => {
+  it("scripts/lib/bearer-curl.sh holds no registry tool, gh api or eval outside comments", () => {
+    const lib = read(path.join(REPO_ROOT, "scripts/lib/bearer-curl.sh"))
+      .split("\n")
+      .filter((l) => !/^\s*#/.test(l))
+      .join("\n");
+    expect(lib.length, "the library was read").toBeGreaterThan(1000);
+    expect(lib).not.toMatch(/crane|skopeo|oras|regctl|\b(?:docker|podman|buildah)\s|\bgh\s+api\b|\beval\b/);
   });
 });
 
@@ -388,7 +487,7 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
   const arm = (mode: string): string[] => {
     const m = new RegExp(`\\n  ${mode}\\)\\n([\\s\\S]*?)\\n    ;;`).exec(text);
     if (!m) throw new Error(`engine has no ${mode}) arm`);
-    return m[1].split("\n").map((l) => l.replace(/#.*$/, "").trim()).filter(Boolean);
+    return m[1].split("\n").map((l) => stripComment(l).trim()).filter(Boolean);
   };
   const idx = (lines: string[], stmt: string) => {
     const hits = lines.flatMap((l, i) => (l === stmt ? [i] : []));
@@ -457,6 +556,23 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
   });
 });
 
+describe("Engine without the bearer library fails at setup with its own annotation", () => {
+  it("a copy of the engine with no scripts/lib/bearer-curl.sh exits 1 with stage=setup (fail() is defined before the source line)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "engine-nolib-"));
+    try {
+      mkdirSync(path.join(dir, "scripts"));
+      const copy = path.join(dir, "scripts", "engine.sh");
+      writeFileSync(copy, read(ENGINE));
+      const r = spawnSync("bash", [copy, "--mode", "print-pin"], { encoding: "utf8", cwd: dir });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("::error::IRON_PROXY_MIRROR_FAIL stage=setup could not load scripts/lib/bearer-curl.sh");
+      expect(r.stdout).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("Engine refuses xtrace before any statement that could touch a credential (#7797)", () => {
   it("exits 78 under -x and under an inherited SHELLOPTS=xtrace, printing nothing on stdout", () => {
     const variants: [string, string[], NodeJS.ProcessEnv][] = [
@@ -480,7 +596,7 @@ describe("Engine refuses xtrace before any statement that could touch a credenti
 // time, so each function must be defined exactly once.
 describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says", () => {
   const text = read(ENGINE);
-  const stripped = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "")).join("\n");
+  const stripped = text.split("\n").map(stripComment).join("\n");
   const FUNCS = ["fail", "ghcr_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
 
   it("each visibility function and the remedy are defined exactly once", () => {
@@ -501,7 +617,8 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   };
 
   type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string; keylog: string };
-  const run = (mode: string, fn: string, answers: string[], pkg = "iron-proxy", token = "fake_token", extraEnv: Record<string, string> = {}): Run => {
+  type RunOpts = { pkg?: string; token?: string; env?: Record<string, string> };
+  const run = (mode: string, fn: string, answers: string[], { pkg = "iron-proxy", token = "fake_token", env: extraEnv = {} }: RunOpts = {}): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
     try {
       const bin = path.join(dir, "bin");
@@ -554,13 +671,15 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.argv.trim().split("\n"), "one read, of the mirror package's own URL").toEqual([
       expect.stringMatching(/^--disable --noproxy \* .* https:\/\/api\.github\.com\/orgs\/jikig-ai\/packages\/container\/iron-proxy --config -$/),
     ]);
+    expect(r.argv, "no method, upload or body flag reaches the credentialed read").not.toMatch(/(^|\s)(-X|--request|-T|--upload-file|-d|--data\S*|-F|--form)(\s|$)/);
+    expect(r.argv.match(/https?:\/\//g), "exactly one URL, so the stdin header reaches one host").toHaveLength(1);
     expect(r.argv).not.toContain("fake_token");
     expect(r.stdin).toContain("Authorization: Bearer fake_token");
   });
 
   it("a token in any GitHub format is sent (the Actions token is not [A-Za-z0-9_] only)", () => {
     const tok = "ghs_A1.b-2~c+3/d=";
-    const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", tok);
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], { token: tok });
     expect([r.rc, r.calls]).toEqual([0, 1]);
     expect(r.stdin).toContain(`Authorization: Bearer ${tok}`);
     expect(r.argv).not.toContain(tok);
@@ -582,7 +701,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       ["zq9\u00e9x", "token_shape"],
     ];
     for (const [bad, reason] of rows) {
-      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], { token: bad });
       expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
       expect(r.stderr, JSON.stringify(bad)).toContain(`SOLEUR_CREDENTIAL_REFUSED script=iron-proxy-image-mirror reason=${reason}\n`);
       expect(r.stderr).toContain("IRON_PROXY_MIRROR_FAIL stage=visibility GITHUB_TOKEN has an unexpected shape; not sent.");
@@ -593,13 +712,13 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   });
 
   it("a token with a trailing line break is sent trimmed (bc_ok's trim), not refused", () => {
-    const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", "ghs_trailing\n");
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], { token: "ghs_trailing\n" });
     expect([r.rc, r.calls]).toEqual([0, 1]);
     expect(r.stdin).toContain('Authorization: Bearer ghs_trailing"\n');
   });
 
   it("SSLKEYLOGFILE set by an earlier step does not reach the credentialed transfer", () => {
-    const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", "fake_token", { SSLKEYLOGFILE: "/var/tmp/keys" });
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], { env: { SSLKEYLOGFILE: "/var/tmp/keys" } });
     expect([r.rc, r.calls]).toEqual([0, 1]);
     expect(r.keylog.trim()).toBe("UNSET");
   });
@@ -611,7 +730,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     const wrong: string[] = [];
     for (let b = 1; b < 0x80; b++) {
       const ch = String.fromCharCode(b);
-      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", `zq9${ch}x`);
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], { token: `zq9${ch}x` });
       const want = oracle.test(ch) ? [0, 1] : [1, 0];
       if (r.rc !== want[0] || r.calls !== want[1]) wrong.push(`0x${b.toString(16)} rc=${r.rc} calls=${r.calls}`);
     }
@@ -659,7 +778,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   });
 
   it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
-    const r = run("rehearse", "assert_ghcr_private", [PRIVATE], "selftest-pkg");
+    const r = run("rehearse", "assert_ghcr_private", [PRIVATE], { pkg: "selftest-pkg" });
     expect(r.rc).toBe(0);
     expect(r.argv.trim().split("\n")).toEqual([expect.stringMatching(/\/orgs\/jikig-ai\/packages\/container\/selftest-pkg --config -$/)]);
     expect(r.stdout).toContain("package=jikig-ai/selftest-pkg visibility=private");

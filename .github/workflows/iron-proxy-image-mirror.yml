@@ -6,7 +6,8 @@
 # reads both from the pin. apps/web-platform/test/infra/iron-proxy-image-pin.test.ts asserts that.
 #
 # Jobs:
-#   rehearse  every pull request that touches the pin, engine, guard test, zot pin or this file.
+#   rehearse  every pull request that touches the pin, engine, guard test, zot pin, the bearer
+#             library the engine sends its token through (scripts/lib/bearer-curl.sh) or this file.
 #             Copies the pinned index between two repos of a throwaway zot inside the runner and
 #             checks both copies the same way production is checked. Writes nothing outside the
 #             runner. Advisory (not a required check); the guard test is the required gate.
