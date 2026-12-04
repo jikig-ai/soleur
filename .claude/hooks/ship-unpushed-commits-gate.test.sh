@@ -1165,6 +1165,7 @@ t44_orchestrated_application_documentation_pass() {
   for doc_cmd in \
     'gh pr create --body "use gh pr merge 146 after review"' \
     'gh issue comment 5 --body "use gh pr merge 146 after review"' \
+    'git log --grep "gh pr merge 146 documentation"' \
     'bd create "document gh pr merge 146 usage"' \
     'node script.mjs "document gh pr merge 146 usage"'; do
     local tmp work origin incidents payload out exit_code=0
@@ -1213,6 +1214,31 @@ t46_orchestrated_missing_upstream_deny() {
   exit_code=${exit_code:-0}
   assert_deny "T46 orchestrated missing upstream" "$incidents" "$out" "$exit_code"
   rm -rf "$tmp"
+}
+
+
+# --- T47: lexer-visible flag/expansion indirection → DENY ---------------------
+t47_orchestrated_lexer_indirection_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'gh $F pr merge 149 --squash --auto' \
+    'env $G pr merge 149 --squash --auto' \
+    'V=/x/echo "g"h pr merge 149 --squash --auto' \
+    'bash -c '\''gh -R other/repo pr merge 149 --squash --auto'\''' \
+    'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-lexer-indirection")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-lexer-indirection" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-lexer-indirection" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T47 orchestrated lexer indirection [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
 }
 
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
@@ -1280,11 +1306,12 @@ for _case in t1_unpushed_commits_deny \
              t43_orchestrated_interpreter_stdin_trigger_deny \
              t44_orchestrated_application_documentation_pass \
              t45_orchestrated_detached_head_deny \
-             t46_orchestrated_missing_upstream_deny; do
+             t46_orchestrated_missing_upstream_deny \
+             t47_orchestrated_lexer_indirection_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=47
+EXPECTED_CASES=48
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1

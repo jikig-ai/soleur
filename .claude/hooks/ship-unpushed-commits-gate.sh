@@ -96,6 +96,7 @@ WORK_DIR="$HOOK_CWD"
 # utilities are ignored to preserve the documentation false-positive contract.
 command_merge_lexed() {
   local cmd="$1"
+  local depth="${2:-0}"
   local lexer embedded_merge_re
   lexer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/hooks/lib/shell-argv.pl"
   command -v perl >/dev/null 2>&1 && [[ -r "$lexer" ]] || return 2
@@ -105,8 +106,8 @@ command_merge_lexed() {
   embedded_merge_re="(^|[[:space:]!(\"'])[\"']?gh[\"']?[[:space:]]+[\"']?pr[\"']?[[:space:]]+[\"']?merge([[:space:]\"']|$)"
 
   local -a items=()
-  local x n i argc pair_end w ai first base a b c embedded_ok inline_code git_has_commit
-  local a0 a1 a2 f0 f1 f2 a0base
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh nw nested nested_rc
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
   n=${#items[@]}
@@ -121,7 +122,15 @@ command_merge_lexed() {
       argc=${items[$((i + 2))]}
       pair_end=$((i + 3 + argc * 2))
       (( pair_end <= n - 2 )) || return 2
-      first="${items[$((i + 4))]}"
+      first_index=0
+      first=""
+      while (( first_index < argc )); do
+        first_ai=$((i + 4 + first_index * 2))
+        first="${items[$first_ai]}"
+        [[ "$first" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break
+        first_index=$((first_index + 1))
+      done
+      (( first_index < argc )) || { i=$pair_end; continue; }
       base="${first##*/}"
       case "$base" in
         echo|printf|grep|rg|cat|jq|test|true|false)
@@ -154,16 +163,19 @@ command_merge_lexed() {
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
         git)
-          git_has_commit=0
+          git_has_commit=0; git_inline_exec=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
             [[ "${items[$ai]}" == commit ]] && git_has_commit=1
+            [[ "${items[$ai]}" == alias.*\!* ]] && git_inline_exec=1
           done
-          (( git_has_commit == 0 )) && embedded_ok=1 ;;
+          (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
 
+      gh_seen=0; x_before=0; x_after_gh=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
+        ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
         # Wrapper/interpreter payloads carry code as one argv word, so the
         # inner tokens are not separate records. Applications that merely
@@ -172,14 +184,42 @@ command_merge_lexed() {
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
         fi
-        if (( w + 2 < argc )); then
-          b="${items[$((ai + 2))]}"; c="${items[$((ai + 4))]}"
-          a="${a##*/}"
-          if [[ "$a" == "gh" && "$b" == "pr" && "$c" == "merge" ]]; then
+
+        # A gh invocation may carry global flags or expansion words between
+        # gh and pr. Once a gh word is visible, any later literal adjacent
+        # `pr merge` pair is a merge candidate; the strict raw arm decides
+        # whether it is the one canonical bindable shape. An x-flagged word
+        # before that pair is likewise a candidate because it may be the gh
+        # word or a global flag/value. If no literal pr survives, an x word
+        # between gh and a literal merge is still enough to fail closed.
+        fw="${a##*/}"
+        [[ "$fw" == "gh" ]] && gh_seen=1
+        [[ "$ff" == *x* ]] && { x_before=1; (( gh_seen == 1 )) && x_after_gh=1; }
+        if [[ "$a" == "pr" ]] && (( w + 1 < argc )); then
+          nw="${items[$((ai + 2))]}"
+          if [[ "$nw" == "merge" ]] && (( gh_seen == 1 || x_before == 1 )); then
             return 0
           fi
         fi
+        if [[ "$a" == "merge" && "$gh_seen" == 1 && "$x_after_gh" == 1 ]]; then
+          return 0
+        fi
       done
+
+      # env -S reparses one string as its command line. Re-lex that payload
+      # (depth-capped) because shell-argv only re-enters shell -c/eval strings
+      # when the shell itself is the visible command word.
+      if [[ "$base" == env && "$depth" -lt 2 ]]; then
+        for (( w = 1; w + 1 < argc; w++ )); do
+          ai=$((i + 4 + w * 2))
+          if [[ "${items[$ai]}" == -S ]]; then
+            nested="${items[$((ai + 2))]}"
+            nested_rc=0
+            command_merge_lexed "$nested" "$((depth + 1))" && return 0 || nested_rc=$?
+            [[ "$nested_rc" -eq 2 ]] && return 2
+          fi
+        done
+      fi
 
       # Name/operand indirection cannot be expanded statically, but the lexer
       # marks those words with x. When the literal neighbors are consistent
