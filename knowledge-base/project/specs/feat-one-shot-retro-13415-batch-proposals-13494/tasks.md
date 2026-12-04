@@ -45,5 +45,5 @@ Plan: `knowledge-base/project/plans/2026-12-04-fix-retro-13415-batch-proposals-a
 
 ## Phase 6: Ship
 
-- [ ] 6.1 PR body: `Closes #13494`, the eleven proposal ids, the firing-rate table, `Ref #13547`, `Ref #13548`
-- [ ] 6.2 Quote the `RATCHET_LANE verdict=` line from the readied head's push; run the `ready-run-wait.md` repo-wide guards
+- [x] 6.1 PR body: `Closes #13494`, the eleven proposal ids, the firing-rate table, `Ref #13547`, `Ref #13548`
+- [x] 6.2 Quote the `RATCHET_LANE verdict=` line from the readied head's push; run the `ready-run-wait.md` repo-wide guards. Lane at ec6c1b1789 (later commits are markdown only): `RATCHET_LANE verdict=RED members=21 red=1 seconds=1329 merge=ok`; the one red, `test-affected-kb-consumers`, timed out at load average 44 and passed 32/32 when re-run on its own.

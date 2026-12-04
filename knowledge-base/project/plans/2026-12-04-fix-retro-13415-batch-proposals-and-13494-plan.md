@@ -549,7 +549,7 @@ No product, legal, marketing, finance, sales, operations or support implications
 - [x] AC15: `grep -n -- '--live-run' plugins/soleur/hooks/stop-hook.sh` prints the `triage_args` line.
 - [x] AC16: `session-retrospective-compound/SKILL.md` and the analyst agent name six signals, `run_health_unsealed`, and `tool_failure >= 3`; Phase 1 step 1 no longer says "newest sealed" and names the `run_health_dir:` line and the strict `<branch>-<stamp>` match.
 - [x] AC17: `bun test plugins/soleur/test/components.test.ts` passes (frontmatter, reference and script links).
-- [ ] AC18: The PR body carries `Closes #13494`, the eleven proposal ids, the firing-rate table, `Ref #13547` and `Ref #13548`.
+- [x] AC18: The PR body carries `Closes #13494`, the eleven proposal ids, the firing-rate table, `Ref #13547` and `Ref #13548`.
 
 ## Test Scenarios
 
