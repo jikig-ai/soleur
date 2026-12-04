@@ -130,7 +130,7 @@ The run annotation named the cause directly, and the scoped policy fix was a sin
 
 ### What went wrong
 
-No monitor watched CLA run outcomes, and the one probe aimed at the policy surface had never worked (403 on every run). The earlier refused starts on 2026-11-09 and 2026-11-16 went unalerted for the same reason. A single policy turned out to lift GitHub's default block repo-wide, so the guard, not the policy scope, is the real control.
+No monitor watched CLA run outcomes, and the one probe aimed at the policy surface had never worked (403 on every run). Nothing read CLA run outcomes before this incident either, so the earlier refused starts on 2026-11-09 and 2026-11-16 were outside every check's view. A single policy turned out to lift GitHub's default block repo-wide, so the guard, not the policy scope, is the real control.
 
 ## Action Items & Follow-ups
 
