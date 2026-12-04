@@ -1,6 +1,6 @@
-# `jikig-ai/soleur-marketplace` -- the plugin's SOLE distribution channel.
+# `soleur-ai/soleur-marketplace` -- the plugin's SOLE distribution channel.
 #
-# Every `claude plugin marketplace add jikig-ai/soleur-marketplace` resolves
+# Every `claude plugin marketplace add soleur-ai/soleur-marketplace` resolves
 # against this repo; if it disappears or goes private, every NEW install breaks
 # (existing installs keep their cached checkout, so the failure is invisible to
 # current users and total for new ones). End-to-end install timings and payload
@@ -44,7 +44,7 @@
 #   - `has_issues`/`has_wiki`/`has_projects`: these are Optional with NO schema
 #     default in integrations/github v6.12.1, so omitting them means `false`.
 #     They were live-true at adoption time and were turned off to match this
-#     declaration -- a manifest-only repo takes its issues in `jikig-ai/soleur`.
+#     declaration -- a manifest-only repo takes its issues in `soleur-ai/soleur`.
 #   - Everything omitted is either Optional+Computed (`vulnerability_alerts`,
 #     `allow_forking`, `web_commit_signoff_required`) or already equals the
 #     provider default at HEAD (`allow_merge_commit`/`allow_squash_merge`/
@@ -56,7 +56,7 @@
 #     revert to `false` on the first apply.
 resource "github_repository" "soleur_marketplace" {
   name        = "soleur-marketplace"
-  description = "Marketplace manifest for the Soleur plugin — serves plugins/soleur from jikig-ai/soleur via git-subdir"
+  description = "Marketplace manifest for the Soleur plugin — serves plugins/soleur from soleur-ai/soleur via git-subdir"
   visibility  = "public"
 
   # A manifest-only repo: no issue tracker, no wiki, no project boards.
@@ -87,7 +87,7 @@ resource "github_repository" "soleur_marketplace" {
 # the default is, and that is the assumption the whole control rests on.
 #
 # The gap: any actor with `administration: write` on this repo — which includes the `soleur-ai`
-# App that Terraform itself authenticates as — can `PATCH /repos/jikig-ai/soleur-marketplace
+# App that Terraform itself authenticates as — can `PATCH /repos/soleur-ai/soleur-marketplace
 # {"default_branch": "..."}`. The ruleset then follows the NEW default, leaving `refs/heads/main`
 # unprotected, while `github_repository_file.marketplace_manifest` still writes to `main` and
 # raw.githubusercontent.com still serves `main`. Every assertion in Guard 1 stays green

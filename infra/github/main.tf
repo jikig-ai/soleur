@@ -18,7 +18,7 @@ terraform {
 }
 
 # Provider auth: App-installation auth via the soleur-ai App (id 3261325,
-# org-wide installation 122213433 on jikig-ai). The integrations/github
+# installation 188936549 on soleur-ai). The integrations/github
 # provider exchanges App credentials for a short-lived installation token at
 # each `terraform plan/apply`. Migrated from PAT auth (the eliminated
 # `gh_token` variable) in #4384 per AGENTS.rules.md hr-github-app-auth-not-pat,
@@ -26,10 +26,10 @@ terraform {
 # App credentials live in Doppler `prd_terraform` as GITHUB_APP_ID +
 # GITHUB_APP_PRIVATE_KEY; rotation is App-side only. The App MUST have
 # Administration:Write permission (required for ruleset writes); verify at
-# https://github.com/organizations/jikig-ai/settings/installations/122213433
+# https://github.com/organizations/soleur-ai/settings/installations/188936549
 # if a plan errors with 401 "Resource not accessible by integration".
 provider "github" {
-  owner = "jikig-ai"
+  owner = "soleur-ai"
   token = var.github_plan_actions_credential != "" && var.github_infra_app_private_key == "" ? var.github_plan_actions_credential : null
 
   # (#8209, ADR-241) Three auth modes, selected by which variables are non-empty:
@@ -46,9 +46,9 @@ provider "github" {
     for_each = var.github_infra_app_private_key != "" || var.github_plan_actions_credential == "" ? [1] : []
     content {
       id = var.github_infra_app_private_key != "" ? var.github_infra_app_id : var.github_app_id
-      # 122213433 is the soleur-ai INSTALLATION id on jikig-ai, not the App id
+      # 188936549 is the soleur-ai INSTALLATION id on soleur-ai, not the App id
       # (3261325). Literal because it belongs to the legacy mode only.
-      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "122213433"
+      installation_id = var.github_infra_app_private_key != "" ? var.github_infra_app_installation_id : "188936549"
       pem_file        = var.github_infra_app_private_key != "" ? var.github_infra_app_private_key : var.github_app_private_key
     }
   }

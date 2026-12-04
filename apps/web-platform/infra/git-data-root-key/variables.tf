@@ -58,7 +58,7 @@ variable "github_infra_app_id" {
 }
 
 variable "github_infra_app_installation_id" {
-  description = "Installation ID of soleur-infra on the jikig-ai org (Tier B). A variable rather than a literal because this installation does not exist until the operator creates it."
+  description = "Installation ID of soleur-infra on the soleur-ai org (Tier B). A variable rather than a literal because this installation does not exist until the operator creates it."
   type        = string
   sensitive   = true
   default     = ""

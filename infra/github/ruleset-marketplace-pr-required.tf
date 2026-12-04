@@ -1,4 +1,4 @@
-# Branch protection + Terraform-owned contents for `jikig-ai/soleur-marketplace`,
+# Branch protection + Terraform-owned contents for `soleur-ai/soleur-marketplace`,
 # the plugin's SOLE distribution channel (ADR-182, #7493).
 #
 # WHAT THIS CLOSES. Before this file, that repo had ZERO rulesets and no branch
@@ -129,8 +129,8 @@ resource "github_repository_ruleset" "marketplace_pr_required" {
     bypass_mode = "always" # NOT `pull_request` — see the measured table above.
   }
 
-  # The soleur-infra App (5118911; installation 166065653). The actor slot
-  # takes the APP id, not the installation id; passing 166065653 here matches
+  # The soleur-infra App (5118911; installation 188937241). The actor slot
+  # takes the APP id, not the installation id; passing 188937241 here matches
   # no actor. This is the identity the apply authenticates as, so
   # `github_repository_file.marketplace_manifest` can write through the ruleset.
   # The write is the reviewed path: the content originates in this monorepo
@@ -198,7 +198,7 @@ resource "github_repository_file" "marketplace_manifest" {
   # (that file already documents two shapes whose difference is load-bearing).
   overwrite_on_create = true
 
-  commit_message = "chore(terraform): reconcile marketplace manifest from jikig-ai/soleur"
+  commit_message = "chore(terraform): reconcile marketplace manifest from soleur-ai/soleur"
   commit_author  = "soleur-ai[bot]"
   commit_email   = "soleur-ai[bot]@users.noreply.github.com"
 }
