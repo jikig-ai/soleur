@@ -876,7 +876,7 @@ resource "betteruptime_heartbeat" "host_kernel_registry" {
 resource "betteruptime_heartbeat" "bastion" {
   name      = "soleur-bastion-prd"
   period    = 60
-  grace     = 1200
+  grace     = 480
   call      = false
   sms       = false
   email     = true

@@ -1013,7 +1013,7 @@ assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/
     "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur"
 # One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
 # inside the unit's timeout, the timeout inside the beat period. The refresh carries systemd's default 60 s
-# timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 1200.
+# timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 480.
 def one(rx, text):
     m = re.findall(rx, text, re.M)
     assert len(m) == 1, "not exactly one %s" % rx
@@ -1048,10 +1048,18 @@ hbr_src() { # <label> <render> <beat script> <tf>
 }
 mutate "$DIR/uptime-alerts.tf" "$WORK/hbr.tf" "  name      = \"soleur-bastion-prd\"
   period    = 60
-  grace     = 1200" "  name      = \"soleur-bastion-prd\"
+  grace     = 480" "  name      = \"soleur-bastion-prd\"
   period    = 60
   grace     = 300" > "$WORK/m.out" || harness "the grace mutation did not land"
 hbr_src "a grace below one refresh" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
+# The boundary: refresh + slack == grace. After a refresh loads the vendor's new address, the next beat can
+# still be up to 60 s away, so equality leaves no margin; a `<` slipped to `<=` turns this row green.
+mutate "$DIR/uptime-alerts.tf" "$WORK/hbr-eq.tf" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 480" "  name      = \"soleur-bastion-prd\"
+  period    = 60
+  grace     = 360" > "$WORK/m.out" || harness "the boundary grace mutation did not land"
+hbr_src "a grace equal to one refresh plus slack" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr-eq.tf"
 mutate "$BEAT_SH" "$WORK/hbr-beat.sh" 'MAX_AGE_S=900' 'MAX_AGE_S=700' > "$WORK/m.out" || harness "the max-age mutation did not land"
 BEAT_SH="$WORK/hbr-beat.sh" render "$TPL" "$EGRESS_SH" "$WORK/hbr-beat.raw"; body "$WORK/hbr-beat.raw" > "$WORK/hbr-beat.yml"
 hbr_src "a max age below two refreshes" "$WORK/hbr-beat.yml" "$WORK/hbr-beat.sh" "$DIR/uptime-alerts.tf"
@@ -1516,12 +1524,12 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 270 unconditional rows (223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
+# 271 unconditional rows (270 before #12867's grace-boundary row; 223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((270 + 2 * NFT_RAN))
+MIN_CASES=$((271 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
