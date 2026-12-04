@@ -403,8 +403,9 @@ command_merge_lexed() {
 # host-specific command launchers such as su/runuser/script/tmux, argv-array or
 # concatenated interpreter payload construction, programs fed to non-shell
 # interpreters through stdin, non-enumerated interpreters, environment-injected
-# git configuration, `gh api .../merge`, and arbitrary behavior of host programs
-# whose operands are data rather than visible inline code. This hook is a
+# git configuration, `gh` aliases, fully split-substring variable construction
+# without raw gh/pr/merge evidence, `gh api .../merge`, and arbitrary behavior
+# of host programs whose operands are data rather than visible inline code. This hook is a
 # deterministic seatbelt over lexer-visible execution shapes, not a complete
 # shell, language, or application security boundary; the strict orchestrated arm
 # is fail-closed for every merge candidate it can identify.
