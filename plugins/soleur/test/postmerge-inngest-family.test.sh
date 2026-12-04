@@ -162,7 +162,7 @@ run
 case_ok "R1 rc 0" rc_is 0
 case_ok "R1 names #9001" out_has '#9001'
 case_ok "R1 names ci/inngest-dedicated-host" out_has 'ci/inngest-dedicated-host'
-case_ok "R1 advisory line shape" out_is 'ADVISORY: open inngest incident #9001 [ci/inngest-dedicated-host] dedicated host link down (opened 2026-12-03T10:00:00Z) — armed reminders and scheduled crons may not be firing; do not assume scheduled work ran.'
+case_ok "R1 advisory line shape" out_is 'ADVISORY: open inngest incident #9001 [ci/inngest-dedicated-host] dedicated host link down (opened 2026-12-03T10:00:00Z) — read it before reporting that armed reminders or scheduled crons ran.'
 case_ok "R1 no stub refusal" no_refusal
 
 echo "== R1b no hardcoded label list"
@@ -211,7 +211,7 @@ mkrow R5 "$LIVE_LABELS" "[$(issue 9007 closed 'old outage' ci/inngest-down),$(is
 case_ok "R5 precondition: label fixture serves a family label" grep -q '^ci/inngest-' "$ROW/labels.txt"
 run
 case_ok "R5 rc 0" rc_is 0
-case_ok "R5 prints nothing" out_empty
+case_ok "R5 prints the no-open line" out_is 'no open ci/inngest-* incidents (8 family labels read)'
 case_ok "R5 label list ran" calls 'label list' 1
 case_ok "R5 issue search ran" calls 'issue list' 1
 case_ok "R5 no stub refusal" no_refusal
@@ -249,12 +249,12 @@ echo "== R7b issue search returns a non-array"
 mkrow R7b "$LIVE_LABELS" '{"message":"not an array"}'
 run
 case_ok "R7b rc 0" rc_is 0
-case_ok "R7b one could-not-read line" out_is 'could not read ci/inngest-* incidents (issue search failed)'
+case_ok "R7b one could-not-read line" out_is 'could not read ci/inngest-* incidents (issue search returned unreadable data)'
 case_ok "R7b no stub refusal" no_refusal
 
 echo "== R9 hostile title"
 hostile="$(jq -cn '[{number: 9001, state: "open",
-  title: "real title\n#9999 forged\r\u001b[31mred sep par\u0085nel\u007fdel",
+  title: "real title\n#9999 forged\r\u001b[31mred sep par\u0085nel\u007fdel\u202ebidi\u009bcsi\u2066iso",
   createdAt: "2026-12-03T10:00:00Z", labels: [{name: "ci/inngest-dedicated-host"}]}]')"
 mkrow R9 "$LIVE_LABELS" "$hostile"
 run
@@ -272,8 +272,27 @@ case_ok "R9 no 7f byte" test "${hex/ 7f /}" == "$hex"
 case_ok "R9 no U+2028 bytes" test "${hex/ e2 80 a8 /}" == "$hex"
 case_ok "R9 no U+2029 bytes" test "${hex/ e2 80 a9 /}" == "$hex"
 case_ok "R9 no U+0085 bytes" test "${hex/ c2 85 /}" == "$hex"
+case_ok "R9 no U+202E bytes" test "${hex/ e2 80 ae /}" == "$hex"
+case_ok "R9 no U+009B bytes" test "${hex/ c2 9b /}" == "$hex"
+case_ok "R9 no U+2066 bytes" test "${hex/ e2 81 a6 /}" == "$hex"
 case_ok "R9 title text survives as spaces" out_has 'real title #9999 forged'
 case_ok "R9 no stub refusal" no_refusal
+
+echo "== R10 a family label name that would splice into the search"
+mkrow R10 "$LIVE_LABELS
+ci/inngest-x\" -label:\"ci/inngest-down" "$(issue 9002 open 'inngest down' ci/inngest-down | jq -cs .)"
+run
+case_ok "R10 precondition: fixture carries the hostile name" grep -qF 'ci/inngest-x" -label:' "$ROW/labels.txt"
+case_ok "R10 rc 0" rc_is 0
+case_ok "R10 one could-not-read line" out_is 'could not read ci/inngest-* incidents (unexpected family label name)'
+case_ok "R10 no issue search" calls 'issue list' 0
+
+echo "== W the postmerge SKILL.md wire"
+PM_SKILL="$SCRIPT_DIR/../skills/postmerge/SKILL.md"
+# shellcheck disable=SC2016
+wire_n="$(grep -cF 'bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/inngest-open-incidents.sh"' "$PM_SKILL")"
+case_ok "W1 SKILL.md runs the script exactly once" test "$wire_n" -eq 1
+case_ok "W2 SKILL.md has no single-label inngest read" bash -c '! grep -qE -- "--label[ =]\"?ci/inngest-down" "$1"' _ "$PM_SKILL"
 
 echo "== U usage"
 mkrow U1 "$LIVE_LABELS" '[]'
@@ -288,7 +307,7 @@ case_ok "U2 unknown argument calls no gh" calls 'label list' 0
 # ── anti-vacuity accounting ──────────────────────────────────────────────────────────────────
 echo
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails ledger=${#FAILED[@]}"
-_min_cases=70
+_min_cases=79
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi

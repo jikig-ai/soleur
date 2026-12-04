@@ -188,9 +188,9 @@ Surface any OPEN Inngest incident so the operator is never told "prod is healthy
 bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/inngest-open-incidents.sh"
 ```
 
-It covers every `ci/inngest-*` label (e.g. `ci/inngest-down`, `ci/inngest-dedicated-host`), each issue once, and prints one `ADVISORY:` line per incident or one `could not read ci/inngest-* incidents (<cause>)` line. Relay its lines verbatim into the Phase 7 report; no output means no open incident.
+It covers every `ci/inngest-*` label (e.g. `ci/inngest-down`, `ci/inngest-dedicated-host`), each issue once, and prints one `ADVISORY:` line per incident, one `no open ci/inngest-* incidents` line, or one `could not read ci/inngest-* incidents (<cause>)` line. Relay its lines verbatim into the Phase 7 report. After a `could not read` line, Inngest liveness is UNKNOWN: the report must not say scheduled work ran.
 
-**Advisory only — never hard-block the turn.** inngest-down does not block all work; the operator retains agency.
+**Advisory only — never hard-block the turn.** An open `ci/inngest-*` incident does not block all work; the operator retains agency.
 
 ## Phase 3.6: Sentry Error-Count Delta (Fix Efficacy)
 
