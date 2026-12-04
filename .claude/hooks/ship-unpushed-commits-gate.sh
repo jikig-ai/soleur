@@ -200,18 +200,23 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   # SCAN, but command substitution still executes inside them.
   COMMAND_SHAPE_UNSAFE=0
   # shellcheck disable=SC2016  # the command-substitution marker is literal data
-  if [[ "$CMD" == *$'\n'* || "$CMD" == *";"* || "$CMD" == *"&"* || "$CMD" == *"|"* || "$CMD" == *'`'* || "$CMD" == *'$('* || "$CMD" == *"<("* || "$CMD" == *">("* ]]; then
+  if [[ "$CMD" == *$'\n'* || "$CMD" == *";"* || "$CMD" == *"&"* || "$CMD" == *"|"* || "$CMD" == *'`'* || "$CMD" == *'$('* || "$CMD" == *"<("* || "$CMD" == *">("* || "$CMD" == *"'"* || "$CMD" == *'"'* || "$CMD" == *"\\"* || "$CMD" == *'$'* || "$CMD" == *"*"* || "$CMD" == *"?"* || "$CMD" == *"["* || "$CMD" == *"]"* || "$CMD" == *"{"* || "$CMD" == *"}"* ]]; then
+    COMMAND_SHAPE_UNSAFE=1
+  fi
+  # Repo selectors make the local `gh pr view` binding meaningless: the gate
+  # would inspect this repository while gh merged another one.
+  if grep -qE '(^|[[:space:]])(-R([^[:space:]]+)?|--repo(=[^[:space:]]+)?|GH_REPO=[^[:space:]]*)([[:space:]]|$)' <<<"$CMD"; then
     COMMAND_SHAPE_UNSAFE=1
   fi
   MERGE_INVOCATION_COUNT=0
   if [[ "$COMMAND_SHAPE_UNSAFE" -eq 0 ]]; then
     MERGE_INVOCATION_COUNT=$(printf '%s
-' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}' || true)
+' "$CMD" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)' 2>/dev/null | awk 'END {print NR}' || true)
   fi
   PR_NUMBER=""
   if [[ "$MERGE_INVOCATION_COUNT" -eq 1 ]]; then
     PR_NUMBER=$(printf '%s
-' "$SCAN" | sed -nE 's/.*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+)([[:space:];&|)]|$).*/\1/p' | head -1)
+' "$CMD" | sed -nE 's/.*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+)([[:space:]]|$).*/\1/p' | head -1)
   fi
   PR_VIEW=""
   PR_HEAD=""

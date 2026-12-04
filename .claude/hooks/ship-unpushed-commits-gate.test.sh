@@ -874,6 +874,50 @@ t31_orchestrated_process_substitution_only_deny() {
   done
 }
 
+# --- T32: repo-retargeted orchestrated merge target → DENY -------------------
+t32_orchestrated_repo_retarget_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'gh pr merge 134 --squash --auto -R other/repo' \
+    'gh pr merge 134 --squash --auto --repo=other/repo' \
+    'GH_REPO=other/repo gh pr merge 134 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-repo-retarget")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-repo-retarget" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-repo-retarget"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T32 orchestrated repo-retarget [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T33: shell-expanded orchestrated merge argv → DENY ----------------------
+t33_orchestrated_shell_expansion_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # expansion rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'gh pr merge 13"4" --squash --auto' \
+    "gh pr merge 13'4' --squash --auto" \
+    'gh pr merge 134 --squash --auto $REPO_FLAGS' \
+    'gh pr merge 134 --squash --auto *'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-shell-expansion")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-shell-expansion" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-shell-expansion"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T33 orchestrated shell-expansion [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
 # --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _assert_selftest() {
@@ -924,11 +968,13 @@ for _case in t1_unpushed_commits_deny \
              t28_orchestrated_pipe_target_deny \
              t29_orchestrated_quoted_substitution_deny \
              t30_orchestrated_substitution_only_deny \
-             t31_orchestrated_process_substitution_only_deny; do
+             t31_orchestrated_process_substitution_only_deny \
+             t32_orchestrated_repo_retarget_deny \
+             t33_orchestrated_shell_expansion_deny; do
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=32
+EXPECTED_CASES=34
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
