@@ -18,3 +18,13 @@
 | Postmerge read shape (refines Item 5) | technical | Ruled by CTO agent, 2026-12-04: one `label:"a","b",...` OR search instead of a per-label loop; zero family labels prints "could not read ... (no family labels found)"; titles sanitized inside jq, not `tr -d` - comma-separated label values are OR (verified 88+25=113), and a raw `tr -d` site under plugins/soleur/ would red the context-sanitize sentinel this PR adds to the lane (plan review applied). |
 | Projected-conflict recipe default | technical | Ruled by CTO agent, 2026-12-04: default is dequeue it yourself after `gh pr merge --disable-auto` and stopping this session's watchers; leave it to fail in the merge group only when another session's watcher cannot be stopped - an armed PR re-queues 2-3.5 min after removal, before a fix lands (plan review applied). |
 | Lane "goes red on its defect" arm | operator (scope) | Kept: the operator-approved proposal `t-ratchet-lane-members` names it as acceptance. Three plan reviewers (DHH, code-simplicity, CTO devex) recommended deleting it as re-testing each member's own suite. Slimmed (git-archive seed, one control plus one RED row per member), because the operator-approved proposal `t-ratchet-lane-members` names it as acceptance. Operator may drop it at review; the parity rows stand alone. |
+
+## Review-phase dissents (CTO agent, 2026-12-04)
+
+| Item | Class | Ruling |
+|------|-------|--------|
+| D1 ship 3.95 retro fires run_health_unsealed on every one-shot (ledger sealed only on one-shot's return path) | technical | ACCEPT fix A: ship 3.95 passes `--live-run`; the retro forwards it only from that caller; a hand-run retro never passes it. Fix B (skip ship's retro under one-shot) rejected: it relies on the ledger surviving ship step 4 cleanup, unverified. Dissent: B is cheaper if that is shown. |
+| D2 rename run_health_unsealed (fires on sealed plan-only too) | technical | REJECT: name pinned in docs and tests; RATIONALE prints `sealed=` and `phases=`. |
+| D3 sync-pr-behind.sh:595,598 still print "a push would dequeue it" | technical | REJECT for this PR: executable strings pinned by sync-pr-behind.test.sh; tracked in #13547, asked to fix first. |
+| D4 fence echoes say "a push is refused"; ADR-270 still says a push dequeues | technical | REJECT the echo change: `[ship.phase7.queued]` is a healthy wait state, "dequeue first" there would mislead. ADR-270 gets an appended dated addendum under #13547, never an in-place edit. |
+| D5 family read uses the search index (lag) | technical | REJECT: `gh issue list --label` is search-backed too (GH_DEBUG=api shows a GraphQL search), so the old read had the same lag; the only non-search read is per-label REST. Reopen on a measured miss. |

@@ -1542,6 +1542,8 @@ printf '== arm 25: corpus-weight and context-sanitize members go red on their de
 # members find their root from their own script path, so a run from the seed checks the seeded tree.
 # Each argv is read from the SHIPPED member table (Arm 16's extraction) by name, never restated here.
 # The pathspec list is the seed's width: if the control row fails, widen it, never drop the row.
+# The seed is COMMITTED HEAD, not the working tree: a local run with uncommitted member edits
+# checks the committed copy, and an unweighted suite already on main reds the control row too.
 A25="$TESTROOT/a25"; SEED="$A25/repo"; FENV="$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.sh"
 assert_fixture_dir "$A25"
 assert_fixture_dir "$SEED"
@@ -1578,23 +1580,24 @@ for _pair in "test-all-corpus-weight-budget|$CW_ARGV" "context-sanitize|$CS_ARGV
   ASSERTED=$((ASSERTED + 1))
 done
 
-# Run one member (argv word-split from the shipped row) from the seed's root. rc 8 = no argv.
-A25_RC=0
-( source "$FENV" && git_fixture_env "$SEED" || exit 9
-  cd "$SEED" || exit 9
-  read -ra _argv <<<"$CW_ARGV"; (( ${#_argv[@]} > 0 )) || exit 8
-  "${_argv[@]}" ) >"$A25/cw-control.out" 2>&1 || A25_RC=$?
+# a25_run <argv> <out>: run one member (argv word-split from the shipped row) from the seed's
+# root; sets A25_RC. Harness codes, never a member verdict: 8 = no argv, 9 = the fixture env or
+# the cd into the seed failed. The RED rows exclude both, so a broken harness cannot pass as red.
+a25_run() {
+  A25_RC=0
+  ( source "$FENV" && git_fixture_env "$SEED" || exit 9
+    cd "$SEED" || exit 9
+    read -ra _argv <<<"$1"; (( ${#_argv[@]} > 0 )) || exit 8
+    "${_argv[@]}" ) >"$2" 2>&1 || A25_RC=$?
+}
+a25_run "$CW_ARGV" "$A25/cw-control.out"
 if [[ $A25_RC -eq 0 ]]; then
   pass "arm 25 control: corpus-weight passes on the clean seed"
 else
   fail "arm 25 control: corpus-weight rc=$A25_RC on the clean seed (seed too narrow?); $(tail -5 "$A25/cw-control.out")"
 fi
 ASSERTED=$((ASSERTED + 1))
-A25_RC=0
-( source "$FENV" && git_fixture_env "$SEED" || exit 9
-  cd "$SEED" || exit 9
-  read -ra _argv <<<"$CS_ARGV"; (( ${#_argv[@]} > 0 )) || exit 8
-  "${_argv[@]}" ) >"$A25/cs-control.out" 2>&1 || A25_RC=$?
+a25_run "$CS_ARGV" "$A25/cs-control.out"
 if [[ $A25_RC -eq 0 ]]; then
   pass "arm 25 control: context-sanitize passes on the clean seed"
 else
@@ -1605,7 +1608,7 @@ ASSERTED=$((ASSERTED + 1))
 # Defect class 1: a registered suite with no committed weight row.
 CW_PROBE="$SEED/plugins/soleur/test/zz-lane-probe-unweighted.test.sh"
 assert_fixture_dir "$CW_PROBE"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$CW_PROBE"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$CW_PROBE" 2>/dev/null || true
 A25_RC=0
 ( source "$FENV" && git_fixture_env "$SEED" || exit 9
   cd "$SEED" || exit 9
@@ -1618,11 +1621,7 @@ else
   fail "arm 25 (precondition) unweighted probe not committed: rc=$A25_RC; $(tail -3 "$A25/seed.log")"
 fi
 ASSERTED=$((ASSERTED + 1))
-A25_RC=0
-( source "$FENV" && git_fixture_env "$SEED" || exit 9
-  cd "$SEED" || exit 9
-  read -ra _argv <<<"$CW_ARGV"; (( ${#_argv[@]} > 0 )) || exit 8
-  "${_argv[@]}" ) >"$A25/cw-red.out" 2>&1 || A25_RC=$?
+a25_run "$CW_ARGV" "$A25/cw-red.out"
 if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] && grep -qF 'zz-lane-probe-unweighted' "$A25/cw-red.out"; then
   pass "arm 25: corpus-weight goes red on an unweighted registration and names it"
 else
@@ -1633,7 +1632,7 @@ ASSERTED=$((ASSERTED + 1))
 # Defect class 2: an undispositioned NUL-strip site. Not *.test.sh: the sentinel skips those.
 CS_PROBE="$SEED/plugins/soleur/scripts/zz-lane-probe-strip.sh"
 assert_fixture_dir "$CS_PROBE"
-cat > "$CS_PROBE" <<'PROBE'
+{ cat > "$CS_PROBE"; } 2>/dev/null <<'PROBE' || true
 #!/usr/bin/env bash
 printf 'x' | tr -d '\0'
 PROBE
@@ -1643,11 +1642,7 @@ else
   fail "arm 25 (precondition) strip-site probe missing or empty"
 fi
 ASSERTED=$((ASSERTED + 1))
-A25_RC=0
-( source "$FENV" && git_fixture_env "$SEED" || exit 9
-  cd "$SEED" || exit 9
-  read -ra _argv <<<"$CS_ARGV"; (( ${#_argv[@]} > 0 )) || exit 8
-  "${_argv[@]}" ) >"$A25/cs-red.out" 2>&1 || A25_RC=$?
+a25_run "$CS_ARGV" "$A25/cs-red.out"
 if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] \
    && grep -qF 'undispositioned strip site: plugins/soleur/scripts/zz-lane-probe-strip.sh' "$A25/cs-red.out"; then
   pass "arm 25: context-sanitize goes red on an undispositioned strip site and names it"
