@@ -22,18 +22,22 @@ import { ALLOW_PROTOCOL_NONE, hostGitInvocation } from "./host-git";
 
 const execFileAsync = promisify(execFile);
 
-export type WorkspaceLocalGitRunner = (args: string[], opts: { cwd: string; timeout: number }) => Promise<Buffer>;
+export type WorkspaceLocalGitRunner = (
+  args: string[],
+  opts: { cwd: string; timeout: number; signal?: AbortSignal },
+) => Promise<Buffer>;
 
 /**
  * Run one local-only git verb in the workspace, token-free. Rejects with the `execFile` error on a non-zero exit (its
  * numeric `code` is git's exit status), or with a `HostGitRefusedError` when the workspace `.git` shape is refused.
  */
-export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd, timeout }) => {
+export const runWorkspaceLocalGit: WorkspaceLocalGitRunner = async (args, { cwd, timeout, signal }) => {
   const h = hostGitInvocation(args, { cwd, allowProtocol: ALLOW_PROTOCOL_NONE });
   const { stdout } = await execFileAsync("git", h.args, {
     cwd,
     env: h.env,
     timeout,
+    signal,
     killSignal: "SIGKILL",
     encoding: "buffer",
     maxBuffer: 10 * 1024 * 1024,

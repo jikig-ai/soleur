@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { declineWorkspaceInvitation } from "@/server/workspace-invitations";
+import { isUuid } from "@/lib/is-uuid";
+import {
+  declineWorkspaceInvitation,
+  isIntendedInvitee,
+  readInvitationForIdentity,
+  type InviteeIdentityRow,
+} from "@/server/workspace-invitations";
 import {
   verifiedUserId,
   boundedAuthGetUser,
@@ -26,44 +32,45 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
 
-  if (typeof body.invitationId !== "string") {
+  // Shape-checked before the read, so caller text never reaches the database
+  // error path (and from there Sentry).
+  if (!isUuid(body.invitationId)) {
     return NextResponse.json({ error: "invalid_body" }, { status: 400 });
   }
 
-  const service = createServiceClient();
-  const { data: invRow } = await service
-    .from("workspace_invitations")
-    .select("invitee_user_id, invitee_email")
-    .eq("id", body.invitationId)
-    .single();
+  // The identity check below is never skipped: a failed read is 503 and an
+  // absent row 404, both before the RPC (readInvitationForIdentity).
+  const read = await readInvitationForIdentity<InviteeIdentityRow>(
+    createServiceClient(),
+    body.invitationId,
+    "invitee_user_id, invitee_email",
+    "decline.read-invitation",
+  );
+  if (!read.ok) {
+    return NextResponse.json({ error: read.error }, { status: read.status });
+  }
+  const invRow = read.row;
 
-  if (invRow) {
-    let isInvitee = invRow.invitee_user_id === userId;
-    if (!isInvitee && !invRow.invitee_user_id) {
-      // The invitee_email leg needs the caller's email. Read it from the
-      // local session JWT (accepted only when the token's `sub` agrees with
-      // the verified id — the helper enforces the check); if the JWT cannot
-      // supply it, re-verify remotely (same pattern as pending-invites).
-      let callerEmail = await sessionJwtEmailForVerifiedUser(supabase, userId);
-      if (callerEmail === null) {
-        const userData = await boundedAuthGetUser(supabase);
-        callerEmail = userData?.user?.email ?? null;
-      }
-      // BOTH sides must be present: anonymized invitations null
-      // invitee_email and a claim-miss JWT yields null callerEmail —
-      // `undefined === undefined` would match any caller on an erased row.
-      isInvitee =
-        callerEmail !== null &&
-        invRow.invitee_email != null &&
-        invRow.invitee_email.toLowerCase() === callerEmail.toLowerCase();
+  // The email leg decides only when the invitation has no invitee_user_id and
+  // still has an invitee_email (an anonymised row matches no one, so its
+  // caller's email is never fetched). Read the caller's email from the local
+  // session JWT (accepted only when the token's `sub` agrees with the verified
+  // id; the helper enforces it); if the JWT cannot supply it, re-verify
+  // remotely (same pattern as pending-invites).
+  let callerEmail: string | null = null;
+  if (!invRow.invitee_user_id && invRow.invitee_email != null) {
+    callerEmail = await sessionJwtEmailForVerifiedUser(supabase, userId);
+    if (callerEmail === null) {
+      const userData = await boundedAuthGetUser(supabase);
+      callerEmail = userData?.user?.email ?? null;
     }
+  }
 
-    if (!isInvitee) {
-      return NextResponse.json(
-        { error: "not_intended_invitee" },
-        { status: 403 },
-      );
-    }
+  if (!isIntendedInvitee(invRow, userId, callerEmail)) {
+    return NextResponse.json(
+      { error: "not_intended_invitee" },
+      { status: 403 },
+    );
   }
 
   const result = await declineWorkspaceInvitation(body.invitationId, userId);
