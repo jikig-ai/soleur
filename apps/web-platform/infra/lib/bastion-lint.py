@@ -438,7 +438,7 @@ def hostkey(render, pub, priv_file):
 # (#13414, CTO ruling B) The one definition of a script that rides raw in a `content: |` slot. PyYAML's
 # Reader printable set, minus NEL, the two Unicode line separators and the BOM (each a line break or a
 # stripped byte to some YAML reader); CR has its own fact. Escapes only, never literal separators.
-YAML_UNSAFE = re.compile(r"[^\t\n\x20-\x7e\xa0-‧‪-퟿-﻾＀-�\U00010000-\U0010ffff]")
+YAML_UNSAFE = re.compile(r"[^\t\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\U00010000-\U0010ffff]")
 
 
 def script_bytes(path):
