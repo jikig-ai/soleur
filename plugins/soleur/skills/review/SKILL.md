@@ -108,6 +108,8 @@ Proceed once the tree is ready (worktree or current branch).
 
 </task_list>
 
+**Recall (optional):** Passive [phase-boundary-recall.md](${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md) (`learnings`,`adrs`); silent if empty.
+
 #### Change Classification Gate
 
 Before spawning review agents, classify the PR to right-size the panel.
@@ -148,7 +150,7 @@ Before spawning review agents, classify the PR to right-size the panel.
 
    The "zero source-code extensions" guard on `deletion-dominated` closes a piggyback class: a 1000-line cleanup PR that adds a 50-line `.ts` file would otherwise route to 2 agents and bypass pattern-recognition / code-quality / architecture / data-integrity / performance / agent-native review on the new source file. Mirroring `lockfile-only`'s `$has_source` empty requirement keeps the savings on legitimate orphan-cleanup PRs while routing any deletion-dominated PR with new source code through the full 8-agent path.
 
-   Source-code extensions: `.ts`, `.tsx`, `.js`, `.jsx`, `.rb`, `.py`, `.go`, `.rs`, `.swift`, `.kt`, `.java`, `.c`, `.cpp`, `.cs`, `.php`, `.sh`, `.bash`, `.zsh`, `.mjs`, `.cjs` — any file containing executable logic. Non-code: `.md`, `.txt`, `.yml`, `.yaml`, `.toml`, `.json`, `.css`, `.html`, `.njk`, `.svg`, `.png`, `.jpg`, `.gif`, `.pen`, `LICENSE`, `CHANGELOG*`, `.github/**` workflow files, and plugin/agent/skill definition files (`plugins/**/*.md`, `agents/**/*.md`).
+   Source-code extensions: `.ts`, `.tsx`, `.js`, `.jsx`, `.rb`, `.py`, `.go`, `.rs`, `.swift`, `.kt`, `.java`, `.c`, `.cpp`, `.cs`, `.php`, `.sh`, `.bash`, `.zsh`, `.mjs`, `.cjs`, `.mts`, `.cts` — any executable logic. Non-code: `.md`, `.txt`, `.yml`, `.yaml`, `.toml`, `.json`, `.css`, `.html`, `.njk`, `.svg`, `.png`, `.jpg`, `.gif`, `.pen`, `LICENSE`, `CHANGELOG*`, `.github/**` workflow files, and plugin/agent/skill definition files (`plugins/**/*.md`, `agents/**/*.md`).
 
    Compute the predicates inline (`set -uo pipefail` — drop the `e` so legitimately-empty greps don't abort):
 
@@ -161,7 +163,7 @@ Before spawning review agents, classify the PR to right-size the panel.
 
    LOCKFILE_RE='(^|/)(package-lock\.json|bun\.lock|yarn\.lock|Cargo\.lock|go\.sum|Gemfile\.lock|poetry\.lock|uv\.lock)$'
    ALLOWED_NONLOCK_RE='^(knowledge-base/|.*\.md$)'
-   SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs)$'
+   SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$'
 
    non_lock_files=$(grep -vE "$LOCKFILE_RE" "$REVIEW_TMP/review-changed.txt" || true)
    non_lock_non_doc=$(printf '%s\n' "$non_lock_files" | grep -vE "$ALLOWED_NONLOCK_RE" | grep -v '^$' || true)
@@ -474,13 +476,6 @@ load, and the two states are not interchangeable:
 - **The reviewer's own prior verification does not substitute.** This skill's defect-class
   catalogue is a list of things that passed a green suite and the author's own self-review.
   An agent that did not run did not check them.
-
-**Why this exists (measured, not hypothetical):** 2026-07-29 on PR #7066 — 7 of 9 review
-agents terminated early on `529 Overloaded`, including `soleur:engineering:review:security-sentinel`,
-`soleur:engineering:review:test-design-reviewer` and `soleur:engineering:review:architecture-strategist`. Gate 2b's "if ANY agent returned
-substantive output, proceed normally" was satisfied by the one that survived, and nothing
-in the repo recorded which were missing. The trailer `soleur:ship` consumes would have been
-byte-identical to a full-coverage review's.
 
 </decision_gate>
 

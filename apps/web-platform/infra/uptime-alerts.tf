@@ -860,3 +860,36 @@ resource "betteruptime_heartbeat" "host_kernel_registry" {
     ignore_changes = [paused]
   }
 }
+
+# #13113 (ADR-327): the dedicated bastion's own liveness beat. bastion-heartbeat.timer on the host pings
+# it every 60 s, and sends <url>/fail with a reason when the egress allowlist refresh is stale. Declared
+# here and not in bastion.tf, which must hold exactly tests/scripts/lib/bastion-resources.txt.
+#
+# Created paused by the per-merge apply, before any bastion replace bakes its URL into user_data. It is
+# NOT on the per-merge arm list (arm-heartbeats.sh): the feeder reaches the host only through the
+# owner-authorized bastion-host-replace, so an arm line would wait, roll back and fail every merge until
+# then. heartbeat-manifest.ts carries arming_pending meanwhile.
+#
+# grace 1200 covers one 15-minute refresh window in which the vendor's address can leave the allow set,
+# so the page lands about 21 minutes after the last beat. #12867 must revisit it when the bastion gains
+# a consumer.
+resource "betteruptime_heartbeat" "bastion" {
+  name      = "soleur-bastion-prd"
+  period    = 60
+  grace     = 1200
+  call      = false
+  sms       = false
+  email     = true
+  push      = false
+  team_wait = 0
+  # Literal name of the only team in this Better Stack workplace (case-sensitive provider lookup).
+  team_name  = "Your team"
+  policy_id  = var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null
+  paused     = true
+  sort_index = 0
+
+  lifecycle {
+    # The owner's live unpause MUST NOT be reverted by subsequent applies.
+    ignore_changes = [paused]
+  }
+}

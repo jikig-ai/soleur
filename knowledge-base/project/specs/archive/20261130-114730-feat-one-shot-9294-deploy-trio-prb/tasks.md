@@ -1,7 +1,7 @@
 # Tasks — feat-one-shot-9294-deploy-trio-prb (#9294 PR-B)
 
-Plan: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-migration-prb-plan.md`
-Decisions: `knowledge-base/project/specs/feat-one-shot-9294-deploy-trio-prb/decision-challenges.md`
+Plan: `knowledge-base/project/plans/archive/20261130-114730-2026-11-20-feat-deploy-trio-consumer-migration-prb-plan.md`
+Decisions: `knowledge-base/project/specs/archive/20261130-114730-feat-one-shot-9294-deploy-trio-prb/decision-challenges.md`
 
 Phases are ordered contract-first: census constants and guard rows before
 consumer edits, baseline regeneration last.
@@ -58,7 +58,7 @@ consumer edits, baseline regeneration last.
 
 ## Phase 8 — Baseline end state, ADR-241, C4
 
-- [x] 8.1 Regenerate `tests/scripts/trio-baseline.tsv` via `--emit-baseline`; assert zero `tier-a`, `FALLBACK:*`, `ALIAS:*` rows and scanner agreement on every survivor.
+- [x] 8.1 Regenerate `tests/scripts/trio-baseline.tsv` via `--emit-baseline`; assert scanner agreement on every survivor. Reconciled post-merge: the merged baseline did **not** reach zero `tier-a`; it disclosed seven residual rows (three argv-bearer fixture rows scoped to #13102 plus four token-mint rotation rows) with zero `FALLBACK:*`/`ALIAS:*` rows. The zero-`tier-a` wording was the pre-review goal, not the shipped end state.
 - [x] 8.2 `bash tests/scripts/test-trio-baseline-census.sh` + `bash tests/scripts/test-infra-privileged-tier-census.sh` green incl. mutation fixtures; `bash tests/scripts/test-argv-bearer-sweep.sh` unchanged-green. — argv-sweep 825/0, tier-census 485/0; trio-census 618/1 where the sole failure is T4 pending PR #13087 merge + rebase (new-key @allow lane, by design).
 - [x] 8.3 Append the dated D1 census-amendment entry to `ADR-241-terraform-credentials-are-tiered-main-only-environment-secrets.md` (incl. `Allow:`/`Reclass:`/`Re-date:` lines the baseline diff requires + the ruled D-2 scanner refinement).
 - [x] 8.4 `model.c4`: rewrite the deploy-channel edge `STATUS (Phase 1)` clause to the migrated state, add `deploy-channel` to the Tier-B edge's environment enumeration, refresh the loader-consumer wording.

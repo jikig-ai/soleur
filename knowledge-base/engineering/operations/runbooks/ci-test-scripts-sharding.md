@@ -663,6 +663,45 @@ span to the NEXT registered mark.
   skips the heavy suite, so the MQ bound stays 180. Headroom is thin
   (~50 s of margin-adjusted cover vs the suite's 19-min cap); #12905's
   test-set narrowing is the structural follow-up.
+- **2026-11-30 `test` umbrella wallclock re-seed (#13104):** first post-K12
+  recalibration of the umbrella row. Probe `--print-report --dry-run`
+  reported 2026-11-30T12:05:35Z over the last 30 completed+success `ci.yml`
+  runs per surface: 830 qualifying samples, 0 failed/empty check-runs reads,
+  0 flagged findings. `test` measured PR p90 **2192 s** (n=30, p50 1685,
+  p90 dur 4) / merge_group p90 **2091 s** (n=30, p50 1702, p90 dur 4).
+  Windows were entirely post-#12964: PR 2026-11-28T22:48:44Z through
+  2026-11-30T11:02:34Z; merge_group 2026-11-28T12:00:29Z through
+  2026-11-30T11:20:48Z. Re-seeded to
+  **2220/2100** (next-minute ceilings of p90; margin 0.30 unchanged), so the
+  breach lines tighten from 4290/3666 s to 2886/2730 s. The umbrella's own
+  execution remains seconds; this is queue plus serialized predecessor wall
+  clock, not a test-runtime budget. Scope boundary: the mutation-battery
+  narrowing/splitting evaluation in #13104 remains separate follow-up work.
+  This entry neither implements that follow-up nor closes #13104; #12905 is
+  the separate tenant-integration narrowing issue and is not altered here.
+
+- **2026-12-01 `approval-guard1-mutation` rows-split re-price (#12717):**
+  these direct mutation-battery jobs emit no `suite-timings-*` artifacts, so
+  the honest measurement source is the jobs API on green `merge_group` runs.
+  Seven fresh successful runs — 46740171780, 46734369507, 46727039510,
+  46721536853, 46713698951, 46705889131, 46692090730 — measured
+  `test-webplat-mutations (approval-guard1-mutation)` durations of
+  **1654 / 1266 / 1213 / 1267 / 1242 / 1245 / 1501 s** (sorted
+  1213, 1242, 1245, 1266, 1267, 1501, 1654): median **1266 s = 21.1 min**,
+  latest **1654 s = 27.6 min**. The deferred `--rows` split threshold is
+  therefore still met. #12717 files rather than lands the split because its
+  acceptance criteria also require the `test` aggregator conclusion and
+  matrix leg-count contract to remain unchanged; the implementation was
+  filed as #13318 and needs the arm-split checklist below plus deliberate
+  updates to the workflow mirrors that census mutation legs. Review of the
+  same seven-run sample added an important economic qualification: approval
+  was never the umbrella critical path because a `test-scripts` sibling
+  finished later, so #13318 must validate same-run critical-path benefit and
+  duplicated fixed control/setup cost before implementing the split. The
+  applicability classifier added in the same issue saves setup+battery cost
+  only on qualifying markdown-only pull requests (action-independent: opened,
+  synchronize, reopened and ready_for_review alike) and does not reduce the
+  merge-queue measurement above.
 
 ## Runner-availability data (why extra legs are not free)
 

@@ -696,11 +696,14 @@ No stage writes `soleur-infra-privileged`.
 
 The repo secrets `CF_API_TOKEN` and `CF_ACCOUNT_ID` exist. Both were last updated 2026-11-02, before the move, so they
 hold pre-move values. GitHub does not let anyone read them back. Their only reader is
-`scheduled-followthrough-sweeper.yml`, through `scripts/followthroughs/ga-lb-pool-soak-6027.sh`. That script checks
-only presence and shape, then exits NOT YET before any network call while Load Balancing is off.
+`scheduled-followthrough-sweeper.yml`, through `scripts/followthroughs/ga-lb-pool-soak-6027.sh`. That script exits NOT YET
+before any network call unless `CF_ACCOUNT_ID` is the Soleur account (pinned in the script since #12983), so the old
+account cannot be graded.
 
-They stay as they are (CTO F3). Before Load Balancing returns, repoint them to a least-privilege Load Balancing read
-token on the new account. That is a precondition of #12983 (marker `P5-GH-SECRET` on that issue).
+They stay as they are until the owner's go (CTO F3). Then repoint both: an account token on the new account with
+`Load Balancing: Monitors and Pools: Read` and nothing else, never a copy of the infra token. The pin satisfies the
+"before Load Balancing returns" condition by guard; the rotation itself must land before the soak can grade (marker
+`P5-GH-SECRET` on #12983).
 
 ## 11. Rotation
 

@@ -181,15 +181,16 @@
 # Row equality is whole-tree, so the same deliberate regeneration also carries the branch's already-present
 # cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
 #
+# 2026-12-01 (#4206 / #12525, PR #13281): scripts/learning-retrieval-bench.sh shrinks 9 -> 8
+# after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
+# (and guarding all new helper output paths with assert_fixture_dir).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
-130	apps/web-platform/infra/cf-account-migrate-job.test.sh
-17	apps/web-platform/infra/cf-account-migration-complete.test.sh
-11	apps/web-platform/infra/cf-account-state-migrate.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
 6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
@@ -266,9 +267,6 @@
 12	apps/web-platform/infra/resource-monitor.test.sh
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
-10	apps/web-platform/infra/scripts/cf-account-migrate-job.sh
-1	apps/web-platform/infra/scripts/cf-account-migration-complete.sh
-5	apps/web-platform/infra/scripts/cf-account-state-migrate.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
@@ -298,17 +296,20 @@
 2	apps/web-platform/scripts/lib/in-image-copy-src.test.sh
 1	apps/web-platform/scripts/lint-migration-immutability.sh
 1	apps/web-platform/scripts/postgrest-reload-schema.test.sh
+17	apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh
 4	apps/web-platform/scripts/run-migrations-schema-probe.test.sh
 1	apps/web-platform/scripts/run-migrations.sh
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
 10	apps/web-platform/scripts/sentry-monitors-audit.test.sh
 2	apps/web-platform/scripts/supabase-local.test.sh
-15	apps/web-platform/test/approval-guard1-mutation.test.sh
+17	apps/web-platform/test/approval-guard1-mutation.test.sh
 3	apps/web-platform/test/ci/service-role-allowlist-gate.test.sh
+13	apps/web-platform/test/home-census-mutations.test.sh
 89	apps/web-platform/test/infra/egress-injector-spike/lib/arms.sh
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
 11	apps/web-platform/test/infra/egress-injector-spike/probes/session-up.sh
+146	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
 21	.claude/hooks/agent-token-tee.test.sh
 1	.claude/hooks/brand-hex-commit-gate.test.sh
@@ -402,7 +403,6 @@
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
-1	plugins/soleur/skills/kb-search/scripts/kb-search-cache.sh
 3	plugins/soleur/skills/launch-check/scripts/launch-check.sh
 5	plugins/soleur/skills/launch-check/scripts/lib/checks.sh
 49	plugins/soleur/skills/launch-check/scripts/lib/issues.sh
@@ -440,6 +440,7 @@
 1	plugins/soleur/test/c4-model-freshness.test.sh
 2	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
+1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
 1	plugins/soleur/test/collision-precheck.test.sh
 1	plugins/soleur/test/compaction-state-hook.test.sh
@@ -544,7 +545,7 @@
 8	scripts/inngest-key-rotate.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
-9	scripts/learning-retrieval-bench.sh
+8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
@@ -637,10 +638,8 @@
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
 7	tests/scripts/test-bastion-host-replace-workflow.sh
-4	tests/scripts/test-cf-account-migrate-gate.sh
-1	tests/scripts/test-cf-account-migration-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
-30	tests/scripts/test-cf-account-migration-scope.sh
+9	tests/scripts/test-cf-account-migration-scope.sh
 1	tests/scripts/test-cf-old-login-token-remint-browser.sh
 2	tests/scripts/test-git-data-birth-readiness-gate.sh
 1	tests/scripts/test-inngest-host-dark-gate.sh

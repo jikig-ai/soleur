@@ -4,17 +4,25 @@ category: infrastructure
 tags: [cloudflare, terraform, migration, doppler, tunnel, incident]
 date: 2026-11-19
 triggers:
-  - verdict=cf-account-migration-in-progress
-  - cf_zone_id must not be the old soleur.ai zone
-  - cf_account_id must not be the old Cloudflare account
-  - soleur.ai redirect monitors red after the Cloudflare account move
-  - deploy.soleur.ai has no DNS record
-  - ssh.soleur.ai or registry.soleur.ai returns Cloudflare Error 1000
-  - scheduled-terraform-drift red during the Cloudflare migration
-  - share revoke returns 502 purge-failed
+  - cf_zone_id is the OLD soleur.ai zone
+  - cf_account_id is the LEGACY account
 ---
 
 # Runbook: migrate the web-platform root to the Soleur Cloudflare account
+
+**Status (2026-12-01).** Phases 0-4 are complete (Phase 4 evidence: #12931 comment 7319794597). The Phase 5 cleanup
+PR deleted the migration machinery. Every command below that names `.github/workflows/cf-account-migrate.yml`, its
+job script `apps/web-platform/infra/scripts/cf-account-migrate-job.sh`, the gate library
+`tests/scripts/lib/cf-account-migrate-gate.sh`, the state-forget script
+`apps/web-platform/infra/scripts/cf-account-state-migrate.sh`, the pre-delete script
+`apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh`, the `infra-credentials` predicate
+`apps/web-platform/infra/scripts/cf-account-migration-complete.sh` or the archived bootstrap (`$B`,
+`knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/bootstrap.sh`) is a
+historical record and fails if run; read a deleted file with `git show "$(git log --diff-filter=D -1 --format=%H -- <path>)^:<path>"`.
+`<path>` is the full repository path as written here (a bare filename matches no commit), and the read needs full
+history (a `fetch-depth: 0` clone). The only live trigger of this runbook is a plan that fails the `cf_zone_id` or
+`cf_account_id` validation; read the Ids table. Phase 5 still lists live `Operator-authorizes:` items, each on its own
+typed go.
 
 Decision: [ADR-329](../../architecture/decisions/ADR-329-cloudflare-zone-resources-live-on-the-soleur-account-r2-stays.md).
 Plan: `knowledge-base/project/plans/archive/20261120-013510-2026-11-18-infra-cloudflare-migrate-terraform-to-soleur-account-plan.md`.
@@ -89,10 +97,14 @@ Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follo
 
 | | Old (legacy account) | New (Soleur account) |
 |---|---|---|
-| Zone `soleur.ai` | `5af02a2f394e9ba6e0ea23c381a26b67` (`status=moved`, read-only, never mutated) | `951ce525552201ec6c696b24251abed7` |
+| Zone `soleur.ai` | `5af02a2f394e9ba6e0ea23c381a26b67` (not listed on the legacy account; the id answers `1001` there since 2026-11-30, cause and removal date unknown, never re-added; #12931 comments 7278934840, 7279031839) | `951ce525552201ec6c696b24251abed7` |
 | Account | `4d5ba6f096b2686fbdd404167dd4e125` (keeps R2 only) | `66d4f93f7397f196544e9fe84c3557c2` |
 
 ### The dispatch
+
+Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail
+if run. For a live incident on this root, use `apply-web-platform-infra.yml` with `apply_target=manual-rerun` and the
+`[skip-web-platform-apply]` / revert-PR paths.
 
 ```bash
 gh workflow run cf-account-migrate.yml --ref main -f migrate_phase=<phase> \
@@ -144,7 +156,7 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 
 | Red | Window | Why |
 |---|---|---|
-| Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller. A load that ran only the `soleur-deploy-channel` arm is skipped by the predicate (#9294); a refused one is the last row of this table. While the predicate is false, do not dispatch `inngest-link-flip.yml` (its revert redeploys the fleet) | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
+| Historical since 2026-12-01: the Phase 5 cleanup deleted the predicate, so this red can no longer occur. Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller. A load that ran only the `soleur-deploy-channel` arm is skipped by the predicate (#9294); a refused one is the last row of this table. While the predicate is false, do not dispatch `inngest-link-flip.yml` (its revert redeploys the fleet) | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
 | `scheduled-terraform-drift.yml` red | PR1 merge → 2026-11-29 06:00Z (run 46231511162, first success) | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. A plan with changes ends `success` with a warning and a #10835 comment. Any later red is a step 6 stop: post it. |
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
@@ -156,8 +168,8 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | Inngest liveness reads `probe_unavailable` and never restarts; `restart-inngest-server.yml` fails | Zone move → Phase 3 step 5 proves `deploy.` | Both call `deploy.soleur.ai` (`/hooks/inngest-liveness`, `/hooks/deploy`), which has no working route. An Inngest outage in this window is neither detected nor restarted. The tunnel-avoiding recovery is the operator-authorized Hetzner API act named below this table. |
 | `deploy.`/`ssh.`/`registry.` answer 530/1033 instead of Error 1000 | Tunnel apply → web-2 replace | The new tunnel exists with 0 connectors. Both states are down; nothing regresses. |
 | The first CI-SSH sync may refuse `ci-ssh-sync-failed applied=true` | First tunnel-phase apply | The sync refuses rather than warns (see its refusal under **The dispatch**). Re-dispatch the phase: every created address plans no-op and the sync runs again. |
-| The predicate prints `unnormalized <addr>` | An apply stopped before reaching `<addr>` → its re-dispatch | That record is in state with no `content`, so the routine apply must not take it over. `unnormalized <addr>`: rehearse, then re-dispatch the phase whose spec lists `<addr>`. `cf-account-migrate.yml` is exempt from the predicate, so the red never blocks this fix. |
-| A deploy-channel-only job fails at the predicate: its `scope=gated` line carries `narrow_refused=<NAME>`, usually with `verdict=cf-account-migration-state-unreadable reason=no-credentials-none` (#9294). NOT expected: fix it | Any time | The load is skipped only while the named credential is clear. Remove it at its source: `CFAM_BROAD_TOKEN_PASSED` is the `doppler-token-infra-privileged` input, `CFAM_DOPPLER_TOKEN_LEGACY` the `doppler-token-legacy` input, any other name the job env or a key of the `soleur-deploy-channel` Doppler project. Never add a state credential. |
+| Historical since 2026-12-01, as above: this red can no longer occur. The predicate prints `unnormalized <addr>` | An apply stopped before reaching `<addr>` → its re-dispatch | That record is in state with no `content`, so the routine apply must not take it over. `unnormalized <addr>`: rehearse, then re-dispatch the phase whose spec lists `<addr>`. `cf-account-migrate.yml` is exempt from the predicate, so the red never blocks this fix. |
+| Historical since 2026-12-01, as above: this red can no longer occur. A deploy-channel-only job fails at the predicate: its `scope=gated` line carries `narrow_refused=<NAME>`, usually with `verdict=cf-account-migration-state-unreadable reason=no-credentials-none` (#9294). NOT expected: fix it | PR1 merge → the Phase 5 cleanup | The load is skipped only while the named credential is clear. Remove it at its source: `CFAM_BROAD_TOKEN_PASSED` is the `doppler-token-infra-privileged` input, `CFAM_DOPPLER_TOKEN_LEGACY` the `doppler-token-legacy` input, any other name the job env or a key of the `soleur-deploy-channel` Doppler project. Never add a state credential. |
 
 <!-- lint-infra-ignore start: deferred orchestrator prose, not a step in this runbook's flow. It names the one recovery that works while `deploy.` has no route, gated on operator authorization (hr-menu-option-ack-not-prod-write-auth); the agent surfaces it, the operator says go. -->
 The recovery that avoids the tunnel while `deploy.` is unrouted is `Operator-authorizes:` a Hetzner API reboot of the Inngest host (`hcloud_server.inngest`, `POST /v1/servers/<id>/actions/reboot`); the `web-host-reboot.yml` workflow is retired.
@@ -168,7 +180,11 @@ The recovery that avoids the tunnel while `deploy.` is unrouted is `Operator-aut
 Used by every revoke below. `<config>`/`<KEY>` is the Doppler key holding the value to kill. Revoking a user token
 mutates no zone.
 
-1. `Agent:` run the bootstrap's inventory stage (`bash "$B" --stage inventory`) and confirm no other config holds a
+Step 1 and step 4's inventory re-run are historical: the Phase 5 cleanup deleted the bootstrap, so `$B` resolves to
+`verdict=stop matches=0` and step 1 stops. A future revoke takes its inventory from the live bootstrap of
+`cloudflare-old-login-token-remint.md` (its `--stage inventory`), and keeps steps 2 to 4 here.
+
+1. `Agent:` (historical) run the bootstrap's inventory stage (`bash "$B" --stage inventory`) and confirm no other config holds a
    copy of that value still in use (a `SOLEUR_CFAM_HOLDER` row for the same name outside `prd_terraform` is a stop:
    decide that holder first).
 2. `Agent:` read the token id, never the value:
@@ -257,7 +273,19 @@ permission groups per key are the plan's Phase 0 table; one token per key, scope
 or fall back to an operator paste into the same `doppler secrets set … --silent … > /dev/null` form.
 
 Once 0a is minted and probed, revoke `CF_API_TOKEN_SOLEUR_ACCT` (the temporary token) with the revoke recipe, deleting
-its key in every config the inventory stage lists for it.
+its key in every config the inventory stage lists for it. Done (see the record below).
+
+**Token revocations: done.** Each revoke below ran with the revoke recipe; the #12931 comments are the record:
+
+- `CF_API_TOKEN_SOLEUR_ACCT` revoked 2026-11-22 (id `07db8f84`, #12931 comment 7087295084), so its 2026-12-18 expiry
+  no longer matters (7319991809).
+- 0a: `CF_API_TOKEN_PREV` revoked 2026-11-26 (7193709692).
+- 0b: the three `_PREV` tokens revoked 2026-11-26 (7203873359).
+- The three old-login read tokens revoked 2026-11-28 (7245693878).
+- `CF_API_TOKEN_PURGE_PREV` revoked 2026-11-29 (7256533675).
+- The Origin CA token `34acd675` revoked 2026-11-29 (7257399572, 7257413799, 7257469010).
+
+`CF_API_TOKEN_R2` is not on this list: the legacy account keeps R2 until #13199.
 
 ### Write-probe each token before its phase (CTO L49)
 
@@ -813,12 +841,15 @@ on their `_PREV` keys.
    prd still held a valid pair, so the plan needed `-f replace=true` (without it the plan refuses `already_minted_not_expiring`):
    `gh workflow run mint-origin-ca-cert.yml --ref main -f mode=plan -f replace=true`, then `Operator-authorizes:` the
    deliberate-rotation apply in `origin-tls-mint.md` §3.
-5. **Verify:**
+5. **Verify:** (verified 2026-11-29 and re-verified 2026-12-01T17:42:34Z, #12931 comment 7319794597)
    - the next connector census in `scheduled-inngest-health.yml` (verdict token from `scripts/tunnel-connector-census.sh`)
      reports exactly 1 connector on the new tunnel;
    - `apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh` passes (the tunnel id and its account come from
      the Terraform outputs `cf_tunnel_id` and `cf_tunnel_account_id`, not Doppler's `CF_ACCOUNT_ID`; `deploy-status`
-     200 through `deploy.` with the new Access pair);
+     200 through `deploy.` with the new Access pair). A local run needs the state pair from
+     `soleur-infra-privileged/prd` (`TF_STATE_AWS_*` exported as `AWS_*`; `prd_terraform` no longer reads the state)
+     and `APP_DOMAIN_BASE` from `scripts/derive-app-domain-base.sh`; without them it exits 1 before any check. Filter
+     `::add-mask::` lines from its output (#12931 comment 7319794597);
    - a CI SSH bridge round-trip and a `registry.` push canary succeed;
    - mirror a current release image into zot without resuming normal deploy fan-out (a supervised no-deploy
      release/mirror path), and verify the exact current digest/index in zot;
@@ -928,41 +959,84 @@ the PR thread, and its comment is the read-back.
 
 ## Phase 5 — cleanup PR (after Phase 3 verification)
 
-- Delete the migration machinery (imports file, state-forget script, predicate and its call sites, the
-  `cf_migration_*` variables, `cf-account-migrate.yml` with its job script, the alert workflow
-  `.github/workflows/cf-account-migrate-alert.yml`, the gate and the bootstrap with its suite).
-  Keep `cf-access-deploy-token-mint.sh` and the `cf-token-scope.sh` profiles.
-- Revoke `CF_API_TOKEN_SOLEUR_ACCT` (if not already) and any superseded old-zone token with the revoke recipe.
-  Six tokens were on the old-account-owner login on 2026-11-26 (#12931 comment 7205049710); three were revoked on
-  2026-11-28. `cloudflare-old-login-token-remint.md` section 2 lists each one's holder and state, section 8 governs
-  `CF_API_TOKEN_PURGE_PREV` and section 9 governs the Origin CA token (`34acd675`) and R2. Not searched for: a copy
-  under another key name, such as an R2 token's S3 key pair. These constraints were written before that runbook.
+Status, then the remaining post-merge items in document order; an item that states its own timing (the backup objects)
+runs by that timing. Each `Operator-authorizes:` item needs the owner's own typed go naming the exact command; none runs
+in the cleanup PR.
 
-  Constraints the cleanup PR's procedure must meet:
-  - Stage the old value as `<KEY>_PREV` before overwriting `<KEY>`, so the revoke recipe reads the old id.
-  - Check by digest or verify id, never by key name, that no config's `<KEY>` still holds the old value.
-  - Treat `CF_API_TOKEN_ANALYTICS_READ` as an owner mint (`origin-tls-strict-flip.md`).
-  - Run `cloudflare-readonly.sh pagerules-ssl` on the new zone before deciding the fate of
-    `CF_API_TOKEN_PAGERULES_READ`. That read is pinned in `components.test.ts`. If the token is scoped to the
-    old zone, the read fails with a scope or zone-access error; that means "unknown", not "no page rules".
-
-  `CF_API_TOKEN_PURGE_PREV` is revoked at Phase 3 step 5. The R2 token stays, because the old account keeps R2.
+- Done: the cleanup PR deleted the migration machinery (the imports file, the state-forget script, the predicate and
+  its call sites, the `cf_migration_*` variables, `cf-account-migrate.yml` with its job script, the alert workflow
+  `.github/workflows/cf-account-migrate-alert.yml`, the gate, the pre-delete script and the bootstrap with its suite),
+  flipped ADR-329 to `accepted` and updated `knowledge-base/operations/expenses.md`. `cf-access-deploy-token-mint.sh`
+  and the `cf-token-scope.sh` profiles stay.
+- Token revocations: done; the record is under Phase 0 ("Token revocations: done"), not repeated here. The
+  re-mint constraints for `CF_API_TOKEN_ANALYTICS_READ` (owner mint) and `CF_API_TOKEN_PAGERULES_READ` (the
+  `pagerules-ssl` fate read) are governed by `cloudflare-old-login-token-remint.md`, which quotes them. Token
+  `bb4a334a` (`soleur-workspaces-luks-header-r2`), the R2 token on the legacy account, stays active until #13199
+  (7257469010) and is not used for any of the deletes below.
+- Pre-deletion record: #12931 comment 7279031839 (a GET-only capture, 2026-11-30T12:50:48Z to 12:51:42Z) is the record
+  of what the legacy account held. Every legacy-account object delete below first does a `GET` of that object by id and
+  posts it, then deletes, then posts the read-back; the backup objects are the exception, and their pre-delete read is
+  metadata only (their item). An id written here or in that capture as an 8-character prefix must match exactly one
+  object of a fresh list of its type; zero or several matches is a stop.
 - `Operator-authorizes:` delete the old tunnel `fc4509ed…` in the legacy account once web-2's replace has dropped its
   connections. Read-back: the same account's tunnel list by that id shows it deleted.
-- `Operator-authorizes:` delete, one go each and by name, the legacy-account objects the forget left behind, listed from
-  the pre-migration backup filtered to old-account non-R2 entries (LB monitor and pool, `ci_ssh` and `registry_push`
-  service tokens, Access apps and policies, lists, the account ruleset, notification policies), plus the old deploy
-  service token (`d9204def…`) and the old-zone Origin CA certificate (in a session signed in to the old account; no
-  stored token reads it). Old-ZONE objects are never touched. Read-back per
-  object: a `GET` of its id answers `404` (or the list no longer names it); post each on #12931.
-- Delete every `web-platform/backups/pre-cf-account-migration-*` object, every version (check bucket versioning
-  first), and log the deletion and an empty re-list of that prefix on #12931.
-- Flip ADR-329 to `accepted`; update `knowledge-base/operations/expenses.md`.
+- `Operator-authorizes:` legacy-account objects, each by name and id, each on its own go: the LB monitor and pool only
+  after #13169 lands and under its own ruling (the LB subscription runs to 2026-12-21, #12931 comment 7278934840);
+  lists; the account ruleset; service tokens (`ci_ssh`, `registry_push` and the old deploy service token
+  `d9204def…`); notification policies. The `ssh` and `registry` Access apps (and their policies) carry the OLD zone
+  id, so an account filter misses them: a CTO ruling precedes their deletion (7278934840). The `Deploy Webhook` Access
+  app `c02a91f4…` with its policy `df24d8e2…`, and the one-time-PIN identity provider `3cbdbc89…` (all in 7279031839),
+  are on this list too, and each needs its own CTO ruling before its deletion, like the `ssh` and `registry` apps.
+  Read-back per object: a `GET` of its id answers `404` (or the list no longer names it); post each on #12931.
+- Old-zone Origin CA certificate: a `1001`, `404` or an empty list is NOT a revocation: it stays open as "unverified"
+  and needs its own read, in a session signed in to the old account, before any revoke (7278934840).
+- `R2 Paid` hosts the Terraform state: never cancel it before #13199 completes (7278934840).
+- `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix
+  `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket `soleur-terraform-state`). The R2 move
+  does not copy this prefix (#12931 comment 7344979401 item 2). Gate: the first `scheduled-terraform-drift.yml` run
+  whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` must be clean; if it is not, post it on #12931 and stop
+  for a CTO ruling, never wait for a later run (clean: attempt 1, completed, success, and its plan is exactly Phase 3
+  step 6's standing (a) plus all four `[0]` load-balancer creates from #13169
+  (`Plan: 12 to add, 1 to change, 6 to destroy`), or (a) alone (`Plan: 8 to add, 1 to change, 6 to destroy`) only when a
+  green `ga-overlay` dispatch precedes the run; read as step 6 reads it. Only some of the four creates, or any other
+  address or action, is not clean; CTO ruling 2026-12-02). Order: after that run, after the deletes that may run now
+  (7344979401 item 1: the old tunnel, the account ruleset, the lists, the Access apps and their policies, the service
+  tokens and the notification policy `b00f9d92…`; the identity provider is not a precondition), and before #13199 P4's
+  fence (#13199 comment 7279117255 items 3-4: the step that revokes every legacy state write pair). They do not wait for
+  the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which
+  still goes last). Once #13199 P4's fence starts (the first legacy state write pair is revoked), Phase 5 never deletes
+  these objects: post on #12931 that the item passed to #13199, whose P4 removes them; P4 does not wait for this item.
+  The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size,
+  LastModified and ETag. If R2 answers `NotImplemented` to it, read the metadata with `list-objects-v2` with that prefix
+  (Key, Size, LastModified and ETag) instead; any other error from either list is a stop. Never get an object body, and
+  never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and
+  VersionId per call when `list-object-versions` answered, or one exact Key per call (`delete-object --key`, no
+  `--version-id`) after the `list-objects-v2` fallback; never a glob, prefix, recursive or purge delete. On either path,
+  re-list the prefix with the same list command and post the empty result on #12931.
+- `Operator-authorizes:` the legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`). The
+  live docs project on the Soleur account has the SAME name (subdomain `soleur-docs-40x.pages.dev`), so the command
+  names the account id and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`. It is deleted by
+  name, LAST of the legacy-account deletes (the Doppler and repo-secret deletes below are not account objects), on its
+  own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`;
+  never while bradley/nora still serve the old `www` CNAME to it (7278934840).
+- `Operator-authorizes:` the `CF_ZONE_ID_PREV` / `CF_ACCOUNT_ID_PREV` Doppler deletes and the repo secret
+  `CF_API_TOKEN`, each on its own go; named here so nothing is lost. #12983 re-mints that repo secret as a Load
+  Balancing read token (`cf-lb-a-record-gaplessness-verify.md` step 7), so it is not a migration leftover while that
+  runbook uses it. Precondition for the repo-secret
+  delete: `git grep -nE 'secrets\.CF_API_TOKEN([^_A-Za-z0-9]|$)' -- .github` prints nothing (on 2026-12-02 it prints
+  `.github/workflows/scheduled-followthrough-sweeper.yml:190`, whose run reds without the secret). Precondition for
+  the Doppler deletes: `git grep -l -e CF_ZONE_ID_PREV -e CF_ACCOUNT_ID_PREV -- ':!knowledge-base'
+  ':!tests/scripts/test-cf-account-migration-runbook.sh'` prints nothing (that suite pins this sentence, so it names
+  both keys).
 - Do NOT remove the TEMPORARY `ssl = "full"` config rule here (CTO L55 re-ruling, 2026-11-19). After the forget,
   `cloudflare_record.github_pages[...]` is absent from state, so the `dns.tf` `github_pages` -> `pages_apex` moved
   block is a no-op on the new zone; removing the rule, that moved block and the apex rollback tooling together is #7799.
 
 ## Halt
+
+Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail
+if run. For a live incident on this root, use `apply-web-platform-infra.yml` with `apply_target=manual-rerun` and the
+`[skip-web-platform-apply]` / revert-PR paths.
 
 **Default: stop at the last verified phase and fix forward** (CTO ruling D4). Do not start the next phase (the one
 exception is a `gptbot=>403` from Bot Fight Mode, under `verify-failed` below). Read the refusal, fix in a PR
@@ -974,11 +1048,14 @@ still matches, a record the apply never reached plans the admitted `import-norma
 the remainder. An apply that fails after the forget says the same in its refusal line: fix forward and re-dispatch,
 never restore from the backup.
 
-The off-by-default flags `cf_load_balancing_enabled`, `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to
-`false` by `variables.tf` validations (CTO ruling D9). PR2 deleted the `cf_migration_import_app` validation by that same
-procedure; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
-is pinned to the legacy account. Never fix a red by overriding one: turning a flag on is a reviewed PR that deletes its
-validation (Load Balancing #12983, DNSSEC #12982).
+The off-by-default flags `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to `false` by `variables.tf`
+validations (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
+that procedure; its objects are created by dispatch only (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
+Soleur account"), and the drift issue's "run terraform apply locally" advice does not apply to its four addresses. PR2
+deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan ever passed
+`-var=cf_migration_import_app=true`, and the Phase 5 cleanup deleted that variable with the migration workflow.
+`cf_r2_account_id` stays pinned to the legacy account until #13199. Never fix a red by overriding one: turning a flag on
+is a reviewed PR that deletes its validation (DNSSEC #12982).
 
 - **Is the forget committed?** It is a fact of the whole migration, never of one run's log: a re-dispatch after a
   committed forget prints `removed=0` and no `backup=uploaded`, so this run's log alone never answers it. The forget is
@@ -1285,7 +1362,11 @@ validation (Load Balancing #12983, DNSSEC #12982).
   `before`). Path: a reviewed PR to `tests/scripts/lib/cf-account-migrate-gate.sh` that admits that one `["create"]`,
   then re-rehearse and re-dispatch `zone-rest`. Never write the token into `prd` by hand.
 - **A revert copy is not sound** (a `prev-*` or `swap-*` stage says one of `<KEY>` / `<KEY>_PREV` is not the old
-  token). Copy neither way. Both an old and a new token verify active, so status alone cannot tell them apart.
+  token). Copy neither way. Since 2026-11-30 the old zone is not listed on the legacy account (its id answers `1001`),
+  so reads of the OLD zone no longer prove anything and the NEW/OLD classifier below cannot run: "Revert copy not
+  sound" is a stop for a CTO ruling, never a copy either way (#12931 comment 7278934840). The table and command
+  block below are kept as the record of the check as written before 2026-11-30; they no longer decide anything.
+  Both an old and a new token verify active, so status alone cannot tell them apart.
   `Agent:` read each of the two keys with that key's own read (the one the bootstrap uses; a zone read alone fails for
   an account-scoped token), once on the NEW resource and once on the OLD:
 
@@ -1354,13 +1435,14 @@ validation (Load Balancing #12983, DNSSEC #12982).
     lines): act per check. `<cfg>/CF_ZONE_ID=new` or `CF_ACCOUNT_ID=new`: run `flip-ids` (for `prd_terraform`) or
     `branch-copies-zone-id` (a branch config). `CF_R2_ACCOUNT_ID=legacy`: the `CF_R2_ACCOUNT_ID` section above.
     `<KEY>_NEXT=absent` or `<KEY>=swapped`: that key's swap stage has not completed: run it. `<KEY>=swapped-prev-revoked`:
-    read `<KEY>` with BOTH its NEW and its OLD read from the table above. NEW `true` and OLD `false`: the verify's own
+    since 2026-11-30 the OLD read proves nothing (the old zone answers `1001`), so this is a stop for a CTO ruling
+    (7278934840); as written before then: read `<KEY>` with BOTH its NEW and its OLD read from the table above. NEW `true` and OLD `false`: the verify's own
     read failed (re-run verify). NEW `false`, or OLD `true` (an old "All zones" token), or a read with no verdict: the
     live key is not provably a new-account token and its revert copy is gone: stop for an owner decision.
     `<cfg>/<KEY>=matches-prd_terraform`: run `branch-copies-tokens`; if it refuses with `need=verify`, stop for an
     owner decision. `<cfg>=readable` or `inventory=readable`: as `SOLEUR_CFAM_UNREADABLE`.
-- The backup object is disaster-recovery evidence only. It is never pushed back as state; Phase 5 deletes every
-  `pre-cf-account-migration-*` object.
+- The backup object is disaster-recovery evidence only. It is never pushed back as state; Phase 5's backup item deletes
+  each object under the `pre-cf-account-migration-` prefix, one exact object per call, after a metadata-only read.
 - If the migration is abandoned outright, stop at the last verified phase, keep the merge freeze, and record the
   state on #12931 for an owner decision. The old zone was never mutated, and objects created in the new zone or
   account stay there.
