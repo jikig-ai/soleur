@@ -86,6 +86,17 @@ at the new one. Pin the model's input set closed, and pin every threshold from a
     `/proc/pressure/memory` before starting the affected gate; on sustained pressure, record it INFRA-BLOCKED and rely
     on CI rather than retrying.
 
+12. **The plan's `credentials_required` declaration moved a repo-wide ratchet** (`preflight-discoverability-test.test.ts`
+    G1, `BASELINE_DECLARED_PROBES` 106 -> 107) and no selected suite referenced the plan, so it surfaced only in the
+    ship battery. Recovery: confirmed the declaration is genuine (a live grace has no unauthenticated read) and raised
+    the baseline with its PLACEMENT/TRUTH/NO SUBSTITUTE note. **Prevention:** a plan that adds a
+    `discoverability_test.credentials_required` line raises that baseline in the same PR; grep the test for
+    `BASELINE_DECLARED_PROBES` at plan time.
+13. **A suite wrote the fixture `globals.css` into this worktree's working tree and index** during the memory-starved
+    ship battery, which ended before its repo-write boundary re-read. Recovery: `git restore --source=HEAD --staged
+    --worktree`, evidence added to #7919. **Prevention:** after any local battery that ends without its boundary
+    re-read, run `git status --short` and treat every path the branch never touched as an escaped write.
+
 ## Tags
 
 category: test-failures

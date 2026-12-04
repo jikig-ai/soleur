@@ -3183,7 +3183,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`host-state.sh`) reads the bastion's own
   // Logs table through the Better Stack SQL API under the Doppler prd_terraform read credentials. NO SUBSTITUTE: the
   // marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them. Genuine.
-  const BASELINE_DECLARED_PROBES = 106;
+  // 106 -> 107 on 2026-12-04 (#12867, PR #13540 bastion heartbeat grace 480; re-derived from origin/main at 84eb1afa94, where #13157 took 106):
+  // the new entry is `2026-12-04-infra-bastion-heartbeat-grace-480-plan.md`. PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads the live grace through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live grace has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 107;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

@@ -452,7 +452,7 @@ only moves its literal (plan review, DHH).
 - fixtures left;
 - ADR pointer notes;
 - the 360 boundary row;
-- state-line update without the ADR status flip;
+- state-line update, leaving the ADR status paragraph to #13554;
 - read-only verification with a D1a-style remedy;
 - residual rotation-plus-missed-refresh page accepted and documented.
 
