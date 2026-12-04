@@ -5898,6 +5898,9 @@ if want_scripts; then
   # fixtures. Its live mutations (flip enforcement, add a 4th bypass actor) cannot be performed
   # in CI, so fixtures are the only honest way to prove the probe reddens.
   run_suite "scripts/verify-marketplace-ruleset" bash scripts/verify-marketplace-ruleset.test.sh
+  # #13445: the pull_request_target Actions event policies — the workflow<->canonical static guard
+  # and the canonical<->live --check/--apply script, driven against a strict stubbed gh.
+  run_suite "scripts/actions-event-policy" bash scripts/actions-event-policy.test.sh
   # ADR-140: Layer A encryption-posture detector (the mechanical resolver behind
   # the "encryption at rest + in transit" design-time gate). TS-1..8,15..17 +
   # the MB-1..MB-12 mutation battery (fixture-isolated, not suite-pass-count).
