@@ -417,6 +417,7 @@ scripts/ci-oracle-lane	28977	measured
 scripts/ci-oracle-review	806	measured
 scripts/ci-parked-hold	5676	measured
 scripts/ci-push-dedupe	161777	measured
+scripts/cla-startup-failure-check	1535	floor
 scripts/classify-workflow-transitions	1834	measured
 scripts/compound-promote	1146	measured
 scripts/compound-promote-draft-edit-10552	5465	measured

@@ -37,6 +37,13 @@ jobs:
     environment: infra-privileged
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # A job-level `permissions:` block REPLACES the workflow-level one, so `contents: read` and
+    # `issues: write` (the infra-drift filers and close arms below) are restated beside the one
+    # grant this job adds. Pinned as an exact map by terraform-drift-step-order.test.sh.
+    permissions:
+      contents: read
+      issues: write
+      actions: read   # scripts/cla-startup-failure-check.sh reads cla/cla-evidence run lists (#13457)
     strategy:
       matrix:
         directory:
@@ -85,7 +92,12 @@ jobs:
       fail-fast: false
 
     steps:
+      # persist-credentials: false (#13457): this job's token carries `actions: read` on all four
+      # legs, and no drift-check step uses git network auth, so it must not sit in .git/config
+      # where the Terraform providers of the other legs could read it.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       # CRITICAL: terraform_wrapper must be false for -detailed-exitcode.
       # The wrapper converts exit code 2 to 1 (setup-terraform #152, #9).
@@ -1487,76 +1499,55 @@ jobs:
           body: '<p><strong>The tunnel-zone authority check measured state <code>${{ steps.tunnel_zone.outputs.state }}</code>; issue channel <code>${{ steps.tunnel_zone.outputs.escalation }}</code> (step outcome <code>${{ steps.tunnel_zone.outcome }}</code>).</strong></p><p><code>drift</code> means the zone holding the tunnel CNAMEs is not active or is not the authoritative one, so registry., deploy. and ssh. are down. An empty state or <code>failed</code> channel means the check crashed or its <code>ci/tunnel-zone-authority</code> issue could not be written; the run is green either way.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the <code>tunnel_zone_</code> annotation.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
-      # (#13445) Actions event policy drift — infra/github leg ONLY. The two repo-level
-      # `restrict_action_events` policies that let cla.yml, cla-evidence.yml and
-      # dev-ledger-reconcile.yml start on pull_request_target are NOT Terraform-managed (the
-      # provider has no resource; infra/github/README.md#actions-event-policies), so the plan
-      # above cannot see them. scripts/apply-actions-event-policy.sh --check compares the
-      # live policy set (parents included) against scripts/actions-event-policy-canonical.json,
-      # read-only. What it protects is AVAILABILITY and the audit record, not the pwn-request
-      # boundary: any one policy already lifts GitHub's default pull_request_target block
-      # repo-wide, so which workflows may use that event is decided by the required static
-      # lint (scripts/lint-actions-event-policy.py), not by the live policy shape. A narrowed
-      # policy, or removing all of them, stops the CLA checks (so merges stop) or silently stops
-      # dev-ledger-reconcile; the canonical JSON is the audited record of what live should
-      # hold; and the comparison is already in place if GitHub ever scopes the block per
-      # policy. Like dns_equality this probe's outcome is folded into the label, email and
-      # Sentry `if:`s below, and it files its OWN issue (never the terraform one: its remedy
-      # is never `terraform apply`).
+      # (#13457) CLA pull_request_target startup_failure check — infra/github leg ONLY. When
+      # GitHub refuses to start cla.yml or cla-evidence.yml on pull_request_target (an Actions
+      # event policy narrowed or removed), the run ends `startup_failure` and creates no check
+      # run, so contributor PRs wait on an absent required check and nothing else reports it.
+      # scripts/cla-startup-failure-check.sh reads recent pull_request_target runs of both
+      # workflows with this job's own GITHUB_TOKEN (`actions: read`, job-level permissions
+      # above) and prints one verdict: clean (exit 0), drift (1: a startup_failure in the last
+      # 26h, or the newest completed run is one), no-evidence (3: no completed run, or none in
+      # 7 days) or unverifiable (anything else). It replaced the live Actions event policy probe
+      # of #13445, whose GET needs an App token with Administration: write; a maintainer runs
+      # scripts/apply-actions-event-policy.sh --check locally instead (infra/github/README.md#actions-event-policies).
       #
-      # Narrow-shape mint (census G7f): administration:read on soleur only. continue-on-error:
-      # a failed mint leaves the token empty, which the probe turns into `unverifiable` — a
-      # failure, never a pass. The token is administration:read only, lives <= 1h, and is
-      # deliberately not revoked (same trade as weakness-miner / build-inngest-bootstrap-image).
-      - name: Mint soleur-infra App token (administration:read on soleur)
-        id: actions_event_policy_token
-        if: always() && matrix.directory == 'infra/github'
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: ./.github/actions/mint-infra-app-token
-        with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}
-          installation-id: "166065653"
-          permissions: '{"administration":"read"}'
-          repositories: soleur
-
-      # A bare failure (no continue-on-error) keeps the leg red. The verdict comes from the exit
-      # code ONLY (0 clean, 1 drift, anything else unverifiable). timeout-minutes turns a hang
-      # into a step `failure` (reaching the issue and email) rather than a job cancel. The token
-      # rides a mode-0600 file, never an argv, and the script runs under an `env -i` allowlist:
-      # this job's env carries the AWS, App and Doppler values, the probe sees PATH, HOME and
-      # the token file only. Pinned by plugins/soleur/test/terraform-drift-step-order.test.sh,
-      # which also executes this `run:` body against a fake script. `rc=0; … || rc=$?`
-      # because `run:` is `bash -e`.
-      - name: Actions event policy drift (pull_request_target policies)
-        id: actions_event_policy
+      # A bare failure (no continue-on-error) keeps the leg red; every non-clean verdict fails
+      # the step, so it reaches the label, issue, email and Sentry `error` below. The verdict
+      # comes from the exit code ONLY. The report pre-check keeps a redirect failure (bash exit
+      # 1) from reading as drift. The body has no pipe: `run:` is `bash -e` without pipefail.
+      # Pinned by plugins/soleur/test/terraform-drift-step-order.test.sh, which also executes
+      # this `run:` body against a fake script.
+      - name: CLA pull_request_target startup_failure check
+        id: cla_startup_failure
         if: always() && matrix.directory == 'infra/github'
         timeout-minutes: 3
         env:
-          POLICY_TOKEN: ${{ steps.actions_event_policy_token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          umask 077
-          tf="$(mktemp "${RUNNER_TEMP}/actions-event-policy-token.XXXXXX")"
-          trap 'rm -f "$tf"' EXIT
-          printf '%s' "${POLICY_TOKEN:-}" > "$tf"
+          report="${RUNNER_TEMP}/cla-startup-failure.txt"
           rc=0
-          env -i PATH="$PATH" HOME="$HOME" GH_TOKEN_FILE="$tf" \
-            bash "${GITHUB_WORKSPACE}/scripts/apply-actions-event-policy.sh" --check \
-            > "${RUNNER_TEMP}/actions-event-policy.txt" || rc=$?
-          rm -f "$tf"
-          cat "${RUNNER_TEMP}/actions-event-policy.txt" || true
+          if ! : > "$report" 2>/dev/null; then
+            rc=2
+          else
+            GH_REPO="$GITHUB_REPOSITORY" bash "${GITHUB_WORKSPACE}/scripts/cla-startup-failure-check.sh" > "$report" || rc=$?
+            cat "$report" || true
+          fi
           case "$rc" in
             0) verdict=clean ;;
             1) verdict=drift ;;
+            3) verdict=no-evidence ;;
             *) verdict=unverifiable ;;
           esac
           printf 'verdict=%s\n' "$verdict" >> "$GITHUB_OUTPUT"
-          if [[ "$verdict" == drift ]]; then
-            echo "::error::actions_event_policy_drift — the live Actions event policies differ from scripts/actions-event-policy-canonical.json (see the finding lines above)."
-          elif [[ "$verdict" == unverifiable ]]; then
-            echo "::error::actions_event_policy_unverifiable — the --check could not establish the live policy set (exit ${rc}); this is not a claim that it is clean."
+          step_rc=0
+          if [[ "$verdict" != clean ]]; then
+            first=""
+            { read -r first < "$report"; } 2>/dev/null || true
+            [[ "$first" == verdict=* ]] && first=""
+            printf '::error::cla-startup-failure-%s: %s\n' "$verdict" "${first:-see this step log and the infra-drift issue}"
+            step_rc=1
           fi
-          exit "$rc"
+          exit "$step_rc"
 
       # The reporting steps below are INDEPENDENT emitters, not a pipeline. Moving the
       # enforce step to the end of the job stopped it from skipping them, but they were
@@ -1568,9 +1559,10 @@ jobs:
       # all of them.
       - name: Ensure infra-drift label exists
         # dns_equality.outcome: an unmanaged DNS record IS infra drift — file
-        # the same issue the plan-drift arm files. actions_event_policy.outcome
-        # (#13445): its own issue below files under the same label.
-        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
+        # the same issue the plan-drift arm files. cla_startup_failure (#13457):
+        # its own issue below files under the same label, on ANY non-success
+        # (a cancelled or skipped check reports too).
+        if: always() && (steps.plan.outputs.exit_code == '2' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1686,22 +1678,20 @@ jobs:
             echo "Created new drift issue for $STACK_NAME"
           fi
 
-      # (#13445) The Actions event policy probe's own issue: a separate title, so its next
-      # steps are the policy script's and never `terraform apply` (the policies are not in
-      # Terraform). The title follows the verdict (drift vs check unavailable, the tunnel-zone
-      # filer's split), and dedupe matches EITHER exact title so a verdict flip comments on the
-      # standing issue instead of opening a second one. A drift run retitles an `unavailable`
-      # issue to drift; an unverifiable run never overwrites a measured drift title. The
-      # report file holds only the script's classified lines (it never echoes response bytes).
-      - name: Create or update Actions event policy issue
-        id: actions_event_policy_issue
-        if: always() && steps.actions_event_policy.outcome == 'failure'
+      # (#13457) The CLA startup_failure check's own issue: a separate title, so its next steps
+      # are the CLA recovery and never `terraform apply` (nothing here is in Terraform). One
+      # title for every verdict; the verdict is the body's first line and each comment's. Dedupe
+      # is fail-closed on that exact title. A new issue gets the full body, an existing one a
+      # short comment. The report file holds only the script's validated lines (counts, run ids,
+      # timestamps, commit SHAs, constant workflow paths), never response bytes.
+      - name: Create or update CLA startup_failure issue
+        id: cla_startup_failure_issue
+        if: always() && matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          VERDICT: ${{ steps.actions_event_policy.outputs.verdict }}
-          MINT_OUTCOME: ${{ steps.actions_event_policy_token.outcome }}
+          VERDICT: ${{ steps.cla_startup_failure.outputs.verdict }}
           RUN_NUMBER: ${{ github.run_number }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
@@ -1710,102 +1700,94 @@ jobs:
           # `run:` without `shell:` is `bash -e {0}` with NO pipefail; the dedupe query below
           # also has no pipe, so a failed `gh issue list` reaches its error branch.
           set -o pipefail
-          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
-          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
+          TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
-          REPORT="${RUNNER_TEMP}/actions-event-policy.txt"
-          # An empty verdict means the probe step died before writing one (a timeout): unverifiable.
-          VERDICT="${VERDICT:-unverifiable}"
-          if [[ "$VERDICT" == drift ]]; then
-            TITLE="$DRIFT_TITLE"
-          else
-            TITLE="$UNVERIFIABLE_TITLE"
-          fi
-          BODY="${RUNNER_TEMP}/actions-event-policy-issue.md"
+          REPORT="${RUNNER_TEMP}/cla-startup-failure.txt"
+          BODY="${RUNNER_TEMP}/cla-startup-failure-issue.md"
+          RUN_LINK="[Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
+          # An empty or unknown verdict means the check step died before writing one (a timeout
+          # or a cancel): unverifiable, never clean.
+          case "${VERDICT:-}" in
+            drift|no-evidence|unverifiable) ;;
+            *) VERDICT=unverifiable ;;
+          esac
+          case "$VERDICT" in
+            drift)
+              if grep -q ' ongoing: ' "$REPORT" 2>/dev/null; then WHEN=ongoing; else WHEN=past; fi
+              LINE1="CLA pull_request_target runs were refused at startup (verdict drift, ${WHEN})."
+              ;;
+            no-evidence)
+              LINE1=$(grep -m1 '^CLA checks may not be running:' "$REPORT" 2>/dev/null) || LINE1='CLA checks may not be running (report unavailable).'
+              ;;
+            *)
+              LINE1="The CLA startup_failure check could not read the run history (verdict unverifiable). This never means clean."
+              ;;
+          esac
 
-          # dedupe: fail-closed — an unreadable list declines to create a possible duplicate.
-          # The step's `failure` outcome reaches the email (Policy issue step line), and the
-          # standing condition re-files within 12h.
+          # The step's `failure` outcome reaches the email (CLA issue step line); the standing condition re-files within 12h.
+          # dedupe: fail-closed — an unreadable list declines to file a possible duplicate.
           LIST_RC=0
-          EXISTING=$(gh issue list --label "infra-drift" --state open \
-            --limit 100 \
-            --json number,title \
-            --jq "[.[] | select(.title == \"${DRIFT_TITLE}\" or .title == \"${UNVERIFIABLE_TITLE}\")][0].number // empty") || LIST_RC=$?
+          EXISTING=$(gh issue list --label "infra-drift" --state open --limit 100 --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty") || LIST_RC=$?
           if (( LIST_RC != 0 )); then
-            echo "::error::actions-event-policy: dedupe query failed (gh exit ${LIST_RC}) — declining to file a possible duplicate; verdict '${VERDICT}' reached no issue channel this run (the email still carries it)."
+            echo "::error::cla_startup_failure_issue_list_failed (gh exit ${LIST_RC}) — declining to file a possible duplicate; verdict '${VERDICT}' reached no issue channel this run."
             exit 1
           fi
 
           {
-            if [[ -n "$EXISTING" ]]; then
-              echo "Actions event policy check still failing as of ${TIMESTAMP}: \`verdict=${VERDICT}\` (token mint step: \`${MINT_OUTCOME:-unknown}\`). [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
-            else
-              if [[ "$VERDICT" == drift ]]; then
-                echo "## Actions event policy drift"
-              else
-                echo "## Actions event policy check unavailable"
-              fi
-              echo ""
+            echo "$LINE1"
+            echo ""
+            if [[ -z "$EXISTING" ]]; then
               echo "**Repository:** \`jikig-ai/soleur\`"
               echo "**Verdict:** \`${VERDICT}\`"
-              echo "**Token mint step:** \`${MINT_OUTCOME:-unknown}\`"
               echo "**Detected:** ${TIMESTAMP}"
-              echo "**Workflow:** [Run #${RUN_NUMBER}](${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID})"
+              echo "**Workflow:** ${RUN_LINK}"
               echo ""
-              echo "\`scripts/apply-actions-event-policy.sh --check\` found that the live repository Actions event policies (the ones that let the \`pull_request_target\` workflows start) do not equal \`scripts/actions-event-policy-canonical.json\`, or it could not read them (\`unverifiable\`, which is never a claim that they are clean)."
             fi
-            echo ""
             echo "<details><summary>Check report</summary>"
             echo ""
             echo '```'
-            if [[ -s "$REPORT" ]]; then
-              head -c 20000 "$REPORT"
-            else
-              echo "(report unavailable)"
-            fi
+            { [[ -s "$REPORT" ]] && head -c 20000 "$REPORT"; } || echo "(report unavailable)"
             echo '```'
             echo ""
             echo "</details>"
-            if [[ -z "$EXISTING" ]]; then
+            if [[ -n "$EXISTING" ]]; then
+              echo ""
+              echo "Still failing as of ${TIMESTAMP}: \`verdict=${VERDICT}\`. ${RUN_LINK}"
+            else
               echo ""
               echo "## Next Steps"
               echo ""
-              cat <<'POLICY_STEPS'
-          1. Reproduce locally (read-only): `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check`. An `unverifiable` verdict with a failed token mint step points at the soleur-infra App grant (administration:read), not at the policies.
-          2. If the canonical is right and live drifted, an operator re-applies it: `bash scripts/apply-actions-event-policy.sh --apply` (an operator-authorized live write). It never deletes an `unmanaged` or `parent` policy; remove those by hand after review.
-          3. If live is right (a reviewed change made there first), land a PR that updates `scripts/actions-event-policy-canonical.json`, or revert the canonical PR that diverged from it.
-          4. Rolling back a policy (deleting it) is an owner-authorized, per-command act documented in infra/github/README.md#actions-event-policies, never run from this issue. Deleting one policy only drops its event restriction: while any policy remains, the default `pull_request_target` block stays lifted repo-wide. Only deleting all of them re-blocks `pull_request_target`, which also stops the CLA checks, so merges stop.
-          5. See infra/github/README.md#actions-event-policies. This issue closes automatically on the next run whose `--check` prints `verdict=clean`.
-          POLICY_STEPS
+              cat <<'CLA_STEPS'
+          1. Read the runs: `gh run list -w cla.yml -e pull_request_target -s startup_failure -L 10` (and `-w cla-evidence.yml`).
+          2. Find the blocked PRs: for each `head_sha` in the report, `gh pr list --search <sha> --state open`. A `startup_failure` creates no check run, so each such PR needs the recovery in `plugins/soleur/skills/ship/references/ready-run-wait.md` (startup_failure bullet) even after the failures stop.
+          3. To compare the live Actions event policies with the canonical, run locally with a repo admin's own token: `GH_TOKEN=$(gh auth token) bash scripts/apply-actions-event-policy.sh --check` (a GitHub App token needs Administration: write for this GET).
+          4. `no-evidence` means no CLA run finished in 7 days: contributor PRs may be getting no CLA check. `unverifiable` means the read failed (see `http=`). Neither means clean.
+          5. See `infra/github/README.md#actions-event-policies`. This issue closes on the next run whose verdict is `clean`; `clean` means no new refused starts in 26h, not that no PR is still blocked (step 2).
+          CLA_STEPS
               echo ""
               echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
             fi
           } > "$BODY"
 
           if [[ -n "$EXISTING" ]]; then
-            if [[ "$VERDICT" == drift ]]; then
-              gh issue edit "$EXISTING" --title "$DRIFT_TITLE" >/dev/null \
-                || echo "::warning::actions-event-policy: could not retitle issue #${EXISTING} to the drift title."
-            fi
-            gh issue comment "$EXISTING" --body-file "$BODY"
-            echo "Updated existing Actions event policy issue #$EXISTING"
+            gh issue comment "$EXISTING" --body-file "$BODY" \
+              || { echo "::error::cla_startup_failure_issue_comment_failed — could not comment on issue #${EXISTING}; verdict '${VERDICT}' reached no issue channel this run."; rm -f "$BODY"; exit 1; }
+            echo "Commented on the CLA startup_failure issue #${EXISTING} (verdict ${VERDICT})"
           else
-            gh issue create \
-              --title "$TITLE" \
-              --label "infra-drift" \
-              --milestone "Post-MVP / Later" \
-              --body-file "$BODY"
-            echo "Created the Actions event policy issue (verdict ${VERDICT})"
+            gh issue create --title "$TITLE" --label "infra-drift" --milestone "Post-MVP / Later" --body-file "$BODY" \
+              || { echo "::error::cla_startup_failure_issue_create_failed — could not file the CLA startup_failure issue; verdict '${VERDICT}' reached no issue channel this run."; rm -f "$BODY"; exit 1; }
+            echo "Created the CLA startup_failure issue (verdict ${VERDICT})"
           fi
           rm -f "$BODY"
 
-      # (#13445) Close-on-recovery for the issue above, mirroring the tunnel-zone close arm:
-      # a clean verdict closes every open infra-drift issue carrying either exact policy title.
-      # Fail-open: a failed query or close is a ::warning:: and the issue stays open until the
-      # next clean run — it never turns the leg red or skips a reporter below.
-      - name: Close Actions event policy issue on recovery
-        id: actions_event_policy_close
-        if: always() && matrix.directory == 'infra/github' && steps.actions_event_policy.outputs.verdict == 'clean'
+      # (#13457) Close-on-recovery for the issue above, mirroring the tunnel-zone close arm: a
+      # clean verdict closes every open infra-drift issue carrying the exact title. Fail-open: a
+      # failed query or close is a ::warning:: and the issue stays open until the next clean
+      # run — it never turns the leg red or skips a reporter below. `clean` means no refused
+      # start in 26h, not that every blocked PR recovered (the issue's Next Steps say so).
+      - name: Close CLA startup_failure issue on recovery
+        id: cla_startup_failure_close
+        if: always() && matrix.directory == 'infra/github' && steps.cla_startup_failure.outputs.verdict == 'clean'
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1813,42 +1795,40 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -o pipefail
-          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
-          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
+          TITLE="infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)"
+          # dedupe: benign — a failed close read leaves the issue open (visible).
           LIST_RC=0
-          OPEN=$(gh issue list --label "infra-drift" --state open \
-            --limit 100 \
-            --json number,title \
-            --jq ".[] | select(.title == \"${DRIFT_TITLE}\" or .title == \"${UNVERIFIABLE_TITLE}\") | .number") || LIST_RC=$?
+          OPEN=$(gh issue list --label "infra-drift" --state open --limit 100 --json number,title --jq ".[] | select(.title == \"${TITLE}\") | .number") || LIST_RC=$?
           if (( LIST_RC != 0 )); then
-            echo "::warning::actions-event-policy: close-on-recovery query failed (gh exit ${LIST_RC}); an open policy issue stays open until the next clean run."
+            echo "::warning::cla-startup-failure: close-on-recovery query failed (gh exit ${LIST_RC}); an open CLA startup_failure issue stays open until the next clean run."
             exit 0
           fi
           if [[ -z "$OPEN" ]]; then
-            echo "Actions event policy clean; no open policy issue."
+            echo "CLA startup_failure check clean; no open CLA startup_failure issue."
             exit 0
           fi
           for n in $OPEN; do
-            if gh issue close "$n" --comment "Recovered: run ${RUN_URL} read the live Actions event policies equal to scripts/actions-event-policy-canonical.json (\`verdict=clean\`). Auto-closed."; then
-              echo "Closed Actions event policy issue #${n}."
+            if gh issue close "$n" --comment "Recovered: run ${RUN_URL} (verdict=clean). Auto-closed."; then
+              echo "Closed CLA startup_failure issue #${n}."
             else
-              echo "::warning::actions-event-policy: the policies are clean but issue #${n} could not be closed."
+              echo "::warning::cla-startup-failure: the check is clean but issue #${n} could not be closed."
             fi
           done
 
       - name: Prepare email content
         id: email
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         env:
           EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
           PROBE_FAILED: ${{ steps.dns_equality.outcome == 'failure' }}
           STACK_NAME: ${{ steps.plan.outputs.stack_name }}
           MATRIX_DIR: ${{ matrix.directory }}
-          # (#13445) The Actions event policy probe (infra/github leg only).
-          POLICY_FAILED: ${{ steps.actions_event_policy.outcome == 'failure' }}
-          POLICY_VERDICT: ${{ steps.actions_event_policy.outputs.verdict }}
-          POLICY_MINT_OUTCOME: ${{ steps.actions_event_policy_token.outcome }}
-          POLICY_ISSUE_OUTCOME: ${{ steps.actions_event_policy_issue.outcome }}
+          # (#13457) The CLA startup_failure check (infra/github leg only). CLA_FAILED is the
+          # string "true" on ANY non-success of the check, including a cancel or a timeout that
+          # wrote no verdict (an empty CLA_VERDICT then reads as the check being unavailable).
+          CLA_FAILED: ${{ matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success' }}
+          CLA_VERDICT: ${{ steps.cla_startup_failure.outputs.verdict }}
+          CLA_ISSUE_OUTCOME: ${{ steps.cla_startup_failure_issue.outcome }}
         run: |
           # A leg whose `terraform init` (or an earlier credentials step) fails skips the plan
           # step, so exit_code and stack_name are both unset. Name the stack the way the plan
@@ -1881,15 +1861,26 @@ jobs:
             SUBJ_PARTS+=("Terraform plan failed for ${STACK_NAME}")
             TYPE_PARTS+=("Plan Error (exit ${EXIT_CODE})")
           fi
-          if [[ "${POLICY_FAILED:-}" == "true" ]]; then
-            if [[ "${POLICY_VERDICT:-}" == "drift" ]]; then
-              SUBJ_PARTS+=("Actions event policy drift on jikig-ai/soleur")
-              TYPE_PARTS+=("Actions event policy drift")
-            else
-              PREFIX="ERROR"
-              SUBJ_PARTS+=("Actions event policy could not be verified on jikig-ai/soleur")
-              TYPE_PARTS+=("Actions event policy unverifiable (verdict ${POLICY_VERDICT:-none})")
-            fi
+          CLA_REPORT="${RUNNER_TEMP}/cla-startup-failure.txt"
+          if [[ "${CLA_FAILED:-}" == "true" ]]; then
+            case "${CLA_VERDICT:-}" in
+              drift)
+                if grep -q ' ongoing: ' "$CLA_REPORT" 2>/dev/null; then CLA_WHEN=ongoing; else CLA_WHEN=past; fi
+                SUBJ_PARTS+=("CLA pull_request_target startup_failure (${CLA_WHEN}) on jikig-ai/soleur")
+                TYPE_PARTS+=("CLA pull_request_target startup_failure (${CLA_WHEN})")
+                ;;
+              no-evidence)
+                PREFIX="ERROR"
+                SUBJ_PARTS+=("CLA checks may not be running (no completed run in 7 days)")
+                TYPE_PARTS+=("CLA checks may not be running (no-evidence)")
+                ;;
+              *)
+                # unverifiable, or an empty/unknown verdict (the check died before writing one).
+                PREFIX="ERROR"
+                SUBJ_PARTS+=("CLA startup_failure check unavailable")
+                TYPE_PARTS+=("CLA startup_failure check unavailable (verdict ${CLA_VERDICT:-none})")
+                ;;
+            esac
           fi
           if [[ "${#SUBJ_PARTS[@]}" -eq 0 ]]; then
             PREFIX="ERROR"
@@ -1918,18 +1909,21 @@ jobs:
               echo "<details><summary>Plan output (truncated)</summary>"
               echo "<pre>${PLAN_SNIPPET}</pre></details>"
             fi
-            if [[ "${POLICY_FAILED:-}" == "true" ]]; then
-              # The issue is this probe's only other channel and its step is continue-on-error,
-              # so its outcome is printed here: an unreachable issue channel is visible in the email.
-              echo "<h3>Actions event policy (#13445)</h3>"
-              echo "<p><strong>Verdict:</strong> <code>${POLICY_VERDICT:-none (the probe wrote no verdict)}</code><br>"
-              echo "<strong>Token mint step:</strong> <code>${POLICY_MINT_OUTCOME:-unknown}</code><br>"
-              echo "<strong>Policy issue step:</strong> <code>${POLICY_ISSUE_OUTCOME:-unknown}</code> (anything but <code>success</code> means the infra-drift issue was not written)</p>"
-              echo "<p>Remedy: <code>scripts/apply-actions-event-policy.sh --check</code>; see infra/github/README.md#actions-event-policies.</p>"
-              if [[ -s "${RUNNER_TEMP}/actions-event-policy.txt" ]]; then
-                POLICY_SNIPPET=$(head -c 4000 "${RUNNER_TEMP}/actions-event-policy.txt" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+            if [[ "${CLA_FAILED:-}" == "true" ]]; then
+              # The issue is this check's only other durable channel and its step is
+              # continue-on-error, so its outcome is printed here: an unreachable issue channel
+              # is visible in the email.
+              echo "<h3>CLA pull_request_target runs (#13457)</h3>"
+              echo "<p><strong>Verdict:</strong> <code>${CLA_VERDICT:-none (the check wrote no verdict)}</code><br>"
+              echo "<strong>CLA issue step:</strong> <code>${CLA_ISSUE_OUTCOME:-unknown}</code> (anything but <code>success</code> means the infra-drift issue was not written)</p>"
+              if [[ "${CLA_ISSUE_OUTCOME:-}" != "success" ]]; then
+                echo "<p>The CLA issue step log names the failed operation: <code>cla_startup_failure_issue_list_failed</code>, <code>cla_startup_failure_issue_create_failed</code> or <code>cla_startup_failure_issue_comment_failed</code>.</p>"
+              fi
+              echo "<p>Remedy: the Next Steps on the infra-drift issue <code>infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)</code>; see infra/github/README.md#actions-event-policies.</p>"
+              if [[ -s "$CLA_REPORT" ]]; then
+                CLA_SNIPPET=$(head -c 4000 "$CLA_REPORT" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
                 echo "<details><summary>Check report (truncated)</summary>"
-                echo "<pre>${POLICY_SNIPPET}</pre></details>"
+                echo "<pre>${CLA_SNIPPET}</pre></details>"
               else
                 echo "<p>(check report unavailable)</p>"
               fi
@@ -1940,7 +1934,7 @@ jobs:
           { echo "body<<EOFBODY"; cat /tmp/email-body.html; echo "EOFBODY"; } >> "$GITHUB_OUTPUT"
 
       - name: Email notification (drift/error)
-        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || steps.actions_event_policy.outcome == 'failure')
+        if: always() && (steps.plan.outputs.exit_code != '0' || steps.dns_equality.outcome == 'failure' || (matrix.directory == 'infra/github' && steps.cla_startup_failure.outcome != 'success'))
         uses: ./.github/actions/notify-ops-email
         with:
           subject: ${{ steps.email.outputs.subject }}
@@ -1958,13 +1952,15 @@ jobs:
       # its own email, and reporting it as a monitor `error` would conflate "this job could
       # not run" with "this job ran and found something", which is the distinction the
       # drift/error split above already exists to preserve. The deliberate exceptions are
-      # dns_equality and (#13445) the actions_event_policy probe: ANY non-success of that
-      # probe on the infra/github leg (drift, unverifiable, or a cancelled/skipped probe) is
-      # `error`, because a drift there can mean a narrowed policy (or all of them removed) that
-      # stops the CLA checks (merges stop) or silently stops dev-ledger-reconcile, and an unverifiable run
-      # means the audited record could not be compared at all. On the other legs that probe does not run
-      # and the clause is true. Known limit: three legs share this slug, so a sibling leg's
-      # `ok` can resolve this leg's `error` — the policy issue and email are the durable channels.
+      # dns_equality and (#13457) the CLA run-outcome check (cla_startup_failure): ANY
+      # non-success of that check on the infra/github leg (drift, no-evidence, unverifiable, or
+      # a cancelled/skipped check) is `error`, because a refused CLA start leaves contributor
+      # PRs waiting on an absent required check (merges stop), and a check that could not read
+      # the evidence is never health. On the other legs that check does not run and the clause
+      # is true. Known limit: three legs share this slug, so a sibling leg's `ok` can resolve
+      # this leg's `error` — the CLA issue and email are the durable channels — and a leg that
+      # never reaches this check-in is masked by its siblings' `ok` (#13538; read path:
+      # `gh run list --workflow scheduled-terraform-drift.yml` and the per-job conclusion).
       # The sentry leg does NOT check in: its failure would page on the shared slug and then
       # auto-resolve on a sibling leg's ok. Its failures reach the per-leg email above
       # (ADR-031, #8630 amendment — the #6612 exit criterion (b)).
@@ -1974,7 +1970,7 @@ jobs:
         uses: ./.github/actions/sentry-heartbeat
         with:
           monitor-slug: scheduled-terraform-drift
-          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success') && 'ok' || 'error' }}
+          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.cla_startup_failure.outcome == 'success') && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}

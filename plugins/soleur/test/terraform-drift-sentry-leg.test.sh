@@ -492,12 +492,12 @@ row H1 "harness: B1's contract reds under a terraform stub that ignores STUB_TF_
 # ---------------------------------------------------------------------------
 # EMAIL + ISSUE STEPS
 # ---------------------------------------------------------------------------
-run_email() { # run_email <plan-output-file|-> <exit-code> <stack-name> <matrix-dir>
+run_email() { # run_email <plan-output-file|-> <exit-code> <stack-name> <matrix-dir> [NAME=value ...]
   new_run
   if [[ "$1" != "-" ]]; then cp "$1" "$RUN_RT/plan-output.txt" || { echo "FATAL: email fixture"; exit 2; }; fi
   ( cd "$TMP" && env GITHUB_OUTPUT="$RUN_GO" RUNNER_TEMP="$RUN_RT" EXIT_CODE="$2" \
       STACK_NAME="$3" MATRIX_DIR="$4" GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=o/r \
-      GITHUB_RUN_ID=1 bash --noprofile --norc -e "$TMP/email-step.sh" ) > "$RUN_OUT" 2>&1
+      GITHUB_RUN_ID=1 "${@:5}" bash --noprofile --norc -e "$TMP/email-step.sh" ) > "$RUN_OUT" 2>&1
   RUN_RC=$?
 }
 for i in $(seq 1 120); do
@@ -553,6 +553,23 @@ e4() {
   return "$bad"
 }
 row E4 "when init never ran, the email names the stack as the plan step would and says init failed" e4
+
+# T6' (#13457, Guard 2 row 14): the CLA check failed (CLA_FAILED=true) but wrote no verdict (a
+# timeout or a cancel before its `verdict=` line). An empty verdict must read as the check being
+# unavailable, prefix ERROR — never as "no CLA cause", which would mail a clean-looking subject.
+e5() {
+  local bad=0 subj
+  run_email - 0 github infra/github CLA_FAILED=true CLA_VERDICT= CLA_ISSUE_OUTCOME=failure
+  [[ "$RUN_RC" -eq 0 ]] || { echo "    step rc=$RUN_RC"; bad=1; }
+  subj=$(sed -n 's/^subject=//p' "$RUN_GO")
+  [[ "$subj" == "[ERROR] "* ]] || { echo "    subject prefix is not [ERROR]: $subj"; bad=1; }
+  [[ "$subj" == *"CLA startup_failure check unavailable"* ]] || { echo "    subject lacks the CLA unavailable part: $subj"; bad=1; }
+  [[ "$subj" != *"Unclassified"* ]] || { echo "    the CLA cause was not classified: $subj"; bad=1; }
+  grep -qF 'none (the check wrote no verdict)' "$RUN_GO" || { echo "    the body does not say the check wrote no verdict"; bad=1; }
+  grep -qF '(check report unavailable)' "$RUN_GO" || { echo "    the body lacks the report-unavailable fallback"; bad=1; }
+  return "$bad"
+}
+row E5 "T6': a failed CLA check with an empty verdict mails [ERROR] ... CLA startup_failure check unavailable" e5
 
 run_issue() { # run_issue <matrix-dir> <stack>
   new_run
@@ -647,15 +664,15 @@ if [[ "$R_RAN" -eq 1 ]]; then echo "R-arms: ran (terraform $("$TF_REAL" version 
 echo "=== $PASS passed / $FAIL failed ==="
 # The exact row set, so deleting a row call (or an R row when terraform is present) is a
 # failure rather than a smaller green total.
-EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 I1 I2"
+EXPECTED_ROWS="S1 S2 S3 S6 S4 S5 B1 B2 B3 B4 B5 B10 B11 B7 B8 B9 H1 E1 E2 E3 E4 E5 I1 I2"
 [[ "$R_RAN" -eq 0 ]] || EXPECTED_ROWS="$EXPECTED_ROWS R1 R2 R3 R4"
 if [[ "${ROWS[*]}" != "$EXPECTED_ROWS" ]]; then
   printf 'FATAL: rows run: %s\n       expected: %s\n' "${ROWS[*]}" "$EXPECTED_ROWS"
   exit 1
 fi
-# Anti-vacuity floor: the 20 unconditional rows. A floor, not an equality; the row-set check
-# above is the exact one.
-FLOOR=20
+# Anti-vacuity floor: the unconditional rows (20 -> 21 with T6' E5, #13457). A floor, not an
+# equality; the row-set check above is the exact one.
+FLOOR=21
 if (( PASS + FAIL < FLOOR )); then
   printf 'FATAL: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$FLOOR"
   exit 1

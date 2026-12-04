@@ -5901,6 +5901,10 @@ if want_scripts; then
   # #13445: the pull_request_target Actions event policies — the workflow<->canonical static guard
   # and the canonical<->live --check/--apply script, driven against a strict stubbed gh.
   run_suite "scripts/actions-event-policy" bash scripts/actions-event-policy.test.sh
+  # #13457: the CLA pull_request_target startup_failure check run by the infra/github drift leg
+  # (replaced the live --check probe), driven against an exact-argv fake gh, plus the
+  # WATCHED-subset-of-canonical pin that fails the #13480 trigger migration until it updates this check.
+  run_suite "scripts/cla-startup-failure-check" bash scripts/cla-startup-failure-check.test.sh
   # ADR-140: Layer A encryption-posture detector (the mechanical resolver behind
   # the "encryption at rest + in transit" design-time gate). TS-1..8,15..17 +
   # the MB-1..MB-12 mutation battery (fixture-isolated, not suite-pass-count).

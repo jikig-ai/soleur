@@ -1262,6 +1262,11 @@ PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 
 covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
 `knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
 
+> **Superseded 2026-12-04 (#13457):** the clause "a twice-daily read-only `--check` on the `infra/github` leg of
+> `scheduled-terraform-drift.yml`". The policy GET needs Administration: write for a GitHub App token, so the probe got
+> HTTP 403 on every run; it was removed. The `infra/github` leg now checks CLA run outcomes instead, and `--check` is a
+> local maintainer tool. See the 2026-12-04 addendum below.
+
 | Alternative | Verdict |
 |---|---|
 | `Mastercard/restapi` provider in `infra/github` | Rejected: third-party code beside the App key, token in state and posted plan output, weaker `-lockfile=readonly` |
@@ -1275,3 +1280,46 @@ canonical entry (or edit the guard), and code-owner review is not ruleset-enforc
 
 **Revisit** when `integrations/github` ships an Actions-policy resource, or GitHub ships a deny-list rule type. Detail,
 commands and rollback: `infra/github/README.md#actions-event-policies`.
+
+## Addendum 2026-12-04 (#13457, #13520): the live policy probe is replaced by a CLA run-outcome check
+
+Ruled by CTO agent, 2026-12-04 (recorded on #13520). The 2026-12-03 addendum put a read-only `--check` on the
+`infra/github` leg of `scheduled-terraform-drift.yml`, minted with a read-only Administration grant. GitHub's
+"Permissions required for GitHub Apps" page lists repository Administration **write** for
+`GET /repos/{owner}/{repo}/actions/policies` and `.../{policy_id}`, so the first scheduled run after the policies PR
+merged (run 47282951228, 2026-12-04 06:39 UTC) got HTTP 403 and reported `verdict=unverifiable`; a read-only `--check`
+with an operator token returns `clean`. The probe could never pass as built.
+
+**Decision.** Remove the probe (its App-token mint, check, issue filer and close steps) instead of widening the mint.
+The `infra/github` leg runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`,
+no App token). It reads the `pull_request_target` runs of `cla.yml` and `cla-evidence.yml` and returns one verdict:
+
+- `drift` when a run ended `startup_failure` in the last 26h, OR the newest completed `pull_request_target` run did;
+- `no-evidence` when a watched workflow has no completed `pull_request_target` run, or none in 7 days;
+- `unverifiable` when a read failed or a response was malformed (never read as clean);
+- `clean` otherwise, and only when both workflows were evaluated.
+
+Any non-clean verdict files or comments on `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`
+(label `infra-drift`), sends the ops email and sets the Sentry check-in to `error`; a `clean` run closes that issue.
+`scripts/apply-actions-event-policy.sh` and the canonical JSON stay for local use (`--check` with a repo admin's
+`gh auth token`; `--apply` stays operator-authorized).
+
+**Why.** An admin-write token minted twice a day for a read with no security impact is the wrong trade. Any one
+policy lifts GitHub's default block repo-wide (measured 2026-12-03), so the policies are not the boundary; the
+required lint `scripts/lint-actions-event-policy.py` in `guards-ruleset` is. What the live state can break is
+availability, and a refused CLA start (`startup_failure`) is that failure observed directly.
+
+| Alternative | Verdict |
+|---|---|
+| Widen the drift mint to Administration: write | Rejected: a standing admin-write mint on `soleur` twice a day to read a setting that is not the boundary |
+| Keep the probe with the read grant | Rejected: 403 on every run, a permanent `unverifiable` page |
+| Fold the CLA signal into the generic `infra: drift detected in github` issue | Rejected: its remedy is `terraform apply` and it never auto-closes |
+
+**Residual.** Policy configuration is no longer compared by automation: a change that leaves the CLA runs starting,
+or a narrowed `dev-ledger-reconcile` policy (that workflow is not watched, #13528), is unseen until a local `--check`.
+
+**Revisit** when the CLA workflows leave `pull_request_target` (#13480): remove the check step, its issue filer and
+close arm, the three reporter `if:` disjuncts, the Sentry status term and the job's `actions: read`, and close any
+open issue with the CLA title (the check's test pins its watched paths to the canonical, so that PR goes red until
+it does). Also revisit if GitHub scopes the default block per policy: the policies would then become a boundary and
+an automated configuration comparison would earn its admin-write cost.
