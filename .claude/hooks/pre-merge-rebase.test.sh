@@ -2796,8 +2796,147 @@ t_h2_mixed_and_quoted_still_run() {
              "gh pr merge 4242 --squash # --help"; do
     _h_run "T-H2 quoted" "$cmd" sync
   done
+  # `--help`/`-h` as the VALUE of a value-taking flag is a subject, not a help flag: gh merges (pflag).
+  for cmd in "gh pr merge 4242 --squash --subject --help" \
+             "gh pr merge 4242 --squash -t -h" \
+             "gh pr merge 4242 --squash --body -h" \
+             "gh pr merge 4242 -st --help" \
+             "gh pr merge 4242 --squash -dt -h" \
+             "gh pr merge 4242 --squash > --help"; do
+    _h_run "T-H2 flag-value" "$cmd" sync
+  done
   # Control: a plain merge syncs, so every skip row above is not satisfied by an earlier exit.
   _h_run "T-H2 control" "gh pr merge 4242 --squash" sync
+}
+
+# --- T-D1 / T-D2: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) --------
+# Disarming auto-merge is the safety step review-evidence-comment.md requires BEFORE pushing a CI fix, so it
+# must pass even with a dirty tree or an unreviewed branch. The RAW command passes only when EVERY segment is a
+# disarm whose sole flag is `--disable-auto` (plus `-R/--repo <owner/repo>`), with no quote, `$`, backtick,
+# backslash or control byte anywhere. Any other segment (a merge flag, a second real merge, even `git status`)
+# keeps the hook running.
+t_d1_disarm_passes_through() {
+  local cmd
+  for cmd in "gh pr merge 4242 --disable-auto" \
+             "gh pr merge --disable-auto" \
+             "gh pr merge --disable-auto 4242 -R jikig-ai/soleur" \
+             "gh pr merge https://github.com/jikig-ai/soleur/pull/4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto 2>&1" \
+             "GH_REPO=jikig-ai/soleur gh pr merge 4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto; gh pr merge 4243 --disable-auto" \
+             "gh pr merge 4242 --disable-auto
+gh pr merge 4243 --disable-auto"; do
+    _h_run "T-D1" "$cmd" skip
+  done
+  # Unreviewed branch with an uncommitted file: a disarm must reach neither the review-evidence deny nor the
+  # uncommitted-changes deny.
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  local work="$tmp/work" incidents="$tmp/incidents" out rc=0
+  mkdir -p "$work" "$incidents"
+  init_git_repo "$work"
+  git -C "$work" commit -q --allow-empty -m "init"
+  git -C "$work" checkout -q -b feat-no-review
+  printf 'v1\n' > "$work/ci-fix.txt"
+  git -C "$work" add ci-fix.txt
+  git -C "$work" commit -q -m "feature work"
+  # Tracked AND modified: the uncommitted-changes check reads `git diff HEAD`, which ignores untracked files.
+  printf 'wip\n' > "$work/ci-fix.txt"
+  out=$(make_payload "$work" "gh pr merge 123 --disable-auto" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || rc=$?
+  assert_no_intercept "T-D1 disarm on an unreviewed, dirty branch: no deny, no incident" "$incidents" "$out" "$rc"
+  # REVIEWED branch, tracked file dirty (T2's fixture): the review-evidence deny cannot mask the
+  # uncommitted-changes deny here, so this row alone pins that the pass-through precedes it.
+  local work2="$tmp/work2" inc2="$tmp/inc2" out2 rc2=0
+  mkdir -p "$work2" "$inc2"
+  init_git_repo "$work2"
+  echo "initial" > "$work2/file.txt"
+  git -C "$work2" add file.txt
+  git -C "$work2" commit -q -m "init"
+  attach_origin "$work2" "$tmp/origin2.git"
+  git -C "$work2" checkout -q -b feat-dirty
+  seed_review_evidence "$work2"
+  echo "dirty" > "$work2/file.txt"
+  out2=$(make_payload "$work2" "gh pr merge 124 --disable-auto" | INCIDENTS_REPO_ROOT="$inc2" "$HOOK" 2>/dev/null) || rc2=$?
+  assert_no_intercept "T-D1 disarm on a reviewed branch with a dirty tracked file: no uncommitted-changes deny" "$inc2" "$out2" "$rc2"
+}
+
+t_d2_disarm_lookalikes_still_run() {
+  local cmd
+  for cmd in "gh pr merge 4242 --subject --disable-auto" \
+             "gh pr merge 4242 --disable-auto --squash" \
+             "gh pr merge 4242 -s --disable-auto" \
+             "gh pr merge 4242 --disable-auto --admin" \
+             "gh pr merge 4242 --disable-auto && gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --squash # --disable-auto" \
+             "gh pr merge 4242 '--squash' '--subject' --disable-auto" \
+             'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
+             'gh pr merge 4242 --squash --body "--disable-auto"' \
+             "gh pr merge 4242 --disable-auto \\
+  --squash" \
+             "gh pr merge 4242 --disable-auto & gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto | gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; (gh pr merge 4242 --squash)" \
+             "gh pr merge 4242 --disable-auto; { gh pr merge 4242 --squash; }" \
+             "gh pr merge 4242 --disable-auto; if true; then gh pr merge 4242 --squash; fi" \
+             "gh pr merge 4242 --disable-auto; echo 4242 | xargs gh pr merge --squash" \
+             "gh pr merge 4242 --disable-auto; bash -c 'gh pr merge 4242 --squash'" \
+             "gh pr merge 4242 --disable-auto; eval gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; ! gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge" \
+             "xargs gh pr merge 4242 --disable-auto < args.txt" \
+             "gh pr merge 4242 --disable-auto; git status" \
+             "bash plugins/soleur/scripts/lib/session-state.sh with_lock merge-main 600 -- gh pr merge 4242 --disable-auto"; do
+    _h_run "T-D2" "$cmd" sync
+  done
+  # The helper itself, for shapes the hook's own detector never reaches (a merge
+  # inside an assignment's `$(...)` is not at a boundary, so the hook skips before
+  # asking the helper). Positive control first: a helper that always said "no"
+  # would pass every escape row.
+  local lib="$SCRIPT_DIR/lib/incidents.sh" rc
+  for cmd in "gh pr merge 4242 --disable-auto" \
+             'X=$(gh pr merge 4242 --squash) gh pr merge 4242 --disable-auto' \
+             "gh pr merge 4242 --disable-auto & gh pr merge 4242 --squash" \
+             "gh pr merge 4242 --disable-auto; gh api -X PUT repos/jikig-ai/soleur/pulls/4242/merge" \
+             "gh pr merge 4242 '--squash' '--subject' --disable-auto" \
+             "gh pr merge 4242 --disable-auto'=false' \"--squash\"" \
+             'gh pr merge 4242 "--auto" "-t" --disable-auto' \
+             'gh pr merge 4242 --disable-auto -R a&gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash' \
+             'gh pr merge 4242 --disable-auto -R $(gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash)' \
+             'gh pr merge 4242 --disable-auto -R {o,gh${IFS}pr${IFS}merge${IFS}4242${IFS}--squash}' \
+             'gh pr merge 4242 --disable-auto --repo x|bash' \
+             $'gh pr merge 4242 --disable-auto\f# ; gh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto\r# ; gh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto # note \\\ngh pr merge 4242 --squash' \
+             $'gh pr merge 4242 --disable-auto -R x\\\\\n./merge.sh' \
+             "gh pr merge 4242 --disable-auto \"<<\"\"gh\"
+command gh pr merge 4242 --squash
+gh pr merge 4242 --disable-auto" \
+             "PATH=./bin:/usr/bin gh pr merge 4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto >.git/hooks/pre-push" \
+             'gh pr merge 4242 --disable-auto "$(gh pr merge 4243 --squash)"' \
+             'gh pr merge 4242 --disable-auto "`gh pr merge 4243 --squash`"' \
+             'gh pr merge 4242 --disable-auto "--squash"' \
+             $'gh pr merge 4242 --disable-auto\ngh pr merge 4242 --squash' \
+             "gh pr merge 4242 --disable-auto & sh m.sh" \
+             "gh pr merge 4242 --disable-auto -R o/r & sh m.sh" \
+             "xargs gh pr merge 4242 --disable-auto" \
+             "LANG=C gh pr merge 4242 --disable-auto" \
+             "GH_REPO=o/r&sh gh pr merge 4242 --disable-auto" \
+             "gh pr merge 4242 --disable-auto 2>&1 >/dev/null"; do
+    rc=0
+    bash -c 'source "$1" 2>/dev/null; merge_disarm_only "$2"' _ "$lib" "$cmd" || rc=$?
+    if [[ "$cmd" == "gh pr merge 4242 --disable-auto" || "$cmd" == "gh pr merge 4242 --disable-auto 2>&1 >/dev/null" ]]; then
+      _verdict "T-D2 helper accepts the bare disarm [$cmd]" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)" "rc=$rc"
+    else
+      _verdict "T-D2 helper refuses a piggybacked merge [$cmd]" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc"
+    fi
+  done
+  # Linear time: a ~1 MB command must be judged well inside a hook timeout (a hook that times out does not
+  # block the tool). A quadratic `${raw//[[:space:]]/}` precheck took 10 s on 80 KB of spaces.
+  rc=0
+  timeout 10 bash -c 'source "$1" 2>/dev/null; merge_disarm_only "gh pr merge 4242 --squash #$(printf "%1000000s" "")"' \
+    _ "$lib" || rc=$?
+  _verdict "T-D2 helper judges a 1 MB command inside 10 s (refused)" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc (124 = timed out)"
 }
 
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
@@ -2815,6 +2954,21 @@ _verdict_selftest() {
 }
 
 _verdict_selftest
+
+# --- Instrument self-test: _h_run's BOTH arms must be able to fail -------------------------------
+# A wrong expectation on each arm must move FAIL; otherwise every T-H / T-D row is vacuous.
+_h_run_selftest() {
+  local p0="$PASS" f0="$FAIL" t0="$TOTAL"
+  _h_run "self-test sync arm" "gh pr merge 4242 --disable-auto" sync >/dev/null
+  _h_run "self-test skip arm" "gh pr merge 4242 --squash" skip >/dev/null
+  if [[ "$FAIL" != "$((f0 + 2))" || "$TOTAL" != "$((t0 + 2))" ]]; then
+    printf 'FATAL: anti-vacuity: _h_run did not fail a wrong expectation (FAIL %s->%s)\n' "$f0" "$FAIL" >&2
+    exit 2
+  fi
+  PASS="$p0"; FAIL="$f0"; TOTAL="$t0"
+}
+
+_h_run_selftest
 
 # Counted at the CALL SITE, never inside a helper, so deleting a case or its call
 # cannot keep the count (ADR-193).
@@ -2901,7 +3055,9 @@ for _case in \
   t_r2_foreign_still_legacy \
   t_r3_same_repo_unreviewed_denies \
   t_h1_help_forms_pass_through \
-  t_h2_mixed_and_quoted_still_run; do
+  t_h2_mixed_and_quoted_still_run \
+  t_d1_disarm_passes_through \
+  t_d2_disarm_lookalikes_still_run; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -2921,7 +3077,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=81
+EXPECTED_CASES=83
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

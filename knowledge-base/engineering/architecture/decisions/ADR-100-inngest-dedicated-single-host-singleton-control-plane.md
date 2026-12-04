@@ -2026,3 +2026,29 @@ Evidence and the full row list: `knowledge-base/engineering/operations/reference
 | Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
 | Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state |
 | Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |
+
+## Addendum — 2026-12-02 (#12742) — stale app rows are archived by a gated op, never by name
+
+Appended; nothing above is changed. App rows live in the dedicated Supabase Postgres, not Redis, so they survive every host
+replace. Under `inngest start` (Poll=false) both v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on
+each 60 s tick (see the 2026-11-30 amendment above), so the two placeholder rows left from the private-URL era (`http://10.0.1.10:3000/api/inngest` and
+`http://localhost:3000/api/inngest`, both named `""`, owning no functions) keep a plaintext poll to web-1 alive after the
+public-sdk_url replace.
+
+- **Removal.** Only through `cutover-inngest.yml op=archive-stale-apps`: the web-host hook
+  `apps/web-platform/infra/inngest-archive-stale-apps.sh` calls `deleteApp(id)` (a soft delete: `archived_at` is set) on
+  exactly those two URLs, after one complete read and every precondition passing, and re-reads to verify. The op runs in the
+  `inngest-cutover` environment (reviewer-gated); `op=archive-stale-apps-dry-run` is the ungated read that precedes it.
+- **No restore op.** The op is forward-only (CTO ruling, 2026-12-02). The archived rows are inert: the predicates and the
+  re-read prove they owned no function and the public row did not move. Recovery is the dry-run, then apply; a lost public
+  row is fixed by the SDK re-sync (the next web deploy, or the runbook's `PUT` re-sync).
+- **Forbidden.** `deleteAppByName` deletes the first row whose name matches; every placeholder is named `""`, so it can hit the
+  wrong row. No code calls it.
+- **Known re-appearance path.** `inngest-bootstrap.sh` defaults `SDK_URL` to the loopback URL; a boot without the rendered
+  `sdk_url` would un-archive the localhost row (#13371).
+
+This records the shipped mechanism, not a run: the archive itself happens on the owner's go. The contract (preconditions,
+reasons, verification, recovery) is in the runbook's "Stale app rows: `op=archive-stale-apps` (#12742)" section of
+`knowledge-base/engineering/operations/runbooks/inngest-server.md`, and the rulings are in
+`knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
+extends Decision 1's control plane, it does not reverse it.

@@ -519,23 +519,104 @@ t15_commit_body_fp_pass() {
   rm -rf "$tmp"
 }
 
-t1_unpushed_commits_deny
-t2_clean_state_pass
-t3_on_main_pass
-t4_detached_head_pass
-t5_no_upstream_pass
-t6_non_merge_command_pass
-t7_chained_command_deny
-t7b_rtk_prefixed_merge_deny
-t8_substring_false_positive_pass
-t9_fetch_failure_deny
-t10_settings_json_valid
-t11_hook_ordering
-t12_emit_incident_prefix_length
-t13_incidents_redirect
-t14_stdout_json_clean
-t15_commit_body_fp_pass
+# --- T16/T17: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) ---------
+# Disarming auto-merge BEFORE pushing a CI fix is the order review-evidence-comment.md requires, so a disarm
+# must pass with unpushed commits. Only an invocation whose sole flag is `--disable-auto` (plus -R/--repo
+# <value>) is a disarm; a merge flag beside it, a value-taking flag swallowing it, or a second real merge keeps
+# the gate live.
+_t16_unpushed_fixture() {
+  local tmp="$1" branch="$2"
+  read -r work origin incidents < <(make_synced_branch "$tmp" "$branch")
+  assert_fixture_dir "$work"
+  echo "fix" > "$work/fix.txt"
+  git -C "$work" add fix.txt
+  git -C "$work" commit -q -m "the actual fix"
+  echo "$work $incidents"
+}
+
+t16_disarm_with_unpushed_pass() {
+  local cmd
+  for cmd in "gh pr merge 123 --disable-auto" \
+             "gh pr merge --disable-auto" \
+             "gh pr merge 123 --disable-auto -R jikig-ai/soleur" \
+             "gh pr merge 123 --disable-auto; gh pr merge 124 --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_pass "T16 disarm with unpushed commits [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+t17_disarm_lookalikes_deny() {
+  local cmd
+  for cmd in "gh pr merge 123 --subject --disable-auto" \
+             "gh pr merge 123 --disable-auto --squash" \
+             "gh pr merge 123 --disable-auto && gh pr merge 123 --squash" \
+             "gh pr merge 123 --squash # --disable-auto" \
+             "gh pr merge 123 --disable-auto & gh pr merge 123 --squash" \
+             "gh pr merge 123 --disable-auto; (gh pr merge 123 --squash)" \
+             "gh pr merge 123 --disable-auto; bash -c 'gh pr merge 123 --squash'" \
+             "gh pr merge 123 '--squash' '--subject' --disable-auto" \
+             'gh pr merge 123 --disable-auto "$(gh pr merge 124 --squash)"' \
+             "gh pr merge 123 --disable-auto -R a&gh pr merge 123 --squash" \
+             "git status && gh pr merge 123 --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm-lookalike")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T17 disarm lookalike still gated [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
+# Reported with printf + exit, never through the helpers under test (ADR-193).
+_assert_selftest() {
+  local p0="$PASS" f0="$FAIL" t0="$TOTAL" d; d=$(mktemp -d)
+  assert_pass "self-test" "$d" '{"hookSpecificOutput":{"permissionDecision":"deny"}}' 0 >/dev/null
+  assert_deny "self-test" "$d" "" 0 >/dev/null
+  assert_pass "self-test" "$d" "" 0 >/dev/null
+  rm -rf "$d"
+  if [[ "$FAIL" != "$((f0 + 2))" || "$PASS" != "$((p0 + 1))" || "$TOTAL" != "$((t0 + 3))" ]]; then
+    printf 'FATAL: anti-vacuity: assert_pass/assert_deny did not move their counters (PASS %s->%s FAIL %s->%s)\n' \
+      "$p0" "$PASS" "$f0" "$FAIL" >&2
+    exit 2
+  fi
+  PASS="$p0"; FAIL="$f0"; TOTAL="$t0"
+}
+_assert_selftest
+
+# Counted at the CALL SITE (ADR-193), so deleting a case or its call trips the floor below.
+CASES=0
+for _case in t1_unpushed_commits_deny \
+             t2_clean_state_pass \
+             t3_on_main_pass \
+             t4_detached_head_pass \
+             t5_no_upstream_pass \
+             t6_non_merge_command_pass \
+             t7_chained_command_deny \
+             t7b_rtk_prefixed_merge_deny \
+             t8_substring_false_positive_pass \
+             t9_fetch_failure_deny \
+             t10_settings_json_valid \
+             t11_hook_ordering \
+             t12_emit_incident_prefix_length \
+             t13_incidents_redirect \
+             t14_stdout_json_clean \
+             t15_commit_body_fp_pass \
+             t16_disarm_with_unpushed_pass \
+             t17_disarm_lookalikes_deny; do
+  "$_case"
+  CASES=$((CASES + 1))
+done
+EXPECTED_CASES=18
+if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+  exit 1
+fi
 
 echo
-echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
+echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 [[ "$FAIL" -eq 0 ]] || exit 1
