@@ -94,7 +94,7 @@ Draft PR: #13545. The technical forks were ruled by the CTO agent on 2026-12-04 
 - Sweeping every "push dequeues" site → property 5 → out of the approved scope; tracked in #13547.
 - Branch-scoping the stop hook's ON_STOP auto-pick → property 8 → not needed once `--live-run` suppresses the new signal there; tracked in #13548.
 
-**Measured firing rate (#13494 "a row measures the firing rate before and after").** Count-only local survey, 2026-12-04: last 30 days of top-level Claude Code transcripts on the operator's machine, last 2 MiB of each (the script's default tail), per-`tool_result` counting as in `triage-session.sh`. No transcript content was printed or stored. Scripts: `/tmp/claude-1000/s/430598154799/scratchpad/survey/tf_survey.py` and `tf_survey_anchored.py` (scratch, not committed). With the line-anchored pattern below, 505 sessions had tool results (median 11 per session):
+**Measured firing rate (#13494 "a row measures the firing rate before and after").** Count-only local survey, 2026-12-04: last 30 days of top-level Claude Code transcripts on the operator's machine, last 2 MiB of each (the script's default tail), per-`tool_result` counting as in `triage-session.sh`. No transcript content was printed or stored. Scripts: `tf_survey.py` and `tf_survey_anchored.py` (scratch, not committed). With the line-anchored pattern below, 505 sessions had tool results (median 11 per session):
 
 | Threshold | Old pattern (`^Exit code:` required) | New pattern (colon optional, line-anchored) | New, excluding exit code 1 |
 |---|---|---|---|
