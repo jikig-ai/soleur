@@ -257,7 +257,7 @@ every ship/SKILL.md edit, in the same call.
 
 Fold the pointer into the start of the "If the PR is a draft, mark it ready with a user token" paragraph, so the
 paragraph's final colon still introduces the fence. Example: "If the PR is a draft, first run
-[the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards)
+[the repo-wide guards](../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards)
 on this head as separate Bash calls, then mark it ready with a user token ...".
 
 "As separate Bash calls" matters: the guards include `tsc` and a 600 s kb-consumers run, so they must not ride
@@ -400,7 +400,7 @@ them to your suite)" with one bullet, wrapped to the file's width. Example:
    - "Each meaningful event": change "React to the final state (the last non-heartbeat event)" to "... (the last
      non-heartbeat event; `shard_red` and `queue_wait` lines are not final)". Naming only `shard_red` would imply
      that the other informational lines are final. Then add "If the watch expires with no terminal line, re-arm per
-     [monitor-hygiene.md](./references/monitor-hygiene.md), at most 3 windows, then treat it as the timeout exit."
+     [monitor-hygiene.md](../references/monitor-hygiene.md), at most 3 windows, then treat it as the timeout exit."
 4. **merge-pr prose** (unbudgeted):
    - Right after the sentence "On `[ship.phase7.required_failed]` or `[ship.phase7.dirty]`, follow ship/SKILL.md
      Phase 7's handling ..." in the marker paragraph, add: "`[ship.phase7.shard_red]` is informational (a
@@ -667,3 +667,6 @@ The review panel changed four pieces of prose quoted above. The original text in
 Ship headroom after these changes: 102 B (AC1 asks for at least 100).
 - **Fixture hardening (test-design seat).** The seat ran mutation tests against the fence. Three allowlist mutants survived: dropping `A-Z`, keeping shell metacharacters, and keeping `\`/`$`. A fourth survived by cutting the name to 100 characters before cleaning it. The S2 row now has 13 names: it adds a name full of shell metacharacters and an uppercase name, and the 150-character name now starts with control bytes. New prose pins check the shard_red sentences in both SKILL.md files. `MIN_VERDICTS` was 2966, which still passed when every S row was switched off; it is now 3063, the measured green total (after a fix-round pinned the dedup key with a `dup`/`dup<SOH>` pair).
 - **Dedup contract.** The fence prints one `shard_red` line per cleaned name per poll invocation. Two checks whose names clean to the same string share one line. That is acceptable, because fix step 1 lists every raw red check anyway.
+- **QA re-run of the ACs at 6281f872c6.** AC2 printed `link`, AC3 printed `ok` with the awk pattern changed as noted above, AC4 printed 0, and AC5 found 0 occurrences of `in test argv`. Two ACs were superseded by the review fixes:
+  - AC5: the bullet now names `ALWAYS_ON_SUITES`, the array a reader edits, where it used to say `always_on`. It still contains `non-comment line`, `covering edge` and the baseline file name, and still does not contain `sandbox`.
+  - AC8: the paragraph now says `until 90 min after the first arm` where it used to say `at most 3`. `MAX_POLL_MIN=90` appears once in each of the two SKILL.md files.
