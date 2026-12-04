@@ -96,7 +96,7 @@ seed() {
 run() {
   OUT=""; ERR=""; RC=0
   local o="$MOCKD/stdout" e="$MOCKD/stderr"
-  ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+  ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=soleur-ai/soleur \
       WATCH_DRIFT_GROUP=light WATCH_DURATIONS="${SCENE_DUR:-$BASE/durations.tsv}" WATCH_MANIFEST="${SCENE_MAN:-$BASE/manifest.tsv}" \
       bash "$SUT" "$@" ) > "$o" 2> "$e"
   RC=$?; OUT="$(cat "$o")"; ERR="$(cat "$e")"
@@ -208,7 +208,7 @@ f-floor-big	1500000
 f-meas-x	5000
 f-meas-y	5000
 EOF
-( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
+( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=soleur-ai/soleur bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
 [[ "$RC" -eq 78 && "$ERR" == *"xtrace"* ]] && pass "S9c bash -x refused with exit 78" || fail "S9c (rc=$RC)"
 
@@ -498,7 +498,7 @@ grep -qF 'group: shard-balance-watch' <<<"$wf" || wf_missing="$wf_missing concur
 grep -qF 'cancel-in-progress: false' <<<"$wf" || wf_missing="$wf_missing cancel"
 grep -qE '^        run: bash scripts/watch-shard-balance-11564\.sh' <<<"$wf" || wf_missing="$wf_missing run"
 grep -qE 'dry_run' <<<"$wf" || wf_missing="$wf_missing dry_run-input"
-grep -qF "github.repository == 'jikig-ai/soleur'" <<<"$wf" || wf_missing="$wf_missing repo-scope"
+grep -qF "github.repository == 'soleur-ai/soleur'" <<<"$wf" || wf_missing="$wf_missing repo-scope"
 [[ -z "$wf_missing" ]] && pass "S10 workflow contract: cron/permissions/concurrency/repo-scope/dry_run/run line" || fail "S10 missing:$wf_missing"
 
 # ---- S11: observed gh call allowlist -----------------------------------------

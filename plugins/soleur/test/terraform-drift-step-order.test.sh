@@ -152,8 +152,8 @@ steps = [s for s in (yaml.safe_load(open(wf))["jobs"]["drift-check"]["steps"] or
 CLAUSE = "steps.actions_event_policy.outcome == 'failure'"
 SENTRY_TERM = "(matrix.directory != 'infra/github' || steps.actions_event_policy.outcome == 'success')"
 LABEL = "Ensure infra-drift label exists"
-DRIFT_TITLE = "infra: Actions event policy drift (jikig-ai/soleur)"
-UNVERIFIABLE_TITLE = "infra: Actions event policy check unavailable (jikig-ai/soleur)"
+DRIFT_TITLE = "infra: Actions event policy drift (soleur-ai/soleur)"
+UNVERIFIABLE_TITLE = "infra: Actions event policy check unavailable (soleur-ai/soleur)"
 EITHER = 'select(.title == \\"${DRIFT_TITLE}\\" or .title == \\"${UNVERIFIABLE_TITLE}\\")'
 
 def code(run):

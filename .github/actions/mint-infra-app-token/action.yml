@@ -42,7 +42,7 @@ inputs:
     # satisfy it) and census G7f (parsed value).
     default: soleur-infra-app
   installation-id:
-    description: 'soleur-infra App installation id on jikig-ai (166065653).'
+    description: 'soleur-infra App installation id on soleur-ai (188937241).'
     required: true
   permissions:
     description: >

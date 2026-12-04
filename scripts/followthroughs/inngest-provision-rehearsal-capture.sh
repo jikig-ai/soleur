@@ -119,11 +119,11 @@ fi
 
 # THE RUN COUPLING: --evidence-url must name the same run the host name encodes — the pair
 # binds a measured rehearsal to the run whose log proves it (#8010 Guard-4 precedent).
-if [[ ! "$EVIDENCE_URL" =~ ^https://github\.com/jikig-ai/soleur/actions/runs/[0-9]+ ]]; then
-  echo "refusing: --evidence-url must be an Actions run URL for this repository (https://github.com/jikig-ai/soleur/actions/runs/<id>). Got: ${EVIDENCE_URL}" >&2
+if [[ ! "$EVIDENCE_URL" =~ ^https://github\.com/soleur-ai/soleur/actions/runs/[0-9]+ ]]; then
+  echo "refusing: --evidence-url must be an Actions run URL for this repository (https://github.com/soleur-ai/soleur/actions/runs/<id>). Got: ${EVIDENCE_URL}" >&2
   exit 64
 fi
-_url_run_id="${EVIDENCE_URL#https://github.com/jikig-ai/soleur/actions/runs/}"
+_url_run_id="${EVIDENCE_URL#https://github.com/soleur-ai/soleur/actions/runs/}"
 _url_run_id="${_url_run_id%%/*}"
 _url_run_id="${_url_run_id%%\?*}"
 _host_run_id="${HOST_NAME#soleur-inngest-rehearsal-}"

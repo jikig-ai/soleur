@@ -55,7 +55,7 @@ FLOOR_DRIFT_BOUND_MS=300000
 LEG_DRIFT_RATIO=1.30
 SAMPLE=5
 GEN="${WATCH_GEN:-scripts/regenerate-shard-manifest.py}"
-GH_REPO="${GH_REPO:-jikig-ai/soleur}"
+GH_REPO="${GH_REPO:-soleur-ai/soleur}"
 DRY_RUN=0; PRINT_REPORT=0
 case "${1:-}" in
   "") ;;

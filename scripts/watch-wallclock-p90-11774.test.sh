@@ -121,7 +121,7 @@ cr() { printf '{"name":"%s","conclusion":%s,"check_suite":{"id":%s},"started_at"
 run() {
   OUT=""; ERR=""; RC=0
   local o="$MOCKD/stdout" e="$MOCKD/stderr"
-  ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+  ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=soleur-ai/soleur \
       WATCH_SAMPLE="${WSAMP:-10}" WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" \
       bash "$SUT" "$@" ) > "$o" 2> "$e"
   RC=$?; OUT="$(cat "$o")"; ERR="$(cat "$e")"
@@ -486,12 +486,12 @@ mkscene; seed_green_scene; : > "$MOCKD/fail_api"; run
 [[ "$RC" -eq 3 && "$(ncalls 'issue')" -eq 0 ]] \
   && pass "T8c check-runs API failure: exit 3" || fail "T8c (rc=$RC)"
 mkscene; seed_green_scene
-( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=soleur-ai/soleur \
     WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
 [[ "$RC" -eq 78 && "$ERR" == *"xtrace"* ]] && pass "T8d bash -x refused with exit 78" || fail "T8d (rc=$RC)"
 mkscene
-( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=soleur-ai/soleur \
     WATCH_SAMPLE='10; rm -rf /' WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" \
     bash "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
@@ -552,7 +552,7 @@ grep -qF 'group: wallclock-p90-watch' <<<"$wf" || wf_missing="$wf_missing concur
 grep -qF 'cancel-in-progress: false' <<<"$wf" || wf_missing="$wf_missing cancel"
 grep -qE '^        run: bash scripts/watch-wallclock-p90-11774\.sh' <<<"$wf" || wf_missing="$wf_missing run"
 grep -qE 'dry_run' <<<"$wf" || wf_missing="$wf_missing dry_run-input"
-grep -qF "github.repository == 'jikig-ai/soleur'" <<<"$wf" || wf_missing="$wf_missing repo-scope"
+grep -qF "github.repository == 'soleur-ai/soleur'" <<<"$wf" || wf_missing="$wf_missing repo-scope"
 grep -qF 'timeout-minutes: 15' <<<"$wf" || wf_missing="$wf_missing timeout"
 [[ -z "$wf_missing" ]] && pass "T11 workflow contract: cron/permissions/concurrency/repo-scope/dry_run/run line" || fail "T11 missing:$wf_missing"
 

@@ -47,7 +47,7 @@ name: code-quality follow-ups watch
 # third arrival replaces the pending one (negligible at a weekly cadence).
 #
 # RENAME OR TRANSFER: a repository rename or transfer makes all three job `if:` lines (which name
-# jikig-ai/soleur) skip silently; update them in the same change.
+# soleur-ai/soleur) skip silently; update them in the same change.
 #
 # SELF-DISABLE: once a tracker is not OPEN, or no longer resolves, its job is a cheap
 # no-op that prints a ::notice:: pointing here.
@@ -107,7 +107,7 @@ concurrency:
 
 jobs:
   reeval-9730:
-    if: github.repository == 'jikig-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: github.repository == 'soleur-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -129,7 +129,7 @@ jobs:
           bash scripts/watch-code-quality-reeval-9730.sh ${args[@]+"${args[@]}"}
 
   reeval-10515:
-    if: github.repository == 'jikig-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: github.repository == 'soleur-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -151,7 +151,7 @@ jobs:
           bash scripts/watch-lint-ratchet-reeval-10515.sh ${args[@]+"${args[@]}"}
 
   triggers-11177:
-    if: github.repository == 'jikig-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    if: github.repository == 'soleur-ai/soleur' && (github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

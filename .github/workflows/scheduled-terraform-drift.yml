@@ -1516,7 +1516,7 @@ jobs:
         uses: ./.github/actions/mint-infra-app-token
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}
-          installation-id: "166065653"
+          installation-id: "188937241"
           permissions: '{"administration":"read"}'
           repositories: soleur
 
@@ -1710,8 +1710,8 @@ jobs:
           # `run:` without `shell:` is `bash -e {0}` with NO pipefail; the dedupe query below
           # also has no pipe, so a failed `gh issue list` reaches its error branch.
           set -o pipefail
-          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
-          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
+          DRIFT_TITLE="infra: Actions event policy drift (soleur-ai/soleur)"
+          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (soleur-ai/soleur)"
           TIMESTAMP=$(date -u '+%Y-%m-%d %H:%M UTC')
           REPORT="${RUNNER_TEMP}/actions-event-policy.txt"
           # An empty verdict means the probe step died before writing one (a timeout): unverifiable.
@@ -1746,7 +1746,7 @@ jobs:
                 echo "## Actions event policy check unavailable"
               fi
               echo ""
-              echo "**Repository:** \`jikig-ai/soleur\`"
+              echo "**Repository:** \`soleur-ai/soleur\`"
               echo "**Verdict:** \`${VERDICT}\`"
               echo "**Token mint step:** \`${MINT_OUTCOME:-unknown}\`"
               echo "**Detected:** ${TIMESTAMP}"
@@ -1813,8 +1813,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -o pipefail
-          DRIFT_TITLE="infra: Actions event policy drift (jikig-ai/soleur)"
-          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (jikig-ai/soleur)"
+          DRIFT_TITLE="infra: Actions event policy drift (soleur-ai/soleur)"
+          UNVERIFIABLE_TITLE="infra: Actions event policy check unavailable (soleur-ai/soleur)"
           LIST_RC=0
           OPEN=$(gh issue list --label "infra-drift" --state open \
             --limit 100 \
@@ -1883,11 +1883,11 @@ jobs:
           fi
           if [[ "${POLICY_FAILED:-}" == "true" ]]; then
             if [[ "${POLICY_VERDICT:-}" == "drift" ]]; then
-              SUBJ_PARTS+=("Actions event policy drift on jikig-ai/soleur")
+              SUBJ_PARTS+=("Actions event policy drift on soleur-ai/soleur")
               TYPE_PARTS+=("Actions event policy drift")
             else
               PREFIX="ERROR"
-              SUBJ_PARTS+=("Actions event policy could not be verified on jikig-ai/soleur")
+              SUBJ_PARTS+=("Actions event policy could not be verified on soleur-ai/soleur")
               TYPE_PARTS+=("Actions event policy unverifiable (verdict ${POLICY_VERDICT:-none})")
             fi
           fi

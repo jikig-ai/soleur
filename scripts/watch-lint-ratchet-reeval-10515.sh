@@ -12,7 +12,7 @@
 # Data window: 2026-10-19 (the merge of PR #10514) to now. Hits are LEADS, not verdicts.
 # The keywords below are hardcoded from the 2026-10-22 triage comment on #10515 (the six
 # deferred items, item 4 split into Windows and notebooks, and the sharpened trigger for
-# item 3); every query hardcodes `repo:jikig-ai/soleur` and built-in keywords only, so no
+# item 3); every query hardcodes `repo:soleur-ai/soleur` and built-in keywords only, so no
 # third-party text ever reaches a query. Third-party strings (titles, logins, commit
 # subjects) are rendered only through wn_sanitize, as inert code spans; bodies are never
 # pasted.
@@ -87,7 +87,7 @@ add() { BODY_ACC+="$1"$'\n'; }
 SEARCH_JSON=""
 run_search() {
   local q enc raw errf rc err http label="$2"
-  q="repo:jikig-ai/soleur created:>=${WINDOW_START} $1"
+  q="repo:soleur-ai/soleur created:>=${WINDOW_START} $1"
   enc="$(jq -rn --arg q "$q" '$q | @uri')" || enc=""
   if [[ -z "$enc" ]]; then
     echo "::error::search for '${label}' failed (could not encode the query); posting nothing (the next run retries)" >&2
@@ -144,7 +144,7 @@ render_search() {
   [[ "$total" =~ ^[0-9]+$ && "$n" =~ ^[0-9]+$ ]] || return 3
   add "#### ${heading}"
   add ""
-  add "Search: \`${terms}\` (repo \`jikig-ai/soleur\`, created on or after ${WINDOW_START}). Keyword search: hits are leads, not verdicts."
+  add "Search: \`${terms}\` (repo \`soleur-ai/soleur\`, created on or after ${WINDOW_START}). Keyword search: hits are leads, not verdicts."
   [[ -z "$note" ]] || add "$note"
   add ""
   if [[ "$total" -eq 0 && "$n" -eq 0 ]]; then

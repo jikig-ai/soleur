@@ -83,7 +83,7 @@ if [[ " $* " == *" secret set "* ]]; then v="$(cat)"; fi
 no() { printf 'gh %s\n' "$*" >>"$D/refused.log"; exit 64; }
 printf 'gh %s\n' "$*" >>"$D/argv.log"
 [[ "${GH_TOKEN:-}" == "$S_INST" ]] || no "(not the installation token)" "$@"
-R=jikig-ai/soleur
+R=soleur-ai/soleur
 if [[ $# -eq 8 && "$1 $2 $3 $4 $5 $6 $7 $8" == "secret list --repo $R --app actions --json name,updatedAt" ]]; then
   [[ ! -f "$D/ghlistfail" ]] || exit 1
   ( shopt -s nullglob; for f in "$D"/ghsec/*; do jq -nc --arg n "${f##*/}" --arg u "$(cat "$f")" '{name:$n,updatedAt:$u}'; done ) | jq -s .
@@ -125,10 +125,10 @@ case "$method $url" in
     [[ "$hdr" == "header = \"Authorization: Bearer $S_MINT\"" ]] || no "(not the mint token)"
     jq -e '. == {name:"github-actions-deploy",duration:"8760h"}' <<<"$data" >/dev/null || no "(bad mint body)"
     reply cfmint "$(jq -nc --arg i "$S_ID" --arg s "$S_SECRET" '{success:true,result:{id:"11111111-2222-4333-8444-555555555555",name:"github-actions-deploy",client_id:$i,client_secret:$s}}')" 200 ;;
-  "GET $GH/app/installations/166065653")
+  "GET $GH/app/installations/188937241")
     [[ "$hdr" == 'header = "Authorization: Bearer '*.*.*'"' ]] || no "(no JWT)"
-    reply ghinst '{"id":166065653,"permissions":{"secrets":"write","metadata":"read"}}' 200 ;;
-  "POST $GH/app/installations/166065653/access_tokens")
+    reply ghinst '{"id":188937241,"permissions":{"secrets":"write","metadata":"read"}}' 200 ;;
+  "POST $GH/app/installations/188937241/access_tokens")
     [[ "$hdr" == 'header = "Authorization: Bearer '*.*.*'"' ]] || no "(no JWT)"
     jq -e '. == {repositories:["soleur"],permissions:{secrets:"write"}}' <<<"$data" >/dev/null || no "(bad scope body)"
     reply ghtoken "$(jq -nc --arg t "$S_INST" '{token:$t,permissions:{secrets:"write",metadata:"read"},repository_selection:"selected",repositories:[{name:"soleur"}]}')" 201 ;;
@@ -169,7 +169,7 @@ printf '\n[dry run]\n'
 new_case dry; run
 r=1; [[ "$RC" -eq 0 ]] && has 'verdict=dry-run' && [[ "$(minted)" -eq 0 && "$(n_writes)" -eq 0 ]] && r=0
 check "$r" "the default is a dry run: no mint and no write"
-r=1; has 'holder=soleur-infra-privileged/prd' && has 'holder=soleur/prd_terraform' && has 'holder=github:jikig-ai/soleur' && r=0
+r=1; has 'holder=soleur-infra-privileged/prd' && has 'holder=soleur/prd_terraform' && has 'holder=github:soleur-ai/soleur' && r=0
 check "$r" "the dry run names every holder it would write"
 r=1; ! grep -q '^POST .*access_tokens' "$D/calls.log" && r=0
 check "$r" "the dry run mints no GitHub installation token"
@@ -250,7 +250,7 @@ check "$r" "a mint response with no secret -> refused, and the orphan token's UU
 printf '\n[partial failure] names exactly what was written\n'
 W1='soleur-infra-privileged/prd:CF_ACCESS_CLIENT_ID'; W2='soleur-infra-privileged/prd:CF_ACCESS_CLIENT_SECRET'
 W3='soleur/prd_terraform:CF_ACCESS_CLIENT_ID'; W4='soleur/prd_terraform:CF_ACCESS_CLIENT_SECRET'
-W5='github:jikig-ai/soleur:CF_ACCESS_CLIENT_ID'; W6='github:jikig-ai/soleur:CF_ACCESS_CLIENT_SECRET'
+W5='github:soleur-ai/soleur:CF_ACCESS_CLIENT_ID'; W6='github:soleur-ai/soleur:CF_ACCESS_CLIENT_SECRET'
 new_case part-set; : >"$D/setfail.soleur.prd_terraform.CF_ACCESS_CLIENT_ID"; run --apply
 r=1; [[ "$RC" -eq 1 ]] && has "verdict=partial token_id=$UUID written=$W1,$W2 failed=$W3 not_attempted=$W4,$W5,$W6" && r=0
 check "$r" "a refused Doppler write: the written, failed and not-attempted holders are exact"

@@ -263,9 +263,9 @@ CANON_SH = os.environ.get("WM_GUARD_CANON", "")
 ACT_DIR = os.environ.get("WM_GUARD_ACTIONS") or os.path.join(WF_DIR, "..", "actions")
 CALLED_REL = ".github/actions/bot-pr-with-synthetic-checks"
 MINT_REL = ".github/actions/mint-infra-app-token"
-REMOTE_PREFIX = "jikig-ai/soleur/"
+REMOTE_PREFIX = "soleur-ai/soleur/"
 ALLOWED_REMOTE = ("actions/checkout", "actions/download-artifact", "DopplerHQ/cli-action")
-INSTALLATION_ID = "166065653"
+INSTALLATION_ID = "188937241"
 # The closure. The regex rules below are diagnostics that name WHICH property moved; they cannot be
 # a closed list, because shell has more spellings than any list. The two pins are the closure: the
 # composite's inline run body (comments and blank lines normalised away), env, shell, inputs and
@@ -905,7 +905,7 @@ def _():
 @row_fn("27-caller-remote-spelling")
 def _():
     global wf
-    wf = struct(second_caller("jikig-ai/soleur/.github/actions/bot-pr-with-synthetic-checks@main", "${{ github.token }}"))
+    wf = struct(second_caller("soleur-ai/soleur/.github/actions/bot-pr-with-synthetic-checks@main", "${{ github.token }}"))
 
 
 @row_fn("28-if-or-always")
@@ -932,7 +932,7 @@ def _():
 @row_fn("31-installation-id-changed")
 def _():
     global wf
-    wf = sub(wf, 'installation-id: "166065653"', 'installation-id: "1"')
+    wf = sub(wf, 'installation-id: "188937241"', 'installation-id: "1"')
 
 
 @row_fn("32-job-env-bash-env")
@@ -1173,7 +1173,7 @@ PYMUTATE
 # these two pins are what makes a differently-spelled bypass red. A deliberate edit to either file
 # re-pins here in the same PR (the C21 / C22 message prints the new digest).
 WM_COMPOSITE_PIN="8d799113966dc7fa9fca4c74fe0ce1cdecad6cbe32ee8ff9fbb66bfc84fb3758"
-WM_OPENPR_JOB_PIN="2fc9dc34346729c028a71527a8035b7f55a03bdb864901fa0d02a853ad5f19c7"
+WM_OPENPR_JOB_PIN="9db4d193db539a4a87bbe1074f586e9b98a783633076ebec08016301280a8539"
 _wm_guard() { # $1 = workflows dir, $2 = composite path; prints the guard's lines
   WM_GUARD_WORKFLOWS="$1" WM_GUARD_COMPOSITE="$2" \
     WM_GUARD_CANON="$REPO_ROOT/.github/scripts/bump-inngest-bootstrap-pin.sh" \
@@ -1267,7 +1267,7 @@ jobs:
         uses: ./.github/actions/mint-infra-app-token
         with:
           doppler-token: ${{secrets.DOPPLER_TOKEN_INFRA_APP}}
-          installation-id: "166065653"
+          installation-id: "188937241"
           permissions: '{"pull_requests":"write","contents":"write"}'
           repositories: soleur
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

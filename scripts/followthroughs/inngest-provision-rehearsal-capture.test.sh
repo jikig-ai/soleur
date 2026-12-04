@@ -31,7 +31,7 @@ printf '\n=== inngest-provision-rehearsal-capture ===\n\n'
 [[ -f "$SUT" ]] || { fail "the capture script exists at ${SUT}"; printf '\n=== 0 passed, 1 failed ===\n'; exit 1; }
 
 HOST="soleur-inngest-rehearsal-17250000001"
-URL="https://github.com/jikig-ai/soleur/actions/runs/17250000001"
+URL="https://github.com/soleur-ai/soleur/actions/runs/17250000001"
 
 # ── The stub ──────────────────────────────────────────────────────────────────
 # Answers by MATCHING THE SQL IT IS HANDED, not by call ordinal — a positional stub lets an
@@ -137,7 +137,7 @@ run "prod host name is refused (soleur-inngest is not rehearsal-scoped)" 64 "${B
 run "a host name with no run suffix is refused" 64 "${BASE_ENV[@]}" -- \
   --host-name soleur-inngest-rehearsal --evidence-url "$URL" --mode phase-a --out "$TMP/e.env"
 run "host/url naming DIFFERENT runs is refused" 64 "${BASE_ENV[@]}" -- \
-  --host-name "$HOST" --evidence-url "https://github.com/jikig-ai/soleur/actions/runs/99999" --mode phase-a --out "$TMP/e.env"
+  --host-name "$HOST" --evidence-url "https://github.com/soleur-ai/soleur/actions/runs/99999" --mode phase-a --out "$TMP/e.env"
 run "a non-Actions evidence URL is refused" 64 "${BASE_ENV[@]}" -- \
   --host-name "$HOST" --evidence-url "https://example.com/x" --mode phase-a --out "$TMP/e.env"
 run "a malformed --window is refused (it reaches the SQL)" 64 "${BASE_ENV[@]}" -- \

@@ -130,7 +130,7 @@ jobs:
         uses: ./.github/actions/mint-infra-app-token
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN_INFRA_APP }}
-          installation-id: "166065653"
+          installation-id: "188937241"
           permissions: '{"actions":"write"}'
           repositories: soleur
 
