@@ -305,6 +305,7 @@ t06_envprefix_deny() {
   local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_kb_branch "$tmp" "feat-env" specdir)
   assert_fixture_dir "$work"
+  assert_fixture_dir "$incidents"   # T06c-T06e reset it with rm -rf between runs
   local out exit_code=0
   out=$(run_hook "$incidents" "$(make_payload "$work" "FOO=1 gh pr merge --squash --auto")") || exit_code=$?
   assert_deny "T06 env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
