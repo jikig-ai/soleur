@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cla-startup-failure-check.test.sh — offline battery for scripts/cla-startup-failure-check.sh
 # (#13457). Row ids are the plan's Guard 1 ids
-# (knowledge-base/project/plans/2026-12-04-fix-cla-startup-failure-drift-check-plan.md, "Guard 1"),
+# (knowledge-base/project/plans/archive/20261204-130022-2026-12-04-fix-cla-startup-failure-drift-check-plan.md, "Guard 1"),
 # extended in the review round (CTO rulings R1-R9 in the spec's decision-challenges.md): mutation
 # rows, harness rows H1-H3 and X0/X1, controls P1-P4.
 #
