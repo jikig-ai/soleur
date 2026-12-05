@@ -286,6 +286,10 @@ These agents run ONLY when the PR matches the criteria below:
 - `soleur:engineering:review:kieran-rails-reviewer`: Strict Rails conventions, naming clarity, controller complexity, Turbo patterns
 - `soleur:engineering:review:dhh-rails-reviewer`: Rails philosophy adherence, JavaScript framework contamination, unnecessary abstraction
 
+**If the diff touches TypeScript** (`TS_RE` arm): run `REVIEW_TMP="$(git rev-parse --git-dir)"; bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"`; output listing the seat of soleur:engineering:review:typescript-reviewer, a non-zero exit, or a missing or empty `review-changed.txt` (fail toward review) spawns:
+
+14. Task soleur:engineering:review:typescript-reviewer(PR content) - TypeScript/Node.js conventions per the `typescript-node` skill
+
 **If PR contains database migrations (db/migrate/*.rb files) or data backfills:**
 
 11. Task soleur:engineering:review:data-migration-expert(PR content) - Validates ID mappings match production, checks for swapped values, verifies rollback safety
