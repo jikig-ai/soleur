@@ -1308,6 +1308,13 @@ t47_orchestrated_lexer_indirection_deny() {
     "trap 'gh pr merge 149 --squash --auto' EXIT" \
     "git rebase -x 'gh pr merge 149 --squash --auto' HEAD" \
     "git submodule foreach 'gh pr merge 149 --squash --auto'" \
+    "php8.2 -r 'system(\"gh pr merge 149 --squash --auto\");'" \
+    "nodejs -e 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
+    "git -c core.sshCommand='gh pr merge 149 --squash --auto #' fetch origin" \
+    "git -c credential.helper='!gh pr merge 149 --squash --auto' fetch origin" \
+    "printf %s \"g''h pr merge 149 --squash --auto\" | bash -s -- -c" \
+    "printf %s \"g''h pr merge 149 --squash --auto\" | . /dev/stdin" \
+    "rg --pre \"gh pr merge 149 --squash --auto\" pattern" \
     "env -S 'gh\_pr\_merge\_149'" \
     'g[h] p[r] m[e]rge 149 --squash --auto' \
     'env g[h] pr m[e]rge 149 --squash --auto' \

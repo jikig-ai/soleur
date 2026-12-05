@@ -120,7 +120,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence iw xi xpos
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -161,7 +161,7 @@ command_merge_lexed() {
       base="${first##*/}"
       first_ff="${items[$((first_ai - 1))]}"
       case "$base" in
-        echo|printf|grep|rg|cat|jq|test|true|false)
+        echo|printf|grep|cat|jq|test|true|false)
           if [[ "$first_ff" != *x* ]]; then
             i=$pair_end; continue
           fi ;;
@@ -181,6 +181,13 @@ command_merge_lexed() {
       case "$base" in
         env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|trap|.)
           embedded_ok=1 ;;
+        rg)
+          inline_code=0
+          for (( w = 1; w < argc; w++ )); do
+            ai=$((i + 4 + w * 2))
+            case "${items[$ai]}" in --pre|--pre=*) inline_code=1 ;; esac
+          done
+          (( inline_code == 1 )) && embedded_ok=1 ;;
         perl|perl[0-9]*|ruby|ruby[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
@@ -188,7 +195,7 @@ command_merge_lexed() {
             [[ "${items[$ai]}" != --* && "${items[$ai]}" == -*[eE]* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
-        node)
+        node|nodejs|node[0-9]*|nodejs[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
@@ -204,7 +211,7 @@ command_merge_lexed() {
             [[ "${items[$ai]}" != --* && "${items[$ai]}" == -*c* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
-        php)
+        php|php[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
@@ -217,7 +224,7 @@ command_merge_lexed() {
             ai=$((i + 4 + w * 2))
             [[ "${items[$ai]}" == commit ]] && git_has_commit=1
             [[ "${items[$ai]}" == alias.*\!* ]] && git_inline_exec=1
-            case "${items[$ai]}" in -x|--exec|--exec=*|foreach) git_inline_exec=1 ;; esac
+            case "${items[$ai]}" in -x|--exec|--exec=*|foreach|-c|-c?*) git_inline_exec=1 ;; esac
           done
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
@@ -250,13 +257,13 @@ command_merge_lexed() {
               xi=$((i + 4 + xpos * 2))
               [[ "${items[$xi]}" != --* && "${items[$xi]}" == -*c* ]] && embedded_ok=1
             done ;;
-          node|bun|bun[0-9]*)
+          node|nodejs|node[0-9]*|nodejs[0-9]*|bun|bun[0-9]*)
             for (( xpos = w + 1; xpos < argc; xpos++ )); do
               xi=$((i + 4 + xpos * 2))
               case "${items[$xi]}" in -e|--eval|-e=*|--eval=*|-p|--print|-p=*|--print=*) embedded_ok=1 ;; esac
               [[ "${items[$xi]}" != --* && "${items[$xi]}" == -*[ep]* ]] && embedded_ok=1
             done ;;
-          php)
+          php|php[0-9]*)
             for (( xpos = w + 1; xpos < argc; xpos++ )); do
               xi=$((i + 4 + xpos * 2))
               [[ "${items[$xi]}" == -r || "${items[$xi]}" == -r?* ]] && embedded_ok=1
@@ -272,10 +279,31 @@ command_merge_lexed() {
         glob_name_matches "$sw" bash sh zsh dash ksh && sw=bash
         case "$sw" in
           bash|sh|zsh|dash|ksh)
+            # Mirror the shared lexer's runner_script option parser: only a
+            # `-c` in the leading shell-option cluster is an inline script
+            # selector. A positional `-c` after `--` or a script operand is
+            # data, while stdin remains the shell's program source.
             shell_has_c=0
-            for (( w = shell_pos + 1; w < argc; w++ )); do
+            w=$((shell_pos + 1))
+            while (( w < argc )); do
               ai=$((i + 4 + w * 2))
-              [[ "${items[$ai]}" == -*c* && "${items[$ai]}" != --* ]] && shell_has_c=1
+              a="${items[$ai]}"
+              if [[ "$a" == -- || "$a" == - ]]; then
+                break
+              elif [[ "$a" == --rcfile || "$a" == --init-file ]]; then
+                w=$((w + 2))
+                continue
+              elif [[ "$a" == --?* ]]; then
+                w=$((w + 1))
+                continue
+              elif [[ "$a" =~ ^[-+][A-Za-z]+$ ]]; then
+                shell_cluster="${a:1}"
+                [[ "$a" == -* && "$shell_cluster" == *c* ]] && shell_has_c=1
+                shell_o_values="${shell_cluster//[^oO]/}"
+                w=$((w + 1 + ${#shell_o_values}))
+                continue
+              fi
+              break
             done
             if (( shell_has_c == 1 )); then
               embedded_ok=1
@@ -317,7 +345,7 @@ command_merge_lexed() {
         # expanded process-substitution/fd operand can therefore carry piped
         # inline code even though no shell command word is present.
         if { [[ "$base" == "source" ]] || [[ "$base" == "." ]]; } && (( w > 0 )) \
-          && (( cmd_merge_evidence == 1 )) \
+          && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )) \
           && { [[ "$a" == /dev/* || "$a" == /proc/* ]] || [[ "$ff" == *x* ]]; }; then
           return 0
         fi
