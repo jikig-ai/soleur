@@ -763,7 +763,7 @@ tail=(-o /dev/null -w '%{http_code}' --config -)
 kind=beat; body=()
 if [[ "$#" -eq $(( ${#head[@]} + ${#tail[@]} + 2 )) ]]; then
   kind=fail; body=(-d "${@:$(( ${#head[@]} + 2 )):1}")
-  [[ "${body[1]}" =~ ^reason=egress_refresh_stale\ age_s=([0-9]+|unknown)$ ]] || refuse "body" "$@"
+  [[ "${body[1]}" =~ ^reason=(egress_refresh_stale\ age_s=([0-9]+|unknown)|ssh_gate_[a-z_]{1,32}|ssh_down_[a-z_-]{1,32})$ ]] || refuse "body" "$@"
 fi
 want=("${head[@]}" "${body[@]}" "${tail[@]}")
 [[ "$#" -eq "${#want[@]}" ]] || refuse "argc" "$@"
@@ -776,6 +776,16 @@ exit "${HB_CURL_RC:-0}"
 STUB
 chmod +x "$WORK/hbbin/curl"
 HB_FAKE="$WORK/hbbin/curl"
+# (#12867 PR B) The ssh arms read ssh.service through exactly these two systemctl calls; anything else is refused.
+cat > "$WORK/hbbin/systemctl" <<'STUB'
+#!/bin/bash
+case "$*" in
+  "is-active ssh.service") printf '%s\n' "${HB_SSH_STATE:-active}"; [[ "${HB_SSH_STATE:-active}" == active ]] ;;
+  "show -p Result --value ssh.service") printf '%s\n' "${HB_SSH_RESULT:-success}" ;;
+  *) printf 'REFUSED systemctl: %s\n' "$*" >> "$HB_REFUSED"; exit 64 ;;
+esac
+STUB
+chmod +x "$WORK/hbbin/systemctl"
 # The caller's PATH holds decoys of the tools the script runs: a script that searches the caller's PATH logs here.
 mkdir -p "$WORK/hbdecoy"
 for d in sed head cat curl; do printf '#!/bin/sh\necho %s >> "$HB_DECOY_LOG"\nexec /usr/bin/%s "$@"\n' "$d" "$d" > "$WORK/hbdecoy/$d"; chmod +x "$WORK/hbdecoy/$d"; done
@@ -793,7 +803,8 @@ beat() {
   env -i PATH="$WORK/hbdecoy:/usr/bin:/bin" BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${HB_PATH_EXTRA:+$HB_PATH_EXTRA:}$WORK/hbbin" \
     HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/log" HB_REFUSED="$WORK/hb/refused" HB_DECOY_LOG="$WORK/hb/decoy" HB_ENV_LOG="$WORK/hb/curlenv" \
     HB_CODE="${5:-200}" HB_CURL_RC="${6:-0}" BASTION_HEARTBEAT_ENV="$2" BASTION_EGRESS_STAMP="$stamp" \
-    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" ${HB_EXTRA_ENV:-} bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" BASTION_SSH_ARMED="$WORK/hb/armed" BASTION_SSH_VERDICT="$WORK/hb/vd/ssh-gate.verdict" \
+    HB_SSH_STATE="${HB_SSH_STATE:-active}" HB_SSH_RESULT="${HB_SSH_RESULT:-success}" ${HB_EXTRA_ENV:-} bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
   HB_OUT="$(cat "$WORK/hb/out")"; HB_SENT="$(cat "$WORK/hb/log")"
 }
 # hb_ok <want-rc> <want-sent>: the last beat matches, nothing was refused and the URL is in no output.
@@ -872,6 +883,49 @@ HB_X=0; env -i PATH="$WORK/hbbin:/usr/bin:/bin" HB_URL="$BEAT_URL" HB_LOG="$WORK
 if [[ "$HB_X" -eq 78 && ! -e "$WORK/hb/xlog" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat: xtrace is refused with 78 before the URL is read"
 else fail "heartbeat: xtrace (rc=$HB_X)" "$(cat "$WORK/hb/out")"; fi
 
+# (#12867 PR B, F1) The ssh arms: only after the egress verdict is a beat, and only once sshd was armed.
+# ssh_row <label> <want-rc> <want-sent> <armed 0|1> <verdict: -|text|SYMLINK:<text>|DIR> <state> [result] [stamp] [uptime]
+ssh_set() { # <armed> <verdict>
+  rm -rf "$WORK/hb/armed" "$WORK/hb/vd" "$WORK/hb/vtarget"; mkdir -p "$WORK/hb/vd"
+  [[ "$1" == 1 ]] && : > "$WORK/hb/armed"
+  case "$2" in
+    -) ;;
+    DIR) mkdir "$WORK/hb/vd/ssh-gate.verdict" ;;
+    SYMLINK:*) printf '%b' "${2#SYMLINK:}" > "$WORK/hb/vtarget"; ln -s "$WORK/hb/vtarget" "$WORK/hb/vd/ssh-gate.verdict" ;;
+    *) printf '%b' "$2" > "$WORK/hb/vd/ssh-gate.verdict" ;;
+  esac
+}
+ssh_row() {
+  ssh_set "$4" "$5"
+  HB_SSH_STATE="$6" HB_SSH_RESULT="${7:-success}" hb_row "ssh: $1" "$2" "$3" - "${8:-10}" "${9:-20.00}"
+}
+ssh_row "not armed: a verdict file and a failed unit report nothing (first boot, not-ready boot)" 0 "beat " 0 'hostkey_mismatch\n' failed exit-code
+ssh_row "armed, no verdict, active: beat" 0 "beat " 1 - active
+ssh_row "armed, a gate verdict word: /fail ssh_gate_<word>" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active
+ssh_row "armed, the verdict outranks the unit (start-limit-hit after a refusal)" 0 "fail reason=ssh_gate_connector_row_absent" 1 'connector_row_absent\n' failed start-limit-hit
+ssh_row "armed, only the verdict's first line is read" 0 "fail reason=ssh_gate_chain_absent" 1 'chain_absent\nRM -RF\n' active
+ssh_row "armed, a 33-byte word is invalid" 0 "fail reason=ssh_gate_invalid" 1 'abcdefghijklmnopqrstuvwxyzabcdefg\n' active
+ssh_row "armed, a 32-byte word is valid" 0 "fail reason=ssh_gate_abcdefghijklmnopqrstuvwxyzabcdef" 1 'abcdefghijklmnopqrstuvwxyzabcdef\n' active
+ssh_row "armed, an upper-case word is invalid" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active
+ssh_row "armed, an empty verdict file is invalid" 0 "fail reason=ssh_gate_invalid" 1 '' active
+ssh_row "armed, a symlinked verdict is invalid whatever it points at" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active
+ssh_row "armed, a directory at the verdict path is invalid" 0 "fail reason=ssh_gate_invalid" 1 DIR active
+ssh_row "armed, activating: no request, 108" 108 "" 1 - activating
+ssh_row "armed, reloading: no request, 108" 108 "" 1 - reloading
+ssh_row "armed, failed at its start limit: /fail ssh_down_<Result>" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit
+ssh_row "armed, inactive after a crash: ssh_down_signal" 0 "fail reason=ssh_down_signal" 1 - inactive signal
+ssh_row "armed, an unexpected Result is ssh_down_unknown" 0 "fail reason=ssh_down_unknown" 1 - failed 'Bad Result!'
+ssh_row "armed, a stale stamp keeps precedence over the verdict" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 1000 1901.00
+ssh_row "armed, no stamp on a fresh boot: no request, 106" 106 "" 1 'hostkey_mismatch\n' failed exit-code - 100.00
+ssh_set 0 -
+d_a="$(sed -n 's/^SSH_ARMED="\${BASTION_SSH_ARMED:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+d_v="$(sed -n 's/^SSH_VERDICT="\${BASTION_SSH_VERDICT:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+cases=$((cases + 1))
+if [[ "$d_a" == /var/lib/soleur/ssh-armed && "$d_v" == /run/soleur/ssh-gate.verdict ]] \
+   && grep -qF "/var/lib/soleur/ssh-armed /etc/soleur/bastion-ssh-pin" "$PROOF_SH" && grep -qF "/etc/soleur/bastion-ssh-gate.env /run/soleur/ssh-gate.verdict" "$PROOF_SH"; then
+  pass "heartbeat: the default marker and verdict paths are the gate's own (bastion-hostkey-proof.sh gate)"
+else fail "heartbeat: marker/verdict default paths" "armed=$d_a verdict=$d_v"; fi
+
 # Mutants (plan Guard 5): each must break the row that names its property.
 hb_mut() { # <label> <want-rc> <want-sent> <stamp> <uptime> <from> <to> [env]
   local m="$WORK/hb/mut.sh"
@@ -897,6 +951,18 @@ hb_mut "the missing-stamp silence is dropped" 106 "" - 100.00 'no beat sent"
 hb_mut "a zero-byte stamp counts as missing" 0 "${STALE}unknown" ZERO 100.00 'if [[ -e "$STAMP" ]]' 'if [[ -s "$STAMP" ]]'
 hb_mut "an unreadable uptime counts as a fresh boot" 0 "${STALE}unknown" - "not-a-number" 'elif [[ -n "$now" && ' 'elif [[ '
 hb_mut "the URL line loses its start anchor" 102 "" 10 20.00 's/^HEARTBEAT_URL=//p' 's/.*HEARTBEAT_URL=//p' "$WORK/hb/commented.env"
+# (#12867 PR B) The ssh arms' mutants, each against the row naming its property.
+ssh_mut() { # <label> <want-rc> <want-sent> <armed> <verdict> <state> <result> <from> <to> [stamp] [uptime]
+  ssh_set "$4" "$5"; HB_SSH_STATE="$6" HB_SSH_RESULT="$7" hb_mut "ssh: $1" "$2" "$3" "${10:-10}" "${11:-20.00}" "$8" "$9"; ssh_set 0 -
+}
+ssh_mut "the marker gate dropped" 0 "beat " 0 - failed exit-code 'elif [[ -e "$SSH_ARMED" ]]; then' 'elif true; then'
+ssh_mut "the verdict read dropped" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active success 'if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'if false; then'
+ssh_mut "the symlink refusal dropped" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active success '&& ! -L "$SSH_VERDICT" ]]; then word=' ' ]]; then word='
+ssh_mut "the word pattern widened" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active success '"$word" =~ ^[a-z_]{1,32}$' '"$word" =~ ^[A-Za-z_]{1,32}$'
+ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'activating|reloading) log "ssh.service ${state}; no beat sent"; exit 108 ;;' 'activating|reloading) ;;'
+ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '        reason="ssh_down_${result}"' '        :'
+ssh_mut "the ssh arms outrank a stale stamp" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 'elif [[ -e "$SSH_ARMED" ]]; then' 'fi
+if [[ -e "$SSH_ARMED" ]]; then' 1000 1901.00
 HB_PATH_EXTRA="$WORK/hbrace"
 hb_mut "the uptime is read before the stamp" 0 "beat " 100 1000.99 'have_stamp=1; at=' 'have_stamp=1; now="$(head -n 1 "$UPTIME_FILE")"; at='
 HB_PATH_EXTRA=""
@@ -1541,7 +1607,7 @@ real_row() { # <label> <mode> <want-rc> <stamp> <uptime> <want-seen> [curl dir]
   local rc=0
   echo "$2" > "$T/mode"; : > "$T/seen"; printf '%s\n' "$4" > "$WORK/hb/stamp"; printf '%s 1.0\n' "$5" > "$WORK/hb/uptime"
   env -i PATH=/usr/bin:/bin BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${7:-$WORK/hbreal}" BASTION_HEARTBEAT_ENV="$WORK/hb/env" BASTION_EGRESS_STAMP="$WORK/hb/stamp" \
-    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" BASTION_SSH_ARMED="$WORK/hb/armed-never" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
   cases=$((cases + 1))
   if [[ "$rc" -eq "$3" && "$(cat "$T/seen")" == "$6" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat (real curl): $1"
   else fail "heartbeat (real curl): $1 (want rc=$3, got $rc; seen='$(cat "$T/seen")')" "$(cat "$WORK/hb/out")"; fi
@@ -1998,7 +2064,8 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 317 unconditional rows (309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
+# 386 unconditional rows (360 before #12867 PR B's heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
 # first: two script-byte mutants, the template-directive pair, the key and installed-script runcmd mutants; 270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
@@ -2007,7 +2074,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((360 + 2 * NFT_RAN))
+MIN_CASES=$((386 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
