@@ -573,6 +573,47 @@ row_W16c() { local d; d=$(mkrow W16c); setready "$d" "$(iso_at -3600)" "$T_ISO";
 row_W16d() { local d; d=$(mkrow W16d); setready "$d" "$(iso_at -3600)"; jqf "$d" pr.json '.mergeable_state = "dirty"'
   vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
   ok W16d.rc rc_is 1; ok W16d.marker w_is fail no-ready-event none; ok W16d.polls polls "$d" 3; }
+# W16e: the states a just-readied PR really reads while its run is not created yet (blocked = required checks pending,
+# unknown = not computed yet, behind, unstable, has_hooks) are not conflicts: the wait polls to its budget, never conflicting.
+row_W16e() { local d ms; for ms in blocked unknown behind unstable has_hooks; do d=$(mkrow "W16e-$ms")
+  setready "$d" "$(iso_at -3600)" "$T_ISO"; addrun "$d" 6 completed failure -900; jqf "$d" pr.json ".mergeable_state = \"$ms\""
+  vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
+  ok "W16e.$ms.rc" rc_is 1; ok "W16e.$ms.marker" w_is fail no-run none; ok "W16e.$ms.polls" polls "$d" 3; done; }
+# W16p: the wait's reason list is ONE list in four places: the header's marker line, --help, the `| exit N, `<token>`` rows of
+# ready-run-wait.md's Outcomes table, and the WAIT_REASON assignments in the code. A token dropped from the doc leaves an agent
+# that reads it with no recovery row (it would fall back to the no-run row's --undo, the wrong move for `conflicting`).
+row_W16p() { local doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md" hdr hlp tbl code
+  hdr=$(grep -m1 '^#   SOLEUR_CI_WAIT_READY_RUN ' "$SUT" | sed -E 's/.*reason=<([^>]*)>.*/\1/' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
+  hlp=$(bash "$SUT" --help 2>&1 | grep -m1 'SOLEUR_CI_WAIT_READY_RUN ' | sed -E 's/.*reason=<([^>]*)>.*/\1/' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
+  tbl=$(grep -oE '^\| exit [0-9], `[a-z-]+`' "$doc" | sed -E 's/.*`([a-z-]+)`/\1/' | LC_ALL=C sort | tr '\n' ' ')
+  code=$(grep -v '^[[:space:]]*#' "$SUT" | grep -oE 'WAIT_REASON="?[a-z-]+' | sed -E 's/WAIT_REASON="?//' | LC_ALL=C sort -u | tr '\n' ' ')
+  ok W16p.header-has-seven-tokens test "$(wc -w <<<"$hdr")" -eq 7
+  ok W16p.help-equals-header eq "$hlp" "$hdr"
+  ok W16p.doc-table-equals-header eq "$tbl" "$hdr"
+  ok W16p.code-equals-header eq "$code" "$hdr"; }
+# W16t: the documented tsc predicate in ready-run-wait.md RUNS (fence extracted verbatim, bunx stubbed): a .md-only diff prints
+# the skip line and never calls tsc; a .ts or .jsx diff calls it; so does a failed diff read (no origin/main ref: rc 128).
+row_W16t() { local doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md" fence d c k want out
+  fence=$(awk '/^  ```bash$/{f=1;b="";next} f&&/^  ```$/{if(b~/git diff --quiet origin\/main\.\.\.HEAD/){printf "%s",b;exit} f=0;next} f{sub(/^  /,"");b=b $0 "\n"}' "$doc")
+  ok W16t.fence-extracted grep -qF 'tsc skipped:' <<<"$fence"
+  for c in md:skip ts:run jsx:run noref:run; do k="${c%%:*}"; want="${c#*:}"; d="$SANDBOX/W16t-$k"
+    mkdir -p "$d/bin" "$d/repo/apps/web-platform"
+    printf '#!/bin/sh\necho "BUNX $*" >> "%s/calls"\n' "$d" > "$d/bin/bunx"; chmod +x "$d/bin/bunx"
+    out=$( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$d/repo" || exit 9
+      cd "$d/repo" && git init -q -b main && echo a > README.md && git add -A && git commit -qm base || exit 9
+      [[ "$k" == noref ]] || git update-ref refs/remotes/origin/main HEAD
+      case "$k" in ts) echo x > a.ts ;; jsx) echo x > a.jsx ;; *) echo b > notes.md ;; esac
+      git add -A && git commit -qm change || exit 9
+      PATH="$d/bin:$PATH" bash -c "$fence" 2>&1 )
+    ok "W16t.$k.fixture-built" test "$?" != 9
+    if [[ "$want" == skip ]]; then
+      ok "W16t.$k.prints-the-skip-line" grep -qF 'tsc skipped: the diff has no type-check input' <<<"$out"
+      ok "W16t.$k.never-calls-tsc" test ! -e "$d/calls"
+    else
+      ok "W16t.$k.calls-tsc" grep -qx 'BUNX tsc --noEmit' "$d/calls"
+      ok "W16t.$k.no-skip-line" test "$(grep -c 'tsc skipped' <<<"$out")" = 0
+    fi
+  done; }
 
 # ── Guard 3 rows: required (read-only required-context set check, #9927) ────────────────────
 # The child (`admin-merge-ready.sh`) is a generated stub (marker + rc from the row dir) for the unit rows, selected through
@@ -1423,6 +1464,9 @@ run_row row_W16 "W16 a conflicting PR with no run ends the wait on poll 1: confl
 run_row row_W16b "W16b a clean-merging PR with no run stays no-run after the budget"
 run_row row_W16c "W16c a conflicting PR with a run is still run-created"
 run_row row_W16d "W16d a conflicting PR before the ready event is visible stays no-ready-event"
+run_row row_W16e "W16e blocked, unknown, behind, unstable and has_hooks with no run stay no-run after the budget"
+run_row row_W16p "W16p the wait's reason list is equal in the header, --help, the Outcomes table and the code"
+run_row row_W16t "W16t the documented tsc predicate skips tsc on a .md-only diff and runs it on .ts, .jsx or an unreadable diff"
 echo "== ci-head-verdict.sh: required =="
 run_row row_R1 "R1  required: child ready with every context green: complete"
 run_row row_R2 "R2  required: a context absent from another workflow reads absent; one printed workflow-basis rerun hint"
@@ -1493,6 +1537,10 @@ mutant M35 '"$PR_MSTATE" == dirty ]]; then rs=' '"$PR_MSTATE" == clean ]]; then 
 mutant M132 '[[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }' ':' row_W16
 mutant M133 'too many ready events to count" >&2; return 1; }' 'too many ready events to count" >&2; return 1; }
   [[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }' row_W16d
+mutant M135 '[[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"' '[[ -n "$PR_MSTATE" && "$PR_MSTATE" != clean ]] && { WAIT_REASON="conflicting"' row_W16e
+mutant M136 'no-ready-event|no-run|conflicting|awaiting-approval|api-error>
+exit 0 ok' 'no-ready-event|no-run|awaiting-approval|api-error>
+exit 0 ok' row_W16p
 mutant M134 'if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]]' 'if [[ -z "$RUN_ID" || "$PR_MSTATE" == dirty ]]; then [[ "$PR_MSTATE" == dirty ]]' row_W16c
 # Stall-clock rows. There is no "drop T from max(T, A)" mutant: the T gate above already holds, so an anchor at or before T
 # stalls with or without the max (equivalent by construction; row V25d pins the behaviour).
@@ -1652,14 +1700,14 @@ hermetic_selftest
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
 # MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS (the measured counts at the last edit); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1285
+MIN_ASSERTIONS=1319
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=164
+MIN_MUTANTS=166
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi

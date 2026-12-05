@@ -137,6 +137,7 @@ case "$mode" in
   queued)     pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":3},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   notqueued)  pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   entryonly)  pr='{"mergeQueueEntry":{"state":"AWAITING_CHECKS","position":1},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  queued_badpos) pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":"3\n[ship.phase7.forged] x"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   queued_null) pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":3},"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   entryonly_null) pr='{"mergeQueueEntry":{"state":"AWAITING_CHECKS","position":1},"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   noqueue_null) pr='{"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
@@ -1058,6 +1059,8 @@ qs_check "entry only" entryonly 0 '^queued OPEN armed removal=none pos=1$'
 # #11789: a PR in the merge queue reads autoMergeRequest=null (the queue owns the merge), so the armed
 # field gated on autoMergeRequest alone false-reported "disarmed". Queued + null is ARMED (the queue
 # merges it); not-queued + null stays disarmed; a malformed answer is unknown, never a disarmed verdict.
+# A position that is not a number (the schema says Int) is never echoed: a string carrying a newline would forge a marker line.
+qs_check "queued with a non-numeric position prints pos=-" queued_badpos 0 '^queued OPEN armed removal=none pos=-$'
 qs_check "queued + autoMergeRequest null: armed, never disarmed" queued_null 0 '^queued OPEN armed removal=none pos=3$'
 qs_check "queued by mergeQueueEntry alone + autoMergeRequest null: armed, never disarmed" entryonly_null 0 '^queued OPEN armed removal=none pos=1$'
 qs_check "not queued + autoMergeRequest null: still disarmed" dequeued 0 '^not_queued OPEN disarmed removal=none pos=-$'
@@ -2615,7 +2618,8 @@ echo "=== $PASS passed, $FAIL failed ==="
 # 36 row ids of the #10948 review fold-in (9 rows N3c N5e N13 N14 N15 N16 N17 N18 N19; 26 mutants G1-15..17, G3-1..8, G4-1/2, G5-1..3, G6-1..6, G7-1/2,
 # G8-1/2; 1 control) = 267, plus 5 mutants of the fix round (G3-9, G3-10, G6-7, G6-8, G9-1) = 272, plus the 4 armed-classification rows of #11789
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
-# plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282.
+# plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
+# plus the non-numeric position row (#13578 review) = 283.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 282 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 283 ]]
 exit $?

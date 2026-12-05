@@ -302,7 +302,7 @@ query($owner: String!, $name: String!, $number: Int!) {
              | if $r == null or ($r.createdAt // "") <= $en or ($r.createdAt // "") <= $hd then "none"
                else (($r.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_-]"; "_")) end
            else "-" end)
-         + " pos=" + ((.mergeQueueEntry.position // "-") | tostring)
+         + " pos=" + (.mergeQueueEntry.position | if type == "number" then tostring else "-" end)
     end'
   errf="$(mktemp)" || { QS_CAUSE=gh_error; QS_DETAIL="mktemp failed"; return 1; }  # lint-trap-ownership: ok — removed by rm -f on every return path of queue_state_read; a kill leaves one tiny file
   while [[ "$n" -lt "$QB_ATTEMPTS" ]]; do
