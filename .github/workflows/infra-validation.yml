@@ -126,6 +126,12 @@ on:
       - ".github/workflows/git-data-cutover.yml"
       - ".github/workflows/apply-web-platform-infra.yml"
       - ".github/workflows/scheduled-terraform-drift.yml"
+      # (#13461, F8) The other workflows that apply apps/web-platform/infra. pr-plan-inert-tfvars.test.sh
+      # proves no apply path reads the PR plan's inert placeholder file; a PR editing only one of these
+      # must run it.
+      - ".github/workflows/apply-deploy-pipeline-fix.yml"
+      - ".github/workflows/bastion-host-create.yml"
+      - ".github/workflows/bastion-host-replace.yml"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
@@ -1867,6 +1873,23 @@ jobs:
           VAR_ARGS=()
           if grep -q 'variable "ssh_key_path"' variables.tf 2>/dev/null; then
             VAR_ARGS+=(-var="ssh_key_path=/tmp/ci_ssh_key.pub")
+          fi
+          # (#13461) The web-platform root has deploy-channel variables with no default that the
+          # prd_terraform config does not hold, so this plan failed on every PR with "No value for
+          # required variable". They come from a committed file of inert placeholders in the root's
+          # census-exempt tests/ directory, not from environment names here: naming them in this
+          # workflow would add new rows to the #9294 deploy-channel census. A var file named on the
+          # command line outranks the TF_VAR_* environment Doppler injects, so `--preserve-env` is
+          # unchanged; it is the LAST element so it also wins over any variable flag added above.
+          # Keyed on the root, fail-closed: a missing file stops the step instead of silently
+          # bringing #13461 back. No apply workflow ever reads this file
+          # (apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins that).
+          if [[ "$PWD" == */apps/web-platform/infra ]]; then
+            if [[ ! -f tests/pr-plan-inert.tfvars ]]; then
+              echo "::error::pr-plan-inert fixture missing (#13461)"
+              exit 1
+            fi
+            VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)
           fi
           # NARROW BRACKET around the capture only. Actions runs a run: block with no shell:
           # key under `bash -e {0}`, so errexit is ON here even though this body sets no
