@@ -1045,6 +1045,8 @@ State plainly which axes your battery did NOT edit. Two mechanical companions: r
 
    An `AFFECTED_GATE_SKIPPED` line means the gate was NOT run: report it so, never as a pass.
 
+   **Host-load preflight.** Before a heavy local suite (this gate, `npm ci`, the C4 renderer), read `/proc/loadavg` and `MemAvailable` in `/proc/meminfo`. If 1-minute load exceeds 2x `nproc` or free memory is under 2 GiB, do not launch it: print `LOCAL_SUITES_DEFERRED (load=<1m>, mem=<MiB>)`, leave it to CI, and report it as not run. **Why:** #13391 session, load 50-106 and four OOM kills.
+
    **Operator CI directive mid-run.** Write the token and confirm it with `battery-owed.sh --token-only` per [operator-constraints.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/operator-constraints.md) item 5. A running gate is left to finish; to stop it, first resolve ownership per the "resolve ownership" bullet below. Then re-run the wrapper.
 
    The gate's rc contract (0/1/4/6/7), the `.soleur-test-gate.json` override schema, and per-rc actions live in [affected-gate-contract.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/affected-gate-contract.md#token-aware-front-door-gate-or-skipsh-12247). In THIS repo it capability-probes and delegates [scripts/test-all.sh](../../../../scripts/test-all.sh) --affected — selection fails toward coverage (`AFFECTED_FALLBACK reason=…` on an undecidable diff or a touched runner/index); preview it via `bash scripts/test-all.sh --print-selection` (repo-local). A green affected run is the diff's coverage, not a full-coverage claim; CI's sharded battery is the backstop. A refusal (rc 4) names its cause and prints a `remedy:` line — never retry it blindly.
