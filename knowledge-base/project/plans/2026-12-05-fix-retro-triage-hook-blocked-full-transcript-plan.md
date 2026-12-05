@@ -771,3 +771,14 @@ helper it calls is exercised by every row above.
   only.
 - Both reads go through one `O_NOFOLLOW | O_NONBLOCK` handle bounded to the `fstat` size: a reviewer seeing two
   `open()` calls on the transcript, or a tail read to EOF, has found a regression of CTO Item 10.
+
+## Addendum — 2026-12-05 (review of PR #13581)
+
+The 10-seat review changed four things this plan specified. The plan text above is left as written; the rulings are in `decision-challenges.md` § Review re-rulings.
+
+- **Bad compaction threshold:** a bad `RETROSPECTIVE_COMPACTION_THRESHOLD` now warns and uses 2 instead of exiting 2. The earlier lines that say "exit 2" are superseded, and R7f was rewritten to match.
+- **Hook-refusal detail:** it is spelled `tool_failures=<N>>=<T>(of_which_hook_refusals=<H>)`, so R1 now asserts `tool_failures=17>=3(of_which_hook_refusals=15)`.
+- **Format on a fragment tail:** decided by the file's first line, not by a Claude-record count inside the pass.
+- **Embedded Python:** runs with `-I`.
+
+New rows R16b, R16c, R16d, R21, R22, R23, R24 and R7g take the pass-count pin to 139.
