@@ -223,7 +223,8 @@ MIRROR_FILE="$(mktemp)"
 _TMP_OWNED+=("$MIRROR_FILE" "$MIRROR_FILE.err")
 # The `<number>` substitution is what makes the mirror EXECUTABLE: sourced
 # verbatim, `gh pr view <number>` parses `<number>` as an input redirect and
-# `$s` degrades to `fetch-error:` on tick 1, breaking before the BEHIND arm.
+# `$s` degrades to `fetch-error:` on every tick, so the third consecutive failure ends the poll
+# before any BEHIND arm runs.
 extract_block "$MIRROR" | sed 's/<number>/4387/g' > "$MIRROR_FILE"
 if [[ ! -s "$MIRROR_FILE" ]]; then
   fail "could not extract Phase 7 mirror from $MIRROR"
@@ -299,7 +300,7 @@ else
                '${af_st:-no-answer (timeout or no marker line)}' 'no-answer (no usable probe in this plugin root)' \
                '(its step 1 is a sanctioned re-fire)' '[ship.phase7.shard_red]' "shard_names=\$'\\n'" \
                'n="${n//[^A-Za-z0-9 ._\/(),-]/}"; n="${n:0:100}"' \
-               'st_read() {' 'then fe=$((fe+1)); else fe=0; fi; }' '(( fe >= 3 )) && break' 'hb=15' '"$qs" != "$qlast"' 'qs=""; qlast=""; fe=0'; do
+               'st_read() {' 'then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }' '(( fe >= 3 )) && break' '${s}"; prev="$s"; }' 'hb=15' '"$qs" != "$qlast"' 'qs=""; qlast=""; fe=0'; do
     for qf in "$BLOCK_FILE" "$MIRROR_FILE"; do
       if ! grep -qF -- "$token" "$qf"; then
         fail "queue-mode token missing from $([[ "$qf" == "$BLOCK_FILE" ]] && echo ship || echo merge-pr): $token"
@@ -2067,10 +2068,12 @@ rm -f "$QF"
 
 # Q3b — the enqueue report is gated on the queue rule: with the rules read failing and the PR actually queued (the child
 # skips it every tick, kind=queued), the 5th-tick read sees `queued` and must still print nothing (Q2/Q3 default to
-# not_queued, so their forbid on the queued line cannot discriminate). MOCK_MERGED_AT=8 ends the poll after the 5th-tick read.
+# not_queued, so their forbid on the queued line cannot discriminate), and the heartbeat stays every 3rd tick ([7/90]): the
+# 15-tick cadence needs QUEUE_RULE=1 as well as a queued answer. MOCK_MERGED_AT=8 ends the poll after the 5th-tick read.
 q_mocks MOCK_RULES=error MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued MOCK_MERGED_AT=8
 q_both "Q3b-rules-error-with-a-queued-pr-prints-no-queued-line" "$QF" \
   "kind=queued rc=11
+\[7/90\] PR 4387 OPEN BEHIND
 MERGED CLEAN" \
   "ship\.phase7\.queued\]|queue_wait|auto-sync [0-9/]+ pushed|$Q_FORBID"
 rm -f "$QF"
@@ -3196,13 +3199,20 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   want_census="gh api 'repos/{owner}/{repo}/rules/branches/main'|gh api 'repos/{owner}/{repo}/rules/branches/main'|gh pr view \"\$PR\" --json autoMergeRequest|"
   [[ "$lbl" == ship ]] && want_census+="gh pr view \"\$PR\" --json headRefName|"
   want_census+="gh pr view \"\$PR\" --json state,mergeStateStatus|"
-  census="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$f" | grep -E 'gh (pr view|api)' | grep -oE 'gh (pr view|api) [^ ]+( --json [A-Za-z,]+)?' | LC_ALL=C sort | tr '\n' '|' || true)"
+  # Joined across continuations and whitespace-squeezed, so `gh \` + an indented next line or `gh  pr` is still seen.
+  joined="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$f" | tr -s ' \t' ' ')"
+  census="$(grep -E 'gh (pr view|api)' <<<"$joined" | grep -oE 'gh (pr view|api) [^ ]+( --json [A-Za-z,]+)?' | LC_ALL=C sort | tr '\n' '|' || true)"
+  # Every `gh <verb>` in the block, counted: a new read via `gh pr list`, `gh pr status` or a third `gh pr checks` changes it.
+  verbs="$(grep -oE '(^|[^A-Za-z0-9_./-])gh (api|[a-z]+ [a-z-]+)' <<<"$joined" | sed -E 's/^[^g]//' | LC_ALL=C sort | uniq -c | tr -s ' ' | tr '\n' '|' || true)"
+  want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 3 gh pr view|"
+  [[ "$lbl" == ship ]] && want_verbs=" 2 gh api| 3 gh pr checks| 1 gh pr merge| 3 gh pr view| 1 gh run view| 1 gh stdout only|"
+  n_curl="$(grep -cE '(^|[^A-Za-z0-9_-])curl ' <<<"$joined" || true)"
   n_def="$(grep -cE '^[[:space:]]*st_read\(\) \{' "$f" || true)"
   n_call="$(grep -cE '(^|[;{[:space:]])st_read(;|[[:space:]]*$)' "$f" || true)"
-  if [[ "$census" == "$want_census" && "$n_def" -eq 1 && "$n_call" -eq 2 ]]; then
-    pass "[H-$lbl] gh read census is the reviewed set, st_read defined once and called on 2 lines"
+  if [[ "$census" == "$want_census" && "$verbs" == "$want_verbs" && "$n_curl" -eq 0 && "$n_def" -eq 1 && "$n_call" -eq 2 ]]; then
+    pass "[H-$lbl] gh read census is the reviewed set (every gh verb counted, no curl), st_read defined once and called on 2 lines"
   else
-    fail "[H-$lbl] gh read census [$census] (want [$want_census]), st_read definitions $n_def (want 1), call lines $n_call (want 2)"
+    fail "[H-$lbl] gh read census [$census] (want [$want_census]), verbs [$verbs] (want [$want_verbs]), curl $n_curl (want 0), st_read definitions $n_def (want 1), call lines $n_call (want 2)"
   fi
   traps="$(grep -E '(^|[^A-Za-z_])trap .*EXIT' "$f" || true)"
   if [[ "$(grep -c '' <<<"$traps")" -eq 1 && "$(sed -E 's/^[[:space:]]+//' <<<"$traps")" == "$H_TRAP" ]]; then
@@ -3264,14 +3274,14 @@ H_THREE='\[1/90\] PR 4387 fetch-error
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502
 ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4-fetch-error-names-the-gh-error-not-the-hint" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
-^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
   "\[4/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=hint
 ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4b-fetch-error-with-only-the-hint-is-rc" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: rc=1\$
-^00:00:00 \[3/90\] PR 4387 fetch-error: rc=1\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: rc=1 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
   "\[4/90\]|fetch-error: hint|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
@@ -3279,7 +3289,7 @@ rm -f "$QF"
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=hint MOCK_PV_RC=4
 ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4d-fetch-error-names-the-real-rc" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: rc=4\$
-^00:00:00 \[3/90\] PR 4387 fetch-error: rc=4\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: rc=4 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
   "\[4/90\]|fetch-error: hint|fetch-error: rc=1|BEHIND detected|$Q_FORBID"
 rm -f "$QF"
@@ -3288,7 +3298,7 @@ rm -f "$QF"
 q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=esc
 ONCE="$H_THREE" X_STATE_SHAPE=1 h_both "H4e-fetch-error-drops-control-characters" "$QF" \
   "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: \[31mboom\$
-^00:00:00 \[3/90\] PR 4387 fetch-error: gh: \[31mboom\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: \[31mboom \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
   "\[4/90\]|fetch-error: hint|BEHIND detected|$(printf '\033')|$Q_FORBID"
 rm -f "$QF"
@@ -3301,8 +3311,8 @@ ONCE="$H_THREE" X_STATE_SHAPE=1 X_FINAL_S=1 h_both "H4c-post-sync-fetch-error-na
   "\[1/90\] PR 4387 OPEN BEHIND\$
 \[1/90\] auto-sync 1(/6)? pushed
 ^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
-^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502\$
-^FINAL-S: fetch-error: gh: HTTP 502\$
+^00:00:00 \[3/90\] PR 4387 fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
+^FINAL-S: fetch-error: gh: HTTP 502 \(3 in a row: poll stops\)\$
 \[scenario exit rc=0\]" \
   "\[4/90\]|fetch-error: hint|FINAL-S: fetch-error: \$|$Q_FORBID"
 rm -f "$QF"
