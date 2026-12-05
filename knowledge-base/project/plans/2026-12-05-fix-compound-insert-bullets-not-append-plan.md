@@ -10,6 +10,22 @@ lane: single-domain
 
 # fix(compound): insert routed bullets beside their closest related bullet, never at the end of the file
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-05 (light pass, per the brief: docs-only, no broad research fan-out)
+**Sections enhanced:** 3. Research Insights (adjacent learning), Observability (added for the Phase 4.7 gate), Acceptance Criteria (AC wording re-verified against the simulated edit).
+**Research agents used:** none spawned in deepen. The plan phase ran one `soleur:engineering:review:code-simplicity-reviewer` seat. Deepen ran direct greps only.
+
+### Key Improvements
+
+1. Added a `## Observability` section. Deepen Phase 4.7 treats `.md` under `plugins/*/skills/` as shipped surface, not pure docs, so the plan-time skip did not hold.
+2. Cited the adjacent institutional learning on merge-queue conflicts that come from shared lines in a committed file.
+3. Re-ran the halt gates. 4.6: User-Brand Impact is present with threshold `none` and a scope-out, and no sensitive path is touched. 4.8: the PAT sweep found 0 hits. 4.9, 4.10, 4.11 and 4.13 have no trigger. 4.12: exactly one unfenced `## Scope Check`, all rows mapped or justified.
+
+### New Considerations Discovered
+
+- Byte headroom is the one thing that can break this PR. A sibling PR that grows `compound/SKILL.md` and merges first would shrink the 57 B margin. AC3 must be re-run after every sync with main.
+
 ## Overview
 
 This applies the approved retro proposal `compound-sharp-edges-insert-not-append`. The CTO agent approved it with amendments on 2026-12-05, and the ruling is recorded in the queue file's `decision_rationale`.
@@ -39,6 +55,8 @@ Out of scope, per the CTO amendment:
 - **`plan-sharp-edges.md` has no writer note today.** Line 1 is `## Sharp Edges`. Line 3 is the "**Plugin root in this file:**" paragraph, which is a note for readers. The first bullet is on line 5. The brief's "writer note at the top" therefore has to be created: one new paragraph between the plugin-root paragraph and the first bullet. Phase 0.6b, step 2 checks whether an existing writer note is the authority for this. It is not: no "writer", "when adding" or "new bullet" note exists in the file's preamble.
 - Collision check: open PR #13603 is this branch's own draft PR. Open PRs #13586, #13577 and #13266 change `plan-sharp-edges.md` only at hunks `@@ -402`, `@@ -403`, `@@ -30`, `@@ -97` and `@@ -169`. None of them touches lines 1–4, so a new paragraph at line 4 cannot conflict with them.
 - compound-capture Step 8.3 (`plugins/soleur/skills/compound-capture/SKILL.md`, "Find the most relevant existing section for a new bullet") does not say where in a section the bullet goes. It does not contradict the new rule, so it is left alone.
+
+**Adjacent learning.** `knowledge-base/project/learnings/2026-12-01-draft-ci-hid-three-ratchets-and-a-generated-header-cost-three-merge-conflicts.md` describes the same class of failure on a different surface. Two PRs that each rewrite the same shared line of a committed file (there, a `# generated-at=` header) are dequeued with `removal=merge_conflict` regardless of their other changes. Its fix is the same shape as this one: make each PR's diff touch lines no sibling touches.
 
 **Property List.**
 
@@ -129,11 +147,39 @@ None. Checked at plan time with `gh issue list --label code-review --state open 
 - [ ] AC5: `git diff --numstat "$(git merge-base origin/main HEAD)" -- plugins/soleur/skills/plan/references/plan-sharp-edges.md | awk '{print $2}'` prints `0` (insertion only, zero deleted lines). `grep -n "Adding an entry:" plugins/soleur/skills/plan/references/plan-sharp-edges.md` reports line `5`, and `grep -n -m1 '^- ' plugins/soleur/skills/plan/references/plan-sharp-edges.md` reports a line number greater than 5, so the note sits above the first bullet.
 - [ ] AC6: `git diff --name-only "$(git merge-base origin/main HEAD)"` lists only the two files above plus the pipeline's own artifacts: this plan, `knowledge-base/project/specs/feat-one-shot-sharp-edges-insert-not-append/{tasks.md,session-state.md,decision-challenges.md}`, and any generated `knowledge-base/INDEX.md` or archive moves produced by ship. No `.gitattributes`, no `.mcp.json`, no `cf-lb-overlay.yml`.
 
+## Observability
+
+The change is prose in agent-instruction files. It has no runtime process, so the "signal" is whether the instruction is present and whether the failure class recurs in the merge queue.
+
+```yaml
+liveness_signal:
+  what: compound/SKILL.md carries the insert-beside rule and stays under its byte ceiling, checked by lint-skill-body-budget.py on every PR
+  cadence: per-PR (CI lint), and per compound route run (the route step re-runs the lint)
+  alert_target: red required check on the PR that breaks it
+  configured_in: scripts/lint-skill-body-budget.py with plugins/soleur/test/skill-body-budget.json
+error_reporting:
+  destination: GitHub PR checks (lint-skill-body-budget output)
+  fail_loud: the lint prints "<skill>: <size> > ceiling" and exits non-zero
+failure_modes:
+  - mode: an agent still adds a bullet at the end of plan-sharp-edges.md and two PRs conflict
+    detection: merge-queue removal reason removal=merge_conflict on the PR, captured in the session transcript and run-health ledger that session-retrospective-compound reads
+    alert_route: retrospective proposal queue (.soleur/retrospective-proposals/), triaged by the operator
+  - mode: a later edit pushes compound/SKILL.md over its ceiling
+    detection: lint-skill-body-budget.py fails the PR check
+    alert_route: PR author via the red check
+logs:
+  where: GitHub Actions logs for the PR check, plus the merge-queue event on the PR timeline
+  retention: GitHub default Actions log retention
+discoverability_test:
+  command: grep -c "inserted beside its closest related bullet, never as the last line" plugins/soleur/skills/compound/SKILL.md
+  expected_output: "1"
+```
+
 ## Domain Review
 
 **Domains relevant:** none
 
-No cross-domain implications detected. This is a tooling/docs change to plugin instruction prose. No UI-surface file is in Files to Edit, so the Product/UX gate does not apply. Observability (2.9), IaC (2.8), GDPR (2.7), ADR/C4 (2.10), Encryption (2.11) and Guard Contract (2.12) gates were all checked and skipped: pure docs, no new infrastructure, no regulated data, no architectural decision, no store or connection, no guard.
+No cross-domain implications detected. This is a tooling/docs change to plugin instruction prose. No UI-surface file is in Files to Edit, so the Product/UX gate does not apply. The IaC (2.8), GDPR (2.7), ADR/C4 (2.10), Encryption (2.11) and Guard Contract (2.12) gates were checked and skipped: no new infrastructure, no regulated data, no architectural decision, no store or connection, and no guard. Observability is declared above because deepen Phase 4.7 counts `plugins/*/skills/` prose as shipped surface.
 
 ## Test Scenarios
 
