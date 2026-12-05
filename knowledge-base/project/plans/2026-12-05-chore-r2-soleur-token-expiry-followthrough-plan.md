@@ -231,19 +231,19 @@ only the variable name and a date into a public issue comment.
 
 ## Acceptance Criteria
 
-- [ ] `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` exists, is committed mode 100755, and under
+- [x] `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` exists, is committed mode 100755, and under
       `env -i PATH="$PATH" HOME=/nonexistent SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z` exits 5 printing a first
       line that starts `ACTION REQUIRED` and names `CF_API_TOKEN_R2_SOLEUR` and `2027-03-02`.
-- [ ] Under `bash -x` it exits 78 and prints no part of the message.
-- [ ] No code path exits 0 or 1: the suite's `exit0`, `exit1`, `earliest` and `date` mutants are each killed
+- [x] Under `bash -x` it exits 78 and prints no part of the message.
+- [x] No code path exits 0 or 1: the suite's `exit0`, `exit1`, `earliest` and `date` mutants are each killed
       with their exact expected clause.
-- [ ] The probe reads no credential: the pinned region contains no environment read, and the `credread` mutant
+- [x] The probe reads no credential: the pinned region contains no environment read, and the `credread` mutant
       (a `printenv CF_API_TOKEN_R2_SOLEUR` line before `exit 5`) is killed by the pin; the directive has no
       `secrets=` clause.
-- [ ] `bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh` exits 0 with every mutant killed and
+- [x] `bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh` exits 0 with every mutant killed and
       the assertion floor (1 probe row + one row per mutant) met; it is registered in `scripts/test-all.sh`, and `scripts/suite-shard-legs.tsv` /
       `scripts/suite-durations.tsv` each gain exactly one row from the incremental regen.
-- [ ] `scripts/followthrough-exec-bit.test.sh`, `scripts/lint-followthrough-varq-ban.sh` and the xtrace-refusal
+- [x] `scripts/followthrough-exec-bit.test.sh`, `scripts/lint-followthrough-varq-ban.sh` and the xtrace-refusal
       lint pass.
 - [ ] PR body says `Ref #13505`; `gh pr view --json body` contains no closing keyword adjacent to `#13505`.
 - [ ] After PR creation: #13505 carries the `follow-through` label and its body contains the directive exactly
