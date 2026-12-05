@@ -81,6 +81,14 @@ passing at first.
     record each failure; never overwrite one status variable.
 15. **The SAST receipt showed `files=4` against `scanned=3`.** Explained: `scanned` counts shell inputs only, and the
     fourth file is a `.ts` test. **Prevention:** quote what each receipt field counts when you claim the scan is clean.
+16. **The PR title `fix(sentry): … (#13559)` made GitHub list #13559 as a closing reference** while the body held
+    only `Ref #13559`. Neither the body scan nor the commit scan saw it. Recovery: dropped the number from the title;
+    the field read `[]` on the next check. **Prevention:** assert `closingIssuesReferences` after the title edit too,
+    not only after body edits, and keep issue numbers out of a `fix(...)` title when the issue must stay open.
+17. **Ship spent a third and fourth CTO ruling spawn** (preflight Check 10, then three review rows with no ruling
+    shape) past the remedy's two-spawn cap. Recovery: disclosed in the PR body. **Prevention:** when review applies
+    a finding that changes a ruled decision, write the row in `Ruled by CTO agent` shape at review time, inside the
+    review's own spawn, so ship's gate has nothing to send back.
 
 ## Tags
 

@@ -95,7 +95,8 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
      projection (#13563). If one must be written before then, use `[]` and accept that it pages from the first event
      (throttled by `frequency_minutes`) instead of past its threshold: over-paging is recoverable, a rule Guard 5 keeps
-     unwritable is not. Note the trade-off on #13563. The frozen pair -> the action-filter shape (#13563): the #7985 native trigger is refused too.
+     unwritable is not. Note the trade-off on #13563, and put a comment on the block that points to #13563 so its
+     threshold is restored there. The frozen pair -> the action-filter shape (#13563): the #7985 native trigger is refused too.
   2. Regenerate that rule's `alert-reference.json` entry (`REGEN_CMD` in `scripts/sentry-alert-reference-gate.sh`, or
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
