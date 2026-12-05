@@ -8,7 +8,7 @@
 # forever, so refuse loudly instead (sibling convention: ci-push-dedupe-soak-9512.sh).
 #
 # Property. Exit 0 only when >= MIN_GREEN (2) completed post-merge SCHEDULED
-# main-health-monitor.yml runs are all green AND each carries all three
+# main-health-monitor.yml runs are all green AND each carries all five
 # `test-webplat-mutations (*)` jobs green. A scheduled run is a
 # workflow_dispatch run whose actor.login == "soleur-ai[bot]" — the Inngest cron
 # `cron-main-health-monitor` (`0 */6 * * *` -> 00/06/12/18Z) dispatches through a
@@ -77,7 +77,7 @@ BOT_ACTOR="soleur-ai[bot]"      # the Inngest cron's GitHub-App installation ide
 MIN_GREEN=2                     # tracker may close only after this many all-green scheduled runs
 MAX_EVAL=8                      # bounds jobs reads: newest 8 qualifying runs (~2 days of cadence)
 MUT_LEG_PREFIX="test-webplat-mutations ("
-MUT_LEG_MIN=3                   # approval-guard1-mutation, destroy-ask-mutation, home-census-mutations
+MUT_LEG_MIN=5                   # three approval rows arms plus destroy-ask-mutation and home-census-mutations (#13318)
 
 # every external command this probe runs by name, builtins aside (a missing one
 # is exit 3, never a silent verdict; the needcomplete row drives it)

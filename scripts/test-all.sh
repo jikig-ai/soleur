@@ -7554,8 +7554,8 @@ if want_webplat; then
   # only, so an unconditional registration ran each battery IN FULL on EVERY shard — the duplicated serial cost
   # that pushed the monitor and CI legs past their step ceilings (#12626). On a VITEST_SHARD leg each registration
   # declines through skip_suite — a decline is a verdict (ADR-181), counted in the denominator — with a reason
-  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (one matrix leg per battery in
-  # ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
+  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (three approval rows legs plus
+  # one leg for each unsplit battery in ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
   # #9776 / ADR-284: the hosted must-ask lane's mutation battery (90 anchor-asserted mutants, one targeted vitest file
   # each, on a COPY of the app tree). EXPLICIT, and in THIS shard: `apps/web-platform/test/*.test.sh` matches no
   # SUITE_GLOBS entry, and the battery needs apps/web-platform/node_modules/.bin/vitest, which the `test-scripts`
