@@ -1,4 +1,6 @@
-# Rotate ONE non-tunnel secret per dispatch by a targeted Terraform -replace, then redeploy the web fleet canary-then-prod
+# Rotate ONE non-tunnel secret per dispatch by a targeted Terraform -replace, then redeploy the web fleet canary-then-prod - except
+# the three soleur/dev keys of the script's committed KK_NO_REDEPLOY_KEYS column, which skip the redeploy (#11927, ADR-317
+# Amendment 2026-12-05: no production container reads soleur/dev)
 # (#11294, ADR-317; runbook knowledge-base/engineering/operations/runbooks/key-rotation.md). The body is scripts/key-rotate.sh, which
 # sources scripts/inngest-key-rotate.sh (ADR-307, untouched) and overrides what differs.
 #
@@ -32,13 +34,16 @@
 #   approve   environment key-rotate-approval, no secret values: mode=rotate only; the run waits here for the reviewer
 #             click and stamps approval_epoch (authorization_stale measures from it, not the guard's go).
 #   apply     environment infra-privileged: re-checks, value-silent pre-state, plan, projection, exact gate, apply, post-state.
-#             Egress apply-A also feeds the old CURRENT into the PREVIOUS variable (env only, never argv).
+#             Egress apply-A also feeds the old CURRENT into the PREVIOUS variable (env only, never argv). A soleur/dev key
+#             (KK_NO_REDEPLOY_KEYS) ends green here with rotate_ok_no_redeploy: the guard set run_redeploy=false, so the
+#             redeploy and clear jobs are skipped and notify closes the key's earlier issues (#11927).
 #   redeploy  no environment, no Doppler credential: re-checks, then track.sh (canary then prod) with the deploy trio in THAT step's
 #             env only, then the vector-restart fan-out (egress only, the same trio), then the verdict. The only job that
 #             names the trio (the census is text-level; #9294).
 #   clear     egress only, environment infra-privileged: plan+apply -replace of PREVIOUS with the var default "", then a
 #             value-silent verify that EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS reads empty or absent.
-#   notify    the ONLY job with issues:write: files the one action-required issue after a write that did not end green.
+#   notify    the ONLY job with issues:write: files the one action-required issue after a write that did not end green,
+#             and ends red when that issue is job_cancelled with no failed or cancelled upstream job.
 #
 # LOCKS. Workflow group inngest-key-rotate (never cancelled; the literal shared with the sibling route gives whole-run mutual
 # exclusion in both directions without editing it; the registering push run gets its own group), terraform-apply-web-platform-host on
@@ -358,7 +363,8 @@ jobs:
 
   # The last job: the ONLY job with issues:write. A job that is cancelled or killed after the first write leaves no verdict, no stop
   # sentence and no issue; this files the one action-required issue when a write happened (or may have), and closes the key's earlier
-  # open key-rotate issues on rotate_ok. No concurrency group (it must never be the replaced one).
+  # open key-rotate issues on rotate_ok, or on the apply's rotate_ok_no_redeploy for a soleur/dev key whose redeploy was skipped
+  # (#11927). No concurrency group (it must never be the replaced one).
   notify:
     needs: [guard, apply, redeploy, clear]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.guard.outputs.go == 'true' && needs.guard.outputs.mode == 'rotate' }}

@@ -82,6 +82,10 @@ SOURCED_PIN="7c748c2a34d089edac8625379530f02dfc9dc3c2e10ba0b68a511d12f8baa28a"
 OVERRIDES="kr_refuse kr_ok kr_print_contract main kr_chk_confirm kr_stop_sentence kr_post_write_stop kr_file_issue kr_verdict_recipe kr_converge_cmd kr_cmd_notify"
 KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
 ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
+# #11927 (ADR-317 Amendment 2026-12-05): the soleur/dev-only keys whose rotation skips the production fleet redeploy, in the
+# script's order; every other key redeploys (REDEPLOY_LIT is derived from the two literals, never from the script)
+NO_REDEPLOY_LIT="inngest_manual_trigger_secret_dev inngest_signing_key_dev inngest_event_key_dev"
+REDEPLOY_LIT="$(for k in $KEYS; do grep -qw -- "$k" <<<"$NO_REDEPLOY_LIT" || printf '%s ' "$k"; done | sed 's/ $//')"
 # key|project|config|name : the copies each key's value lives in (the HCL is the independent side, Guard 5)
 COPIES_LIT="inngest_manual_trigger_secret_dev|soleur|dev|INNGEST_MANUAL_TRIGGER_SECRET
 inngest_manual_trigger_secret_prd|soleur|prd|INNGEST_MANUAL_TRIGGER_SECRET
@@ -93,7 +97,7 @@ egress_audit_ingest_token|soleur|prd|EGRESS_AUDIT_INGEST_TOKEN
 github_webhook_secret|soleur|prd|GITHUB_APP_WEBHOOK_SECRET"
 # the four secrets that carry lifecycle.ignore_changes=[value] (their rows are replace-both); the other three update in place
 IGNORE_SET="doppler_secret.inngest_manual_trigger_secret_dev doppler_secret.inngest_manual_trigger_secret_prd doppler_secret.inngest_signing_key_dev doppler_secret.inngest_event_key_dev doppler_secret.egress_audit_ingest_token_previous"
-TOKENS="guard_ok ref_refused inputs_invalid actor_refused actor_not_owner rerun_refused confirm_mismatch quiet_window_missing approval_environment_unprotected webhook_patch_not_ready owner_step_open kb_drift_cron_window kb_drift_walker_in_flight run_in_flight run_list_unreadable redaction_coverage_unconfirmed credential_absent authorization_stale copy_unreadable partial_absent_state plan_ok plan_gate_refused replace_not_requested terraform_failed apply_failed post_hash_unreadable value_unchanged copies_differ rotated_redeploy_failed vector_restarted previous_not_cleared previous_not_staged owner_step_pending issue_unfiled rotate_ok job_cancelled internal_error"
+TOKENS="guard_ok ref_refused inputs_invalid actor_refused actor_not_owner rerun_refused confirm_mismatch quiet_window_missing approval_environment_unprotected webhook_patch_not_ready owner_step_open kb_drift_cron_window kb_drift_walker_in_flight run_in_flight run_list_unreadable redaction_coverage_unconfirmed credential_absent authorization_stale copy_unreadable partial_absent_state plan_ok plan_gate_refused replace_not_requested terraform_failed apply_failed post_hash_unreadable value_unchanged copies_differ rotated_redeploy_failed vector_restarted previous_not_cleared previous_not_staged owner_step_pending issue_unfiled rotate_ok rotate_ok_no_redeploy job_cancelled internal_error"
 # tokens only the SOURCED code emits (the script reaches them through kr_chk_attempt, kr_chk_quiet and kr_tf_prepare)
 TOKENS_SOURCED_ONLY="rerun_refused quiet_window_missing credential_absent"
 PROJECTED_FIELDS="address actions action_reason before_null after_unknown_value"
@@ -240,7 +244,7 @@ def run(scn):
         if j == "clear": outs[j] = {"verdict": "rotate_ok"}
     return res
 PLAN = {"go": "true", "mode": "plan", "key": "inngest_manual_trigger_secret_dev", "run_apply": "true", "run_redeploy": "false", "redaction_ok": "true"}
-ROT = {"go": "true", "mode": "rotate", "key": "inngest_manual_trigger_secret_dev", "run_apply": "true", "run_redeploy": "true", "redaction_ok": "true"}
+ROT = {"go": "true", "mode": "rotate", "key": "inngest_manual_trigger_secret_prd", "run_apply": "true", "run_redeploy": "true", "redaction_ok": "true"}
 EGR = {"go": "true", "mode": "rotate", "key": "egress_audit_ingest_token", "run_apply": "true", "run_redeploy": "true", "redaction_ok": "true"}
 D = "workflow_dispatch"
 SC = [
@@ -258,6 +262,11 @@ SC = [
  ("guard-ok-no-go", dict(event=D, gout=dict(ROT, go="false"))),
  ("push", dict(event="push", gout={})),
 ]
+# #11927: ROT_DEV (a soleur/dev key) is evaluated only when its run_redeploy is passed in (argv[3]): the value is the C2.1
+# guard run's own output (row A20d), never typed here. A documentation row: Guard 2 does not depend on it.
+if len(sys.argv) > 3:
+    ROT_DEV = dict(ROT, key="inngest_manual_trigger_secret_dev", run_redeploy=sys.argv[3])
+    SC.insert(2, ("rotate-dev", dict(event=D, gout=ROT_DEV)))
 for name, scn in SC:
     r = run(scn)
     print("%-26s %s" % (name, " ".join("%s=%s" % (j, r[j]) for j in ORDER)))
@@ -265,6 +274,7 @@ PY
 cat > "$TMP/matrix.expected" <<'EOF'
 plan                       guard=success approve=skipped apply=success redeploy=skipped clear=skipped notify=skipped
 rotate                     guard=success approve=success apply=success redeploy=success clear=skipped notify=success
+rotate-dev                 guard=success approve=success apply=success redeploy=skipped clear=skipped notify=success
 rotate/apply-fails         guard=success approve=success apply=failure redeploy=skipped clear=skipped notify=success
 rotate/apply-cancelled     guard=success approve=success apply=cancelled redeploy=skipped clear=skipped notify=success
 rotate/redeploy-fails      guard=success approve=success apply=success redeploy=failure clear=skipped notify=success
@@ -277,9 +287,9 @@ guard-refused              guard=failure approve=skipped apply=skipped redeploy=
 guard-ok-no-go             guard=success approve=skipped apply=skipped redeploy=skipped clear=skipped notify=skipped
 push                       guard=skipped approve=skipped apply=skipped redeploy=skipped clear=skipped notify=skipped
 EOF
-matrix_of() { python3 "$TMP/wfeval.py" "$1" x 2>&1; }
+matrix_of() { python3 "$TMP/wfeval.py" "$1" x ${2:+"$2"} 2>&1; }
 MATRIX_NOW="$(matrix_of "$TMP/wf.json")"
-eq "A20 the evaluated job matrix: plan runs guard and apply only; rotate runs all four; apply needs redaction_ok; notify runs after every outcome of a rotate (never plan, never a refused guard, never a push)" "$MATRIX_NOW" "$(cat "$TMP/matrix.expected")"
+eq "A20 the evaluated job matrix: plan runs guard and apply only; rotate runs all four; apply needs redaction_ok; notify runs after every outcome of a rotate (never plan, never a refused guard, never a push)" "$MATRIX_NOW" "$(grep -v '^rotate-dev ' "$TMP/matrix.expected")"
 # A21: matrix mutants (a substring check passes each of these; the evaluated matrix does not)
 wf_variant() { # name jq-filter -> $TMP/wfv-<name>.json
   jq -c "$2" "$TMP/wf.json" > "$TMP/wfv-$1.json"
@@ -422,8 +432,8 @@ eq "B20 the plan projection keeps exactly these five fields (the full plan JSON 
 # tokens
 PRINTED="$(env -i PATH=/usr/bin:/bin bash "$BODY" --print-contract 2>&1)"
 eq "B21 --print-contract prints the key-rotate header" "$(head -1 <<<"$PRINTED")" 'key-rotate verdict-tokens'
-eq "B22 the printed token set equals the literal 35 (set equality, no duplicates)" "$(tail -n +2 <<<"$PRINTED" | sort | tr '\n' ' ')|$(tail -n +2 <<<"$PRINTED" | sort | uniq -d | wc -l | tr -d ' ')" "$(tr ' ' '\n' <<<"$TOKENS" | sort | tr '\n' ' ')|0"
-eq "B22b there are exactly 37 tokens" "$(wc -w <<<"$TOKENS" | tr -d ' ')" '37'
+eq "B22 the printed token set equals the literal 38 (set equality, no duplicates)" "$(tail -n +2 <<<"$PRINTED" | sort | tr '\n' ' ')|$(tail -n +2 <<<"$PRINTED" | sort | uniq -d | wc -l | tr -d ' ')" "$(tr ' ' '\n' <<<"$TOKENS" | sort | tr '\n' ' ')|0"
+eq "B22b there are exactly 38 tokens" "$(wc -w <<<"$TOKENS" | tr -d ' ')" '38'
 RUNBOOK="$REPO_ROOT/knowledge-base/engineering/operations/runbooks/key-rotation.md"
 # a token counts only when it is a backticked cell of a table row in the Refusals / Verdicts sections (prose elsewhere does not count)
 rb_rows() { sed -n '/^## Refusals (nothing written)/,/^## The GitHub webhook owner step/p' "$1" | grep '^|'; }
@@ -509,7 +519,7 @@ SWAP_JOBS_LIT="apply-deploy-pipeline-fix.yml:apply apply-web-platform-infra.yml:
 PARITY="$REPO_ROOT/apps/web-platform/infra/web-1-swap-concurrency-parity.test.sh"
 eq "B37 N3 the web-1-swap members the redeploy poll skips equal the literal pair; the per-JOB map of the in-flight workflows (parsed from the yml) equals the literal map: the pipeline-fix apply job, six apply-web-platform-infra jobs and the release deploy job; the parity test enrols both members" \
   "$(swap_probe "$BODY")|$(swap_jobs "${SWAP_WFS[@]}" | tr '\n' ' ' | sed 's/ $//')|$(grep -cE 'assert_member "\$(RELEASE|PIPELINE_FIX)_WF"' "$PARITY")" "$SWAP_LIT|$SWAP_JOBS_LIT|2"
-eq "B37b N3 the redeploy poll skips web-platform-release.yml and apply-deploy-pipeline-fix.yml but NOT apply-web-platform-infra.yml although that file carries six swap jobs: the conservative side (a queued swap job of that file blocks the poll for the wait and ends rotated_redeploy_failed; UNVERIFIED live, the first dev rehearsal settles it); its routine apply job is not in the group (the parity test pins that)" \
+eq "B37b N3 the redeploy poll skips web-platform-release.yml and apply-deploy-pipeline-fix.yml but NOT apply-web-platform-infra.yml although that file carries six swap jobs: the conservative side (a queued swap job of that file blocks the poll for the wait and ends rotated_redeploy_failed; UNVERIFIED live; since #11927 a dev rotation runs no redeploy, so the first prd-class rotate settles it); its routine apply job is not in the group (the parity test pins that)" \
   "$(swap_probe "$BODY" | grep -c 'apply-web-platform-infra.yml' || true)|$(grep -c 'routine .apply. job in apply-web-platform-infra.yml is enrolled' "$PARITY")" '0|1'
 bud2_of() { env -i PATH="$PATH" bash -c 'source "$1"; echo "$KK_KB_BUDGET_APPLY_S $KK_KB_BUDGET_PREAPPLY_S $KK_RECHECK_STEP_S $KK_REDEPLOY_JOB_S"' _ "$1"; }
 RECHECK_MIN="$(wq '.jobs.redeploy.steps[] | select(.id == "recheck") | ."timeout-minutes"')"
@@ -517,11 +527,31 @@ eq "B31b N12 the kb_drift window budgets include the Re-checks step: apply 8100 
 rd_probe() { env -i PATH="$PATH" bash -c 'source "$1"; echo "$KK_REDEPLOY_WAIT_S $KK_REDEPLOY_ITER_S $KK_GH_POLL_S"' _ "$1"; }
 rd_fits() { local w i g; read -r w i g <<<"$(rd_probe "$1")"; echo "$w $i $g $(( w + i <= RECHECK_MIN * 60 ? 1 : 0 ))"; }
 eq "B38 N6 the redeploy wait (480 s) plus one poll iteration (five run lists at the 20 s cap = 100 s) fits the Re-checks step's 10-minute timeout" "$(rd_fits "$BODY")" '480 100 20 1'
+# #11927 (Guard 2): the committed no-redeploy column. The oracles are the suite's literals (NO_REDEPLOY_LIT, KEYS); each "every" loop
+# carries a per-item floor so a loop that checked nothing cannot pass.
+src_arr() { env -i PATH="$PATH" bash -c 'source "$1"; printf "%s\n" "${'"$2"'[@]}"' _ "$1"; }
+eq "B40 KK_NO_REDEPLOY_KEYS is the literal three soleur/dev keys, in order (a prd key added to the column turns this pin)" "$(src_arr "$BODY" KK_NO_REDEPLOY_KEYS | tr '\n' ' ' | sed 's/ $//')" "$NO_REDEPLOY_LIT"
+nr_in_keys() { local k n=0 bad=""; while IFS= read -r k; do [[ -n "$k" ]] || continue; n=$((n + 1)); src_arr "$1" KK_KEYS | grep -qx -- "$k" || bad="$bad $k"; done < <(src_arr "$1" KK_NO_REDEPLOY_KEYS); printf '%s|%s' "$n" "$bad"; }
+eq "B40b every KK_NO_REDEPLOY_KEYS member is a KK_KEYS member (floor: the 3 literal members were each checked)" "$(nr_in_keys "$BODY")" "$(wc -w <<<"$NO_REDEPLOY_LIT" | tr -d ' ')|"
+nr_copies() { # per member: ok when it has at least one KK_COPIES row and every such row is project soleur, config dev
+  local k rows n nd out=""
+  while IFS= read -r k; do
+    [[ -n "$k" ]] || continue
+    rows="$(src_arr "$1" KK_COPIES | grep "^${k}|")"; n="$(grep -c . <<<"$rows")"; nd="$(grep -c "^${k}|soleur|dev|" <<<"$rows")"
+    if [[ "$n" -ge 1 && "$n" == "$nd" ]]; then out="$out $k:ok"; else out="$out $k:rows=$n,dev=$nd"; fi
+  done < <(src_arr "$1" KK_NO_REDEPLOY_KEYS)
+  printf '%s' "${out# }"
+}
+eq "B40c every KK_NO_REDEPLOY_KEYS member has at least one KK_COPIES row and every one of its rows is soleur/dev (floor: one verdict per literal member)" "$(nr_copies "$BODY")" "$(for k in $NO_REDEPLOY_LIT; do printf '%s:ok ' "$k"; done | sed 's/ $//')"
+nr_probe() { env -i PATH="$PATH" bash -c 'source "$1"; shift; for k in "$@"; do kk_no_redeploy "$k"; printf "%s=%s " "${k:-EMPTY}" "$?"; done' _ "$1" $KEYS "" inngest_manual_trigger_secret_dev_x; }
+NR_WANT="$(for k in $KEYS; do if grep -qw -- "$k" <<<"$NO_REDEPLOY_LIT"; then printf '%s=0 ' "$k"; else printf '%s=1 ' "$k"; fi; done)EMPTY=1 inngest_manual_trigger_secret_dev_x=1 "
+NR_GOT="$(nr_probe "$BODY")"
+eq "B40d kk_no_redeploy (sourced) over all seven keys, the empty string and a _x near-miss: exactly the three soleur/dev keys return 0 (a first-member-only or prefix check turns a field)" "$NR_GOT|$(grep -o '=0 ' <<<"$NR_GOT" | wc -l | tr -d ' ')" "$NR_WANT|3"
 
 printf '\n=== C0. --print-contract: offline, credential-free, fast ===\n'
 T0=$SECONDS
 PC_OUT="$(env -i PATH=/usr/bin:/bin bash "$BODY" --print-contract 2>&1)"; PC_RC=$?
-eq "C0.1 --print-contract exits 0 under an empty environment, prints the header and 37 snake_case tokens, one per line, within 15 s" "$PC_RC|$(tail -n +2 <<<"$PC_OUT" | grep -Ec '^[a-z][a-z0-9]*(_[a-z0-9]+)+$')|$(( SECONDS - T0 < 15 ? 1 : 0 ))" '0|37|1'
+eq "C0.1 --print-contract exits 0 under an empty environment, prints the header and 38 snake_case tokens, one per line, within 15 s" "$PC_RC|$(tail -n +2 <<<"$PC_OUT" | grep -Ec '^[a-z][a-z0-9]*(_[a-z0-9]+)+$')|$(( SECONDS - T0 < 15 ? 1 : 0 ))" '0|38|1'
 
 # ---------------------------------------------------------------------------------------------------------------------------
 printf '\n=== C. behaviour against stubs: the world ===\n'
@@ -1009,10 +1039,15 @@ ctl_guard_row_r() { RT="$RT_CTL"; fresh; echo "doppler REFUSED: x" > "$D/refusal
 ctl_report "guard_row() with a write on record" "$(ctl_moves_fail ctl_guard_row_w)"
 ctl_report "guard_row() with a fake refusal on record" "$(ctl_moves_fail ctl_guard_row_r)"
 fresh; run_g guard g_rotate "$DEVK"
-guard_pass && [[ "$(out_of mode)|$(out_of key)|$(out_of run_apply)|$(out_of run_redeploy)|$(out_of guard_epoch)" == "rotate|$DEVK|true|true|$NOW0" ]] && ok "C2.1 a compliant dev-key rotate passes the guard: go=true, apply and redeploy enabled, guard_epoch from the single clock" || bad "C2.1 rc=$RC" "$(cat "$D/gh_output")"
+NR_SKIP_ROT='the fleet redeploy is skipped for this key by the committed KK_NO_REDEPLOY_KEYS column (no production container reads soleur/dev)'
+NR_SKIP_PLAN='a rotate of this key will skip the fleet redeploy (committed KK_NO_REDEPLOY_KEYS column)'
+guard_pass && [[ "$(out_of mode)|$(out_of key)|$(out_of run_apply)|$(out_of run_redeploy)|$(out_of guard_epoch)|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")" == "rotate|$DEVK|true|false|$NOW0|1" ]] && ok "C2.1 a compliant dev-key rotate passes the guard: go=true, apply enabled, the redeploy SKIPPED (run_redeploy=false, #11927) with the column summary line, guard_epoch from the single clock" || bad "C2.1 rc=$RC" "$(cat "$D/gh_output")"
+C21_RUN_REDEPLOY="$(out_of run_redeploy)"
 [[ "$(nlog "$D/tf.log" .)" == 0 && "$(nlog "$D/doppler.log" .)" == 0 && "$(refusals)" == 0 ]] && ok "C2.1b the guard calls neither Terraform nor Doppler (it holds no Doppler credential)" || bad "C2.1b guard touched terraform/doppler"
+eq "A20d (layer A, #11927) the evaluated matrix with ROT_DEV, whose run_redeploy is the C2.1 guard run's own output ('$C21_RUN_REDEPLOY'): approve and apply run, redeploy and clear are skipped, notify runs; every other row unchanged" "$(matrix_of "$TMP/wf.json" "$C21_RUN_REDEPLOY")" "$(cat "$TMP/matrix.expected")"
 fresh; run_g guard g_plan "$DEVK"
 eq "C2.2 plan: no confirm, no quiet_window needed; run_redeploy=false; the boolean report is printed" "$(guard_pass && echo pass)|$(out_of run_apply)|$(out_of run_redeploy)|$(grep -c 'key-rotate check ' <<<"$OUT")" 'pass|true|false|3'
+eq "C2.2b F10 plan mode for a dev key prints the plan-mode column summary line (a rehearsal shows what the rotate will do) and not the rotate-mode one; run_redeploy=false" "$(grep -cF -- "$NR_SKIP_PLAN" "$D/summary")|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")|$(out_of run_redeploy)" '1|0|false'
 fresh; guard_row C2.3 "GITHUB_REF is not main (and the inputs are ALSO bad: no other rung may print first)" ref_refused "$DEVK" GITHUB_REF=refs/heads/feature INPUT_MODE=apply
 [[ "$OUT" != *inputs_invalid* ]] && ok "C2.3b ref_refused is the only verdict printed" || bad "C2.3b another rung printed before ref_refused"
 fresh; guard_row C2.4 "mode outside {plan,rotate}" inputs_invalid "$DEVK" INPUT_MODE=apply
@@ -1037,7 +1072,7 @@ fresh; guard_row C2.9h "a confirm without the key (the old form)" confirm_mismat
 fresh; guard_row C2.10 "quiet_window=false" quiet_window_missing "$DEVK" INPUT_QUIET_WINDOW=false
 fresh; guard_row C2.11 "GH_TOKEN missing (the run-list reads need it)" credential_absent "$DEVK" GH_TOKEN=
 fresh; run_g guard g_rotate egress_audit_ingest_token; guard_pass && ok "C2.12 egress_audit_ingest_token is rotatable now (the no-SSH vector restart lever landed, #11920)" || bad "C2.12 egress refused: $(verdict_of)"
-fresh; run_g guard g_rotate egress_audit_ingest_token; guard_pass && ok "C2.12b a protected key-rotate-approval environment passes the live verify" || bad "C2.12b refused: $(verdict_of)"
+fresh; run_g guard g_rotate egress_audit_ingest_token; guard_pass && [[ "$(out_of run_redeploy)|$(grep -c 'KK_NO_REDEPLOY_KEYS' "$D/summary")" == "true|0" ]] && ok "C2.12b a protected key-rotate-approval environment passes the live verify; egress redeploys (run_redeploy=true, no column line)" || bad "C2.12b refused: $(verdict_of) run_redeploy=$(out_of run_redeploy)"
 fresh; set_state env_protection.json '{"protection_rules":[{"type":"branch_policy"}]}'; guard_row C2.12c "a branch-policy-only environment (no required_reviewers) is unprotected" approval_environment_unprotected egress_audit_ingest_token
 fresh; set_state env_protection.json '{"protection_rules":[{"type":"required_reviewers"}]}'; guard_row C2.12d "a reviewers-only environment (no branch policy) is unprotected" approval_environment_unprotected egress_audit_ingest_token
 fresh; set_state env_api_rc 1; guard_row C2.12e "the environment API read fails (fail closed)" approval_environment_unprotected egress_audit_ingest_token
@@ -1048,9 +1083,10 @@ fresh; set_state env_pol_api_rc 1; guard_row C2.12i "the deployment-branch-polic
 fresh; set_state env_policies.json '{"count":0,"branch_policies":[]}'; guard_row C2.12j "an EMPTY branch policy list (main is not even allowed)" approval_environment_unprotected egress_audit_ingest_token
 for k in inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret; do
   fresh; set_state env_protection.json '{"protection_rules":[]}'; guard_row C2.13 "$k on an unprotected key-rotate-approval environment (#11923)" approval_environment_unprotected "$k"
-  fresh; run_g guard g_rotate "$k"; guard_pass && ok "C2.13b $k passes with the protected environment" || bad "C2.13b $k refused: $(verdict_of)"
+  fresh; run_g guard g_rotate "$k"; guard_pass && [[ "$(out_of run_redeploy)|$(grep -c 'KK_NO_REDEPLOY_KEYS' "$D/summary")" == "true|0" ]] && ok "C2.13b $k passes with the protected environment and redeploys (run_redeploy=true, no column line)" || bad "C2.13b $k refused: $(verdict_of) run_redeploy=$(out_of run_redeploy)"
 done
-for k in inngest_manual_trigger_secret_dev inngest_signing_key_dev inngest_event_key_dev; do fresh; run_g guard g_rotate "$k"; guard_pass && ok "C2.14 the dev key $k passes the live environment verify" || bad "C2.14 $k refused: $(verdict_of)"; done
+for k in $NO_REDEPLOY_LIT; do fresh; run_g guard g_rotate "$k"; guard_pass && [[ "$(out_of run_redeploy)|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")" == "false|1" ]] && ok "C2.14 the dev key $k passes the live environment verify and skips the redeploy (run_redeploy=false, the column line)" || bad "C2.14 $k refused: $(verdict_of) run_redeploy=$(out_of run_redeploy)"; done
+eq "C2.14b the keys that redeploy (KEYS minus NO_REDEPLOY_LIT, both suite literals) are exactly the 4 the C2.12b and C2.13b rows assert run_redeploy=true on" "$(wc -w <<<"$REDEPLOY_LIT" | tr -d ' ')|$(tr ' ' '\n' <<<"$REDEPLOY_LIT" | sort | tr '\n' ' ')" "4|$(printf '%s\n' egress_audit_ingest_token inngest_manual_trigger_secret_prd kb_drift_ingest_signing_key github_webhook_secret | sort | tr '\n' ' ')"
 # the later rungs of the three gated keys are reached through a LIFTED tree (the one-line flag the #11923 PR flips)
 LIFT_BODY="$TMP/lift-key-rotate.sh"
 mutate_file() { # out-file src anchor replacement [func-name]: a landing-checked exact-once edit; prints nothing on success, a reason on failure
@@ -1133,7 +1169,9 @@ done
 for k in $ROTATABLE; do
   fresh; before="$(snap_hashes "$k")"; run_g apply a_env rotate "$k"
   after="$(snap_hashes "$k")"; changed=yes; for h in $before; do grep -qw -- "$h" <<<"$after" && changed=no; done
-  eq "C3.2 rotate for $k: applied once, write_started=true, every copy changed, no verdict, temp dir gone, no refusal" "$RC|$(tfapplied)|$(out_of write_started)|$changed|$(verdict_of)|$(find "$D/rt" -mindepth 1 | wc -l | tr -d ' ')|$(refusals)" '0|1|true|yes||0|0'
+  # #11927: a soleur/dev key ends green at apply (exactly one verdict= line); every other key exports no verdict (the redeploy leg owns it)
+  want_v=""; want_n=0; grep -qw -- "$k" <<<"$NO_REDEPLOY_LIT" && { want_v=rotate_ok_no_redeploy; want_n=1; }
+  eq "C3.2 rotate for $k: applied once, write_started=true, every copy changed, verdict '${want_v}' on exactly ${want_n} verdict= line(s), temp dir gone, no refusal" "$RC|$(tfapplied)|$(out_of write_started)|$changed|$(verdict_of)|$(grep -c '^verdict=' "$D/gh_output")|$(find "$D/rt" -mindepth 1 | wc -l | tr -d ' ')|$(refusals)" "0|1|true|yes|${want_v}|${want_n}|0|0"
 done
 fresh; run_g apply a_env rotate "$KB"
 eq "C3.3 kb_drift: both copies end equal (one apply)" "$(copy_val soleur prd_kb_drift_walker KB_DRIFT_INGEST_SIGNING_KEY | SHA256_OF)" "$(copy_val soleur prd KB_DRIFT_INGEST_SIGNING_KEY | SHA256_OF)"
@@ -1158,7 +1196,7 @@ eq "C3.5 attempt 2 at apply refuses rerun_refused before any Terraform call and 
 fresh; run_g apply a_env rotate "$DEVK" EFF_GUARD_EPOCH=$((NOW0 - 3601))
 eq "C3.6 a guard older than 60 minutes: authorization_stale, no Terraform call" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)" '1|authorization_stale|0'
 fresh; run_g apply a_env rotate "$DEVK" EFF_GUARD_EPOCH=$((NOW0 - 3600))
-eq "C3.6b exactly 60 minutes is accepted (the bound is strict)" "$RC|$(verdict_of)|$(tfapplied)" '0||1'
+eq "C3.6b exactly 60 minutes is accepted (the bound is strict)" "$RC|$(verdict_of)|$(tfapplied)" '0|rotate_ok_no_redeploy|1'
 fresh; set_state now "$(( $(at 23:50:00) + 900 ))"; run_g apply a_env rotate "$DEVK" EFF_GUARD_EPOCH="$(at 23:50:00)"
 eq "C3.7 the UTC date rolled between the guard and apply (gap 15 min): authorization_stale" "$RC|$(verdict_of)|$(nlog "$D/tf.log" .)" '1|authorization_stale|0'
 fresh; run_g apply a_env rotate "$DEVK" EFF_GUARD_EPOCH=
@@ -1266,7 +1304,10 @@ fresh; touch_state reverse; run_g apply a_env rotate "$KB"
 eq "C4.16 must-PASS, not the canonical fixture: the same rows in REVERSE order plus an unrelated no-op address" "$RC|$(tfapplied)" '0|1'
 # H1: every copy absent (an interrupted -replace of both) proceeds; mixed refuses; unreadable refuses
 fresh; rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.$DEVK"; run_g apply a_env rotate "$DEVK"
-eq "C4.17 every copy absent (an interrupted delete-then-create): the bare creates are accepted, the copy is readable and non-empty afterwards, and the redeploy-is-urgent sentence is printed" "$RC|$(tfapplied)|$([[ -s "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET" ]] && echo present)|$(grep -c 'old value survives only in running containers' <<<"$OUT")" '0|1|present|1'
+NR_RECOVERY='recovery path - no production container reads soleur/dev; developer shells and dev servers pick up the new value at their next start; no redeploy runs'
+eq "C4.17 every copy absent (an interrupted delete-then-create) on a dev key: the bare creates are accepted, the copy is readable and non-empty afterwards, the dev recovery line is printed and NOT the redeploy-is-urgent sentence (#11927), verdict rotate_ok_no_redeploy" "$RC|$(tfapplied)|$([[ -s "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET" ]] && echo present)|$(grep -c 'old value survives only in running containers' <<<"$OUT")|$(grep -cF -- "$NR_RECOVERY" <<<"$OUT")|$(verdict_of)" '0|1|present|0|1|rotate_ok_no_redeploy'
+fresh; rm -f "$D/state/copy_soleur_prd_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.inngest_manual_trigger_secret_prd"; run_g apply a_env rotate inngest_manual_trigger_secret_prd
+eq "C4.17p the prd-class twin: every copy absent on inngest_manual_trigger_secret_prd keeps the redeploy-is-urgent sentence, prints no dev recovery line and exports no green verdict from apply" "$RC|$(tfapplied)|$([[ -s "$D/state/copy_soleur_prd_INNGEST_MANUAL_TRIGGER_SECRET" ]] && echo present)|$(grep -c 'old value survives only in running containers' <<<"$OUT")|$(grep -cF -- "$NR_RECOVERY" <<<"$OUT")|$(verdict_of)" '0|1|present|1|0|'
 fresh; rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.$DEVK"; run_g apply a_env plan "$DEVK"
 eq "C4.17b the same absent state in plan mode proceeds to plan_ok" "$(verdict_of)" 'plan_ok'
 fresh; rm -f "$D/state/copy_soleur_prd_KB_DRIFT_INGEST_SIGNING_KEY"; run_g apply a_env rotate "$KB"
@@ -1315,13 +1356,13 @@ eq "C4.20i a failing terraform show: terraform_failed with its own cause class (
 
 printf '\n=== C5. post-state: precedence, the retry, failures ===\n'
 fresh; touch_state apply_noeffect; run_g apply a_env rotate "$DEVK"
-eq "C5.1 value_unchanged: the apply 'succeeded' but a copy did not change (non-zero exit, stop sentence, 2 retries 20 s apart, no write printed as done)" "$RC|$(verdict_of)|$(nlog "$D/sleep.log" 'sleep 20')|$(grep -c '^::error::key-rotate STOP' <<<"$OUT")" '1|value_unchanged|2|1'
+eq "C5.1 value_unchanged: the apply 'succeeded' but a copy did not change (non-zero exit, stop sentence, 2 retries 20 s apart, no write printed as done); exactly ONE verdict= line (the refusal) and the green token appears nowhere in the output, stderr, job outputs or summary (a green verdict emitted before the post-state checks would hide behind verdict_of's tail -1)" "$RC|$(verdict_of)|$(nlog "$D/sleep.log" 'sleep 20')|$(grep -c '^::error::key-rotate STOP' <<<"$OUT")|$(grep -c '^verdict=' "$D/gh_output")|$(grep -c 'rotate_ok_no_redeploy' <<<"$ALL")" '1|value_unchanged|2|1|1|0'
 fresh; set_state lag_reads 2; run_g apply a_env rotate "$DEVK"
-eq "C5.2 Doppler read-after-write lag: unchanged on reads 1 and 2, changed on read 3 must PASS" "$RC|$(verdict_of)|$(nlog "$D/sleep.log" 'sleep 20')" '0||2'
+eq "C5.2 Doppler read-after-write lag: unchanged on reads 1 and 2, changed on read 3 must PASS" "$RC|$(verdict_of)|$(nlog "$D/sleep.log" 'sleep 20')" '0|rotate_ok_no_redeploy|2'
 fresh; touch_state "apply_diverge_$A2"; run_g apply a_env rotate "$KB"
 eq "C5.3 copies_differ: both kb_drift copies changed but to different values" "$RC|$(verdict_of)" '1|copies_differ'
 fresh; touch_state post_get_fail; run_g apply a_env rotate "$DEVK"
-eq "C5.4 post_hash_unreadable: the value is unknown, not unchanged" "$RC|$(verdict_of)" '1|post_hash_unreadable'
+eq "C5.4 post_hash_unreadable: the value is unknown, not unchanged; exactly ONE verdict= line (the refusal) and zero green tokens anywhere" "$RC|$(verdict_of)|$(grep -c '^verdict=' "$D/gh_output")|$(grep -c 'rotate_ok_no_redeploy' <<<"$ALL")" '1|post_hash_unreadable|1|0'
 fresh; touch_state "apply_dropcopy_$A2"; run_g apply a_env rotate "$KB"
 eq "C5.5 a copy absent after a successful apply: partial_absent_state" "$RC|$(verdict_of)" '1|partial_absent_state'
 eq "C5.5b M8 kb_drift (two copies): the stop sentence says to recreate the missing copy first and never claims the recovery rotate runs now; the re-dispatch command follows only that step" "$(grep -c 'recreate the missing copy in Doppler' <<<"$OUT")|$(grep -c 'run the recovery rotate now' <<<"$OUT")|$(grep -c 'Only after the missing copy is recreated, re-dispatch' <<<"$OUT")|$(grep -c 'no consumer\|No production consumer' <<<"$OUT")" '1|0|1|0'
@@ -1466,6 +1507,37 @@ for k in $ROTATABLE; do
 done
 fresh; run_g notify n_env "$WHK" rotate success true "" failure owner_step_pending
 eq "C7.17b M4 the owner_step_pending issue body names the single owner action and carries no re-dispatch command" "$(grep -c 'Owner step: update the GitHub App webhook secret' "$D/issue_body_1.md")|$(grep -c 'gh workflow run' "$D/issue_body_1.md")" '1|0'
+# #11927 (Guard 2): the key-bound close arm for the no-redeploy green, F2 (no issue titled with the green token), F3 (a filed
+# job_cancelled with no failed or cancelled upstream job ends the run red), F4 (the value-landed sentence). EVERY row asserts the
+# created log, the closed log AND the exit code, so an arm that returns 0 without closing anything is seen.
+PRDK=inngest_manual_trigger_secret_prd
+NR_LANDED='the new value landed in soleur/dev; no redeploy is needed for this key; read the run, then close this issue'
+nr_seed() { printf '[{"number":11,"title":"key-rotate %s apply_failed (run 8000)"},{"number":12,"title":"key-rotate %s owner_step_pending (run 8001)"},{"number":13,"title":"key-rotate %s apply_failed (run 8002)"},{"number":15,"title":"key-rotate %s apply_failed (run 9500)"}]' "$1" "$1" "$KB" "$1"; }
+nrow_cc() { # id desc want-created-titles want-closed want-rc seed-key|"" key ra ws av rr rv [VAR=val ...]
+  local id="$1" desc="$2" wc="$3" wcl="$4" wrc="$5" sk="$6"; shift 6
+  fresh; [[ -n "$sk" ]] && nr_seed "$sk" > "$D/state/issues.json"
+  mapfile -t _e < <(n_env "$1" rotate "${@:2}"); run_script notify "${_e[@]}"
+  eq "$id $desc" "$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | sed 's/ $//' | tr '\n' ';')|$(sort "$D/issues_closed.log" 2>/dev/null | tr '\n' ' ')|$RC|$(refusals)" "$wc|$wcl|$wrc|0"
+}
+nrow_cc C7.18a "(a) a dev key, apply success with rotate_ok_no_redeploy, redeploy skipped: the key's EARLIER open issues close (not a later run's, not owner_step_pending, not another key's), nothing filed, exit 0" \
+  "" "11 " 0 "$DEVK" "$DEVK" success true rotate_ok_no_redeploy skipped ""
+nrow_cc C7.18b "(b) F3 a PRD key carrying the same inputs (a guard regression that skipped its redeploy): files job_cancelled, closes nothing, exits 1" \
+  "key-rotate $PRDK job_cancelled (run 9001);" "" 1 "$PRDK" "$PRDK" success true rotate_ok_no_redeploy skipped ""
+eq "C7.18b2 F3 the red exit is announced as an ::error:: annotation" "$(grep -c '^::error::key-rotate: notify filed job_cancelled' <<<"$OUT")" '1'
+nrow_cc C7.18c "(c) a dev key whose redeploy FAILED (the close arm needs redeploy=skipped): files the redeploy verdict with the exact title, closes nothing, exit 0 (an upstream job already failed)" \
+  "key-rotate $DEVK rotated_redeploy_failed (run 9001);" "" 0 "$DEVK" "$DEVK" success true rotate_ok_no_redeploy failure rotated_redeploy_failed
+nrow_cc C7.18d "(d) F3 a dev key, apply success with NO verdict, redeploy skipped (the av conjunct): files job_cancelled, closes nothing, exits 1" \
+  "key-rotate $DEVK job_cancelled (run 9001);" "" 1 "$DEVK" "$DEVK" success true "" skipped ""
+nrow_cc C7.18e "(e) F4 a dev key, apply CANCELLED after exporting rotate_ok_no_redeploy (the ra conjunct): files job_cancelled, closes nothing, exit 0" \
+  "key-rotate $DEVK job_cancelled (run 9001);" "" 0 "$DEVK" "$DEVK" cancelled true rotate_ok_no_redeploy skipped ""
+eq "C7.18e2 F4 the cancelled-apply issue carries the value-landed sentence" "$(grep -cF -- "$NR_LANDED" "$D/issue_body_1.md" 2>/dev/null)" '1'
+nrow_cc C7.18f "(f) F2 a dev key, apply FAILED with rotate_ok_no_redeploy exported: files job_cancelled (never an issue titled with the green token), closes nothing, exit 0" \
+  "key-rotate $DEVK job_cancelled (run 9001);" "" 0 "$DEVK" "$DEVK" failure true rotate_ok_no_redeploy skipped ""
+eq "C7.18f2 F2+F4 no created title holds the green token and the issue carries the value-landed sentence" "$(grep -c 'rotate_ok_no_redeploy' "$D/issues_created.log" 2>/dev/null)|$(grep -cF -- "$NR_LANDED" "$D/issue_body_1.md" 2>/dev/null)" '0|1'
+nrow_cc C7.18g "(g) must-PASS, not the canonical input: the LAST column member (inngest_event_key_dev) with an EMPTY write_started marker closes its earlier issues, files nothing, exit 0" \
+  "" "11 " 0 inngest_event_key_dev inngest_event_key_dev success "" rotate_ok_no_redeploy skipped ""
+nrow_cc C7.18h "(h) F3 a prd key whose redeploy succeeded without rotate_ok (vector_restarted on a non-egress key): files job_cancelled, closes nothing, exits 1" \
+  "key-rotate $PRDK job_cancelled (run 9001);" "" 1 "$PRDK" "$PRDK" success true "" success vector_restarted
 
 printf '\n=== C8. temp files, dispatch, allowlist, no-stream totals ===\n'
 fresh; mapfile -t _e < <(a_env plan "$DEVK"); run_script apply "${_e[@]}"
@@ -1656,14 +1728,14 @@ M D1.1d "gate_true bypass: a wrong action array is applied" "sc_apply $KB st_wro
 M D1.2a "jq clause: drop the exact-action clause" "sc_apply $KB st_wrong" body "plan_gate_refused" "applied" '($x.actions == $r.actions' '(true'
 M D1.2b "jq clause: drop the change-count clause (duplicate row)" "sc_apply $KB st_dup" body "plan_gate_refused" "applied" '$w > 0 and $n == $w' '$w > 0'
 M D1.2c "jq clause: drop the address-set equality clause (right count, wrong set)" "sc_apply $KB st_set" body "plan_gate_refused" "applied" $'  and ((map(.address) | unique) == ($want | map(.address) | unique))\n' ''
-M D1.2d "jq clause: drop the before == null recovery condition" "sc_apply $DEVK st_nonnull" body "plan_gate_refused" "applied" $'or ($r.recover and $x.actions == ["create"] and $x.before_null == true' 'or ($r.recover and $x.actions == ["create"]'
-M D1.3a "jq clause: drop the action_reason == replace_by_request clause (a tainted replace)" "sc_apply $DEVK st_taint" body "replace_not_requested" "applied" '(if $r.replace then $x.action_reason == "replace_by_request" else true end)' 'true'
-M D1.3b "jq clause: drop the after_unknown.value clause (a secret row that would not change)" "sc_apply $DEVK st_nounk" body "plan_gate_refused" "applied" $'and (if $r.recovery then $x.after_unknown_value == true else true end))\n        or ($r.recover' $'and true)\n        or ($r.recover'
-M D1.4a "recovery flag: a bare create on the random_id row with a PRESENT paired copy is accepted" "sc_apply $DEVK st_abs_a" body "plan_gate_refused" "applied" 'recover: (if .recovery then ($absent[.address] // false) else ($all or $tgt) end)' 'recover: true'
-M D1.4b "recovery flag: a bare create on a secret row whose own copy is PRESENT is accepted" "sc_apply $DEVK st_bare_b" body "plan_gate_refused" "applied" 'recover: (if .recovery then ($absent[.address] // false) else ($all or $tgt) end)' 'recover: true'
+M D1.2d "jq clause: drop the before == null recovery condition" "sc_apply $DEVK st_nonnull" body "plan_gate_refused" "applied:rotate_ok_no_redeploy" $'or ($r.recover and $x.actions == ["create"] and $x.before_null == true' 'or ($r.recover and $x.actions == ["create"]'
+M D1.3a "jq clause: drop the action_reason == replace_by_request clause (a tainted replace)" "sc_apply $DEVK st_taint" body "replace_not_requested" "applied:rotate_ok_no_redeploy" '(if $r.replace then $x.action_reason == "replace_by_request" else true end)' 'true'
+M D1.3b "jq clause: drop the after_unknown.value clause (a secret row that would not change)" "sc_apply $DEVK st_nounk" body "plan_gate_refused" "applied:rotate_ok_no_redeploy" $'and (if $r.recovery then $x.after_unknown_value == true else true end))\n        or ($r.recover' $'and true)\n        or ($r.recover'
+M D1.4a "recovery flag: a bare create on the random_id row with a PRESENT paired copy is accepted" "sc_apply $DEVK st_abs_a" body "plan_gate_refused" "applied:rotate_ok_no_redeploy" 'recover: (if .recovery then ($absent[.address] // false) else ($all or $tgt) end)' 'recover: true'
+M D1.4b "recovery flag: a bare create on a secret row whose own copy is PRESENT is accepted" "sc_apply $DEVK st_bare_b" body "plan_gate_refused" "applied:rotate_ok_no_redeploy" 'recover: (if .recovery then ($absent[.address] // false) else ($all or $tgt) end)' 'recover: true'
 st_all_absent() { rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.$DEVK"; }
-MT_TREE=""; eq "D1.4c must-PASS arm: with EVERY paired copy absent the same bare creates are accepted on the REAL script" "$(RT="$RT_REAL"; sc_apply "$DEVK" st_all_absent)" 'applied'
-M D1.5a "delete the -replace flag generation: a dev (ignore_changes) key plans no change" "sc_apply $DEVK st_none" body "applied" "plan_gate_refused" '  mapfile -t repls < <(kr_gate_replaces A "$key"; kr_gate_replaces B "$key")' '  repls=()' kk_gate_plan
+MT_TREE=""; eq "D1.4c must-PASS arm: with EVERY paired copy absent the same bare creates are accepted on the REAL script" "$(RT="$RT_REAL"; sc_apply "$DEVK" st_all_absent)" 'applied:rotate_ok_no_redeploy'
+M D1.5a "delete the -replace flag generation: a dev (ignore_changes) key plans no change" "sc_apply $DEVK st_none" body "applied:rotate_ok_no_redeploy" "plan_gate_refused" '  mapfile -t repls < <(kr_gate_replaces A "$key"; kr_gate_replaces B "$key")' '  repls=()' kk_gate_plan
 M D1.5b "delete the -replace flag generation: a kb_drift plan changes nothing" "sc_apply $KB st_none" body "applied" "plan_gate_refused" '  mapfile -t repls < <(kr_gate_replaces A "$key"; kr_gate_replaces B "$key")' '  repls=()' kk_gate_plan
 proj_keys_of() { code_only "$1" | sed -n "/^KK_PROJECT_JQ=/,/}]'\$/p" | grep -oE '\{address.*\}\]' | grep -oE '[a-z_]+:' | tr -d ':' | tr '\n' ' ' | sed 's/ $//'; }
 mt m_proj body 'before_null: (.change.before == null),' 'before_null: (.change.before == null), before: .change.before,' && eq "D1.6 weakening the projection (keeping a before value) breaks the pinned field list" "$(proj_keys_of "$TMP/m/m_proj.body")" "address actions action_reason before_null before after_unknown_value"
@@ -1701,7 +1773,7 @@ eq "D3.1f must-PASS: the correct confirm, exactly as typed, is accepted on the r
 sc_attempt_guard() { local a="$1"; [[ "$a" == EMPTY ]] && a=''; sc_guard "$DEVK" "GITHUB_RUN_ATTEMPT=$a"; }
 M D3.2a "remove the run_attempt check from the guard" "sc_attempt_guard 2" body rerun_refused guard_ok $'    kk_check run_attempt_is_1 kr_chk_attempt || return 1\n' ''
 sc_attempt_apply() { sc_apply_tf "$DEVK" st_none "GITHUB_RUN_ATTEMPT=${1:-2}"; }
-M D3.2b "remove the run_attempt check from apply (a re-run would bypass the owner's go)" "sc_attempt_apply 2" body "rerun_refused:tf0" "applied:tf4" $'kk_require_attempt() {\n  kr_chk_attempt && return 0' $'kk_require_attempt() {\n  return 0'
+M D3.2b "remove the run_attempt check from apply (a re-run would bypass the owner's go)" "sc_attempt_apply 2" body "rerun_refused:tf0" "applied:rotate_ok_no_redeploy:tf4" $'kk_require_attempt() {\n  kr_chk_attempt && return 0' $'kk_require_attempt() {\n  return 0'
 M D3.2c "remove the run_attempt check from the redeploy re-checks" "sc_redeploy_recheck $DEVK NONE GITHUB_RUN_ATTEMPT=2" body rotated_redeploy_failed passed '  if ! kr_chk_attempt; then kk_redeploy_refuse "$KR_CHECK_TOKEN" "$KR_CHECK_DETAIL"; return 1; fi' ''
 M D3.2d "the sourced attempt check defaults an unset attempt to 1" "sc_attempt_guard EMPTY" sib rerun_refused guard_ok '"${GITHUB_RUN_ATTEMPT:-}" == 1 ]] && return 0;' '"${GITHUB_RUN_ATTEMPT:-1}" == 1 ]] && return 0;'
 M D3.2e "the sourced attempt check is a glob (1*): attempt 10 passes" "sc_attempt_guard 10" sib rerun_refused guard_ok '"${GITHUB_RUN_ATTEMPT:-}" == 1 ]] && return 0;' '"${GITHUB_RUN_ATTEMPT:-}" == 1* ]] && return 0;'
@@ -1737,9 +1809,9 @@ M D3.7b "REORDER: the final pre-apply re-check runs AFTER the apply (the late ru
 sc_stale_start() { sc_apply_tf "$DEVK" st_none EFF_GUARD_EPOCH=$((NOW0 - 3601)); }
 M D3.8a "delete authorization_stale at the start of apply (the pre-apply check still refuses, but only after init and two plans)" "sc_stale_start" body "authorization_stale:tf0" "authorization_stale:tf3" $'    kk_chk_stale || return 1\n    kk_recheck "$key" "$KK_KB_BUDGET_APPLY_S"' $'    kk_recheck "$key" "$KK_KB_BUDGET_APPLY_S"'
 # the go goes stale during a SHORT plan (20 s) so the pre-write time budget (R3) is not what refuses
-M D3.8b "delete authorization_stale before the apply (the go goes stale during the plan)" "sc_apply $DEVK st_plan_adv_short EFF_GUARD_EPOCH=$((NOW0 - 3590))" body authorization_stale "applied" $'  kk_chk_stale || { kk_tf_clean; return 1; }\n  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S"' $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S"'
-M D3.8k "delete the pre-write time budget (R3): a plan that took 1261 s of the 2400 s step is applied" "sc_apply $DEVK st_plan_adv_budget" body authorization_stale "applied" $'  kk_chk_apply_budget || { kk_tf_clean; return 1; }\n' ''
-M D3.8c "delete the in-flight/kb re-check before the apply (a release run appears during the plan)" "sc_apply $DEVK st_late_run" body run_in_flight "applied" $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S" || { kk_tf_clean; kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
+M D3.8b "delete authorization_stale before the apply (the go goes stale during the plan)" "sc_apply $DEVK st_plan_adv_short EFF_GUARD_EPOCH=$((NOW0 - 3590))" body authorization_stale "applied:rotate_ok_no_redeploy" $'  kk_chk_stale || { kk_tf_clean; return 1; }\n  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S"' $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S"'
+M D3.8k "delete the pre-write time budget (R3): a plan that took 1261 s of the 2400 s step is applied" "sc_apply $DEVK st_plan_adv_budget" body authorization_stale "applied:rotate_ok_no_redeploy" $'  kk_chk_apply_budget || { kk_tf_clean; return 1; }\n' ''
+M D3.8c "delete the in-flight/kb re-check before the apply (a release run appears during the plan)" "sc_apply $DEVK st_late_run" body run_in_flight "applied:rotate_ok_no_redeploy" $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S" || { kk_tf_clean; kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
 M D3.8d "delete the kb_drift window re-check before the apply (the plan took an hour)" "sc_apply $KB st_kb_plan_adv EFF_GUARD_EPOCH=$(at 00:44:30)" body kb_drift_cron_window "applied" $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S" || { kk_tf_clean; kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
 M D3.8e "delete the walker re-check before the apply (a walker appears during the plan)" "sc_apply $KB st_kb_walker_late EFF_GUARD_EPOCH=$(at 04:00:00)" body kb_drift_walker_in_flight "applied" $'  kk_recheck "$key" "$KK_KB_BUDGET_PREAPPLY_S" || { kk_tf_clean; kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
 M D3.8f "delete the re-check at the start of apply (the pre-apply re-check refuses later, after init and the plan)" "sc_apply_tf $DEVK st_earlier" body "run_in_flight:tf0" "run_in_flight:tf3" $'    kk_recheck "$key" "$KK_KB_BUDGET_APPLY_S" || { kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
@@ -1754,7 +1826,7 @@ M D3.8i "delete the in-flight re-check at the redeploy start (a release run is i
 M D3.8j "delete the kb_drift window re-check at the start of apply" "sc_apply_tf $KB st_kb_0250 EFF_GUARD_EPOCH=$(at 02:50:00)" body "kb_drift_cron_window:tf0" "kb_drift_cron_window:tf3" $'    kk_recheck "$key" "$KK_KB_BUDGET_APPLY_S" || { kr_refuse "$KR_CHECK_TOKEN" "${KR_CHECK_DETAIL}; nothing was written"; return 1; }\n' ''
 sc_lower_guard() { fresh; st_earlier; mapfile -t _b < <(g_rotate "$DEVK"); run_script guard "${_b[@]}"; v; }
 M D3.9c "delete the lower-run-id rung from the guard" "sc_lower_guard" body run_in_flight guard_ok $'  kk_check no_earlier_run kk_chk_lower_run || { kk_guard_report; return 1; }\n' ''
-M D3.9d "delete the lower-run-id rung from the re-checks (apply)" "sc_apply_tf $DEVK st_earlier" body "run_in_flight:tf0" "applied:tf4" $'  KK_RECHECK_RUNG=lower; kk_chk_lower_run || return 1\n' ''
+M D3.9d "delete the lower-run-id rung from the re-checks (apply)" "sc_apply_tf $DEVK st_earlier" body "run_in_flight:tf0" "applied:rotate_ok_no_redeploy:tf4" $'  KK_RECHECK_RUNG=lower; kk_chk_lower_run || return 1\n' ''
 # kb boundaries (literal seconds); the unit scenario calls kk_chk_kb_window directly
 M D3.10a "flip <= to < at the 03:30 edge: a dispatch at exactly 03:30:00 is accepted" "sc_kb_unit 03:30:00 8100" body 1 0 '    if (( now <= we && now + b >= ws )); then' '    if (( now < we && now + b >= ws )); then' kk_chk_kb_window
 M D3.10b "flip >= to > at the start edge: a dispatch whose budget ends exactly at 03:00:00 is accepted" "sc_kb_unit 00:45:00 8100" body 1 0 '    if (( now <= we && now + b >= ws )); then' '    if (( now <= we && now + b > ws )); then' kk_chk_kb_window
@@ -2033,7 +2105,7 @@ mut_ok "$TMP/m/ret4.body" "$BODY" 'KK_RETRIES=3' 'KK_RETRIES=4' && eq "D6.10a mu
 POSTWRITE_TOKENS="$(comm -23 <(tr ' ' '\n' <<<"$TOKENS" | sort) <(tr ' ' '\n' <<<"$PREWRITE_TOKENS" | sort) | tr '\n' ' ')"
 pw_rc() { env -i PATH="$PATH" bash -c 'source "$1"; kk_prewrite_token "$2"; echo $?' _ "$1" "$2"; }
 pw_neg_bad() { local t r=""; for t in $POSTWRITE_TOKENS; do [[ "$(pw_rc "$1" "$t")" == 1 ]] || r="$r $t"; done; printf '%s' "$r"; }
-eq "D6.11 N10 every token that is NOT one of the 14 pre-write tokens (the other 23 of the 37, apply_failed, post_hash_unreadable, value_unchanged, copies_differ, partial_absent_state, job_cancelled ... among them) returns 1 from kk_prewrite_token" "$(wc -w <<<"$POSTWRITE_TOKENS" | tr -d ' ')|$(pw_neg_bad "$BODY")" '23|'
+eq "D6.11 N10 every token that is NOT one of the 14 pre-write tokens (the other 24 of the 38, rotate_ok_no_redeploy, apply_failed, post_hash_unreadable, value_unchanged, copies_differ, partial_absent_state, job_cancelled ... among them) returns 1 from kk_prewrite_token" "$(wc -w <<<"$POSTWRITE_TOKENS" | tr -d ' ')|$(pw_neg_bad "$BODY")" '24|'
 mut_ok "$TMP/m/pw.body" "$BODY" '|approval_environment_unprotected) return 0 ;;' '|approval_environment_unprotected|apply_failed) return 0 ;;' && eq "D6.11a mutant: apply_failed added to the pre-write list is seen" "$(pw_neg_bad "$(ptree pw "$TMP/m/pw.body")")" ' apply_failed'
 # N10: the confirm neutralizer is scoped to the stop sentence
 # D6.12 drives the REAL scan_streams (V3), in a subshell with its own TMP so the suite's scan/run census (D9.1) and leak log are untouched:
@@ -2059,6 +2131,19 @@ mut_ok "$TMP/m/bud.body" "$BODY" 'KK_RECHECK_STEP_S=600' 'KK_RECHECK_STEP_S=0' &
 sc_clear_shadow() { fresh; set_state copy_soleur_prd_EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS stale-previous-value; run_g clear a_env rotate egress_audit_ingest_token; printf '%s:%s:inj%s' "$(v)" "$(cat "$D/state/copy_soleur_prd_EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS")" "$(nlog "$D/injected.log" .)"; }
 M D6.14 "N13 the clear's empty TF_VAR shadow export removed: the stale prd_terraform tf-var injection reaches terraform at every call and the -replace create rewrites the OLD token" sc_clear_shadow body "rotate_ok::inj1" "previous_not_cleared:stale-prd_terraform-copy:inj4" $'  export TF_VAR_egress_audit_ingest_token_previous=""\n' '' kk_cmd_clear
 
+# --- #11927 (Guard 2, F1): a listed key with a copy outside soleur/dev fails SAFE. A temporary KK_COPIES (a COPY of the script with a
+# prd row added to inngest_signing_key_dev): the runtime predicate returns 1 (the key would redeploy), the membership predicate still
+# holds, and the guard refuses internal_error for that dispatched key (with run_redeploy=true on record, never false).
+BASE_BODY=""; BASE_SIB=""
+NR_ROW="  'inngest_signing_key_dev|soleur|dev|INNGEST_SIGNING_KEY|doppler_secret.inngest_signing_key_dev'"
+mt kkprd body "$NR_ROW" "$NR_ROW"$'\n'"  'inngest_signing_key_dev|soleur|prd|INNGEST_SIGNING_KEY|doppler_secret.inngest_signing_key_dev'"; RT_KKPRD="$MT_TREE"
+nr_pred() { env -i PATH="$PATH" bash -c 'source "$1"; kk_no_redeploy inngest_signing_key_dev; a=$?; kk_no_redeploy_listed inngest_signing_key_dev; b=$?; kk_no_redeploy inngest_event_key_dev; printf "%s,%s,%s" "$a" "$b" "$?"' _ "$1/scripts/key-rotate.sh"; }
+eq "D7.1 F1 the temporary KK_COPIES with a prd copy on a listed key: kk_no_redeploy returns 1 there (0 on the real script), the membership predicate still returns 0, an untouched member still returns 0" "$(nr_pred "$RT_REAL")|$([[ -n "$RT_KKPRD" ]] && nr_pred "$RT_KKPRD")" '0,0,0|1,0,0'
+fresh; RT="${RT_KKPRD:-$RT_REAL}" guard_row D7.2 "F1 the guard on that copy refuses the dispatched listed key whose copies are not all soleur/dev" internal_error inngest_signing_key_dev
+eq "D7.2b F1 on that refusal the redeploy flag on record is true (the helper failed safe: the key would redeploy), go=false, and the column summary line is absent" "$(grep -c '^run_redeploy=true$' "$D/gh_output")|$(grep -c '^run_redeploy=false$' "$D/gh_output")|$(out_of go)|$(grep -c 'KK_NO_REDEPLOY_KEYS column' "$D/summary")" '1|0|false|0'
+fresh; RT="${RT_KKPRD:-$RT_REAL}" run_g guard g_rotate inngest_event_key_dev
+eq "D7.3 F1 the check is scoped to the dispatched key: on the same copy an untouched member (inngest_event_key_dev) still passes and skips its redeploy" "$(guard_pass && echo pass)|$(out_of run_redeploy)" 'pass|false'
+
 # --- final accounting for the whole run
 sleep 0.2
 SCAN_N="$(wc -l < "$TMP/scans.cnt" | tr -d ' ')"; RUN_N="$(wc -l < "$TMP/runs.cnt" | tr -d ' ')"
@@ -2068,7 +2153,7 @@ eq "D9.4 N10 every run on a non-mutant tree, section D included, is free of fake
 [[ -z "$MUT_FAIL" ]] && ok "D9.3 every mutation landed (exactly-once anchor, bash -n, inside the target function)" || bad "D9.3 mutations that did not land" "$MUT_FAIL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=647
+FLOOR=670
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1
