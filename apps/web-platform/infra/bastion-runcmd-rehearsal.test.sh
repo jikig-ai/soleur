@@ -2237,8 +2237,9 @@ sshd_jump_ok() { # <sshd -T -C user=soleur-jump dump>
   done
 }
 # not_listening <tag-prefix>: the unit reached a final state (not activating) and nothing listens on :22.
-ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and inactive, nothing on :22
-  grep -qx 'service masked inactive' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
+ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and not active, nothing on :22
+  # inactive or failed: a gate refusal leaves the unit failed when on_err masks it (CI, 2026-12-05); either is not active.
+  grep -qxE 'service masked (inactive|failed)' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
 }
 healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   local out
@@ -2402,7 +2403,7 @@ assert_F1() {
   out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" egress_load 'lookup failed for nx-ingest.invalid')"
   rk "fatal fresh_boot_not_ready_egress_load reached the stub (the flush ran); its detail names 'lookup failed for nx-ingest.invalid'" $? "$out"
   rk "the ruleset is empty after the fatal (on_err flushed it)" "$(rc_is ruleset.rc 0 && ! grep -q '^table' "$RD/f/ruleset.out"; echo $?)" "$(head -c 300 "$RD/f/ruleset.out" 2>/dev/null)"
-  rk "after the fatal: ssh.service masked and inactive, nothing listening on :22, no armed marker (#12867 PR B)" "$(ssh_down_masked; echo $?)" \
+  rk "after the fatal: ssh.service masked and not active, nothing listening on :22, no armed marker (#12867 PR B)" "$(ssh_down_masked; echo $?)" \
     "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
 }
 assert_F1-M() {
@@ -2437,7 +2438,7 @@ assert_HK() { # (#12867 PR B) the first-boot wiring: runcmd ssh_hostkey -> on_er
   out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_hostkey hostkey_mismatch)"
   rk "fatal fresh_boot_not_ready_ssh_hostkey, detail hostkey_mismatch" $? "$out"
   out="$(pred absent "$RD/capture-boot.log" "$SRC" "$HID" ssh_hostkey)"; rk "no ssh_hostkey breadcrumb (the proof failed)" $? "$out"
-  rk "status error; ssh.service masked and inactive, nothing listening on :22, no armed marker" \
+  rk "status error; ssh.service masked and not active, nothing listening on :22, no armed marker" \
     "$([ "$(pred status "$RD/f/status.json")" = error ] && ssh_down_masked; echo $?)" "status=$(pred status "$RD/f/status.json") $(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
 }
 assert_SL() { # a fatal after the listener exists
@@ -2447,7 +2448,7 @@ assert_SL() { # a fatal after the listener exists
   rk "fatal fresh_boot_not_ready_ssh_listen after the positive check; detail carries the unit's Result" $? "$out"
   out="$(pred before_fatal "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start egress_load ssh_hostkey)"
   rk "the trail passed ssh_hostkey first" $? "$out"
-  rk "after on_err: marker gone, ssh.service masked and inactive, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
+  rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
     "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
   rk "the soleur-jump process started before the fatal was killed, and none remains" \
     "$(grep -qx 'pid=[1-9][0-9]* gone' "$RD/f/slpid.out" && rc_is jumpps.rc 1; echo $?)" "$(rf slpid.out) jumpps=$(rf jumpps.rc) $(rf jumpps.out)"
@@ -2459,7 +2460,7 @@ assert_SL-G() { # the gate refuses at ssh_listen: the detail names its verdict w
   rk "fatal fresh_boot_not_ready_ssh_listen; detail names the gate's verdict connector_row_absent" $? "$out"
   out="$(pred before_fatal "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start egress_load ssh_hostkey)"
   rk "the proof passed (ssh_hostkey breadcrumb) before the gate refused" $? "$out"
-  rk "after on_err: marker gone, ssh.service masked and inactive, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
+  rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
     "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
 }
 for ROW in "${ROWS[@]}"; do

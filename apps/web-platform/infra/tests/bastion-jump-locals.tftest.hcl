@@ -145,7 +145,9 @@ variables {
   ssh_key_path = "tests/dummy-id_ed25519.pub"
 }
 
-# A non-EU location (ash = US) MUST be rejected (GDPR residency).
+# The default run reads bastion-jump-inputs.lock rather than restating its addresses, so the lock stays the one
+# recorded copy of the default set (web-hosts-generic.test.sh ratchets web-1's literals). The other runs use their own
+# keys and addresses: only the derivation is under test there, and a bastion-targeted plan reads no web host by key.
 
 run "jump_locals_default" {
   command = plan
@@ -153,12 +155,12 @@ run "jump_locals_default" {
     target = [hcloud_server.bastion]
   }
   assert {
-    condition     = jsonencode(local.bastion_jump_targets) == jsonencode(["10.0.1.10", "10.0.1.11", "10.0.1.20"])
-    error_message = "The default jump set must be web-1, web-2 and git-data (bastion-jump-inputs.lock)."
+    condition     = join(" ", local.bastion_jump_targets) == trimspace(regex("(?m)^jump_targets (.+)$", file("bastion-jump-inputs.lock"))[0])
+    error_message = "The default jump set must equal bastion-jump-inputs.lock's jump_targets (every web host plus git-data, sorted)."
   }
   assert {
-    condition     = local.bastion_ssh_source_ip == "10.0.1.11"
-    error_message = "The default ssh source must be the tunnel_connector holder, web-2."
+    condition     = local.bastion_ssh_source_ip == trimspace(regex("(?m)^ssh_source_ip (.+)$", file("bastion-jump-inputs.lock"))[0])
+    error_message = "The default ssh source must equal bastion-jump-inputs.lock's ssh_source_ip (the tunnel_connector holder)."
   }
 }
 
@@ -169,17 +171,17 @@ run "jump_locals_follow_a_third_web_host" {
   }
   variables {
     web_hosts = {
-      "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
-      "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1 }
-      "web-3" = { location = "hel1", private_ip = "10.0.1.12", tunnel_connector = true }
+      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
+      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
+      "web-c" = { location = "hel1", private_ip = "10.0.1.15", tunnel_connector = true }
     }
   }
   assert {
-    condition     = jsonencode(local.bastion_jump_targets) == jsonencode(["10.0.1.10", "10.0.1.11", "10.0.1.12", "10.0.1.20"])
-    error_message = "A third web host must join the jump set (sorted, git-data included)."
+    condition     = jsonencode(local.bastion_jump_targets) == jsonencode(["10.0.1.13", "10.0.1.14", "10.0.1.15", "10.0.1.20"])
+    error_message = "Every web host must join the jump set (sorted, git-data included)."
   }
   assert {
-    condition     = local.bastion_ssh_source_ip == "10.0.1.12"
+    condition     = local.bastion_ssh_source_ip == "10.0.1.15"
     error_message = "The ssh source must follow the tunnel_connector flag."
   }
 }
@@ -188,8 +190,8 @@ run "reject_zero_connectors" {
   command = plan
   variables {
     web_hosts = {
-      "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
-      "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1 }
+      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
+      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
     }
   }
   expect_failures = [var.web_hosts]
@@ -199,8 +201,8 @@ run "reject_two_connectors" {
   command = plan
   variables {
     web_hosts = {
-      "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true, tunnel_connector = true }
-      "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
+      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", jump = true, tunnel_connector = true }
+      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
     }
   }
   expect_failures = [var.web_hosts]
@@ -215,9 +217,9 @@ run "reject_a_target_equal_to_the_bastion" {
   }
   variables {
     web_hosts = {
-      "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
-      "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
-      "web-3" = { location = "hel1", private_ip = "10.0.1.70" }
+      "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
+      "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
+      "web-c" = { location = "hel1", private_ip = "10.0.1.70" }
     }
   }
   expect_failures = [hcloud_server.bastion]

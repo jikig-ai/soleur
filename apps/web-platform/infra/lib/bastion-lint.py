@@ -348,7 +348,8 @@ BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 |
 ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
                "pkill -KILL -u soleur-jump >/dev/null 2>&1 || :"]
 STAGE_ORDER = ["egress_load", "apt_path", "private_ip", "ssh_hostkey", "heartbeat_timer", "kernel_marker_timer", "ssh_listen"]
-AUTH_KEYS = "/etc/ssh/authorized_keys.d/soleur-jump"
+# The jump account's sshd AuthorizedKeysFile (a path, not a secret: it holds the CI PUBLIC key).
+JUMP_ACL_PATH = "/etc/ssh/authorized_keys.d/soleur-jump"
 
 
 def _entry(doc, path):
@@ -396,15 +397,15 @@ def sshd(render, tf_path):
     if pin is None or (pin.get("owner"), str(pin.get("permissions"))) != ("root:root", "0600"):
         bad.append("the pin file /etc/soleur/bastion-ssh-pin is not one root:root 0600 entry")
     # Guard 4 row 7: the key file, root-owned, from= exactly the source.
-    a = _entry(doc, AUTH_KEYS)
+    a = _entry(doc, JUMP_ACL_PATH)
     lines = [l for l in str((a or {}).get("content", "")).splitlines() if l.strip()]
     if a is None or (a.get("owner"), str(a.get("permissions"))) != ("root:root", "0644") or len(lines) != 1 \
             or not re.fullmatch(r'from="%s",restrict,port-forwarding ssh-ed25519 [A-Za-z0-9+/=]+( \S+)?' % re.escape(str(src)), lines[0]):
-        bad.append("%s is not one root:root 0644 line [from=\"%s\",restrict,port-forwarding ssh-ed25519 ...]: %r" % (AUTH_KEYS, src, lines))
+        bad.append("%s is not one root:root 0644 line [from=\"%s\",restrict,port-forwarding ssh-ed25519 ...]: %r" % (JUMP_ACL_PATH, src, lines))
     # Guard 4 rows 2-3: 02-jump.conf, exactly, with PermitOpen equal to the derived set at :22.
     want_jump = ("AllowUsers soleur-jump\nAllowTcpForwarding no\nMatch User soleur-jump\n  AuthorizedKeysFile %s\n"
                  "  AllowTcpForwarding local\n  PermitOpen %s\n  PermitTTY no\n  ForceCommand /usr/sbin/nologin\n") % (
-                     AUTH_KEYS, " ".join("%s:22" % t for t in targets))
+                     JUMP_ACL_PATH, " ".join("%s:22" % t for t in targets))
     jc = files.get("/etc/ssh/sshd_config.d/02-jump.conf")
     if jc is None:
         bad.append("02-jump.conf is absent from the render")
