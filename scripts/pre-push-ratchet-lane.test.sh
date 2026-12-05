@@ -1136,6 +1136,8 @@ fixture-dir-operand-assert|fast|bash plugins/soleur/test/fixture-dir-operand-ass
 fixture-cd-containment|fast|bash plugins/soleur/test/fixture-cd-containment.test.sh|glob:plugins/soleur/test/
 skill-body-budget|fast|python3 scripts/lint-skill-body-budget.py --base __BASE__|ci:.github/workflows/ci.yml
 rule-bodies|fast|python3 scripts/lint-rule-bodies.py --check --base __BASE__|ci:.github/workflows/ci.yml
+test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh|suite:scripts/test-all-corpus-weight-budget
+context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.claude/hooks/lib/
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
 EOF
 
@@ -1531,12 +1533,132 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 25: the corpus-weight and context-sanitize members go red on their defect --
+printf '== arm 25: corpus-weight and context-sanitize members go red on their defect\n'
+# A throwaway repo seeded from a SCOPED `git archive HEAD` and committed (corpus-weight's infra
+# enumerate resolves HEAD and exits 2 without a commit). No `git worktree add`, so nothing outlives the
+# TESTROOT trap. Every git call in the seed, and each member run, goes through the shared builder
+# (git_fixture_env: prefix sweep, discovery ceiling, pinned identity, commit.gpgsign=false). Both
+# members find their root from their own script path, so a run from the seed checks the seeded tree.
+# Each argv is read from the SHIPPED member table (Arm 16's extraction) by name, never restated here.
+# The pathspec list is the seed's width: if the control row fails, widen it, never drop the row.
+# The seed is COMMITTED HEAD, not the working tree: a local run with uncommitted member edits
+# checks the committed copy, and an unweighted suite already on main reds the control row too.
+A25="$TESTROOT/a25"; SEED="$A25/repo"; FENV="$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.sh"
+assert_fixture_dir "$A25"
+assert_fixture_dir "$SEED"
+mkdir -p "$SEED"
+SEED_RC=0
+git -C "$REPO_ROOT" archive -o "$A25/seed.tar" HEAD -- scripts plugins/soleur .claude \
+  apps/web-platform/infra apps/web-platform/scripts apps/cla-evidence >"$A25/seed.log" 2>&1 || SEED_RC=$?
+if [[ $SEED_RC -eq 0 ]]; then
+  tar -xf "$A25/seed.tar" -C "$SEED" >>"$A25/seed.log" 2>&1 || SEED_RC=$?
+  rm -f "$A25/seed.tar"
+fi
+if [[ $SEED_RC -eq 0 ]]; then
+  ( source "$FENV" && git_fixture_env "$SEED" || exit 9
+    cd "$SEED" || exit 9
+    git init -q -b main . && git add -A -f && git commit -qm seed \
+      && git ls-files | grep -c . > "$A25/seed.count" ) >>"$A25/seed.log" 2>&1 || SEED_RC=$?
+fi
+if [[ $SEED_RC -eq 0 && -f "$SEED/scripts/test-all-corpus-weight-budget.test.sh" \
+      && -f "$SEED/.claude/hooks/lib/context-sanitize.test.sh" ]]; then
+  pass "seed: scoped archive of HEAD extracted and committed ($(cat "$A25/seed.count") files)"
+else
+  fail "seed: rc=$SEED_RC; $(tail -5 "$A25/seed.log")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+CW_ARGV="$(awk -F'|' '$1 == "test-all-corpus-weight-budget" { print $3; exit }' "$LANE_TABLE")"
+CS_ARGV="$(awk -F'|' '$1 == "context-sanitize" { print $3; exit }' "$LANE_TABLE")"
+for _pair in "test-all-corpus-weight-budget|$CW_ARGV" "context-sanitize|$CS_ARGV"; do
+  if [[ -n "${_pair#*|}" ]]; then
+    pass "arm 25: [${_pair%%|*}] argv read from the shipped member table (${_pair#*|})"
+  else
+    fail "arm 25: [${_pair%%|*}] has no row in the shipped member table"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+
+# a25_run <argv> <out>: run one member (argv word-split from the shipped row) from the seed's
+# root; sets A25_RC. Harness codes, never a member verdict: 8 = no argv, 9 = the fixture env or
+# the cd into the seed failed. The RED rows exclude both, so a broken harness cannot pass as red.
+a25_run() {
+  A25_RC=0
+  ( source "$FENV" && git_fixture_env "$SEED" || exit 9
+    cd "$SEED" || exit 9
+    read -ra _argv <<<"$1"; (( ${#_argv[@]} > 0 )) || exit 8
+    "${_argv[@]}" ) >"$2" 2>&1 || A25_RC=$?
+}
+a25_run "$CW_ARGV" "$A25/cw-control.out"
+if [[ $A25_RC -eq 0 ]]; then
+  pass "arm 25 control: corpus-weight passes on the clean seed"
+else
+  fail "arm 25 control: corpus-weight rc=$A25_RC on the clean seed (seed too narrow?); $(tail -5 "$A25/cw-control.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CS_ARGV" "$A25/cs-control.out"
+if [[ $A25_RC -eq 0 ]]; then
+  pass "arm 25 control: context-sanitize passes on the clean seed"
+else
+  fail "arm 25 control: context-sanitize rc=$A25_RC on the clean seed; $(tail -5 "$A25/cs-control.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Defect class 1: a registered suite with no committed weight row.
+CW_PROBE="$SEED/plugins/soleur/test/zz-lane-probe-unweighted.test.sh"
+assert_fixture_dir "$CW_PROBE"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$CW_PROBE" 2>/dev/null || true
+A25_LOG="$A25/seed.log"
+assert_fixture_dir "$A25_LOG"
+A25_RC=0
+( source "$FENV" && git_fixture_env "$SEED" || exit 9
+  cd "$SEED" || exit 9
+  git add plugins/soleur/test/zz-lane-probe-unweighted.test.sh && git commit -qm probe-unweighted \
+    && git ls-files --error-unmatch plugins/soleur/test/zz-lane-probe-unweighted.test.sh ) \
+  >>"$A25_LOG" 2>&1 || A25_RC=$?
+if [[ $A25_RC -eq 0 && -f "$CW_PROBE" ]]; then
+  pass "arm 25 (precondition) the unweighted probe suite exists and is committed"
+else
+  fail "arm 25 (precondition) unweighted probe not committed: rc=$A25_RC; $(tail -3 "$A25/seed.log")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CW_ARGV" "$A25/cw-red.out"
+if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] && grep -qF 'zz-lane-probe-unweighted' "$A25/cw-red.out"; then
+  pass "arm 25: corpus-weight goes red on an unweighted registration and names it"
+else
+  fail "arm 25: corpus-weight rc=$A25_RC on an unweighted registration (expected non-zero naming the probe); $(tail -5 "$A25/cw-red.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Defect class 2: an undispositioned NUL-strip site. Not *.test.sh: the sentinel skips those.
+CS_PROBE="$SEED/plugins/soleur/scripts/zz-lane-probe-strip.sh"
+assert_fixture_dir "$CS_PROBE"
+{ cat > "$CS_PROBE"; } 2>/dev/null <<'PROBE' || true
+#!/usr/bin/env bash
+printf 'x' | tr -d '\0'
+PROBE
+if [[ -f "$CS_PROBE" ]] && grep -qF "tr -d '\\0'" "$CS_PROBE"; then
+  pass "arm 25 (precondition) the strip-site probe exists and carries the raw strip"
+else
+  fail "arm 25 (precondition) strip-site probe missing or empty"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CS_ARGV" "$A25/cs-red.out"
+if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] \
+   && grep -qF 'undispositioned strip site: plugins/soleur/scripts/zz-lane-probe-strip.sh' "$A25/cs-red.out"; then
+  pass "arm 25: context-sanitize goes red on an undispositioned strip site and names it"
+else
+  fail "arm 25: context-sanitize rc=$A25_RC on an undispositioned strip site (expected non-zero naming it); $(tail -5 "$A25/cs-red.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=99
+MIN_ASSERTED=114
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
