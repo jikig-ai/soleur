@@ -81,10 +81,10 @@ Limits for the work phase:
 
 ## 4. Probe retirement
 
-- [ ] 4.1 `git rm` both `scripts/followthroughs/health-colo-capture-12846*` files.
-- [ ] 4.2 Delete the `scripts/test-all.sh` `run_suite` line and its 4-line comment. Delete the `scripts/lib/test-affected-paths.sh`
+- [x] 4.1 `git rm` both `scripts/followthroughs/health-colo-capture-12846*` files.
+- [x] 4.2 Delete the `scripts/test-all.sh` `run_suite` line and its 4-line comment. Delete the `scripts/lib/test-affected-paths.sh`
   block and its 2-line comment.
-- [ ] 4.3 `origin-tls-strict-flip.md` Deadline paragraph: rewrite it in the past tense, citing tracker #13003 (PASS, 2026-12-01)
+- [x] 4.3 `origin-tls-strict-flip.md` Deadline paragraph: rewrite it in the past tense, citing tracker #13003 (PASS, 2026-12-01)
   and the probe's retirement. Do not use the probe's file name.
 
 ## 5. #13461
@@ -106,7 +106,7 @@ Limits for the work phase:
   - the tracked-file floor;
   - no literal read shape.
   Add no `AFFECTED_*` block for it (F7).
-- [ ] 5.5 F6: file the neutral tracking issue (a names-only check outside pull_request, current infra milestone). Cite its number
+- [x] 5.5 F6 (#13587): file the neutral tracking issue (a names-only check outside pull_request, current infra milestone). Cite its number
   in the plan's residual and in the PR body. Do not describe any Doppler hypothesis in it.
 
 ## 6. Finish

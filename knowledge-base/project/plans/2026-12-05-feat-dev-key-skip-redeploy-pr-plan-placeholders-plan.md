@@ -409,6 +409,7 @@ directory (`terraform test`), so a plain `tests/pr-plan-inert.tfvars` is read on
      scheduled drift workflow), that the deploy-channel variables stay absent from the Terraform credential config".
    - Milestone: the current infra milestone.
    - Disclosed residual until it lands: after this PR, the PR plan no longer proves the variables are absent from that config.
+     Filed as #13587 (2026-12-05).
 
 ### Phase 6 — Manifests (last, after the final sync with `main`)
 
@@ -824,7 +825,7 @@ does not fire.
   - Reuse existing guard runs (C2.12b, C2.13b, C2.14) and stub fixtures.
   - The new mutation-battery expectations change literals only; they add no runs.
 - F6 residual: after this PR the PR plan no longer proves the three variables are absent from soleur/prd_terraform. Tracking
-  issue to be filed in the work phase; checking runs outside pull_request.
+  issue #13587; checking runs outside pull_request.
 - F3 changes run conclusions. A key-rotate run that files `job_cancelled` with no failed upstream job now ends red, so an
   operator sees a red run where today they see a green one. The runbook line (Phase 3) explains it.
 
