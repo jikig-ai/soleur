@@ -124,11 +124,25 @@ write_files:
   - path: /etc/soleur/bastion-egress.env
     content: |
       SENTRY_INGEST_HOST=${sentry_ingest_host}
+      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
     owner: root:root
     permissions: '0644'
+  # (#13414) The three repo scripts (egress, heartbeat, kernel marker) are raw literal-block text, the
+  # git-data #6982 pattern: base64 inside the gzip'd user_data hid their repetition from gzip and cost
+  # Hetzner-cap bytes. The credential env files (heartbeat, kernel-marker) stay base64 (a raw newline
+  # in a value would become root cloud-config); bastion-egress.env is raw by design. Each slot is the
+  # width-6 indent interpolation (the content column) of a file() value. templatefile does not re-scan
+  # an interpolated value, so the scripts' own interpolation-like text passes through as data; only
+  # this file's own text is scanned, so no dollar-brace or percent-brace pair may appear in these
+  # comments. The contract's four layers are in bastion.test.sh's header; bastion.tf's raw-script
+  # precondition holds the real render. A new bastion script changes these together: in bastion.tf
+  # the templatefile map entry bastion_<x>_sh = file(...) and the precondition's path map; in
+  # bastion.test.sh SCRIPTS and tpl_inputs; in bastion-runcmd-rehearsal.test.sh the render() map,
+  # the scripts_raw args and the B1 sha256 fact; and the bastion pins in
+  # plugins/soleur/test/terraform-target-parity.test.ts.
   - path: /usr/local/sbin/bastion-egress.sh
-    encoding: b64
-    content: ${bastion_egress_b64}
+    content: |
+      ${indent(6, bastion_egress_sh)}
     owner: root:root
     permissions: '0755'
   - path: /etc/systemd/system/bastion-egress.service
@@ -168,7 +182,7 @@ write_files:
       [Timer]
       Unit=bastion-egress-refresh.service
       OnBootSec=2min
-      OnUnitActiveSec=15min
+      OnUnitActiveSec=5min
       [Install]
       WantedBy=timers.target
     owner: root:root
@@ -181,8 +195,8 @@ write_files:
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-heartbeat.sh
-    encoding: b64
-    content: ${bastion_heartbeat_b64}
+    content: |
+      ${indent(6, bastion_heartbeat_sh)}
     owner: root:root
     permissions: '0755'
   # Root with no capability: the nft accept admits only root. Never ProcSubset=pid, which hides
@@ -223,6 +237,70 @@ write_files:
       OnBootSec=60
       OnUnitActiveSec=60
       AccuracySec=1s
+      [Install]
+      WantedBy=timers.target
+    owner: root:root
+    permissions: '0644'
+  # The kernel marker (#13157): the shared SOLEUR_HOST_KERNEL line, POSTed to the bastion's own Logs
+  # source. The env file holds the ingest token (base64 and 0600, as the heartbeat's); the emitter reads
+  # it itself, so the unit has no EnvironmentFile= and the token is in no process environment.
+  - path: /etc/soleur/bastion-kernel-marker.env
+    encoding: b64
+    content: ${bastion_kernel_marker_env_b64}
+    owner: root:root
+    permissions: '0600'
+  - path: /usr/local/sbin/bastion-kernel-marker.sh
+    content: |
+      ${indent(6, bastion_kernel_marker_sh)}
+    owner: root:root
+    permissions: '0755'
+  # The collector's unit settings (host-kernel-marker.service) plus the heartbeat's hardening, except
+  # ProtectSystem=full (not strict): apt-get -s reads and may rebuild its cache under /var. No capability
+  # and @system-service only: uname, timeout -k, apt-get -s and curl were measured to run under both.
+  - path: /etc/systemd/system/bastion-kernel-marker.service
+    content: |
+      [Unit]
+      Description=soleur-bastion SOLEUR_HOST_KERNEL marker (#13157)
+      After=bastion-egress.service network-online.target
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      User=root
+      ExecStart=/usr/local/sbin/bastion-kernel-marker.sh
+      SyslogIdentifier=bastion-kernel-marker
+      TimeoutStartSec=60
+      Nice=10
+      IOSchedulingClass=idle
+      CPUSchedulingPolicy=idle
+      MemoryMax=256M
+      OOMPolicy=continue
+      NoNewPrivileges=yes
+      ProtectSystem=full
+      ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectControlGroups=yes
+      RestrictNamespaces=yes
+      RestrictSUIDSGID=yes
+      LockPersonality=yes
+      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '0644'
+  - path: /etc/systemd/system/bastion-kernel-marker.timer
+    content: |
+      [Unit]
+      Description=soleur-bastion SOLEUR_HOST_KERNEL marker
+      [Timer]
+      OnBootSec=2min
+      OnCalendar=*-*-* 00/6:00:00
+      RandomizedDelaySec=15min
+      Persistent=true
       [Install]
       WantedBy=timers.target
     owner: root:root
@@ -341,6 +419,23 @@ runcmd:
     timeout 45 systemctl start bastion-heartbeat.service || {
       timeout 10 systemctl show -p Result -p ExecMainStatus bastion-heartbeat.service 2>&1 | tr '\n' ' ' > $D || :
       _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+      rm -f $D
+    }
+    STAGE=kernel_marker_timer
+    systemctl enable --now bastion-kernel-marker.timer || {
+      timeout 10 systemctl show -p LoadState -p Result bastion-kernel-marker.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
+    # One first marker post (#13157), a warning when it fails and never fatal, as the first beat: the
+    # detail is the unit's Result and ExecMainStatus (bastion-kernel-marker.sh's exit codes: 75 an
+    # ingest answer other than 2xx, 78 a bad env file, 65 a refused line), then the emitter's last
+    # `bastion-kernel-marker: ` line (it names the http code) and the egress's last SKIP line (a Logs row
+    # skipped at load), each capped and fail-open, so the warning names its cause and is never fatal.
+    timeout 90 systemctl start bastion-kernel-marker.service || {
+      timeout 10 systemctl show -p Result -p ExecMainStatus bastion-kernel-marker.service 2>&1 | tr '\n' ' ' > $D || :
+      timeout 10 journalctl --sync 2>/dev/null || :
+      _km_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-kernel-marker.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-kernel-marker: ' | tail -1 | tr -d '\n' | head -c 80) || _km_l=unread
+      _km_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\[bastion-egress\] SKIP: ' | tail -1 | tr -d '\n' | head -c 60) || _km_s=unread
+      printf ' last=%s skip=%s' "$_km_l" "$_km_s" >> $D || :
+      _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
       rm -f $D
     }
     _emit "soleur-cloud-init boot stage" cloud_init_complete info

@@ -13,14 +13,39 @@
 #           each of its six reads begins `timeout 10 ` (FAULT-B, #12941, CTO Q29; without this a
 #           reverted site is green here and in the rehearsal's static arm, and only a ~5-min boot
 #           catches it).
-#   HEARTBEAT (#13113, Guard 5 of its plan) bastion-heartbeat.sh beats only on a stamp at most 2700 s old,
+#   HEARTBEAT (#13113, Guard 5 of its plan) bastion-heartbeat.sh beats only on a stamp at most 900 s old (#13157; was 2700),
 #           sends /fail otherwise, names every other outcome with one exit code, and never puts the URL
 #           in argv or output; driven through a fake curl that accepts exactly the two modelled argvs
 #           and through the real curl against a local TLS server. The egress script writes the stamp
 #           only after a successful load. The render installs the URL base64 in a 0600 file.
+#   SCRIPT BYTES (#13414) the SCRIPTS ride in the render as raw `content: |` text: each repo file passes
+#           bastion-lint.py script-bytes (strict UTF-8, no CR, no YAML-unsafe character, one final LF, no
+#           trailing blank line, a non-blank unindented first line); the template carries no template
+#           directive, no expression on a comment line, and exactly the pinned expressions over tpl_inputs'
+#           keys (no terraform needed). hb_render_ok pins the render of this suite's own input map: each
+#           installed script byte-identical to its repo file, every write_files entry's keys, the top-level
+#           keys, and the runcmd/bootcmd lines that name nft, /etc/soleur or an installed script.
+#
+# THE RAW-SCRIPT CONTRACT (#13414), by layer:
+#   (1) terraform-target-parity.test.ts: bastion.tf's map keys and the three script values, as text;
+#       required at merge.
+#   (2) bastion.tf's raw-script precondition on hcloud_server.bastion: the REAL render on prod inputs, at
+#       every plan that reaches the bastion (deferred to the create when the render is unknown). Authoritative.
+#   (3) this suite: the fixture render (hb_render_ok), and the precondition's own condition text, lifted
+#       from bastion.tf and evaluated over that render (true on it, false on two broken renders).
+#   (4) bastion-runcmd-rehearsal.test.sh B1: the sha256 of the bytes cloud-init actually wrote.
+# Residuals: Terraform's yamldecode and PyYAML can disagree on a render (layers 3 and 4 read PyYAML); a
+# runcmd edit behind indirection (a variable, eval, decode-and-run, a glob that spells neither pattern)
+# passes layer 3 and is caught by layer 4 only when it runs unconditionally in the rehearsal; layer 2 runs
+# only when a plan reaches the bastion.
 #   SETTLE  (Guard 3) the ADR-326 apt and kernel-settle blocks are cloud-init.yml's bytes.
 #   HOSTKEY (Guard 4) the only host key the render carries is the fixture Terraform key.
-#   BUDGET  (Guard 5) the render is non-empty and at most 32,768 bytes (Hetzner's user_data cap).
+#   BUDGET  (Guard 5) the STORED user_data (bastion.tf's base64gzip of the render, #13157) is non-empty and
+#           at most 32,768 bytes (Hetzner's cap), decodes to exactly the render the other rows check, and
+#           bastion.tf ships that expression with the inputs this suite renders; raw and stored sizes print.
+#   KERNEL MARKER (#13157) the emitter, its 0600 env file and both units are the pinned bytes; its boot
+#           stage follows the beat's (fatal timer enable, non-fatal first post); the Logs ALLOW row is the
+#           one optional row (lint) and its failed lookup SKIPs with the stamp still written.
 #   SHAPE   zero-rule firewall, a unique in-subnet private IP, the cpx12 literal and x86 precondition,
 #           and no other workflow's push trigger waking on a tracked bastion file (git ls-files).
 #
@@ -41,6 +66,7 @@ ROOT="$(cd "$DIR/../../.." && pwd)"
 TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
 BEAT_SH="$DIR/bastion-heartbeat.sh"
+BKM_SH="$DIR/bastion-kernel-marker.sh"
 TF="$DIR/bastion.tf"
 WEB_TPL="$DIR/cloud-init.yml"
 LINT="$DIR/lib/bastion-lint.py"
@@ -60,7 +86,7 @@ passes=0
 fails=0
 
 harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
-for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$TF" "$WEB_TPL" "$LINT"; do [[ -s "$f" ]] || harness "missing $f"; done
+for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$TF" "$WEB_TPL" "$LINT"; do [[ -s "$f" ]] || harness "missing $f"; done
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 python3 -c 'import yaml' 2>/dev/null || harness "PyYAML is required"
 WORK="$(mktemp -d "${TMPDIR}/bastion.XXXXXXXX")" || harness "mktemp failed"
@@ -193,6 +219,85 @@ h1="$(passes=0; fails=0; for r in "${SET_RED[@]}"; do check x RED true "${r%%|*}
 cases=$((cases + 1))
 if [[ "${#SET_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "settle H1: all 5 RED rows fail against a comparison replaced by true"; else fail "settle H1: rows=${#SET_RED[@]} neutered=$h1"; fi
 
+# ── Fixture template inputs (no terraform yet) ──────────────────────────────────────────────
+# (#13414) The repo scripts the render installs raw, one list for every site here: the SCRIPT BYTES loop,
+# hb_render_ok (HB_SCRIPTS) and tfpin's precondition path map. bastion-cloud-init.yml names the other
+# change-together sites.
+SCRIPTS=(bastion-egress.sh bastion-heartbeat.sh bastion-kernel-marker.sh)
+DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
+BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
+# (#13157) The kernel marker's env file: a synthesized token and a fixture Logs ingest host in the Better Stack
+# ingest shape the emitter requires (s<id>.<region>.betterstackdata.com; id 0000001 is no source, and the
+# ingest-parity scan skips *.test.sh).
+LOGS_HOST="s0000001.fixture-region.betterstackdata.com"
+LOGS_TOKEN="FixtureLogsTok3n0000"
+# The template inputs, in bastion.tf's order. render() and render_stored() share them, so the BUDGET row
+# measures the same render the other rows check.
+tpl_inputs() { # <egress-script> <private-key> <public-key>
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
+    "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST"
+}
+
+# ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
+# Names the broken clip-chomp fact even where the render rows SKIP.
+echo "SCRIPT BYTES"
+# The one definition is bastion-lint.py script-bytes; hb_render_ok's chomp_fact calls the same mode.
+script_bytes_ok() { python3 "$LINT" script-bytes "$1"; }
+for s in "${SCRIPTS[@]}"; do check "script bytes: $s is clip-chomp safe" PASS script_bytes_ok "$DIR/$s"; done
+sb_row() { # <label> <expected fact> <python transform of b>
+  local d="$WORK/sb"; mkdir -p "$d"
+  python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(eval(sys.argv[3]))' "$EGRESS_SH" "$d/bastion-egress.sh" "$3" \
+    || harness "could not build the $1 copy"
+  EXPECT="bastion-egress.sh: $2" check "script bytes mutant: $1" RED script_bytes_ok "$d/bastion-egress.sh"
+}
+# One RED row per class (CTO ruling B, 2026-12-04).
+sb_row "a CR line ending" "CR" 'b.replace(b"\n", b"\r\n", 1)'
+sb_row "a C0 control (ESC)" "YAML-unsafe character U+001B" 'b.replace(b"\n", b"\n\x1b", 1)'
+sb_row "a C1 control (NEL)" "YAML-unsafe character U+0085" 'b.replace(b"\n", b"\n\xc2\x85", 1)'
+sb_row "a LINE SEPARATOR (U+2028)" "YAML-unsafe character U+2028" 'b.replace(b"\n", b"\n\xe2\x80\xa8", 1)'
+sb_row "a BOM (U+FEFF) mid-file" "YAML-unsafe character U+FEFF" 'b.replace(b"\n", b"\n\xef\xbb\xbf", 1)'
+sb_row "a noncharacter (U+FFFE)" "YAML-unsafe character U+FFFE" 'b.replace(b"\n", b"\n\xef\xbf\xbe", 1)'
+sb_row "an invalid UTF-8 byte" "invalid UTF-8" 'b.replace(b"\n", b"\n\xff", 1)'
+sb_row "no final LF" "no final LF" 'b[:-1]'
+sb_row "a trailing blank line" "trailing blank line" 'b + b"\n"'
+sb_row "a leading whitespace-only line" "blank first line" 'b"  \n" + b'
+sb_row "a blank line, then an indented line" "blank first line" 'b"\n  " + b'
+sb_row "an indented first line" "indented first line" 'b"  " + b'
+# The template's own text carries no template directive: terraform scans comments too, and a directive
+# beside a raw slot is invisible in the render.
+no_directive() { python3 -c 'import sys; sys.exit("template directive: %d" % open(sys.argv[1]).read().count("%{")) if "%{" in open(sys.argv[1]).read() else 0' "$1"; }
+check "script bytes: the template carries no template directive" PASS no_directive "$TPL"
+if mutate "$TPL" "$WORK/sb/dir.yml" '      ${indent(6, bastion_egress_sh)}
+' '      ${indent(6, bastion_egress_sh)}
+      %{ if true }%{ endif }
+' > "$WORK/sb/dir.out"; then EXPECT="template directive" check "script bytes mutant: a template directive after the egress slot" RED no_directive "$WORK/sb/dir.yml"
+else cases=$((cases + 1)); fail "script bytes mutant: a template directive after the egress slot (did not land)" "$(cat "$WORK/sb/dir.out")"; fi
+# No expression on a comment line (a comment is template text too), and exactly these expressions, each
+# once, over exactly tpl_inputs' keys: a new slot or a re-wrapped one (base64encode in an indent) is red here.
+tpl_exprs_ok() { python3 - "$1" "$(tpl_inputs x y z)" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+c = [l.strip() for l in t.splitlines() if l.lstrip().startswith("#") and "${" in l]
+if c: sys.exit("template expression on a comment line: %r" % c)
+WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_public_key", "sentry_ingest_host",
+               "bastion_betterstack_ingest_host", "indent(6, bastion_egress_sh)", "bastion_heartbeat_env_b64",
+               "indent(6, bastion_heartbeat_sh)", "bastion_kernel_marker_env_b64", "indent(6, bastion_kernel_marker_sh)",
+               "sentry_dsn", "host_name", "private_ip"])
+got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
+if got != WANT: sys.exit("template expressions: extra %r, missing %r" % ([e for e in got if e not in WANT or got.count(e) > WANT.count(e)], [e for e in WANT if e not in got]))
+keys = sorted(k for k in re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]) if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
+used = sorted(set(re.findall(r"[a-z][a-z0-9_]*", " ".join(WANT))) - {"indent"})
+if used != keys: sys.exit("template expressions name %r, tpl_inputs has %r" % (used, keys))
+PY
+}
+check "script bytes: the template's expressions are exactly the pinned ones over tpl_inputs" PASS tpl_exprs_ok "$TPL"
+if mutate "$TPL" "$WORK/sb/cexpr.yml" '# sshd does not run at all in step 2;' '# sshd (${host_name}) does not run at all in step 2;' > "$WORK/sb/cexpr.out"; then
+  EXPECT="template expression on a comment line" check "script bytes mutant: an expression on a comment line" RED tpl_exprs_ok "$WORK/sb/cexpr.yml"
+else cases=$((cases + 1)); fail "script bytes mutant: an expression on a comment line (did not land)" "$(cat "$WORK/sb/cexpr.out")"; fi
+if mutate "$TPL" "$WORK/sb/wexpr.yml" '${indent(6, bastion_egress_sh)}' '${indent(6, base64encode(bastion_egress_sh))}' > "$WORK/sb/wexpr.out"; then
+  EXPECT="template expressions: extra" check "script bytes mutant: the egress slot re-wrapped in base64encode" RED tpl_exprs_ok "$WORK/sb/wexpr.yml"
+else cases=$((cases + 1)); fail "script bytes mutant: the egress slot re-wrapped in base64encode (did not land)" "$(cat "$WORK/sb/wexpr.out")"; fi
+
 # ── Render (terraform templatefile) ─────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
   if [[ -n "${CI:-}" ]]; then printf 'bastion: FAIL (terraform is absent under CI; the render-based half cannot run)\n' >&2; exit 1; fi
@@ -204,14 +309,16 @@ command -v ssh-keygen >/dev/null 2>&1 || harness "ssh-keygen is required for the
 mkdir -p "$WORK/tf" "$WORK/k"
 ssh-keygen -q -t ed25519 -N '' -C 'fixture' -f "$WORK/k/key" || harness "ssh-keygen failed"
 ssh-keygen -q -t ed25519 -N '' -C 'other' -f "$WORK/k/other" || harness "ssh-keygen failed"
-DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
-BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
 # render <template> <egress-script> <out> [private-key] [public-key]
 render() {
   local priv="${4:-$WORK/k/key}" pub="${5:-$WORK/k/key.pub}"
-  printf 'templatefile("%s", { host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")) })\n' \
-    "$1" "$DSN" "$priv" "$pub" "$2" "$BEAT_URL" "$BEAT_SH" | terraform -chdir="$WORK/tf" console > "$3" 2> "$3.err" \
+  printf 'templatefile("%s", %s)\n' "$1" "$(tpl_inputs "$2" "$priv" "$pub")" | terraform -chdir="$WORK/tf" console > "$3" 2> "$3.err" \
     || harness "terraform render failed: $(head -c 400 "$3.err")"
+}
+# render_stored <template> <egress-script> <out>: the STORED form, bastion.tf's base64gzip() of the render.
+render_stored() {
+  printf 'base64gzip(templatefile("%s", %s))\n' "$1" "$(tpl_inputs "$2" "$WORK/k/key" "$WORK/k/key.pub")" | terraform -chdir="$WORK/tf" console > "$3" 2> "$3.err" \
+    || harness "terraform base64gzip render failed: $(head -c 400 "$3.err")"
 }
 render "$TPL" "$EGRESS_SH" "$WORK/real.raw"
 body() { python3 - "$1" <<'PY'
@@ -299,33 +406,43 @@ egress_row "23e: a bare skgid row names a group no package or image contract pro
 egress_row "23f: a row cites the curl package as its consumer" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 192.0.2.9 tcp dport 443 accept comment "soleur-egress: curl"')" "cites 'curl', which the render does not install"
 # 23g: an apt-get install line in a shell comment installs nothing, so it cannot vouch for a user.
 egress_row "23g: the only apt_install line is commented out" RED tpl '    n=0; until timeout 300 apt-get install' '    # n=0; until timeout 300 apt-get install' "no single bounded apt_install line"
+# (#13157, rulings K7/R5) Exactly one optional ALLOW row, and it is the kernel marker's Logs row.
+egress_row "25: a second optional ALLOW row (the Sentry row)" RED sh '@SENTRY_INGEST_HOST@  soleur-egress: cloud-init' '@SENTRY_INGEST_HOST@  soleur-egress: cloud-init  optional' "carries 2 optional rows"
+egress_row "25: the Logs row made mandatory (no optional row left)" RED sh 'soleur-egress: bastion-kernel-marker.service  optional' 'soleur-egress: bastion-kernel-marker.service' "carries 0 optional rows"
+egress_row "25: the optional flag moved to the heartbeat row" RED sh 'uptime.betterstack.com  soleur-egress: bastion-heartbeat.service
+@BASTION_LOGS_INGEST_HOST@  soleur-egress: bastion-kernel-marker.service  optional' 'uptime.betterstack.com  soleur-egress: bastion-heartbeat.service  optional
+@BASTION_LOGS_INGEST_HOST@  soleur-egress: bastion-kernel-marker.service' "only bastion-kernel-marker.service's Logs row may be optional"
+egress_row "25: an unknown fourth field" RED sh 'soleur-egress: bastion-kernel-marker.service  optional' 'soleur-egress: bastion-kernel-marker.service  maybe' "the only fourth field is 'optional'"
+egress_row "25: the kernel-marker unit removed while the Logs row remains" RED tpl '  - path: /etc/systemd/system/bastion-kernel-marker.service' '  - path: /etc/systemd/system/bastion-kernel-marker.service.off' "does not install"
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#EG_RED[@]}" -eq 43 && "$h1" == "0 43" ]]; then pass "egress H1: all 43 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
+if [[ "${#EG_RED[@]}" -eq 48 && "$h1" == "0 48" ]]; then pass "egress H1: all 48 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
 # Zero-item floors: a check that examined nothing must fail, never pass vacuously.
 python3 - "$WORK/real.yml" "$WORK/zero.yml" <<'PY' || harness "could not build the zero-rule render"
-import base64, re, sys, yaml
+import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 for w in doc["write_files"]:
     if w["path"] == "/etc/soleur/bastion-nftables.conf":
         w["content"] = "\n".join(l for l in w["content"].splitlines() if not l.strip().startswith("add rule")) + "\n"
     if w["path"] == "/usr/local/sbin/bastion-egress.sh":
-        sh = base64.b64decode(w["content"]).decode()
-        w["content"] = base64.b64encode("\n".join(l for l in sh.splitlines() if not l.startswith("add rule")).encode()).decode()
+        w["content"] = "\n".join(l for l in w["content"].splitlines() if not l.startswith("add rule")) + "\n"
 open(sys.argv[2], "w").write(yaml.safe_dump(doc))
 PY
 EXPECT="0 rule rows checked" check "egress floor: a render with zero rule rows" RED python3 "$LINT" egress "$WORK/zero.yml" "$TF"
 
 # Row 7: the rendered ruleset parses (nft -c). The checker must first prove it discriminates.
 python3 - "$WORK/real.yml" "$WORK" <<'PY' || harness "could not extract the ruleset from the render"
-import base64, re, sys, yaml
+import re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 f = {w["path"]: w for w in doc["write_files"]}
 base = f["/etc/soleur/bastion-nftables.conf"]["content"]
-sh = base64.b64decode(f["/usr/local/sbin/bastion-egress.sh"]["content"]).decode()
+sh = f["/usr/local/sbin/bastion-egress.sh"]["content"]
 rows = [l.replace('\\"', '"') for l in sh.splitlines() if re.match(r"^add (set|element|rule) ", l)]
-rows = [r.replace("${ips}", "192.0.2.10, 192.0.2.11").replace("${beat_ips}", "192.0.2.12") for r in rows]
+# (#13157) The Logs element line is appended conditionally (`|| BATCH+="add element ...`); parse it too.
+rows += [m.group(1).replace('\\"', '"') for m in (re.search(r'BATCH\+="(add element [^"]*)$', l) for l in sh.splitlines()) if m]
+assert any("soleur_egress_logs { ${logs_ips} }" in r for r in rows), "the Logs element line was not extracted"
+rows = [r.replace("${ips}", "192.0.2.10, 192.0.2.11").replace("${beat_ips}", "192.0.2.12").replace("${logs_ips}", "192.0.2.13") for r in rows]
 # nft resolves `meta skuid <name>` against THIS host's passwd at parse time; a user the bastion has
 # (Ubuntu's _apt) may be absent here (a non-Debian dev box), so only absent names become root.
 import pwd
@@ -369,11 +486,13 @@ cat > "$WORK/egbin/getent" <<'STUB'
 case "$2" in
   "$EG_FAIL_HOST") exit 2 ;;
   "$EG_PRIV_HOST") echo "10.0.1.20 STREAM $2" ;;
+  "$EG_ODD_HOST") printf '%s STREAM %s\n' "$EG_ODD_ANSWER" "$2" ;;
   archive.ubuntu.com) echo "192.0.2.1 STREAM archive.ubuntu.com" ;;
   security.ubuntu.com) echo "192.0.2.2 STREAM security.ubuntu.com" ;;
   o1.ingest.de.sentry.io) echo "192.0.2.3 STREAM o1.ingest.de.sentry.io" ;;
   o2.ingest.us.sentry.io) echo "192.0.2.9 STREAM o2.ingest.us.sentry.io" ;;
   uptime.betterstack.com) for a in 192.0.2.4 192.0.2.5; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;  # getent's real shape
+  s0000001.fixture-region.betterstackdata.com) for a in 192.0.2.6 192.0.2.7; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;  # two addresses, getent's real shape
   *) exit 2 ;;
 esac
 STUB
@@ -384,9 +503,9 @@ cat > "$WORK/egbin/nft" <<'STUB'
 [ "$1 $EG_FAIL_LOAD" != "-f 1" ] || exit 1
 STUB
 chmod +x "$WORK/egbin/getent" "$WORK/egbin/nft"
-printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\n' > "$WORK/eg.env"
+printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n' "$LOGS_HOST" > "$WORK/eg.env"
 cp "$WORK/base.nft" "$WORK/eg-base.nft"
-printf 'SENTRY_INGEST_HOST=o2.ingest.us.sentry.io\n' > "$WORK/eg2.env"
+printf 'SENTRY_INGEST_HOST=o2.ingest.us.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n' "$LOGS_HOST" > "$WORK/eg2.env"
 EG_STAMP="$WORK/egress.ok"
 EG_FAIL_LOAD=""
 EG_ENV="$WORK/eg.env"
@@ -398,20 +517,27 @@ run_egress() { # <script> <fail-host> [private-answer-host] -> sets EG_RC and EG
   sed "s|^STAMP=/run/bastion-egress.ok\$|STAMP=$EG_STAMP|" "$1" > "$WORK/eg-run.sh"
   grep -qxF "STAMP=$EG_STAMP" "$WORK/eg-run.sh" || { EG_RC=99; EG_LOG="the stamp path did not land"; return; }
   env -i PATH="${EG_PATH:+$EG_PATH:}$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
+    EG_ODD_HOST="${EG_ODD_HOST:-none}" EG_ODD_ANSWER="${EG_ODD_ANSWER:-}" \
     EG_FAIL_LOAD="$EG_FAIL_LOAD" BASTION_EGRESS_STAMP="$EG_STAMP" BASTION_EGRESS_ENV="$EG_ENV" BASTION_EGRESS_BASELINE="$WORK/eg-base.nft" \
     bash "$WORK/eg-run.sh" > "$WORK/eg.out" 2>&1 || EG_RC=$?
   EG_LOG="$(cat "$WORK/nft.log")"
 }
-# The whole batch, exactly: the baseline, two sets, two element lines, two rules, nothing else. Checked, then
-# loaded, once each. So an extra rule, element, port or user is red here whatever its spelling.
-eg_want() { # <allow addresses>
+# The whole batch, exactly: the baseline, three sets, their element lines, three rules, nothing else. Checked,
+# then loaded, once each. So an extra rule, element, port or user is red here whatever its spelling. The
+# logs element line is absent when the optional Logs row was skipped (eg_want's second argument "skip").
+eg_want() { # <allow addresses> [skip]
+  local logs_el="
+add element inet soleur_bastion soleur_egress_logs { 192.0.2.6, 192.0.2.7 }"
+  [[ "${2:-}" != skip ]] || logs_el=""
   local b="include \"$WORK/eg-base.nft\"
 add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_allow { $1 }
 add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_beat { 192.0.2.4, 192.0.2.5 }
 add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
-add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\""
+add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\"
+add set inet soleur_bastion soleur_egress_logs { type ipv4_addr; }
+add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"$logs_el"
   printf 'ARGV -c -f - STAMP=\n%s\n\nARGV -f - STAMP=\n%s' "$b" "$b"
 }
 EG_ALLOWED="192.0.2.1, 192.0.2.2, 192.0.2.3"
@@ -441,12 +567,38 @@ eg13_mut "only the last heartbeat answer" 'beat_ips="${beat_ips:+$beat_ips, }$ip
 eg13_mut "answers loaded once per socket type" "| sort -u || true" "|| true"
 eg13_mut "a second heartbeat answer also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ [[ -z "$beat_ips" ]] || ips="$ips, $ip"; beat_ips="${beat_ips:+$beat_ips, }$ip"; }'
 eg13_mut "the heartbeat address also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ beat_ips="${beat_ips:+$beat_ips, }$ip"; ips="${ips:+$ips, }$ip"; }'
+eg13_mut "only the last Logs answer" 'logs_ips="${logs_ips:+$logs_ips, }$ip"' 'logs_ips="$ip"'
 egress13() { # <label> <script> -> RED when nft ran after a failed lookup
   run_egress "$2" security.ubuntu.com
   [[ "$EG_RC" -ne 0 && -z "$EG_LOG" ]]
 }
 cases=$((cases + 1))
 if egress13 real "$EGRESS_SH"; then pass "egress 13: a failed lookup exits non-zero and never runs nft"; else fail "egress 13: a failed lookup (rc=$EG_RC)" "$EG_LOG"; fi
+# (#13157, T5b/R5b) The Sentry row is mandatory: its failed lookup still dies before nft.
+run_egress "$EGRESS_SH" o1.ingest.de.sentry.io
+cases=$((cases + 1))
+if [[ "$EG_RC" -ne 0 && -z "$EG_LOG" ]]; then pass "egress 26: a failed Sentry lookup exits non-zero and never runs nft (mandatory row)"
+else fail "egress 26: a failed Sentry lookup (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+# The Logs row is the one optional row: its failed lookup logs SKIP, loads the other two sets with the logs
+# set declared and EMPTY (no element line: an empty `{ }` is an nft syntax error), writes the stamp, exits 0.
+rm -f "$EG_STAMP"; run_egress "$EGRESS_SH" "$LOGS_HOST"
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED" skip)" && "$(cat "$WORK/eg.out")" == *"[bastion-egress] SKIP: $LOGS_HOST (bastion-kernel-marker.service)"* \
+   && "$(cat "$WORK/eg.out")" == *"logs skipped on tcp/443"* && -s "$EG_STAMP" ]]; then
+  pass "egress 26: an unresolvable Logs host logs SKIP, loads the other sets with the logs set empty, writes the stamp and exits 0"
+else fail "egress 26: the skipped Logs row (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+mutate "$EGRESS_SH" "$WORK/eg-skip.sh" '[[ -z "$logs_ips" ]] || BATCH+=' 'BATCH+=' > "$WORK/m.out"
+rm -f "$EG_STAMP"; run_egress "$WORK/eg-skip.sh" "$LOGS_HOST"
+cases=$((cases + 1))
+if [[ ! -s "$WORK/eg-skip.sh" ]]; then fail "egress 26 mutant: the empty element line (did not land)" "$(cat "$WORK/m.out")"
+elif [[ "$EG_LOG" == *"soleur_egress_logs {  }"* && "$EG_LOG" != "$(eg_want "$EG_ALLOWED" skip)" ]]; then pass "egress 26 mutant: an empty logs element line is caught by the exact batch"
+else fail "egress 26 mutant: an empty logs element line is NOT caught" "$EG_LOG"; fi
+mutate "$EGRESS_SH" "$WORK/eg-opt.sh" 'if [[ -z "$got" && "${opt:-}" == optional ]]; then' 'if [[ -z "$got" ]]; then' > "$WORK/m.out"
+run_egress "$WORK/eg-opt.sh" security.ubuntu.com
+cases=$((cases + 1))
+if [[ ! -s "$WORK/eg-opt.sh" ]]; then fail "egress 26 mutant: every row optional (did not land)" "$(cat "$WORK/m.out")"
+elif [[ "$EG_RC" -eq 0 && -n "$EG_LOG" ]]; then pass "egress 26 mutant: a script that skips ANY failed row is caught (nft ran without the apt address)"
+else fail "egress 26 mutant: the every-row-optional mutant did not load (rc=$EG_RC), so the row proves nothing" "$EG_LOG"; fi
 mutate "$EGRESS_SH" "$WORK/eg-mut.sh" '[[ -n "$got" ]] || die "lookup failed for ${host} (${consumer})"' '[[ -n "$got" ]] || continue' > "$WORK/m.out"
 cases=$((cases + 1))
 if [[ ! -s "$WORK/eg-mut.sh" ]]; then fail "egress 13: mutation did not land" "$(cat "$WORK/m.out")"
@@ -464,6 +616,34 @@ cases=$((cases + 1))
 if [[ ! -s "$WORK/eg-priv.sh" ]]; then fail "egress 21: mutation did not land" "$(cat "$WORK/m.out")"
 elif [[ "$EG_RC" -eq 0 && "$EG_LOG" == *"10.0.1.20"* ]]; then pass "egress 21: a script without the 10/8 refusal is caught (10.0.1.20 reached the set)"
 else fail "egress 21: the mutant did not load 10.0.1.20 (rc=$EG_RC), so the row proves nothing" "$EG_LOG"; fi
+# (B10) The optional Logs row with a bad answer (private, loopback, link-local or not IPv4) never dies and never
+# admits: it SKIPs, admits none of its addresses, loads the other sets, writes the stamp and exits 0.
+eg_odd() { # <label> <answer>
+  rm -f "$EG_STAMP"; EG_ODD_HOST="$LOGS_HOST" EG_ODD_ANSWER="$2" run_egress "${EG_SUT:-$EGRESS_SH}" none
+  cases=$((cases + 1))
+  if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED" skip)" && "$EG_LOG" != *"$2"* && -s "$EG_STAMP" \
+     && "$(cat "$WORK/eg.out")" == *"[bastion-egress] SKIP: $LOGS_HOST (bastion-kernel-marker.service)"* ]]; then
+    pass "egress 27${EG_SUT:+ (mutant)}: a Logs answer $1 SKIPs the row: not admitted, the other sets loaded, the stamp written, exit 0"
+  else fail "egress 27${EG_SUT:+ (mutant)}: a Logs answer $1 (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+}
+eg_odd "10.0.0.5 (private)" 10.0.0.5
+eg_odd "169.254.169.254 (the metadata endpoint)" 169.254.169.254
+eg_odd "127.0.0.1 (loopback)" 127.0.0.1
+eg_odd "not-an-address (not IPv4)" not-an-address
+# The same bad answer on a MANDATORY row still dies before nft (the Sentry row).
+rm -f "$EG_STAMP"; EG_ODD_HOST=o1.ingest.de.sentry.io EG_ODD_ANSWER=169.254.169.254 run_egress "$EGRESS_SH" none
+cases=$((cases + 1))
+if [[ "$EG_RC" -ne 0 && -z "$EG_LOG" ]]; then pass "egress 27: a link-local answer on the mandatory Sentry row exits non-zero and never runs nft"
+else fail "egress 27: a link-local Sentry answer (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+# Mutant: the optional row's answer check dropped, so the bad answer reaches the private-range die (or the set).
+mutate "$EGRESS_SH" "$WORK/eg-odd.sh" 'if [[ "${opt:-}" == optional ]] && ! public_answers "$got"; then' 'if false; then' > "$WORK/m.out"
+cases=$((cases + 1))
+if [[ ! -s "$WORK/eg-odd.sh" ]]; then fail "egress 27 mutant: the optional answer check (did not land)" "$(cat "$WORK/m.out")"
+else
+  rm -f "$EG_STAMP"; EG_ODD_HOST="$LOGS_HOST" EG_ODD_ANSWER=10.0.0.5 run_egress "$WORK/eg-odd.sh" none
+  if [[ "$EG_RC" -ne 0 || "$EG_LOG" == *10.0.0.5* ]]; then pass "egress 27 mutant: without the optional answer check a private Logs answer dies or is admitted (caught)"
+  else fail "egress 27 mutant: the optional answer check is NOT load-bearing" "$EG_LOG"; fi
+fi
 
 # Row 24: the stamp (#13113). Written after a successful load, in /proc/uptime seconds; a failed lookup
 # or load leaves it as it was; a stamp that cannot be written never fails the refresh.
@@ -539,6 +719,7 @@ mkdir -p "$WORK/hb" "$WORK/hbbin"
 cat > "$WORK/hbbin/curl" <<'STUB'
 #!/bin/bash
 refuse() { printf 'REFUSED %s: %s\n' "$1" "$*" >> "$HB_REFUSED"; exit 64; }
+[[ -z "${HB_ENV_LOG:-}" ]] || env > "$HB_ENV_LOG"
 cfg="$(cat)"
 head=(--disable --noproxy '*' --proto =https --tlsv1.2 -g -sS --connect-timeout 5 -m 10)
 tail=(-o /dev/null -w '%{http_code}' --config -)
@@ -558,6 +739,9 @@ exit "${HB_CURL_RC:-0}"
 STUB
 chmod +x "$WORK/hbbin/curl"
 HB_FAKE="$WORK/hbbin/curl"
+# The caller's PATH holds decoys of the tools the script runs: a script that searches the caller's PATH logs here.
+mkdir -p "$WORK/hbdecoy"
+for d in sed head cat curl; do printf '#!/bin/sh\necho %s >> "$HB_DECOY_LOG"\nexec /usr/bin/%s "$@"\n' "$d" "$d" > "$WORK/hbdecoy/$d"; chmod +x "$WORK/hbdecoy/$d"; done
 printf 'HEARTBEAT_URL=%s\n' "$BEAT_URL" > "$WORK/hb/env"
 printf 'HEARTBEAT_URL=%s?x=1\n' "$BEAT_URL" > "$WORK/hb/q.env"
 : > "$WORK/hb/refused"
@@ -569,9 +753,10 @@ beat() {
   printf '%s 99.00\n' "$4" > "$WORK/hb/uptime"
   : > "$WORK/hb/log"
   HB_RC=0
-  env -i PATH="${HB_PATH_EXTRA:+$HB_PATH_EXTRA:}$WORK/hbbin:/usr/bin:/bin" HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/log" HB_REFUSED="$WORK/hb/refused" \
+  env -i PATH="$WORK/hbdecoy:/usr/bin:/bin" BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${HB_PATH_EXTRA:+$HB_PATH_EXTRA:}$WORK/hbbin" \
+    HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/log" HB_REFUSED="$WORK/hb/refused" HB_DECOY_LOG="$WORK/hb/decoy" HB_ENV_LOG="$WORK/hb/curlenv" \
     HB_CODE="${5:-200}" HB_CURL_RC="${6:-0}" BASTION_HEARTBEAT_ENV="$2" BASTION_EGRESS_STAMP="$stamp" \
-    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" ${HB_EXTRA_ENV:-} bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
   HB_OUT="$(cat "$WORK/hb/out")"; HB_SENT="$(cat "$WORK/hb/log")"
 }
 # hb_ok <want-rc> <want-sent>: the last beat matches, nothing was refused and the URL is in no output.
@@ -586,10 +771,10 @@ hb_row() { # <label> <want-rc> <want-sent> <env|-> <stamp|-> <uptime> [code] [cu
 }
 STALE='fail reason=egress_refresh_stale age_s='
 hb_row "a stamp equal to now beats" 0 "beat " - 5000 5000.42
-hb_row "a stamp 2700 s old beats" 0 "beat " - 1000 3700.01
-hb_row "a stamp 2701 s old sends /fail with its age" 0 "${STALE}2701" - 1000 3701.01
-hb_row "no stamp at uptime 2700 sends nothing and exits 106" 106 "" - - 2700.99
-hb_row "no stamp at uptime 2701 sends /fail unknown" 0 "${STALE}unknown" - - 2701.00
+hb_row "a stamp 900 s old beats" 0 "beat " - 1000 1900.01
+hb_row "a stamp 901 s old sends /fail with its age" 0 "${STALE}901" - 1000 1901.01
+hb_row "no stamp at uptime 900 sends nothing and exits 106" 106 "" - - 900.99
+hb_row "no stamp at uptime 901 sends /fail unknown" 0 "${STALE}unknown" - - 901.00
 hb_row "a malformed stamp sends /fail unknown at once" 0 "${STALE}unknown" - "12x" 100.00
 hb_row "an empty stamp sends /fail unknown at once" 0 "${STALE}unknown" - "" 100.00
 hb_row "a zero-byte stamp sends /fail unknown at once" 0 "${STALE}unknown" - ZERO 100.00
@@ -612,7 +797,7 @@ hb_row "a 5xx answer exits 105" 105 "beat " - 10 20.00 503
 hb_row "an answer outside 2xx-5xx with curl rc 0 exits 107" 107 "beat " - 10 20.00 600
 hb_row "a failed request exits with curl's rc" 28 "beat " - 10 20.00 000 28
 hb_row "a 2xx with a failed curl is a failed beat" 18 "beat " - 10 20.00 200 18
-hb_row "a refused /fail is a failure too" 104 "${STALE}2701" - 1000 3701.00 404
+hb_row "a refused /fail is a failure too" 104 "${STALE}901" - 1000 1901.00 404
 hb_row "an unreadable env file exits 101 and sends nothing" 101 "" "$WORK/hb/absent" 10 20.00
 hb_n=0
 for bad in "${BEAT_URL}?x=1" "${BEAT_URL}#x" "${BEAT_URL}/" "${BEAT_URL}\"" \
@@ -624,6 +809,19 @@ for bad in "${BEAT_URL}?x=1" "${BEAT_URL}#x" "${BEAT_URL}/" "${BEAT_URL}\"" \
 done
 printf '#HEARTBEAT_URL=%s\n' "$BEAT_URL" > "$WORK/hb/commented.env"
 hb_row "a commented HEARTBEAT_URL line is no URL" 102 "" "$WORK/hb/commented.env" 10 20.00
+# (B9) PATH pinned and the URL never exported: the caller's PATH decoys never run, and an inherited exported URL
+# or target keeps no export attribute through the reassignment, so the credential URL is not in curl's environment.
+rm -f "$WORK/hb/decoy"; hb_row "the PATH pin: a beat with decoys on the caller's PATH" 0 "beat " - 10 20.00
+cases=$((cases + 1))
+if [[ ! -s "$WORK/hb/decoy" ]]; then pass "heartbeat: the caller's PATH is never searched (no decoy ran)"
+else fail "heartbeat: the caller's PATH was searched" "$(sort -u "$WORK/hb/decoy" | tr '\n' ' ')"; fi
+HB_EXTRA_ENV="URL=https://inherited.invalid/x target=https://inherited.invalid/y"
+rm -f "$WORK/hb/curlenv"; hb_row "an inherited URL and target still beat the env file's URL" 0 "beat " - 10 20.00
+HB_EXTRA_ENV=""
+cases=$((cases + 1))
+if [[ -s "$WORK/hb/curlenv" ]] && ! grep -qE '^(URL|target)=' "$WORK/hb/curlenv" && [[ -z "$(grep -v '^HB_URL=' "$WORK/hb/curlenv" | grep Fixture_Token)" ]]; then
+  pass "heartbeat: an inherited exported URL/target never carries the heartbeat URL into curl's environment"
+else fail "heartbeat: the heartbeat URL reached curl's environment" "$(grep -E '^(URL|target)=' "$WORK/hb/curlenv" 2>/dev/null)"; fi
 d_e="$(sed -n 's/^ENV_FILE="\${BASTION_HEARTBEAT_ENV:-\(.*\)}"$/\1/p' "$BEAT_SH")"
 d_u="$(sed -n 's/^UPTIME_FILE="\${BASTION_HEARTBEAT_UPTIME:-\(.*\)}"$/\1/p' "$BEAT_SH")"
 cases=$((cases + 1))
@@ -647,9 +845,9 @@ hb_mut() { # <label> <want-rc> <want-sent> <stamp> <uptime> <from> <to> [env]
   if hb_ok "$2" "$3"; then fail "heartbeat mutant: $1 is NOT caught"; else pass "heartbeat mutant: $1 is caught"; fi
   : > "$WORK/hb/refused"
 }
-hb_mut "2700 becomes 2701" 0 "${STALE}2701" 1000 3701.00 'MAX_AGE_S=2700' 'MAX_AGE_S=2701'
-hb_mut "2700 becomes 2699" 0 "beat " 1000 3700.00 'MAX_AGE_S=2700' 'MAX_AGE_S=2699'
-hb_mut "/fail goes to the beat URL" 0 "${STALE}2701" 1000 3701.00 'target="$URL/fail"' 'target="$URL"'
+hb_mut "900 becomes 901" 0 "${STALE}901" 1000 1901.00 'MAX_AGE_S=900' 'MAX_AGE_S=901'
+hb_mut "900 becomes 899" 0 "beat " 1000 1900.00 'MAX_AGE_S=900' 'MAX_AGE_S=899'
+hb_mut "/fail goes to the beat URL" 0 "${STALE}901" 1000 1901.00 'target="$URL/fail"' 'target="$URL"'
 hb_mut "the beat goes to /fail" 0 "beat " 10 20.00 'target="$URL"
 what=beat' 'target="$URL/fail"
 what=beat'
@@ -690,13 +888,39 @@ printf 'exit 0\n' > "$WORK/hb/true.sh"; beat "$WORK/hb/true.sh" "$WORK/hb/env" 1
 cases=$((cases + 1))
 if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
 
-# The render, as the host receives it: the URL base64 in one 0600 file and nowhere else, the bytes of both
-# scripts, both heartbeat units and the refresh timer whole, the two boot commands, the order of the intervals.
-hb_render_ok() { python3 - "$1" "$BEAT_URL" "$BEAT_SH" "$EGRESS_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
-import base64, re, sys, yaml
+# The render of this suite's own input map (tpl_inputs), as the host would receive it: the URL base64 in one
+# 0600 file and nowhere else, the three scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
+# values for those keys are held by terraform-target-parity.test.ts), both heartbeat units and the refresh
+# timer whole, the two boot commands, the order of the intervals. Every assert message is one line:
+# hbr_mut reads only the last line of the output.
+# hb_scripts: SCRIPTS as name=source lines, honouring the per-row EGRESS_SH / BEAT_SH / BKM_SH overrides.
+hb_scripts() {
+  local s
+  for s in "${SCRIPTS[@]}"; do
+    case "$s" in
+      bastion-egress.sh) printf '%s=%s\n' "$s" "$EGRESS_SH" ;;
+      bastion-heartbeat.sh) printf '%s=%s\n' "$s" "$BEAT_SH" ;;
+      bastion-kernel-marker.sh) printf '%s=%s\n' "$s" "$BKM_SH" ;;
+      *) printf '%s=%s\n' "$s" "$DIR/$s" ;;
+    esac
+  done
+}
+hb_render_ok() { HB_SCRIPTS="$(hb_scripts)" LINT="$LINT" LOGS_TOKEN="$LOGS_TOKEN" LOGS_HOST="$LOGS_HOST" python3 - "$1" "$BEAT_URL" "$BEAT_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
+import base64, os, re, subprocess, sys, yaml
 raw = open(sys.argv[1]).read(); url = sys.argv[2]
-doc = yaml.safe_load(raw)
+try:
+    doc = yaml.safe_load(raw)
+except yaml.YAMLError:
+    sys.exit("render unparseable")
+# (#13414) The top-level keys exactly: a snap:, power_state: or second command list runs outside every pin below.
+TOP = ["ssh_deletekeys", "ssh_keys", "bootcmd", "apt", "write_files", "runcmd"]
+assert sorted(doc) == sorted(TOP), "top-level keys: extra %s, missing %s" % (sorted(set(doc) - set(TOP)), sorted(set(TOP) - set(doc)))
 f = {w["path"]: w for w in doc["write_files"]}
+SCRIPTS = [tuple(l.split("=", 1)) for l in os.environ["HB_SCRIPTS"].splitlines() if l]
+# (#13414) The installed scripts are exactly the three this suite compares; a fourth (or a renamed one) names itself.
+want = {"/usr/local/sbin/" + p for p, _ in SCRIPTS}
+got = {p for p in f if re.fullmatch(r"/usr/local/sbin/bastion-.*\.sh", p)}
+assert got == want, "script paths: extra %s, missing %s: update every site in the #13414 change-together list in bastion-cloud-init.yml" % (sorted(got - want), sorted(want - got))
 # The exact path list, so no unpinned file (a unit drop-in, a second copy of the URL) joins the render.
 assert [w["path"] for w in doc["write_files"]] == """
 /etc/ssh/sshd_config.d/01-hardening.conf
@@ -712,15 +936,48 @@ assert [w["path"] for w in doc["write_files"]] == """
 /usr/local/sbin/bastion-heartbeat.sh
 /etc/systemd/system/bastion-heartbeat.service
 /etc/systemd/system/bastion-heartbeat.timer
+/etc/soleur/bastion-kernel-marker.env
+/usr/local/sbin/bastion-kernel-marker.sh
+/etc/systemd/system/bastion-kernel-marker.service
+/etc/systemd/system/bastion-kernel-marker.timer
 """.split(), "the written paths"
 e = f["/etc/soleur/bastion-heartbeat.env"]
-assert (e["permissions"], e["owner"], e["encoding"]) == ("0600", "root:root", "b64"), "env mode %r" % [e["permissions"], e["owner"]]
+assert (e["permissions"], e["owner"], e.get("encoding")) == ("0600", "root:root", "b64"), "heartbeat env mode %r" % [e["permissions"], e["owner"], e.get("encoding")]
 assert base64.b64decode(e["content"]).decode() == "HEARTBEAT_URL=%s\n" % url, "env bytes"
 assert url not in raw and raw.count(e["content"]) == 1, "the URL is in the render elsewhere"
-for path, src in (("bastion-heartbeat.sh", sys.argv[3]), ("bastion-egress.sh", sys.argv[4])):
+# (#13157) The kernel marker's env file: the token base64 in one 0600 file and nowhere else; the egress env
+# names the Logs ingest host for the allowlist's one optional row.
+tok, lh = os.environ["LOGS_TOKEN"], os.environ["LOGS_HOST"]
+k = f["/etc/soleur/bastion-kernel-marker.env"]
+assert (k["permissions"], k["owner"], k.get("encoding")) == ("0600", "root:root", "b64"), "kernel-marker env mode %r" % [k["permissions"], k["owner"], k.get("encoding")]
+assert base64.b64decode(k["content"]).decode() == "LOGS_TOKEN=%s\nLOGS_INGEST_URL=https://%s/\n" % (tok, lh), "kernel-marker env bytes"
+assert tok not in raw and raw.count(k["content"]) == 1, "the Logs token is in the render elsewhere"
+g = f["/etc/soleur/bastion-egress.env"]
+assert g["content"] == "SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n" % lh and (g["permissions"], g["owner"]) == ("0644", "root:root"), "the egress env"
+# (#13414) Raw text, no encoding key, byte-identical to the repo file (read now, never a stored digest). A
+# `content: |` block keeps exactly one final newline, so a mismatch names the source fact that broke it.
+# The facts come from bastion-lint.py script-bytes, the one definition SCRIPT BYTES also runs.
+def chomp_fact(src):
+    r = subprocess.run([sys.executable, os.environ["LINT"], "script-bytes", src], capture_output=True, text=True)
+    if r.returncode == 1: return r.stdout.splitlines()[0].split(": ", 1)[-1]
+    return "differs from the repo file" if r.returncode == 0 else "script-bytes lint fault rc=%d" % r.returncode
+for path, src in SCRIPTS:
     w = f["/usr/local/sbin/" + path]
-    assert base64.b64decode(w["content"]) == open(src, "rb").read(), path + " bytes"
+    assert "encoding" not in w, path + " encoding %r (the scripts are raw text; only the env files are base64)" % w.get("encoding")
+    want_b = open(src, "rb").read()
+    assert str(w.get("content", "")).encode() == want_b, path + " bytes: " + chomp_fact(src)
     assert (w["permissions"], w["owner"]) == ("0755", "root:root"), path + " mode"
+# (#13414) Every entry's keys are within {path, content, owner, permissions}: no source:, append: or defer:
+# anywhere (a source: would replace the bytes compared above), and encoding only on the two credential env
+# files (their mode asserts above pin it to b64). Each script and env entry then carries exactly its keys.
+# bastion-egress.env is raw by design.
+BASE_KEYS = {"path", "content", "owner", "permissions"}
+ENC = {"/etc/soleur/bastion-heartbeat.env", "/etc/soleur/bastion-kernel-marker.env"}
+for w in doc["write_files"]:
+    allowed = BASE_KEYS | ({"encoding"} if w["path"] in ENC else set())
+    assert set(w) <= allowed, "%s keys: extra %s" % (w["path"], sorted(set(w) - allowed))
+for p, keys in [("/usr/local/sbin/" + s, BASE_KEYS) for s, _ in SCRIPTS] + [("/etc/soleur/bastion-heartbeat.env", BASE_KEYS | {"encoding"}), ("/etc/soleur/bastion-kernel-marker.env", BASE_KEYS | {"encoding"}), ("/etc/soleur/bastion-egress.env", BASE_KEYS)]:
+    assert set(f[p]) == keys, "%s keys: extra %s, missing %s" % (p, sorted(set(f[p]) - keys), sorted(keys - set(f[p])))
 UNITS = {
 "bastion-egress.service": """[Unit]
 Description=soleur-bastion egress allowlist (#12866)
@@ -781,7 +1038,49 @@ Description=Refresh the soleur-bastion egress allowlist
 [Timer]
 Unit=bastion-egress-refresh.service
 OnBootSec=2min
-OnUnitActiveSec=15min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+""",
+"bastion-kernel-marker.service": """[Unit]
+Description=soleur-bastion SOLEUR_HOST_KERNEL marker (#13157)
+After=bastion-egress.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/bastion-kernel-marker.sh
+SyslogIdentifier=bastion-kernel-marker
+TimeoutStartSec=60
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+MemoryMax=256M
+OOMPolicy=continue
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+""",
+"bastion-kernel-marker.timer": """[Unit]
+Description=soleur-bastion SOLEUR_HOST_KERNEL marker
+[Timer]
+OnBootSec=2min
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=15min
+Persistent=true
 [Install]
 WantedBy=timers.target
 """,
@@ -818,17 +1117,38 @@ timeout 45 systemctl start bastion-heartbeat.service || {
   rm -f $D
 }
 """
+# (#13157) The marker's stage follows the beat's: a fatal timer enable, then one non-fatal first post.
+KBOOT = """STAGE=kernel_marker_timer
+systemctl enable --now bastion-kernel-marker.timer || {
+  timeout 10 systemctl show -p LoadState -p Result bastion-kernel-marker.timer 2>&1 | tr '\\n' ' ' > $D || :; exit 1; }
+timeout 90 systemctl start bastion-kernel-marker.service || {
+  timeout 10 systemctl show -p Result -p ExecMainStatus bastion-kernel-marker.service 2>&1 | tr '\\n' ' ' > $D || :
+  timeout 10 journalctl --sync 2>/dev/null || :
+  _km_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-kernel-marker.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-kernel-marker: ' | tail -1 | tr -d '\\n' | head -c 80) || _km_l=unread
+  _km_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\\[bastion-egress\\] SKIP: ' | tail -1 | tr -d '\\n' | head -c 60) || _km_s=unread
+  printf ' last=%s skip=%s' "$_km_l" "$_km_s" >> $D || :
+  _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
+  rm -f $D
+}
+"""
 live = "\n".join(l for l in "\n".join(doc["runcmd"]).splitlines() if not l.lstrip().startswith("#")) + "\n"
 assert live.count("\n" + BOOT) == 1, "the heartbeat boot stage"
 assert live.count("bastion-heartbeat") == BOOT.count("bastion-heartbeat"), "another runcmd line names a heartbeat unit"
-# The only runcmd lines that name nft or the soleur files. Reads literal runcmd text only: a line that spells
-# neither `nft <lowercase word>` nor `/etc/soleur`, and every bootcmd line, is not seen.
-assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/soleur", l)] == [
-    'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
-    "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
-    "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"], "a runcmd line touches nft or /etc/soleur"
+assert live.count("\n" + BOOT + KBOOT) == 1, "the kernel-marker boot stage"
+assert live.count("bastion-kernel-marker") == KBOOT.count("bastion-kernel-marker"), "another runcmd line names a kernel-marker unit"
+# The only runcmd and bootcmd lines that name nft, the soleur files or the installed scripts (/usr/local/sbin,
+# bastion-*.sh, #13414: none may edit them after write_files). Reads literal command text only: a line that
+# spells none of `nft <lowercase word>`, `/etc/soleur`, `/usr/local/sbin` or `bastion-<x>.sh` is not seen.
+items = lambda k: "\n".join(" ".join(map(str, i)) if isinstance(i, list) else str(i) for i in doc.get(k) or [])
+cmds = [l for l in (items("bootcmd") + "\n" + live).splitlines() if not l.lstrip().startswith("#")]
+CMDS = ['if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
+        "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
+        "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"]
+seen = [l.strip() for l in cmds if re.search(r"\bnft\s+[a-z-]|/etc/soleur|/usr/local/sbin|bastion-[\w*?\[\]-]*\.sh\b", l)]
+assert seen == CMDS, "a runcmd line touches nft or /etc/soleur, or a runcmd/bootcmd line names an installed script: unexpected %r, missing %r" % ([l for l in seen if l not in CMDS], [l for l in CMDS if l not in seen])
 # One missed refresh stays silent and a dead one pages: 2 x refresh <= max age, refresh < grace, the request
-# inside the unit's timeout, the timeout inside the beat period.
+# inside the unit's timeout, the timeout inside the beat period. The refresh carries systemd's default 60 s
+# timer slack (no AccuracySec pin, #13157 ruling R3): 2 x (300 + 60) = 720 <= 900 and 360 < 1200.
 def one(rx, text):
     m = re.findall(rx, text, re.M)
     assert len(m) == 1, "not exactly one %s" % rx
@@ -836,10 +1156,11 @@ def one(rx, text):
 beat = open(sys.argv[3]).read()
 max_age, curl_m = one(r"^MAX_AGE_S=(\d+)$", beat), one(r" -m (\d+) ", beat)
 refresh = 60 * one(r"^OnUnitActiveSec=(\d+)min$", UNITS["bastion-egress.timer"])
-tf = re.search(r'^resource "betteruptime_heartbeat" "bastion" \{\n(.*?)^\}', open(sys.argv[5]).read(), re.M | re.S).group(1)
+tf = re.search(r'^resource "betteruptime_heartbeat" "bastion" \{\n(.*?)^\}', open(sys.argv[4]).read(), re.M | re.S).group(1)
 grace, period = one(r"^\s*grace\s*=\s*(\d+)", tf), one(r"^\s*period\s*=\s*(\d+)", tf)
 t_start = one(r"^TimeoutStartSec=(\d+)$", UNITS["bastion-heartbeat.service"])
-assert 2 * refresh <= max_age and refresh < grace and curl_m < t_start < 60 == period, "interval order"
+SLACK = 60
+assert 2 * (refresh + SLACK) <= max_age and refresh + SLACK < grace and curl_m < t_start < 60 == period, "interval order"
 PY
 }
 cases=$((cases + 1))
@@ -864,9 +1185,9 @@ mutate "$DIR/uptime-alerts.tf" "$WORK/hbr.tf" "  name      = \"soleur-bastion-pr
   period    = 60
   grace     = 1200" "  name      = \"soleur-bastion-prd\"
   period    = 60
-  grace     = 600" > "$WORK/m.out" || harness "the grace mutation did not land"
+  grace     = 300" > "$WORK/m.out" || harness "the grace mutation did not land"
 hbr_src "a grace below one refresh" "$WORK/real.yml" "$BEAT_SH" "$WORK/hbr.tf"
-mutate "$BEAT_SH" "$WORK/hbr-beat.sh" 'MAX_AGE_S=2700' 'MAX_AGE_S=1700' > "$WORK/m.out" || harness "the max-age mutation did not land"
+mutate "$BEAT_SH" "$WORK/hbr-beat.sh" 'MAX_AGE_S=900' 'MAX_AGE_S=700' > "$WORK/m.out" || harness "the max-age mutation did not land"
 BEAT_SH="$WORK/hbr-beat.sh" render "$TPL" "$EGRESS_SH" "$WORK/hbr-beat.raw"; body "$WORK/hbr-beat.raw" > "$WORK/hbr-beat.yml"
 hbr_src "a max age below two refreshes" "$WORK/hbr-beat.yml" "$WORK/hbr-beat.sh" "$DIR/uptime-alerts.tf"
 hbr_mut "the refresh unit runs nothing" '      After=nftables.service bastion-egress.service
@@ -880,7 +1201,7 @@ hbr_mut "the boot unit adds a rule" '      RemainAfterExit=yes
 ' '      RemainAfterExit=yes
       ExecStartPost=/usr/sbin/nft add rule inet soleur_bastion output meta skuid 0 accept
 ' "bastion-egress.service text"
-hbr_mut "the egress slot carries another file" '${bastion_egress_b64}' '${bastion_heartbeat_b64}' "bastion-egress.sh bytes"
+hbr_mut "the egress slot carries another file" '${indent(6, bastion_egress_sh)}' '${indent(6, bastion_heartbeat_sh)}' "bastion-egress.sh bytes"
 hbr_mut "a unit file world-writable" "      WantedBy=timers.target
     owner: root:root
     permissions: '0644'
@@ -889,7 +1210,7 @@ runcmd" "      WantedBy=timers.target
     owner: root:root
     permissions: '0666'
 
-runcmd" "bastion-heartbeat.timer mode"
+runcmd" "bastion-kernel-marker.timer mode"
 hbr_mut "the beat script not executable" "    permissions: '0755'
   # Root with no capability" "    permissions: '0644'
   # Root with no capability" "bastion-heartbeat.sh mode"
@@ -901,12 +1222,18 @@ hbr_mut "a runcmd line opens the env file" '    STAGE=heartbeat_timer
 ' '    chmod 0644 /etc/soleur/*.env
     STAGE=heartbeat_timer
 ' "a runcmd line touches nft"
-hbr_mut "the script slot carries another file" '${bastion_heartbeat_b64}' '${bastion_egress_b64}' "bastion-heartbeat.sh bytes"
+hbr_mut "the script slot carries another file" '${indent(6, bastion_heartbeat_sh)}' '${indent(6, bastion_egress_sh)}' "bastion-heartbeat.sh bytes"
 hbr_mut "the env file group-readable" "    permissions: '0600'
   - path: /usr/local/sbin/bastion-heartbeat.sh" "    permissions: '0640'
-  - path: /usr/local/sbin/bastion-heartbeat.sh" "env mode"
+  - path: /usr/local/sbin/bastion-heartbeat.sh" "heartbeat env mode"
 hbr_mut "the metadata deny dropped" '      IPAddressDeny=169.254.169.254/32
-' '' "bastion-heartbeat.service text"
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-heartbeat.timer' '      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-heartbeat.timer' "bastion-heartbeat.service text"
 hbr_mut "a drop-in that resets the denies" '  # The beat (#13113). The URL is a credential' '  - path: /etc/systemd/system/service.d/x.conf
     content: |
       [Service]
@@ -918,24 +1245,75 @@ hbr_mut "the encoded URL in the runcmd" '    STAGE=heartbeat_timer
 ' '    : ${bastion_heartbeat_env_b64}
     STAGE=heartbeat_timer
 ' "the URL is in the render elsewhere"
-hbr_mut "the capability drop removed" '      CapabilityBoundingSet=
-' '' "bastion-heartbeat.service text"
+hbr_mut "the capability drop removed" '      LockPersonality=yes
+      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-heartbeat.timer' '      LockPersonality=yes
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-heartbeat.timer' "bastion-heartbeat.service text"
+hbr_mut "the marker unit's capability drop removed" '      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-kernel-marker.timer' '      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '"'0644'"'
+  - path: /etc/systemd/system/bastion-kernel-marker.timer' "bastion-kernel-marker.service text"
 hbr_mut "an added unit user" '      TimeoutStartSec=30
 ' '      TimeoutStartSec=30
       DynamicUser=yes
 ' "bastion-heartbeat.service text"
 hbr_mut "the beat timer loses OnBootSec" '      OnBootSec=60
 ' '' "bastion-heartbeat.timer text"
-hbr_mut "the refresh every 30 minutes" 'OnUnitActiveSec=15min' 'OnUnitActiveSec=30min' "bastion-egress.timer text"
+hbr_mut "the refresh every 30 minutes" 'OnUnitActiveSec=5min' 'OnUnitActiveSec=30min' "bastion-egress.timer text"
+# (#13157) The kernel marker's render pins.
+hbr_mut "the kernel-marker env file group-readable" "    permissions: '0600'
+  - path: /usr/local/sbin/bastion-kernel-marker.sh" "    permissions: '0640'
+  - path: /usr/local/sbin/bastion-kernel-marker.sh" "kernel-marker env mode"
+hbr_mut "the encoded Logs token in the runcmd" '    STAGE=heartbeat_timer
+' '    : ${bastion_kernel_marker_env_b64}
+    STAGE=heartbeat_timer
+' "the Logs token is in the render elsewhere"
+hbr_mut "the emitter slot carries another file" '${indent(6, bastion_kernel_marker_sh)}' '${indent(6, bastion_heartbeat_sh)}' "bastion-kernel-marker.sh bytes"
+hbr_mut "the marker timer enable made non-fatal" '> $D || :; exit 1; }
+    # One first marker post' '> $D || :; }
+    # One first marker post' "the kernel-marker boot stage"
+hbr_mut "the first marker post made fatal" '      _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
+      rm -f $D
+    }' '      _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
+      rm -f $D; exit 1
+    }' "the kernel-marker boot stage"
+hbr_mut "the marker unit gains EnvironmentFile=" '      ExecStart=/usr/local/sbin/bastion-kernel-marker.sh
+' '      ExecStart=/usr/local/sbin/bastion-kernel-marker.sh
+      EnvironmentFile=/etc/soleur/bastion-kernel-marker.env
+' "bastion-kernel-marker.service text"
+hbr_mut "the egress env loses the Logs host" '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+' '' "the egress env"
 hbr_mut "the timer enable made non-fatal" '> $D || :; exit 1; }
     # One first beat' '> $D || :; }
     # One first beat' "the heartbeat boot stage"
 hbr_mut "the timer never enabled" 'systemctl enable --now bastion-heartbeat.timer' 'systemctl start bastion-heartbeat.timer' "the heartbeat boot stage"
-hbr_mut "the first beat made fatal" '      rm -f $D
-    }
-    _emit "soleur-cloud-init boot stage" cloud_init_complete' '      rm -f $D; exit 1
-    }
-    _emit "soleur-cloud-init boot stage" cloud_init_complete' "the heartbeat boot stage"
+hbr_mut "the first beat made fatal" '      _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+      rm -f $D
+    }' '      _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+      rm -f $D; exit 1
+    }' "the heartbeat boot stage"
 hbr_mut "a baseline row gains a user" "meta skuid systemd-timesync udp" "meta skuid { systemd-timesync, nobody } udp" "the nftables baseline"
 hbr_mut "a baseline element line" "$NTP_ROW" "$NTP_ROW
       add element inet soleur_bastion soleur_egress_allow { 192.0.2.99 }" "the nftables baseline"
@@ -943,6 +1321,81 @@ hbr_mut "a later line stops the timer" '    _emit "soleur-cloud-init boot stage"
 ' '    systemctl disable bastion-heartbeat.timer
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
 ' "another runcmd line names a heartbeat unit"
+# (#13414) The scripts are raw text; the credential env files (heartbeat, kernel-marker) stay base64; bastion-egress.env is raw by design.
+hbr_mut "a script slot re-encoded (encoding: b64 above the raw heartbeat)" '  - path: /usr/local/sbin/bastion-heartbeat.sh
+    content: |' '  - path: /usr/local/sbin/bastion-heartbeat.sh
+    encoding: b64
+    content: |' "bastion-heartbeat.sh encoding"
+hbr_mut "a fourth bastion script not in the compared list" '  - path: /etc/systemd/system/bastion-egress.service
+' "  - path: /usr/local/sbin/bastion-extra.sh
+    content: |
+      #!/bin/sh
+    owner: root:root
+    permissions: '0755'
+  - path: /etc/systemd/system/bastion-egress.service
+" "/usr/local/sbin/bastion-extra.sh"
+hbr_mut "the heartbeat env file loses its base64 encoding" '  - path: /etc/soleur/bastion-heartbeat.env
+    encoding: b64
+' '  - path: /etc/soleur/bastion-heartbeat.env
+' "heartbeat env mode"
+hbr_mut "the egress script entry gains a source: key" "    permissions: '0755'
+  - path: /etc/systemd/system/bastion-egress.service
+" "    permissions: '0755'
+    source: {uri: \"https://example.invalid/x\"}
+  - path: /etc/systemd/system/bastion-egress.service
+" "/usr/local/sbin/bastion-egress.sh keys"
+hbr_mut "a runcmd item edits an installed script" '
+    trap - EXIT
+' "
+    trap - EXIT
+  - grep -qi hetzner /sys/class/dmi/id/sys_vendor && sed -i '\$a :' /usr/local/sbin/bastion-e*.sh
+" "a runcmd line touches nft or /etc/soleur"
+# (CTO ruling C, 2026-12-04) One row per command-filter alternative a row above does not already prove alone:
+# `nft <verb>` is "a runcmd line adds a rule", /etc/soleur is "a runcmd line opens the env file".
+hbr_mut "a bootcmd item names a soleur file" '  - systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
+' '  - systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
+  - rm -f /etc/soleur/bastion-nftables.conf
+' "unexpected ['rm -f /etc/soleur/bastion-nftables.conf']"
+hbr_mut "a runcmd item names /usr/local/sbin only" '
+    trap - EXIT
+' "
+    trap - EXIT
+  - chmod 0777 /usr/local/sbin/*
+" "unexpected ['chmod 0777 /usr/local/sbin/*']"
+hbr_mut "a runcmd item names a bastion script only" '
+    trap - EXIT
+' "
+    trap - EXIT
+  - sed -i 1d \"\$(command -v bastion-egress.sh)\"
+" "unexpected ['sed -i 1d \"\$(command -v bastion-egress.sh)\"']"
+hbr_mut "a snap: top-level key" '  preserve_sources_list: true
+' '  preserve_sources_list: true
+snap:
+  commands:
+    - rm -f /usr/local/sbin/bastion-egress.sh
+' "top-level keys: extra ['snap']"
+hbr_mut "an append: key on a non-script entry" '      PermitUserEnvironment no
+' '      PermitUserEnvironment no
+    append: true
+' "/etc/ssh/sshd_config.d/01-hardening.conf keys: extra ['append']"
+hbr_mut "an encoding key on the egress env file" '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+' '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+    encoding: text/plain
+' "/etc/soleur/bastion-egress.env keys: extra ['encoding']"
+# A changed egress SOURCE (hbr_mut always renders the real one): rendered through EGRESS_SH and compared with
+# that same copy, so the comparison reads the file, never a frozen value.
+hbr_copy() { # <label> <want PASS|RED> <python transform of b> [expected assertion]
+  local n c; cases=$((cases + 1)); n="$cases"; c="$WORK/hbc$n/bastion-egress.sh"; mkdir -p "${c%/*}"
+  python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(eval(sys.argv[3]))' "$EGRESS_SH" "$c" "$3" \
+    || harness "could not build the $1 copy"
+  render "$TPL" "$c" "$WORK/hbc$n.raw"; body "$WORK/hbc$n.raw" > "$WORK/hbc$n.yml"
+  if EGRESS_SH="$c" hb_render_ok "$WORK/hbc$n.yml" > "$WORK/m.out" 2>&1; then
+    if [[ "$2" == PASS ]]; then pass "heartbeat render copy: $1 passes"; else fail "heartbeat render copy: $1 is NOT caught"; fi
+  elif [[ "$2" == RED && "$(tail -1 "$WORK/m.out")" == *"$4"* ]]; then pass "heartbeat render copy: $1 is caught"
+  else fail "heartbeat render copy: $1 (want $2${4:+ naming '$4'})" "$(tail -2 "$WORK/m.out")"; fi
+}
+hbr_copy "an egress script ending in a blank line" RED 'b + b"\n"' "bastion-egress.sh bytes: trailing blank line"
+hbr_copy "an egress script with one appended comment line" PASS 'b + b"# an appended comment (#13414 must-PASS)\n"'
 
 # The real curl, through a wrapper that only appends a connect-to and a CA, against a local TLS server.
 command -v openssl >/dev/null 2>&1 || harness "openssl is required for the real-curl rows"
@@ -990,7 +1443,7 @@ BEAT_PATH="${BEAT_URL#https://uptime.betterstack.com}"
 real_row() { # <label> <mode> <want-rc> <stamp> <uptime> <want-seen> [curl dir]
   local rc=0
   echo "$2" > "$T/mode"; : > "$T/seen"; printf '%s\n' "$4" > "$WORK/hb/stamp"; printf '%s 1.0\n' "$5" > "$WORK/hb/uptime"
-  env -i PATH="${7:-$WORK/hbreal}:/usr/bin:/bin" BASTION_HEARTBEAT_ENV="$WORK/hb/env" BASTION_EGRESS_STAMP="$WORK/hb/stamp" \
+  env -i PATH=/usr/bin:/bin BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${7:-$WORK/hbreal}" BASTION_HEARTBEAT_ENV="$WORK/hb/env" BASTION_EGRESS_STAMP="$WORK/hb/stamp" \
     BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
   cases=$((cases + 1))
   if [[ "$rc" -eq "$3" && "$(cat "$T/seen")" == "$6" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat (real curl): $1"
@@ -1041,6 +1494,8 @@ ew_row "the nftables.service enable site loses its capture" '    systemctl enabl
 ' "0 copies of 'systemctl enable --now nftables.service"
 ew_row "a journal read added outside _egress_why" "$EW_START" "$EW_START    journalctl -b -n 5 --no-pager >/dev/null 2>&1 || :
 " "journalctl outside _egress_why"
+# (#13157, B14) The first marker post's failure arm is the one other journal reader, and only bounded.
+ew_row "the first-post arm's emitter read loses its timeout 10" '_km_l=$(timeout 10 journalctl' '_km_l=$(journalctl' "an unbounded journalctl in the kernel_marker_first_post arm"
 # A dead copy of a site must not satisfy the pin: the live site loses its capture, an exact copy sits
 # where it never runs on the failure path (CTO Q29 review, decoy shapes D03/D04).
 ew_row "the start site loses its capture; an exact copy sits in an unused function" "$EW_START" "    systemctl start bastion-egress.service || exit 1
@@ -1052,8 +1507,11 @@ ew_row "the start site loses its capture; an exact copy sits in an if false bran
 $EW_START    fi
 " "0 top-level copies of 'systemctl start bastion-egress.service"
 # CTO Q29: each of _egress_why's six reads is bounded; dropping `timeout 10 ` from any one is RED.
-for _ew in '      timeout 10 journalctl --sync|      journalctl --sync|the journalctl --sync' \
-           'W=$(timeout 10 journalctl -b -u|W=$(journalctl -b -u|the reason read' \
+# (the --sync anchor carries the function's opening line: the first-post arm also syncs, #13157)
+ew_row "the journalctl --sync loses its timeout 10" '_egress_why() {
+      timeout 10 journalctl --sync' '_egress_why() {
+      journalctl --sync' "does not begin with \`timeout 10 \`"
+for _ew in 'W=$(timeout 10 journalctl -b -u|W=$(journalctl -b -u|the reason read' \
            '_ew_n=$(timeout 10 systemctl|_ew_n=$(systemctl|the nftables Result read' \
            '_ew_e=$(timeout 10 systemctl|_ew_e=$(systemctl|the egress Result read' \
            '_ew_s=$(timeout 10 systemctl|_ew_s=$(systemctl|the ExecMainStatus read' \
@@ -1063,7 +1521,7 @@ for _ew in '      timeout 10 journalctl --sync|      journalctl --sync|the journ
 done
 h1="$(passes=0; fails=0; for r in "${EW_RED[@]}"; do check x RED true "$r" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#EW_RED[@]}" -eq 11 && "$h1" == "0 11" ]]; then pass "egress-why H1: all 11 RED rows fail against a lint replaced by true"; else fail "egress-why H1: rows=${#EW_RED[@]} neutered=$h1"; fi
+if [[ "${#EW_RED[@]}" -eq 12 && "$h1" == "0 12" ]]; then pass "egress-why H1: all 12 RED rows fail against a lint replaced by true"; else fail "egress-why H1: rows=${#EW_RED[@]} neutered=$h1"; fi
 
 # ── HOSTKEY (Guard 4) ───────────────────────────────────────────────────────────────────────
 echo "HOSTKEY"
@@ -1113,6 +1571,38 @@ h1="$(passes=0; fails=0; for r in "${HK_RED[@]}"; do check x RED true "$r" >/dev
 cases=$((cases + 1))
 if [[ "${#HK_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "hostkey H1: all 5 RED rows fail against a lint replaced by true"; else fail "hostkey H1: rows=${#HK_RED[@]} neutered=$h1"; fi
 
+# (B14) The first-post failure arm's two journal reads, scoped to that arm of the comment-stripped template: a sync,
+# then the emitter's last `bastion-kernel-marker: ` line (80 B) and the egress's last SKIP line (60 B), appended to
+# $D before the warning, each fail-open (`|| ...`), so the warning names the cause and never becomes fatal.
+km_reads() { python3 - "$1" > "$WORK/kmreads.out" 2>&1 <<'PY2'
+import sys
+src = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+a = src.index("timeout 90 systemctl start bastion-kernel-marker.service || {")
+b = src.index('_emit "soleur-cloud-init boot stage" kernel_marker_first_post warning', a)
+arm = [l.strip() for l in src[a:b].splitlines()[1:]]
+want = [
+  "timeout 10 systemctl show -p Result -p ExecMainStatus bastion-kernel-marker.service 2>&1 | tr '\\n' ' ' > $D || :",
+  "timeout 10 journalctl --sync 2>/dev/null || :",
+  "_km_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-kernel-marker.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-kernel-marker: ' | tail -1 | tr -d '\\n' | head -c 80) || _km_l=unread",
+  "_km_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\\[bastion-egress\\] SKIP: ' | tail -1 | tr -d '\\n' | head -c 60) || _km_s=unread",
+  "printf ' last=%s skip=%s' \"$_km_l\" \"$_km_s\" >> $D || :",
+  "",
+]
+assert arm == want, "the first-post arm reads %r" % arm
+PY2
+}
+cases=$((cases + 1))
+if km_reads "$TPL"; then pass "boot: the first-post warning carries the emitter's last error line and the egress SKIP line (fail-open)"
+else fail "boot: the first-post journal reads" "$(cat "$WORK/kmreads.out")"; fi
+km_reads_mut() { # <label> <from> <to>
+  cases=$((cases + 1))
+  if ! mutate "$TPL" "$WORK/kmreads.yml" "$2" "$3" > "$WORK/m.out"; then fail "boot mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if km_reads "$WORK/kmreads.yml"; then fail "boot mutant: $1 is NOT caught"; else pass "boot mutant: $1 is caught"; fi
+}
+km_reads_mut "the emitter read loses its fail-open" ' || _km_l=unread' ''
+km_reads_mut "the SKIP read is uncapped" "| head -c 60) || _km_s=unread" ") || _km_s=unread"
+km_reads_mut "the reads never reach \$D" "printf ' last=%s skip=%s' \"\$_km_l\" \"\$_km_s\" >> \$D || :" ": no detail"
+
 # ── BUDGET (Guard 5) ────────────────────────────────────────────────────────────────────────
 echo "BUDGET"
 CAP=32768
@@ -1122,7 +1612,166 @@ budget_row() { # <label> <want> <file>
   if budget_ok "$3"; then got=PASS; else got=RED; fi
   if [[ "$got" == "$2" ]]; then pass "budget: $1 ($(wc -c < "$3" | tr -d ' ') bytes)"; else fail "budget: $1 (want $2, got $got)"; fi
 }
-budget_row "the real render fits the cap" PASS "$WORK/real.yml"
+# (#13157) Hetzner holds the STORED bytes: bastion.tf's base64gzip() of the render, measured here through
+# terraform's own function (local gzip output is not those bytes). The raw render is printed, not capped.
+render_stored "$TPL" "$EGRESS_SH" "$WORK/stored.raw"
+python3 - "$WORK/stored.raw" "$WORK/stored.b64" <<'PY2' || harness "could not unquote the stored render"
+import sys
+s = open(sys.argv[1]).read().strip()
+if not (s.startswith('"') and s.endswith('"')): sys.exit(1)
+open(sys.argv[2], "w").write(s[1:-1])
+PY2
+RAW_N="$(wc -c < "$WORK/real.yml" | tr -d ' ')"; STORED_N="$(wc -c < "$WORK/stored.b64" | tr -d ' ')"
+echo "  budget: raw render ${RAW_N} B, stored (base64gzip) ${STORED_N} B, cap ${CAP} B"
+budget_row "the STORED render (base64gzip) fits the cap" PASS "$WORK/stored.b64"
+cases=$((cases + 1))
+# terraform console's heredoc closes with one newline the string does not carry, and body() keeps it, so
+# the decoded bytes plus that one newline must equal real.yml exactly.
+if base64 -d < "$WORK/stored.b64" 2>/dev/null | gunzip 2>/dev/null > "$WORK/roundtrip.yml" && printf '\n' >> "$WORK/roundtrip.yml" \
+   && cmp -s "$WORK/roundtrip.yml" "$WORK/real.yml"; then
+  pass "budget: the stored bytes decode (base64 -d | gunzip) to exactly the render the other rows check"
+else fail "budget: the stored bytes do not round-trip to the render" "$(cmp "$WORK/roundtrip.yml" "$WORK/real.yml" 2>&1 | head -2)"; fi
+cases=$((cases + 1))
+if [[ "$STORED_N" -lt "$RAW_N" && "$(head -c 4 "$WORK/stored.b64")" == H4sI ]]; then pass "budget: the stored form is gzip (H4sI) and smaller than the raw render"
+else fail "budget: the stored form is not a smaller gzip" "stored=$STORED_N raw=$RAW_N head=$(head -c 4 "$WORK/stored.b64")"; fi
+# The shipped expression: the tested bytes are bastion.tf's only if user_data IS the base64gzip local, the
+# local wraps the one templatefile, the template inputs are the ones tpl_inputs renders, and the
+# precondition caps the stored length (comment-stripped bastion.tf).
+tfpin() { SCRIPTS="${SCRIPTS[*]}" python3 - "$1" "$(tpl_inputs x y z)" > "$WORK/tfpin.out" 2>&1 <<'PY2'
+import re, sys
+src = "\n".join(re.sub(r"\s+#.*$", "", l) for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+def one(pat, what):
+    n = len(re.findall(pat, src, re.M))
+    assert n == 1, "%s: %d occurrences" % (what, n)
+one(r"^\s*user_data\s*=\s*local\.bastion_user_data\s*$", "user_data = local.bastion_user_data")
+one(r"^\s*bastion_user_data\s*=\s*base64gzip\(local\.bastion_user_data_plain\)\s*$", "the base64gzip local")
+one(r'^\s*bastion_user_data_plain\s*=\s*templatefile\("\$\{path\.module\}/bastion-cloud-init\.yml", \{\s*$', "the templatefile local")
+assert src.count("templatefile(") == 1, "a second templatefile in bastion.tf"
+one(r"condition\s*=\s*nonsensitive\(length\(local\.bastion_user_data\) <= 32768 && startswith\(local\.bastion_user_data_plain, \"#cloud-config\\n\"\)\)", "the stored-length precondition")
+body = re.search(r"bastion_user_data_plain\s*=\s*templatefile\([^{]*\{(.*?)^\s*\}\)", src, re.M | re.S).group(1)
+tf_keys = sorted(re.findall(r"^\s*([a-z0-9_]+)\s*=", body, re.M))
+test_keys = sorted(re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]))
+test_keys = sorted(k for k in test_keys if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
+assert tf_keys == test_keys, "template inputs differ: tf=%s test=%s" % (tf_keys, test_keys)
+# (B11) The #13157 inputs' full VALUE expressions, not only their key names: the baked emitter is the tested file,
+# its env file carries the token and the whole ingest URL, and the egress Logs host is that URL's host.
+one(r'^\s*bastion_kernel_marker_sh\s*=\s*file\("\$\{path\.module\}/bastion-kernel-marker\.sh"\)\s*$', "the kernel-marker script value (raw, #13414)")
+one(r'^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$', "the kernel-marker env value")
+one(r'^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$', "the egress Logs host value")
+one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
+# (#13414, CTO ruling A) The raw-script precondition: its whole condition text exactly once, and its path map is
+# exactly SCRIPTS under /usr/local/sbin (whitespace-collapsed, so terraform fmt's alignment does not matter).
+import os
+flat = " ".join(src.split())
+pc = re.findall(r'condition = nonsensitive\(alltrue\(\[for p, f in \{ (.*?) \} : try\(one\(\[for w in yamldecode\(local\.bastion_user_data_plain\)\.write_files : toset\(keys\(w\)\) == toset\(\["path", "content", "owner", "permissions"\]\) && w\.content == file\("\$\{path\.module\}/\$\{f\}"\) if w\.path == p\]\) == true, false\)\]\)\)', flat)
+assert len(pc) == 1, "the raw-script precondition: %d occurrences" % len(pc)
+pairs = re.findall(r'"([^"]+)" = "([^"]+)"', pc[0])
+want = {"/usr/local/sbin/" + s: s for s in os.environ["SCRIPTS"].split()}
+assert " ".join('"%s" = "%s"' % kv for kv in pairs) == pc[0] and dict(pairs) == want and len(pairs) == len(want), "the precondition path map %r is not SCRIPTS %r" % (pairs, sorted(want))
+PY2
+}
+tfpin "$TF"; TFPIN_RC=$?
+cases=$((cases + 1))
+if [[ "$TFPIN_RC" -eq 0 ]]; then pass "budget: bastion.tf ships user_data = local.bastion_user_data = base64gzip(the one templatefile), capped by its precondition, with the inputs this suite renders"
+else fail "budget: bastion.tf pins" "$(cat "$WORK/tfpin.out")"; fi
+tfpin_mut() { # <label> <from> <to>: an edit to a copy of bastion.tf the pins must name
+  cases=$((cases + 1))
+  if ! mutate "$TF" "$WORK/tfpin.tf" "$2" "$3" > "$WORK/m.out"; then fail "budget mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if tfpin "$WORK/tfpin.tf"; then fail "budget mutant: $1 is NOT caught"; else pass "budget mutant: $1 is caught"; fi
+}
+tfpin_mut "user_data back to the raw render" 'user_data = local.bastion_user_data' 'user_data = local.bastion_user_data_plain'
+tfpin_mut "the stored local loses base64gzip" 'bastion_user_data = base64gzip(local.bastion_user_data_plain)' 'bastion_user_data = base64encode(local.bastion_user_data_plain)'
+tfpin_mut "the cap precondition raised" 'length(local.bastion_user_data) <= 32768 &&' 'length(local.bastion_user_data) <= 65536 &&'
+tfpin_mut "a template input this suite does not render" '    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
+' '    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
+    extra_input                     = "x"
+'
+tfpin_mut "the kernel-marker key bakes the collector" 'file("${path.module}/bastion-kernel-marker.sh")' 'file("${path.module}/host-kernel-marker.sh")'
+tfpin_mut "the env file bakes the bare host" 'LOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}' 'LOGS_INGEST_URL=${local.bastion_betterstack_ingest_host}'
+tfpin_mut "the egress Logs host is the Sentry host" '    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host' '    bastion_betterstack_ingest_host = local.sentry_dsn_parts.host'
+tfpin_mut "the Logs host local reads another URL" 'local.bastion_betterstack_ingest_url)[0]' 'local.git_data_betterstack_ingest_url)[0]'
+# (#13414, CTO ruling A) The raw-script precondition deleted, weakened, or missing a SCRIPTS path.
+PC_BLOCK="$(python3 -c 'import re, sys; m = re.findall(r"\n    precondition \{\n      condition = nonsensitive\(alltrue\(\[for p, f in \{\n.*?\n    \}\n", open(sys.argv[1]).read(), re.S); print(m[0] if len(m) == 1 else "<%d raw-script precondition blocks>" % len(m), end="")' "$TF")"
+tfpin_mut "the raw-script precondition deleted" "$PC_BLOCK" '
+'
+tfpin_mut "the raw-script precondition falls back to true" '== true, false)]))' '== true, true)]))'
+tfpin_mut "the raw-script precondition drops the kernel-marker path" '        "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
+' ''
+# Anti-vacuity: the precondition's condition, lifted verbatim from bastion.tf (with this suite's render as
+# local.bastion_user_data_plain and the repo scripts beside it), is true on the real render and false on two
+# broken ones. tfpin pins the same text, so the lifted condition is the shipped one.
+pc_eval() { # <render.yml>: prints terraform's value of the lifted condition
+  local d="$WORK/pc" s; rm -rf "$d"; mkdir -p "$d"
+  for s in "${SCRIPTS[@]}"; do ln -s "$DIR/$s" "$d/$s"; done
+  python3 - "$TF" "$1" "$d/main.tf" <<'PY2' || return 2
+import re, sys
+m = re.findall(r"^\s*condition\s*=\s*(nonsensitive\(alltrue\(\[for p, f in \{\n.*?, false\)\]\)\))$", open(sys.argv[1]).read(), re.M | re.S)
+if len(m) != 1: sys.exit("lift: %d raw-script conditions in bastion.tf" % len(m))
+open(sys.argv[3], "w").write('locals {\n  bastion_user_data_plain = sensitive(file("%s"))\n  ok = %s\n}\n' % (sys.argv[2], m[0]))
+PY2
+  printf 'local.ok\n' | terraform -chdir="$d" console 2>&1
+}
+pc_row() { # <label> <want true|false> <render.yml>
+  local out; cases=$((cases + 1)); out="$(pc_eval "$3")"
+  if [[ "$out" == "$2" ]]; then pass "precondition: $1 is $2"; else fail "precondition: $1 (want $2)" "$out"; fi
+}
+pc_row "the lifted raw-script condition over the real render" true "$WORK/real.yml"
+pc_mut() { # <label> <from> <to>: a template edit the lifted condition must read as false
+  local n; n="pc$((cases + 1))"
+  if ! mutate "$TPL" "$WORK/$n.yml" "$2" "$3" > "$WORK/m.out"; then cases=$((cases + 1)); fail "precondition: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  render "$WORK/$n.yml" "$EGRESS_SH" "$WORK/$n.raw"; body "$WORK/$n.raw" > "$WORK/$n.out.yml"
+  pc_row "$1" false "$WORK/$n.out.yml"
+}
+pc_mut "the lifted condition over a render with the egress script base64-encoded" '  - path: /usr/local/sbin/bastion-egress.sh
+    content: |
+      ${indent(6, bastion_egress_sh)}
+' '  - path: /usr/local/sbin/bastion-egress.sh
+    encoding: b64
+    content: ${base64encode(bastion_egress_sh)}
+'
+pc_mut "the lifted condition over a render whose egress entry carries a source: key" "    permissions: '0755'
+  - path: /etc/systemd/system/bastion-egress.service
+" "    permissions: '0755'
+    source: {uri: \"https://example.invalid/x\"}
+  - path: /etc/systemd/system/bastion-egress.service
+"
+# (B16) The bastion's Logs token variable: sensitive and with NO default (T4; hr-tf-variable-no-operator-mint-default).
+tokvar() { python3 - "$1" > "$WORK/tokvar.out" 2>&1 <<'PY2'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r'^variable "bastion_betterstack_logs_token" \{\n(.*?)^\}', src, re.M | re.S)
+assert m, "the variable block is missing"
+body = "\n".join(l for l in m.group(1).splitlines() if not l.lstrip().startswith("#"))
+attrs = sorted(re.findall(r"^\s*([a-z_]+)\s*=", body, re.M))
+assert attrs == ["description", "sensitive", "type"], "attributes read %s" % attrs
+assert re.search(r"^\s*sensitive\s*=\s*true\s*$", body, re.M), "sensitive is not true"
+assert re.search(r"^\s*type\s*=\s*string\s*$", body, re.M), "type is not string"
+PY2
+}
+VARS_TF="$DIR/variables.tf"
+cases=$((cases + 1))
+if tokvar "$VARS_TF"; then pass "variables: bastion_betterstack_logs_token is a sensitive string with no default"
+else fail "variables: bastion_betterstack_logs_token" "$(cat "$WORK/tokvar.out")"; fi
+tokvar_mut() { # <label> <from> <to>
+  cases=$((cases + 1))
+  if ! mutate "$VARS_TF" "$WORK/tokvar.tf" "$2" "$3" > "$WORK/m.out"; then fail "variables mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if tokvar "$WORK/tokvar.tf"; then fail "variables mutant: $1 is NOT caught"; else pass "variables mutant: $1 is caught"; fi
+}
+tokvar_mut "sensitive = false" '  sensitive   = true
+}
+
+variable "host_proxy_tls_enabled"' '  sensitive   = false
+}
+
+variable "host_proxy_tls_enabled"'
+tokvar_mut "a default added" '  sensitive   = true
+}
+
+variable "host_proxy_tls_enabled"' '  sensitive   = true
+  default     = ""
+}
+
+variable "host_proxy_tls_enabled"'
 head -c 40000 /dev/zero | tr '\0' 'x' > "$WORK/b1"; budget_row "1: a render over the cap" RED "$WORK/b1"
 : > "$WORK/b2"; budget_row "2: an empty render" RED "$WORK/b2"
 head -c 32769 /dev/zero | tr '\0' 'x' > "$WORK/b3"; budget_row "3: one byte over the cap" RED "$WORK/b3"
@@ -1131,11 +1780,15 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 223 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
+# 309 unconditional rows (288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
+# template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
+# first: two script-byte mutants, the template-directive pair, the key and installed-script runcmd mutants; 270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
+# #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
+# round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((223 + 2 * NFT_RAN))
+MIN_CASES=$((309 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

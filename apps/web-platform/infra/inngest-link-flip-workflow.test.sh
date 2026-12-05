@@ -680,6 +680,8 @@ D="$(fresh off-off)"; run_script "$D" "$BODY" off; run_script "$D" "$BODY" off
 grep -q '^verdict=off$' "$D/github_output" && ok "B16f a finished off emits verdict=off" || bad "B16f"
 OFF_LINE="$(grep '^OFF:' <<<"$OUT")"
 [[ "$OFF_LINE" == *"already absent"* && "$OFF_LINE" == *"state=http_default scheme=http"* && "$OFF_LINE" == *"scripts/betterstack-query.sh --since "* && "$OFF_LINE" == *"soleur-web-2"* ]] && ok "B16g the OFF line names the already-absent case and prints the resolved-row query with the http state to expect" || bad "B16g" "$OFF_LINE"
+[[ "$OFF_LINE" == *"LEGAL:"*"PA-13 (g)(14)"*"2026-12-counsel-review-12742.md"* ]] && ok "B16h the OFF line points at the same-day legal correction (#12742)" || bad "B16h" "$OFF_LINE"
+grep -q 'LEGAL:.*PA-13 (g)(14)' "$D/summary.md" && grep -q '^legal_duty=1$' "$D/github_output" && ok "B16i an OFF run puts the LEGAL pointer in the step summary and legal_duty=1 in its outputs" || bad "B16i" "$(cat "$D/summary.md" 2>/dev/null)"
 D="$(fresh off-fail)"; run_script "$D" "$BODY" off TRACK_RC=1
 [[ "$RC" != 0 && "$OUT" != *"OFF: "* ]] && ok "B16d a failed redeploy after off exits non-zero and never prints the OFF summary" || bad "B16d rc=$RC" "$OUT"
 
@@ -692,9 +694,13 @@ D="$(fresh no-peers)"; run_script "$D" "$BODY" flip WEB_HOST_PRIVATE_IPS=
 D="$(fresh revert)"; printf '1\n1\n' > "$D/state/watch_rcs"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$(values "$D")" == "off " && "$(tracked "$D")" == 1 ]] && ok "B17 revert exits 0 even when its own flag job fails, and it did try off and the redeploy" || bad "B17 rc=$RC values='$(values "$D")'" "$OUT"
 [[ "$OUT" == *"REVERT-INCOMPLETE:"*"NOT VERIFIED"* ]] && grep -q '^verdict=revert_incomplete$' "$D/github_output" && ok "B17b a revert whose off apply failed ends with REVERT-INCOMPLETE, the NOT VERIFIED sentence and verdict=revert_incomplete" || bad "B17b" "$OUT"
+[[ "$OUT" == *"REVERT-INCOMPLETE:"* && "$OUT" != *"LEGAL:"* ]] && ! grep -q '^legal_duty=1$' "$D/github_output" && ok "B17e a revert whose off apply FAILED does not claim the http state (the fleet may still be on https)" || bad "B17e" "$OUT"
 D="$(fresh revert-ok)"; run_script "$D" "$BODY" revert
 [[ "$RC" == 0 && "$OUT" == *"REVERTED:"* && "$OUT" != *"REVERT-INCOMPLETE"* && "$OUT" == *"NOT VERIFIED"*"web-2"* && "$OUT" == *"state=http_default scheme=http"* ]] && grep -q '^verdict=reverted$' "$D/github_output" \
   && ok "B17c a clean revert ends with REVERTED, the NOT VERIFIED sentence, the resolved-row query and verdict=reverted" || bad "B17c rc=$RC" "$OUT"
+# #12742 (PR #13531 review, user-impact P2): every verdict that leaves the fleet on http (REVERTED, REVERT-INCOMPLETE, OFF)
+# names the same-day legal correction, because the published wording ("in some conditions") understates a standing http state.
+[[ "$OUT" == *"REVERTED:"*"LEGAL:"*"PA-13 (g)(14)"*"2026-12-counsel-review-12742.md"* ]] && grep -q '^legal_duty=1$' "$D/github_output" && ok "B17d a clean revert points at the same-day legal correction and sets legal_duty=1" || bad "B17d" "$OUT"
 D="$(fresh revert-nogh)"; GH_RUN_RC=1 run_script "$D" "$BODY" revert GH_RUN_RC=1
 [[ "$RC" == 0 && "$OUT" == *"REVERT-INCOMPLETE:"* ]] && ok "B18 revert exits 0 when the dispatch itself is refused (and says REVERT-INCOMPLETE)" || bad "B18 rc=$RC" "$OUT"
 
@@ -864,7 +870,7 @@ RL_HTTP="$( source "$BODY"; FLIP_T0=1760000000; flip_read_line 'state=http_defau
 [[ "$RL_HTTP" != *"canary_ok"* && "$RL_HTTP" == *"class=resolved"* ]] && ok "A-readline-2 a flag-off verdict's closing sentence never asks for a canary_ok row" || bad "A-readline-2 http sentence" "$RL_HTTP"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=188
+FLOOR=192
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

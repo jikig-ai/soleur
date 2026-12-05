@@ -311,6 +311,16 @@ const REGISTRY_GZIP_BUDGET = 21_600;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
+// (#13157) The bastion's whole render is stored base64gzip'd (bastion.tf). The byte authority is
+// terraform's own base64gzip; this node-zlib model is the terraform-free arm the #7695 walker below
+// requires, and the cap itself is enforced by bastion.tf's precondition (ADR-327 keeps the #13157 figures).
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,208 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-04; was 26,508 B in the same fixture shape, and the minted-URL
+// render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
+// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
+// 15,716 B (under).
+const BASTION_GZIP_BUDGET = 20_800;
+const BASTION_GZIP_FLOOR = 17_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -1035,6 +1045,7 @@ const gitDataTf = readFileSync(
 const registryTf = readFileSync(join(INFRA, "zot-registry.tf"), "utf8");
 const inngestTf = readFileSync(join(INFRA, "inngest-host.tf"), "utf8");
 const grokDogfoodTf = readFileSync(join(INFRA, "grok-dogfood.tf"), "utf8");
+const bastionTf = readFileSync(join(INFRA, "bastion.tf"), "utf8");
 const cloudInit = readFileSync(join(INFRA, "cloud-init.yml"), "utf8");
 const bootstrap = readFileSync(join(INFRA, "soleur-host-bootstrap.sh"), "utf8");
 const dockerfile = readFileSync(DOCKERFILE, "utf8");
@@ -1451,6 +1462,15 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     expect(size).toBeGreaterThan(GROK_DOGFOOD_GZIP_FLOOR); // non-vacuity
   });
 
+  test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
+    expect(size).toBeLessThan(HETZNER_CAP);
+    const rebase =
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~0.8 KB higher, and checks the cap)";
+    expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+  });
+
   // ---------------------------------------------------------------------------------------
   // (#7695) THE WALKER. Every arm above is hand-written per host, which is why the inngest host
   // went four days over the cap with nothing objecting: nobody had written its arms yet, and
@@ -1555,8 +1575,9 @@ describe("server.tf keep/remove contract (AC3/AC5/AC6)", () => {
   test("journald b64 arg is removed (now baked, #5921)", () => {
     expect(webMap).not.toContain("journald_soleur_conf_b64");
   });
-  test("webhook_deploy_secret is retained (injected into hooks at boot)", () => {
+  test("only the primary webhook_deploy_secret is retained for birth (rotation freeze)", () => {
     expect(webMap).toContain("webhook_deploy_secret");
+    expect(webMap).not.toContain("webhook_deploy_secret_next");
   });
   test("hooks_json_b64 is removed from the web templatefile map (AC6)", () => {
     expect(webMap).not.toContain("hooks_json_b64");
@@ -1736,7 +1757,9 @@ describe("baked bootstrap installer contract (AC4/AC5/AC6/AC8/AC9)", () => {
   });
   test("hooks.json secret is injected via literal jsonencode-equivalent (AC6)", () => {
     expect(bootstrap).toContain("${jsonencode(webhook_deploy_secret)}");
+    expect(bootstrap).not.toContain("${jsonencode(webhook_deploy_secret_next)}");
     expect(bootstrap).toMatch(/json\.dumps\(secret\)/);
+    expect(bootstrap).toContain("active = False");
     expect(bootstrap).toMatch(/grep -q infra-config-status/);
   });
   test("sentinel is written LAST (AC8)", () => {

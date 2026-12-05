@@ -13,6 +13,9 @@ Called by apps/web-platform/infra/bastion.test.sh. Each mode prints one violatio
   settle  <cloud-init.yml> <bastion.yml>     Guard 3: the ADR-326 blocks are the web hosts' bytes
   hostkey <render.yml> <pub> <priv-file>     Guard 4: the only host key is the Terraform key
   shape   <infra-dir> <repo-root>            SHAPE: firewall, IP, type, literals, push filters
+  script-bytes <script>                      #13414: the script rides a raw `content: |` slot byte for
+                                             byte (strict UTF-8, no CR, YAML-safe characters, one final
+                                             LF, no trailing blank line, an unindented non-blank first line)
 """
 import base64
 import ipaddress
@@ -231,6 +234,16 @@ def egress(render, tf_path):
             bad.append("allowlist hostname without a soleur-egress citation: %s" % " ".join(row))
         elif row[2] not in consumers:
             bad.append("allowlist hostname %s cites '%s', which the render does not install" % (row[0], row[2]))
+        elif len(row) > 4 or (len(row) == 4 and row[3] != "optional"):
+            bad.append("allowlist row %s carries '%s' after its citation; the only fourth field is 'optional'" % (row[0], " ".join(row[3:])))
+    # (#13157, ruling K7/R5) Exactly one row may be optional (a failed lookup empties its own set instead of
+    # failing the load), and it is the Logs ingest row of the kernel marker: an optional Sentry or apt row
+    # would let a boot or refresh silently lose a path the boot trail depends on.
+    optional = [r for r in hosts if len(r) == 4 and r[3] == "optional"]
+    if m and len(optional) != 1:
+        bad.append("the ALLOW list carries %d optional rows; exactly one (the bastion-kernel-marker.service Logs row) may be optional" % len(optional))
+    elif optional and optional[0][2] != "bastion-kernel-marker.service":
+        bad.append("the optional ALLOW row cites '%s'; only bastion-kernel-marker.service's Logs row may be optional" % optional[0][2])
     if hosts and "/etc/systemd/system/bastion-egress.timer" not in files:
         bad.append("hostname rows remain but the refresh timer is not installed")
     if hosts and "/etc/systemd/system/bastion-egress.service" not in files:
@@ -270,6 +283,9 @@ EW_SITES = ("systemctl enable --now nftables.service || { _egress_why; exit 1; }
 # The reads _egress_why makes (journalctl --sync, the reason read, three systemctl show, the unit's
 # last line): each must START its statement or command substitution with `timeout 10 ` (CTO Q29).
 EW_READS = 6
+# The kernel marker's first-post failure arm (#13157): its bounded journal reads are the one exception.
+KM_ARM_OPEN = "timeout 90 systemctl start bastion-kernel-marker.service || {"
+KM_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" kernel_marker_first_post warning'
 EW_TOKEN = re.compile(r"(?<![\w-])(journalctl|systemctl)(?![\w-])")
 EW_BOUNDED = re.compile(r"(?:^|\$\()timeout 10 (journalctl|systemctl)(?![\w-])")
 OPENERS = {"if", "case", "while", "until", "for", "{"}
@@ -298,7 +314,9 @@ def egresswhy(render):
     item's top level (a copy inside a function, brace group, subshell or `if` never runs on the failure
     path), nothing else reads the journal, and every read inside _egress_why is bounded by
     `timeout 10`: a reverted site falls back to systemd boilerplate with every other suite green, and
-    an unbounded read can hang the fatal away (CTO Q29)."""
+    an unbounded read can hang the fatal away (CTO Q29). The one other reader is the kernel marker's
+    first-post failure arm (#13157), from its `systemctl start` to its kernel_marker_first_post warning,
+    and only with every read `timeout 10`-bounded (that arm is a warning; a hang would stall the boot)."""
     bad = []
     doc, _ = load_render(render)
     items = [str(i) for i in doc.get("runcmd") or []]
@@ -317,6 +335,7 @@ def egresswhy(render):
         if dep is not None and top != 1:
             bad.append("the egress_load item carries %d top-level copies of '%s' (expected 1; a copy inside a function, brace group, subshell or if never runs on the failure path)" % (top, site))
     inside = False
+    in_km = False
     fns = 0
     body = []
     for it in items:
@@ -327,8 +346,17 @@ def egresswhy(render):
             if inside and l == "}":
                 inside = False
                 continue
+            if l == KM_ARM_OPEN:
+                in_km = True
+                continue
+            if in_km and l.startswith(KM_ARM_CLOSE):
+                in_km = False
+                continue
             if inside:
                 body.append(l)
+            elif in_km and re.search(r"\bjournalctl\b", l):
+                if len(EW_TOKEN.findall(l)) != len(EW_BOUNDED.findall(l)):
+                    bad.append("an unbounded journalctl in the kernel_marker_first_post arm (every read begins with `timeout 10 `): %s" % l)
             elif re.search(r"\bjournalctl\b", l):
                 bad.append("journalctl outside _egress_why: %s" % l)
     if fns != 1:
@@ -407,6 +435,34 @@ def hostkey(render, pub, priv_file):
     return bad
 
 
+# (#13414, CTO ruling B) The one definition of a script that rides raw in a `content: |` slot. PyYAML's
+# Reader printable set, minus NEL, the two Unicode line separators and the BOM (each a line break or a
+# stripped byte to some YAML reader); CR has its own fact. Escapes only, never literal separators.
+YAML_UNSAFE = re.compile(r"[^\t\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\U00010000-\U0010ffff]")
+
+
+def script_bytes(path):
+    """One fact naming why `path` would not survive a clip-chomped literal block byte for byte."""
+    name = os.path.basename(path)
+    with open(path, "rb") as f:
+        b = f.read()
+    try:
+        t = b.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return ["%s: invalid UTF-8" % name]
+    first = t.split("\n", 1)[0]
+    m = YAML_UNSAFE.search(t)
+    for bad, fact in (("\r" in t, "CR"),
+                      (m, "YAML-unsafe character U+%04X" % ord(m.group()) if m else ""),
+                      (not t.endswith("\n"), "no final LF"),
+                      (t.endswith("\n\n"), "trailing blank line"),
+                      (not first.strip(" \t"), "blank first line"),
+                      (first[:1] in (" ", "\t"), "indented first line")):
+        if bad:
+            return ["%s: %s" % (name, fact)]
+    return []
+
+
 def glob_re(pat):
     out, i = "", 0
     while i < len(pat):
@@ -445,6 +501,8 @@ BASTION_FILES = [
     "apps/web-platform/infra/bastion-cloud-init.yml",
     "apps/web-platform/infra/bastion-egress.sh",
     "apps/web-platform/infra/bastion-heartbeat.sh",
+    "apps/web-platform/infra/bastion-kernel-marker.sh",
+    "apps/web-platform/infra/bastion-kernel-marker.test.sh",
     "apps/web-platform/infra/bastion.test.sh",
     "apps/web-platform/infra/lib/bastion-lint.py",
     "tests/scripts/lib/bastion-resources.txt",
@@ -570,6 +628,8 @@ def main(argv):
             bad = emitter(*args)
         elif mode == "egresswhy":
             bad = egresswhy(*args)
+        elif mode == "script-bytes":
+            bad = script_bytes(*args)
         else:
             print("HARNESS: unknown mode %s" % mode, file=sys.stderr)
             return 2

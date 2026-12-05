@@ -1172,6 +1172,16 @@ else
   fail "dropping the account from the verify memo key reuses one account's verdict for the other (rc=$RC; see $CURL_LOG)"
 fi
 
+echo "A2c: an R2_SOLEUR token is bound to the SOLEUR account, never the legacy one (#13199 P2)"
+MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":true}' \
+  run_sut a2c 200 "prd|CF_API_TOKEN_R2_SOLEUR|synthetic-r2-soleur-not-real"
+if [[ "$RC" == "0" ]] && grep -qF "client/v4/accounts/${NEW_ACCT}/tokens/verify" "$CURL_LOG" \
+   && ! grep -qF "accounts/${OLD_ACCT}/" "$CURL_LOG"; then
+  pass "CF_API_TOKEN_R2_SOLEUR is verified at the Soleur account, never the legacy one"
+else
+  fail "an *R2_SOLEUR* key must be verified at the Soleur account ${NEW_ACCT:0:8}… only; the *R2* arm must not catch it first (rc=$RC; see $CURL_LOG)"
+fi
+
 echo "A3: a token both endpoints refuse is still DEAD (the account arm cannot launder a revoked token)"
 MOCK_HTTP_BODY='{"success":false}' MOCK_ACCT_VERIFY_BODY='{"success":false}' \
   run_sut a3 200 "prd|CF_API_TOKEN_DNS_EDIT|synthetic-revoked-not-real"
@@ -2708,8 +2718,11 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # with E11-E15, then -> 119 with E12b and E14b. Separately raised 91 -> 104 with T36b and
 # A1-A5, the account binding of the CF_API_TOKEN* verify (#12931), then -> 105 with A2b.
 # The two sets combine to 126, the REALIZED count on a green run.
-if [[ "$((PASS + FAIL))" -lt 126 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 126. The suite did not execute what it claims to." >&2
+#
+# Raised 126 -> 127 on 2026-12-02 with A2c (#13199 P2: an *R2_SOLEUR* key is verified at the
+# Soleur account, never the legacy one). 127 is the REALIZED count on a green run.
+if [[ "$((PASS + FAIL))" -lt 127 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 127. The suite did not execute what it claims to." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'FAILED: %d assertions.\n' "$FAIL" >&2; exit 1; fi
