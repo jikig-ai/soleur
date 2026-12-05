@@ -337,6 +337,12 @@ apply.)
      marker line; then re-run the arm check. On anything else it prints `ARCHIVE_ROUTE refused`: run
      `soleur:review`. Same "Not covered" limit as the main-sync bullet (a merge and its conflict resolution pass
      unchecked). The `select(...)` filter is a copy of the arm check's: whoever edits one edits both (AC6 counts 2).
+   - **As built (review of #13578):** the route block moved to archive-kb/SKILL.md `## Evidence route after the
+     archive commit` (the skill loader fills its plugin root) and carries NO copy of the arm check's `select`: the
+     checker applies `coverage=full` / `unresolved-P1-P2=0` itself. After review the block reads the evidence line
+     only from `OWNER`/`MEMBER` comments, rebuilds the posted line from the checked fields (`head=<C>;
+     archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=<EV>`), re-reads it before posting, and
+     prints one `ARCHIVE_ROUTE posted|refused|read-failed|post-failed` line. Rows R0-R7 run it verbatim.
 
      ```bash
      L=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))') \
@@ -643,8 +649,8 @@ surface or architectural decision (the change extends existing contracts in plac
 
 ## Acceptance Criteria
 
-- [ ] AC1 `bash plugins/soleur/test/ci-head-verdict.test.sh` passes with rows W16, W16b, W16c, W16d and mutants
-  M132-M134 killed; W16 shows `reason=conflicting`, rc 1, 1 poll.
+- [ ] AC1 `bash plugins/soleur/test/ci-head-verdict.test.sh` passes with rows W16, W16b-W16e, W16p, W16t and
+  mutants M132-M136 killed; W16 shows `reason=conflicting`, rc 1, 1 poll.
 - [ ] AC2 `bash plugins/soleur/scripts/ci-head-verdict.sh --help | grep -c conflicting` prints ≥ 1 (run as a
   capture, not `grep -q`), and the header's wait reason enum names `conflicting`.
 - [ ] AC3 ready-run-wait.md `## Outcomes` has an `exit 1, \`conflicting\`` row whose Do cell says never
@@ -653,13 +659,16 @@ surface or architectural decision (the change extends existing contracts in plac
   `grep -c 'bunx tsc --noEmit' …` prints ≥ 1; the file contains `tsc skipped:` and `rc 124`. The predicate gives
   rc 0 on `85543cf3b7^ 85543cf3b7`, rc 1 on `a4f8275875^ a4f8275875`, and rc > 1 on a missing ref.
 - [ ] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1, A1b,
-  A2-A19, A3b, A5b (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3 `ARCHIVE_COMMIT_PURE=0`); the Guard 1 sandbox mutation
+  A2-A22, A3b, A5b, A16d-f, A18b/c and the route rows R0-R7 (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3
+  `ARCHIVE_COMMIT_PURE=0`); the Guard 1 sandbox mutation
   table (8 rows, all killed, control green) is in the PR body; and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/archive-kb/scripts/archive-kb.sh` exits 0.
 - [ ] AC6 `git diff origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md`
   has no removed line from the `EV=` arm-check code block; the file has one new bullet after the main-sync
   bullet naming `archive-commit-check.sh`, `ARCHIVE_COMMIT_PURE=1` and `soleur:review`; the arm check's
-  `select(test("; coverage=full[; ]")` filter text appears exactly twice in the file (arm check + route copy);
+  `select(test("; coverage=full[; ]")` filter text appears exactly once in the file and 0 times in
+  `plugins/soleur/skills/archive-kb/SKILL.md` (as built: the route lives in archive-kb/SKILL.md and the checker
+  applies the conditions; amended at review of #13578);
   `grep -c archive-commit-check plugins/soleur/skills/ship/SKILL.md` prints 0.
 - [ ] AC7 `bash plugins/soleur/test/sync-pr-behind.test.sh` passes, including the `pos=3`, `pos=-` and
   mock-gap rows.
