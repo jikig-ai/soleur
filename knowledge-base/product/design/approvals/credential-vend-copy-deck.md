@@ -48,7 +48,7 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Pending, member who requested it | You requested this. Waiting for an Owner's approval. |
 | Card | Pending, member who did not request it | An action in this conversation is waiting for an Owner's approval. |
 | Card + landing | Out of date (409), alert title | Your approval was not recorded |
-| Card + landing | Out of date (409), alert body | This card is out of date: the request changed after you saw it, or this page is running an older version of Soleur. Your GitHub access was not used. Reload to see the current request, then decide again. |
+| Card + landing | Out of date (409), alert body | This card is out of date: the request changed after you saw it, or this page is running an older version of Soleur. Your GitHub access was not used for this {push / request}. Reload to see the current request, then decide again. |
 | Card + landing | Out of date (409), buttons | Deny / Reload request |
 | Card + landing | Out of date (409), footer hint | Approve returns after a reload |
 | Card | Out of date, older client bundle (existing `decideFailed`) | We couldn't confirm your decision. Reload to see this request's current state, then try again if it still needs you. |
@@ -66,12 +66,12 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Revoke came too late (vend `revokeTooLate`) | Your revoke came too late: your GitHub access was already used once for this {push / request}. |
 | Card | Denied, badge | Denied |
 | Card | Denied, title | You denied this {push / request} |
-| Card | Denied, line | Your GitHub access was not used. Your agent was told. The same {push / request} is refused for 1 hour; after that your agent can ask again. |
+| Card | Denied, line | Your GitHub access was not used for this {push / request}. Your agent was told. The same {push / request} is refused in this conversation for 1 hour; after that your agent can ask again. |
 | Card | Revoked, badge / title | Revoked / Approval revoked |
 | Card | Revoked, line | Revoked at {time}. Your GitHub access can't be used for this {push / request}. |
 | Card | Expired, badge / time label | Expired / Expired {day time} after 1 hour |
 | Card | Expired, title | Nobody decided in time |
-| Card | Expired, line | This request expired. Your GitHub access was not used. Ask your agent again if you still want this {push / request}. |
+| Card | Expired, line | This request expired. Your GitHub access was not used for this {push / request}. Ask your agent again if you still want this {push / request}. |
 | Card + landing | Already decided, badge | Already decided |
 | Card + landing | Already decided, line (existing `alreadyDecidedLine`) | This request was already decided before your tap. Your decision was not recorded, and nothing changes for your agent. |
 | Card + landing | Already decided, same decision (existing `alreadyDecidedSameLine`) | Another Owner recorded the same decision before your tap. Nothing changes for your agent. |
@@ -79,11 +79,11 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Inbox | Needs you, REST title | Approval needed: {verb, lower case} `{path}` in {owner/repo} with the GitHub access you connected to Soleur |
 | Inbox | Needs you, sub-line | {agent} · {conversation title} |
 | Inbox | Needs you, hint (git push / REST) | Open to see the exact branch changes and decide / Open to see the exact request and decide |
-| Inbox | FYI, expired | Approval expired: {push to {owner/repo} / {verb} `{path}`}. Your GitHub access was not used. |
+| Inbox | FYI, expired | Approval expired: {push to {owner/repo} / {verb} `{path}`}. Your GitHub access was not used for this {push / request}. |
 | Inbox | FYI, expired, sub-line | {agent} · {conversation title} · Ask your agent again if you still want this. |
-| Inbox | FYI, approved but never used | You approved this, but your agent never asked again: {push to {owner/repo} / {verb} `{path}`}. Your GitHub access was not used. |
+| Inbox | FYI, approved but never used | You approved this, but your agent never asked again: {push to {owner/repo} / {verb} `{path}`}. Your GitHub access was not used for this {push / request}. |
 | Inbox | FYI, approved but never used, sub-line | {agent} · {conversation title} · In your inbox only, no notification |
-| Thread | Expiry nudge | This request expired. Your GitHub access was not used. |
+| Thread | Expiry nudge | This request expired. Your GitHub access was not used for this {push / request}. |
 | Push notification | Request (existing, unchanged) | Approval needed / A request needs your decision. Open to review. |
 | Push notification | Expiry (existing, unchanged) | Approval request expired / A request expired before it was decided. It ran nothing. |
 | Email | Request (existing, unchanged) | Subject: Soleur: a request needs your decision. Body: A request from one of your agents in {workspace} needs your decision. Open Soleur to see exactly what it would do, then approve or deny. If you do nothing, it expires on {date time UTC} and the request runs nothing. CTA: Open request |
@@ -93,18 +93,18 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Agent | no-approval, after a used approval | The Owner's approval for this push was already released and used once. It does not cover a second attempt. A new approval card is now in this conversation; wait for the Owner, then retry the same command unchanged. |
 | Agent | pending | An approval for this exact request is still waiting for the workspace Owner. Retry the same command unchanged after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval. |
 | Agent | pending, requester is a member | This is waiting for a workspace Owner. Only an Owner can approve it. Retry the same command unchanged after they decide. |
-| Agent | denied | The workspace Owner denied this exact request. Their GitHub access was not used. Do not retry it unchanged: the same request is refused for 1 hour. Ask the user what they want instead. |
-| Agent | denied-recently | The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used. You can ask again after {time}. Ask the user what they want instead. |
-| Agent | expired | Nobody decided within 1 hour, so this request expired. The Owner's GitHub access was not used. Retrying the same command shows the Owner a new approval card. |
-| Agent | cap | This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used. Ask the user to decide the waiting requests in their inbox, then retry. |
-| Agent | approval-unavailable | The approval check did not answer in time. The Owner's GitHub access was not used. Retry the same command once in a minute; if it fails again, tell the user. |
-| Agent | approval-unavailable, per-requester limit (AP432) | You already have 10 requests waiting for the workspace Owner. The Owner's GitHub access was not used. Ask the user to decide the waiting requests in their inbox before you ask again. |
-| Agent | flag-off | Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used. For a push, use the `github_push_branch` platform tool. |
-| Agent | chain-dead | The protected connection this session uses to reach GitHub is down. The Owner's GitHub access was not used. Do not retry in a loop; tell the user that changes to GitHub can't be made from this conversation and suggest starting a new one. |
-| Agent | session-restart-required | GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used. Ask the user to start a new conversation, then retry there. |
-| Agent | graphql-refused | GitHub GraphQL requests can't use the Owner's GitHub access, so `gh pr create` is refused here. The Owner's GitHub access was not used. To open a pull request, use the `create_pull_request` platform tool. |
-| Agent | body-too-large | This request's body is larger than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used. Split the change into smaller requests. |
-| Agent | internal | Something went wrong on Soleur's side while checking this request. The Owner's GitHub access was not used. Retry once; if it fails again, tell the user. |
+| Agent | denied | The workspace Owner denied this exact request. Their GitHub access was not used for this {push / request}. Do not retry it unchanged: the same request is refused in this conversation for 1 hour. Ask the user what they want instead. |
+| Agent | denied-recently | The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this {push / request}. You can ask again after {time}. Ask the user what they want instead. |
+| Agent | expired | Nobody decided within 1 hour, so this request expired. The Owner's GitHub access was not used for this {push / request}. Retrying the same command shows the Owner a new approval card. |
+| Agent | cap | This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox, then retry. |
+| Agent | approval-unavailable | The approval check did not answer in time. The Owner's GitHub access was not used for this {push / request}. Retry the same command once in a minute; if it fails again, tell the user. |
+| Agent | cap, per-requester limit (AP432; deferred migration, PR-4 precondition) | You already have 10 requests waiting for the workspace Owner. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox before you ask again. |
+| Agent | flag-off | Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used for this {push / request}. For a push, use the `github_push_branch` platform tool. |
+| Agent | chain-dead | The connection this session uses to reach GitHub is down. The Owner's GitHub access was not used for this {push / request}. Do not retry in a loop; tell the user that changes to GitHub can't be made from this conversation and suggest starting a new one. |
+| Agent | session-restart-required | GitHub access settings for this workspace changed during this conversation. The Owner's GitHub access was not used for this {push / request}. Ask the user to start a new conversation, then retry there. |
+| Agent | graphql-refused | GitHub GraphQL requests can't use the Owner's GitHub access, so `gh pr create` is refused here. The Owner's GitHub access was not used for this {push / request}. To open a pull request, use the `create_pull_request` platform tool. |
+| Agent | body-too-large | This request's body is larger than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this {push / request}. Split the change into smaller requests. |
+| Agent | internal | Something went wrong on Soleur's side while checking this request. The Owner's GitHub access was not used for this {push / request}. Retry once; if it fails again, tell the user. |
 
 ## Strings changed from the wireframes, and why
 
@@ -125,3 +125,5 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 CMO seat: approved badge and line no longer suggest the agent holds the token; `chain-dead` no longer reads as the GitHub Actions product; `denied-recently` gives the time the block lifts; DELETE and inbox REST titles name the path and repository. This deck overrides wireframes 24-28 wherever they differ (1 h expiry, denied wording).
 
 Operator decision 2026-12-05 (brand): the first mention on each surface says "the GitHub access you connected to Soleur" (it is the workspace's GitHub connection, not the Owner's personal account); later mentions on the same surface say "your GitHub access".
+
+CLO re-screen 2026-12-05 (AC-L11): "was not used" is scoped to this push or request (reads use the access without approval); the denied block is per conversation; `chain-dead` drops "protected"; "Your agent never receives your token" stays out until the C-4 production measurement.

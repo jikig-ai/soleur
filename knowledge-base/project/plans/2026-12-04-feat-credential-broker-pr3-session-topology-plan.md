@@ -469,6 +469,13 @@ AC-A15 is in the PR-3a0 section; AC-A12 and AC-A16 are in the follow-up PR secti
 - [ ] AC-A25 `test/approval-guard1-mutation.test.sh --check-anchors` reports zero mismatches after the retarget, including the Guards 1-2 rows.
 - [ ] AC-A26 `vend-decision.test.ts` closed-set pins (`VEND_RPC_CODES` 19) and the agent-text map agree on the widened sets.
 
+### Legal conditions (CLO re-screen 2026-12-05)
+
+- [ ] AC-L1 The landing page renders the full vend view, from the same view-model and covered by the view-completeness test, before Approve sends the hash.
+- [ ] AC-L2 AC-A17 also annotates `notify_sent_at`. The DSAR reason keeps the manual Art. 15 route.
+- [ ] AC-L8 (PR-3a0 + PR-3b record) The provenance record holds a signed mirror run on main after PR-3a0; a verify run at least 3 h later and newer than any zot recut; digest equal to the pin at both registries; GHCR private; `cosign verify` passing at both with the pinned identity and issuer. Restore refuses an unsigned or wrongly signed index (test).
+- [ ] AC-L11 Copy deck: "was not used" becomes "was not used for this {push / request}"; the denied line adds "in this conversation"; `chain-dead` drops "protected"; "never receives your token" stays out until C-4 (applied to the deck 2026-12-05).
+
 ### Post-merge (operator)
 
 - [ ] After PR-3a0 merges and the operator's go-ahead: the mirror run on main succeeds; `cosign verify` with the pinned identity passes at GHCR and zot; a verify run at least 3 h later passes; both run ids are posted on #11637.
@@ -494,8 +501,8 @@ Covered by the Guard Contract matrices (run as mutants inside the suites) and th
 
 ### Legal
 
-**Status:** pending (CLO re-screen, gate)
-**Assessment:** The DPIA re-screen memo (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`) controls. The CLO re-screens memo s13 item 5 on this plan (and the PR-3b plan it points to) before Phase A1, and the PR-3b diff before PR-3b merges. Open for the CLO: approval-free push discovery (CTO F20, F29), the r9 hook-custody addendum now that the hook holds no database key (CTO F13), the A-6 allow arm, the order of obligations 7 and 8, F30 (lawful basis, retention, Art. 17, DSAR and B-8 register for the B-1 list and B-11 records) and F31 (obligation 10 met by construction, memo s14 list). `docs/legal/**` stays frozen (A-4).
+**Status:** reviewed (CLO re-screen 2026-12-05, cleared with conditions; the diff re-screen is still owed)
+**Assessment:** Memo s13 item 5 cleared on the plans with conditions AC-L1 to AC-L12. A-6 is confirmed on the plan and will be confirmed again on the PR-3b diff. A-5 is confirmed against the signed pair when PR-3b records it. r9: no limb fires; PR-3b carries memo section 15. Push discovery is admitted as a read under AC-L7, so F20's fallback is not needed. Obligation 10 is met by construction, with the `warn` residual. PR-3c data decisions are as AC-L10. "Your agent never receives your token" is refused until the C-4 measurement. `docs/legal/**` stays frozen.
 
 ### Product/UX Gate
 

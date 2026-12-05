@@ -7,7 +7,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 
 ## Gate 0 — before any implementation
 
-- [ ] 0.1 CLO re-screen of memo s13 item 5 on both plans (A-6 allow arm, A-5 approach, r9 hook custody per F13/F26, approval-free push discovery per F20, obligations 7/8 ordering, obligation 10 "met by construction" per F31, F30 stores). Record the verdict in the plan's Domain Review → Legal.
+- [x] 0.1 DONE 2026-12-05 (cleared with conditions AC-L1..L12; diff re-screen of PR-3b still owed) — CLO re-screen of memo s13 item 5 on both plans (A-6 allow arm, A-5 approach, r9 hook custody per F13/F26, approval-free push discovery per F20, obligations 7/8 ordering, obligation 10 "met by construction" per F31, F30 stores). Record the verdict in the plan's Domain Review → Legal.
 - [ ] 0.2 Operator reconnects the Pencil MCP connection; ux-design-lead draws frame 06 and redraws frames 24-28 to the copy deck (1 h countdowns, amber under 10 min, 04B denied line, force-push chip). Owed before Phase A2 (CPO C1).
 - [ ] 0.3 File the C4 tracking issue (copywriter sign-off on final strings + B-2 cards-per-task figure), blocking the flag-on PR.
 
