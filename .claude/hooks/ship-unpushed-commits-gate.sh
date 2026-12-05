@@ -94,6 +94,17 @@ WORK_DIR="$HOOK_CWD"
 # and re-lexes shell -c/eval payloads; the regex trigger below cannot model
 # those execution positions. Text-producing arguments in common non-executing
 # utilities are ignored to preserve the documentation false-positive contract.
+glob_name_matches() {
+  local pattern="$1" candidate
+  shift
+  [[ "$pattern" == *"*"* || "$pattern" == *"?"* || "$pattern" == *"["* ]] || return 1
+  for candidate in "$@"; do
+    # shellcheck disable=SC2053 # intentional glob-pattern capability match
+    [[ "$candidate" == $pattern ]] && return 0
+  done
+  return 1
+}
+
 command_merge_lexed() {
   local cmd="$1"
   local depth="${2:-0}"
@@ -214,6 +225,18 @@ command_merge_lexed() {
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         iw="${items[$ai]##*/}"
+        if glob_name_matches "$iw" perl ruby; then
+          iw=perl
+        elif glob_name_matches "$iw" python python3; then
+          iw=python
+        elif glob_name_matches "$iw" node bun; then
+          iw=node
+        elif glob_name_matches "$iw" php; then
+          iw=php
+        elif glob_name_matches "$iw" awk gawk mawk nawk sed; then
+          # shellcheck disable=SC2209 # canonicalize glob-capable awk/sed executor names
+          iw=awk
+        fi
         case "$iw" in
           awk|gawk|mawk|nawk|sed)
             embedded_ok=1 ;;
@@ -246,6 +269,7 @@ command_merge_lexed() {
       for (( shell_pos = 0; shell_pos < argc; shell_pos++ )); do
         si=$((i + 4 + shell_pos * 2))
         sw="${items[$si]##*/}"
+        glob_name_matches "$sw" bash sh zsh dash ksh && sw=bash
         case "$sw" in
           bash|sh|zsh|dash|ksh)
             shell_has_c=0
@@ -363,6 +387,10 @@ command_merge_lexed() {
         fi
       done
 
+      if [[ "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
+        && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )); then
+        return 0
+      fi
       if (( shell_seen == 1 )) && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )); then
         return 0
       fi
@@ -386,7 +414,7 @@ command_merge_lexed() {
       if true; then
         for (( env_pos = 0; env_pos < argc; env_pos++ )); do
           env_ai=$((i + 4 + env_pos * 2))
-          [[ "${items[$env_ai]##*/}" == env ]] || continue
+          { [[ "${items[$env_ai]##*/}" == env ]] || glob_name_matches "${items[$env_ai]##*/}" env; } || continue
           for (( w = env_pos + 1; w < argc; w++ )); do
             ai=$((i + 4 + w * 2))
             nested=""
