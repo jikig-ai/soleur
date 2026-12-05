@@ -45,6 +45,11 @@ its own mutation suite, and its input files have CODEOWNERS rows. The twice-dail
 committed canonical with GitHub's state. It **detects** a canonical entry with no live policy within about 12 h, but
 it cannot **prevent** that workflow from running in the meantime.
 
+> **Superseded 2026-12-04 (#13457):** the "twice-daily live `--check`" above never worked and was removed. Its GET
+> needs Administration: write for a GitHub App token, and the drift job minted a read-only Administration grant, so
+> every run got HTTP 403. No automation compares the canonical with GitHub's state now; `--check` is a local
+> maintainer tool, and the drift leg watches CLA run outcomes instead. See the 2026-12-04 section below.
+
 ## Parsing traps the guard had to close (all measured)
 
 - **PyYAML reads the bare key `on` as boolean `True`.** `doc.get("on")` returns nothing for every workflow, and a
@@ -101,3 +106,34 @@ in `infra/github/README.md#actions-event-policies`, and ADR-032 carries a dated 
     Recovery: wrote the file first and added `Mandated-By:`. **Prevention:** none needed; the hook messages give the remedy.
 12. **The review fix push went unwatched until the operator asked "are we monitoring the CI?".** Recovery: read the finished run. The `test` red was the draft light battery, and the infra shards were red on main, now fixed by #13449 and #13451. **Prevention:** `hr-dispatch-async-must-arm-watch` covers this, but its hook (`post-dispatch-watch-gate.sh`) matches only `gh workflow run`, `gh run rerun` and `gh pr merge --auto`, not `git push`, so an unwatched push is still unenforced; #13506 tracks adding it. A review/SKILL.md sentence restating the rule was dropped before merge because review/SKILL.md sat 6 bytes under its body-budget ceiling and the sentence pushed it 355 over (`lint-skill-body-budget`, in `guards-ruleset`). A draft's red `test` is the light battery only when its log says `draft: full battery owed at ready` (ship/references/ready-run-wait.md).
 13. **The stop hook caught a closing message that promised a next action without taking it.** Recovery: did the action in the same turn. **Prevention:** none needed; the hook enforces it.
+
+## 2026-12-04: the policy GET needs Administration write
+
+The first drift run after the policies PR merged, dispatched manually by an operator (run 47282951228, `workflow_dispatch`, 2026-12-04 06:39 UTC), reported
+`verdict=unverifiable` with `http=403` on the `infra/github` leg, and filed #13520. GitHub's "Permissions required
+for GitHub Apps" page lists repository **Administration: write** for `GET /repos/{owner}/{repo}/actions/policies`
+and `.../{policy_id}`: reading these policies needs the write grant. The drift job minted an `administration` read
+token, so the probe could never pass. A read-only `--check` with an operator's own token returned `clean`, which is
+why the gap was not seen before merge: the operator's token is broad and proved nothing about the scoped one.
+
+The CTO ruling (2026-12-04, recorded on #13520) removed the probe rather than widen the mint. An admin-write token
+minted twice a day for a read with no security impact is the wrong trade: any one policy lifts the default block
+repo-wide (above), so the policies are not the boundary; the required lint `scripts/lint-actions-event-policy.py` is.
+The `infra/github` drift leg now runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN`
+(`actions: read`). It reports `drift` when a `cla.yml` or `cla-evidence.yml` `pull_request_target` run ended
+`startup_failure` in the last 26h or the newest completed one did, when an `issue_comment` run ended
+`startup_failure` in the last 26h (window only), when a watched workflow's state is not `active`, or when a
+`pull_request_target` run concluded `skipped` in the last 26h or the newest completed one did (a skipped required
+check counts as passing); `no-evidence` when a watched workflow has no completed run in 7 days; and `unverifiable` when a read fails or the
+positive control on the `status=startup_failure` filter finds nothing (never clean). Non-clean verdicts file
+`infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`, email ops and set the Sentry check-in to
+`error` (that monitor slug is shared by the sibling drift legs, so a sibling's `ok` can resolve it; the issue and
+email are the durable channels, #13538); a `clean` run closes the issue. ADR-032 carries the 2026-12-04 addendum
+(#13457).
+
+**Prevention.**
+
+- Before choosing a mint shape for an endpoint, look up that endpoint's GitHub App permission on GitHub's
+  "Permissions required for GitHub Apps" page. A GET is not evidence that a read grant suffices.
+- Verify a scoped-token probe with that same principal and scope before merge: mint the exact token the workflow
+  will hold and run the probe with it. An operator's broad token passing is not evidence.

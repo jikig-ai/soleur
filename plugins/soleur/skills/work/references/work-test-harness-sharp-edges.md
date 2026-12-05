@@ -46,8 +46,14 @@ lives in
   fixture-relative test file
 - `--no-tags` on any `git fetch`/`pull` inside a battery closure
   (`battery-tag-authorship` measures authorship by tag presence)
-- no bare `knowledge-base/` literals in test argv (`test-affected-kb-consumers`
-  charges them to your suite)
+- every `knowledge-base/` path literal on a non-comment line of a suite file
+  or a script it names, a quoted prose pin included, is charged to your suite
+  (`test-affected-kb-consumers`; its header lists the fixture exemptions): a
+  real read needs a covering edge in `scripts/lib/test-affected-paths.sh` or
+  an `ALWAYS_ON_SUITES` entry; a non-read should drop the literal, else add a
+  `scripts/test-affected-kb-consumers.baseline.txt` row (`--write-baseline`;
+  a directory registration's row also needs `false-positive: <reason>`) in
+  the same commit
 - rule-corpus index+body pair, body ≤600B (`lint-agents-rule-budget`)
 
 **Why:** #10161 — the hook suite was 84/84 green at the first shard and still
@@ -119,3 +125,4 @@ spans. **Why:** #12844 — see
 - **In mutation tests copied to `$TMP`, mutate boolean/constant markers (`s/True/False/`) rather than embedding `cp`/`mv` inside a `sed` replacement on a `>`-redirected line, and pass every `$SCRIPT_DIR`-relative sibling asset via an env-var override on every mutant call.** `fixture-scan.py --rule relative` flags `cp`/`mv` tokens on a redirected line even inside a single-quoted `sed` string, and hardening a sibling-file check from fail-open to fail-closed (`exit 2`) breaks any `$TMP`-copied mutant that lacks the env-var override. **Why:** #12532/PR #13126 — see `knowledge-base/project/learnings/2026-11-30-fail-closed-dependency-path-in-copied-sandbox-mutants-and-completion-floor-trailer-tip.md`.
 - **A new kind member (a host, a systemd unit, a credentialed `curl`, a syslog tag) is graded by every repo census of that kind, and path-selected tests never run them.** Before the first push, run the census suites named in the learning's two tables (a keyword grep matches hundreds of files and does not say which are censuses), then push early and read the required `test` check; a `curl` inside a printed string counts as a call site to the credential-trace lint. **Why:** #13157/PR #13376 — four CI reds (Vector AC3, the #7695 walker, credential-persist-home-guard, lint-shell-trace-credential-refusal) from suites the PR never touched. See `knowledge-base/project/learnings/2026-12-03-a-new-host-artifact-is-enumerated-by-repo-census-guards-its-own-suites-never-run.md`.
 - **An EXIT trap, and every statement that feeds the state it reports, uses no fallible external — and a runbook remedy command must be checked against what the workflow keys its action on.** Record state the trap prints in pure bash (`LIST="${LIST:+$LIST,}$item"`) at the moment it becomes true; build JSON only on the success path. A dispatch that changes no input is a no-op for a trigger-hash resource, so "re-run the workflow" is not a remedy until you have read the plan condition it waits on. **Why:** #13369 — a fix round swapped `ARR+=(...)` for a jq-built list and the failure report lost its archived ids; the same round told operators to re-dispatch a push that only runs when `deploy_pipeline_fix` is replaced. See `knowledge-base/project/learnings/2026-12-02-the-fix-commits-reintroduced-the-classes-they-closed-and-the-rollback-op-only-re-armed-the-defect.md`.
+- **A sanitizer or allowlist test needs one fixture character from EVERY class the allowlist keeps and one from EVERY class it strips, plus a pair whose cleaned forms collide.** A fixture that only shows bad characters being removed cannot see drift in the other direction. Also ratchet any verdict floor to the GREEN total in the commit that lands GREEN. **Why:** #13543 — with only lowercase, metacharacter-free names, three allowlist mutants passed the full suite (dropping `A-Z`, keeping `$;|&<>*?`, keeping `\`/`$`), and a floor left at 2966 let the new rows run as no-ops and stay green. See `knowledge-base/project/learnings/2026-12-04-a-retry-bound-counted-windows-nobody-sized-and-a-diagnose-step-that-refuses-mid-run.md`.

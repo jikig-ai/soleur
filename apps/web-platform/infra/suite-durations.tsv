@@ -2,7 +2,7 @@
 # group=infra
 # generated-from-runs=durations:suite-durations.tsv
 # default-weight-ms=4000
-# generated-at=2026-12-04T06:21:47Z
+# generated-at=2026-12-04T12:21:11Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=a9e728441a89f73acb96597548e71659f68fa791c144a812f3902f15fc40a68e
 apps/web-platform/infra/apex-single-node-replace-mutation.test.sh	15000	measured
@@ -144,6 +144,7 @@ apps/web-platform/infra/orphan-reaper.test.sh	0	measured
 apps/web-platform/infra/pages-build-identity-probe.test.sh	1000	measured
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	0	measured
 apps/web-platform/infra/private-nic-guard.test.sh	4000	measured
+apps/web-platform/infra/r2-soleur-account.test.sh	4000	floor
 apps/web-platform/infra/registry-boot-guard.test.sh	1500	measured
 apps/web-platform/infra/registry-insecure-config.test.sh	0	measured
 apps/web-platform/infra/registry-luks-escrow.test.sh	1000	measured
@@ -189,6 +190,7 @@ apps/web-platform/infra/web-private-nic-guard.test.sh	18000	measured
 apps/web-platform/infra/web-probes-token-rotation.test.sh	17000	measured
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	13000	measured
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	1500	measured
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	4000	floor
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	808000	measured
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1000	measured
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	58500	measured
