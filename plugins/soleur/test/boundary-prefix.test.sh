@@ -296,8 +296,10 @@ CANDIDATES="$(
       { line = $0; sub(/[[:space:]]#.*$/, "", line) }
       line ~ /\(\^\|/ && line ~ /(gh|git|terraform|tofu|doppler|rm)[ \\(\[|]/ { printf "%s:%d:inline\n", file, NR; next }
       # Variable-COMPOSED boundary patterns (review panel P1/P2): a gate whose
-      # boundary alternation lives in a variable (ship-kb-archive-gate.sh
-      # _MERGE_BOUNDARY/_MERGE_PREFIX) produces no `(^|`-and-literal line at all.
+      # boundary alternation lives in a variable (_MERGE_BOUNDARY/_MERGE_PREFIX,
+      # defined once in .claude/hooks/lib/gh-merge-anchor.sh and composed by
+      # ship-kb-archive-gate.sh and pre-merge-auto-close-scan.sh) produces no
+      # `(^|`-and-literal line at all.
       # The usage line — a `${…BOUNDARY|PREFIX|PFX}` reference next to a gated
       # literal — is the candidate. `SOLEUR_` names are excluded: they are the
       # shared fragment itself, already judged by the inline arm above.

@@ -177,42 +177,57 @@ assert "#12742 archive hook forwards payload mode -> INNGEST_ARCHIVE_MODE and ho
 # deploy-peer / deploy-status / registry-probe rows do for theirs.
 assert "#12742 archive hook block carries its own HMAC trigger-rule (payload-hmac-sha256, header X-Signature-256, the deploy secret, 403 on mismatch)" \
   "grep -qF '\"type\": \"payload-hmac-sha256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"source\": \"header\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"name\": \"X-Signature-256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"secret\": \${jsonencode(webhook_deploy_secret)}' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"trigger-rule-mismatch-http-response-code\": 403' <<<\"\$_ASA_HOOK_BLOCK\""
-# Review round 2 (P3-5): the token row above stays green when the HMAC match is wrapped in an `or` with an always-true
-# clause. The structural row: the block's whole trigger-rule object, verbatim, equals the canonical single-match form
+# Review round 2 (P3-5): the token row above stays green when an always-true arm is added
+# to the HMAC `or`. The structural row: the block's whole trigger-rule object, verbatim, equals the canonical form
 # (a literal here, never read from the file under test) AND the rearm-reminders sibling's.
 _hook_trigger_rule_of() {  # <hooks tmpl> <hook id> -> that hook block's trigger-rule object, verbatim (empty when the block has none)
   awk -v id="\"id\": \"$2\"" 'index($0, id) {f = 1} f && !t && /^  }/ {exit} f && /^    "trigger-rule": \{$/ {t = 1} t {print} t && /^    }$/ {exit}' "$1"
 }
 # shellcheck disable=SC2016  # a template literal: ${jsonencode(...)} is Terraform, not a shell expansion
+# #13382: the canonical form is the rotation-aware `or` every hook carries (the primary arm, plus the next-secret
+# arm only while webhook_deploy_secret_next is non-empty).
 _ASA_TR_CANON='    "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }'
 _asa_trigger_rule_ok() {  # <hooks tmpl>
   local got; got="$(_hook_trigger_rule_of "$1" inngest-archive-stale-apps)"
   [[ -n "$got" && "$got" == "$_ASA_TR_CANON" && "$got" == "$(_hook_trigger_rule_of "$1" inngest-rearm-reminders)" ]]
 }
-assert "#12742 archive hook trigger-rule is EXACTLY the canonical single payload-hmac-sha256 match (byte-equal to the literal and to the rearm-reminders sibling; no or/and wrapper)" \
+assert "#12742 archive hook trigger-rule is EXACTLY the canonical rotation-aware HMAC or (byte-equal to the literal and to the rearm-reminders sibling; no extra arm)" \
   "_asa_trigger_rule_ok '$HOOKS_TMPL'"
-# Mutation row: the HMAC match wrapped in an `or` with an always-true clause (a header the caller chooses) must go RED.
+# Mutation row: an always-true arm (a header the caller chooses) added to the HMAC `or` must go RED.
 _ASA_TR_MUT="$(mktemp)"; SCRATCH+=("$_ASA_TR_MUT")
 python3 -I -c 'import sys
 s = open(sys.argv[1]).read()
 i = s.index("\"id\": \"inngest-archive-stale-apps\"")
-j = s.index("    \"trigger-rule\": {\n", i)
-k = s.index("\n    }\n", j) + len("\n    }")
-inner = s[j + len("    \"trigger-rule\": "):k].strip()
-new = ("    \"trigger-rule\": {\n      \"or\": [\n        " + inner + ",\n"
-       "        { \"match\": { \"type\": \"value\", \"value\": \"x\", \"parameter\": { \"source\": \"header\", \"name\": \"X-Any\" } } }\n"
-       "      ]\n    }")
-open(sys.argv[2], "w").write(s[:j] + new + s[k:])' "$HOOKS_TMPL" "$_ASA_TR_MUT" || cp "$HOOKS_TMPL" "$_ASA_TR_MUT"
-assert "#12742 MUTATION: the archive hook's HMAC match wrapped in an or with an always-true clause is RED on the structural row (and still green on the token row, which is why the structural row exists)" \
+head = "    \"trigger-rule\": {\n      \"or\": [\n"
+j = s.index(head, i) + len(head)
+arm = "        { \"match\": { \"type\": \"value\", \"value\": \"x\", \"parameter\": { \"source\": \"header\", \"name\": \"X-Any\" } } },\n"
+open(sys.argv[2], "w").write(s[:j] + arm + s[j:])' "$HOOKS_TMPL" "$_ASA_TR_MUT" || cp "$HOOKS_TMPL" "$_ASA_TR_MUT"
+assert "#12742 MUTATION: an always-true arm added to the archive hook's HMAC or is RED on the structural row (and still green on the token row, which is why the structural row exists)" \
   "! cmp -s '$_ASA_TR_MUT' '$HOOKS_TMPL' && ! _asa_trigger_rule_ok '$_ASA_TR_MUT' && grep -qF '\"type\": \"payload-hmac-sha256\"' '$_ASA_TR_MUT'"
 # _archive_call reads every non-200 outcome from the body's fixed-token line and the 200 outcome from the JSON body,
 # so the block must return output on success AND on error (the file-wide flag rows can be satisfied by another hook).
