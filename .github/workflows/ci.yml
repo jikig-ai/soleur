@@ -1624,7 +1624,8 @@ jobs:
     # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
     # stays a real bound on a hang with deliberate slack for runner starvation. The apt step's
-    # 690 s worst case (#13512) fits: ~2 + 11.5 + 15 = ~29 (pinned by W5 in test-apt-install-retry.sh). (Interim
+    # 690 s worst case (#13512) fits: ~2 + 11.5 + 15 = ~29 (pinned by W5 in test-apt-install-retry.sh,
+    # which carries the 15-min shard budget in its UNTIMED_BUDGET table). (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
     # batteries still ran duplicated inside the shards; #12646's own comment names this
     # diff as the tighter-bound restore.)
@@ -1749,8 +1750,9 @@ jobs:
     # WALL_BUDGET_S=3000 advisory bounds at 50) and was censored at ~20.7 min still running
     # on the starved leg that triggered #12626 — measured_max ~30; roundup5(30 x 1.5) = 45.
     # With the apt step's 690 s worst case (#13512) and ~1.5 min setup the measured-max path is
-    # ~43 of 45; W5 in .github/scripts/test/test-apt-install-retry.sh pins job >= other step
-    # ceilings + 690 s + 180 s, so a lower ceiling here reds there.
+    # ~43 of 45; W5 in .github/scripts/test/test-apt-install-retry.sh pins job >= the battery's
+    # 30-min budget (its UNTIMED_BUDGET table) + other step ceilings + 690 s + 180 s, so a lower
+    # ceiling here reds there.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

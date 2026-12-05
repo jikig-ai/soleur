@@ -45,21 +45,21 @@ attempts=$(( ${#APT_BACKOFF[@]} + 1 ))
 
 apt_call() { sudo -n timeout -k "$APT_KILL_GRACE" "$APT_CALL_CAP" apt-get "${APT_OPTS[@]}" "$@"; }
 
-is_archive() { [[ "$1" == *archive.ubuntu.com* || "$1" == mirror+file:* ]]; }
+is_archive() { [[ "$1" == *archive.ubuntu.com* || "$1" == *ports.ubuntu.com* || "$1" == mirror+file:* ]]; }
 
 # apt names a list file after the source URI, not the mirror it reached: a mirror+file: source
 # writes _etc_apt_apt-mirrors.txt_dists_..., a plain archive URI writes <host>_ubuntu_dists_...
 is_archive_index() {
   case "${1##*/}" in
-    _etc_apt_apt-mirrors.txt_*_Packages*|*archive.ubuntu.com_*_Packages*) return 0 ;;
+    _etc_apt_apt-mirrors.txt_*_Packages*|*archive.ubuntu.com_*_Packages*|*ports.ubuntu.com_*_Packages*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
-# show_uri <uri>: print one source, credentials (user:pass@) stripped.
+# show_uri <uri>: print one source, credentials (user:pass@) stripped up to the LAST @ before the path.
 show_uri() {
   local uri=$1
-  [[ "$uri" =~ ^([A-Za-z0-9+.-]+://)[^/@]*@(.*)$ ]] && uri="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+  [[ "$uri" =~ ^([A-Za-z0-9+.-]+://)[^/]*@(.*)$ ]] && uri="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
   echo "APT_SOURCES $uri"
   is_archive "$uri" && archive=1
   return 0
@@ -67,9 +67,10 @@ show_uri() {
 
 # One deb822 stanza: counted only when enabled and its Types include deb (not deb-src alone).
 flush_stanza() {
-  local u
+  local u on=1
   local -a us
-  if [[ "${st_enabled,,}" != no && " ${st_types} " == *" deb "* ]]; then
+  case "${st_enabled,,}" in no|false|off|0|without|disable) on=0 ;; esac
+  if (( on )) && [[ " ${st_types//[[:space:]]/ } " == *" deb "* ]]; then
     read -ra us <<< "$st_uris"
     for u in "${us[@]}"; do show_uri "$u"; done
   fi
@@ -87,6 +88,7 @@ inventory() {
     [[ -r "$f" ]] || continue
     st_types=""; st_uris=""; st_enabled=""; st_field=""
     while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
       [[ "$line" =~ ^[[:space:]]*# ]] && continue
       if [[ "$line" =~ ^[[:space:]]*$ ]]; then flush_stanza; continue; fi
       if [[ "$line" =~ ^[[:space:]] ]]; then
@@ -107,7 +109,7 @@ inventory() {
   for f in "$root"/etc/apt/sources.list "$root"/etc/apt/sources.list.d/*.list; do
     [[ -r "$f" ]] || continue
     while IFS= read -r line || [[ -n "$line" ]]; do
-      read -ra words <<< "$line"
+      read -ra words <<< "${line%$'\r'}"
       [[ "${words[0]-}" == deb ]] || continue
       words=("${words[@]:1}")
       if [[ "${words[0]-}" == \[* ]]; then

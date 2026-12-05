@@ -219,9 +219,17 @@ printf 'Types: deb\nURIs: http://azure.archive.ubuntu.com/ubuntu/\nEnabled: no\n
 mkfx nonl        # lowercase key, value on a continuation line, no trailing newline
 printf 'Types: deb\nSuites: noble\nuris:\n http://archive.ubuntu.com/ubuntu/' \
   > "$TMP/fx/nonl/etc/apt/sources.list.d/cont.sources"
-mkfx creds       # a source URI carrying credentials
-echo "deb https://ci-user:not-a-real-secret@archive.ubuntu.com/ubuntu noble main" \
+mkfx creds       # a source URI carrying credentials, one with a raw @ in the password
+printf '%s\n' "deb https://ci-user:not-a-real-secret@archive.ubuntu.com/ubuntu noble main" \
+  "deb https://u:not-a-@real-secret@packages.microsoft.com/z noble main" \
   > "$TMP/fx/creds/etc/apt/sources.list.d/auth.list"
+mkfx mixed       # Types with deb and deb-src, a tab, CRLF line ends, Enabled: yes; plus Enabled: false
+printf 'Types:\tdeb deb-src\r\nURIs: http://archive.ubuntu.com/ubuntu/\r\nEnabled: yes\r\n\r\nTypes: deb\r\nURIs: https://packages.microsoft.com/w\r\nEnabled: false\r\n' \
+  > "$TMP/fx/mixed/etc/apt/sources.list.d/mixed.sources"
+mkfx ports       # arm64 runners use ports.ubuntu.com
+echo "deb http://ports.ubuntu.com/ubuntu-ports noble main" > "$TMP/fx/ports/etc/apt/sources.list.d/ports.list"
+mkdir -p "$TMP/fx/ports/var/lib/apt/lists"
+: > "$TMP/fx/ports/var/lib/apt/lists/ports.ubuntu.com_ubuntu-ports_dists_noble_main_binary-arm64_Packages"
 
 # drive [VAR=value ...] -- <packages>: run the helper; sets OUT, RC_GOT, LOG, SLEEPS.
 # --default-signal=INT: a suite started with `&` inherits SIGINT ignored, and bash cannot trap a
@@ -326,6 +334,7 @@ UPD_RC=137|137|update|killed: the ${CAP}s cap or out of memory|mirror
 UPD_RC=100|100|update|apt error (see the apt output above)|mirror
 UPD_RC=1|1|update|unexpected exit|neutral
 UPD_RC=0 INS_RC=124|124|install|stalled, cut by the ${CAP}s cap|mirror
+UPD_RC=0 INS_RC=137|137|install|killed: the ${CAP}s cap or out of memory|mirror
 UPD_RC=0 INS_RC=100|100|install|apt error (see the apt output above)|neutral
 TABLE
 
@@ -391,8 +400,14 @@ APT_SOURCES no Ubuntu archive source configured"
 inv nonl
 eq "R11d lowercase key, continuation value, no trailing newline" "$INV" "APT_SOURCES http://archive.ubuntu.com/ubuntu/"
 inv creds
-eq "R11e credentials stripped from a printed source" "$INV" "APT_SOURCES https://archive.ubuntu.com/ubuntu"
-eq "R11e the secret never prints" "$(count 'not-a-real-secret')" 0
+eq "R11e credentials stripped from a printed source" "$INV" "APT_SOURCES https://archive.ubuntu.com/ubuntu
+APT_SOURCES https://packages.microsoft.com/z"
+eq "R11e the secret never prints" "$(count 'real-secret')" 0
+inv mixed
+eq "R11f deb+deb-src, tab, CRLF, Enabled: yes counted; Enabled: false not" "$INV" "APT_SOURCES http://archive.ubuntu.com/ubuntu/"
+inv ports
+eq "R11g ports.ubuntu.com is the archive" "$INV" "APT_SOURCES http://ports.ubuntu.com/ubuntu-ports"
+eq "R11g ports.ubuntu.com index counted" "$(count '^APT_LISTS archive_indexes=1$')" 1
 
 drive UPD_RC=100 APT_ROOT="$TMP/fx/empty" -- "${PKGS[@]}"
 eq "R13 no apt config: rc is apt's" "$RC_GOT" 100
@@ -431,25 +446,29 @@ logical() {
        { if (sub(/\\[[:space:]]*$/, "")) { buf = buf $0 " "; next } print buf $0; buf = "" }
        END { if (buf != "") print buf }' "$1"
 }
+# A helper call is ANY mention of the helper's name under jobs: (workflows) or runs: (composite
+# actions), however it is spelled; W2 then requires the one allowed spelling. A trigger's paths:
+# entry naming the file sits outside jobs: and is not a call.
+in_jobs() { awk '/^[^ #]/ { top = $1 } top == "jobs:" || top == "runs:"' "$1"; }
 bare=0; calls=0
 for wf in "${WFS[@]}" "${ACTIONS[@]}"; do
   code=$(logical "$wf")
   bare=$(( bare + $(grep -E "$APT_RE" <<< "${code//apt-install-retry.sh/}" | grep -cE 'bubblewrap|socat') ))
-  calls=$(( calls + $(grep -cE 'bash[[:space:]]+\.github/scripts/apt-install-retry\.sh' <<< "$code") ))
+  calls=$(( calls + $(in_jobs "$wf" | grep -vE '^[[:space:]]*#' | grep -c 'apt-install-retry\.sh') ))
 done
 eq "W1 no workflow or composite action installs bubblewrap/socat with a bare apt/apt-get (install them via \`bash .github/scripts/apt-install-retry.sh <pkgs>\`)" "$bare" 0
 if (( calls >= 5 )); then pass "W1 at least 5 helper calls ($calls)"; else fail "W1 at least 5 helper calls" "found $calls"; fi
 
-# helper_steps <file>: each step block (6-space `- ` delimited) that calls the helper, comment lines
-# dropped, prefixed by a line STEP. A call is `bash .github/scripts/apt-install-retry.sh`, so a
-# trigger's paths: entry naming the file is not one.
+# helper_steps <file>: each step block (6-space `- ` delimited, under jobs:) naming the helper,
+# comment lines dropped, prefixed by a line STEP.
 helper_steps() {
   awk '/^[[:space:]]*#/ {next}
-       /^      - / { flush(); on = 1; blk = $0 "\n"; next }
+       /^[^ ]/ { flush(); on = 0; top = $1; next }
+       top == "jobs:" && /^      - / { flush(); on = 1; blk = $0 "\n"; next }
        /^  [^ ]/ || /^    [^ ]/ { flush(); on = 0; next }
        on { blk = blk $0 "\n" }
        END { flush() }
-       function flush() { if (on && blk ~ /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/) printf "STEP\n%s", blk; blk = "" }' "$1"
+       function flush() { if (on && blk ~ /apt-install-retry\.sh/) printf "STEP\n%s", blk; blk = "" }' "$1"
 }
 examined=0; timed=0; untimed_ok=0; w2bad=""
 for wf in "${WFS[@]}"; do
@@ -463,6 +482,7 @@ for wf in "${WFS[@]}"; do
     (( $(grep -cE "$CALL_RE" <<< "$blk") == 1 )) || w2bad+=" $base:call-line-not-whole"
     (( $(grep -cE '\bapt(-get)?\b' <<< "${blk//apt-install-retry.sh/}") == 0 )) || w2bad+=" $base:apt-beside-helper"
     (( $(grep -c 'working-directory:' <<< "$blk") == 0 )) || w2bad+=" $base:step-working-directory"
+    (( $(grep -cE '^[[:space:]]*(cd|pushd)([[:space:]]|$)' <<< "$blk") == 0 )) || w2bad+=" $base:cd-in-step"
     tm=$(sed -nE 's/^        timeout-minutes: *([0-9]+) *$/\1/p' <<< "$blk")
     if [[ "$base" == "$UNTIMED_WF" ]]; then
       if [[ -n "$tm" ]]; then w2bad+=" $base:must-carry-no-step-ceiling"; else untimed_ok=$(( untimed_ok + 1 )); fi
@@ -485,7 +505,7 @@ for wf in "${WFS[@]}"; do
   res=$(awk -v f="$(basename "$wf")" '
     /^[[:space:]]*#/ {next}
     /^defaults:/ { wfdef = 1; next }
-    /^[^ ]/ { wfdef = 0 }
+    /^[^ ]/ { wfdef = 0; top = $1 }
     wfdef && /^ +working-directory:/ { wfwd = 1 }
     /^  [^ ]/ { endstep(); seen = 0; jobwd = 0; jobdef = 0; next }
     /^    defaults:/ { jobdef = 1; next }
@@ -494,7 +514,7 @@ for wf in "${WFS[@]}"; do
     /^      - / { endstep(); instep = 1; isco = ($0 ~ /uses: actions\/checkout@/); partial = 0 }
     instep && /^        uses: actions\/checkout@/ { isco = 1 }
     instep && /^ +(path|sparse-checkout|repository):/ { partial = 1 }
-    instep && /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/ { print ((seen && !jobwd && !wfwd) ? "OK" : "BAD " f) }
+    top == "jobs:" && instep && /apt-install-retry\.sh/ { print ((seen && !jobwd && !wfwd) ? "OK" : "BAD " f) }
     function endstep() { if (instep && isco && !partial) seen = 1; instep = 0; isco = 0 }
   ' "$wf")
   w4ok=$(( w4ok + $(grep -c '^OK$' <<< "$res") ))
@@ -506,16 +526,24 @@ eq "W4 no helper step before its checkout or under a moved cwd" "${w4bad% }" ""
 # W5: each job that runs the helper has a job ceiling that fits the helper's worst case plus every
 # other step ceiling in the job plus 180 s of setup (checkout, runtimes, npm ci). This is what keeps
 # a monitor leg (whose apt step is untimed) and the probe from being cut before they report.
+# ci.yml's long steps carry no step ceiling (the job ceiling bounds them), so an untimed step would
+# count as 0 and the check would collapse to a floor: those jobs declare the long step's measured
+# budget here instead (the derivations in ci.yml's job comments). A key no job uses is a failure.
+declare -A UNTIMED_BUDGET=(
+  ["ci.yml:test-webplat:"]=15             # healthy vitest shard ~10-15 min
+  ["ci.yml:test-webplat-mutations:"]=30   # approval-guard1-mutation measured_max ~30
+)
+declare -A budget_used=()
 w5n=0; w5bad=""
 for wf in "${WFS[@]}"; do
   rows=$(awk -v f="$(basename "$wf")" '
     /^[[:space:]]*#/ {next}
-    /^[^ ]/ { endjob(); injob = 0; next }
-    /^  [^ ]/ { endjob(); injob = 1; job = $1; jt = ""; sum = 0; has = 0; next }
+    /^[^ ]/ { endjob(); injob = 0; top = $1; next }
+    top == "jobs:" && /^  [^ ]/ { endjob(); injob = 1; job = $1; jt = ""; sum = 0; has = 0; next }
     injob && /^    timeout-minutes:/ { jt = $2 + 0 }
     injob && /^      - / { endstep(); instep = 1; cur = 0; ish = 0 }
     instep && /^        timeout-minutes:/ { cur = $2 + 0 }
-    instep && /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/ { ish = 1 }
+    instep && /apt-install-retry\.sh/ { ish = 1 }
     END { endjob() }
     function endstep() { if (instep) { if (ish) has = 1; else sum += cur } instep = 0 }
     function endjob() { endstep(); if (has) print f "|" job "|" jt "|" sum; has = 0 }
@@ -524,9 +552,12 @@ for wf in "${WFS[@]}"; do
     [[ -z "$f" ]] && continue
     w5n=$(( w5n + 1 ))
     if [[ ! "$jt" =~ ^[0-9]+$ ]]; then w5bad+=" $f:$job:no-job-ceiling"; continue; fi
-    (( jt * 60 >= sum * 60 + WORST + 180 )) || w5bad+=" $f:$job:${jt}min<${sum}min+${WORST}s+180s"
+    key="$f:$job"
+    if [[ -n "${UNTIMED_BUDGET[$key]-}" ]]; then sum=$(( sum + UNTIMED_BUDGET[$key] )); budget_used[$key]=1; fi
+    (( jt * 60 >= sum * 60 + WORST + 180 )) || w5bad+=" $f:$job${jt}min<${sum}min+${WORST}s+180s"
   done <<< "$rows"
 done
+for key in "${!UNTIMED_BUDGET[@]}"; do [[ -n "${budget_used[$key]-}" ]] || w5bad+=" budget-for-absent-job:$key"; done
 eq "W5 every job running the helper examined (= helper calls)" "$w5n" "$calls"
 eq "W5 job ceilings fit the helper's worst case beside the other steps" "${w5bad# }" ""
 
@@ -535,7 +566,7 @@ TOTAL=$((PASS + FAIL))
 echo ""
 echo "$PASS passed, $FAIL failed ($TOTAL assertions)"
 # Anti-vacuity floor (= the green count, 2026-12-05): raise when adding rows, never lower it silently.
-MIN_ASSERTIONS=154
+MIN_ASSERTIONS=170
 if (( TOTAL < MIN_ASSERTIONS )); then
   printf 'FAIL: only %s assertions ran, expected >= %s (a block was deleted or short-circuited)\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1
