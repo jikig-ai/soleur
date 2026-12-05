@@ -71,3 +71,12 @@ The panel ran because `f89df47902` landed after the verification pass (review `r
 | Stale `tasks.md` 3.6 and `red-summary.md` line 17 "exit 2" (git-history, P3) | technical | Not edited. Both are dated records of the plan and of the RED run, which were true when written; the "Fix-round 1" knob row supersedes them. |
 
 Pin 149 -> 158. Battery 5 mutated 12 fixes in a sandbox: 11 mutants red their row; the 12th (counting the unterminated last line) survived as an equivalent mutant, and its code was removed.
+
+## Final verifier rulings — 2026-12-05 (fresh-eyes seat at 39f665d1fc)
+
+0 P1/P2; the commit closes every "Escalated-panel" row the seat could check. No required check is red.
+
+| Item | Class | Ruling |
+|------|-------|--------|
+| T19i can pass vacuously if the timer prints nothing (P3) | technical | Declined. Reachable only where `$EPOCHREALTIME` is unset (bash older than 5); CI runs bash 5 on Ubuntu, and the seat measured the row catching the no-lookahead mutant at about 25x the control. A fix made after the verification pass would open another escalated round (review `risk-tier-and-fix-rounds.md` §4) for a local-only test hazard. |
+| The BOM probe read swallows its OSError; a failed fstat reads "not a regular file (refused)"; a double failure shows only `count=tail-only` (P3) | technical | Declined. Reachable only with an injected EIO: on a real file a failed first read means the tail read fails too, and that one warns and marks RATIONALE. The verdict reads `Inconclusive` in every case the seat built. The header's "any failed read" sentence is therefore exact for every read a real file can fail on first. |
