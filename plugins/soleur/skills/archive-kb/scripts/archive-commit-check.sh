@@ -34,8 +34,10 @@
 #      every A paired with its D (not-rename); at least one pair (no-archive)
 #   5. content: each pair's post-image is its pre-image, or archive-kb's own link rewrite of it
 #      (content-change; no-perl when perl is absent)
-#   6. reference census: no old path or moved-dir prefix is named in tree C outside
-#      knowledge-base/**/*.md (referenced-path)
+#   6. reference census: no moved file or directory is named by its `<kind>/<name>` tail (which every
+#      `knowledge-base/project/`-relative spelling contains) in tree C outside knowledge-base/**/*.md,
+#      bounded so `<name>-other` is not a hit (referenced-path). Not covered: a path built at runtime,
+#      a glob, or a moved script's own relative reads.
 #
 # Archive mapping (archive-kb.sh archive_artifact), one shared <TS> matching ^[0-9]{8}-[0-9]{6}$:
 #   lone file  knowledge-base/project/<kind>/<name>       -> <kind>/archive/<TS>-<name>
@@ -46,8 +48,6 @@
 set -uo pipefail
 export LC_ALL=C
 
-readonly SCRIPT_NAME="archive-commit-check.sh"
-
 COMMIT="-"
 
 # verdict <rc> <reason>: print the final line and exit.
@@ -55,6 +55,11 @@ verdict() {
   printf 'ARCHIVE_COMMIT_PURE=0 commit=%s reason=%s\n' "$COMMIT" "$2"
   exit "$1"
 }
+
+# `mapfile -d` needs bash 4.4; without it the census would die with no verdict line (macOS /bin/bash is 3.2).
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) || verdict 2 git-error
+
+readonly SCRIPT_NAME="archive-commit-check.sh"
 
 usage() {
   cat <<EOF
@@ -80,7 +85,7 @@ rc 2 reasons:
   usage             bad arguments
   bad-evidence      the line would not pass the arm check (coverage=full, unresolved-P1-P2=0)
   not-ancestor      the evidence head is not an ancestor of H
-  git-error         a git read failed or a commit is missing locally
+  git-error         a git read failed, a commit is missing locally, or bash is older than 4.4
 EOF
 }
 
@@ -109,6 +114,7 @@ count_of() { # count_of <haystack> <needle>
   printf '%s' $(( (${#s} - ${#t}) / ${#n} ))
 }
 
+LINE="${LINE%$'\r'}"   # a CRLF comment body: the arm check's jq split keeps the CR and still passes
 case "$LINE" in *$'\n'*|*$'\r'*) verdict 2 bad-evidence ;; esac
 re_head='^Review-Evidence: head=([0-9a-f]{7,40})[; ]'
 re_cov='; coverage=full[; ]'
@@ -122,6 +128,8 @@ EV_ARG="${BASH_REMATCH[1]}"
 # --- Gate 2: ancestry ---
 
 EV="$(git rev-parse --verify --quiet "${EV_ARG}^{commit}")" || verdict 2 git-error
+# A branch or tag named like the short head would win over the commit it abbreviates.
+[[ "$EV" == "$EV_ARG"* ]] || verdict 2 bad-evidence
 H="$(git rev-parse --verify --quiet "${H_ARG}^{commit}")" || verdict 2 git-error
 git merge-base --is-ancestor "$EV" "$H"
 case $? in
@@ -141,8 +149,7 @@ P="$(git rev-parse --verify --quiet "${COMMIT}^1^{commit}")" || verdict 2 git-er
 # --- Gate 4: entry census ---
 
 # The rc rides in as the last NUL-terminated element, so no temp file is needed.
-mapfile -d '' -t ENT < <(git diff-tree -r -z --no-renames --no-abbrev --no-ext-diff --raw "$P" "$COMMIT"; printf 'rc=%s\0' "$?")
-(( ${#ENT[@]} >= 1 )) || verdict 2 git-error
+mapfile -d '' -t ENT < <(git diff-tree -r -z --no-renames --no-abbrev --no-ext-diff --ignore-submodules=none --raw "$P" "$COMMIT"; printf 'rc=%s\0' "$?")
 [[ "${ENT[${#ENT[@]}-1]}" == "rc=0" ]] || verdict 2 git-error
 unset 'ENT[${#ENT[@]}-1]'
 (( ${#ENT[@]} % 2 == 0 )) || verdict 2 git-error
@@ -180,28 +187,26 @@ re_kb='^knowledge-base/project/(plans|specs|brainstorms)/(.+)$'
 re_arch='^knowledge-base/project/(plans|specs|brainstorms)/archive/([0-9]{8}-[0-9]{6})-([^/]+)(/(.+))?$'
 TS=""
 declare -A DEL=()       # old path -> entry index
-declare -a A_IDX=() A_SRC=() A_REL=() A_DIRPFX=()
+declare -a A_IDX=() A_SRC=() A_REL=() A_TAIL=()
 for (( i = 0; i < N_ENT; i++ )); do
   p="${PA[i]}"
   case "${ST[i]}" in
     D)
       [[ "$p" =~ $re_kb ]] || verdict 1 not-archive-path
       rest="${BASH_REMATCH[2]}"
-      case "/$rest/" in */archive/*) verdict 1 not-archive-path ;; esac
+      # Already archived (`<kind>/archive/...`): never archive-kb's move. A moved spec dir may hold its own archive/.
+      [[ "$rest" != archive/* ]] || verdict 1 not-archive-path
       DEL["$p"]=$i ;;
     A)
       [[ "$p" =~ $re_arch ]] || verdict 1 not-archive-path
       kind="${BASH_REMATCH[1]}"; ts="${BASH_REMATCH[2]}"; name="${BASH_REMATCH[3]}"; rel="${BASH_REMATCH[5]}"
       [[ -z "$TS" || "$TS" == "$ts" ]] || verdict 1 not-archive-path
       TS="$ts"
-      case "/$name/$rel/" in */archive/*) verdict 1 not-archive-path ;; esac
-      A_IDX+=("$i"); A_REL+=("$rel")
+      A_IDX+=("$i"); A_REL+=("$rel"); A_TAIL+=("$kind/$name")
       if [[ -n "$rel" ]]; then
         A_SRC+=("knowledge-base/project/$kind/$name/$rel")
-        A_DIRPFX+=("knowledge-base/project/$kind/$name")
       else
         A_SRC+=("knowledge-base/project/$kind/$name")
-        A_DIRPFX+=("")
       fi ;;
     *) verdict 1 not-archive-path ;;
   esac
@@ -261,14 +266,17 @@ done
 
 # --- Gate 6: reference census (CTO G8) ---
 
-declare -A SEEN=()
+# One pattern per moved file or directory: its `<kind>/<name>` tail, regex-escaped, with no path
+# character on either side (a sibling `<name>-other` or `old<kind>/` is not a hit; `/` before it is).
 PATS=()
-for p in "${!DEL[@]}"; do PATS+=(-e "$p"); done
-for x in "${A_DIRPFX[@]}"; do
-  [[ -n "$x" && -z "${SEEN[$x]+x}" ]] || continue
-  SEEN["$x"]=1; PATS+=(-e "$x")
+declare -A SEEN=()   # a moved dir lists its <kind>/<name> once per file: one pattern each (a 77-file dir is 1, not 77)
+for t in "${A_TAIL[@]}"; do
+  [[ -z "${SEEN[$t]+x}" ]] || continue
+  SEEN["$t"]=1
+  t="$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"$t")"
+  PATS+=(-e "(^|[^A-Za-z0-9._-])${t}([^A-Za-z0-9._-]|\$)")
 done
-git grep -q -F "${PATS[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'
+git grep -q -E "${PATS[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'
 case $? in
   0) verdict 1 referenced-path ;;
   1) : ;;

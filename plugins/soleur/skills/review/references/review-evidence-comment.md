@@ -116,10 +116,12 @@ when it reaches `git rev-list`, so a shell that already holds `R` from another P
   [archive-commit-check.sh](../../archive-kb/scripts/archive-commit-check.sh), which reads the evidence head from
   the evidence line itself and prints `ARCHIVE_COMMIT_PURE=1` only when the one first-parent non-merge commit after
   it is a pure archive-kb move (same modes, content equal to the source or to archive-kb's own link rewrite, no
-  moved path read by code). Then it posts a new comment that copies the passing evidence line with only `head=`
-  changed to the archive commit, plus the checker's line; re-run the arm check after it. On anything else it prints
-  `ARCHIVE_ROUTE refused`: run `soleur:review`. Same "Not covered" limit as the main-sync bullet: a merge, and any
-  conflict resolution inside it, passes unchecked.
+  moved path read by code). It takes the evidence line only from an `OWNER` or `MEMBER` comment, then posts a new
+  line rebuilt from the checked fields (`head=` the archive commit, `carried-from=` the reviewed head) plus the
+  checker's line, and prints `ARCHIVE_ROUTE posted`: re-run the arm check after it. Every other outcome prints an
+  `ARCHIVE_ROUTE` line naming its next step (`refused`: run `soleur:review`). Same "Not covered" limit as the
+  main-sync bullet: a merge, and any conflict resolution inside it, passes unchecked; so does a path the census
+  cannot see (built at runtime, a glob) and a moved script's own relative reads.
 - No qualifying comment leaves `EV` empty and `merge-base` errors, so the check fails closed. So do a rebase or
   force-push that drops the reviewed commit and a PR head missing from the local object store (`git fetch` first).
 - Only the latest comment counts: a re-review that finds P1s, or one that ran degraded, refuses until a later

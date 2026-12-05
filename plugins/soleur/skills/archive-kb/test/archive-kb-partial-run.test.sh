@@ -315,6 +315,7 @@ ac_demo_files() {
     'Run [the repo-wide guards](../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before) first.' \
     'Watch per [monitor-hygiene.md](../references/monitor-hygiene.md), at most 3 windows.' \
     'See [the site](https://example.com/docs) and [below](#notes).' \
+    'Siblings [a](a.md) and [b](./b.md) gain one ../ only under the lone-file program.' \
     > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
   mkdir -p "$D/knowledge-base/project/specs/feat-demo"
   printf '| G1 | technical | ruled |\n' > "$D/knowledge-base/project/specs/feat-demo/decision-challenges.md"
@@ -367,7 +368,7 @@ ac_expect "A1b lone plan, no links" "$(evl "$EV")" "$HEADSHA" 0 \
 # the dir gains one ../, a link that stays inside it does not (must-pass).
 ac_new a1c; assert_fixture_dir "$D"
 mkdir -p "$D/knowledge-base/project/specs/feat-demo/sub"
-printf 'Up [x](../../learnings/x.md) and [in](tasks.md)\n' > "$D/knowledge-base/project/specs/feat-demo/spec.md"
+printf 'Up [x](../../learnings/x.md), [o](../other/x.md) and [in](tasks.md)\n' > "$D/knowledge-base/project/specs/feat-demo/spec.md"
 printf 'Sib [s](../spec.md) out [o](../../../x.md)\n' > "$D/knowledge-base/project/specs/feat-demo/sub/inner.md"
 printf 'Stay [s](../spec.md)\n' > "$D/knowledge-base/project/specs/feat-demo/sub/keep.md"
 ac_commit base; ac_ev; ac_archive; ac_commit archive
@@ -381,6 +382,7 @@ for f in "$D"/knowledge-base/project/plans/archive/*-2026-12-04-chore-demo-plan.
   printf 'An added prose line.\n' >> "$f"
 done
 ac_commit archive
+A2_D="$D"; A2_EV="$EV"; A2_C="$HEADSHA"
 ac_expect "A2 added prose line" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=content-change"
 
@@ -598,8 +600,8 @@ PROG_LONE='s{(\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/|<|\)|\s)(?:\./)?}{$1../}g'
 PROG_DEPTH='BEGIN{$d=shift} s{(\]\()((?:\.\./)+)}{(length($2)/3 > $d) ? "$1../$2" : "$1$2"}ge'
 for pair in "lone:$PROG_LONE" "depth:$PROG_DEPTH"; do
   pname="${pair%%:*}"; prog="${pair#*:}"
-  n_sut="$(grep -cF -- "$prog" "$SUT" 2>/dev/null)"; n_sut="${n_sut:-0}"
-  n_chk="$(grep -cF -- "$prog" "$CHECK" 2>/dev/null)"; n_chk="${n_chk:-0}"
+  n_sut="$(grep -v '^[[:space:]]*#' "$SUT" | grep -cF -- "$prog")"; n_sut="${n_sut:-0}"
+  n_chk="$(grep -v '^[[:space:]]*#' "$CHECK" | grep -cF -- "$prog")"; n_chk="${n_chk:-0}"
   cases=$((cases + 1))
   if [[ "$n_sut" == 1 && "$n_chk" == 1 ]]; then
     pass "A17 $pname program: one literal copy in archive-kb.sh and one in the checker"
@@ -616,6 +618,16 @@ ac_expect "A18 unresolved-P1-P2=1" "$(evl "$A1_EV" full 1)" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
 ac_expect "A18 coverage= field twice" "$(evl "$A1_EV"); coverage=degraded" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+ac_expect "A18 unresolved-P1-P2= field twice" "$(evl "$A1_EV"); unresolved-P1-P2=2" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+# A18b a CRLF comment body: the arm check's split keeps the CR and still passes, so the checker does too.
+ac_expect "A18b evidence line ending in CR" "$(evl "$A1_EV")"$'\r' "$A1_C" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
+# A18c a branch named like the short evidence head would resolve before the commit it abbreviates.
+git -C "$A1_D" branch -q "$A1_EV" "$A1_C"
+ac_expect "A18c short head shadowed by a branch" "$(evl "$A1_EV")" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+git -C "$A1_D" branch -q -D "$A1_EV"
 
 # A19 perl absent from PATH: the content gate cannot measure, so it refuses.
 NOPERL="$ROOT/noperl-bin"
@@ -643,6 +655,163 @@ else
   fail "--help: rc=$rc missing tokens:${missing:- none}"
 fi
 
+# A16d a moved LONE plan whose path a workflow reads (lone files are what archive-kb moves most).
+ac_new a16d; assert_fixture_dir "$D"
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+mkdir -p "$D/.github/workflows"
+printf 'run: cat %s/plans/2026-12-04-chore-demo-plan.md\n' "$FIXTURE_KBP" > "$D/.github/workflows/x.yml"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16d lone plan read by a workflow" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A16e a script naming a SIBLING dir that shares the prefix (feat-demo-other) is not a read of feat-demo.
+ac_new a16e; assert_fixture_dir "$D"; ac_demo_files
+mkdir -p "$D/scripts"
+printf 'cat %s/specs/feat-demo-other/a.json\n' "$FIXTURE_KBP" > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16e sibling dir sharing the prefix" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=4 rewrites=1"
+
+# A16f a project-relative read (no knowledge-base/project/ prefix) still names the <kind>/<name> tail.
+ac_new a16f; assert_fixture_dir "$D"; ac_demo_files
+mkdir -p "$D/scripts"
+printf 'cd knowledge-base/project && cat plans/2026-12-04-chore-demo-plan.md\n' > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16f project-relative read" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A20 a moved file whose name carries a non-ASCII byte: the path-shape gate refuses it.
+ac_new a20; assert_fixture_dir "$D"
+printf '# P\n' > "$D/knowledge-base/project/plans/caf"$'\xc3\xa9'".md"
+ac_commit base; ac_ev
+mkdir -p "$D/knowledge-base/project/plans/archive"
+git -C "$D" mv "$FIXTURE_KBP/plans/caf"$'\xc3\xa9'".md" "$FIXTURE_KBP/plans/archive/20261204-171612-caf"$'\xc3\xa9'".md"
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A20 non-ASCII byte in a moved path" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A21 an already-archived file moved again under a new stamp: never archive-kb's move.
+ac_new a21; assert_fixture_dir "$D"
+mkdir -p "$D/knowledge-base/project/plans/archive"
+printf '# Old\n' > "$D/knowledge-base/project/plans/archive/20260101-000000-old.md"
+ac_commit base; ac_ev
+mkdir -p "$D/knowledge-base/project/plans/archive/20261204-171612-archive"
+git -C "$D" mv "$FIXTURE_KBP/plans/archive/20260101-000000-old.md" \
+  "$FIXTURE_KBP/plans/archive/20261204-171612-archive/20260101-000000-old.md"
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A21 re-archived archive file" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A21b a spec dir that holds its own archive/ subfolder is still archive-kb's move (only <kind>/archive/... is refused).
+ac_new a21b; assert_fixture_dir "$D"
+mkdir -p "$D/knowledge-base/project/specs/feat-demo/archive"
+printf 'old\n' > "$D/knowledge-base/project/specs/feat-demo/archive/old.md"
+printf 'spec\n' > "$D/knowledge-base/project/specs/feat-demo/spec.md"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A21b spec dir with its own archive/ subfolder" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=2 rewrites=0"
+
+# A22 a working-tree .gitmodules with ignore = all must not hide a gitlink from the census.
+ac_new a22; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/specs/archive/*-feat-demo; do
+  assert_fixture_dir "$f"
+  git -C "$D" update-index --add --cacheinfo "160000,$EVFULL,${f#"$D"/}/sub"
+  printf '[submodule "s"]\n\tpath = %s/sub\n\turl = ./x\n\tignore = all\n' "${f#"$D"/}" > "$D/.gitmodules"
+done
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A22 gitlink under .gitmodules ignore=all" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=mode"
+rm -f "$D/.gitmodules"
+
+# R1-R7 the `## Evidence route after the archive commit` block of SKILL.md, run verbatim against a
+# stub gh (real jq evaluates each --jq program over a JSON fixture). The block is the only reader of
+# the checker's success line and the only writer of a carried-forward evidence comment.
+SKILL_MD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/SKILL.md"
+PLUGIN_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+REF_MD="$PLUGIN_ROOT_DIR/skills/review/references/review-evidence-comment.md"
+ROUTE="$(awk '/^## Evidence route after the archive commit/{f=1} f&&/^```bash$/{g=1;next} g&&/^```$/{exit} g' "$SKILL_MD")"
+ROUTE="${ROUTE//PR_NUMBER/7}"
+ARMQ="$(sed -n "s/^EV=[$](gh pr view PR_NUMBER --json comments --jq '\(.*\)') [\\\\]\$/\1/p" "$REF_MD")"
+STUB="$ROOT/ghstub"; mkdir -p "$STUB"
+cat > "$STUB/gh" <<'STUBEOF'
+#!/usr/bin/env bash
+# pr view N --json F --jq Q -> jq -r Q over $STUB_JSON ($STUB_JSON2 from the 2nd comments read on, when set)
+# pr comment N --body B     -> B into $STUB_POSTED, rc $STUB_COMMENT_RC
+case "$1 $2" in
+  "pr view")
+    [[ "${STUB_VIEW_RC:-0}" == 0 ]] || exit "$STUB_VIEW_RC"
+    shift 3; f=""; q=""
+    while [[ $# -gt 0 ]]; do case "$1" in --json) f="$2"; shift 2 ;; --jq) q="$2"; shift 2 ;; *) shift ;; esac; done
+    src="$STUB_JSON"
+    if [[ "$f" == comments ]]; then
+      n=$(( $(cat "$STUB_CNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_CNT"
+      [[ "$n" -ge 2 && -n "${STUB_JSON2:-}" ]] && src="$STUB_JSON2"
+    fi
+    jq -r "$q" "$src" ;;
+  "pr comment") printf '%s' "$5" > "$STUB_POSTED"; exit "${STUB_COMMENT_RC:-0}" ;;
+  *) echo "UNEXPECTED gh $*" >&2; exit 9 ;;
+esac
+STUBEOF
+chmod +x "$STUB/gh"
+mkjson() { # mkjson <authorAssociation> <evidence body> <head>
+  jq -n --arg a "$1" --arg b "$2" --arg h "$3" \
+    '{comments:[{authorAssociation:"OWNER",body:"LGTM"},{authorAssociation:$a,body:$b}],headRefOid:$h}'
+}
+# route_run <label> <dir> <json-file> <want-last-line> [VAR=value ...]: run the block; sets R_OUT.
+route_run() {
+  local label="$1" d="$2" json="$3" want="$4" last; shift 4
+  assert_fixture_dir "$d"
+  rm -f "$ROOT/posted" "$ROOT/cnt"
+  R_OUT="$( cd "$d" && env CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT_DIR" PATH="$STUB:$PATH" STUB_JSON="$json" \
+            STUB_POSTED="$ROOT/posted" STUB_CNT="$ROOT/cnt" "$@" bash -c "$ROUTE" 2>&1 )"
+  last="${R_OUT##*$'\n'}"
+  cases=$((cases + 1))
+  if [[ "$last" == "$want" ]]; then pass "$label: '$want'"; else fail "$label: last='$last' (want '$want') out='$R_OUT'"; fi
+}
+cases=$((cases + 1))
+if [[ "$ROUTE" == *archive-commit-check.sh* && -n "$ARMQ" ]]; then pass "R0 route block and arm-check filter extracted"
+else fail "R0 extraction: route=${#ROUTE} bytes, arm filter=${#ARMQ} bytes"; fi
+
+A1_CS="$(git -C "$A1_D" rev-parse --short "$A1_C")"
+mkjson OWNER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r1.json"
+route_run "R1 pure archive posts" "$A1_D" "$ROOT/r1.json" "ARCHIVE_ROUTE posted head=$A1_CS: re-run the arm check"
+POSTED="$(cat "$ROOT/posted" 2>/dev/null)"
+cases=$((cases + 1))
+want1="Review-Evidence: head=$A1_CS; archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=$A1_EV"
+want2="ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
+if [[ "$POSTED" == "$want1"$'\n'"$want2" ]]; then pass "R1 posted body: rebuilt evidence line plus the checker's line"
+else fail "R1 posted body='$POSTED'"; fi
+# The posted line must pass the arm check's own filter and name the archive commit.
+got="$(jq --arg b "$POSTED" '.comments += [{authorAssociation:"OWNER",body:$b}]' "$ROOT/r1.json" | jq -r "$ARMQ")"
+cases=$((cases + 1))
+if [[ "$got" == "$A1_CS" ]]; then pass "R1 the arm check's filter accepts the posted line: head=$got"
+else fail "R1 arm-check filter over the posted line gave '$got' (want $A1_CS)"; fi
+
+mkjson CONTRIBUTOR "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r2.json"
+route_run "R2 evidence from a non-member is never carried" "$A1_D" "$ROOT/r2.json" \
+  "ARCHIVE_ROUTE refused: ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence; run soleur:review"
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R2 nothing posted"; else fail "R2 posted '$(cat "$ROOT/posted")'"; fi
+
+mkjson OWNER "$(evl "$A2_EV")" "$A2_C" > "$ROOT/r3.json"
+route_run "R3 checker refusal" "$A2_D" "$ROOT/r3.json" \
+  "ARCHIVE_ROUTE refused: ARCHIVE_COMMIT_PURE=0 commit=$A2_C reason=content-change; run soleur:review"
+
+route_run "R4 post fails after a pass" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE post-failed: $want2; re-run this block" STUB_COMMENT_RC=1
+
+route_run "R5 read fails" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review" STUB_VIEW_RC=1
+
+jq --arg b "$(evl "$A1_EV" full 2)" '.comments += [{authorAssociation:"OWNER",body:$b}]' "$ROOT/r1.json" > "$ROOT/r6.json"
+route_run "R6 a re-review lands during the check" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE refused: the latest evidence comment changed during the check; run soleur:review" STUB_JSON2="$ROOT/r6.json"
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R6 nothing posted"; else fail "R6 posted '$(cat "$ROOT/posted")'"; fi
+
+route_run "R7 checker missing" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE refused: checker did not run; run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+
 # Conservation first, then the floor. Both emitted by printf + exit 1 and never
 # routed through the pass()/fail() they backstop (ADR-193) — a floor dispatched
 # through the helper it protects is disarmed by the same one-line edit.
@@ -650,7 +819,7 @@ if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
   printf '[FATAL] accounting conservation: %s + %s != %s\n' "$PASS" "$FAIL" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=47
+MIN_ASSERTIONS=69
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s case(s) ran, floor is %s\n' "$cases" "$MIN_ASSERTIONS" >&2
   exit 1

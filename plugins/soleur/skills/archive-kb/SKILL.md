@@ -83,20 +83,36 @@ right after ship Phase 6.45's archive commit; do not run the archive script agai
 the checkout's cwd, with every `PR_NUMBER` token replaced. It never arms: the arm check still decides, because the
 new comment only names a head and the next arm-check call re-reads everything from GitHub.
 
-`L` is the first line of the latest `Review-Evidence:` comment, picked as the arm check picks it. The arm check's
-`coverage=full` and `unresolved-P1-P2=0` conditions are not copied here: the checker applies them to `L` itself
-(`reason=bad-evidence`) and reads the evidence head only from `L`, so a typed head cannot launder unreviewed commits.
-On `ARCHIVE_COMMIT_PURE=1` the block posts `L` with only `head=` changed to the archive commit, plus the checker's
-line; re-run the arm check after it. Anything else prints `ARCHIVE_ROUTE refused` with the checker's verdict
-(`reason=<token>`, listed by `--help`) or `checker did not run`: run `soleur:review`.
+`L` is the first line of the latest `Review-Evidence:` comment written by an `OWNER` or `MEMBER` account (narrower
+than the arm check, whose author gap is #12721: this block posts under the operator's account, so it never takes a
+line from anyone else). The checker applies the arm check's `coverage=full` and `unresolved-P1-P2=0` conditions to
+`L` itself (`reason=bad-evidence`) and reads the evidence head only from `L`, so a typed head cannot launder
+unreviewed commits. The posted line is rebuilt from those checked fields, never copied: `head=` is the archive
+commit and `carried-from=` the reviewed head. Before posting, the block re-reads `L` and refuses if a newer comment
+(a re-review) arrived meanwhile. Each outcome prints one `ARCHIVE_ROUTE` line naming the next step: `posted`
+(re-run the arm check), `refused` with the checker's verdict (`reason=<token>`, listed by `--help`) or
+`checker did not run` (run `soleur:review`), `read-failed` (re-run this block once, then `soleur:review`) or
+`post-failed` (re-run this block).
 
 ```bash
-L=$(gh pr view PR_NUMBER --json comments --jq '(last(.comments[].body|select(test("^\\s*review-evidence:";"i"))) // "")|split("\n")[0]') \
-  && M=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh" --evidence-line "$L" "$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid)" | tail -1) \
-  && C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$M") && [ -n "$C" ] \
-  && N=$(sed "s/^\(Review-Evidence: head=\)[0-9a-f]\{7,40\}\([; ]\)/\1$(git rev-parse --short "$C")\2/" <<<"$L") && [ "$N" != "$L" ] \
-  && gh pr comment PR_NUMBER --body "$N
-$M" || echo "ARCHIVE_ROUTE refused: ${M:-checker did not run}; run soleur:review"
+q='[.comments[]|select(.authorAssociation=="OWNER" or .authorAssociation=="MEMBER")|.body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]'
+if ! { L=$(gh pr view PR_NUMBER --json comments --jq "$q") && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid); }; then
+  echo "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review"
+else
+  M=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh" --evidence-line "$L" "$H" | tail -1)
+  C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40,64\}\) .*/\1/p' <<<"$M")
+  E=$(sed -n 's/^Review-Evidence: head=\([0-9a-f]\{7,64\}\)[; ].*/\1/p' <<<"$L")
+  if [ -z "$C" ] || [ -z "$E" ]; then
+    echo "ARCHIVE_ROUTE refused: ${M:-checker did not run}; run soleur:review"
+  elif [ "$(gh pr view PR_NUMBER --json comments --jq "$q")" != "$L" ]; then
+    echo "ARCHIVE_ROUTE refused: the latest evidence comment changed during the check; run soleur:review"
+  elif gh pr comment PR_NUMBER --body "Review-Evidence: head=$(git rev-parse --short "$C"); archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=$E
+$M" >/dev/null; then
+    echo "ARCHIVE_ROUTE posted head=$(git rev-parse --short "$C"): re-run the arm check"
+  else
+    echo "ARCHIVE_ROUTE post-failed: $M; re-run this block"
+  fi
+fi
 ```
 
 ## Notes
