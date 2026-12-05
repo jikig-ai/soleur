@@ -18,7 +18,7 @@ export PATH
 
 # bastion_hostkey_proof <sshd -T dump> <Terraform public key>
 # A byte copy of git_data_hostkey_proof (cloud-init-git-data.yml) with only the name changed;
-# bastion-hostkey-proof-parity.suite.sh holds the two equal. Do not edit one without the other.
+# bastion-hostkey-proof-parity.test.sh holds the two equal. Do not edit one without the other.
 bastion_hostkey_proof() {
   _hk_n=$(printf '%s\n' "$1" | grep -ci '^hostkey ') || true
   if [ "$_hk_n" != 1 ]; then echo hostkey_count; return 1; fi

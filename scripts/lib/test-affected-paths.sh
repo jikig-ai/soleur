@@ -5431,6 +5431,25 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
+# apps/web-platform/infra/bastion-hostkey-proof-parity (#12867, PR B, Guard 2) — the suite reads git-data's
+# cloud-init template and the bastion proof script through $DIR variables, which neither argv nor the name
+# stem reaches: a git-data proof edit must re-run the parity rows (the two bodies are held byte-equal).
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PARITY_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/cloud-init-git-data.yml"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# apps/web-platform/infra/bastion-hostkey-proof (#12867, PR B, Guard 1) — the name stem reaches the SUT; the
+# committed `nft list` capture the good-path rows read is reached by nothing else.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.test.sh"
+  "apps/web-platform/infra/fixtures/bastion-hostkey-proof/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
