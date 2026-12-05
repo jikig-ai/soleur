@@ -105,6 +105,32 @@ glob_name_matches() {
   return 1
 }
 
+# Return the first git subcommand after global options. This parser is used
+# only to decide whether `commit` documentation is data; uncertainty resolves
+# to no suppression, which is the safe direction for execution-bearing flags.
+git_subcommand_from_args() {
+  while (($#)); do
+    case "$1" in
+      -C|-c|--git-dir|--work-tree|--namespace)
+        shift
+        (($#)) && shift
+        ;;
+      --config-env=*|--exec-path=*|--git-dir=*|--work-tree=*|--namespace=*)
+        shift ;;
+      --paginate|-p|--no-pager|-P|--no-replace-objects|--bare|--html-path|--man-path|--info-path|--exec-path)
+        shift ;;
+      --)
+        shift ;;
+      -*)
+        shift ;;
+      *)
+        printf '%s' "$1"
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+
 command_merge_lexed() {
   local cmd="$1"
   local depth="${2:-0}"
@@ -118,9 +144,9 @@ command_merge_lexed() {
   # enumerate safely.
   embedded_merge_re="gh.*pr[[:space:]]+merge"
 
-  local -a items=()
-  local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence iw xi xpos
+  local -a items=() argv=()
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_subcommand git_arg_lc first_index first_ai first_ff brace_seen shell_pos si sw
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -128,8 +154,10 @@ command_merge_lexed() {
   normalized_cmd=${normalized_cmd//\\/}
   normalized_cmd=${normalized_cmd//\'/}
   normalized_cmd=${normalized_cmd//\"/}
-  shell_text_evidence=0
-  [[ "$normalized_cmd" =~ gh[[:space:]]+pr[[:space:]]+merge ]] && shell_text_evidence=1
+  shell_unordered_evidence=0
+  [[ "$normalized_cmd" == *gh* && "$normalized_cmd" == *pr* && "$normalized_cmd" == *merge* ]] && shell_unordered_evidence=1
+  merge_evidence=0
+  (( cmd_merge_evidence == 1 || shell_unordered_evidence == 1 )) && merge_evidence=1
 
   while IFS= read -r -d '' x; do items+=("$x"); done \
     < <(_rc=0; printf '%s' "$cmd" 2>/dev/null | perl "$lexer" 2>/dev/null || _rc=$?; printf 'RC\0%s\0' "$_rc")
@@ -173,21 +201,14 @@ command_merge_lexed() {
       # let the strict arm reject the non-canonical shape.
       first_merge_evidence=0
       [[ "$first" == *gh* && "$first" == *pr* && "$first" == *merge* ]] && first_merge_evidence=1
-      if [[ "$first_ff" == *x* ]] && (( cmd_merge_evidence == 1 || first_merge_evidence == 1 )); then
+      if [[ "$first_ff" == *x* ]] && (( merge_evidence == 1 || first_merge_evidence == 1 )); then
         return 0
       fi
 
       embedded_ok=0
       case "$base" in
-        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|trap|.)
+        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|builtin|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|trap|.)
           embedded_ok=1 ;;
-        rg)
-          inline_code=0
-          for (( w = 1; w < argc; w++ )); do
-            ai=$((i + 4 + w * 2))
-            case "${items[$ai]}" in --pre|--pre=*) inline_code=1 ;; esac
-          done
-          (( inline_code == 1 )) && embedded_ok=1 ;;
         perl|perl[0-9]*|ruby|ruby[0-9]*)
           inline_code=0
           for (( w = 1; w < argc; w++ )); do
@@ -218,16 +239,12 @@ command_merge_lexed() {
             [[ "${items[$ai]}" == -r || "${items[$ai]}" == -r?* ]] && inline_code=1
           done
           (( inline_code == 1 )) && embedded_ok=1 ;;
-        git)
-          git_has_commit=0; git_inline_exec=0
-          for (( w = 1; w < argc; w++ )); do
-            ai=$((i + 4 + w * 2))
-            [[ "${items[$ai]}" == commit ]] && git_has_commit=1
-            [[ "${items[$ai]}" == alias.*\!* ]] && git_inline_exec=1
-            case "${items[$ai]}" in -x|--exec|--exec=*|foreach|-c|-c?*) git_inline_exec=1 ;; esac
-          done
-          (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
+
+      argv=()
+      for (( w = 0; w < argc; w++ )); do
+        argv+=("${items[$((i + 4 + w * 2))]}")
+      done
 
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
@@ -240,11 +257,36 @@ command_merge_lexed() {
           iw=node
         elif glob_name_matches "$iw" php; then
           iw=php
+        elif glob_name_matches "$iw" git; then
+          iw=git
+        elif glob_name_matches "$iw" rg; then
+          iw=rg
         elif glob_name_matches "$iw" awk gawk mawk nawk sed; then
           # shellcheck disable=SC2209 # canonicalize glob-capable awk/sed executor names
           iw=awk
         fi
         case "$iw" in
+          git)
+            git_inline_exec=0
+            git_subcommand=""
+            if (( w + 1 < argc )); then
+              git_subcommand=$(git_subcommand_from_args "${argv[@]:w+1}" || true)
+            fi
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              git_arg_lc="${items[$xi],,}"
+              [[ "$git_arg_lc" == alias.*\!* ]] && git_inline_exec=1
+              case "${items[$xi]}" in -x|--exec|--exec=*|foreach|-c|-c?*) git_inline_exec=1 ;; esac
+            done
+            # Commit message text is documentation data. Any other subcommand
+            # leaves command-line execution surfaces visible; a trailing word
+            # `commit` is merely an operand and must not suppress them.
+            [[ "$git_subcommand" != "commit" && "$git_inline_exec" == 1 ]] && embedded_ok=1 ;;
+          rg)
+            for (( xpos = w + 1; xpos < argc; xpos++ )); do
+              xi=$((i + 4 + xpos * 2))
+              case "${items[$xi]}" in --pre|--pre=*) embedded_ok=1 ;; esac
+            done ;;
           awk|gawk|mawk|nawk|sed)
             embedded_ok=1 ;;
           perl|perl[0-9]*|ruby|ruby[0-9]*)
@@ -313,6 +355,40 @@ command_merge_lexed() {
         esac
       done
 
+      # `source` and `.` are shell builtins, so wrapper detection must know
+      # shell builtin dispatch rather than treating them as external commands.
+      # `command` (except its query forms) and `builtin` execute builtin words
+      # in-place; unlike env/timeout-style launchers they can therefore expose
+      # a /dev or /proc operand as inline shell code.
+      source_exec_pos=-1
+      if [[ "$base" == "source" ]] || [[ "$base" == "." ]]; then
+        source_exec_pos=0
+      elif [[ "$base" == "command" ]] || [[ "$base" == "builtin" ]]; then
+        source_scan=1
+        while (( source_scan < argc )); do
+          ai=$((i + 4 + source_scan * 2))
+          a="${items[$ai]}"
+          if [[ "$a" == "command" ]] || [[ "$a" == "builtin" ]] || [[ "$a" == "-p" ]] || [[ "$a" == "--" ]]; then
+            source_scan=$((source_scan + 1))
+            continue
+          fi
+          break
+        done
+        if (( source_scan < argc )); then
+          [[ "$a" == "source" || "$a" == "." ]] && source_exec_pos=$source_scan
+        fi
+      fi
+      if (( source_exec_pos >= 0 )) && (( merge_evidence == 1 )); then
+        for (( xpos = source_exec_pos + 1; xpos < argc; xpos++ )); do
+          xi=$((i + 4 + xpos * 2))
+          ff="${items[$((xi - 1))]}"
+          a="${items[$xi]}"
+          if [[ "$a" == /dev/* || "$a" == /proc/* ]] || [[ "$ff" == *x* ]]; then
+            return 0
+          fi
+        done
+      fi
+
       gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
@@ -330,7 +406,15 @@ command_merge_lexed() {
         if (( embedded_ok == 1 )) && [[ "$a" =~ $embedded_merge_re ]]; then
           return 0
         fi
-        if [[ "${a,,}" == alias.*\!* ]] && [[ "$a" =~ $embedded_merge_re ]]; then
+        # Quotes and backslashes inside a shell-evaluated payload are syntax
+        # for the shell that payload is handed to, not literal data. Since the
+        # payload itself is visible inline, normalize those concatenation
+        # characters before applying the same ordered merge evidence check.
+        embedded_norm="$a"
+        embedded_norm=${embedded_norm//\\/}
+        embedded_norm=${embedded_norm//\'/}
+        embedded_norm=${embedded_norm//\"/}
+        if (( embedded_ok == 1 )) && [[ "$embedded_norm" =~ gh[[:space:]]+pr[[:space:]]+merge ]]; then
           return 0
         fi
         # Executor operands may themselves be expansion words: launchers run
@@ -338,14 +422,14 @@ command_merge_lexed() {
         # the expanded string. With raw merge evidence present, that operand
         # is inconclusive and must enter the fail-closed arm.
         if (( embedded_ok == 1 && w > 0 )) && [[ "$ff" == *x* ]] \
-          && (( cmd_merge_evidence == 1 )); then
+          && (( merge_evidence == 1 )); then
           return 0
         fi
         # source/. read shell code from their file operand. /dev/stdin or an
         # expanded process-substitution/fd operand can therefore carry piped
         # inline code even though no shell command word is present.
         if { [[ "$base" == "source" ]] || [[ "$base" == "." ]]; } && (( w > 0 )) \
-          && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )) \
+          && (( merge_evidence == 1 )) \
           && { [[ "$a" == /dev/* || "$a" == /proc/* ]] || [[ "$ff" == *x* ]]; }; then
           return 0
         fi
@@ -416,10 +500,10 @@ command_merge_lexed() {
       done
 
       if [[ "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
-        && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )); then
+        && (( merge_evidence == 1 )); then
         return 0
       fi
-      if (( shell_seen == 1 )) && (( cmd_merge_evidence == 1 || shell_text_evidence == 1 )); then
+      if (( shell_seen == 1 )) && (( merge_evidence == 1 )); then
         return 0
       fi
 
@@ -430,8 +514,8 @@ command_merge_lexed() {
       if (( brace_seen == 1 )); then
         if [[ "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
-          || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); } \
-          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); }; then
+          || { (( gh_seen == 1 && ( merge_evidence == 1 ) )); } \
+          || { (( embedded_ok == 1 && ( merge_evidence == 1 ) )); }; then
           return 0
         fi
       fi

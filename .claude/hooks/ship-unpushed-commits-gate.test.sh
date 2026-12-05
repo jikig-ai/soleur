@@ -1222,7 +1222,8 @@ t44_orchestrated_application_documentation_pass() {
     'gh issue comment 5 --body "use gh pr merge 146 after review"' \
     'git log --grep "gh pr merge 146 documentation"' \
     'bd create "document gh pr merge 146 usage"' \
-    'node script.mjs "document gh pr merge 146 usage"'; do
+    'node script.mjs "document gh pr merge 146 usage"' \
+    "git commit -m 'alias.m=!gh pr merge 146 usage documentation'"; do
     local tmp work origin incidents payload out exit_code=0
     tmp=$(mktemp -d -p "$SUITE_TMP")
     read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-application-docs")
@@ -1315,6 +1316,19 @@ t47_orchestrated_lexer_indirection_deny() {
     "printf %s \"g''h pr merge 149 --squash --auto\" | bash -s -- -c" \
     "printf %s \"g''h pr merge 149 --squash --auto\" | . /dev/stdin" \
     "rg --pre \"gh pr merge 149 --squash --auto\" pattern" \
+    "exec /bin/ba?h -c \"g''h pr merge 149 --squash --auto\"" \
+    "trap \"g''h pr merge 149 --squash --auto\" EXIT" \
+    "git rebase -x \"g''h pr merge 149 --squash --auto\"" \
+    "command source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "command -- source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin -- source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin trap 'g''h pr merge 149 --squash --auto' EXIT" \
+    "taskset 1 git rebase -x \"gh pr merge 149 --squash --auto\"" \
+    "taskset 1 rg --pre \"gh pr merge 149 --squash --auto\" pattern" \
+    "git -c core.sshCommand='gh pr merge 149 --squash --auto #' fetch origin commit" \
+    "exec {g''h,zz} pr merge 149 --squash --auto" \
+    "M=\"g''h pr merge 149 --squash --auto\"; bash -c \"\$M\"" \
     "env -S 'gh\_pr\_merge\_149'" \
     'g[h] p[r] m[e]rge 149 --squash --auto' \
     'env g[h] pr m[e]rge 149 --squash --auto' \
