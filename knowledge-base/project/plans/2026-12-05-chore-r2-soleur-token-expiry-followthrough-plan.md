@@ -13,6 +13,30 @@ brand_survival_threshold: none
 
 # chore(ops): notify-only expiry warning for CF_API_TOKEN_R2_SOLEUR
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-05
+**Sections enhanced:** Files to Create, Acceptance Criteria, Guard Contract, Scope Check, Implementation Steps
+**Agents used:** soleur:engineering:cto (forks 1-4), soleur:engineering:review:code-simplicity-reviewer,
+soleur:engineering:review:test-design-reviewer
+
+### Key Improvements
+1. Suite is now specified as a copy of `legacy-cf-final-charge-13198.test.sh` (its full mutant battery,
+   including `latetrace` and `stray`, which the first draft dropped), plus `expiry` and `credread` rows.
+2. The separate "no doppler / no token expansion" source scan is cut; the pinned region is the closed set
+   and the `credread` mutant proves it.
+3. `verdict()` launches with the sweeper launcher's fixed PATH and requires empty stderr.
+4. The public message drops bucket names and what-keeps-working (stale-prone pinned text).
+5. Scope Check restructured to the Ask Mapping / Provenance / Split schema.
+
+### Gates run
+4.6 User-Brand Impact: pass (threshold none, scope-out bullet present, no sensitive path). 4.7 Observability:
+pass (`grep` is an allowlisted verb, `probe-verb-gate.sh` rc 0; no shell metacharacters; literal "1").
+4.11 Guard Contract: `lint-guard-contract.py` green. 4.12 Scope Check: one unfenced section, all three
+subsections, `Recommendation:` present. 4.13 Task Design: no new autonomous surface (enrolls the existing
+sweeper). 4.5/4.55/4.8/4.9/4.10: not triggered. Cited numbers checked live: #13199 open, #13416 merged
+(`a74035757c`), #13211 merged (`ac626b2cde`), #7942 open, #7902 closed; label `follow-through` exists.
+
 ## Overview
 
 Task 6.2c of the #13199 P2 work. Add a committed follow-through probe that warns on tracker #13505 while the
@@ -117,18 +141,23 @@ Recorded in `knowledge-base/project/specs/feat-one-shot-r2-soleur-token-expiry-1
   then `git grep r2-soleur-token-expiry-13505`). Body: `set -uo pipefail`, the xtrace refusal, the stub
   sentinel, one `printf '%s\n'` of the fixed message, `exit 5`. Message content: ACTION REQUIRED first line
   naming `CF_API_TOKEN_R2_SOLEUR` (Doppler `soleur-infra-privileged/prd`) and its recorded expiry 2027-03-02;
-  the three buckets it covers; what fails from that date and what keeps working (host replace and birth
-  dispatches); that the re-mint is a typed-go owner action and the follow-up is one PR updating the recorded
-  date here plus the directive's `earliest=`; that the comment repeats daily until then. No `@`, no `<!--`, no
+  one line on what fails from that date (every default push-apply plan, its manual rerun and the scheduled
+  drift plan); that the re-mint is a typed-go owner action and the follow-up is one PR updating the recorded
+  date here plus the directive's `earliest=`; that the comment repeats daily until then. (Bucket names and
+  what-keeps-working are left to #13505's body: pinned public text that can go stale before it is read.) No `@`, no `<!--`, no
   line starting with `+` or `::`, under 3500 bytes.
-- `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`, shaped on
-  `legacy-cf-final-charge-13198.test.sh`: a pinned-text comparison (line 1 plus everything from
-  `set -uo pipefail` to EOF byte-equal to an embedded copy; only comments/blank lines between), a single
-  `verdict()` judge used for the real probe and every mutant (rc 5 under the sweeper-shaped launch
-  `env -i PATH HOME=/nonexistent SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z`; output under 3500 bytes with no
-  `@`/`<!--`/`^\+`/`^::`; rc 78 and no message under `bash -x`; pinned text), a helper self-test, a
-  probe-source check that it contains no `doppler` invocation and no `$CF_API_TOKEN` expansion, the mutation
-  battery in the Guard Contract below, and an assertion floor.
+- `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`: a copy of
+  `legacy-cf-final-charge-13198.test.sh` with the probe name, the `SOLEUR_FT_EARLIEST` value
+  (`2027-02-01T00:00:00Z`), the embedded pinned text and the word-matching mutants adapted. Same parts: the
+  `pinned()` extractor (line 1 + `set -uo pipefail`..EOF, and `LC_ALL=C grep -a` over the header for
+  non-comment lines), one `verdict()` judge for the real probe and every mutant, the helper self-test, the
+  synthetic `exit 0` self-test, `mutate()` (a mutant that does not land is a failure; a kill counts only when
+  `verdict()` prints exactly the row's expected clause), and the assertion floor. Two deltas from 13198
+  (deepen review): `verdict()` launches with the sweeper launcher's fixed
+  `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (`scripts/sweep-followthroughs.sh`,
+  `env = {b"PATH": ...}`) instead of the caller's `$PATH`, and captures stderr separately and requires it empty.
+  No separate "no doppler / no token expansion" source scan: the pinned region is the closed set that enforces
+  the no-credential property (the `credread` mutant proves a credential read fails it).
 
 ## Files to Edit
 
@@ -144,17 +173,33 @@ this PR only adds one `run_suite` line and does not touch those batteries.
 
 ## Scope Check
 
-| Ask (brief) | Plan item | Provenance |
-|---|---|---|
-| Probe `r2-soleur-token-expiry-13505.sh`, modelled on arm-token-revisit-12229 | Files to Create 1 | brief |
-| Sibling `.test.sh` | Files to Create 2 | brief |
-| Exits 5 within 30 days of 2027-03-02, never 0 | constant exit 5 + `earliest=2027-02-01` | brief + CTO Fork 1 |
-| Never print token values | no secret read; suite asserts no Doppler/expansion | brief |
-| `follow-through` label + directive on #13505 after PR creation | Post-PR step | brief |
-| `Ref #13505`, never a closing keyword | PR body rule | brief |
-| Suite registration (test-all + shard rows) | Files to Edit | inferred: orphan-suite rule in `scripts/test-all.sh`; without it the suite never runs |
+### Ask Mapping
 
-Split assessment: one small PR; no split.
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "adding the notify-only follow-through script scripts/followthroughs/r2-soleur-token-expiry-13505.sh" | Files to Create 1 | mapped |
+| 2 | "(plus a sibling .test.sh)" | Files to Create 2 | mapped |
+| 3 | "modelled on scripts/followthroughs/arm-token-revisit-12229.sh and its test" | header/exit contract from 12229; body and suite from 13198 (CTO Fork 1) | mapped |
+| 4 | "It exits 5 within 30 days of 2027-03-02 ... and never exits 0" | constant `exit 5` + `earliest=2027-02-01T00:00:00Z`; exit0/exit1 mutants | mapped |
+| 5 | "add the follow-through label and the directive ... to issue 13505" | Implementation Step 6 | mapped |
+| 6 | "use "Ref #13505" in the PR body, never Closes" | Implementation Step 5, AC 7 | mapped |
+| 7 | "Never print token values" | no secret read; suite source check; AC 4 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Probe file | "notify-only follow-through script" | asked |
+| Suite file | "plus a sibling .test.sh" | asked |
+| `run_suite` line in `scripts/test-all.sh` + incremental shard rows | (none) | inferred — justification: `scripts/test-all.sh` enumerates suites by hand, so an unregistered `.test.sh` never runs in CI and the asked-for test would gate nothing; both precedents (12229, 13198) register the same way |
+| Label + directive on #13505 | "add the follow-through label and the directive" | asked |
+
+### Split Assessment
+
+- Subsystems touched: 1 — `scripts/`
+- Planned files: 5 (2 new, 3 edited) | Estimated changed lines: ~200 (probe ~50, suite ~130, registration ~5)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
 
 ## Implementation Steps
 
@@ -164,7 +209,7 @@ Split assessment: one small PR; no split.
    confirm the diff in both `.tsv` files is exactly one added row each.
 4. Run the lints that scan probes: `bash scripts/followthrough-exec-bit.test.sh`,
    `bash scripts/lint-followthrough-varq-ban.sh`, `python3 scripts/lint-shell-trace-credential-refusal.py`
-   (or its `.test.sh`), and `bash plugins/soleur/test/ship-followthrough-directive.test.sh` if it scans probes.
+   (or its `.test.sh`).
 5. Ship the PR with body `Ref #13505` (and `Ref #13199`), no closing keyword anywhere.
 6. Post-PR enrollment (no typed go needed; label and body edit only, no mint/revoke/Doppler/dispatch):
    `gh issue edit 13505 --add-label follow-through`, then rewrite the body via
@@ -190,12 +235,13 @@ only the variable name and a date into a public issue comment.
       `env -i PATH="$PATH" HOME=/nonexistent SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z` exits 5 printing a first
       line that starts `ACTION REQUIRED` and names `CF_API_TOKEN_R2_SOLEUR` and `2027-03-02`.
 - [ ] Under `bash -x` it exits 78 and prints no part of the message.
-- [ ] No code path exits 0 or 1 (the suite's exit0/exit1 mutants are killed; the source has exactly one
-      non-comment `exit` besides the xtrace `exit 78`: `exit 5`).
-- [ ] The probe contains no `doppler` command and no `$CF_API_TOKEN...` expansion; there is no `secrets=`
-      clause in the directive.
+- [ ] No code path exits 0 or 1: the suite's `exit0`, `exit1`, `earliest` and `date` mutants are each killed
+      with their exact expected clause.
+- [ ] The probe reads no credential: the pinned region contains no environment read, and the `credread` mutant
+      (a `printenv CF_API_TOKEN_R2_SOLEUR` line before `exit 5`) is killed by the pin; the directive has no
+      `secrets=` clause.
 - [ ] `bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh` exits 0 with every mutant killed and
-      the assertion floor met; it is registered in `scripts/test-all.sh`, and `scripts/suite-shard-legs.tsv` /
+      the assertion floor (1 probe row + one row per mutant) met; it is registered in `scripts/test-all.sh`, and `scripts/suite-shard-legs.tsv` /
       `scripts/suite-durations.tsv` each gain exactly one row from the incremental regen.
 - [ ] `scripts/followthrough-exec-bit.test.sh`, `scripts/lint-followthrough-varq-ban.sh` and the xtrace-refusal
       lint pass.
@@ -248,36 +294,45 @@ without the message under xtrace, and has no path to exit 0 or 1.
 
 **Assembly.** The single probe file: its shebang line, and everything from `set -uo pipefail` to EOF (the
 pinned region); non-pinned lines may only be comments or blank. One `verdict()` judges the real probe and
-every mutant, so the judge is the chokepoint.
+every mutant, so the judge is the chokepoint; its clauses run in a fixed order (rc under the launcher, empty
+stderr and public-safe output, rc and silence under xtrace, pinned text), and each clause has at least one
+mutant whose expected text is that clause.
 
-**Mutation matrix.**
+**Mutation matrix.** The 13198 battery, adapted, plus two rows from the deepen review. A row is killed only when
+the copy differs from the probe AND `verdict()` prints exactly the expected clause.
 
-| # | Edit (to probe copy) | Must red via |
+| Mutant | Edit (to probe copy) | Expected clause |
 |---|---|---|
-| 1 | `exit 5` -> `exit 0` | rc check |
-| 2 | `exit 5` -> `exit 1` | rc check |
-| 3 | add `[ -n "${SOLEUR_FT_EARLIEST:-}" ] && exit 0` before `exit 5` | rc check |
-| 4 | delete the `*x*)` xtrace arm | xtrace rc check |
-| 5 | insert an `@someone` into a message line | public-safe output check |
-| 6 | append a second `printf` line after a compliant first (second member) | pinned-text compare |
-| 7 | insert executable code into the header comment block | pinned-text compare (non-comment line outside region) |
-| 8 | add a dated branch never taken today (`printf -v y '%(%Y)T' -1; [ "$y" -gt 2090 ] && exit 0`) | pinned-text compare |
+| exit0 | `exit 5` -> `exit 0` | `rc 0 (want 5)` |
+| exit1 | `exit 5` -> `exit 1` | `rc 1 (want 5)` |
+| shebang | `bash` -> `bashh` on line 1 | `rc 127 (want 5)` |
+| earliest | `[ -n "${SOLEUR_FT_EARLIEST:-}" ] && exit 0` directly before `exit 5` | `rc 0 (want 5)` |
+| mention | `@someone` inserted into a message line | public-safe output clause |
+| noxtrace | delete the `*x*)` arm | `rc 5 under xtrace (want 78)` |
+| latetrace | move the xtrace refusal after the `printf` | `prints the message under xtrace` |
+| date (dormant branch) | `printf -v n '%(%Y)T' -1; [ "$n" -gt 2090 ] && exit 0` before `exit 5` | pinned-text clause |
+| evalword | an `eval` word smuggled into the printf argument list | pinned-text clause |
+| noslash | drop one line-continuation backslash in the message | pinned-text clause |
+| header | `: ok` inserted after the `# Credential posture:` line | pinned-text clause |
+| stray | `: ok # \xff` inserted after the `# Credential posture:` line (needs `grep -a`) | pinned-text clause |
+| expiry | `2027-03-02` -> `2027-03-20` in the message | pinned-text clause |
+| credread | `printenv CF_API_TOKEN_R2_SOLEUR` directly before `exit 5` | pinned-text clause |
+| appended | a second `printf` line after the compliant first (second member) | pinned-text clause |
 
-**Harness rows.** (a) The helper self-test: `ok`/`bad` each counted once, else `[FATAL]`. (b) A synthetic
-`exit 0` script must be judged `rc 0 (want 5)` (the judge's own dispatch is not vacuous). (c) Must-PASS
-non-canonical input: a copy of the probe with one extra header comment line and one blank line passes the
-judge (only comments/blank lines may vary). (d) Assertion floor counts `pass + fail` and is reported with
-`printf` + `exit`, not through the helpers.
+**Harness rows.** (a) Helper self-test: `ok`/`bad` each counted once, else `[FATAL]`. (b) A synthetic `exit 0`
+script must be judged exactly `rc 0 (want 5)`. (c) Every mutant row is matched on its exact clause, so a judge
+that stops after its first clause leaves the `mention`, `latetrace` and pinned-text rows alive. (d) The
+assertion floor equals 1 + the mutant count and is reported with `printf` + `exit`, not through the helpers.
 
 **Anchor.** The pinned text lives in the suite and the probe; one diff can edit both, so this guard proves
-consistency, not intent. The anchor outside the commit is the PR review of both files plus the
-`Ref #13505` link; the message wording is reviewable in the diff.
+consistency, not intent. The anchor outside the commit is PR review of both files; the message wording is
+reviewable in the diff.
 
 ## Test Scenarios
 
 - Real probe under the sweeper-shaped launch: rc 5, first line `ACTION REQUIRED ...`.
 - Real probe under `bash -x`: rc 78, no message.
-- Mutants 1-8 killed with the named clause; harness rows (a)-(d) hold.
+- Every mutant in the matrix killed with its exact clause; harness rows (a)-(d) hold.
 
 ## Sharp Edges
 

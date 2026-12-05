@@ -8,8 +8,8 @@ Plan: `knowledge-base/project/plans/2026-12-05-chore-r2-soleur-token-expiry-foll
 
 ## 2. Core Implementation
 
-- [ ] 2.1 Write `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh` (pinned text, single `verdict()` judge, harness rows a-d, mutants 1-8, assertion floor); confirm RED (probe missing).
-- [ ] 2.2 Write `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` (header: NOTIFY-ONLY, exit 5 always / 78 xtrace / never 0 or 1, credential posture none, re-mint trigger, RETIREMENT census; body: fixed message, `exit 5`); `chmod 755`.
+- [ ] 2.1 Write `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh` as a copy of `legacy-cf-final-charge-13198.test.sh`: adapt name, `SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z`, pinned text and word-matching mutants; launch `verdict()` with the launcher PATH `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` and require empty stderr; full mutant table from the plan's Guard Contract (incl. `latetrace`, `stray`, `expiry`, `credread`); floor = 1 + mutant count. Confirm RED (probe missing).
+- [ ] 2.2 Write `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` (header: NOTIFY-ONLY, exit 5 always / 78 xtrace / never 0 or 1, credential posture none, re-mint trigger, RETIREMENT census; body: fixed message naming the variable, its Doppler location, 2027-03-02, what fails, the re-mint follow-up PR and the daily repeat; `exit 5`); `chmod 755`.
 - [ ] 2.3 Run the suite until green.
 - [ ] 2.4 Add the `run_suite "scripts/r2-soleur-token-expiry-13505" ...` line + comment in `scripts/test-all.sh` beside the 13198 entry.
 - [ ] 2.5 `python3 scripts/regenerate-shard-manifest.py --incremental --write`; confirm one added row in each of `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`.
