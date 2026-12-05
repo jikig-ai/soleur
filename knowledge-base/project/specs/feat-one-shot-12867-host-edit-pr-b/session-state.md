@@ -42,6 +42,12 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - Green: bastion.test.sh 389/0 (floor 387+2*NFT); rehearsal static arm 116/0; run 2 231/234 (the 3 reds fixed above); size 88/0 (stored 25,648 B, model 24,604, bracket 26,100/22,600); ledger lint PASS + suite 139/0; c4-count-parity PASS. ORD fact: ssh_after_bootcmd=yes unit=cloud-init.service.
 - Open: vitest C4 suites (worktree lacks vitest); full rehearsal run 3; rebase on main; push; review.
 
+## CI (2026-12-06)
+- Head d5a0037bda (tooling merged origin/main over b4b6683790; plugin-skill files only). CI: bastion-boot-rehearsal PASS 237/237, wall 264 s of 900 s (waves 173/208/236 s; job ~4.7 min); ORD fact ssh_after_bootcmd=yes unit=cloud-init.service. CodeQL, secret-guards (label secret-scan-allow-rename, owner's choice), deploy-script-tests, web-hosts-generic all green.
+- Known non-PR reds: `plan (apps/web-platform/infra)` (#13461, fails on unrelated branches); `test` fails by design on a draft ("full battery owed at ready"), so the vitest C4 suites (task 5.3) run only at ready.
+- C2 checked (app dials git-data directly via GIT_DATA_SSH_HOST, server/git-data-replication.ts; no jump in server code). C4 answered (c4-clo-answer.md; follow-up #13598).
+- Next: soleur:review (with user-impact-reviewer for C3) -> resolve-todo-parallel -> compound -> ship (PR body: AB-2 stored 25,648 B / raw 59,895 B / 7,120 B headroom; C2; C4; deviations: ssh.socket disable+mask, RB-G result shape, settle state via docker cp, ExecStartPre status=0 as gate proof, ssh_hostkey/ssh_listen breadcrumbs, ready detail ssh_socket_at_bootcmd; open merge preconditions). PR stays draft; no auto-merge.
+
 ## Operator Constraints
 - No SSH. No git stash. Ref #12867, never Closes. Do not touch #13417, PR A (#13376/#13157) or the grace PR. No bastion replace dispatch.
 - Every production dispatch needs the owner's typed go naming the exact command.

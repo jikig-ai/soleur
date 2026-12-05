@@ -48,9 +48,9 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 ## Phase 3: Lint, unit suite, rehearsal
 
 - [x] 3.1 `lib/bastion-lint.py` arms (Guards 1, 3, 4) with RED rows in `bastion.test.sh` first (d69ab0c889; bastion.test.sh 362/362 then, 388/388 with phase 4)
-- [ ] 3.2 Rehearsal rows B1, B1-C, ORD, HK, RL, RB (with egress failing), RB-G, RB-M (one container), F1,
+- [x] 3.2 Rehearsal rows B1, B1-C, ORD, HK, RL, RB (with egress failing), RB-G, RB-M (one container), F1,
       SL, B2, JF
-- [ ] 3.3 Re-measure rehearsal wall time and boot budget
+- [x] 3.3 Re-measure rehearsal wall time and boot budget
 
 ## Phase 4: Heartbeat
 
