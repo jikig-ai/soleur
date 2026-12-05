@@ -590,7 +590,10 @@ row_W16p() { local doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md"
   ok W16p.header-has-seven-tokens test "$(wc -w <<<"$hdr")" -eq 7
   ok W16p.help-equals-header eq "$hlp" "$hdr"
   ok W16p.doc-table-equals-header eq "$tbl" "$hdr"
-  ok W16p.code-equals-header eq "$code" "$hdr"; }
+  ok W16p.code-equals-header eq "$code" "$hdr"
+  # Each table row names the exit its token's behaviour rows assert (W16 rc 1 for conflicting, …): an edited exit is red here.
+  ok W16p.doc-exit-per-token eq "$(grep -oE '^\| exit [0-9], `[a-z-]+`' "$doc" | sed -E 's/^\| exit ([0-9]), `([a-z-]+)`/\1 \2/' | LC_ALL=C sort | tr '\n' ' ')" \
+    "0 not-applicable 0 run-created 1 awaiting-approval 1 conflicting 1 no-ready-event 1 no-run 3 api-error "; }
 # W16t: the documented tsc predicate in ready-run-wait.md RUNS (fence extracted verbatim, bunx stubbed): a .md-only diff prints
 # the skip line and never calls tsc; a .ts or .jsx diff calls it; so does a failed diff read (no origin/main ref: rc 128).
 row_W16t() { local doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md" fence d c k want out
@@ -1700,7 +1703,7 @@ hermetic_selftest
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
 # MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS (the measured counts at the last edit); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1319
+MIN_ASSERTIONS=1320
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi

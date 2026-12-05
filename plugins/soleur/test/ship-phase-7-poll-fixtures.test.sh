@@ -3120,7 +3120,8 @@ SCEN_ROOT=""
 # MOCK_PV_FAIL=502|hint|esc makes the fence's own state read (`--json state,mergeStateStatus --jq`, not the child's
 # `state,mergeStateStatus,autoMergeRequest,…` snapshot) exit MOCK_PV_RC (default 1) with the hint plus `gh: HTTP 502`, with
 # the hint alone, or with the hint plus a line carrying ESC/BEL/CR. A `-after-push` suffix fails only the reads made after the
-# sync's push (the post-sync re-read), so the per-tick read on tick 1 still answers OPEN BEHIND.
+# sync's push (the post-sync re-read), so the per-tick read on tick 1 still answers OPEN BEHIND; `-after-push-once` fails only
+# the first of those reads.
 # MOCK_PV_FAIL_TICKS=1,2,… fails the same read (with `gh: HTTP 502` unless MOCK_PV_FAIL names another text) on those ticks only.
 # The post-sync re-read never prints a MERGED/CLOSED value (it only breaks), so rows that pin it read X_FINAL_S's `FINAL-S:` line.
 H_WRAP='H_HINT_FILE="${H_HINT_FILE:?}"
@@ -3131,7 +3132,8 @@ gh() {
     "pr view"|"run view")
       cat "$H_HINT_FILE" >&2
       if [[ "$*" == *"state,mergeStateStatus --jq"* ]] && { [[ -n "${MOCK_PV_FAIL_TICKS:-}" && ",$MOCK_PV_FAIL_TICKS," == *",${i:-x},"* ]] \
-         || { [[ -n "${MOCK_PV_FAIL:-}" ]] && { [[ "$MOCK_PV_FAIL" != *-after-push ]] || [[ -e "$MOCK_STATE/pushed" ]]; }; }; }; then
+         || { [[ -n "${MOCK_PV_FAIL:-}" ]] && { [[ "$MOCK_PV_FAIL" != *-after-push* ]] || { [[ -e "$MOCK_STATE/pushed" ]] \
+           && { [[ "$MOCK_PV_FAIL" != *-once ]] || { [[ ! -e "$MOCK_STATE/pv-once" ]] && : > "$MOCK_STATE/pv-once"; }; }; }; }; }; }; then
         case "${MOCK_PV_FAIL:-502}" in
           502*) echo "gh: HTTP 502" >&2 ;;
           esc*) printf "gh: \033[31mboom\007\r\n" >&2 ;;
@@ -3199,13 +3201,14 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   want_census="gh api 'repos/{owner}/{repo}/rules/branches/main'|gh api 'repos/{owner}/{repo}/rules/branches/main'|gh pr view \"\$PR\" --json autoMergeRequest|"
   [[ "$lbl" == ship ]] && want_census+="gh pr view \"\$PR\" --json headRefName|"
   want_census+="gh pr view \"\$PR\" --json state,mergeStateStatus|"
-  # Joined across continuations and whitespace-squeezed, so `gh \` + an indented next line or `gh  pr` is still seen.
-  joined="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$f" | tr -s ' \t' ' ')"
+  # Joined across continuations and whitespace-squeezed, so `gh \` + an indented next line or `gh  pr` is still seen. Full-line
+  # comments and the text of an `echo "…"` with no `$(` are dropped first: prose naming a gh command is not a read.
+  joined="$(sed -E -e '/^[[:space:]]*#/d' -e '/\$\(/!s/echo "[^"]*"/echo ""/' "$f" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' | tr -s ' \t' ' ')"
   census="$(grep -E 'gh (pr view|api)' <<<"$joined" | grep -oE 'gh (pr view|api) [^ ]+( --json [A-Za-z,]+)?' | LC_ALL=C sort | tr '\n' '|' || true)"
   # Every `gh <verb>` in the block, counted: a new read via `gh pr list`, `gh pr status` or a third `gh pr checks` changes it.
   verbs="$(grep -oE '(^|[^A-Za-z0-9_./-])gh (api|[a-z]+ [a-z-]+)' <<<"$joined" | sed -E 's/^[^g]//' | LC_ALL=C sort | uniq -c | tr -s ' ' | tr '\n' '|' || true)"
-  want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 3 gh pr view|"
-  [[ "$lbl" == ship ]] && want_verbs=" 2 gh api| 3 gh pr checks| 1 gh pr merge| 3 gh pr view| 1 gh run view| 1 gh stdout only|"
+  want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 2 gh pr view|"
+  [[ "$lbl" == ship ]] && want_verbs=" 2 gh api| 2 gh pr checks| 1 gh pr merge| 3 gh pr view|"   # + the headRefName read
   n_curl="$(grep -cE '(^|[^A-Za-z0-9_-])curl ' <<<"$joined" || true)"
   n_def="$(grep -cE '^[[:space:]]*st_read\(\) \{' "$f" || true)"
   n_call="$(grep -cE '(^|[;{[:space:]])st_read(;|[[:space:]]*$)' "$f" || true)"
@@ -3326,6 +3329,17 @@ X_STATE_SHAPE=1 h_both "H4f-a-good-read-resets-the-fetch-error-count" "$QF" \
   "\[8/90\]|fetch-error: hint|$Q_FORBID"
 rm -f "$QF"
 
+# H4g — the post-sync re-read fails ONCE and tick 2 reads the pre-sync state again: that line prints, because the failure set
+# `prev` (a fence that left `prev` at the pre-sync OPEN BEHIND would skip [2/90] until the heartbeat).
+q_mocks MOCK_RULES=noqueue MOCK_PV_FAIL=502-after-push-once MOCK_NO_MERGE_ON_PUSH=1 MOCK_MERGED_AT=3
+X_STATE_SHAPE=1 h_both "H4g-a-post-sync-fetch-error-keeps-prev-current" "$QF" \
+  "^00:00:00 \[1/90\] PR 4387 fetch-error: gh: HTTP 502\$
+^00:00:00 \[2/90\] PR 4387 OPEN BEHIND\$
+\[3/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[4/90\]|fetch-error: hint|$Q_FORBID"
+rm -f "$QF"
+
 # H6 — only the GH_ERR allocation fails (no hint: see below). The mktemp mock counts every call in $MOCK_STATE/mktemp-n (command substitution runs in a
 # subshell, so the count is a file) and fails exactly the call made from the fence's `GH_ERR="$(mktemp` line, identified by its
 # call site (BASH_SOURCE/BASH_LINENO), so SYNC_SNAP's allocation and the sync child's own still succeed and the BEHIND sync stays
@@ -3374,7 +3388,7 @@ X_STATE_SHAPE=1 X_POST=h6_post X_NO_FILE=rm-calls X_NO_RE='/dev/null' h_both "H6
 rm -f "$QF"
 Q_TAIL=""
 
-WANTH="H1-hint-on-stderr-required-set-absent-ends-the-poll H1f-hint-on-stderr-required-set-failed-ends-the-poll H2-hint-on-stderr-behind-auto-syncs H3-hint-on-stderr-dequeue-is-seen H4a-one-fetch-error-does-not-end-the-poll H4-fetch-error-names-the-gh-error-not-the-hint H4b-fetch-error-with-only-the-hint-is-rc H4d-fetch-error-names-the-real-rc H4e-fetch-error-drops-control-characters H4c-post-sync-fetch-error-names-the-gh-error H4f-a-good-read-resets-the-fetch-error-count H6-gh-err-mktemp-fails-sync-stays-on"
+WANTH="H1-hint-on-stderr-required-set-absent-ends-the-poll H1f-hint-on-stderr-required-set-failed-ends-the-poll H2-hint-on-stderr-behind-auto-syncs H3-hint-on-stderr-dequeue-is-seen H4a-one-fetch-error-does-not-end-the-poll H4-fetch-error-names-the-gh-error-not-the-hint H4b-fetch-error-with-only-the-hint-is-rc H4d-fetch-error-names-the-real-rc H4e-fetch-error-drops-control-characters H4c-post-sync-fetch-error-names-the-gh-error H4f-a-good-read-resets-the-fetch-error-count H4g-a-post-sync-fetch-error-keeps-prev-current H6-gh-err-mktemp-fails-sync-stays-on"
 if [[ "${RANH[*]}" == "$WANTH" ]]; then
   pass "[H-rows] stderr-hint row set is exactly: ${#RANH[@]} rows"
 else
@@ -3683,7 +3697,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=3065
+MIN_VERDICTS=3257
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
