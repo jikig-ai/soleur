@@ -1,0 +1,157 @@
+---
+title: "fix(compound): insert routed bullets beside their closest related bullet, never at the end of the file"
+type: fix
+date: 2026-12-05
+slug: fix-compound-insert-bullets-not-append
+branch: feat-one-shot-sharp-edges-insert-not-append
+issue: none
+lane: single-domain
+---
+
+# fix(compound): insert routed bullets beside their closest related bullet, never at the end of the file
+
+## Overview
+
+This applies the approved retro proposal `compound-sharp-edges-insert-not-append`. The CTO agent approved it with amendments on 2026-12-05, and the ruling is recorded in the queue file's `decision_rationale`.
+
+Today, compound's route step limits each affected file to "a single bullet-point append". Agents read "append" as "add at the end of the file". Two PRs that each add a bullet at the end of the same shared list then conflict in the merge queue. That happened on 2026-12-05: PR #13545, the #13415 retro PR, was dequeued with `removal=merge_conflict` because it and a sibling PR each added one bullet at the end of `plugins/soleur/skills/plan/references/plan-sharp-edges.md`.
+
+The fix is two prose edits:
+
+1. In `plugins/soleur/skills/compound/SKILL.md`, the general edit-surface rule now says to insert the new bullet directly after its closest related bullet, never as the file's last line, and gives the reason.
+2. In `plugins/soleur/skills/plan/references/plan-sharp-edges.md`, a one-sentence writer note at the top gives the same instruction, so every writer of that file sees it.
+
+Out of scope, per the CTO amendment:
+
+- No `merge=union` `.gitattributes` driver.
+- The example bullet in compound's "Error prevention" routing line stays as it is (content anchor: "the catalogue lives in references/ since #8302").
+- No edit to any existing bullet in `plan-sharp-edges.md`.
+
+## Research Insights
+
+**Research depth.** The brief sets the MINIMAL detail level and rules out a broad research fan-out. Every fact this plan needed came from direct greps, listed below, so the repo-research, learnings, functional-overlap, external-research and Step 4.5 advisor spawns were skipped. This is a two-file docs change with no architecture choice.
+
+**Premise Validation.**
+
+- PR #13545 is `MERGED` (2026-12-05T20:34:36Z, "fix(retro): apply the eleven #13415 retro proposals; …"). The incident the proposal cites is real.
+- The queue file is `status: approved`. Its `decision_rationale` is "Ruled by CTO agent, 2026-12-05: approve-amended…", which matches the brief's scope.
+- `compound/SKILL.md` on the merge base (`99800247bb`) still contains the target phrase "each affected file gets a single bullet-point append". `origin/main` has not changed either target file since the merge base (`git diff --stat HEAD origin/main` on both paths is empty).
+- **`plan-sharp-edges.md` has no writer note today.** Line 1 is `## Sharp Edges`. Line 3 is the "**Plugin root in this file:**" paragraph, which is a note for readers. The first bullet is on line 5. The brief's "writer note at the top" therefore has to be created: one new paragraph between the plugin-root paragraph and the first bullet. Phase 0.6b, step 2 checks whether an existing writer note is the authority for this. It is not: no "writer", "when adding" or "new bullet" note exists in the file's preamble.
+- Collision check: open PR #13603 is this branch's own draft PR. Open PRs #13586, #13577 and #13266 change `plan-sharp-edges.md` only at hunks `@@ -402`, `@@ -403`, `@@ -30`, `@@ -97` and `@@ -169`. None of them touches lines 1–4, so a new paragraph at line 4 cannot conflict with them.
+- compound-capture Step 8.3 (`plugins/soleur/skills/compound-capture/SKILL.md`, "Find the most relevant existing section for a new bullet") does not say where in a section the bullet goes. It does not contradict the new rule, so it is left alone.
+
+**Property List.**
+
+- P1: An agent following compound's route step puts a new bullet next to related content, not at the end of the file.
+- P2: Any writer of `plan-sharp-edges.md`, whether or not it came through compound, is told the same thing at the top of the file.
+- P3: The reason (merge-queue conflict between two end-of-file additions, #13545) is stated next to the instruction, so it is not dropped as arbitrary.
+- P4: `compound/SKILL.md` stays under its byte ceiling with the 50-byte margin that ship requires.
+
+**Cut List.**
+
+- `merge=union` in `.gitattributes`. It would cover P1 and P2 mechanically, but it is unverified whether GitHub's merge queue honours custom merge drivers. The CTO ruled it out.
+- Rewording compound's "Error prevention" example bullet. P1 is already covered by the general edit-surface rule, and the CTO ruled that bullet out of scope.
+
+**Byte budget (Phase 1.8 analogue: body-budget lint, measured).**
+
+- Ceiling: `"compound": 57000` in `plugins/soleur/test/skill-body-budget.json`, read at the merge base.
+- Current size: `wc -c plugins/soleur/skills/compound/SKILL.md` = **56949**. The lint measures raw `st_size` (`scripts/lint-skill-body-budget.py`, `size = skill.stat().st_size`), so headroom is **51 B**.
+- The ship ready-run margin is ≥ 50 B (`compound/references/route-budget-fit.md`). The net growth allowed is therefore **≤ +1 B**.
+- The new wording measures **+102 B** (python `len(s.encode())` delta of old vs new clause). A compensating trim of **−108 B** removes the motivational sentence " This feeds insights back into the instructions that directly govern behavior, preventing repeated mistakes." from the Route Learning to Definition preamble. That sentence states no instruction, and the sentence before it already says what the step does. **Net −6 B, so headroom after the change is 57 B (≥ 50).** (Simulated: Edits A+B+C applied to a copy measure 56943 B.)
+- `python3 scripts/lint-skill-body-budget.py --base 99800247bb…` currently reports OK (10 lifecycle skills within ceilings).
+- No test pins any of the edited strings (grep of `plugins/soleur/test`, `scripts`, `tests` for "After constitution promotion", "bullet-point", "After the append" and "bounded surface" returned nothing).
+
+**Applicable sharp edges** (targeted pass, see Sharp Edges): `plan-sharp-edges.md` entries on lifecycle SKILL.md byte budgeting with a 50 B margin, on diff-scope ACs needing to include files the pipeline writes, and on "additions only" ACs needing to be checked against every edit the plan prescribes.
+
+## Files to Edit
+
+1. `plugins/soleur/skills/compound/SKILL.md`, the Route Learning to Definition section.
+   - **Edit A (step 3, edit-surface rule).** Replace
+     `each affected file gets a single bullet-point append, a single Sharp Edges entry, or a ≤3-line instruction clarification. After the append, run`
+     with
+     `each affected file gets one bullet or Sharp Edges entry inserted beside its closest related bullet, never as the last line (two PRs' tail bullets conflict in the merge queue, #13545), or a ≤3-line instruction clarification. After the insert, run`
+   - **Edit B (step 5, headless note).** Replace `(single bullet append)` with `(single bullet insert)` (0 B delta) so the section stops using the word that caused the problem.
+   - **Edit C (budget trim).** In the paragraph that begins "After constitution promotion, compound routes the captured learning…", delete the second sentence: " This feeds insights back into the instructions that directly govern behavior, preventing repeated mistakes." (−108 B).
+   - Do NOT touch the "Error prevention" example bullet (anchor: "the catalogue lives in references/ since #8302").
+2. `plugins/soleur/skills/plan/references/plan-sharp-edges.md`. Insert one new paragraph plus a blank line after the "**Plugin root in this file:**" paragraph and before the first `- ` bullet:
+   `**Adding an entry:** insert it directly beside its closest related bullet, never as this file's last line — two PRs that both add a tail bullet conflict in the merge queue (#13545 was dequeued for this).`
+   This is an insertion only. No existing line changes.
+
+No files are created.
+
+## Open Code-Review Overlap
+
+None. Checked at plan time with `gh issue list --label code-review --state open --json number,title,body --limit 200` (102 open issues), then a standalone `jq --arg path … contains($path)` search on both planned paths. No issue matched.
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** a later compound run puts a routed bullet in an odd spot in a skill file. In the worst case a merge-queue conflict recurs for Soleur's own contributors. No product end user sees anything.
+- **If this leaks, the user's data / workflow / money is exposed via:** nothing. The change is prose in plugin instruction files and handles no data.
+- **Brand-survival threshold:** `none`
+- **Threshold decision (challengeable):** internal agent-instruction wording with no runtime path and no user data, so neither `aggregate pattern` nor `single-user incident` applies. `threshold: none, reason: the diff touches only plugin prose files (compound SKILL.md, a plan reference) that no user-facing runtime or data path reads.`
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "in plugins/soleur/skills/compound/SKILL.md, change the general edit-surface rule that says each affected file gets \"a single bullet-point append\" so a new bullet is inserted directly after its closest related bullet and never as the file's last line, giving the reason" | Files to Edit 1, Edit A (+ Edit B wording consistency) | mapped |
+| 2 | "Leave the plan-sharp-edges.md example bullet line (the one anchored \"the catalogue lives in references/ since\") alone." | Files to Edit 1, "Do NOT touch"; AC4 | mapped |
+| 3 | "Add one sentence with the same instruction to the writer note at the top of plugins/soleur/skills/plan/references/plan-sharp-edges.md." | Files to Edit 2 | mapped |
+| 4 | "Do NOT add a merge=union .gitattributes driver." | Cut List; AC6 | mapped |
+| 5 | "Keep the change small; respect the skill body budget lint." | Edit C trim; AC3 | mapped |
+| 6 | "Leave the main checkout's uncommitted .mcp.json alone." | AC6 diff-scope | mapped |
+| 7 | "keep the edit to the top writer note only" | Files to Edit 2 (insertion at line 4 only); AC5 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Edit A | "change the general edit-surface rule" | asked |
+| Edit B `(single bullet append)` → `(single bullet insert)` | — | inferred — justification: the same section's step 5 restates the rule as "append". Leaving it would keep the word that caused the problem one paragraph below the fix. It is a 0-byte wording change inside the same rule. |
+| Edit C trim | "respect the skill body budget lint" | asked (the measured 51 B headroom makes a trim necessary for the ≥ 50 B ship margin) |
+| plan-sharp-edges.md writer note | "Add one sentence with the same instruction to the writer note at the top" | asked |
+
+### Split Assessment
+
+- Subsystems touched: 1 (`plugins/soleur/skills/`)
+- Planned files: 2 | Estimated changed lines: 4
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
+
+## Acceptance Criteria
+
+- [ ] AC1: `grep -c "single bullet-point append" plugins/soleur/skills/compound/SKILL.md` prints `0`, and `grep -c "inserted beside its closest related bullet, never as the last line" plugins/soleur/skills/compound/SKILL.md` prints `1`.
+- [ ] AC2: `grep -c "#13545" plugins/soleur/skills/compound/SKILL.md` prints `1`, and `grep -c "merge queue" plugins/soleur/skills/compound/SKILL.md` is ≥ 1. The reason is stated beside the rule.
+- [ ] AC3: `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0, and `57000 - $(wc -c < plugins/soleur/skills/compound/SKILL.md)` is ≥ 50 (expected 57).
+- [ ] AC4: the "Error prevention" example line is byte-identical to the merge base: `diff <(git show "$(git merge-base origin/main HEAD)":plugins/soleur/skills/compound/SKILL.md | grep -F "the catalogue lives in references/ since #8302") <(grep -F "the catalogue lives in references/ since #8302" plugins/soleur/skills/compound/SKILL.md)` exits 0.
+- [ ] AC5: `git diff --numstat "$(git merge-base origin/main HEAD)" -- plugins/soleur/skills/plan/references/plan-sharp-edges.md | awk '{print $2}'` prints `0` (insertion only, zero deleted lines). `grep -n "Adding an entry:" plugins/soleur/skills/plan/references/plan-sharp-edges.md` reports line `5`, and `grep -n -m1 '^- ' plugins/soleur/skills/plan/references/plan-sharp-edges.md` reports a line number greater than 5, so the note sits above the first bullet.
+- [ ] AC6: `git diff --name-only "$(git merge-base origin/main HEAD)"` lists only the two files above plus the pipeline's own artifacts: this plan, `knowledge-base/project/specs/feat-one-shot-sharp-edges-insert-not-append/{tasks.md,session-state.md,decision-challenges.md}`, and any generated `knowledge-base/INDEX.md` or archive moves produced by ship. No `.gitattributes`, no `.mcp.json`, no `cf-lb-overlay.yml`.
+
+## Domain Review
+
+**Domains relevant:** none
+
+No cross-domain implications detected. This is a tooling/docs change to plugin instruction prose. No UI-surface file is in Files to Edit, so the Product/UX gate does not apply. Observability (2.9), IaC (2.8), GDPR (2.7), ADR/C4 (2.10), Encryption (2.11) and Guard Contract (2.12) gates were all checked and skipped: pure docs, no new infrastructure, no regulated data, no architectural decision, no store or connection, no guard.
+
+## Test Scenarios
+
+- Run AC1–AC6 as listed. No new test is warranted. The change is prose with no executable surface, and the existing body-budget lint plus the components test are the relevant gates.
+
+## Sharp Edges
+
+- A plan whose `## User-Brand Impact` section is empty, contains only `TBD`/`TODO`/placeholder text, or omits the threshold will fail `deepen-plan` Phase 4.6. Fill it before requesting deepen-plan or `soleur:work`.
+- **The byte math is load-bearing.** Edit A alone (+102 B) would leave 51 − 102 < 0 and fail the lint. Apply Edit C in the same commit, then re-measure with `wc -c` before committing. If `origin/main` grows `compound/SKILL.md` before merge, the margin shrinks. Re-run AC3 after any sync with main.
+- The `plan-sharp-edges.md` note goes at the TOP (after the plugin-root paragraph). Putting it anywhere near the tail would collide with #13586 and #13577, which both change the file's last lines.
+- Catalogue pass: the brief asked for a light planning pass, so this plan applied a targeted grep of `plan-sharp-edges.md` (byte-ceiling margin, diff-scope ACs, "additions only" ACs) instead of a full three-page read.
+
+## Plan Review
+
+The light review was one seat: `soleur:engineering:review:code-simplicity-reviewer`, in line with the brief's MINIMAL scope. Its mechanical findings were applied:
+
+1. The wording changed from "inserted after" to "inserted beside" (+1 B). "After its closest related bullet, never as the last line" contradicts itself when the closest related bullet is already the file's last bullet. "Beside" keeps the rule of placing it next to related content without that contradiction. The writer note and AC1 were updated to match.
+2. AC5 originally asserted the note's line number was < 5, but the note lands on line 5. It now asserts line 5 and checks that the first bullet comes after it. The deletion check moved from `grep '^-[^-]'`, which is blind to deleted `-- **` bullet lines and deleted blank lines, to `git diff --numstat` with deleted lines = 0.
+3. AC7, the components test, was cut. It could not fail, because no reference link changes.
+
+Edit C was confirmed safe: it removes motivation only, and no other file pins the deleted sentence. `route-budget-fit.md`'s "After the append" describes when to run the lint, not where the bullet goes, so it stays out of scope.
