@@ -1372,7 +1372,7 @@ if [[ -n "$AN_TF_ROW" ]] \
   && grep -qF 'evaluate seven calibrated signals (`run_health_non_clean`, `run_health_unsealed`,' "$SKILL_MD" \
   && grep -qF '`tool_failure >= 3`' "$SKILL_MD" \
   && grep -qF '`compaction >= 2`' "$SKILL_MD" \
-  && ! grep -qE 'THRESHOLD=2|tool_failure >= 2' "$ANALYST_MD" "$SKILL_MD"; then
+  && ! grep -qE 'TOOL_FAILURE_THRESHOLD=2|tool_failure >= 2' "$ANALYST_MD" "$SKILL_MD"; then
   pass "Doc pin: analyst table and SKILL.md name seven signals, run_health_unsealed, tool_failure >= 3, compaction >= 2"
 else
   fail "Doc pin: analyst table and SKILL.md name seven signals, run_health_unsealed, tool_failure >= 3, compaction >= 2" "row=$AN_TF_ROW"

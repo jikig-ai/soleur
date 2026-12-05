@@ -24,10 +24,19 @@
 # <agent-message> content never counts (the fallback when origin is absent); tagged harness
 # blocks are stripped. abandoned_approach counts only the agent's own Bash/Monitor tool_use
 # commands (git reset --hard) and assistant text (ABANDONED_APPROACH:). tool_failure counts
-# decoded tool_result content. Injected skill bodies (isMeta) and other attachments never
-# count. Lines that do not parse (the tail read cuts the first one) are skipped. A
-# non-Claude transcript falls back to the whole-text match for every signal and prints
+# decoded tool_result content: an is_error result starting `Exit code N` or
+# `PreToolUse:<Tool> hook error:` (a hook refusal), or any result carrying an ungated
+# failure marker. compaction counts {"type":"system","subtype":"compact_boundary"} records.
+# Injected skill bodies (isMeta) and other attachments never count. Lines that do not parse
+# (the tail read cuts the first one) are skipped. A non-Claude transcript falls back to the
+# whole-text match for every signal except compaction and prints
 # TRANSCRIPT_FORMAT: unrecognized.
+# Scope: RETROSPECTIVE_MAX_TRANSCRIPT_BYTES (default 2097152) bounds only the tail read that
+# format detection, operator_correction and abandoned_approach use. tool_failure and
+# compaction count the WHOLE transcript in one streaming pass. Thresholds:
+# RETROSPECTIVE_TOOL_FAILURE_THRESHOLD (default 3) and RETROSPECTIVE_COMPACTION_THRESHOLD
+# (default 2, integer >= 1; no flag). If the pass fails mid-read, the tail's counts are used,
+# one stderr warning is printed and RATIONALE carries `count=tail-only`.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -66,6 +75,8 @@ while [[ $# -gt 0 ]]; do
       LIVE_RUN=1; shift ;;
     -h|--help)
       echo "usage: triage-session.sh [--run-dir <dir>] [--run-health <path>] [--transcript <path>] [--session-state <path>] [--duration-threshold-sec <N>] [--tool-failure-threshold <N>] [--live-run] [--discover]"
+      echo "env: RETROSPECTIVE_COMPACTION_THRESHOLD (default 2), RETROSPECTIVE_TOOL_FAILURE_THRESHOLD (default 3),"
+      echo "     RETROSPECTIVE_MAX_TRANSCRIPT_BYTES (default 2097152; bounds the tail only, not tool_failure or compaction)"
       exit 0 ;;
     *)
       echo "triage-session: unknown argument: $1" >&2
@@ -98,22 +109,28 @@ if [[ -n "$RUN_DIR" && ! -L "$RUN_DIR" && -z "$RUN_HEALTH" ]]; then
   RUN_HEALTH="$RUN_DIR/run_health.json"
 fi
 
-python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" "${RETROSPECTIVE_MAX_TRANSCRIPT_BYTES:-2097152}" "$LIVE_RUN" <<'PY'
+python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" "${RETROSPECTIVE_MAX_TRANSCRIPT_BYTES:-2097152}" "$LIVE_RUN" "${RETROSPECTIVE_COMPACTION_THRESHOLD:-2}" <<'PY'
 import datetime
+import errno
 import glob
 import json
 import os
 import re
+import stat
 import sys
 
-run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s, live_run_s = sys.argv[1:9]
+run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s, live_run_s, comp_thresh_s = sys.argv[1:10]
 live_run = live_run_s == "1"
 try:
     dur_thresh = int(dur_thresh_s)
     tf_thresh = int(tf_thresh_s)
     max_tr_bytes = int(max_tr_bytes_s)
+    comp_thresh = int(comp_thresh_s)
 except ValueError:
     sys.stderr.write("triage-session: thresholds must be integers\n")
+    sys.exit(2)
+if comp_thresh < 1:
+    sys.stderr.write("triage-session: RETROSPECTIVE_COMPACTION_THRESHOLD must be >= 1\n")
     sys.exit(2)
 
 signals = []
@@ -222,17 +239,135 @@ if session_state_path and os.path.isfile(session_state_path) and not os.path.isl
     except OSError:
         pass
 
-# 3. Inspect transcript (bounded to tail max_tr_bytes to keep Stop-hook latency O(1))
+# 3. Inspect transcript. The text signals (format detection, operator_correction,
+#    abandoned_approach) read the tail (max_tr_bytes). tool_failure and compaction count
+#    the whole file in one streaming pass, so their cost grows with the transcript
+#    (~4 ms/MB, paid on every Stop-hook turn end).
+# Line-anchored patterns cannot match a JSONL physical line, so a Claude transcript is
+# matched over decoded tool_result content.
+# Claude Code's Bash result starts `Exit code N` on its own line, no colon (#13494).
+# The line-end anchor on the no-colon form keeps prose ("Exit code 1 means ...") out
+# of the fallback; the colon form keeps its pre-#13494 trailing-text tolerance. On
+# Claude records it counts only on an is_error result (125/125 real hits carry it),
+# so text a call merely READ (an issue body, a web page) cannot raise the signal.
+exit_pattern = r"(?m)^Exit code(?::[ \t]*[1-9][0-9]*\b|[ \t]+[1-9][0-9]*[ \t]*$)"
+# A PreToolUse hook refusal reaches the agent as an is_error result whose content
+# starts `PreToolUse:<Tool> hook error: <message>`; it carries no "deny" token.
+# Line-anchored and bounded, so it is linear on a long line.
+hook_pattern = r"(?m)^PreToolUse:[^\s:]{1,128} hook error:"
+tf_patterns = [
+    r"\bpermission\.rejected\b",
+    r"(?i)\bPreToolUse\b[^\n]{0,512}\bdeny\b",  # bounded: an unbounded gap is quadratic
+    r"\bSOLEUR_FLOOR_HALT\b",
+    r"(?m)^[ \t]*\[FAIL\][ \t]+",
+]
+# A record is Claude Code JSONL when its type is one of these or it carries a
+# sessionId key (newer harness-only record types all do).
+claude_types = {
+    "user", "assistant", "system", "attachment", "queue-operation",
+    "summary", "file-history-snapshot", "progress",
+    "api-request-blob", "last-prompt", "pr-link", "mode",
+}
+
+
+def block_text(c):
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(
+            b["text"] for b in c
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+        )
+    return ""
+
+
+def score_record(rec):
+    """-> (failed_calls, hook_refusals, is_compaction) for one parsed record.
+
+    The only Claude-arm definition of a failed call: one per tool_result block.
+    """
+    if rec.get("type") == "system" and rec.get("subtype") == "compact_boundary":
+        return 0, 0, True
+    if rec.get("type") != "user":
+        return 0, 0, False
+    msg = rec.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    failed = refusals = 0
+    for blk in content if isinstance(content, list) else []:
+        if not (isinstance(blk, dict) and blk.get("type") == "tool_result"):
+            continue  # no isSidechain exclusion: a subagent's failed call is friction too
+        t = block_text(blk.get("content"))
+        is_err = blk.get("is_error") is True
+        hook = is_err and re.search(hook_pattern, t) is not None
+        refusals += hook
+        if hook or (is_err and re.search(exit_pattern, t)) or any(re.search(p, t) for p in tf_patterns):
+            failed += 1
+    return failed, refusals, False
+
+
+def count_lines(lines, prefilter):
+    """Sum score_record over byte lines -> (failed, refusals, compactions, claude_seen)."""
+    f = h = c = seen = 0
+    for raw in lines:
+        if prefilter and b'"tool_result"' not in raw and b'"compact_boundary"' not in raw:
+            continue  # structural prefilter: both tokens survive any JSON spacing
+        try:
+            rec = json.loads(raw.decode("utf-8", "replace"))
+        except (ValueError, RecursionError):
+            continue  # a line cut at the size bound, a nesting bomb
+        if not isinstance(rec, dict):
+            continue
+        rtype = rec.get("type")
+        seen += (isinstance(rtype, str) and rtype in claude_types) or "sessionId" in rec
+        a, b, comp = score_record(rec)
+        f += a
+        h += b
+        c += comp
+    return f, h, c, seen
+
+
+def file_lines(fh, limit):
+    """Lines of fh from offset 0 up to limit bytes; a line straddling the bound is dropped."""
+    fh.seek(0)
+    consumed = 0
+    for raw in fh:
+        consumed += len(raw)
+        if consumed > limit:
+            return
+        yield raw
+
+
 transcript_format = ""
-if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(transcript_path):
+count_note = ""
+fh = None
+fsize = 0
+if transcript_path:
+    # One handle for the tail read and the count pass, bounded by one fstat size.
+    # O_NOFOLLOW refuses a leaf symlink (ELOOP); O_NONBLOCK keeps a FIFO from blocking
+    # the open before S_ISREG can refuse it.
     try:
-        fsize = os.path.getsize(transcript_path)
-        with open(transcript_path, "rb") as fh:
-            if max_tr_bytes > 0 and fsize > max_tr_bytes:
-                fh.seek(fsize - max_tr_bytes)
-            tr_text = fh.read().decode("utf-8", errors="replace")
+        fd = os.open(transcript_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        tr_text = ""
+        fd = -1
+    if fd >= 0:
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            fh = os.fdopen(fd, "rb")
+            fsize = st.st_size
+        else:
+            os.close(fd)
+if fh is not None:
+    tail_bounded = max_tr_bytes > 0 and fsize > max_tr_bytes
+    try:
+        start = fsize - max_tr_bytes if tail_bounded else 0
+        fh.seek(start)
+        tr_bytes = fh.read(fsize - start)
+    except OSError:
+        tr_bytes = b""
+    tr_text = tr_bytes.decode("utf-8", errors="replace")
 
     if tr_text.strip():
         corr_patterns = [
@@ -244,13 +379,6 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         abandoned_marker = r"(?i)\bABANDONED_APPROACH:"
         # Bounded gaps: an unbounded one is quadratic on many openers in one line.
         reset_pattern = r"\bgit\b(?:\s+-C\s+\S+){0,8}\s+reset\b[^\n;&|]{0,200}\s--hard\b"
-        # A record is Claude Code JSONL when its type is one of these or it carries a
-        # sessionId key (newer harness-only record types all do).
-        claude_types = {
-            "user", "assistant", "system", "attachment", "queue-operation",
-            "summary", "file-history-snapshot", "progress",
-            "api-request-blob", "last-prompt", "pr-link", "mode",
-        }
         excluded_prefixes = ("<task-notification", "<cross-session-message", "<agent-message")
         harness_block = re.compile(
             r"(?is)<(system-reminder|bash-stdout|bash-stderr|local-command-stdout|"
@@ -268,16 +396,6 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                     return True
             return False
 
-        def block_text(c):
-            if isinstance(c, str):
-                return c
-            if isinstance(c, list):
-                return "\n".join(
-                    b["text"] for b in c
-                    if isinstance(b, dict) and isinstance(b.get("text"), str)
-                )
-            return ""
-
         def operator_text(raw):
             if not isinstance(raw, str):
                 return None
@@ -288,8 +406,6 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
         operator_texts = []
         assistant_texts = []
         bash_commands = []
-        tool_results = []
-        tool_errors = []  # is_error per tool_result: the exit-code line counts only on a failed call
         claude_records = 0
         # split("\n"), not splitlines(): U+2028/U+0085 may sit inside a JSON string.
         for line in tr_text.split("\n"):
@@ -315,10 +431,6 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                     content = [{"type": "text", "text": content}]
                 if not isinstance(content, list):
                     continue
-                for blk in content:
-                    if isinstance(blk, dict) and blk.get("type") == "tool_result":
-                        tool_results.append(block_text(blk.get("content")))
-                        tool_errors.append(blk.get("is_error") is True)
                 if (
                     rec.get("isMeta") is True
                     or rec.get("isCompactSummary") is True
@@ -372,50 +484,55 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
                         if isinstance(cmd, str):
                             bash_commands.append(cmd)
 
-        if claude_records == 0:
+        # tool_failure and compaction: one streaming pass over the whole file on the
+        # Claude arm. A tail holding only a fragment of one long last line finds no
+        # record, so the pass also runs then and its Claude-record count decides.
+        whole = None
+        if claude_records > 0 or tail_bounded:
+            try:
+                whole = count_lines(file_lines(fh, fsize), prefilter=True)
+            except OSError as e:
+                name = errno.errorcode.get(e.errno, type(e).__name__)
+                sys.stderr.write(
+                    f"triage-session: warning: whole-transcript count failed ({name}); tail counts used\n"
+                )
+                count_note = " count=tail-only"
+        if claude_records > 0 or (whole is not None and whole[3] > 0):
+            if whole is None:
+                whole = count_lines(tr_bytes.split(b"\n"), prefilter=False)
+            tf_hits, hook_refusals, compactions, _ = whole
+        else:
             # Non-Claude transcript (Codex/Grok/Devin, plain text): keep the whole-text
             # match and name the gap on every run, not only in a warrants-true RATIONALE.
             transcript_format = "unrecognized"
+            count_note = ""
             operator_texts = [tr_text]
             assistant_texts = [tr_text]
             bash_commands = [tr_text]
-            tool_results = [tr_text]
-            tool_errors = [True]
+            tf_hits = sum(len(re.findall(p, tr_text)) for p in [exit_pattern, hook_pattern] + tf_patterns)
+            hook_refusals = compactions = 0
 
         corr_hits = sum(len(re.findall(p, t)) for t in operator_texts for p in corr_patterns)
         if corr_hits >= 1:
             signals.append("operator_correction")
             details.append(f"operator_corrections={corr_hits}")
 
-        # Claude Code's Bash result starts `Exit code N` on its own line, no colon (#13494).
-        # The line-end anchor on the no-colon form keeps prose ("Exit code 1 means ...") out
-        # of the fallback; the colon form keeps its pre-#13494 trailing-text tolerance. On
-        # Claude records it counts only on an is_error result (125/125 real hits carry it),
-        # so text a call merely READ (an issue body, a web page) cannot raise the signal.
-        exit_pattern = r"(?m)^Exit code(?::[ \t]*[1-9][0-9]*\b|[ \t]+[1-9][0-9]*[ \t]*$)"
-        tf_patterns = [
-            r"\bpermission\.rejected\b",
-            r"(?i)\bPreToolUse\b[^\n]{0,512}\bdeny\b",  # bounded: an unbounded gap is quadratic
-            r"\bSOLEUR_FLOOR_HALT\b",
-            r"(?m)^[ \t]*\[FAIL\][ \t]+",
-        ]
-        # Line-anchored patterns cannot match a JSONL physical line, so a Claude
-        # transcript is matched over its decoded tool_result content.
         # One per failed tool call on Claude records; the whole-text fallback counts matches.
-        tf_hits = sum(
-            (1 if (is_err and re.search(exit_pattern, t)) or any(re.search(p, t) for p in tf_patterns) else 0)
-            if transcript_format != "unrecognized"
-            else sum(len(re.findall(p, t)) for p in [exit_pattern] + tf_patterns)
-            for t, is_err in zip(tool_results, tool_errors)
-        )
         if tf_hits >= tf_thresh:
             signals.append("tool_failure")
-            details.append(f"tool_failures={tf_hits}>={tf_thresh}")
+            details.append(
+                f"tool_failures={tf_hits}>={tf_thresh}"
+                + (f"+hook_refusals={hook_refusals}" if hook_refusals >= 1 else "")
+            )
+        if compactions >= comp_thresh:
+            signals.append("compaction")
+            details.append(f"compactions={compactions}>={comp_thresh}")
 
         tr_abandoned = sum(len(re.findall(abandoned_marker, t)) for t in assistant_texts)
         tr_abandoned += sum(len(re.findall(reset_pattern, c)) for c in bash_commands)
         if tr_abandoned >= 1:
             abandoned_reasons.append(f"transcript_abandoned={tr_abandoned}")
+    fh.close()
 
 if abandoned_reasons and "abandoned_approach" not in signals:
     signals.append("abandoned_approach")
@@ -427,6 +544,8 @@ if warrants:
     rationale = f"Deep forensic analysis warranted ({len(signals)} signal(s): {'; '.join(details)})."
 else:
     rationale = "Clean session below all calibrated triage thresholds; deep forensic analysis not warranted."
+if count_note:
+    rationale = rationale[:-1] + count_note + "."
 
 print(f"WARRANTS_DEEP_ANALYSIS: {'true' if warrants else 'false'}")
 print(f"SIGNALS_MATCHED: {sig_str}")
