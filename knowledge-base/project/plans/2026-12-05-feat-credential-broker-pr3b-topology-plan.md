@@ -488,6 +488,12 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 - CPO condition C4 (copywriter sign-off on the final strings and the B-2 cards-per-task figure) blocks the flag-on PR, not PR-3b.
 - The `chain-dead`, `session-restart-required`, `graphql-refused`, `body-too-large` and `push-not-vended` agent texts come from `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`.
 
+### Operator decisions (2026-12-05)
+
+- Brand: the vend card's first mention on each surface says "the GitHub access you connected to Soleur" (the workspace's GitHub connection, not the Owner's personal account); later mentions say "your GitHub access". Applied in the copy deck.
+- Scope: asked whether PR-3b ships if the legal re-screen does not clear approval-free push discovery, the operator deferred to the CTO, whose ruling F20 stands: PR-3b ships with GitHub API edits only and pushes stay on `github_push_branch` (reason `push-not-vended`).
+- Wireframes 01-05 approved; frame 06 (destructive warnings) owed before Phase A2.
+
 ## Dependencies & Risks
 
 - PR-3b depends on PR-3a, the signed mirror+verify pair (operator go-ahead, after PR-3a0) and the CLO re-screen.
