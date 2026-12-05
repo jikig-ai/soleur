@@ -1874,19 +1874,12 @@ jobs:
           if grep -q 'variable "ssh_key_path"' variables.tf 2>/dev/null; then
             VAR_ARGS+=(-var="ssh_key_path=/tmp/ci_ssh_key.pub")
           fi
-          # (#13461) The web-platform root has deploy-channel variables with no default that the
-          # prd_terraform config does not hold, so this plan failed on every PR with "No value for
-          # required variable". They come from a committed file of inert placeholders in the root's
-          # census-exempt tests/ directory, not from environment names here: naming them in this
-          # workflow would add new rows to the #9294 deploy-channel census. A var file named on the
-          # command line outranks the TF_VAR_* environment Doppler injects, so `--preserve-env` is
-          # unchanged; it is the LAST element so it also wins over any variable flag added above.
-          # Keyed on the root, fail-closed: a missing file stops the step instead of silently
-          # bringing #13461 back. No apply workflow ever reads this file
-          # (apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins that).
+          # (#13461) Inert placeholders for this root's no-default deploy-channel variables; why, precedence
+          # and the no-apply rule are in the header of the file below. Root-keyed, fail-closed, LAST so it
+          # wins; apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins this block.
           if [[ "$PWD" == */apps/web-platform/infra ]]; then
             if [[ ! -f tests/pr-plan-inert.tfvars ]]; then
-              echo "::error::pr-plan-inert fixture missing (#13461)"
+              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/tests/pr-plan-inert.tfvars (restore it; see #13461)"
               exit 1
             fi
             VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)

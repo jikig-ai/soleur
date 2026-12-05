@@ -9,9 +9,12 @@
 # Precedence: a var file named on the command line outranks the TF_VAR_* environment the step's Doppler
 # wrapper injects, so these values win in that job without any --preserve-env change.
 #
-# NEVER rename this to terraform.tfvars or *.auto.tfvars, and never move it to the root: Terraform would load
-# it automatically in every plan and apply, and push the placeholder webhook secret to the hosts. The
-# .gitignore negation names this exact path, so a renamed copy stays ignored.
+# NEVER rename this to terraform.tfvars or *.auto.tfvars (or their .json forms). Plan and apply load those
+# names automatically from the root, and would push the placeholder webhook secret to the hosts; under tests/,
+# `terraform test` loads them. The .gitignore negation names this exact path, so a renamed copy stays ignored.
+#
+# A green PR plan does NOT validate the real deploy-trio values against server.tf's preconditions: it checks
+# these placeholders, so a PR that tightens a precondition can pass here and still refuse at the merge apply.
 #
 # A new variable with no default that soleur/prd_terraform does not hold needs an inert line here too (F11),
 # or the PR plan goes red with "No value for required variable".

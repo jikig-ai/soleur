@@ -210,7 +210,7 @@ drained tick double-fires the cron. That procedure's `routine_runs` check tells 
    allowlist, and `variables.tf` is under the workflow's `paths:` trigger).
 
    **The Doppler secret is therefore an OVERRIDE, not the switch.** There is still no tfvars file in
-   this root and no `-var-file` in any workflow; every variable reaches terraform through
+   this root and no `-var-file` in any workflow except the pull_request plan's inert fixture (#13461); every variable reaches terraform through
    `doppler run --name-transformer tf-var`, so a secret named `INNGEST_LUKS_CUTOVER_COMPLETE` in
    `soleur/prd_terraform` silently wins over the declared default. (**#8209 / ADR-241:** that path
    is the PRE-cutover one. After the Tier-B cutover the loader is nested — an outer

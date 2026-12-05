@@ -8,32 +8,41 @@
 # tree, not over the files that consume it today.
 #
 # ROWS (plan Phase 5 step 4; every check is a function of its INPUT FILES, so the mutation rows feed it temporary copies):
-#   1  the fixture is tracked and not ignored; the .gitignore carries the exact negation; the auto-loading siblings
-#      (tests/x.auto.tfvars, tests/terraform.tfvars, terraform.tfvars) stay ignored; no tracked *.tfvars* file under the root
-#      is one the rules ignore (a force-added copy).
+#   1  the fixture is tracked and not ignored (`git check-ignore --no-index`: without the flag a tracked path always reads
+#      as not ignored); the .gitignore carries the exact negation; the auto-loading siblings (tests/x.auto.tfvars,
+#      tests/terraform.tfvars, terraform.tfvars, and the .json forms x.auto.tfvars.json, terraform.tfvars.json,
+#      tests/x.auto.tfvars.json) stay ignored; no tracked *.tfvars* file under the root is one the rules ignore.
 #   2  the fixture assigns exactly four names, each declared in variables.tf, equal to the census stems (lower-cased) plus the
 #      declared `_next` partner. Terraform only WARNS on an undeclared var-file name, so this is the only typo defence.
 #   3  the webhook value matches the regex read from the ONE server.tf line `webhook_hmac_shape_ok =` (never file-wide: the
 #      `_next` line carries the same regex), and a 31-character copy does not (also catches an empty extraction).
 #   4  exactly three non-empty values, each containing `placeholder`, each with Shannon entropy below 3.0 bits/char.
-#   5  the plan step carries the root-keyed fail-closed form as the LAST VAR_ARGS element, after the ssh_key_path
-#      conditional and before `set +e`; the plan job `if:` opens with the pull_request conjunct and holds no `||`; the raw
-#      count of the fixture path in the workflow equals its count inside that `run:` (YAML parsed with PyYAML).
-#   6  closed sets over `git ls-files` (knowledge-base/ excluded): (a) the files naming the fixture path are exactly this
-#      suite, the workflow and the root .gitignore (plus the fixture itself, optional); (b) every `-var-file` line is the
-#      workflow's single plan-step line, this suite, or the fixture; (c) the tracked *.tfvars* under the root are exactly
-#      the fixture. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
+#   5  the plan step carries the root-keyed fail-closed form (its ::error:: names the full fixture path and a remedy) as the
+#      LAST VAR_ARGS element, after the ssh_key_path conditional and before `set +e`; its one `terraform plan` command
+#      passes "${VAR_ARGS[@]}"; the plan job `if:` opens with the pull_request conjunct and holds no `||`; the raw count of
+#      the fixture path in the workflow equals its count inside that `run:` (YAML parsed with PyYAML).
+#   6  closed sets over `git ls-files`. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
+#      (a) the files naming the fixture path are exactly this suite, the workflow and the root .gitignore (plus the fixture
+#          itself, optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
+#          artifacts): a runbook naming the fixture path is a violation.
+#      (b) every `-var-file` line is the workflow's single plan-step line, this suite, the fixture, a test FILE (suffix
+#          `.test.*`/`.spec.*`, never under .github/), or a line of the CLOSED list PINNED_VARFILE (path + exact count).
+#          No DIRECTORY exemption: tests/scripts/lib/*.sh is sourced by apply workflows.
+#      (c) the tracked *.tfvars* under the root are exactly the fixture.
+#      (d) every line naming an auto-loading name (terraform.tfvars, *.auto.tfvars, their .json forms) or a `*.tfvars` glob
+#          is in a test file, a .gitignore, the fixture, or the CLOSED list PINNED_AUTOLOAD (path + exact count). This is
+#          the read that names neither the fixture nor -var-file: `cat tests/*.tfvars > ci.auto.tfvars`.
+#      A closed list reds on an unpinned file (`consumer`), a pinned file whose count moved (`count`), or one with no hit
+#      left (`stale`).
 #   7  every stem of the `@stems` record in tests/scripts/trio-baseline.tsv occurs 0 times in the workflow, comments
 #      included, case-insensitive substring. FLOOR: at least 3 stems parsed.
 #
-# DEVIATION FROM THE PLAN TEXT (row 6b), measured at HEAD 5a098321d0: four tracked TEST-CLASS files already spell
-# `-var-file` (two `.test.sh` suites and two files under tests/scripts/, as prose or as scanner fixtures). Row 6b therefore
-# skips files in the census-exempt test class, read at runtime from the `@exempt` record of trio-baseline.tsv (never under
-# .github/, as the census rules). Disclosed residual: a `-var-file` with a glob or variable operand inside a test-class
-# file is not caught by 6b; a test-class file that NAMES the fixture path is still caught by 6a.
-# Other disclosed residuals: a comment-only alias spelling in the workflow is not scanned by row 7 (the census matches
-# aliases in code lines); a local `--affected` run of a workflow-only diff does not select this suite (CI's
-# pull_request.paths does).
+# DISCLOSED RESIDUALS. 6b and 6d skip knowledge-base/ entirely (its prose spells -var-file and tfvars names on ~100 lines);
+# only 6a reads runbooks. A `-var-file` or auto-load write inside a `.test.*`/`.spec.*` file is not caught (a test
+# file is not run by an apply). A flag or file name built from variables (`"-var""-file"`, `"$X.auto.tfvars"`) or an HCL
+# `fileset()` glob that avoids `*.tfvars` is not caught. A comment-only alias spelling in the workflow is not scanned by
+# row 7 (the census matches aliases in code lines). A local `--affected` run of a workflow-only diff does not select this
+# suite (CI's pull_request.paths does), and an edit to tests/scripts/lib/*.sh alone is not in those paths.
 #
 # MUTATION MATRIX (Guard 1). Each mutant is a temporary copy fed to the same row functions; each must change from
 # "no violation" to the named row(s), and each must LAND (differ from its source):
@@ -47,6 +56,16 @@
 #   M8 a fifth assignment / a misspelled `_next` name in the fixture               -> 2
 #   M9 the .gitignore negation line deleted                                        -> 1
 #   M10 a tracked-file walk that returns zero files                                -> walk floor
+#   M11 a 64-character high-entropy webhook value without `placeholder`            -> 4 (marker, entropy)
+#   M12 the `_next` value made non-empty (a fourth non-empty value)                -> 4 (count)
+#   M13 the `*.tfvars.json` ignore line deleted                                    -> 1 (sibling)
+#   M14 a glob -var-file appended to tests/scripts/lib/stock-preflight-gate.sh     -> 6b (consumer)
+#   M15 `cat tests/*.tfvars > ci.auto.tfvars` in apply-web-platform-infra.yml      -> 6d only (consumer)
+#   M16 a second auto-load line in a PINNED_AUTOLOAD file                          -> 6d (count)
+#   M17 the -var-file line removed from a PINNED_VARFILE file                      -> 6b (stale)
+#   M18 a runbook line prescribing the fixture as -var-file                        -> 6a
+#   M19 "${VAR_ARGS[@]}" dropped from the terraform plan command                   -> 5 (invoke)
+#   M20 a VAR_ARGS element appended after the fixture form                         -> 5 (last)
 # Harness: (a) an empty `@stems` record trips the 3-stem floor; (b) a different 64-character [A-Za-z0-9] placeholder webhook
 # value PASSES rows 2-4 (a non-canonical input the rows must accept).
 #
@@ -141,35 +160,48 @@ read_stems() { # <tsv> -> stems, one per line, from the single ^@stems record
   awk '$1 == "@stems" { n++; s = $2 } END { if (n == 1 && s != "") { k = split(s, a, ","); for (i = 1; i <= k; i++) if (a[i] != "") print a[i] } }' "$1"
 }
 stem_floor() { # <stems-file> -> violation line when fewer than 3 stems were parsed
-  local n
-  n="$(grep -c . "$1")" || true
-  if [[ "${n:-0}" -lt 3 ]]; then printf '7 floor: only %s stems parsed (want >= 3)\n' "${n:-0}"; fi
-}
-read_exempt() { # <tsv> -> "dirs<TAB>suffixes" from the single ^@exempt record (dirs ',' list; suffix globs ',' list)
-  awk '$1 == "@exempt" { n++; s = $2 } END { if (n == 1) { split(s, a, ";"); printf "%s\t%s\n", a[1], a[2] } }' "$1"
+  # `got`, never a counter name, and the `if` split across lines: guard-vacuity-floor must not credit this helper as the
+  # suite's floor (it did, through a construction accident, so a MIN_CASES floor rewritten to report via fail() stayed
+  # green there).
+  local got
+  got="$(grep -c . "$1")" || true
+  if [[ "${got:-0}" -lt 3 ]]
+  then
+    printf '7 floor: only %s stems parsed (want >= 3)\n' "${got:-0}"
+  fi
 }
 
 TSV_STEMS="$WORK/stems.txt"
 read_stems "$TSV_REL" > "$TSV_STEMS"
-EXEMPT="$(read_exempt "$TSV_REL")"
-EXEMPT_DIRS="${EXEMPT%%$'\t'*}"
-EXEMPT_SUFFIXES="${EXEMPT#*$'\t'}"
 
-is_test_class() { # <path>: the census-exempt structural test class; never anything under .github/
-  local p="$1" d g base
-  [[ "$p" == .github/* ]] && return 1
-  base="${p##*/}"
-  local IFS=','
-  for d in $EXEMPT_DIRS; do
-    [[ -n "$d" ]] || continue
-    [[ "/$p" == */"$d"/* ]] && return 0
-  done
-  for g in $EXEMPT_SUFFIXES; do
-    [[ -n "$g" ]] || continue
-    # shellcheck disable=SC2053  # the right-hand side is a glob read from @exempt (e.g. .test.*), matched on purpose
-    [[ "$base" == *$g ]] && return 0
-  done
-  return 1
+# Test FILES by suffix, never a test DIRECTORY: tests/scripts/lib/*.sh is sourced and executed by apply workflows
+# (apply-web-platform-infra.yml, apply-deploy-pipeline-fix.yml), so a directory exemption covers production code.
+is_test_file() { # <path>
+  local base="${1##*/}"
+  [[ "$1" != .github/* ]] && [[ "$base" == *.test.* || "$base" == *.spec.* ]]
+}
+
+# CLOSED named lists, "path<TAB>exact hit-line count", measured at HEAD 2cd373fac9 outside knowledge-base/ and outside
+# test files. A hit in any other file is a violation; a pinned file whose count moved (up or down to 0) is one too.
+# 6b, `-var-file`: two non-suffix test files that spell the flag as prose or as a scanner fixture.
+PINNED_VARFILE=$'tests/scripts/argv-bearer-sweep/10-s8-s9.sh\t4
+tests/scripts/test-apply-github-infra-mint-shape.sh\t1'
+# 6d, an auto-loading tfvars name or a *.tfvars glob: ignore rules, docs and walkers that name the pattern to SKIP it.
+# Files named .gitignore are exempt by name (an ignore rule reads and writes nothing).
+PINNED_AUTOLOAD=$'.github/workflows/inngest-provision-rehearsal.yml\t1
+plugins/soleur/agents/engineering/infra/terraform-architect.md\t1
+plugins/soleur/lib/heartbeat-live-reconcile.ts\t1
+plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh\t1
+scripts/lib/test-affected-paths.sh\t1'
+
+closed_hits() { # <row> <pinned> <- "path:lineno" lines on stdin -> violations
+  awk -v row="$1" -v pinned="$2" '
+    BEGIN { k = split(pinned, P, "\n"); for (i = 1; i <= k; i++) if (P[i] != "") { split(P[i], q, "\t"); want[q[1]] = q[2] + 0 } }
+    $0 != "" { f = $0; sub(/:[0-9]+$/, "", f); ln = substr($0, length(f) + 2); got[f]++
+               if (!(f in want)) printf "%s consumer: %s:%s\n", row, f, ln }
+    END { for (f in want) {
+            if (!(f in got)) printf "%s stale: %s is pinned but has no hit\n", row, f
+            else if (got[f] != want[f]) printf "%s count: %s has %d hit lines (pinned %d)\n", row, f, got[f], want[f] } }'
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -287,7 +319,7 @@ lines = [l.strip() for l in run.split("\n")]
 block = [
     'if [[ "$PWD" == */apps/web-platform/infra ]]; then',
     "if [[ ! -f " + fixture + " ]]; then",
-    'echo "::error::pr-plan-inert fixture missing (#13461)"',
+    'echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/' + fixture + ' (restore it; see #13461)"',
     "exit 1",
     "fi",
     "VAR_ARGS+=(-var-file=" + fixture + ")",
@@ -307,6 +339,13 @@ else:
         print("5 order: the form is not before set +e")
     if any(l.startswith("VAR_ARGS+=") or l.startswith("VAR_ARGS=") for l in lines[end:]):
         print("5 last: a VAR_ARGS element is added after the form")
+# The one `terraform plan` command (backslash continuations joined, comment lines dropped) must pass the array.
+code = [l for l in run.replace("\\\n", " ").split("\n") if not l.strip().startswith("#")]
+inv = [l for l in code if "terraform plan " in l]
+if len(inv) != 1:
+    print("5 invoke: %d terraform plan command lines in the run: (want 1)" % len(inv))
+elif '"${VAR_ARGS[@]}"' not in inv[0]:
+    print("5 invoke: the terraform plan command does not pass \"${VAR_ARGS[@]}\"")
 if raw.count(fixture) != run.count(fixture):
     print("5 count: the fixture path occurs %d times in the file, %d inside the plan step run:" % (raw.count(fixture), run.count(fixture)))
 PY
@@ -316,11 +355,13 @@ PY
 # Row 6 + walk floor: closed sets over the tracked tree
 # ---------------------------------------------------------------------------------------------------------------------
 
-# walk <listing> <override-dir> [<cached-hits> <cached-listing>] -> hits on stdout, "path:lineno:text" for the two
-# closed-set needles; the number of files handed to grep is written to $WORK/walk.count. Every listed path is read from the
-# override dir when a copy sits there, else from the checkout. A mutant walk may pass the real walk's hits as a cache: the
+# walk <listing> <override-dir> [<cached-hits> <cached-listing>] -> hits on stdout, "path:lineno:text" for the three
+# closed-set needles (the fixture name, `-var-file`, AUTOLOAD_RE); the number of files handed to grep is written to
+# $WORK/walk.count. Every listed path is read from the override dir when a copy sits there, else from the checkout. A mutant walk may pass the real walk's hits as a cache: the
 # checkout files it did not override are then taken from the cache instead of re-reading ~24k files (only when the cached
 # listing covers every one of them; row "M1 cached == full" proves the two agree).
+# 6d needle: an auto-loading name (terraform.tfvars, *.auto.tfvars, and their .json forms) or a *.tfvars glob.
+AUTOLOAD_RE='\.auto\.tfvars|terraform\.tfvars|\*\.tfvars'
 walk() {
   local listing="$1" ovr="$2" cache_hits="${3:-}" cache_listing="${4:-}"
   local ovr_list="$WORK/walk.ovr" ovr_sel="$WORK/walk.sel" base_list="$WORK/walk.base" nb no
@@ -332,7 +373,7 @@ walk() {
   if [[ -s "$ovr_list" ]]; then
     grep -vxF -f "$ovr_list" "$listing" > "$base_list" || true
     grep -xF -f "$ovr_list" "$listing" > "$ovr_sel" || true
-    (cd "$ovr" && tr '\n' '\0' < "$ovr_sel" | xargs -0 -r grep -H -n -I -s -E -e 'pr-plan-inert\.tfvars' -e '-var-file' --) || true
+    (cd "$ovr" && tr '\n' '\0' < "$ovr_sel" | xargs -0 -r grep -H -n -I -s -E -e 'pr-plan-inert\.tfvars' -e '-var-file' -e "$AUTOLOAD_RE" --) || true
   else
     cp "$listing" "$base_list"
     : > "$ovr_sel"
@@ -341,7 +382,7 @@ walk() {
         && -z "$(comm -23 <(sort -u "$base_list") <(sort -u "$cache_listing"))" ]]; then
     awk -F: 'NR == FNR { keep[$0] = 1; next } ($1 in keep)' "$base_list" "$cache_hits"
   else
-    (tr '\n' '\0' < "$base_list" | xargs -0 -r grep -H -n -I -s -E -e 'pr-plan-inert\.tfvars' -e '-var-file' --) || true
+    (tr '\n' '\0' < "$base_list" | xargs -0 -r grep -H -n -I -s -E -e 'pr-plan-inert\.tfvars' -e '-var-file' -e "$AUTOLOAD_RE" --) || true
   fi
   nb="$(grep -c . "$base_list")" || true
   no="$(grep -c . "$ovr_sel")" || true
@@ -352,10 +393,14 @@ walk_floor() { # <walked> <expected>
   if [[ "$1" -ne "$2" ]]; then printf 'floor: the walk saw %s tracked files, git ls-files lists %s\n' "$1" "$2"; fi
 }
 
+# Knowledge-base paths 6a skips: session artifacts (plans, specs) and archives. A runbook is an executed procedure,
+# so a runbook naming the fixture path is a violation.
+KB_SKIP_6A='^knowledge-base/(project/(plans|specs)/|(.*/)?archive/)'
+
 r6() { # <hits> <listing>
-  local hits="$1" listing="$2" f p rest text want n
+  local hits="$1" listing="$2" f p rest text want n ln
   local -A seen=()
-  # (a) the files naming the fixture path, outside knowledge-base/
+  # (a) the files naming the fixture path, outside the KB_SKIP_6A artifacts
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     seen["$f"]=1
@@ -363,31 +408,42 @@ r6() { # <hits> <listing>
       "$FIXTURE_REL"|"$SUITE_REL"|"$WF_REL"|"$GI_REL") : ;;
       *) printf '6a extra: %s names the fixture path\n' "$f" ;;
     esac
-  done < <(grep -F 'pr-plan-inert.tfvars' "$hits" | cut -d: -f1 | grep -v '^knowledge-base/' | sort -u)
+  done < <(grep -F 'pr-plan-inert.tfvars' "$hits" | cut -d: -f1 | { grep -vE "$KB_SKIP_6A" || true; } | sort -u)
   for want in "$SUITE_REL" "$WF_REL" "$GI_REL"; do
     [[ -n "${seen[$want]:-}" ]] || printf '6a missing: %s does not name the fixture path\n' "$want"
   done
-  # (b) every -var-file line
-  n=0
+  # (b) every -var-file line: the workflow's one plan-step line, test files, or the PINNED_VARFILE closed list
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
-    f="${p%%:*}"; rest="${p#*:}"; text="${rest#*:}"
+    f="${p%%:*}"; rest="${p#*:}"; text="${rest#*:}"; ln="${rest%%:*}"
     case "$f" in
       knowledge-base/*|"$SUITE_REL"|"$FIXTURE_REL") continue ;;
       "$WF_REL")
-        n=$((n + 1))
         text="${text#"${text%%[![:space:]]*}"}"
-        if [[ "$text" != "VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)" ]]; then printf '6b workflow line: %s\n' "${rest%%:*}"; fi
+        if [[ "$text" != "VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)" ]]; then printf '6b workflow line: %s\n' "$ln"; fi
         continue ;;
     esac
-    if is_test_class "$f"; then continue; fi
-    printf '6b consumer: %s:%s carries -var-file\n' "$f" "${rest%%:*}"
-  done < <(grep -F -e '-var-file' "$hits")
+    if is_test_file "$f"; then continue; fi
+    printf '%s:%s\n' "$f" "$ln"
+  done < <(grep -F -e '-var-file' "$hits") | closed_hits 6b "$PINNED_VARFILE"
+  n="$(grep -F -e '-var-file' "$hits" | awk -F: -v wf="$WF_REL" '$1 == wf { k++ } END { print k + 0 }')"
   if [[ "$n" -ne 1 ]]; then printf '6b workflow: %s -var-file lines in %s (want 1)\n' "$n" "$WF_REL"; fi
   # (c) the tracked *.tfvars* under the root
   local tv
   tv="$(grep -E "^${ROOT_REL}/(.*/)?[^/]*\\.tfvars[^/]*\$" "$listing" | sort)" || true
   if [[ "$tv" != "$FIXTURE_REL" ]]; then printf '6c tfvars set: [%s]\n' "$(printf '%s' "$tv" | paste -sd, -)"; fi
+  # (d) every line naming an auto-loading name or a *.tfvars glob (a copy or concatenation into ci.auto.tfvars reads the
+  # fixture with neither the fixture name nor -var-file): test files, .gitignore files, the fixture, or PINNED_AUTOLOAD
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    f="${p%%:*}"; rest="${p#*:}"; text="${rest#*:}"; ln="${rest%%:*}"
+    case "$f" in
+      knowledge-base/*|"$FIXTURE_REL"|.gitignore|*/.gitignore) continue ;;
+    esac
+    if is_test_file "$f"; then continue; fi
+    [[ "$text" =~ $AUTOLOAD_RE ]] || continue
+    printf '%s:%s\n' "$f" "$ln"
+  done < "$hits" | closed_hits 6d "$PINNED_AUTOLOAD"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -410,7 +466,8 @@ r1() { # <gitignore> <listing>
   grep -qxF "$FIXTURE_REL" "$listing" || printf '1 untracked: the fixture is not in git ls-files\n'
   grep -qxF -- "$NEG_LINE" "$gi" || printf '1 negation: the exact line %s is absent\n' "$NEG_LINE"
   if ignored "$gi" "$FIXTURE_REL"; then printf '1 ignored: the rules ignore the fixture\n'; fi
-  for s in "$ROOT_REL/tests/x.auto.tfvars" "$ROOT_REL/tests/terraform.tfvars" "$ROOT_REL/terraform.tfvars"; do
+  for s in "$ROOT_REL/tests/x.auto.tfvars" "$ROOT_REL/tests/terraform.tfvars" "$ROOT_REL/terraform.tfvars" \
+           "$ROOT_REL/x.auto.tfvars.json" "$ROOT_REL/terraform.tfvars.json" "$ROOT_REL/tests/x.auto.tfvars.json"; do
     ignored "$gi" "$s" || printf '1 sibling: %s is no longer ignored\n' "$s"
   done
   while IFS= read -r t; do
@@ -442,17 +499,17 @@ walk "$LISTING" "" > "$HITS"
 WALKED="$(cat "$WORK/walk.count")"
 
 eq "1 git ls-files --error-unmatch finds the fixture" "$(git ls-files --error-unmatch -- "$FIXTURE_REL" > /dev/null 2>&1; echo $?)" "0"
-eq "1 git check-ignore (full repository rules) does not match the fixture" "$(git check-ignore -q -- "$FIXTURE_REL"; echo $?)" "1"
+# --no-index: without it check-ignore skips a TRACKED path and reports "not ignored" whatever the rules say.
+eq "1 git check-ignore --no-index (full repository rules) does not match the fixture" "$(git check-ignore -q --no-index -- "$FIXTURE_REL"; echo $?)" "1"
 eq "1 tracking and ignore rules hold" "$(r1 "$GI_REL" "$LISTING")" ""
 eq "2 the fixture assigns exactly the four declared names" "$(r2 "$FIXTURE_REL" "$VARS_REL" "$TSV_STEMS")" ""
 eq "3 the webhook value fits the server.tf shape regex; a 31-char copy does not" "$(r3 "$FIXTURE_REL" "$SERVER_REL")" ""
 eq "4 three non-empty low-entropy placeholder values" "$(r4 "$FIXTURE_REL")" ""
 eq "5 the plan step carries the root-keyed fail-closed form, last, under a pull_request-only if:" "$(r5 "$WF_REL")" ""
-eq "6 closed sets (a) fixture-path files, (b) -var-file lines, (c) tracked tfvars" "$(r6 "$HITS" "$LISTING")" ""
+eq "6 closed sets (a) fixture-path files, (b) -var-file lines, (c) tracked tfvars, (d) auto-load names and globs" "$(r6 "$HITS" "$LISTING")" ""
 eq "6 floor: the walk saw exactly the git ls-files count ($TRACKED_N)" "$(walk_floor "$WALKED" "$TRACKED_N")" ""
 eq "7 at least 3 stems parsed from @stems" "$(stem_floor "$TSV_STEMS")" ""
 eq "7 no stem is spelled anywhere in the workflow" "$(r7 "$WF_REL" "$TSV_STEMS")" ""
-eq "6b the @exempt record parsed into directory and suffix lists" "$([[ -n "$EXEMPT_DIRS" && -n "$EXEMPT_SUFFIXES" && "$EXEMPT_DIRS" != "$EXEMPT" ]] && echo ok)" "ok"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MUTATION MATRIX (temporary copies, same row functions)
@@ -504,7 +561,7 @@ python3 - "$WF_REL" "$W4" <<'PY'
 import sys
 src = open(sys.argv[1], encoding="utf-8").read()
 fx = "tests/pr-plan-inert" + ".tfvars"
-old_head = '          if [[ "$PWD" == */apps/web-platform/infra ]]; then\n            if [[ ! -f ' + fx + ' ]]; then\n              echo "::error::pr-plan-inert fixture missing (#13461)"\n              exit 1\n            fi\n            VAR_ARGS+=(-var-file=' + fx + ')\n          fi\n'
+old_head = '          if [[ "$PWD" == */apps/web-platform/infra ]]; then\n            if [[ ! -f ' + fx + ' ]]; then\n              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/' + fx + ' (restore it; see #13461)"\n              exit 1\n            fi\n            VAR_ARGS+=(-var-file=' + fx + ')\n          fi\n'
 new = '          if [[ -f ' + fx + ' ]]; then\n            VAR_ARGS+=(-var-file=' + fx + ')\n          fi\n'
 open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old_head, new, 1))
 PY
@@ -565,6 +622,99 @@ walk "$L10" "" > "$M/h10"
 W10="$(cat "$WORK/walk.count")"
 has "M10 RED on the walk floor (0 files walked)" "$(walk_floor "$W10" "$TRACKED_N")" "floor: the walk saw 0 tracked files"
 
+# M11: a high-entropy webhook value with no placeholder marker (built at runtime; it fits the shape regex, so only row 4 sees it)
+F11="$M/fx11.tfvars"
+HI="$(printf '%s' {a..z} {A..Z} {0..9} a b)"
+fixture_set "$FIXTURE_REL" "$F11" "$FX_WEBHOOK_VAR" "$HI"
+landed "M11" "$FIXTURE_REL" "$F11"
+OUT="$(r4 "$F11")"
+has "M11 RED on 4 (the marker arm: a value without placeholder)" "$OUT" "4 marker:"
+has "M11 RED on 4 (the entropy arm: a value at or above 3.0 bits/char)" "$OUT" "4 entropy:"
+
+# M12: the empty _next value made non-empty (a fourth non-empty value)
+F12="$M/fx12.tfvars"
+fixture_set "$FIXTURE_REL" "$F12" "${FX_WEBHOOK_VAR}_next" "0000placeholder0000"
+landed "M12" "$FIXTURE_REL" "$F12"
+has "M12 RED on 4 (the count arm: four non-empty values)" "$(r4 "$F12")" "4 count: 4 non-empty values"
+
+# M13: the *.tfvars.json ignore line deleted
+G13="$M/gitignore13"
+grep -vxF -- '*.tfvars.json' "$GI_REL" > "$G13" || true
+landed "M13" "$GI_REL" "$G13"
+has "M13 RED on 1 (an auto-loading .json sibling is no longer ignored)" "$(r1 "$G13" "$LISTING")" "1 sibling: $ROOT_REL/x.auto.tfvars.json"
+
+# M14: a glob -var-file in a tests/scripts/lib file that an apply workflow sources (no directory exemption)
+O14="$M/o14"; mkdir -p "$O14/tests/scripts/lib"
+cp tests/scripts/lib/stock-preflight-gate.sh "$O14/tests/scripts/lib/stock-preflight-gate.sh"
+# shellcheck disable=SC2016  # the ${...} is the mutant's literal text, never expanded here
+printf '%s\n' 'terraform apply -var-file="${VARFILE:-tests/*.tfvars}"' >> "$O14/tests/scripts/lib/stock-preflight-gate.sh"
+landed "M14" tests/scripts/lib/stock-preflight-gate.sh "$O14/tests/scripts/lib/stock-preflight-gate.sh"
+walk "$LISTING" "$O14" "$HITS" "$LISTING" > "$M/h14"
+has "M14 RED on 6b (a -var-file in an apply-sourced tests/ library)" "$(r6 "$M/h14" "$LISTING")" "6b consumer: tests/scripts/lib/stock-preflight-gate.sh:"
+
+# M15: the fixture concatenated into an auto-loading name (neither the fixture name nor -var-file)
+O15="$M/o15"; mkdir -p "$O15/.github/workflows"
+cp .github/workflows/apply-web-platform-infra.yml "$O15/.github/workflows/apply-web-platform-infra.yml"
+printf '          ( cd apps/web-platform/infra && cat tests/*.tfvars > ci.auto.tfvars )\n' >> "$O15/.github/workflows/apply-web-platform-infra.yml"
+landed "M15" .github/workflows/apply-web-platform-infra.yml "$O15/.github/workflows/apply-web-platform-infra.yml"
+walk "$LISTING" "$O15" "$HITS" "$LISTING" > "$M/h15"
+OUT="$(r6 "$M/h15" "$LISTING")"
+has "M15 RED on 6d (a write to an auto-loading name)" "$OUT" "6d consumer: .github/workflows/apply-web-platform-infra.yml:"
+eq "M15 is not caught by 6a or 6b, so 6d is what turns it red" "$(printf '%s\n' "$OUT" | grep -c '^6[ab] ')" "0"
+
+# M16: a second auto-load line in a PINNED file (the count arm of the closed list)
+O16="$M/o16"; mkdir -p "$O16/plugins/soleur/skills/launch-check/scripts/lib"
+cp plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh "$O16/plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh"
+# shellcheck disable=SC2016  # literal mutant text
+printf '%s\n' 'cp "$F" terraform.tfvars' >> "$O16/plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh"
+landed "M16" plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh "$O16/plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh"
+walk "$LISTING" "$O16" "$HITS" "$LISTING" > "$M/h16"
+has "M16 RED on 6d (a pinned file gained a hit line)" "$(r6 "$M/h16" "$LISTING")" "6d count: plugins/soleur/skills/launch-check/scripts/lib/safe-walk.sh has 2 hit lines (pinned 1)"
+
+# M17: a pinned -var-file file that lost its hit (the stale arm of the closed list)
+O17="$M/o17"; mkdir -p "$O17/tests/scripts"
+grep -vF -e '-var-file' tests/scripts/test-apply-github-infra-mint-shape.sh > "$O17/tests/scripts/test-apply-github-infra-mint-shape.sh" || true
+landed "M17" tests/scripts/test-apply-github-infra-mint-shape.sh "$O17/tests/scripts/test-apply-github-infra-mint-shape.sh"
+walk "$LISTING" "$O17" "$HITS" "$LISTING" > "$M/h17"
+has "M17 RED on 6b (a pinned entry with no hit is stale)" "$(r6 "$M/h17" "$LISTING")" "6b stale: tests/scripts/test-apply-github-infra-mint-shape.sh"
+
+# M18: a runbook prescribing the fixture (knowledge-base/ is skipped by 6a only for plans, specs and archives)
+RB='knowledge-base/engineering/operations/runbooks/inngest-luks-cutover-6894.md'
+if [[ -f "$RB" ]]; then
+  O18="$M/o18"; mkdir -p "$O18/${RB%/*}"
+  cp "$RB" "$O18/$RB"
+  printf '    terraform apply -var-file=tests/pr-plan-inert.tfvars\n' >> "$O18/$RB"
+  landed "M18" "$RB" "$O18/$RB"
+  walk "$LISTING" "$O18" "$HITS" "$LISTING" > "$M/h18"
+  has "M18 RED on 6a (a runbook names the fixture path)" "$(r6 "$M/h18" "$LISTING")" "6a extra: $RB"
+else
+  # A checkout without knowledge-base/ (a sandbox copy) cannot build this mutant; fail loudly, never skip silently.
+  eq "M18 needs $RB (absent in this checkout)" "absent" "present"
+  eq "M18 landed (not built)" "absent" "present"
+fi
+
+# M19: the terraform plan command no longer passes the array
+W19="$M/wf19.yml"
+python3 - "$WF_REL" "$W19" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace('"${VAR_ARGS[@]}" 2>&1)', '2>&1)', 1))
+PY
+landed "M19" "$WF_REL" "$W19"
+has "M19 RED on 5 (the terraform plan command drops \"\${VAR_ARGS[@]}\")" "$(r5 "$W19")" "5 invoke:"
+
+# M20: a VAR_ARGS element appended after the fixture form (the -var-file is no longer last)
+W20="$M/wf20.yml"
+python3 - "$WF_REL" "$W20" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+fx = "tests/pr-plan-inert" + ".tfvars"
+old = "            VAR_ARGS+=(-var-file=" + fx + ")\n          fi\n"
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, old + '          VAR_ARGS+=(-var="x=1")\n', 1))
+PY
+landed "M20" "$WF_REL" "$W20"
+has "M20 RED on 5 (a VAR_ARGS element after the fixture form)" "$(r5 "$W20")" "5 last:"
+
 echo "=== harness rows ==="
 # (a) an empty @stems record trips the floor of 3
 T_A="$M/tsv_a.tsv"
@@ -577,14 +727,13 @@ has "Ha an empty @stems record trips the 3-stem floor" "$(stem_floor "$M/stems_a
 F_B="$M/fx_b.tfvars"
 fixture_set "$FIXTURE_REL" "$F_B" "$FX_WEBHOOK_VAR" "00000000000000000000000000000000000000000000000000000placeholder"
 landed "Hb" "$FIXTURE_REL" "$F_B"
-eq "Hb the 64-character value is what the row was meant to test" "$(V="$(fixture_value "$F_B" "$FX_WEBHOOK_VAR")"; [[ "$V" =~ ^[A-Za-z0-9]{64}$ && "$V" == *placeholder* ]] && echo 64)" "64"
 eq "Hb passes row 2" "$(r2 "$F_B" "$VARS_REL" "$TSV_STEMS")" ""
 eq "Hb passes row 3" "$(r3 "$F_B" "$SERVER_REL")" ""
 eq "Hb passes row 4" "$(r4 "$F_B")" ""
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=48
+MIN_CASES=68
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-plan-inert-tfvars: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
