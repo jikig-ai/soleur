@@ -32,22 +32,29 @@
 # or not, carrying an ungated marker (permission.rejected, SOLEUR_FLOOR_HALT, a `[FAIL]`
 # line, or `PreToolUse` followed by `deny` within 512 characters on one line). compaction counts
 # {"type":"system","subtype":"compact_boundary"} records. Lines that do not parse (the tail
-# read cuts the first one) are skipped. The format is Claude Code JSONL when the file's first
-# record is a Claude record (blank and malformed JSON lines are skipped; a plain-text line
-# or a non-Claude typed record first means not Claude; a record over 8 MiB is judged by a
-# sessionId or Claude type in its first 64 KiB) and the tail's complete lines are not
-# mostly text, so a text log that printed Claude records stays text. A non-Claude transcript falls back to the whole-text match over the tail for every
-# signal except compaction (never raised there) and prints TRANSCRIPT_FORMAT: unrecognized.
+# read cuts the first one) are skipped. A leading byte-order mark is skipped once for every
+# reader. Each line votes through one classifier (classify): Claude record, other (plain
+# text, a `[` log prefix, a non-Claude typed record), or skip (blank, nesting bomb,
+# unparsable `{` line, non-object JSON, object without a string type). The format is
+# Claude Code JSONL when the file's first voting line is Claude (the scan reads at most
+# 8 MiB; a record cut there is judged by a sessionId or Claude type in its first 64 KiB)
+# AND Claude votes outnumber other votes among complete tail lines, or the tail cast none.
+# A tie is not Claude. A text log that printed Claude records stays text unless its first
+# voting line and most of its tail votes are Claude-shaped. A non-Claude transcript falls back to the
+# whole-text match over the tail for every signal except compaction (never raised there)
+# and prints TRANSCRIPT_FORMAT: unrecognized.
 # Scope: RETROSPECTIVE_MAX_TRANSCRIPT_BYTES (default 2097152) bounds only the tail read that
 # format detection, operator_correction and abandoned_approach use. On a Claude transcript,
 # tool_failure and compaction count the WHOLE file in one streaming pass. Thresholds:
 # RETROSPECTIVE_TOOL_FAILURE_THRESHOLD (default 3) and RETROSPECTIVE_COMPACTION_THRESHOLD
 # (default 2; no flag). Any threshold or byte bound that is not an integer, or a threshold
-# below 1, prints a stderr warning and uses its default, so one bad knob never silences
-# every signal (the Stop hook swallows a non-zero exit). If the format read or the pass
-# fails with an OSError, the tail decides and counts, one stderr warning is printed and
-# RATIONALE carries `count=tail-only` (with TRANSCRIPT_FORMAT: unrecognized when the tail
-# does not look like Claude JSONL either).
+# below 1 (below 0 for duration), prints a stderr warning and uses its default, so one bad
+# knob never silences every signal (the Stop hook swallows a non-zero exit). Any failed or
+# refused read prints one `triage-session: warning:` line per failure and marks RATIONALE:
+# `read=failed` (missing, unreadable or non-regular transcript, or a failed tail read) or
+# `count=tail-only` (the format read or the whole-file pass failed; a failed format read
+# takes the unrecognized fallback, a failed pass keeps the format and counts the tail).
+# A below-threshold verdict with either marker reads "Inconclusive", never "Clean session".
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -149,7 +156,8 @@ def knob(raw, default, name, minimum=1):
     return default
 
 
-dur_thresh = knob(dur_thresh_s, 1800, "duration threshold")
+# 0 keeps its meaning for duration: every run is long enough.
+dur_thresh = knob(dur_thresh_s, 1800, "duration threshold", minimum=0)
 tf_thresh = knob(tf_thresh_s, 3, "tool-failure threshold")
 comp_thresh = knob(comp_thresh_s, 2, "RETROSPECTIVE_COMPACTION_THRESHOLD")
 # 0 or below keeps its meaning: an unbounded tail read.
@@ -393,66 +401,92 @@ head_key_bytes = re.compile(
 )
 
 
-def head_is_claude(fh):
-    """Is the file's first record a Claude Code record? Reads at most 64 lines of 8 MiB.
+def classify(line):
+    """One line's vote on the format: ("skip"|"claude"|"other", record or None).
 
-    Blank lines and malformed JSON lines (a nesting bomb, a record whose type is not a
-    string) are skipped, as the tail loop skips them. The first line that is plain text, or
-    a record with a string type that is not Claude's, decides "not Claude". A record over
-    8 MiB cannot be parsed from a cut line, so its first 64 KiB must then carry a sessionId
-    key or a Claude type (Claude Code writes both before the message body).
+    The single rule both the head scan and the tail count use. Skipped: a blank line, a
+    nesting bomb, a `{` line that does not parse (a cut or mid-write record), valid JSON
+    that is not an object, and an object whose type is absent or not a string. Claude: a
+    Claude Code record. Other: plain text, a `[` log prefix, a non-Claude typed record.
     """
-    fh.seek(0)
-    for _ in range(64):
-        raw = fh.readline(HEAD_MAX)
+    line = line.strip()
+    if not line:
+        return "skip", None
+    if not line.startswith(("{", "[")):
+        return "other", None
+    try:
+        rec = json.loads(line)
+    except RecursionError:
+        return "skip", None
+    except ValueError:
+        return ("other" if line.startswith("[") else "skip"), None
+    if not isinstance(rec, dict):
+        return "skip", None
+    if is_claude_record(rec):
+        return "claude", rec
+    return ("other" if isinstance(rec.get("type"), str) else "skip"), None
+
+
+def head_is_claude(fh, base):
+    """Is the file's first non-skipped line (classify) a Claude record? Reads at most 8 MiB.
+
+    A record that reaches the 8 MiB budget cannot be parsed from its cut, so its first
+    64 KiB must then carry a sessionId key or a Claude type (Claude Code writes both
+    before the message body).
+    """
+    fh.seek(base)
+    budget = HEAD_MAX
+    while budget > 0:
+        raw = fh.readline(budget)
         if not raw:
             return False
+        budget -= len(raw)
         # Judge the cut before stripping: a cut that lands on whitespace strips shorter.
-        cut = len(raw) >= HEAD_MAX and not raw.endswith(b"\n")
-        raw = raw.removeprefix(b"\xef\xbb\xbf").strip()
-        if not raw:
-            continue
-        if not raw.startswith((b"{", b"[")):
-            return False
+        cut = budget <= 0 and not raw.endswith(b"\n")
         if cut:
+            raw = raw.strip()
             return raw.startswith(b"{") and head_key_bytes.search(raw[:65536]) is not None
-        try:
-            rec = json.loads(raw.decode("utf-8", "replace"))
-        except (ValueError, RecursionError):
-            continue
-        if not isinstance(rec, dict):
-            continue
-        if is_claude_record(rec):
-            return True
-        if isinstance(rec.get("type"), str):
-            return False
+        kind, _ = classify(raw.decode("utf-8", "replace"))
+        if kind != "skip":
+            return kind == "claude"
     return False
 
 
-def file_lines(fh, limit):
-    """Lines of fh from offset 0 up to limit bytes; a line straddling the bound is dropped."""
-    fh.seek(0)
-    consumed = 0
+def file_lines(fh, base, limit):
+    """Lines of fh from offset base up to offset limit; a line straddling the bound is dropped."""
+    fh.seek(base)
+    consumed = base
     for raw in fh:
         consumed += len(raw)
         if consumed > limit:
             return
-        # json.loads refuses a leading byte-order mark; only the first line can carry one.
-        yield raw[3:] if consumed == len(raw) and raw.startswith(b"\xef\xbb\xbf") else raw
+        yield raw
 
 
 transcript_format = ""
+# Set on any failed or refused read: the verdict is then inconclusive, never clean.
 count_note = ""
 fh = None
 fsize = 0
+
+
+def read_failed(what, e):
+    global count_note
+    name = errno.errorcode.get(getattr(e, "errno", None), type(e).__name__) if e else "refused"
+    sys.stderr.write(f"triage-session: warning: {what} ({name})\n")
+    if not count_note:
+        count_note = " read=failed"
+
+
 if transcript_path:
     # One handle for the tail read and the count pass, bounded by one fstat size.
     # O_NOFOLLOW refuses a leaf symlink (ELOOP); O_NONBLOCK keeps a FIFO from blocking
     # the open before S_ISREG can refuse it.
     try:
         fd = os.open(transcript_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
-    except OSError:
+    except OSError as e:
         fd = -1
+        read_failed("transcript unreadable", e)
     if fd >= 0:
         try:
             st = os.fstat(fd)
@@ -463,16 +497,20 @@ if transcript_path:
             fsize = st.st_size
         else:
             os.close(fd)
+            read_failed("transcript is not a regular file", None)
 if fh is not None:
-    tail_bounded = max_tr_bytes > 0 and fsize > max_tr_bytes
+    # A leading byte-order mark is skipped once here, for every reader of the file.
     try:
-        start = fsize - max_tr_bytes if tail_bounded else 0
+        base = 3 if fh.read(3) == b"\xef\xbb\xbf" else 0
+    except OSError:
+        base = 0
+    tail_bounded = max_tr_bytes > 0 and fsize - base > max_tr_bytes
+    try:
+        start = fsize - max_tr_bytes if tail_bounded else base
         fh.seek(start)
         tr_bytes = fh.read(fsize - start)
     except OSError as e:
-        sys.stderr.write(
-            f"triage-session: warning: transcript tail read failed ({errno.errorcode.get(e.errno, type(e).__name__)})\n"
-        )
+        read_failed("transcript tail read failed", e)
         tr_bytes = b""
     tr_text = tr_bytes.decode("utf-8", errors="replace")
 
@@ -514,30 +552,20 @@ if fh is not None:
         operator_texts = []
         assistant_texts = []
         bash_commands = []
-        # Complete tail lines that parse as a JSON object vs those that do not: a text log
-        # whose first line looks like a Claude record is still a text log. The bounded
-        # read's first line is cut and an unterminated last line may be mid-write, so
-        # neither is counted.
-        claude_records = json_lines = text_lines = 0
+        # Tail lines vote through classify(): a text log whose first line looks like a
+        # Claude record is still a text log. The bounded read's first line is cut, so it
+        # casts no vote; a mid-write last record is an unparsable `{` line, which skips.
+        claude_lines = other_lines = 0
         # split("\n"), not splitlines(): U+2028/U+0085 may sit inside a JSON string.
         tail_lines = tr_text.split("\n")
         first_counted = 1 if tail_bounded else 0
-        last_counted = len(tail_lines) - (0 if tr_text.endswith("\n") else 1)
         for i, line in enumerate(tail_lines):
-            # str.strip() keeps U+FEFF; the file's first line may carry one.
-            line = (line.removeprefix("\ufeff") if i == 0 else line).strip()
-            counted = first_counted <= i < last_counted and line
-            try:
-                rec = json.loads(line) if line.startswith("{") else None
-            except (ValueError, RecursionError):
-                rec = None
-            if not isinstance(rec, dict):
-                text_lines += bool(counted)
+            kind, rec = classify(line)
+            counted = i >= first_counted
+            if kind != "claude":
+                other_lines += counted and kind == "other"
                 continue
-            json_lines += bool(counted)
-            if not is_claude_record(rec):
-                continue
-            claude_records += 1
+            claude_lines += counted
             rtype = rec.get("type")
             if rtype == "user":
                 msg = rec.get("message")
@@ -599,26 +627,23 @@ if fh is not None:
                         if isinstance(cmd, str):
                             bash_commands.append(cmd)
 
-        # Format: Claude Code JSONL when the file's first record is a Claude record
-        # (head_is_claude) and the tail's complete lines are not mostly text. One rule for every tail: a
-        # plain-text log that printed some Claude records, wherever they sit, stays text,
-        # and a clean Claude session whose tail is one cut line stays Claude.
+        # Format, the only rule (both halves use classify): Claude Code JSONL when the
+        # file's first voting line is a Claude record (head_is_claude) and Claude votes
+        # outnumber other votes among complete tail lines, or the tail cast no vote (a
+        # clean session whose tail is one cut line). A tie is not Claude. Residual: a file whose first record AND most complete tail lines are
+        # Claude-shaped is read as Claude whoever wrote it.
         # tool_failure and compaction then come from one streaming pass over the whole file.
+        tail_claude = claude_lines > other_lines or claude_lines == other_lines == 0
         whole = None
-        is_claude = None
+        is_claude = False
         try:
-            is_claude = head_is_claude(fh) and json_lines >= text_lines
+            is_claude = head_is_claude(fh, base) and tail_claude
             if is_claude:
-                whole = count_lines(file_lines(fh, fsize))
+                whole = count_lines(file_lines(fh, base, fsize))
         except OSError as e:
-            name = errno.errorcode.get(e.errno, type(e).__name__)
-            sys.stderr.write(
-                f"triage-session: warning: whole-transcript read failed ({name}); tail only\n"
-            )
-            # The format read itself may have failed: the tail's own lines decide then,
-            # and the marker says the counts and the format came from the tail.
-            if is_claude is None:
-                is_claude = claude_records > 0 and json_lines >= text_lines
+            # Format read failed: is_claude stays False (the fallback). Pass failed:
+            # the format stands and the tail is counted. Either way, tail only.
+            read_failed("whole-transcript read failed; tail only", e)
             count_note = " count=tail-only"
         if is_claude:
             if whole is None:
@@ -670,7 +695,11 @@ sig_str = ",".join(signals) if signals else "none"
 if warrants:
     rationale = f"Deep forensic analysis warranted ({len(signals)} signal(s): {'; '.join(details)}){count_note}."
 else:
-    rationale = f"Clean session below all calibrated triage thresholds; deep forensic analysis not warranted{count_note}."
+    rationale = (
+        f"Inconclusive: below all calibrated triage thresholds on a partial read{count_note}; a read failed, so this is not a clean verdict."
+        if count_note
+        else "Clean session below all calibrated triage thresholds; deep forensic analysis not warranted."
+    )
 
 print(f"WARRANTS_DEEP_ANALYSIS: {'true' if warrants else 'false'}")
 print(f"SIGNALS_MATCHED: {sig_str}")

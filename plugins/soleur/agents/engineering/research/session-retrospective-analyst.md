@@ -49,7 +49,7 @@ SIGNALS_MATCHED: <comma-separated signal IDs or none>
 RATIONALE: <one-line calibrated summary citing observed counts and thresholds>
 ```
 
-The script's `RATIONALE` may carry two qualifiers; keep both in yours. `tool_failures=N>=T(of_which_hook_refusals=H)` means H of the N failures were hook refusals (a subset, not an addend). A trailing `count=tail-only` means the whole-file count failed and `tool_failure`/`compaction` came from the transcript tail only, so a below-threshold result there is inconclusive, not clean; with `TRANSCRIPT_FORMAT: unrecognized` it means the format read itself failed, not that the transcript is non-Claude. A `triage-session: warning:` line on stderr means a read failed (the verdict is inconclusive) or a threshold fell back to its default: quote it with your RATIONALE.
+The script's `RATIONALE` may carry two qualifiers; keep both in yours. `tool_failures=N>=T(of_which_hook_refusals=H)` means H of the N failures were hook refusals (a subset, not an addend). `count=tail-only` means the whole-file read failed and `tool_failure`/`compaction` came from the transcript tail only; with `TRANSCRIPT_FORMAT: unrecognized` it means the format read itself failed, so the transcript is not known to be non-Claude. `read=failed` means the transcript was missing, unreadable, not a regular file, or its tail read failed. Either marker makes a below-threshold result inconclusive (the RATIONALE then starts `Inconclusive:`), never clean. A `triage-session: warning:` line on stderr means a read failed (the verdict is inconclusive) or a threshold fell back to its default: quote it with your RATIONALE.
 
 ## Cloud Mode & Depth-1 Harness Compatibility
 

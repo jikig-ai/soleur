@@ -880,6 +880,25 @@ else
   fail "T19g 60k PreToolUse words on one tool_result line finish within 20s" "rc=$TR_RC out=$TR_OUT"
 fi
 
+# T19i: dense PreToolUse words that DO end in deny reach the deny regex; its gap may not
+# cross a word-bounded start, so the cost stays near a sparse control of the same size
+# (without the lookahead each start backtracks 512 characters: about 18x slower).
+t19i_run() {
+  python3 -I -c 'import json, sys; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture19i","content":sys.argv[1] * 400000 + "PreToolUse deny"}]}}))' "$1" > "$TMP/t19i.jsonl"
+  local t0=$EPOCHREALTIME
+  local rc=0
+  timeout -k 2 60 bash "$TRIAGE_SUT" --transcript "$TMP/t19i.jsonl" >/dev/null 2>&1 || rc=$?
+  # Prints "<ms> <rc>": the caller runs this in a subshell, so rc must travel on stdout.
+  python3 -I -c 'import sys; print(int((float(sys.argv[2]) - float(sys.argv[1])) * 1000), sys.argv[3])' "$t0" "$EPOCHREALTIME" "$rc"
+}
+read -r T19I_CTL_MS T19I_CTL_RC < <(t19i_run 'fixturexx ')
+read -r T19I_MS TR_RC < <(t19i_run 'PreToolUse ')
+if [[ "$TR_RC" -eq 0 && "$T19I_CTL_RC" -eq 0 && "$T19I_MS" -lt $(( T19I_CTL_MS * 4 + 2000 )) ]]; then
+  pass "T19i dense PreToolUse words ending in deny stay near a sparse control"
+else
+  fail "T19i dense PreToolUse words ending in deny stay near a sparse control" "rc=$TR_RC dense=${T19I_MS}ms control=${T19I_CTL_MS}ms"
+fi
+
 # T19h: the bounded deny arm still matches within the bound (two calls, one match each;
 # pinned at --tool-failure-threshold 2).
 triage_tr t19h --tool-failure-threshold 2 <<'EOF'
@@ -1498,7 +1517,6 @@ lines = {
     "r16d": refusals3 + ["" for _ in range(5000)],
     "r21": pad(8192) + refusals3 + pad(8192),
     "r22": [user([refusal(i, msg="BLOCKED: fixture deny")]) for i in (1, 2, 3)],
-    # is_error true admits the line past the prefilter, so only the deny guard decides.
     # A cut at 8 MiB that lands on whitespace, and an unbounded tail whose only line has a BOM.
     "r16j": [dump({"sessionId": "fixture", "type": "user",
                    "message": {"role": "user", "content": "fixture " + " " * (9 << 20)}})]
@@ -1506,7 +1524,20 @@ lines = {
     "r16k": ["\ufeff" + boundary()],
     # An unbounded pretooluse token between PreToolUse and deny does not end the gap.
     "r23c": [user([result(i, "PreToolUse hook (pretooluse_guard.sh): deny", False)]) for i in (1, 2, 3)],
+    # is_error true admits the line past the prefilter, so only the deny guard decides.
     "r23": [user([result(i, "PreToolU\u017fe fixture deny")]) for i in (1, 2, 3)],
+    # A first record over 8 MiB that is not Claude: its key prefix says so.
+    "r16l": [dump({"type": "session_meta", "payload": "q" * (9 << 20)})] + [boundary(), boundary()],
+    # A forged Claude first line over a log of typed non-Claude JSON and text.
+    "r16n": [dump({"type": "user", "sessionId": "fixture", "message": {"content": "hi"}})]
+    + ["Exit code: 1"] * 3 + ["ABANDONED_APPROACH: fixture"] * 3
+    + [dump({"type": "log", "msg": "fixture ok"})] * 7,
+    # A tie between Claude records and text lines.
+    "r16o": [boundary(), "fixture build log: step one ok", boundary(), "fixture build log: step two ok"],
+    # A `[` log prefix first, then Claude records.
+    "r16p": ["[INFO] fixture boot", boundary(), boundary()],
+    # Two 5 MiB typeless records exhaust the 8 MiB head budget before the Claude records.
+    "r16q": [dump({"k": "q" * (5 << 20)}), dump({"k": "q" * (5 << 20)}), boundary(), boundary()],
     "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
     "r20": [user([result(i, "Exit code 1\nfixture failure")], spaced=True) for i in (1, 2, 3)],
     "r19": [
@@ -1552,7 +1583,7 @@ helper_self_test() {
   return "$rc"
 }
 helper_self_test || { printf 'R-row helper self-test failed\n' >&2; exit 1; }
-for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r16f r16g r16gb r16h r16i r16j r16k r17 r19 r20 r21 r22 r23 r23c; do
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r16f r16g r16gb r16h r16i r16j r16k r17 r19 r20 r21 r22 r23 r23c r16l r16n r16o r16p r16q; do
   gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
 done
 [[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
@@ -1685,6 +1716,28 @@ verdict "R16j a first record cut at 8 MiB on whitespace is still recognised" $?
 tri "$TMP/r16k.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=1
 { [[ "$TR_RC" -eq 0 ]] && has_sig compaction && ! has_fmt && [[ "$(head -c 3 "$TMP/r16k.jsonl" | od -An -tx1 | tr -d ' ')" == efbbbf ]]; }
 verdict "R16k an unbounded tail whose first line carries a BOM reads as Claude" $?
+tri "$TMP/r16l.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R16l a first record over 8 MiB whose key prefix is not Claude is not Claude" $?
+# A clean session caught mid-write: the unterminated last line casts no vote.
+python3 -I -c 'import json, sys
+say = {"type": "assistant", "sessionId": "fixture", "message": {"role": "assistant", "content": [{"type": "text", "text": "fixture long " + "y" * 6000 + " you missed it, stop and revert that."}]}}
+sys.stdout.write(json.dumps(say) + "\n" + json.dumps(say)[:3000])' > "$TMP/r16m.jsonl"
+tri "$TMP/r16m.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt && [[ "$(tail -c 1 "$TMP/r16m.jsonl")" != "" ]]; }
+verdict "R16m a mid-write last record casts no format vote" $?
+tri "$TMP/r16n.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig tool_failure && has_sig abandoned_approach; }
+verdict "R16n a forged first line over typed non-Claude JSON and text stays text" $?
+tri "$TMP/r16o.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R16o a tie between Claude records and text lines is not Claude" $?
+tri "$TMP/r16p.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R16p a [ log prefix first is not Claude" $?
+tri "$TMP/r16q.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R16q the head scan stops at its 8 MiB budget" $?
 tri "$TMP/r17.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
 verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
@@ -1710,7 +1763,7 @@ tri "$TMP/r22.jsonl" 3
 verdict "R22 a refusal matching two arms counts once" $?
 # R23: the deny arm folds ASCII case only, so its byte prefilter is a necessary condition.
 tri "$TMP/r23.jsonl" 3
-{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && grep -q 'PreToolUſe' "$TMP/r23.jsonl" \
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && ! has_fmt && grep -q 'PreToolUſe' "$TMP/r23.jsonl" \
   && grep -q '"is_error":true' "$TMP/r23.jsonl"; }
 verdict "R23a PreToolUſe (U+017F) deny on an error result does not count on the Claude arm" $?
 printf 'PreToolUſe fixture deny %s\n' 1 2 3 > "$TMP/r23.txt"
@@ -1718,7 +1771,7 @@ tri "$TMP/r23.txt" 3
 { [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig tool_failure; }
 verdict "R23b PreToolUſe (U+017F) deny does not count in the text fallback" $?
 tri "$TMP/r23c.jsonl" 3
-{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! grep -q '"is_error":true' "$TMP/r23c.jsonl"; }
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt && ! grep -q '"is_error":true' "$TMP/r23c.jsonl"; }
 verdict "R23c an unbounded pretooluse token inside the deny gap does not end it" $?
 # R24: python3 -I, so a module in the caller's directory cannot shadow the stdlib.
 mkdir -p "$TMP/r24"
@@ -1729,13 +1782,21 @@ verdict "R24 a datetime.py in the working directory does not shadow the stdlib" 
 
 mkfifo "$TMP/r18.fifo"
 TRI_TO=10 tri "$TMP/r18.fifo" 3
-{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
-verdict "R18a a FIFO transcript is refused without blocking" $?
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt && rationale_has 'Inconclusive:' && rationale_has 'read=failed' \
+  && grep -q 'triage-session: warning: transcript is not a regular file' "$TMP/r18.fifo.err"; }
+verdict "R18a a FIFO transcript is refused without blocking, as inconclusive" $?
 ln -s "$TMP/r1.jsonl" "$TMP/r18-link.jsonl"
 tri "$TMP/r18-link.jsonl" 3
-{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
-verdict "R18b a symlinked transcript is refused" $?
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt && rationale_has 'read=failed'; }
+verdict "R18b a symlinked transcript is refused, as inconclusive" $?
+TR_OUT="$(bash "$TRIAGE_SUT" --transcript "$TMP/r25-absent.jsonl" 2>"$TMP/r25.err")"; TR_RC=$?
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && rationale_has 'Inconclusive:' && rationale_has 'read=failed' \
+  && ! rationale_has 'Clean session' && grep -q 'transcript unreadable (ENOENT)' "$TMP/r25.err"; }
+verdict "R25 a missing transcript is inconclusive, not clean" $?
+tri "$TMP/r2a.jsonl" 3 RETROSPECTIVE_DURATION_THRESHOLD_SEC=0
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! grep -q 'duration threshold' "$TMP/r2a.jsonl.err"; }
+verdict "R7i a duration threshold of 0 is accepted" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 149 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 158 && "$fails" -eq 0 ]]

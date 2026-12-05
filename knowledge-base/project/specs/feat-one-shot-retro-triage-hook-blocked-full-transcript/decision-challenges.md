@@ -53,3 +53,21 @@ These rows append to the rulings above. They do not edit them: each names the ro
 | Byte-bound warning text | technical | Not fixed, cosmetic. A non-integer byte bound warns `must be an integer >= -4611686018427387904`. The value falls back correctly; only the minimum shown in the message is odd. |
 
 Pin 146 -> 149. A sandbox mutant of each fix reds its row.
+
+## Escalated-panel rulings — 2026-12-05 (10 seats over f03491095d..059ee027d1)
+
+The panel ran because `f89df47902` landed after the verification pass (review `risk-tier-and-fix-rounds.md` §4); the fix-round trailer `d2ad43fc7f` named a range that no seat had read. Three P2s, about eight P3s; all fix-introduced except the unreadable-transcript case.
+
+| Item | Class | Ruling |
+|------|-------|--------|
+| Majority counted any JSON object (security, P2) | technical | Fixed, and supersedes the "Format rule" row's text-majority half. One classifier, `classify()`, now gives every line one vote — `claude`, `other` (plain text, a `[` log prefix, a non-Claude typed record) or `skip` (blank, nesting bomb, unparsable `{` line, non-object JSON, an object without a string type) — and both `head_is_claude` and the tail count use it. Claude needs its first voting line to be Claude AND more Claude votes than other votes among complete tail lines, or no tail vote at all; a tie is not Claude (R16n, R16o; architecture P3). Stated residual: a file whose first voting line and most tail votes are Claude-shaped reads as Claude whoever wrote it. Measured: 741/741 local transcripts still read as Claude, none inconclusive. |
+| OSError path re-applied the retired tail-record rule (git-history, P2) | technical | Fixed. A failed format read leaves `is_claude` False: the unrecognized fallback, with `count=tail-only`. A failed pass keeps the format and counts the tail. Single-sourcing (architecture P3) is closed: the format rule is defined once. No row injects an OSError; the paths are two assignments, covered in review (unchanged from the "Read-error marker" ruling). |
+| Partial-read verdict read as clean (agent-native, P2; architecture P3) | technical | Fixed. Every failed or refused read — missing, unreadable or non-regular transcript, tail read, format read, pass — prints a `triage-session: warning:` line and marks RATIONALE `read=failed` or `count=tail-only`; a below-threshold verdict with a marker reads `Inconclusive: …`, never `Clean session` (R18a, R18b, R25). SKILL.md Phase 1 step 4 now reports that case as inconclusive instead of stopping cleanly; the Phase 2 sentence it replaced could never run. The analyst doc says "not known to be non-Claude". |
+| `[` log prefix skipped as malformed JSON (pattern, structural, code-quality, P3) | technical | Fixed by `classify()`: an unparsable `[` line votes other (R16p). |
+| BOM normalised in three places, missed in a fourth (simplicity, code-quality, pattern, P3) | technical | Fixed. The mark is detected once as a `base` offset that every reader seeks past; the three per-reader strips are gone. Supersedes the "Verifier-pass" BOM row's mechanism. |
+| Head scan had no total budget (performance, P3) | technical | Fixed. One 8 MiB budget across the whole scan; the line that exhausts it is judged by the key-prefix check (R16q). |
+| Duration threshold 0 (git-history, P3) | technical | Fixed. Duration keeps 0 as a valid value (every run is long enough), as before this PR (R7i). |
+| Test gaps (test-design, P3) | technical | Fixed. Non-Claude record over 8 MiB (R16l); mid-write last record (R16m: the unterminated-line exclusion was removed, because `classify()` already skips an unparsable `{` line and the battery showed the exclusion changed no verdict); dense `PreToolUse … deny` timing against a sparse control (T19i); R23a and R23c assert the Claude path; the R23 comment was moved. |
+| Stale `tasks.md` 3.6 and `red-summary.md` line 17 "exit 2" (git-history, P3) | technical | Not edited. Both are dated records of the plan and of the RED run, which were true when written; the "Fix-round 1" knob row supersedes them. |
+
+Pin 149 -> 158. Battery 5 mutated 12 fixes in a sandbox: 11 mutants red their row; the 12th (counting the unterminated last line) survived as an equivalent mutant, and its code was removed.
