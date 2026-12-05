@@ -22,6 +22,6 @@ Plan: `knowledge-base/project/plans/2026-12-05-chore-r2-soleur-token-expiry-foll
 ## 4. Ship and enroll
 
 - [ ] 4.1 PR body: `Ref #13505`, `Ref #13199`; zero closing keywords next to `#13505`.
-- [ ] 4.2 After PR creation: `gh issue edit 13505 --add-label follow-through`.
-- [ ] 4.3 Append the single directive line `<!-- soleur:followthrough script=scripts/followthroughs/r2-soleur-token-expiry-13505.sh earliest=2027-02-01T00:00:00Z -->` to the #13505 body outside any fence (`gh issue view --json body` -> edit -> `gh issue edit --body-file`).
-- [ ] 4.4 Verify `gh issue view 13505 --json labels,body`: label present, directive exactly once.
+- [x] 4.2 After PR creation: `gh issue edit 13505 --add-label follow-through`.
+- [x] 4.3 Append the single directive line `<!-- soleur:followthrough script=scripts/followthroughs/r2-soleur-token-expiry-13505.sh earliest=2027-02-01T00:00:00Z -->` to the #13505 body outside any fence (`gh issue view --json body` -> edit -> `gh issue edit --body-file`).
+- [x] 4.4 Verify `gh issue view 13505 --json labels,body`: label present, directive exactly once.

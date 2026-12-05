@@ -2,11 +2,11 @@
 # r2-soleur-token-expiry-13505.sh prints the expiry warning and exits 5, always: never 0 or 1 (it must
 # not close or reopen #13505), 78 under xtrace. It is a constant, so it is pinned as one: line 1 and
 # everything from `set -uo pipefail` to the end must equal the text below byte for byte, and only comments
-# and blank lines may stand between (pinned() prints those other lines after a separator, so code moved
-# into the header cannot pass as the tail). A wording change is made in both files. It is also run the
-# way the sweeper's launcher runs it (directly, with the launcher's fixed PATH, HOME and
-# SOLEUR_FT_EARLIEST only, time-boxed), and it must write nothing to stderr, because the launcher's
-# stderr goes into the public comment.
+# and blank lines may stand between (code moved from the tail into the header is caught by the xtrace
+# clause: see the movedexit row). A wording change is made in both files. It is also run the way the
+# sweeper's launcher runs it (directly, with the launcher's fixed PATH, checked against the sweeper, the
+# forwarded HOME and SOLEUR_FT_EARLIEST only, time-boxed), and it must write nothing to stderr, because
+# the launcher's stderr goes into the public comment.
 
 set -uo pipefail
 
@@ -23,11 +23,12 @@ bad() { fail=$((fail + 1)); printf '[FAIL] %s\n' "$1"; }
 D="$(mktemp -d -t soleur-run.$$.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 1; }
 trap 'rm -rf "$D"' EXIT
 
-if ! grep -qF "env = {b\"PATH\": b\"$LAUNCH_PATH\"}" "$SWEEPER"; then
-  printf '[FATAL] LAUNCH_PATH no longer matches the launcher PATH in %s\n' "$SWEEPER" >&2; exit 1
+# The launcher's PATH line, exactly once and as code (not a comment), and its HOME forwarding.
+if [ "$(grep -cxF "    env = {b\"PATH\": b\"$LAUNCH_PATH\"}" "$SWEEPER")" != 1 ] \
+  || ! grep -qE '^ +export -- HOME ' "$SWEEPER"; then
+  printf '[FATAL] the launch environment no longer matches the launcher in %s\n' "$SWEEPER" >&2; exit 1
 fi
 
-SEP='--- header lines that are neither blank nor a comment (want: none) ---'
 cat > "$D/want" <<'EOC'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -46,21 +47,19 @@ printf '%s\n' \
   '' \
   '- Re-mint the token before 2027-03-02. The mint and the Doppler write are owner actions, each with its' \
   '  own typed go naming the exact command.' \
-  '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02` finds it, including' \
-  '  scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
+  '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02 -- scripts apps`' \
+  '  finds it, including scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
   '- Then edit the directive in the body of #13505 so its earliest= is about a month before the new expiry.' \
-  '  These comments stop once that date is in the future.' \
-  '- Do not remove the `follow-through` label to silence this before the re-mint: it is the only reminder' \
-  '  of this expiry.'
+  '  This comment repeats after every daily sweep until that date is in the future.' \
+  '- Do not remove the `follow-through` label before the re-mint: it is the only reminder of this expiry.' \
+  '  If #13505 is closed, move the directive and the label to a new tracker instead.'
 exit 5
 EOC
-printf '%s\n' "$SEP" >> "$D/want"
 
-# The pinned part of a probe, a separator, then any line of its header that is neither blank nor a comment.
+# The pinned part of a probe, then any line of its header that is neither blank nor a comment (want: none).
 pinned() {
   head -n 1 "$1"
   sed -n '/^set -uo pipefail$/,$p' "$1"
-  printf '%s\n' "$SEP"
   # -a and the C locale: one invalid byte must not make grep drop the line as binary.
   sed '1d;/^set -uo pipefail$/,$d' "$1" | LC_ALL=C grep -avE '^(#.*)?$'
 }
@@ -74,7 +73,7 @@ verdict() {
   [ "$rc" -eq 5 ] || { printf 'rc %s (want 5)' "$rc"; return; }
   if [ -s "$D/err" ]; then printf 'writes to stderr'; return; fi
   # The comment is public: the sweeper keeps the last 4000 bytes and strips lines starting with +.
-  if [ "${#out}" -ge 3500 ]; then printf 'output of 3500 bytes or more'; return; fi
+  if [ "$(printf '%s\n' "$out" | wc -c)" -ge 3500 ]; then printf 'output of 3500 bytes or more'; return; fi
   if grep -qF '@' <<<"$out"; then printf 'output has an @ (a mention)'; return; fi
   if grep -qF '<!--' <<<"$out"; then printf 'output has <!--'; return; fi
   if grep -qE '^\+' <<<"$out"; then printf 'output has a line the sweeper strips as trace'; return; fi
@@ -94,7 +93,7 @@ fi
 pass=0; fail=0
 printf '#!/usr/bin/env bash\nexit 0\n' > "$D/neg.sh"; chmod +x "$D/neg.sh"
 if [ "$(verdict "$D/neg.sh")" != 'rc 0 (want 5)' ]; then
-  printf '[FATAL] self-test: a script that exits 0 was not judged by its exit code\n' >&2; exit 1
+  printf '[FATAL] self-test: a script that exits 0 was not judged by its exit code (is timeout on LAUNCH_PATH?)\n' >&2; exit 1
 fi
 
 if [ ! -f "$PROBE" ]; then
@@ -116,15 +115,17 @@ mutate exit1     's/^exit 5$/exit 1/'                              'rc 1 (want 5
 mutate shebang   '1s/bash$/bashh/'                                 'rc 127 (want 5)'
 mutate earliest  's/^(exit 5)$/[ -n "${SOLEUR_FT_EARLIEST:-}" ] \&\& exit 0\n\1/' 'rc 0 (want 5)'
 mutate stderr    's/^(exit 5)$/printf "note\\n" >\&2\n\1/'          'writes to stderr'
-mutate long      's/^(exit 5)$/printf "%03600d\\n" 0\n\1/'         'output of 3500 bytes or more'
-mutate mention   "s/^  'From that date/  '@someone From that date/" 'output has an @ (a mention)'
-mutate comment   's/^(exit 5)$/printf "<!-- x -->\\n"\n\1/'        'output has <!--'
-mutate plusline  's/^(exit 5)$/printf "+ x\\n"\n\1/'               'output has a line the sweeper strips as trace'
-mutate wfcmd     's/^(exit 5)$/printf "::warning::x\\n"\n\1/'      'output has a workflow-command line'
+# Exactly 3500 bytes with the probe's 986: the boundary itself.
+mutate long      's/^(exit 5)$/printf "%02513d\\n" 0\n\1/'         'output of 3500 bytes or more'
+mutate mention   "s/^  'From that date/  '@ From that date/"        'output has an @ (a mention)'
+mutate comment   's/^(exit 5)$/printf "<!--\\n"\n\1/'              'output has <!--'
+mutate plusline  's/^(exit 5)$/printf "+\\n"\n\1/'                 'output has a line the sweeper strips as trace'
+mutate wfcmd     's/^(exit 5)$/printf "::\\n"\n\1/'                'output has a workflow-command line'
 mutate noxtrace  '/^  \*x\*\)/d'                                   'rc 5 under xtrace (want 78)'
 mutate latetrace '/^case/,/^esac/d;s/^exit 5$/case "$-" in *x*) exit 78 ;; esac\nexit 5/' 'prints the message under xtrace'
 # A dropped continuation runs the next message line as a command, which the stderr clause sees.
-mutate noslash   '/These comments stop/s/ \\$//'                   'writes to stderr'
+mutate noslash   '/This comment repeats/s/ \\$//'                  'writes to stderr'
+mutate movedexit '/^exit 5$/d;s/^(set -uo pipefail)$/exit 5\n\1/'  'rc 5 under xtrace (want 78)'
 # What no run here can see: a branch not taken, code written as a literal, code in the header, changed words.
 PIN='differs from the pinned text'
 mutate date      's/^(exit 5)$/printf -v n "%(%Y)T" -1; [ "$n" -gt 2090 ] \&\& exit 0\n\1/' "$PIN"
@@ -139,16 +140,17 @@ mutate inverted  's/- Re-mint the token before/- Do not re-mint the token before
 mutate swapped   's/about a month before the new expiry/about a month after the new expiry/' "$PIN"
 mutate appended  's/^(exit 5)$/printf "Nothing is owed.\\n"\n\1/'  "$PIN"
 
-# mutate() must fail a mutant killed for the wrong reason (printf + exit, not through the helpers).
-p0=$pass; f0=$fail
-mutate selftest 's/^exit 5$/exit 0/' 'writes to stderr' >/dev/null
-if [ "$pass" -ne "$p0" ] || [ "$fail" -ne $((f0 + 1)) ]; then
-  printf '[FATAL] self-test: mutate() accepted a mutant killed for the wrong reason\n' >&2; exit 1
+# mutate() must report a mutant killed for the wrong reason and a mutant that survives, each as that exact
+# FAIL line (run in a subshell, so the counters above are untouched; printf + exit, not the helpers).
+st1="$(mutate selftest 's/^exit 5$/exit 0/' 'writes to stderr')"
+st2="$(mutate survivor 's/^(# Convention:.*)$/\1 x/' "$PIN")"
+if [ "$st1" != "[FAIL] mutant selftest: got 'rc 0 (want 5)', want 'writes to stderr'" ] \
+  || [ "$st2" != "[FAIL] mutant survivor: got '', want '$PIN'" ]; then
+  printf '[FATAL] self-test: mutate() did not report a wrong-reason kill and a survivor as failures\n' >&2; exit 1
 fi
-pass=$p0; fail=$f0
 
-# --- assertion count (printf + exit, not through the helpers): the probe row plus 22 mutants ---
-WANT_ASSERTIONS=23
+# --- assertion count (printf + exit, not through the helpers): the probe row plus 23 mutants ---
+WANT_ASSERTIONS=24
 if [ "$((pass + fail))" -ne "$WANT_ASSERTIONS" ]; then
   printf '[FATAL] assertion count: %s ran, want %s\n' "$((pass + fail))" "$WANT_ASSERTIONS" >&2
   exit 1

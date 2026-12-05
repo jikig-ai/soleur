@@ -30,3 +30,10 @@ cto_spawns=1
 - Run directly instead: new suite 19/19; followthrough-exec-bit, lint-followthrough-varq-ban (live), lint-shell-trace-credential-refusal --changed, lint-shell-capture-exit, guard-vacuity-floor, fixture-relative-assert, fixture-dir-operand-assert, 8 shard-manifest consumer suites, followthrough-predicate-parity, ship-followthrough-directive: all rc 0.
 - lint-followthrough-varq-ban.test.sh timed out at 500s under host load (recorded ~90s); left to CI.
 - Deviation from plan: added a `stderr` mutant and moved `noslash` to the stderr clause (a dropped continuation now writes "command not found" to stderr, caught before the pin). 18 mutants, floor 19.
+
+## Review Phase
+- Panel at cf2f43475f: 8/8 seats (risk tier none); 5 P2 + 23 P3 after dedup. Fix 0fcc3e634f; trailer 10f2eb9329.
+- Fix round 1 (4 seats on cf2f43475f..0fcc3e634f): 1 P2 (unsupported "revoked (#13199 P3)") + ~15 P3, fixed in round 2.
+- Supersedes the Work Phase counts above: suite 24/24 (23 mutants, exact count 24); RETIREMENT no longer deletes on #13505 close.
+- Pre-existing findings filed: #13592 (sweeper accepts *.test.sh as script=), #13593 (backport to the 13198 suite).
+- #13505 enrolled: `follow-through` label and exactly one directive, verified with gh issue view.

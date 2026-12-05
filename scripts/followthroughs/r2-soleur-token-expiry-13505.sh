@@ -16,20 +16,22 @@
 # directive gates the open and the closed sweep. Since this never exits 0, an edited earliest= cannot
 # close #13505; it only moves when the warning starts (a later date delays or silences it).
 #
-# RE-MINT: the mint and the Doppler write are owner actions (the scope is recorded in
-# apps/web-platform/infra/main.tf at the cloudflare.r2_soleur provider). Afterwards:
-#   1. One PR updates every recorded copy of the date (`git grep 2027-03-02`): the message below, its
-#      .test.sh (pinned text and the expiry mutant), and the infra copies. Editing
-#      apps/web-platform/infra/*.tf triggers a production apply.
+# RE-MINT: the mint and the Doppler write are owner actions (read the SCOPE LEDGER above
+# variable "cf_api_token_r2_soleur" in apps/web-platform/infra/variables.tf first). Afterwards:
+#   1. One PR updates every recorded copy of the date (`git grep 2027-03-02 -- scripts apps`): the
+#      message below, its .test.sh (pinned text and the expiry mutant), and the infra copies. Editing
+#      apps/web-platform/infra/*.tf triggers a production apply. Knowledge-base hits are archival.
 #   2. Edit the directive in the body of #13505 so earliest= is about a month before the new expiry.
 #      The daily comments stop after step 2, not after the PR.
 #
 # ONE DIRECTIVE: the sweeper honours only the first directive on an issue. A later probe for #13505's own
-# criteria must first move this directive (and the label) to a dedicated tracker.
+# criteria must first move this directive (and the label) to a dedicated tracker, and the same move needs
+# a PR that changes "#13505" in the message, its .test.sh pin and this header to the new tracker.
 #
-# RETIREMENT: only once something else warns before this token expires (the drift check's expires_on
-# window, #13505 criterion 2 / #13086, seen warning on this token) or the token is revoked (#13199 P3).
-# If #13505 closes before then, move the directive and the label to a dedicated tracker; do not delete.
+# RETIREMENT: only once something else warns at least 30 days before this token expires (the drift
+# check's expires_on window, #13505 criterion 2 / #13086, seen warning on this token) or the token is
+# revoked (none is planned: #13199 P3 only withholds it from jobs by default). If #13505 closes before
+# then, move the directive and the label to a dedicated tracker as above; do not delete.
 # To retire: remove the `follow-through` label first (and `needs-attention` if present), then every other
 # site together: this file, its .test.sh, the run_suite line and its comment in scripts/test-all.sh, the
 # rows in scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv, and the directive in the body of
@@ -53,10 +55,10 @@ printf '%s\n' \
   '' \
   '- Re-mint the token before 2027-03-02. The mint and the Doppler write are owner actions, each with its' \
   '  own typed go naming the exact command.' \
-  '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02` finds it, including' \
-  '  scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
+  '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02 -- scripts apps`' \
+  '  finds it, including scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
   '- Then edit the directive in the body of #13505 so its earliest= is about a month before the new expiry.' \
-  '  These comments stop once that date is in the future.' \
-  '- Do not remove the `follow-through` label to silence this before the re-mint: it is the only reminder' \
-  '  of this expiry.'
+  '  This comment repeats after every daily sweep until that date is in the future.' \
+  '- Do not remove the `follow-through` label before the re-mint: it is the only reminder of this expiry.' \
+  '  If #13505 is closed, move the directive and the label to a new tracker instead.'
 exit 5
