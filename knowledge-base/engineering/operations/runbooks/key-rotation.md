@@ -314,7 +314,7 @@ summary the same reason. Find it and the issue with:
 
 ```bash
 gh run view <id> --log | grep -E 'key-rotate (verdict|check)'
-gh issue list --label action-required --search 'key-rotate in:title'
+gh issue list --state open -L 100 --label action-required --search 'key-rotate in:title'
 ```
 
 Read the run; unless you cancelled it yourself, treat it as a route fault.

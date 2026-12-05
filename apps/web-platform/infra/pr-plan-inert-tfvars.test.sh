@@ -22,8 +22,8 @@
 #      passes "${VAR_ARGS[@]}"; the plan job `if:` opens with the pull_request conjunct and holds no `||`; the raw count of
 #      the fixture path in the workflow equals its count inside that `run:` (YAML parsed with PyYAML).
 #   6  closed sets over `git ls-files`. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
-#      (a) the files naming the fixture path are exactly this suite, the workflow and the root .gitignore (plus the fixture
-#          itself, optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
+#      (a) the files naming the fixture path are exactly this suite, the workflow, the root .gitignore and
+#          seo-config-rules.test.ts (its no-tfvars walk exempts the fixture by identity) (plus the fixture itself, optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
 #          artifacts): a runbook naming the fixture path is a violation.
 #      (b) every `-var-file` line is the workflow's single plan-step line, this suite, the fixture, a test FILE (suffix
 #          `.test.*`/`.spec.*`, never under .github/), or a line of the CLOSED list PINNED_VARFILE (path + exact count).
@@ -86,6 +86,7 @@ FIXTURE_REL="$ROOT_REL/tests/pr-plan-inert.tfvars"
 SUITE_REL="$ROOT_REL/pr-plan-inert-tfvars.test.sh"
 GI_REL="$ROOT_REL/.gitignore"
 WF_REL='.github/workflows/infra-validation.yml'
+SEO_REL='apps/web-platform/test/seo-config-rules.test.ts'  # exempts the fixture, by identity, from its no-tfvars walk
 TSV_REL='tests/scripts/trio-baseline.tsv'
 VARS_REL="$ROOT_REL/variables.tf"
 SERVER_REL="$ROOT_REL/server.tf"
@@ -405,11 +406,11 @@ r6() { # <hits> <listing>
     [[ -n "$f" ]] || continue
     seen["$f"]=1
     case "$f" in
-      "$FIXTURE_REL"|"$SUITE_REL"|"$WF_REL"|"$GI_REL") : ;;
+      "$FIXTURE_REL"|"$SUITE_REL"|"$WF_REL"|"$GI_REL"|"$SEO_REL") : ;;
       *) printf '6a extra: %s names the fixture path\n' "$f" ;;
     esac
   done < <(grep -F 'pr-plan-inert.tfvars' "$hits" | cut -d: -f1 | { grep -vE "$KB_SKIP_6A" || true; } | sort -u)
-  for want in "$SUITE_REL" "$WF_REL" "$GI_REL"; do
+  for want in "$SUITE_REL" "$WF_REL" "$GI_REL" "$SEO_REL"; do
     [[ -n "${seen[$want]:-}" ]] || printf '6a missing: %s does not name the fixture path\n' "$want"
   done
   # (b) every -var-file line: the workflow's one plan-step line, test files, or the PINNED_VARFILE closed list

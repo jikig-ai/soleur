@@ -12,7 +12,7 @@ pr: "#13586"
 
 ## Problem
 
-PR #13586 added `apps/web-platform/infra/tests/pr-plan-inert.tfvars` (inert placeholder values for the
+PR #13586 added an inert fixture under `apps/web-platform/infra/tests/` (placeholder values for the
 `pull_request` plan job) and a suite whose stated property was "only the PR plan step reads this file".
 The suite searched tracked files for two needles (`-var-file` and the fixture's literal path) and exempted
 "test-class" files by directory (`tests/`, `test/`). Its 48 assertions and its own mutation matrix were green.

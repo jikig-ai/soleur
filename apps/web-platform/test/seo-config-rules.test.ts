@@ -57,6 +57,9 @@ const VARIABLES_PATH = path.join(
   "apps/web-platform/infra/variables.tf",
 );
 
+// The pull_request plan's inert -var-file fixture (#13461); the tfvars walk exempts it by identity only.
+const PR_PLAN_INERT_FIXTURE = "apps/web-platform/infra/tests/pr-plan-inert.tfvars";
+
 const RESOURCE_NAME = "seo_config_settings";
 const RESOURCE_ADDRESS = `cloudflare_ruleset.${RESOURCE_NAME}`;
 
@@ -476,7 +479,11 @@ describe("seo-config-rules.tf origin-TLS cleanup tombstones (ADR-321 item 13)", 
         if (e.isDirectory()) {
           if (e.name !== ".terraform" && e.name !== "node_modules") walk(full);
         } else if (/(^|\.)(auto\.)?tfvars(\.json)?$/.test(e.name) || /\.auto\.tfvars(\.json)?$/.test(e.name)) {
-          offenders.push(path.relative(REPO_ROOT, full));
+          const rel = path.relative(REPO_ROOT, full);
+          // The one exemption is by file identity: the pull_request plan's inert fixture (#13461), and only while it
+          // names no origin-TLS variable. Its read sites are pinned by apps/web-platform/infra/pr-plan-inert-tfvars.test.sh.
+          if (rel === PR_PLAN_INERT_FIXTURE && !/enable_origin_tls_/i.test(readFileSync(full, "utf-8"))) continue;
+          offenders.push(rel);
         }
       }
     };
