@@ -3,13 +3,14 @@
 #
 # Ship Phase 6.45 commits archive-kb.sh's `git mv` AFTER `soleur:review` posted its evidence, so the
 # arm check in review/references/review-evidence-comment.md refuses the PR. This checker is the
-# deterministic predicate the evidence route in that file runs before re-posting evidence for the
-# archive commit (retro #13543 item 3; CTO rulings G4, G5, G7, G8 in the feature's
+# deterministic predicate the `## Evidence route after the archive commit` block of archive-kb/SKILL.md
+# runs before re-posting evidence for the archive commit (retro #13543 item 3; CTO rulings G4, G5, G7, G8 in the feature's
 # decision-challenges.md). It never edits anything and never decides the merge: the arm check still
 # re-reads everything from GitHub.
 #
 # Usage: archive-commit-check.sh --evidence-line <line> <H>
-#   <line>  the first line of the latest Review-Evidence comment, exactly as the arm check selects it
+#   <line>  the first line of the latest Review-Evidence comment, the one the arm check reads; the route
+#           passes it only when that comment's author is OWNER or MEMBER (CTO R7), else an empty line
 #   <H>     the PR head commit
 #
 # The evidence head comes ONLY from <line>, never from a separate argument: an agent-typed head could
@@ -24,7 +25,8 @@
 #
 # Gates, in order, each fail-closed on anything it cannot measure:
 #   1. evidence line: `^Review-Evidence: head=<7-40 hex>[; ]`, `; coverage=full[; ]` and
-#      `; unresolved-P1-P2=0([; ]|$)`, each field exactly once (bad-evidence)
+#      `; unresolved-P1-P2=0([; ]|$)`; `coverage=` and `unresolved-P1-P2=` each exactly once, as the arm
+#      check counts them (bad-evidence)
 #   2. ancestry: the evidence head is an ancestor of H (not-ancestor)
 #   3. count: `git rev-list --first-parent --no-merges EV..H` lists exactly one commit C
 #      (not-one-commit). A later main-sync merge passes, exactly as the arm check passes it ("Not
@@ -187,7 +189,8 @@ re_kb='^knowledge-base/project/(plans|specs|brainstorms)/(.+)$'
 re_arch='^knowledge-base/project/(plans|specs|brainstorms)/archive/([0-9]{8}-[0-9]{6})-([^/]+)(/(.+))?$'
 TS=""
 declare -A DEL=()       # old path -> entry index
-declare -a A_IDX=() A_SRC=() A_REL=() A_TAIL=()
+declare -a A_IDX=() A_SRC=() A_REL=()
+declare -A TAILS=()   # <kind>/<name> per moved file or dir: a moved dir is one key, not one per file
 for (( i = 0; i < N_ENT; i++ )); do
   p="${PA[i]}"
   case "${ST[i]}" in
@@ -202,7 +205,7 @@ for (( i = 0; i < N_ENT; i++ )); do
       kind="${BASH_REMATCH[1]}"; ts="${BASH_REMATCH[2]}"; name="${BASH_REMATCH[3]}"; rel="${BASH_REMATCH[5]}"
       [[ -z "$TS" || "$TS" == "$ts" ]] || verdict 1 not-archive-path
       TS="$ts"
-      A_IDX+=("$i"); A_REL+=("$rel"); A_TAIL+=("$kind/$name")
+      A_IDX+=("$i"); A_REL+=("$rel"); TAILS["$kind/$name"]=1
       if [[ -n "$rel" ]]; then
         A_SRC+=("knowledge-base/project/$kind/$name/$rel")
       else
@@ -268,20 +271,28 @@ done
 
 # One pattern per moved file or directory: its `<kind>/<name>` tail, regex-escaped, with no path
 # character on either side (a sibling `<name>-other` or `old<kind>/` is not a hit; `/` before it is).
-PATS=()
-declare -A SEEN=()   # a moved dir lists its <kind>/<name> once per file: one pattern each (a 77-file dir is 1, not 77)
-for t in "${A_TAIL[@]}"; do
-  [[ -z "${SEEN[$t]+x}" ]] || continue
-  SEEN["$t"]=1
+# A fixed-string pass picks the candidate files first: a bounded -E pattern defeats git grep's literal
+# fast path, and on the whole tree it cost ~15x the -F scan per pattern (fix-round 1, perf seat).
+FIX=() PATS=()
+for t in "${!TAILS[@]}"; do
+  FIX+=(-e "$t")
   t="$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"$t")"
   PATS+=(-e "(^|[^A-Za-z0-9._-])${t}([^A-Za-z0-9._-]|\$)")
 done
-git grep -q -E "${PATS[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'
-case $? in
-  0) verdict 1 referenced-path ;;
-  1) : ;;
+mapfile -d '' -t CAND < <(git grep -l -z --full-name -F "${FIX[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'; printf 'rc=%s\0' "$?")
+case "${CAND[${#CAND[@]}-1]}" in
+  rc=0|rc=1) unset 'CAND[${#CAND[@]}-1]' ;;
   *) verdict 2 git-error ;;
 esac
+if (( ${#CAND[@]} )); then
+  CAND=("${CAND[@]#"$COMMIT":}")
+  git grep -q -E "${PATS[@]}" "$COMMIT" -- "${CAND[@]/#/:(top,literal)}"
+  case $? in
+    0) verdict 1 referenced-path ;;
+    1) : ;;
+    *) verdict 2 git-error ;;
+  esac
+fi
 
 printf 'ARCHIVE_COMMIT_PURE=1 commit=%s renames=%s rewrites=%s\n' "$COMMIT" "${#A_IDX[@]}" "$REWRITES"
 exit 0

@@ -343,6 +343,13 @@ apply.)
      only from `OWNER`/`MEMBER` comments, rebuilds the posted line from the checked fields (`head=<C>;
      archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=<EV>`), re-reads it before posting, and
      prints one `ARCHIVE_ROUTE posted|refused|read-failed|post-failed` line. Rows R0-R7 run it verbatim.
+   - **Addendum 2026-12-06 (fix-round 1 of #13578, CTO R7):** the block now takes the latest evidence comment
+     from any author, the one the arm check reads, and uses it only when its author is `OWNER`/`MEMBER` (two seats
+     showed the member-only selector could revive an older passing line over a newer non-member failing one).
+     `head=` is the full archive commit; a failed re-read, a missing checker and a post that may have landed each
+     get their own `ARCHIVE_ROUTE` line. Rows R0-R8 run it verbatim.
+
+     > **Superseded (the route as planned, before review; kept as the record):**
 
      ```bash
      L=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))') \

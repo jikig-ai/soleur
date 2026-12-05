@@ -116,10 +116,10 @@ when it reaches `git rev-list`, so a shell that already holds `R` from another P
   [archive-commit-check.sh](../../archive-kb/scripts/archive-commit-check.sh), which reads the evidence head from
   the evidence line itself and prints `ARCHIVE_COMMIT_PURE=1` only when the one first-parent non-merge commit after
   it is a pure archive-kb move (same modes, content equal to the source or to archive-kb's own link rewrite, no
-  moved path read by code). It takes the evidence line only from an `OWNER` or `MEMBER` comment, then posts a new
-  line rebuilt from the checked fields (`head=` the archive commit, `carried-from=` the reviewed head) plus the
-  checker's line, and prints `ARCHIVE_ROUTE posted`: re-run the arm check after it. Every other outcome prints an
-  `ARCHIVE_ROUTE` line naming its next step (`refused`: run `soleur:review`). Same "Not covered" limit as the
+  moved path read by code). It uses the latest evidence comment, the one this check reads, only when its author is
+  `OWNER` or `MEMBER`, then posts a new line rebuilt from the checked fields (`head=` the full archive commit,
+  `carried-from=` the reviewed head) plus the checker's line, and prints `ARCHIVE_ROUTE posted`: re-run the arm
+  check after it. Every other outcome prints an `ARCHIVE_ROUTE` line naming its next step. Same "Not covered" limit as the
   main-sync bullet: a merge, and any conflict resolution inside it, passes unchecked; so does a path the census
   cannot see (built at runtime, a glob) and a moved script's own relative reads.
 - No qualifying comment leaves `EV` empty and `merge-base` errors, so the check fails closed. So do a rebase or

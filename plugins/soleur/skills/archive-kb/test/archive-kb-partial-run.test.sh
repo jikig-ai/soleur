@@ -680,6 +680,23 @@ ac_commit base; ac_ev; ac_archive; ac_commit archive
 ac_expect "A16f project-relative read" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
 
+# A16g a moved name with ERE metacharacters (c++) is still found: the tail is regex-escaped.
+ac_new a16g; assert_fixture_dir "$D"
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-c++-demo-plan.md"
+mkdir -p "$D/scripts"
+printf 'cat %s/plans/2026-12-04-c++-demo-plan.md\n' "$FIXTURE_KBP" > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16g metacharacters in a moved name" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A16h a path character before <kind>/ (oldplans/...) is not a read of plans/... (left boundary).
+ac_new a16h; assert_fixture_dir "$D"; ac_demo_files
+mkdir -p "$D/scripts"
+printf 'cat oldplans/2026-12-04-chore-demo-plan.md\n' > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16h left boundary: oldplans/ is not plans/" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=4 rewrites=1"
+
 # A20 a moved file whose name carries a non-ASCII byte: the path-shape gate refuses it.
 ac_new a20; assert_fixture_dir "$D"
 printf '# P\n' > "$D/knowledge-base/project/plans/caf"$'\xc3\xa9'".md"
@@ -735,7 +752,8 @@ ARMQ="$(sed -n "s/^EV=[$](gh pr view PR_NUMBER --json comments --jq '\(.*\)') [\
 STUB="$ROOT/ghstub"; mkdir -p "$STUB"
 cat > "$STUB/gh" <<'STUBEOF'
 #!/usr/bin/env bash
-# pr view N --json F --jq Q -> jq -r Q over $STUB_JSON ($STUB_JSON2 from the 2nd comments read on, when set)
+# pr view N --json F --jq Q -> jq -r Q over $STUB_JSON ($STUB_JSON2 from the 2nd comments read on, when set;
+#                              the comments read numbered $STUB_FAIL_CNT fails)
 # pr comment N --body B     -> B into $STUB_POSTED, rc $STUB_COMMENT_RC
 case "$1 $2" in
   "pr view")
@@ -746,6 +764,7 @@ case "$1 $2" in
     if [[ "$f" == comments ]]; then
       n=$(( $(cat "$STUB_CNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_CNT"
       [[ "$n" -ge 2 && -n "${STUB_JSON2:-}" ]] && src="$STUB_JSON2"
+      [[ "$n" == "${STUB_FAIL_CNT:-0}" ]] && { echo "HTTP 502 stub" >&2; exit 1; }
     fi
     jq -r "$q" "$src" ;;
   "pr comment") printf '%s' "$5" > "$STUB_POSTED"; exit "${STUB_COMMENT_RC:-0}" ;;
@@ -772,20 +791,19 @@ cases=$((cases + 1))
 if [[ "$ROUTE" == *archive-commit-check.sh* && -n "$ARMQ" ]]; then pass "R0 route block and arm-check filter extracted"
 else fail "R0 extraction: route=${#ROUTE} bytes, arm filter=${#ARMQ} bytes"; fi
 
-A1_CS="$(git -C "$A1_D" rev-parse --short "$A1_C")"
 mkjson OWNER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r1.json"
-route_run "R1 pure archive posts" "$A1_D" "$ROOT/r1.json" "ARCHIVE_ROUTE posted head=$A1_CS: re-run the arm check"
+route_run "R1 pure archive posts" "$A1_D" "$ROOT/r1.json" "ARCHIVE_ROUTE posted head=$A1_C: re-run the arm check"
 POSTED="$(cat "$ROOT/posted" 2>/dev/null)"
 cases=$((cases + 1))
-want1="Review-Evidence: head=$A1_CS; archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=$A1_EV"
+want1="Review-Evidence: head=$A1_C; archive-commit route; coverage=full; unresolved-P1-P2=0; carried-from=$A1_EV"
 want2="ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
 if [[ "$POSTED" == "$want1"$'\n'"$want2" ]]; then pass "R1 posted body: rebuilt evidence line plus the checker's line"
 else fail "R1 posted body='$POSTED'"; fi
 # The posted line must pass the arm check's own filter and name the archive commit.
 got="$(jq --arg b "$POSTED" '.comments += [{authorAssociation:"OWNER",body:$b}]' "$ROOT/r1.json" | jq -r "$ARMQ")"
 cases=$((cases + 1))
-if [[ "$got" == "$A1_CS" ]]; then pass "R1 the arm check's filter accepts the posted line: head=$got"
-else fail "R1 arm-check filter over the posted line gave '$got' (want $A1_CS)"; fi
+if [[ "$got" == "$A1_C" ]]; then pass "R1 the arm check's filter accepts the posted line: head=$got"
+else fail "R1 arm-check filter over the posted line gave '$got' (want $A1_C)"; fi
 
 mkjson CONTRIBUTOR "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r2.json"
 route_run "R2 evidence from a non-member is never carried" "$A1_D" "$ROOT/r2.json" \
@@ -793,12 +811,22 @@ route_run "R2 evidence from a non-member is never carried" "$A1_D" "$ROOT/r2.jso
 cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R2 nothing posted"; else fail "R2 posted '$(cat "$ROOT/posted")'"; fi
 
+# R2b CTO R7: a member's passing line followed by a newer failing re-review from a non-member is never revived.
+jq --arg b "$(evl "$A1_EV" full 2)" '.comments += [{authorAssociation:"COLLABORATOR",body:$b}]' "$ROOT/r1.json" > "$ROOT/r2b.json"
+route_run "R2b older member pass under a newer non-member fail" "$A1_D" "$ROOT/r2b.json" \
+  "ARCHIVE_ROUTE refused: ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence; run soleur:review"
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R2b nothing posted"; else fail "R2b posted '$(cat "$ROOT/posted")'"; fi
+
+mkjson MEMBER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r2c.json"
+route_run "R2c evidence from a MEMBER is carried" "$A1_D" "$ROOT/r2c.json" "ARCHIVE_ROUTE posted head=$A1_C: re-run the arm check"
+
 mkjson OWNER "$(evl "$A2_EV")" "$A2_C" > "$ROOT/r3.json"
 route_run "R3 checker refusal" "$A2_D" "$ROOT/r3.json" \
   "ARCHIVE_ROUTE refused: ARCHIVE_COMMIT_PURE=0 commit=$A2_C reason=content-change; run soleur:review"
 
 route_run "R4 post fails after a pass" "$A1_D" "$ROOT/r1.json" \
-  "ARCHIVE_ROUTE post-failed: $want2; re-run this block" STUB_COMMENT_RC=1
+  "ARCHIVE_ROUTE post-failed: $want2; re-run the arm check first, and if it refuses, re-run this block" STUB_COMMENT_RC=1
 
 route_run "R5 read fails" "$A1_D" "$ROOT/r1.json" \
   "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review" STUB_VIEW_RC=1
@@ -810,7 +838,13 @@ cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R6 nothing posted"; else fail "R6 posted '$(cat "$ROOT/posted")'"; fi
 
 route_run "R7 checker missing" "$A1_D" "$ROOT/r1.json" \
-  "ARCHIVE_ROUTE refused: checker did not run; run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; set CLAUDE_PLUGIN_ROOT to the Soleur plugin root, then re-run this block" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+
+# R8 the pre-post re-read fails: a failed read, not a changed comment (no review is owed).
+route_run "R8 re-read fails" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review" STUB_FAIL_CNT=2
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R8 nothing posted"; else fail "R8 posted '$(cat "$ROOT/posted")'"; fi
 
 # Conservation first, then the floor. Both emitted by printf + exit 1 and never
 # routed through the pass()/fail() they backstop (ADR-193) — a floor dispatched
@@ -819,7 +853,7 @@ if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
   printf '[FATAL] accounting conservation: %s + %s != %s\n' "$PASS" "$FAIL" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=69
+MIN_ASSERTIONS=76
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s case(s) ran, floor is %s\n' "$cases" "$MIN_ASSERTIONS" >&2
   exit 1
