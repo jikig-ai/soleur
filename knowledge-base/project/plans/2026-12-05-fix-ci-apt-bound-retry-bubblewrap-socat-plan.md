@@ -17,6 +17,24 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-05
+**Sections enhanced:** Proposed Solution (helper and callers), Phase 1 fixture design, Guard Contract, Research Reconciliation, Scope Check, Sharp Edges, References; new Network-Outage Deep-Dive.
+**Agents used:** `best-practices-researcher` (apt 2.7.14 source, `actions/runner-images` scripts, coreutils `timeout`, sudo), `test-design-reviewer`, a mechanical consistency and verify-the-negative sweep, and `soleur:engineering:cto` (forks A-F). Halt gates 4.6, 4.7, 4.8, 4.11 and 4.12 passed. 4.5 fired and is answered below. 4.9, 4.10 and 4.13 do not apply.
+
+### Key Improvements
+
+1. **Mirror failover now fits inside the per-call cap.** apt's http timeout is idle-based, and apt moves to the next mirrorlist entry only after `Retries` transient failures. The issue's Retries=3 / Timeout=30 (about 127 s per mirror) would lose to the 90 s kill on every attempt, so the helper would retry the stalled azure mirror three times. Retries=1 / Timeout=15 (about 31 s per mirror, the image's own values) lets one call reach `archive.ubuntu.com` and `security.ubuntu.com` (CTO fork D).
+2. **The fixture suite can no longer pass vacuously.** Every call is logged as an exact `sudo timeout:<g>/<c> <stage>` triple, stubs log before refusing, and R8 compares ordered argv. The constants are parsed with anchored number-only regexes and compared with integer arithmetic. W2 counts the blocks it examined, and R4's worst case is recomputed from the trace. `APT_ROOT` is pinned to a fixture tree, and the output-passthrough and R14 assertions are tightened.
+3. **Step ceilings are settled per site.** Both `ci.yml` steps and the probe get 14 min, and the probe job goes from 65 to 70. The monitor steps get none, and a pin beside the mintwatch check keeps it that way (CTO forks A-C).
+4. **Precedent alignment.** Attempts are derived from the backoff array, as in `tf-init-retry.sh`.
+
+### New Considerations Discovered
+
+- `--error-on=any` and `DPkg::Lock::Timeout` were both evaluated against apt source and rejected, each with a named trigger to revisit (CTO forks E and F).
+- Stale references from the review round were fixed: the `INT TERM` trap, an `R1-R14` range, misquoted convention text, and step-header insertion points.
+
 ## Overview
 
 The CI step that installs bubblewrap and socat runs `apt-get update` and `apt-get install` with no
@@ -32,6 +50,15 @@ byte-identical copies of the step (two in `ci.yml`, two in `main-health-monitor.
 required `guard-script-fixture-tests` check. It follows the shape of `.github/scripts/tf-init-retry.sh`
 (#12742), the repo's most recent retry helper.
 
+## Network-Outage Deep-Dive
+
+The deepen-plan Phase 4.5 gate fired on "timeout" in the Overview. The checklist's layers are written for a host we operate. Here the failing hop is a third-party package mirror reached from an ephemeral GitHub-hosted runner. No layer below is a hypothesis this plan needs to close before implementation:
+
+1. **L3 firewall allow-list.** Opt-out: no firewall we control sits on the path. GitHub-hosted runners have open egress, and the mirrors are public. Artifact: run 47252875842's log shows TCP connections succeeding (`Get:` lines, then a stall mid-transfer), not connect refusals.
+2. **L3 DNS / routing.** Opt-out: both failing runs resolved the mirror hostnames. Artifact: run 47252875842 fetched from `azure.archive.ubuntu.com`, then from `archive.ubuntu.com` through the mirrorlist fallback, before the stall.
+3. **L7 TLS / proxy.** Not applicable as a cause. A TLS failure prints an `E:`/`W:` line and fails fast; neither run printed one.
+4. **L7 application (the mirror).** Verified as the failure layer, from run logs (no SSH; `gh run view --log`). Failure 2 is a mid-transfer stall on the fallback mirror. Failure 1 is an update that exited 0 having printed only `packages.microsoft.com` index lines. The helper cannot fix a mirror. It bounds each call, retries the pair, and names the cause.
+
 ## Research Reconciliation — Spec vs. Codebase
 
 | Brief / issue claim | Reality (measured) | Plan response |
@@ -39,7 +66,7 @@ required `guard-script-fixture-tests` check. It follows the shape of `.github/sc
 | The step appears twice, in `ci.yml` | Five identical copies: `ci.yml` (test-webplat, test-webplat-mutations), `main-health-monitor.yml` (test-webplat, test-webplat-mutations), `scheduled-real-sdk-ask-probe.yml` (probe, under a shorter step name). `main-health-monitor.yml`'s header says its legs mirror `ci.yml`'s toolchain | Fix all five through the shared helper (CTO ruling 2). Other, different apt steps go to follow-up #13582 |
 | "There is no ... fallback mirror" (issue body) | The runner image already uses `mirror+file:/etc/apt/apt-mirrors.txt`; in run 47252875842 apt fell back from `azure.archive.ubuntu.com` to `https://archive.ubuntu.com` by itself, and the stall happened **on the fallback** | No mirror-switching code (CTO ruling 5). A fresh attempt is what recovers |
 | Reuse an existing apt retry helper if one exists | `apps/web-platform/infra/lib/apt-bounded.sh` exists but is container-only (shared host budget dir mounted into fixture containers, return-code contract for skip-eligible suites). `web-platform-release.yml` "Install psql" has an untested inline 3-attempt loop | Reuse the *measurements* of `apt-bounded.sh` (90 s attempt cap; "a fresh attempt succeeded in about 15 s") and the *shape* of `tf-init-retry.sh`; do not source `apt-bounded.sh` |
-| `Acquire::http::Timeout` bounds a stall | Run 47252875842 produced no output for 34 min although apt's default http timeout is 120 s | The outer `timeout` is the hard bound; the Acquire timeouts are a secondary, faster give-up inside one attempt |
+| `Acquire::http::Timeout` bounds a stall | Run 47252875842 produced no output for 34 min although the image pins an http(s) timeout | apt's `Acquire::http(s)::Timeout` is an idle timeout (no socket activity), not a transfer cap, and apt fails over to the next mirrorlist entry only after `Retries` transient failures (apt 2.7.14 `methods/http.cc`, `acquire-worker.cc`). The outer `timeout` is the hard bound. The Acquire values are chosen so failover fits INSIDE it: Retries=1, Timeout=15 is about 31 s per mirror, so azure → archive → security can all be tried within one 90 s call; the issue's Retries=3, Timeout=30 is about 127 s, so the 90 s kill would land first and every attempt would restart at the stalled azure mirror (Ruled by CTO agent, 2026-12-05, fork D) |
 
 ## Research Insights
 
@@ -91,7 +118,7 @@ required `guard-script-fixture-tests` check. It follows the shape of `.github/sc
 - `2026-09-21-curl-retry-flags-turn-a-throttled-emit-into-success-...` — stubs must be at least as strict as the real tool: refuse any argv they were not told to expect (exit 64), so a drifted call cannot pass by luck.
 - `best-practices/2026-07-18-deploy-script-tests-at-budget-timeout-and-infra-pr-ci-gotchas.md` and `best-practices/2026-06-30-adaptive-ci-poll-gate-wall-clock-ceiling-not-attempt-count.md` — the step ceiling keeps at least 20% headroom over the helper's computed worst case, because a runner hard-kill emits no `::error`.
 - `2026-03-20-github-actions-error-annotations-require-runner.md` — `::error` must be written to the step's own stdout.
-- `2026-05-12-pgid-inheritance-and-bash-trap-defer-on-foreground-commands.md` — bash defers a trap until the foreground child returns, so the per-call `timeout -k` is the real backstop; the helper's `trap 'exit 130' INT TERM` only prevents the *next* attempt from starting.
+- `2026-05-12-pgid-inheritance-and-bash-trap-defer-on-foreground-commands.md` — bash defers a trap until the foreground child returns, so the per-call `timeout -k` is the real backstop; the helper's `trap 'exit 130' INT` only prevents the *next* attempt from starting.
 - `sudo(8)` "Signal handling" (read locally): sudo relays TERM to its command but cannot relay SIGKILL. Hence `sudo -n timeout -k 10 90 apt-get` (timeout runs as root and is apt's direct parent) and never `timeout ... sudo apt-get` (CTO ruling 3).
 
 ### External research
@@ -107,12 +134,12 @@ Skipped: strong local precedent (`tf-init-retry.sh`, `apt-bounded.sh` measuremen
 Behaviour (the fixture suite pins each line):
 
 - `set -uo pipefail` (no `-e`, the repo convention for retry loops).
-- **Constants declared once, `readonly`, at the top**, and read by the fixture suite rather than restated in it: `APT_ATTEMPTS=3`, `APT_CALL_CAP=90`, `APT_KILL_GRACE=10`, `APT_BACKOFF=(10 20)`, `APT_REPAIR_CAP=20`. The suite derives the worst case from these and checks every timed caller against it (W2), so raising a cap without raising the step ceiling reds the suite.
+- **Constants declared once, `readonly`, at the top**, and read by the fixture suite rather than restated in it: `APT_CALL_CAP=90`, `APT_KILL_GRACE=10`, `APT_REPAIR_CAP=20`, `APT_BACKOFF=(10 20)`. The attempt count is derived, never declared: `attempts=$(( ${#APT_BACKOFF[@]} + 1 ))`, exactly as `tf-init-retry.sh` derives it from its `backoff` array (precedent diff, deepen-plan), so attempts and backoff cannot disagree and `set -u` can never hit an unbound backoff element. One constant per line, no trailing comment on the declaration line (the suite's parser is anchored). The suite derives the worst case from these and checks every timed caller against it (W2), so raising a cap without raising the step ceiling reds the suite.
 - `trap 'exit 130' INT` (INT only, exactly as `tf-init-retry.sh`). Why it is needed: a non-interactive bash that receives SIGINT while waiting on a foreground child which did NOT get the signal keeps going after the child returns (bash's wait-and-cooperative-exit rule), so without the trap the loop would start the next attempt. TERM keeps bash's default disposition, which ends the helper at once. Cancel latency on INT is therefore bounded by the current call's cap (at most 100 s); the runner's process-tree kill is the hard stop. R14 models this order: the `sleep` stub signals the helper, returns, and the trap fires before the next attempt.
 - Up to **3 attempts**. Before attempts 2 and 3: `sudo -n timeout -k 10 20 dpkg --configure -a || true` (repairs a dpkg interrupted by a previous kill; a no-op on a clean system).
 - Each attempt, in order, stopping at the first non-zero:
-  - `sudo -n timeout -k 10 90 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update`
-  - `sudo -n timeout -k 10 90 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends "$@"`
+  - `sudo -n timeout -k 10 90 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update`
+  - `sudo -n timeout -k 10 90 apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends "$@"`
 - Any non-zero rc of either call fails the **attempt**, and the next attempt re-runs **update** too (that is the only lever a retry has on failure 1, where update exited 0 without the archive. Whether failure 1 is transient is a hypothesis the evidence does not settle: if it is a per-runner source misconfiguration, all three attempts fail and the inventory names it. CTO ruling 9 sets the follow-up trigger: two or more runs printing `no Ubuntu archive source configured` switch the helper to fail-fast).
 - Between attempts: `::warning::apt <stage> attempt <n>/3 exited <rc>; retrying in <s>s`, then `sleep 10`, then `sleep 20`.
 - On exhaustion, to stdout, in this order (marker first, so no inventory defect can ever hide it):
@@ -123,6 +150,13 @@ Behaviour (the fixture suite pins each line):
     - `APT_SOURCES no Ubuntu archive source configured` when **no source entry** points at an `archive.ubuntu.com` host or at a `mirror+file:` mirrorlist. The verdict comes from the source entries only: the existence of `apt-mirrors.txt` does not count, because the image ships that file even when no source points at it (CTO devex review F1, Kieran P1);
     - `APT_LISTS archive_indexes=<n>`: the number of `*archive*Packages*` files under `${APT_ROOT}/var/lib/apt/lists` — what apt actually downloaded, which separates "source missing" from "fetch skipped" for failure 1.
 - Exit with the **last** attempt's rc.
+
+**Research insights (deepen-plan, apt 2.7.14 source + `actions/runner-images` scripts).**
+
+- The runner image already writes `/etc/apt/apt.conf.d/zz-retries` (`Acquire::Retries "1"`, http(s) `Timeout "15"`) and points `/etc/apt/sources.list.d/ubuntu.sources` at `mirror+file:/etc/apt/apt-mirrors.txt` (azure priority 1, `archive.ubuntu.com` 2, `security.ubuntu.com` 3). The helper passes the same values explicitly so its behaviour does not depend on an image file that can change without notice (CTO fork D). The healthy 12-30 s baseline was measured under these values.
+- `apt-get update` exits 0 when every failure is transient and 100 on a non-transient error. `--error-on=any` is not added: the install-stage rc 100 already re-runs the pair, and the flag would fail the step on a flaky source the step does not need, such as `packages.microsoft.com` (CTO fork E, confirms ruling 4).
+- apt's locks are fcntl locks, so a killed apt releases them. The image disables the `apt-daily*` timers and purges `unattended-upgrades`, so no `DPkg::Lock::Timeout` is added. Trigger to revisit: a CI log line `Could not get lock /var/lib/dpkg/lock-frontend` on these steps, which would add `-o DPkg::Lock::Timeout=10` to install only (CTO fork F).
+- GNU `timeout` exits 124 when the child ends on TERM and 137 when `-k` had to KILL it. sudo cannot relay SIGKILL, so `timeout` must be sudo's child, as specified.
 
 No zero-argument guard: every caller passes literal package names (W1 pins them) and the line bought no property (code-simplicity review).
 
@@ -144,7 +178,7 @@ Each step keeps its name, `if:` and `shell:` lines byte-identical, and its body 
 
 | Site | Step `timeout-minutes` | Why |
 |---|---|---|
-| `ci.yml` test-webplat (job 35 min, no other step ceiling) | `14`, inserted after the step's `name:` / `if:` lines | the merge-queue path the issue names ("Give the step its own `timeout-minutes`"); 14 + measured suite (about 17 min) stays under 35 |
+| `ci.yml` test-webplat (job 35 min, no other step ceiling) | `14`, inserted directly after the step's `name:` line (this step has no `if:` or `shell:` line) | the merge-queue path the issue names ("Give the step its own `timeout-minutes`"); 14 + measured suite (about 17 min) stays under 35 |
 | `ci.yml` test-webplat-mutations (job 45 min) | `14`, after the `if:` line | same; the job's comment "Job-level only, no step ceiling — the shard-totality-mutations shape this job copies." is updated in the same edit to say the battery step has no ceiling and the apt step carries its own 14-min cap (#13512) |
 | `scheduled-real-sdk-ask-probe.yml` probe (job 65 → **70**, probe step 50) | `14`, after `if:` / `shell:` | Ruled by CTO agent, 2026-12-05, fork B: at 65 the slow-apt-success path (about 3 min setup + 8.5 min apt + 50 min probe) leaves about 3.5 min for the always-run "Record that the probe measured" and "Upload the redacted probe output" steps, and a job-level kill skips them; 70 restores the margin. The file has no sum-of-steps derivation, and its test checks only 0 < probe step < job and job − probe ≥ 5 (70 − 50 = 20) |
 | `main-health-monitor.yml` both legs | **none** (Ruled by CTO agent, 2026-12-05, fork A) | that file's own convention, pinned in `main-health-monitor-workflow.test.sh` next to the mintwatch step: "check (6) pins the job ceiling at sum(step ceilings)+15, so a timed step silently breaks the derivation — the bounded part is the `timeout`-wrapped gh call inside". The helper's internal caps bound these two steps to 690 s; check (6) and the job ceilings (50, 65) are left untouched, and a new pin in that test file (next to the mintwatch check) asserts each webplat leg's apt step calls the helper and carries no `timeout-minutes:` |
@@ -171,37 +205,39 @@ The two `ci.yml` copies are the merge-queue path. The `main-health-monitor.yml` 
 
 Write `.github/scripts/test/test-apt-install-retry.sh` against the design above, before the helper exists (it must fail on "helper not found" and, once a stub helper exists, on every row). Structure copied from `test-tf-init-retry.sh`: `assert_fixture_dir`, `eq` with instrument self-test, stubs in `$TMP/bin` first on PATH, each helper run wrapped in the REAL `timeout -k 2 20` so a lost bound cannot hang the suite, `env --default-signal=INT` for the cancel row, `MIN_ASSERTIONS` floor set to the green count. Bash and awk only (run-all.sh contract).
 
-The suite reads the helper's `readonly` constants (`grep -m1 '^readonly APT_CALL_CAP=' …` and so on, failing loudly if any is absent) and builds the expected update and install argv strings ONCE at the top; the `timeout` stub, the `apt-get` stub and R8 all use those strings, so an `Acquire::` change is one edit in the helper plus none in the suite.
+The suite reads the helper's `readonly` constants with anchored, number-only captures — `^readonly APT_CALL_CAP=([0-9]+)$` (likewise `APT_KILL_GRACE`, `APT_REPAIR_CAP`) and `^readonly -a APT_BACKOFF=\(([0-9]+( [0-9]+)*)\)$` — and requires `grep -c` of each declaration to equal exactly 1; any miss or duplicate is FATAL (exit 1 before any row), never an empty value fed to a comparison (`[[ 840 -ge "" ]]` is true, and `(( x >= 1.2*y ))` is a bash syntax error that returns 1). All arithmetic is integer: the W2 bound is `10 × N × 60 ≥ 12 × W`. An instrument block asserts the derived worst case W equals 690 today and that the comparator passes N=14, fails N=11, and goes FATAL on an empty W. It then builds the expected update and install argv strings ONCE at the top; the `timeout` stub, the `apt-get` stub and R8 all use those strings, so an `Acquire::` change is one edit in the helper plus none in the suite.
 
-Stubs (each refuses unexpected argv with exit 64, records its argv to its own calls file, and appends one word to a shared ordered log `$TMP/all.calls`: `update`, `install` or `dpkg`):
+Stubs (each appends its entry to ONE shared ordered log `$TMP/all.calls` BEFORE checking its argv — as `REFUSED:<argv>` when it then refuses with exit 64 — and every row asserts zero `REFUSED` lines. `sudo` writes `sudo`, `timeout` writes `timeout:<grace>/<cap>`, and `apt-get`/`dpkg` write `update`, `install` or `dpkg`, so each apt or dpkg call appears as the exact triple `sudo timeout:10/90 update`. The rows below abbreviate a triple to its last word (`update`); the suite compares the FULL triples, so a call that drops `sudo -n` or the `timeout` wrapper, or swaps their order, changes the log):
 
 - `sudo`: requires `$1 == -n`, records, `shift`, `exec "$@"`.
 - `timeout`: requires `-k <grace> <cap> apt-get …` or `-k <grace> <repair-cap> dpkg --configure -a` with the helper's constants, records, `shift 3`, `exec "$@"`.
-- `apt-get`: requires exactly the update argv or the install argv for the packages the row passed; per-stage failure scripting via env (`UPD_RC`, `INS_RC` = space-separated per-call rc lists, the last value repeats; `INS_STDERR`).
+- `apt-get`: requires exactly the update argv or the install argv for the packages the row passed; per-stage failure scripting via env (`UPD_RC`, `INS_RC` = space-separated per-call rc lists, the last value repeats; `INS_STDERR`). On every call it also prints `STUB-OUT <stage> <n>` to stdout and, for install, `INS_STDERR` to stderr, so rows can prove apt's own output reaches the step log (the `::error` tells the reader to "see the apt output above").
 - `dpkg`: requires `--configure -a`, records.
 - `sleep`: records; on `SLEEP_INT=1` sends INT to the helper PID written before `exec` (never a looked-up parent).
 
 The stubs replay the real tools' contracts: `timeout` exits 124 on a TERM cut and 137 when `-k` had to KILL; `sudo` returns its command's rc; `apt-get update` exits **0** on a partial fetch (failure 1), so R3 models update rc 0 then install rc 100; `apt-get` exits 100 on its own errors.
 
-Rows (each asserts rc, the exact shared ordered log, sleeps and exact annotation text):
+Every row runs through one `drive()` that sets `APT_ROOT` to a per-row fixture tree under `$TMP` (default: the R11 shape, one `mirror+file:` source and one archive index) and refuses to run if `APT_ROOT` is unset or outside `$TMP`, so no row ever reads the host's real `/etc/apt` (the suite runs on non-Ubuntu developer machines too).
+
+Rows (each asserts rc, the exact shared ordered log, zero `REFUSED` entries, sleeps and exact annotation text):
 
 | Row | Setup | Expected |
 |---|---|---|
-| R1 first try | all rc 0 | rc 0; log `update install`; no sleep; zero `^::warning::` and zero `^::` lines; no `APT_` line |
+| R1 first try | all rc 0 | rc 0; log exactly two triples `update install` (a doubled or extra call fails); no sleep; zero `^::warning::` and zero `^::` lines; no `APT_` line |
 | R2 update fails once | `UPD_RC="100 0"` | rc 0; log `update dpkg update install`; sleeps `10`; exactly one `^::warning::` line, `::warning::apt update attempt 1/3 exited 100; retrying in 10s` |
-| R3 install fails once (failure-1 shape) | `UPD_RC=0 INS_RC="100 0"`, stderr `E: Unable to locate package bubblewrap` | rc 0; log `update install dpkg update install` (update re-run); one `::warning::apt install attempt 1/3 exited 100; retrying in 10s` |
-| R4 exhaustion, table-driven over (last rc, stage, cause) | `UPD_RC=124` → (124, update, `stalled, cut by the 90s cap`); `UPD_RC=137` → (137, update, same cause); `UPD_RC=1` → (1, update, `unexpected exit`); `UPD_RC=0 INS_RC=100` → (100, install, `apt error`) | for each: rc = last rc; log has exactly 3 attempts and 2 dpkg repairs; sleeps `10 20`; exactly 2 `^::warning::` lines with exact text (`…attempt 1/3 exited <rc>; retrying in 10s` and `…attempt 2/3 exited <rc>; retrying in 20s`) and none after the third attempt; exactly one `::error title=apt mirror unavailable::apt <stage> failed on all 3 attempts (last exit <rc>: <cause>)…`; exactly one `APT_MIRROR_UNAVAILABLE stage=<stage> rc=<rc> attempts=3`; the `::error` and marker lines come BEFORE every `APT_SOURCES` / `APT_LISTS` line |
+| R3 install fails once (failure-1 shape) | `UPD_RC=0 INS_RC="100 0"`, stderr `E: Unable to locate package bubblewrap` | rc 0; log `update install dpkg update install` (update re-run); one `::warning::apt install attempt 1/3 exited 100; retrying in 10s`; `STUB-OUT install 1` and the `INS_STDERR` text each appear in the captured output (apt output is not swallowed) |
+| R4 exhaustion, table-driven over (last rc, stage, cause) | `UPD_RC=124` → (124, update, `stalled, cut by the 90s cap`); `UPD_RC=137` → (137, update, same cause); `UPD_RC=1` → (1, update, `unexpected exit`); `UPD_RC=0 INS_RC=100` → (100, install, `apt error`) | for each: rc = last rc; log has exactly 3 attempts and 2 dpkg repairs; sleeps `10 20`; exactly 2 `^::warning::` lines with exact text (`…attempt 1/3 exited <rc>; retrying in 10s` and `…attempt 2/3 exited <rc>; retrying in 20s`) and none after the third attempt; exactly one `::error title=apt mirror unavailable::apt <stage> failed on all 3 attempts (last exit <rc>: <cause>)…`; exactly one `APT_MIRROR_UNAVAILABLE stage=<stage> rc=<rc> attempts=3`; at least one `APT_SOURCES` line and exactly one `APT_LISTS` line exist, and line(marker) < line(first `APT_SOURCES`) by line number (an ordering check that cannot pass vacuously); one `STUB-OUT` line per apt call. For the install-stage case, the worst case recomputed from the TRACE (sum of `cap + grace` over every recorded `timeout:` entry plus the recorded sleeps, with every apt call assumed to hit its cap) equals the constants-derived W, tying W2's bound to what the loop actually runs |
 | R5 last rc wins, install stage | `UPD_RC=0 INS_RC="124 137 100"` | rc 100 (not 124 or 137); stage `install`; cause `apt error` |
 | R5b last rc wins, update stage | `UPD_RC="124 100 137"` | rc 137 (not 124); stage `update`; cause `stalled, cut by the 90s cap` |
-| R8 argv | any exhaustion row | `sort -u` of the apt-get calls file equals exactly the two expected argv lines; timeout-call count equals apt-get-call count plus dpkg-call count; every dpkg call carries the repair cap |
+| R8 argv | R1 (success) and the install-stage exhaustion case of R4 | the ordered apt-get argv file equals exactly the expected argv sequence (R1: update argv then install argv, two lines; exhaustion: three update/install pairs), not a `sort -u` set, so an extra call after a successful pair (mutation 8) or a doubled call is visible; every dpkg triple carries the repair cap |
 | R9 package passthrough (must-PASS, non-canonical) | helper called with `jq` | install argv ends `--no-install-recommends jq`; rc 0 |
 | R11 inventory, archive configured via mirrorlist only (must-PASS; the real runner shape) | `APT_ROOT` fixture: a deb822 `URIs: mirror+file:/etc/apt/apt-mirrors.txt` source, an `apt-mirrors.txt`, one `…archive…Packages` file; `UPD_RC=100` | `APT_SOURCES mirror+file:/etc/apt/apt-mirrors.txt`; `APT_LISTS archive_indexes=1`; no `no Ubuntu archive source configured` line |
 | R12 inventory, archive absent (failure-1 signature) | `APT_ROOT` fixture: only a `packages.microsoft.com` source, no lists | `APT_SOURCES no Ubuntu archive source configured`; `APT_LISTS archive_indexes=0`; rc still the apt rc |
 | R12b archive absent but the mirrorlist FILE exists | R12's fixture plus an `apt-mirrors.txt` that no source references | the `no Ubuntu archive source configured` line is still printed (the file's presence is not a source) |
 | R13 inventory roots missing | `APT_ROOT` pointing at an empty dir under `$TMP` | marker and `::error` printed; `APT_SOURCES no Ubuntu archive source configured` and `APT_LISTS archive_indexes=0` printed; no line contains a literal `*`; rc still the apt rc |
-| R14 cancel during a wait | `UPD_RC=100 SLEEP_INT=1` | rc 130; exactly 1 update call |
+| R14 cancel during a wait | `UPD_RC=100 SLEEP_INT=1` | rc 130; log exactly `update` (no dpkg, no install); zero `::error` and zero `APT_MIRROR_UNAVAILABLE` lines (the trap must not route through the exhaustion path) |
 | W1 wiring census | every `.github/workflows/*.y*ml` (comment lines dropped first, as `test-tf-init-retry.sh` does); assert the glob matched more than 0 files | after joining backslash-continued lines, zero non-comment logical lines naming `apt-get` together with `bubblewrap` or `socat` in any workflow (the unclassified bucket; a split `apt-get install -y \` / `bubblewrap socat` is one logical line); at least 5 helper calls in total (the floor today's five sites set; no per-file split). The failure message names the remedy: "install bubblewrap/socat via `bash .github/scripts/apt-install-retry.sh <pkgs>`". Counts use `grep -c` compared to a number, never a negated `! grep` |
-| W2 per-step body and ceiling | every step block (any workflow) whose `run:` contains `apt-install-retry.sh` | the block contains no other `apt-get` token and exactly one helper call; in `ci.yml` and `scheduled-real-sdk-ask-probe.yml` the block carries `timeout-minutes: N` with `N × 60 ≥ 1.2 × worst case` computed from the helper's constants; anywhere a `timeout-minutes` is present it must satisfy that bound (the monitor's "no step ceiling" rule is pinned in `main-health-monitor-workflow.test.sh`, next to the check it protects) |
+| W2 per-step body and ceiling | every step block (any workflow) whose `run:` contains `apt-install-retry.sh` | the number of step blocks examined equals the workflow-wide helper-call count (at least 5) and the number of timed helper blocks is exactly 3, so a delimiter that matches nothing cannot pass by examining zero blocks; each block contains no other `apt-get` token and exactly one helper call; in `ci.yml` and `scheduled-real-sdk-ask-probe.yml` the block carries `timeout-minutes: N` with `N × 60 ≥ 1.2 × worst case` computed from the helper's constants; anywhere a `timeout-minutes` is present it must satisfy that bound (the monitor's "no step ceiling" rule is pinned in `main-health-monitor-workflow.test.sh`, next to the check it protects) |
 | W4 the helper exists when the step runs | every job containing a helper step | an `actions/checkout@` step precedes the helper step in the same job, and that checkout's `with:` block carries no `path:` (a relocated checkout would make the helper call exit 127 on every run). Verified true today for all five sites; the probe's `ref:` is the PR head or `github.sha`, both of which contain the helper |
 
 (R6, R7, R10 and W3 of the first draft are folded into R4/R5b or cut; see `## Plan Review Revisions`.)
@@ -212,7 +248,7 @@ Write `.github/scripts/apt-install-retry.sh` to the behaviour above; the header 
 
 ### Phase 3 — wire the five callers
 
-1. Edit the five steps (body above; name, `if:`, `shell:` unchanged; `timeout-minutes: 14` on the two `ci.yml` sites and the probe site, inserted after the existing `if:` / `shell:` lines; none on the two `main-health-monitor.yml` sites), refresh the test-webplat-mutations job comment, and raise the probe job ceiling 65 → 70.
+1. Edit the five steps (body above; name, `if:`, `shell:` unchanged; `timeout-minutes: 14` on the two `ci.yml` sites and the probe site, inserted after each step's last header key (see Sharp Edges); none on the two `main-health-monitor.yml` sites), refresh the test-webplat-mutations job comment, and raise the probe job ceiling 65 → 70.
 2. `plugins/soleur/test/main-health-monitor-workflow.test.sh`: add the apt-step pin (helper call present, no `timeout-minutes:`) beside the MW check; prove it reds by adding `timeout-minutes: 14` to one leg's apt step in a scratch copy.
 3. `run-all.sh`: `MIN_SUITES=20` plus the history note.
 4. `.github/CODEOWNERS`: two lines next to the tf-init pair.
@@ -245,7 +281,7 @@ Headless plan review, 2026-12-05. Panel: DHH, Kieran, code-simplicity (eng), CTO
 
 | # | Finding (source) | Disposition |
 |---|---|---|
-| 1 | Retargeting check (6) to `id: suite` would hide a broken sum-of-step-ceilings rule; the monitor file's own convention is "no timed step except the suite" (Kieran P1, code-simplicity) | Ruled by CTO agent (fork A): no step ceiling on the monitor steps; check (6) and job ceilings untouched; a pin in `main-health-monitor-workflow.test.sh` forbids a future apt-step ceiling (Guard 2 row 7) |
+| 1 | Retargeting check (6) to `id: suite` would hide a broken sum-of-step-ceilings rule; the monitor test file states "check (6) pins the job ceiling at sum(step ceilings)+15, so a timed step silently breaks the derivation" (Kieran P1, code-simplicity) | Ruled by CTO agent (fork A): no step ceiling on the monitor steps; check (6) and job ceilings untouched; a pin in `main-health-monitor-workflow.test.sh` forbids a future apt-step ceiling (Guard 2 row 7) |
 | 2 | "Archive configured" was keyed to the `apt-mirrors.txt` file, so the failure-1 signature would never print on real runners (CTO devex F1, Kieran P1) | Applied: verdict from source entries only; R11 uses the real `mirror+file:` shape; R12b added; `APT_LISTS archive_indexes` added |
 | 3 | `\|\| true` protects nothing without `-e`; the real inventory risks are literal globs, early `exit`/`return`, and ordering (Kieran P2) | Applied: `nullglob` + `[[ -r ]]`; marker and `::error` printed first; Guard 1 row 6 rewritten |
 | 4 | Pinned literals (`-k 10 90`, `14`) let a cap be raised past the ceiling with both edits green (CTO devex F3) | Applied: `readonly` constants read by the suite; W2 derives the 20%-headroom bound; Guard 1 row 11 |
@@ -303,7 +339,7 @@ failure_modes:
     detection: "::warning::apt <stage> attempt <n>/3 exited <rc>; retrying in <s>s on a green step"
     alert_route: "visible on the run's annotations; no page"
   - mode: "helper or wiring regresses (bare apt-get returns, step timeout dropped, retry count changes)"
-    detection: ".github/scripts/test/test-apt-install-retry.sh helper rows (R1-R14) and wiring rows (W1, W2, W4) in the required guard-script-fixture-tests check"
+    detection: ".github/scripts/test/test-apt-install-retry.sh helper rows (R1-R5b, R8, R9, R11-R14) and wiring rows (W1, W2, W4) in the required guard-script-fixture-tests check"
     alert_route: "red required check on the PR that regresses it"
 logs:
   where: "GitHub Actions job logs of ci.yml, main-health-monitor.yml and scheduled-real-sdk-ask-probe.yml runs"
@@ -317,9 +353,9 @@ discoverability_test:
 
 ### Guard 1 — apt-install-retry fixture suite (helper behaviour)
 
-**Property.** Every apt or dpkg call the helper makes runs under a root-side `timeout -k <grace> <cap>`, a failure of either apt call is retried as a fresh update+install pair at most `APT_ATTEMPTS` times with the declared backoff, and exhaustion prints exactly one mirror `::error` and one `APT_MIRROR_UNAVAILABLE` marker before any inventory line and exits with the last attempt's rc.
+**Property.** Every apt or dpkg call the helper makes runs under a root-side `timeout -k <grace> <cap>`, a failure of either apt call is retried as a fresh update+install pair at most `${#APT_BACKOFF[@]} + 1` times with the declared backoff, and exhaustion prints exactly one mirror `::error` and one `APT_MIRROR_UNAVAILABLE` marker before any inventory line and exits with the last attempt's rc.
 
-**Assembly.** The chokepoint is the helper's single attempt loop in `.github/scripts/apt-install-retry.sh`; it is the only place in the five steps that may invoke `apt-get` or `dpkg`. The suite observes it through four recording stubs on PATH (`sudo`, `timeout`, `apt-get`, `dpkg`) plus `sleep`, and through ONE shared ordered call log (`$TMP/all.calls`) that every stub appends to. Every apt call must traverse `sudo` → `timeout` → `apt-get` in that order (R8 compares the timeout-call count with the apt-get + dpkg call count, so a call that skips the wrapper is visible). The constants are read from the helper itself, so the suite and the helper cannot disagree about the caps.
+**Assembly.** The chokepoint is the helper's single attempt loop in `.github/scripts/apt-install-retry.sh`; it is the only place in the five steps that may invoke `apt-get` or `dpkg`. The suite observes it through four recording stubs on PATH (`sudo`, `timeout`, `apt-get`, `dpkg`) plus `sleep`, and through ONE shared ordered call log (`$TMP/all.calls`) that every stub appends to. Every apt or dpkg call must appear in that log as the exact triple `sudo` → `timeout:<grace>/<cap>` → `<stage>`, so a call that skips either wrapper, or swaps them, changes the log every row compares. The constants are read from the helper itself, so the suite and the helper cannot disagree about the caps.
 
 **Mutation matrix:**
 
@@ -335,13 +371,15 @@ discoverability_test:
 | 8 | Second member: the helper gains a second apt call (e.g. `apt-get upgrade`) after the compliant pair, unwrapped | RED (R8 `sort -u` of apt-get calls must equal exactly the two expected argv lines) |
 | 9 | Order/lifetime: move the dpkg repair to after the update of the retry instead of before the attempt | RED (R2 asserts the ordered log `update dpkg update install`, not per-stub counts) |
 | 10 | Classify "archive configured" by the existence of `apt-mirrors.txt` instead of by source entries | RED (R12b) |
-| 11 | Raise `APT_CALL_CAP` to 120 without raising the `ci.yml` step ceilings | RED (W2: 14 × 60 < 1.2 × the recomputed worst case) |
+| 11 | Raise `APT_CALL_CAP` to 120 without raising the `ci.yml` step ceilings | RED (W2: 10 × 14 × 60 < 12 × the recomputed worst case) |
+| 12 | Drop `sudo -n` from the update call | RED (every row's exact triple log) |
+| 13 | Send apt's output to `/dev/null` (or add `-qq`) | RED (R3 / R4 `STUB-OUT` and `INS_STDERR` presence) |
 
 **Harness rows.**
 
 - Suite edit that must RED: change the `eq` helper to always `pass` — the instrument self-test (`selftest-wrong` must fail) aborts with FATAL.
 - Suite edit that must stay RED-capable: make the `apt-get` stub `exit 0` on unknown argv instead of 64. R8's exact-argv `sort -u` comparison does not depend on the stub's exit code, so mutation rows 1, 2 and 8 still red; the stub's refusal is a second line of defence.
-- Suite edit that must RED: delete one `readonly` constant from the helper — the suite's constant reader fails loudly instead of computing a worst case from an empty value.
+- Suite edit that must RED: delete one `readonly` constant from the helper, or append a trailing comment to its line — the anchored constant reader goes FATAL instead of computing a worst case from an empty or polluted value.
 - Must-PASS non-canonical input: R9 (a different package list), R2 (success on attempt 2) and R11 (archive configured only through `mirror+file:`, the real runner shape) must PASS; a guard that rejects every non-canonical shape fails them.
 
 **Anchor.** One diff can still change the helper's constants and the step ceilings together. What makes a weakening visible outside the commit is CODEOWNERS on both new files (`.github/CODEOWNERS`) and the PR diff showing the literal change; W2 removes the old "two literals that must move together" hazard by deriving the bound instead of pinning `14`.
@@ -386,7 +424,7 @@ No Product/UX gate: no UI-surface file in Files to Create or Files to Edit.
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
 | 1 | "Bound and retry the two apt calls" [issue #13512] | helper loop (Phase 2), callers (Phase 3.1) | mapped |
-| 2 | "`apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update` inside a `timeout` with a short retry loop" [issue #13512] | helper per-call argv + `sudo -n timeout -k 10 90`, 3 attempts | mapped |
+| 2 | "`apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update` inside a `timeout` with a short retry loop" [issue #13512] | helper per-call argv + `sudo -n timeout -k 10 90`, 3 attempts; values changed to Retries=1, Timeout=15 so mirror failover fits inside the 90 s cap (Ruled by CTO agent, fork D; the issue suggested the values, so this is a technical call) | mapped |
 | 3 | "Give the step its own `timeout-minutes`, so a hang fails in minutes instead of burning a queue slot for half an hour" [issue #13512] | `timeout-minutes: 14` on the two `ci.yml` (merge-queue) steps and the probe step; the two monitor steps are bounded by the helper's internal caps for the reasons in the ceilings table; Guard 2 row 2 | mapped |
 | 4 | "On failure, print a clear marker that names the mirror cause" [issue #13512] | `::error title=apt mirror unavailable` + `APT_MIRROR_UNAVAILABLE` + sources inventory | mapped |
 | 5 | "Consider whether a shared script (e.g. under scripts/ci/) is preferable to duplicating the loop in both steps" [brief] | `.github/scripts/apt-install-retry.sh` (the repo's existing helper directory, not `scripts/ci/`, which does not exist) | mapped |
@@ -459,8 +497,8 @@ The fixture rows of Phase 1 are the test scenarios. They cover: first-try succes
 
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold will fail `deepen-plan` Phase 4.6. Filled here.
 - `ci-webplat-mutations-skip.test.sh` extracts step blocks with an exact `      - name: <name>` match; keep the name byte-identical.
-- Do not put the new step key between `- name:` and `if:` in a way that changes the `if:` line text; insert `timeout-minutes: 14` after the existing `if:` line, and only in the two `ci.yml` steps.
-- Do not add a step `timeout-minutes` to the `main-health-monitor.yml` helper steps: check (6) of `main-health-monitor-workflow.test.sh` reads the first step-level ceiling in each leg and the file's convention is "no timed step except the suite" (Guard 2 row 7).
+- Do not put the new step key between `- name:` and `if:` in a way that changes the `if:` line text; insert `timeout-minutes: 14` after the step's last existing header key (`name:` for `ci.yml` test-webplat, `if:` for test-webplat-mutations, `shell:` for the probe step), and only in those three steps.
+- Do not add a step `timeout-minutes` to the `main-health-monitor.yml` helper steps: check (6) of `main-health-monitor-workflow.test.sh` reads the first step-level ceiling in each leg and the file states "a timed step silently breaks the derivation" (Guard 2 row 7).
 - Checked 2026-12-05 (CTO fork C dissent): no test under `plugins/soleur/test/`, `.github/scripts/test/`, `scripts/` or `tests/` parses step-level `timeout-minutes` inside the two `ci.yml` webplat jobs; `web-platform-release.yml`'s CI budget awk reads only 4-space job keys. Re-run `git grep -n 'timeout-minutes' -- plugins/soleur/test .github/scripts/test scripts tests` before committing if a sibling PR lands first.
 - The helper must never be invoked as `exec bash …` in these steps: the `sysctl` and `bwrap --version` lines after it must still run.
 - The stubs replay the real tools' contracts, not the helper author's reading of them: `timeout` exits 124 on a TERM cut and 137 when `-k` had to KILL; `sudo` returns its command's rc; `apt-get update` exits **0** on a partial fetch (that is exactly failure 1, so R3 must model update rc 0 followed by install rc 100, never an update failure); `apt-get` exits 100 on its own errors. A stub that only ever returns 1 cannot prove any of the cause mapping.
@@ -468,6 +506,6 @@ The fixture rows of Phase 1 are the test scenarios. They cover: first-try succes
 
 ## References & Research
 
-- Issue #13512; follow-up #13582; related #12549, #9740, #12742 (tf-init-retry precedent), epic #10390.
+- Issue #13512; follow-up #13582; related #12549, #9740, #12742 (the issue `tf-init-retry.sh` cites in its header), epic #10390.
 - Failure runs: 47235704276 (job `test-webplat-mutations (home-census-mutations)`), 47252875842 (job `test-webplat (2/2)`).
 - `sudo(8)` "Signal handling"; `timeout --help` ("in this mode [--foreground], children of COMMAND will not be timed out").
