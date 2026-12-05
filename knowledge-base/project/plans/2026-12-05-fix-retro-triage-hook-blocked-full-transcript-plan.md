@@ -782,3 +782,14 @@ The 10-seat review changed four things this plan specified. The plan text above 
 - **Embedded Python:** runs with `-I`.
 
 New rows R16b, R16c, R16d, R21, R22, R23, R24 and R7g take the pass-count pin to 139.
+
+## Addendum 2 — 2026-12-05 (fix round 1 of PR #13581)
+
+Correction to the addendum above: the first fix commit added R16e as well, so the pin went from 131 to 140, not 139.
+
+The fix round (9 seats) brought these changes:
+- **One format rule.** The file's first record decides whether it is a Claude transcript, and the tail's complete lines must not be mostly text.
+- **Thresholds and byte bound.** Every one warns and falls back to its default instead of exiting.
+- **Deny arm.** A `deny` guard and a tempered gap keep it fast.
+
+New or split rows: R7g gains an `abc` case, plus R7h, R16f, R16g (blank line and BOM), R16h, R16i, and R23a/R23b. The pin goes from 140 to 146.
