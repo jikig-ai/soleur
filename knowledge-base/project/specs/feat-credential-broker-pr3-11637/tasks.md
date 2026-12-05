@@ -1,0 +1,63 @@
+# Tasks: Credential broker PR-3a0 and PR-3a (#11637, epic #9842)
+
+Plan: `knowledge-base/project/plans/2026-12-04-feat-credential-broker-pr3-session-topology-plan.md`
+PR-3b plan (branch `feat-credential-broker-pr3b-11637`): `knowledge-base/project/plans/2026-12-05-feat-credential-broker-pr3b-topology-plan.md`
+Rulings: `decision-challenges.md` (CTO F1-F35). Threshold: single-user incident. Ref #11637 (no Closes).
+Legend: [x] done · [~] partial · [ ] todo.
+
+## Gate 0 — before any implementation
+
+- [ ] 0.1 CLO re-screen of memo s13 item 5 on both plans (A-6 allow arm, A-5 approach, r9 hook custody per F13/F26, approval-free push discovery per F20, obligations 7/8 ordering, obligation 10 "met by construction" per F31, F30 stores). Record the verdict in the plan's Domain Review → Legal.
+- [ ] 0.2 Operator reconnects the Pencil MCP connection; ux-design-lead draws frame 06 and redraws frames 24-28 to the copy deck (1 h countdowns, amber under 10 min, 04B denied line, force-push chip). Owed before Phase A2 (CPO C1).
+- [ ] 0.3 File the C4 tracking issue (copywriter sign-off on final strings + B-2 cards-per-task figure), blocking the flag-on PR.
+
+## PR-3a0 — signing (own branch off main, merged first; F22)
+
+- [ ] 1.1 RED: static identity-pin test for `--certificate-identity` and the OIDC issuer; rehearse row proving refusal of an unsigned index.
+- [ ] 1.2 Mirror workflow + engine cosign-sign at GHCR and zot; `id-token: write` on `mirror`; `verify` pins the identity.
+- [ ] 1.3 Update consumers: `infra/inngest-bootstrap-mirror-only.test.sh`, `infra/registry-zot-inventory-workflow-guard.test.sh`, the image-pin test, `scripts/pr-fanout-ledger.txt` row.
+- [ ] 1.4 Ship (AC-A15). Hold: mirror and verify dispatches only on the operator's go-ahead.
+
+## PR-3a — approval surfaces (this branch)
+
+### Phase A0 — canonical form first
+
+- [ ] 2.1 RED then GREEN: `capabilities` sorted set (code-unit order, duplicates refused), `push_options` order kept; `.max(n, { abort: true })` on vend `path` and `query` (AC-A7).
+
+### Phase A1 — migration 198 and decide paths
+
+- [ ] 3.1 Re-probe all `origin/*` refs for migration ordinal 198 at the last rebase.
+- [ ] 3.2 RED shape and behaviour rows on the throwaway local Supabase from `rls-authz-fuzz.yml` (never dev before green): CHECK with `IS NOT NULL` (Guard 1 rows 1, 6 under the GUC, SQLSTATE 23514), guard-trigger set-once rule (row 4c), one `decide_approval` with its grants, 22023 on a non-vend hash, AP431 from `COALESCE(revoked_at, decided_at)`, 3600 s TTL not settable, `notify_sent_at` 60-min cap, NULL requester refused, tool-call parity rows (AC-A1, A2, A4, A5, A22, A23, A27, A28).
+- [ ] 3.3 Write mig 198 + down once: column, CHECK `NOT VALID` then `VALIDATE`, guard-trigger rule, DROP + recreate `decide_approval` with grants, `create_approval_request` refuses vend, `create_vend_approval_request` (service_role, pinned search_path), per-class caps and coalescing, AP431, `notify_sent_at`, own `lock_timeout`, `LAWFUL_BASIS` annotation (AC-A17).
+- [ ] 3.4 Decide paths: `decide.ts` sends the shown hash only when non-null; `route.ts` 409 mapping; WS `approval_decide`; landing page sends the hash (AC-A2, A19).
+- [ ] 3.5 WS `approval_request` gains `actionSha256` (required iff vend); one shared card-emission function in gate-flow (AC-A24).
+- [ ] 3.6 Retarget `test/approval-guard1-mutation.test.sh` to mig 198 and the edited TS anchors; add Guards 1-2 mutants; `--check-anchors` zero mismatches (AC-A25).
+
+### Phase A2 — card, copy, agent text (after 0.2)
+
+- [ ] 4.1 Vend view-model branch and phrase map; card with hash echo (Button primitive, `usePendingAction`); generic card and landing page never send a hash for non-vend rows (AC-A3, Guard 1 rows 4, 4b).
+- [ ] 4.2 Strings from the copy deck: outcome-first title, force-push / deletion / DELETE warnings, branch-creation chip, 409 copy, decided states, inbox rows, expiry nudge, deny confirmation, Owner-only approve, redacted member view (AC-A6, A19, A21).
+- [ ] 4.3 View-completeness test: each hashed vend field changes the rendered view (AC-A24).
+- [ ] 4.4 `VEND_REASONS` 13 → 18 with agent text (exhaustiveness test); closed-set pins move together (AC-A20, A26).
+
+### Phase A3 — vend core and test preconditions
+
+- [ ] 5.1 RPC deadlines on `listLive` and `consume` → `approval-unavailable` (AC-A9); body-cap constant.
+- [ ] 5.2 Vend RPC contract test with exactly the fields PR-3b's dispatcher will send.
+- [ ] 5.3 F31/F33/P3 test rows, each seen RED against its mutant (AC-A13).
+
+### Phase A4 — 409 op, DSAR, ADR-309
+
+- [ ] 6.1 409 mapping's `reportSilentFallback` op (no Sentry rule in PR-3a, F23).
+- [ ] 6.2 DSAR exclusion reason names the flag and the vend `canonical_action` contents (AC-A11).
+- [ ] 6.3 ADR-309 addendum (vend create RPC, per-class caps, shown-hash CHECK, adapter trigger moved to the follow-up PR).
+- [ ] 6.4 Image-pin Guard 3 CI job green; no new file names the registry proxy image (AC-A14).
+
+### Ship
+
+- [ ] 7.1 Review, QA, compound; gdpr-gate on the diff; user-impact-reviewer.
+- [ ] 7.2 Hold: operator authorizes merging PR-3a (merge applies mig 198 to prd). PR body's first line says so; `Ref #11637`.
+
+## Follow-up PR (before any flip; F25)
+
+- [ ] 8.1 Mig-180 P3s (inbox settle fyi, `lock_timeout` on 180 items, anonymise count), rollback docs for 189/198, adapter consolidation (AC-A12, A16).
