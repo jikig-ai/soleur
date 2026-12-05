@@ -157,6 +157,7 @@ data "sentry_project_issue_stream_monitor" "web_platform" {
 # The live values are pinned by scripts/sentry-alert-live-fidelity.sh against the
 # committed capture. Terraform owns these rules' EXISTENCE (the address and the
 # destroy gate), not their content, until #7985's native conversion.
+# (2026-12-05, #13559: Sentry now refuses that native trigger on any write, so the pair's exit is the action-filter shape (#13563).)
 # --------------------------------------------------------------------------
 
 removed {

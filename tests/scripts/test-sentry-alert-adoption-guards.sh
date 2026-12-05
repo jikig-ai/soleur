@@ -1504,15 +1504,24 @@ t_g5_13_typeless_or_two_key_element_red() {
   fi
 }
 
-# G5-14 — a non-object after_unknown cannot be read, so it refuses (never PASS).
+# G5-14 — a non-object after_unknown cannot be read, and a non-list
+# trigger_conditions cannot be judged: each refuses (never PASS), by either
+# Guard 5 refusal line.
+# (Hand-edited shapes: `terraform show -json` emits neither.)
 t_g5_14_non_object_after_unknown_red() {
-  local f; f=$(_plan "$(_trow r_au '["create"]' '[]' 'true')" | _write g5-14)
-  local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
-  local msg; msg=$(_err bash "$TRIPWIRE" "$f")
-  if [[ "$rc" -eq 1 ]] && grep -qE '::error::sentry_alert trigger-group guard \(Guard 5\): could not evaluate' <<<"$msg"; then
-    _report "G5-14 a non-object after_unknown is a Guard 5 refusal" ok
+  local f g h
+  f=$(_plan "$(_trow r_au '["create"]' '[]' 'true')" | _write g5-14a)
+  g=$(_plan "$(_trow r_obj '["create"]' '[]')" | jq -c '.resource_changes[0].change.after.trigger_conditions = {"a":{"first_seen_event":{}}}' | _write g5-14b)
+  h=$(_plan "$(_trow r_false '["create"]' '[]')" | jq -c '.resource_changes[0].change.after.trigger_conditions = false' | _write g5-14c)
+  local msg="" x r
+  for x in "$f" "$g" "$h"; do
+    r=$(_rc bash "$TRIPWIRE" "$x"); [[ "$r" -eq 1 ]] || msg="$msg [rc=$r (want 1) for $x]"
+    grep -qE '::error::sentry_alert trigger-group guard \(Guard 5\): (could not evaluate|this plan WRITES)' <<<"$(_err bash "$TRIPWIRE" "$x")" || msg="$msg [no Guard 5 refusal for $x]"
+  done
+  if [[ -z "$msg" ]]; then
+    _report "G5-14 a non-object after_unknown or a non-list trigger_conditions is a Guard 5 refusal" ok
   else
-    _report "G5-14 a non-object after_unknown refuses" fail "rc=$rc (want 1); msg=$msg"
+    _report "G5-14 non-object after_unknown / non-list trigger_conditions refuse" fail "$msg"
   fi
 }
 

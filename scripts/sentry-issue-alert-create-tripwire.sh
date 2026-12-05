@@ -63,6 +63,7 @@
 # and a provider that models the trigger reads it into the NATIVE field, so the
 # refreshed `before` carries no legacy entry. If a future provider still reads
 # it as legacy, the conversion is not safe yet — which is this refusal's job.
+# (2026-12-05, #13559: Sentry now refuses that native trigger on any write, so the pair's exit is the action-filter shape (#13563); Guard 5 refuses the native form.)
 #
 # ── GUARD 5: THE TRIGGER GROUP SENTRY ACCEPTS (#13559) ─────────────────────
 # Since getsentry/sentry PR #129225 (2026-11-19) every workflow create AND
@@ -94,7 +95,9 @@
 # PROVIDER BUMP: re-derive the provider's native trigger keys, then move
 # GUARD5_ALLOW below, the suite's set-identity pin (G5-11, which also pins the
 # provider version), the `every_event` RED row (G5-6) and `def lifecycle` in
-# tests/scripts/lib/sentry-alert-projection.jq together. The refusal message
+# tests/scripts/lib/sentry-alert-projection.jq together, and add any new key's
+# null to the element-shape fixtures (`def native` in the adoption-guards suite,
+# `_null_trig` in test-sentry-alert-reference-gate.sh). The refusal message
 # prints the list from GUARD5_ALLOW, so it has no copy of its own.
 #
 # ── WHY IT IS NOT REACHABLE FROM [ack-destroy] ─────────────────────────────
@@ -176,7 +179,8 @@ trigger_writes=$(jq -r "$GUARD5_ALLOW"'
     | select(.type == "sentry_alert")
     | select((.change.actions // []) | (index("create") or index("update")))
     | ((.change.after_unknown // {}) | (.trigger_conditions // false) | any(..; . == true)) as $unknown
-    | ((.change.after // {}) | (.trigger_conditions // [])
+    | ((.change.after // {}) | .trigger_conditions
+       | if . == null then [] elif type == "array" then . else error("trigger_conditions is not a list") end
        | [ .[] | [ to_entries[] | select(.value != null) | .key ] ]) as $elems
     | select($unknown or ([ $elems[][] ] - allow | length > 0) or any($elems[]; length != 1))
     | "\(.address) actions=\((.change.actions // []) | join(",")) trigger_conditions=\(if $unknown then "(unknown at plan time)" else "[\($elems | map(if length == 1 then .[0] else "{\(join("+"))}" end) | join(","))]" end)" ]

@@ -22,7 +22,7 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   `scripts/sentry-issue-alert-create-tripwire.sh` refuses create/update/replace and
   `scripts/sentry-alert-live-fidelity.sh` pins their live content against the
   committed capture. **Editing these two blocks is inert** — Terraform owns their
-  existence only, until #7985's native conversion. No resource reads the legacy
+  existence only, until #7985's native conversion (2026-12-05, #13559: Sentry now refuses that native trigger on any write, so the pair's exit is the action-filter shape (#13563)). No resource reads the legacy
   endpoint, and `apply-sentry-infra.yml`'s brownout retry was deleted in #8451.
 
   `configure-sentry-alerts.sh` is NOT deleted, but it is not a repair path: its `rules/`
@@ -89,13 +89,13 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
     block (below).
 
   Migration, by shape:
-  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`) and frequency-only `{i, 0}` (18 rules) ->
+  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (18 rules) ->
      `trigger_conditions = []`: same paging.
      Frequency-only `{i, v>0}` (6 rules: the `auth_*_burst` trio, `haiku_no_text_block_rate`,
      `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
      projection (#13563). If one must be written before then, use `[]` and accept that it pages from the first event
      (throttled by `frequency_minutes`) instead of past its threshold: over-paging is recoverable, a rule Guard 5 keeps
-     unwritable is not. Note the trade-off on #13563. The frozen pair -> #7985.
+     unwritable is not. Note the trade-off on #13563. The frozen pair -> the action-filter shape (#13563): the #7985 native trigger is refused too.
   2. Regenerate that rule's `alert-reference.json` entry (`REGEN_CMD` in `scripts/sentry-alert-reference-gate.sh`, or
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
