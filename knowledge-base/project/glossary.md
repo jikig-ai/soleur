@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-09-20
+last_reviewed: 2026-12-05
 review_cadence: biannual
 ---
 
@@ -169,5 +169,4 @@ item (a)) settles which waits are legitimate; used in one-shot, work, ship
 (`plugins/soleur/skills/ship/references/operator-holds.md`) and brainstorm-techniques. The
 seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
 _Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
-stop. That reading led to editing the tree under a running review seat (#13391 session,
-2026-12-02T20:08:28Z).
+stop (#13391).
