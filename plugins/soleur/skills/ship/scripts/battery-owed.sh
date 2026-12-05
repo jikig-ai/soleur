@@ -3,7 +3,8 @@
 #
 # EXIT CONTRACT (the caller branches on this, never on the prose):
 #   42  SKIPPABLE    — CI already verified this exact tree; running it again buys nothing,
-#                     OR the operator declared CI the gate (`ci-is-the-gate` token, below)
+#                     OR the operator declared CI the gate (`ci-is-the-gate` token, below;
+#                     its line says scripts/pre-push-ratchet-lane.sh is still owed before ready)
 #    0  OWED         — run the gate. Since #8322 that means `--affected` by
 #                     default; the FULL local battery is opt-in via
 #                     `/ship --full` (operator) → `test-all.sh --full`
@@ -300,7 +301,7 @@ if [[ -n "$OPERATOR_CI_WORDS" ]]; then
   _n="$(printf '%s\n%s\n' "$_all" 'apps/web-platform/infra/__sentinel__' | grep -cE "$INFRA_RE")"
   [[ "$_n" =~ ^[0-9]+$ ]] && (( _n >= 1 )) || undecidable "operator ci-is-the-gate set but the infra scope check did not run"
   (( _n > 1 )) && owed "operator ci-is-the-gate set, but the diff touches the infra surface (no required CI check, #6480): the local infra shard is its only BLOCKING gate"
-  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate"
+  skippable "operator declared CI the gate (untrusted text from session-state.md: ${OPERATOR_CI_WORDS}): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS"
 fi
 
 # ---------------------------------------------------------------------------

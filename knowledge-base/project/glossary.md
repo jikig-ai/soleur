@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-09-20
+last_reviewed: 2026-12-05
 review_cadence: biannual
 ---
 
@@ -161,3 +161,12 @@ The one machine-read operator constraint that stands down the local test battery
 read by `plugins/soleur/skills/ship/scripts/battery-owed.sh` (OPERATOR INTENT header).
 _Avoid_: treating a typed "rely on CI" sentence as in force before `battery-owed.sh --token-only`
 reads the written line (SKIPPABLE, or OWED naming `operator ci-is-the-gate set` on an infra diff).
+
+**Paused: / Blocked: label**:
+The closing sentence that marks a legitimate stop. Defined in
+`plugins/soleur/hooks/unkept-promise-hook.sh` (header, VOCABULARY), whose block reason (`REASON=`,
+item (a)) settles which waits are legitimate; used in one-shot, work, ship
+(`plugins/soleur/skills/ship/references/operator-holds.md`) and brainstorm-techniques. The
+seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
+_Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
+stop (#13391).
