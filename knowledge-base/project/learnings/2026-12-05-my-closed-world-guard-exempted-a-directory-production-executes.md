@@ -54,7 +54,9 @@ thought of, not the paths that exist. Two places leak:
 - A **needle list** trusts that every read names the needle.
 
 Enumerate the reads from the consumer's side (here: every way Terraform loads variables) and key exemptions
-on file identity with counts. This extends the 2026-12-04 learning
+on file identity with counts. This extends the 2026-12-01 learning
+(`2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md`: close the allowlist; this one adds:
+close the exemptions too) and the 2026-12-04 learning
 (`2026-12-04-my-guard-named-a-property-and-checked-one-file.md`), which covered the Assembly of a guard
 over one script.
 
