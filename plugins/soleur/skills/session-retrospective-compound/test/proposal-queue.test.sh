@@ -3,7 +3,7 @@
 
 set -uo pipefail
 # A shell that exports a triage knob must not move the default-threshold rows.
-unset RETROSPECTIVE_DURATION_THRESHOLD_SEC RETROSPECTIVE_TOOL_FAILURE_THRESHOLD SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP
+unset RETROSPECTIVE_DURATION_THRESHOLD_SEC RETROSPECTIVE_TOOL_FAILURE_THRESHOLD RETROSPECTIVE_COMPACTION_THRESHOLD RETROSPECTIVE_MAX_TRANSCRIPT_BYTES SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1366,15 +1366,227 @@ if [[ -n "$AN_TF_ROW" ]] \
   && grep -qF '`>= 3`' <<<"$AN_TF_ROW" \
   && grep -qF 'RETROSPECTIVE_TOOL_FAILURE_THRESHOLD=3' <<<"$AN_TF_ROW" \
   && grep -qE '^\| `run_health_unsealed` \|' "$ANALYST_MD" \
-  && grep -qF '**at least one** of the six calibrated signals' "$ANALYST_MD" \
-  && grep -qF 'evaluate six calibrated signals (`run_health_non_clean`, `run_health_unsealed`,' "$SKILL_MD" \
+  && grep -qF 'PreToolUse:<Tool> hook error:' <<<"$AN_TF_ROW" \
+  && grep -qE '^\| `compaction` \|' "$ANALYST_MD" \
+  && grep -qF '**at least one** of the seven calibrated signals' "$ANALYST_MD" \
+  && grep -qF 'evaluate seven calibrated signals (`run_health_non_clean`, `run_health_unsealed`,' "$SKILL_MD" \
   && grep -qF '`tool_failure >= 3`' "$SKILL_MD" \
+  && grep -qF '`compaction >= 2`' "$SKILL_MD" \
   && ! grep -qE 'THRESHOLD=2|tool_failure >= 2' "$ANALYST_MD" "$SKILL_MD"; then
-  pass "Doc pin: analyst table and SKILL.md name six signals, run_health_unsealed, tool_failure >= 3"
+  pass "Doc pin: analyst table and SKILL.md name seven signals, run_health_unsealed, tool_failure >= 3, compaction >= 2"
 else
-  fail "Doc pin: analyst table and SKILL.md name six signals, run_health_unsealed, tool_failure >= 3" "row=$AN_TF_ROW"
+  fail "Doc pin: analyst table and SKILL.md name seven signals, run_health_unsealed, tool_failure >= 3, compaction >= 2" "row=$AN_TF_ROW"
 fi
+
+# ---------------------------------------------------------------------------
+# R1-R18: hook refusals (PreToolUse:<Tool> hook error:) and whole-transcript counts
+# for tool_failure and compaction. Fixtures copy the record SHAPE only (toolu_fixture
+# ids, fixture text); trgen.py writes them into $TMP, nothing is committed.
+# ---------------------------------------------------------------------------
+cat > "$TMP/trgen.py" <<'PY'
+import json
+import sys
+
+case, out = sys.argv[1], sys.argv[2]
+TIGHT, SPACED = (",", ":"), (", ", ": ")
+
+
+def dump(rec, spaced=False):
+    return json.dumps(rec, separators=SPACED if spaced else TIGHT)
+
+
+def user(blocks, sidechain=False, spaced=False):
+    rec = {"type": "user", "message": {"role": "user", "content": blocks}}
+    if sidechain:
+        rec["isSidechain"] = True
+    return dump(rec, spaced)
+
+
+def result(n, content, is_error=True):
+    blk = {"type": "tool_result", "tool_use_id": f"toolu_fixture{n}", "content": content}
+    if is_error is not None:
+        blk["is_error"] = is_error
+    return blk
+
+
+def refusal(n, tool="Bash", msg=None):
+    return result(n, f"PreToolUse:{tool} hook error: " + (msg or f"BLOCKED: fixture refusal {n}"))
+
+
+def boundary(spaced=False, extra=False):
+    rec = {"type": "system", "subtype": "compact_boundary", "content": "fixture compacted"}
+    if extra:
+        rec["compactMetadata"] = {"trigger": "auto", "preTokens": 1, "fixtureKey": "fixture"}
+    return dump(rec, spaced)
+
+
+def say(text):
+    return dump({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+
+
+def pad(total):
+    lines, size, n = [], 0, 0
+    while size <= total:
+        line = say(f"fixture padding {n} " + "x" * 1900)
+        lines.append(line)
+        size += len(line) + 1
+        n += 1
+    return lines
+
+
+refusals3 = [user([refusal(i)]) for i in (1, 2, 3)]
+two_shapes = [
+    user([refusal(1)]),
+    user([refusal(2, "Write", "[background-fixture] fixture")]),
+]
+lines = {
+    "r1": [user([refusal(i)]) for i in range(1, 16)]
+    + [user([result(100 + i, "Exit code 1\nfixture failure")]) for i in (1, 2)]
+    + [boundary() for _ in range(10)]
+    + pad(int(2.1 * 1024 * 1024) + 1),
+    "r2a": two_shapes + [user([refusal(3, "mcp__fixture__tool", "unparseable fixture")])],
+    "r2two": two_shapes,
+    "r3": [user([result(i, "PreToolUse:Bash hook error: BLOCKED: fixture", False)]) for i in (1, 2, 3)]
+    + [user([result(i, "PreToolUse:Bash hook error: BLOCKED: fixture", None)]) for i in (4, 5, 6)],
+    "r4": [user([result(i, "fixture quote PreToolUse:Bash hook error: BLOCKED: fixture")]) for i in (1, 2, 3)],
+    "r5": [
+        user([result(i, [{"type": "text", "text": "PreToolUse:Edit hook error: BLOCKED: fixture"}])], spaced=True)
+        for i in (1, 2, 3)
+    ],
+    "r6": [user([result(i, "[FAIL] fixture", None)]) for i in (1, 2, 3)] + pad(8192),
+    "r7a": [say("fixture"), boundary()],
+    "r7b": [say("fixture"), boundary(), boundary(spaced=True, extra=True)],
+    "r7d": [
+        say("fixture"),
+        dump({"type": "system", "subtype": "informational", "content": "compact_boundary"}),
+        dump({"type": "user", "subtype": "compact_boundary", "message": {"role": "user", "content": "fixture"}}),
+        boundary(),
+    ],
+    "r7e": [boundary(), boundary()] + pad(8192),
+    "r8": refusals3 + pad(8192),
+    "r10": [user([result(1, "PreToolUse:" + "a" * 200000)])],
+    "r13": [user([result(f"{i}a", "fixture ok", False), refusal(f"{i}b")]) for i in (1, 2, 3)],
+    "r14": [user([result(1, "fixture ok", False)])] + pad(int(2.1 * 1024 * 1024) + 1)
+    + [user([result(2, "fixture ok", False)])],
+    "r15": [user([refusal(i)], sidechain=True) for i in (1, 2, 3)],
+    "r16": refusals3 + [say("fixture long " + "y" * 6000)],
+    "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
+}[case]
+data = ("\n".join(lines) + "\n").encode("utf-8")
+if case == "r17":
+    data = data.replace(b"MARK", b"\xff")  # one invalid UTF-8 byte per record
+with open(out, "wb") as fh:
+    fh.write(data)
+PY
+gen() { python3 -I "$TMP/trgen.py" "$1" "$TMP/$1.jsonl"; }
+# tri <file> <tool-failure-threshold> [NAME=VALUE...]: triage with every knob scrubbed,
+# under a timeout (TRI_TO, default 60s); sets TR_OUT and TR_RC.
+tri() {
+  local f="$1" t="$2"; shift 2
+  TR_OUT="$(timeout -k 2 "${TRI_TO:-60}" env -u RETROSPECTIVE_TOOL_FAILURE_THRESHOLD \
+    -u RETROSPECTIVE_COMPACTION_THRESHOLD -u RETROSPECTIVE_MAX_TRANSCRIPT_BYTES "$@" \
+    bash "$TRIAGE_SUT" --transcript "$f" --tool-failure-threshold "$t" 2>"$f.err")"; TR_RC=$?
+}
+rationale_has() { grep -qF -- "$1" <<<"$(grep '^RATIONALE: ' <<<"$TR_OUT")"; }
+# verdict <label> <status>: status 0 passes the row.
+verdict() { if [[ "$2" -eq 0 ]]; then pass "$1"; else fail "$1" "rc=$TR_RC out=$TR_OUT"; fi; }
+MAX4K=RETROSPECTIVE_MAX_TRANSCRIPT_BYTES=4096
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r17; do
+  gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
+done
+[[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
+
+tri "$TMP/r1.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && grep -qx 'SIGNALS_MATCHED: tool_failure,compaction' <<<"$TR_OUT" \
+  && rationale_has 'tool_failures=17>=3+hook_refusals=15' && rationale_has 'compactions=10>=2' && ! has_fmt; }
+verdict "R1 refusals, exit failures and 10 compactions before a 2.1 MiB tail fire tool_failure,compaction" $?
+
+tri "$TMP/r2a.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
+verdict "R2a Bash, Write and MCP hook refusals fire tool_failure at 3" $?
+tri "$TMP/r2two.jsonl" 2
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
+verdict "R2b two hook refusals fire tool_failure at threshold 2" $?
+tri "$TMP/r2two.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; }
+verdict "R2c two hook refusals do not fire tool_failure at threshold 3" $?
+
+tri "$TMP/r3.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; }
+verdict "R3 the refusal form in non-error results does not fire tool_failure" $?
+tri "$TMP/r4.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; }
+verdict "R4 the refusal form mid-line does not fire tool_failure" $?
+tri "$TMP/r5.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && grep -q '"is_error": true' "$TMP/r5.jsonl"; }
+verdict "R5 spaced JSON with list-form refusal content fires tool_failure" $?
+tri "$TMP/r6.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; }
+verdict "R6 [FAIL] results before a 4 KiB tail bound fire tool_failure" $?
+
+tri "$TMP/r7a.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig compaction; }
+verdict "R7a one compact_boundary does not fire compaction" $?
+tri "$TMP/r7b.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig compaction && rationale_has 'compactions=2>=2'; }
+verdict "R7b two compact_boundary records (one spaced, extra keys) fire compaction" $?
+tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig compaction; }
+verdict "R7c RETROSPECTIVE_COMPACTION_THRESHOLD=3 holds two boundaries below the threshold" $?
+tri "$TMP/r7d.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig compaction; }
+verdict "R7d compact_boundary as a value or on a user record does not count" $?
+tri "$TMP/r7e.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig compaction; }
+verdict "R7e boundaries before a 4 KiB tail bound fire compaction" $?
+tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=0; r7f_zero=$TR_RC
+tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=abc; r7f_abc=$TR_RC
+{ [[ "$r7f_zero" -eq 2 && "$r7f_abc" -eq 2 ]]; }
+verdict "R7f RETROSPECTIVE_COMPACTION_THRESHOLD=0 and =abc exit 2 (zero=$r7f_zero abc=$r7f_abc)" $?
+
+tri "$TMP/r8.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
+verdict "R8 refusals before a 4 KiB tail bound fire tool_failure" $?
+
+printf 'compact boundary subtype=compact_boundary\ncompact boundary subtype=compact_boundary\n' > "$TMP/r9.txt"
+tri "$TMP/r9.txt" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R9 a non-Claude transcript never fires compaction" $?
+
+TRI_TO=20 tri "$TMP/r10.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure; }
+verdict "R10 a 200,000-character PreToolUse: line without hook error: stays linear and clean" $?
+
+printf 'PreToolUse:Bash hook error: BLOCKED: fixture %s\n' 1 2 3 > "$TMP/r11.txt"
+tri "$TMP/r11.txt" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig tool_failure; }
+verdict "R11 the whole-text fallback counts hook refusal lines" $?
+
+tri "$TMP/r13.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
+verdict "R13 a refusal in the second tool_result block of a record counts" $?
+tri "$TMP/r14.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
+verdict "R14 a clean 2.1 MiB Claude transcript stays none" $?
+tri "$TMP/r15.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
+verdict "R15 refusals in isSidechain records count" $?
+tri "$TMP/r16.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; }
+verdict "R16 a fragment-only tail still selects the Claude arm and counts refusals" $?
+tri "$TMP/r17.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
+verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
+
+mkfifo "$TMP/r18.fifo"
+TRI_TO=10 tri "$TMP/r18.fifo" 3
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
+verdict "R18a a FIFO transcript is refused without blocking" $?
+ln -s "$TMP/r1.jsonl" "$TMP/r18-link.jsonl"
+tri "$TMP/r18-link.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
+verdict "R18b a symlinked transcript is refused" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 104 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 129 && "$fails" -eq 0 ]]
