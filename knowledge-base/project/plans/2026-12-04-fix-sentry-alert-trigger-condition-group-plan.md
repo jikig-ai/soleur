@@ -852,7 +852,7 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
 - [x] P4. `bash tests/scripts/test-sentry-alert-adoption-guards.sh` passes with every G5 row present and
       `EXPECTED_TESTS` bumped; the RED rows land as their own commit before the Guard 5 commit, and the PR body quotes
       that commit's failing count.
-- [ ] P5. The `plan_pr` run for this PR shows exactly one `create` among `sentry_alert` rows (the dsar address), zero
+- [x] P5. (Met 2026-12-06, run 47580482430: Plan 1 to add, 0 to change, 0 to destroy; tripwire PASS names Guard 5 over 87 rows; reference gate PASS, 56 rules.) The `plan_pr` run for this PR shows exactly one `create` among `sentry_alert` rows (the dsar address), zero
       `update`, zero `delete`; the tripwire PASS line counts Guard 5; the reference gate passes.
 - [x] P6. `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts` and
       `sentry-git-data-pin-fault-alert-op-contract.test.ts` pass.
@@ -861,7 +861,7 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
 - [x] P8. `compliance-posture.md` #13366 row has the appended dated note and nothing else changed: from
       `git diff -U0 origin/main...HEAD -- knowledge-base/legal/compliance-posture.md`, the single `+` row with the
       new note removed equals the single `-` row, and no other `-` line appears.
-- [ ] P9. PR body carries `Ref #13559` and `Ref #13563`, and no `Closes`/`Fixes` keyword for #13559 (the green
+- [x] P9. (Met 2026-12-06: `closingIssuesReferences` `[]` after the body and title edits; the title no longer carries the issue number.) PR body carries `Ref #13559` and `Ref #13563`, and no `Closes`/`Fixes` keyword for #13559 (the green
       apply closes it; Phase 4 step 12); `gh pr view 13561 --json closingIssuesReferences` returns `[]` after every
       body edit (verified `[]` on 2026-12-04 for the draft).
 

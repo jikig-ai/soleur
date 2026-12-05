@@ -31,17 +31,17 @@ Plan: `knowledge-base/project/plans/2026-12-04-fix-sentry-alert-trigger-conditio
 - [x] 2.5 `knowledge-base/engineering/operations/runbooks/dsar-export-failed-job.md`: one sentence (resolve, never
   archive; confirm re-enqueue in `dsar_export_jobs`).
 - [x] 2.6 `scripts/sentry-alert-live-fidelity.sh`: Guard 5 exception clause in the final remedy line.
-- [ ] 2.7 Re-run the adoption-guards suite, `tests/scripts/test-sentry-alert-reference-gate.sh`,
+- [x] 2.7 Re-run the adoption-guards suite, `tests/scripts/test-sentry-alert-reference-gate.sh`,
   `test-sentry-alert-live-fidelity.sh`, `test-sentry-alert-drift-workflow.sh`, `bash scripts/test-all.sh --affected`,
   both op-contract vitest files, `terraform fmt -check` and `terraform validate` (`init -backend=false`).
 
 ## Phase 3: PR-time proof and compliance note
 
-- [ ] 3.1 Push; `plan_pr` shows one `sentry_alert` create (dsar), zero updates/deletes, tripwire PASS counting
+- [x] 3.1 Push; `plan_pr` shows one `sentry_alert` create (dsar), zero updates/deletes, tripwire PASS counting
   Guard 5, reference gate PASS.
 - [x] 3.2 `knowledge-base/legal/compliance-posture.md` #13366 row: append the dated gap note linking the #13559
   verification comment.
-- [ ] 3.3 PR body: `Ref #13559`, `Ref #13563` (no `Closes` for #13559); the RED-first failing count;
+- [x] 3.3 PR body: `Ref #13559`, `Ref #13563` (no `Closes` for #13559); the RED-first failing count;
   `gh pr view 13561 --json closingIssuesReferences` returns `[]`.
 
 ## Phase 4: Post-merge (automated)
