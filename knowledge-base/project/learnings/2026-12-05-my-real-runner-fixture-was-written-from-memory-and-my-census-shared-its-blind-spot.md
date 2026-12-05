@@ -20,7 +20,8 @@ fixture suite and a workflow census. Its first full panel was green at 113/113, 
    fixture, commented "the real runner shape", created
    `azure.archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages`. But apt names a list file after
    the **source URI**, not the mirror it reached. A `mirror+file:/etc/apt/apt-mirrors.txt` source writes
-   `_etc_apt_apt-mirrors.txt_dists_noble_main_binary-amd64_Packages.lz4` (measured in ubuntu:24.04). On every
+   `_etc_apt_apt-mirrors.txt_dists_noble_main_binary-amd64_Packages.lz4` (measured in ubuntu:24.04 with the
+   source pointed at `mirror+file:`, as the runner image configures it; a stock image writes host names). On every
    real runner the count was 0 — the same value as the failure signature it existed to separate from.
 2. **The census was blind to every call spelling but one.** W1 counted `calls` with
    `bash[[:space:]]+\.github/scripts/apt-install-retry\.sh`. W2, W4 and W5 then asserted "examined == calls"
@@ -50,8 +51,10 @@ Two shapes of "the test agrees with itself":
 
 - **A fixture written from memory encodes the author's model of the system, so a check against it can only
   confirm that model.** If a fixture is labelled as a real artifact's shape (a file name, a listing, a
-  response), capture it from the real thing — here one `docker run ubuntu:24.04 apt-get update` — before
-  writing the check.
+  response), capture it from the real thing before writing the check: here, a probe step running
+  `ls /var/lib/apt/lists` on the target runner. A container only stands in if it is configured like the runner (a
+  stock `ubuntu:24.04` reads `archive.ubuntu.com` and writes host-named lists, which reproduces the wrong fixture).
+  Capture the shape (names, keys); keep the values synthesized.
 - **An equality between two counts that share one discovery predicate is not coverage; it is a tautology over
   that predicate's blind spot.** Make the census count strictly wider (match the name, not the form), and make
   the narrow form an assertion over the wide set.
