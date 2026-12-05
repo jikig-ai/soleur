@@ -342,3 +342,26 @@ reviewable in the diff.
   re-mint PR moving `earliest=`).
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold
   will fail `deepen-plan` Phase 4.6.
+
+## Addendum — 2026-12-05 review round (PR #13579)
+
+The review panel corrected parts of this plan. Where this addendum and the text above disagree, this addendum
+and the shipped files win; the per-decision record is row "Review round" of
+`knowledge-base/project/specs/feat-one-shot-r2-soleur-token-expiry-13505/decision-challenges.md`.
+
+- **Mutation matrix (Guard Contract).** Superseded by the `mutate` block in
+  `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`, which is the record: 22 mutants plus the probe
+  row (`WANT_ASSERTIONS=23`, an exact count). The output clause is split per part (`long`, `mention`, `comment`,
+  `plusline`, `wfcmd`), `noslash` is judged by the stderr clause, and a self-test proves `mutate()` fails a
+  mutant killed for the wrong reason.
+- **Launch.** `verdict()` runs the probe with the launcher's fixed PATH (checked against
+  `scripts/sweep-followthroughs.sh`), `HOME`, and `SOLEUR_FT_EARLIEST`, under `timeout -k 2 10` with stdin from
+  `/dev/null` (not `env -i PATH="$PATH"` as the first acceptance criterion says).
+- **Exit table.** A timeout (124) maps to 3, CANNOT ESTABLISH, not to the TRANSIENT row.
+- **Ask Mapping row 7.** The "suite source check" was cut; the `credread` mutant (killed by the pin) and the
+  directive having no `secrets=` stand in its place.
+- **Decisions 1 and 4.** An edited `earliest=` cannot close #13505, but a later one delays or silences the
+  warning. Re-mint is two steps: a PR updating every `git grep 2027-03-02` copy, then an edit of the directive
+  in the #13505 body (the comments stop after the second). The lead time is "about a month" (2027-02-01 is 29
+  days before 2027-03-02). Retirement waits for another warning on this expiry or for revocation; if #13505
+  closes first, the directive and label move to a dedicated tracker.

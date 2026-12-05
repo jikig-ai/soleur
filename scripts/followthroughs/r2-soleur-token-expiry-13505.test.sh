@@ -2,15 +2,18 @@
 # r2-soleur-token-expiry-13505.sh prints the expiry warning and exits 5, always: never 0 or 1 (it must
 # not close or reopen #13505), 78 under xtrace. It is a constant, so it is pinned as one: line 1 and
 # everything from `set -uo pipefail` to the end must equal the text below byte for byte, and only comments
-# and blank lines may stand between. A wording change is made in both files. It is also run the way the
-# sweeper's launcher runs it (directly, with its fixed PATH, HOME and SOLEUR_FT_EARLIEST only), and it must
-# write nothing to stderr, because the launcher's stderr goes into the public comment.
+# and blank lines may stand between (pinned() prints those other lines after a separator, so code moved
+# into the header cannot pass as the tail). A wording change is made in both files. It is also run the
+# way the sweeper's launcher runs it (directly, with the launcher's fixed PATH, HOME and
+# SOLEUR_FT_EARLIEST only, time-boxed), and it must write nothing to stderr, because the launcher's
+# stderr goes into the public comment.
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="$HERE/r2-soleur-token-expiry-13505.sh"
-# The PATH scripts/sweep-followthroughs.sh gives every probe.
+SWEEPER="$HERE/../sweep-followthroughs.sh"
+# The PATH scripts/sweep-followthroughs.sh gives every probe; checked against the sweeper below.
 LAUNCH_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass=0; fail=0
@@ -20,6 +23,11 @@ bad() { fail=$((fail + 1)); printf '[FAIL] %s\n' "$1"; }
 D="$(mktemp -d -t soleur-run.$$.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 1; }
 trap 'rm -rf "$D"' EXIT
 
+if ! grep -qF "env = {b\"PATH\": b\"$LAUNCH_PATH\"}" "$SWEEPER"; then
+  printf '[FATAL] LAUNCH_PATH no longer matches the launcher PATH in %s\n' "$SWEEPER" >&2; exit 1
+fi
+
+SEP='--- header lines that are neither blank nor a comment (want: none) ---'
 cat > "$D/want" <<'EOC'
 #!/usr/bin/env bash
 set -uo pipefail
@@ -38,17 +46,21 @@ printf '%s\n' \
   '' \
   '- Re-mint the token before 2027-03-02. The mint and the Doppler write are owner actions, each with its' \
   '  own typed go naming the exact command.' \
-  '- Then open one PR that records the new expiry date in scripts/followthroughs/r2-soleur-token-expiry-13505.sh' \
-  '  and moves the earliest= of the directive on #13505 to the new expiry minus 30 days.' \
-  '- This comment repeats after every daily sweep until then. Removing the `follow-through` label' \
-  '  stops it.'
+  '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02` finds it, including' \
+  '  scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
+  '- Then edit the directive in the body of #13505 so its earliest= is about a month before the new expiry.' \
+  '  These comments stop once that date is in the future.' \
+  '- Do not remove the `follow-through` label to silence this before the re-mint: it is the only reminder' \
+  '  of this expiry.'
 exit 5
 EOC
+printf '%s\n' "$SEP" >> "$D/want"
 
-# The pinned part of a probe, then any line of its header that is neither blank nor a comment (want: none).
+# The pinned part of a probe, a separator, then any line of its header that is neither blank nor a comment.
 pinned() {
   head -n 1 "$1"
   sed -n '/^set -uo pipefail$/,$p' "$1"
+  printf '%s\n' "$SEP"
   # -a and the C locale: one invalid byte must not make grep drop the line as binary.
   sed '1d;/^set -uo pipefail$/,$d' "$1" | LC_ALL=C grep -avE '^(#.*)?$'
 }
@@ -57,12 +69,17 @@ pinned() {
 # real probe are graded by the same code.
 verdict() {
   local p="$1" out rc=0
-  out="$(env -i PATH="$LAUNCH_PATH" HOME=/nonexistent SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z "$p" 2>"$D/err")" || rc=$?
+  out="$(env -i PATH="$LAUNCH_PATH" HOME="${HOME:-/nonexistent}" SOLEUR_FT_EARLIEST=2027-02-01T00:00:00Z \
+    timeout -k 2 10 "$p" 2>"$D/err" </dev/null)" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'rc %s (want 5)' "$rc"; return; }
   if [ -s "$D/err" ]; then printf 'writes to stderr'; return; fi
-  # The sweeper keeps the last 4000 bytes and strips trace-looking lines; the comment is public.
-  if [ "${#out}" -ge 3500 ] || grep -qE '@|<!--|^\+|^::' <<<"$out"; then printf 'output the sweeper would cut or act on'; return; fi
-  rc=0; out="$(env -i PATH="$LAUNCH_PATH" "$BASH" -x "$p" 2>&1)" || rc=$?
+  # The comment is public: the sweeper keeps the last 4000 bytes and strips lines starting with +.
+  if [ "${#out}" -ge 3500 ]; then printf 'output of 3500 bytes or more'; return; fi
+  if grep -qF '@' <<<"$out"; then printf 'output has an @ (a mention)'; return; fi
+  if grep -qF '<!--' <<<"$out"; then printf 'output has <!--'; return; fi
+  if grep -qE '^\+' <<<"$out"; then printf 'output has a line the sweeper strips as trace'; return; fi
+  if grep -qE '^::' <<<"$out"; then printf 'output has a workflow-command line'; return; fi
+  rc=0; out="$(env -i PATH="$LAUNCH_PATH" timeout -k 2 10 "$BASH" -x "$p" 2>&1 </dev/null)" || rc=$?
   [ "$rc" -eq 78 ] || { printf 'rc %s under xtrace (want 78)' "$rc"; return; }
   if grep -qF 'ACTION REQUIRED' <<<"$out"; then printf 'prints the message under xtrace'; return; fi
   pinned "$p" > "$D/got"
@@ -99,11 +116,15 @@ mutate exit1     's/^exit 5$/exit 1/'                              'rc 1 (want 5
 mutate shebang   '1s/bash$/bashh/'                                 'rc 127 (want 5)'
 mutate earliest  's/^(exit 5)$/[ -n "${SOLEUR_FT_EARLIEST:-}" ] \&\& exit 0\n\1/' 'rc 0 (want 5)'
 mutate stderr    's/^(exit 5)$/printf "note\\n" >\&2\n\1/'          'writes to stderr'
-mutate mention   "s/^  'From that date/  '@someone From that date/" 'output the sweeper would cut or act on'
+mutate long      's/^(exit 5)$/printf "%03600d\\n" 0\n\1/'         'output of 3500 bytes or more'
+mutate mention   "s/^  'From that date/  '@someone From that date/" 'output has an @ (a mention)'
+mutate comment   's/^(exit 5)$/printf "<!-- x -->\\n"\n\1/'        'output has <!--'
+mutate plusline  's/^(exit 5)$/printf "+ x\\n"\n\1/'               'output has a line the sweeper strips as trace'
+mutate wfcmd     's/^(exit 5)$/printf "::warning::x\\n"\n\1/'      'output has a workflow-command line'
 mutate noxtrace  '/^  \*x\*\)/d'                                   'rc 5 under xtrace (want 78)'
 mutate latetrace '/^case/,/^esac/d;s/^exit 5$/case "$-" in *x*) exit 78 ;; esac\nexit 5/' 'prints the message under xtrace'
 # A dropped continuation runs the next message line as a command, which the stderr clause sees.
-mutate noslash   '/This comment repeats/s/ \\$//'                  'writes to stderr'
+mutate noslash   '/These comments stop/s/ \\$//'                   'writes to stderr'
 # What no run here can see: a branch not taken, code written as a literal, code in the header, changed words.
 PIN='differs from the pinned text'
 mutate date      's/^(exit 5)$/printf -v n "%(%Y)T" -1; [ "$n" -gt 2090 ] \&\& exit 0\n\1/' "$PIN"
@@ -111,15 +132,25 @@ mutate evalword  "s/^(exit 5)\$/  'eval' \\\\\\n  '[ -n \"\${GITHUB_ACTIONS:-}\"
 mutate header    's/^(# Credential posture:.*)$/\1\n: ok/'         "$PIN"
 mutate stray     's/^(# Credential posture:.*)$/\1\n: ok # \xff/' "$PIN"
 mutate expiry    's/expires on 2027-03-02/expires on 2027-03-20/'  "$PIN"
+# Killed by the pin alone: under env -i the read finds nothing. What keeps the token out of this probe is
+# the directive having no secrets= and the sweeper workflow not binding the name.
 mutate credread  's/^(exit 5)$/printenv CF_API_TOKEN_R2_SOLEUR >\/dev\/null\n\1/' "$PIN"
 mutate inverted  's/- Re-mint the token before/- Do not re-mint the token before/' "$PIN"
-mutate swapped   's/new expiry minus 30 days/new expiry plus 30 days/' "$PIN"
+mutate swapped   's/about a month before the new expiry/about a month after the new expiry/' "$PIN"
 mutate appended  's/^(exit 5)$/printf "Nothing is owed.\\n"\n\1/'  "$PIN"
 
-# --- anti-vacuity floor (printf + exit, not through the helpers) ---
-MIN_ASSERTIONS=19
-if [ "$((pass + fail))" -lt "$MIN_ASSERTIONS" ]; then
-  printf '[FATAL] assertion floor: %s ran, want >= %s\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
+# mutate() must fail a mutant killed for the wrong reason (printf + exit, not through the helpers).
+p0=$pass; f0=$fail
+mutate selftest 's/^exit 5$/exit 0/' 'writes to stderr' >/dev/null
+if [ "$pass" -ne "$p0" ] || [ "$fail" -ne $((f0 + 1)) ]; then
+  printf '[FATAL] self-test: mutate() accepted a mutant killed for the wrong reason\n' >&2; exit 1
+fi
+pass=$p0; fail=$f0
+
+# --- assertion count (printf + exit, not through the helpers): the probe row plus 22 mutants ---
+WANT_ASSERTIONS=23
+if [ "$((pass + fail))" -ne "$WANT_ASSERTIONS" ]; then
+  printf '[FATAL] assertion count: %s ran, want %s\n' "$((pass + fail))" "$WANT_ASSERTIONS" >&2
   exit 1
 fi
 
