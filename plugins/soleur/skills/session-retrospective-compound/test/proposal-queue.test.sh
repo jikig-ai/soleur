@@ -1527,6 +1527,8 @@ gen() { python3 -I "$TMP/trgen.py" "$1" "$TMP/$1.jsonl"; }
 # under a timeout (TRI_TO, default 60s); sets TR_OUT and TR_RC.
 tri() {
   local f="$1" t="$2"; shift 2
+  # A fixture missing from the gen loop must stop the suite, not read as a failed row.
+  [[ -e "$f" ]] || { printf 'tri: missing fixture %s (add it to the gen loop)\n' "$f" >&2; exit 2; }
   TR_OUT="$(timeout -k 2 "${TRI_TO:-60}" env -u RETROSPECTIVE_TOOL_FAILURE_THRESHOLD \
     -u RETROSPECTIVE_COMPACTION_THRESHOLD -u RETROSPECTIVE_MAX_TRANSCRIPT_BYTES "$@" \
     bash "$TRIAGE_SUT" --transcript "$f" --tool-failure-threshold "$t" 2>"$f.err")"; TR_RC=$?
