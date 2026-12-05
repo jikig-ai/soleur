@@ -1036,9 +1036,9 @@ State plainly which axes your battery did NOT edit. Two mechanical companions: r
 
    [skill-enforced: work Phase 2 exit]
 
-   Before entering Phase 3, run the affected gate — **once, and not the whole battery**:
+   **Host-load preflight.** Before a heavy local run (this gate, `npm ci`, the C4 renderer), read `/proc/loadavg` and `MemAvailable` in `/proc/meminfo` (on macOS `sysctl -n vm.loadavg`; with neither, skip the check). If 1-minute load exceeds 2x `getconf _NPROCESSORS_ONLN` or free memory is under 2 GiB, do not launch it: print `LOCAL_SUITES_DEFERRED reason=host-load load=<1m> mem=<MiB>`, report the gate as not run and go on; only the ci-is-the-gate token skips it, so the battery stays owed at ship Phase 4. **Why:** #13391 session, load up to 106 and four OOM kills.
 
-   **Host-load preflight.** Before a heavy local run (this gate, `npm ci`, the C4 renderer), read `/proc/loadavg` and `MemAvailable` in `/proc/meminfo` (no `/proc`, as on macOS: skip the check). If 1-minute load exceeds 2x `getconf _NPROCESSORS_ONLN` or free memory is under 2 GiB, do not launch it: print `LOCAL_SUITES_DEFERRED reason=host-load load=<1m> mem=<MiB>`, report it as not run, and retry when load drops. Only the ci-is-the-gate token skips the gate, so a deferred battery stays owed at ship Phase 4. **Why:** #13391 session, load up to 106 and four OOM kills.
+   Before entering Phase 3, run the affected gate — **once, and not the whole battery**:
 
    ```bash
    # wraps affected-tests.sh; skips only on a ci-is-the-gate token

@@ -93,7 +93,9 @@
 #          opening one);
 #        * `stop_hook_active` means restating the parked sentence once clears it;
 #        * `SubagentStop` is unregistered, so a sub-agent parking its deliverable
-#          on the parent is unobserved.
+#          on the parent is unobserved;
+#        * `review seats` / `review agents` is removed before PARKED_RE (the
+#          session's own wait), so "awaiting review seats and review" escapes.
 #      None is closable by widening the regex -- the assembly reads ONE STRING and
 #      never consults gh, git or pipeline state, so it cannot see that a PR is open.
 #      Written down because a guard that reads complete is worse than one whose
@@ -404,10 +406,13 @@ while IFS= read -r s; do
     break
   fi
 done <<< "$CLOSING"
+# With a label present, "do it now" covers only the actions the label does not wait on.
+DO_NOW="Do it now"
+[[ -z "$LABEL_PREFIX" ]] || DO_NOW="Otherwise, do it now"
 
 REASON="${LABEL_PREFIX}Your closing text names an action you have not taken -- ${FIRED} -- and the turn is ending.
 
-Do it now, in THIS turn. Writing the next action down is not doing it.
+${DO_NOW}, in THIS turn. Writing the next action down is not doing it.
 
 If the stop is legitimate, end the message with ONE plain sentence that starts with
 the label and says why (no markup, no sentence break inside it):

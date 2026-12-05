@@ -24,4 +24,4 @@ A mid-run operator message gets a visible answer and, when it is about tests, th
 token (proposal mid-run-ci-reliance-writes-token; the writer is item 5 of
 `plugins/soleur/skills/one-shot/references/operator-constraints.md`, and the visible-answer rule is
 item 6 of the same file). Before a heavy local suite, `soleur:work` now runs a host-load preflight
-that defers to CI with a `LOCAL_SUITES_DEFERRED` line.
+that defers the local run with a `LOCAL_SUITES_DEFERRED` line; the battery stays owed at ship Phase 4.

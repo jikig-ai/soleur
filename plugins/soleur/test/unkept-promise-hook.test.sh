@@ -190,8 +190,11 @@ expect BLOCK "seat-wait label followed by a status sentence still blocks" \
 expect ALLOW "the same seat-wait label as the final sentence is a real declaration" \
   "Six of seven seats have reported. $SEAT_WAIT_LABEL"
 # The exact closing form review/SKILL.md prescribes for a seat wait.
-expect ALLOW "review SKILL.md's seat-wait closing form is a real declaration" \
-  "Six of seven seats have reported. Paused: 1 of 7 seats outstanding (security-sentinel)."
+expect ALLOW "review SKILL.md's seat-wait closing form, with a trailing fenced block, is a real declaration" \
+  "Six of seven seats have reported. Paused: 1 of 7 seats outstanding (security-sentinel)
+\`\`\`text
+resume: apply the seat findings
+\`\`\`"
 # "awaiting review seats" is the session's own wait, not a hand-off to the operator,
 # so the parked-work arm must not read it as "awaiting review"; a hand-off later in
 # the same label still blocks.
@@ -199,6 +202,12 @@ expect ALLOW "'awaiting review seats' is not 'awaiting review'" \
   "Seven of nine seats have reported. Paused: awaiting review seats security-sentinel and test-design."
 expect BLOCK "a hand-off after 'awaiting review seats' still parks work on the operator" \
   "Seats are back and fixed. Paused: awaiting review seats, then your merge."
+expect ALLOW "the seat carve-out is case-insensitive" \
+  "Seven of nine seats have reported. Paused: Awaiting Review Seats security-sentinel and test-design."
+expect ALLOW "the carve-out covers review agents too" \
+  "Seven of nine agents have reported. Paused: awaiting review agents security-sentinel and test-design."
+expect ALLOW "every seat phrase in the label is removed, not only the first" \
+  "Two seats are back. Paused: awaiting review seats A, then awaiting review agents B."
 
 echo "=== loop safety: stop_hook_active bounds the chain with NO persistence ==="
 r=$(verdict "Let me now do it." '{"stop_hook_active":true}')
@@ -264,18 +273,24 @@ printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
 # two or more sentences whose earlier sentence is NOT a populated, anchored label.
 no_prefix() { # <message> <label>
   printf '%s' "$(hook_out "$1")" \
-    | jq -e '(.decision == "block") and (.reason | test("not the final sentence") | not)' >/dev/null 2>&1 \
+    | jq -e '(.decision == "block") and (.reason | startswith("Your closing text"))' >/dev/null 2>&1 \
     && pass "$2" || fail "$2"
 }
 no_prefix "The tests pass. Implementing the fix now." "no prefix when no sentence is a label"
 no_prefix "Blocked: none. Implementing the fix now." "no prefix for an empty (no-op) label"
 no_prefix "Status paused: waiting on CI. Implementing the fix now." "no prefix for a mid-sentence label"
+printf '%s' "$body" | jq -e '.reason | test("\nDo it now, in THIS turn")' >/dev/null 2>&1 \
+  && pass "with no label the reason says 'Do it now' unconditionally" \
+  || fail "with no label the reason no longer says 'Do it now'"
 # A label that is present but NOT last: the reason says it did not count, keeps the
 # instruction conditional, and is followed by the ordinary reason body.
 LABEL_BODY=$(hook_out "$SEAT_WAIT_LABEL Six of seven seats have reported.")
 printf '%s' "$LABEL_BODY" | jq -e '.reason | startswith("Your Paused:/Blocked: label is not the final sentence, so it did not count. If the wait it names is legitimate (see below), end on that label and do not start the work that waits on it. Do any other action your closing names now.\n\nYour closing text")' >/dev/null 2>&1 \
   && pass "reason names the label position when a label is not last" \
   || fail "reason does not name the label position when a label is not last"
+printf '%s' "$LABEL_BODY" | jq -e '.reason | test("\nOtherwise, do it now, in THIS turn")' >/dev/null 2>&1 \
+  && pass "with a label not last, 'do it now' is conditional" \
+  || fail "with a label not last, 'do it now' is still unconditional"
 
 # Floor emitted DIRECTLY, never through the helpers it backstops.
 # Every threshold below is MEASURED from a green run, never an expected
@@ -506,10 +521,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=84
+MIN_INVOCATIONS=87
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=84
+MIN_SUT_RUNS=87
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -534,7 +549,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=86
+MIN_EXPECT_ROWS=89
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -543,7 +558,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=104
+MIN_ASSERTIONS=109
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
