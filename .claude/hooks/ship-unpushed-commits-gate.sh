@@ -105,32 +105,6 @@ glob_name_matches() {
   return 1
 }
 
-# Return the first git subcommand after global options. This parser is used
-# only to decide whether `commit` documentation is data; uncertainty resolves
-# to no suppression, which is the safe direction for execution-bearing flags.
-git_subcommand_from_args() {
-  while (($#)); do
-    case "$1" in
-      -C|-c|--git-dir|--work-tree|--namespace)
-        shift
-        (($#)) && shift
-        ;;
-      --config-env=*|--exec-path=*|--git-dir=*|--work-tree=*|--namespace=*)
-        shift ;;
-      --paginate|-p|--no-pager|-P|--no-replace-objects|--bare|--html-path|--man-path|--info-path|--exec-path)
-        shift ;;
-      --)
-        shift ;;
-      -*)
-        shift ;;
-      *)
-        printf '%s' "$1"
-        return 0 ;;
-    esac
-  done
-  return 1
-}
-
 command_merge_lexed() {
   local cmd="$1"
   local depth="${2:-0}"
@@ -144,8 +118,8 @@ command_merge_lexed() {
   # enumerate safely.
   embedded_merge_re="gh.*pr[[:space:]]+merge"
 
-  local -a items=() argv=()
-  local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_subcommand git_arg_lc first_index first_ai first_ff brace_seen shell_pos si sw
+  local -a items=()
+  local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_scan git_sub_pos first_index first_ai first_ff brace_seen shell_pos si sw
   local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
 
   cmd_merge_evidence=0
@@ -241,11 +215,6 @@ command_merge_lexed() {
           (( inline_code == 1 )) && embedded_ok=1 ;;
       esac
 
-      argv=()
-      for (( w = 0; w < argc; w++ )); do
-        argv+=("${items[$((i + 4 + w * 2))]}")
-      done
-
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         iw="${items[$ai]##*/}"
@@ -268,20 +237,36 @@ command_merge_lexed() {
         case "$iw" in
           git)
             git_inline_exec=0
-            git_subcommand=""
-            if (( w + 1 < argc )); then
-              git_subcommand=$(git_subcommand_from_args "${argv[@]:w+1}" || true)
-            fi
+            # Only `-c` before the first subcommand is git's global command-
+            # line configuration. Text after `commit` (including `-m` values)
+            # is documentation data, but global config is executable input even
+            # when the subcommand itself is commit.
+            git_sub_pos=0
+            git_scan=$((w + 1))
+            while (( git_scan < argc )); do
+              xi=$((i + 4 + git_scan * 2))
+              case "${items[$xi]}" in
+                -C|-c|--git-dir|--work-tree|--namespace)
+                  git_scan=$((git_scan + 2)) ;;
+                --config-env=*|--exec-path=*|--git-dir=*|--work-tree=*|--namespace=*)
+                  git_scan=$((git_scan + 1)) ;;
+                --paginate|-p|--no-pager|-P|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice|--bare|--html-path|--man-path|--info-path|--exec-path|--version|-v|--help|-h)
+                  git_scan=$((git_scan + 1)) ;;
+                --|-*)
+                  git_scan=$((git_scan + 1)) ;;
+                *)
+                  git_sub_pos=$git_scan
+                  break ;;
+              esac
+            done
             for (( xpos = w + 1; xpos < argc; xpos++ )); do
               xi=$((i + 4 + xpos * 2))
-              git_arg_lc="${items[$xi],,}"
-              [[ "$git_arg_lc" == alias.*\!* ]] && git_inline_exec=1
-              case "${items[$xi]}" in -x|--exec|--exec=*|foreach|-c|-c?*) git_inline_exec=1 ;; esac
+              if (( git_sub_pos == 0 || xpos < git_sub_pos )); then
+                case "${items[$xi]}" in -c|-c?*) git_inline_exec=1 ;; esac
+              fi
+              case "${items[$xi]}" in -x|--exec|--exec=*|foreach) git_inline_exec=1 ;; esac
             done
-            # Commit message text is documentation data. Any other subcommand
-            # leaves command-line execution surfaces visible; a trailing word
-            # `commit` is merely an operand and must not suppress them.
-            [[ "$git_subcommand" != "commit" && "$git_inline_exec" == 1 ]] && embedded_ok=1 ;;
+            (( git_inline_exec == 1 )) && embedded_ok=1 ;;
           rg)
             for (( xpos = w + 1; xpos < argc; xpos++ )); do
               xi=$((i + 4 + xpos * 2))

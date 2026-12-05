@@ -1329,6 +1329,7 @@ t47_orchestrated_lexer_indirection_deny() {
     "git -c core.sshCommand='gh pr merge 149 --squash --auto #' fetch origin commit" \
     "exec {g''h,zz} pr merge 149 --squash --auto" \
     "M=\"g''h pr merge 149 --squash --auto\"; bash -c \"\$M\"" \
+    "git -c core.editor='gh pr merge 149 --squash --auto #' commit" \
     "env -S 'gh\_pr\_merge\_149'" \
     'g[h] p[r] m[e]rge 149 --squash --auto' \
     'env g[h] pr m[e]rge 149 --squash --auto' \
