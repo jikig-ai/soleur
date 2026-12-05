@@ -1575,8 +1575,9 @@ describe("server.tf keep/remove contract (AC3/AC5/AC6)", () => {
   test("journald b64 arg is removed (now baked, #5921)", () => {
     expect(webMap).not.toContain("journald_soleur_conf_b64");
   });
-  test("webhook_deploy_secret is retained (injected into hooks at boot)", () => {
+  test("only the primary webhook_deploy_secret is retained for birth (rotation freeze)", () => {
     expect(webMap).toContain("webhook_deploy_secret");
+    expect(webMap).not.toContain("webhook_deploy_secret_next");
   });
   test("hooks_json_b64 is removed from the web templatefile map (AC6)", () => {
     expect(webMap).not.toContain("hooks_json_b64");
@@ -1756,7 +1757,9 @@ describe("baked bootstrap installer contract (AC4/AC5/AC6/AC8/AC9)", () => {
   });
   test("hooks.json secret is injected via literal jsonencode-equivalent (AC6)", () => {
     expect(bootstrap).toContain("${jsonencode(webhook_deploy_secret)}");
+    expect(bootstrap).not.toContain("${jsonencode(webhook_deploy_secret_next)}");
     expect(bootstrap).toMatch(/json\.dumps\(secret\)/);
+    expect(bootstrap).toContain("active = False");
     expect(bootstrap).toMatch(/grep -q infra-config-status/);
   });
   test("sentinel is written LAST (AC8)", () => {

@@ -307,10 +307,19 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     }
     const localsBody = localsBlockMatch[1];
 
+    // The credential-bearing render itself must never be a trigger input: it
+    // would place live HMAC material in Terraform state. Only the keyless
+    // sentinel renders and the scalar generation may key re-delivery.
+    expect(inner).not.toMatch(/\blocal\.hooks_json\b/);
+
     const localNames = Array.from(inner.matchAll(/\blocal\.([A-Za-z0-9_]+)\b/g)).map(
       (m) => m[1],
     );
-    const templatefileBasenames = localNames.map((name) => {
+    // webhook_secret_generation is a deliberate scalar trigger local, not a file
+    // input: one committed rotation number shared by web-1, web-2 and the SSH
+    // remediation bridge. File/template locals still resolve below.
+    const scalarTriggerLocals = new Set(["webhook_secret_generation"]);
+    const templatefileBasenames = localNames.filter((name) => !scalarTriggerLocals.has(name)).map((name) => {
       const escaped = name.replace(/[.+*?^$(){}|[\]\\]/g, "\\$&");
       const localMatch = localsBody.match(
         new RegExp(
@@ -332,7 +341,11 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     // physical order in server.tf vs. TRIGGER_FILES is irrelevant for gate
     // semantics. The token-for-token bash-array test above (line ~125) is
     // where editorial ordering between SKILL.md and TRIGGER_FILES is enforced.
-    const triggerBasenames = [...fileBasenames, ...templatefileBasenames].sort();
+    // hooks_json_keyless and hooks_json_keyless_empty are two credential-free
+    // renders of the SAME template (dual-arm and empty-next). They are distinct
+    // trigger inputs but one fixture basename, so dedupe template basenames here;
+    // direct file() duplicates would still fail the exact comparison.
+    const triggerBasenames = [...fileBasenames, ...new Set(templatefileBasenames)].sort();
     const fixtureBasenames = TRIGGER_FILES.map((p) => p.split("/").pop()!).sort();
 
     expect(triggerBasenames).toEqual(fixtureBasenames);
@@ -400,7 +413,7 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     // The non-file triggers are the rendered hooks.json (never the .tmpl bytes),
     // the host id (cattle re-delivery), the pin file, and a sentinel — and NO
     // credential local.
-    expect(inner).toContain("local.hooks_json");
+    expect(inner).toContain("local.hooks_json_keyless");
     expect(inner).toContain('hcloud_server.web["web-2"].id');
     expect(inner).not.toContain("webhook_doppler_token_env");
     expect(inner).not.toContain("soleur-doppler-token");
@@ -704,7 +717,7 @@ describe("deploy_pipeline_fix orders after the handler bridge (#5515)", () => {
     expect(blockMatch).not.toBeNull();
     const inner = blockMatch![1];
     expect(inner).toContain('file("${path.module}/infra-config-apply.sh")');
-    expect(inner).toContain("local.hooks_json");
+    expect(inner).toContain("local.hooks_json_keyless");
   });
 });
 

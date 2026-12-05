@@ -1039,6 +1039,8 @@ State plainly which axes your battery did NOT edit. Two mechanical companions: r
 
    [skill-enforced: work Phase 2 exit]
 
+   **Host-load preflight.** Before a heavy local run (this gate, `npm ci`, the C4 renderer), read `/proc/loadavg` and `MemAvailable` in `/proc/meminfo` (on macOS `sysctl -n vm.loadavg`; with neither, skip the check). If 1-minute load exceeds 2x `getconf _NPROCESSORS_ONLN` or free memory is under 2 GiB, do not launch it: print `LOCAL_SUITES_DEFERRED reason=host-load load=<1m> mem=<MiB>`, report the gate as not run and go on; only the ci-is-the-gate token skips it, so the battery stays owed at ship Phase 4. **Why:** #13391 session, load up to 106 and four OOM kills.
+
    Before entering Phase 3, run the affected gate — **once, and not the whole battery**:
 
    ```bash
@@ -1048,7 +1050,7 @@ State plainly which axes your battery did NOT edit. Two mechanical companions: r
 
    An `AFFECTED_GATE_SKIPPED` line means the gate was NOT run: report it so, never as a pass.
 
-   **Operator CI directive mid-run.** Write the token and confirm it with `battery-owed.sh --token-only` per [operator-constraints.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/operator-constraints.md) item 5. A running gate is left to finish; to stop it, first resolve ownership per the "resolve ownership" bullet below. Then re-run the wrapper.
+   **Operator CI directive mid-run.** Write the token and confirm it with `battery-owed.sh --token-only` per [operator-constraints.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/operator-constraints.md) item 5, and answer the operator visibly (item 6). A running gate is left to finish; to stop it, first resolve ownership per the "resolve ownership" bullet below. Then re-run the wrapper.
 
    The gate's rc contract (0/1/4/6/7), the `.soleur-test-gate.json` override schema, and per-rc actions live in [affected-gate-contract.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/affected-gate-contract.md#token-aware-front-door-gate-or-skipsh-12247). In THIS repo it capability-probes and delegates [scripts/test-all.sh](../../../../scripts/test-all.sh) --affected — selection fails toward coverage (`AFFECTED_FALLBACK reason=…` on an undecidable diff or a touched runner/index); preview it via `bash scripts/test-all.sh --print-selection` (repo-local). A green affected run is the diff's coverage, not a full-coverage claim; CI's sharded battery is the backstop. A refusal (rc 4) names its cause and prints a `remedy:` line — never retry it blindly.
 
@@ -1199,6 +1201,10 @@ rule for measurement loops and agent panels: they contend for one machine, so se
    **Legal-doc edits have TWO independent mirror gates — a new heading needs the Eleventy mirror in the same PR.** When the diff adds a `## `/`### ` heading to a canonical `docs/legal/*.md`, `apps/web-platform/test/legal-doc-consistency.test.ts` (declared in `test/repo-wide-suites.ts`, so it runs in the always-on `repo-wide` project — the Phase 2 affected gate runs it on every diff, no shard ask needed) FAILS on source↔mirror section-heading-sequence drift unless the SAME heading is added to `plugins/soleur/docs/pages/legal/<doc>.md`. This is a DIFFERENT, stricter gate than `apps/web-platform/scripts/check-tc-document-sha.sh` (whose mirror *body-equivalence* step is T&C-only and explicitly defers non-T&C docs) — passing the SHA guard does NOT imply heading parity. Prose added *inside* an existing section needs no mirror heading; a NEW section does. The Phase 2 affected gate runs it automatically (always-on); confirm its row is green rather than absent — and `rc=$?` + grep the log, since a backgrounded runner can report exit 0 with a real failure. **Why:** #5370 — a new gdpr-policy `### 3.12` passed the SHA guard but turned the full suite red until the mirror heading was synced. See [[2026-06-15-two-legal-mirror-gates-and-always-build-mcp-registered-list-desync]]. <!-- markdownlint-disable-line MD038 -->
 
    **Feature-branch-CWD blind spot for `.claude/hooks/*.test.sh` (run once from a simulated `main` CWD).** A hook test whose outcome depends on a CWD/branch-resolved gate (`block-commit-on-main`, `git worktree list`, `symbolic-ref HEAD`) passes on the `feat-*` worktree but can fail ONLY on post-merge `main` — the local suite is NOT authoritative for these. When the diff touches them, run once from a throwaway committed-`main` CWD: recipe at [hook-test-main-cwd.md](./references/hook-test-main-cwd.md) (#5192).
+
+### Research Briefs: Coverage Questions, Not Word Counts
+
+Research briefs here (any tier, task loop, Phase 2.5) follow [research-brief-coverage.md](../plan/references/research-brief-coverage.md): questions, no length target. Check each Coverage list before accepting output.
 
 ### Phase 2.5: Research Validation Loop (knowledge-base deliverables only)
 
@@ -1421,7 +1427,7 @@ This is the `soleur:work`-side mirror of `soleur:ship` Phase 5.5 Net-Issue-Flow 
 3.5. Emit the end-of-work resume prompt (`wg-end-of-work-emit-resume-prompt`) — **unconditionally**, in a fenced block naming the skill to run next, the branch, the worktree path, the PR # and the issue #. Then, and only then, decide whether to recommend a fresh session: append "Two automatic compactions occurred in this session — run `/clear` and paste the block above to continue in a fresh one." when this session carries a `SOLEUR_COMPACTION_DIRECTIVE` marker with `recommend=true` (`compaction-state.sh`, #8323). (No-marker rationale: [end-of-work-resume.md](./references/end-of-work-resume.md).) Closing messages: Phase 4 Final-report check.
 4. `skill: soleur:ship` (or `skill: soleur:ship --headless` if headless; **Grok:** `soleur:ship`) — commit, push, create PR, merge
 
-   - **After implementation the pipeline is yours end to end** (review through `gh pr ready`), no ask; `Paused:`/`Blocked:` only for an external event or operator-reserved act. **Why:** #11998.
+   - **After implementation the pipeline is yours end to end** (review through `gh pr ready`), no ask; `Paused:`/`Blocked:` only for an event you cannot advance (CI, your unreported seats) or an operator-reserved act. **Why:** #11998.
 
 ---
 
@@ -1465,7 +1471,7 @@ See [references/key-principles.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/
 - **80% done syndrome** - Finish the feature, don't move on early
 - **Over-reviewing simple changes** - Save reviewer agents for complex work
 - **Silent plan omissions** - When dropping a conditional plan item, document why in the commit or plan
-- **Research without cascade-validate loop** - For knowledge-base research deliverables, Phase 2.5 enforces: cascade findings into source artifacts → re-run validation → cascade again if new weak spots emerge → update brief with final results → present founder summary. "Findings written" is not "done" — "findings applied, validated, and all documents reflect the final state" is done. See Phase 2.5.
+- **Research without cascade-validate loop** - "Findings written" is not done; see Phase 2.5.
 - **Missing founder summary** - After completing research, analysis, or audit work, present a concise summary: key findings table + all files changed table (file, what changed, before/after metrics if applicable). The founder needs to review what changed, not just what was discovered.
 - **Incomplete replace_all** - After any `replace_all` Edit operation, grep the file to verify zero remaining matches before proceeding to the next task. `replace_all` can miss occurrences with different surrounding context (whitespace, indentation).
 - **Encoded-blob value sweep** - When removing a value from a file that contains base64, hex, JSON-string-escape, or URL-encoded forms (JWT fixtures, encoded config snapshots, request payloads), source-form `grep` is insufficient. After substitution, decode each blob and grep the **decoded** form for the removed value. **Why:** PR #3054 — `replace_all "ifsccnjhymdmidffkzhl"` returned 0 source hits but `JWT_LOG_INJECT_U2028`'s base64 payload still encoded the dev Supabase ref; the secret scanner would have re-fired. See `knowledge-base/project/learnings/security-issues/2026-04-29-jwt-fixture-reminting-decode-verify.md`.

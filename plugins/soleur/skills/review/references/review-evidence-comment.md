@@ -15,11 +15,17 @@ Domain surfaces additionally need a binding ruling from the owning agent before 
 ruling route in [technical-ruling-delegation.md](../../brainstorm-techniques/references/technical-ruling-delegation.md),
 and recorded in the comment's `domain-ruling` field:
 
-- legal text, the Art. 30 register, privacy, terms or DPA: `soleur:legal:clo`;
+- legal text, the Art. 30 register, privacy, terms or DPA, and a legal duty or obligation stated in an ops file
+  (script message, workflow description): `soleur:legal:clo`;
 - `infra/`, terraform, migrations, production writes, destructive operations or `.github/workflows`:
   `soleur:engineering:cto`, plus the review panel's infra and data seats;
 - auth, secrets and URL or input-validation code: `soleur:engineering:review:security-sentinel` is in the panel;
 - the `single-user incident` and `aggregate pattern` tiers add `soleur:engineering:review:user-impact-reviewer`.
+
+A CLO read bound to a set of legal paths does not cover duty prose in an ops file outside that set, whenever it was
+written. Check with `git diff origin/main...HEAD -- scripts/ infra/ .github/workflows/ apps/*/infra/` for obligation-shaped
+wording, then make each hit a pointer to the legal record or add its file to the read's scope (PR #13531, where a
+verdict line restated a duty the CLO never read).
 
 ## Stacked branch after a squash-merged base
 

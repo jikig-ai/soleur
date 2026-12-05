@@ -621,6 +621,18 @@ variable "webhook_deploy_secret" {
   sensitive   = true
 }
 
+variable "webhook_deploy_secret_next" {
+  description = "Optional next HMAC shared secret accepted during webhook deploy credential rotation; empty outside rotation"
+  type        = string
+  sensitive   = true
+  default     = ""
+  # No validation block: variable validation echoes the value even when sensitive
+  # (see server.tf's doppler_token_shape_ok note). Empty means single-secret mode;
+  # non-empty values are shape-gated in server.tf to 32..128 shell-safe characters.
+  # No workflow binding is needed: infra-credentials downloads the whole Tier-B
+  # project and exports every name in both plain and TF_VAR_ form.
+}
+
 variable "cf_access_client_id" {
   description = "CF Access service-token client ID for the deploy webhook endpoint"
   type        = string

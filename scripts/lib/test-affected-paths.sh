@@ -743,6 +743,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_IMAGE_MIRROR_PUBLISH_TEST_SH_PATHS=(
   "plugins/soleur/test/zot-image-mirror-publish.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_SCRIPTS_CLA_STARTUP_FAILURE_CHECK_PATHS=(
+  "scripts/actions-event-policy-canonical.json"  # scripts/cla-startup-failure-check.test.sh canonical pin (#13457; #13480 edits only this file)
+  "scripts/cla-startup-failure-check.sh"
+  "scripts/cla-startup-failure-check.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_SCRIPTS_COMPOUND_PROMOTE_PATHS=(
   "glob:scripts/*learning-retrieval-bench*.sh"  # real read; exact-file spelling would reveal 13 accept rows; anchor churn 9 commits/90d
   "scripts/compound-promote.test.sh"
