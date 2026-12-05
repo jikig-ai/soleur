@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-04T16:43:32Z
+# generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -620,6 +620,7 @@ scripts/pre-push-ratchet-lane	9
 scripts/probe-github-app-mint	6
 scripts/probe-legal-corpus-truth-live	11
 scripts/prod-version-drift-check	10
+scripts/r2-soleur-token-expiry-13505	2
 scripts/raise-tmp-tmpfs-ceiling	6
 scripts/registry-htpasswd-stdin-10119	12
 scripts/registry-luks-live-8386	7

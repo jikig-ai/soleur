@@ -6292,6 +6292,9 @@ if want_scripts; then
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #13505: exit-code and wording harness for the CF_API_TOKEN_R2_SOLEUR expiry warning (notify-only; exits 5,
+  # 78 under xtrace, never 0 or 1, no stderr). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/r2-soleur-token-expiry-13505" bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh
   # #12911: exit-code harness for the Sentry uptime billing re-read (its exit 0 closes #12911, so every failed
   # read must stay non-zero). Registered explicitly (orphan-suite class above).
   run_suite "scripts/sentry-uptime-billing-12911" bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh
