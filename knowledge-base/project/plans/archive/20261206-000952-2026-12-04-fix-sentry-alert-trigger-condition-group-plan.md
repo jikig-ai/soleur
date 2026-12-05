@@ -840,7 +840,8 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
       `apps/web-platform/server/`, `apps/web-platform/app/`, `apps/web-platform/components/` (CPO condition 1).
       (2026-12-05: met. Review added six files beyond the nine: ADR-031, `apply-sentry-infra.yml`,
       `scheduled-sentry-alert-drift.yml`, `sentry-alert-live-fidelity.sh`, the DSAR runbook and
-      `compliance-posture.md`, all Guard 5 or #13559 records. None is under the three forbidden directories.)
+      `compliance-posture.md`, all Guard 5 or #13559 records. 2026-12-06: ship added a seventh, the counsel
+      review `knowledge-base/legal/audits/2026-12-counsel-review-13559.md`. None is under the three forbidden directories.)
 - [x] P2. `resource "sentry_alert" "dsar_workspace_source_unavailable"` has `trigger_conditions = []`, no
       `legacy_trigger_conditions`, and every other attribute byte-identical to `origin/main`
       (`git diff origin/main...HEAD -- apps/web-platform/infra/sentry/issue-alerts.tf` shows only the trigger lines and comments

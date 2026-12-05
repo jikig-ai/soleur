@@ -38,8 +38,10 @@ When a vendor starts rejecting a shape, stored objects of that shape can keep wo
 (Terraform, a runbook PUT, a UI save) becomes the failure point. Settle "do the stored ones still work?" by
 measurement (`lastTriggered`), not by reading the vendor's source. Then guard the write, not the object. A plan-JSON
 guard has to judge each element by its ONE type, and must fail closed on every shape it cannot read: a typeless
-element, a non-list value, a non-object `after_unknown`, a non-array `resource_changes`. Review found each of these
-passing at first.
+element, a non-list value, an `after_unknown` that is a string, number, `true` or array, a non-array
+`resource_changes`. Review found each of these passing at first. Two shapes are read as empty on purpose: a null
+`trigger_conditions` is the empty group, and a `false` or `null` `after_unknown` reads as `{}` (Terraform emits a
+scalar there only on delete rows, which Guard 5 does not select).
 
 ## Session Errors
 

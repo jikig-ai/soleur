@@ -34,15 +34,17 @@ Plan: `knowledge-base/project/plans/2026-12-04-fix-sentry-alert-trigger-conditio
 - [x] 2.7 Re-run the adoption-guards suite, `tests/scripts/test-sentry-alert-reference-gate.sh`,
   `test-sentry-alert-live-fidelity.sh`, `test-sentry-alert-drift-workflow.sh`, `bash scripts/test-all.sh --affected`,
   both op-contract vitest files, `terraform fmt -check` and `terraform validate` (`init -backend=false`).
+  (2026-12-06: run locally except `test-all.sh --affected`, which the operator delegated to CI; it is owed
+  when the PR is marked ready. The PR body's Test plan records the suite counts.)
 
 ## Phase 3: PR-time proof and compliance note
 
 - [x] 3.1 Push; `plan_pr` shows one `sentry_alert` create (dsar), zero updates/deletes, tripwire PASS counting
-  Guard 5, reference gate PASS.
+  Guard 5, reference gate PASS. (Run 47580482430; see plan P5.)
 - [x] 3.2 `knowledge-base/legal/compliance-posture.md` #13366 row: append the dated gap note linking the #13559
   verification comment.
 - [x] 3.3 PR body: `Ref #13559`, `Ref #13563` (no `Closes` for #13559); the RED-first failing count;
-  `gh pr view 13561 --json closingIssuesReferences` returns `[]`.
+  `gh pr view 13561 --json closingIssuesReferences` returns `[]`. (See plan P9.)
 
 ## Phase 4: Post-merge (automated)
 
