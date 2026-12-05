@@ -1708,10 +1708,10 @@ jobs:
       # argv uses exists in 0.8.0 (measured, ADR-050 amendment).
       # C4_BWRAP_REQUIRED on the run step makes an unusable bwrap FAIL.
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -1742,7 +1742,8 @@ jobs:
       fail-fast: false
       matrix:
         battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]
-    # Job-level only, no step ceiling — the shard-totality-mutations shape this job copies.
+    # Job-level only for the battery step — the shard-totality-mutations shape this job copies; the
+    # apt step carries its own 14-min cap (#13512).
     # Derived: the worst battery (approval-guard1-mutation) is ~25 min nominal (its own
     # WALL_BUDGET_S=3000 advisory bounds at 50) and was censored at ~20.7 min still running
     # on the starved leg that triggered #12626 — measured_max ~30; roundup5(30 x 1.5) = 45.
@@ -1835,10 +1836,10 @@ jobs:
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 

@@ -961,6 +961,29 @@ if _mw_p:
 else:
     ok("(MW) mintwatch reads the newest mint run, reds on failure|startup_failure, fails open loud")
 
+# ---- (APT) the bubblewrap/socat install steps (#13512) ----------------------
+# Both legs install through .github/scripts/apt-install-retry.sh, whose own caps bound the step
+# (690 s worst case). The step carries NO timeout-minutes, for the same reason as the mintwatch
+# step above: check (6) pins the job ceiling at sum(step ceilings)+15.
+_apt_name = "Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)"
+_apt_blocks = [m.group("b") for m in re.finditer(
+    r'^      - name: ' + re.escape(_apt_name) + r'\s*$(?P<b>(?:.*\n)*?)(?=^      - (?:name|uses):|\Z)',
+    stripped + "\n", re.M)]
+_apt_p = []
+if len(_apt_blocks) != 2:
+    _apt_p.append(f"expected 2 apt steps (one per webplat leg), found {len(_apt_blocks)}")
+for _i, _ab in enumerate(_apt_blocks, 1):
+    if "bash .github/scripts/apt-install-retry.sh bubblewrap socat" not in _ab:
+        _apt_p.append(f"apt step {_i} does not call the helper")
+    if "apt-get" in _ab:
+        _apt_p.append(f"apt step {_i} calls apt-get directly")
+    if "timeout-minutes:" in _ab:
+        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) pins job >= sum(step ceilings)+15")
+if _apt_p:
+    bad("(APT) both apt steps call the bounded helper and carry no step ceiling", "; ".join(_apt_p))
+else:
+    ok("(APT) both apt steps call the bounded helper and carry no step ceiling")
+
 # The verdict's THREE consumers — computed but unread is the feature's vacuous form.
 _mw_w = []
 _f_if = step_if(FILER) or ""
@@ -2043,7 +2066,7 @@ fi
 # per-leg elapsed) landed in their place. Recalibrated to 156 for #12626 (the test-webplat-mutations
 # leg: S7 plus the 18-leg census rows). Set to the MEASURED count (the `anti-vacuity: N assertions ran`
 # line), not below it: slack here is budget for deleted rows to hide in.
-MIN_ASSERTIONS=156
+MIN_ASSERTIONS=158
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

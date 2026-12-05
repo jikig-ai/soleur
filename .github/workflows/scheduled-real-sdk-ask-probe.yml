@@ -84,8 +84,9 @@ jobs:
     # Measured 2026-11-01 (self-test run 41295302456 at head 075832071a): probe step 36 s, job about 1 min 44 s by the API timestamps. These ceilings
     # are hang backstops, not expectations: the whole-probe rerun runs inside the same step, so the step ceiling covers
     # two worst-case passes (2 x 8 cases x 180 s = 48 min -> 50). A run past it is a hang and the filer files it as
-    # blind/no-outcome. The job ceiling adds setup (about 1 min), the preflight and the artifact upload.
-    timeout-minutes: 65
+    # blind/no-outcome. The job ceiling adds setup (about 1 min), the preflight, the apt step (14-min cap, slowest
+    # success about 8.5 min, #13512) and the artifact upload: 65 left about 3.5 min for the always-run steps on that path.
+    timeout-minutes: 70
     permissions:
       contents: read
       actions: read
@@ -141,10 +142,10 @@ jobs:
       - name: Install bubblewrap and socat (SDK sandbox startup check)
         if: steps.should-run.outputs.run == 'true'
         shell: bash
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
