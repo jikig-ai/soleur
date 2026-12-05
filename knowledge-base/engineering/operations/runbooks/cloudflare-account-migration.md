@@ -701,11 +701,10 @@ on their `_PREV` keys.
    the script also accepts it staged as `CF_API_TOKEN_ACCESS_MINT_NEXT`) with the Phase 0 hand-off. `Agent:` run
    `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` with no argument: a dry run that proves every
    read, lists the holders and mints nothing. `Operator-authorizes:` the same line with `--apply`.
-   It writes `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` on stdin to `soleur-infra-privileged/prd`,
-   `soleur/prd_terraform`, every other Doppler config that already holds both names (a config holding only one of them
-   refuses), and the GitHub repository secrets of the same names (through the infra GitHub App), and prints only the
-   token UUID. Doppler copies are checked by digest; GitHub cannot return a secret, so those are checked by their
-   `updated_at` moving. Its last line is `verdict=ok token_id=<uuid> written=<n>`; that UUID goes into
+   It writes `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` on stdin to exactly `soleur-infra-privileged/prd` and
+   `soleur-deploy-channel/prd`, each checked by digest, and prints only the token UUID. It does not write
+   `soleur/prd_terraform`, any other Doppler config, or repository-level GitHub Actions secrets; those legacy copies were
+   deleted under #9294 and must not be recreated. Its last line is `verdict=ok token_id=<uuid> written=<n>`; that UUID goes into
    `local.deploy_service_token_ids` (step 2). The 31-day clock of `deploy-token-refused` starts now. After
    `verdict=ok`, revoke `CF_API_TOKEN_ACCESS_MINT` with the revoke recipe. For each `CF_ACCOUNT_ID` holder the
    inventory stage lists outside `prd_terraform`, decide whether it is read for R2 (leave it, or move the reader to `CF_R2_ACCOUNT_ID`) or for zone and Access (write the new id after this

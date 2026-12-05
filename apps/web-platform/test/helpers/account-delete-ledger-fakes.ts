@@ -5,6 +5,18 @@ import { vi, type Mock } from "vitest";
 
 export const UID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 export const LEDGER_RPC = "record_git_data_erasure_pending";
+/** Step 3.0 (R4-2, migration 197): the invitation revoke + member read, one call. */
+export const REVOKE_READ_RPC = "revoke_invitations_and_read_members";
+/** Its solo answer (any user id): no pending invitation revoked, no member row left. */
+export const REVOKE_READ_SOLO = { data: [{ revoked: 0, member_user_ids: [] as string[] }], error: null };
+/**
+ * Route a service-client rpc fake: step 3.0's revoke + member read answers the solo row, every other RPC goes to
+ * `rpc`. For deleteAccount tests that do not exercise step 3.0 (account-delete fails closed on a malformed row).
+ */
+export const routeRevokeRead =
+  (rpc: (name: string, args: unknown) => unknown) =>
+  (name: string, args: unknown): unknown =>
+    name === REVOKE_READ_RPC ? Promise.resolve(REVOKE_READ_SOLO) : rpc(name, args);
 
 export interface AccountDeleteFakes {
   mockFrom: Mock;
@@ -26,5 +38,6 @@ export function setupAccountDeleteFakes({ mockFrom, mockRpc, mockAuth, mockStora
     delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
     select: () => ({ eq: () => Promise.resolve({ count: 1, data: [], error: null }) }),
   }));
-  mockRpc.mockResolvedValue({ data: 0, error: null });
+  // The revoke + member read must answer its row shape: account-delete fails closed on anything else.
+  mockRpc.mockImplementation(async (name: string) => (name === REVOKE_READ_RPC ? REVOKE_READ_SOLO : { data: 0, error: null }));
 }

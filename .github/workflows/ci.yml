@@ -448,10 +448,11 @@ jobs:
             printf 'oracle-lane: switch=unreadable locked=na reason=no_base_driver files=0 oracle_only=false would_skip=none active=false\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06): the bound owner-review gate for the
-  # oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first commit (paired-edit contract, ADR-032). pull_request: the
-  # merge-ref diff's intersection with the BASE commit's resolved oracle list must be empty, or the author is deruelle, or a
-  # deruelle APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
+  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06, amended 2026-12-04): the bound
+  # admin/maintainer review gate for the oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first
+  # commit (paired-edit contract, ADR-032). pull_request: the merge-ref diff's intersection with the BASE commit's
+  # resolved oracle list must be empty, or the author is a human repository admin/maintainer, or a human repository
+  # admin/maintainer APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
   # LATEST oracle-review-required check-run completed/success — the self-loop is closed by enumerating members, never
   # by self-report. Fail-closed on every unknown (API failure, truncated enumeration, unbindable anchor, missing
   # member context, unreadable base list). Runs on pull_request and merge_group only, written positively — a required
@@ -939,9 +940,9 @@ jobs:
       # sole control: the set of workflows declaring pull_request_target must
       # equal the canonical's exact include paths, and each file's full event set
       # must equal its policy's allowed_events
-      # (scripts/actions-event-policy-canonical.json). The live side is the
-      # twice-daily `--check` on the infra/github leg of
-      # scheduled-terraform-drift.yml. `-I` as for cve-safe-status. ──
+      # (scripts/actions-event-policy-canonical.json). No automation reads the
+      # live policies (#13457); the drift leg watches CLA run outcomes, and
+      # `--check` is a local maintainer tool. `-I` as for cve-safe-status. ──
       - id: actions-event-policy
         if: ${{ !cancelled() }}
         name: Lint pull_request_target workflows against the Actions event policy canonical

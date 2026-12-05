@@ -39,7 +39,7 @@ them: edit the constants, nothing else.
 | web (row with no sanctioned act) | none | the replace path refuses that key at input validation and in the plan gate (see the web section) | owner decision, not an act | n/a |
 | inngest | `inngest-host-replace`, then the separately human-approved cutover resume | scheduler pause window, resume approval | owner, per dispatch | a fresh reader run, then the scheduler health the cutover runbook names |
 | registry | `registry-host-replace` (or the dispatcher re-fire; neither form has a reviewer gate, they are main-only with the destroy guard) | registry preflight; the registry is the only image pull path and a replace destroys before it creates, so deploys are blocked while it is down | owner, per dispatch; an agent never dispatches either form without a typed go naming the command | a fresh reader run, then a read of an existing image pull or deploy log (never a new deploy) |
-| bastion | `bastion-host-replace` (`plan_only=true` with `confirm=REPLACE-bastion` first, then `confirm=REPLACE-bastion@<sha>` from that run's summary, with `expected_bastion_server_id`) | the replace gate (host key, private IP and firewall pinned no-op), the readiness interlock and the stock preflight; an armed heartbeat pages about 21 minutes after the last beat if the new host is not beating by then | owner, per dispatch (typed go for each of the two dispatches) | a fresh reader run: the `bastion` row reads `fresh` and `observed` with `age_hours=0`, an `uptime_s` no larger than the seconds since the replace reported READY, and a changed kernel |
+| bastion | `bastion-host-replace` (`plan_only=true` with `confirm=REPLACE-bastion` first, then `confirm=REPLACE-bastion@<sha>` from that run's summary, with `expected_bastion_server_id`) | the replace gate (host key, private IP and firewall pinned no-op), the readiness interlock and the stock preflight; an armed heartbeat pages about 9 minutes after the last beat if the new host is not beating by then | owner, per dispatch (typed go for each of the two dispatches) | a fresh reader run: the `bastion` row reads `fresh` and `observed` with `age_hours=0`, an `uptime_s` no larger than the seconds since the replace reported READY, and a changed kernel |
 | git-data | `git-data-host-replace` only | three interlocks (see the git-data section); volumes and the volume passphrase are preserved by omission | owner, per dispatch | a fresh reader run once the git-data emitter is delivered and the reader reads that source (#12385) |
 
 <!-- lint-infra-ignore end -->
@@ -101,7 +101,7 @@ files is its own owner-authorized plan, not a cadence act.
 
 Replace through its own route; the exact commands, the go for each dispatch and the refusals are in "Replacing the bastion" of
 [bastion-host.md](./bastion-host.md), and the delivery read is its step 4. The bastion serves no users, so the owner picks the
-window only for the page: once its heartbeat is armed, a replace pages about 21 minutes after the last beat if the new host is
+window only for the page: once its heartbeat is armed, a replace pages about 9 minutes after the last beat if the new host is
 not beating by then ("Heartbeat" in that runbook). Its row is gradable only after the replace that delivers its emitter (#13157);
 what each earlier reading means, and its remedy, is "Kernel marker" in the same runbook.
 

@@ -159,7 +159,9 @@ runs:
         set -euo pipefail
 
         # `soleur-terraform-state-privileged` is declared in
-        # apps/web-platform/infra/infra-privileged-environment.tf. A bucket name is not
+        # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
+        # name on the Soleur account is r2-soleur-account.tf, empty until the #13199
+        # cutover, and the endpoint, not the name, picks the account). A bucket name is not
         # a secret, so it is a literal here rather than a ninth Doppler key to keep in
         # sync (terraform-architect; plan simplification pass).
         readonly PRIV_BUCKET="soleur-terraform-state-privileged"

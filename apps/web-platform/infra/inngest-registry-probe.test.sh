@@ -648,7 +648,32 @@ test_rp_handshake_hook_wire() {
 import json, re, sys
 hooks, flip, probe = sys.argv[1:4]
 tmpl = open(hooks).read()
-rest = re.sub(r'\$\{jsonencode\(webhook_deploy_secret\)\}', '"stub-secret"', tmpl)
+out = []
+in_cond = False
+for line in tmpl.splitlines(keepends=True):
+    stripped = line.strip()
+    if stripped == '%{ if webhook_deploy_secret_next != "" }':
+        if in_cond:
+            print("nested webhook_deploy_secret_next conditional"); sys.exit(1)
+        in_cond = True
+        suppress = True
+        continue
+    if stripped == "%{ else }":
+        if not in_cond:
+            print("else outside webhook_deploy_secret_next conditional"); sys.exit(1)
+        suppress = False
+        continue
+    if stripped == "%{ endif }":
+        if not in_cond:
+            print("endif outside webhook_deploy_secret_next conditional"); sys.exit(1)
+        in_cond = False
+        suppress = False
+        continue
+    if not in_cond or not suppress:
+        out.append(line)
+if in_cond:
+    print("unterminated webhook_deploy_secret_next conditional"); sys.exit(1)
+rest = re.sub(r'\$\{jsonencode\(webhook_deploy_secret\)\}', '"stub-secret"', "".join(out))
 if '${' in rest or '%{' in rest:
     print("template carries an interpolation other than webhook_deploy_secret"); sys.exit(1)
 doc = json.loads(rest)
@@ -674,7 +699,8 @@ if h.get("http-methods") != ["GET"]:
     print("http-methods is %r" % h.get("http-methods")); sys.exit(1)
 if h.get("include-command-output-in-response") is not True or h.get("include-command-output-in-response-on-error") is not True:
     print("the hook must return the output body on success AND error (flip_verify prints it)"); sys.exit(1)
-mt = h.get("trigger-rule", {}).get("match", {})
+arms = h.get("trigger-rule", {}).get("or", [])
+mt = arms[0].get("match", {}) if len(arms) >= 1 and isinstance(arms[0], dict) else {}
 if mt.get("type") != "payload-hmac-sha256" or mt.get("parameter") != {"source": "header", "name": "X-Signature-256"} or mt.get("secret") != "stub-secret":
     print("trigger-rule is not the HMAC rule over X-Signature-256: %r" % mt); sys.exit(1)
 if h.get("trigger-rule-mismatch-http-response-code") != 403:

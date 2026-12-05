@@ -8,7 +8,8 @@
 # The row ids below are the plan's Guard Contract ids
 # (knowledge-base/project/plans/archive/20261203-165938-2026-12-03-fix-pull-request-target-actions-policy-plan.md):
 # Guard 1 rows 1-22, H1-H3, H5, H6 and Guard 2 rows 1-8, 11, 12, H1-H6. Guard 2 rows 9, 10 and 13
-# (the drift-workflow wiring) live in plugins/soleur/test/terraform-drift-step-order.test.sh.
+# (the drift-workflow wiring of the live policy probe) were retired with that drift-leg probe
+# (#13457/#13520); the drift leg now runs scripts/cla-startup-failure-check.sh instead.
 #
 # FIXTURES ARE SYNTHESIZED (cq-test-fixtures-synthesized-only). Guard 1 rows run the lint over a
 # synthesized workflow tree and a synthesized canonical in a mktemp sandbox. Guard 2 rows run a
