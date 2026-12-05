@@ -397,8 +397,10 @@ exit code differs from the sentinel, so a forgotten or typo'd row id counts as
   prove `mutate()` can report a failure: in a subshell, run one mutant killed
   for the wrong reason and one survivor, and require each exact `[FAIL] ...`
   line. Output-filter mutants print the minimal string each clause must catch
-  and sit on the length threshold (counted in bytes); a looser grader or a
-  narrowed regex then goes red. Reference:
+  and sit on the length threshold (counted in bytes). Measured: this catches a
+  `[ -n "$got" ]`, `[ -z "$got" ] || ...` or substring-glob grader and a
+  narrowed `^::` regex; a grader matching only the first word of the expected
+  reason still passes, so keep the comparison exact. Reference:
   `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`.
 
 Reference: `scripts/followthroughs/main-health-monitor-mutations-12626.test.sh`;
