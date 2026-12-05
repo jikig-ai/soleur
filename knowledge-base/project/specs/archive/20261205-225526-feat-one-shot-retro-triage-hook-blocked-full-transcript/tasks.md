@@ -58,8 +58,10 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-retro-triage-hook-blocked-f
 
 ## Addendum — 2026-12-05 (#13581, at ship)
 
-All boxes above were ticked at ship. Three items shipped in a later form than written here, and the later form is the record:
+All boxes above were ticked at ship. Five items shipped in a later form than written here, and the later form is the record:
 
 - 3.4 (format detection) was rebuilt in review; the shipped rule is the single `classify()` line vote described in `decision-challenges.md` § Escalated-panel rulings.
 - 3.5 (`OSError` mid-stream): a failed pass keeps the format and counts the tail as `count=tail-only`; a failed format read takes the unrecognized fallback.
 - 3.6: an invalid threshold warns and falls back to the default instead of exiting 2 (§ Fix-round 1 re-rulings). The "exit 2" text above, and in `red-summary.md`, records the plan as written.
+- 3.5 (tail feed): `count_lines` has no `prefilter` parameter; the tail feed after a failed pass is prefiltered like the whole-file pass (`count_lines(tr_bytes.split(b"\n"))`).
+- 3.6 (rationale field): the hook-refusal count shipped as `(of_which_hook_refusals=<H>)` inside the `tool_failures` field, not as a separate `+hook_refusals=<H>` term.
