@@ -8,7 +8,7 @@ Plan: `knowledge-base/project/plans/2026-12-05-fix-compound-insert-bullets-not-a
 
 ## 2. Core Implementation
 
-- 2.1 `plugins/soleur/skills/compound/SKILL.md` — Edit A: replace the step-3 edit-surface clause with the "inserted beside its closest related bullet, never as the last line (two PRs' tail bullets conflict in the merge queue, #13545)" wording and "After the insert, run".
+- 2.1 `plugins/soleur/skills/compound/SKILL.md` — Edit A: replace the step-3 edit-surface clause with the "inserted beside its closest related bullet, never last in its list (two PRs' tail bullets conflict in the merge queue, #13545)" wording, keeping "After the append, run" (test-pinned).
 - 2.2 Same file — Edit B: `(single bullet append)` → `(single bullet insert)`.
 - 2.3 Same file — Edit C: delete the sentence " This feeds insights back into the instructions that directly govern behavior, preventing repeated mistakes." from the Route Learning to Definition preamble.
 - 2.4 Leave the "Error prevention" example bullet (anchor "the catalogue lives in references/ since #8302") untouched.
