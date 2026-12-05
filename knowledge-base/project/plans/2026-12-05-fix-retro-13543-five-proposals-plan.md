@@ -17,6 +17,31 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-05
+**Sections enhanced:** Research Reconciliation, Cut List, Phases 1/3/4/5, Guard Contract (all four guards),
+Acceptance Criteria, Test Scenarios, Scope Check
+**Agents used:** verify-the-negative + self-audit sweep, `soleur:engineering:review:test-design-reviewer`,
+`soleur:engineering:review:security-sentinel`, `soleur:engineering:cto` (rulings G7-G9)
+
+### Key Improvements
+1. The archive route no longer accepts an agent-typed evidence head: the checker derives it from the evidence
+   line under the arm check's own conditions, closing a commit-laundering path (security, critical).
+2. The archive checker compares file modes, requires archive-kb's exact link transform (literal copies + parity
+   row, CTO G7) and refuses a move of any path code reads (`referenced-path`, CTO G8; two workflows read files
+   under `specs/archive/` today).
+3. Every Guard mutation row now has a killing test row (M134, A3b, A9, A11-A19), the Guard 1 matrix is run in a
+   sandbox at /work time, and fixture assertions match how `assert_log` actually matches (per-tick `ONCE`,
+   forbidden `[4/90]`).
+
+### New Considerations Discovered
+- The poll fixture's GraphQL mock strips nested `{…}` before its field check; the `position` mock must look
+  inside `mergeQueueEntry` first.
+- The fence's timeout tail and the `($qs)` dequeued line echo `pos=`; the unanchored tail pins survive, the two
+  `removal=…\)` pins are re-pinned.
+- Review-Evidence comments are still not filtered by author (#12721, pre-existing; the new reader inherits it).
+
 ## Overview
 
 One PR applies five operator-approved session-retrospective proposals from the PR #13543 retrospective
@@ -39,7 +64,7 @@ The proposal bodies at `/data/git-repositories/jikig-ai/soleur/.soleur/retrospec
 (status `approved`, decided 2026-12-05) are the spec. All five defects were re-verified on `origin/main`
 65abb56c22 during this planning run (see Research Insights, Premise Validation). Plan revised after a
 5-reviewer plan review plus a sharp-edges pass; every technical fork they raised was re-ruled by the CTO agent
-(G1-G6 in decision-challenges.md).
+(G1-G9 in decision-challenges.md).
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -49,7 +74,7 @@ The proposal bodies at `/data/git-repositories/jikig-ai/soleur/.soleur/retrospec
 | Item 4: "once `queued_reported`=1" switches the cadence | `queued_reported` latches at the first queued sighting and resets on every re-arm | CTO F7 / G6-r12: cadence keyed on the latest `$qs` reading `queued*` with `QUEUE_RULE=1` |
 | Item 5: "count consecutive state-read failures… print every `fetch-error:` line as today" | The print condition `[[ "$s" != "$prev" ]] \|\| (( i % 3 == 1 ))` suppresses a second identical `fetch-error:` line; the post-sync re-read prints nothing | Add a `fetch-error*` arm to the print condition; the post-sync re-read prints its own fetch-error line (CTO F3) |
 | Item 3: predicate "EV..H has exactly one non-merge commit" | Ship's own new `conflicting` route (item 1) merges `origin/main` after the archive commit; the arm check passes that merge (`--first-parent --no-merges`) | CTO G4: `git rev-list --first-parent --no-merges EV..H` lists exactly one commit C, and C has one parent; purity is judged on `C^..C` |
-| Item 3: "only content changes are archive-kb's `](` link-depth rewrites" | archive-kb.sh rewrites with two perl programs (lone file; depth-aware inside a moved dir) and never commits | CTO G3: no transform copy — for `.md` pairs strip the `(\./\|\.\./)*` run right after each `](` on both sides, then byte-compare; every non-`.md` pair byte-identical; archive-kb.sh not edited |
+| Item 3: "only content changes are archive-kb's `](` link-depth rewrites" | archive-kb.sh rewrites with two perl programs (lone file; depth-aware inside a moved dir) and never commits; workflows read some files under `specs/archive/` by path (apply-sentry-infra.yml, cutover-inngest.yml) | CTO G7: checker-local literal copies of both programs, post == pre or post == transform(pre) exactly, a literal-parity row; CTO G8: an old path read by code fails as `referenced-path`; archive-kb.sh not edited |
 | Item 3: timestamp | archive-kb.sh `TIMESTAMP=$(date +%Y%m%d-%H%M%S)`: `20261204-171612` | `<TS>` matches `^[0-9]{8}-[0-9]{6}$` everywhere in this plan |
 | Item 2: "Update any test pinning that text" | No test pins `tsc --noEmit &&` (searched the whole tree; one learning quotes it) | Nothing to update; AC records the negative search |
 | Duplicate proposal: "align MAX_POLL_MIN with the Monitor's 30m expiry" | Not in the approved 13543 body | CTO F6: out of scope; tracked as #13583 |
@@ -108,8 +133,10 @@ Checked on origin/main 65abb56c22 (fetched this run):
 - A new GraphQL read, or an opt-in `--with-position` flag, for the queue position → P4 → cut: the existing
   query gains one field and the token is always printed (CTO G1); the version-skew probe change (F8) is
   withdrawn (G2).
-- A copy of archive-kb's perl link transform plus a byte-parity row → P3 → cut: a prefix-normalized compare
-  answers "no reviewable change" with no copy to drift (CTO G3).
+- A shared lib extracted from archive-kb.sh for the link transform → P3 → cut: it edits archive-kb.sh, which
+  open PR #13272 also changes; literal copies plus a parity row fail closed on drift instead (CTO G7).
+- A foreign-artifact check (moved files must belong to this branch) → P3 → cut: false negatives on multi-PR
+  features and needs a main ref the no-remote case lacks (CTO G8).
 - A new archive test suite plus 6 registration edits → P3 → cut: the existing archive-kb suite takes the rows
   (CTO G5).
 - Mutant flipping `dirty` → `clean` → P1 → cut: row W16 already kills it with the drop-arm mutant.
@@ -173,9 +200,10 @@ line prints the raw `pos=N` and never words it as an ordinal.
 ## Decisions (technical rulings)
 
 All in `knowledge-base/project/specs/feat-one-shot-retro-13543-five-proposals/decision-challenges.md`
-(18 rows; `technical-ruling-gate.sh --branch` passes). In force: rows r10-r12 (operator brief, ratified by the
-CTO agent; r12 restated per F7), F2, F3, F4, F6, F7, and G1-G5 (G1 supersedes F1; G2 withdraws F8; G3/G5
-supersede F5's content check and suite placement; G4 supersedes F5b).
+(21 rows; `technical-ruling-gate.sh --branch` passes). In force: G6-r10/r11/r12 (operator-brief rows ratified
+by the CTO agent; r12 restated per F7), F2, F3, F4, F6, F7, G1, G2, G4, G5, G7, G8, G9. Superseded: F1 (by G1),
+F8 (withdrawn by G2), F5's content check (by G3, itself superseded by G7), F5's suite placement (by G5), F5b (by
+G4).
 
 ## Implementation Phases
 
@@ -189,13 +217,14 @@ Order: RED row first, then the change, for every item (`cq-write-failing-tests-b
      assert `rc_is 1`, `w_is fail conflicting none`, `polls "$d" 1`, `nsleeps "$d" 0`, `nomiss`.
    - `row_W16b`: same with `.mergeable_state = "clean"` → `w_is fail no-run none`, `polls "$d" 3`.
    - `row_W16c`: dirty with a post-T run (`addrun "$d" 8 queued null 2`) → `w_is ok run-created 8`.
-   - `row_W16d`: dirty while the ready event is not yet visible (count == K) → `w_is fail no-ready-event none`
-     after the budget.
+   - `row_W16d`: dirty while the ready event is not yet visible (count == K), `--timeout 30` →
+     `w_is fail no-ready-event none` after the budget.
    - Register with `run_row`; mutants (each one exact-once substring swap, the harness's rule):
      `M132` replaces `[[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }` with `:` → killed
      by `row_W16`; `M133` inserts that arm after the unique
-     `too many ready events to count" >&2; return 1; }` (ahead of the ready-event test) → killed by `row_W16d`.
-     Raise `MIN_MUTANTS` / `MIN_ASSERTIONS` by exactly the rows and mutants added.
+     `too many ready events to count" >&2; return 1; }` (ahead of the ready-event test) → killed by `row_W16d`;
+     `M134` swaps `if [[ -z "$RUN_ID" ]]; then` for `if [[ -z "$RUN_ID" || "$PR_MSTATE" == dirty ]]; then` →
+     killed by `row_W16c`. Raise `MIN_MUTANTS` by 3 and `MIN_ASSERTIONS` by exactly the assertions added.
 2. GREEN in `wait_once()`: replace `[[ -n "$RUN_ID" ]] || return 1` with
    `if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }; return 1; fi`.
    Add `conflicting` to the wait reason enum in the header and in `usage`, with one header sentence: a
@@ -230,80 +259,119 @@ apply.)
 1. RED: new rows in the EXISTING suite `plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh`
    (CTO G5; same harness, constructed git env, call-site `cases` counter and floors; header comment updated to
    say it also covers the archive-commit check). Every row asserts the FULL last line
-   (`ARCHIVE_COMMIT_PURE=<0|1> commit=<sha|-> …`) and the rc:
+   (`ARCHIVE_COMMIT_PURE=<0|1> commit=<sha|-> …`) and the rc. `EVL(<sha>)` below means a passing evidence line
+   `Review-Evidence: head=<sha>; soleur:review ran; coverage=full; …; unresolved-P1-P2=0; …`.
    - A1 pure archive, replay of 0419a90bf1's SHAPE: a plan `.md` with two relative links plus a spec dir with
-     three files; run the REAL `archive-kb.sh`, commit; check `EV=<pre> H=<post>` →
+     three files; run the REAL `archive-kb.sh`, commit; check `--evidence-line "$(EVL pre)" <post>` →
      `ARCHIVE_COMMIT_PURE=1 commit=<C> renames=4 rewrites=1`, rc 0.
    - A1b lone plan with no relative links (`rewrites=0`) → PURE=1 (non-canonical must-pass).
    - A2 A1 plus one added prose line in the archived plan → `reason=content-change`, rc 1.
    - A3 A1 plus an unrelated `knowledge-base/project/learnings/x.md` in the same commit → `reason=not-archive-path`.
-   - A4 two non-merge commits after EV → `reason=not-one-commit`.
+   - A3b A1 plus a stray `plugins/zz.md` (sorts after every pair in `diff-tree` order) → `reason=not-archive-path`.
+   - A4 two non-merge commits after the evidence head → `reason=not-one-commit`.
    - A5 archive commit, then a main-sync merge (`git merge` of a side branch) → PURE=1, `commit=` names the
      archive commit (CTO G4).
    - A5b two non-merge commits with a merge between them → `reason=not-one-commit`.
    - A6 a rename into `archive/` whose name is `20261204171612-<old>` (no hyphen) → `reason=not-archive-path`.
    - A7 a never-committed artifact archived (an unpaired `A` under `<kind>/archive/<TS>-…`) → `reason=not-rename`.
    - A8 a non-`.md` file renamed into archive with one changed byte → `reason=content-change`.
-   - A10 usage: no args, one arg → rc 2 `reason=usage`; a non-ancestor `EV` → rc 2 `reason=not-ancestor`.
-2. GREEN: `plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh <EV> <H>` (bash + git + perl only):
+   - A9 the archived plan with one link target changed (`](a.md)` → `](../b.md)`, not archive-kb's rewrite) →
+     `reason=content-change`.
+   - A10 usage: no args, a missing `--evidence-line` → rc 2 `reason=usage`; an evidence head that is not an
+     ancestor of H → rc 2 `reason=not-ancestor`.
+   - A11 evidence head == H → `ARCHIVE_COMMIT_PURE=0 commit=- reason=not-one-commit`.
+   - A12 `git commit --allow-empty` after the evidence head → `reason=no-archive` (at least one pair required).
+   - A13 an archived `.sh` whose mode flips 100644 → 100755 → `reason=mode`.
+   - A14 an archive destination that is a symlink (120000) whose blob equals the source bytes → `reason=mode`.
+   - A15 a submodule entry (160000) in the commit → `reason=mode`.
+   - A16 a moved spec file whose old path appears in a `.github/workflows/x.yml` in tree C → `reason=referenced-path`
+     (a hit in a `knowledge-base/**/*.md` file does not count; A1 carries one such prose reference and stays PURE=1).
+   - A17 literal parity (CTO G7): the suite holds both archive-kb perl programs as literals and asserts
+     `grep -cF -- "$PROG"` prints 1 in `archive-kb.sh` and 1 in the checker, for each program.
+   - A18 an evidence line with `coverage=degraded` or `unresolved-P1-P2=1` → rc 2 `reason=bad-evidence`.
+   - A19 `perl` absent from `PATH` (a fixture `PATH` without it) → `reason=no-perl`.
+2. GREEN: `plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh --evidence-line <line> <H>`
+   (bash + git + perl):
+   - The evidence head comes ONLY from the line, never from a separate argument (an agent-typed head could
+     launder unreviewed commits): require the arm check's own conditions on the line (`coverage=full` and
+     `unresolved-P1-P2=0`, each exactly once; head captured by `^Review-Evidence: head=([0-9a-f]{7,40})[; ]`),
+     else rc 2 `bad-evidence`. Resolve it with `git rev-parse --verify <head>^{commit}`.
    - `git merge-base --is-ancestor EV H` else rc 2 `not-ancestor`.
-   - `C=$(git rev-list --first-parent --no-merges EV..H)` is exactly one line and
-     `git rev-list --parents -n1 C` shows one parent; else `not-one-commit`.
-   - `git diff-tree -r --no-renames --name-status C^ C`: each `D` must be under
+   - `C=$(git rev-list --first-parent --no-merges EV..H)` is exactly one line, else `not-one-commit` (a root C
+     fails `C^` with rc 2 `git-error`; no separate parent-count gate: `--no-merges` already excludes merges).
+   - `git diff-tree -r -z --no-renames --raw C^ C`: every entry's modes are in {100644, 100755} and each pair's
+     source and destination modes are equal, else `mode`; path components that are empty, `.` or `..`, or
+     contain a non-printable byte → `not-archive-path`. Each `D` must be under
      `knowledge-base/project/{plans,specs,brainstorms}/` (not under `archive/`) and pair with exactly one `A` by
      the archive mapping (`<kind>/<rest>` ↔ `<kind>/archive/<TS>-<rest>` for a lone file;
      `<kind>/<dir>/<rel>` ↔ `<kind>/archive/<TS>-<dir>/<rel>` for a moved dir), one shared `<TS>` matching
      `^[0-9]{8}-[0-9]{6}$`. Reason rule: any path outside the three KB kinds, or a destination that breaks the
-     mapping, is `not-archive-path`; an unpaired `A` that does follow the mapping (no matching `D`) is
-     `not-rename`; any `M`/`T`/other status is `not-archive-path`.
-   - Per pair: a `.md` pair is equal after both sides have the `(\./|\.\./)*` run right after every `](` stripped
-     (one perl substitution applied to both blobs); any other pair is byte-identical. Else `content-change`.
-     `rewrites=` counts `.md` pairs whose raw bytes differ.
+     mapping, is `not-archive-path`; an unpaired `A` that follows the mapping is `not-rename`; any `M`/`T`/other
+     status is `not-archive-path`; zero pairs is `no-archive`.
+   - Per pair: post == pre, or post == archive-kb's transform of pre — the lone-file perl program for a top-level
+     `.md`, the depth-aware program for a `.md` inside a moved dir (depth relative to that dir's root). The two
+     programs are literal copies under a `# COPY of archive-kb.sh::rewrite_relative_links — row A17 pins
+     byte-equality` header (CTO G7). Non-`.md` pairs must be byte-identical. Else `content-change`.
+     `rewrites=` counts pairs whose bytes differ.
+   - For each old path (and each moved directory's prefix), `git grep -lF -- <path> C` outside
+     `knowledge-base/**/*.md` must be empty, else `referenced-path` (CTO G8).
    - Last stdout line `ARCHIVE_COMMIT_PURE=1 commit=<sha> renames=<N> rewrites=<M>` (rc 0) or
-     `ARCHIVE_COMMIT_PURE=0 commit=<sha|-> reason=<token>` (rc 1); rc 2 for `usage|not-ancestor|git-error`.
-     `--help` prints the contract, including the token list.
+     `ARCHIVE_COMMIT_PURE=0 commit=<sha|-> reason=<token>` (rc 1); rc 2 for
+     `usage|bad-evidence|not-ancestor|git-error`. Tokens: `not-one-commit not-archive-path not-rename mode
+     content-change referenced-path no-archive no-perl`. `--help` prints the contract and the token list.
    - Link it from `plugins/soleur/skills/archive-kb/SKILL.md` as
      `[archive-commit-check.sh](./scripts/archive-commit-check.sh)` with one sentence.
-3. Registration: add `plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh` to
+3. Mutation run at /work time (the suite has no mutant helper): copy the checker into a `soleur-sandbox.sh`
+   sandbox, apply each Guard 1 mutation once, run the suite against the copy, count only rc 1 as a kill, run the
+   pristine copy as the instrument control (rc 0), and record the table in the PR body.
+4. Registration: add `plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh` to
    `AFFECTED_PLUGINS_SOLEUR_SKILLS_ARCHIVE_KB_TEST_ARCHIVE_KB_PARTIAL_RUN_TEST_SH_PATHS` in
    `scripts/lib/test-affected-paths.sh`; re-measure the suite's `scripts/suite-durations.tsv` row only if it moves
    materially. No other registration surface changes (the suite is already registered).
-4. review-evidence-comment.md (prose only; the arm-check code block is unchanged):
+5. review-evidence-comment.md (prose plus one new code block; the arm-check code block is unchanged):
    - The refusal sentence becomes: "On an `ARM_CHECK refused` line, first try the archive-commit bullet below;
      otherwise run `soleur:review`, which posts fresh evidence, then run the check again."
    - One bullet directly after the main-sync bullet: ship Phase 6.45's archive commit lands after the evidence
-     head and refuses the check. In the next call, run the checker with the refusal line's `evidence=` value and
-     the PR head read in that call; on `ARCHIVE_COMMIT_PURE=1`, post a new comment that copies the latest
-     evidence line with only `head=` changed to the marker's commit, plus the marker line, then re-run the arm
-     check; on anything else run `soleur:review`. Same "Not covered" limit as the main-sync bullet (a merge and
-     its conflict resolution pass unchecked). One Bash call:
+     head and refuses the check. In the next call, run the command below. On `ARCHIVE_COMMIT_PURE=1` it posts a
+     new comment that copies the passing evidence line with only `head=` changed to the archive commit, plus the
+     marker line; then re-run the arm check. On anything else it prints `ARCHIVE_ROUTE refused`: run
+     `soleur:review`. Same "Not covered" limit as the main-sync bullet (a merge and its conflict resolution pass
+     unchecked). The `select(...)` filter is a copy of the arm check's: whoever edits one edits both (AC6 counts 2).
 
      ```bash
-     M=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh" "<evidence= value>" "$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid)" | tail -1) \
-       && C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]*\) .*/\1/p' <<<"$M") && [ -n "$C" ] \
-       && L=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last|split("\n")[0]') \
-       && gh pr comment PR_NUMBER --body "$(sed "s/head=[0-9a-f]*/head=$(git rev-parse --short "$C")/" <<<"$L")
+     L=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))') \
+       && M=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh" --evidence-line "$L" "$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid)" | tail -1) \
+       && C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$M") && [ -n "$C" ] \
+       && N=$(sed "s/^\(Review-Evidence: head=\)[0-9a-f]\{7,40\}\([; ]\)/\1$(git rev-parse --short "$C")\2/" <<<"$L") && [ "$N" != "$L" ] \
+       && gh pr comment PR_NUMBER --body "$N
      $M" || echo "ARCHIVE_ROUTE refused: ${M:-checker did not run}; run soleur:review"
      ```
 
      The arm check still decides: the new comment only names a head, and the next arm-check call re-reads
      everything from GitHub.
+6. #12721 (pre-existing; CTO G9): after the checker lands, comment on #12721 naming both unfiltered readers of
+   the evidence line (the arm check's `select` and the checker's `--evidence-line`), stating this PR leaves the
+   author gap as it was.
 
 ### Phase 4 — queue position in the `--queue-state` answer (item 4, sync side)
 
 1. RED in `plugins/soleur/test/sync-pr-behind.test.sh`: the gh mock drops `.mergeQueueEntry.position` unless the
    query text contains `position` (so a GREEN that forgets the field fails); rows: a queued answer ends
-   ` pos=3`; a not_queued answer ends ` pos=-` (CTO G1); a query lacking `position` yields ` pos=-` for a queued
-   PR (mock-gap row); `dq_candidate` still reads a not_queued + `removal=none pos=-` PR as not dequeued
-   (`--step` row). Update the end-anchored `removal=…$` pins to the new last token.
+   ` pos=3`; a not_queued answer ends ` pos=-` (CTO G1); a direct `gql-stub` control row: a query without
+   `position` gets no `.mergeQueueEntry.position`, a query with it gets `3` (proves the mock gap is closed);
+   `dq_candidate` still reads a not_queued + `removal=none pos=-` PR as not dequeued (`--step` row); `--step` rows
+   pinning `seen in the queue earlier, no removal event read\)` for a marker-only dequeue and an end-anchored
+   `removal reason: checks_timed_out\)` for an event dequeue (catch a `queue_gate` read left without `_`). Update
+   the end-anchored `removal=…$` pins to the new last token.
 2. GREEN in `plugins/soleur/scripts/sync-pr-behind.sh`: `mergeQueueEntry { state position }`; `jqp` appends
    `+ " pos=" + ((.mergeQueueEntry.position // "-") | tostring)` after the removal clause; the three 4-field
    reads become `read -r v st am rm _` / `read -r verdict st am rm _`; the `usage` `--queue-state` line, the
    `queue_state_read` comment, and the output-shape sentences in ready-run-wait.md and merge-queue-dequeue.md
    name the `pos=` token. No new flag.
 3. Fixture mocks in `ship-phase-7-poll-fixtures.test.sh`: `GQL_GH`/`QGH` serve nested `mergeQueueEntry` with
-   `"position":N` (dropped unless the query names `position`), and a `MOCK_QPOS_SEQ` knob changes it between
-   reads. Re-pin the rows matching `\(dequeued OPEN armed removal=…\)` (scenario 19 and its sibling) to include
+   `"position":N` (dropped unless the query names `position` — the mock today strips nested `{…}` before its
+   field check, so test for `position` inside the `mergeQueueEntry` selection before stripping), and a
+   `MOCK_QPOS_SEQ` knob changes it between reads. Re-pin the rows matching `\(dequeued OPEN armed removal=…\)` (scenario 19 and its sibling) to include
    ` pos=-`.
 
 ### Phase 5 — the poll fence (items 4 and 5), ship first, then the merge-pr mirror
@@ -317,31 +385,35 @@ apply.)
    - Q13 (item 4): `QGH` with `MOCK_RULES=queue`, `MOCK_ARMED=true`, `MOCK_CHECKS=pending`,
      `MOCK_GQL_SEQ=queued`, `MOCK_MSS=UNKNOWN`, `MOCK_MERGED_AT=31` → state lines at exactly `[1/90]`,
      `[4/90]`, `[16/90]` (the first queue read is at tick 5, after that tick's print) and none at
-     `[7|10|13|19|22|25|28/90]`; exactly one `[ship.phase7.queued]` line, carrying `pos=`; then `MERGED`.
-   - Q13b: Q13 with `MOCK_QPOS_SEQ=3,2` → exactly two queued lines, the second with `pos=2`.
-   - Q13c: `MOCK_GQL_SEQ=queued,not_queued` with `removal=none` (no dequeue), non-BEHIND `MOCK_MSS` → a state
-     line at `[13/90]` (back to every 3rd tick), no `[ship.phase7.dequeued]`, no `removed`.
+     `[7|10|13|19|22|25|28/90]`; the queued line asserted `ONCE` and carrying `pos=`; then `MERGED`.
+   - Q13b: Q13 with `MOCK_QPOS_SEQ=3,2` → two `ONCE` patterns, `queued\].*pos=3` and `queued\].*pos=2`.
+   - Q13c: `MOCK_GQL_SEQ=queued,not_queued` with `removal=none` (no dequeue), non-BEHIND `MOCK_MSS`,
+     `MOCK_MERGED_AT=14` → a state line at `[13/90]` (back to every 3rd tick), no `[ship.phase7.dequeued]`, no
+     `removed`.
    - H4a: new per-tick knob `MOCK_PV_FAIL_TICKS=1` with `MOCK_MSS=CLEAN`, `MOCK_MERGED_AT=4` → one
      `fetch-error: gh: HTTP 502` line, then `[2/90]` and the merge; poll does not break on the failure.
-   - H4 (three failures): `MOCK_PV_FAIL=502` → three `fetch-error: gh: HTTP 502` lines, the last line of the run
-     is the `[3/90]` fetch-error line, no `[4/90]`, never the hint. H4b/H4d/H4e keep their hint-exclusion and rc
+   - H4 (three failures): `MOCK_PV_FAIL=502` → one `ONCE` pattern per tick (`\[1/90\] PR 4387 fetch-error`,
+     `\[2/90\]…`, `\[3/90\]…`), forbid `\[4/90\]`, never the hint (`assert_log` greps each pattern
+     independently, so "last line" is expressed as the forbidden `[4/90]`). H4b/H4d/H4e keep their hint-exclusion and rc
      assertions, re-shaped to three failures (forbid `\[4/90\]`).
-   - H4c: post-sync re-read fails and every later read fails → `[1/90]` post-sync fetch-error line printed by the
-     post-sync site, `[2/90]` and `[3/90]` fetch-error lines, break with no `[4/90]` (a separate counter would
+   - H4c: post-sync re-read fails and every later read fails → per-tick `ONCE` patterns: the post-sync
+     fetch-error line, then `[2/90]` and `[3/90]` fetch-error lines, forbid `\[4/90\]` (a separate counter would
      reach `[4/90]`).
    - H4f: `MOCK_PV_FAIL_TICKS=1,2,4,5`, `MOCK_MSS=CLEAN`, `MOCK_MERGED_AT=7` → reaches MERGED (counter resets on
      success).
    - Update `WANTH` for the new H rows.
-   - Static checks per block (census, not one spelling): exactly 1 line in the block matching
-     `gh pr view .*--json [a-zA-Z,]*\bstate\b` (inside `st_read`), 1 `st_read() {` definition, exactly 2 call
-     lines matching `(^|[;{[:space:]])st_read(;|[[:space:]]*$)`; `n_redir` 2 → 1. Parity tokens: add `st_read`,
+   - Static checks per block (census, not one spelling): join backslash continuations first (reuse the
+     fixture's existing `sed ':a'` join), then require the set of `gh pr view|gh api` lines in the block to equal
+     a reviewed list written into the row (today's non-state reads — `headRefName`, `autoMergeRequest`, the two
+     rules reads — plus the one state read inside `st_read`); 1 `st_read() {` definition; exactly 2 call lines
+     matching `(^|[;{[:space:]])st_read(;|[[:space:]]*$)`; `n_reads` 2 → 1 and `n_redir` 2 → 1. Parity tokens: add `st_read`,
      `(( fe >= 3 )) && break`, `hb=15`, `"$qs" != "$qlast"`; replace the old `'|| s="fetch-error: $(gh_err_line $?)"'`
      token if its spelling moves. The `--fence` probe and its rows 13/13d are unchanged (G2).
 2. Fence changes (both blocks, identical code):
    - Init beside the `QUEUE_RULE=0;…` line: `qs=""; qlast=""; fe=0`, and drop `queued_reported=0`.
    - `st_read() { s=$(gh pr view "$PR" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") || s="fetch-error: $(gh_err_line $?)"; if [[ "$s" == fetch-error* ]]; then fe=$((fe+1)); else fe=0; fi; }`
      defined once before the loop (`$?` read inside the capture's own `||`).
-   - Per tick: `st_read`; `hb=3; [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && hb=15`; print when
+   - Per tick (a fetch-error tick that does not break runs the rest of its body, no `continue` — CTO F2): `st_read`; `hb=3; [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && hb=15`; print when
      `[[ "$s" != "$prev" || "$s" == fetch-error* ]] || (( i % hb == 1 ))`; then
      `[[ "$s" == MERGED* || "$s" == CLOSED* ]] && break; (( fe >= 3 )) && break`.
    - Queued line: `[[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* && "$qs" != "$qlast" ]] && { qlast="$qs"; echo … ($qs) …; }`
@@ -379,7 +451,7 @@ liveness_signal:
   configured_in: "plugins/soleur/scripts/ci-head-verdict.sh (wait_marker), plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh, plugins/soleur/skills/ship/SKILL.md phase-7-poll-block"
 error_reporting:
   destination: "stdout marker lines plus process exit codes on the operator's own CLI (plugin code; observability layer 7: no Sentry on a customer's self-hosted CLI)"
-  fail_loud: "wait exit 1 reason=conflicting; checker rc 1 ARCHIVE_COMMIT_PURE=0 reason=<token> or rc 2 reason=usage|not-ancestor|git-error; the evidence route prints ARCHIVE_ROUTE refused; poll prints every fetch-error line and its last line is the 3rd consecutive one"
+  fail_loud: "wait exit 1 reason=conflicting; checker rc 1 ARCHIVE_COMMIT_PURE=0 reason=<token> or rc 2 reason=usage|bad-evidence|not-ancestor|git-error; the evidence route prints ARCHIVE_ROUTE refused; poll prints every fetch-error line and its last line is the 3rd consecutive one"
 failure_modes:
   - mode: "wait-ready-run on a dirty PR"
     detection: "SOLEUR_CI_WAIT_READY_RUN result=fail reason=conflicting on the first post-ready poll"
@@ -405,30 +477,34 @@ discoverability_test:
 
 ### Guard 1 — archive-commit purity checker
 
-**Property.** `ARCHIVE_COMMIT_PURE=1` is printed only when the first-parent non-merge range `EV..H` holds
-exactly one single-parent commit C whose every change is an archive-kb move of a KB artifact, each `.md` pair
-equal after `](`-prefix normalization and every other pair byte-identical.
+**Property.** `ARCHIVE_COMMIT_PURE=1` is printed only when a passing evidence line's head precedes exactly one
+first-parent non-merge commit C before H, and every change in C is an archive-kb move of a KB artifact (modes
+unchanged and regular, content equal to the source or to archive-kb's own transform of it, no old path read by
+code), with at least one such move.
 
-**Assembly.** One chokepoint: the checker's final verdict line, reached only after four sequential gates —
-ancestry, commit count (`--first-parent --no-merges` + parent count), path pairing (every `diff-tree
---no-renames` entry paired by the archive mapping with one `^[0-9]{8}-[0-9]{6}$` timestamp), and content.
+**Assembly.** One chokepoint: the checker's final verdict line, reached only after sequential gates — evidence
+line (the head is derived from the line, never passed separately), ancestry, commit count (`--first-parent
+--no-merges`), entry census (every `diff-tree -z --raw` entry: mode, path shape, archive-mapping pair with one
+`^[0-9]{8}-[0-9]{6}$` timestamp, at least one pair), content (exact archive-kb transform, literal copies pinned
+by A17), and reference census (`git grep` of every old path in tree C).
 
-**Mutation matrix:**
+**Mutation matrix** (run once per row at /work time in a sandbox copy, Phase 3 step 3):
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Content gate always passes (drop the compare) | RED (A2, A8) |
-| 2 | Checker prints `ARCHIVE_COMMIT_PURE=1` before any gate (zero pairs checked still "pure") | RED (A3, A7) |
-| 3 | Path gate stops after the first compliant pair | RED (A3) |
+| 1 | Content gate always passes | RED (A2, A8, A9) |
+| 2 | No at-least-one-pair requirement (zero pairs is "pure") | RED (A12) |
+| 3 | Entry census stops after the first compliant pair | RED (A3b) |
 | 4 | Count without `--no-merges` (a later main-sync merge counts) | RED (A5) |
-| 5 | Parent check dropped (C itself a merge) | RED (A5b) |
-| 6 | Timestamp pattern loosened to any digits (`[0-9-]+`) | RED (A6) |
-| 7 | Normalization strips more than the `(\./|\.\./)*` run (e.g. the whole link target) | RED (A2 variant with a changed link target) |
+| 5 | Mode gate dropped | RED (A13, A14, A15) |
+| 6 | Reference census dropped | RED (A16) |
+| 7 | Checker's transform copy edited by one character | RED (A17, A1) |
+| 8 | Evidence-line conditions dropped (any `Review-Evidence:` line accepted) | RED (A18) |
 
-Harness rows: (H1) an empty range (fixture commit identical to EV) must RED via A1's `renames=4`; (H2) A1b is
-the must-PASS non-canonical input; (H3) the suite's `PASS + FAIL == cases` conservation and row floor are
-literals. **Anchor.** The checker reads only git objects the commit carries; a weakening must edit the checker
-or the suite, both in the required CI shard.
+Harness rows: (H1) an empty range (evidence head == H) must RED via A11, never PURE=1; (H2) A1b is the must-PASS
+non-canonical input; (H3) the suite's `PASS + FAIL == cases` conservation and row floor are literals; (H4) the
+pristine sandbox copy passes (instrument control). **Anchor.** The checker reads only the evidence line it is
+given and git objects; a weakening must edit the checker or the suite, both in the required CI shard.
 
 ### Guard 2 — conflicting arm in `wait-ready-run`
 
@@ -444,7 +520,7 @@ on that poll with exit 1 and `reason=conflicting`; any other state keeps today's
 |---|---|---|
 | 1 | Drop the dirty arm (M132) | RED (W16) |
 | 2 | Arm inserted ahead of the ready-event test (M133) | RED (W16d) |
-| 3 | Arm fires even with a run present | RED (W16c) |
+| 3 | Arm fires even with a run present (M134) | RED (W16c) |
 
 Harness rows: W16b is the must-PASS non-canonical input (clean → today's `no-run` after the full budget); the
 suite's `MIN_MUTANTS` floor counts the new mutants.
@@ -465,7 +541,7 @@ every row runs both.
 | 1 | Break threshold 3 → 1 | RED (H4a, H4f) |
 | 2 | Counter never resets on success | RED (H4f) |
 | 3 | Post-sync call site keeps its own break-on-first-failure (or its own counter) | RED (H4c) |
-| 4 | A third state read added outside `st_read`, any `--json` spelling | RED (static census) |
+| 4 | A third state read added outside `st_read` (any spelling, continuation-split, or via `gh api`) | RED (static census: reviewed read set) |
 | 5 | Print condition loses the `fetch-error*` arm | RED (H4: three lines expected) |
 | 6 | Fix applied to ship's fence only | RED (every row's `:merge-pr` half; parity tokens) |
 
@@ -513,7 +589,7 @@ immediately before the print.
 | W16c/W16d, M133 | — | inferred — justification: Guard 2 rows 2-3 (a one-mutant battery cannot see a hoisted or over-broad arm) |
 | ready-run-wait.md Outcomes + guard block | asks 1-2 | asked |
 | archive-commit-check.sh, rows A1-A3 | ask 3 | asked |
-| rows A1b, A4-A8, A10, affected-paths entry, archive-kb SKILL.md link | — | inferred — justification: Guard 1 mutation rows (fail-closed gates), the affected-paths CI selector, and the skill-compliance link rule |
+| rows A1b, A3b, A4-A19, A5b, `--evidence-line` interface, mode and reference gates, sandbox mutation run, #12721 comment, affected-paths entry, archive-kb SKILL.md link | — | inferred — justification: Guard 1 mutation rows and the deepen-pass security review (an agent-typed evidence head could launder commits; modes, symlinks and code-read paths change behaviour; CTO G7-G9), the affected-paths CI selector, and the skill-compliance link rule |
 | review-evidence-comment.md bullet + refusal sentence | ask 3 | asked (refusal sentence: inferred — justification: an agent reading top-down would otherwise reach `soleur:review` before the bullet) |
 | sync-pr-behind.sh `pos=` token + its tests + output-shape docs | ask 4 ("queue position on the [ship.phase7.queued] line … using the existing --queue-state read") | asked (mechanism ruled by CTO G1) |
 | ship/merge-pr fence + prose edits | asks 4-7 | asked |
@@ -524,7 +600,7 @@ immediately before the print.
 
 - Subsystems touched: 3 — `plugins/soleur/scripts`, `plugins/soleur/skills` (ship, merge-pr, review,
   archive-kb), `plugins/soleur/test` + `scripts/lib`
-- Planned files: 16 | Estimated changed lines: ~520
+- Planned files: 16 | Estimated changed lines: ~700
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR (the operator asked for ONE PR)
 
@@ -559,7 +635,7 @@ None (checked all 100 open `code-review` issues against every planned path).
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO agent ruled F1-F8 and re-ruled G1-G6 after plan review (decision-challenges.md). Plan review
+**Assessment:** CTO agent ruled F1-F8 and re-ruled G1-G9 after plan review and the deepen pass (decision-challenges.md). Plan review
 panel: DHH, Kieran, code-simplicity, CTO (devex lens); scoped advisor consult. Pipeline-internal tooling; no
 product, legal, marketing, finance, sales, support or operations surface. No UI file in the Files lists (the
 Product/UX gate does not fire). No infrastructure, persistent store, regulated data, new autonomous task
@@ -568,7 +644,7 @@ surface or architectural decision (the change extends existing contracts in plac
 ## Acceptance Criteria
 
 - [ ] AC1 `bash plugins/soleur/test/ci-head-verdict.test.sh` passes with rows W16, W16b, W16c, W16d and mutants
-  M132-M133 killed; W16 shows `reason=conflicting`, rc 1, 1 poll.
+  M132-M134 killed; W16 shows `reason=conflicting`, rc 1, 1 poll.
 - [ ] AC2 `bash plugins/soleur/scripts/ci-head-verdict.sh --help | grep -c conflicting` prints ≥ 1 (run as a
   capture, not `grep -q`), and the header's wait reason enum names `conflicting`.
 - [ ] AC3 ready-run-wait.md `## Outcomes` has an `exit 1, \`conflicting\`` row whose Do cell says never
@@ -576,12 +652,14 @@ surface or architectural decision (the change extends existing contracts in plac
 - [ ] AC4 `grep -c 'tsc --noEmit &&' plugins/soleur/skills/ship/references/ready-run-wait.md` prints 0;
   `grep -c 'bunx tsc --noEmit' …` prints ≥ 1; the file contains `tsc skipped:` and `rc 124`. The predicate gives
   rc 0 on `85543cf3b7^ 85543cf3b7`, rc 1 on `a4f8275875^ a4f8275875`, and rc > 1 on a missing ref.
-- [ ] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1-A10
-  (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3 `ARCHIVE_COMMIT_PURE=0`), and
+- [ ] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1, A1b,
+  A2-A19, A3b, A5b (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3 `ARCHIVE_COMMIT_PURE=0`); the Guard 1 sandbox mutation
+  table (8 rows, all killed, control green) is in the PR body; and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/archive-kb/scripts/archive-kb.sh` exits 0.
 - [ ] AC6 `git diff origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md`
   has no removed line from the `EV=` arm-check code block; the file has one new bullet after the main-sync
-  bullet naming `archive-commit-check.sh`, `ARCHIVE_COMMIT_PURE=1` and `soleur:review`;
+  bullet naming `archive-commit-check.sh`, `ARCHIVE_COMMIT_PURE=1` and `soleur:review`; the arm check's
+  `select(test("; coverage=full[; ]")` filter text appears exactly twice in the file (arm check + route copy);
   `grep -c archive-commit-check plugins/soleur/skills/ship/SKILL.md` prints 0.
 - [ ] AC7 `bash plugins/soleur/test/sync-pr-behind.test.sh` passes, including the `pos=3`, `pos=-` and
   mock-gap rows.
@@ -602,8 +680,10 @@ surface or architectural decision (the change extends existing contracts in plac
 - `ci-head-verdict.test.sh`: dirty/no-run → conflicting in 1 poll; clean/no-run → no-run after the budget;
   dirty + run → run-created; dirty before the ready event → no-ready-event.
 - `archive-kb-partial-run.test.sh`: pure archive (0419a90bf1 shape) and a link-free lone plan qualify; archive
-  then main-sync merge qualifies; prose line, unrelated staged file, two commits, commit-merge-commit, wrong
-  timestamp shape, never-committed artifact, changed non-`.md` byte do not; usage and non-ancestor.
+  then main-sync merge qualifies; prose line, unrelated staged file (before and after the pairs in sort order),
+  two commits, commit-merge-commit, wrong timestamp shape, never-committed artifact, changed non-`.md` byte,
+  retargeted link, empty range, empty commit, exec bit, symlink, submodule, path read by a workflow, failing
+  evidence line, missing perl do not; transform-copy parity; usage and non-ancestor.
 - `sync-pr-behind.test.sh`: `pos=N` on queued, `pos=-` on not_queued, `pos=-` when the query lacks `position`;
   `dq_candidate` unchanged.
 - `ship-phase-7-poll-fixtures.test.sh`: queued cadence (exact ticks), position re-print, dequeue-free return to
