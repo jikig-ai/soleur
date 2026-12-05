@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-12-04T12:21:11Z
+# generated-at=2026-12-05T20:31:42Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -144,6 +144,7 @@ apps/web-platform/infra/nonlocal-bind-sysctl.test.sh	1
 apps/web-platform/infra/origin-tls-probe.test.sh	1
 apps/web-platform/infra/orphan-reaper.test.sh	2
 apps/web-platform/infra/pages-build-identity-probe.test.sh	3
+apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	1
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	3
 apps/web-platform/infra/private-nic-guard.test.sh	3
 apps/web-platform/infra/r2-soleur-account.test.sh	1
