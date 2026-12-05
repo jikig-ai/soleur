@@ -398,7 +398,7 @@ exit code differs from the sentinel, so a forgotten or typo'd row id counts as
   for the wrong reason and one survivor, and require each exact `[FAIL] ...`
   line. Output-filter mutants print the minimal string each clause must catch
   and sit on the length threshold (counted in bytes). Measured: this catches a
-  `[ -n "$got" ]`, `[ -z "$got" ] || ...` or substring-glob grader and a
+  `[ -n "$got" ]`, `[ -z "$got" ] || ...` or `[[ "$3" == *"$got"* ]]` grader and a
   narrowed `^::` regex; a grader matching only the first word of the expected
   reason still passes, so keep the comparison exact. Reference:
   `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`.
