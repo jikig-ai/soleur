@@ -40,8 +40,11 @@ INSTRUCTIONS:
 - Do NOT modify files outside your assigned scope
 - Do NOT run package manager install commands (bun install, npm install) that create lockfiles
 - If any task involves UI copy from an approved copy document, include the FULL VERBATIM text in the task description -- never summarize or paraphrase CMO-approved copy
+- If a task asks for research or a research document, its description carries numbered COVERAGE QUESTIONS and no length target: answer every question, and end the report with a "## Coverage" list per research deliverable ("<n>. answered — <where>" or "<n>. not found — <where you looked>")
 - Report back: what you completed, files modified, any issues encountered"
 ```
+
+A research task that reaches this template without coverage questions (an older plan, a one-shot slice) gets them written by the lead before spawning, never a length target in their place.
 
 **A brief written by hand (a review-fix round, a one-shot slice) still owes this template's INSTRUCTIONS block verbatim**, and a slice that WRITES records describing a pipeline step (an enrolment, a tracker, a close) must run after that step, not before it. **Why:** #8708 — four ad-hoc briefs omitted the ratchet line and 13 unguarded fixture sites reached the tree; a records slice wrote "enrolled on #6122" before the enrolment ran, and two review seats flagged it.
 
@@ -52,6 +55,9 @@ Wait for all subagents to complete. Then:
 - Review each subagent's report for completeness and issues
 - If any subagent failed or reported issues: complete those tasks
   sequentially using the task loop below
+- For each research deliverable, check its Coverage list against the task's questions
+  before committing the batch (re-brief once, then carry gaps as open questions —
+  [research-brief-coverage.md](../../plan/references/research-brief-coverage.md))
 - Run the touched-file suites to verify integration across all parallel work — **full suite instead if the project has no CI-enforced full-suite gate on the merge branch; see **Full-suite fallback** in `work/SKILL.md` Phase 2 §9, and take that branch when in doubt**
 - If tests pass: create an incremental commit for the parallel batch
 - If tests fail: fix integration issues, then commit
