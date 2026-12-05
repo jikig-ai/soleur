@@ -1,6 +1,5 @@
 # Rotate ONE non-tunnel secret per dispatch by a targeted Terraform -replace, then redeploy the web fleet canary-then-prod - except
-# the three soleur/dev keys of the script's committed KK_NO_REDEPLOY_KEYS column, which skip the redeploy (#11927, ADR-317
-# Amendment 2026-12-05: no production container reads soleur/dev)
+# the keys of the script's committed KK_NO_REDEPLOY_KEYS column, which skip the redeploy (#11927; why: that column's comment)
 # (#11294, ADR-317; runbook knowledge-base/engineering/operations/runbooks/key-rotation.md). The body is scripts/key-rotate.sh, which
 # sources scripts/inngest-key-rotate.sh (ADR-307, untouched) and overrides what differs.
 #

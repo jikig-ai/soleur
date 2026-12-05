@@ -118,7 +118,14 @@ post-approval if a conflicting run started while it waited.
 
    **Override after a route change.** After any change to `scripts/key-rotate.sh` or to the redeploy job, run step 5
    (`inngest_manual_trigger_secret_prd`) before steps 3 and 4. No dev rotation runs the redeploy leg, so that rotate is the leg's
-   first live run at that head. PR #13586 is such a change. Without such a change, the order above stands.
+   first live run at that head. The override applies when the last commit touching the route is newer than the head of the last
+   successful prd-class rotate. Find that commit with
+   `git log -1 --format='%H %cI' origin/main -- scripts/key-rotate.sh scripts/inngest-key-rotate.sh .github/workflows/key-rotate.yml`,
+   and find the head with
+   `gh run list --workflow key-rotate.yml --event workflow_dispatch --limit 100 --json displayTitle,headSha,conclusion`:
+   take the first row whose `displayTitle` is `key-rotate rotate <key>` for a key outside `KK_NO_REDEPLOY_KEYS` and whose
+   `conclusion` is `success`. The override applies when that `headSha` is not a descendant of the commit
+   (`git merge-base --is-ancestor <commit> <headSha>` exits 1), or when no such row exists. Otherwise the order above stands.
 3. `kb_drift_ingest_signing_key`, started outside the window the guard computes (roughly 00:45 to 03:30 UTC; the guard prints the
    refusal if you are inside it).
 4. `egress_audit_ingest_token` — an egress rotate exercises the full approval → vector-restart → clear chain; the run parks at
@@ -156,7 +163,9 @@ gh run view <id> --log | grep -E '(pre|post)-state copy'
 The first command prints the run id (`databaseId`). `gh run watch --exit-status` exits non-zero when the run fails. The third prints
 every verdict line and every guard boolean (`key-rotate check <name>=<bool>`); the fourth prints the per-copy states
 (`present`, `absent`, `present-unchanged`, `present-changed`, `unknown`, never a value). **Exit codes:** `guard_ok`, `plan_ok`,
-`rotate_ok` and `rotate_ok_no_redeploy` exit 0; every other verdict exits non-zero.
+`rotate_ok`, `rotate_ok_no_redeploy` and `vector_restarted` (the egress interim marker) exit 0; every other verdict exits non-zero.
+A guard line ending `redeploy=skipped` (both modes) means the dispatched key is in the committed `KK_NO_REDEPLOY_KEYS` column: its
+rotate runs no fleet redeploy.
 
 ### What `plan_ok` tells you
 
@@ -275,7 +284,6 @@ which retains the old value in `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` for the boun
 | `previous_not_cleared` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` still set | PREVIOUS populated | new | the old token stays accepted — the lossless direction. Re-dispatch the rotate (the clear leg re-runs); if it refuses again, clear `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` by hand in Doppler soleur/prd |
 | `previous_not_staged` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` absent or empty after apply-A (the staged old value did not land, or reads back wrong) | PREVIOUS empty | old | the old token is accepted NOWHERE — the lossy direction: every host still on the old env is rejected. Redeploy the web fleet NOW so hosts pick up the new CURRENT; if old-env hosts must be served first, set `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` in Doppler soleur/prd to the prior token value (recoverable from a running host's env or the Doppler audit log — drift-free under `ignore_changes`), then re-dispatch the rotate to land the clear |
 | `owner_step_pending` | new | new | new | the single owner action below (the issue carries no re-dispatch command) |
-| `rotate_ok_no_redeploy` (dev keys) | new, in `soleur/dev` only | new | none read `soleur/dev`; no redeploy runs | none: the run is green and the key's earlier issues are closed |
 | `job_cancelled` | unknown | unknown | unknown | a job was cancelled or killed after a write may have happened and left no stop sentence; the issue says `no write_started marker seen` when the apply never reported one. Read the run, then treat it as the nearest verdict above |
 | `issue_unfiled` | as the verdict that preceded it | as that verdict | as that verdict | the `action-required` issue could not be filed (listing failed or truncated, missing label, create did not stick); the red run is the only record. List it with `gh run list --workflow key-rotate.yml --status failure`, read the verdict with the recipe above, and file the issue by hand |
 | `internal_error` | unknown | unknown | unknown | a setup or fixed-vocabulary failure of the script itself (xtrace refused, a sourced symbol missing, an unknown token, the temp dir); nothing about a key is implied. Read the run log |
@@ -290,7 +298,7 @@ mandatory and the log says the old value survives only in running containers. Fo
 production container reads `soleur/dev`, that developer shells and dev servers pick up the new value at their next start, and that no
 redeploy runs.
 
-Every verdict except `rotate_ok`, `rotate_ok_no_redeploy` and `plan_ok` fails the job, and a failure after the apply files ONE
+Every verdict except `guard_ok`, `plan_ok`, `rotate_ok`, `rotate_ok_no_redeploy` and `vector_restarted` fails the job, and a failure after the apply files ONE
 `action-required` issue titled `key-rotate <key> <verdict> (run <id>)` from the `notify` job (de-duplicated on key, verdict and run; a different verdict opens a new
 issue, and a re-run of the notify job adds nothing to an identical open issue). On `rotate_ok`, on `rotate_ok_no_redeploy` (only for a
 key in the committed `KK_NO_REDEPLOY_KEYS` column, with the apply green and the redeploy skipped), and on `owner_step_pending`, the key's
@@ -300,7 +308,16 @@ A `job_cancelled` issue for a dev key that says "the new value landed in soleur/
 apply's own post-state checks passed before the job was cancelled or failed. Read the run, then close the issue.
 
 A `job_cancelled` issue filed when no upstream job failed or was cancelled now also fails the run. Examples: a prd-class key whose
-redeploy was skipped, or a redeploy that exited 0 without the rotate-complete verdict. Read the run; treat it as a route fault.
+redeploy was skipped, a redeploy that exited 0 without the rotate-complete verdict, or a run cancelled after a successful apply (the
+skipped jobs report no failure). The notify log then carries `::error::key-rotate verdict=job_cancelled notify: ...` and the step
+summary the same reason. Find it and the issue with:
+
+```bash
+gh run view <id> --log | grep -E 'key-rotate (verdict|check)'
+gh issue list --label action-required --search 'key-rotate in:title'
+```
+
+Read the run; unless you cancelled it yourself, treat it as a route fault.
 
 ## The GitHub webhook owner step
 

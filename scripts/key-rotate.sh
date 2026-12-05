@@ -3,10 +3,9 @@
 #
 # Rotates ONE non-tunnel secret per dispatch (all seven keys of the table below; egress_audit_ingest_token became fully
 # rotatable when the no-SSH vector restart lever and the Terraform PREVIOUS secret landed, #11920) by a targeted
-# Terraform -replace, then redeploys the web fleet canary-then-prod - except the three soleur/dev keys of the committed
-# KK_NO_REDEPLOY_KEYS column, whose rotation ends green at the apply (rotate_ok_no_redeploy) with no redeploy, because no production
-# container reads soleur/dev (#11927, ADR-317 Amendment 2026-12-05). It SOURCES scripts/inngest-key-rotate.sh
-# (ADR-307, untouched) and overrides what differs
+# Terraform -replace, then redeploys the web fleet canary-then-prod - except the keys of the committed KK_NO_REDEPLOY_KEYS column,
+# whose rotation ends green at the apply (rotate_ok_no_redeploy; why: that column's comment below, #11927). It SOURCES
+# scripts/inngest-key-rotate.sh (ADR-307, untouched) and overrides what differs
 # (CTO F1): the gate table, the in-flight list, the verdict tokens and the same-name redefinitions further down. Bash binds late,
 # so only a redefinition BY THE SAME NAME intercepts the sourced callers (kr_post_write_failure calls kr_refuse and kr_post_write_stop).
 #
@@ -133,7 +132,7 @@ KK_KEYS=(inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inn
 # production container reads soleur/dev, so a canary-then-prod redeploy gives them no pickup and only drains the fleet. A committed
 # allow-list of the exception (never a dispatch input): every unlisted key redeploys. INVARIANT: every member is a KK_KEYS member
 # with at least one KK_COPIES row, and every one of its rows is project soleur, config dev. kk_no_redeploy re-checks the copies at
-# runtime, so a prd key listed by mistake still redeploys (fail safe) and the guard refuses it internal_error (the suite pins both).
+# runtime, so a prd key listed by mistake would otherwise redeploy (fail safe); the guard refuses it internal_error (the suite pins both).
 KK_NO_REDEPLOY_KEYS=(inngest_manual_trigger_secret_dev inngest_signing_key_dev inngest_event_key_dev)
 
 # Authorization posture (CTO H2). The environment infra-privileged has ZERO required reviewers by design (the unattended
@@ -684,11 +683,19 @@ kk_no_redeploy() {
 # ---------------------------------------------------------------------------------------------------------------------------
 # GUARD
 kk_cmd_guard() {
-  local mode="${INPUT_MODE:-}" key="${INPUT_KEY:-}"
+  local mode="${INPUT_MODE:-}" key="${INPUT_KEY:-}" nr=false
   kr_out go false
   kk_chk_ref || return 1
   kk_valid_inputs "$mode" "$key" || return 1
   kk_chk_actors || return 1
+  # #11927: the no-redeploy predicate, computed ONCE. F1: a listed key that fails it (a copy outside soleur/dev, or no copy) is a
+  # committed-column error, refused in both modes BEFORE the report and before any output but go=false, so a refused run never
+  # records run_apply or run_redeploy; for the dispatched key only (never the whole column, so a bad edit blocks no other rotation)
+  if kk_no_redeploy "$key"; then nr=true
+  elif kk_no_redeploy_listed "$key"; then
+    kr_refuse internal_error "key=${key} is listed in KK_NO_REDEPLOY_KEYS but its copies are not all soleur/dev (or it has none); the committed column is inconsistent and the key would redeploy; nothing was written"
+    return 1
+  fi
   KK_GUARD_MODE="$mode"
   kr_init || return 1
   kr_out mode "$mode"; kr_out key "$key"
@@ -710,15 +717,9 @@ kk_cmd_guard() {
   kk_guard_report
   kr_out guard_epoch "$(kr_now)"
   kr_out run_apply true
-  # #11927: a rotate redeploys unless the key passes the runtime no-redeploy predicate (the redeploy job's if: reads this output)
-  if [[ "$mode" == rotate ]] && ! kk_no_redeploy "$key"; then kr_out run_redeploy true; else kr_out run_redeploy false; fi
-  # F1: a listed key that fails the runtime check (a copy outside soleur/dev, or no copy) is a committed-column error; refused for
-  # the dispatched key only (the column is never scanned whole, so a bad edit cannot block an unrelated rotation)
-  if kk_no_redeploy_listed "$key" && ! kk_no_redeploy "$key"; then
-    kr_refuse internal_error "key=${key} is listed in KK_NO_REDEPLOY_KEYS but its copies are not all soleur/dev (or it has none); the committed column is inconsistent and the key would redeploy; nothing was written"
-    return 1
-  fi
-  if kk_no_redeploy "$key"; then
+  # #11927: a rotate redeploys unless the key passed the no-redeploy predicate above (the redeploy job's if: reads this output)
+  if [[ "$mode" == rotate && "$nr" == false ]]; then kr_out run_redeploy true; else kr_out run_redeploy false; fi
+  if [[ "$nr" == true ]]; then
     if [[ "$mode" == rotate ]]; then
       kr_summary "- the fleet redeploy is skipped for this key by the committed KK_NO_REDEPLOY_KEYS column (no production container reads soleur/dev)"
     else
@@ -726,7 +727,12 @@ kk_cmd_guard() {
     fi
   fi
   kr_out go true
-  kr_ok guard_ok "mode=${mode} key=${key} (the guard wrote nothing)"
+  # F10: the skip is on the verdict line too (both modes), so the log recipe `key-rotate (verdict|check)` shows it without the summary
+  if [[ "$nr" == true ]]; then
+    kr_ok guard_ok "mode=${mode} key=${key} (the guard wrote nothing)" "redeploy=skipped"
+  else
+    kr_ok guard_ok "mode=${mode} key=${key} (the guard wrote nothing)"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -1398,8 +1404,9 @@ kk_cmd_clear() {
 # ---------------------------------------------------------------------------------------------------------------------------
 # NOTIFY: the ONLY job with issues:write. Files the one action-required issue after a write that did not end green, and closes a key's
 # earlier open key-rotate issues on rotate_ok, and on rotate_ok_no_redeploy for a key that passes kk_no_redeploy with its redeploy
-# skipped (#11927; never the owner_step_pending ones, which the owner closes after the update). A filed job_cancelled with no failed
-# or cancelled upstream job ends the run red (F3): a skipped or verdict-less redeploy must never conclude green.
+# skipped (#11927; never the owner_step_pending ones, which the owner closes after the update, and on that arm never a
+# rotated_redeploy_failed one, a failed fleet redeploy a dev rotation cannot supersede). A filed job_cancelled with no failed or
+# cancelled upstream job ends the run red (F3): a skipped or verdict-less redeploy must never conclude green.
 kk_norm_result() { case "${1:-}" in success|failure|cancelled|skipped) printf '%s' "$1" ;; *) printf 'unknown' ;; esac; }
 
 # tokens an apply can end with BEFORE the write: a refusal files nothing. internal_error is one of them only here, where notify has
@@ -1411,7 +1418,8 @@ kk_prewrite_token() {
   return 1
 }
 
-kk_close_earlier() { # <key>: closes only issues whose title run number is LESS than this run's (never a later run's issue)
+kk_close_earlier() { # <key> [<token>]: closes only issues whose title run number is LESS than this run's (never a later run's
+  # issue); a <token> leaves that key's issues titled with it open (the no-redeploy arm passes rotated_redeploy_failed)
   local repo="${GITHUB_REPOSITORY:-}" list num me="${GITHUB_RUN_ID:-}"
   [[ "$me" =~ ^[0-9]+$ ]] || { printf '::warning::key-rotate: the run id is unknown; no earlier issue closed\n' >&2; return 0; }
   list="$(gh issue list --repo "$repo" --label action-required --state open --limit "$KK_ISSUE_LIMIT" --json number,title 2>/dev/null)" \
@@ -1420,7 +1428,8 @@ kk_close_earlier() { # <key>: closes only issues whose title run number is LESS 
     [[ "$num" =~ ^[0-9]+$ ]] || continue
     gh issue close "$num" --repo "$repo" --comment "Superseded by a confirmed rotation of ${1} (run ${me})." >/dev/null 2>&1 \
       || printf '::warning::key-rotate: could not close earlier issue #%s; close it by hand\n' "$num" >&2
-  done < <(jq -r --arg k "$1" --argjson me "$me" '.[] | select((.title | test("^key-rotate " + $k + " [a-z_]+ \\(run [0-9]+\\)$")) and ((.title | startswith("key-rotate " + $k + " owner_step_pending ")) | not)
+  done < <(jq -r --arg k "$1" --arg x "${2:-}" --argjson me "$me" '.[] | select((.title | test("^key-rotate " + $k + " [a-z_]+ \\(run [0-9]+\\)$")) and ((.title | startswith("key-rotate " + $k + " owner_step_pending ")) | not)
+      and ($x == "" or ((.title | startswith("key-rotate " + $k + " " + $x + " ")) | not))
       and ((.title | capture("\\(run (?<n>[0-9]+)\\)$").n | tonumber) < $me)) | .number' <<<"$list" 2>/dev/null)
   return 0
 }
@@ -1434,7 +1443,7 @@ kr_cmd_notify() {
   kr_init || return 1
   if [[ "$rr" == success && "$rv" == rotate_ok ]]; then kk_close_earlier "$key"; return 0; fi
   # #11927: the no-redeploy green is key-bound - the apply verdict AND the skipped redeploy AND the runtime column predicate
-  if [[ "$ra" == success && "$av" == rotate_ok_no_redeploy && "$rr" == skipped ]] && kk_no_redeploy "$key"; then kk_close_earlier "$key"; return 0; fi
+  if [[ "$ra" == success && "$av" == rotate_ok_no_redeploy && "$rr" == skipped ]] && kk_no_redeploy "$key"; then kk_close_earlier "$key" rotated_redeploy_failed; return 0; fi
   # egress only: the terminal green is the CLEAR leg's rotate_ok (vector_restarted is the interim marker)
   if [[ "$key" == egress_audit_ingest_token && "$rr" == success && "$rv" == vector_restarted && "$rcr" == success && "$cv" == rotate_ok ]]; then kk_close_earlier "$key"; return 0; fi
   [[ "$ra" == skipped ]] && { kk_say "key-rotate: the apply job was skipped; nothing was written"; return 0; }
@@ -1461,7 +1470,8 @@ kr_cmd_notify() {
   [[ "$tok" == owner_step_pending ]] && kk_close_earlier "$key"
   # F3: no upstream job failed or was cancelled, yet the run did not end green - the issue alone is not enough, the run ends red
   if [[ "$tok" == job_cancelled && "$ra" != failure && "$ra" != cancelled && "$rr" != failure && "$rr" != cancelled && "$rcr" != failure && "$rcr" != cancelled ]]; then
-    printf '::error::key-rotate: notify filed job_cancelled although no upstream job failed or was cancelled (apply=%s redeploy=%s clear=%s); a run that skipped or lost its redeploy verdict ends red\n' "$ra" "$rr" "$rcr" >&2
+    printf '::error::key-rotate verdict=job_cancelled notify: filed job_cancelled with no upstream job reported failed or cancelled (apply=%s redeploy=%s clear=%s): the redeploy was skipped or lost its verdict, or the run itself was cancelled; the run ends red\n' "$ra" "$rr" "$rcr" >&2
+    kr_summary "- key-rotate verdict=job_cancelled: notify ends red: no upstream job reported failed or cancelled (apply=${ra} redeploy=${rr} clear=${rcr}); the redeploy was skipped or lost its verdict, or the run itself was cancelled"
     return 1
   fi
   return 0

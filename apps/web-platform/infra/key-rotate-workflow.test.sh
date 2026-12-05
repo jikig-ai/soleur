@@ -531,7 +531,7 @@ eq "B38 N6 the redeploy wait (480 s) plus one poll iteration (five run lists at 
 # carries a per-item floor so a loop that checked nothing cannot pass.
 src_arr() { env -i PATH="$PATH" bash -c 'source "$1"; printf "%s\n" "${'"$2"'[@]}"' _ "$1"; }
 eq "B40 KK_NO_REDEPLOY_KEYS is the literal three soleur/dev keys, in order (a prd key added to the column turns this pin)" "$(src_arr "$BODY" KK_NO_REDEPLOY_KEYS | tr '\n' ' ' | sed 's/ $//')" "$NO_REDEPLOY_LIT"
-nr_in_keys() { local k n=0 bad=""; while IFS= read -r k; do [[ -n "$k" ]] || continue; n=$((n + 1)); src_arr "$1" KK_KEYS | grep -qx -- "$k" || bad="$bad $k"; done < <(src_arr "$1" KK_NO_REDEPLOY_KEYS); printf '%s|%s' "$n" "$bad"; }
+nr_in_keys() { local k n=0 bad=""; while IFS= read -r k; do [[ -n "$k" ]] || continue; n=$((n + 1)); src_arr "$1" KK_KEYS | grep -x -- "$k" >/dev/null || bad="$bad $k"; done < <(src_arr "$1" KK_NO_REDEPLOY_KEYS); printf '%s|%s' "$n" "$bad"; }
 eq "B40b every KK_NO_REDEPLOY_KEYS member is a KK_KEYS member (floor: the 3 literal members were each checked)" "$(nr_in_keys "$BODY")" "$(wc -w <<<"$NO_REDEPLOY_LIT" | tr -d ' ')|"
 nr_copies() { # per member: ok when it has at least one KK_COPIES row and every such row is project soleur, config dev
   local k rows n nd out=""
@@ -547,6 +547,36 @@ nr_probe() { env -i PATH="$PATH" bash -c 'source "$1"; shift; for k in "$@"; do 
 NR_WANT="$(for k in $KEYS; do if grep -qw -- "$k" <<<"$NO_REDEPLOY_LIT"; then printf '%s=0 ' "$k"; else printf '%s=1 ' "$k"; fi; done)EMPTY=1 inngest_manual_trigger_secret_dev_x=1 "
 NR_GOT="$(nr_probe "$BODY")"
 eq "B40d kk_no_redeploy (sourced) over all seven keys, the empty string and a _x near-miss: exactly the three soleur/dev keys return 0 (a first-member-only or prefix check turns a field)" "$NR_GOT|$(grep -o '=0 ' <<<"$NR_GOT" | wc -l | tr -d ' ')" "$NR_WANT|3"
+# runbook parity: the keys the runbook's "The seven keys" table marks rotate_ok_no_redeploy are exactly the literal column (a 4th
+# dev-only key added to the script and NO_REDEPLOY_LIT but not to the runbook table, or the reverse, turns this row)
+rb_nr_keys() { sed -n '/^## The seven keys/,/^## /p' "$1" | grep '^| `[a-z_]*` |' | grep -F '`rotate_ok_no_redeploy`' | sed -E 's/^\| `([a-z_]+)`.*/\1/' | sort | tr '\n' ' ' | sed 's/ $//'; }
+NR_SORTED="$(tr ' ' '\n' <<<"$NO_REDEPLOY_LIT" | sort | tr '\n' ' ' | sed 's/ $//')"
+eq "B40e the runbook key table marks exactly the NO_REDEPLOY_LIT keys rotate_ok_no_redeploy (and every other key's row does not)" "$(rb_nr_keys "$RUNBOOK")" "$NR_SORTED"
+sed '/^| `github_webhook_secret` |/ s/$/ `rotate_ok_no_redeploy`/' "$RUNBOOK" > "$TMP/runbook-mut3.md"
+eq "B40f control: a runbook copy whose github_webhook_secret row also carries the token is seen by the parity check" "$(rb_nr_keys "$TMP/runbook-mut3.md")" "$(printf '%s\n' $NO_REDEPLOY_LIT github_webhook_secret | sort | tr '\n' ' ' | sed 's/ $//')"
+# the premise of the column (user-impact P3): no workflow, composite action or web-platform infra file READS soleur/dev; the only
+# config-dev lines there are the doppler_secret WRITERS of this closed list (file:address). Comment lines are dropped; the test
+# class (*.test.sh, tests/ dirs) is out of scope: fixtures and strict-fake harness lines, never run on a host or a runner as a read.
+DEV_WRITERS_LIT="apps/web-platform/infra/inngest.tf:doppler_secret.inngest_event_key_dev apps/web-platform/infra/inngest.tf:doppler_secret.inngest_manual_trigger_secret_dev apps/web-platform/infra/inngest.tf:doppler_secret.inngest_signing_key_dev apps/web-platform/infra/legal-acceptance-secrets.tf:doppler_secret.legal_acceptance_verify_token_dev"
+DEV_RE=$'(^|[^A-Za-z0-9_-])(-c|--config)([[:space:]]+|=)["\']?dev([^A-Za-z0-9_-]|$)|DOPPLER_CONFIG[[:space:]]*[=:][[:space:]]*["\']?dev([^A-Za-z0-9_-]|$)|^[[:space:]]*config[[:space:]]*=[[:space:]]*"dev"'
+dev_reads() { # <root> -> sorted <relpath>:<enclosing Terraform block type.name> per hit (READ outside a .tf block)
+  local root="$1" f
+  while IFS= read -r f; do
+    awk -v rel="${f#"$root"/}" -v re="$DEV_RE" '
+      /^[[:space:]]*(#|\/\/)/ { next }
+      /^(resource|data)[[:space:]]+"/ { split($0, q, "\""); blk = (q[1] ~ /^data/ ? "data." : "") q[2] "." q[4] }
+      /^module[[:space:]]+"/ { split($0, q, "\""); blk = "module." q[2] }
+      /^}/ { blk = ""; next }
+      $0 ~ re { print rel ":" ((rel ~ /\.tf$/ && blk != "") ? blk : "READ") }' "$f"
+  done < <(find "$root/.github/workflows" "$root/.github/actions" "$root/apps/web-platform/infra" -type f ! -name '*.test.sh' ! -path '*/tests/*' \
+    ! -path '*/node_modules/*' ! -path '*/.terraform/*' -print0 2>/dev/null | xargs -0 grep -lIE -- "$DEV_RE" 2>/dev/null | sort)
+}
+eq "B41 no workflow, composite action or web-platform infra file reads soleur/dev (-c dev, --config dev, DOPPLER_CONFIG=dev, a config \"dev\" outside a doppler_secret writer): the only hits are the closed list of four doppler_secret writers" "$(dev_reads "$REPO_ROOT" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')" "$DEV_WRITERS_LIT"
+DS="$TMP/devscan"; mkdir -p "$DS/.github/workflows" "$DS/.github/actions/a" "$DS/apps/web-platform/infra/tests"
+printf 'jobs:\n  j:\n    steps:\n      # run: secrets-cli read -p soleur -c dev\n      - run: secrets-cli read -p soleur -c dev\n        env:\n          DOPPLER_CONFIG: dev\n' > "$DS/.github/workflows/x.yml"
+printf 'resource "doppler_secret" "w" {\n  config = "dev"\n}\ndata "doppler_secrets" "r" {\n  config = "dev"\n}\n' > "$DS/apps/web-platform/infra/x.tf"
+printf 'secrets-cli read --config=dev\n' > "$DS/apps/web-platform/infra/x.test.sh"; printf 'X="$(secrets-cli read --config=dev)"\n' > "$DS/apps/web-platform/infra/z.sh"; printf 'secrets-cli read -c dev\n' > "$DS/apps/web-platform/infra/tests/y.sh"
+eq "B41b control: on a scratch tree the scan reports a workflow read (twice: -c dev and DOPPLER_CONFIG: dev, never the comment line) a data source reading dev and a script read inside a command substitution, and accepts the writer; the test class is skipped" "$(dev_reads "$DS" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')" ".github/workflows/x.yml:READ .github/workflows/x.yml:READ apps/web-platform/infra/x.tf:data.doppler_secrets.r apps/web-platform/infra/x.tf:doppler_secret.w apps/web-platform/infra/z.sh:READ"
 
 printf '\n=== C0. --print-contract: offline, credential-free, fast ===\n'
 T0=$SECONDS
@@ -1043,11 +1073,19 @@ NR_SKIP_ROT='the fleet redeploy is skipped for this key by the committed KK_NO_R
 NR_SKIP_PLAN='a rotate of this key will skip the fleet redeploy (committed KK_NO_REDEPLOY_KEYS column)'
 guard_pass && [[ "$(out_of mode)|$(out_of key)|$(out_of run_apply)|$(out_of run_redeploy)|$(out_of guard_epoch)|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")" == "rotate|$DEVK|true|false|$NOW0|1" ]] && ok "C2.1 a compliant dev-key rotate passes the guard: go=true, apply enabled, the redeploy SKIPPED (run_redeploy=false, #11927) with the column summary line, guard_epoch from the single clock" || bad "C2.1 rc=$RC" "$(cat "$D/gh_output")"
 C21_RUN_REDEPLOY="$(out_of run_redeploy)"
+gv_line() { grep '^key-rotate verdict=guard_ok ' <<<"$OUT" | tr '\n' ';'; }   # the guard's verdict line(s), as the log recipe greps them
+GL_ROT_DEV="$(gv_line)"
 [[ "$(nlog "$D/tf.log" .)" == 0 && "$(nlog "$D/doppler.log" .)" == 0 && "$(refusals)" == 0 ]] && ok "C2.1b the guard calls neither Terraform nor Doppler (it holds no Doppler credential)" || bad "C2.1b guard touched terraform/doppler"
 eq "A20d (layer A, #11927) the evaluated matrix with ROT_DEV, whose run_redeploy is the C2.1 guard run's own output ('$C21_RUN_REDEPLOY'): approve and apply run, redeploy and clear are skipped, notify runs; every other row unchanged" "$(matrix_of "$TMP/wf.json" "$C21_RUN_REDEPLOY")" "$(cat "$TMP/matrix.expected")"
 fresh; run_g guard g_plan "$DEVK"
 eq "C2.2 plan: no confirm, no quiet_window needed; run_redeploy=false; the boolean report is printed" "$(guard_pass && echo pass)|$(out_of run_apply)|$(out_of run_redeploy)|$(grep -c 'key-rotate check ' <<<"$OUT")" 'pass|true|false|3'
 eq "C2.2b F10 plan mode for a dev key prints the plan-mode column summary line (a rehearsal shows what the rotate will do) and not the rotate-mode one; run_redeploy=false" "$(grep -cF -- "$NR_SKIP_PLAN" "$D/summary")|$(grep -cF -- "$NR_SKIP_ROT" "$D/summary")|$(out_of run_redeploy)" '1|0|false'
+GL_PLAN_DEV="$(gv_line)"
+fresh; run_g guard g_rotate inngest_manual_trigger_secret_prd; GL_ROT_PRD="$(gv_line)"
+fresh; run_g guard g_plan inngest_manual_trigger_secret_prd; GL_PLAN_PRD="$(gv_line)"
+eq "C2.2c F10 the skip is on the guard's verdict line in BOTH modes for a dev key (redeploy=skipped, readable by the log recipe without the summary); a prd key's line in both modes carries no such field" \
+  "$GL_ROT_DEV|$GL_PLAN_DEV|$GL_ROT_PRD|$GL_PLAN_PRD" \
+  "key-rotate verdict=guard_ok mode=rotate key=$DEVK (the guard wrote nothing) redeploy=skipped;|key-rotate verdict=guard_ok mode=plan key=$DEVK (the guard wrote nothing) redeploy=skipped;|key-rotate verdict=guard_ok mode=rotate key=inngest_manual_trigger_secret_prd (the guard wrote nothing);|key-rotate verdict=guard_ok mode=plan key=inngest_manual_trigger_secret_prd (the guard wrote nothing);"
 fresh; guard_row C2.3 "GITHUB_REF is not main (and the inputs are ALSO bad: no other rung may print first)" ref_refused "$DEVK" GITHUB_REF=refs/heads/feature INPUT_MODE=apply
 [[ "$OUT" != *inputs_invalid* ]] && ok "C2.3b ref_refused is the only verdict printed" || bad "C2.3b another rung printed before ref_refused"
 fresh; guard_row C2.4 "mode outside {plan,rotate}" inputs_invalid "$DEVK" INPUT_MODE=apply
@@ -1449,19 +1487,28 @@ ctl_nrow() { nrow CTL "ctl" "key-rotate $DEVK apply_failed (run 9001)" "$DEVK" r
 ctl_report "nrow()" "$(ctl_moves_fail ctl_nrow)"
 ctl_nrow_r() { RT="$RT_CTL"; CTL_SEED_REFUSAL=1 nrow CTL2 "ctl" "key-rotate $DEVK apply_failed (run 9001)" "$DEVK" rotate failure true apply_failed skipped ""; }   # the right filing, with a fake refusal on record
 ctl_report "nrow() with a fake refusal on record" "$(ctl_moves_fail ctl_nrow_r)"
+# nrow_cc: a notify row that asserts the created titles, the closed issues, the exit code and no fake refusal (nr_seed seeds a key's
+# earlier issues); defined before the first row that uses it
+nr_seed() { printf '[{"number":11,"title":"key-rotate %s apply_failed (run 8000)"},{"number":12,"title":"key-rotate %s owner_step_pending (run 8001)"},{"number":13,"title":"key-rotate %s apply_failed (run 8002)"},{"number":15,"title":"key-rotate %s apply_failed (run 9500)"}]' "$1" "$1" "$KB" "$1"; }
+nrow_cc() { # id desc want-created-titles want-closed want-rc seed-key|"" key ra ws av rr rv [VAR=val ...]
+  local id="$1" desc="$2" wc="$3" wcl="$4" wrc="$5" sk="$6"; shift 6
+  fresh; [[ -n "$sk" ]] && nr_seed "$sk" > "$D/state/issues.json"
+  mapfile -t _e < <(n_env "$1" rotate "${@:2}"); run_script notify "${_e[@]}"
+  eq "$id $desc" "$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | sed 's/ $//' | tr '\n' ';')|$(sort "$D/issues_closed.log" 2>/dev/null | tr '\n' ' ')|$RC|$(refusals)" "$wc|$wcl|$wrc|0"
+}
 nrow C7.1 "write_started=true and the apply failed: files key-rotate <key> apply_failed (run 9001)" "key-rotate $DEVK apply_failed (run 9001)" "$DEVK" rotate failure true apply_failed skipped ""
 nrow C7.2 "the apply failed with NO verdict and NO write_started (killed): fails toward filing" "key-rotate $DEVK job_cancelled (run 9001)" "$DEVK" rotate failure "" "" skipped ""
 nrow C7.3 "the apply was cancelled: files" "key-rotate $DEVK job_cancelled (run 9001)" "$DEVK" rotate cancelled "" "" skipped ""
 for t in $PREWRITE_TOKENS; do nrow C7.4 "a pre-write refusal ($t, no write_started) files nothing (the literal list of 15 pre-write tokens, M2)" none "$DEVK" rotate failure "" "$t" skipped ""; done
 nrow C7.4f "write_started=true outranks a pre-write token: the apply wrote, so the issue is filed" "key-rotate $DEVK run_in_flight (run 9001)" "$DEVK" rotate failure true run_in_flight skipped ""
-nrow C7.4g "an apply result outside {success, failure, cancelled, skipped} reads as unknown and fails toward filing" "key-rotate $DEVK job_cancelled (run 9001)" "$DEVK" rotate weird "" "" skipped ""
-nrow C7.4h "an EMPTY apply result reads as unknown and fails toward filing" "key-rotate $DEVK job_cancelled (run 9001)" "$DEVK" rotate "" "" "" skipped ""
+nrow_cc C7.4g "an apply result outside {success, failure, cancelled, skipped} reads as unknown and fails toward filing; F3: no upstream job reported failed or cancelled, so notify exits 1 (the run ends red)" "key-rotate $DEVK job_cancelled (run 9001);" "" 1 "" "$DEVK" weird "" "" skipped ""
+nrow_cc C7.4h "an EMPTY apply result reads as unknown and fails toward filing; F3: notify exits 1" "key-rotate $DEVK job_cancelled (run 9001);" "" 1 "" "$DEVK" "" "" "" skipped ""
 fresh; run_g notify n_env "$DEVK" rotate cancelled "" "" skipped ""
 eq "C7.4i M17 a cancelled apply with no write_started marker: job_cancelled whose issue text says no write_started marker seen" "$(grep -c 'no write_started marker seen' "$D/issue_body_1.md")" '1'
 nrow C7.5 "a SKIPPED apply (redaction_ok false) is not a write" none "$DEVK" rotate skipped "" "" skipped ""
 nrow C7.6 "partial_absent_state before any write still files the urgent issue" "key-rotate $KB partial_absent_state (run 9001)" "$KB" rotate failure "" partial_absent_state skipped ""
 nrow C7.7 "a good apply and a failed redeploy: files rotated_redeploy_failed" "key-rotate $DEVK rotated_redeploy_failed (run 9001)" "$DEVK" rotate success true "" failure rotated_redeploy_failed
-nrow C7.8 "a good apply and a redeploy with no verdict (cancelled): job_cancelled, neutral" "key-rotate $DEVK job_cancelled (run 9001)" "$DEVK" rotate success true "" cancelled ""
+nrow_cc C7.8 "a good apply and a redeploy with no verdict (cancelled): job_cancelled, neutral; exit 0 (the cancelled redeploy is the upstream red, F3 does not fire)" "key-rotate $DEVK job_cancelled (run 9001);" "" 0 "" "$DEVK" success true "" cancelled ""
 nrow C7.9 "github_webhook_secret after a good redeploy: files owner_step_pending" "key-rotate github_webhook_secret owner_step_pending (run 9001)" github_webhook_secret rotate success true "" failure owner_step_pending
 nrow C7.10 "plan mode files nothing" none "$DEVK" plan failure true apply_failed skipped ""
 fresh; run_g notify n_env github_webhook_secret rotate success true "" failure owner_step_pending
@@ -1512,18 +1559,11 @@ eq "C7.17b M4 the owner_step_pending issue body names the single owner action an
 # created log, the closed log AND the exit code, so an arm that returns 0 without closing anything is seen.
 PRDK=inngest_manual_trigger_secret_prd
 NR_LANDED='the new value landed in soleur/dev; no redeploy is needed for this key; read the run, then close this issue'
-nr_seed() { printf '[{"number":11,"title":"key-rotate %s apply_failed (run 8000)"},{"number":12,"title":"key-rotate %s owner_step_pending (run 8001)"},{"number":13,"title":"key-rotate %s apply_failed (run 8002)"},{"number":15,"title":"key-rotate %s apply_failed (run 9500)"}]' "$1" "$1" "$KB" "$1"; }
-nrow_cc() { # id desc want-created-titles want-closed want-rc seed-key|"" key ra ws av rr rv [VAR=val ...]
-  local id="$1" desc="$2" wc="$3" wcl="$4" wrc="$5" sk="$6"; shift 6
-  fresh; [[ -n "$sk" ]] && nr_seed "$sk" > "$D/state/issues.json"
-  mapfile -t _e < <(n_env "$1" rotate "${@:2}"); run_script notify "${_e[@]}"
-  eq "$id $desc" "$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | sed 's/ $//' | tr '\n' ';')|$(sort "$D/issues_closed.log" 2>/dev/null | tr '\n' ' ')|$RC|$(refusals)" "$wc|$wcl|$wrc|0"
-}
 nrow_cc C7.18a "(a) a dev key, apply success with rotate_ok_no_redeploy, redeploy skipped: the key's EARLIER open issues close (not a later run's, not owner_step_pending, not another key's), nothing filed, exit 0" \
   "" "11 " 0 "$DEVK" "$DEVK" success true rotate_ok_no_redeploy skipped ""
 nrow_cc C7.18b "(b) F3 a PRD key carrying the same inputs (a guard regression that skipped its redeploy): files job_cancelled, closes nothing, exits 1" \
   "key-rotate $PRDK job_cancelled (run 9001);" "" 1 "$PRDK" "$PRDK" success true rotate_ok_no_redeploy skipped ""
-eq "C7.18b2 F3 the red exit is announced as an ::error:: annotation" "$(grep -c '^::error::key-rotate: notify filed job_cancelled' <<<"$OUT")" '1'
+eq "C7.18b2 F3 the red exit is a greppable verdict annotation (the log recipe 'key-rotate (verdict|check)' matches it) that names a run cancellation as a cause, mirrored into the step summary" "$(grep -c '^::error::key-rotate verdict=job_cancelled notify: .*or the run itself was cancelled; the run ends red$' <<<"$OUT")|$(grep '^::error::key-rotate verdict=job_cancelled notify: ' <<<"$OUT" | grep -cE 'key-rotate (verdict|check)')|$(grep -c '^- key-rotate verdict=job_cancelled: notify ends red: ' "$D/summary")" '1|1|1'
 nrow_cc C7.18c "(c) a dev key whose redeploy FAILED (the close arm needs redeploy=skipped): files the redeploy verdict with the exact title, closes nothing, exit 0 (an upstream job already failed)" \
   "key-rotate $DEVK rotated_redeploy_failed (run 9001);" "" 0 "$DEVK" "$DEVK" success true rotate_ok_no_redeploy failure rotated_redeploy_failed
 nrow_cc C7.18d "(d) F3 a dev key, apply success with NO verdict, redeploy skipped (the av conjunct): files job_cancelled, closes nothing, exits 1" \
@@ -1538,6 +1578,16 @@ nrow_cc C7.18g "(g) must-PASS, not the canonical input: the LAST column member (
   "" "11 " 0 inngest_event_key_dev inngest_event_key_dev success "" rotate_ok_no_redeploy skipped ""
 nrow_cc C7.18h "(h) F3 a prd key whose redeploy succeeded without rotate_ok (vector_restarted on a non-egress key): files job_cancelled, closes nothing, exits 1" \
   "key-rotate $PRDK job_cancelled (run 9001);" "" 1 "$PRDK" "$PRDK" success true "" success vector_restarted
+nrow_cc C7.18j "(j) F4 is key-bound: a PRD key whose apply was CANCELLED after exporting the green token files job_cancelled, closes nothing, exit 0" \
+  "key-rotate $PRDK job_cancelled (run 9001);" "" 0 "$PRDK" "$PRDK" cancelled true rotate_ok_no_redeploy skipped ""
+eq "C7.18j2 F4 the prd key's issue does NOT carry the value-landed, close-this-issue sentence" "$(grep -cF -- "$NR_LANDED" "$D/issue_body_1.md" 2>/dev/null)|$(nlog "$D/issues_created.log" .)" '0|1'
+# the no-redeploy close arm leaves an earlier rotated_redeploy_failed issue of the key open (a failed fleet redeploy a dev rotation
+# cannot supersede); the rotate_ok arm on the same seed still closes it (the filter is that arm's only)
+NR_RRF_SEED="[{\"number\":11,\"title\":\"key-rotate $DEVK apply_failed (run 8000)\"},{\"number\":12,\"title\":\"key-rotate $DEVK rotated_redeploy_failed (run 8001)\"}]"
+fresh; printf '%s' "$NR_RRF_SEED" > "$D/state/issues.json"; run_g notify n_env "$DEVK" rotate success true rotate_ok_no_redeploy skipped ""
+NR_RRF_A="$(sort "$D/issues_closed.log" 2>/dev/null | tr '\n' ' ')|$RC|$(nlog "$D/issues_created.log" .)"
+fresh; printf '%s' "$NR_RRF_SEED" > "$D/state/issues.json"; run_g notify n_env "$DEVK" rotate success true "" success rotate_ok
+eq "C7.18i the no-redeploy close arm closes the key's earlier apply_failed issue but NOT its earlier rotated_redeploy_failed one; the rotate_ok arm closes both" "$NR_RRF_A/$(sort "$D/issues_closed.log" 2>/dev/null | tr '\n' ' ')|$RC|$(nlog "$D/issues_created.log" .)" '11 |0|0/11 12 |0|0'
 
 printf '\n=== C8. temp files, dispatch, allowlist, no-stream totals ===\n'
 fresh; mapfile -t _e < <(a_env plan "$DEVK"); run_script apply "${_e[@]}"
@@ -1654,6 +1704,8 @@ fresh; run_g notify n_env egress_audit_ingest_token rotate success true "" succe
 eq "C9.6b notify on a failed clear files previous_not_cleared" "$RC|$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | grep -c previous_not_cleared)" '0|1'
 fresh; run_g notify n_env egress_audit_ingest_token rotate success true "" failure rotated_redeploy_failed EFF_RESULT_CLEAR=skipped
 eq "C9.6c notify on a failed vector leg files rotated_redeploy_failed" "$RC|$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | grep -c rotated_redeploy_failed)" '0|1'
+fresh; run_g notify n_env egress_audit_ingest_token rotate success true "" success vector_restarted EFF_RESULT_CLEAR=cancelled EFF_CLEAR_VERDICT=
+eq "C9.6d notify on a CANCELLED clear with no verdict files job_cancelled and exits 0 (the cancelled clear is the upstream red, F3 does not fire)" "$RC|$(cut -d'|' -f1 "$D/issues_created.log" 2>/dev/null | sed 's/ $//' | tr '\n' ';')" '0|key-rotate egress_audit_ingest_token job_cancelled (run 9001);'
 
 printf '\n=== D. mutations: each guard is removed in a COPY; the scenario that depends on it must change ===\n'
 # scenario(script_path -> RT tree): run once against the REAL tree (expect the literal "stops" outcome) and once against a mutated
@@ -2071,10 +2123,10 @@ for w in apply-web-platform-infra.yml cutover-inngest.yml deploy-inngest-image.y
 done
 M D6.5c "N3 the member skip removed: a release run in progress blocks the redeploy poll again (the false failure of the first round-2 finding)" "sc_rd_run web-platform-release.yml in_progress" body "0||0" "1|rotated_redeploy_failed|16" $'    if [[ "${1:-}" == redeploy ]] && kk_swap_member "$wf"; then continue; fi\n' '' kk_chk_inflight
 M D6.5d "N3 a non-member (cutover-inngest.yml) enrolled in the member list: it stops blocking" "sc_rd_run cutover-inngest.yml in_progress" body "1|rotated_redeploy_failed|16" "0||0" 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml)' 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml cutover-inngest.yml)'
-mut_ok "$TMP/m/swap.body" "$BODY" 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml)' 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml cutover-inngest.yml)' && eq "D6.5e mutant: the B37 member pin sees the enrolled non-member" "$([[ "$(swap_probe "$(ptree swap "$TMP/m/swap.body")")" != "$SWAP_LIT" ]] && echo differs)" 'differs'
-
 # a probe that SOURCES a mutated body needs the repo-shaped tree around it (the script finds the sibling relative to itself)
 ptree() { mk_tree "$TMP/mt-p-$1" "$2"; printf '%s' "$TMP/mt-p-$1/scripts/key-rotate.sh"; }
+mut_ok "$TMP/m/swap.body" "$BODY" 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml)' 'KK_SWAP_MEMBER_WORKFLOWS=(web-platform-release.yml apply-deploy-pipeline-fix.yml cutover-inngest.yml)' && eq "D6.5e mutant: the B37 member pin sees the enrolled non-member" "$([[ "$(swap_probe "$(ptree swap "$TMP/m/swap.body")")" != "$SWAP_LIT" ]] && echo differs)" 'differs'
+
 # N5: kk_stop_tail / kr_converge_cmd use EFF_KEY only and print <key> for anything outside the list
 tail_of() { env -i PATH="$PATH" bash -c 'source "$1"; EFF_KEY="$2"; INPUT_KEY="$3"; KR_VERDICT=apply_failed; GITHUB_RUN_ID=77; kk_stop_tail' _ "$1" "$2" "$3" 2>&1; }
 n5_probe() { echo "$(tail_of "$1" "" inngest_signing_key_dev | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" 'x::evil' "" | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" inngest_signing_key_dev "" | grep -o -- '-f key=[^ ]*' | head -1)|$(tail_of "$1" "" 'evil::$(id) abc' | grep -c 'evil')"; }
@@ -2133,16 +2185,33 @@ M D6.14 "N13 the clear's empty TF_VAR shadow export removed: the stale prd_terra
 
 # --- #11927 (Guard 2, F1): a listed key with a copy outside soleur/dev fails SAFE. A temporary KK_COPIES (a COPY of the script with a
 # prd row added to inngest_signing_key_dev): the runtime predicate returns 1 (the key would redeploy), the membership predicate still
-# holds, and the guard refuses internal_error for that dispatched key (with run_redeploy=true on record, never false).
+# holds, and the guard refuses internal_error for that dispatched key BEFORE the report and every output but go=false. The apply and
+# notify on the same copy must not treat the key as no-redeploy either (each reads the runtime predicate, never membership alone).
 BASE_BODY=""; BASE_SIB=""
 NR_ROW="  'inngest_signing_key_dev|soleur|dev|INNGEST_SIGNING_KEY|doppler_secret.inngest_signing_key_dev'"
 mt kkprd body "$NR_ROW" "$NR_ROW"$'\n'"  'inngest_signing_key_dev|soleur|prd|INNGEST_SIGNING_KEY|doppler_secret.inngest_signing_key_dev'"; RT_KKPRD="$MT_TREE"
 nr_pred() { env -i PATH="$PATH" bash -c 'source "$1"; kk_no_redeploy inngest_signing_key_dev; a=$?; kk_no_redeploy_listed inngest_signing_key_dev; b=$?; kk_no_redeploy inngest_event_key_dev; printf "%s,%s,%s" "$a" "$b" "$?"' _ "$1/scripts/key-rotate.sh"; }
 eq "D7.1 F1 the temporary KK_COPIES with a prd copy on a listed key: kk_no_redeploy returns 1 there (0 on the real script), the membership predicate still returns 0, an untouched member still returns 0" "$(nr_pred "$RT_REAL")|$([[ -n "$RT_KKPRD" ]] && nr_pred "$RT_KKPRD")" '0,0,0|1,0,0'
 fresh; RT="${RT_KKPRD:-$RT_REAL}" guard_row D7.2 "F1 the guard on that copy refuses the dispatched listed key whose copies are not all soleur/dev" internal_error inngest_signing_key_dev
-eq "D7.2b F1 on that refusal the redeploy flag on record is true (the helper failed safe: the key would redeploy), go=false, and the column summary line is absent" "$(grep -c '^run_redeploy=true$' "$D/gh_output")|$(grep -c '^run_redeploy=false$' "$D/gh_output")|$(out_of go)|$(grep -c 'KK_NO_REDEPLOY_KEYS column' "$D/summary")" '1|0|false|0'
+eq "D7.2b F1 the refusal comes before every output but go=false: no run_redeploy, run_apply or guard_epoch on record, go=false, no column summary line, no guard check report" "$(grep -c '^run_redeploy=' "$D/gh_output")|$(grep -c '^run_apply=' "$D/gh_output")|$(grep -c '^guard_epoch=' "$D/gh_output")|$(out_of go)|$(grep -c 'KK_NO_REDEPLOY_KEYS column' "$D/summary")|$(grep -c 'key-rotate check ' <<<"$OUT")" '0|0|0|false|0|0'
 fresh; RT="${RT_KKPRD:-$RT_REAL}" run_g guard g_rotate inngest_event_key_dev
 eq "D7.3 F1 the check is scoped to the dispatched key: on the same copy an untouched member (inngest_event_key_dev) still passes and skips its redeploy" "$(guard_pass && echo pass)|$(out_of run_redeploy)" 'pass|false'
+# the apply on that copy: a world in which the prd copy changes with the dev one (its first read, the pre-state, returns the old value;
+# the post-state reads the value the stub's first apply writes), so the apply reaches its last act - it must end like a prd key (no
+# verdict, the redeploy leg next), never rotate_ok_no_redeploy
+st_kkprd_world() { set_state copy_soleur_prd_INNGEST_SIGNING_KEY "new1$(printf 'e%.0s' {1..40})"; set_state old_soleur_prd_INNGEST_SIGNING_KEY "${OLD_PFX}-soleur-prd-INNGEST_SIGNING_KEY"; set_state lag_soleur_prd_INNGEST_SIGNING_KEY 1; }
+fresh; st_kkprd_world; RT="${RT_KKPRD:-$RT_REAL}" run_g apply a_env rotate inngest_signing_key_dev
+eq "D7.4 F1 the apply on that copy (the column reads the key, its copies are not all soleur/dev) lands the write and ends WITHOUT the no-redeploy green: no verdict exported, the redeploy-leg-next line, the green token nowhere" "$RC|$(tfapplied)|$(out_of write_started)|$(verdict_of)|$(grep -c 'the redeploy leg is next' <<<"$OUT")|$(grep -c 'rotate_ok_no_redeploy' <<<"$ALL")" '0|1|true||1|0'
+RT="${RT_KKPRD:-$RT_REAL}" nrow_cc D7.5 "F1 notify on that copy: apply success with the green token and the redeploy skipped does NOT close (the close arm reads the runtime predicate): files job_cancelled, closes nothing, F3 exits 1" \
+  "key-rotate inngest_signing_key_dev job_cancelled (run 9001);" "" 1 inngest_signing_key_dev inngest_signing_key_dev success true rotate_ok_no_redeploy skipped ""
+RT="${RT_KKPRD:-$RT_REAL}" nrow_cc D7.6 "F1+F4 notify on that copy: the apply CANCELLED after exporting the green token files job_cancelled, closes nothing, exit 0" \
+  "key-rotate inngest_signing_key_dev job_cancelled (run 9001);" "" 0 inngest_signing_key_dev inngest_signing_key_dev cancelled true rotate_ok_no_redeploy skipped ""
+eq "D7.6b F4 on that copy the issue does NOT carry the value-landed, close-this-issue sentence" "$(grep -cF -- "$NR_LANDED" "$D/issue_body_1.md" 2>/dev/null)|$(nlog "$D/issues_created.log" .)" '0|1'
+# the "or it has none" half of the predicate: a temporary KK_COPIES with inngest_event_key_dev's only row removed (listed, zero copies)
+mt kknocopy body $'\n  \'inngest_event_key_dev|soleur|dev|INNGEST_EVENT_KEY|doppler_secret.inngest_event_key_dev\'' ''; RT_KKNOC="$MT_TREE"
+nr_pred0() { env -i PATH="$PATH" bash -c 'source "$1"; kk_no_redeploy inngest_event_key_dev; a=$?; kk_no_redeploy_listed inngest_event_key_dev; printf "%s,%s" "$a" "$?"' _ "$1/scripts/key-rotate.sh"; }
+eq "D7.7 F1 a listed key with ZERO KK_COPIES rows: kk_no_redeploy returns 1 (0 on the real script), membership still 0" "$(nr_pred0 "$RT_REAL")|$([[ -n "$RT_KKNOC" ]] && nr_pred0 "$RT_KKNOC")" '0,0|1,0'
+fresh; RT="${RT_KKNOC:-$RT_REAL}" guard_row D7.8 "F1 the guard on that copy refuses the dispatched listed key that has no copy" internal_error inngest_event_key_dev
 
 # --- final accounting for the whole run
 sleep 0.2
@@ -2153,7 +2222,7 @@ eq "D9.4 N10 every run on a non-mutant tree, section D included, is free of fake
 [[ -z "$MUT_FAIL" ]] && ok "D9.3 every mutation landed (exactly-once anchor, bash -n, inside the target function)" || bad "D9.3 mutations that did not land" "$MUT_FAIL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=670
+FLOOR=685
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

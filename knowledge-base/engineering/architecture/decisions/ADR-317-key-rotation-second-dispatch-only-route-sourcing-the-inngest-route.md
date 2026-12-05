@@ -179,7 +179,7 @@ Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and
   stands at the text level only, as F7 says, until #9294 closes (whether `prd_terraform` still holds the trio was not read here). "Exactly one step" was already untrue since the vector leg (#11920).
 - **F3 and #11927.** Skipping the redeploy for dev keys is ruled "yes in principle, later". Trigger: the first dev-key `rotate_ok` at a
   head containing the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy` from a committed per-key column in
-  `scripts/key-rotate.sh`, never a dispatch input. Not built; today every rotate redeploys (see Amendment 2026-12-05).
+  `scripts/key-rotate.sh`, never a dispatch input. Not built at the time; superseded by Amendment 2026-12-05.
 - **Hold.** A CTO ruling held rotations on 2026-12-01 and the hold closed the same day; the dated note at the top of the runbook
   ([key-rotation.md](../../operations/runbooks/key-rotation.md)) owns the cause and the run that ended it.
 
