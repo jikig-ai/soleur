@@ -75,6 +75,30 @@ All `archive/` subdirectories are excluded from discovery.
 - After completing a feature when brainstorm/plan artifacts should be archived
 - During the ship workflow to archive feature artifacts before merge
 
+## Evidence route after the archive commit
+
+Run this block only when the arm check in
+[review-evidence-comment.md](../review/references/review-evidence-comment.md) printed `ARM_CHECK refused`
+right after ship Phase 6.45's archive commit; do not run the archive script again for it. Use its own Bash call from
+the checkout's cwd, with every `PR_NUMBER` token replaced. It never arms: the arm check still decides, because the
+new comment only names a head and the next arm-check call re-reads everything from GitHub.
+
+`L` is the first line of the latest `Review-Evidence:` comment, picked as the arm check picks it. The arm check's
+`coverage=full` and `unresolved-P1-P2=0` conditions are not copied here: the checker applies them to `L` itself
+(`reason=bad-evidence`) and reads the evidence head only from `L`, so a typed head cannot launder unreviewed commits.
+On `ARCHIVE_COMMIT_PURE=1` the block posts `L` with only `head=` changed to the archive commit, plus the checker's
+line; re-run the arm check after it. Anything else prints `ARCHIVE_ROUTE refused` with the checker's verdict
+(`reason=<token>`, listed by `--help`) or `checker did not run`: run `soleur:review`.
+
+```bash
+L=$(gh pr view PR_NUMBER --json comments --jq '(last(.comments[].body|select(test("^\\s*review-evidence:";"i"))) // "")|split("\n")[0]') \
+  && M=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh" --evidence-line "$L" "$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid)" | tail -1) \
+  && C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$M") && [ -n "$C" ] \
+  && N=$(sed "s/^\(Review-Evidence: head=\)[0-9a-f]\{7,40\}\([; ]\)/\1$(git rev-parse --short "$C")\2/" <<<"$L") && [ "$N" != "$L" ] \
+  && gh pr comment PR_NUMBER --body "$N
+$M" || echo "ARCHIVE_ROUTE refused: ${M:-checker did not run}; run soleur:review"
+```
+
 ## Notes
 
 **No `secret-scan-allow-rename` label is required for archival.** The destinations here (`knowledge-base/project/{plans,specs}/archive/`) match the gitleaks path allowlist — but so do the sources, so the `git mv` creates no new unscanned surface. `rename-guard` exempts allowlist -> allowlist renames per rename pair; see [secret-scanning.md](../../../../knowledge-base/engineering/operations/secret-scanning.md).
@@ -84,3 +108,4 @@ All `archive/` subdirectories are excluded from discovery.
 - Exit code 0 for success (including "no artifacts found")
 - Exit code 1 for errors (not in git repo, invalid arguments)
 - Spec directories are moved as a whole via `git mv` on the directory
+- [archive-commit-check.sh](./scripts/archive-commit-check.sh) `--evidence-line <line> <H>` prints `ARCHIVE_COMMIT_PURE=1` only when the one commit after the Review-Evidence head is a pure move made by this script (same modes, content equal to the source or to this script's link rewrite, no moved path read by code); the `## Evidence route after the archive commit` block above runs it.

@@ -12,10 +12,26 @@
 # suite sees over-warning (the two silent states) as well as under-warning. A
 # suite carrying only the two must-warn states could not distinguish this guard
 # from one that warns unconditionally.
+#
+# It also covers archive-commit-check.sh (retro #13543 item 3, CTO G5): rows A1-A19
+# below build hermetic fixture repos, run the REAL archive-kb.sh, commit, and assert
+# the checker's FULL last line and rc. A1/A1b/A1c/A5 are the must-pass inputs; every
+# other row is one way a commit after the Review-Evidence head stops being a pure
+# archive move. A17 pins the checker's literal copies of archive-kb's two perl
+# link-rewrite programs (CTO G7), so a change to either program fails here.
 set -uo pipefail
 
 SUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" && pwd)/archive-kb.sh"
 [[ -x "$SUT" ]] || { printf 'FATAL: SUT not executable at %s\n' "$SUT" >&2; exit 2; }
+# Not existence-checked here: a missing checker must surface as failing rows (RED),
+# not as a FATAL before any row runs.
+CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts" && pwd)/archive-commit-check.sh"
+
+# Arms the git-location tripwire before anything runs, and provides the
+# git_fixture_env builder the archive-commit rows use (Test Fixture Conventions,
+# plugins/soleur/AGENTS.md).
+# shellcheck source=SCRIPTDIR/../../../test/lib/git-fixture-env.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../test/lib" && pwd)/git-fixture-env.sh"
 
 # Copied byte-identical from plugins/soleur/test/test-helpers.sh (not sourced:
 # this suite lives outside that tree). plugins/soleur/test/fixture-dir-operand-assert.test.sh
@@ -259,6 +275,374 @@ else
   fail "untracked-axis dedupe emitted a dup or none: '$out'"
 fi
 
+# --- archive-commit-check.sh (retro #13543 item 3) ---------------------------
+# Ship Phase 6.45's archive commit lands after the Review-Evidence head, so the
+# arm check refuses it. The checker decides, from the evidence line and git
+# objects alone, whether that one commit is a pure archive-kb move. Every row
+# below asserts the FULL last line and the rc; a fixture repo per row, all under
+# a constructed git environment (ceiling at $ROOT, no global/system config).
+ACROOT="$ROOT/acc"
+# Repo-relative INSIDE each fixture repo (used with git -C "$D"), never the real tree.
+FIXTURE_KBP="knowledge-base/project"
+mkdir -p "$ACROOT"
+assert_fixture_dir "$ACROOT"
+git_fixture_env "$ACROOT" || { printf '[FATAL] git_fixture_env refused %s\n' "$ACROOT" >&2; exit 2; }
+
+# A passing evidence line, in the template's field order (review-evidence-comment.md).
+evl() {
+  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=standard; seats=a,b; missing=none; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes' \
+    "$1" "${2:-full}" "${3:-0}"
+}
+
+# ac_new <name>: an empty KB-shaped repo; sets D.
+ac_new() {
+  D="$ACROOT/$1"
+  assert_fixture_dir "$D"
+  mkdir -p "$D/knowledge-base/project/plans" "$D/knowledge-base/project/specs" \
+           "$D/knowledge-base/project/learnings"
+  git -C "$D" init -q -b main
+  printf 'base\n' > "$D/README.md"
+}
+
+# The 0419a90bf1 SHAPE (synthesized): a plan with two relative links (one of them
+# through a literal ${CLAUDE_PLUGIN_ROOT}), a scheme link and an anchor that stay,
+# plus a spec dir of three files, plus a KB prose reference to a moved path (which
+# must NOT count as a code read, A16).
+ac_demo_files() {
+  assert_fixture_dir "$D"
+  # shellcheck disable=SC2016  # the literal ${CLAUDE_PLUGIN_ROOT} is the fixture
+  printf '%s\n' '# Demo plan' \
+    'Run [the repo-wide guards](../${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before) first.' \
+    'Watch per [monitor-hygiene.md](../references/monitor-hygiene.md), at most 3 windows.' \
+    'See [the site](https://example.com/docs) and [below](#notes).' \
+    > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+  mkdir -p "$D/knowledge-base/project/specs/feat-demo"
+  printf '| G1 | technical | ruled |\n' > "$D/knowledge-base/project/specs/feat-demo/decision-challenges.md"
+  printf 'state: see [tasks](tasks.md)\n' > "$D/knowledge-base/project/specs/feat-demo/session-state.md"
+  printf -- '- [x] one\n' > "$D/knowledge-base/project/specs/feat-demo/tasks.md"
+  printf 'Archived: %s/specs/feat-demo/tasks.md\n' "$FIXTURE_KBP" \
+    > "$D/knowledge-base/project/learnings/2026-12-04-demo.md"
+}
+
+# ac_commit <msg>: stage everything, commit; sets HEADSHA (full).
+ac_commit() {
+  assert_fixture_dir "$D"
+  git -C "$D" add -A && git -C "$D" commit -qm "$1" --allow-empty
+  HEADSHA="$(git -C "$D" rev-parse HEAD)"
+}
+# ac_ev: record the current HEAD as the reviewed evidence head; sets EV (short).
+ac_ev() { assert_fixture_dir "$D"; EV="$(git -C "$D" rev-parse --short=12 HEAD)"; EVFULL="$(git -C "$D" rev-parse HEAD)"; }
+# ac_archive: run the REAL archive-kb.sh for slug demo; it stages, never commits.
+ac_archive() { assert_fixture_dir "$D"; ( cd "$D" && bash "$SUT" demo ) >/dev/null 2>&1; }
+
+# ac_expect <label> <evidence-line> <H> <want-rc> <want-last-line>
+ac_expect() {
+  assert_fixture_dir "$D"
+  local label="$1" ev="$2" h="$3" wrc="$4" want="$5" out rc last
+  out="$( cd "$D" && bash "$CHECK" --evidence-line "$ev" "$h" 2>&1 )"; rc=$?
+  last="${out##*$'\n'}"
+  cases=$((cases + 1))
+  if [[ "$rc" -eq "$wrc" && "$last" == "$want" ]]; then
+    pass "$label: rc=$wrc '$want'"
+  else
+    fail "$label: rc=$rc (want $wrc) last='$last' (want '$want') out='$out'"
+  fi
+}
+
+# A1 pure archive, replay of 0419a90bf1's shape (plan R099 + three spec files R100).
+ac_new a1; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev
+ac_archive; ac_commit archive
+ac_expect "A1 pure archive (0419a90bf1 shape)" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=4 rewrites=1"
+A1_D="$D"; A1_EV="$EV"; A1_EVFULL="$EVFULL"; A1_C="$HEADSHA"
+
+# A1b a lone plan with no relative link: zero rewrites is still pure (must-pass).
+ac_new a1b; assert_fixture_dir "$D"
+printf '# Plan\nNo links here.\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A1b lone plan, no links" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=1 rewrites=0"
+
+# A1c the depth-aware program inside a moved spec dir: a link that climbs out of
+# the dir gains one ../, a link that stays inside it does not (must-pass).
+ac_new a1c; assert_fixture_dir "$D"
+mkdir -p "$D/knowledge-base/project/specs/feat-demo/sub"
+printf 'Up [x](../../learnings/x.md) and [in](tasks.md)\n' > "$D/knowledge-base/project/specs/feat-demo/spec.md"
+printf 'Sib [s](../spec.md) out [o](../../../x.md)\n' > "$D/knowledge-base/project/specs/feat-demo/sub/inner.md"
+printf 'Stay [s](../spec.md)\n' > "$D/knowledge-base/project/specs/feat-demo/sub/keep.md"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A1c depth-aware rewrite in a moved spec dir" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=3 rewrites=2"
+
+# A2 A1 plus one added prose line in the archived plan.
+ac_new a2; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/plans/archive/*-2026-12-04-chore-demo-plan.md; do
+  assert_fixture_dir "$f"
+  printf 'An added prose line.\n' >> "$f"
+done
+ac_commit archive
+ac_expect "A2 added prose line" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=content-change"
+
+# A3 A1 plus an unrelated KB file staged into the same commit.
+ac_new a3; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive
+printf 'unrelated\n' > "$D/knowledge-base/project/learnings/x.md"
+ac_commit archive
+ac_expect "A3 unrelated staged KB file" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A3b a stray file that sorts AFTER every pair in diff-tree order.
+ac_new a3b; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive
+mkdir -p "$D/plugins"; printf 'stray\n' > "$D/plugins/zz.md"
+ac_commit archive
+ac_expect "A3b stray file sorted after the pairs" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A4 two non-merge commits after the evidence head.
+ac_new a4; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive; ac_commit archive
+printf 'more\n' >> "$D/README.md"; ac_commit second
+ac_expect "A4 two commits after the evidence head" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=not-one-commit"
+
+# A5 archive commit, then a main-sync merge: the merge is "Not covered" exactly as
+# the arm check treats it; purity is judged on the archive commit (CTO G4).
+ac_new a5; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev
+git -C "$D" checkout -qb side
+printf 'from main\n' > "$D/side.txt"; ac_commit side
+git -C "$D" checkout -q main
+ac_archive; ac_commit archive; A5_C="$HEADSHA"
+git -C "$D" merge -q --no-ff side -m sync
+ac_expect "A5 archive then main-sync merge" "$(evl "$EV")" "$(git -C "$D" rev-parse HEAD)" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$A5_C renames=4 rewrites=1"
+
+# A5b two non-merge commits with a merge between them.
+printf 'after the merge\n' >> "$D/README.md"; ac_commit after
+ac_expect "A5b commit, merge, commit" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=not-one-commit"
+
+# A6 a rename into archive/ whose stamp has no hyphen.
+ac_new a6; assert_fixture_dir "$D"
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+ac_commit base; ac_ev
+mkdir -p "$D/knowledge-base/project/plans/archive"
+git -C "$D" mv "$FIXTURE_KBP/plans/2026-12-04-chore-demo-plan.md" \
+  "$FIXTURE_KBP/plans/archive/20261204171612-2026-12-04-chore-demo-plan.md"
+ac_commit archive
+ac_expect "A6 stamp without a hyphen" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A6b two moves with two different stamps: archive-kb mints ONE stamp per run.
+ac_new a6b; assert_fixture_dir "$D"
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+printf '# Brainstorm\n' > "$D/knowledge-base/project/plans/2026-12-04-demo-brainstorm.md"
+ac_commit base; ac_ev
+mkdir -p "$D/knowledge-base/project/plans/archive"
+git -C "$D" mv "$FIXTURE_KBP/plans/2026-12-04-chore-demo-plan.md" \
+  "$FIXTURE_KBP/plans/archive/20261204-171612-2026-12-04-chore-demo-plan.md"
+git -C "$D" mv "$FIXTURE_KBP/plans/2026-12-04-demo-brainstorm.md" \
+  "$FIXTURE_KBP/plans/archive/20261204-171613-2026-12-04-demo-brainstorm.md"
+ac_commit archive
+ac_expect "A6b two different stamps" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
+
+# A7b a KB artifact deleted outright beside a real move: an unpaired D.
+ac_new a7b; assert_fixture_dir "$D"; ac_demo_files
+printf '# Other\n' > "$D/knowledge-base/project/plans/2026-12-04-other-plan.md"
+ac_commit base; ac_ev; ac_archive
+git -C "$D" rm -q "$FIXTURE_KBP/plans/2026-12-04-other-plan.md"
+ac_commit archive
+ac_expect "A7b unpaired deletion" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-rename"
+
+# A7 a never-committed artifact archived: an unpaired A under <kind>/archive/<TS>-.
+ac_new a7; assert_fixture_dir "$D"; ac_commit base; ac_ev
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+ac_archive; ac_commit archive
+ac_expect "A7 never-committed artifact" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-rename"
+
+# A8 a non-.md file renamed into archive with one changed byte.
+ac_new a8; assert_fixture_dir "$D"; ac_demo_files
+printf 'a\tb\n' > "$D/knowledge-base/project/specs/feat-demo/data.tsv"
+ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/specs/archive/*-feat-demo/data.tsv; do assert_fixture_dir "$f"; printf 'a\tc\n' > "$f"; done
+ac_commit archive
+ac_expect "A8 non-.md byte change" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=content-change"
+
+# A8b a non-.md file changed by EXACTLY the link rewrite: archive-kb rewrites .md
+# files only, so on a .txt that rewrite is a content change.
+ac_new a8b; assert_fixture_dir "$D"
+printf 'See [a](a.md).\n' > "$D/knowledge-base/project/plans/2026-12-04-demo-notes.txt"
+ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/plans/archive/*-2026-12-04-demo-notes.txt; do
+  assert_fixture_dir "$f"
+  printf 'See [a](../a.md).\n' > "$f"
+done
+ac_commit archive
+ac_expect "A8b link rewrite on a non-.md file" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=content-change"
+
+# A9 one link retargeted (](a.md) -> ](../b.md)), which is not archive-kb's rewrite.
+ac_new a9; assert_fixture_dir "$D"
+printf 'See [a](a.md).\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/plans/archive/*-2026-12-04-chore-demo-plan.md; do
+  assert_fixture_dir "$f"
+  printf 'See [a](../b.md).\n' > "$f"
+done
+ac_commit archive
+ac_expect "A9 retargeted link" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=content-change"
+
+# A10 usage and ancestry (rc 2).
+D="$A1_D"; assert_fixture_dir "$D"
+out="$( cd "$D" && bash "$CHECK" 2>&1 )"; rc=$?
+cases=$((cases + 1))
+if [[ "$rc" -eq 2 && "${out##*$'\n'}" == "ARCHIVE_COMMIT_PURE=0 commit=- reason=usage" ]]; then
+  pass "A10 no args: rc=2 reason=usage"
+else
+  fail "A10 no args: rc=$rc out='$out'"
+fi
+out="$( cd "$D" && bash "$CHECK" "$A1_C" 2>&1 )"; rc=$?
+cases=$((cases + 1))
+if [[ "$rc" -eq 2 && "${out##*$'\n'}" == "ARCHIVE_COMMIT_PURE=0 commit=- reason=usage" ]]; then
+  pass "A10 missing --evidence-line: rc=2 reason=usage"
+else
+  fail "A10 missing --evidence-line: rc=$rc out='$out'"
+fi
+# An unrelated root commit is never an ancestor of the PR head.
+NR="$(git -C "$D" commit-tree "$A1_EVFULL^{tree}" -m unrelated)"
+ac_expect "A10 evidence head not an ancestor" "$(evl "${NR:0:12}")" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=not-ancestor"
+ac_expect "A10b unresolvable PR head" "$(evl "$A1_EV")" "0000000000000000000000000000000000000001" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=git-error"
+
+# A11 evidence head == H: an empty range is never pure.
+ac_expect "A11 empty range" "$(evl "$A1_EV")" "$A1_EVFULL" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=not-one-commit"
+
+# A12 an empty commit after the evidence head: at least one pair is required.
+ac_new a12; assert_fixture_dir "$D"; ac_commit base; ac_ev; ac_commit empty
+ac_expect "A12 empty commit" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=no-archive"
+
+# A13 an archived .sh whose mode flips 100644 -> 100755.
+ac_new a13; assert_fixture_dir "$D"; ac_demo_files
+printf 'echo hi\n' > "$D/knowledge-base/project/specs/feat-demo/run.sh"
+ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/specs/archive/*-feat-demo/run.sh; do
+  assert_fixture_dir "$f"
+  git -C "$D" update-index --chmod=+x "${f#"$D"/}"
+done
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A13 exec bit flipped" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=mode"
+
+# A14 an archive destination that is a symlink whose blob equals the source bytes.
+ac_new a14; assert_fixture_dir "$D"
+printf 'x' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+ac_commit base; ac_ev
+blob="$(git -C "$D" rev-parse HEAD:$FIXTURE_KBP/plans/2026-12-04-chore-demo-plan.md)"
+git -C "$D" rm -q "$FIXTURE_KBP/plans/2026-12-04-chore-demo-plan.md"
+git -C "$D" update-index --add --cacheinfo \
+  "120000,$blob,$FIXTURE_KBP/plans/archive/20261204-171612-2026-12-04-chore-demo-plan.md"
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A14 symlink destination" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=mode"
+
+# A15 a submodule entry (160000) inside the archived spec dir.
+ac_new a15; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev; ac_archive
+for f in "$D"/knowledge-base/project/specs/archive/*-feat-demo; do
+  assert_fixture_dir "$f"
+  git -C "$D" update-index --add --cacheinfo "160000,$EVFULL,${f#"$D"/}/sub"
+done
+git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
+ac_expect "A15 submodule entry" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=mode"
+
+# A16 a moved spec file whose old path a workflow reads (CTO G8); A1's KB prose
+# reference to the same path did not count.
+ac_new a16; assert_fixture_dir "$D"; ac_demo_files
+mkdir -p "$D/.github/workflows"
+printf 'jobs:\n  x:\n    steps:\n      - run: cat %s/specs/feat-demo/tasks.md\n' "$FIXTURE_KBP" \
+  > "$D/.github/workflows/x.yml"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16 old path read by a workflow" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A16b only the moved DIRECTORY's prefix is read by code.
+ac_new a16b; assert_fixture_dir "$D"; ac_demo_files
+mkdir -p "$D/scripts"
+printf 'ls %s/specs/feat-demo\n' "$FIXTURE_KBP" > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16b moved dir prefix read by a script" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A16c the same check run from a SUBDIRECTORY: `git grep` scopes a tree search to the
+# cwd unless told otherwise, and the scripts/ hit is outside knowledge-base/.
+out="$( cd "$D/knowledge-base" && bash "$CHECK" --evidence-line "$(evl "$EV")" "$HEADSHA" 2>&1 )"; rc=$?
+cases=$((cases + 1))
+if [[ "$rc" -eq 1 && "${out##*$'\n'}" == "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path" ]]; then
+  pass "A16c reference census from a subdirectory cwd: rc=1 reason=referenced-path"
+else
+  fail "A16c reference census from a subdirectory cwd: rc=$rc out='$out'"
+fi
+
+# A17 literal parity (CTO G7): each archive-kb perl program appears exactly once in
+# archive-kb.sh and exactly once in the checker. A one-character drift in either
+# copy (or a #13272 change to archive-kb.sh) fails here.
+# shellcheck disable=SC2016  # perl source, single-quoted on purpose
+PROG_LONE='s{(\]\()(?![a-zA-Z][a-zA-Z0-9+.-]*:|#|/|<|\)|\s)(?:\./)?}{$1../}g'
+# shellcheck disable=SC2016
+PROG_DEPTH='BEGIN{$d=shift} s{(\]\()((?:\.\./)+)}{(length($2)/3 > $d) ? "$1../$2" : "$1$2"}ge'
+for pair in "lone:$PROG_LONE" "depth:$PROG_DEPTH"; do
+  pname="${pair%%:*}"; prog="${pair#*:}"
+  n_sut="$(grep -cF -- "$prog" "$SUT" 2>/dev/null)"; n_sut="${n_sut:-0}"
+  n_chk="$(grep -cF -- "$prog" "$CHECK" 2>/dev/null)"; n_chk="${n_chk:-0}"
+  cases=$((cases + 1))
+  if [[ "$n_sut" == 1 && "$n_chk" == 1 ]]; then
+    pass "A17 $pname program: one literal copy in archive-kb.sh and one in the checker"
+  else
+    fail "A17 $pname program: archive-kb.sh=$n_sut checker=$n_chk (want 1 and 1)"
+  fi
+done
+
+# A18 an evidence line that would not pass the arm check (rc 2).
+D="$A1_D"; assert_fixture_dir "$D"
+ac_expect "A18 coverage=degraded" "$(evl "$A1_EV" degraded)" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+ac_expect "A18 unresolved-P1-P2=1" "$(evl "$A1_EV" full 1)" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+ac_expect "A18 coverage= field twice" "$(evl "$A1_EV"); coverage=degraded" "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
+
+# A19 perl absent from PATH: the content gate cannot measure, so it refuses.
+NOPERL="$ROOT/noperl-bin"
+mkdir -p "$NOPERL"
+ln -s "$(command -v git)" "$NOPERL/git"
+out="$( cd "$A1_D" && PATH="$NOPERL" "$BASH" "$CHECK" --evidence-line "$(evl "$A1_EV")" "$A1_C" 2>&1 )"; rc=$?
+cases=$((cases + 1))
+if [[ "$rc" -eq 1 && "${out##*$'\n'}" == "ARCHIVE_COMMIT_PURE=0 commit=$A1_C reason=no-perl" ]]; then
+  pass "A19 perl absent: rc=1 reason=no-perl"
+else
+  fail "A19 perl absent: rc=$rc out='$out'"
+fi
+
+# --help names every verdict token (the route's reader and the agent read it).
+out="$( bash "$CHECK" --help 2>&1 )"; rc=$?
+missing=""
+for tok in not-one-commit not-archive-path not-rename mode content-change referenced-path \
+           no-archive no-perl usage bad-evidence not-ancestor git-error; do
+  grep -qF -- "$tok" <<<"$out" || missing="$missing $tok"
+done
+cases=$((cases + 1))
+if [[ "$rc" -eq 0 && -z "$missing" ]]; then
+  pass "--help: rc=0 and names every reason token"
+else
+  fail "--help: rc=$rc missing tokens:${missing:- none}"
+fi
+
 # Conservation first, then the floor. Both emitted by printf + exit 1 and never
 # routed through the pass()/fail() they backstop (ADR-193) — a floor dispatched
 # through the helper it protects is disarmed by the same one-line edit.
@@ -266,7 +650,7 @@ if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
   printf '[FATAL] accounting conservation: %s + %s != %s\n' "$PASS" "$FAIL" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=7
+MIN_ASSERTIONS=47
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s case(s) ran, floor is %s\n' "$cases" "$MIN_ASSERTIONS" >&2
   exit 1

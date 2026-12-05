@@ -98,8 +98,8 @@ Where a skill wraps the merge in the merge-main lock, run the first statement an
 the second, all in one Bash call: the `exit 1` stops the call before the lock block, and the lock block's
 `${H:?…}` aborts if it runs without the check. End the lock block's first `gh pr merge` line at its
 `--match-head-commit` operand: the hook refuses text after it there (`; echo ...`, `2>&1`). A hook refusal is fixed by
-editing the call. On an `ARM_CHECK refused` line, run `soleur:review`, which posts fresh evidence, then run the check
-again; never arm around it. If it refuses again after that review, stop and report the PR unarmed
+editing the call. On an `ARM_CHECK refused` line, first try the archive-commit bullet below; otherwise run
+`soleur:review`, which posts fresh evidence, then run the check again; never arm around it. If it refuses again after that review, stop and report the PR unarmed
 with the `evidence=` and `unreviewed=` values its refusal line prints: shell state does not survive the call, so
 that line is the only record of them. `unreviewed=` lists `git rev-list --first-parent --no-merges "$EV..$H"`, the
 commits after the evidence head; `evidence=none` means no passing comment (or the first `gh pr view` read failed), and `unreviewed=none` beside a real
@@ -110,6 +110,16 @@ when it reaches `git rev-list`, so a shell that already holds `R` from another P
 
 - A main-sync merge (`git merge origin/main`, or GitHub's update-branch) passes: `--first-parent` keeps main's
   commits, which arrive through the merge's second parent, out of the range. Without it every synced PR refuses.
+- Ship Phase 6.45's archive commit lands after the evidence head, so the check refuses it. Invoke
+  `soleur:archive-kb` and, in the next call, run only its `## Evidence route after the archive commit` block (the
+  skill loader fills in the plugin root there; it never arms). It runs
+  [archive-commit-check.sh](../../archive-kb/scripts/archive-commit-check.sh), which reads the evidence head from
+  the evidence line itself and prints `ARCHIVE_COMMIT_PURE=1` only when the one first-parent non-merge commit after
+  it is a pure archive-kb move (same modes, content equal to the source or to archive-kb's own link rewrite, no
+  moved path read by code). Then it posts a new comment that copies the passing evidence line with only `head=`
+  changed to the archive commit, plus the checker's line; re-run the arm check after it. On anything else it prints
+  `ARCHIVE_ROUTE refused`: run `soleur:review`. Same "Not covered" limit as the main-sync bullet: a merge, and any
+  conflict resolution inside it, passes unchecked.
 - No qualifying comment leaves `EV` empty and `merge-base` errors, so the check fails closed. So do a rebase or
   force-push that drops the reviewed commit and a PR head missing from the local object store (`git fetch` first).
 - Only the latest comment counts: a re-review that finds P1s, or one that ran degraded, refuses until a later
