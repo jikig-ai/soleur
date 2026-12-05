@@ -628,6 +628,9 @@ git -C "$A1_D" branch -q "$A1_EV" "$A1_C"
 ac_expect "A18c short head shadowed by a branch" "$(evl "$A1_EV")" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
 git -C "$A1_D" branch -q -D "$A1_EV"
+# A18d a CR right after a final `unresolved-P1-P2=0`: the arm check's `([; ]|$)` refuses it, so the checker does too.
+ac_expect "A18d CR after a final unresolved-P1-P2=0" "Review-Evidence: head=$A1_EV; coverage=full; unresolved-P1-P2=0"$'\r' "$A1_C" 2 \
+  "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
 
 # A19 perl absent from PATH: the content gate cannot measure, so it refuses.
 NOPERL="$ROOT/noperl-bin"
@@ -678,6 +681,17 @@ mkdir -p "$D/scripts"
 printf 'cd knowledge-base/project && cat plans/2026-12-04-chore-demo-plan.md\n' > "$D/scripts/read.sh"
 ac_commit base; ac_ev; ac_archive; ac_commit archive
 ac_expect "A16f project-relative read" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+
+# A16i color.ui=always in the repo's own config (the fixture env sweep cannot remove it): coloured -l names must not
+# empty the candidate set and pass a referenced move.
+ac_new a16i; assert_fixture_dir "$D"
+git -C "$D" config color.ui always
+printf '# Plan\n' > "$D/knowledge-base/project/plans/2026-12-04-chore-demo-plan.md"
+mkdir -p "$D/scripts"
+printf 'cat %s/plans/2026-12-04-chore-demo-plan.md\n' "$FIXTURE_KBP" > "$D/scripts/read.sh"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A16i color.ui=always still finds the read" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
 
 # A16g a moved name with ERE metacharacters (c++) is still found: the tail is regex-escaped.
@@ -838,7 +852,7 @@ cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R6 nothing posted"; else fail "R6 posted '$(cat "$ROOT/posted")'"; fi
 
 route_run "R7 checker missing" "$A1_D" "$ROOT/r1.json" \
-  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; set CLAUDE_PLUGIN_ROOT to the Soleur plugin root, then re-run this block" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root, never inside this checkout> in the same call, or run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
 
 # R8 the pre-post re-read fails: a failed read, not a changed comment (no review is owed).
 route_run "R8 re-read fails" "$A1_D" "$ROOT/r1.json" \
@@ -853,7 +867,7 @@ if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
   printf '[FATAL] accounting conservation: %s + %s != %s\n' "$PASS" "$FAIL" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=76
+MIN_ASSERTIONS=78
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s case(s) ran, floor is %s\n' "$cases" "$MIN_ASSERTIONS" >&2
   exit 1

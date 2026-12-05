@@ -116,14 +116,16 @@ count_of() { # count_of <haystack> <needle>
   printf '%s' $(( (${#s} - ${#t}) / ${#n} ))
 }
 
-LINE="${LINE%$'\r'}"   # a CRLF comment body: the arm check's jq split keeps the CR and still passes
+# A CRLF comment body: the arm check's jq split keeps the trailing CR, so the field conditions read RAW (a CR after a
+# final `unresolved-P1-P2=0` fails `([; ]|$)` there too); only the embedded-byte check reads the stripped LINE.
+RAW="$LINE"; LINE="${LINE%$'\r'}"
 case "$LINE" in *$'\n'*|*$'\r'*) verdict 2 bad-evidence ;; esac
 re_head='^Review-Evidence: head=([0-9a-f]{7,40})[; ]'
 re_cov='; coverage=full[; ]'
 re_p12='; unresolved-P1-P2=0([; ]|$)'
 [[ "$LINE" =~ $re_head ]] || verdict 2 bad-evidence
 EV_ARG="${BASH_REMATCH[1]}"
-[[ "$LINE" =~ $re_cov && "$LINE" =~ $re_p12 ]] || verdict 2 bad-evidence
+[[ "$RAW" =~ $re_cov && "$RAW" =~ $re_p12 ]] || verdict 2 bad-evidence
 [[ "$(count_of "$LINE" 'coverage=')" == 1 && "$(count_of "$LINE" 'unresolved-P1-P2=')" == 1 ]] \
   || verdict 2 bad-evidence
 
@@ -279,12 +281,15 @@ for t in "${!TAILS[@]}"; do
   t="$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"$t")"
   PATS+=(-e "(^|[^A-Za-z0-9._-])${t}([^A-Za-z0-9._-]|\$)")
 done
-mapfile -d '' -t CAND < <(git grep -l -z --full-name -F "${FIX[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'; printf 'rc=%s\0' "$?")
+# --no-color: under color.ui=always git colours -l names even into a pipe, and an escaped name would match no path,
+# silently passing the census (fix-round 2, code-quality seat). Any name not shaped `<C>:path` is a git-error.
+mapfile -d '' -t CAND < <(git grep -l -z --full-name --no-color -F "${FIX[@]}" "$COMMIT" -- ':/' ':(top,exclude,glob)knowledge-base/**/*.md'; printf 'rc=%s\0' "$?")
 case "${CAND[${#CAND[@]}-1]}" in
   rc=0|rc=1) unset 'CAND[${#CAND[@]}-1]' ;;
   *) verdict 2 git-error ;;
 esac
 if (( ${#CAND[@]} )); then
+  for c in "${CAND[@]}"; do [[ "$c" == "$COMMIT":?* ]] || verdict 2 git-error; done
   CAND=("${CAND[@]#"$COMMIT":}")
   git grep -q -E "${PATS[@]}" "$COMMIT" -- "${CAND[@]/#/:(top,literal)}"
   case $? in

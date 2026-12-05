@@ -3202,8 +3202,8 @@ for pair in "ship:$BLOCK_FILE" "merge-pr:$MIRROR_FILE"; do
   [[ "$lbl" == ship ]] && want_census+="gh pr view \"\$PR\" --json headRefName|"
   want_census+="gh pr view \"\$PR\" --json state,mergeStateStatus|"
   # Joined across continuations and whitespace-squeezed, so `gh \` + an indented next line or `gh  pr` is still seen. Full-line
-  # comments and the text of an `echo "…"` with no `$(` are dropped first: prose naming a gh command is not a read.
-  joined="$(sed -E -e '/^[[:space:]]*#/d' -e '/\$\(/!s/echo "[^"]*"/echo ""/' "$f" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' | tr -s ' \t' ' ')"
+  # comments and the text of an `echo "…"` with no `$(` or backtick are dropped first: prose naming a gh command is not a read.
+  joined="$(sed -E -e '/^[[:space:]]*#/d' -e '/\$\(|`/!s/echo "[^"]*"/echo ""/' "$f" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' | tr -s ' \t' ' ')"
   census="$(grep -E 'gh (pr view|api)' <<<"$joined" | grep -oE 'gh (pr view|api) [^ ]+( --json [A-Za-z,]+)?' | LC_ALL=C sort | tr '\n' '|' || true)"
   # Every `gh <verb>` in the block, counted: a new read via `gh pr list`, `gh pr status` or a third `gh pr checks` changes it.
   verbs="$(grep -oE '(^|[^A-Za-z0-9_./-])gh (api|[a-z]+ [a-z-]+)' <<<"$joined" | sed -E 's/^[^g]//' | LC_ALL=C sort | uniq -c | tr -s ' ' | tr '\n' '|' || true)"
