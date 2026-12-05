@@ -85,7 +85,9 @@ jobs:
     # are hang backstops, not expectations: the whole-probe rerun runs inside the same step, so the step ceiling covers
     # two worst-case passes (2 x 8 cases x 180 s = 48 min -> 50). A run past it is a hang and the filer files it as
     # blind/no-outcome. The job ceiling adds setup (about 1 min), the preflight, the apt step (14-min cap, slowest
-    # success about 8.5 min, #13512) and the artifact upload: 65 left about 3.5 min for the always-run steps on that path.
+    # success about 11.2 min, #13512) and the artifact upload: about 1 + 11.2 + 50 + upload = 63, so 70 keeps about
+    # 7 min for the always-run steps (an apt failure skips the probe, so the two worst cases never add). W5 in
+    # .github/scripts/test/test-apt-install-retry.sh pins job >= other step ceilings + 690 s + 180 s.
     timeout-minutes: 70
     permissions:
       contents: read
@@ -136,7 +138,7 @@ jobs:
           set -euo pipefail
           npm ci --ignore-scripts
 
-      # Copied from ci.yml (the C4 render sandbox step): ubuntu-latest defaults
+      # Same shape as ci.yml's C4 render sandbox step (both call the bounded helper, #13512): ubuntu-latest defaults
       # kernel.apparmor_restrict_unprivileged_userns=1, which makes the SDK's bubblewrap sandbox fail its uid-map setup.
       # Ephemeral GitHub-hosted runner only; if the sandbox is still unusable the probe reports CANT-RUN, never FAIL.
       - name: Install bubblewrap and socat (SDK sandbox startup check)

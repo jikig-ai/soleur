@@ -963,8 +963,9 @@ else:
 
 # ---- (APT) the bubblewrap/socat install steps (#13512) ----------------------
 # Both legs install through .github/scripts/apt-install-retry.sh, whose own caps bound the step
-# (690 s worst case). The step carries NO timeout-minutes, for the same reason as the mintwatch
-# step above: check (6) pins the job ceiling at sum(step ceilings)+15.
+# (690 s worst case). The step carries NO timeout-minutes: check (6) reads the FIRST step ceiling in
+# the job as the suite's ceiling, so a timed apt step ahead of the suite would shadow it.
+# The job ceiling's room for the 690 s is pinned by W5 in .github/scripts/test/test-apt-install-retry.sh.
 _apt_name = "Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)"
 _apt_blocks = [m.group("b") for m in re.finditer(
     r'^      - name: ' + re.escape(_apt_name) + r'\s*$(?P<b>(?:.*\n)*?)(?=^      - (?:name|uses):|\Z)',
@@ -973,12 +974,12 @@ _apt_p = []
 if len(_apt_blocks) != 2:
     _apt_p.append(f"expected 2 apt steps (one per webplat leg), found {len(_apt_blocks)}")
 for _i, _ab in enumerate(_apt_blocks, 1):
-    if "bash .github/scripts/apt-install-retry.sh bubblewrap socat" not in _ab:
+    if not re.search(r'(?m)^\s*bash \.github/scripts/apt-install-retry\.sh bubblewrap socat\s*$', _ab):
         _apt_p.append(f"apt step {_i} does not call the helper")
     if "apt-get" in _ab:
         _apt_p.append(f"apt step {_i} calls apt-get directly")
     if "timeout-minutes:" in _ab:
-        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) pins job >= sum(step ceilings)+15")
+        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) would read it as the suite's ceiling")
 if _apt_p:
     bad("(APT) both apt steps call the bounded helper and carry no step ceiling", "; ".join(_apt_p))
 else:
@@ -2065,7 +2066,8 @@ fi
 # tests/infra two-step rows retired with the single-job shape; new shard guards (S1-S6, needs-lockstep,
 # per-leg elapsed) landed in their place. Recalibrated to 156 for #12626 (the test-webplat-mutations
 # leg: S7 plus the 18-leg census rows). Set to the MEASURED count (the `anti-vacuity: N assertions ran`
-# line), not below it: slack here is budget for deleted rows to hide in.
+# line), not below it: slack here is budget for deleted rows to hide in. Raised to 158 for #13512
+# (the (APT) pin; the floor had also lagged the measured count by one).
 MIN_ASSERTIONS=158
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then

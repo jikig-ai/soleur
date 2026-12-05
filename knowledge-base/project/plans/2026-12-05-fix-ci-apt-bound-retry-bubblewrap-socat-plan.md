@@ -160,7 +160,7 @@ Behaviour (the fixture suite pins each line):
 
 No zero-argument guard: every caller passes literal package names (W1 pins them) and the line bought no property (code-simplicity review).
 
-Worst case: 3 × (100 + 100) + (10 + 20) + 2 × 30 = **690 s**. Required ceiling for a timed caller: ⌈1.2 × 690 / 60⌉ = **14 min** (840 s, ≥ 20% headroom per the learning). The slowest run that still succeeds is about 8.5 min (two attempts each with an update just under the cap and an install cut at 100 s, the two sleeps and two repairs, then a good attempt); one stall then a good attempt is about 2-4 min.
+Worst case: 3 × (100 + 100) + (10 + 20) + 2 × 30 = **690 s**. Required ceiling for a timed caller: ⌈1.2 × 690 / 60⌉ = **14 min** (840 s, ≥ 20% headroom per the learning). The slowest run that still succeeds is about 11.2 min (two failed attempts at the caps, the two sleeps and two repairs, then a third attempt whose two calls each finish just under the cap: about 670 s; corrected at review from 8.5 min); one stall then a good attempt is about 2-4 min.
 
 ### Callers (all five)
 
@@ -489,7 +489,7 @@ The fixture rows of Phase 1 are the test scenarios. They cover: first-try succes
 ## Dependencies & Risks
 
 - **Risk: the step ceiling is shorter than the helper's real worst case** if a later edit raises a cap or adds an attempt. Mitigation: the suite reads the helper's constants and W2 derives the bound (Guard 1 row 11).
-- **Risk: the helper eats into job ceilings on the slow-success path.** Bounded: worst case 690 s, about 8.5 min on the slowest success, against the unbounded bare apt it replaces. Monitor test-webplat: about 3 + 8.5 + 30 = 41.5 of 50 min; probe: about 3 + 8.5 + 50 = 61.5 of the raised 70. A failing apt stops the leg before its suite runs, so the two delays never add.
+- **Risk: the helper eats into job ceilings on the slow-success path.** Bounded: worst case 690 s, about 11.2 min on the slowest success, against the unbounded bare apt it replaces. Monitor test-webplat: about 3 + 11.2 + 30 = 44.2 of 50 min; probe: about 3 + 11.2 + 50 = 64.2 of the raised 70. W5 in the suite pins job >= other step ceilings + 690 s + 180 s at every call site. A failing apt stops the leg before its suite runs, so the two delays never add.
 - **Risk: failure 1 may be a per-runner source misconfiguration that no retry fixes.** Hypothesis, not settled by one log. If so, the step fails in about 1 min with `APT_SOURCES no Ubuntu archive source configured` and `APT_LISTS archive_indexes=0`, which names the runner-image cause instead of hiding it; CTO ruling 9 sets the trigger (2+ occurrences) for switching to fail-fast.
 - **Dependency:** none. No secrets, no infrastructure, no production workflow is dispatched.
 
@@ -509,3 +509,14 @@ The fixture rows of Phase 1 are the test scenarios. They cover: first-try succes
 - Issue #13512; follow-up #13582; related #12549, #9740, #12742 (the issue `tf-init-retry.sh` cites in its header), epic #10390.
 - Failure runs: 47235704276 (job `test-webplat-mutations (home-census-mutations)`), 47252875842 (job `test-webplat (2/2)`).
 - `sudo(8)` "Signal handling"; `timeout --help` ("in this mode [--foreground], children of COMMAND will not be timed out").
+
+## Addendum — 2026-12-05 (review of PR #13577)
+
+Corrections from the 8-seat review, appended rather than edited into the dated rulings above:
+
+- **Slowest success is about 11.2 min, not 8.5.** The CTO fork-B row (probe 65 → 70) and Kieran/DHH row 9 used 8.5. With 11.2 the probe path is about 63 of 70 min; 70 still stands. The 3.5-min squeeze at 65 paired the 690 s exhaustion path with a full probe, which cannot happen (an apt failure skips the probe).
+- **`archive_indexes` counted nothing on a real runner.** apt names a `mirror+file:` source's lists after the mirrorlist file (`_etc_apt_apt-mirrors.txt_dists_..._Packages.lz4`, measured in ubuntu:24.04), so the `*archive*Packages*` glob never matched. Fixed; the R11 fixture now uses the measured name.
+- **The INT trap does not fire in CI.** Callers run the helper as a child, so the runner's INT reaches the step shell. Kept for direct and `exec` use; the "matches tf-init-retry" part of the ruling holds only for that wiring.
+- **The Acquire options do not bound a stall.** In run 47252875842 apt left azure after about 17 s and then hung on archive.ubuntu.com with no timeout firing; the 90 s per-call cap is the bound.
+- **Census widened.** W1 also reads composite actions and `apt install`; W2 requires a step ceiling everywhere except main-health-monitor.yml and matches the call line whole; W4 rejects sparse/foreign checkouts and a moved cwd; W5 (new) pins each helper job's ceiling to fit 690 s beside its other step ceilings.
+- **Scope.** The property is "runner-host apt on the Ubuntu mirror". Container and Dockerfile installs of bubblewrap/socat (ci.yml guards-advisory's in-image verify scripts, the web-platform Dockerfile, the egress spike's heredoc Dockerfile) and the other unbounded apt sites are in #13582.

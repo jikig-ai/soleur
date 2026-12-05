@@ -7,7 +7,9 @@
 # under the REAL timeout, so a helper that lost its bound cannot hang the suite. Every apt or dpkg
 # call lands in ONE ordered log as the triple `sudo` -> `timeout:<grace>/<cap>` -> `<stage>`, so a
 # call that drops either wrapper, or swaps them, changes the log every row compares.
-# W-rows read every workflow that calls the helper.
+# W-rows read every workflow and composite action that calls the helper or installs bubblewrap/socat.
+# Residual the census cannot see: a package list passed through a variable or matrix value, and apt
+# run inside a script or Dockerfile a workflow invokes (those sites are listed in #13582).
 #
 # Bash and awk only (run-all.sh contract, #6454): no apt, no python, no network.
 set -uo pipefail
@@ -92,6 +94,11 @@ eq "C1 attempts derived from the backoff array" "$ATTEMPTS" 3
 ceiling_ok 14 "$WORST"; eq "C2 comparator accepts 14 min" "$?" 0
 ceiling_ok 11 "$WORST"; eq "C2 comparator rejects 11 min" "$?" 1
 ceiling_ok 14 ""; eq "C2 comparator refuses an empty worst case" "$?" 2
+# WORST assumes two apt calls per attempt and one repair between attempts: pin that shape, so a
+# third call or a repair on attempt 1 reds here instead of leaving WORST stale.
+code_only=$(grep -vE '^[[:space:]]*#' "$SCRIPT")
+eq "C3 the loop makes exactly two apt calls" "$(grep -cE '^[[:space:]]*apt_call (update|install)' <<< "$code_only")" 2
+eq "C3 exactly two sudo -n timeout sites (apt_call, repair)" "$(grep -c 'sudo -n timeout -k' <<< "$code_only")" 2
 
 PKGS=(bubblewrap socat)
 OPTS="-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
@@ -155,7 +162,7 @@ cat > "$TMP/bin/dpkg" <<'STUB'
 #!/bin/bash
 if [[ "$*" != "--configure -a" ]]; then echo "REFUSED:dpkg $*" >> "${CALLS:?}"; exit 64; fi
 echo "dpkg" >> "${CALLS:?}"
-exit 0
+exit "${DPKG_RC:-0}"
 STUB
 cat > "$TMP/bin/sleep" <<'STUB'
 #!/bin/bash
@@ -182,14 +189,39 @@ Components: main restricted universe multiverse
 EOF
 echo "http://azure.archive.ubuntu.com/ubuntu/	priority:1" > "$TMP/fx/mirror/etc/apt/apt-mirrors.txt"
 mkdir -p "$TMP/fx/mirror/var/lib/apt/lists"
-: > "$TMP/fx/mirror/var/lib/apt/lists/azure.archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages"
+# The names apt writes on a mirror+file: source (measured, ubuntu:24.04): named after the
+# mirrorlist file, never after the host it reached. The Microsoft index must not count.
+: > "$TMP/fx/mirror/var/lib/apt/lists/_etc_apt_apt-mirrors.txt_dists_noble_main_binary-amd64_Packages.lz4"
+: > "$TMP/fx/mirror/var/lib/apt/lists/_etc_apt_apt-mirrors.txt_dists_noble_InRelease"
+: > "$TMP/fx/mirror/var/lib/apt/lists/packages.microsoft.com_ubuntu_24.04_prod_dists_noble_main_binary-amd64_Packages"
 mkfx msonly      # the failure-1 signature: only packages.microsoft.com, no index
-echo "deb [arch=amd64,arm64,armhf] https://packages.microsoft.com/ubuntu/24.04/prod noble main" \
+printf '%s\n' "deb [arch=amd64,arm64,armhf] https://packages.microsoft.com/ubuntu/24.04/prod noble main" \
+  "# deb http://archive.ubuntu.com/ubuntu noble main" \
   > "$TMP/fx/msonly/etc/apt/sources.list.d/microsoft-prod.list"
 mkfx msfile      # same, plus a mirrorlist FILE that no source references
 cp "$TMP/fx/msonly/etc/apt/sources.list.d/microsoft-prod.list" "$TMP/fx/msfile/etc/apt/sources.list.d/"
 cp "$TMP/fx/mirror/etc/apt/apt-mirrors.txt" "$TMP/fx/msfile/etc/apt/"
 mkdir -p "$TMP/fx/empty"
+mkdir -p "$TMP/fx/plainidx/var/lib/apt/lists"   # a plain archive URI names its index after the host
+: > "$TMP/fx/plainidx/var/lib/apt/lists/azure.archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages"
+mkfx listarch    # archive via a one-line source with a multi-word option block
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://azure.archive.ubuntu.com/ubuntu noble main" \
+  > "$TMP/fx/listarch/etc/apt/sources.list.d/ubuntu.list"
+mkfx srconly     # only a deb-src line for the archive: no binary packages come from it
+cp "$TMP/fx/msonly/etc/apt/sources.list.d/microsoft-prod.list" "$TMP/fx/srconly/etc/apt/sources.list.d/"
+echo "deb-src http://archive.ubuntu.com/ubuntu noble main" > "$TMP/fx/srconly/etc/apt/sources.list.d/src.list"
+mkfx second      # archive as the SECOND URI of a deb822 URIs: line
+printf 'Types: deb\nURIs: https://packages.microsoft.com/x http://archive.ubuntu.com/ubuntu/\nSuites: noble\n' \
+  > "$TMP/fx/second/etc/apt/sources.list.d/two.sources"
+mkfx disabled    # archive stanza switched off, a deb-src-only archive stanza, one live Microsoft stanza
+printf 'Types: deb\nURIs: http://azure.archive.ubuntu.com/ubuntu/\nEnabled: no\n\nTypes: deb-src\nURIs: http://archive.ubuntu.com/ubuntu/\n\nTypes: deb\nURIs: https://packages.microsoft.com/y\n' \
+  > "$TMP/fx/disabled/etc/apt/sources.list.d/off.sources"
+mkfx nonl        # lowercase key, value on a continuation line, no trailing newline
+printf 'Types: deb\nSuites: noble\nuris:\n http://archive.ubuntu.com/ubuntu/' \
+  > "$TMP/fx/nonl/etc/apt/sources.list.d/cont.sources"
+mkfx creds       # a source URI carrying credentials
+echo "deb https://ci-user:not-a-real-secret@archive.ubuntu.com/ubuntu noble main" \
+  > "$TMP/fx/creds/etc/apt/sources.list.d/auth.list"
 
 # drive [VAR=value ...] -- <packages>: run the helper; sets OUT, RC_GOT, LOG, SLEEPS.
 # --default-signal=INT: a suite started with `&` inherits SIGINT ignored, and bash cannot trap a
@@ -242,19 +274,19 @@ eq "R2 update fails once: no refusal" "$(refused)" 0
 eq "R2 update fails once: sleeps" "$SLEEPS" "${BACKOFF[0]}"
 eq "R2 update fails once: one warning" "$(count '^::warning::')" 1
 eq "R2 update fails once: warning text" \
-   "$(count "^::warning::apt update attempt 1/3 exited 100; retrying in ${BACKOFF[0]}s\$")" 1
+   "$(count "^::warning::apt update attempt 1/$ATTEMPTS exited 100; retrying in ${BACKOFF[0]}s\$")" 1
 
 drive UPD_RC=0 INS_RC="100 0" INS_STDERR="E: Unable to locate package bubblewrap" -- "${PKGS[@]}"
 eq "R3 install fails once: rc" "$RC_GOT" 0
 eq "R3 install fails once: update re-runs" "$LOG" "$(log update install dpkg update install)"
 eq "R3 install fails once: no refusal" "$(refused)" 0
 eq "R3 install fails once: warning text" \
-   "$(count "^::warning::apt install attempt 1/3 exited 100; retrying in ${BACKOFF[0]}s\$")" 1
+   "$(count "^::warning::apt install attempt 1/$ATTEMPTS exited 100; retrying in ${BACKOFF[0]}s\$")" 1
 eq "R3 install fails once: apt stdout kept" "$(count '^STUB-OUT install 1$')" 1
 eq "R3 install fails once: apt stderr kept" "$(count '^E: Unable to locate package bubblewrap$')" 1
 
 # R4 exhaustion, table-driven: env | last rc | stage | cause
-while IFS='|' read -r envspec want_rc stage cause; do
+while IFS='|' read -r envspec want_rc stage cause title; do
   # shellcheck disable=SC2086  # envspec is a word list of VAR=value
   drive $envspec -- "${PKGS[@]}"
   tag="R4 exhausted ($envspec)"
@@ -269,11 +301,16 @@ while IFS='|' read -r envspec want_rc stage cause; do
   eq "$tag: sleeps" "$SLEEPS" "${BACKOFF[*]}"
   eq "$tag: two warnings" "$(count '^::warning::')" 2
   eq "$tag: warning 1" \
-     "$(count "^::warning::apt $stage attempt 1/3 exited $want_rc; retrying in ${BACKOFF[0]}s\$")" 1
+     "$(count "^::warning::apt $stage attempt 1/$ATTEMPTS exited $want_rc; retrying in ${BACKOFF[0]}s\$")" 1
   eq "$tag: warning 2" \
-     "$(count "^::warning::apt $stage attempt 2/3 exited $want_rc; retrying in ${BACKOFF[1]}s\$")" 1
+     "$(count "^::warning::apt $stage attempt 2/$ATTEMPTS exited $want_rc; retrying in ${BACKOFF[1]}s\$")" 1
   eq "$tag: one error" "$(count '^::error')" 1
-  eq "$tag: error text" "$(grep -cF -- "::error title=apt mirror unavailable::apt $stage failed on all 3 attempts (last exit $want_rc: $cause). The runner's Ubuntu package mirror is unreachable or stalled; this is not a test failure (#13512)." <<< "$OUT")" 1
+  if [[ "$title" == mirror ]]; then
+    want_err="::error title=apt mirror unavailable::apt $stage failed on all $ATTEMPTS attempts (last exit $want_rc: $cause). The runner's Ubuntu package mirror is unreachable or stalled; this is not a test failure (#13512)."
+  else
+    want_err="::error title=apt install failed::apt $stage failed on all $ATTEMPTS attempts (last exit $want_rc: $cause). If the APT_SOURCES and APT_LISTS lines below show no Ubuntu archive, the runner's mirror is the cause; this is not a test failure (#13512)."
+  fi
+  eq "$tag: error text" "$(grep -cxF -- "$want_err" <<< "$OUT")" 1
   eq "$tag: one marker" "$(count "^APT_MIRROR_UNAVAILABLE stage=$stage rc=$want_rc attempts=3\$")" 1
   eq "$tag: one APT_LISTS line" "$(count '^APT_LISTS ')" 1
   m=$(first_line '^APT_MIRROR_UNAVAILABLE '); s=$(first_line '^APT_SOURCES ')
@@ -283,11 +320,13 @@ while IFS='|' read -r envspec want_rc stage cause; do
     fail "$tag: marker precedes the inventory" "marker line '$m', first APT_SOURCES line '$s'"
   fi
   eq "$tag: apt output on every call" "$(count '^STUB-OUT ')" "$(grep -cxE 'update|install' "$TMP/all.calls")"
-done <<'TABLE'
-UPD_RC=124|124|update|stalled, cut by the 90s cap
-UPD_RC=137|137|update|stalled, cut by the 90s cap
-UPD_RC=1|1|update|unexpected exit
-UPD_RC=0 INS_RC=100|100|install|apt error (see the apt output above)
+done <<TABLE
+UPD_RC=124|124|update|stalled, cut by the ${CAP}s cap|mirror
+UPD_RC=137|137|update|killed: the ${CAP}s cap or out of memory|mirror
+UPD_RC=100|100|update|apt error (see the apt output above)|mirror
+UPD_RC=1|1|update|unexpected exit|neutral
+UPD_RC=0 INS_RC=124|124|install|stalled, cut by the ${CAP}s cap|mirror
+UPD_RC=0 INS_RC=100|100|install|apt error (see the apt output above)|neutral
 TABLE
 
 # The last R4 row is the install-stage exhaustion: tie the worst case to what the loop ran.
@@ -306,7 +345,12 @@ eq "R5 last rc wins (install): cause" "$(count 'last exit 100: apt error (see th
 drive UPD_RC="124 100 137" -- "${PKGS[@]}"
 eq "R5b last rc wins (update): rc" "$RC_GOT" 137
 eq "R5b last rc wins (update): marker" "$(count '^APT_MIRROR_UNAVAILABLE stage=update rc=137 attempts=3$')" 1
-eq "R5b last rc wins (update): cause" "$(count 'last exit 137: stalled, cut by the 90s cap')" 1
+eq "R5b last rc wins (update): cause" "$(count "last exit 137: killed: the ${CAP}s cap or out of memory")" 1
+
+drive UPD_RC="100 0" DPKG_RC=124 -- "${PKGS[@]}"
+eq "R16 a failed repair still retries: rc" "$RC_GOT" 0
+eq "R16 a failed repair still retries: log" "$LOG" "$(log update dpkg update install)"
+eq "R16 a failed repair still retries: no error" "$(count '^::error')" 0
 
 drive -- jq
 eq "R9 other package: rc" "$RC_GOT" 0
@@ -315,7 +359,7 @@ eq "R9 other package: install argv" "$(tail -n1 "$TMP/argv.calls")" "$(ins_argv 
 
 drive UPD_RC=100 -- "${PKGS[@]}"
 eq "R11 mirrorlist source: listed" "$(count '^APT_SOURCES mirror+file:/etc/apt/apt-mirrors.txt$')" 1
-eq "R11 mirrorlist source: archive index counted" "$(count '^APT_LISTS archive_indexes=1$')" 1
+eq "R11 mirrorlist source: mirrorlist-named index counted, Microsoft index not" "$(count '^APT_LISTS archive_indexes=1$')" 1
 eq "R11 mirrorlist source: archive counts as configured" "$(count 'no Ubuntu archive source configured')" 0
 
 drive UPD_RC=100 APT_ROOT="$TMP/fx/msonly" -- "${PKGS[@]}"
@@ -327,6 +371,28 @@ eq "R12 archive absent: no index" "$(count '^APT_LISTS archive_indexes=0$')" 1
 
 drive UPD_RC=100 APT_ROOT="$TMP/fx/msfile" -- "${PKGS[@]}"
 eq "R12b mirrorlist file alone is not a source" "$(count '^APT_SOURCES no Ubuntu archive source configured$')" 1
+
+drive UPD_RC=100 APT_ROOT="$TMP/fx/plainidx" -- "${PKGS[@]}"
+eq "R11c host-named archive index counted" "$(count '^APT_LISTS archive_indexes=1$')" 1
+
+# inv_rows <fixture>: run the helper to exhaustion on that fixture; INV = its APT_SOURCES lines.
+inv() { drive UPD_RC=100 APT_ROOT="$TMP/fx/$1" -- "${PKGS[@]}"; INV=$(grep '^APT_SOURCES ' <<< "$OUT"); }
+inv listarch
+eq "R11b one-line archive behind a multi-word option block" "$INV" "APT_SOURCES http://azure.archive.ubuntu.com/ubuntu"
+inv second
+eq "R11b archive as the second deb822 URI" "$INV" "APT_SOURCES https://packages.microsoft.com/x
+APT_SOURCES http://archive.ubuntu.com/ubuntu/"
+inv srconly
+eq "R12c a deb-src archive line is not a source" "$INV" "APT_SOURCES https://packages.microsoft.com/ubuntu/24.04/prod
+APT_SOURCES no Ubuntu archive source configured"
+inv disabled
+eq "R12d Enabled: no and deb-src-only stanzas are not sources" "$INV" "APT_SOURCES https://packages.microsoft.com/y
+APT_SOURCES no Ubuntu archive source configured"
+inv nonl
+eq "R11d lowercase key, continuation value, no trailing newline" "$INV" "APT_SOURCES http://archive.ubuntu.com/ubuntu/"
+inv creds
+eq "R11e credentials stripped from a printed source" "$INV" "APT_SOURCES https://archive.ubuntu.com/ubuntu"
+eq "R11e the secret never prints" "$(count 'not-a-real-secret')" 0
 
 drive UPD_RC=100 APT_ROOT="$TMP/fx/empty" -- "${PKGS[@]}"
 eq "R13 no apt config: rc is apt's" "$RC_GOT" 100
@@ -347,8 +413,17 @@ eq "R14 cancelled during a wait: no marker" "$(count '^APT_MIRROR_UNAVAILABLE')"
 # ---------------------------------------------------------------------------
 shopt -s nullglob
 WFS=("$WF_DIR"/*.yml "$WF_DIR"/*.yaml)
+ACTIONS=("$REPO_ROOT"/.github/actions/*/action.yml "$REPO_ROOT"/.github/actions/*/action.yaml)
 shopt -u nullglob
 if (( ${#WFS[@]} > 0 )); then pass "W0 the workflow glob matched ${#WFS[@]} files"; else fail "W0 the workflow glob matched" "0 files"; fi
+
+# The only workflow whose helper steps carry no step ceiling: its check (6) reads the FIRST step
+# ceiling in a job as the suite's, so a timed apt step ahead of the suite would shadow it (CTO fork A).
+UNTIMED_WF=main-health-monitor.yml
+# A helper step's call line, whole: no prefix (echo), no suffix (|| true).
+CALL_RE='^[[:space:]]*bash \.github/scripts/apt-install-retry\.sh [a-z0-9.+ -]+$'
+# Any apt or apt-get install, once the helper's own name is taken out of the line.
+APT_RE='\bapt(-get)?\b.*\binstall\b'
 
 # logical <file>: non-comment lines with backslash continuations joined.
 logical() {
@@ -357,25 +432,26 @@ logical() {
        END { if (buf != "") print buf }' "$1"
 }
 bare=0; calls=0
-for wf in "${WFS[@]}"; do
+for wf in "${WFS[@]}" "${ACTIONS[@]}"; do
   code=$(logical "$wf")
-  bare=$(( bare + $(grep -E 'apt-get' <<< "$code" | grep -cE 'bubblewrap|socat') ))
-  calls=$(( calls + $(grep -c 'apt-install-retry\.sh' <<< "$code") ))
+  bare=$(( bare + $(grep -E "$APT_RE" <<< "${code//apt-install-retry.sh/}" | grep -cE 'bubblewrap|socat') ))
+  calls=$(( calls + $(grep -cE 'bash[[:space:]]+\.github/scripts/apt-install-retry\.sh' <<< "$code") ))
 done
-eq "W1 no workflow installs bubblewrap/socat with a bare apt-get (install them via \`bash .github/scripts/apt-install-retry.sh <pkgs>\`)" "$bare" 0
+eq "W1 no workflow or composite action installs bubblewrap/socat with a bare apt/apt-get (install them via \`bash .github/scripts/apt-install-retry.sh <pkgs>\`)" "$bare" 0
 if (( calls >= 5 )); then pass "W1 at least 5 helper calls ($calls)"; else fail "W1 at least 5 helper calls" "found $calls"; fi
 
 # helper_steps <file>: each step block (6-space `- ` delimited) that calls the helper, comment lines
-# dropped, prefixed by a line STEP.
+# dropped, prefixed by a line STEP. A call is `bash .github/scripts/apt-install-retry.sh`, so a
+# trigger's paths: entry naming the file is not one.
 helper_steps() {
   awk '/^[[:space:]]*#/ {next}
        /^      - / { flush(); on = 1; blk = $0 "\n"; next }
        /^  [^ ]/ || /^    [^ ]/ { flush(); on = 0; next }
        on { blk = blk $0 "\n" }
        END { flush() }
-       function flush() { if (on && blk ~ /apt-install-retry\.sh/) printf "STEP\n%s", blk; blk = "" }' "$1"
+       function flush() { if (on && blk ~ /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/) printf "STEP\n%s", blk; blk = "" }' "$1"
 }
-examined=0; timed=0; w2bad=""
+examined=0; timed=0; untimed_ok=0; w2bad=""
 for wf in "${WFS[@]}"; do
   base=$(basename "$wf")
   blocks=$(helper_steps "$wf")
@@ -383,45 +459,83 @@ for wf in "${WFS[@]}"; do
   while IFS= read -r -d $'\x1e' blk; do
     [[ -z "$blk" ]] && continue
     examined=$(( examined + 1 ))
-    (( $(grep -c 'apt-install-retry\.sh' <<< "$blk") == 1 )) || w2bad+=" $base:helper-called-twice"
-    (( $(grep -c 'apt-get' <<< "$blk") == 0 )) || w2bad+=" $base:apt-get-beside-helper"
+    (( $(grep -c 'apt-install-retry\.sh' <<< "$blk") == 1 )) || w2bad+=" $base:helper-named-twice"
+    (( $(grep -cE "$CALL_RE" <<< "$blk") == 1 )) || w2bad+=" $base:call-line-not-whole"
+    (( $(grep -cE '\bapt(-get)?\b' <<< "${blk//apt-install-retry.sh/}") == 0 )) || w2bad+=" $base:apt-beside-helper"
+    (( $(grep -c 'working-directory:' <<< "$blk") == 0 )) || w2bad+=" $base:step-working-directory"
     tm=$(sed -nE 's/^        timeout-minutes: *([0-9]+) *$/\1/p' <<< "$blk")
-    if [[ -n "$tm" ]]; then
+    if [[ "$base" == "$UNTIMED_WF" ]]; then
+      if [[ -n "$tm" ]]; then w2bad+=" $base:must-carry-no-step-ceiling"; else untimed_ok=$(( untimed_ok + 1 )); fi
+    elif [[ -n "$tm" ]]; then
       timed=$(( timed + 1 ))
       ceiling_ok "$tm" "$WORST" || w2bad+=" $base:ceiling-${tm}min-below-1.2x${WORST}s"
-    elif [[ "$base" == ci.yml || "$base" == scheduled-real-sdk-ask-probe.yml ]]; then
+    else
       w2bad+=" $base:no-step-ceiling"
     fi
   done < <(awk '/^STEP$/ { if (n++) printf "\x1e"; next } { print } END { if (n) printf "\x1e" }' <<< "$blocks")
 done
 eq "W2 every helper step examined (= helper calls)" "$examined" "$calls"
-eq "W2 timed helper steps (ci.yml x2, probe x1)" "$timed" 3
+eq "W2 every helper step outside $UNTIMED_WF carries a step ceiling" "$timed" "$(( examined - untimed_ok ))"
 eq "W2 helper step bodies and ceilings" "${w2bad# }" ""
 
-# W4: in each job, a checkout with no path: precedes every helper step.
+# W4: in each job, a full checkout of THIS repo (no path:, sparse-checkout: or repository:) precedes
+# every helper step, and no defaults.run.working-directory moves the step's cwd off the repo root.
 w4ok=0; w4bad=""
 for wf in "${WFS[@]}"; do
   res=$(awk -v f="$(basename "$wf")" '
     /^[[:space:]]*#/ {next}
-    /^  [^ ]/ { endstep(); seen = 0; next }
-    /^      - / { endstep(); instep = 1; isco = ($0 ~ /uses: actions\/checkout@/); haspath = 0 }
+    /^defaults:/ { wfdef = 1; next }
+    /^[^ ]/ { wfdef = 0 }
+    wfdef && /^ +working-directory:/ { wfwd = 1 }
+    /^  [^ ]/ { endstep(); seen = 0; jobwd = 0; jobdef = 0; next }
+    /^    defaults:/ { jobdef = 1; next }
+    /^    [^ ]/ { jobdef = 0 }
+    jobdef && /^ +working-directory:/ { jobwd = 1 }
+    /^      - / { endstep(); instep = 1; isco = ($0 ~ /uses: actions\/checkout@/); partial = 0 }
     instep && /^        uses: actions\/checkout@/ { isco = 1 }
-    instep && /^ +path:/ { haspath = 1 }
-    instep && /apt-install-retry\.sh/ { print (seen ? "OK" : "BAD " f) }
-    function endstep() { if (instep && isco && !haspath) seen = 1; instep = 0; isco = 0 }
+    instep && /^ +(path|sparse-checkout|repository):/ { partial = 1 }
+    instep && /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/ { print ((seen && !jobwd && !wfwd) ? "OK" : "BAD " f) }
+    function endstep() { if (instep && isco && !partial) seen = 1; instep = 0; isco = 0 }
   ' "$wf")
   w4ok=$(( w4ok + $(grep -c '^OK$' <<< "$res") ))
   w4bad+=$(grep '^BAD' <<< "$res" | tr '\n' ' ')
 done
-eq "W4 a path-less checkout precedes every helper step" "$w4ok" "$calls"
-eq "W4 no helper step before its checkout" "${w4bad% }" ""
+eq "W4 a full checkout of this repo precedes every helper step" "$w4ok" "$calls"
+eq "W4 no helper step before its checkout or under a moved cwd" "${w4bad% }" ""
+
+# W5: each job that runs the helper has a job ceiling that fits the helper's worst case plus every
+# other step ceiling in the job plus 180 s of setup (checkout, runtimes, npm ci). This is what keeps
+# a monitor leg (whose apt step is untimed) and the probe from being cut before they report.
+w5n=0; w5bad=""
+for wf in "${WFS[@]}"; do
+  rows=$(awk -v f="$(basename "$wf")" '
+    /^[[:space:]]*#/ {next}
+    /^[^ ]/ { endjob(); injob = 0; next }
+    /^  [^ ]/ { endjob(); injob = 1; job = $1; jt = ""; sum = 0; has = 0; next }
+    injob && /^    timeout-minutes:/ { jt = $2 + 0 }
+    injob && /^      - / { endstep(); instep = 1; cur = 0; ish = 0 }
+    instep && /^        timeout-minutes:/ { cur = $2 + 0 }
+    instep && /bash[ \t]+\.github\/scripts\/apt-install-retry\.sh/ { ish = 1 }
+    END { endjob() }
+    function endstep() { if (instep) { if (ish) has = 1; else sum += cur } instep = 0 }
+    function endjob() { endstep(); if (has) print f "|" job "|" jt "|" sum; has = 0 }
+  ' "$wf")
+  while IFS='|' read -r f job jt sum; do
+    [[ -z "$f" ]] && continue
+    w5n=$(( w5n + 1 ))
+    if [[ ! "$jt" =~ ^[0-9]+$ ]]; then w5bad+=" $f:$job:no-job-ceiling"; continue; fi
+    (( jt * 60 >= sum * 60 + WORST + 180 )) || w5bad+=" $f:$job:${jt}min<${sum}min+${WORST}s+180s"
+  done <<< "$rows"
+done
+eq "W5 every job running the helper examined (= helper calls)" "$w5n" "$calls"
+eq "W5 job ceilings fit the helper's worst case beside the other steps" "${w5bad# }" ""
 
 # ---------------------------------------------------------------------------
 TOTAL=$((PASS + FAIL))
 echo ""
 echo "$PASS passed, $FAIL failed ($TOTAL assertions)"
 # Anti-vacuity floor (= the green count, 2026-12-05): raise when adding rows, never lower it silently.
-MIN_ASSERTIONS=113
+MIN_ASSERTIONS=154
 if (( TOTAL < MIN_ASSERTIONS )); then
   printf 'FAIL: only %s assertions ran, expected >= %s (a block was deleted or short-circuited)\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1
