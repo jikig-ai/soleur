@@ -25,12 +25,12 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 
 ## Phase 1: After #13376 and #13414 merge
 
-- [ ] 1.1 Rebase onto `origin/main`
-- [ ] 1.2 `git mv` both suites to `*.test.sh`; `git add`; regenerate the infra shard manifest
-- [ ] 1.2b `scripts/lib/test-affected-paths.sh`: git-data template → parity suite edge
-- [ ] 1.2c Bump `BASELINE_DECLARED_PROBES` (+1 over main after PR A, which bumps the same line) in
+- [x] 1.1 Rebase onto `origin/main` (done as `git merge origin/main`, fb6da5e709: the branch already carried a pushed merge commit, so a rebase would rewrite pushed history)
+- [x] 1.2 `git mv` both suites to `*.test.sh`; `git add`; regenerate the infra shard manifest
+- [x] 1.2b `scripts/lib/test-affected-paths.sh`: git-data template → parity suite edge (plus the mutation suite's fixture-directory edge)
+- [x] 1.2c (109, at the merge with main at 5caba973cf) Bump `BASELINE_DECLARED_PROBES` (+1 over main after PR A, which bumps the same line) in
       `plugins/soleur/test/preflight-discoverability-test.test.ts`; G1 row green
-- [ ] 1.3 Corpus weight budget, orphan-suite lint and `run-registered-suites.sh --list` green
+- [x] 1.3 Corpus weight budget, orphan-suite lint and `run-registered-suites.sh --list` green (2026-12-05, rc 0 each; proof suite 53/53, parity 9/9). The manifest regenerates only after the rename is committed: the enumerator reads tracked files
 
 ## Phase 2: Template and Terraform inputs
 
