@@ -13,6 +13,37 @@ related: [13545, 13584, 13585]
 lane: cross-domain
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-05
+**Sections enhanced:** 9 (Research Insights facts, Proposed Solution, Phase 2, Phase 3, Technical
+Considerations, User-Brand Impact, Guard Contract, Test Scenarios, Dependencies & Risks)
+**Research used:** halt gates 4.6-4.13 (all pass; 4.5/4.55/4.9/4.10/4.13 not triggered), precedent
+diff (4.4) against `plugins/soleur/scripts/spec-kit-intake.sh`, a read-only timing run of the
+redesigned loop on the largest local transcript, round-1 verify-the-negative and post-edit
+self-audit pass (standard tier, ADR-053), live `gh` checks of #13545/#13584/#13585 and rule IDs.
+
+### Key Improvements
+
+1. The single open gains `O_NONBLOCK` (repo precedent `FILE_FLAGS`): without it, deleting today's
+   `isfile` precheck lets a FIFO at the transcript path hang `os.open`, and so every turn end.
+   New control row R18 (FIFO under `timeout`, leaf symlink) and Guard 1 mutation 11.
+2. `count_lines()` now returns the `seen` total that fragment-tail format detection (R16) needs;
+   the sketch and prose had diverged.
+3. Phase 2 names every hoist (`block_text()`, `claude_types`, the patterns) and the deletion of
+   the `isfile`/`islink` precheck, without which R18 and mutation 11 could never go RED.
+4. The fallback arm's discard of pass totals is stated (where "a non-Claude transcript never
+   raises `compaction`" is enforced), and the `count=tail-only` placement is fixed.
+
+### New Considerations Discovered
+
+- Measured: one handle plus a per-line decode of prefiltered lines costs 0.14-0.23 s on the
+  86 MB transcript (Python 3.15.2, warm), matching the earlier prefilter measurement.
+- #13545 already moves the docs to "six" signals and `tool_failure >= 3`, and the stop hook to
+  `--live-run`; Phase 3 and the research facts now say so per base.
+- The "stdout carries only integers" claim was too strong: sanitized ledger fields and the fixed
+  marker also reach RATIONALE. Reworded; no transcript text reaches stdout either way.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -105,14 +136,15 @@ signals mostly co-occur.
   Stop-hook latency O(1))`; the record loop `for line in tr_text.split("\n"):`; `tf_patterns`;
   the `tf_hits = sum(` expression; the `if claude_records == 0:` fallback arm.
 - `plugins/soleur/hooks/stop-hook.sh` `maybe_trigger_retrospective`: passes only `--transcript`
-  and/or `--run-dir`, discards stderr, `|| true`; runs on every turn end; `hooks.json` sets no
+  and/or `--run-dir` (plus `--live-run` on #13545's tree), discards stderr, `|| true`; runs on every turn end; `hooks.json` sets no
   Stop timeout. On `WARRANTS_DEEP_ANALYSIS: true` it prints one stderr line and blocks the stop only
   under `SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP=1`. `SIGNALS_MATCHED` is passed through, never switched on.
 - Other callers (unaffected by signal names): `session-retrospective-compound/SKILL.md` Phase 1
   step 2 (`--run-dir --transcript`), `one-shot/references/run-health-schema.md`
   (`--run-dir --session-state`), `test-fix-loop/SKILL.md` (`--run-dir`).
 - Signal documentation that names the signal set: `session-retrospective-compound/SKILL.md`
-  "Two-tier trigger" bullet ("five calibrated signals", `tool_failure >= 2`);
+  "Two-tier trigger" bullet ("five calibrated signals", `tool_failure >= 2` on main; "six" and
+  `>= 3` on #13545);
   `agents/engineering/research/session-retrospective-analyst.md` §"Calibrated Warrant Thresholds"
   (its `tool_failure` row already claims "permission/hook denials" are counted, which is false
   today).
@@ -249,7 +281,7 @@ block (Phase 0):
        return failed, refusals, False
 
    def count_lines(lines, prefilter):        # lines are bytes in both feeds
-       f = h = c = 0
+       f = h = c = seen = 0
        for raw in lines:
            if prefilter and b'"tool_result"' not in raw and b'"compact_boundary"' not in raw:
                continue                          # structural prefilter: sound for any spacing
@@ -258,13 +290,18 @@ block (Phase 0):
            except (ValueError, RecursionError):
                continue                          # a line cut at the size bound, a nesting bomb
            if isinstance(rec, dict):
+               seen += rec.get("type") in claude_types or "sessionId" in rec
                a, b, comp = score_record(rec)
                f += a; h += b; c += comp
-       return f, h, c
+       return f, h, c, seen                  # seen: Claude records among the parsed lines
    ```
 
    **Single handle, one size.** The transcript is opened once (`os.open(path, os.O_RDONLY |
-   os.O_NOFOLLOW)`, then `os.fstat` with an `S_ISREG` check); `fsize` comes from that `fstat`.
+   os.O_NOFOLLOW | os.O_NONBLOCK)`, then `os.fstat` with an `S_ISREG` check, then
+   `os.fdopen(fd, "rb")`); `fsize` comes from that `fstat`. `O_NONBLOCK` is load-bearing: today's
+   `os.path.isfile` precheck keeps a FIFO away from `open()`, and without it a FIFO at the
+   transcript path would block `os.open` before `S_ISREG` can refuse it, hanging every turn end
+   (precedent: `FILE_FLAGS` in `plugins/soleur/scripts/spec-kit-intake.sh`).
    The tail read (`seek(max(0, fsize - max_tr_bytes))`, read at most up to `fsize`) and the
    whole-file pass (`seek(0)`, iterate lines, stop once `fsize` bytes are consumed) both use that
    handle and that bound, so a file the harness is still appending to cannot make them disagree,
@@ -274,8 +311,10 @@ block (Phase 0):
    **Which feed runs.** Format detection stays on the tail loop (the pass can parse zero lines on
    a clean transcript), with one widening: when the tail finds no Claude record and
    `fsize > max_tr_bytes` (the tail is a fragment of one long last line), the count pass runs
-   anyway and also returns `claude_seen` (parsed records whose `type` is a Claude type or that
-   carry `sessionId`); `claude_seen > 0` selects the Claude arm. Largest line measured locally is
+   anyway and its `seen` total (parsed records whose `type` is in `claude_types` or that carry
+   `sessionId`) decides: `seen > 0` selects the Claude arm. `seen` counts only prefiltered lines,
+   so a Claude transcript with a fragment tail and no `tool_result`/`compact_boundary` line stays
+   `unrecognized`; harmless, because such a file has nothing to count either way. Largest line measured locally is
    1.53 MB, under the 2 MiB tail, so this arm is rare but it is the incident's shape (R16). On Claude JSONL, `count_lines(<handle lines from 0 to fsize>,
    prefilter=True)` supplies `tool_failure`, the refusal count and compactions. On any `OSError`
    mid-stream, the totals are discarded and `count_lines(<tail lines>, prefilter=False)` supplies
@@ -291,7 +330,11 @@ block (Phase 0):
    Detail: `compactions=<N>>=<T>`, appended right after `tool_failure`'s, so a session with both
    prints `SIGNALS_MATCHED: tool_failure,compaction`. The `tool_failure` detail becomes
    `tool_failures=<N>>=<T>+hook_refusals=<H>` when `H >= 1` (the `+` join of `abandoned_reasons`),
-   on the Claude arm only. A non-Claude transcript never raises `compaction`.
+   on the Claude arm only. A non-Claude transcript never raises `compaction`: when
+   `transcript_format == "unrecognized"` (tail found no Claude record and the pass's `seen == 0`),
+   the pass totals, `hook_refusals` and `compactions` are discarded and the fallback `findall` sum
+   alone supplies `tool_failure`. Placement of the marker: ` count=tail-only` is appended to the
+   RATIONALE line before its final period.
 
 Measured cost of the pass: 0.23-0.40 s on the largest local transcript (86 MB), 0.07-0.12 s at
 p95 size (24 MB), against 0.09 s today; the median transcript (0.9 MB) is unaffected in practice.
@@ -327,17 +370,22 @@ move the pass pin, and run the suite against the unmodified scorer of the Phase 
 `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh`.
 Expected RED (fails on the pre-fix scorer): R1, R2a, R2b, R5, R6, R7b, R7e, R7f, R8, R11, R13,
 R15, R16, R17. Expected control (passes on both trees by design; each exists to drive a Guard Contract
-mutation RED after the fix): R2c, R3, R4, R7a, R7c, R7d, R9, R10, R14. Paste the RED summary
+mutation RED after the fix): R2c, R3, R4, R7a, R7c, R7d, R9, R10, R14, R18a, R18b. Paste the RED summary
 (row names and pass/fail) into the PR body.
 
 ### Phase 2 — Scorer
 
 1. Add `hook_pattern` next to `exit_pattern`; add it to the fallback `findall` list.
-2. Hoist `block_text()` out of the `if tr_text.strip():` block; add `score_record()` and
+2. Hoist `block_text()`, `claude_types` and the pattern definitions (`tf_patterns`,
+   `exit_pattern`, `hook_pattern`) out of the `if tr_text.strip():` block; add `score_record()` and
    `count_lines()` as sketched. Delete the tail loop's `tool_results` / `tool_errors` collection
    on the Claude arm (keep `tool_results = [tr_text]`, `tool_errors = [True]` for the fallback),
    so `score_record()` is the only Claude-arm definition of a failed call.
-3. Replace the transcript open with the single handle: `os.open(..., O_RDONLY | O_NOFOLLOW)`,
+3. Replace the transcript open with the single handle: `os.open(..., O_RDONLY | O_NOFOLLOW |
+   O_NONBLOCK)` (an `OSError` here, including `ELOOP` for a symlink, means no transcript: same
+   as today's `islink` skip); delete the `os.path.isfile` / `os.path.islink` precheck on the
+   transcript (the `if transcript_path and os.path.isfile(transcript_path) and not
+   os.path.islink(transcript_path):` line), or R18a/R18b and Guard 1 mutation 11 can never go RED;
    `fstat` + `S_ISREG`, `fsize` from that `fstat`; tail read bounded to `fsize`; the count pass
    iterates the same handle from 0, stopping at `fsize` (track consumed bytes; a final line that
    straddles the bound is cut and skipped).
@@ -349,8 +397,8 @@ mutation RED after the fix): R2c, R3, R4, R7a, R7c, R7d, R9, R10, R14. Paste the
    is a named code-review item (see Sharp Edges); the helper it calls is covered by every row.
 5. Add `RETROSPECTIVE_COMPACTION_THRESHOLD` as a new python argv appended after the existing
    ones (on #13545's tree: `argv[9]`, unpack `sys.argv[1:10]`; on a main base: `argv[8]`,
-   `sys.argv[1:9]`), parsed inside the existing `int()` try (integer and `>= 1`, else exit 2), the `compaction` signal and its detail; the
-   `hook_refusals` detail. Update the header comment (usage block, "Transcript arm" paragraph, the
+   `sys.argv[1:9]`), parsed inside the existing `int()` try (integer and `>= 1`, else exit 2).
+   Also add the `compaction` signal and its detail, and the `hook_refusals` detail. Update the header comment (usage block, "Transcript arm" paragraph, the
    `# 3. Inspect transcript` comment, which no longer claims O(1)) and `-h` text to say
    `RETROSPECTIVE_MAX_TRANSCRIPT_BYTES` bounds only the tail, and to name the new env var.
 
@@ -362,8 +410,9 @@ mutation RED after the fix): R2c, R3, R4, R7a, R7c, R7d, R9, R10, R14. Paste the
   from this plan, and state the signal count from the analyst table.
 - `agents/engineering/research/session-retrospective-analyst.md` §"Calibrated Warrant Thresholds":
   reword the `tool_failure` row to name the `PreToolUse:<Tool> hook error:` form and the
-  whole-transcript count; add a `compaction` row; update "the five calibrated signals" count (it
-  is already off by one after #13545's `run_health_unsealed`; state the number from the table).
+  whole-transcript count; add a `compaction` row; update the signal count ("five" on main, "six" on #13545,
+  which already edits both docs for `run_health_unsealed` and `tool_failure >= 3`) to include
+  `compaction`; state the number from the table.
 
 ### Phase 4 — GREEN and measure
 
@@ -382,7 +431,7 @@ mutation RED after the fix): R2c, R3, R4, R7a, R7c, R7d, R9, R10, R14. Paste the
 - `plugins/soleur/skills/session-retrospective-compound/scripts/triage-session.sh` — hook pattern,
   `score_record()` / `count_lines()`, single-handle open, `compaction` signal and env var,
   header/usage text.
-- `plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` — rows R1-R17 (no R12),
+- `plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` — rows R1-R18 (no R12),
   pass pin.
 - `plugins/soleur/skills/session-retrospective-compound/SKILL.md` — "Two-tier trigger" bullet
   (body only; no `description:` edit, so no skill-description budget check).
@@ -418,7 +467,8 @@ None (checked `gh issue list --label code-review --state open` bodies for all fo
 - **Rebase order.** #13545 lands first (armed); this PR rebases onto it. The overlap is the
   `tool_failure` block, the usage/header text and the `proposal-queue.test.sh` pass pin.
 - **Security.** Input is the operator's own transcript; the new regex is line-anchored and bounded
-  (timing row R10). Ledger and transcript values never reach RATIONALE except as integers.
+  (timing row R10). Transcript values never reach RATIONALE except as integers; ledger-derived
+  fields are sanitized (#13545); the only other additions are fixed markers (`count=tail-only`).
 - **NFRs.** No `nfr-register.md` entry covers plugin hook latency; the measured numbers above are
   the record.
 
@@ -429,8 +479,9 @@ None (checked `gh issue list --label code-review --state open` bodies for all fo
   stays silent on rough sessions (today's defect). A crash is invisible: the Stop hook runs triage
   with `2>/dev/null || true`.
 - **If this leaks, the user's workflow is exposed via:** nothing new. The scorer reads the
-  operator's own local transcript and prints only signal names and integer counts; no transcript
-  text reaches stdout, and nothing leaves the machine.
+  operator's own local transcript and prints signal names, integer counts, fixed markers
+  (`count=tail-only`) and the existing sanitized ledger fields; no transcript text reaches stdout,
+  and nothing leaves the machine.
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** local developer tooling with no data egress and a
   failure mode that degrades to today's behaviour; a latency regression would be an aggregate
@@ -479,7 +530,7 @@ marker) counts exactly once toward `tool_failure`, wherever it sits in the file.
 decoding, the per-result predicate with `hook_pattern` and `exit_pattern` gated on `is_err` and
 `tf_patterns` ungated), reached through `count_lines()` with two feeds: the whole-file stream
 (structural prefilter, single handle bounded to `fsize`) and, on `OSError`, the in-memory tail
-lines. Upstream of both: format detection (tail records, plus the count pass's `claude_seen` when
+lines. Upstream of both: format detection (tail records, plus the count pass's `seen` total when
 the tail is a fragment), which decides the arm. Fallback arm: the whole-text `findall` sum over
 `[exit_pattern, hook_pattern] + tf_patterns`. Two arms, so two sets of rows.
 
@@ -495,8 +546,9 @@ the tail is a fragment), which decides the arm. Fallback arm: the whole-text `fi
 | 6 | Prefilter keyed on `b'"is_error":true'` instead of the structural tokens | RED (R5, R6) |
 | 7 | The count pass seeks to the tail (honours `RETROSPECTIVE_MAX_TRANSCRIPT_BYTES`) | RED (R8, R1) |
 | 8 | `hook_pattern` missing from the fallback `findall` list | RED (R11) |
-| 9 | Format detection ignores `claude_seen` (fragment tail falls back to whole text) | RED (R16) |
+| 9 | Format detection ignores the pass's `seen` total (fragment tail falls back to whole text) | RED (R16) |
 | 10 | `json.loads(raw)` on undecoded bytes (invalid UTF-8 line dropped) | RED (R17) |
+| 11 | The single open drops `O_NONBLOCK` (FIFO hangs) or `O_NOFOLLOW` (symlink followed) | RED (R18a timeout, R18b fires) |
 
 **Harness rows.** (H1) Make `has_sig` always return 0: the negative rows R2c, R3, R4, R7a go
 RED. (H2) Must-PASS non-canonical inputs the contract permits: a refusal with list-form content,
@@ -571,7 +623,7 @@ no UI, copy, pricing, legal surface, data egress or infrastructure.
 | whole-file count pass (`score_record()` / `count_lines()`) | "make the scan cover the whole transcript, or at least count compactions and errors across all segments" | asked |
 | `compaction` signal + env var | "count compactions ... across all segments" | asked |
 | `hook_refusals=<H>` in the `tool_failure` detail | — | inferred — justification: names the new population in RATIONALE so a reviewer can see refusals were counted; one integer, no new signal |
-| OSError degradation line | — | inferred — justification: the count pass adds a second file open; CTO ruled the failure arm (Item 7) |
+| OSError degradation line | — | inferred — justification: the count pass adds a whole-file read that can fail mid-stream; CTO ruled the failure arm (Items 7, 10) |
 | Analyst/SKILL.md doc rows | — | inferred — justification: they list signal names and already mis-state hook-denial coverage; a new signal name must appear there |
 | Tracking issues #13584, #13585 | — | inferred — justification: deferral tracking for the descoped text signals and the CTO-recorded block-mode risk |
 
@@ -585,13 +637,13 @@ no UI, copy, pricing, legal surface, data egress or infrastructure.
 ## Acceptance Criteria
 
 - [ ] Phase 0 recorded in the PR body: #13545's state at work start and which base was used.
-- [ ] R1-R15 exist in `proposal-queue.test.sh`, and the Phase 1 RED summary (run against the
+- [ ] Every row in `## Test Scenarios` (R1-R18, no R12) exists in `proposal-queue.test.sh`, and the Phase 1 RED summary (run against the
       pre-fix scorer in the tree) shows exactly the Phase 1 RED list failing; it is pasted in the PR body.
 - [ ] `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` exits 0
       with the pass pin moved to the new total.
 - [ ] `triage-session.sh` contains `hook_pattern` gated on `is_err`; one `score_record()` that both
       feeds call (`git grep -c 'def score_record' <script>` prints 1 and the Claude arm has no
-      other `tool_result` collection); a single `O_NOFOLLOW` open whose `fstat` size bounds both the
+      other `tool_result` collection); a single `O_NOFOLLOW | O_NONBLOCK` open whose `fstat` size bounds both the
       tail read and the pass; the `compaction` signal with `RETROSPECTIVE_COMPACTION_THRESHOLD`
       (default 2, `>= 1`); the `OSError` warning line and `count=tail-only` marker; the header and
       `-h` text name the env var and say `RETROSPECTIVE_MAX_TRANSCRIPT_BYTES` bounds only the tail;
@@ -658,6 +710,12 @@ phrase. Large fixtures are written by one `python3 -c` into `$TMP` (no committed
 - **R17 (undecodable bytes).** Three refusals whose content carries one invalid UTF-8 byte
   (written with `printf '\xff'`): fires.
 
+- **R18 (control, open guard).** a: `--transcript` names a FIFO (`mkfifo "$TMP/fifo"`, no writer),
+  run under `timeout -k 2 10`: rc 0 (not 124), `SIGNALS_MATCHED: none`, no `TRANSCRIPT_FORMAT`;
+  b: `--transcript` names a symlink to an R1-shaped fixture: same `none` result (the leaf symlink
+  is refused, as today). Both pass on the pre-fix scorer (`isfile`/`islink` precheck) and go RED
+  if the single open drops `O_NONBLOCK` (a hangs) or `O_NOFOLLOW` (b fires).
+
 Not tested (named code-review item): the `OSError` arm of the count pass (no deterministic way to
 fail a mid-stream read on a regular file without a test-only seam in the shipped script); the
 helper it calls is exercised by every row above.
@@ -679,6 +737,18 @@ helper it calls is exercised by every row above.
   `{0,512}`), so cost is linear in that size; R10 (200k-character token) and the existing T19g
   (~660k characters) pin it under `timeout 20`. No pre-regex slice is added: `[FAIL]` and
   `Exit code` lines can sit anywhere in a long result, and a slice would hide them.
+- **Precedent diff: the guarded open (deepen-plan 4.4).** The repo's canonical read-only guarded
+  open is `spec-kit-intake.sh`:
+
+  | | `spec-kit-intake.sh` (`FILE_FLAGS`, regular-file read) | this plan |
+  |---|---|---|
+  | flags | `O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK` | same |
+  | type check | `os.fstat(fd)` then `stat.S_ISREG(st.st_mode)` | same |
+  | size | `st.st_size` from that `fstat`, capped at `CAP` | `fsize` from that `fstat`; tail capped at `max_tr_bytes`, pass bounded at `fsize` |
+  | `dir_fd` walk per component | yes (it must refuse a symlinked parent) | no: the transcript path comes from the harness, and today's `islink` check covers only the leaf too |
+  | refusal | prints a reason, exit 1 | silent: no transcript, full stdout contract, exit 0 (Stop hook contract) |
+
+  Divergence on the parent walk is deliberate and matches today's leaf-only check.
 
 ## Sharp Edges
 
@@ -699,5 +769,5 @@ helper it calls is exercised by every row above.
   `hook_pattern` and the `deny` arm counts twice there; that is the fallback's existing unit
   (learning 2026-12-03), not a Claude-arm defect. `hook_refusals` is reported on the Claude arm
   only.
-- Both reads go through one `O_NOFOLLOW` handle bounded to the `fstat` size: a reviewer seeing two
+- Both reads go through one `O_NOFOLLOW | O_NONBLOCK` handle bounded to the `fstat` size: a reviewer seeing two
   `open()` calls on the transcript, or a tail read to EOF, has found a regression of CTO Item 10.

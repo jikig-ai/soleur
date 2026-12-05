@@ -13,7 +13,7 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-retro-triage-hook-blocked-f
 
 ## 2. RED tests (plan Phase 1)
 
-- [ ] 2.1 Add rows R1, R2a-c, R3, R4, R5, R6, R7a-f, R8, R9, R10, R11, R13, R14, R15, R16, R17 to
+- [ ] 2.1 Add rows R1, R2a-c, R3, R4, R5, R6, R7a-f, R8, R9, R10, R11, R13, R14, R15, R16, R17, R18a-b to
       `plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh`
       (synthesized fixtures only; `env -u RETROSPECTIVE_TOOL_FAILURE_THRESHOLD ...
       --tool-failure-threshold 3` on every `tool_failure` row; small-record padding).
@@ -25,11 +25,11 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-retro-triage-hook-blocked-f
 
 - [ ] 3.1 `hook_pattern = r"(?m)^PreToolUse:[^\s:]{1,128} hook error:"`, gated on `is_err`; add to
       the fallback `findall` list.
-- [ ] 3.2 Hoist `block_text()`; add `score_record()` and `count_lines()`; delete the Claude-arm
+- [ ] 3.2 Hoist `block_text()`, `claude_types` and the patterns; add `score_record()` and `count_lines()`; delete the Claude-arm
       `tool_results`/`tool_errors` collection in the tail loop (fallback keeps `[tr_text]`/`[True]`).
-- [ ] 3.3 Single handle: `os.open(O_RDONLY|O_NOFOLLOW)`, `fstat` + `S_ISREG`, `fsize`; tail read and
-      count pass both bounded to `fsize`; `json.loads(raw.decode("utf-8", "replace"))`.
-- [ ] 3.4 Format detection: tail records, widened by the pass's `claude_seen` when the tail found
+- [ ] 3.3 Single handle: `os.open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK)`, `fstat` + `S_ISREG`, `fsize`; tail read and
+      count pass both bounded to `fsize`; delete the `isfile`/`islink` precheck; `json.loads(raw.decode("utf-8", "replace"))`.
+- [ ] 3.4 Format detection: tail records, widened by the pass's `seen` total when the tail found
       none and `fsize > max_tr_bytes`.
 - [ ] 3.5 `OSError` mid-stream: discard, `count_lines(<tail lines>, prefilter=False)`, one stderr
       warning (`errno.errorcode.get(e.errno, type(e).__name__)`), `count=tail-only` in RATIONALE on
