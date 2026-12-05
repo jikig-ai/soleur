@@ -23,7 +23,8 @@
 #      the fixture path in the workflow equals its count inside that `run:` (YAML parsed with PyYAML).
 #   6  closed sets over `git ls-files`. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
 #      (a) the files naming the fixture path are exactly this suite, the workflow, the root .gitignore and
-#          seo-config-rules.test.ts (its no-tfvars walk exempts the fixture by identity) (plus the fixture itself, optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
+#          seo-config-rules.test.ts (its no-tfvars walk exempts the fixture by identity), plus the fixture itself
+#          (optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
 #          artifacts): a runbook naming the fixture path is a violation.
 #      (b) every `-var-file` line is the workflow's single plan-step line, this suite, the fixture, a test FILE (suffix
 #          `.test.*`/`.spec.*`, never under .github/), or a line of the CLOSED list PINNED_VARFILE (path + exact count).
@@ -66,6 +67,7 @@
 #   M18 a runbook line prescribing the fixture as -var-file                        -> 6a
 #   M19 "${VAR_ARGS[@]}" dropped from the terraform plan command                   -> 5 (invoke)
 #   M20 a VAR_ARGS element appended after the fixture form                         -> 5 (last)
+#   M21 seo-config-rules.test.ts stops naming the fixture (its exemption widened)  -> 6a (missing)
 # Harness: (a) an empty `@stems` record trips the 3-stem floor; (b) a different 64-character [A-Za-z0-9] placeholder webhook
 # value PASSES rows 2-4 (a non-canonical input the rows must accept).
 #
@@ -694,6 +696,13 @@ else
   eq "M18 landed (not built)" "absent" "present"
 fi
 
+# M21: the seo-config-rules.test.ts exemption is widened so it no longer names the fixture (e.g. a tests/ prefix check)
+O21="$M/o21"; mkdir -p "$O21/${SEO_REL%/*}"
+grep -v 'pr-plan-inert\.tfvars' "$SEO_REL" > "$O21/$SEO_REL" || true
+landed "M21" "$SEO_REL" "$O21/$SEO_REL"
+walk "$LISTING" "$O21" "$HITS" "$LISTING" > "$M/h21"
+has "M21 RED on 6a (a required reader stopped naming the fixture)" "$(r6 "$M/h21" "$LISTING")" "6a missing: $SEO_REL does not name the fixture path"
+
 # M19: the terraform plan command no longer passes the array
 W19="$M/wf19.yml"
 python3 - "$WF_REL" "$W19" <<'PY'
@@ -734,7 +743,7 @@ eq "Hb passes row 4" "$(r4 "$F_B")" ""
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=68
+MIN_CASES=70
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-plan-inert-tfvars: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
