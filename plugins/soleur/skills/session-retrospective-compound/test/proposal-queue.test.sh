@@ -1474,18 +1474,32 @@ lines = {
     # A clean session whose tail is a fragment of one long assistant line that says
     # correction phrases: still the Claude arm, so they are not operator text.
     "r16b": [user([result(1, "fixture ok", False)])]
-    + [say("fixture long " + "y" * 6000 + " you missed it, stop and revert that. Exit code: 1")],
+    + [say("fixture long " + "y" * 6000 + " you missed it, stop and revert that.")],
     # A plain-text log that printed two Claude compact_boundary records, then text.
     "r16c": ["fixture plain-text log line"] + [boundary(), boundary()]
     + ["fixture text " + "z" * 6000 + " that's wrong, revert that"],
     # Another harness's JSONL (a Codex-shaped first record) that printed Claude records.
     "r16e": [dump({"type": "session_meta", "payload": {"id": "fixture"}})] + [boundary(), boundary()]
     + ["fixture text " + "z" * 6000],
+    # A text log whose first line forges a Claude record: still text, so its own
+    # failures and corrections count through the fallback.
+    "r16f": [dump({"type": "user", "message": {"content": "fixture"}})]
+    + [f"fixture build line {i}\nExit code 1" for i in range(400)] + ["fixture that's wrong, revert that"],
+    # Claude transcripts whose first line is blank, or carries a byte-order mark.
+    "r16g": [""] + refusals3 + [say("fixture long " + "y" * 6000)],
+    "r16gb": ["\ufeff" + refusals3[0]] + refusals3[1:] + [say("fixture long " + "y" * 6000)],
+    # A small text log whose tail echoes two Claude compact_boundary records.
+    "r16h": ["fixture plain-text log line", boundary(), boundary(), "fixture that's wrong, revert that"],
+    # A first record over 8 MiB: its key prefix decides.
+    "r16i": [dump({"sessionId": "fixture", "type": "user",
+                   "message": {"role": "user", "content": "fixture " + "q" * (9 << 20)}})]
+    + refusals3 + [say("fixture long " + "y" * 6000)],
     # A bounded tail of blank lines: the counts come from the whole file.
     "r16d": refusals3 + ["" for _ in range(5000)],
     "r21": pad(8192) + refusals3 + pad(8192),
     "r22": [user([refusal(i, msg="BLOCKED: fixture deny")]) for i in (1, 2, 3)],
-    "r23": [user([result(i, "PreToolU\u017fe fixture deny", None)]) for i in (1, 2, 3)],
+    # is_error true admits the line past the prefilter, so only the deny guard decides.
+    "r23": [user([result(i, "PreToolU\u017fe fixture deny")]) for i in (1, 2, 3)],
     "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
     "r20": [user([result(i, "Exit code 1\nfixture failure")], spaced=True) for i in (1, 2, 3)],
     "r19": [
@@ -1529,7 +1543,7 @@ helper_self_test() {
   return "$rc"
 }
 helper_self_test || { printf 'R-row helper self-test failed\n' >&2; exit 1; }
-for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r17 r19 r20 r21 r22 r23; do
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r16f r16g r16gb r16h r16i r17 r19 r20 r21 r22 r23; do
   gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
 done
 [[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
@@ -1587,10 +1601,17 @@ for v in 0 abc; do
     && [[ "$(grep -c 'RETROSPECTIVE_COMPACTION_THRESHOLD must be an integer >= 1; using 2' "$TMP/r7b.jsonl.err")" -eq 1 ]]; } || r7f_ok=1
 done
 verdict "R7f RETROSPECTIVE_COMPACTION_THRESHOLD=0 and =abc warn once and use 2" "$r7f_ok"
-tri "$TMP/r2a.jsonl" 0
-{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3' \
-  && grep -q 'tool-failure threshold must be >= 1; using 3' "$TMP/r2a.jsonl.err"; }
-verdict "R7g a tool-failure threshold of 0 warns and uses 3" $?
+r7g_ok=0
+for v in 0 abc; do
+  tri "$TMP/r2a.jsonl" "$v"
+  { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3' \
+    && grep -q 'tool-failure threshold must be an integer >= 1; using 3' "$TMP/r2a.jsonl.err"; } || r7g_ok=1
+done
+verdict "R7g a tool-failure threshold of 0 or abc warns and uses 3" "$r7g_ok"
+tri "$TMP/r2a.jsonl" 3 RETROSPECTIVE_MAX_TRANSCRIPT_BYTES=abc
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure \
+  && grep -q 'RETROSPECTIVE_MAX_TRANSCRIPT_BYTES must be an integer' "$TMP/r2a.jsonl.err"; }
+verdict "R7h a non-integer RETROSPECTIVE_MAX_TRANSCRIPT_BYTES warns and still scores" $?
 
 tri "$TMP/r8.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
@@ -1634,6 +1655,21 @@ verdict "R16d a bounded tail of blank lines still counts the whole file" $?
 tri "$TMP/r16e.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
 verdict "R16e a JSONL transcript whose first record is not Claude stays unrecognized" $?
+tri "$TMP/r16f.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && has_sig tool_failure && has_sig operator_correction; }
+verdict "R16f a text log whose first line forges a Claude record stays text" $?
+r16g_ok=0
+for c in r16g r16gb; do
+  tri "$TMP/$c.jsonl" 3 "$MAX4K"
+  { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; } || r16g_ok=1
+done
+verdict "R16g a blank or byte-order-marked first line still reads as Claude" "$r16g_ok"
+tri "$TMP/r16h.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction && has_sig operator_correction; }
+verdict "R16h a small text log echoing Claude records in its tail stays text" $?
+tri "$TMP/r16i.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt && [[ "$(head -c 9437184 "$TMP/r16i.jsonl" | wc -l)" -eq 0 ]]; }
+verdict "R16i a first record over 8 MiB is recognised by its key prefix" $?
 tri "$TMP/r17.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
 verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
@@ -1659,16 +1695,17 @@ tri "$TMP/r22.jsonl" 3
 verdict "R22 a refusal matching two arms counts once" $?
 # R23: the deny arm folds ASCII case only, so its byte prefilter is a necessary condition.
 tri "$TMP/r23.jsonl" 3
-{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && grep -q 'PreToolUſe' "$TMP/r23.jsonl"; }
-r23_claude=$?
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && grep -q 'PreToolUſe' "$TMP/r23.jsonl" \
+  && grep -q '"is_error":true' "$TMP/r23.jsonl"; }
+verdict "R23a PreToolUſe (U+017F) deny on an error result does not count on the Claude arm" $?
 printf 'PreToolUſe fixture deny %s\n' 1 2 3 > "$TMP/r23.txt"
 tri "$TMP/r23.txt" 3
-{ [[ "$r23_claude" -eq 0 && "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig tool_failure; }
-verdict "R23 PreToolUſe (U+017F) deny counts on neither the Claude arm nor the text fallback" $?
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig tool_failure; }
+verdict "R23b PreToolUſe (U+017F) deny does not count in the text fallback" $?
 # R24: python3 -I, so a module in the caller's directory cannot shadow the stdlib.
 mkdir -p "$TMP/r24"
 printf 'print("R24-SHADOWED")\nraise SystemExit(0)\n' > "$TMP/r24/datetime.py"
-R24_OUT="$(cd "$TMP/r24" && env -u RETROSPECTIVE_MAX_TRANSCRIPT_BYTES bash "$TRIAGE_SUT" --transcript "$TMP/r2a.jsonl" --tool-failure-threshold 3 2>&1)"
+R24_OUT="$(cd "$TMP/r24" && timeout -k 2 60 env -u RETROSPECTIVE_MAX_TRANSCRIPT_BYTES -u PYTHONSAFEPATH -u PYTHONPATH bash "$TRIAGE_SUT" --transcript "$TMP/r2a.jsonl" --tool-failure-threshold 3 2>&1)"
 { ! grep -q R24-SHADOWED <<<"$R24_OUT" && grep -qx 'SIGNALS_MATCHED: tool_failure' <<<"$R24_OUT"; }
 verdict "R24 a datetime.py in the working directory does not shadow the stdlib" $?
 
@@ -1683,4 +1720,4 @@ verdict "R18b a symlinked transcript is refused" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 140 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 146 && "$fails" -eq 0 ]]

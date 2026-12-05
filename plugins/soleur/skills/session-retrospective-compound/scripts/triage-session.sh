@@ -14,7 +14,7 @@
 #                                      not Claude Code JSONL; never a signal)
 # Callers: hooks/stop-hook.sh (always --live-run; bound for Claude Code and Antigravity and
 # fires under Devin, so its transcript is not always Claude JSONL; it discards stderr and
-# reads only SIGNALS_MATCHED), session-retrospective-compound/SKILL.md step 2 (any
+# reads only WARRANTS_DEEP_ANALYSIS and SIGNALS_MATCHED), session-retrospective-compound/SKILL.md step 2 (any
 # harness's transcript), and the two
 # post-seal callers one-shot/references/run-health-schema.md and test-fix-loop/SKILL.md,
 # which must NOT pass --live-run: their ledger is sealed, so the signal is real.
@@ -30,20 +30,24 @@
 # decoded tool_result content, one per result: an is_error result with a line starting
 # `Exit code N` or `PreToolUse:<Tool> hook error:` (a hook refusal), or any result, error
 # or not, carrying an ungated marker (permission.rejected, SOLEUR_FLOOR_HALT, a `[FAIL]`
-# line, or `PreToolUse` followed by `deny` on one line). compaction counts
+# line, or `PreToolUse` followed by `deny` within 512 characters on one line). compaction counts
 # {"type":"system","subtype":"compact_boundary"} records. Lines that do not parse (the tail
-# read cuts the first one) are skipped. The format is Claude Code JSONL when the tail holds
-# a Claude record, or, when the tail holds none and is bounded, when the file's first line
-# is one. A non-Claude transcript falls back to the whole-text match over the tail for every
+# read cuts the first one) are skipped. The format is Claude Code JSONL when the file's first
+# record is a Claude record (blank and malformed JSON lines are skipped; a plain-text line
+# or a non-Claude typed record first means not Claude; a record over 8 MiB is judged by a
+# sessionId or Claude type in its first 64 KiB) and the tail's complete lines are not
+# mostly text, so a text log that printed Claude records stays text. A non-Claude transcript falls back to the whole-text match over the tail for every
 # signal except compaction (never raised there) and prints TRANSCRIPT_FORMAT: unrecognized.
 # Scope: RETROSPECTIVE_MAX_TRANSCRIPT_BYTES (default 2097152) bounds only the tail read that
 # format detection, operator_correction and abandoned_approach use. On a Claude transcript,
 # tool_failure and compaction count the WHOLE file in one streaming pass. Thresholds:
 # RETROSPECTIVE_TOOL_FAILURE_THRESHOLD (default 3) and RETROSPECTIVE_COMPACTION_THRESHOLD
-# (default 2; no flag). A threshold below 1 or a compaction value that is not an integer
-# prints a stderr warning and uses the default, so a bad env value never silences the other
-# signals. If the pass fails mid-read on a Claude transcript, the tail's counts are used,
-# one stderr warning is printed and RATIONALE carries `count=tail-only`.
+# (default 2; no flag). Any threshold or byte bound that is not an integer, or a threshold
+# below 1, prints a stderr warning and uses its default, so one bad knob never silences
+# every signal (the Stop hook swallows a non-zero exit). If the format read or the pass
+# fails with an OSError, the tail decides and counts, one stderr warning is printed and
+# RATIONALE carries `count=tail-only` (with TRANSCRIPT_FORMAT: unrecognized when the tail
+# does not look like Claude JSONL either).
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -132,25 +136,24 @@ import sys
 
 run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s, live_run_s, comp_thresh_s = sys.argv[1:10]
 live_run = live_run_s == "1"
-try:
-    dur_thresh = int(dur_thresh_s)
-    tf_thresh = int(tf_thresh_s)
-    max_tr_bytes = int(max_tr_bytes_s)
-except ValueError:
-    sys.stderr.write("triage-session: thresholds must be integers\n")
-    sys.exit(2)
-# The Stop hook swallows a non-zero exit, so a bad env value must not silence every
-# signal: warn and use the default instead.
-try:
-    comp_thresh = int(comp_thresh_s)
-except ValueError:
-    comp_thresh = 0
-if comp_thresh < 1:
-    sys.stderr.write("triage-session: warning: RETROSPECTIVE_COMPACTION_THRESHOLD must be an integer >= 1; using 2\n")
-    comp_thresh = 2
-if tf_thresh < 1:
-    sys.stderr.write("triage-session: warning: tool-failure threshold must be >= 1; using 3\n")
-    tf_thresh = 3
+# The Stop hook swallows a non-zero exit, so a bad knob must not silence every signal:
+# warn and use the default instead.
+def knob(raw, default, name, minimum=1):
+    try:
+        v = int(raw)
+    except ValueError:
+        v = minimum - 1
+    if v >= minimum:
+        return v
+    sys.stderr.write(f"triage-session: warning: {name} must be an integer >= {minimum}; using {default}\n")
+    return default
+
+
+dur_thresh = knob(dur_thresh_s, 1800, "duration threshold")
+tf_thresh = knob(tf_thresh_s, 3, "tool-failure threshold")
+comp_thresh = knob(comp_thresh_s, 2, "RETROSPECTIVE_COMPACTION_THRESHOLD")
+# 0 or below keeps its meaning: an unbounded tail read.
+max_tr_bytes = knob(max_tr_bytes_s, 2097152, "RETROSPECTIVE_MAX_TRANSCRIPT_BYTES", minimum=-(1 << 62))
 
 signals = []
 details = []
@@ -287,13 +290,15 @@ ungated_arms = [
 # ASCII-only case folding, so the byte test `pretooluse in raw.lower()` is a necessary
 # condition (a Unicode (?i) would also match U+017F for the s). Bounded: an unbounded
 # gap is quadratic.
-deny_pattern = r"(?ai)\bPreToolUse\b[^\n]{0,512}\bdeny\b"
+# The gap may not cross another PreToolUse: re.search tries that one as its own start
+# anyway, and without the lookahead a dense repeat backtracks 512 characters per start.
+deny_pattern = r"(?ai)\bPreToolUse\b(?:(?!PreToolUse)[^\n]){0,512}\bdeny\b"
 # A record is Claude Code JSONL when its type is one of these or it carries a
 # sessionId key (newer harness-only record types all do).
 claude_types = {
     "user", "assistant", "system", "attachment", "queue-operation",
     "summary", "file-history-snapshot", "progress",
-    "api-request-blob", "last-prompt", "pr-link", "mode", "fork-context-ref",
+    "api-request-blob", "last-prompt", "pr-link", "mode", "fork-context-ref", "launched",
 }
 
 
@@ -336,7 +341,7 @@ def score_record(rec):
             hook
             or (is_err and "Exit code" in t and re.search(exit_pattern, t))
             or any(m.decode() in t and re.search(p, t) for m, p in ungated_arms)
-            or ("pretooluse" in t.lower() and re.search(deny_pattern, t))
+            or ("pretooluse" in (tl := t.lower()) and "deny" in tl and re.search(deny_pattern, t))
         ):
             failed += 1
     return failed, refusals, False
@@ -381,15 +386,44 @@ def count_lines(lines):
     return f, h, c
 
 
+HEAD_MAX = 8 << 20
+head_key_bytes = re.compile(
+    rb'"sessionId"\s*:|"type"\s*:\s*"(?:' + b"|".join(re.escape(t.encode()) for t in sorted(claude_types)) + rb')"'
+)
+
+
 def head_is_claude(fh):
-    """A bounded tail with no complete record: the file's first line decides the format."""
+    """Is the file's first record a Claude Code record? Reads at most 64 lines of 8 MiB.
+
+    Blank lines and malformed JSON lines (a nesting bomb, a record whose type is not a
+    string) are skipped, as the tail loop skips them. The first line that is plain text, or
+    a record with a string type that is not Claude's, decides "not Claude". A record over
+    8 MiB cannot be parsed from a cut line, so its first 64 KiB must then carry a sessionId
+    key or a Claude type (Claude Code writes both before the message body).
+    """
     fh.seek(0)
-    raw = fh.readline(8 << 20)
-    try:
-        rec = json.loads(raw.decode("utf-8", "replace"))
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(rec, dict) and is_claude_record(rec)
+    for _ in range(64):
+        raw = fh.readline(HEAD_MAX)
+        if not raw:
+            return False
+        raw = raw.lstrip(b"\xef\xbb\xbf").strip()
+        if not raw:
+            continue
+        if not raw.startswith((b"{", b"[")):
+            return False
+        if len(raw) >= HEAD_MAX - 1:
+            return raw.startswith(b"{") and head_key_bytes.search(raw[:65536]) is not None
+        try:
+            rec = json.loads(raw.decode("utf-8", "replace"))
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if is_claude_record(rec):
+            return True
+        if isinstance(rec.get("type"), str):
+            return False
+    return False
 
 
 def file_lines(fh, limit):
@@ -400,7 +434,8 @@ def file_lines(fh, limit):
         consumed += len(raw)
         if consumed > limit:
             return
-        yield raw
+        # json.loads refuses a leading byte-order mark; only the first line can carry one.
+        yield raw[3:] if consumed == len(raw) and raw.startswith(b"\xef\xbb\xbf") else raw
 
 
 transcript_format = ""
@@ -476,22 +511,30 @@ if fh is not None:
         operator_texts = []
         assistant_texts = []
         bash_commands = []
-        claude_records = 0
+        # Complete tail lines that parse as a JSON object vs those that do not: a text log
+        # whose first line looks like a Claude record is still a text log. The bounded
+        # read's first line is cut and an unterminated last line may be mid-write, so
+        # neither is counted.
+        claude_records = json_lines = text_lines = 0
         # split("\n"), not splitlines(): U+2028/U+0085 may sit inside a JSON string.
-        for line in tr_text.split("\n"):
+        tail_lines = tr_text.split("\n")
+        first_counted = 1 if tail_bounded else 0
+        last_counted = len(tail_lines) - (0 if tr_text.endswith("\n") else 1)
+        for i, line in enumerate(tail_lines):
             line = line.strip()
-            if not line.startswith("{"):
-                continue
+            counted = first_counted <= i < last_counted and line
             try:
-                rec = json.loads(line)
+                rec = json.loads(line) if line.startswith("{") else None
             except (ValueError, RecursionError):
-                continue
+                rec = None
             if not isinstance(rec, dict):
+                text_lines += bool(counted)
                 continue
+            json_lines += bool(counted)
             if not is_claude_record(rec):
                 continue
-            rtype = rec.get("type")
             claude_records += 1
+            rtype = rec.get("type")
             if rtype == "user":
                 msg = rec.get("message")
                 content = msg.get("content") if isinstance(msg, dict) else None
@@ -552,15 +595,15 @@ if fh is not None:
                         if isinstance(cmd, str):
                             bash_commands.append(cmd)
 
-        # tool_failure and compaction: one streaming pass over the whole file on the
-        # Claude arm. A bounded tail holding only a fragment of one long last line finds
-        # no record, so the file's first line decides the format then; a plain-text log
-        # that merely printed some Claude records is not Claude because of them.
-        is_claude = claude_records > 0
+        # Format: Claude Code JSONL when the file's first record is a Claude record
+        # (head_is_claude) and the tail's complete lines are not mostly text. One rule for every tail: a
+        # plain-text log that printed some Claude records, wherever they sit, stays text,
+        # and a clean Claude session whose tail is one cut line stays Claude.
+        # tool_failure and compaction then come from one streaming pass over the whole file.
         whole = None
+        is_claude = None
         try:
-            if not is_claude and tail_bounded:
-                is_claude = head_is_claude(fh)
+            is_claude = head_is_claude(fh) and json_lines >= text_lines
             if is_claude:
                 whole = count_lines(file_lines(fh, fsize))
         except OSError as e:
@@ -568,9 +611,13 @@ if fh is not None:
             sys.stderr.write(
                 f"triage-session: warning: whole-transcript read failed ({name}); tail only\n"
             )
+            # The format read itself may have failed: the tail's own lines decide then,
+            # and the marker says the counts and the format came from the tail.
+            if is_claude is None:
+                is_claude = claude_records > 0 and json_lines >= text_lines
+            count_note = " count=tail-only"
         if is_claude:
             if whole is None:
-                count_note = " count=tail-only"
                 whole = count_lines(tr_bytes.split(b"\n"))
             tf_hits, hook_refusals, compactions = whole
         else:
