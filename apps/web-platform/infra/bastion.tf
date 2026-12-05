@@ -1,8 +1,10 @@
 # soleur-bastion — the dedicated SSH bastion (#12866, ADR-327 step 2a; CTO rulings F4, F5, F8).
 #
-# Step 2 builds the host and nothing dials it: sshd is masked, the Hetzner firewall has zero inbound
-# rules, and the host's own nftables drops inbound and allowlists egress from egress_load on
-# (bastion-cloud-init.yml, bastion-egress.sh; its header names the first-boot window before both apply). Step 3 (#12867) unmasks sshd with its first dialer.
+# Step 2 built the host with sshd masked. Step 3 PR B (#12867, #12880 ruling) brings sshd up behind the closed
+# ruleset: the Hetzner firewall still has zero inbound rules, the host's own nftables admits tcp/22 only from the
+# connector holder's private address, and ssh.service starts only through bastion-hostkey-proof.sh's gate (marker,
+# closed chain with the exact connector row, the host-key proof). The soleur-jump account it adds reaches tcp/22
+# at the web hosts and git-data only; nothing dials it until the jump PR (bastion-cloud-init.yml header).
 #
 # BIRTH ONLY THROUGH apply_target=bastion-host-create. Every address in this file is listed in
 # tests/scripts/lib/bastion-resources.txt (the birth gate's allow-set and the job's -target lines)
@@ -42,6 +44,14 @@ locals {
   # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
   # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
   # (#13414) The three scripts go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
+  # (#12867 PR B) The jump account's reach and the one source sshd admits, derived here and nowhere else.
+  # bastion-jump-inputs.lock records the values; bastion.test.sh JUMP reds when they drift, and the PR that
+  # moves them owns a "bastion replace follows" hold. one() is today's role shape (exactly one connector):
+  # the connector PR that makes tunnel_connector a set of one or two holders rewrites one(), the
+  # precondition below and the input row into a set (ADR-327 addendum, PR B).
+  bastion_jump_targets  = sort(concat([for h in values(var.web_hosts) : h.private_ip], [local.git_data_private_ip]))
+  bastion_ssh_source_ip = one([for h in values(var.web_hosts) : h.private_ip if h.tunnel_connector])
+
   bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
     sentry_dsn = var.sentry_dsn
@@ -62,6 +72,14 @@ locals {
     bastion_kernel_marker_sh        = file("${path.module}/bastion-kernel-marker.sh")
     bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
     bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
+    # (#12867 PR B) sshd behind the gate: the proof script raw (as the three scripts above), the jump
+    # account's PermitOpen list and nft destination set, the one source address, and the CI public key the
+    # jump account accepts (restrict,port-forwarding, from= that source).
+    bastion_hostkey_proof_sh = file("${path.module}/bastion-hostkey-proof.sh")
+    bastion_permitopen       = join(" ", [for ip in local.bastion_jump_targets : "${ip}:22"])
+    bastion_jump_set         = join(", ", local.bastion_jump_targets)
+    ssh_source_ip            = local.bastion_ssh_source_ip
+    jump_authorized_key      = local.ci_ssh_pubkey
   })
   bastion_user_data = base64gzip(local.bastion_user_data_plain)
 }
@@ -112,6 +130,18 @@ resource "hcloud_server" "bastion" {
       )
       error_message = "local.bastion_private_ip=${local.bastion_private_ip} must be inside ${hcloud_network_subnet.private.ip_range} and distinct from every web host and fixed host private IP."
     }
+    # (#12867 PR B) The jump reach and the ssh source: every target inside the private subnet and not the
+    # bastion itself, and exactly one connector holder, which is a web host (one() returns null for none and
+    # fails the plan for two).
+    precondition {
+      condition = (
+        local.bastion_ssh_source_ip != null &&
+        contains([for h in values(var.web_hosts) : h.private_ip], coalesce(local.bastion_ssh_source_ip, "-")) &&
+        length(local.bastion_jump_targets) == length(distinct(local.bastion_jump_targets)) &&
+        alltrue([for ip in local.bastion_jump_targets : can(cidrhost("${ip}/32", 0)) && cidrhost(hcloud_network_subnet.private.ip_range, tonumber(split(".", ip)[3])) == ip && ip != local.bastion_private_ip])
+      )
+      error_message = "the bastion's jump targets (${join(", ", local.bastion_jump_targets)}) must be distinct private-subnet addresses other than ${local.bastion_private_ip}, and exactly one web host must hold tunnel_connector (the ssh source)."
+    }
     # (#13157, Guard 5) The STORED bytes against Hetzner's cap, and the header cloud-init needs. Both
     # nonsensitive() calls unmark only a boolean and a byte count, never the token; without the one in
     # error_message a failing check prints no message at all (inngest-host.tf:504/:589 shape).
@@ -128,8 +158,9 @@ resource "hcloud_server" "bastion" {
         "/usr/local/sbin/bastion-egress.sh"        = "bastion-egress.sh"
         "/usr/local/sbin/bastion-heartbeat.sh"     = "bastion-heartbeat.sh"
         "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
+        "/usr/local/sbin/bastion-hostkey-proof.sh" = "bastion-hostkey-proof.sh"
       } : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
-      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh and bastion-kernel-marker.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
+      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
     }
     ignore_changes = [ssh_keys]
   }

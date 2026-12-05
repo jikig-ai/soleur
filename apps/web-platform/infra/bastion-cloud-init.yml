@@ -1,9 +1,11 @@
 #cloud-config
 # soleur-bastion first boot (#12866, ADR-327 step 2a). Rendered by templatefile() in bastion.tf.
-# Nothing connects to the bastion in step 2: sshd is masked, inbound is dropped by the zero-rule
-# hcloud_firewall.bastion and, from egress_load on, by the host's own nftables. FIRST-BOOT WINDOW: the
-# Hetzner firewall attaches only after the server exists, and nftables loads after the reboot, so until
-# then the public interface is filtered by neither; bootcmd masks ssh first, and root has only the CI key. Egress is an allowlist (bastion-egress.sh).
+# Inbound is dropped by the zero-rule hcloud_firewall.bastion and, from egress_load on, by the host's own
+# nftables, whose only tcp/22 accept is the connector holder's private address (#12867 PR B). FIRST-BOOT
+# WINDOW: the Hetzner firewall attaches only after the server exists, and nftables loads after the reboot,
+# so until then the public interface is filtered by neither; bootcmd masks ssh first, and root has only the
+# CI key. sshd comes up only at the ssh_listen stage, after the host-key proof, and every later start runs
+# bastion-hostkey-proof.sh's gate (ssh.service drop-in below). Egress is an allowlist (bastion-egress.sh).
 # The apt and kernel-settle blocks below are the same bytes as cloud-init.yml's (Guard 3,
 # bastion.test.sh SETTLE). Changing anything here is a bastion-host-replace (#12879).
 # BOOT-REHEARSED by bastion-runcmd-rehearsal.test.sh (#12941): real cloud-init boots this render in the
@@ -21,10 +23,24 @@ ssh_keys:
     ${indent(4, host_ssh_ed25519_private_key)}
   ed25519_public: ${host_ssh_ed25519_public_key}
 
-# sshd does not run at all in step 2; step 3 unmasks it with its first dialer. Every boot, before
-# the network is up enough for a connection to matter.
+# (#12867 PR B) Every boot, before the network is up enough for a connection to matter: ssh.socket is
+# masked always (a second start path the gate does not guard), and ssh.service is masked unless the armed
+# marker exists. The marker is written only at ssh_listen, after the host-key proof, and on_err removes it,
+# so a first boot, the kernel-settle boot and a not-ready host never listen; a plain reboot of a ready host
+# starts ssh.service through the gate. The first item records ssh.socket's state for the rehearsal's ORD line.
 bootcmd:
-  - systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
+  - mkdir -p /run/soleur && { systemctl is-active ssh.socket > /run/soleur/ssh-socket-at-bootcmd 2>/dev/null || true; }
+  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+  - test -e /var/lib/soleur/ssh-armed || systemctl mask --now ssh.service >/dev/null 2>&1 || true
+
+# (#12867 PR B) The jump account: no home, no password, no shell. default stays first (root's CI key).
+users:
+  - default
+  - name: soleur-jump
+    system: true
+    no_create_home: true
+    lock_passwd: true
+    shell: /usr/sbin/nologin
 
 # cc_apt_configure runs AFTER write_files and, without this, regenerates ubuntu.sources from its own
 # template (http://, or a vendor mirror): the https file below would be overwritten, and the
@@ -33,8 +49,8 @@ apt:
   preserve_sources_list: true
 
 write_files:
-  # Hardening for step 3, in place from birth (first-match-wins, so the 01- prefix is load-bearing).
-  # A jump host forwards nothing it is not told to: step 3 adds its own PermitOpen for git-data.
+  # Hardening, in place from birth (first-match-wins, so the 01- prefix is load-bearing). A jump host
+  # forwards nothing it is not told to: 02-jump.conf below opens local forwarding for soleur-jump only.
   - path: /etc/ssh/sshd_config.d/01-hardening.conf
     content: |
       PasswordAuthentication no
@@ -49,6 +65,26 @@ write_files:
       PermitTunnel no
       GatewayPorts no
       PermitUserEnvironment no
+    owner: root:root
+    permissions: '0644'
+  # (#12867 PR B) Only soleur-jump logs in, only by the key file below, only to forward to the listed
+  # private tcp/22 targets; no tty, no command, nothing else forwarded.
+  - path: /etc/ssh/sshd_config.d/02-jump.conf
+    content: |
+      AllowUsers soleur-jump
+      AllowTcpForwarding no
+      Match User soleur-jump
+        AuthorizedKeysFile /etc/ssh/authorized_keys.d/soleur-jump
+        AllowTcpForwarding local
+        PermitOpen ${bastion_permitopen}
+        PermitTTY no
+        ForceCommand /usr/sbin/nologin
+    owner: root:root
+    permissions: '0644'
+  # The CI public key, accepted only from the connector holder's address and only for port forwarding.
+  - path: /etc/ssh/authorized_keys.d/soleur-jump
+    content: |
+      from="${ssh_source_ip}",restrict,port-forwarding ${jump_authorized_key}
     owner: root:root
     permissions: '0644'
   # A hot-attached private NIC is left unmanaged by networkd without this (#8539, the web hosts'
@@ -119,6 +155,8 @@ write_files:
       add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } udp dport 53 accept comment "soleur-egress: systemd-resolved"
       add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } tcp dport 53 accept comment "soleur-egress: systemd-resolved"
       add rule inet soleur_bastion output meta skuid systemd-timesync udp dport 123 accept comment "soleur-egress: systemd-timesyncd"
+      add rule inet soleur_bastion input ip saddr ${ssh_source_ip} ip daddr ${private_ip} tcp dport 22 accept comment "soleur-egress: ssh.service"
+      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"
     owner: root:root
     permissions: '0644'
   - path: /etc/soleur/bastion-egress.env
@@ -241,6 +279,41 @@ write_files:
       WantedBy=timers.target
     owner: root:root
     permissions: '0644'
+  # (#12867 PR B) The host-key proof and the ssh.service start gate (raw, as the scripts above; root-only).
+  # The gate reads the pin (the Terraform public key) and the two addresses of the exact connector row.
+  - path: /usr/local/sbin/bastion-hostkey-proof.sh
+    content: |
+      ${indent(6, bastion_hostkey_proof_sh)}
+    owner: root:root
+    permissions: '0700'
+  - path: /etc/soleur/bastion-ssh-pin
+    content: |
+      ${host_ssh_ed25519_public_key}
+    owner: root:root
+    permissions: '0600'
+  - path: /etc/soleur/bastion-ssh-gate.env
+    content: |
+      SSH_SOURCE_IP=${ssh_source_ip}
+      BASTION_PRIVATE_IP=${private_ip}
+    owner: root:root
+    permissions: '0600'
+  # Every start and reload of ssh.service runs the gate; it needs the closed chain loaded (Requires=), and a
+  # stop kills soleur-jump's sessions (KillMode=process leaves established forwards running otherwise).
+  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+    content: |
+      [Unit]
+      Requires=nftables.service
+      After=nftables.service bastion-egress.service
+      Wants=bastion-egress.service
+      [Service]
+      ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
+      ExecStopPost=-/usr/bin/pkill -KILL -u soleur-jump
+      ExecReload=
+      ExecReload=/usr/sbin/sshd -t
+      ExecReload=/usr/local/sbin/bastion-hostkey-proof.sh gate
+      ExecReload=/bin/kill -HUP $MAINPID
+    owner: root:root
+    permissions: '0644'
   # The kernel marker (#13157): the shared SOLEUR_HOST_KERNEL line, POSTed to the bastion's own Logs
   # source. The env file holds the ingest token (base64 and 0600, as the heartbeat's); the emitter reads
   # it itself, so the unit has no EnvironmentFile= and the token is in no process environment.
@@ -333,6 +406,11 @@ runcmd:
     # The not-ready verdict the strict reader reads (fatal), naming the stage that died.
     on_err() {
       trap - EXIT
+      # (#12867 PR B) A not-ready host never listens: disarm, mask and stop sshd, and kill any jump session,
+      # before anything else (each command ends || : because set -e is on from the apt item).
+      rm -f /var/lib/soleur/ssh-armed || :
+      systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :
+      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
       # An egress_load death leaves the baseline loaded, and the baseline drops tcp/443, so this
       # fatal could never reach Sentry. Flush first: boot-verify powers the host off next, and the
       # zero-rule hcloud_firewall.bastion still drops every inbound packet.
@@ -408,8 +486,9 @@ runcmd:
     timeout 240 apt-get update --error-on=any -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300
     STAGE=private_ip
     i=0; until ip -4 -o addr show | grep -wF -- '${private_ip}' >/dev/null; do i=$((i+1)); [ "$i" -lt 60 ] || { printf 'ip=absent waited=%ss' $((i*2)) > $D; exit 1; }; sleep 2; done
-    STAGE=ssh_masked
-    [ "$(systemctl is-enabled ssh.service 2>/dev/null || true)" = masked ]
+    # (#12867 PR B) The host-key proof before anything listens: one host key, the Terraform key's fingerprint.
+    STAGE=ssh_hostkey
+    _hk=$(/usr/local/sbin/bastion-hostkey-proof.sh proof) || { _hk_rc=$?; if [ "$_hk_rc" -eq 1 ]; then printf '%s' "$_hk" > $D; else printf 'why=%s' "$_hk" > $D; fi; exit 1; }
     STAGE=heartbeat_timer
     systemctl enable --now bastion-heartbeat.timer || {
       timeout 10 systemctl show -p LoadState -p Result bastion-heartbeat.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
@@ -438,6 +517,19 @@ runcmd:
       _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
       rm -f $D
     }
+    # (#12867 PR B) Arm, then bring sshd up through its gate, then require a listener (positive check). The
+    # detail names the unit's Result and the gate's verdict word.
+    STAGE=ssh_listen
+    mkdir -p /var/lib/soleur; : > /var/lib/soleur/ssh-armed
+    systemctl unmask ssh.service >/dev/null
+    systemctl enable ssh.service >/dev/null 2>&1
+    _sl_why() {
+      _sl_r=$(timeout 10 systemctl show -p Result --value ssh.service 2>/dev/null) || _sl_r=unread
+      _sl_v=$(head -c 33 /run/soleur/ssh-gate.verdict 2>/dev/null | head -1 | tr -cd 'a-z_') || _sl_v=
+      printf 'result=%s verdict=%s' "$_sl_r" "$_sl_v" > $D
+    }
+    timeout 60 systemctl start ssh.service || { _sl_why; exit 1; }
+    i=0; until [ "$(systemctl is-active ssh.service 2>/dev/null || true)" = active ] && [ -n "$(ss -Htln 'sport = :22' 2>/dev/null || true)" ]; do i=$((i+1)); [ "$i" -lt 15 ] || { _sl_why; exit 1; }; sleep 1; done
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
     _emit "soleur-cloud-init boot stage" fresh_boot_ready info
     trap - EXIT
