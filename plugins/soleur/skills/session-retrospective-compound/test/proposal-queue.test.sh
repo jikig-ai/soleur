@@ -1471,6 +1471,12 @@ lines = {
     "r15": [user([refusal(i)], sidechain=True) for i in (1, 2, 3)],
     "r16": refusals3 + [say("fixture long " + "y" * 6000)],
     "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
+    "r19": [
+        user([result(1, "fixture permission.rejected", None)]),
+        user([result(2, "fixture SOLEUR_FLOOR_HALT", None)]),
+        user([result(3, "pretooluse fixture DENY", None)]),
+    ]
+    + pad(8192),
 }[case]
 data = ("\n".join(lines) + "\n").encode("utf-8")
 if case == "r17":
@@ -1491,7 +1497,7 @@ rationale_has() { grep -qF -- "$1" <<<"$(grep '^RATIONALE: ' <<<"$TR_OUT")"; }
 # verdict <label> <status>: status 0 passes the row.
 verdict() { if [[ "$2" -eq 0 ]]; then pass "$1"; else fail "$1" "rc=$TR_RC out=$TR_OUT"; fi; }
 MAX4K=RETROSPECTIVE_MAX_TRANSCRIPT_BYTES=4096
-for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r17; do
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r17 r19; do
   gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
 done
 [[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
@@ -1578,6 +1584,12 @@ tri "$TMP/r17.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
 verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
 
+# R19: each ungated marker alone (no is_error key) before the tail bound counts, so every
+# arm of the whole-file pass's byte prefilter is load-bearing (deny in any case).
+tri "$TMP/r19.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3'; }
+verdict "R19 permission.rejected, SOLEUR_FLOOR_HALT and a lower-case pretooluse deny count before the tail" $?
+
 mkfifo "$TMP/r18.fifo"
 TRI_TO=10 tri "$TMP/r18.fifo" 3
 { [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
@@ -1589,4 +1601,4 @@ verdict "R18b a symlinked transcript is refused" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 129 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 130 && "$fails" -eq 0 ]]

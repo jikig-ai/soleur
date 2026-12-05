@@ -305,12 +305,32 @@ def score_record(rec):
     return failed, refusals, False
 
 
+# Byte-level necessary conditions for score_record to count a tool_result line: a gated
+# arm needs is_error true (any JSON spacing), an ungated arm needs its marker's bytes, and
+# the deny arm needs "PreToolUse" in any case. Most results are is_error false and carry
+# none, so the whole-file pass parses ~1 in 10 of them (86 MB transcript: 0.9 s -> 0.3 s).
+err_true_bytes = re.compile(rb'"is_error"\s*:\s*true')
+ungated_bytes = (b"permission.rejected", b"SOLEUR_FLOOR_HALT", b"[FAIL]")
+
+
+def worth_parsing(raw):
+    if b'"compact_boundary"' in raw:
+        return True
+    if b'"tool_result"' not in raw:
+        return False
+    return (
+        err_true_bytes.search(raw) is not None
+        or any(k in raw for k in ungated_bytes)
+        or b"pretooluse" in raw.lower()
+    )
+
+
 def count_lines(lines, prefilter):
     """Sum score_record over byte lines -> (failed, refusals, compactions, claude_seen)."""
     f = h = c = seen = 0
     for raw in lines:
-        if prefilter and b'"tool_result"' not in raw and b'"compact_boundary"' not in raw:
-            continue  # structural prefilter: both tokens survive any JSON spacing
+        if prefilter and not worth_parsing(raw):
+            continue  # structural + marker prefilter: sound for any JSON spacing
         try:
             rec = json.loads(raw.decode("utf-8", "replace"))
         except (ValueError, RecursionError):
