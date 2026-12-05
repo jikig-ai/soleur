@@ -25,7 +25,7 @@ A CPO-grade interactive workshop for defining and operationalizing product roadm
 | `product-roadmap validate` | **Read-only** drift report: reconcile `roadmap.md` Current State counts against live GitHub milestones. Never writes. |
 | `product-roadmap next` | **Read-only** advisory: report the next action for the live phase, chosen from its frontier; `next --frontier` lists the whole frontier. |
 
-**Dispatch.** Strip `--headless` from `$ARGUMENTS` first. If the first remaining token is `validate` or `next`, run that sub-command below and STOP — do **not** run the workshop. Otherwise, skip to **Roadmap Context** and run the workshop. Both sub-commands are strictly read-only (they never edit `roadmap.md` or GitHub). The `cron-roadmap-review.ts` Inngest cron is the sole *automated* writer, via reviewed fix PRs; the interactive workshop is the only other writer (ADR-033 / ADR-054).
+**Dispatch.** Strip `--headless` from `$ARGUMENTS` first. If the first remaining token is `validate` or `next`, run that sub-command below and STOP — do **not** run the workshop. Otherwise, skip to **Roadmap Context** and run the workshop. Both sub-commands are strictly read-only (they never edit `roadmap.md` or GitHub). The automated writers are the `cron-roadmap-review.ts` and `cron-growth-audit.ts` Inngest crons; the interactive workshop is the other writer. None of them updates the `## Current State` count cells.
 
 ### Sub-command: validate
 
@@ -37,7 +37,7 @@ Run the shared module ([roadmap-reconcile.sh](./scripts/roadmap-reconcile.sh)) f
 bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate
 ```
 
-It prints `STALE_STATUS` / `MISSING_ISSUE` / `EMPTY_MILESTONE` verdicts (the same vocabulary the roadmap-review cron uses). Exit 1 means drift: relay the report verbatim. Exit 2 means the milestones could not be fetched: relay stderr and do not suggest the cron. Exit 64 is a usage error. When drift is found, the report already names the remediation — trigger the roadmap-review cron (`soleur:trigger-cron cron/roadmap-review.manual-trigger`), which opens a reviewed PR. Do **not** edit `roadmap.md` from this skill.
+It prints `STALE_STATUS` / `MISSING_ISSUE` / `EMPTY_MILESTONE` verdicts (the same vocabulary the roadmap-review cron uses). Exit 1 means drift: relay the report verbatim. Exit 2 means the check could not run (roadmap unreadable or without countable Phase rows, milestones not fetched, or the reconcile failed): relay stderr. Exit 64 is a usage error. When drift is found, the remediation is a separate, human-reviewed roadmap PR that corrects the counts; no automated job updates them. Do **not** edit `roadmap.md` from this skill.
 
 ### Sub-command: next
 
