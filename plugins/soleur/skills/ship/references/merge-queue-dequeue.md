@@ -18,7 +18,7 @@ A failed read is never a dequeue. Check by hand from the PR worktree:
 
 ```bash
 N=<pr-number>
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/sync-pr-behind.sh" "$N" --queue-state   # <queued|not_queued|dequeued> <state> <armed|disarmed> removal=<reason|none>; a `dequeued` print consumes the marker, so read it once and act on it
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/sync-pr-behind.sh" "$N" --queue-state   # <queued|not_queued|dequeued> <state> <armed|disarmed> removal=<reason|none> pos=<N|->; a `dequeued` print consumes the marker, so read it once and act on it
 ```
 
 `dequeued` (any `armed` value, `removal=` naming the reason) is a dequeue. `not_queued` with `removal=none` is not, by itself: it is not queued yet (including a PR you just re-armed), or a push dequeued it and it re-enqueues itself once green. The exception is a second read right after a reported dequeue (see step 2).

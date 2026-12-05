@@ -115,7 +115,7 @@ usage: sync-pr-behind.sh <pr-number> [--max-attempts N]
   --fence           with --step only: the Phase 7 / merge-pr poll fences pass this;
                     nobody else. It skips the queue-armed refusal (and its extra gh reads)
                     because the fence has already made that decision, expiry included
-  --queue-state     print `<queued|not_queued|dequeued> <OPEN|CLOSED|MERGED> <armed|disarmed> removal=<reason|none>`
+  --queue-state     print `<queued|not_queued|dequeued> <OPEN|CLOSED|MERGED> <armed|disarmed> removal=<reason|none> pos=<N|->`
                     (the merge queue state; `dequeued` = out of the queue, OPEN, and seen queued or a current removal
                     event; no push, no worktree needed). armed is queue-gated (#11789): a queued verdict always
                     reports armed (a queued PR's autoMergeRequest reads null — the queue owns the merge); disarmed
@@ -254,9 +254,10 @@ qw_base_path() (
 
 # queue_state_read — THE ONE copy of the merge-queue GraphQL read and its jq verdict program (the
 # pre-merge hook and monitor-pr-checks.sh reach it through --queue-state). Sets QS_OUT to
-# `<queued|not_queued> <state> <armed|disarmed> removal=<reason|none>` (`-` for a field the answer lacks;
+# `<queued|not_queued> <state> <armed|disarmed> removal=<reason|none> pos=<N|->` (`-` for a field the answer lacks;
 # removal = the newest RemovedFromMergeQueueEvent, only while it is CURRENT: newer than the auto-merge re-arm
-# and than the head commit, so a fixed-and-pushed or re-armed PR reads none) and returns 0, or
+# and than the head commit, so a fixed-and-pushed or re-armed PR reads none; pos = the queue entry's raw position, `-` when
+# not queued) and returns 0, or
 # sets QS_CAUSE (timeout | gh_error | unparseable) and QS_DETAIL and returns 1: a failed read is
 # NEVER a verdict. The armed field is GATED ON THE QUEUE VERDICT (#11789): a queued PR's autoMergeRequest
 # reads null on both views — the queue owns the merge — so classifying armed off autoMergeRequest alone
@@ -278,7 +279,7 @@ queue_state_read() {
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      isInMergeQueue mergeQueueEntry { state } state autoMergeRequest { enabledAt }
+      isInMergeQueue mergeQueueEntry { state position } state autoMergeRequest { enabledAt }
       commits(last: 1) { nodes { commit { committedDate } } }
       timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason createdAt } } }
     }
@@ -301,6 +302,7 @@ query($owner: String!, $name: String!, $number: Int!) {
              | if $r == null or ($r.createdAt // "") <= $en or ($r.createdAt // "") <= $hd then "none"
                else (($r.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_-]"; "_")) end
            else "-" end)
+         + " pos=" + ((.mergeQueueEntry.position // "-") | tostring)
     end'
   errf="$(mktemp)" || { QS_CAUSE=gh_error; QS_DETAIL="mktemp failed"; return 1; }  # lint-trap-ownership: ok — removed by rm -f on every return path of queue_state_read; a kill leaves one tiny file
   while [[ "$n" -lt "$QB_ATTEMPTS" ]]; do
@@ -332,7 +334,7 @@ query($owner: String!, $name: String!, $number: Int!) {
 # neither marker nor event keeps the old reading (not queued yet, or a push dequeued it and it re-enqueues itself).
 dq_candidate() {
   local v st am rm
-  read -r v st am rm <<<"$QS_OUT"
+  read -r v st am rm _ <<<"$QS_OUT"
   [[ "$v" == not_queued && "$st" == OPEN ]] || return 1
   [[ ( -n "$1" && -f "$1" ) || ( -n "$rm" && "$rm" != removal=none && "$rm" != removal=- ) ]]
 }
@@ -570,7 +572,7 @@ queue_gate() {
     tag gh 4 "merge queue read failed (cause=$QS_CAUSE ${QS_DETAIL:0:200}) — not syncing; a push to a queued PR would dequeue it"
     exit 4
   fi
-  read -r verdict st am rm <<<"$QS_OUT"
+  read -r verdict st am rm _ <<<"$QS_OUT"
   case "$verdict" in
     not_queued)
       case "$st" in
@@ -610,7 +612,7 @@ queue_gate() {
 # expiry of its own: re-arming the Phase 7 poll is the bound (its fallback sync).
 queue_wait_gate() {  # <state_line>
   local v st am rm
-  read -r v st am rm <<<"$QS_OUT"
+  read -r v st am rm _ <<<"$QS_OUT"
   queue_wait_eval "$1" "$am" "$LOOP_BASEREF"
   case "$QW_VERDICT" in
     wait) tag queue_wait 0 "$(qw_refusal)"; exit 0 ;;
