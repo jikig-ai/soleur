@@ -1499,6 +1499,13 @@ lines = {
     "r21": pad(8192) + refusals3 + pad(8192),
     "r22": [user([refusal(i, msg="BLOCKED: fixture deny")]) for i in (1, 2, 3)],
     # is_error true admits the line past the prefilter, so only the deny guard decides.
+    # A cut at 8 MiB that lands on whitespace, and an unbounded tail whose only line has a BOM.
+    "r16j": [dump({"sessionId": "fixture", "type": "user",
+                   "message": {"role": "user", "content": "fixture " + " " * (9 << 20)}})]
+    + [boundary(), boundary()],
+    "r16k": ["\ufeff" + boundary()],
+    # An unbounded pretooluse token between PreToolUse and deny does not end the gap.
+    "r23c": [user([result(i, "PreToolUse hook (pretooluse_guard.sh): deny", False)]) for i in (1, 2, 3)],
     "r23": [user([result(i, "PreToolU\u017fe fixture deny")]) for i in (1, 2, 3)],
     "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
     "r20": [user([result(i, "Exit code 1\nfixture failure")], spaced=True) for i in (1, 2, 3)],
@@ -1543,7 +1550,7 @@ helper_self_test() {
   return "$rc"
 }
 helper_self_test || { printf 'R-row helper self-test failed\n' >&2; exit 1; }
-for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r16f r16g r16gb r16h r16i r17 r19 r20 r21 r22 r23; do
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r16f r16g r16gb r16h r16i r16j r16k r17 r19 r20 r21 r22 r23 r23c; do
   gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
 done
 [[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
@@ -1670,6 +1677,12 @@ verdict "R16h a small text log echoing Claude records in its tail stays text" $?
 tri "$TMP/r16i.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt && [[ "$(head -c 9437184 "$TMP/r16i.jsonl" | wc -l)" -eq 0 ]]; }
 verdict "R16i a first record over 8 MiB is recognised by its key prefix" $?
+tri "$TMP/r16j.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig compaction && ! has_fmt; }
+verdict "R16j a first record cut at 8 MiB on whitespace is still recognised" $?
+tri "$TMP/r16k.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=1
+{ [[ "$TR_RC" -eq 0 ]] && has_sig compaction && ! has_fmt && [[ "$(head -c 3 "$TMP/r16k.jsonl" | od -An -tx1 | tr -d ' ')" == efbbbf ]]; }
+verdict "R16k an unbounded tail whose first line carries a BOM reads as Claude" $?
 tri "$TMP/r17.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
 verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
@@ -1702,6 +1715,9 @@ printf 'PreToolUſe fixture deny %s\n' 1 2 3 > "$TMP/r23.txt"
 tri "$TMP/r23.txt" 3
 { [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig tool_failure; }
 verdict "R23b PreToolUſe (U+017F) deny does not count in the text fallback" $?
+tri "$TMP/r23c.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! grep -q '"is_error":true' "$TMP/r23c.jsonl"; }
+verdict "R23c an unbounded pretooluse token inside the deny gap does not end it" $?
 # R24: python3 -I, so a module in the caller's directory cannot shadow the stdlib.
 mkdir -p "$TMP/r24"
 printf 'print("R24-SHADOWED")\nraise SystemExit(0)\n' > "$TMP/r24/datetime.py"
@@ -1720,4 +1736,4 @@ verdict "R18b a symlinked transcript is refused" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 146 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 149 && "$fails" -eq 0 ]]

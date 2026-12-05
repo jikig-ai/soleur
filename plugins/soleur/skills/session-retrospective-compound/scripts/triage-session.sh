@@ -290,9 +290,10 @@ ungated_arms = [
 # ASCII-only case folding, so the byte test `pretooluse in raw.lower()` is a necessary
 # condition (a Unicode (?i) would also match U+017F for the s). Bounded: an unbounded
 # gap is quadratic.
-# The gap may not cross another PreToolUse: re.search tries that one as its own start
-# anyway, and without the lookahead a dense repeat backtracks 512 characters per start.
-deny_pattern = r"(?ai)\bPreToolUse\b(?:(?!PreToolUse)[^\n]){0,512}\bdeny\b"
+# The gap may not cross another word-bounded PreToolUse: re.search tries that one as its
+# own start anyway, and without the lookahead a dense repeat backtracks 512 characters per
+# start. An unbounded one (pretooluse_guard.sh) is not a start, so the gap may cross it.
+deny_pattern = r"(?ai)\bPreToolUse\b(?:(?!\bPreToolUse\b)[^\n]){0,512}\bdeny\b"
 # A record is Claude Code JSONL when its type is one of these or it carries a
 # sessionId key (newer harness-only record types all do).
 claude_types = {
@@ -406,12 +407,14 @@ def head_is_claude(fh):
         raw = fh.readline(HEAD_MAX)
         if not raw:
             return False
-        raw = raw.lstrip(b"\xef\xbb\xbf").strip()
+        # Judge the cut before stripping: a cut that lands on whitespace strips shorter.
+        cut = len(raw) >= HEAD_MAX and not raw.endswith(b"\n")
+        raw = raw.removeprefix(b"\xef\xbb\xbf").strip()
         if not raw:
             continue
         if not raw.startswith((b"{", b"[")):
             return False
-        if len(raw) >= HEAD_MAX - 1:
+        if cut:
             return raw.startswith(b"{") and head_key_bytes.search(raw[:65536]) is not None
         try:
             rec = json.loads(raw.decode("utf-8", "replace"))
@@ -521,7 +524,8 @@ if fh is not None:
         first_counted = 1 if tail_bounded else 0
         last_counted = len(tail_lines) - (0 if tr_text.endswith("\n") else 1)
         for i, line in enumerate(tail_lines):
-            line = line.strip()
+            # str.strip() keeps U+FEFF; the file's first line may carry one.
+            line = (line.removeprefix("\ufeff") if i == 0 else line).strip()
             counted = first_counted <= i < last_counted and line
             try:
                 rec = json.loads(line) if line.startswith("{") else None

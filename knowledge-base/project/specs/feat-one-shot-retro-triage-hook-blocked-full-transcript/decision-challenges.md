@@ -42,3 +42,14 @@ These rows append to the rulings above. They do not edit them: each names the ro
 | Knob validation (supersedes "Compaction knob validation" above) | technical | Ruled at fix round, raised by four seats. Every threshold, and the tail byte bound, warns and uses its default when its value is not an integer; a threshold also does so below 1. The earlier ruling still let `RETROSPECTIVE_TOOL_FAILURE_THRESHOLD=abc` exit 2, which silenced every signal. A byte bound of 0 or below keeps its meaning: an unbounded tail. |
 | Read-error marker (refines "Read-error warning text" above) | technical | Ruled at fix round, from the agent-native seat. Any OSError while reading the format or running the pass sets `count=tail-only`, and the tail's own lines then decide the format. When the result is `TRANSCRIPT_FORMAT: unrecognized` plus `count=tail-only`, the analyst doc says the format read failed; the transcript is not known to be non-Claude. |
 | Deny arm cost | technical | Ruled at fix round, from the performance and security seats. `deny` is a second substring guard in front of the regex, and the 512-character gap may not cross another `PreToolUse`. Measured by the lead on one 8 MB error result of dense `PreToolUse` text (load average about 18): with no `deny`, 2.84 s at 2ab7c655f0 against 0.31 s now; ending in `deny`, 3.08 s against 1.15 s. No timing row pins this, because timing on a host at load average 30 or more would be flaky; #13590 tracks the per-turn cost bound. |
+
+## Verifier-pass rulings — 2026-12-05 (fresh-eyes seat at 92fd57b05d)
+
+| Item | Class | Ruling |
+|------|-------|--------|
+| 8 MiB cut judged after strip | technical | Fixed. The cut is now computed before the BOM and whitespace are stripped, so a cut landing on whitespace still uses the key-prefix check (R16j). |
+| BOM on the tail's first line | technical | Fixed. On an unbounded tail, the first line's U+FEFF is removed before counting, so the tail loop agrees with `head_is_claude` and the pass (R16k). This makes the earlier ruling's "as the tail loop skips them" true for the BOM. |
+| Deny-gap lookahead | technical | Fixed. The lookahead now refuses only a word-bounded `PreToolUse`, the only kind that can start a match. An embedded token such as `pretooluse_guard.sh` no longer ends the gap (R23c), and the cost bound on dense valid starts stays. |
+| Byte-bound warning text | technical | Not fixed, cosmetic. A non-integer byte bound warns `must be an integer >= -4611686018427387904`. The value falls back correctly; only the minimum shown in the message is odd. |
+
+Pin 146 -> 149. A sandbox mutant of each fix reds its row.
