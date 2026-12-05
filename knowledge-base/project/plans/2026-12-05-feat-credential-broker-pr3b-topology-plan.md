@@ -24,7 +24,7 @@ them. The order is:
 - **PR-3a:** approval surfaces, no proposer; its merge applies mig 198 only (CTO F23).
 - **PR-3b (this plan, after PR-3a merges):** the dark per-session topology, the proposer (the hook),
   the narrow allow, the B-gate mechanisms the B-2 run needs with a fail-closed B-1 seam, the
-  raw-request classifier, push-discovery (held on the CLO), both vend Sentry rules and their
+  raw-request classifier, push-discovery (admitted by the CLO as a read, AC-L7), both vend Sentry rules and their
   runbook, the session-level CI measurement and the A-5 production reference. **The CLO re-screen
   of memo section 13 item 5 gates PR-3b.** It runs on this plan before implementation starts, and
   again on the PR-3b diff.
@@ -106,7 +106,7 @@ No production code builds the topology the spike measured, nothing proposes a ve
 7. **Arm.** `decideSandboxNetworkAccess` allows exactly the four inject hosts when `brokerLive` is true; `brokerLive` is a getter on `CanUseToolContext` that reads the chain state live, not a boolean stored at session start (test row: the chain dies, then the arm denies); every other host and every other state unchanged.
 8. **Proposer.** Every refusal body is readable by both clients: `text/plain` for git and a JSON `message` for `gh`. Reasons `chain-dead` and `session-restart-required` (flag or web access turned off mid-session) join the one reason→agent-text map (declared here, not early in PR-3a, CTO F34). `gh pr create` (GraphQL) gets `graphql-refused`, whose agent text names the `create_pull_request` platform tool; bodies over the 3 MiB cap (decoded bytes) get `body-too-large`; a consumed approval whose push GitHub rejects stays spent and a retry raises a new card (CTO F20, F21; test row). The hook ports `policy.mjs` and `approval-hook.mjs`: classification (with the raw-request classifier below), vend decision via `decideVend`, write proposals through `create_vend_approval_request`, 3 MiB body cap, RPC deadlines, B-4 field list only, GraphQL refused until repository-checked (B-6).
    - **Raw-request classifier** (moved from PR-3a, CTO F29): a module refusing `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override` and every bracketed or encoded `_method` spelling before classification.
-   - **Push-discovery** (moved from PR-3a, CTO F29): kind `push-discovery` (exactly `GET …/info/refs?service=git-receive-pack` and the receive-pack `POST` whose body is exactly `0000`) needs no approval and is audited at info level, **held until the CLO confirms approval-free discovery is in memo scope** (CTO F20). If the CLO has not ruled by Phase B4 the kind is not written at all (no dormant code). If the answer is no, PR-3b ships no vended pushes: the injector answers any receive-pack request with reason `push-not-vended`, whose agent text names `github_push_branch`, and never consumes an approval for it.
+   - **Push-discovery** (moved from PR-3a, CTO F29): kind `push-discovery` (exactly `GET …/info/refs?service=git-receive-pack` and the receive-pack `POST` whose body is exactly `0000`) needs no approval and is audited at info level. **Admitted by the CLO as a read on 2026-12-05** under the exact shapes of AC-L7 (classified on the exact bytes forwarded; allowlisted repository; session token); anything else is a write. B-2 (PR-4) confirms the probe changes no ref and fires no push webhook, or discovery is withdrawn. The `push-not-vended` fallback (F20) is not needed and is not built.
 9. **B-gate mechanisms owed before B-2** (CTO F12.3): B-1 becomes a fail-closed seam that refuses until PR-3c: the session-start check is wired at the spawn site, finds no PR-3c store, refuses the injector and mirrors the refusal to Sentry (CTO F30; P14); B-3 journald scrub at the process boundary with a test feeding the injector's real output; B-4; B-6; B-9; B-10 single source and CA destruction. B-1's per-org and personnel lists and the B-11 notice record store move to PR-3c.
 10. **Session-level CI measurement** (CTO F5) extending the spike workflow to drive production SDK options on a GitHub-hosted runner with decoy credentials: flag-on routes for all four hosts; no vended credential in the flag-off, unresolvable, injector-dead, forwarder-dead and web-off rows; revocation bound with a fake clock. The measurement stubs the B-1 seam to pass in CI only (decoy credentials, no production store).
 11. **A-5 record** of the newest signed mirror+verify pair (≥ 3 h apart) in the provenance file; restore pin set (obligation 7); freshness poll and CVE scan coverage (9); obligation 10 met by construction: F2 bake, build-time digest check, ci-deploy.sh IMAGE_VERIFY_MODE default enforce, constant spawn path; CLO confirms (CTO F31); recurring GHCR visibility read (11); C4 `egressInjector` (12).
@@ -443,13 +443,28 @@ AC ids are stable: AC-A8 and AC-A10 moved here from the PR-3a plan.
 - [ ] AC-B8 A-5: provenance file records the signed mirror+verify pair; Guard 5 green; build-time binary digest check green; obligation 10 recorded as met by construction (bake, build-time digest check, `IMAGE_VERIFY_MODE` default `enforce`, constant spawn path) with the CLO's confirmation (CTO F31).
 - [ ] AC-B9 ADR-325 amended; C4 updated and its three tests green.
 - [ ] AC-B10 Every refusal (hook, router on a dead chain, hook timeout) gives git a `text/plain` reason and `gh` a JSON `message`; `chain-dead` and `session-restart-required` have agent text; the `chain-dead` text says to retry the same push unchanged in a new session; a live vend row stays usable by the conversation's next session within its TTL (CTO F32).
-- [ ] AC-B11 CI rows, per CLO outcome on push discovery: if admitted, a push over 1 MiB (the `0000` probe) vends without an approval row; if refused, every receive-pack request gets `push-not-vended` and consumes nothing. Either way a push over 3 MiB gets `body-too-large`; the hook's env and argv hold no `SENTRY_USERID_PEPPER`; the hook's env holds no Supabase key; a dead chain does not respawn.
+- [ ] AC-B11 CI rows: a push over 1 MiB (the `0000` probe) vends without an approval row (AC-L7 shapes only); a push over 3 MiB gets `body-too-large`; the hook's env and argv hold no `SENTRY_USERID_PEPPER`; the hook's env holds no Supabase key; a dead chain does not respawn.
 - [ ] AC-B13 A create-vend request over the socketpair sends exactly one card; an identical retry matching the live row sends none; a WS message missing `actionSha256` for the vend name is refused.
 - [ ] AC-B12 Guard 6 census: an inject-host literal in `server/` or the spike port not sourced from `inject-hosts.ts` lands in a red "unclassified" bucket.
+
+### Legal conditions (CLO re-screen 2026-12-05)
+
+- [ ] AC-L3 The hook's env and argv also hold no Flagsmith key, no `SENTRY_DSN` and no installation token. Sentry refusals carry only B-4 fields. The B-1 seam's refusal adds only `workspace_id` and the condition name.
+- [ ] AC-L4 The arm allows only an exact match on the normalised host from `inject-hosts.ts`, placed after the not-entitled, egress-not-running, malformed and loopback denies.
+- [ ] AC-L5 Guard 7 covers read vends. After the hook observes flag-off or web-off, it refuses every request until the session ends.
+- [ ] AC-L6 The CI measurement probes Read/Grep/Glob/LS against the CA key directory, the hook roots and the injector's `/proc/<pid>/environ`, and finds no credential.
+- [ ] AC-L7 Discovery is only a GET to `/{owner}/{repo}[.git]/info/refs` with the query exactly `service=git-receive-pack` and no body, or a POST to `…/git-receive-pack` whose whole decoded body is the 4 bytes `0000`, classified on the exact bytes forwarded. The repository must be on the allowlist and the token must be the session token; anything else is a write. B-2 (PR-4) records that the probe changes no ref and fires no push webhook; if it does, discovery is withdrawn.
+- [ ] AC-L8 The provenance record holds the signed mirror run after PR-3a0, a verify run at least 3 h later and newer than any zot recut, digest equal to the pin at both registries, GHCR private, and `cosign verify` passing at both with the pinned identity and issuer; restore refuses an unsigned or wrongly signed index (test).
+- [ ] AC-L9 The spawn path cannot be overridden (test). The obligation-10 record names the `IMAGE_VERIFY_MODE=warn` residual, and a test shows no tracked production config sets it.
+- [ ] AC-L12 PR-3b carries memo section 15 (text below). The CLO re-screens the PR-3b diff (A-6, A-5) before merge.
 
 ### PR-3c — Functional
 
 - [ ] AC-C1 The B-1 lists and the B-11 record store each carry a `-- LAWFUL_BASIS:` annotation, retention metadata, an Art. 17 path wired to a caller and a DSAR allowlist decision; the B-1 seam passes for a listed session and refuses when a store is absent or unreadable (P14, P15).
+
+### PR-3c — Legal conditions
+
+- [ ] AC-L10 Both stores: B-1 personnel list (Art. 6(1)(f), keep an internal-test feature to Jikigai personnel; entry deleted at offboarding; cascades on account deletion; exported in DSAR) and B-11 notice records (Art. 6(1)(f), evidence of Art. 13 notice and prior information under Code du travail L.1222-4; kept while the person is a member of a flag-on workspace plus 2 years (L.1471-1), then deleted; cascades on account deletion; exported in DSAR). A new register PA (next free number), conditioned in-cell on the first row written, describes the stores only. The B-11 notice is versioned, CLO-reviewed text under `knowledge-base/legal/` that also gives Art. 13 information for both stores, and the store keeps only the version. The CI pass-stub of the B-1 seam cannot be reached from production (test).
 
 ### Non-Functional and Quality Gates
 
@@ -472,8 +487,8 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 
 ### Legal
 
-**Status:** pending (CLO re-screen, gate)
-**Assessment:** The DPIA re-screen memo (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`) controls. The CLO re-screens memo s13 item 5 on this plan before implementation and on the PR-3b diff before PR-3b merges. Open for the CLO: approval-free push discovery (CTO F20, F29), the r9 hook-custody addendum now that the hook holds no database key (CTO F13) and uses its own per-session roots (CTO F26), the A-6 allow arm, the order of obligations 7 and 8, F30 (lawful basis, retention, Art. 17, DSAR and B-8 register for the B-1 list and B-11 records) and F31 (obligation 10 met by construction, memo s14 list). `docs/legal/**` stays frozen (A-4).
+**Status:** reviewed (CLO re-screen 2026-12-05, cleared with conditions; the diff re-screen is still owed)
+**Assessment:** Memo s13 item 5 cleared on the plans with conditions AC-L1 to AC-L12. A-6 is confirmed on the plan and will be confirmed again on the PR-3b diff. A-5 is confirmed against the signed pair when PR-3b records it. r9: no limb fires; PR-3b carries memo section 15. Push discovery is admitted as a read under AC-L7, so F20's fallback is not needed. Obligation 10 is met by construction, with the `warn` residual. PR-3c data decisions are as AC-L10. "Your agent never receives your token" is refused until the C-4 measurement. `docs/legal/**` stays frozen.
 
 ### Product/UX Gate
 
@@ -486,12 +501,12 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 #### Findings
 
 - CPO condition C4 (copywriter sign-off on the final strings and the B-2 cards-per-task figure) blocks the flag-on PR, not PR-3b.
-- The `chain-dead`, `session-restart-required`, `graphql-refused`, `body-too-large` and `push-not-vended` agent texts come from `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`.
+- The `chain-dead`, `session-restart-required`, `graphql-refused`, `body-too-large` agent texts come from `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`.
 
 ### Operator decisions (2026-12-05)
 
 - Brand: the vend card's first mention on each surface says "the GitHub access you connected to Soleur" (the workspace's GitHub connection, not the Owner's personal account); later mentions say "your GitHub access". Applied in the copy deck.
-- Scope: asked whether PR-3b ships if the legal re-screen does not clear approval-free push discovery, the operator deferred to the CTO, whose ruling F20 stands: PR-3b ships with GitHub API edits only and pushes stay on `github_push_branch` (reason `push-not-vended`).
+- Scope: asked whether PR-3b ships if the legal re-screen does not clear approval-free push discovery, the operator deferred to the CTO, whose ruling F20 stands: PR-3b ships with GitHub API edits only and pushes stay on `github_push_branch` (reason `push-not-vended`). Moot after the CLO re-screen of 2026-12-05 admitted push discovery (AC-L7).
 - Wireframes 01-05 approved; frame 06 (destructive warnings) owed before Phase A2.
 
 ## Dependencies & Risks
@@ -505,3 +520,19 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 ## References & Research
 
 PR-3a plan: `knowledge-base/project/plans/2026-12-04-feat-credential-broker-pr3-session-topology-plan.md` (branch `feat-credential-broker-pr3-11637`). Memo: `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md` (sections 7, 9, 13, 14). Rulings: #11637 comments of 2026-11-19 and 2026-11-29; CTO rulings F1-F21 of 2026-12-04 and F22-F35 of 2026-12-05 in `decision-challenges.md` (path above).
+
+## Appendix: memo section 15 text (CLO, 2026-12-05)
+
+PR-3b adds this as section 15 of `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, with frontmatter key `addendum_2026_12_05`.
+
+> ## 15. Addendum, 2026-12-05: hook placement and key custody (r9)
+>
+> Ruled by CLO agent, 2026-12-05. This addendum fires on the merge of PR-3b of #11637, the PR that carries it. It describes production only from the first flag-on.
+>
+> 1. **Placement.** There is one hook per session. The dispatcher spawns it in the app container on the session's host, beside that session's router, injector and forwarder. No hook is shared between sessions. The injector reaches it only by mTLS over that session's unix socket. The hook server and client roots are minted per session, separate from the session CA, and destroyed with it (B-10).
+> 2. **Custody.** The hook holds no service-role key, no `SENTRY_USERID_PEPPER`, no Flagsmith key, no Sentry DSN and no installation token. It holds only (a) the action-hash subkey that the dispatcher derives with `deriveApprovalHashKey` and passes over the socketpair, and (b) its per-session mTLS server key. It reaches the approval store only through create-vend, list-live and consume requests to the dispatcher. The dispatcher fills workspace, conversation and requester (B-7). Create-vend carries only the B-5 fields and the action hash.
+> 3. **r9 does not fire.** It fires if the hook gains any key beyond (a) and (b), serves more than one session, or the dispatcher accepts a request outside that closed set. R1 narrows: a compromised hook exposes one session's plaintext, not the service-role key, the pepper or other sessions.
+> 4. **r3, re-screened.** The B-4 list gains `SOLEUR_EGRESS_CHAIN_DEAD` (`session`, `reason`) and `egress-chain-dead` (`session`, `last_ok_ms`, `pid_alive`, `stage`). The outcome is unchanged.
+> 5. **Push discovery** (shapes in AC-L7) is a read for section 2 and r8.
+> 6. **B-8 timing.** The store activity of AC-L10 is written in PR-3c. The rest of B-8 stays after B-2.
+> 7. Section 5, section 6 and the triggers stand. A Superseded marker naming this section goes under each of: the section 2 hook row, R1, section 6 ground 1's "one process shared by the host's sessions", and Q-1's placement parenthesis. Q-1 is re-derived from section 2 and this section before it is referred.
