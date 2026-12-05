@@ -343,7 +343,7 @@ ExecReload=/usr/sbin/sshd -t
 ExecReload=/usr/local/sbin/bastion-hostkey-proof.sh gate
 ExecReload=/bin/kill -HUP $MAINPID
 """
-BOOT_SOCKET = "systemctl mask --now ssh.socket >/dev/null 2>&1 || true"
+BOOT_SOCKET = "systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true"
 BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 || true" % ARMED
 ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
                "pkill -KILL -u soleur-jump >/dev/null 2>&1 || :"]
@@ -365,7 +365,7 @@ def sshd(render, tf_path):
     bip = bastion_ip(_read(tf_path))
     # Guard 1 row 8 / Guard 3 row 1: the two bootcmd masks, as whole items; no other bootcmd item names ssh.
     boot = [str(c).strip() for c in doc.get("bootcmd") or []]
-    for want, what in ((BOOT_SOCKET, "ssh.socket is not masked unconditionally in bootcmd (a start path the gate does not guard)"),
+    for want, what in ((BOOT_SOCKET, "ssh.socket is not unmasked, disabled and masked unconditionally in bootcmd (a start path the gate does not guard; a mask alone leaves ssh.service requiring it)"),
                        (BOOT_SERVICE, "ssh.service is not masked in bootcmd while the armed marker is absent")):
         if boot.count(want) != 1:
             bad.append("%s: want the item [%s]" % (what, want))

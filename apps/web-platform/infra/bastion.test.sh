@@ -1515,8 +1515,8 @@ hbr_mut "a runcmd item edits an installed script" '
 " "a runcmd line touches nft or /etc/soleur"
 # (CTO ruling C, 2026-12-04) One row per command-filter alternative a row above does not already prove alone:
 # `nft <verb>` is "a runcmd line adds a rule", /etc/soleur is "a runcmd line opens the env file".
-hbr_mut "a bootcmd item names a soleur file" '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
-' '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+hbr_mut "a bootcmd item names a soleur file" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
   - rm -f /etc/soleur/bastion-nftables.conf
 ' "unexpected ['rm -f /etc/soleur/bastion-nftables.conf']"
 hbr_mut "a runcmd item names /usr/local/sbin only" '
@@ -1632,8 +1632,11 @@ EXPECT="0 live fresh_boot_ready" check "emitter: the ready call deleted, the wor
 mutate "$TPL" "$WORK/em2.yml" "    STAGE=ssh_listen
 " "$READY_EMIT    STAGE=ssh_listen
 " > /dev/null
+SOCK_DETAIL='    # (#12867 PR B) The ready event records ssh.socket'\''s state as bootcmd saw it (the first-boot window residual).
+    printf '\''ssh_socket_at_bootcmd=%s'\'' "$(head -c 16 /run/soleur/ssh-socket-at-bootcmd 2>/dev/null | tr -cd '\''a-z-'\'')" > $D
+'
 mutate "$WORK/em2.yml" "$WORK/em2b.yml" "    _emit \"soleur-cloud-init boot stage\" cloud_init_complete info
-$READY_EMIT" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+$SOCK_DETAIL$READY_EMIT" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
 ' > /dev/null && render "$WORK/em2b.yml" "$EGRESS_SH" "$WORK/em2.raw"
 EXPECT="before the last STAGE=" check "emitter: the ready call moved above the ssh_listen check" RED python3 "$LINT" emitter "$WORK/em2.raw"
 
@@ -1783,8 +1786,13 @@ BOOT_SVC='  - test -e /var/lib/soleur/ssh-armed || systemctl mask --now ssh.serv
 sshd_row "G3-1: the bootcmd ssh.service mask removed" "$BOOT_SVC" '' "not masked in bootcmd while the armed marker is absent"
 sshd_row "G3-1b: ssh.service masked on every boot (a plain reboot never listens)" "$BOOT_SVC" '  - systemctl mask --now ssh.service >/dev/null 2>&1 || true
 ' "not masked in bootcmd while the armed marker is absent"
-sshd_row "G1-8: ssh.socket no longer masked in bootcmd" '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
-' '' "ssh.socket is not masked"
+sshd_row "G1-8: ssh.socket no longer masked in bootcmd" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '' "ssh.socket is not unmasked, disabled and masked"
+# Measured 2026-12-05 in the rehearsal fixture (openssh-server 1:9.6p1-3ubuntu13.20): a mask alone leaves
+# ssh.service.requires/ssh.socket, and every ssh.service start then fails 'Unit ssh.socket is masked'.
+sshd_row "G1-8b: ssh.socket masked without being disabled first" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' "ssh.socket is not unmasked, disabled and masked"
 sshd_row "G1-7: the drop-in loses ExecStartPre" '      ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
 ' '' "is not exactly the gate drop-in"
 sshd_row "G1-7b: the drop-in loses the ExecReload= reset" '      ExecReload=
@@ -1842,7 +1850,7 @@ sshd_row "PermitRootLogin yes" '      PermitRootLogin no
 ' "PermitRootLogin no"
 sshd_row "02-jump.conf loses ForceCommand" '        ForceCommand /usr/sbin/nologin
 ' '' "02-jump.conf is not the pinned text"
-SS_RED_N=22
+SS_RED_N=23
 h1="$(passes=0; fails=0; for r in "${SS_RED[@]}"; do check x RED true "$r" "$TF" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
 if [[ "${#SS_RED[@]}" -eq "$SS_RED_N" && "$h1" == "0 $SS_RED_N" ]]; then pass "sshd H1: all $SS_RED_N RED rows fail against a lint replaced by true"; else fail "sshd H1: rows=${#SS_RED[@]} neutered=$h1"; fi
@@ -2064,7 +2072,7 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 386 unconditional rows (360 before #12867 PR B's heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# 387 unconditional rows (386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
 # connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
@@ -2074,7 +2082,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((386 + 2 * NFT_RAN))
+MIN_CASES=$((387 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

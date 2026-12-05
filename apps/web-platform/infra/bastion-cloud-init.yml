@@ -24,13 +24,16 @@ ssh_keys:
   ed25519_public: ${host_ssh_ed25519_public_key}
 
 # (#12867 PR B) Every boot, before the network is up enough for a connection to matter: ssh.socket is
-# masked always (a second start path the gate does not guard), and ssh.service is masked unless the armed
+# disabled and masked always (a second start path the gate does not guard). Disabled first: its [Install]
+# RequiredBy=ssh.service leaves ssh.service.requires/ssh.socket behind an enabled socket, and a masked unit
+# in that list refuses every ssh.service start; disable ignores a masked unit, so it is unmasked first, on
+# every boot, which also clears a symlink a package upgrade re-creates. ssh.service is masked unless the armed
 # marker exists. The marker is written only at ssh_listen, after the host-key proof, and on_err removes it,
 # so a first boot, the kernel-settle boot and a not-ready host never listen; a plain reboot of a ready host
 # starts ssh.service through the gate. The first item records ssh.socket's state for the rehearsal's ORD line.
 bootcmd:
   - mkdir -p /run/soleur && { systemctl is-active ssh.socket > /run/soleur/ssh-socket-at-bootcmd 2>/dev/null || true; }
-  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
   - test -e /var/lib/soleur/ssh-armed || systemctl mask --now ssh.service >/dev/null 2>&1 || true
 
 # (#12867 PR B) The jump account: no home, no password, no shell. default stays first (root's CI key).
@@ -487,8 +490,11 @@ runcmd:
     STAGE=private_ip
     i=0; until ip -4 -o addr show | grep -wF -- '${private_ip}' >/dev/null; do i=$((i+1)); [ "$i" -lt 60 ] || { printf 'ip=absent waited=%ss' $((i*2)) > $D; exit 1; }; sleep 2; done
     # (#12867 PR B) The host-key proof before anything listens: one host key, the Terraform key's fingerprint.
+    # It and ssh_listen each send an info breadcrumb once passed, so a ready trail names both (boot-verify reads
+    # only fresh_boot_ready; the stage names are free text).
     STAGE=ssh_hostkey
     _hk=$(/usr/local/sbin/bastion-hostkey-proof.sh proof) || { _hk_rc=$?; if [ "$_hk_rc" -eq 1 ]; then printf '%s' "$_hk" > $D; else printf 'why=%s' "$_hk" > $D; fi; exit 1; }
+    _emit "soleur-cloud-init boot stage" ssh_hostkey info
     STAGE=heartbeat_timer
     systemctl enable --now bastion-heartbeat.timer || {
       timeout 10 systemctl show -p LoadState -p Result bastion-heartbeat.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
@@ -530,6 +536,9 @@ runcmd:
     }
     timeout 60 systemctl start ssh.service || { _sl_why; exit 1; }
     i=0; until [ "$(systemctl is-active ssh.service 2>/dev/null || true)" = active ] && [ -n "$(ss -Htln 'sport = :22' 2>/dev/null || true)" ]; do i=$((i+1)); [ "$i" -lt 15 ] || { _sl_why; exit 1; }; sleep 1; done
+    _emit "soleur-cloud-init boot stage" ssh_listen info
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
+    # (#12867 PR B) The ready event records ssh.socket's state as bootcmd saw it (the first-boot window residual).
+    printf 'ssh_socket_at_bootcmd=%s' "$(head -c 16 /run/soleur/ssh-socket-at-bootcmd 2>/dev/null | tr -cd 'a-z-')" > $D
     _emit "soleur-cloud-init boot stage" fresh_boot_ready info
     trap - EXIT
