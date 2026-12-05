@@ -33,7 +33,7 @@ fail() { FAIL=$((FAIL + 1)); FAILURES+=("$1"); echo "  FAIL: $1"; }
 # the identical scoping bug that produced this file's earlier correlated-fixture
 # defect, hit again by the counter added to catch a neutered harness.
 INVOCATION_LOG="$(mktemp -t unkept-inv.XXXXXXXX)"
-# WRITTEN BY THE SUT, not by this harness. INVOCATION_LOG is appended by verdict()
+# WRITTEN BY THE SUT, not by this harness. INVOCATION_LOG is appended by hook_out()
 # BEFORE the hook is spawned, so it certifies what the harness intended to do.
 # SOLEUR_HOOK_TRACE is appended by the hook itself on entry, so a harness that
 # never runs it cannot satisfy the floor below. Measured: an expect() that
@@ -44,7 +44,7 @@ SOLEUR_HOOK_TRACE="$(mktemp -t unkept-sut.XXXXXXXX)"
 # Transcript fixtures for the closing-summary arm (2026-11-26) live here; the trap owns it.
 TX_DIR="$(mktemp -d -t unkept-tx.XXXXXXXX)"
 trap 'rm -f "$INVOCATION_LOG" "$SOLEUR_HOOK_TRACE"; rm -rf "$TX_DIR"' EXIT INT TERM
-verdict() { # <message> [extra-json] [VAR=value] -> BLOCK | ALLOW
+hook_out() { # <message> [extra-json] [VAR=value] -> the hook's raw stdout (block payload or empty)
   echo x >> "$INVOCATION_LOG"
   local msg="$1" extra="${2:-{\}}" envkv="${3:-}" out
   # stderr is captured, not discarded, so the SUT's own execution marker can be
@@ -56,7 +56,10 @@ verdict() { # <message> [extra-json] [VAR=value] -> BLOCK | ALLOW
   grep -c '^SOLEUR_HOOK_RAN$' "$_err" 2>/dev/null | grep -cv >/dev/null '^0$' \
     && printf 'ran\n' >> "$SOLEUR_HOOK_TRACE"
   rm -f "$_err"
-  printf '%s' "$out" | jq -e '.decision == "block"' >/dev/null 2>&1 && echo BLOCK || echo ALLOW
+  printf '%s' "$out"
+}
+verdict() { # <message> [extra-json] [VAR=value] -> BLOCK | ALLOW
+  hook_out "$@" | jq -e '.decision == "block"' >/dev/null 2>&1 && echo BLOCK || echo ALLOW
 }
 EXPECT_ROWS=0
 expect() { # <want> <label> <message> [VAR=value]
@@ -177,6 +180,37 @@ expect BLOCK "label NOT in the final sentence does not disarm a later promise" \
 expect BLOCK "a label mid-sentence ('Status paused: ...') is not anchored" \
   "Implementing now. Status paused: waiting on CI."
 
+echo "=== label position during a review-seat wait (#13391 session, 2026-12-02) ==="
+# The real shape: a legitimate wait on a background review seat, labelled, but
+# followed by a status sentence. The label was not last, so the hook blocked, and
+# its reason ("Do it now") pushed the agent into editing the tree under a running
+# seat. The verdict stays BLOCK; the REASON must name the label position (asserted
+# in the payload section below). The mirror row is the fix the reason asks for.
+SEAT_WAIT_LABEL="Paused: waiting on the security seat, then I'll turn all 11 reports into one fix list."
+expect BLOCK "seat-wait label followed by a status sentence still blocks" \
+  "$SEAT_WAIT_LABEL Six of seven seats have reported."
+expect ALLOW "the same seat-wait label as the final sentence is a real declaration" \
+  "Six of seven seats have reported. $SEAT_WAIT_LABEL"
+# The exact closing form review/SKILL.md prescribes for a seat wait.
+expect ALLOW "review SKILL.md's seat-wait closing form, with a trailing fenced block, is a real declaration" \
+  "Six of seven seats have reported. Paused: 1 of 7 seats outstanding (security-sentinel)
+\`\`\`text
+resume: apply the seat findings
+\`\`\`"
+# "awaiting review seats" is the session's own wait, not a hand-off to the operator,
+# so the parked-work arm must not read it as "awaiting review"; a hand-off later in
+# the same label still blocks.
+expect ALLOW "'awaiting review seats' is not 'awaiting review'" \
+  "Seven of nine seats have reported. Paused: awaiting review seats security-sentinel and test-design."
+expect BLOCK "a hand-off after 'awaiting review seats' still parks work on the operator" \
+  "Seats are back and fixed. Paused: awaiting review seats, then your merge."
+expect ALLOW "the seat carve-out is case-insensitive" \
+  "Seven of nine seats have reported. Paused: Awaiting Review Seats security-sentinel and test-design."
+expect ALLOW "the carve-out covers review agents too" \
+  "Seven of nine agents have reported. Paused: awaiting review agents security-sentinel and test-design."
+expect ALLOW "every seat phrase in the label is removed, not only the first" \
+  "Two seats are back. Paused: awaiting review seats A, then awaiting review agents B."
+
 echo "=== loop safety: stop_hook_active bounds the chain with NO persistence ==="
 r=$(verdict "Let me now do it." '{"stop_hook_active":true}')
 [ "$r" = "ALLOW" ] && pass "stop_hook_active=true -> never blocks twice in a chain" \
@@ -226,6 +260,39 @@ printf '%s' "$body" | jq -e '.reason | (test("<[a-z!/]|OPERATOR-GATE") | not) an
   && pass "reason teaches no angle-bracket markup" || fail "reason still teaches the <stop> tag"
 printf '%s' "$body" | jq -e '.reason | test("in THIS turn")' >/dev/null 2>&1 \
   && pass "reason states the required action" || fail "reason does not state the action"
+# The list of legitimate stops must include the session's OWN background agents and
+# review seats. Omitting them is what let "Do it now" override a seat wait (#13391).
+printf '%s' "$body" | jq -e '.reason | test("background agents or review seats you launched")' >/dev/null 2>&1 \
+  && pass "reason lists own background agents as a legitimate stop" \
+  || fail "reason omits own background agents / review seats from the legitimate stops"
+# The parked-work reason lists the same legitimate wait as the main reason.
+printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
+  | jq -e '.reason | test("background agents or review seats you launched")' >/dev/null 2>&1 \
+  && pass "parked-work reason lists own background agents as a legitimate stop" \
+  || fail "parked-work reason omits own background agents / review seats"
+# NO PREFIX unless a populated label sits before the final sentence. $body above is
+# one sentence, so it cannot exercise the label guard: each row below is a BLOCK with
+# two or more sentences whose earlier sentence is NOT a populated, anchored label.
+no_prefix() { # <message> <label>
+  printf '%s' "$(hook_out "$1")" \
+    | jq -e '(.decision == "block") and (.reason | startswith("Your closing text"))' >/dev/null 2>&1 \
+    && pass "$2" || fail "$2"
+}
+no_prefix "The tests pass. Implementing the fix now." "no prefix when no sentence is a label"
+no_prefix "Blocked: none. Implementing the fix now." "no prefix for an empty (no-op) label"
+no_prefix "Status paused: waiting on CI. Implementing the fix now." "no prefix for a mid-sentence label"
+printf '%s' "$body" | jq -e '.reason | test("\nDo it now, in THIS turn")' >/dev/null 2>&1 \
+  && pass "with no label the reason says 'Do it now' unconditionally" \
+  || fail "with no label the reason no longer says 'Do it now'"
+# A label that is present but NOT last: the reason says it did not count, keeps the
+# instruction conditional, and is followed by the ordinary reason body.
+LABEL_BODY=$(hook_out "$SEAT_WAIT_LABEL Six of seven seats have reported.")
+printf '%s' "$LABEL_BODY" | jq -e '.reason | startswith("Your Paused:/Blocked: label is not the final sentence, so it did not count. If the wait it names is legitimate (see below), end on that label and do not start the work that waits on it. Do any other action your closing names now.\n\nYour closing text")' >/dev/null 2>&1 \
+  && pass "reason names the label position when a label is not last" \
+  || fail "reason does not name the label position when a label is not last"
+printf '%s' "$LABEL_BODY" | jq -e '.reason | test("\nOtherwise, do it now, in THIS turn")' >/dev/null 2>&1 \
+  && pass "with a label not last, 'do it now' is conditional" \
+  || fail "with a label not last, 'do it now' is still unconditional"
 
 # Floor emitted DIRECTLY, never through the helpers it backstops.
 # Every threshold below is MEASURED from a green run, never an expected
@@ -819,10 +886,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=144
+MIN_INVOCATIONS=157
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=144
+MIN_SUT_RUNS=157
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -847,7 +914,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=154
+MIN_EXPECT_ROWS=162
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -856,7 +923,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=166
+MIN_ASSERTIONS=182
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

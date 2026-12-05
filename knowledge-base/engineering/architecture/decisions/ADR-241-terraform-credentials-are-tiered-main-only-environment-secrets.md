@@ -1379,3 +1379,22 @@ remain rotation machinery rather than migration residue. This defers only the fu
 retire any row.
 
 Re-date: 2026-12-15 all seven expired tier-a trio-baseline rows (three argv-bearer fixture rows plus four cf-access-deploy-token-mint rows) defer to the focused #13102 de-shape PR and the rotation tail. Ruled by deruelle.
+
+### 2026-12-02 (#9294): rotation-preparation render and census refinements
+
+No status change. Three review-governed refinements are recorded before the rotation tail:
+
+- **Empty-next webhook render.** The original PR-1 byte-compat expectation (empty-next renders the
+  pre-existing top-level `match`) is superseded. Measured webhook v2.8.2 behavior turns a top-level HMAC
+  mismatch into HTTP 500 even with `trigger-signature-soft-failures`; inside an `or`, the soft-failed arm
+  evaluates false and the configured mismatch response remains HTTP 403. Every hook therefore renders a
+  one-arm `or` in steady state and a primary-first two-arm `or` while `WEBHOOK_DEPLOY_SECRET_NEXT` is set.
+- **Fresh-host rotation freeze.** Fresh web-host creation remains forbidden during the rotation window.
+  The birth renderer therefore evaluates the empty-next shape only; `WEBHOOK_DEPLOY_SECRET_NEXT` is not
+  placed in birth-frozen cloud-init user-data. Existing hosts receive dual-secret renders through the
+  generation-triggered delivery paths.
+- **Census reservation spend.** A finite-expiry `@allow` may spend forward into an expiry-less
+  `tier-b`/`sink` row when the scanner-computed class has improved; expiry remains binding for a `tier-a`
+  spend. This is a class-rule refinement only, not permission to redate a `tier-a` row.
+
+Ruled by deruelle.

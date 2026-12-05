@@ -94,7 +94,9 @@
 #          opening one);
 #        * `stop_hook_active` means restating the parked sentence once clears it;
 #        * `SubagentStop` is unregistered, so a sub-agent parking its deliverable
-#          on the parent is unobserved.
+#          on the parent is unobserved;
+#        * `review seats` / `review agents` is removed before PARKED_RE (the
+#          session's own wait), so "awaiting review seats and review" escapes.
 #      None is closable by widening the regex -- the assembly reads ONE STRING and
 #      never consults gh, git or pipeline state, so it cannot see that a PR is open.
 #      Written down because a guard that reads complete is worse than one whose
@@ -121,6 +123,10 @@
 #      satisfies the escape hatch whether or not it is a real declaration, because
 #      a label a person writes unprompted is the price of not showing them markup.
 #      Empty labels (`Blocked: none.`) are excluded; a populated one still counts.
+#      The LABEL POSITION prefix (below) tells a model whose label is not last how
+#      to end on it, which widens nothing: moving it last was always enough. It
+#      reads the same sentence split, so a label wrapped or broken by "e.g. " is
+#      called "not the final sentence" (a pre-existing split limit, not a new arm).
 #   7. WEB SESSIONS OPT OUT. This hook is operator-CLI vocabulary: its block reason
 #      instructs the model in words a chat user must never see, and the web runtime
 #      loads it anyway (see WEB RUNTIME OPT-OUT below). Accepted trade-off: the
@@ -502,17 +508,24 @@ PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|ir
 # escape, it would otherwise reverse that judgement for labelled turns without
 # amending the residual.
 PARKED_SENTENCE=$(printf '%s\n' "$CLOSING" | grep -iE "$STOP_MARK_RE" | tail -n 1)
+# The session's own review seats and agents are a legitimate wait (item (a) of both
+# reasons), so "awaiting review seats X" must not read as "awaiting review" (#13580
+# review). Only that phrase is removed; a hand-off later in the same sentence
+# ("awaiting review seats, then your merge") still matches PARKED_RE. Bracket
+# classes, not sed's GNU-only `I` flag, because this hook runs on macOS too.
+PARKED_SEATLESS=$(sed -E 's/[Rr][Ee][Vv][Ii][Ee][Ww][[:space:]]+([Ss][Ee][Aa][Tt]|[Aa][Gg][Ee][Nn][Tt])[Ss]?//g' <<<"$PARKED_SENTENCE")
 if [ -n "$PARKED_SENTENCE" ] &&
    ! grep -q '?' < <(printf '%s' "$PROSE" | sed 's/[[:space:]]*$//' | tail -c 2) &&
-   { grep -qiE "$PARKED_RE" <<<"$PARKED_SENTENCE" || grep -qiE "$PARKED_GO_RE" <<<"$PARKED_SENTENCE"; } &&
+   { grep -qiE "$PARKED_RE" <<<"$PARKED_SEATLESS" || grep -qiE "$PARKED_GO_RE" <<<"$PARKED_SENTENCE"; } &&
    ! grep -qiE "$PARKED_AUTH_RE" <<<"$PARKED_SENTENCE"; then
   PARKED_REASON="Your Paused/Blocked line hands finished pipeline work back to the operator. That is not a
 legitimate gate -- it defers to someone who should not be asked.
 
 Marking a PR ready, editing its body, filing a follow-up issue, and running review, compound, ship or
 merge on a green PR are YOURS. \"Waiting for your go\" on any of them is a violation: do the act now.
-A Paused: or Blocked: line is for exactly two things: (a) an external event you cannot advance (a CI run in
-progress, a queued lock, a vendor reply), or (b) an operator-reserved act (money, scope, legal, brand,
+A Paused: or Blocked: line is for exactly two things: (a) an event you cannot advance this turn (a CI run in
+progress, a queued lock, a vendor reply, background agents or review seats you launched that have not
+reported), or (b) an operator-reserved act (money, scope, legal, brand,
 production-mutating authorization).
 
   rf-never-skip-qa-review-before-merging: \"Carry every PR to MERGED in-session;
@@ -608,17 +621,39 @@ done <<< "$CLOSING"
 
 [[ -n "$FIRED" ]] || exit 0
 
-REASON="Your closing text names an action you have not taken -- ${FIRED} -- and the turn is ending.
+# LABEL POSITION (#13391 session, 2026-12-02). A turn that wrote a real label but put
+# a status sentence after it is blocked like any other promise, and "Do it now" alone
+# pushed the agent into starting the deferred work under a still-running review seat.
+# When a populated label sits in CLOSING, say first that it did not count, and keep
+# the instruction CONDITIONAL: this is wording only, never a verdict, and it cannot
+# tell which action the label covers. A label that also covers an unrelated promise
+# ("Blocked: vendor down. I will fix the lint error.") must still get "do it now".
+# The final sentence is never a label here: that case exited at the escape hatch.
+LABEL_PREFIX=""
+while IFS= read -r s; do
+  if is_stop_mark "$s"; then
+    LABEL_PREFIX="Your Paused:/Blocked: label is not the final sentence, so it did not count. If the wait it names is legitimate (see below), end on that label and do not start the work that waits on it. Do any other action your closing names now.
 
-Do it now, in THIS turn. Writing the next action down is not doing it.
+"
+    break
+  fi
+done <<< "$CLOSING"
+# With a label present, "do it now" covers only the actions the label does not wait on.
+DO_NOW="Do it now"
+[[ -z "$LABEL_PREFIX" ]] || DO_NOW="Otherwise, do it now"
+
+REASON="${LABEL_PREFIX}Your closing text names an action you have not taken -- ${FIRED} -- and the turn is ending.
+
+${DO_NOW}, in THIS turn. Writing the next action down is not doing it.
 
 If the stop is legitimate, end the message with ONE plain sentence that starts with
 the label and says why (no markup, no sentence break inside it):
   Paused: the one thing you are waiting on.
   Blocked: the one thing that is blocking you.
 
-A stop is legitimate ONLY when (a) an external event you cannot advance is pending (a CI run,
-a queued lock, a vendor reply) or (b) the next step is an operator-reserved act (money, scope,
+A stop is legitimate ONLY when (a) an event you cannot advance this turn is pending (a CI run,
+a queued lock, a vendor reply, background agents or review seats you launched that have not
+reported) or (b) the next step is an operator-reserved act (money, scope,
 legal, brand, production-mutating authorization). Waiting for the operator's go or approval on
 your own pipeline steps (mark a PR ready, edit its body, file a follow-up, run review, compound
 or ship, merge a green PR) is not a legitimate stop: do the step.
