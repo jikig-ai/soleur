@@ -175,6 +175,18 @@ expect BLOCK "label NOT in the final sentence does not disarm a later promise" \
 expect BLOCK "a label mid-sentence ('Status paused: ...') is not anchored" \
   "Implementing now. Status paused: waiting on CI."
 
+echo "=== label position during a review-seat wait (#13391 session, 2026-12-02) ==="
+# The real shape: a legitimate wait on a background review seat, labelled, but
+# followed by a status sentence. The label was not last, so the hook blocked, and
+# its reason ("Do it now") pushed the agent into editing the tree under a running
+# seat. The verdict stays BLOCK; the REASON must name the label position (asserted
+# in the payload section below). The mirror row is the fix the reason asks for.
+SEAT_WAIT_LABEL="Paused: waiting on the security seat, then I'll turn all 11 reports into one fix list."
+expect BLOCK "seat-wait label followed by a status sentence still blocks" \
+  "$SEAT_WAIT_LABEL Six of seven seats have reported."
+expect ALLOW "the same seat-wait label as the final sentence is a real declaration" \
+  "Six of seven seats have reported. $SEAT_WAIT_LABEL"
+
 echo "=== loop safety: stop_hook_active bounds the chain with NO persistence ==="
 r=$(verdict "Let me now do it." '{"stop_hook_active":true}')
 [ "$r" = "ALLOW" ] && pass "stop_hook_active=true -> never blocks twice in a chain" \
@@ -224,6 +236,28 @@ printf '%s' "$body" | jq -e '.reason | (test("<[a-z!/]|OPERATOR-GATE") | not) an
   && pass "reason teaches no angle-bracket markup" || fail "reason still teaches the <stop> tag"
 printf '%s' "$body" | jq -e '.reason | test("in THIS turn")' >/dev/null 2>&1 \
   && pass "reason states the required action" || fail "reason does not state the action"
+# The list of legitimate stops must include the session's OWN background agents and
+# review seats. Omitting them is what let "Do it now" override a seat wait (#13391).
+printf '%s' "$body" | jq -e '.reason | test("background agents or review seats you launched")' >/dev/null 2>&1 \
+  && pass "reason lists own background agents as a legitimate stop" \
+  || fail "reason omits own background agents / review seats from the legitimate stops"
+# No label in this message, so the label-position prefix must NOT appear.
+printf '%s' "$body" | jq -e '.reason | test("not the final sentence") | not' >/dev/null 2>&1 \
+  && pass "label-position prefix absent when no label was written" \
+  || fail "label-position prefix shown for a message with no label"
+# A label that is present but NOT last: the reason must say so, and must tell the
+# model not to start the deferred action. Spawned with the SUT marker captured,
+# exactly as verdict() does, so the conservation check stays honest.
+LABEL_ERR=$(mktemp -t unkept-lerr.XXXXXXXX)
+LABEL_BODY=$(jq -n --arg m "$SEAT_WAIT_LABEL Six of seven seats have reported." \
+  '{last_assistant_message:$m}' | bash "$HOOK" 2>"$LABEL_ERR")
+grep -c '^SOLEUR_HOOK_RAN$' "$LABEL_ERR" 2>/dev/null | grep -cv >/dev/null '^0$' \
+  && printf 'ran\n' >> "$SOLEUR_HOOK_TRACE"
+rm -f "$LABEL_ERR"
+EXPECT_ROWS=$((EXPECT_ROWS + 1)); echo x >> "$INVOCATION_LOG"
+printf '%s' "$LABEL_BODY" | jq -e '.reason | startswith("Your label is not the final sentence. Move it last; do not start the deferred action.")' >/dev/null 2>&1 \
+  && pass "reason names the label position when a label is not last" \
+  || fail "reason does not name the label position when a label is not last"
 
 # Floor emitted DIRECTLY, never through the helpers it backstops.
 # Every threshold below is MEASURED from a green run, never an expected
@@ -454,10 +488,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=74
+MIN_INVOCATIONS=77
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=74
+MIN_SUT_RUNS=77
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -482,7 +516,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=81
+MIN_EXPECT_ROWS=84
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -491,7 +525,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=93
+MIN_ASSERTIONS=98
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

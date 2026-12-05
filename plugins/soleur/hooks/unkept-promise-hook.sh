@@ -376,7 +376,21 @@ done <<< "$CLOSING"
 
 [[ -n "$FIRED" ]] || exit 0
 
-REASON="Your closing text names an action you have not taken -- ${FIRED} -- and the turn is ending.
+# LABEL POSITION (#13391 session, 2026-12-02). A turn that wrote a real label but put
+# a status sentence after it is blocked like any other promise, and "Do it now" alone
+# pushed the agent into starting the deferred work under a still-running review seat.
+# When a populated label sits in CLOSING but is not the final sentence, say so first.
+LABEL_PREFIX=""
+while IFS= read -r s; do
+  if is_stop_mark "$s"; then
+    LABEL_PREFIX="Your label is not the final sentence. Move it last; do not start the deferred action.
+
+"
+    break
+  fi
+done < <(printf '%s\n' "$CLOSING" | sed '$d')
+
+REASON="${LABEL_PREFIX}Your closing text names an action you have not taken -- ${FIRED} -- and the turn is ending.
 
 Do it now, in THIS turn. Writing the next action down is not doing it.
 
@@ -386,7 +400,8 @@ the label and says why (no markup, no sentence break inside it):
   Blocked: the one thing that is blocking you.
 
 A stop is legitimate ONLY when (a) an external event you cannot advance is pending (a CI run,
-a queued lock, a vendor reply) or (b) the next step is an operator-reserved act (money, scope,
+a queued lock, a vendor reply, background agents or review seats you launched that have not
+reported) or (b) the next step is an operator-reserved act (money, scope,
 legal, brand, production-mutating authorization). Waiting for the operator's go or approval on
 your own pipeline steps (mark a PR ready, edit its body, file a follow-up, run review, compound
 or ship, merge a green PR) is not a legitimate stop: do the step.
