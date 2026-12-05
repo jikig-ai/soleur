@@ -734,7 +734,7 @@ resource "sentry_alert" "art17_workspace_tree_erasure_incomplete" {
 # server/dsar-workspace-source.ts emits ONE reportSilentFallback with op=dsar-workspace-source-unavailable and a `host`
 # tag. A misconfigured host is an operator fix (moving the job to another host would hide it), so every repeat must
 # re-page: the trigger group is EMPTY on purpose (#13559), and an empty group fires on every event the `op` filter
-# matches. Not the art17 set: Sentry refuses `event_frequency_count` as a trigger on create (README.md "Trigger
+# matches. Not the art17 set: Sentry refuses `event_frequency_count` as a trigger on create and update (README.md "Trigger
 # conditions Sentry accepts (#13559)"). This relies on Sentry treating an empty group as always-triggered (workflow
 # engine code and tests, not public docs); switch to a native `every_event` trigger once a provider release models it
 # (#13563). Resolve the Sentry issue after the fix, never archive it (an archived issue fires nothing); runbook
@@ -749,7 +749,6 @@ resource "sentry_alert" "dsar_workspace_source_unavailable" {
   frequency_minutes = 48
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  # Empty, on purpose (#13559): an empty trigger group fires on EVERY event.
   trigger_conditions = []
 
   action_filters = [
@@ -2467,6 +2466,9 @@ resource "sentry_alert" "workspaces_luks_drift" {
 # events in ONE group, and each deploy mints its own group sized by the puller count.
 # (Not literally unfireable — re-deploying the SAME tag within the hour reuses the group
 # — but a first-miss on a fresh tag, the case that matters, could never page.)
+# (2026-12-05, #13559: Sentry now refuses `event_frequency_count` as a trigger on any write,
+# so for a NEW or edited rule the fleet-independent setting is `trigger_conditions = []`;
+# README.md "Trigger conditions Sentry accepts".)
 #
 # web_terminal_boot_fatal (above) and git_data_boot_fatal use value = 0 for the same reason. Do
 # not raise any of them: a strict `>` over a threshold of 1 cannot page a single event in a group

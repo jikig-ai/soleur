@@ -555,7 +555,8 @@ None.
 - **Guard 5 can freeze the root (user-impact review).** If any of the 37 legacy rules plans a write (an edit in
   Sentry's alert editor, an unknown `issue_stream_monitor` id, a provider bump), every Sentry rule change is blocked,
   including a new rule that protects other users. Remedy: migrate that rule in the blocking PR per the README
-  checklist, or undo the editor change; Guard 5 is never bypassed. Whether the first such red also moves #13563 into
+  checklist; Guard 5 is never bypassed. For the 6 frequency-only rules with a threshold above 0 the interim is `[]`,
+  which over-pages until #13563 (review of #13561; decision row 2026-12-05). Whether the first such red also moves #13563 into
   the current milestone is the pending operator priority row in `decision-challenges.md`.
 - **Repair of a user-protecting legacy rule is refused.** If `art17-erasure-incomplete` or another legacy rule that
   pages for one subject (e.g. `ops-email-delivery-failure`) is disabled or changed in the editor, the daily drift
@@ -565,6 +566,12 @@ None.
   triggers without re-validating them. A change to the stored shape surfaces in the drift probe; a rule that keeps its
   stored shape but stops firing is not detectable. Accepted until #13563, whose body already says to migrate all 37 "if Sentry starts re-validating or disabling
   stored workflows".
+- **An archived Sentry issue silences later requesters (accepted residual).** The rule pages per issue; if the
+  `op=dsar-workspace-source-unavailable` issue is archived or ignored, every later requester on the same misconfigured
+  host gets no page, and no probe watches issue status. Mitigation: the runbook says resolve, never archive, and gives
+  the resolve call. Revisit if an archive is observed.
+- **The gap count must survive the auto-close of #13559.** The green apply closes #13559, so the M3 count is tracked
+  on #13601 instead.
 - CPO sign-off: approved-with-conditions (2026-12-04); conditions folded in as AC P1 (no runtime app file changes),
   AC M3 (gap count), this bullet (vendor dependency), and decision row "milestone of #13563" (operator, priority).
 - `soleur:engineering:review:user-impact-reviewer` runs at review time (single-user-incident threshold).
@@ -863,7 +870,7 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
 - [ ] M2. Read-only GET of the live workflow named `dsar-workspace-source-unavailable` returns `triggers.conditions`
       empty, `config.frequency` 48, `enabled` true, and one action filter whose only condition is
       `tagged_event op eq dsar-workspace-source-unavailable`.
-- [ ] M3. Gap count posted on #13559 (CLO must 1), windowed 2026-12-04T14:57Z to the workflow's `dateCreated`, from
+- [ ] M3. Gap count (count only, no job ids: public repo) posted on #13601 and linked from #13559 (CLO must 1), windowed 2026-12-04T14:57Z to the workflow's `dateCreated`, from
       Sentry issues for `op:dsar-workspace-source-unavailable` and `dsar_export_jobs` rows with
       `failure_reason = 'workspace_source_unavailable'`; non-zero opens the operator-assigned `action-required` issue
       of Phase 4 step 11. (The art17 rules' survival is proven by AC P5's zero updates/deletes

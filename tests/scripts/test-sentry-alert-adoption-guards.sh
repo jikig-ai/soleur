@@ -41,7 +41,7 @@ BINDING="$REPO_ROOT/scripts/sentry-monitor-binding-gate.sh"
 CREATE_GATE="$REPO_ROOT/scripts/sentry-create-gate.sh"
 WF="$REPO_ROOT/.github/workflows/apply-sentry-infra.yml"
 pass=0; fail=0
-EXPECTED_TESTS=86
+EXPECTED_TESTS=91
 
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 
@@ -1316,13 +1316,18 @@ t_g5_1_art17_create_red() {
   fi
 }
 
-# G5-2 — an unrelated edit to a live legacy rule re-sends its triggers.
+# G5-2 — an unrelated edit to a live legacy rule re-sends its triggers. The
+# realistic shape: before and after BOTH carry the art17 set, only `name`
+# changes, so a guard that skips unchanged trigger lists reds here.
 t_g5_2_art17_update_red() {
-  local f; f=$(_plan "$(_trow art17_erasure_incomplete '["update"]' "$ART17" '{}')" | _write g5-2)
+  local f; f=$(_plan "$(_trow art17_erasure_incomplete '["update"]' "$ART17" '{}')" \
+    | jq -c '.resource_changes[0].change |= (.before = .after | .before.name = "old-name" | .after.name = "new-name")' \
+    | _write g5-2)
   local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
   local msg; msg=$(_err bash "$TRIPWIRE" "$f")
-  if [[ "$rc" -eq 1 ]] && grep -qE 'sentry_alert\.art17_erasure_incomplete actions=update trigger_conditions=\[[^]]*event_frequency_count' <<<"$msg"; then
-    _report "G5-2 an UPDATE whose after keeps the art17 set REDs" ok
+  if [[ "$rc" -eq 1 ]] && jq -e '.resource_changes[0].change | .before.trigger_conditions == .after.trigger_conditions' "$f" >/dev/null \
+     && grep -qE 'sentry_alert\.art17_erasure_incomplete actions=update trigger_conditions=\[[^]]*event_frequency_count' <<<"$msg"; then
+    _report "G5-2 an UPDATE whose before and after keep the same art17 set REDs" ok
   else
     _report "G5-2 an update keeping the art17 set REDs" fail "rc=$rc (want 1); msg=$msg"
   fi
@@ -1374,17 +1379,19 @@ t_g5_5_second_row_red() {
 # G5-6 — fail closed on any key outside the allowlist, including one a future
 # provider might model (`every_event`) or a native non-lifecycle type.
 t_g5_6_key_outside_allowlist_red() {
-  local a b
+  local a b c
   a=$(_plan "$(_trow r_uniq '["create"]' '[{"event_unique_user_frequency_count":{"interval":"1h","value":5}}]')" | _write g5-6a)
   b=$(_plan "$(_trow r_every '["create"]' '["first_seen_event",{"every_event":{}}]')" | _write g5-6b)
-  local rc_a rc_b; rc_a=$(_rc bash "$TRIPWIRE" "$a"); rc_b=$(_rc bash "$TRIPWIRE" "$b")
-  local ma mb; ma=$(_err bash "$TRIPWIRE" "$a"); mb=$(_err bash "$TRIPWIRE" "$b")
-  if [[ "$rc_a" -eq 1 && "$rc_b" -eq 1 ]] \
+  c=$(_plan "$(_trow r_tag '["create"]' '[{"tagged_event":{"key":"op","match":"eq","value":"x"}}]')" | _write g5-6c)
+  local rc_a rc_b rc_c; rc_a=$(_rc bash "$TRIPWIRE" "$a"); rc_b=$(_rc bash "$TRIPWIRE" "$b"); rc_c=$(_rc bash "$TRIPWIRE" "$c")
+  local ma mb mc; ma=$(_err bash "$TRIPWIRE" "$a"); mb=$(_err bash "$TRIPWIRE" "$b"); mc=$(_err bash "$TRIPWIRE" "$c")
+  if [[ "$rc_a" -eq 1 && "$rc_b" -eq 1 && "$rc_c" -eq 1 ]] \
      && grep -qE 'sentry_alert\.r_uniq actions=create trigger_conditions=\[[^]]*event_unique_user_frequency_count' <<<"$ma" \
-     && grep -qE 'sentry_alert\.r_every actions=create trigger_conditions=\[[^]]*every_event' <<<"$mb"; then
+     && grep -qE 'sentry_alert\.r_every actions=create trigger_conditions=\[[^]]*every_event' <<<"$mb" \
+     && grep -qE 'sentry_alert\.r_tag actions=create trigger_conditions=\[tagged_event\]' <<<"$mc"; then
     _report "G5-6 a trigger key outside the allowlist REDs (fail closed)" ok
   else
-    _report "G5-6 a key outside the allowlist REDs" fail "rc_a=$rc_a rc_b=$rc_b; msgs: $ma / $mb"
+    _report "G5-6 a key outside the allowlist REDs" fail "rc_a=$rc_a rc_b=$rc_b rc_c=$rc_c; msgs: $ma / $mb / $mc"
   fi
 }
 
@@ -1452,15 +1459,75 @@ t_g5_10_frozen_pair_refused_by_guard2() {
 # action-filter type turns a PR-time refusal back into an apply-time 400, so the
 # widening must need a visible edit here, not only in the script. On a provider
 # bump, move this pin, the allowlist and G5-6's `every_event` row together.
+# The provider pin is part of the pin: a bump reds here and forces the re-derivation.
 t_g5_11_allowlist_set_identity() {
-  local got
-  got=$(grep -E '^[[:space:]]*def allow:' "$TRIPWIRE" | sed -E 's/.*def allow:[[:space:]]*//; s/;[[:space:]]*$//' \
+  local got ver
+  got=$(grep -E "^GUARD5_ALLOW='def allow:" "$TRIPWIRE" | sed -E "s/^GUARD5_ALLOW='def allow:[[:space:]]*//; s/;'[[:space:]]*\$//" \
         | jq -c 'sort' 2>/dev/null)
+  ver=$(grep -cE '^[[:space:]]*version[[:space:]]*=[[:space:]]*"0\.15\.7"[[:space:]]*$' "$REPO_ROOT/apps/web-platform/infra/sentry/versions.tf")
   if [[ "$got" == '["first_seen_event","issue_resolved_trigger","reappeared_event","regression_event"]' ]] \
-     && [[ "$(grep -cE '^[[:space:]]*def allow:' "$TRIPWIRE")" -eq 1 ]]; then
+     && [[ "$(grep -cE 'def allow:' "$TRIPWIRE")" -eq 1 ]] && [[ "$ver" -eq 1 ]]; then
     _report "G5-11 the Guard 5 allowlist is exactly the four lifecycle trigger keys" ok
   else
-    _report "G5-11 the Guard 5 allowlist is exactly the four lifecycle keys" fail "got=${got:-<no def allow: line>}"
+    _report "G5-11 the Guard 5 allowlist is exactly the four lifecycle keys" fail "got=${got:-<no GUARD5_ALLOW line>} provider-pin-lines=$ver"
+  fi
+}
+
+# G5-12 — an import that also updates carries its triggers to Sentry: the
+# three live `import {}` blocks make this reachable (Guard 2's twin is G2-8).
+t_g5_12_import_update_red() {
+  local f; f=$(_plan "$(_trow imported_rule '["update"]' "$ART17" '{}')" \
+    | jq -c '.resource_changes[0].change.importing = {"id": "123"}' | _write g5-12)
+  local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
+  local msg; msg=$(_err bash "$TRIPWIRE" "$f")
+  if [[ "$rc" -eq 1 ]] && grep -qE 'sentry_alert\.imported_rule actions=update trigger_conditions=\[[^]]*event_frequency_count' <<<"$msg"; then
+    _report "G5-12 an import that also UPDATEs with the art17 set REDs" ok
+  else
+    _report "G5-12 an import plus update REDs" fail "rc=$rc (want 1); msg=$msg"
+  fi
+}
+
+# G5-13 — an element is judged by its ONE type: a typeless element (HCL `{}`,
+# every key null) or one carrying two lifecycle keys cannot be validated.
+t_g5_13_typeless_or_two_key_element_red() {
+  local a b
+  a=$(_plan "$(_trow r_typeless '["create"]' '[{}]')" | _write g5-13a)
+  b=$(_plan "$(_trow r_two '["create"]' '[{"first_seen_event":{},"reappeared_event":{}}]')" | _write g5-13b)
+  local rc_a rc_b; rc_a=$(_rc bash "$TRIPWIRE" "$a"); rc_b=$(_rc bash "$TRIPWIRE" "$b")
+  local ma mb; ma=$(_err bash "$TRIPWIRE" "$a"); mb=$(_err bash "$TRIPWIRE" "$b")
+  if [[ "$rc_a" -eq 1 && "$rc_b" -eq 1 ]] \
+     && grep -qE 'sentry_alert\.r_typeless actions=create trigger_conditions=\[\{\}\]' <<<"$ma" \
+     && grep -qE 'sentry_alert\.r_two actions=create trigger_conditions=\[\{first_seen_event\+reappeared_event\}\]' <<<"$mb"; then
+    _report "G5-13 a typeless element or a two-key element REDs" ok
+  else
+    _report "G5-13 a typeless or two-key element REDs" fail "rc_a=$rc_a rc_b=$rc_b; msgs: $ma / $mb"
+  fi
+}
+
+# G5-14 — a non-object after_unknown cannot be read, so it refuses (never PASS).
+t_g5_14_non_object_after_unknown_red() {
+  local f; f=$(_plan "$(_trow r_au '["create"]' '[]' 'true')" | _write g5-14)
+  local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
+  local msg; msg=$(_err bash "$TRIPWIRE" "$f")
+  if [[ "$rc" -eq 1 ]] && grep -qE '::error::sentry_alert trigger-group guard \(Guard 5\): could not evaluate' <<<"$msg"; then
+    _report "G5-14 a non-object after_unknown is a Guard 5 refusal" ok
+  else
+    _report "G5-14 a non-object after_unknown refuses" fail "rc=$rc (want 1); msg=$msg"
+  fi
+}
+
+# G5-15 — the floor counts ROWS: a string or number `resource_changes` has a
+# `length` but no rows, so it must not reach a PASS line that claims N rows.
+t_g5_15_non_array_resource_changes_red() {
+  local a b
+  a=$(printf '{"resource_changes":"abc"}' | _write g5-15a)
+  b=$(printf '{"resource_changes":5}' | _write g5-15b)
+  local rc_a rc_b; rc_a=$(_rc bash "$TRIPWIRE" "$a"); rc_b=$(_rc bash "$TRIPWIRE" "$b")
+  local ma; ma=$(_err bash "$TRIPWIRE" "$a")
+  if [[ "$rc_a" -eq 1 && "$rc_b" -eq 1 ]] && grep -q 'could not read .resource_changes' <<<"$ma"; then
+    _report "G5-15 a non-array resource_changes is refused by the floor" ok
+  else
+    _report "G5-15 a non-array resource_changes refuses" fail "rc_a=$rc_a rc_b=$rc_b; msg=$ma"
   fi
 }
 
@@ -1470,7 +1537,7 @@ t_g5_p1_empty_create_passes() {
   local f; f=$(_plan "$(_trow dsar_workspace_source_unavailable '["create"]' '[]')" | _write g5-p1)
   local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
   local out; out=$(bash "$TRIPWIRE" "$f" 2>/dev/null)
-  if [[ "$rc" -eq 0 ]] && grep -q 'Guard 5' <<<"$out"; then
+  if [[ "$rc" -eq 0 ]] && grep -qE 'no sentry_alert write outside the trigger group \(Guard 5\) in [0-9]+ plan row' <<<"$out"; then
     _report "G5-P1 a CREATE with an empty trigger group PASSes and the PASS line counts Guard 5" ok
   else
     _report "G5-P1 an empty-trigger create passes" fail "rc=$rc want 0; out=$out msg=$(_err bash "$TRIPWIRE" "$f")"
@@ -1528,6 +1595,22 @@ t_g5_p5_unknown_monitor_update_passes() {
   fi
 }
 
+# G5-P6 — must-PASS: the after_unknown shape Terraform really plans for a KNOWN
+# lifecycle list (one `{}` per element, no `true`), on an update whose before
+# equals after. A guard that treats any non-empty after_unknown list as unknown
+# reds here.
+t_g5_p6_real_after_unknown_shape_passes() {
+  local f; f=$(_plan "$(_trow trans_rule '["update"]' "$TRANS" \
+                 '{"trigger_conditions":[{"first_seen_event":{}},{"reappeared_event":{}},{"regression_event":{}}]}')" \
+    | jq -c '.resource_changes[0].change |= (.before = .after | .before.name = "a" | .after.name = "b")' | _write g5-p6)
+  local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
+  if [[ "$rc" -eq 0 ]]; then
+    _report "G5-P6 an UPDATE with Terraform's real after_unknown shape for lifecycle triggers PASSes" ok
+  else
+    _report "G5-P6 a real-shape lifecycle update passes" fail "rc=$rc want 0; msg=$(_err bash "$TRIPWIRE" "$f")"
+  fi
+}
+
 t_a1_issue_alert_create_red
 t_a2_not_ack_reachable
 t_a3_unexplained_sentry_alert_create_red
@@ -1557,11 +1640,16 @@ t_g5_8_jq_error_is_refusal
 t_g5_9_zero_rows_red
 t_g5_10_frozen_pair_refused_by_guard2
 t_g5_11_allowlist_set_identity
+t_g5_12_import_update_red
+t_g5_13_typeless_or_two_key_element_red
+t_g5_14_non_object_after_unknown_red
+t_g5_15_non_array_resource_changes_red
 t_g5_p1_empty_create_passes
 t_g5_p2_transitions_create_passes
 t_g5_p3_legacy_noops_pass
 t_g5_p4_migration_update_passes
 t_g5_p5_unknown_monitor_update_passes
+t_g5_p6_real_after_unknown_shape_passes
 t_b1_missing_import_red
 t_b2_missing_forget_red
 t_b3_mismatched_membership_red

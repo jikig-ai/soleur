@@ -58,35 +58,60 @@ Since getsentry/sentry PR #129225 (2026-11-19), every workflow create and update
 WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filter condition, not a trigger: the
 `dsar-workspace-source-unavailable` create failed on `main` with exactly that 400.
 
-- **The rule.** `trigger_conditions` may carry only `first_seen_event`, `reappeared_event`, `regression_event` and
-  `issue_resolved_trigger` (the WORKFLOW_TRIGGER group as provider 0.15.7 models it). Guard 5 in
-  `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, and a value unknown at plan time, on every
-  create, update and replace in both `plan_pr` and `apply`.
+- **The rule.** Each element of `trigger_conditions` carries exactly one of `first_seen_event`, `reappeared_event`,
+  `regression_event` and `issue_resolved_trigger` (the WORKFLOW_TRIGGER group as provider 0.15.7 models it). Guard 5
+  in `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, a typeless element, and a value unknown at
+  plan time, on every create, update and replace in both `plan_pr` and `apply`.
 - **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
-  filters match pages, throttled by `frequency_minutes` per issue. Example: `dsar_workspace_source_unavailable`.
+  filters match pages, throttled by `frequency_minutes` per issue. This is Sentry engine behaviour, not public docs:
+  `Workflow.evaluate_trigger_conditions` returns triggered for a group with no conditions, and Sentry's own
+  `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
+  `knowledge-base/project/learnings/2026-09-24-the-alarm-my-plan-relied-on-could-not-page-and-my-census-read-one-spelling.md`.
+  With no trigger narrowing it, the action filters are the rule's only scope, so a rule with empty filters pages on
+  everything (`knowledge-base/project/learnings/bug-fixes/2026-06-02-sentry-auth-alert-rules-drifted-to-empty-filters-not-a-red-herring.md`):
+  pin the filter in an op-contract test. Example: `dsar_workspace_source_unavailable` (declared in #13561; live once
+  `apply-sentry-infra.yml` has applied it on merge).
 - **Page past a threshold:** `trigger_conditions = []` plus `event_frequency_count { interval, value }` in
   `action_filters[].conditions`. **Not usable yet:** the projection maps only `tagged_event` in `condition_kinds`
   (`tests/scripts/lib/sentry-alert-projection.jq`), so this shape reds the reference gate until both projection sides
   and a shape-parity row map it (#13563).
 - **Lifecycle triggers plus an action-filter frequency does NOT re-page.** Action filters run only after a trigger
   fires, so an open issue swallows every later event.
-- **Migrating a legacy rule (Guard 5 refused your edit).** 37 live rules still carry `event_frequency_count` in
-  `trigger_conditions`; they page only because Terraform never re-PUTs them. Any attribute edit re-sends the triggers,
-  so migrate the rule in the same PR:
-  1. art17 shape (three lifecycle triggers + `event_frequency_count {1h, 0}`) -> `trigger_conditions = []`;
-     frequency-only `{i, v>0}` -> blocked on the projection mapping above (#13563); the frozen pair -> #7985.
+- **The 37 legacy rules (as of 2026-12-04).** They still carry `event_frequency_count` in `trigger_conditions` and still
+  fire: Sentry validates on write, not on evaluation. Read back 2026-12-05 (read-only GET of `/workflows/`):
+  `git-data-boot-warning` and `web-host-github-app-key-boot`, both frequency-only, last fired 2026-11-29, after #129225.
+  The 13 art17-shape rules also carry the three lifecycle triggers under `any-short`, so they page on those regardless.
+- **Guard 5 refused your edit to a legacy rule.** Any write re-sends the stored triggers and would be a 400.
+  - **You edited the block, or something shared with it:** revert the change to that rule's block, or migrate it in the
+    same PR (below).
+  - **Its block is untouched (the plan update comes from Sentry, or the rule was deleted there):** do not re-send the old
+    shape; Sentry's editor passes the same validator, so a live save already dropped the frequency trigger. Migrate the
+    block (below).
+
+  Migration, by shape:
+  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`) and frequency-only `{i, 0}` (18 rules) ->
+     `trigger_conditions = []`: same paging.
+     Frequency-only `{i, v>0}` (6 rules: the `auth_*_burst` trio, `haiku_no_text_block_rate`,
+     `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
+     projection (#13563). If one must be written before then, use `[]` and accept that it pages from the first event
+     (throttled by `frequency_minutes`) instead of past its threshold: over-paging is recoverable, a rule Guard 5 keeps
+     unwritable is not. Note the trade-off on #13563. The frozen pair -> #7985.
   2. Regenerate that rule's `alert-reference.json` entry (`REGEN_CMD` in `scripts/sentry-alert-reference-gate.sh`, or
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
      (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
 
-  If the update comes from a change made in Sentry's alert editor that Terraform plans to undo, undo that change
-  instead. Guard 5 is never bypassed.
-- **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop. A downloaded saved-plan JSON
-  can be checked locally with `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
-- **Provider bump.** Re-derive the provider's native trigger keys, then move the Guard 5 allowlist, the suite's
-  set-identity pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`) and the `every_event` RED row
-  (G5-6) together. Once a release models `every_event`, switch `dsar_workspace_source_unavailable` to it (#13563).
+  Guard 5 is never bypassed.
+- **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the
+  live-fidelity script's re-create recipes are not guarded. For a legacy rule, a PUT or POST that re-sends
+  `event_frequency_count` as a trigger now gets the same 400: send the migrated shape.
+- **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop; it does not upload the plan
+  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, Doppler `prd_terraform`) and
+  run `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
+- **Provider bump.** Re-derive the provider's native trigger keys, then move `GUARD5_ALLOW` in the tripwire, the
+  suite's set-identity and provider-version pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`), the
+  `every_event` RED row (G5-6) and `def lifecycle` in the projection together. Once a release models `every_event`,
+  switch `dsar_workspace_source_unavailable` to it (#13563 records both switch conditions).
 
 ## Diagnostic rule: `agent-auth-failure` (temporary, #10455 / #10548)
 

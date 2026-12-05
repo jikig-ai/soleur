@@ -9,7 +9,7 @@ import { describe, it, expect } from "vitest";
 // read (the job then fails with workspace_source_unavailable, no archive). Sentry rule
 // `dsar_workspace_source_unavailable` in infra/sentry/issue-alerts.tf routes it by the `op` tag alone, with an EMPTY
 // trigger group so every event re-pages (#13559: Sentry refuses the art17 set's `event_frequency_count` as a trigger
-// on create), and alert-reference.json (the daily drift probe's reference) must carry the same rule. Renaming the op on
+// on create and update), and alert-reference.json (the daily drift probe's reference) must carry the same rule. Renaming the op on
 // either side, or putting a trigger back, darks or breaks the page while every handler test stays green.
 // The op literal is DERIVED from the emitter source (comments stripped), never restated here, and the negative controls
 // at the bottom prove each extractor fails on its mutation.
@@ -80,6 +80,9 @@ function triggerKeys(block: string): string[] | undefined {
   return [...body.matchAll(/(?:^|,)\s*\{\s*([a-z_]+)\s*=/gm)].map((m) => m[1]);
 }
 const declaresLegacy = (block: string): boolean => /^\s*legacy_trigger_conditions\s*=/m.test(block);
+/** The positive pin: the list body is blank. Key extraction fails open on spellings it does not parse (quoted keys,
+ * `for` expressions, locals), so it is used only to show what a mutant restores, never to prove emptiness. */
+const declaresEmptyTriggers = (block: string): boolean => /^\s*trigger_conditions\s*=\s*\[\s*\]\s*(#.*)?$/m.test(block);
 
 describe("dsar-workspace-source-unavailable alert op contract (#13366)", () => {
   const block = ruleBlock(tf, LABEL);
@@ -100,7 +103,7 @@ describe("dsar-workspace-source-unavailable alert op contract (#13366)", () => {
     expect(block.match(/\bemail\s*=/g)).toHaveLength(1);
     expect(block).toMatch(/\{ email = \{ target_type = "issue_owners", fallthrough_type = "ActiveMembers" \} \}/);
     // An empty trigger group fires on EVERY event (#13559); no legacy trigger may stand in for it.
-    expect(triggerKeys(block)).toEqual([]);
+    expect(declaresEmptyTriggers(block)).toBe(true);
     expect(declaresLegacy(block)).toBe(false);
   });
 
@@ -159,12 +162,26 @@ describe("dsar-workspace-source-unavailable alert op contract (#13366)", () => {
       const mutant = withTriggers(block, ART17);
       expect(mutant).not.toBe(block);
       expect(triggerKeys(mutant)).toEqual(["first_seen_event", "reappeared_event", "regression_event", "event_frequency_count"]);
+      expect(declaresEmptyTriggers(mutant)).toBe(false);
+    });
+
+    it("a trigger spelled in a form key extraction cannot parse is still rejected", () => {
+      for (const t of [
+        'trigger_conditions = [\n    { "event_frequency_count" = { interval = "1h", value = 0 } },\n  ]',
+        "trigger_conditions = [for c in local.art17 : c]",
+        "trigger_conditions = [ local.freq_trigger, ]",
+      ]) {
+        const mutant = withTriggers(block, t);
+        expect(mutant).not.toBe(block);
+        expect(declaresEmptyTriggers(mutant)).toBe(false);
+      }
     });
 
     it("deleting the trigger_conditions line is rejected", () => {
       const mutant = block.replace(/^\s*trigger_conditions\s*=.*$\n?/m, "");
       expect(mutant).not.toBe(block);
       expect(triggerKeys(mutant)).toBeUndefined();
+      expect(declaresEmptyTriggers(mutant)).toBe(false);
     });
 
     it("adding legacy_trigger_conditions = [\"every_event\"] is rejected", () => {
@@ -176,6 +193,7 @@ describe("dsar-workspace-source-unavailable alert op contract (#13366)", () => {
       const mutant = withTriggers(block, "trigger_conditions = [\n  ]");
       expect(mutant).not.toBe(block);
       expect(triggerKeys(mutant)).toEqual([]);
+      expect(declaresEmptyTriggers(mutant)).toBe(true);
     });
   });
 });

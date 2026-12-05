@@ -11,10 +11,10 @@
 #          condition (or an unknown value) in `trigger_conditions`.
 # Exit 1 = it does, or the plan could not be read or evaluated.
 #
-# GUARD MAP. A(ii), 2 and 5 live here. Guard 3 (#8630, monitor binding) is
-# scripts/sentry-monitor-binding-gate.sh; Guard 4 (#8451, frozen pin) is in
-# scripts/sentry-alert-live-fidelity.sh. All are tested in
-# tests/scripts/test-sentry-alert-adoption-guards.sh except Guard 4.
+# GUARD MAP. A(ii), 2 and 5 live here. Guard 1 (#6606, uptime) and Guard 4
+# (#8451, frozen pin) are in scripts/sentry-alert-live-fidelity.sh; Guard 3
+# (#8630, monitor binding) is scripts/sentry-monitor-binding-gate.sh. A(ii), 2,
+# 3 and 5 are tested in tests/scripts/test-sentry-alert-adoption-guards.sh.
 #
 # ── WHY A SEPARATE, NARROW TRIPWIRE ────────────────────────────────────────
 # The repo owns ZERO `sentry_issue_alert` resources. The last two
@@ -43,8 +43,9 @@
 # `ignore_changes = all` means no Update is planned today; this refusal covers
 # the day someone narrows it, and every Create (a Sentry-UI delete dropping the
 # rule from state, a label rename under [ack-destroy], `-replace`/taint).
-# It keys on the LEGACY field, not the trigger type: after the #7985 native
-# conversion the provider writes the true threshold and an update is safe.
+# It keys on the LEGACY field, not the trigger type. The #7985 native
+# conversion (`event_unique_user_frequency_count`) is itself refused by Sentry
+# as a trigger since #129225, so it is no longer a safe path; see Guard 5.
 # An import (`["no-op"]` + `importing`) is a read and is not refused.
 #
 # WHICH STATES IT READS, and why each (review of #8451):
@@ -68,13 +69,14 @@
 # update rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP
 # 400; `event_frequency_count` is an ACTION_FILTER condition. The new
 # dsar_workspace_source_unavailable rule copied the art17 set and its create
-# failed on main. The 37 live rules that still carry a frequency trigger page
-# only because Terraform never re-PUTs them; any write would be refused.
-# So a write passes only if every element of `trigger_conditions` carries one
-# of the four lifecycle keys provider 0.15.7 models natively. Anything else,
-# including a key a future provider adds, fails closed. An empty list passes:
-# an empty trigger group fires on every event (the "page on every event"
-# recipe). Recipes and the legacy-rule migration checklist:
+# failed on main. The 37 live rules (as of 2026-12-04) that still carry a
+# stored frequency trigger keep firing (read back 2026-12-05), but any write
+# to one would be refused. So a write passes only if every element of
+# `trigger_conditions` carries exactly ONE non-null key and that key is one of
+# the four lifecycle keys provider 0.15.7 models natively. Anything else
+# (a typeless element, a key a future provider adds) fails closed. An empty
+# list passes: an empty trigger group fires on every event. Evidence, recipes
+# and the legacy-rule migration checklist:
 # apps/web-platform/infra/sentry/README.md "Trigger conditions Sentry accepts
 # (#13559)"; tracking #13563.
 #
@@ -83,14 +85,17 @@
 #     would refuse the migration itself (before = art17 shape, after = []),
 #     the opposite of Guard 2, whose hazard lives in the refreshed state.
 #   * `after_unknown.trigger_conditions` only — a value computed at apply
-#     time cannot be judged, so any `true` in it refuses. Not the whole of
+#     time cannot be judged, so any `true` in it refuses, and a non-object
+#     `after_unknown` is a jq error, which refuses. Not the whole of
 #     `after_unknown`: a real create plans `id` and `monitor_ids` unknown.
 #   * `legacy_trigger_conditions` is not re-checked: Guard 2 refuses every
 #     write carrying one.
 #
-# PROVIDER BUMP: re-derive the provider's native trigger keys, then move the
-# allowlist below, the suite's set-identity pin (G5-11) and the `every_event`
-# RED row (G5-6) together.
+# PROVIDER BUMP: re-derive the provider's native trigger keys, then move
+# GUARD5_ALLOW below, the suite's set-identity pin (G5-11, which also pins the
+# provider version), the `every_event` RED row (G5-6) and `def lifecycle` in
+# tests/scripts/lib/sentry-alert-projection.jq together. The refusal message
+# prints the list from GUARD5_ALLOW, so it has no copy of its own.
 #
 # ── WHY IT IS NOT REACHABLE FROM [ack-destroy] ─────────────────────────────
 # It is invoked BEFORE the ack is consulted, in both jobs, and it never reads
@@ -124,7 +129,7 @@ fi
 # an absent or empty `resource_changes` does not mean "nothing to check" — it
 # means this is not the document we think it is, or `terraform show` failed and
 # left a stub. A guard that examined nothing must not report success.
-rows=$(jq -r '(.resource_changes // []) | length' "$PLAN" 2>/dev/null) || rows=""
+rows=$(jq -r '(.resource_changes // []) | if type == "array" then length else "not-an-array" end' "$PLAN" 2>/dev/null) || rows=""
 if [[ ! "$rows" =~ ^[0-9]+$ ]]; then
   echo "::error::sentry_issue_alert create tripwire: could not read .resource_changes from '$PLAN'." >&2
   exit 1
@@ -162,17 +167,19 @@ legacy_writes=$(jq -r '
   exit 1
 }
 
-trigger_writes=$(jq -r '
-  def allow: ["first_seen_event", "reappeared_event", "regression_event", "issue_resolved_trigger"];
+# The one copy of the Guard 5 allowlist: the jq below and the refusal message
+# both read it, and suite row G5-11 pins its set.
+GUARD5_ALLOW='def allow: ["first_seen_event", "reappeared_event", "regression_event", "issue_resolved_trigger"];'
+
+trigger_writes=$(jq -r "$GUARD5_ALLOW"'
   [ .resource_changes[]?
     | select(.type == "sentry_alert")
     | select((.change.actions // []) | (index("create") or index("update")))
-    | ((.change.after_unknown // {}) | if type == "object" then (.trigger_conditions // false) else false end
-       | [.. | select(. == true)] | length > 0) as $unknown
+    | ((.change.after_unknown // {}) | (.trigger_conditions // false) | any(..; . == true)) as $unknown
     | ((.change.after // {}) | (.trigger_conditions // [])
-       | [ .[] | to_entries[] | select(.value != null) | .key ]) as $keys
-    | select($unknown or ([ $keys[] | select(. as $k | allow | index($k) | not) ] | length > 0))
-    | "\(.address) actions=\((.change.actions // []) | join(",")) trigger_conditions=\(if $unknown then "(unknown at plan time)" else "[\($keys | join(","))]" end)" ]
+       | [ .[] | [ to_entries[] | select(.value != null) | .key ] ]) as $elems
+    | select($unknown or ([ $elems[][] ] - allow | length > 0) or any($elems[]; length != 1))
+    | "\(.address) actions=\((.change.actions // []) | join(",")) trigger_conditions=\(if $unknown then "(unknown at plan time)" else "[\($elems | map(if length == 1 then .[0] else "{\(join("+"))}" end) | join(","))]" end)" ]
   | .[]
 ' "$PLAN") || {
   echo "::error::sentry_alert trigger-group guard (Guard 5): could not evaluate trigger_conditions on '$PLAN'. Refusing to report PASS." >&2
@@ -200,8 +207,11 @@ fi
 
 if [[ -n "$trigger_writes" ]]; then
   count=$(grep -c '' <<<"$trigger_writes")
-  echo "::error::sentry_alert trigger-group guard (Guard 5): this plan WRITES ${count} sentry_alert resource(s) whose trigger_conditions carry a condition outside first_seen_event, reappeared_event, regression_event, issue_resolved_trigger (or are unknown at plan time):" >&2
+  allowed=$(jq -rn "$GUARD5_ALLOW"' allow | join(", ")') || allowed="(allowlist unreadable)"
+  # Remedy BEFORE the per-row list: GitHub keeps 10 error annotations per step,
+  # and a long list must not push the fix out of the annotations.
+  echo "::error::sentry_alert trigger-group guard (Guard 5): this plan WRITES ${count} sentry_alert resource(s) whose trigger_conditions hold an element that is not exactly one of ${allowed} (or are unknown at plan time). Sentry rejects such a write with HTTP 400 (getsentry/sentry PR #129225): event_frequency_count and every other non-lifecycle type is an action-filter condition, not a trigger." >&2
+  echo "::error::sentry_alert trigger-group guard (Guard 5): remedy — to page on every event use trigger_conditions = [] (an empty group always fires); if the value is unknown, write trigger_conditions = [] explicitly. If a named rule is a legacy rule, any write re-sends its stored triggers: if you edited its block (or something it shares), revert that change; if its block is untouched, the rule changed or was deleted in Sentry, so migrate the block rather than re-send the old shape. Which legacy shapes migrate today, and the interim for a threshold rule: apps/web-platform/infra/sentry/README.md 'Trigger conditions Sentry accepts (#13559)'; tracking #13563. There is NO acknowledgement for this and [ack-destroy] does not reach it." >&2
   while IFS= read -r line; do echo "::error::  $line" >&2; done <<<"$trigger_writes"
-  echo "::error::sentry_alert trigger-group guard (Guard 5): Sentry rejects this write with HTTP 400 (getsentry/sentry PR #129225): event_frequency_count and every other non-lifecycle type is an action-filter condition, not a trigger. To page on every event use trigger_conditions = [] (an empty group always fires). If the named rule is one of the legacy rules, any edit to it re-sends its triggers: migrate that rule in THIS PR, or, if the update comes from a change made in Sentry's alert editor, undo that change. If the value is unknown, write trigger_conditions = [] explicitly. Recipes and the migration checklist: apps/web-platform/infra/sentry/README.md 'Trigger conditions Sentry accepts (#13559)'; tracking #13563. There is NO acknowledgement for this and [ack-destroy] does not reach it." >&2
 fi
 exit 1
