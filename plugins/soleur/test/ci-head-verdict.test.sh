@@ -555,6 +555,24 @@ row_W14() { local d; d=$(mkrow W14); setready "$d" "$(iso_at -3600)" "$(iso_at -
   vrun "$d" ready-count "$PR"; ok W14.rc rc_is 0; ok W14.count eq "$OUT" 3; ok W14.nomiss nomiss "$d"
   setready "$d"; vrun "$d" ready-count "$PR"; ok W14.zero eq "$OUT" 0
   touch "$d/ready.fail"; vrun "$d" ready-count "$PR"; ok W14.error-rc rc_is 3; ok W14.error-no-stdout eq "$OUT" ""; }
+# W16 (#13543): the ready event is visible, no post-T run exists and the PR conflicts (mergeable_state dirty). GitHub builds no
+# merge ref for a conflicting PR, so no run can ever appear: the wait ends on the FIRST poll with reason=conflicting (exit 1),
+# the same reason `verdict` gives (V23), instead of spending the whole budget and reporting no-run.
+row_W16() { local d; d=$(mkrow W16); setready "$d" "$(iso_at -3600)" "$T_ISO"; addrun "$d" 6 completed failure -900; jqf "$d" pr.json '.mergeable_state = "dirty"'
+  vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
+  ok W16.rc rc_is 1; ok W16.marker w_is fail conflicting none; ok W16.one-poll polls "$d" 1; ok W16.no-sleep nsleeps "$d" 0; ok W16.nomiss nomiss "$d"; }
+# W16b: the same PR merging cleanly keeps today's answer: no-run after the whole budget (the V23b companion).
+row_W16b() { local d; d=$(mkrow W16b); setready "$d" "$(iso_at -3600)" "$T_ISO"; addrun "$d" 6 completed failure -900; jqf "$d" pr.json '.mergeable_state = "clean"'
+  vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
+  ok W16b.rc rc_is 1; ok W16b.marker w_is fail no-run none; ok W16b.polls polls "$d" 3; ok W16b.nomiss nomiss "$d"; }
+# W16c: dirty, but a post-T run exists: the run decides (run-created), the conflict arm never fires with a run present.
+row_W16c() { local d; d=$(mkrow W16c); setready "$d" "$(iso_at -3600)" "$T_ISO"; addrun "$d" 8 queued null 2; jqf "$d" pr.json '.mergeable_state = "dirty"'
+  vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
+  ok W16c.rc rc_is 0; ok W16c.marker w_is ok run-created 8; ok W16c.one-poll polls "$d" 1; }
+# W16d: dirty while the ready event is not yet visible (count == K): still no-ready-event after the budget, never conflicting.
+row_W16d() { local d; d=$(mkrow W16d); setready "$d" "$(iso_at -3600)"; jqf "$d" pr.json '.mergeable_state = "dirty"'
+  vrun "$d" wait-ready-run "$PR" --before-count 1 --timeout 30
+  ok W16d.rc rc_is 1; ok W16d.marker w_is fail no-ready-event none; ok W16d.polls polls "$d" 3; }
 
 # ── Guard 3 rows: required (read-only required-context set check, #9927) ────────────────────
 # The child (`admin-merge-ready.sh`) is a generated stub (marker + rc from the row dir) for the unit rows, selected through
@@ -1401,6 +1419,10 @@ run_row row_W12 "W12 newest event is T; no skew allowance"
 run_row row_W13 "W13 uncountable timeline fails closed (api-error)"
 run_row row_W14 "W14 ready-count counts ReadyForReviewEvents"
 run_row row_W15 "W15 a missing tool still prints the wait marker (exit 3)"
+run_row row_W16 "W16 a conflicting PR with no run ends the wait on poll 1: conflicting"
+run_row row_W16b "W16b a clean-merging PR with no run stays no-run after the budget"
+run_row row_W16c "W16c a conflicting PR with a run is still run-created"
+run_row row_W16d "W16d a conflicting PR before the ready event is visible stays no-ready-event"
 echo "== ci-head-verdict.sh: required =="
 run_row row_R1 "R1  required: child ready with every context green: complete"
 run_row row_R2 "R2  required: a context absent from another workflow reads absent; one printed workflow-basis rerun hint"
@@ -1466,6 +1488,12 @@ mutant M33 "elif [[ \"\$CMD\" == wait-ready-run ]]; then" "elif false; then" row
 mutant M34 'rs="conflicting"' 'rs="no-run-after-ready"' row_V23
 mutant M36 '"$rs" == no-run-after-ready && "$PR_MSTATE"' '"$PR_MSTATE"' row_V23
 mutant M35 '"$PR_MSTATE" == dirty ]]; then rs=' '"$PR_MSTATE" == clean ]]; then rs=' row_V23
+# wait-ready-run's conflicting arm (#13543): dropped (W16), hoisted ahead of the ready-event test (W16d), and fired with a run
+# present (W16c). M134's anchor carries the arm's head because `if [[ -z "$RUN_ID" ]]; then` alone also matches verdict's branch.
+mutant M132 '[[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }' ':' row_W16
+mutant M133 'too many ready events to count" >&2; return 1; }' 'too many ready events to count" >&2; return 1; }
+  [[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }' row_W16d
+mutant M134 'if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]]' 'if [[ -z "$RUN_ID" || "$PR_MSTATE" == dirty ]]; then [[ "$PR_MSTATE" == dirty ]]' row_W16c
 # Stall-clock rows. There is no "drop T from max(T, A)" mutant: the T gate above already holds, so an anchor at or before T
 # stalls with or without the max (equivalent by construction; row V25d pins the behaviour).
 mutant M37 'anchor_epoch="$RUN_EPOCH"' 'anchor_epoch="$t_epoch"' row_V24 row_V5
@@ -1624,14 +1652,14 @@ hermetic_selftest
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
 # MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS (the measured counts at the last edit); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1267
+MIN_ASSERTIONS=1285
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=161
+MIN_MUTANTS=164
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi

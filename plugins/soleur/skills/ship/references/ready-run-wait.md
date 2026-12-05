@@ -10,7 +10,7 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
 - An instruction to rely on CI defers the full battery, not this list: these run one suite each. If the host cannot run even these, say so in chat before readying. **Why:** PR #13441 — "rely on CI" on a contended host also skipped these, and `plugin-root-anchoring` then went red in CI.
 - Read every red job on the draft run other than `test`. `lint-bot-statuses` runs on drafts and carries the orphan-suite lint (`scripts/lint-orphan-test-suites.sh`) and the Supabase-endpoint lint (`scripts/lint-supabase-deprecated-endpoints.sh`); its red is easy to miss next to a `test` that is red by design.
-- Run the heavy guards by name from the repo root (in a worktree without `node_modules`, use `bunx`):
+- Run the heavy guards by name from the repo root, both blocks below (in a worktree without `node_modules`, use `bunx`):
 
   ```bash
   bash "${CLAUDE_PLUGIN_ROOT}/test/fixture-relative-assert.test.sh"
@@ -18,9 +18,16 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   bash "$(git rev-parse --show-toplevel)/.claude/hooks/grep-q-pipe-guard.test.sh"
   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" ruff --check
   git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"
-  (cd apps/web-platform && bunx tsc --noEmit && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
+  (cd apps/web-platform && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
   bash "$(git rev-parse --show-toplevel)/tests/scripts/test-trio-baseline-census.sh"
   ```
+
+  ```bash
+  git diff --quiet origin/main...HEAD -- '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.mjs' '*.cjs' '*.json' '*bun.lock*' '*yarn.lock' '*pnpm-lock.yaml'; rc=$?
+  if [ "$rc" -eq 0 ]; then echo "tsc skipped: the diff has no type-check input (.ts .tsx .mts .cts .js .mjs .cjs .json, a lockfile)"; else (cd apps/web-platform && bunx tsc --noEmit); fi
+  ```
+
+  CI's typecheck job still runs on the ready run, and a diff with no type-check input cannot change its verdict; a failed diff read (rc above 1) runs tsc. On a loaded host give tsc its own Bash call with `timeout: 600000`; rc 124 there is unmeasured, never a pass or a failure. **Why:** PR #13543 — tsc was chained ahead of the vitest pair with `&&` on a diff of `.md` and `.sh` files; it timed out after 15 minutes and its rc 124 hid the pair's result.
 
 - When the diff adds, registers or edits a `*.test.sh` (or a script one names), also run `bash "$(git rev-parse --show-toplevel)/scripts/test-affected-kb-consumers.test.sh"` in the background or with a Bash timeout of 600000: it takes about 200 s on a CI runner and longer on a loaded host. Its rows 2 and b1 charge a literal `knowledge-base/` path on any non-comment line of the suite file to that suite, a quoted prose pin included. **Why:** PR #13441 — a prose pin in a new suite failed rows 2/b1 in CI.
 - After a guard goes red in CI, re-run that guard locally (`bunx` for a JS guard, `bash` for a shell one) before pushing each fix commit.
@@ -50,11 +57,12 @@ Run it as one Bash call with `timeout: 420000`: the wait budget is 300 s of poll
 | exit 0, `not-applicable` | this repo has no `draft-light` job in its default-branch ci.yml | arm, exactly as before S3 |
 | `ready-count` exits 3 (no number) | nothing was readied; the PR is still a draft | fix the read (rate limit?) and re-run the whole block; never `--undo` |
 | exit 1, `no-ready-event` | the ready event was not visible within the budget | `gh pr view PR_NUMBER --json isDraft`: still a draft, re-run the whole block; readied, run `ci-head-verdict.sh verdict PR_NUMBER` |
-| exit 1, `no-run` | readied, but no ci.yml run followed within the budget | first `gh run list --workflow ci.yml --branch HEAD_BRANCH --json createdAt,headSha,event`: a run for this head created after the ready event arrived late, so run `ci-head-verdict.sh verdict PR_NUMBER` instead of undoing (#13336: one arrived 8.5 min after the ready). Otherwise `gh pr ready --undo PR_NUMBER`, then re-run the WHOLE block (it re-reads `K`; a stale `K` makes the wait pass on the first ready event) |
+| exit 1, `no-run` | readied, but no ci.yml run followed within the budget | first run `ci-head-verdict.sh verdict PR_NUMBER`; on `reason=conflicting` follow the `conflicting` row. Then `gh run list --workflow ci.yml --branch HEAD_BRANCH --json createdAt,headSha,event`: a run for this head created after the ready event arrived late, so run `ci-head-verdict.sh verdict PR_NUMBER` instead of undoing (#13336: one arrived 8.5 min after the ready). Otherwise `gh pr ready --undo PR_NUMBER`, then re-run the WHOLE block (it re-reads `K`; a stale `K` makes the wait pass on the first ready event) |
+| exit 1, `conflicting` | the PR conflicts with main, and GitHub builds no run for a conflicting PR | merge `origin/main`, resolve, push; then `ci-head-verdict.sh verdict PR_NUMBER` until `pending-full`, then arm through the arm check. Never `--undo`: undo and ready do not create a merge ref |
 | exit 1, `awaiting-approval` | a fork's run needs a maintainer to click "Approve and run" in the Actions tab | approve it, then run `ci-head-verdict.sh verdict PR_NUMBER`; `--undo` and ready again do not clear an approval gate |
 | exit 3, `api-error` | a read failed on the last poll: the ready state is UNKNOWN | run `ci-head-verdict.sh verdict PR_NUMBER`; do not undo anything on a guess |
 
-Never arm on the wait's own non-zero outcome: report "readied but unarmed" with the marker line. After a recovery step, the way back to arming is the verdict, not the wait: `ci-head-verdict.sh verdict PR_NUMBER` answering `pending-full` or `full-decided` means a ready run exists, and only then arm, through the same arm check. `no-run` or `stalled` goes back to the `--undo` row, `awaiting-approval` back to the approval row, and `state=error` (exit 3) with reason `api-error` means retry later; with reason `no-check-suites` CI never saw this head, so retrying never converges and the fix loop has nothing to inspect: recover as for `stalled` (the `--undo` row, user token; no suite exists, so nothing in flight can be cancelled and the Actions-tab check below does not apply). A `no-run` that is only minutes old may belong to another session still inside its own wait, or to an armed BEHIND PR in a Phase 7 queue wait (its expiry sync starts a fresh run): look before undoing.
+Never arm on the wait's own non-zero outcome: report "readied but unarmed" with the marker line. After a recovery step, the way back to arming is the verdict, not the wait: `ci-head-verdict.sh verdict PR_NUMBER` answering `pending-full` or `full-decided` means a ready run exists, and only then arm, through the same arm check. `no-run` or `stalled` goes back to the `--undo` row (`no-run` with `reason=conflicting` to the `conflicting` row), `awaiting-approval` back to the approval row, and `state=error` (exit 3) with reason `api-error` means retry later; with reason `no-check-suites` CI never saw this head, so retrying never converges and the fix loop has nothing to inspect: recover as for `stalled` (the `--undo` row, user token; no suite exists, so nothing in flight can be cancelled and the Actions-tab check below does not apply). A `no-run` that is only minutes old may belong to another session still inside its own wait, or to an armed BEHIND PR in a Phase 7 queue wait (its expiry sync starts a fresh run): look before undoing.
 
 ## Reading a ready PR's red `test` (Phase 7 poll, monitor, triage, admin-merge)
 
