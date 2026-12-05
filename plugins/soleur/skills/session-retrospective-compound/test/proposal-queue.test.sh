@@ -1392,7 +1392,8 @@ TIGHT, SPACED = (",", ":"), (", ", ": ")
 
 
 def dump(rec, spaced=False):
-    return json.dumps(rec, separators=SPACED if spaced else TIGHT)
+    # Raw UTF-8 like Claude Code's JSON.stringify, not \u escapes.
+    return json.dumps(rec, separators=SPACED if spaced else TIGHT, ensure_ascii=False)
 
 
 def user(blocks, sidechain=False, spaced=False):
@@ -1470,6 +1471,21 @@ lines = {
     + [user([result(2, "fixture ok", False)])],
     "r15": [user([refusal(i)], sidechain=True) for i in (1, 2, 3)],
     "r16": refusals3 + [say("fixture long " + "y" * 6000)],
+    # A clean session whose tail is a fragment of one long assistant line that says
+    # correction phrases: still the Claude arm, so they are not operator text.
+    "r16b": [user([result(1, "fixture ok", False)])]
+    + [say("fixture long " + "y" * 6000 + " you missed it, stop and revert that. Exit code: 1")],
+    # A plain-text log that printed two Claude compact_boundary records, then text.
+    "r16c": ["fixture plain-text log line"] + [boundary(), boundary()]
+    + ["fixture text " + "z" * 6000 + " that's wrong, revert that"],
+    # Another harness's JSONL (a Codex-shaped first record) that printed Claude records.
+    "r16e": [dump({"type": "session_meta", "payload": {"id": "fixture"}})] + [boundary(), boundary()]
+    + ["fixture text " + "z" * 6000],
+    # A bounded tail of blank lines: the counts come from the whole file.
+    "r16d": refusals3 + ["" for _ in range(5000)],
+    "r21": pad(8192) + refusals3 + pad(8192),
+    "r22": [user([refusal(i, msg="BLOCKED: fixture deny")]) for i in (1, 2, 3)],
+    "r23": [user([result(i, "PreToolU\u017fe fixture deny", None)]) for i in (1, 2, 3)],
     "r17": [user([refusal(i, msg="BLOCKED: fixture MARK")]) for i in (1, 2, 3)],
     "r20": [user([result(i, "Exit code 1\nfixture failure")], spaced=True) for i in (1, 2, 3)],
     "r19": [
@@ -1498,14 +1514,30 @@ rationale_has() { grep -qF -- "$1" <<<"$(grep '^RATIONALE: ' <<<"$TR_OUT")"; }
 # verdict <label> <status>: status 0 passes the row.
 verdict() { if [[ "$2" -eq 0 ]]; then pass "$1"; else fail "$1" "rc=$TR_RC out=$TR_OUT"; fi; }
 MAX4K=RETROSPECTIVE_MAX_TRANSCRIPT_BYTES=4096
-for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r17 r19 r20; do
+# The R rows' own helpers get the instrument self-test the suite's pass/fail have: a
+# verdict on a non-zero status must fail, and rationale_has must read only RATIONALE.
+helper_self_test() {
+  local bp="$passes" bf="$fails" saved="${TR_OUT:-}" rc=0
+  verdict "helper-fail" 1 >/dev/null
+  verdict "helper-pass" 0 >/dev/null
+  [[ $((fails - bf)) -eq 1 && $((passes - bp)) -eq 1 ]] || rc=1
+  TR_OUT=$'SIGNALS_MATCHED: fixture_sig\nRATIONALE: fixture_count=1.'
+  rationale_has 'fixture_count=1' || rc=1
+  ! rationale_has 'fixture_absent' || rc=1
+  ! rationale_has 'fixture_sig' || rc=1
+  passes="$bp"; fails="$bf"; TR_OUT="$saved"
+  return "$rc"
+}
+helper_self_test || { printf 'R-row helper self-test failed\n' >&2; exit 1; }
+for c in r1 r2a r2two r3 r4 r5 r6 r7a r7b r7d r7e r8 r10 r13 r14 r15 r16 r16b r16c r16d r16e r17 r19 r20 r21 r22 r23; do
   gen "$c" || { echo "trgen failed for $c" >&2; exit 2; }
 done
 [[ "$(wc -c < "$TMP/r1.jsonl")" -gt 2202010 ]] || { echo "r1 fixture under 2.1 MiB" >&2; exit 2; }
 
 tri "$TMP/r1.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && grep -qx 'SIGNALS_MATCHED: tool_failure,compaction' <<<"$TR_OUT" \
-  && rationale_has 'tool_failures=17>=3+hook_refusals=15' && rationale_has 'compactions=10>=2' && ! has_fmt; }
+  && rationale_has 'tool_failures=17>=3(of_which_hook_refusals=15)' && rationale_has 'compactions=10>=2' \
+  && ! rationale_has 'count=tail-only' && [[ ! -s "$TMP/r1.jsonl.err" ]] && ! has_fmt; }
 verdict "R1 refusals, exit failures and 10 compactions before a 2.1 MiB tail fire tool_failure,compaction" $?
 
 tri "$TMP/r2a.jsonl" 3
@@ -1546,10 +1578,19 @@ verdict "R7d compact_boundary as a value or on a user record does not count" $?
 tri "$TMP/r7e.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_sig compaction; }
 verdict "R7e boundaries before a 4 KiB tail bound fire compaction" $?
-tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=0; r7f_zero=$TR_RC
-tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD=abc; r7f_abc=$TR_RC
-{ [[ "$r7f_zero" -eq 2 && "$r7f_abc" -eq 2 ]]; }
-verdict "R7f RETROSPECTIVE_COMPACTION_THRESHOLD=0 and =abc exit 2 (zero=$r7f_zero abc=$r7f_abc)" $?
+# R7f: a bad compaction value warns and falls back to 2; it must not exit and silence the
+# other signals, because the Stop hook swallows the exit status.
+r7f_ok=0
+for v in 0 abc; do
+  tri "$TMP/r7b.jsonl" 3 RETROSPECTIVE_COMPACTION_THRESHOLD="$v"
+  { [[ "$TR_RC" -eq 0 ]] && has_sig compaction && rationale_has 'compactions=2>=2' \
+    && [[ "$(grep -c 'RETROSPECTIVE_COMPACTION_THRESHOLD must be an integer >= 1; using 2' "$TMP/r7b.jsonl.err")" -eq 1 ]]; } || r7f_ok=1
+done
+verdict "R7f RETROSPECTIVE_COMPACTION_THRESHOLD=0 and =abc warn once and use 2" "$r7f_ok"
+tri "$TMP/r2a.jsonl" 0
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3' \
+  && grep -q 'tool-failure threshold must be >= 1; using 3' "$TMP/r2a.jsonl.err"; }
+verdict "R7g a tool-failure threshold of 0 warns and uses 3" $?
 
 tri "$TMP/r8.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure; }
@@ -1581,6 +1622,18 @@ verdict "R15 refusals in isSidechain records count" $?
 tri "$TMP/r16.jsonl" 3 "$MAX4K"
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; }
 verdict "R16 a fragment-only tail still selects the Claude arm and counts refusals" $?
+tri "$TMP/r16b.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && no_signals && ! has_fmt; }
+verdict "R16b a clean Claude transcript with a fragment-only tail stays none on the Claude arm" $?
+tri "$TMP/r16c.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction && has_sig operator_correction; }
+verdict "R16c a plain-text log that printed Claude records is not Claude and never fires compaction" $?
+tri "$TMP/r16d.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; }
+verdict "R16d a bounded tail of blank lines still counts the whole file" $?
+tri "$TMP/r16e.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig compaction; }
+verdict "R16e a JSONL transcript whose first record is not Claude stays unrecognized" $?
 tri "$TMP/r17.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && LC_ALL=C grep -q $'\xff' "$TMP/r17.jsonl"; }
 verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
@@ -1588,12 +1641,36 @@ verdict "R17 refusals carrying an invalid UTF-8 byte count" $?
 # R19: each ungated marker alone (no is_error key) before the tail bound counts, so every
 # arm of the whole-file pass's byte prefilter is load-bearing (deny in any case).
 tri "$TMP/r19.jsonl" 3 "$MAX4K"
-{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3'; }
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && rationale_has 'tool_failures=3>=3' \
+  && ! rationale_has 'hook_refusals'; }
 verdict "R19 permission.rejected, SOLEUR_FLOOR_HALT and a lower-case pretooluse deny count before the tail" $?
 # R20: spaced "is_error": true on exit-code results (no marker for another arm to admit).
 tri "$TMP/r20.jsonl" 3
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && grep -q '"is_error": true' "$TMP/r20.jsonl"; }
 verdict "R20 spaced is_error true exit-code results count" $?
+# R21: failures past the first tail-sized block and before the tail; a pass that read
+# only the file's head would miss them.
+tri "$TMP/r21.jsonl" 3 "$MAX4K"
+{ [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! has_fmt; }
+verdict "R21 refusals mid-file, outside both the head and the tail, count" $?
+# R22: a refusal whose text also matches the deny arm counts once, not once per arm.
+tri "$TMP/r22.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && rationale_has 'tool_failures=3>=3(of_which_hook_refusals=3)'; }
+verdict "R22 a refusal matching two arms counts once" $?
+# R23: the deny arm folds ASCII case only, so its byte prefilter is a necessary condition.
+tri "$TMP/r23.jsonl" 3
+{ [[ "$TR_RC" -eq 0 ]] && ! has_sig tool_failure && grep -q 'PreToolUſe' "$TMP/r23.jsonl"; }
+r23_claude=$?
+printf 'PreToolUſe fixture deny %s\n' 1 2 3 > "$TMP/r23.txt"
+tri "$TMP/r23.txt" 3
+{ [[ "$r23_claude" -eq 0 && "$TR_RC" -eq 0 ]] && has_fmt && ! has_sig tool_failure; }
+verdict "R23 PreToolUſe (U+017F) deny counts on neither the Claude arm nor the text fallback" $?
+# R24: python3 -I, so a module in the caller's directory cannot shadow the stdlib.
+mkdir -p "$TMP/r24"
+printf 'print("R24-SHADOWED")\nraise SystemExit(0)\n' > "$TMP/r24/datetime.py"
+R24_OUT="$(cd "$TMP/r24" && env -u RETROSPECTIVE_MAX_TRANSCRIPT_BYTES bash "$TRIAGE_SUT" --transcript "$TMP/r2a.jsonl" --tool-failure-threshold 3 2>&1)"
+{ ! grep -q R24-SHADOWED <<<"$R24_OUT" && grep -qx 'SIGNALS_MATCHED: tool_failure' <<<"$R24_OUT"; }
+verdict "R24 a datetime.py in the working directory does not shadow the stdlib" $?
 
 mkfifo "$TMP/r18.fifo"
 TRI_TO=10 tri "$TMP/r18.fifo" 3
@@ -1606,4 +1683,4 @@ verdict "R18b a symlinked transcript is refused" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 131 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 140 && "$fails" -eq 0 ]]
