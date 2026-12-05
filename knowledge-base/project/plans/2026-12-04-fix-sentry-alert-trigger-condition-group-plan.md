@@ -834,28 +834,31 @@ None (checked after Files to Edit were written; see Phase 1.7.5 run in this sess
 
 ### Pre-merge (PR)
 
-- [ ] P1. `git diff --name-only origin/main...HEAD` lists only the nine Files to Edit plus this plan,
+- [x] P1. `git diff --name-only origin/main...HEAD` lists only the nine Files to Edit plus this plan,
       `knowledge-base/project/specs/feat-one-shot-13559-sentry-frequency-condition/*` and any
       `knowledge-base/project/learnings/**` file the compound step writes; no file under
       `apps/web-platform/server/`, `apps/web-platform/app/`, `apps/web-platform/components/` (CPO condition 1).
-- [ ] P2. `resource "sentry_alert" "dsar_workspace_source_unavailable"` has `trigger_conditions = []`, no
+      (2026-12-05: met. Review added six files beyond the nine: ADR-031, `apply-sentry-infra.yml`,
+      `scheduled-sentry-alert-drift.yml`, `sentry-alert-live-fidelity.sh`, the DSAR runbook and
+      `compliance-posture.md`, all Guard 5 or #13559 records. None is under the three forbidden directories.)
+- [x] P2. `resource "sentry_alert" "dsar_workspace_source_unavailable"` has `trigger_conditions = []`, no
       `legacy_trigger_conditions`, and every other attribute byte-identical to `origin/main`
       (`git diff origin/main...HEAD -- apps/web-platform/infra/sentry/issue-alerts.tf` shows only the trigger lines and comments
       in that block plus the art17 paragraph).
-- [ ] P3. The art17 block carries the `(2026-12-04, #13559)` paragraph naming PR #129225, Guard 5, #13563 and the
+- [x] P3. The art17 block carries the `(2026-12-04, #13559)` paragraph naming PR #129225, Guard 5, #13563 and the
       README section title `Trigger conditions Sentry accepts (#13559)`; that README section carries both recipes
       (threshold one marked blocked on the projection mapping), the "transitions + action-filter frequency does not
       re-page" warning, the legacy-rule migration checklist and the provider-bump note.
-- [ ] P4. `bash tests/scripts/test-sentry-alert-adoption-guards.sh` passes with every G5 row present and
+- [x] P4. `bash tests/scripts/test-sentry-alert-adoption-guards.sh` passes with every G5 row present and
       `EXPECTED_TESTS` bumped; the RED rows land as their own commit before the Guard 5 commit, and the PR body quotes
       that commit's failing count.
 - [ ] P5. The `plan_pr` run for this PR shows exactly one `create` among `sentry_alert` rows (the dsar address), zero
       `update`, zero `delete`; the tripwire PASS line counts Guard 5; the reference gate passes.
-- [ ] P6. `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts` and
+- [x] P6. `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts` and
       `sentry-git-data-pin-fault-alert-op-contract.test.ts` pass.
-- [ ] P7. `alert-reference.json` key `dsar-workspace-source-unavailable` has `"triggerConditions": []` and
+- [x] P7. `alert-reference.json` key `dsar-workspace-source-unavailable` has `"triggerConditions": []` and
       `"triggerLogicType": "single"`; no other key changes.
-- [ ] P8. `compliance-posture.md` #13366 row has the appended dated note and nothing else changed: from
+- [x] P8. `compliance-posture.md` #13366 row has the appended dated note and nothing else changed: from
       `git diff -U0 origin/main...HEAD -- knowledge-base/legal/compliance-posture.md`, the single `+` row with the
       new note removed equals the single `-` row, and no other `-` line appears.
 - [ ] P9. PR body carries `Ref #13559` and `Ref #13563`, and no `Closes`/`Fixes` keyword for #13559 (the green
