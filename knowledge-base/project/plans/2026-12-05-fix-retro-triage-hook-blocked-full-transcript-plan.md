@@ -636,25 +636,25 @@ no UI, copy, pricing, legal surface, data egress or infrastructure.
 
 ## Acceptance Criteria
 
-- [ ] Phase 0 recorded in the PR body: #13545's state at work start and which base was used.
-- [ ] Every row in `## Test Scenarios` (R1-R18, no R12) exists in `proposal-queue.test.sh`, and the Phase 1 RED summary (run against the
+- [x] Phase 0 recorded in the PR body: #13545's state at work start and which base was used.
+- [x] Every row in `## Test Scenarios` (R1-R18, no R12) exists in `proposal-queue.test.sh`, and the Phase 1 RED summary (run against the
       pre-fix scorer in the tree) shows exactly the Phase 1 RED list failing; it is pasted in the PR body.
-- [ ] `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` exits 0
+- [x] `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` exits 0
       with the pass pin moved to the new total.
-- [ ] `triage-session.sh` contains `hook_pattern` gated on `is_err`; one `score_record()` that both
+- [x] `triage-session.sh` contains `hook_pattern` gated on `is_err`; one `score_record()` that both
       feeds call (`git grep -c 'def score_record' <script>` prints 1 and the Claude arm has no
       other `tool_result` collection); a single `O_NOFOLLOW | O_NONBLOCK` open whose `fstat` size bounds both the
       tail read and the pass; the `compaction` signal with `RETROSPECTIVE_COMPACTION_THRESHOLD`
       (default 2, `>= 1`); the `OSError` warning line and `count=tail-only` marker; the header and
       `-h` text name the env var and say `RETROSPECTIVE_MAX_TRANSCRIPT_BYTES` bounds only the tail;
       the `# 3. Inspect transcript` comment no longer claims O(1).
-- [ ] `SKILL.md` "Two-tier trigger" bullet and the analyst signal table name `compaction` and the
+- [x] `SKILL.md` "Two-tier trigger" bullet and the analyst signal table name `compaction` and the
       `PreToolUse:<Tool> hook error:` form; the stated signal count matches the table rows.
-- [ ] PR body carries the measured table: the 9 local transcripts with >= 10 compactions now print
+- [x] PR body carries the measured table: the 9 local transcripts with >= 10 compactions now print
       both `tool_failure` and `compaction`, and the new scorer's wall time on the largest local
       transcript (counts and timings only; no transcript content).
-- [ ] `bash plugins/soleur/skills/session-retrospective-compound/scripts/triage-session.sh --discover` prints `ok`.
-- [ ] PR body references #13584 and #13585 (not `Closes`).
+- [x] `bash plugins/soleur/skills/session-retrospective-compound/scripts/triage-session.sh --discover` prints `ok`.
+- [x] PR body references #13584 and #13585 (not `Closes`).
 
 ## Test Scenarios
 
