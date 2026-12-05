@@ -35,6 +35,10 @@ can disagree with the file's own content and every such disagreement resolves to
 for it: `status:` is a human draft-state field already carrying dozens of distinct values across the
 plan corpus, including ones that read as pipeline states.
 
+**`## Stack Skills` (all detail levels, when present).** Plan Phase 1.5 writes this section from
+[plan-community-discovery.md](./plan-community-discovery.md) Step 0 — one `- soleur:<name>` bullet
+per built-in stack skill. Keep it in whichever template is chosen; `soleur:work` reads it.
+
 ## MINIMAL (Quick Issue)
 
 **Best for:** Simple bugs, small improvements, clear features
