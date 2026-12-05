@@ -216,6 +216,8 @@ assert_eq "$repo_sha" "$installed_sha" "--auto re-copy: installed sha now matche
 npm_log3=$(cat "$home3/npm.log" 2>/dev/null || true)
 assert_contains "$npm_log3" "CWD=$case3_dir.new" "--auto drift: adapter dependencies installed in the staging dir beside the adapter dir"
 assert_contains "$npm_log3" "CWD=$home3/.local/share/pen-cli" "--auto drift: the engine is installed after the adapter copy"
+assert_file_exists "$home3/.local/share/pen-cli/.npmrc" "--auto drift: the engine prefix receives pen-cli/.npmrc"
+assert_eq "3" "$(sed -n 's/^min-release-age=//p' "$home3/.local/share/pen-cli/.npmrc")" "--auto drift: the installed engine npmrc carries the 3-day release-age floor"
 assert_eq "2" "$(printf '%s\n' "$npm_log3" | grep -c 'ARGS=ci --ignore-scripts')" "--auto drift: exactly two npm ci --ignore-scripts runs (adapter deps, engine)"
 assert_eq "0" "$(printf '%s\n' "$npm_log3" | grep -c -v 'CRED_VARS=0' || true)" "--auto drift: neither credential name reaches either npm ci"
 assert_eq "accept" "$(verdict_of "$(in_home "$home3" detect_headless_cli)")" "--auto drift: the engine installed by the repair passes the identity rule"
@@ -343,6 +345,8 @@ assert_eq "0.3.13" "$pin" "check_deps.sh declares PEN_CLI_VERSION=0.3.13"
 lock_pair="$scripts_dir/pen-cli"
 assert_file_exists "$lock_pair/package.json" "pen-cli/package.json is committed"
 assert_file_exists "$lock_pair/package-lock.json" "pen-cli/package-lock.json is committed"
+assert_file_exists "$lock_pair/.npmrc" "pen-cli/.npmrc is committed"
+assert_eq "3" "$(sed -n 's/^min-release-age=//p' "$lock_pair/.npmrc")" "pen-cli/.npmrc carries the 3-day release-age floor"
 lock_facts=$(node -e '
   const d = process.argv[1];
   const pj = JSON.parse(require("fs").readFileSync(d + "/package.json", "utf8"));
@@ -514,6 +518,22 @@ if cmp -s "$lock_pair/package.json" "$home/.local/share/pen-cli/package.json" \
 else
   assert_eq "identical" "different or missing" "install: the committed lockfile pair is copied byte-identical"
 fi
+# npm pack strips nested .npmrc files, so the packaged-adapter shape must install
+# from the lockfile pair alone. Copy the script and only those two inputs into a
+# clean scripts directory; do not use the repo copy, where .npmrc is always present.
+no_npmrc_scripts="$tmp_dir/no-npmrc-scripts"
+home_no_npmrc=$(make_fake_home no-npmrc-home)
+mkdir -p "$no_npmrc_scripts/pen-cli"
+cp "$CHECK_DEPS" "$no_npmrc_scripts/check_deps.sh"
+cp "$lock_pair/package.json" "$lock_pair/package-lock.json" "$no_npmrc_scripts/pen-cli/"
+out=$(env -u PEN_CLI_KEY -u PENCIL_CLI_KEY HOME="$home_no_npmrc" NVM_DIR="$home_no_npmrc/.nvm" FNM_DIR="$home_no_npmrc/.fnm"   PEN_CLI_KEY=synthetic-canary-1 PENCIL_CLI_KEY=synthetic-canary-2   FAKE_NPM_LOG="$home_no_npmrc/npm.log" FAKE_TREE_HELPER="$TREE" FAKE_NODE="$home/fakenode/node"   bash -c 'f="$1"; set --; source "$f"; AUTO_INSTALL=true; find_node22() { echo "$FAKE_NODE"; }; attempt_headless_install; echo "install_rc=$?"' _ "$no_npmrc_scripts/check_deps.sh" 2>&1 </dev/null)
+assert_contains "$out" "install_rc=0" "install without .npmrc: attempt_headless_install succeeds"
+if cmp -s "$lock_pair/package.json" "$home_no_npmrc/.local/share/pen-cli/package.json"    && cmp -s "$lock_pair/package-lock.json" "$home_no_npmrc/.local/share/pen-cli/package-lock.json"; then
+  assert_eq "ok" "ok" "install without .npmrc: the committed lockfile pair is copied byte-identical"
+else
+  assert_eq "identical" "different or missing" "install without .npmrc: the committed lockfile pair is copied byte-identical"
+fi
+assert_eq "absent" "$([[ -e "$home_no_npmrc/.local/share/pen-cli/.npmrc" ]] && echo present || echo absent)" "install without .npmrc: no npmrc is invented in the prefix"
 assert_eq "legacy-marker" "$(cat "$home/.local/node_modules/.bin/pencil")" "install: the old ~/.local/node_modules/.bin/pencil is left alone"
 # a failing npm is reported, not swallowed
 printf '#!/usr/bin/env bash\nexit 7\n' > "$home/fakenode/npm"
@@ -907,4 +927,4 @@ assert_eq "refuse" "$(verdict_of "$(in_passwd "$h_empty" "$proj2/fakehome" "$pro
 assert_eq "0" "$(grep -c -E '(^|[^A-Za-z0-9])FA[0-9][a-z]?([^A-Za-z0-9]|$)|plan Phase [0-9]' "$CASES" || true)" "pen-identity-cases.tsv names no internal work-package or plan-phase label"
 assert_eq "0" "$(grep -c -E '(^|[^A-Za-z0-9])FA[0-9][a-z]?([^A-Za-z0-9]|$)|plan Phase [0-9]' "$TREE" || true)" "pen-identity-tree.mjs names no internal work-package or plan-phase label"
 
-print_results 276
+print_results 279

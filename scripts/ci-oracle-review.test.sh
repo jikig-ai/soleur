@@ -5,7 +5,8 @@
 # WHAT THIS PROVES. The driver scripts/ci-oracle-review.sh reports a required context that is
 # green ONLY when, on pull_request, the diff's intersection with the BASE commit's resolved oracle
 # list (surface file -> legacy replay.py import -> HEAD surface file, in that order) is empty, the
-# PR author is deruelle, or a deruelle APPROVED review is bound to the head SHA (commit_id == head);
+# PR author is a human repo admin/maintainer, or a human repo admin/maintainer APPROVED review is
+# bound to the head SHA (commit_id == head);
 # and on merge_group, EVERY member at position <= the anchor has the LATEST
 # oracle-review-required check-run (github-actions app 15368, highest id) completed/success. Every
 # unknown — an API failure, a truncated enumeration, an unbindable anchor, a missing member
@@ -135,7 +136,7 @@ printf 'scripts/ci-oracle-lane.sh\n' > "$FX/diff-oracle.txt"
 printf 'scripts/%s\n' "${LEGACY_STEM/replay/audit.accept}.tsv" > "$FX/diff-oracle-legacy.txt"
 printf 'scripts/oracle-only-fixture.txt\n' > "$FX/diff-oracle-weak.txt"
 
-# Review payloads: none; APPROVED by deruelle on a stale commit_id; APPROVED bound to head sha.
+# Review payloads: none; APPROVED by admin/maintainer on stale/bound SHA; write/bot/null/dup/malformed.
 cat > "$FX/reviews-none.json" <<'JSON'
 [{"id":1,"state":"COMMENTED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","user":{"login":"someone"}}]
 JSON
@@ -146,9 +147,97 @@ cat > "$FX/reviews-bound.json" <<'JSON'
 [{"id":3,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"deruelle"}},
  {"id":4,"state":"APPROVED","commit_id":"cccccccccccccccccccccccccccccccccccccccc","user":{"login":"other"}}]
 JSON
+cat > "$FX/reviews-bound-maintainer.json" <<'JSON'
+[{"id":5,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-stale-maintainer.json" <<'JSON'
+[{"id":6,"state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-bound-write.json" <<'JSON'
+[{"id":7,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"writer"}}]
+JSON
+cat > "$FX/reviews-bound-bot.json" <<'JSON'
+[{"id":8,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"bot-with-admin"}},
+ {"id":9,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"soleur-infra[bot]"}}]
+JSON
+cat > "$FX/reviews-null-user-and-bound.json" <<'JSON'
+[{"id":10,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":null},
+ {"id":11,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-dup-reviewer.json" <<'JSON'
+[{"id":12,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"writer"}},
+ {"id":13,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"WRITER"}},
+ {"id":14,"state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","user":{"login":"writer"}}]
+JSON
+cat > "$FX/reviews-bad-login.json" <<'JSON'
+[{"id":15,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"../evil"}}]
+JSON
+cat > "$FX/reviews-bad-bot-login.json" <<'JSON'
+[{"id":16,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"../evil[bot]"}}]
+JSON
+cat > "$FX/reviews-newline-login.json" <<'JSON'
+[{"id":17,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"deruelle\n../evil"}}]
+JSON
+cat > "$FX/reviews-changes-requested-same.json" <<'JSON'
+[{"id":18,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:00:00Z","user":{"login":"agafox"}},
+ {"id":19,"state":"CHANGES_REQUESTED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:05:00Z","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-changes-requested-other.json" <<'JSON'
+[{"id":20,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:00:00Z","user":{"login":"agafox"}},
+ {"id":21,"state":"CHANGES_REQUESTED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:05:00Z","user":{"login":"deruelle"}}]
+JSON
+cat > "$FX/reviews-untrusted-changes-requested.json" <<'JSON'
+[{"id":22,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:00:00Z","user":{"login":"agafox"}},
+ {"id":23,"state":"CHANGES_REQUESTED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:05:00Z","user":{"login":"alice"}}]
+JSON
+cat > "$FX/reviews-comment-after-approval.json" <<'JSON'
+[{"id":24,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:00:00Z","user":{"login":"agafox"}},
+ {"id":25,"state":"COMMENTED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:05:00Z","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-reapproved.json" <<'JSON'
+[{"id":26,"state":"CHANGES_REQUESTED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","submitted_at":"2026-12-04T10:00:00Z","user":{"login":"agafox"}},
+ {"id":27,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","submitted_at":"2026-12-04T10:05:00Z","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-multipage.json" <<'JSON'
+[{"id":28,"state":"COMMENTED","commit_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","user":{"login":"alice"}}]
+[{"id":29,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"agafox"}}]
+JSON
+cat > "$FX/reviews-empty-array.json" <<'JSON'
+[]
+JSON
+: > "$FX/reviews-empty-stdout.json"
+cat > "$FX/reviews-reviewer-403.json" <<'JSON'
+[{"id":30,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"forbidden"}}]
+JSON
+cat > "$FX/reviews-untrusted-stale.json" <<'JSON'
+[{"id":31,"state":"APPROVED","commit_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","user":{"login":"writer"}}]
+JSON
+cat > "$FX/reviews-underscore-and-bound.json" <<'JSON'
+[{"id":32,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"a_emu_user"}},
+ {"id":33,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111","user":{"login":"deruelle"}}]
+JSON
 cat > "$FX/reviews-malformed.json" <<'JSON'
 [{"id":9,"state":"APPROVED","commit_id":42,"user":"deruelle"}
 JSON
+
+# Default collaborator permission table: lowercase-login<TAB>kind
+cat > "$FX/perms.tsv" <<'TSV'
+deruelle	admin
+agafox	maintain
+alessandrolomanto	maintain
+custom-maint	custom-maintain
+writer	write
+triager	triage
+alice	read
+other	read
+someone	read
+a_emu_user	read
+bot-with-admin	bot-admin
+ghost	404-user
+notfound-repo	404-generic
+forbidden	403
+badshape	malformed
+TSV
 
 # merge_group enumeration payloads. Anchor = the entry whose headCommit.oid == HEAD_SHA (ffff).
 cat > "$FX/mq-ok.json" <<'JSON'
@@ -232,6 +321,7 @@ SH
 chmod +x "$BIN/git"
 
 # gh: `gh api [--paginate] repos/<repo>/pulls/<n>/reviews`,
+#     `gh api repos/<repo>/collaborators/<login>/permission`,
 #     `gh api graphql -f query=<q> -F o=<o> -F n=<n>`,
 #     `gh api --paginate repos/<repo>/commits/<sha>/check-runs?filter=all&per_page=100`.
 # $STUB_GH_FAIL=1 forces exit 3 on every call (the API-failure arm).
@@ -247,9 +337,46 @@ case "${1-}" in
   graphql)
     [ -n "${STUB_GH_MQ:-}" ] && [ -f "$STUB_GH_MQ" ] || { printf 'stub-gh: no mq fixture\n' >&2; exit 65; }
     cat "$STUB_GH_MQ"; exit 0 ;;
-  repos/*/*/pulls/*/reviews)
+  repos/*/*/pulls/*/reviews*)
     [ -n "${STUB_GH_REVIEWS:-}" ] && [ -f "$STUB_GH_REVIEWS" ] || { printf 'stub-gh: no reviews fixture\n' >&2; exit 65; }
     cat "$STUB_GH_REVIEWS"; exit 0 ;;
+  repos/*/*/collaborators/*/permission)
+    [ "$#" -eq 1 ] || exit 64
+    [ -n "${STUB_GH_PERMS:-}" ] && [ -f "$STUB_GH_PERMS" ] || { printf 'stub-gh: no perms fixture\n' >&2; exit 65; }
+    login="${1##*/collaborators/}"; login="${login%/permission}"
+    key="$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')"
+    kind="$(awk -F '\t' -v k="$key" '$1 == k { print $2; exit }' "$STUB_GH_PERMS")"
+    [ -n "$kind" ] || kind="none"
+    case "$kind" in
+      admin)
+        printf '{"permission":"admin","role_name":"admin","user":{"login":"%s","type":"User","permissions":{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      maintain)
+        printf '{"permission":"write","role_name":"maintain","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":true,"push":true,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      custom-maintain)
+        printf '{"permission":"write","role_name":"release-manager","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":true,"push":true,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      write)
+        printf '{"permission":"write","role_name":"write","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":false,"push":true,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      triage)
+        printf '{"permission":"read","role_name":"triage","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":false,"push":false,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      read)
+        printf '{"permission":"read","role_name":"read","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":true}}}\n' "$login"; exit 0 ;;
+      none)
+        printf '{"permission":"none","role_name":"","user":{"login":"%s","type":"User","permissions":{"admin":false,"maintain":false,"push":false,"triage":false,"pull":false}}}\n' "$login"; exit 0 ;;
+      bot-admin)
+        printf '{"permission":"admin","role_name":"admin","user":{"login":"%s","type":"Bot","permissions":{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}}}\n' "$login"; exit 0 ;;
+      404-user)
+        printf '{"message":"%s is not a user","status":"404"}' "$login"
+        printf 'gh: %s is not a user (HTTP 404)\n' "$login" >&2; exit 1 ;;
+      404-generic)
+        printf '{"message":"Not Found","status":"404"}'
+        printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+      403)
+        printf '{"message":"Resource not accessible by integration","status":"403"}'
+        printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;
+      malformed)
+        printf '{"permission":"admin"}\n'; exit 0 ;;
+      *) exit 65 ;;
+    esac ;;
   repos/*/*/commits/*/check-runs*)
     [ -n "${STUB_GH_RUNS:-}" ] || exit 64
     sha="${1##*/commits/}"; sha="${sha%%/*}"
@@ -276,6 +403,7 @@ run_sut() {
       STUB_GIT_SHOW_SURFACE="${STUB_GIT_SHOW_SURFACE-$FX/surface-base.txt}" \
       STUB_GIT_DIFF="${STUB_GIT_DIFF:-}" \
       STUB_GH_REVIEWS="${STUB_GH_REVIEWS:-}" STUB_GH_MQ="${STUB_GH_MQ:-}" \
+      STUB_GH_PERMS="${STUB_GH_PERMS-$FX/perms.tsv}" \
       STUB_GH_RUNS="$FX/runs" STUB_GH_FAIL="${STUB_GH_FAIL:-0}" \
       MQ_VERIFY_RETRY_DELAY=0 \
       "$@" bash "$drv" 2>"$e")" || RC=$?
@@ -295,7 +423,7 @@ want() {
     return 1
   fi
   [ -n "$marker" ] || { printf 'row %s: no SOLEUR_ORACLE_REVIEW marker (out=%s)\n' "$label" "$OUT" >&2; return 1; }
-  [[ "$marker" =~ ^SOLEUR_ORACLE_REVIEW\ event=[a-z_]+\ oracle_diff=[01]\ author=[A-Za-z0-9-]+(\[bot\])?\ approved=[01]\ members=[0-9]+\ verdict=(pass|fail)\ reason=([a-z-]+)$ ]] \
+  [[ "$marker" =~ ^SOLEUR_ORACLE_REVIEW\ event=[a-z_]+\ oracle_diff=[01]\ author=[A-Za-z0-9_-]+(\[bot\])?\ approved=[01]\ members=[0-9]+\ verdict=(pass|fail)\ reason=([a-z-]+)$ ]] \
     || { printf 'row %s: marker off grammar: %s\n' "$label" "$marker" >&2; return 1; }
   # POSIX ERE has no non-capturing groups: 1=(\[bot\])? author suffix, 2=verdict, 3=reason.
   gverdict="${BASH_REMATCH[2]}"; greason="${BASH_REMATCH[3]}"
@@ -331,6 +459,168 @@ row_author() {
     run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=deruelle
   want author 0 'author'
 }
+row_author_maintainer() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=agafox
+  want author-maintainer 0 'author'
+}
+row_author_write_rejected() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=writer
+  want author-write-rejected 1 'review-required'
+}
+row_author_bot_type_rejected() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=bot-with-admin
+  want author-bot-type-rejected 1 'review-required'
+}
+row_approved_maintainer() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-bound-maintainer.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want approved-maintainer 0 'approved'
+}
+row_stale_approval_maintainer() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-stale-maintainer.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want stale-approval-maintainer 1 'stale-approval'
+}
+row_approved_write_rejected() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-bound-write.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want approved-write-rejected 1 'review-required'
+}
+row_approved_bot_rejected() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-bound-bot.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want approved-bot-rejected 1 'review-required'
+}
+row_approved_null_user_skipped() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-null-user-and-bound.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want approved-null-user-skipped 0 'approved'
+}
+row_perm_404_untrusted() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=ghost
+  want perm-404-untrusted 1 'review-required' || return 1
+  local ghost_calls
+  ghost_calls="$(grep -c 'collaborators/ghost/permission' "$SANDBOX/calls.log" || true)"
+  [ "$ghost_calls" -eq 1 ] || { printf 'row perm-404-untrusted: expected 1 non-retried call, got %s\n' "$ghost_calls" >&2; return 1; }
+}
+row_perm_generic_404_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=notfound-repo
+  want perm-generic-404 1 'api'
+}
+row_perm_403_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=forbidden
+  want perm-403-fail-closed 1 'api'
+}
+row_perm_reviewer_403_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-reviewer-403.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want perm-reviewer-403 1 'api'
+}
+row_perm_malformed_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=badshape
+  want perm-malformed-fail-closed 1 'api'
+}
+row_perm_bad_login_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-bad-login.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want perm-bad-login-fail-closed 1 'api' || return 1
+  local evil_calls
+  evil_calls="$(grep -c 'evil' "$SANDBOX/calls.log" || true)"
+  [ "$evil_calls" -eq 0 ] || { printf 'row perm-bad-login: expected 0 perm calls for evil login, got %s\n' "$evil_calls" >&2; return 1; }
+}
+row_perm_bad_bot_login_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-bad-bot-login.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want perm-bad-bot-login 1 'api'
+}
+row_perm_newline_login_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-newline-login.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want perm-newline-login 1 'api'
+}
+row_changes_requested_revokes_approval() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-changes-requested-same.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want changes-requested-same 1 'review-required'
+}
+row_changes_requested_blocks_other_approval() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-changes-requested-other.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want changes-requested-other 1 'review-required'
+}
+row_untrusted_changes_requested_does_not_block() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-untrusted-changes-requested.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want untrusted-changes-requested 0 'approved'
+}
+row_comment_after_approval_keeps_approval() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-comment-after-approval.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want comment-after-approval 0 'approved'
+}
+row_reapproval_after_changes_requested() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-reapproved.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want reapproval-after-cr 0 'approved'
+}
+row_reviews_multipage_bound() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-multipage.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want reviews-multipage 0 'approved'
+}
+row_reviews_empty_array() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-empty-array.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want reviews-empty-array 1 'review-required'
+}
+row_reviews_empty_stdout_fail_closed() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-empty-stdout.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want reviews-empty-stdout 1 'api'
+}
+row_custom_role_maintain() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=custom-maint
+  want custom-role-maintain 0 'author'
+}
+row_triage_rejected() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=triager
+  want triage-rejected 1 'review-required'
+}
+row_mixed_case_trusted() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=AgaFox
+  want mixed-case-trusted 0 'author'
+}
+row_untrusted_stale_approval() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-untrusted-stale.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want untrusted-stale 1 'review-required'
+}
+row_underscore_login_reviewer_no_wedge() {
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-underscore-and-bound.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
+  want underscore-no-wedge 0 'approved'
+}
+row_perm_memoized_and_bot_no_api() {
+  # Repeated writer/WRITER reviews must issue only ONE collaborator permission call; [bot] authors issue zero.
+  STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-dup-reviewer.json" \
+    run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR='soleur-infra[bot]'
+  want perm-memoized 1 'review-required' || return 1
+  local bot_calls writer_calls
+  bot_calls="$(grep -c 'collaborators/soleur-infra' "$SANDBOX/calls.log" || true)"
+  writer_calls="$(grep -ci 'collaborators/writer/permission' "$SANDBOX/calls.log" || true)"
+  [ "$bot_calls" -eq 0 ] || { printf 'row perm-memoized: expected 0 bot perm calls, got %s\n' "$bot_calls" >&2; return 1; }
+  [ "$writer_calls" -eq 1 ] || { printf 'row perm-memoized: expected 1 memoized writer perm call, got %s\n' "$writer_calls" >&2; return 1; }
+}
 row_not_oracle() {
   STUB_GIT_DIFF="$FX/diff-docs.txt" \
     run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR=alice
@@ -348,8 +638,8 @@ row_bot_not_oracle() {
     run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR='dependabot[bot]'
   want bot-not-oracle 0 'not-oracle'
 }
-# A bot whose slug equals the owner must NOT take the author arm — `deruelle[bot]` is a login,
-# never `deruelle` (the exact-string compare at the driver is what keeps it so; this row pins it).
+# A bot whose slug equals an admin must NOT take the author arm — `deruelle[bot]` is rejected
+# by actor_is_trusted's `[bot]` fast-path and `user.type == "User"` guard.
 row_bot_owner_spoof() {
   STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" \
     run_sut "$DRIVER" "${PR_ENV[@]}" PR_AUTHOR='deruelle[bot]'
@@ -448,7 +738,22 @@ chk() {  # chk <label> <cmd...> — runs the whole argv, never just $2 (fix-roun
   if "$@"; then pass; else fail "$label"; fi
 }
 
-for row in row_review_required row_stale_approval row_approved row_author row_not_oracle \
+for row in row_review_required row_stale_approval row_approved row_author \
+           row_author_maintainer row_author_write_rejected row_author_bot_type_rejected \
+           row_approved_maintainer row_stale_approval_maintainer row_approved_write_rejected \
+           row_approved_bot_rejected row_approved_null_user_skipped \
+           row_perm_404_untrusted row_perm_generic_404_fail_closed \
+           row_perm_403_fail_closed row_perm_reviewer_403_fail_closed \
+           row_perm_malformed_fail_closed row_perm_bad_login_fail_closed \
+           row_perm_bad_bot_login_fail_closed row_perm_newline_login_fail_closed \
+           row_changes_requested_revokes_approval row_changes_requested_blocks_other_approval \
+           row_untrusted_changes_requested_does_not_block row_comment_after_approval_keeps_approval \
+           row_reapproval_after_changes_requested row_reviews_multipage_bound \
+           row_reviews_empty_array row_reviews_empty_stdout_fail_closed \
+           row_custom_role_maintain row_triage_rejected row_mixed_case_trusted \
+           row_untrusted_stale_approval row_underscore_login_reviewer_no_wedge \
+           row_perm_memoized_and_bot_no_api \
+           row_not_oracle \
            row_bot_author row_bot_not_oracle row_bot_owner_spoof row_bot_malformed_input \
            row_api_fail row_api_malformed row_oracle_list_unreadable row_oracle_list_empty \
            row_legacy_fallback row_head_fallback \
@@ -486,6 +791,16 @@ mut_row_missing() { STUB_GH_MQ="$FX/mq-missing.json" run_sut "$1" "${MG_ENV[@]}"
 mut_row_bot() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR='soleur-infra[bot]'; want mut-bot 1 'review-required'; }
 # a mutant that un-escapes the brackets turns `(\[bot\])?` into `(.bot.)?`, admitting `alice(bot)`
 mut_row_malformed() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR='alice(bot)'; want mut-unesc 1 'input'; }
+# a mutant that admits plain `write` collaborators must still red on the write-only author fixture
+mut_row_write() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR=writer; want mut-write 1 'review-required'; }
+# a mutant that drops the `user.type == "User"` guard must still red on a Bot-typed collaborator
+mut_row_bot_type() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR=bot-with-admin; want mut-bot-type 1 'review-required'; }
+# a mutant that treats generic HTTP 404 ("Not Found") as definitive untrusted must still red with reason=api
+mut_row_generic_404() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR=notfound-repo; want mut-generic-404 1 'api'; }
+# a mutant that treats HTTP 403 as definitive untrusted (like 404) must still red with reason=api
+mut_row_403() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-none.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR=forbidden; want mut-403 1 'api'; }
+# a mutant that ignores CHANGES_REQUESTED must still red on the changes-requested-other fixture
+mut_row_changes_requested() { STUB_GIT_DIFF="$FX/diff-oracle.txt" STUB_GH_REVIEWS="$FX/reviews-changes-requested-other.json" run_sut "$1" "${PR_ENV[@]}" PR_AUTHOR=alice; want mut-cr 1 'review-required'; }
 
 grep -q 'commit_id == \$sha' "$DRIVER" || { printf '[FATAL] driver names no commit_id binding to mutate\n' >&2; exit 2; }
 mutate binding-dropped ' and \.commit_id == \$sha' '' mut_row_stale
@@ -493,6 +808,11 @@ mutate latest-run-lost '\x7c last' '\x7c first' mut_row_red
 mutate missing-is-pass '"missing"' '"completed/success"' mut_row_missing
 mutate bot-suffix-dropped '(\\\[bot\\\])?' '' mut_row_bot
 mutate bot-bracket-unescaped '\\\[bot\\\]' '.bot.' mut_row_malformed
+mutate perm-write-admitted '\.role_name == "maintain"' '.role_name == "write"' mut_row_write
+mutate perm-bot-type-dropped '\.user\.type == "User"' '.user.type != ""' mut_row_bot_type
+mutate perm-generic-404-admitted 'endswith(" is not a user")' 'endswith("Found")' mut_row_generic_404
+mutate perm-404-widened '(\.status == "404" or \.status == 404) and ((\.message \x7c type) == "string") and (\.message \x7c endswith(" is not a user"))' '.status == "403"' mut_row_403
+mutate changes-requested-ignored 'if \.state == "CHANGES_REQUESTED"' 'if .state == "NEVER_MATCH"' mut_row_changes_requested
 if [ "$MUT_SURVIVED" -gt 0 ]; then
   fail "mutation battery: $MUT_SURVIVED mutant(s) survived"
 else

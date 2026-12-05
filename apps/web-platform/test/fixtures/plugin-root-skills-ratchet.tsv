@@ -49,7 +49,6 @@
 1	plugins/soleur/skills/one-shot/SKILL.md	bash scripts/test-all.sh
 1	plugins/soleur/skills/plan/references/plan-sharp-edges.md	python3 scripts/lint-agents-rule-budget.py
 1	plugins/soleur/skills/postmerge/SKILL.md	/hooks/deploy
-1	plugins/soleur/skills/postmerge/SKILL.md	/hooks/inngest-liveness
 3	plugins/soleur/skills/postmerge/SKILL.md	bash plugins/soleur/scripts/deploy-arm.sh
 1	plugins/soleur/skills/postmerge/SKILL.md	bash scripts/lib/tweet-eligibility.sh
 1	plugins/soleur/skills/postmerge/references/deploy-status-debugging.md	/hooks/deploy

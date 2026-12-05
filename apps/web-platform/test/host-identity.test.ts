@@ -5,6 +5,7 @@ import {
   describeHostIdentity,
   hostIdentityBootReport,
   HOST_KEY_RE,
+  isProdHostRun,
 } from "@/server/host-identity";
 import verifyCases from "./fixtures/host-key-verify-cases.json";
 import { readFileSync } from "node:fs";
@@ -238,6 +239,39 @@ describe("hostIdentityBootReport (#12910 boot line + Sentry condition)", () => {
 
   it("outside production nothing reports", () => {
     expect(report({ NODE_ENV: "development", SOLEUR_HOST_KEY: "" }).reportFallback).toBe(false);
+  });
+});
+
+// R3-6: "is this the prod web run" is ONE predicate, independent of the identity verdict; the boot report composes it
+// with the source, and the workspace-tree erasure reconciler uses it alone.
+describe("isProdHostRun (R3-6)", () => {
+  const PROD = { NODE_ENV: "production", SOLEUR_PROXY_BIND: "0.0.0.0" };
+  const run = (over: Record<string, string | undefined>) => isProdHostRun({ ...PROD, ...over } as NodeJS.ProcessEnv);
+
+  it("true for the prod docker run whatever the identity says (verified key, unverified key, no key)", () => {
+    expect(run({ SOLEUR_HOST_KEY: "web-2", SOLEUR_HOST_ROSTER: JSON.stringify({ "web-2": "10.0.1.11" }), SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" })).toBe(true);
+    expect(run({ SOLEUR_HOST_KEY: "hetzner-3", SOLEUR_HOST_ROSTER: JSON.stringify({ "hetzner-3": "10.0.1.3" }), SOLEUR_HOST_PRIVATE_IP: "10.0.1.3" })).toBe(true);
+    expect(run({ SOLEUR_HOST_KEY: "", SOLEUR_HOST_PRIVATE_IP: "" })).toBe(true);
+    expect(run({ SOLEUR_PROXY_BIND: " 0.0.0.0 " })).toBe(true);
+  });
+
+  it("false on the canary (empty bind), the first-boot run (no bind) and outside production", () => {
+    expect(run({ SOLEUR_PROXY_BIND: "" })).toBe(false);
+    expect(run({ SOLEUR_PROXY_BIND: undefined })).toBe(false);
+    expect(run({ SOLEUR_PROXY_BIND: "127.0.0.1" })).toBe(false);
+    expect(run({ NODE_ENV: "development" })).toBe(false);
+  });
+
+  it("reportFallback is exactly isProdHostRun AND a non web-host-key source", () => {
+    const roster = JSON.stringify({ "web-2": "10.0.1.11" });
+    for (const env of [
+      { ...PROD, SOLEUR_HOST_KEY: "web-2", SOLEUR_HOST_ROSTER: roster, SOLEUR_HOST_PRIVATE_IP: "10.0.1.11" },
+      { ...PROD, SOLEUR_HOST_KEY: "web-2", SOLEUR_HOST_ROSTER: roster, SOLEUR_HOST_PRIVATE_IP: "", SOLEUR_HOST_ID: "hetzner-1" },
+      { ...PROD, SOLEUR_PROXY_BIND: "", SOLEUR_HOST_ID: "hetzner-1" },
+    ] as unknown as NodeJS.ProcessEnv[]) {
+      const r = hostIdentityBootReport(env);
+      expect(r.reportFallback).toBe(isProdHostRun(env) && r.source !== "web-host-key");
+    }
   });
 });
 

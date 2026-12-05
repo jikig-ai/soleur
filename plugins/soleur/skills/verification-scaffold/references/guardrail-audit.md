@@ -48,6 +48,7 @@ template rather than shipping the monolith.
 | `kb-domain-allowlist-guard.sh` | soleur-coupled | `knowledge-base/` domain allowlist — Soleur corpus structure. |
 | `lib/context-sanitize.sh` | generic-after-extraction | Pure display-boundary sanitizer already byte-twinned plugin-side (v2). |
 | `lib/freeze-lock.sh` | soleur-coupled | `guardrails.sh` freeze-state machinery. |
+| `lib/gh-merge-anchor.sh` | soleur-coupled | Shared `gh pr merge` command-position anchor for `pre-merge-auto-close-scan.sh` and `ship-kb-archive-gate.sh` (#13387); gates Soleur's merge-time hooks only. |
 | `lib/hook-input.sh` | generic-after-extraction | Harness-generic hook-stdin parser (ADR-156/157). v1 templates self-contain their parse, so it is not emitted; a v2 hook needing it must inline it. |
 | `lib/hook-tool-kind.sh` | generic-after-extraction | Devin→Claude tool-kind map (#8205) — harness-generic, not Soleur-domain (v2). |
 | `lib/incidents.sh` | soleur-coupled | The `emit_incident` sink — the corpus's named coupling; emitted guards strip its calls. |

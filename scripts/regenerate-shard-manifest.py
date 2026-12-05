@@ -50,7 +50,10 @@ table takes ONLY the parity delta the committed keys==keys lint requires:
 rows for labels that left the manifest drop, and each newly-tabled label
 merges in label-sorted as `label<TAB>floor_ms<TAB>floor`; every retained row
 passes through byte-identical — incremental mode stamps no estimates and
-recomputes no measurements. A pinned incumbent leg outside 1..n refuses —
+recomputes no measurements. Both tables keep their `# generated-at=` line byte
+for byte: an incremental run measures nothing, so the last measured stamp is
+the honest one, and a stamp every suite-adding PR rewrites is a merge conflict
+in both tables. A pinned incumbent leg outside 1..n refuses —
 committing it would exit-2 the runner at parse. An empty incumbent falls back
 to full floor assignment with a WARN (the first-ever manifest). The full
 `--runs N --write` pass remains the balance-correction path and the only
@@ -129,6 +132,7 @@ DRIFT_SUITE_FACTOR = 1.5
 DRIFT_ABS_MS = 10000
 DRIFT_TOTAL_PCT = 0.10
 GROWTH_ACK_PREFIX = "# growth-acked="
+GENERATED_AT_PREFIX = "# generated-at="
 
 # PRICE_DRIFT_ROW bound (#12016): a committed src=measured price flags when its
 # fresh cross-run median diverges >= 4x in either direction AND by >= 120 s,
@@ -743,9 +747,11 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     lacks, label-sorted into place — the committed check_durations lint
     requires the two tables' label sets equal and the rows label-sorted.
     Every retained row passes through byte-identical: a delta never recomputes
-    or reorders a measurement. The `# generated-at`/`# default-weight-ms`
-    header fields are refreshed to the delta's time/floor so the stamp cannot
-    claim freshness it did not earn; any mid-table comment/blank survives in
+    or reorders a measurement. The `# default-weight-ms` header field is
+    refreshed to the delta's floor; the `# generated-at=` line is kept byte
+    for byte — an incremental run measures nothing, so the last measured stamp
+    is the honest one, and only a full --runs/--timings-dir regen restamps;
+    any mid-table comment/blank survives in
     place as a trailer rather than being hoisted into the header. Caller
     guarantees PATH_IN exists. Returns (added, dropped) row counts."""
     header, rows, trailer = [], {}, []
@@ -765,10 +771,8 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     dropped = sorted(set(rows) - set(legs))
     added = sorted(set(legs) - set(rows))
     keep = {l: rows[l] for l in rows if l in legs}
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out_header = [f"# generated-at={ts}" if h.startswith("# generated-at=")
-                  else (f"# default-weight-ms={floor_ms}"
-                        if h.startswith("# default-weight-ms=") else h)
+    out_header = [f"# default-weight-ms={floor_ms}"
+                  if h.startswith("# default-weight-ms=") else h
                   for h in header]
     # The stamp is scoped to the acked violation set — a NEW ack (different
     # digest) must REPLACE a stale stamp, never be blocked by it.
@@ -868,8 +872,34 @@ def separate_arm_groups(legs, loads, weight_of, n):
             used.add(leg)
 
 
-def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+GENERATED_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+
+def read_generated_at(path):
+    """The value of PATH's first `# generated-at=` header line (before the
+    first data row); None when the file is absent, has no such line, or the
+    value is not a well-formed UTC stamp — a damaged value (a hand-merged
+    header, say) restamps instead of being re-emitted forever. The
+    incremental path re-emits it through render()."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if line.startswith(GENERATED_AT_PREFIX):
+                value = line[len(GENERATED_AT_PREFIX):]
+                return value if GENERATED_AT_RE.match(value) else None
+            if line.strip() and not line.startswith("#"):
+                return None
+    return None
+
+
+def render(legs, n, prov, group, runs_csv=None, floor_ms=None,
+           generated_at=None):
+    """The manifest text. GENERATED_AT is the stamp to keep (the incremental
+    path passes the incumbent's); None stamps now — every full regen."""
+    ts = (generated_at if generated_at is not None
+          else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     fname = {"light": "suite-shard-legs.tsv", "heavy": "suite-shard-legs-heavy.tsv",
              "infra": "suite-shard-legs.tsv"}[group]
     regen = {"light": "", "heavy": "--group heavy ", "infra": "--group infra "}[group]
@@ -884,7 +914,7 @@ def render(legs, n, prov, group, runs_csv=None, floor_ms=None):
         f"# generated-from-run={prov}",
         f"# generated-from-runs={runs_csv or prov}",
         f"# default-weight-ms={floor_ms}",
-        f"# generated-at={ts}",
+        f"{GENERATED_AT_PREFIX}{ts}",
         f"# generator=regenerate-shard-manifest.py v{GENERATOR_VERSION}",
         f"# regen: python3 scripts/regenerate-shard-manifest.py {regen}--incremental --write   "
         f"# suite added/removed; {regen}--runs 5 --write rebalances",
@@ -1216,9 +1246,14 @@ def main():
                 os.path.abspath(dur_out) == os.path.abspath(default_durations))
             growth_ack = drift_gate(new_rows, args, args.baseline_durations,
                                     committed_write, dur_out)
+            # Keep the incumbent's stamp: an incremental run measures
+            # nothing, and a restamp is the line two suite-adding PRs both
+            # rewrite (the only conflict in both tables on #13467/#13216).
+            kept_stamp = read_generated_at(manifest_path)
             with open(manifest_path, "w", encoding="utf-8") as f:
                 f.write(render(legs, n, "incremental", args.group,
-                               runs_csv="incremental", floor_ms=floor_ms))
+                               runs_csv="incremental", floor_ms=floor_ms,
+                               generated_at=kept_stamp))
             print(f"wrote {manifest_path} ({len(legs)} rows)")
             if os.path.exists(dur_src):
                 if dur_add or dur_drop or dur_out != dur_src or growth_ack:
