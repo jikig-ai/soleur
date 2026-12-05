@@ -421,7 +421,7 @@ HARD RULE: This phase MUST run even when compound is invoked inside an automated
 
 HARD RULE: This phase MUST run even in automated pipelines. See constitution promotion rule above.
 
-After constitution promotion, compound routes the captured learning to the skill, agent, or command definition that was active in the session. This feeds insights back into the instructions that directly govern behavior, preventing repeated mistakes.
+After constitution promotion, compound routes the captured learning to the skill, agent, or command definition that was active in the session.
 
 **AGENTS.md placement gate (mandatory).** Before proposing any edit that targets AGENTS.md, classify each insight. These placement classes are distinct from `rule-audit.sh`'s enforcement tiers (hooks/AGENTS.md/constitution/agents/skills) — they govern *where a new rule lives*, not the enforcement layer count.
 
@@ -436,7 +436,7 @@ Routing mechanics:
    - **Solution insight:** The main learning (what was solved and how). Classify with the placement gate above, then propose a one-line bullet edit to the target file.
    - **Error prevention:** For each session error that could have been prevented by a skill instruction, classify with the placement gate, then propose a one-line bullet to the target. Example: if a plan skill prescribed wrong paths, add a bullet to the plan skill's Sharp Edges (`plan-sharp-edges.md` — the catalogue lives in references/ since #8302, not in SKILL.md) saying "Verify relative paths by tracing each `../` step before prescribing them."
 3. **Default action (interactive and headless):** Apply the edit directly to the target skill/agent/AGENTS.md file. **Always use worktree-absolute paths** (`<worktree-root>/plugins/soleur/skills/<skill>/SKILL.md`) for Edit/Write calls — never `../../plugins/...` relatives, which escape the worktree to the bare repo root's stale synced copies. Verify after the edit with `git status --short` in the worktree: if the file is not listed as modified, the edit landed outside the worktree; re-apply it. Commit with `skill: route <basename> <summary>`. Sanitize `<basename>` and `<summary>` before interpolation — `BASENAME=$(basename "$TARGET" | tr -cd '[:alnum:]._-')` — or pass the message via a heredoc (`git commit -m "$(cat <<EOF\nskill: route ...\nEOF\n)"`) so backticks or `$(...)` in a learning-file-derived basename cannot command-substitute.
-   The edit surface is BOUNDED **per file**: each affected file gets a single bullet-point append, a single Sharp Edges entry, or a ≤3-line instruction clarification. After the append, run `lint-skill-body-budget.py --base <merge-base>` (keep 50 B spare) and confirm the bullet's pointer matches exactly one learning file, else fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md). Multi-file edits are allowed when the insight is **convergent** — one rule with parallel per-skill bullets, each file's surface bounded on its own. Edits that change existing bullet semantics or modify AGENTS.md rule wording remain OUT OF SCOPE for direct edit — file an issue instead.
+   The edit surface is BOUNDED **per file**: each affected file gets one bullet or Sharp Edges entry inserted beside its closest related bullet, never as the last line (two PRs' tail bullets conflict in the merge queue, #13545), or a ≤3-line instruction clarification. After the append, run `lint-skill-body-budget.py --base <merge-base>` (keep 50 B spare) and confirm the bullet's pointer matches exactly one learning file, else fit it before the route commit per [route-budget-fit.md](./references/route-budget-fit.md). Multi-file edits are allowed when the insight is **convergent** — one rule with parallel per-skill bullets, each file's surface bounded on its own. Edits that change existing bullet semantics or modify AGENTS.md rule wording remain OUT OF SCOPE for direct edit — file an issue instead.
 
 4. **File-issue exception:** File a GitHub issue when the edit meets one of:
    contested-design (competing valid approaches), agents-md-semantic-change
@@ -455,7 +455,7 @@ Routing mechanics:
 5. **Interactive confirmation for direct edits:** If HEADLESS_MODE is unset,
    show the proposed diff and ask Accept/Skip/Edit-then-Accept before committing.
    In headless mode, apply directly without prompting — the bounded surface
-   (single bullet append) is safe without per-edit approval.
+   (single bullet insert) is safe without per-edit approval.
 
 See compound-capture Step 8 for the full flow.
 
