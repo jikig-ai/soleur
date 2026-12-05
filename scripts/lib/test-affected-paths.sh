@@ -560,11 +560,14 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion.tf"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"  # km_census reads its BKM= line and bastion_parity call
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/server.tf"
   "apps/web-platform/infra/variables.tf"
+  "glob:apps/web-platform/infra/*.tf"  # km_census reads every hcloud_server block in infra/*.tf
   "plugins/soleur/skills/cve-exposure/SKILL.md"
   "plugins/soleur/skills/cve-exposure/references/component-map.md"
   "plugins/soleur/skills/cve-exposure/references/disclosure-and-verdicts.md"
@@ -738,6 +741,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TECHNICAL_RULING_GATE_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_IMAGE_MIRROR_PUBLISH_TEST_SH_PATHS=(
   ".github/workflows/zot-image-mirror.yml"  # plugins/soleur/test/zot-image-mirror-publish.test.sh:3
   "plugins/soleur/test/zot-image-mirror-publish.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_SCRIPTS_CLA_STARTUP_FAILURE_CHECK_PATHS=(
+  "scripts/actions-event-policy-canonical.json"  # scripts/cla-startup-failure-check.test.sh canonical pin (#13457; #13480 edits only this file)
+  "scripts/cla-startup-failure-check.sh"
+  "scripts/cla-startup-failure-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_SCRIPTS_COMPOUND_PROMOTE_PATHS=(

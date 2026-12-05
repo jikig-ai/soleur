@@ -66,6 +66,15 @@ describe("DsarExportDialog", () => {
     expect(screen.getByText(/conversations.*messages/i)).toBeInTheDocument();
   });
 
+  it("the workspace-files bullet names the user's own files and says other members' files are left out (R2-8)", () => {
+    render(<Harness initialOpen={true} />);
+    const bullet = screen.getByText(/workspace files saved by your own sessions/i);
+    expect(bullet.textContent).toBe(
+      "• Workspace files saved by your own sessions in your personal workspace (files saved by other members are not included)",
+    );
+    expect(screen.queryByText(/\/workspaces\//)).toBeNull();
+  });
+
   it("opens when parent passes isOpen={true} (AC24 re-request from expired row)", () => {
     // This is the Re-request flow: the job-list parent flips its own
     // dialogOpen state and passes isOpen=true on the next render. The

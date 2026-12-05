@@ -3,14 +3,15 @@
 ## Built-in stack skills (always runs)
 
 Run this part on every plan, before the community check below and regardless of its skip condition.
-It loads the language skill Soleur ships for the project's stack so the plan, and the `soleur:work`
+It loads the skills Soleur ships for the project's stack so the plan, and the `soleur:work`
 run that executes it, follow that stack's conventions.
 
-**Step 0: Detect built-in stack skills** with Glob over the repository, or the detector a row names
-(ignore anything under `node_modules/`):
+**Step 0: Detect built-in stack skills** with Glob and Grep over `package.json` files, or the detector a
+row names (ignore anything under `node_modules/`):
 
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
+| a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
 | `node "<plugin-root>/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)"` prints `AI_CHAT_SCREEN=yes`, `reason=no-ai-sdk` (React or Next.js without the AI SDK yet) or no line (unknown), or the plan creates a new React or Next.js app, AND the feature builds or changes an AI chat or agent screen (read the feature description; the detector does not). Also write `Load skill soleur:ai-elements before writing any chat or agent UI.` as the first task of the Implementation Phases, and record the detector line and the decision in `## Research Insights` | `soleur:ai-elements` |
 | `bash "<plugin-root>/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)"` prints `stack=nextjs` or `stack=react`, or exits non-zero other than 127 (unknown counts as a match) | `soleur:nextjs-react` |
 | `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
@@ -22,19 +23,23 @@ wrong, not that detection failed: fix `<plugin-root>` and rerun.
 
 For each matched skill:
 
-1. Read its `SKILL.md` and apply it to the plan (for `soleur:nextjs-react`, its "When planning"
-   section; it applies only to work inside the app directories the detector reports).
-2. Write a `## Stack Skills` section into the plan, one bullet per matched skill, in this form
-   (`<name>` is the matched skill, e.g. `nextjs-react`):
+1. Read its `SKILL.md` and apply it to the plan: module layout, strictness settings, tests, docs,
+   and the formatter/linter commands the plan's verification steps should run (the skill's own
+   precedence rule applies — the project's existing tooling wins). For `soleur:nextjs-react`, apply
+   its "When planning" section, and only to work inside the app directories the detector reports.
+2. Write a `## Stack Skills` section into the plan, one bullet per matched skill, `- soleur:<name>`
+   (here, a TypeScript Next.js app):
 
    ```markdown
    ## Stack Skills
 
-   - soleur:<name>
+   - soleur:typescript-node
+   - soleur:nextjs-react
    ```
 
-   `soleur:work` loads every skill listed there before writing code. Omit the section when no
-   signature matches.
+   `soleur:work` loads every skill listed there before writing code, and passes the list to any
+   subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+   name. Omit the section when no signature matches.
 
 ## Community discovery (conditional)
 
