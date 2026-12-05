@@ -258,7 +258,7 @@ Skipped for `lockfile-only` / `deletion-dominated` PRs: soleur:engineering:revie
 
 Announce: "Change classified as **[code/non-code/deletion-dominated/lockfile-only]**. Tier: **[<value> (<source>)]**. Design-risk: **[yes/no]**[ — running design-validity pass first: <lenses>]. Spawning [N] review agents[, minus <lenses already run in the design pass>]. [If skipped agents: Skipped: <list> — not relevant to <class> changes. Use 'deep review' to force full pipeline.]"
 
-Record `PANEL_SHA=$(git rev-parse HEAD)` before dispatch — fix rounds diff against it.
+Persist `PANEL_SHA` before dispatch ([step 1](references/risk-tier-and-fix-rounds.md)).
 
 </parallel_tasks>
 

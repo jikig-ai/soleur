@@ -211,7 +211,7 @@ ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER
 # contiguous literal trio stem would key census rows here. Name-keyed rather than
 # positional: appending another Tier-B name must never change which names G1l owns.
 DEPLOY_CHANNEL_TRIO_NAMES = ["WEBHOOK_" + "DEPLOY_SECRET", "CF_ACCESS_" + "CLIENT_ID", "CF_ACCESS_" + "CLIENT_SECRET"]
-TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2",
+TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR",
                 "GITHUB_INFRA_APP_ID", "GITHUB_INFRA_APP_INSTALLATION_ID", "GITHUB_INFRA_APP_PRIVATE_KEY",
                 "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY",
                 "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY",
@@ -2244,13 +2244,13 @@ check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # fired, so a red row says which clause caught it. "Release job" is a job that calls the composite and not the
 # loader: a release job that later adds the loader escapes the broad-shape restriction; the per-suite
 # no-broad-tier-b rows pin the two named jobs.
-# The live tree has exactly five callers (a sixth is a deliberate, dated edit here); a fixture needs >= 1.
+# The live tree has exactly four callers (a fifth is a deliberate, dated edit here); a fixture needs >= 1.
 # 3 -> 4 (2026-10-11, #9454 item 4, ADR-285): weakness-miner.yml::open-pr, the third narrow-shape caller
 # (the fourth overall; apply-github-infra.yml is the broad one). Unlike the two release jobs it
 # authors the weekly digest PR as the App.
 # 4 -> 5 (2026-12-03, #13445): scheduled-terraform-drift.yml::drift-check, the fourth narrow-shape caller
 # (infra/github leg only, administration:read on soleur) for the read-only Actions event policy --check.
-# The job also calls the loader, but its call is the narrow shape, so the broad-shape loader rule does not apply.
+# 5 -> 4 (2026-12-04, #13457 / #13520): scheduled-terraform-drift.yml::drift-check no longer mints (its admin-scoped Actions event policy probe was removed; the CLA outcome check uses GITHUB_TOKEN with actions: read).
 G7F_COMP_REL = "actions/mint-infra-app-token/action.yml"
 G7F_NARROW, G7F_BROAD = "soleur-infra-app", "soleur-infra-privileged"
 G7F_NARROW_TOK, G7F_BROAD_TOK = "DOPPLER_TOKEN_INFRA_APP", "DOPPLER_TOKEN_INFRA_PRIVILEGED"
@@ -2351,8 +2351,8 @@ for rel, (doc, text) in sorted(docs.items()):
         if any(True for _l, _m in cmd_sites(body, G7F_APP_READ)):
             g7f_fail("outside-read", "%s reads an App value with doppler secrets get outside the composite" % rel)
 g7f_n = len(g7f_callers)
-if CHECK_GIT and g7f_n != 5:
-    g7f_fail("caller-count", "%d callers, the live tree has exactly 5 (a sixth is a deliberate, dated edit here)" % g7f_n)
+if CHECK_GIT and g7f_n != 4:
+    g7f_fail("caller-count", "%d callers, the live tree has exactly 4 (a fifth is a deliberate, dated edit here)" % g7f_n)
 elif g7f_n < 1:
     g7f_fail("caller-count", "no caller of the composite was scanned")
 check("G7f: every mint-infra-app-token call is the narrow shape (no doppler-project, secrets.%s) or the loader-job broad "

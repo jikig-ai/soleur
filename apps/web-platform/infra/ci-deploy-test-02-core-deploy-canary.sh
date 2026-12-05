@@ -2186,7 +2186,7 @@ echo "--- Deploy fan-out loop-prevention (#5274 Phase 3, ADR-068) ---"
 # fails CI. Template exprs (${jsonencode(...)}) are neutralised to valid JSON first.
 HOOKS_TMPL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hooks.json.tmpl"
 if [[ -f "$HOOKS_TMPL" ]]; then
-  rendered="$(sed -E 's/\$\{jsonencode\([^)]*\)\}/"REDACTED"/g' "$HOOKS_TMPL")"
+  rendered="$(sed -E -e '/^[[:space:]]*%\{[[:space:]]*(if|else|endif)([^%]*)\}[[:space:]]*$/d' -e 's/\$\{jsonencode\([^)]*\)\}/"REDACTED"/g' "$HOOKS_TMPL")"
   deploy_env="$(printf '%s' "$rendered" | jq -r '.[] | select(.id=="deploy") | (.["pass-environment-to-command"] // [])[].envname' 2>/dev/null)"
   peer_env="$(printf '%s' "$rendered" | jq -r '.[] | select(.id=="deploy-peer") | (.["pass-environment-to-command"] // [])[].envname' 2>/dev/null)"
 

@@ -940,9 +940,9 @@ jobs:
       # sole control: the set of workflows declaring pull_request_target must
       # equal the canonical's exact include paths, and each file's full event set
       # must equal its policy's allowed_events
-      # (scripts/actions-event-policy-canonical.json). The live side is the
-      # twice-daily `--check` on the infra/github leg of
-      # scheduled-terraform-drift.yml. `-I` as for cve-safe-status. ──
+      # (scripts/actions-event-policy-canonical.json). No automation reads the
+      # live policies (#13457); the drift leg watches CLA run outcomes, and
+      # `--check` is a local maintainer tool. `-I` as for cve-safe-status. ──
       - id: actions-event-policy
         if: ${{ !cancelled() }}
         name: Lint pull_request_target workflows against the Actions event policy canonical
