@@ -60,13 +60,13 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 ## Phase 5: Budget, ledger, C4
 
 - [ ] 5.1 AB-2 bytes and headroom in the PR body
-- [ ] 5.2 Ledger row `bastion.baked_credentials_on_host`; `lint-encryption-posture.py` green
+- [x] 5.2 Ledger row `bastion.baked_credentials_on_host`; `lint-encryption-posture.py` green
 - [ ] 5.3 `model.c4` texts, regenerate `model.likec4.json`, C4 tests green
 
 ## Phase 6: ADR addendum and runbook
 
-- [ ] 6.1 ADR-327 addendum (P1-P6, F1-F4, B-9 amendment, AB-1, residuals)
-- [ ] 6.2 `bastion-host.md` sshd lines, new not-ready stages, heartbeat reasons
+- [x] 6.1 ADR-327 addendum (P1-P6, F1-F4, B-9 amendment, AB-1, residuals)
+- [x] 6.2 `bastion-host.md` sshd lines, new not-ready stages, heartbeat reasons
 
 ## Before ready
 

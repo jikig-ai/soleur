@@ -34,6 +34,14 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - Green: bastion.test.sh 388/0 (floor 386+2*NFT); tftest bastion-jump-locals 5/5; terraform-target-parity 470/0; cloud-init-user-data-size 88/0; heartbeat-reprovision-parity 49/0; soleur-host-bootstrap-observability 169/0; guard-vacuity-floor 32/0 (proof suites promoted); web-hosts-generic (IP_CEIL 318).
 - Next: 3.2 bastion-runcmd-rehearsal.test.sh (render() inputs, scripts_raw + B1 sha256 now four scripts incl. bastion-hostkey-proof.sh, ssh_masked -> ssh_hostkey/ssh_listen literals at the selftest rows, HEALTHY_TRAIL/REBOOT_TRAIL, healthy_rk, rows B1 B1-C ORD HK RL RB RB-G RB-M F1 SL B2 JF; reboot rows as successive restarts of ONE container). Open risk: Match block end-of-include on OpenSSH 9.6, verify with sshd -T -C in B1. Then 3.3, 5.x, 6.x, 7.x.
 
+## Work Phase (3.2, 5.2, 5.3, 6.x, 2026-12-05 continued)
+- Measured design fix: a bootcmd `mask` of ssh.socket alone leaves ssh.service.requires/ssh.socket (its RequiredBy=), so every ssh.service start fails "Unit ssh.socket is masked" and every healthy boot dies at ssh_listen (first rehearsal run). bootcmd now unmasks, disables --now and masks ssh.socket each boot (disable ignores a masked unit, measured); lint BOOT_SOCKET + bastion.test.sh G1-8b pin it.
+- Measured: RB-G's refusals stop at StartLimitBurst (5) with the unit failed and Result=exit-code (never start-limit-hit); the assert reads refusals == burst and the start-limit journal line.
+- Rehearsal harness: jf.sh puts B on the host-side veths (container arp_ignore=1); predicate before_fatal (+3 self-tests) for SL/SL-G; STATIC 116, MIN 237.
+- Template: the ready event's detail now carries ssh_socket_at_bootcmd=<state> (the plan promised it; nothing read the file).
+- Green: bastion.test.sh 389/0 (floor 387+2*NFT); rehearsal static arm 116/0; run 2 231/234 (the 3 reds fixed above); size 88/0 (stored 25,648 B, model 24,604, bracket 26,100/22,600); ledger lint PASS + suite 139/0; c4-count-parity PASS. ORD fact: ssh_after_bootcmd=yes unit=cloud-init.service.
+- Open: vitest C4 suites (worktree lacks vitest); full rehearsal run 3; rebase on main; push; review.
+
 ## Operator Constraints
 - No SSH. No git stash. Ref #12867, never Closes. Do not touch #13417, PR A (#13376/#13157) or the grace PR. No bastion replace dispatch.
 - Every production dispatch needs the owner's typed go naming the exact command.

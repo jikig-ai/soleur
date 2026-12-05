@@ -453,11 +453,11 @@
    "kind": "secret-store",
    "at_rest": {
     "mechanism": "plaintext-exception",
-    "evidence": "apps/web-platform/infra/bastion-cloud-init.yml: ssh_keys (ed25519_private/ed25519_public from tls_private_key.bastion_host_ssh, bastion.tf) written by cloud-init to /etc/ssh at 0600 root, the Sentry DSN baked into the runcmd _emit helper, the Better Stack heartbeat URL in /etc/soleur/bastion-heartbeat.env at 0600 root (#13113), and the Better Stack Logs ingest token of the bastion-only source soleur-bastion-logs-prd in /etc/soleur/bastion-kernel-marker.env at 0600 root (LOGS_TOKEN, #13157). No volume, no LUKS; the root disk holds the OS, journald and cloud-init's own copies of user_data (/var/lib/cloud/instance/user-data.txt and cloud-config.txt hold the host private key; /var/lib/cloud/instance/scripts/runcmd holds the DSN; the user-data copies also hold the heartbeat URL and the Logs token), all root-only. All four values also sit in hcloud_server.bastion.user_data at Hetzner, stored as base64gzip since #13157 (compression, not encryption); Terraform state holds user_data only as a hash, but carries the host private key (tls_private_key.bastion_host_ssh) and the heartbeat URL (betteruptime_heartbeat.bastion.url) in clear (the EXPOSURE note in bastion.tf). The Logs token is the sensitive variable bastion_betterstack_logs_token: state holds it only inside the user_data hash, and the replace workflow's plan JSON holds it in clear under umask 077, never printed or uploaded, deleted on always().",
+    "evidence": "apps/web-platform/infra/bastion-cloud-init.yml: ssh_keys (ed25519_private/ed25519_public from tls_private_key.bastion_host_ssh, bastion.tf) written by cloud-init to /etc/ssh at 0600 root, the Sentry DSN baked into the runcmd _emit helper, the Better Stack heartbeat URL in /etc/soleur/bastion-heartbeat.env at 0600 root (#13113), and the Better Stack Logs ingest token of the bastion-only source soleur-bastion-logs-prd in /etc/soleur/bastion-kernel-marker.env at 0600 root (LOGS_TOKEN, #13157). No volume, no LUKS; the root disk holds the OS, journald and cloud-init's own copies of user_data (/var/lib/cloud/instance/user-data.txt and cloud-config.txt hold the host private key; /var/lib/cloud/instance/scripts/runcmd holds the DSN; the user-data copies also hold the heartbeat URL and the Logs token), all root-only. All four values also sit in hcloud_server.bastion.user_data at Hetzner, stored as base64gzip since #13157 (compression, not encryption); Terraform state holds user_data only as a hash, but carries the host private key (tls_private_key.bastion_host_ssh) and the heartbeat URL (betteruptime_heartbeat.bastion.url) in clear (the EXPOSURE note in bastion.tf). The Logs token is the sensitive variable bastion_betterstack_logs_token: state holds it only inside the user_data hash, and the replace workflow's plan JSON holds it in clear under umask 077, never printed or uploaded, deleted on always(). #12867 PR B adds four files, none a secret: /etc/soleur/bastion-ssh-pin (0600 root, the Terraform host PUBLIC key the host-key proof compares with), /etc/soleur/bastion-ssh-gate.env (0600 root, the connector source and the bastion private address), /etc/ssh/authorized_keys.d/soleur-jump (root:root 0644, the CI PUBLIC key with from=<source>,restrict,port-forwarding) and /usr/local/sbin/bastion-hostkey-proof.sh (0700 root); the CI key's private half stays in Doppler, off the host.",
     "defends_against": "nothing at rest; there is no user data on this disk to protect",
     "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key, the Sentry DSN, the heartbeat URL (which can only send beats or a /fail for that one monitor) and the Logs token (which can only write rows, forged bastion kernel rows included, to the bastion-only source); a reader of main-root Terraform state reads the host private key and the heartbeat URL in clear",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:no inbound path to the bastion in step 2a (sshd masked, zero-rule Hetzner firewall); born 2026-11-28 (bastion-host-create run 46196464336), planned with no inbound path (birth gate fw_rules=0)",
+    "live_verification": "unavailable:no read of the at-rest files from outside the host; since #12867 PR B sshd listens only for the soleur-jump account's port forwarding from the connector holder's private address (zero-rule Hetzner firewall, closed nft input chain) and no client exists until the jump PR; the replace boot trail's ssh_hostkey and ssh_listen breadcrumbs before fresh_boot_ready are the boot-time evidence (they replace the step 2a 'sshd masked' text); born 2026-11-28 (bastion-host-create run 46196464336)",
     "exception": {
      "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secrets are its own host key, the write-only Sentry DSN, one heartbeat URL and one write-only Logs ingest token, so it would move the plaintext rather than remove it",
      "tracking_issue": "#12867",
@@ -625,6 +625,26 @@
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
     "does_not_defend": "a compromised bastion sending false readiness events under its own DSN; a leaked DSN letting a third party post events tagged host_name=soleur-bastion",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "jump client -> bastion sshd (tcp/22 from the connector holder's private address, #12867 PR B)",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf (AllowUsers soleur-jump, key-only, PermitRootLogin no) and the nft input row admitting only the connector holder's address",
+   "in_transit": {
+    "tls": "SSH (OpenSSH, public-key only)",
+    "cert_verification": "on",
+    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host; a stolen CI private key used from the connector holder's address",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "bastion soleur-jump forward -> web hosts and git-data tcp/22 (#12867 PR B)",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf PermitOpen (the rendered jump set) and the nft output row bound to meta skuid soleur-jump",
+   "in_transit": {
+    "tls": "SSH end to end between the client and the destination; the bastion relays ciphertext",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised bastion root dropping or delaying the relay (it cannot read it); the destination's own host key and forced commands decide access",
     "disclosed_as": "not-publicly-claimed"
    }
   },
