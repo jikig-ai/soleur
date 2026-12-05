@@ -1305,6 +1305,9 @@ t47_orchestrated_lexer_indirection_deny() {
     "sed 's/x/gh pr merge 149 --squash --auto/e'" \
     "perl -e 'qx/gh pr merge 149 --squash --auto/'" \
     "ruby -e '%x[gh pr merge 149 --squash --auto]'" \
+    "trap 'gh pr merge 149 --squash --auto' EXIT" \
+    "git rebase -x 'gh pr merge 149 --squash --auto' HEAD" \
+    "git submodule foreach 'gh pr merge 149 --squash --auto'" \
     "env -S 'gh\_pr\_merge\_149'" \
     'g[h] p[r] m[e]rge 149 --squash --auto' \
     'env g[h] pr m[e]rge 149 --squash --auto' \

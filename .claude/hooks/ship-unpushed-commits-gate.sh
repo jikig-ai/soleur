@@ -172,7 +172,7 @@ command_merge_lexed() {
 
       embedded_ok=0
       case "$base" in
-        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|.)
+        env|xargs|sudo|doas|timeout|nice|stdbuf|ionice|setsid|watch|flock|pkexec|command|exec|nohup|time|bash|sh|zsh|dash|ksh|awk|gawk|mawk|nawk|sed|source|trap|.)
           embedded_ok=1 ;;
         perl|perl[0-9]*|ruby|ruby[0-9]*)
           inline_code=0
@@ -210,6 +210,7 @@ command_merge_lexed() {
             ai=$((i + 4 + w * 2))
             [[ "${items[$ai]}" == commit ]] && git_has_commit=1
             [[ "${items[$ai]}" == alias.*\!* ]] && git_inline_exec=1
+            case "${items[$ai]}" in -x|--exec|--exec=*|foreach) git_inline_exec=1 ;; esac
           done
           (( git_has_commit == 0 && git_inline_exec == 1 )) && embedded_ok=1 ;;
       esac
