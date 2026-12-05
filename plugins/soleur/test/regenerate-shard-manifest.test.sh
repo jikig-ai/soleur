@@ -20,6 +20,12 @@ GEN="$REPO_ROOT/scripts/regenerate-shard-manifest.py"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/regen-shard-manifest.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+# Fixture GA2 runs real `git` in a throwaway repo. Sourcing the shared shell
+# builder arms the #7833 git-location tripwire (an inherited GIT_DIR/
+# GIT_INDEX_FILE aborts rc 97 before anything is written) and provides
+# `git_fixture_env`, which GA2 calls inside its own subshell.
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "$SCRIPT_DIR/lib/git-fixture-env.sh"
 
 # Canonical fixture-dir refusal (byte-equal to test-helpers.sh — the
 # fixture-relative-assert ratchet keys on this body). NOTE: it is NOT applied
@@ -799,6 +805,230 @@ if [[ "$(printf '%s\n' "$DIFF_RD" | grep -c '^> ' || true)" == "1" \
   check pass "fixture R: durations delta is exactly +1 floor row (r-new at 100ms)"
 else
   check fail "fixture R: durations delta is not the single floor row: $DIFF_RD"
+fi
+
+# === Fixture GA: incremental regen keeps both `# generated-at=` lines =========
+# An incremental run measures nothing, so the last measured stamp is the honest
+# one: --incremental --write must leave the manifest's AND the durations
+# table's `# generated-at=` line byte-identical, while a full regen restamps.
+# The stamp churn was the line every suite-adding PR rewrote — the only
+# conflict in both tables on #13467 and #13216. The base pair comes from a
+# FULL regen: write_durations_delta() only rewrites header lines that already
+# exist, so only render_durations() can give the table its header. Each file
+# then carries its OWN sentinel, so a mutant that copies one file's stamp into
+# the other is caught. No row here depends on two runs stamping different
+# seconds (the stamp has one-second resolution).
+# Helpers first: the fixture scanners bound a guard's reach at the nearest
+# function head above a write, so every write below sits after its guard.
+ga_stamps() { grep '^# generated-at=' "$1" || true; }
+# ga_sentinel <manifest> <durations>: stamp each file with its own sentinel.
+ga_sentinel() {
+  sed -i "s|^# generated-at=.*|$GA_M_SENT|" "$1"
+  sed -i "s|^# generated-at=.*|$GA_D_SENT|" "$2"
+}
+# ga2_branch <branch> <new-label>: (GA2 subshell only) branch off main,
+# register one label, run --incremental --write, commit.
+ga2_branch() {
+  assert_fixture_dir "$r"; assert_fixture_dir "$FGA2"
+  git -C "$r" checkout -q -b "$1" main || exit 2
+  { cat "$FGA/registered.base"; printf '%s\n' "$2"; } > "$FGA2/reg-$1.txt"
+  inc "$FGA2/reg-$1.txt" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv" --write \
+    > /dev/null 2>&1 || exit 2
+  git -C "$r" commit -qam "add $2" || exit 2
+}
+# ga2_control <branch> <stamp>: (GA2 subshell only) a copy of <branch> with
+# both tables' `# generated-at=` line set to <stamp>, committed.
+ga2_control() {
+  assert_fixture_dir "$r"; assert_fixture_dir "$FGA2"
+  git -C "$r" checkout -q -b "$1-ctl" "$1" || exit 2
+  sed -i "s|^# generated-at=.*|$2|" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv"
+  git -C "$r" commit -qam "control stamp $2" || exit 2
+  git -C "$r" show "$1-ctl:manifest.tsv" | grep '^# generated-at=' > "$FGA2/$1-ctl.stamp" || exit 2
+}
+FGA="$WORK/GA"; mkdir -p "$FGA/timings"; assert_fixture_dir "$FGA"
+GA_M="$FGA/manifest.tsv"; GA_D="$FGA/manifest.tsv.durations.tsv"
+GA_FM="$FGA/full-manifest.tsv"; GA_FD="$FGA/full-manifest.tsv.durations.tsv"
+GA_NM="$FGA/nostamp-manifest.tsv"; GA_ND="$FGA/nostamp-durations.tsv"
+assert_fixture_dir "$GA_M"; assert_fixture_dir "$GA_D"; assert_fixture_dir "$GA_FM"
+assert_fixture_dir "$GA_FD"; assert_fixture_dir "$GA_NM"; assert_fixture_dir "$GA_ND"
+GA_RE='^# generated-at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+GA_M_SENT='# generated-at=2001-01-01T00:00:00Z'
+GA_D_SENT='# generated-at=2002-02-02T00:00:00Z'
+: > "$FGA/registered.base"
+for l in ga-b ga-c ga-d ga-e ga-f ga-g; do
+  printf '%s\n' "$l" >> "$FGA/registered.base"
+  printf '%s\t1000\n' "$l" >> "$FGA/timings/timings.tsv"
+done
+if gen "$FGA/timings" "$FGA/registered.base" "$GA_M" --write \
+     > "$FGA/base-out.txt" 2> "$FGA/base-err.txt" && [[ -f "$GA_D" ]]; then
+  check pass "fixture GA: full regen builds the base manifest + durations pair"
+else
+  check fail "fixture GA: full regen base failed: $(tail -2 "$FGA/base-err.txt")"
+fi
+ga_sentinel "$GA_M" "$GA_D"
+
+# T1a: one incremental add keeps each file's own sentinel byte for byte.
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" && "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]]; then
+  check pass "T1a precondition: each file carries exactly its own sentinel before the run"
+else
+  check fail "T1a precondition: sentinels missing — manifest=[$(ga_stamps "$GA_M")] durations=[$(ga_stamps "$GA_D")]"
+fi
+{ cat "$FGA/registered.base"; printf 'ga-m1\n'; } > "$FGA/registered.txt"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > "$FGA/t1a-out.txt" 2> "$FGA/t1a-err.txt" || true
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" ]]; then
+  check pass "T1a: --incremental --write keeps the manifest's # generated-at= line byte for byte"
+else
+  check fail "T1a: the manifest's stamp changed under --incremental: [$(ga_stamps "$GA_M")] (want $GA_M_SENT)"
+fi
+if [[ "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]]; then
+  check pass "T1a: --incremental --write keeps the durations table's # generated-at= line byte for byte"
+else
+  check fail "T1a: the durations stamp changed under --incremental: [$(ga_stamps "$GA_D")] (want $GA_D_SENT)"
+fi
+if grep -qE $'^ga-m1\t[0-9]+$' "$GA_M" && grep -qE $'^ga-m1\t[0-9]+\tfloor$' "$GA_D"; then
+  check pass "T1a: the run did write — ga-m1 is tabled in both files"
+else
+  check fail "T1a: ga-m1 missing from a table — the run wrote nothing: $(tail -2 "$FGA/t1a-err.txt")"
+fi
+
+# T1b: a SECOND incremental add still keeps both sentinels.
+printf 'ga-m2\n' >> "$FGA/registered.txt"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > /dev/null 2> "$FGA/t1b-err.txt" || true
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" && "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]] \
+   && grep -qE $'^ga-m2\t' "$GA_M"; then
+  check pass "T1b: a second incremental add still keeps both # generated-at= lines"
+else
+  check fail "T1b: second add restamped — manifest=[$(ga_stamps "$GA_M")] durations=[$(ga_stamps "$GA_D")]"
+fi
+
+# T1e: no delta → both files byte-identical. Re-sentinel first (a no-op when
+# T1b held) so the verdict never rests on two runs landing in one second.
+ga_sentinel "$GA_M" "$GA_D"
+cp "$GA_M" "$FGA/t1e-manifest.before"; cp "$GA_D" "$FGA/t1e-durations.before"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > /dev/null 2> "$FGA/t1e-err.txt" || true
+if cmp -s "$FGA/t1e-manifest.before" "$GA_M" && cmp -s "$FGA/t1e-durations.before" "$GA_D"; then
+  check pass "T1e: a no-delta --incremental --write leaves both files byte-identical"
+else
+  check fail "T1e: a no-delta run changed bytes: $(diff "$FGA/t1e-manifest.before" "$GA_M" | head -4) $(diff "$FGA/t1e-durations.before" "$GA_D" | head -4)"
+fi
+
+# T1c: a FULL regen over a sentinel-stamped pair still restamps both files.
+cp "$GA_M" "$GA_FM"; cp "$GA_D" "$GA_FD"; ga_sentinel "$GA_FM" "$GA_FD"
+gen "$FGA/timings" "$FGA/registered.base" "$GA_FM" --write > /dev/null 2> "$FGA/t1c-err.txt" || true
+GA_FM_S="$(ga_stamps "$GA_FM")"; GA_FD_S="$(ga_stamps "$GA_FD")"
+if [[ "$GA_FM_S" != "$GA_M_SENT" && "$GA_FD_S" != "$GA_D_SENT" ]] \
+   && grep -qE "$GA_RE" <<<"$GA_FM_S" && grep -qE "$GA_RE" <<<"$GA_FD_S" \
+   && [[ "$(printf '%s\n' "$GA_FM_S" | wc -l)" -eq 1 && "$(printf '%s\n' "$GA_FD_S" | wc -l)" -eq 1 ]]; then
+  check pass "T1c: a full --timings-dir regen restamps both # generated-at= lines"
+else
+  check fail "T1c: full regen kept a stale stamp — manifest=[$GA_FM_S] durations=[$GA_FD_S]: $(tail -2 "$FGA/t1c-err.txt")"
+fi
+
+# T1d (must-PASS, non-canonical): an incumbent with NO # generated-at= line
+# gets exactly one well-formed stamp (a kept `None` would read
+# `# generated-at=None` and fail the regex).
+grep -v '^# generated-at=' "$GA_M" > "$GA_NM" || true
+cp "$GA_D" "$GA_ND"
+{ cat "$FGA/registered.txt"; printf 'ga-m3\n'; } > "$FGA/registered-nostamp.txt"
+if inc "$FGA/registered-nostamp.txt" "$GA_NM" "$GA_ND" --write \
+     > /dev/null 2> "$FGA/t1d-err.txt"; then
+  check pass "T1d: --incremental --write over a stampless incumbent exits 0"
+else
+  check fail "T1d: a stampless incumbent was refused: $(tail -2 "$FGA/t1d-err.txt")"
+fi
+GA_NM_S="$(ga_stamps "$GA_NM")"
+if [[ -n "$GA_NM_S" && "$(printf '%s\n' "$GA_NM_S" | wc -l)" -eq 1 ]] \
+   && grep -qE "$GA_RE" <<<"$GA_NM_S"; then
+  check pass "T1d: a stampless incumbent gets exactly one well-formed # generated-at= line"
+else
+  check fail "T1d: stampless incumbent's stamp is wrong: [$GA_NM_S]"
+fi
+
+# T1f (must-PASS, non-canonical): a damaged stamp (two values, as a hand-merged
+# header leaves it) is replaced by one well-formed stamp, not kept forever.
+GA_BM="$FGA/badstamp-manifest.tsv"; GA_BD="$FGA/badstamp-durations.tsv"
+sed 's/^# generated-at=.*/# generated-at=2026-12-04T02:10:59Z 2026-12-05T00:00:00Z/' "$GA_M" > "$FGA/badstamp-manifest.tsv"
+cp "$GA_D" "$FGA/badstamp-durations.tsv"
+{ cat "$FGA/registered.txt"; printf 'ga-m4\n'; } > "$FGA/registered-badstamp.txt"
+inc "$FGA/registered-badstamp.txt" "$GA_BM" "$GA_BD" --write > /dev/null 2> "$FGA/t1f-err.txt" || true
+GA_BM_S="$(ga_stamps "$GA_BM")"
+if [[ "$(printf '%s\n' "$GA_BM_S" | wc -l)" -eq 1 ]] \
+   && grep -qE "$GA_RE" <<<"$GA_BM_S"; then
+  check pass "T1f: a damaged # generated-at= value is restamped well-formed"
+else
+  check fail "T1f: damaged stamp kept or duplicated: [$GA_BM_S] $(tail -2 "$FGA/t1f-err.txt")"
+fi
+
+# === Fixture GA2: two incremental adds from one base merge clean ==============
+# T2: a throwaway repo whose base commit holds a full-regen pair. Branch A
+# registers ga-d5 (sorts after ga-b/ga-c/ga-d); branch B registers ga-z (sorts
+# last), so the added rows are non-adjacent in both tables. Each runs
+# --incremental --write and commits; `git merge-tree --write-tree A B` must
+# exit 0 with no CONFLICT. The control proves the instrument sees header
+# divergence: a ONE-sided stamp change merges clean, so both sides change it,
+# to distinct literals, and the merge must exit 1 naming each table. Exit 2+
+# is a broken instrument and fails the row. Verdicts leave the subshell as
+# files — the counters do not survive it. Every git call runs under
+# git_fixture_env (prefix sweep of inherited GIT_*, discovery ceiling, pinned
+# identity, commit.gpgsign=false), so nothing can land in the real repository.
+FGA2="$WORK/GA2"; mkdir -p "$FGA2"; assert_fixture_dir "$FGA2"
+GA2_REPO="$FGA2/repo"
+GA2_SETUP_RC=0
+(
+  git_fixture_env "$FGA2" || exit 2
+  r="$GA2_REPO"
+  assert_fixture_dir "$r"
+  git init -q -b main "$r" || exit 2
+  gen "$FGA/timings" "$FGA/registered.base" "$r/manifest.tsv" --write > /dev/null 2>&1 || exit 2
+  git -C "$r" add manifest.tsv manifest.tsv.durations.tsv || exit 2
+  git -C "$r" commit -qm base || exit 2
+  git -C "$r" show main:manifest.tsv | grep '^# generated-at=' > "$FGA2/base.stamp" || exit 2
+  ga2_branch A ga-d5
+  ga2_branch B ga-z
+  if git -C "$r" merge-tree --write-tree A B > "$FGA2/main.out" 2>&1; then
+    echo 0 > "$FGA2/main.rc"
+    git -C "$r" show "$(head -n 1 "$FGA2/main.out"):manifest.tsv" > "$FGA2/merged-manifest.tsv" || exit 2
+    git -C "$r" show "$(head -n 1 "$FGA2/main.out"):manifest.tsv.durations.tsv" > "$FGA2/merged-durations.tsv" || exit 2
+  else
+    echo "$?" > "$FGA2/main.rc"
+  fi
+  ga2_control A '# generated-at=2004-04-04T00:00:00Z'
+  ga2_control B '# generated-at=2005-05-05T00:00:00Z'
+  if git -C "$r" merge-tree --write-tree A-ctl B-ctl > "$FGA2/ctl.out" 2>&1; then
+    echo 0 > "$FGA2/ctl.rc"
+  else
+    echo "$?" > "$FGA2/ctl.rc"
+  fi
+) > "$FGA2/setup.log" 2>&1 || GA2_SETUP_RC=$?
+if (( GA2_SETUP_RC == 0 )); then
+  check pass "T2: throwaway repo built under git_fixture_env (base, A, B, both controls)"
+else
+  check fail "T2: fixture setup aborted rc=$GA2_SETUP_RC: $(tail -3 "$FGA2/setup.log")"
+fi
+GA2_MAIN_RC="$(cat "$FGA2/main.rc" 2>/dev/null || echo missing)"
+if [[ "$GA2_MAIN_RC" == "0" ]] && ! grep -q 'CONFLICT' "$FGA2/main.out" \
+   && grep -qE $'^ga-d5\t' "$FGA2/merged-manifest.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-manifest.tsv" \
+   && grep -qE $'^ga-d5\t' "$FGA2/merged-durations.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-durations.tsv"; then
+  check pass "T2: two incremental adds from one base merge clean (merge-tree rc 0, both rows in both tables)"
+else
+  check fail "T2: incremental adds do not merge clean (merge-tree rc=$GA2_MAIN_RC): $(grep 'CONFLICT' "$FGA2/main.out" 2>/dev/null | head -3)"
+fi
+GA2_BASE_S="$(cat "$FGA2/base.stamp" 2>/dev/null || true)"
+GA2_A_S="$(cat "$FGA2/A-ctl.stamp" 2>/dev/null || true)"
+GA2_B_S="$(cat "$FGA2/B-ctl.stamp" 2>/dev/null || true)"
+if [[ -n "$GA2_BASE_S" && -n "$GA2_A_S" && -n "$GA2_B_S" \
+      && "$GA2_A_S" != "$GA2_BASE_S" && "$GA2_B_S" != "$GA2_BASE_S" && "$GA2_A_S" != "$GA2_B_S" ]]; then
+  check pass "T2 control precondition: both control stamps differ from the base and from each other"
+else
+  check fail "T2 control precondition: stamps not distinct — base=[$GA2_BASE_S] A=[$GA2_A_S] B=[$GA2_B_S]"
+fi
+GA2_CTL_RC="$(cat "$FGA2/ctl.rc" 2>/dev/null || echo missing)"
+if [[ "$GA2_CTL_RC" == "1" ]] \
+   && grep -qE 'CONFLICT .*Merge conflict in manifest\.tsv$' "$FGA2/ctl.out" \
+   && grep -qE 'CONFLICT .*Merge conflict in manifest\.tsv\.durations\.tsv$' "$FGA2/ctl.out"; then
+  check pass "T2 control: a two-sided stamp change conflicts in both tables (merge-tree rc 1)"
+else
+  check fail "T2 control: the merge fixture is blind to header divergence (merge-tree rc=$GA2_CTL_RC; rc>=2 is a broken instrument): $(head -5 "$FGA2/ctl.out" 2>/dev/null)"
 fi
 
 # === Fixture S: empty incumbent → WARN + full-assignment fallback =============
@@ -1741,7 +1971,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=169
+MIN_CASES=184
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
