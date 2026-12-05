@@ -34,27 +34,27 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 
 ## Phase 2: Template and Terraform inputs
 
-- [ ] 2.1 `bastion.tf` locals and template inputs (jump targets, source address, PermitOpen string,
+- [x] 2.1 `bastion.tf` locals and template inputs (jump targets, source address, PermitOpen string, (d69ab0c889; tftest 5/5, the list asserts compare through jsonencode)
       jump set, CI pubkey, raw proof script) and the precondition; `tests/bastion-jump-locals.tftest.hcl`;
       `bastion-jump-inputs.lock`
-- [ ] 2.2 `bastion-cloud-init.yml`: bootcmd (records ssh.socket state), users, `02-jump.conf`, the
+- [x] 2.2 `bastion-cloud-init.yml`: bootcmd (records ssh.socket state), users, `02-jump.conf`, the (d69ab0c889)
       root-owned jump key with `from=`, ssh drop-in (gate on start and reload, `ExecStopPost` pkill),
       pin file, gate env, baseline input and output rows, stages `ssh_hostkey` and `ssh_listen`,
       `on_err` order (`|| :`, pkill before flush)
-- [ ] 2.3 `tests/scripts/lib/bastion-resources.txt` note for `tls_private_key.ci_ssh`; `ci-ssh-key.tf`
+- [x] 2.3 `tests/scripts/lib/bastion-resources.txt` note for `tls_private_key.ci_ssh`; `ci-ssh-key.tf` (d69ab0c889)
       rotation note
-- [ ] 2.4 Measure raw and stored user_data bytes (AB-2)
+- [x] 2.4 Measure raw and stored user_data bytes (AB-2) (raw 56,892 B, stored 24,456 B, cap 32,768 B, 8,312 B headroom; size bracket re-based to 25,000/21,500 on the model's 23,488 B)
 
 ## Phase 3: Lint, unit suite, rehearsal
 
-- [ ] 3.1 `lib/bastion-lint.py` arms (Guards 1, 3, 4) with RED rows in `bastion.test.sh` first
+- [x] 3.1 `lib/bastion-lint.py` arms (Guards 1, 3, 4) with RED rows in `bastion.test.sh` first (d69ab0c889; bastion.test.sh 362/362 then, 388/388 with phase 4)
 - [ ] 3.2 Rehearsal rows B1, B1-C, ORD, HK, RL, RB (with egress failing), RB-G, RB-M (one container), F1,
       SL, B2, JF
 - [ ] 3.3 Re-measure rehearsal wall time and boot budget
 
 ## Phase 4: Heartbeat
 
-- [ ] 4.1 `bastion-heartbeat.sh` ssh arms (F1, `activating` reports nothing, `ssh_down_<Result>`,
+- [x] 4.1 `bastion-heartbeat.sh` ssh arms (F1, `activating` reports nothing, `ssh_down_<Result>`, (61727431f4; 19 rows, 7 mutants; exit 108 for activating/reloading)
       first-line/regular-file verdict read, `ssh_gate_invalid`) and HEARTBEAT rows
 
 ## Phase 5: Budget, ledger, C4

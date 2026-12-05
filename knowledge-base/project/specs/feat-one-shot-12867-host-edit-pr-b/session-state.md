@@ -29,6 +29,11 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - Deviation (recorded in plan): unknown script mode exits 64; verdict file 0644.
 - Not run: review, compound, ship, merge (held by design).
 
+## Work Phase (Phases 1-4, 2026-12-05)
+- Commits: ec5eeccb35, 7873051735 (pushed); d69ab0c889, 61727431f4 (LOCAL, not pushed: the rehearsal suite's render map lacks the five new template inputs, so a push would red CI until 3.2 lands).
+- Green: bastion.test.sh 388/0 (floor 386+2*NFT); tftest bastion-jump-locals 5/5; terraform-target-parity 470/0; cloud-init-user-data-size 88/0; heartbeat-reprovision-parity 49/0; soleur-host-bootstrap-observability 169/0; guard-vacuity-floor 32/0 (proof suites promoted); web-hosts-generic (IP_CEIL 318).
+- Next: 3.2 bastion-runcmd-rehearsal.test.sh (render() inputs, scripts_raw + B1 sha256 now four scripts incl. bastion-hostkey-proof.sh, ssh_masked -> ssh_hostkey/ssh_listen literals at the selftest rows, HEALTHY_TRAIL/REBOOT_TRAIL, healthy_rk, rows B1 B1-C ORD HK RL RB RB-G RB-M F1 SL B2 JF; reboot rows as successive restarts of ONE container). Open risk: Match block end-of-include on OpenSSH 9.6, verify with sshd -T -C in B1. Then 3.3, 5.x, 6.x, 7.x.
+
 ## Operator Constraints
 - No SSH. No git stash. Ref #12867, never Closes. Do not touch #13417, PR A (#13376/#13157) or the grace PR. No bastion replace dispatch.
 - Every production dispatch needs the owner's typed go naming the exact command.
