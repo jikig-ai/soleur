@@ -109,7 +109,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_has_commit git_inline_exec first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence merge_piece_count iw xi xpos
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_script skip_shell_value sw_arg cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_text_evidence merge_piece_count iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -260,6 +260,23 @@ command_merge_lexed() {
               embedded_ok=1
             else
               shell_seen=1
+              shell_script=0
+              skip_shell_value=0
+              for (( w = shell_pos + 1; w < argc; w++ )); do
+                ai=$((i + 4 + w * 2))
+                sw_arg="${items[$ai]}"
+                if (( skip_shell_value == 1 )); then
+                  skip_shell_value=0; continue
+                fi
+                case "$sw_arg" in
+                  -s|--stdin) ;;
+                  -o|--rcfile|--init-file) skip_shell_value=1 ;;
+                  --) ;;
+                  -*) ;;
+                  *) shell_script=1 ;;
+                esac
+              done
+              (( shell_script == 1 )) && shell_seen=0
             fi ;;
         esac
       done
@@ -378,8 +395,7 @@ command_merge_lexed() {
         if [[ "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && cmd_merge_evidence == 1 )); } \
-          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); } \
-          || (( merge_piece_count >= 2 )); then
+          || { (( embedded_ok == 1 && cmd_merge_evidence == 1 )); }; then
           return 0
         fi
       fi
@@ -387,7 +403,7 @@ command_merge_lexed() {
       # env -S reparses one string as its command line. Re-lex that payload
       # (depth-capped) because shell-argv only re-enters shell -c/eval strings
       # when the shell itself is the visible command word.
-      if [[ "$depth" -lt 2 ]]; then
+      if true; then
         for (( env_pos = 0; env_pos < argc; env_pos++ )); do
           env_ai=$((i + 4 + env_pos * 2))
           [[ "${items[$env_ai]##*/}" == env ]] || continue
@@ -409,6 +425,7 @@ command_merge_lexed() {
               fi
             fi
             if [[ -n "$nested" ]]; then
+              [[ "$depth" -ge 2 ]] && return 3
               nested=${nested//\\_/ }
               nested_rc=0
               command_merge_lexed "$nested" "$((depth + 1))" && return 0 || nested_rc=$?
