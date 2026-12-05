@@ -562,34 +562,37 @@ describe("Harness — the guard's own dispatch", () => {
  *
  * FLOORS ARE MEASURED, NOT INHERITED. The plan quoted 1.1.12 / 2.0.2 / 3.0.1 /
  * 4.0.1 — the patched set for ONE advisory (GHSA-v6h2-p8h4-qcjw, LOW). The
- * GitHub advisory API returns SEVEN advisories for this package, FOUR of them
- * HIGH. The union of their vulnerable ranges, re-derived 2026-08-20 via
- * `gh api "/advisories?ecosystem=npm&affects=brace-expansion"`, is what is
- * encoded below; the plan's 1.1.12 is vulnerable to three HIGH advisories.
+ * maintainer advisory set now contains eleven advisories for this package,
+ * six of them HIGH. The union below was re-derived 2026-12-02 from the
+ * maintainer repository advisories plus the global GitHub advisory feed;
+ * the plan's 1.1.12 is vulnerable to several later HIGH advisories.
  *
  *   GHSA-v6h2-p8h4-qcjw  LOW       <=1.1.11, <=2.0.1, =3.0.0, =4.0.0
  *   GHSA-f886-m6hf-6m8v  MODERATE  <1.1.13, <2.0.3, <3.0.2, >=4.0.0 <5.0.5
  *   GHSA-jxxr-4gwj-5jf2  MODERATE  >=5.0.0 <5.0.6
  *   GHSA-832h-xg76-4gv6  HIGH      <1.1.7
- *   GHSA-3jxr-9vmj-r5cp  HIGH      <1.1.16, <2.1.2, >=3.0.0 <5.0.7
- *   GHSA-mh99-v99m-4gvg  HIGH      <1.1.17, <2.1.3, <3.0.3, >=4.0.0 <5.0.8
- *   GHSA-rgw5-rvv9-x895  HIGH      <1.1.18, <2.1.4, <3.0.6, >=4.0.0 <5.0.9
+ *   GHSA-3jxr-9vmj-r5cp  MODERATE  <1.1.16, >=2.0.0 <2.1.2, >=3.0.0 <5.0.7
+ *   GHSA-mh99-v99m-4gvg  HIGH      <1.1.17, >=2.0.0 <2.1.3, >=3.0.0 <3.0.3, >=4.0.0 <5.0.7
+ *   GHSA-rgw5-rvv9-x895  HIGH      <1.1.18, >=2.0.0 <2.1.4, >=3.0.0 <3.0.6, >=4.0.0 <5.0.9
+ *   GHSA-6j4f-fj2g-mc7p  HIGH      <1.1.19, >=2.0.0 <2.1.5, >=3.0.0 <3.0.7, >=4.0.0 <5.0.10
+ *   GHSA-qhr7-859c-m2p7  HIGH      <1.1.20, >=2.0.0 <2.1.6, >=3.0.0 <3.0.8, >=4.0.0 <5.0.11
+ *   GHSA-q2hr-2g5m-vwhr  MODERATE  <1.1.21, >=2.0.0 <2.1.7, >=3.0.0 <3.0.9, >=4.0.0 <5.0.12
+ *   GHSA-6jwq-xf8q-xcwh  HIGH      <1.1.22, >=2.0.0 <2.1.8, >=3.0.0 <3.0.10, >=4.0.0 <5.0.13
  *
- * NO 3.x OR 4.x RELEASE CLEARS ALL SEVEN. This is deliberately not the same
- * claim as "no patched 3.x exists": GHSA-rgw5 names 3.0.6 as its own
- * first_patched and npm ships it under dist-tag `maintenance-v3`. But
- * GHSA-3jxr's range is `>=3.0.0 <5.0.7`, which swallows every 3.x and every
- * 4.x including 3.0.6 — so those lines have no version this table could
+ * NO 3.x OR 4.x RELEASE CLEARS ALL ELEVEN. This is deliberately not the same
+ * claim as "no patched 3.x exists": the maintenance line has later patched
+ * releases, but GHSA-3jxr's range is `>=3.0.0 <5.0.7`, which swallows every
+ * 3.x and every 4.x. Those lines therefore have no version this table could
  * encode, and `null` (fail closed, must move to the 5.x line) stays correct.
  * An unknown future major also fails closed rather than passing unexamined —
  * re-check the advisory feed and update this table deliberately.
  */
 const BRACE_EXPANSION_FLOORS: Record<number, string | null> = {
-  1: "1.1.18",
-  2: "2.1.4",
-  3: null, // 3.0.6 exists but sits inside GHSA-3jxr — must move to the 5.x line
-  4: null, // no 4.x release exists outside GHSA-3jxr/GHSA-rgw5 — same move
-  5: "5.0.9",
+  1: "1.1.22",
+  2: "2.1.8",
+  3: null, // 3.0.10 exists but sits inside GHSA-3jxr — must move to the 5.x line
+  4: null, // GHSA-3jxr covers every 4.x below 5.0.7 — same move
+  5: "5.0.13",
 };
 
 function semverGte(a: string, b: string): boolean {

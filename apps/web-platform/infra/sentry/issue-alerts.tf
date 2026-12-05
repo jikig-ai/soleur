@@ -721,6 +721,48 @@ resource "sentry_alert" "art17_workspace_tree_erasure_incomplete" {
   }
 }
 
+# (#13366, CTO B-9) A DSAR export (Art. 15/20) that could not read the subject's workspace files. Since the git-data
+# flip the working copy lives only on the host that last ran a session, so the export reads the git-data store; when
+# that read fails (transient after 3 attempts, or non-transient: unauthorized, host key mismatch, missing key or pin,
+# no repository) the job ends `failed` with failure_reason `workspace_source_unavailable` and NO archive, and
+# server/dsar-workspace-source.ts emits ONE reportSilentFallback with op=dsar-workspace-source-unavailable and a `host`
+# tag. A misconfigured host is an operator fix (moving the job to another host would hide it), so every repeat must
+# re-page: the art17 trigger set (three transitions + event_frequency_count 1h/0, which fires on every event). The
+# filter is the OP ALONE (the art17_workspace_tree_erasure_incomplete shape). Distinct `frequency_minutes = 48`
+# avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-47,60-63,120,240,360,720,1440,1442; keyed on action
+# shape + frequency, not conditions). Events carry the host key, a failure class, an attempt count, a temp-dir uuid
+# and a workspace hash prefix: no path, no content. Contract: test/sentry-dsar-workspace-source-alert-op-contract.test.ts.
+resource "sentry_alert" "dsar_workspace_source_unavailable" {
+  organization      = var.sentry_org
+  name              = "dsar-workspace-source-unavailable"
+  enabled           = true
+  frequency_minutes = 48
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "op", match = "eq", value = "dsar-workspace-source-unavailable" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # Rule 2 — BYOK delegation cap exceeded (hourly | daily). Lower urgency:
 # wider frequency + quieter `NoOne` fallthrough. Filters require
 # feature=byok-delegations AND op ∈ {hourly-cap-exceeded, daily-cap-exceeded}

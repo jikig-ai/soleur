@@ -419,6 +419,46 @@ strip_heredocs() {
   printf '%s' "$cmd" | perl -0777 -pe "${_incidents_heredoc_re}" 2>/dev/null || printf '%s' "$cmd"
 }
 
+# --- hook_stand_down <hook> <rule-id> <problem> <remedy> --------------------
+# A hook standing down (exits 0 with its guards off) in a way someone sees (#13387 R6-7, R7-9):
+#   - `[<hook>] <problem> — guards did NOT run for this call. <remedy>` on stderr AND as a
+#     `systemMessage` on stdout (Claude Code discards a PreToolUse hook's stderr on exit 0);
+#   - a `degraded` incident row under <rule-id> with an EMPTY command field: the raw command can
+#     carry tokens, and the row only has to say that the guard was dark.
+# When jq cannot build the message, a printf JSON line stands in, carrying <hook> and <problem>
+# with every character outside a plain set dropped (so it stays valid JSON), and the stand-down
+# is never silent. It lives here, not in the lib whose absence it reports (lib/gh-merge-anchor.sh), because
+# hooks source this file first; each caller keeps a printf fallback for an out-of-date copy of this
+# file that lacks it. Placed below detect_bypass: the boundary-prefix census exempts
+# detect_bypass lines above by line number. The caller exits 0.
+hook_stand_down() {
+  local hook="${1:-hook}" rule_id="${2:-}" problem="${3:-}" remedy="${4:-}" msg
+  msg="[${hook}] ${problem} — guards did NOT run for this call.${remedy:+ ${remedy}}"
+  printf '%s\n' "$msg" >&2
+  if [[ -n "$rule_id" ]]; then emit_incident "$rule_id" degraded "$problem" "" 2>/dev/null || true; fi
+  jq -n --arg m "$msg" '{systemMessage:$m}' 2>/dev/null \
+    || printf '{"systemMessage":"[%s] %s — guards did NOT run for this call"}\n' \
+      "${hook//[^A-Za-z0-9_-]/}" "${problem//[^A-Za-z0-9 _.,:\/()-]/}"
+  return 0
+}
+
+# --- hook_payload_command <raw-payload> ------------------------------------
+# The Bash command of a raw PreToolUse payload, for a stand-down's `merge` test when the payload
+# cannot go through lib/hook-input.sh (#13387 R8-4): jq where it runs (a non-string command is
+# printed as its JSON text), else the first `"command":"…"` field's JSON text as it stands (escapes
+# not decoded, which is enough to find `merge`). Never cwd, transcript_path or description: a
+# worktree path or a description that names merge is not a merge. Prints nothing when there is no
+# command field.
+hook_payload_command() {
+  local re='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+  if command -v jq >/dev/null 2>&1 \
+      && jq -r '.tool_input.command // "" | if type == "string" then . else tojson end' <<<"$1" 2>/dev/null; then
+    return 0
+  fi
+  [[ "$1" =~ $re ]] && printf '%s' "${BASH_REMATCH[1]}"
+  return 0
+}
+
 # --- merge_disarm_only <raw-command> ---------------------------------------
 # Returns 0 only when the WHOLE raw command is nothing but `gh pr merge` disarms,
 # 1 otherwise. Disarming merges nothing, and review-evidence-comment.md requires it

@@ -123,13 +123,15 @@
 #   /user/tokens/verify; an ACCOUNT-owned token is unknown there (it answers
 #   success:false) and verifies only at /accounts/<id>/tokens/verify. This script
 #   used to know only the first, which is account-agnostic and so carried no
-#   account at all. After the Soleur-account migration the non-R2 tokens are
-#   minted on the NEW account, and any of them minted account-owned would grade
-#   DEAD here: a false stale-token alert on a healthy credential, the exact
+#   account at all. After the Soleur-account migration the non-R2 tokens (and,
+#   since #13199 P2, CF_API_TOKEN_R2_SOLEUR) are minted on the NEW account,
+#   and any of them minted account-owned would grade DEAD here: a false stale-token alert on a healthy credential, the exact
 #   "rotate a healthy token" misdirection this detector exists to prevent.
 #   So a value the user endpoint does not accept is re-asked at the account
 #   endpoint of the account its KEY belongs to:
-#     *R2* keys      -> the legacy account, where R2 stays (4d5ba6f096b2686fbdd404167dd4e125)
+#     *R2_SOLEUR* keys -> the Soleur account (#13199 P2: the Soleur-account R2 token);
+#                       first-match, so this arm must precede *R2*
+#     *R2* keys      -> the legacy account, where the live R2 buckets stay (4d5ba6f096b2686fbdd404167dd4e125)
 #     every other    -> the Soleur account (66d4f93f7397f196544e9fe84c3557c2)
 #   Both are readonly literals, never env-settable: a credentialed request's destination
 #   is pinned (#7873), so the account arm is compared against them before it is sent.
@@ -1064,11 +1066,13 @@ declare -A VERDICT=()   # token value -> LIVE|DEAD  (verify each distinct value 
 _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
 _cfg_ok() { local LC_ALL=C; case "${1:-}" in ''|*[[:cntrl:]]*|*'"'*|*\\*) return 1 ;; esac; }   # config-string guard: reject empty, control chars, quote, backslash
 
-# The account a key's token belongs to (ACCOUNT BINDING in the header). R2 did not move.
+# The account a key's token belongs to (ACCOUNT BINDING in the header). The legacy R2 token
+# stays on the legacy account; the *R2_SOLEUR* arm must stay first (case is first-match).
 verify_account_for() {
   case "$1" in
-    *R2*) REPLY="$CF_VERIFY_R2_ACCOUNT" ;;
-    *)    REPLY="$CF_VERIFY_ACCOUNT" ;;
+    *R2_SOLEUR*) REPLY="$CF_VERIFY_ACCOUNT" ;;   # #13199: Soleur-account R2 token
+    *R2*)        REPLY="$CF_VERIFY_R2_ACCOUNT" ;;
+    *)           REPLY="$CF_VERIFY_ACCOUNT" ;;
   esac
 }
 

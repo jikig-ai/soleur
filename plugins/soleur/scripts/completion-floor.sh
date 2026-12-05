@@ -3,8 +3,14 @@
 #
 # Portable, deterministic completion-floor verifier (#12527).
 #
-# Usage: completion-floor.sh --phase <phase> [--root <path>]
+# Usage: completion-floor.sh --phase <phase> [--root <path>] [--pr <N>] [--branch <b>]
 #   phases: plan work review qa ship postmerge
+#   --pr / --branch (#13384): name the run from a DETACHED checkout, where
+#   `git branch --show-current` prints nothing. Ship's close-out runs from a
+#   detached origin/main worktree, so it passes both. ship's pr-merged resolves
+#   the PR as --pr > EXTRA_PR > `gh pr list --head <--branch | current branch>`;
+#   detached with none of them fails pr-merged with a named reason on stderr
+#   (reason=detached-head-no-pr-or-branch) instead of querying an empty --head.
 #
 # Emits exactly one line to stdout:
 #   SOLEUR_FLOOR_GATE phase=<p> status=pass|fail missing=<comma-list>
@@ -18,14 +24,22 @@ set -u
 
 PHASE=""
 ROOT=""
+OPT_PR=""
+OPT_BRANCH=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --phase) PHASE="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
+    --pr) OPT_PR="${2:-}"; shift 2 ;;
+    --branch) OPT_BRANCH="${2:-}"; shift 2 ;;
     *) echo "SOLEUR_FLOOR_GATE phase=${PHASE:-unknown} status=fail missing=usage"; exit 2 ;;
   esac
 done
+
+if [[ -n "$OPT_PR" && ! "$OPT_PR" =~ ^[0-9]+$ ]] || [[ "$OPT_BRANCH" == -* ]]; then
+  echo "SOLEUR_FLOOR_GATE phase=${PHASE:-unknown} status=fail missing=usage"; exit 2
+fi
 
 case "$PHASE" in
   plan|work|review|qa|ship|postmerge) ;;
@@ -47,6 +61,7 @@ NO_REMOTE_SH="${FLOOR_DIR}/../skills/ship/scripts/local-merge-no-remote.sh"
 cd "$ROOT" || { echo "SOLEUR_FLOOR_GATE phase=${PHASE} status=fail missing=root-unreadable"; exit 2; }
 
 BRANCH="$(git branch --show-current 2>/dev/null)" || BRANCH=""
+[[ -n "$OPT_BRANCH" ]] && BRANCH="$OPT_BRANCH"
 BASE_REF="origin/main"
 
 # Zero git remotes (ship's no-remote path, ship/references/no-remote-local-merge.md): there is no
@@ -210,12 +225,19 @@ check_ship() {
     return
   fi
   # pr-merged: requires a PR number; check via gh if available
-  pr_num=""
-  if [[ -n "${EXTRA_PR:-}" ]]; then pr_num="$EXTRA_PR"; fi
+  # Precedence: --pr > EXTRA_PR > the PR whose head is --branch / the branch.
+  pr_num="$OPT_PR"
+  if [[ -z "$pr_num" && -n "${EXTRA_PR:-}" ]]; then pr_num="$EXTRA_PR"; fi
   if [[ -z "$pr_num" ]]; then
-    # try to find PR for this branch
+    if [[ -z "$BRANCH" ]]; then
+      # Detached HEAD and nothing names the run: `gh pr list --head ""` would
+      # match nothing (or another run's PR), so say why instead (#13384).
+      echo "completion-floor: pr-merged unresolvable reason=detached-head-no-pr-or-branch — pass --pr <N> or --branch <b>" >&2
+      add_missing "pr-merged"; return
+    fi
     pr_num="$(gh pr list --head "$BRANCH" --state all --json number --jq '.[0].number' 2>/dev/null)" || pr_num=""
   fi
+  [[ "$pr_num" == "null" ]] && pr_num=""
   if [[ -z "$pr_num" ]]; then
     add_missing "pr-merged"; return
   fi
