@@ -236,6 +236,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	9
 plugins/soleur/test/drain-prs.test.sh	5
 plugins/soleur/test/ext-filter-detect-hook.test.sh	1
 plugins/soleur/test/fanout-suite-scope.test.sh	4
+plugins/soleur/test/feature-orchestrator-graph.test.sh	12
 plugins/soleur/test/fixture-cd-containment.test.sh	7
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	8
 plugins/soleur/test/fixture-env-adoption.test.sh	4
