@@ -536,7 +536,7 @@ runcmd:
     _sl_why() {
       _sl_r=$(timeout 10 systemctl show -p Result --value ssh.service 2>/dev/null) || _sl_r=unread
       _sl_v=$(head -c 33 /run/soleur/ssh-gate.verdict 2>/dev/null | head -1) || _sl_v=
-      [ -z "$_sl_v" ] || printf '%s\n' "$_sl_v" | grep -qxE '[a-z_]{1,32}' || _sl_v=invalid
+      [ -z "$_sl_v" ] || printf '%s\n' "$_sl_v" | grep -cxE '[a-z_]{1,32}' >/dev/null || _sl_v=invalid
       printf 'result=%s verdict=%s' "$_sl_r" "$_sl_v" > $D
     }
     systemctl unmask ssh.service >/dev/null || { _sl_why; exit 1; }

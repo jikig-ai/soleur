@@ -2308,16 +2308,16 @@ assert_B1() {
   jfrc() { jf "$1" | sed -n 's/^[a-z]* rc=\([0-9]*\) .*/\1/p'; }
   jfd() { printf '%s' "$(jf "$1")"; }
   rk "JF: -W $JF_TARGET:22 from the rendered source reaches the target (its banner, rc 0, one target connection)" \
-    "$([ "$(jfrc fwd)" = 0 ] && jf fwd | grep -q 'tgt=1 out=\[BRH-JF-TARGET\]'; echo $?)" "$(jfd fwd) $(head -c 300 "$RD/f/jf.out" 2>/dev/null)"
-  rk "JF refused: -W to $JF_DENIED:22, outside the set (PermitOpen)" "$(jf denied | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc denied)" -ne 0 ]; echo $?)" "$(jfd denied)"
-  rk "JF refused: -W to a permitted address on another port ($JF_TARGET:2222)" "$(jf port | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc port)" -ne 0 ]; echo $?)" "$(jfd port)"
-  rk "JF refused: an exec request runs the forced nologin, never the command" "$(jf exec | grep -q 'tgt=1 ' && ! grep -q BRH-EXEC < <(jf exec) && [ "$(jfrc exec)" -ne 0 ]; echo $?)" "$(jfd exec)"
-  rk "JF refused: a shell request runs the forced nologin" "$(jf shell | grep -q 'tgt=1 ' && [ "$(jfrc shell)" -ne 0 ]; echo $?)" "$(jfd shell)"
+    "$([ "$(jfrc fwd)" = 0 ] && grep -q 'tgt=1 out=\[BRH-JF-TARGET\]' < <(jf fwd); echo $?)" "$(jfd fwd) $(head -c 300 "$RD/f/jf.out" 2>/dev/null)"
+  rk "JF refused: -W to $JF_DENIED:22, outside the set (PermitOpen)" "$(grep -q 'tgt=1 out=\[\]' < <(jf denied) && [ "$(jfrc denied)" -ne 0 ]; echo $?)" "$(jfd denied)"
+  rk "JF refused: -W to a permitted address on another port ($JF_TARGET:2222)" "$(grep -q 'tgt=1 out=\[\]' < <(jf port) && [ "$(jfrc port)" -ne 0 ]; echo $?)" "$(jfd port)"
+  rk "JF refused: an exec request runs the forced nologin, never the command" "$(grep -q 'tgt=1 ' < <(jf exec) && ! grep -q BRH-EXEC < <(jf exec) && [ "$(jfrc exec)" -ne 0 ]; echo $?)" "$(jfd exec)"
+  rk "JF refused: a shell request runs the forced nologin" "$(grep -q 'tgt=1 ' < <(jf shell) && [ "$(jfrc shell)" -ne 0 ]; echo $?)" "$(jfd shell)"
   rk "JF refused: -R (remote forward), and nothing listens on :2299" \
-    "$(jf remote | grep -q 'tgt=1 ' && [ "$(jfrc remote)" -ne 0 ] && [ "$(jfrc remote)" -ne 124 ] && grep -qx 'listen2299 \[\]' "$RD/f/jf.out"; echo $?)" "$(jfd remote) $(grep listen2299 "$RD/f/jf.out" 2>/dev/null)"
-  rk "JF refused: -w (tunnel)" "$(jf tun | grep -q 'tgt=1 ' && [ "$(jfrc tun)" -ne 0 ] && [ "$(jfrc tun)" -ne 124 ]; echo $?)" "$(jfd tun)"
-  rk "JF refused: -W to a unix-socket path (a listening one)" "$(jf unix | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
-  rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(jf user | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
+    "$(grep -q 'tgt=1 ' < <(jf remote) && [ "$(jfrc remote)" -ne 0 ] && [ "$(jfrc remote)" -ne 124 ] && grep -qx 'listen2299 \[\]' "$RD/f/jf.out"; echo $?)" "$(jfd remote) $(grep listen2299 "$RD/f/jf.out" 2>/dev/null)"
+  rk "JF refused: -w (tunnel)" "$(grep -q 'tgt=1 ' < <(jf tun) && [ "$(jfrc tun)" -ne 0 ] && [ "$(jfrc tun)" -ne 124 ]; echo $?)" "$(jfd tun)"
+  rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
+  rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
   rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
   local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
   rk "the installed /usr/local/sbin/bastion-*.sh are exactly the four repo scripts, sha256-identical (no missing or extra script)" \
