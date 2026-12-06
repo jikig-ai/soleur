@@ -4,7 +4,7 @@ date: 2026-12-06
 slug: fix-health-bun-kb-semantic-parity-and-deploy-channel-names-only-check
 branch: feat-one-shot-10390-health-bun-kb-semantic-names-only
 issue: 12990
-closes: [13587]
+closes: []  # split ruling: Part A (this branch) closes nothing; #13587 is closed by the Part B PR
 type: bug
 priority: p1
 domain: engineering
@@ -72,7 +72,9 @@ that lists only the names in the Terraform credential config and fails if a depl
   `plugins/soleur/lib/kb-semantic/package-lock.json`. `plugins/soleur/test/kb-semantic.test.ts` AT4 computes `isCiEnv` from
   `CI`/`GITHUB_ACTIONS` and only skips when transformers is unresolvable AND not CI; its probe exits 5 on
   `ERR_MODULE_NOT_FOUND`. The probe uses a synthetic model dir, so module presence is the only missing input.
-- History: the ci.yml step arrived with #13281 (2026-12-02, kb-semantic Stage 1); AT4 became CI-strict with #13450 (#13363,
+- History (review addendum 2026-12-06: the first red monitor run, 46774974157 at 2026-12-02 00:14Z, failed on an unrelated
+  `stale-file save guard (#11168)` test and predates #13281 reaching main; the kb-semantic cause below applies from the AT4
+  failures onward, and run 47615732125 shows the one AT4 case on two `(fail)` lines): the ci.yml step arrived with #13281 (2026-12-02, kb-semantic Stage 1); AT4 became CI-strict with #13450 (#13363,
   2026-12-03). The monitor was never updated, which is the drift class the new guard closes. Only ci.yml and the monitor run the
   bun group (`grep -n "TEST_GROUP: bun\|test-all.sh bun" .github/workflows/*.yml`).
 - #13587 OPEN, no closing PR. #13461 CLOSED by PR #13586 (`55dadd7d32`), which added
@@ -434,7 +436,7 @@ review stalls.
    `gh api -X DELETE` recipe lives only in the follow-through tracker body (filed by the agent, not by a workflow step) and never in
    a filer's issue body. Local `test-all.sh --affected` may degrade to the full battery (the affected-paths edit); CI's full
    battery is the gate.
-6. **Ship-time.** Comment on #10430; PR body `Closes #13587`, `Ref #12990`, `Ref #10390` (CTO ruling, decision-challenges row "`Closes #12990`"). After merge, file the
+6. **Ship-time.** Comment on #10430; PR body `Closes #13587`, `Ref #12990`, `Ref #10390` (CTO ruling, decision-challenges row "`Closes #12990`"). **Amended by the split ruling:** that body belongs to the Part B PR; the Part A PR carries only `Ref #12990` and `Ref #10390` and must not close #13587. After merge, file the
    follow-through tracker (Part B step 9).
 7. **Post-merge.** The sweeper runs the probe until it PASSes (or exits 5: leak response). The next health-monitor run (every 6 h)
    must report `bun=success`. #12990 is only referenced (`Ref`), never closed at merge: it carries the monitor's

@@ -61,3 +61,19 @@ replace), #10290 (trigger is the next probe_schema bump), the #9294 rotation its
 | Item | Class | Ruling |
 |---|---|---|
 | Split #12990 from #13587 at work time | technical | Applied CTO ruling (split row above): the measured diff is ~2,200 lines (Part A 243, Part B ~1,960), past the 800-line trigger. PR #13619 carries Part A only (`Ref #12990`); Part B moved, uncommitted and byte-verified, to branch `feat-one-shot-13587-deploy-channel-names-only` (based on this branch's HEAD) and ships as its own PR with `Closes #13587`. Matches the CPO fallback "ship #12990 first". |
+
+## Review amendments (PR #13619, 12-seat panel, 2026-12-06)
+
+Appended, not edited in place: F1 and D6 above stand as the record of what was first ruled.
+
+| Row | Kind | Ruling |
+|---|---|---|
+| F1/D6 amended — (PAR) mechanism | technical | Ruled by CTO agent, 2026-12-06: `install_profile` and its UNPARSEABLE class are replaced by a verbatim comparison. Every install step in a paired ci.yml job (npm ci-family incl. `npm --prefix X ci`, local `npm install/i/add`, `bun/pnpm/yarn install/i/add`, any `uses: ./`) must appear in the same-named monitor job with identical (normpath effective working-directory, run text), or (uses, with). A monitor step or job with `if:`/truthy `continue-on-error` matches nothing; ci.yml-side `if:` is ignored. Six seats showed a same-named monitor step cancelled an UNPARSEABLE marker, and four showed a second `npm ci`/`--prefix` went unseen; comparing text closes the parser-gap class by construction. Flip: a legitimately different monitor install gets a per-step allowlist, not a classifier. |
+| Q2 cache rows | technical | Ruled by CTO agent, 2026-12-06: cache-dependency-path subset rows dropped; a missing entry only weakens setup-node's cache key, never reds the leg. Monitor cache entries must exist (Q4). |
+| Q3 leg set | technical | Ruled by CTO agent, 2026-12-06: the paired set is derived as ci.yml's `test-*` jobs and must equal `LEG_JOBS - MONITOR_ONLY_LEGS` (`test-infra`); floors kept as backstop. |
+| Q4 stale monitor paths | technical | Ruled by CTO agent, 2026-12-06: every monitor install directory exists (with package-lock.json for npm ci) and every monitor setup-node cache entry resolves. |
+| Q5 permissions | technical | Ruled by CTO agent, 2026-12-06: fixed in this PR. Workflow default `contents: read`; only `report` declares `issues: write`; pinned by `(PAR-PERM)`. |
+| Q6 flag parity | technical | Ruled by CTO agent, 2026-12-06: covered by the verbatim comparison (flags are run text; row PAR-M2). |
+| Q7 exit code | technical | Ruled by CTO agent, 2026-12-06: the PyYAML pre-check keeps `exit 1`, this file's pre-check convention; F1's "exit 2" is superseded. |
+| Q8 claim | technical | Ruled by CTO agent, 2026-12-06: the block comment states exactly what is checked and lists the out-of-scope install paths; widen only after a red from one of them. |
+| Q9 composite action | technical | Ruled by CTO agent, 2026-12-06: a shared composite action for leg install steps was considered and deferred (oracle-review cost on ci.yml; its inputs would need their own parity guard; the verbatim row gives the same single-source property more cheaply). Revisit on a third install-drift incident. No back-pointer comment in ci.yml; the (PAR) failure message names main-health-monitor.yml and the fix. |

@@ -76,8 +76,8 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-# Checked here, not inside the heredoc: a failed import there collapses into the bare
-# "guard script did not run cleanly" exit and never names its cause.
+# Checked here, not inside the heredoc: a failed import there surfaces only as a traceback under the
+# generic "guard script did not run cleanly" FAIL. Exit 1 is this file's pre-check convention (F1 as amended).
 if ! python3 -c 'import yaml' 2>/dev/null; then
   echo "  [FAIL] PyYAML required for the (PAR) parity row (python3 -c 'import yaml' failed)" >&2
   exit 1
@@ -1029,80 +1029,142 @@ else:
         "a mint-red-only run would fall into the setup-failure arm and file a body "
         "naming nothing this run measured")
 
-# ---- (PAR) the monitor's legs install at least what ci.yml's same-named jobs install (#12990) --
+# ---- (PAR) the monitor's legs carry ci.yml's install steps verbatim (#12990) -------------------
 #
-# The header of every leg says it "mirrors ci.yml's toolchain"; nothing checked it, and test-bun
-# drifted: ci.yml added `npm ci` in plugins/soleur/lib/kb-semantic, the monitor did not, and with
-# CI=true the kb-semantic AT4 probe is forced to run against a module that was never installed.
-# Structure, not text: both files are parsed with PyYAML (comments in ci.yml mention `npm ci` in
-# prose, and step key order varies). ci.yml is the reference; the monitor may install MORE.
-import copy
+# test-bun drifted: ci.yml added `npm ci` in plugins/soleur/lib/kb-semantic, the monitor did not,
+# and with CI=true the kb-semantic AT4 probe ran against a module that was never installed.
+# WHAT THIS CHECKS (and only this):
+#   1. the leg set: every ci.yml `test-*` job is a monitor leg, and every monitor leg except
+#      MONITOR_ONLY_LEGS is a ci.yml `test-*` job;
+#   2. every INSTALL STEP in a paired ci.yml job appears in the same-named monitor job with the
+#      same (effective working-directory, run text), or for a local action the same (uses, with).
+#      An install step is a run: holding an npm ci-family command (ci, clean-install, ic,
+#      install-clean, also via `npm --prefix X ci`), a local `npm install|i|add` (not -g/--global),
+#      or a bun|pnpm|yarn install|i|add; or any `uses: ./` step. Over-detection only ever reds.
+#      A monitor step (or job) carrying `if:` or a truthy `continue-on-error` matches nothing.
+#      ci.yml is the reference; the monitor may install MORE;
+#   3. every monitor install directory exists (with package-lock.json for npm ci) and every
+#      monitor setup-node cache-dependency-path entry resolves, so a stale monitor-only install
+#      reds in the PR that deletes the directory.
+# OUT OF SCOPE: installs run inside scripts (`bash scripts/x.sh`, make), container/services
+# images, matrix values (pinned by EXPECTED_LEGS), step env npm_config_*, post-install steps,
+# actions/cache steps, a setup-node `cache:` key, and the apt / likec4 / `npm -g` classes (F1).
+# Both files are parsed with PyYAML: ci.yml mentions `npm ci` in comments, and key order varies.
+import copy, glob, json, posixpath
 import yaml
 
 ci_path = sys.argv[5]
+repo_root = os.path.dirname(manifest_dir)
+MONITOR_ONLY_LEGS = ("test-infra",)
+_FIX = ("copy the ci.yml step into .github/workflows/main-health-monitor.yml's same-named job "
+        "verbatim (same working-directory and run text)")
 
 def _jobs(doc):
     """A document that is not a mapping, or has no `jobs` mapping, is ZERO jobs (trips the
-    pair floor through bad(), never a crash)."""
+    leg-set check through bad(), never a crash)."""
     if not isinstance(doc, dict):
         return {}
     j = doc.get("jobs")
     return j if isinstance(j, dict) else {}
 
-_NPM_CI_FIRST = re.compile(r'^\s*npm\s+ci(\s|$)')
-_NPM_CI_ANY = re.compile(r'(^|[\s;&|()`])npm\s+ci(\s|$)')
-_OTHER_PM = re.compile(r'(^|[\s;&|()`])(bun|pnpm|yarn)\s+install(\s|$)')
+_NPM_CI = re.compile(r'\bnpm\b[^\n]*?\s(ci|clean-install|ic|install-clean|isntall-clean)(?![\w-])')
+_NPM_INSTALL = re.compile(r'\bnpm\b[^\n]*?\s(install|i|add)(?![\w-])')
+_NPM_GLOBAL = re.compile(r'(^|\s)(-g|--global)(?![\w-])')
+_OTHER_PM = re.compile(r'\b(bun|pnpm|yarn)\s+(install|i|add)(?![\w-])')
 
-def install_profile(doc, job_name):
-    """(sites, cache) for one job: sites = the effective working directory of every step whose
-    run: invokes `npm ci` as its first command (step -> job -> workflow working-directory -> .);
-    a step that invokes it any other way, or that runs bun/pnpm/yarn install, is an
-    `UNPARSEABLE:<step>` member, which the monitor can never carry, so it reds rather than
-    vanishes. cache = every non-empty line of every with.cache-dependency-path."""
-    sites, cache = set(), set()
+def _run_installs(run):
+    """(is_install, uses_npm_ci) for one run: text, judged per shell segment after joining
+    backslash-newline continuations; blank and whole-line # comments are skipped."""
+    text = run.replace("\\\n", " ")
+    hit = npm_ci = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        for seg in re.split(r'&&|\|\||;|\|', line):
+            if _NPM_CI.search(seg):
+                hit = npm_ci = True
+            elif _OTHER_PM.search(seg):
+                hit = True
+            elif _NPM_INSTALL.search(seg) and not _NPM_GLOBAL.search(seg):
+                hit = True
+    return hit, npm_ci
+
+def _gated(node):
+    return isinstance(node, dict) and ("if" in node or bool(node.get("continue-on-error")))
+
+def install_steps(doc, job_name, monitor=False):
+    """{key: label} of the install steps in one job. key = ("run", normpath(effective wd),
+    stripped run) or ("uses", uses, canonical with). The effective working directory is step ->
+    job defaults.run -> workflow defaults.run -> `.`. With monitor=True, a gated step or job
+    contributes nothing."""
+    out = {}
     job = _jobs(doc).get(job_name)
-    if not isinstance(job, dict):
-        return sites, cache
+    if not isinstance(job, dict) or (monitor and _gated(job)):
+        return out
     wf_wd = (((doc.get("defaults") or {}).get("run") or {}).get("working-directory")) if isinstance(doc, dict) else None
     job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
     for i, step in enumerate(job.get("steps") or []):
-        if not isinstance(step, dict):
+        if not isinstance(step, dict) or (monitor and _gated(step)):
             continue
         label = step.get("name") or step.get("uses") or f"step#{i}"
-        run = step.get("run")
-        if isinstance(run, str):
-            if _OTHER_PM.search(run):
-                sites.add(f"UNPARSEABLE:{label}")
-            elif _NPM_CI_ANY.search(run):
-                if _NPM_CI_FIRST.match(run.splitlines()[0] if run.strip() else ""):
-                    wd = step.get("working-directory") or job_wd or wf_wd or "."
-                    sites.add(str(wd).rstrip("/") or ".")
-                else:
-                    sites.add(f"UNPARSEABLE:{label}")
-        cdp = (step.get("with") or {}).get("cache-dependency-path") if isinstance(step.get("with"), dict) else None
-        if isinstance(cdp, str):
-            cache.update(l.strip() for l in cdp.splitlines() if l.strip())
-    return sites, cache
+        uses, run = step.get("uses"), step.get("run")
+        if isinstance(uses, str) and uses.startswith("./"):
+            out[("uses", uses, json.dumps(step.get("with") or {}, sort_keys=True))] = label
+        elif isinstance(run, str) and _run_installs(run)[0]:
+            wd = posixpath.normpath(str(step.get("working-directory") or job_wd or wf_wd or "."))
+            out[("run", wd, run.strip())] = label
+    return out
 
-def parity_violations(mon_doc, ci_doc):
-    """Every violation, each tagged with its kind."""
+def stale_paths(mon_doc, root):
+    """Monitor install directories / lockfiles / setup-node cache entries that do not exist."""
+    out = []
+    for j in LEG_JOBS:
+        for key, label in install_steps(mon_doc, j).items():
+            if key[0] != "run":
+                continue
+            d = os.path.join(root, key[1])
+            if not os.path.isdir(d):
+                out.append(("stale-dir", f"{j}: step '{label}' runs in {key[1]}, which does not exist"))
+            elif _run_installs(key[2])[1] and not os.path.isfile(os.path.join(d, "package-lock.json")):
+                out.append(("stale-lockfile", f"{j}: step '{label}' runs npm ci in {key[1]}, which has no package-lock.json"))
+        job = _jobs(mon_doc).get(j)
+        for step in (job.get("steps") or []) if isinstance(job, dict) else []:
+            if not (isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/setup-node@")):
+                continue
+            cdp = (step.get("with") or {}).get("cache-dependency-path") if isinstance(step.get("with"), dict) else None
+            for entry in (cdp.splitlines() if isinstance(cdp, str) else []):
+                entry = entry.strip()
+                if entry and not glob.glob(os.path.join(root, entry)):
+                    out.append(("stale-cache", f"{j}: setup-node cache-dependency-path entry {entry} does not exist"))
+    return out
+
+def parity_violations(mon_doc, ci_doc, root=repo_root):
+    """Every violation, each tagged with its kind; plus the paired legs and the install count."""
     out = []
     mon_jobs, ci_jobs = _jobs(mon_doc), _jobs(ci_doc)
-    pairs = [j for j in LEG_JOBS if j in ci_jobs and j in mon_jobs]
+    ci_legs = {j for j in ci_jobs if isinstance(j, str) and j.startswith("test-")}
+    want = set(LEG_JOBS) - set(MONITOR_ONLY_LEGS)
+    for j in sorted(ci_legs - want):
+        out.append(("leg-set", f"ci.yml job {j} has no monitor leg (add it to main-health-monitor.yml and LEG_JOBS)"))
+    for j in sorted(want - ci_legs):
+        out.append(("leg-set", f"monitor leg {j} has no ci.yml job of that name (renamed or removed in ci.yml?)"))
+    for j in sorted(want - set(mon_jobs)):
+        out.append(("leg-set", f"monitor leg {j} is in LEG_JOBS but not in main-health-monitor.yml"))
+    pairs = sorted(ci_legs & want & set(mon_jobs))
     with_installs = 0
     for j in pairs:
-        ci_sites, ci_cache = install_profile(ci_doc, j)
-        m_sites, m_cache = install_profile(mon_doc, j)
-        if ci_sites:
+        ci_steps = install_steps(ci_doc, j)
+        m_steps = install_steps(mon_doc, j, monitor=True)
+        if ci_steps:
             with_installs += 1
-        for s in sorted(ci_sites - m_sites):
-            out.append(("unparseable" if s.startswith("UNPARSEABLE:") else "missing-site", f"{j}: {s}"))
-        for c in sorted(ci_cache - m_cache):
-            out.append(("missing-cache", f"{j}: {c}"))
+        for key in sorted(set(ci_steps) - set(m_steps)):
+            out.append(("missing-install", f"{j}: ci.yml step '{ci_steps[key]}' ({key[0]} in {key[1]}) has no verbatim, ungated copy in the monitor"))
     if len(pairs) < 5:
-        out.append(("pairs<5", f"only {len(pairs)} leg job(s) paired with ci.yml: {pairs}"))
+        out.append(("pairs<5", f"only {len(pairs)} leg job(s) paired with ci.yml: {pairs}; unpaired: {sorted(want - set(pairs))}"))
     if with_installs < 3:
-        out.append(("installs<3", f"only {with_installs} paired job(s) carry an npm ci site in ci.yml"))
+        out.append(("installs<3", f"only {with_installs} paired job(s) carry an install step in ci.yml"))
+    out.extend(stale_paths(mon_doc, root))
     return out, pairs, with_installs
 
 try:
@@ -1113,21 +1175,37 @@ except Exception as e:  # a parse failure is a red, never a skipped row
     bad("(PAR) both workflows parse as YAML", f"{type(e).__name__}: {e}")
 
 _viol, _pairs, _ninst = parity_violations(_mon_doc, _ci_doc)
-for _kind, _label in (("missing-site", "npm ci install directories"), ("missing-cache", "setup-node cache-dependency-path entries")):
-    _miss = [d for k, d in _viol if k == _kind or (_kind == "missing-site" and k == "unparseable")]
+for _kinds, _row in ((("leg-set",), "(PAR) the monitor's legs are exactly ci.yml's test-* jobs (plus test-infra)"),
+                     (("missing-install",), "(PAR) the monitor's legs carry every ci.yml install step verbatim"),
+                     (("stale-dir", "stale-lockfile", "stale-cache"), "(PAR) every monitor install directory and cache path exists")):
+    _miss = [d for k, d in _viol if k in _kinds]
     if _miss:
-        bad(f"(PAR) monitor legs carry every ci.yml {_label}",
-            "the monitor's legs claim to mirror ci.yml's toolchain; missing: " + "; ".join(_miss))
+        bad(_row, "; ".join(_miss) + ("; fix: " + _FIX if "missing-install" in _kinds else ""))
     else:
-        ok(f"(PAR) monitor legs carry every ci.yml {_label}")
+        ok(_row)
 _floor = [d for k, d in _viol if k in ("pairs<5", "installs<3")]
 if _floor:
     bad("(PAR) parity floors (>= 5 paired legs, >= 3 with installs)", "; ".join(_floor))
 else:
     ok(f"(PAR) parity floors (>= 5 paired legs, >= 3 with installs): {len(_pairs)} paired, {_ninst} with installs")
 
-# Mutation rows: each edits a DEEP COPY, asserts the edit LANDED (a profile or the document
-# differs from pristine), then asserts the verdict function reports its own kind.
+# Permissions (#12990 review): only `report` writes issues; the legs, which load third-party code
+# (the kb-semantic tree: onnxruntime, sharp), hold a read-only token.
+_perm_ok, _perm_why = True, []
+_wfp = _mon_doc.get("permissions") if isinstance(_mon_doc, dict) else None
+if not isinstance(_wfp, dict) or any(v != "read" for v in _wfp.values()):
+    _perm_ok = False; _perm_why.append(f"workflow-level permissions must be read-only, got {_wfp!r}")
+_writers = sorted(j for j, d in _jobs(_mon_doc).items()
+                  if isinstance(d, dict) and isinstance(d.get("permissions"), dict) and d["permissions"].get("issues") == "write")
+if _writers != ["report"]:
+    _perm_ok = False; _perm_why.append(f"jobs declaring issues: write must be exactly ['report'], got {_writers}")
+if _perm_ok:
+    ok("(PAR-PERM) only the report job holds issues: write; the workflow default is read-only")
+else:
+    bad("(PAR-PERM) only the report job holds issues: write; the workflow default is read-only", "; ".join(_perm_why))
+
+# Mutation rows: each edits DEEP COPIES, asserts the edit LANDED, then asserts the verdict
+# function reports its own kind. If pristine is not clean the battery is ONE red row, not twenty.
 def _steps(doc, job):
     return _jobs(doc)[job]["steps"]
 
@@ -1137,110 +1215,163 @@ def _kb_idx(doc, job):
             return i
     return None
 
-def _mutant(row, docs_fn, expect_kind):
-    if _mon_doc is None or _ci_doc is None or _viol:
-        bad(f"(PAR-M{row}) mutation row", "pristine parity is not clean; mutation rows cannot discriminate")
-        return
+def _mutant_kinds(docs_fn):
+    """(landed, kinds, error) for one mutation; never raises."""
     mon, ci = copy.deepcopy(_mon_doc), copy.deepcopy(_ci_doc)
     try:
         landed = docs_fn(mon, ci)
     except Exception as e:
-        bad(f"(PAR-M{row}) mutation landed", f"{type(e).__name__}: {e}")
-        return
+        return False, set(), f"{type(e).__name__}: {e}"
     if not landed or (mon == _mon_doc and ci == _ci_doc):
-        bad(f"(PAR-M{row}) mutation landed", "the edit did not change either document")
-        return
-    kinds = {k for k, _ in parity_violations(mon, ci)[0]}
-    if expect_kind in kinds:
-        ok(f"(PAR-M{row}) mutant killed with kind {expect_kind}")
-    else:
-        bad(f"(PAR-M{row}) mutant killed with kind {expect_kind}", f"mutant survived; kinds={sorted(kinds)}")
+        return False, set(), "the edit did not change either document"
+    return True, {k for k, _ in parity_violations(mon, ci)[0]}, ""
 
-def _m1(mon, ci):
+def _kb(doc):
+    i = _kb_idx(doc, "test-bun")
+    return None if i is None else _steps(doc, "test-bun")[i]
+
+def _m_del_mon_kb(mon, ci):
     i = _kb_idx(mon, "test-bun")
     if i is None:
         return False
     del _steps(mon, "test-bun")[i]; return True
-def _m2(mon, ci):
+def _m_set(doc_pick, **kv):
+    def f(mon, ci):
+        s = _kb(mon if doc_pick == "mon" else ci)
+        if s is None:
+            return False
+        for k, v in kv.items():
+            if v is None:
+                s.pop(k, None)
+            else:
+                s[k] = v
+        return True
+    return f
+def _m_append(job, step):
+    def f(mon, ci):
+        _steps(ci, job).append(step); return True
+    return f
+def _m_rename_ci(mon, ci):
+    _jobs(ci)["test-bun-renamed"] = _jobs(ci).pop("test-bun"); return True
+def _m_new_ci_leg(mon, ci):
+    _jobs(ci)["test-python"] = {"steps": [{"working-directory": "tools/py", "run": "npm ci"}]}; return True
+def _m_merge_root(mon, ci):
+    for s in _steps(ci, "test-bun"):
+        if isinstance(s, dict) and s.get("name") == "Install root dependencies":
+            s["run"] = s["run"].rstrip("\n") + "\nnpm ci --ignore-scripts --prefix plugins/soleur/lib/kb-semantic\n"
+            return _m_del_mon_kb(mon, ci) and _m_del_ci_kb(ci)
+    return False
+def _m_del_ci_kb(ci):
+    i = _kb_idx(ci, "test-bun")
+    if i is None:
+        return False
+    del _steps(ci, "test-bun")[i]; return True
+def _m_no_installs_webplat(mon, ci):
+    st = _steps(ci, "test-webplat")
+    keep = [s for s in st if not (isinstance(s, dict) and isinstance(s.get("run"), str) and _run_installs(s["run"])[0])]
+    if len(keep) == len(st):
+        return False
+    st[:] = keep; return True
+def _m_ci_empty(mon, ci):
+    ci.clear(); return True
+def _m_stale_dir(mon, ci):
+    for d in (mon, ci):
+        s = _kb(d)
+        if s is None:
+            return False
+        s["working-directory"] = "plugins/soleur/lib/kb-semantic-gone"
+    return True
+def _m_stale_cache(mon, ci):
     for s in _steps(mon, "test-bun"):
         w = s.get("with") if isinstance(s, dict) else None
         if isinstance(w, dict) and isinstance(w.get("cache-dependency-path"), str):
-            w["cache-dependency-path"] = "\n".join(l for l in w["cache-dependency-path"].splitlines()
-                                                   if "kb-semantic" not in l)
+            w["cache-dependency-path"] = w["cache-dependency-path"].replace("kb-semantic/", "kb-semantic-gone/")
             return True
-def _m3(mon, ci):
-    _jobs(ci)["test-bun-renamed"] = _jobs(ci).pop("test-bun"); return True
-def _m4(mon, ci):
-    _steps(ci, "test-webplat-mutations").append({"name": "spike deps", "working-directory": "spike", "run": "npm ci"}); return True
-def _m5(mon, ci):
-    s = _steps(ci, "test-bun")[_kb_idx(ci, "test-bun")]
-    s.pop("working-directory"); s["run"] = "cd plugins/soleur/lib/kb-semantic && npm ci --ignore-scripts"; return True
-def _m6(mon, ci):
-    ci.clear(); return True  # an emptied mapping parses as zero jobs, like safe_load -> None
-def _m7(mon, ci):
-    for s in _steps(ci, "test-bun"):
-        w = s.get("with") if isinstance(s, dict) else None
-        if isinstance(w, dict) and isinstance(w.get("cache-dependency-path"), str):
-            w["cache-dependency-path"] += "\napps/extra/package-lock.json"; return True
-def _m8_move(ci, level):
-    s = _steps(ci, "test-bun")[_kb_idx(ci, "test-bun")]
-    wd = s.pop("working-directory")
-    target = _jobs(ci)["test-bun"] if level == "job" else ci
-    target.setdefault("defaults", {}).setdefault("run", {})["working-directory"] = wd
-    for st in _steps(ci, "test-bun"):
-        if isinstance(st, dict) and isinstance(st.get("run"), str) and _NPM_CI_ANY.search(st["run"]) and st is not s:
-            st["working-directory"] = "."
-    return True
+    return False
+def _m_wd(level):
+    """Move the kb-semantic working-directory to job or workflow defaults (other installs pinned to .)."""
+    def f(mon, ci):
+        s = _kb(ci)
+        if s is None:
+            return False
+        wd = s.pop("working-directory")
+        target = _jobs(ci)["test-bun"] if level == "job" else ci
+        target.setdefault("defaults", {}).setdefault("run", {})["working-directory"] = wd
+        for st in _steps(ci, "test-bun"):
+            if st is not s and isinstance(st, dict) and isinstance(st.get("run"), str) and _run_installs(st["run"])[0]:
+                st["working-directory"] = "."
+        return _m_del_mon_kb(mon, ci)
+    return f
 
-_mutant(1, _m1, "missing-site")
-_mutant(2, _m2, "missing-cache")
-_mutant(3, _m3, "pairs<5")
-_mutant(4, _m4, "missing-site")
-_mutant(5, _m5, "unparseable")
-_mutant(6, _m6, "pairs<5")
-_mutant(7, _m7, "missing-cache")
-# Row 6 also through the literal None that safe_load returns for an empty document.
-if not parity_violations(_mon_doc, None)[0] or "pairs<5" not in {k for k, _ in parity_violations(_mon_doc, None)[0]}:
-    bad("(PAR-M6b) a None ci.yml document reds as pairs<5, not a crash", "no pairs<5 violation")
-else:
-    ok("(PAR-M6b) a None ci.yml document reds as pairs<5, not a crash")
-for _lvl, _row in (("job", "8"), ("workflow", "8b")):
-    if _ci_doc is None or _viol:
-        bad(f"(PAR-M{_row}) {_lvl}-level working-directory resolves", "pristine parity is not clean; row cannot discriminate")
-        continue
-    _c = copy.deepcopy(_ci_doc); _m8_move(_c, _lvl)
-    _got = install_profile(_c, "test-bun")[0]
-    _want = {".", "plugins/soleur/lib/kb-semantic"}
-    if _got != _want:
-        bad(f"(PAR-M{_row}) {_lvl}-level working-directory resolves", f"sites={sorted(_got)} want={sorted(_want)}")
-        continue
-    _mm = copy.deepcopy(_mon_doc)
-    if _m1(_mm, None) and "missing-site" in {k for k, _ in parity_violations(_mm, _c)[0]}:
-        ok(f"(PAR-M{_row}) {_lvl}-level working-directory resolves, and reds once the monitor step is gone")
-    else:
-        bad(f"(PAR-M{_row}) {_lvl}-level working-directory resolves", "monitor without the kb-semantic step was not flagged")
-# H2: a monitor that installs MORE than ci.yml passes. H3: the step NAME carries no meaning.
+_ROWS = [
+    ("M1", "the monitor's kb-semantic install is deleted", _m_del_mon_kb, "missing-install"),
+    ("M2", "the monitor's install drops --ignore-scripts", _m_set("mon", run="npm ci"), "missing-install"),
+    ("M3", "ci.yml renames test-bun", _m_rename_ci, "leg-set"),
+    ("M4", "ci.yml adds an npm ci to another leg", _m_append("test-webplat-mutations", {"name": "spike deps", "working-directory": "spike", "run": "npm ci"}), "missing-install"),
+    ("M5", "ci.yml runs `cd X && npm ci`", _m_set("ci", **{"working-directory": None, "run": "cd plugins/soleur/lib/kb-semantic && npm ci --ignore-scripts"}), "missing-install"),
+    ("M5b", "ci.yml folds the kb install into the root step's second line", _m_merge_root, "missing-install"),
+    ("M5c", "ci.yml adds `npm --prefix X ci`", _m_append("test-bun", {"name": "x", "run": "npm --prefix plugins/x ci"}), "missing-install"),
+    ("M5d", "ci.yml switches the kb install to bun install", _m_set("ci", run="bun install"), "missing-install"),
+    ("M5e", "ci.yml adds a local npm install", _m_append("test-bun", {"working-directory": "apps/x", "run": "npm install --no-save"}), "missing-install"),
+    ("M5f", "ci.yml adds a local composite action", _m_append("test-bun", {"uses": "./.github/actions/install-deps"}), "missing-install"),
+    ("M6", "ci.yml is emptied", _m_ci_empty, "leg-set"),
+    ("M7", "the monitor's kb install gains `if: false`", _m_set("mon", **{"if": "${{ false }}"}), "missing-install"),
+    ("M7b", "the monitor's kb install gains continue-on-error", _m_set("mon", **{"continue-on-error": True}), "missing-install"),
+    ("M8", "job-level working-directory resolves (then the monitor step is deleted)", _m_wd("job"), "missing-install"),
+    ("M8b", "workflow-level working-directory resolves (then the monitor step is deleted)", _m_wd("workflow"), "missing-install"),
+    ("M9", "ci.yml gains a test-* leg the monitor lacks", _m_new_ci_leg, "leg-set"),
+    ("M10", "ci.yml test-webplat loses its installs (installs floor)", _m_no_installs_webplat, "installs<3"),
+    ("M11", "the kb install directory is renamed in both files", _m_stale_dir, "stale-dir"),
+    ("M12", "the monitor's cache path names a removed lockfile", _m_stale_cache, "stale-cache"),
+]
+
 if _mon_doc is None or _ci_doc is None or _viol:
-    for _r in ("H2", "H3"):
-        bad(f"(PAR-{_r}) harness row", "pristine parity is not clean; row cannot discriminate")
+    bad("(PAR-M*) mutation battery", "skipped: pristine parity is not clean, so no mutation row can discriminate")
 else:
-    _h = copy.deepcopy(_mon_doc)
-    _steps(_h, "test-scripts").append({"name": "extra", "working-directory": "extra", "run": "npm ci"})
-    _steps(_h, "test-scripts").append({"uses": "actions/setup-node@x", "with": {"cache-dependency-path": "extra/package-lock.json"}})
-    if parity_violations(_h, _ci_doc)[0]:
-        bad("(PAR-H2) a monitor installing more than ci.yml passes", "superset was flagged")
-    else:
-        ok("(PAR-H2) a monitor installing more than ci.yml passes")
-    _h = copy.deepcopy(_mon_doc)
-    _ki = _kb_idx(_h, "test-bun")
-    if _ki is None:
-        bad("(PAR-H3) renaming the monitor's install step changes nothing", "no kb-semantic step to rename")
-    else:
-        _steps(_h, "test-bun")[_ki]["name"] = "renamed install step"
-        if parity_violations(_h, _ci_doc)[0]:
-            bad("(PAR-H3) renaming the monitor's install step changes nothing", "rename was flagged")
+    for _id, _what, _fn, _kind in _ROWS:
+        _landed, _kinds, _err = _mutant_kinds(_fn)
+        _row = f"(PAR-{_id}) {_what} -> {_kind}"
+        if not _landed:
+            bad(_row, f"mutation did not land: {_err}")
+        elif _kind in _kinds:
+            ok(_row)
         else:
-            ok("(PAR-H3) renaming the monitor's install step changes nothing")
+            bad(_row, f"mutant survived; kinds={sorted(_kinds)}")
+    # M6b: the literal None that safe_load returns for an empty document reds, never crashes.
+    if "leg-set" in {k for k, _ in parity_violations(_mon_doc, None)[0]}:
+        ok("(PAR-M6b) a None ci.yml document reds as leg-set, not a crash")
+    else:
+        bad("(PAR-M6b) a None ci.yml document reds as leg-set, not a crash", "no leg-set violation")
+    # M8 precondition: with the monitor intact, a moved working-directory is still clean.
+    for _lvl in ("job", "workflow"):
+        _c = copy.deepcopy(_ci_doc); _s = _kb(_c); _wd = _s.pop("working-directory")
+        (_jobs(_c)["test-bun"] if _lvl == "job" else _c).setdefault("defaults", {}).setdefault("run", {})["working-directory"] = _wd
+        for _st in _steps(_c, "test-bun"):
+            if _st is not _s and isinstance(_st.get("run"), str) and _run_installs(_st["run"])[0]:
+                _st["working-directory"] = "."
+        _r = f"(PAR-M8-{_lvl}) a {_lvl}-level working-directory with the monitor intact is clean"
+        _v = parity_violations(_mon_doc, _c)[0]
+        ok(_r) if not _v else bad(_r, f"flagged: {_v}")
+    # Control: a harmless edit must NOT produce a kind; proves the kind check is not vacuously true.
+    def _harmless(mon, ci):
+        _steps(mon, "test-scripts").append({"name": "echo", "run": "echo hi"}); return True
+    _landed, _kinds, _err = _mutant_kinds(_harmless)
+    if _landed and not _kinds:
+        ok("(PAR-CTL) a harmless monitor edit reports no violation")
+    else:
+        bad("(PAR-CTL) a harmless monitor edit reports no violation", f"landed={_landed} kinds={sorted(_kinds)} {_err}")
+    # H2: a monitor installing MORE passes. H3: the step NAME carries no meaning.
+    _h = copy.deepcopy(_mon_doc)
+    _steps(_h, "test-scripts").append({"name": "extra", "working-directory": "apps/web-platform", "run": "npm ci"})
+    _v = parity_violations(_h, _ci_doc)[0]
+    ok("(PAR-H2) a monitor installing more than ci.yml passes") if not _v else bad("(PAR-H2) a monitor installing more than ci.yml passes", f"flagged: {_v}")
+    _h = copy.deepcopy(_mon_doc); _kb(_h)["name"] = "renamed install step"
+    _v = parity_violations(_h, _ci_doc)[0]
+    ok("(PAR-H3) renaming the monitor's install step changes nothing") if not _v else bad("(PAR-H3) renaming the monitor's install step changes nothing", f"flagged: {_v}")
+    # H4: a gated ci.yml install (ci.yml's mutations leg has `if:`) still matches an ungated monitor copy.
+    _c = copy.deepcopy(_ci_doc); _kb(_c)["if"] = "steps.detect.outputs.run_battery != 'false'"
+    _v = parity_violations(_mon_doc, _c)[0]
+    ok("(PAR-H4) an `if:` on the ci.yml side is ignored") if not _v else bad("(PAR-H4) an `if:` on the ci.yml side is ignored", f"flagged: {_v}")
 
 for status, msg, detail in results:
     print(f"{status}\t{msg}\t{detail}")
@@ -2294,8 +2425,9 @@ fi
 # leg: S7 plus the 18-leg census rows). Set to the MEASURED count (the `anti-vacuity: N assertions ran`
 # line), not below it: slack here is budget for deleted rows to hide in. Raised to 158 for #13512
 # (the (APT) pin; the floor had also lagged the measured count by one). Raised to 173 for #12990
-# (the (PAR) parity row: 3 property rows, 8 mutation rows + M6b, M8/M8b, H2, H3).
-MIN_ASSERTIONS=173
+# (the (PAR) parity row). Raised to 189 in #12990's review, when (PAR) became a verbatim install-step comparison:
+# 4 property rows, PAR-PERM, 19 mutation rows (M1-M12 with lettered variants), M6b, M8-job/M8-workflow, CTL, H2-H4.
+MIN_ASSERTIONS=189
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

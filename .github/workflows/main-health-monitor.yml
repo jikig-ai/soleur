@@ -120,9 +120,10 @@ concurrency:
   # is what makes a missed run legible either way.
   cancel-in-progress: false
 
+# Read-only by default: the six legs run third-party code (the kb-semantic tree loads onnxruntime and
+# sharp) and never touch issues. Only `report` (the filer and closer) gets issues: write (#12990 review).
 permissions:
   contents: read
-  issues: write
 
 # TOOLCHAIN PINS — the legs run the suites of EVERY ci.yml shard, so between
 # them their environments are the UNION of those shards' toolchains.
@@ -793,6 +794,9 @@ jobs:
     needs: [test-webplat, test-webplat-mutations, test-bun, test-scripts, test-scripts-heavy, test-infra]
     if: always()
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 15
     env:
       # The leg ids the reporter expects artifacts for — one per matrix leg plus
