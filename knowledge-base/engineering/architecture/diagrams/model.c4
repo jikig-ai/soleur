@@ -33,8 +33,8 @@
 // recorded). The Antigravity half of the harness note is updated (ADR-332 now names it as a Harness member).
 // One new uncovered plugin write surface, the ADR-330 completion floors plus the ADR-332 seat-liveness
 // state under .soleur/runs/, is recorded as a comment: search "DRIFT (2026-11-29".
-// 2026-11-26 audit: skills 108 -> 109 and agents 69 -> 70 (soleur:typescript-node skill and
-// soleur:engineering:review:typescript-reviewer agent); comment-only otherwise.
+// 2026-11-26 audit: skills 108 -> 111 and agents 69 -> 70 (soleur:typescript-node, soleur:nextjs-react and
+// soleur:ai-elements skills, soleur:engineering:review:typescript-reviewer agent); counts only.
 // 2026-12-06 audit: comment-only (no model.likec4.json change). Skills (109), agents (70) and commands (4)
 // still match plugins/soleur/README.md and the plugin tree. Every earlier DRIFT note was re-measured and
 // still holds (OpenCode/Antigravity, the `version` command, the session-router placement, the rundevoo-run
@@ -255,7 +255,7 @@ model {
 
       skills = container "Skills" {
         technology "Markdown SKILL.md"
-        description "111 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+        description "112 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
       }
       agents = container "Agents" {
         technology "Markdown Agent Defs"

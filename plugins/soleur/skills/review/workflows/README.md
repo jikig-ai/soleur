@@ -148,6 +148,11 @@ tree-sitter bash parser is vacuous — SKILL.md note). `anti-slop` high-severity
   (the `aggregate pattern` row's guard-shaped structural pass, a SKILL-only
   `general-purpose` spawn) exist only in the prose skill; the workflow port
   resolves the tier and gates the none-tier panel but does not run fix rounds.
++ **AI Chat Screen Progress Check** — the SKILL's conditional check (run
+  `skills/ai-elements/scripts/detect-ai-chat.mjs`, then read
+  `references/ai-chat-progress-check.md` and report a frozen-mid-reply screen
+  as P1) has no workflow dimension yet; it needs a trigger flag from that
+  detector and a judgment seat, not a scanner.
 
 ## Validation
 
