@@ -1176,9 +1176,9 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
 // Guard 2d drives the engine's own signing functions (extracted from the engine, run with the engine's
 // own `fail` and its own pin lines) against a fake cosign on PATH. It covers AC-A15's "verify fails on
 // an unsigned index" and the mirror-leg half of AC-L8's "refuses an unsigned or wrongly signed index"
-// (CTO F36; the restore-engine half lands with obligation 7 in PR-3b). The wrong-identity answer's exact
-// cosign text is not measured (no keyless-signed image was available offline); the engine treats every
-// non-zero answer as a refusal, so the fixture's text does not decide the verdict.
+// (CTO F36; the restore-engine half lands with obligation 7 in PR-3b). Every fixture answer below was
+// measured 2026-12-06 with cosign v3.1.1 against a throwaway zot; `wrongid` is a copy signed with a
+// throwaway key (no certificate, no transparency-log entry), i.e. an index signed by anyone else.
 describe("Guard 2d — each cosign answer leads where CTO F36 and F39 say", () => {
   const text = read(ENGINE);
   const FUNCS = ["cosign_verify", "assert_signed", "assert_unsigned_refused", "sign"];
@@ -1192,12 +1192,13 @@ describe("Guard 2d — each cosign answer leads where CTO F36 and F39 say", () =
     return parts.join("\n");
   };
   // Fake cosign answers: `ok` (exit 0, a JSON payload), `unsigned` (the measured v3.1.1 answer),
-  // `wrongid` (exit 12, an unmeasured mismatch text), `typo` (the measured unknown-flag answer, exit 1),
+  // `wrongid` (the measured answer for a signature by another signer, exit 1), `typo` (the measured
+  // unknown-flag answer, exit 1),
   // `unsigned-rc1` (the unsigned text under another exit code) and `rc10-other` (exit 10, other text).
   const ANSWERS: Record<string, [number, string]> = {
     ok: [0, ""],
     unsigned: [COSIGN_UNSIGNED_RC, `${COSIGN_UNSIGNED_LINE}\nerror during command execution: no signatures found`],
-    wrongid: [12, "Error: no matching signatures: none of the expected identities matched what was in the certificate"],
+    wrongid: [1, "Error: no matching attestations: failed to verify log inclusion: not enough verified log entries from transparency log: 0 < 1"],
     typo: [1, "Error: unknown flag: --certificate-identityy\nerror during command execution: unknown flag: --certificate-identityy"],
     "unsigned-rc1": [1, COSIGN_UNSIGNED_LINE],
     "rc10-other": [COSIGN_UNSIGNED_RC, "Error: something else"],
