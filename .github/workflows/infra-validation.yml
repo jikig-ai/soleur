@@ -128,10 +128,10 @@ on:
       - ".github/workflows/scheduled-terraform-drift.yml"
       # (#13461, F8) The other workflows that apply apps/web-platform/infra. pr-plan-inert-tfvars.test.sh
       # proves no apply path reads the PR plan's inert placeholder file; a PR editing only one of these
-      # must run it.
+      # must run it. The bastion pair is a glob on purpose: test-bastion-host-replace-workflow.sh S9 counts every
+      # line naming either file as a caller.
       - ".github/workflows/apply-deploy-pipeline-fix.yml"
-      - ".github/workflows/bastion-host-create.yml"
-      - ".github/workflows/bastion-host-replace.yml"
+      - ".github/workflows/bastion-host-*.yml"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178

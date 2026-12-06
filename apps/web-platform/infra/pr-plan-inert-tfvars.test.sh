@@ -82,6 +82,10 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_TOP="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 cd "$REPO_TOP" || { printf '[FATAL] cannot enter %s\n' "$REPO_TOP" >&2; exit 2; }
+# Row 1's scratch repositories take their git environment from the shared helper (a discovery ceiling and a scrubbed
+# git environment), so a hook-exported GIT_DIR/GIT_INDEX_FILE cannot retarget them (plugins/soleur/AGENTS.md).
+# shellcheck source=../../../plugins/soleur/test/lib/git-fixture-env.sh
+source "$REPO_TOP/plugins/soleur/test/lib/git-fixture-env.sh" || { printf '[FATAL] the fixture-env helper did not load\n' >&2; exit 2; }
 
 ROOT_REL='apps/web-platform/infra'
 FIXTURE_REL="$ROOT_REL/tests/pr-plan-inert.tfvars"
@@ -458,10 +462,13 @@ ignored() {
   local gi="$1" p="$2" d
   d="$(mktemp -d "$WORK/gi.XXXXXX")" || return 2
   assert_fixture_dir "$d"
-  git init -q "$d" > /dev/null 2>&1 || return 2
-  mkdir -p "$d/$ROOT_REL"
-  cp "$gi" "$d/$ROOT_REL/.gitignore"
-  git -C "$d" -c core.excludesFile=/dev/null check-ignore -q --no-index -- "$p"
+  mkdir -p "$d/$ROOT_REL" || return 2
+  cp "$gi" "$d/$ROOT_REL/.gitignore" || return 2
+  (
+    git_fixture_env "$d" || exit 2
+    git -C "$d" init -q > /dev/null 2>&1 || exit 2
+    git -C "$d" -c core.excludesFile=/dev/null check-ignore -q --no-index -- "$p"
+  )
 }
 
 r1() { # <gitignore> <listing>

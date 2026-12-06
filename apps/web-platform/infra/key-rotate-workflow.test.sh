@@ -444,7 +444,7 @@ eq "B22d control: a runbook copy without the job_cancelled token is seen by the 
 sed 's/^| `rotate_ok` |/| rotate_ok_prose |/' "$RUNBOOK" > "$TMP/runbook-mut2.md"
 eq "B22e control: a token that survives only outside the Refusals and Verdicts tables (here rotate_ok moved out of its table row) is still reported missing" "$(rb_missing "$TMP/runbook-mut2.md")" 'rotate_ok '
 EMITTED="$(code_only "$BODY" | grep -oE '(kr_refuse|kr_ok|kr_post_write_failure|kk_redeploy_refuse|KR_CHECK_TOKEN=|tok=)[ "]*[a-z][a-z0-9]*(_[a-z0-9]+)+' | awk '{print $NF}' | sed -E 's/^(KR_CHECK_TOKEN=|tok=)//' | tr -d '"' | sort -u)"
-UNLISTED="$(comm -13 <(tr ' ' '\n' <<<"$TOKENS" | sort) <(grep -E '^[a-z]' <<<"$EMITTED" | sort) | grep -vxE 'rotate_ok|reason|kr_ok|kr_refuse' | tr '\n' ' ')"
+UNLISTED="$(LC_ALL=C comm -13 <(tr ' ' '\n' <<<"$TOKENS" | LC_ALL=C sort) <(grep -E '^[a-z]' <<<"$EMITTED" | LC_ALL=C sort) | grep -vxE 'rotate_ok|reason|kr_ok|kr_refuse' | tr '\n' ' ')"
 eq "B23 every verdict literal the script emits is in the list" "$UNLISTED" ""
 CODE_NOW="$(code_only "$BODY")"
 never_of() { # <code> : listed tokens with neither an emitting call site (kr_refuse/kr_ok/kr_post_write_failure/KR_CHECK_TOKEN=/tok=) nor a sourced-only exemption
@@ -2154,7 +2154,7 @@ eq "D6.10 N8 the post-state worst case derives from KK_RETRIES x copies x (listi
 mut_ok "$TMP/m/ret4.body" "$BODY" 'KK_RETRIES=3' 'KK_RETRIES=4' && eq "D6.10a mutant: a fourth retry changes the derived worst case (the pinned literal turns)" "$([[ "$(post_worst "$(ptree ret4 "$TMP/m/ret4.body")")" != '400 760 240' ]] && echo differs)" 'differs'
 
 # N10: every post-write token returns 1 from kk_prewrite_token (a post-write token added to the list would silently file nothing)
-POSTWRITE_TOKENS="$(comm -23 <(tr ' ' '\n' <<<"$TOKENS" | sort) <(tr ' ' '\n' <<<"$PREWRITE_TOKENS" | sort) | tr '\n' ' ')"
+POSTWRITE_TOKENS="$(LC_ALL=C comm -23 <(tr ' ' '\n' <<<"$TOKENS" | LC_ALL=C sort) <(tr ' ' '\n' <<<"$PREWRITE_TOKENS" | LC_ALL=C sort) | tr '\n' ' ')"
 pw_rc() { env -i PATH="$PATH" bash -c 'source "$1"; kk_prewrite_token "$2"; echo $?' _ "$1" "$2"; }
 pw_neg_bad() { local t r=""; for t in $POSTWRITE_TOKENS; do [[ "$(pw_rc "$1" "$t")" == 1 ]] || r="$r $t"; done; printf '%s' "$r"; }
 eq "D6.11 N10 every token that is NOT one of the 14 pre-write tokens (the other 24 of the 38, rotate_ok_no_redeploy, apply_failed, post_hash_unreadable, value_unchanged, copies_differ, partial_absent_state, job_cancelled ... among them) returns 1 from kk_prewrite_token" "$(wc -w <<<"$POSTWRITE_TOKENS" | tr -d ' ')|$(pw_neg_bad "$BODY")" '24|'
