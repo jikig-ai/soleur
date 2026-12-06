@@ -14,9 +14,12 @@ files or with the detector the row names (ignore anything under `node_modules/`)
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
 | a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
+| `node "<plugin-root>/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)"` prints `AI_CHAT_SCREEN=yes`, `reason=no-ai-sdk` (React or Next.js without the AI SDK yet) or no line (unknown), or the plan creates a new React or Next.js app, AND the feature builds or changes an AI chat or agent screen (read the feature description; the detector does not). Also write `Load skill soleur:ai-elements before writing any chat or agent UI.` as the first task of the Implementation Phases, and record the detector line and the decision in `## Research Insights` | `soleur:ai-elements` |
 | `detect-nextjs-react.sh` (below) prints `stack=nextjs` or `stack=react` | `soleur:nextjs-react` |
 | `detect-mastra.sh` (below) prints `stack=mastra`, or the feature description says the work adds or uses Mastra | `soleur:mastra` |
 | `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
+
+`<plugin-root>` in the ai-elements row is the root named in the notice at the top of this file.
 
 Run both detectors from the repository root on every plan. They read files only and make no network
 call:
