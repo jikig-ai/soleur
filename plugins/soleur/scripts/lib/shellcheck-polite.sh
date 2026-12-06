@@ -187,12 +187,21 @@ shellcheck_polite_lock_acquire() {
     return 124
   fi
 
-  # Wrap flock -w in timeout -k 5s with a 15s grace above wait_s (#7697: blocked SIGALRM hangs
-  # bare flock -w; timeout unblocks SIGALRM for its child and guarantees termination if wedged)
+  # Wrap flock -w in timeout -k 5s with a bounded grace above wait_s (#7697: blocked SIGALRM hangs
+  # bare flock -w on util-linux <= 2.39; timeout terminates wedged flock deterministically)
   # and wait asynchronously so SIGTERM/SIGINT traps fire immediately instead of deferring.
+  local slack_s="${SOLEUR_SHELLCHECK_LOCK_SLACK_S:-15}"
+  if [[ ! "$slack_s" =~ ^[0-9]{1,4}$ ]]; then
+    slack_s=15
+  else
+    slack_s=$(( 10#$slack_s ))
+    if [ "$slack_s" -gt 300 ]; then
+      slack_s=300
+    fi
+  fi
   to_bin="$(type -P timeout 2>/dev/null || type -P gtimeout 2>/dev/null || true)"
   if [ -n "$to_bin" ]; then
-    "$to_bin" -k 5s "$(( wait_s + 15 ))s" "$flock_bin" -E 75 -w "$wait_s" -x 9 &
+    "$to_bin" -k 5s "$(( wait_s + slack_s ))s" "$flock_bin" -E 75 -w "$wait_s" -x 9 &
   else
     "$flock_bin" -E 75 -w "$wait_s" -x 9 &
   fi

@@ -15,7 +15,7 @@ While building the shared dual-mode polite `shellcheck` wrapper (`plugins/soleur
 
 1. Writing `exec 9>&- 2>/dev/null` without braces permanently redirects FD 2 of the current shell to `/dev/null`, silently discarding all later stderr diagnostics in sourced callers.
 2. Sourced bash libraries guarded only by `if [[ -n "${_LOADED:-}" ]]; then return 0; fi` can be bypassed by an exported env var or `BASH_FUNC_*%%` function definition inherited from the environment.
-3. Three-level `REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"` paths in `plugins/soleur/test/*.test.sh` do not auto-derive `--affected` edges for files outside `plugins/soleur/` because `scripts/test-all.sh` `_affected_normpath` cannot collapse nested `$(cd ...)` or 3-level `../../..` segments.
+3. Three-level `REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"` paths in `plugins/soleur/test/*.test.sh` do not auto-derive `--affected` edges for files outside `plugins/soleur/` because `scripts/test-all.sh` `_affected_edge_token`'s single-pass D1 regex resolves only the inner `$(cd ...)` and falls through to the greedy `$_fdir` fallback on the outer `$(cd ...)`.
 4. Writing a measured seed weight with source column `floor` in `scripts/suite-durations.tsv` is a no-op: `scripts/regenerate-shard-manifest.py` ignores `floor` rows during packing and re-assigns `floor_ms`.
 
 ## Solution
@@ -31,7 +31,7 @@ Bash `exec` without a command modifies the shell's own file descriptors for the 
 
 ## Session Errors
 
-1. **Bare `exec 9>&- 2>/dev/null` in `shellcheck_polite_lock_release` permanently closed stderr.** Recovery: wrapped in `{ exec 9>&-; } 2>/dev/null || true` and added T13 `stderr-still-open` assertion. **Prevention:** Always brace FD-modifying `exec` redirections (`{ exec ...; } 2>/dev/null`) and assert stderr remains writable after calling library teardown helpers.
+1. **Bare `exec 9>&- 2>/dev/null` in `shellcheck_polite_lock_release` permanently redirected FD 2 (stderr) to `/dev/null`.** Recovery: wrapped in `{ exec 9>&-; } 2>/dev/null || true` and added T13 `stderr-still-open` assertion. **Prevention:** Always brace FD-modifying `exec` redirections (`{ exec ...; } 2>/dev/null`) and assert stderr remains writable after calling library teardown helpers.
 2. **Test harness wrote stub through a symlink to `/usr/bin/find` (`cat > "$d/bin/find"`).** Recovery: added `rm -f "$d/bin/find"` before writing the stub. **Prevention:** Always `rm -f` a target path in a temp `$arm/bin/` directory before redirecting a stub into it when `new_arm` populates symlinks.
 3. **`env -i` test arms placed env var assignments before `env -i`, wiping them.** Recovery: moved `SOLEUR_SHELLCHECK_LOCK_DIR` and `T14C_LOG` after `env -i`. **Prevention:** Put every preserved env var as an operand after `env -i`, never as a shell prefix before it.
 4. **Comment in `shellcheck-polite.test.sh` tripped `lint-orphan-test-suites.sh` repo-wide-idiom classifier.** Recovery: rephrased the comment to omit literal `git ls-files / find . / grep -r` tokens. **Prevention:** Run `scripts/lint-orphan-test-suites.sh` whenever adding a new test suite under `plugins/soleur/test/`.

@@ -33,7 +33,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir %s resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -549,8 +549,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
   "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
 done
 rc=0
-T10_RAN="$d/ran" SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" SOLEUR_SHELLCHECK_LOCK_WAIT_S=1 PATH="$d/bin" \
-  "$TIMEOUT_REAL" 6 "$PY_REAL" -I -c '
+T10_RAN="$d/ran" SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" SOLEUR_SHELLCHECK_LOCK_WAIT_S=1 SOLEUR_SHELLCHECK_LOCK_SLACK_S=2 PATH="$d/bin" \
+  "$TIMEOUT_REAL" 10 "$PY_REAL" -I -c '
 import os, signal, sys
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
 os.execv("/usr/bin/env", ["/usr/bin/env", "bash", sys.argv[1], "a.sh"])
