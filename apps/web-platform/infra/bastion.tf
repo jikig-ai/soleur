@@ -51,6 +51,9 @@ locals {
   # precondition below and the input row into a set (ADR-327 addendum, PR B).
   bastion_jump_targets  = sort(concat([for h in values(var.web_hosts) : h.private_ip], [local.git_data_private_ip]))
   bastion_ssh_source_ip = one([for h in values(var.web_hosts) : h.private_ip if h.tunnel_connector])
+  # Joined here, not inside the precondition message: a quote nested in an interpolation inside an
+  # hcloud block is refused by scripts/host-tcp-exposure.test.sh (its quote pairing would drift).
+  bastion_jump_targets_text = join(", ", local.bastion_jump_targets)
 
   bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
@@ -140,7 +143,7 @@ resource "hcloud_server" "bastion" {
         length(local.bastion_jump_targets) == length(distinct(local.bastion_jump_targets)) &&
         alltrue([for ip in local.bastion_jump_targets : can(cidrhost("${ip}/32", 0)) && cidrhost(hcloud_network_subnet.private.ip_range, tonumber(split(".", ip)[3])) == ip && ip != local.bastion_private_ip])
       )
-      error_message = "the bastion's jump targets (${join(", ", local.bastion_jump_targets)}) must be distinct private-subnet addresses other than ${local.bastion_private_ip}, and exactly one web host must hold tunnel_connector (the ssh source)."
+      error_message = "the bastion's jump targets (${local.bastion_jump_targets_text}) must be distinct private-subnet addresses other than ${local.bastion_private_ip}, and exactly one web host must hold tunnel_connector (the ssh source)."
     }
     # (#13157, Guard 5) The STORED bytes against Hetzner's cap, and the header cloud-init needs. Both
     # nonsensitive() calls unmark only a boolean and a byte count, never the token; without the one in
