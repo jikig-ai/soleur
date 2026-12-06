@@ -847,7 +847,7 @@ else
 fi
 
 # T15: Explicit-array call-site wiring check across the 7 routed local callers
-# Prefixed with $REPO_ROOT so test-all.sh --affected Pass 3 derives every edge automatically.
+# (edges declared in scripts/lib/test-affected-paths.sh under AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS).
 ROUTED_CALLERS=(
   "$REPO_ROOT/scripts/lint-workflows.sh"
   "$REPO_ROOT/plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"

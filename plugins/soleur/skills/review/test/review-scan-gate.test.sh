@@ -1400,9 +1400,20 @@ if [ -n "$REAL_FLOCK" ]; then
   fi
 
   # 6d. High-load timeout releases lock during wait, waits for load to drop, and retries once to ok
+  write_sleep_sentinel() {
+    local d="$1"
+    assert_fixture_dir "$d"
+    cat >"$d/bin/sleep" <<EOF
+#!/bin/sh
+: >"$d/load.waiting"
+exec python3 -I -c 'import sys,time; time.sleep(float(sys.argv[1]))' "\$1"
+EOF
+    chmod +x "$d/bin/sleep"
+  }
   arm="$(new_arm)"
   DIRS+=("$arm")
   ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
   cat >"$arm/bin/shellcheck" <<EOF
 #!/bin/sh
 n=\$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)
@@ -1419,15 +1430,11 @@ EOF
   printf 'echo hi\n' >"$arm/work/a.sh"
   : >"$arm/probe.rc"
   (
-    for _ in $(seq 1 100); do [ -s "$arm/shellcheck.args" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
     got_free=1
-    for _ in $(seq 1 100); do
-      if "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1; then
-        got_free=0
-        break
-      fi
-      python3 -I -c 'import time; time.sleep(0.05)'
-    done
+    if "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1; then
+      got_free=0
+    fi
     printf '%s\n' "$got_free" >"$arm/probe.rc"
     printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
   ) &
@@ -1451,6 +1458,7 @@ EOF
   arm="$(new_arm)"
   DIRS+=("$arm")
   ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
   cat >"$arm/bin/shellcheck" <<EOF
 #!/bin/sh
 last=""
@@ -1477,11 +1485,7 @@ EOF
   printf 'echo a\n' >"$arm/work/a.sh"
   printf 'echo b\n' >"$arm/work/b.sh"
   (
-    for _ in $(seq 1 100); do [ -s "$arm/shellcheck.args" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
-    for _ in $(seq 1 100); do
-      "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1 && break
-      python3 -I -c 'import time; time.sleep(0.05)'
-    done
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
     printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
   ) &
   coord_pid=$!
@@ -1505,16 +1509,13 @@ EOF
   arm="$(new_arm)"
   DIRS+=("$arm")
   ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
   write_shellcheck "$arm" hang
   write_timeout "$arm" timeout 0.5
   printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
   printf 'echo hi\n' >"$arm/work/a.sh"
   (
-    for _ in $(seq 1 100); do [ -s "$arm/shellcheck.args" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
-    for _ in $(seq 1 100); do
-      "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1 && break
-      python3 -I -c 'import time; time.sleep(0.05)'
-    done
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
     printf '2.5 2.5 2.5 1/100 1\n' >"$arm/loadavg"
   ) &
   coord_pid=$!
@@ -1537,6 +1538,7 @@ EOF
   arm="$(new_arm)"
   DIRS+=("$arm")
   ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
   cat >"$arm/bin/shellcheck" <<EOF
 #!/bin/sh
 n=\$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)
@@ -1551,11 +1553,7 @@ EOF
   printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
   printf 'echo hi\n' >"$arm/work/a.sh"
   (
-    for _ in $(seq 1 100); do [ -s "$arm/shellcheck.args" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
-    for _ in $(seq 1 100); do
-      "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1 && break
-      python3 -I -c 'import time; time.sleep(0.05)'
-    done
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
     printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
   ) &
   coord_pid=$!

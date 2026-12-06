@@ -341,7 +341,7 @@ plugins/soleur/test/scripts-shard-totality.test.sh	16980	measured
 plugins/soleur/test/seat-liveness.test.sh	1539	floor
 plugins/soleur/test/session-state.test.sh	40179	measured
 plugins/soleur/test/shell-argv-parity.test.sh	1106	measured
-plugins/soleur/test/shellcheck-polite.test.sh	4539	floor
+plugins/soleur/test/shellcheck-polite.test.sh	4539	estimate
 plugins/soleur/test/ship-battery-owed.test.sh	34783	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	44522	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	1355	measured
