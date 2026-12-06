@@ -546,7 +546,7 @@ const CLOSED_WRITE_FORMS = /\b(?:unset|declare|typeset|mapfile|readarray|eval)\b
 // `read` into a name chosen at runtime (`read -r "$1"`): `read` in command position (after an optional VAR=
 // prefix), judged on the normalised view (comments dropped, fail messages blanked) so prose such as
 // `fail verify "could not read ${x}"` is not a read.
-const READ_RUNTIME_NAME = /(?:^|[;&|({]|\b(?:then|do|else|while|until|if)\b)\s*(?:[A-Za-z_]\w*=\S*\s+)*read\b[^;|&<]*\$/;
+const READ_RUNTIME_NAME = /(?:^|[;&|({`!]|\b(?:then|do|else|elif|while|until|if)\b)\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:command|builtin)\s+)?read\b[^;|&<]*\$/;
 // The pin inputs every target is built from, read once from the pin file.
 const PIN_INPUT_LINES = [
   'DIGEST="$(pin_field digest)"',
@@ -600,6 +600,9 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     expect("while IFS= read -r blob; do").not.toMatch(READ_RUNTIME_NAME);
     expect('IFS= read -r "${1:?}" <<<x').toMatch(READ_RUNTIME_NAME);
     expect('fail verify "could not read the index at ${repo}"').not.toMatch(READ_RUNTIME_NAME);
+    for (const add of ['elif read -r "$1"; then :; fi', 'if ! read -r "$1"; then :; fi', 'command read -r "$1"', 'builtin read -r "$1"', 'x=`read -r "$1"`']) {
+      expect(add, add).toMatch(READ_RUNTIME_NAME);
+    }
   });
 
   it("the identities are this workflow on main under both orgs, in ci-deploy.sh's repository order, with no regexp flag anywhere", () => {
@@ -1584,6 +1587,8 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     othersigner: [1, COSIGN_OTHER_SIGNER_LINE],
     typo: [1, "Error: unknown flag: --certificate-identityy\nerror during command execution: unknown flag: --certificate-identityy"],
     timeout: [124, ""],
+    // timeout(1)'s -k escalation: the probe was killed, which is the same transient class.
+    killed: [137, ""],
     // A successful sign prints its transparency-log entry; the engine must keep that line in the log.
     "signed-ok": [0, "tlog entry created with index: 4242"],
     "unsigned-rc1": [1, COSIGN_UNSIGNED_LINE],
@@ -1679,6 +1684,7 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     // After the ADR-340 transfer one pair always answers identity_mismatch: the other pair's transient
     // answer must win, or a re-runnable failure reads "do not re-run".
     [["wrongid", "timeout"], "reason=timeout"],
+    [["killed", "killed"], "reason=timeout"],
     [["wrongid", "typo"], "reason=infra"],
     [["wrongid", "othersigner"], "reason=not_verified"],
     [["typo", "typo"], "reason=infra"],
