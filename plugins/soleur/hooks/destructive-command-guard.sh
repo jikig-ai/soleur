@@ -75,7 +75,12 @@
 #         with more than MAX_PATH_COMPONENTS components, a segment over 16 KiB (or 64 KiB of segments in all) in a degraded scan, or the DEADLINE_S wall
 #         clock reached.
 #         What was read before the limit is still judged: a deny wins; an ask-class match keeps its own reason
-#         with the bound sentence appended; with nothing matched the ask is the bare `bound` one.
+#         with the bound sentence appended; with nothing matched the ask is the bare `bound` one, naming the cap
+#         (also when the clock ran out after the cap tripped), except a trip only a wall clock caused (below).
+#   deny  a check on the lexer path that stopped ONLY because a wall clock ran out (DEADLINE_S, or the lexer's own
+#         2 s alarm), with nothing matched in what was read (rule id `bound-deadline`): a busy machine, not the
+#         command, is the likely cause, so the agent is told to send it again once unchanged, then split it, then
+#         report the task as blocked, without waiting for a person. The degraded scans keep their `bound` ask.
 #   ask   the lexer returned no command for text that names something the guard decides on (rule id `lexer-empty`:
 #         a lexer that silently dropped a command it should have judged). Judged on the text, full-line comments
 #         (first non-blank character #) skipped and a later # not treated as a comment: (1) a whole-word token,
@@ -123,18 +128,19 @@
 #
 # FAILURE POSTURE (D6; a stated narrowing of ADR-157's `.claude` row, with reasons). An envelope jq rejects, a
 # non-string .tool_input.command, empty stdin, a lexer parse failure (exit 2: unbalanced quote, unterminated
-# substitution, NUL byte) and a lexer bound trip (exit 3: depth, budget, alarm, crash) all ASK; the parse
+# substitution, NUL byte) and a lexer bound trip (exit 3: depth, budget, crash) all ASK; the parse
 # reasons say "could not parse this command; it was not recognised as destructive" and never quote a command
 # the hook did not match; a command too large to check (`bound`) and a lexer that returns nothing for real text
-# (`lexer-empty`) ask too.
+# (`lexer-empty`) ask too. The lexer's 2 s alarm (exit 3, alarm) is a wall clock: it DENIES `bound-deadline`.
 #
 # REASONS. An ask opens with a sentence for the person at the prompt ("The guard paused this command and is
 # asking you. It has not run yet and runs only if you approve."), then the rule id, a one-sentence lead and the
 # quoted command, then the agent's instructions under "If you are the agent: This command was NOT run." A deny
 # opens with "This command was NOT run." (the person reads a block, not a prompt). The agent's tail follows the
 # cause: a matched destructive command says stop, do not retry, do not rephrase; a lexer parse failure (exit 2)
-# says fix the quoting or heredoc and send it again; a lexer that gave out (depth, budget, alarm, crash) and a
-# command too large to check say simplify or split; an unreadable envelope says the fault is in the tool call, so
+# says fix the quoting or heredoc and send it again; a lexer that gave out (depth, budget, crash) and a
+# command too large to check say simplify or split; a clock-only trip (`bound-deadline`, a deny) says send it
+# again once unchanged, then split it, then stop and report the task as blocked; an unreadable envelope says the fault is in the tool call, so
 # stop and tell the person; a lexer that produced no result or malformed output says the parser is not working on this machine, so stop
 # and tell the person (splitting cannot help); env -S and too many wrappers say write the command out so the guard can check it; an
 # unresolvable cd says put a literal directory in the cd.
@@ -153,7 +159,8 @@
 # $HOME, `destroy`, `push` with a force flag or +), tolerating JSON-escaped whitespace; a hit asks (output
 # hand-built with a fixed reason naming jq, plus a stderr notice naming jq), a miss exits 0. A missing or
 # broken `perl` with a working jq scans the jq-decoded command the same way (stderr notice naming perl). Both
-# scans stop with a `bound` ask at a segment over 16 KiB, at 64 KiB of segments in all, or at the deadline. It never DENIES on a dependency
+# scans stop with a `bound` ask at a segment over 16 KiB, at 64 KiB of segments in all, or at the deadline (a clock trip in a
+# degraded scan asks too: it is not a `bound-deadline` deny). It never DENIES on a dependency
 # failure (the repair is itself a Bash call). A miss on the raw scan is a stated, tested fail-open (the
 # raw-scan-miss residual ADR-165 accepted for its `.openhands` row, a mirror ADR-245 has since retired; ADR-277
 # records why this hook asks on a hit where that row denied, and why its `.claude` row, which asks on every
@@ -222,12 +229,38 @@ unset CDPATH
 # are quadratic in its length and no clock check can interrupt one, while the 256 KiB and 128-component caps bound neither.
 # MAX_PATH_COMPONENTS caps the components of a path the guard resolves, MAX_ENVELOPE the tool call, SCAN_MAX_SEG a degraded-scan segment and
 # SCAN_MAX_TOTAL all the segments of one degraded scan. A command
-# beyond any of them, or one that runs out of time, asks with rule id `bound` unless a deny was found in what was read
-# (BOUND_SOFT: a trip while reading or resolving does not stop the judging of the rest). The lexer has its own 2 s alarm;
-# these bound everything after it.
+# beyond any of them asks with rule id `bound` unless a deny was found in what was read (BOUND_SOFT: a trip while reading or
+# resolving does not stop the judging of the rest); one that runs out of time with no cap tripped and nothing matched denies
+# `bound-deadline` (see CLOCK AND CAPS below for how a clock trip is told from a cap). The lexer has its own 2 s alarm (a
+# `bound-deadline` deny too); these bound everything after it.
 SECONDS=0
 DEADLINE_S=6
 LIMIT_S="$DEADLINE_S"   # the limit the messages name: DEADLINE_S itself moves (a read-time trip grants the judging 2 more seconds)
+# TEST SEAMS (tests only; never set in a session). The harness process environment, never the command, may only make a
+# trip happen EARLIER: a deadline of 0-5 s (applied only when below the current one), or a trip at the per-record read check
+# once N (1-9) records have been read. Validated by case patterns: no arithmetic reads a raw value (ADR-156). SEAM_NOTE is set
+# when a valid seam value is present, and every bound reason carries it, so a value left in a shell is traceable.
+SEAM_NOTE=""
+SEAM_FIX="; the person must unset it and restart the session, until then commands are refused this way"
+case "${SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S-}" in
+  [0-5]) SEAM_DL="$SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S"   # copied after the match: arithmetic never reads the variable by name
+         if (( SEAM_DL < DEADLINE_S )); then
+           DEADLINE_S="$SEAM_DL"; LIMIT_S="$DEADLINE_S"
+           SEAM_NOTE=" (the test variable SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S is set${SEAM_FIX})"
+         fi ;;
+esac
+TRIP_AT_REC=0
+case "${SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD-}" in
+  [1-9]) TRIP_AT_REC="$SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD"
+         SEAM_NOTE="${SEAM_NOTE} (the test variable SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set${SEAM_FIX})" ;;
+esac
+# CLOCK AND CAPS. The hook reads its clock ONLY through clock_tripped (and the test seam record_trip), which flag the trip where
+# it is decided; every lexer-path size cap goes through cap_bound. The decision denies `bound-deadline` only when a clock tripped
+# and no cap did. A new clock read or cap that bypasses these helpers reds the suite's census.
+BOUND_CLOCK=0; BOUND_CAP=0; CAP_WHY=""
+clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }
+record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }
+cap_bound() { BOUND_SOFT="$1"; CAP_WHY="$1"; BOUND_CAP=1; }   # never clears BOUND_CLOCK
 MAX_RECORDS=2000
 MAX_WORDS=20000
 MAX_WORD_BYTES=4096   # PATH_MAX: a longer word is not judged. bash's own expansions on one word (${p##*/}, a per-character loop over a dash word) are quadratic in its length
@@ -247,9 +280,11 @@ ISSUES_URL='https://github.com/jikig-ai/soleur/issues'
 AMARK=$'\001'
 ASK_LEAD="The guard paused this command and is asking you. It has not run yet and runs only if you approve."
 PERSON_TAIL=" The person can run the command themselves in their own terminal, outside the agent, or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1 set in their own shell. If this was flagged wrongly, report it at ${ISSUES_URL}"
+# a wall clock ran out on a command where nothing matched: deny (never run), and the AGENT can act on it without a person
+DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time; if you cannot split it, or the parts are refused too, stop and report the task as blocked.${PERSON_TAIL}"
 # a matched destructive command: stop, do not retry, do not rephrase
 REASON_TAIL="${AMARK} Stop and tell the person what you were about to run and why. Do not retry this command and do not rephrase it to get around the guard. If no person is available to answer, end the task and report it as blocked.${PERSON_TAIL}"
-# a command too large to check, or a lexer that gave out (depth, budget, alarm, crash): simplify or split
+# a command too large to check, or a lexer that gave out (depth, budget, crash): simplify or split
 BOUND_TAIL="${AMARK} Split it into smaller commands and send them one at a time; if you cannot, stop and report the task as blocked.${PERSON_TAIL}"
 # a quoting or heredoc problem in the command (lexer exit 2) is repaired and resent
 PARSE_TAIL="${AMARK} If this is a valid command you meant to run, fix its quoting or heredoc and send it again; if you cannot, stop and report the task as blocked.${PERSON_TAIL}"
@@ -290,6 +325,14 @@ emit_fixed() {
   else
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"%s"}}\n' "$COMPOSED"
   fi
+}
+# checked_emit <ask|deny> <body>: emit_fixed (no jq: a jq fork costs time on a busy machine) when the composed text is safe to print
+# unescaped, else emit (jq, then emit_fallback, which keeps the decision). emit_fixed prints the body into JSON as it is: a double quote,
+# a backslash or a control character (a future site text built from input, a second AMARK) would make the output invalid, which the
+# harness reads as no decision. Checked at run time with a pattern match, no process.
+checked_emit() {
+  compose "$1" "$2"
+  if [[ "$COMPOSED" == *[![:print:]]* || "$COMPOSED" == *[\"\\]* ]]; then emit "$1" "$2"; else emit_fixed "$1" "$2"; fi
 }
 # emit_fallback <ask|deny> <body>: jq could not build the output. A body of our own text (printable ASCII, no quote or backslash) goes
 # out as it is, so the rule id, the lead and the tail survive. A body that quotes the command (it holds a quote, a backslash or a
@@ -385,11 +428,13 @@ redact_text() {
 }
 
 ask_parse() { # <cause text>: a command the lexer could not read. Only a parse failure (exit 2) is repaired by fixing the quoting;
-  # a lexer that gave out (depth, budget, alarm, crash, no result, malformed output) wants a simpler or smaller command.
+  # a lexer that gave out (depth, budget, crash, no result, malformed output) wants a simpler or smaller command. The lexer's 2 s alarm
+  # is a wall clock that ran out before any record was printed: it denies `bound-deadline` (resend once, then split), like the hook's own.
   local tail="$BOUND_TAIL"
   case "$1" in
+    "lexer alarm") deny_deadline "the parser's 2 s time limit was reached" "this machine is busy or the command is hard to parse" ;;
     "lexer exit2") tail="$PARSE_TAIL" ;;
-    "lexer depth"|"lexer budget"|"lexer alarm"|"lexer crash") : ;;
+    "lexer depth"|"lexer budget"|"lexer crash") : ;;
     *) tail="$LEXER_TAIL" ;;   # no result, malformed output, a cause the hook does not know
   esac
   emit ask "command-not-parsed: the destructive-command guard could not parse this command; it was not recognised as destructive, and the guard asks rather than guess (${1}).${tail}"
@@ -400,7 +445,11 @@ ask_lexer_empty() {
   exit 0
 }
 ask_bound() { # <why>: a command too large to check in full
-  emit ask "bound: the destructive-command guard stopped checking this command because it is too large to check in full (${1}); it was not recognised as destructive, and the guard asks rather than guess.${BOUND_TAIL}"
+  emit ask "bound: the destructive-command guard stopped checking this command because it is too large to check in full (${1}); it was not recognised as destructive, and the guard asks rather than guess.${SEAM_NOTE}${BOUND_TAIL}"
+  exit 0
+}
+deny_deadline() { # <why> [<likely cause>]: a clock alone stopped the check, and nothing the guard decides on was found in what it read
+  checked_emit deny "bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"
   exit 0
 }
 ask_envelope() { # <cause text>
@@ -430,7 +479,7 @@ scan_narrow() {
     total=$((total + ${#seg}))
     if (( ${#seg} > SCAN_MAX_SEG )); then SCAN_WHY="a command segment longer than $((SCAN_MAX_SEG / 1024)) KiB"; return 2; fi
     if (( total > SCAN_MAX_TOTAL )); then SCAN_WHY="more than $((SCAN_MAX_TOTAL / 1024)) KiB of command text to scan"; return 2; fi
-    if (( SECONDS >= DEADLINE_S )); then SCAN_WHY="the ${LIMIT_S} s time limit was reached while scanning"; return 2; fi
+    if clock_tripped; then SCAN_WHY="the ${LIMIT_S} s time limit was reached while scanning"; return 2; fi
     if [[ "$seg" =~ $RE_RM_WORD && "$seg" =~ $RE_RM_REC && "$seg" =~ $RE_RM_TGT ]]; then SCAN_SEG="$seg"; return 0; fi
     if [[ "$seg" =~ $RE_TF_DESTROY || "$seg" =~ $RE_TF_APPLY ]]; then SCAN_SEG="$seg"; return 0; fi
     if [[ "$seg" =~ $RE_GIT_PUSH ]]; then SCAN_SEG="$seg"; return 0; fi
@@ -548,7 +597,7 @@ LEX_ST=0; LEX_LEFT=0; LEX_KIND=0; NW=0; FRN=0
 while IFS= read -r -d '' F; do
   # a clock check every 1024 frames, so one huge record is bounded too (the per-record check below sees only record starts)
   FRN=$((FRN + 1))
-  if (( (FRN & 1023) == 0 && SECONDS >= DEADLINE_S )); then
+  if (( (FRN & 1023) == 0 )) && clock_tripped; then
     BOUND_SOFT="the ${LIMIT_S} s time limit was reached while reading the lexer output"; BOUND_READ=1
     if (( LEX_ST == 3 )); then
       # a record cut mid-way keeps the words it has: they are judged; with none complete it is dropped (its words are not all there)
@@ -562,9 +611,9 @@ while IFS= read -r -d '' F; do
     0) case "$F" in C) LEX_ST=1 ;; OK) SAW_OK=1 ;; E) LEX_ST=9 ;; *) LEX_BAD=1 ;; esac ;;
     1) LEX_ST=2 ;;                                   # the ctx field
     2) if [[ "$F" =~ ^[1-9][0-9]{0,6}$ ]]; then
-         if (( ${#REC_N[@]} >= MAX_RECORDS )); then BOUND_SOFT="more than ${MAX_RECORDS} simple commands"; break; fi
-         if (( NW + F > MAX_WORDS )); then BOUND_SOFT="more than ${MAX_WORDS} words"; break; fi
-         if (( SECONDS >= DEADLINE_S )); then BOUND_SOFT="the ${LIMIT_S} s time limit was reached while reading the lexer output"; BOUND_READ=1; break; fi
+         if (( ${#REC_N[@]} >= MAX_RECORDS )); then cap_bound "more than ${MAX_RECORDS} simple commands"; break; fi
+         if (( NW + F > MAX_WORDS )); then cap_bound "more than ${MAX_WORDS} words"; break; fi
+         if clock_tripped || record_trip; then BOUND_SOFT="the ${LIMIT_S} s time limit was reached while reading the lexer output"; BOUND_READ=1; break; fi
          REC_OFF[${#REC_OFF[@]}]="$NW"; REC_N[${#REC_N[@]}]="$F"; LEX_LEFT=$((F * 2)); LEX_KIND=0; LEX_ST=3
        else LEX_BAD=1; LEX_ST=0; fi ;;
     3) if [[ "$LEX_KIND" -eq 0 ]]; then W_FLG[${#W_FLG[@]}]="$F"; LEX_KIND=1
@@ -572,7 +621,7 @@ while IFS= read -r -d '' F; do
          # a word over MAX_WORD_BYTES is replaced by a placeholder and the command asks `bound` unless something denies: the rule table's
          # expansions on it are quadratic, the lexer's 2 s alarm does not cover them, and the clock is read only between records
          if (( ${#F} > MAX_WORD_BYTES )); then
-           long_word_judged "$F" && BOUND_SOFT="a word longer than ${MAX_WORD_BYTES} bytes"
+           long_word_judged "$F" && cap_bound "a word longer than ${MAX_WORD_BYTES} bytes"
            F="(overlong word)"
          fi
          W_TXT[${#W_TXT[@]}]="$F"; LEX_KIND=0; NW=$((NW + 1)); fi
@@ -585,7 +634,9 @@ done < <({ printf '%s' "$INPUT" | jq -j '.tool_input.command' | perl "$LEXER"; }
 # judges them, and the decision below is a deny if one matched, else a bound ask. After a clock trip the judging gets 2 more
 # seconds counted from the trip (the harness kills the hook at 10 s; a trip detected late must not leave the judging no time at all).
 if [[ "$BOUND_READ" -eq 1 ]]; then
+  DL_PRE="$DEADLINE_S"
   DEADLINE_S=$((SECONDS + 2))
+  (( DEADLINE_S < DL_PRE )) && DEADLINE_S="$DL_PRE"   # a record-seam trip at 0 s must not cut the judging from 6 s to 2 s (a real trip is already past DL_PRE)
   (( DEADLINE_S > 9 )) && DEADLINE_S=9   # inside the harness's 10 s kill: a trip detected at 8 s or later leaves the judging one second or none
 fi
 if [[ "$SAW_OK" -ne 1 && -z "$BOUND_SOFT" ]]; then
@@ -642,7 +693,7 @@ lexer_empty_hit() { # <command text>: 0 when the text mentions what the guard de
   IFS=$' \t\n'
   for ln in ${lines[@]+"${lines[@]}"}; do
     nl=$((nl + 1))
-    if (( (nl & 1023) == 0 && SECONDS >= DEADLINE_S )); then LE_CLOCK=1; hit=0; break; fi
+    if (( (nl & 1023) == 0 )) && clock_tripped; then LE_CLOCK=1; hit=0; break; fi
     ln="${ln#"${ln%%[![:space:]]*}"}"
     [[ -n "$ln" && "$ln" != '#'* ]] || continue
     j="${ln//[;&|()<>\$\"\'\`]/ }"   # (not the backslash: terraform\.log is a file name; pass 2 removes the backslash)
@@ -658,7 +709,7 @@ lexer_empty_hit() { # <command text>: 0 when the text mentions what the guard de
 if [[ "${#REC_N[@]}" -eq 0 && -z "$BOUND_SOFT" ]]; then
   LX_CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command' 2>/dev/null)" || ask_lexer_empty
   if lexer_empty_hit "$LX_CMD"; then
-    [[ "$LE_CLOCK" -eq 1 ]] && ask_bound "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"
+    [[ "$LE_CLOCK" -eq 1 ]] && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"
     ask_lexer_empty
   fi
 fi
@@ -718,11 +769,11 @@ phys_walk() {
 resolve_phys() {
   local p="$1" follow="$2" last dir rest probe slashes k
   RP=""
-  if (( ${#p} > MAX_WORD_BYTES )); then BOUND_SOFT="a path longer than ${MAX_WORD_BYTES} bytes"; return 1; fi
+  if (( ${#p} > MAX_WORD_BYTES )); then cap_bound "a path longer than ${MAX_WORD_BYTES} bytes"; return 1; fi
   while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
   if [[ "$p" == / ]]; then RP=/; return 0; fi
   slashes="${p//[!\/]/}"
-  if (( ${#slashes} > MAX_PATH_COMPONENTS )); then BOUND_SOFT="a path with more than ${MAX_PATH_COMPONENTS} components"; return 1; fi
+  if (( ${#slashes} > MAX_PATH_COMPONENTS )); then cap_bound "a path with more than ${MAX_PATH_COMPONENTS} components"; return 1; fi
   last="${p##*/}"
   if [[ "$follow" == 0 && "$last" == . ]]; then return 1; fi
   dir="${p%/*}"; [[ -z "$dir" ]] && dir=/
@@ -876,7 +927,7 @@ rule_rm() {
   cwd_ready; home_ready
   if (( UNRES )); then note 1 unresolved-cd-before-destructive; fi
   for k in ${tix[@]+"${tix[@]}"}; do
-    if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the targets of rm"; return 0; fi
+    if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the targets of rm"; return 0; fi
     expand_word "${a[$k]}" "${fl[$k]}" || continue
     T="$EW"; glob=0; follow=0
     if glob_contents "$T" "$EW_Q"; then glob=1; follow=1; D="$GD"
@@ -919,7 +970,7 @@ rule_git() {
   local force=0 del=0 allf=0 mirror=0 repoopt=0 risk=0 r f dele src dst mt=0 mtf=0
   cwd_ready; repo="$SIMCWD"
   while (( i < n )); do
-    if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the options of git"; return 0; fi
+    if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the options of git"; return 0; fi
     case "${a[$i]}" in
       -C) if (( i + 1 < n )); then
             case "${a[$((i + 1))]}" in /*) repo="${a[$((i + 1))]}" ;; *) repo="$repo/${a[$((i + 1))]}" ;; esac
@@ -934,7 +985,7 @@ rule_git() {
   [[ "${a[$i]:-}" == push ]] || return 0
   j=$((i + 1))
   while (( j < n )); do
-    if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the flags of git push"; return 0; fi
+    if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the flags of git push"; return 0; fi
     x="${a[$j]}"
     if (( end )); then pos[${#pos[@]}]="$x"
     elif [[ "$x" == -- ]]; then end=1
@@ -970,7 +1021,7 @@ rule_git() {
   named="${remote:-origin}"
   # The destinations, flagged: +refspec / +dst (force) and :dst (delete) are risky on their own.
   for r in ${refs[@]+"${refs[@]}"}; do
-    if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the refs of git push"; return 0; fi
+    if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the refs of git push"; return 0; fi
     f=0; dele=0
     if [[ "$r" == +* ]]; then f=1; r="${r#+}"; fi
     if [[ "$r" == : ]]; then
@@ -995,7 +1046,7 @@ rule_git() {
   head=""; cur=""; local have_head=0 have_cur=0
   local -a defaults=(main master)
   for ((k = 0; k < ${#D_DST[@]}; k++)); do
-    if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the destinations of git push"; return 0; fi
+    if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the destinations of git push"; return 0; fi
     dst="${D_DST[$k]}"
     if [[ "$dst" == HEAD ]]; then
       if (( ! have_cur )); then cur="$(git_ro "$repo" symbolic-ref --short HEAD)"; have_cur=1; fi
@@ -1250,7 +1301,7 @@ walk_in_dir() {
 decide_walk() {
   local depth="$1" n i k name wcd wcdf wset
   if (( depth > MAX_WRAP )); then note 1 wrapper-depth; return 0; fi
-  if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking a command"; return 0; fi
+  if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking a command"; return 0; fi
   local -a t=("${DA_T[@]}") f=("${DA_F[@]}")
   n=${#t[@]}; i=0
   while (( i < n )) && is_assign "${t[$i]}"; do i=$((i + 1)); done
@@ -1344,7 +1395,7 @@ apply_cd() { # reads DA_T/DA_F of the current record; CI (from cd_index) is the 
 
 NREC=${#REC_N[@]}
 for ((r = 0; r < NREC; r++)); do
-  if (( SECONDS >= DEADLINE_S )); then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the commands"; break; fi
+  if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the commands"; break; fi
   # one record's words by index: an array slice is O(offset) in bash and made the loop quadratic
   RO="${REC_OFF[$r]}"; RC="${REC_N[$r]}"; DA_T=(); DA_F=()
   for ((RQ = 0; RQ < RC; RQ++)); do DA_T[RQ]="${W_TXT[RO + RQ]}"; DA_F[RQ]="${W_FLG[RO + RQ]}"; done
@@ -1365,14 +1416,19 @@ for ((r = 0; r < NREC; r++)); do
 done
 
 # ---- 6. the decision -------------------------------------------------------------------------------
-# a bound trip (record or word cap, or the deadline) is an ask unless a deny was already found
+# a bound trip (a cap, or the deadline) is an ask unless a deny was already found
 [[ -z "$BOUND_WHY" ]] && BOUND_WHY="$BOUND_SOFT"
-# A bound with nothing matched is a bare `bound` ask. A bound AFTER an ask-class match keeps that rule's reason (the command WAS
+# A bound with nothing matched is a bare `bound` ask, except a trip that ONLY a wall clock caused (BOUND_CLOCK set, no cap): that
+# denies `bound-deadline`, which the agent can act on without a person. A cap that tripped, even with a clock trip after it, asks
+# and names the cap (the thing the person must split). A bound AFTER an ask-class match keeps that rule's reason (the command WAS
 # recognised) with the bound sentence appended: the person sees what matched and that the rest was not checked.
 BOUND_NOTE=""
 if [[ -n "$BOUND_WHY" && "$BEST_RANK" -lt 2 ]]; then
-  (( BEST_RANK == 0 )) && ask_bound "$BOUND_WHY"
-  BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${BOUND_WHY}), so other parts of it were not checked."
+  if (( BEST_RANK == 0 )); then
+    (( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"
+    ask_bound "${CAP_WHY:-$BOUND_WHY}"
+  fi
+  BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
 fi
 (( BEST_RANK == 0 )) && exit 0
 lead_for "$BEST_RULE"
