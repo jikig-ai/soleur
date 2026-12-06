@@ -390,7 +390,7 @@ LEDGER_TS6="$TMPDIR_TEST/ts6-ledger.json"
 mk_exception_ledger "$LEDGER_TS6" '{
           "justification": "Redis AOF encryption lands in a follow-up; the job payloads are short-lived",
           "reevaluate_when": "when the Redis-to-LUKS cutover (mirrors #6588) ships",
-          "expires_on": "2099-01-01"
+          "expires_on": "2026-09-01"
         }'
 
 run_case_reports "TS-6 plaintext-exception missing tracking_issue -> FAIL" 1 "tracking_issue" \
@@ -405,7 +405,7 @@ mk_exception_ledger "$LEDGER_TS7" '{
           "justification": "Redis AOF encryption lands in a follow-up; the job payloads are short-lived",
           "tracking_issue": "#6600",
           "reevaluate_when": "when the Redis-to-LUKS cutover (mirrors #6588) ships",
-          "expires_on": "2099-01-01"
+          "expires_on": "2026-09-01"
         }'
 
 run_case_reports "TS-7 plaintext-exception all fields + future expires_on -> PASS" 0 "encryption-posture:" \
@@ -416,7 +416,7 @@ run_case_reports "TS-7 plaintext-exception all fields + future expires_on -> PAS
 # lands; the warning is the only advance notice. The far-future control proves
 # the warning is date-driven rather than always printed.
 run_case_reports "TS-7b exception expiring in 7 days -> PASS with an advance warning" 0 "expires in 7 day(s)" \
-  --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "2098-12-25"
+  --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "2026-08-25"
 TS7C_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "$TODAY" 2>&1)" || true
 if grep -qF "expires in" <<<"$TS7C_OUT"; then fail "TS-7c far-future exception prints no expiry warning" "output: $TS7C_OUT"; else pass "TS-7c far-future exception prints no expiry warning"; fi
 
@@ -650,7 +650,7 @@ write_file "$LEDGER_TS17" <<'EOF'
           "justification": "Redis AOF encryption lands in a follow-up; the job payloads are short-lived",
           "tracking_issue": "#6600",
           "reevaluate_when": "when the Redis-to-LUKS cutover (mirrors #6588) ships",
-          "expires_on": "2099-01-01"
+          "expires_on": "2026-09-01"
         }
       }
     }
@@ -692,18 +692,45 @@ run_mutation() {
   local mb_safe="${mb//\//_}"
   local mutated="$TMPDIR_TEST/mutated_${mb_safe}.py"
   sed "/# MUTATION-TARGET: ${marker} start/,/# MUTATION-TARGET: ${marker} end/d" "$SUT" > "$mutated"
+  score_mutant "$mb" "$marker" "deleting the branch" "$mutated" "$repo" "$ledger"
+}
+
+# score_mutant <mb> <what> <how> <mutated> <repo> <ledger>: the shared tail of run_mutation and
+# run_mutation_sed. The mutant must compile and must exit 0 on a fixture the baseline FAILs.
+score_mutant() {
+  local mb="$1" marker="$2" how="$3" mutated="$4" repo="$5" ledger="$6"
   if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)" "$mutated" >/dev/null 2>&1; then
-    fail "$mb mutated script must still compile" "syntax error after deleting $marker"
+    fail "$mb mutated script must still compile" "syntax error after ${how} ($marker)"
     return
   fi
   local mut_rc=0
   python3 "$mutated" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
   if [[ "$mut_rc" == "0" ]]; then
-    pass "$mb ($marker): deleting the branch flips FAIL->PASS (branch is load-bearing)"
+    pass "$mb ($marker): ${how} flips FAIL->PASS (branch is load-bearing)"
   else
-    fail "$mb ($marker): deleting the branch flips FAIL->PASS (branch is load-bearing)" \
+    fail "$mb ($marker): ${how} flips FAIL->PASS (branch is load-bearing)" \
       "mutated exit=$mut_rc (expected 0) — branch may be VACUOUS, or another independent check still fails"
   fi
+}
+
+# run_mutation_sed <mb> <sed-program> <repo> <ledger>: for a mutation a marker-span deletion
+# cannot express (a reorder, a constant change). Same checks as run_mutation, plus the
+# mutation must land (cmp), as run_mutation_inverse asserts.
+run_mutation_sed() {
+  local mb="$1" program="$2" repo="$3" ledger="$4"
+  local base_rc=0
+  python3 "$SUT" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
+  if [[ "$base_rc" != "1" ]]; then
+    fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
+    return
+  fi
+  local mutated="$TMPDIR_TEST/mutated_sed_${mb//[^A-Za-z0-9]/_}.py"
+  sed -e "$program" "$SUT" > "$mutated"
+  if cmp -s "$SUT" "$mutated"; then
+    fail "$mb mutation must land" "the sed program changed nothing in the SUT"
+    return
+  fi
+  score_mutant "$mb" "sed" "the edit" "$mutated" "$repo" "$ledger"
 }
 
 # --- MB-1: delete the unledgered-store branch -> a dedicated TS-1-derived
@@ -757,7 +784,7 @@ write_file "$LEDGER_MB1" <<'EOF'
           "justification": "fixture decoy row exercising the count-only positive-work floor",
           "tracking_issue": "#1",
           "reevaluate_when": "never -- fixture decoy row",
-          "expires_on": "2099-01-01"
+          "expires_on": "2026-09-01"
         }
       }
     }
@@ -1538,8 +1565,21 @@ if found != 1:
     sys.exit("WC-30: the hcloud_volume.workspaces row was not found exactly once in the real ledger")
 json.dump(ledger, open(sys.argv[2], "w"), indent=2)
 PY
-run_case_reports "WC-30 the real ledger with the web-2 row flipped to luks passes on the REAL tree" 0 \
-  "0 failing checks" --repo-sweep --repo-root "$REPO_TRUE_ROOT" --ledger "$LEDGER_REALFLIP" --today "$TODAY"
+# The sweep date is DERIVED from the real ledger: its earliest exception expires_on. Whenever the
+# CI sweep passes on the real date, that date passes both the not-past check and the 90-day
+# ceiling (#8620), and the suite never reads the wall clock, so it cannot redden by itself on an
+# expiry day; --repo-sweep in ci.yml stays the only real-time gate. ::warning:: lines are EXPECTED
+# here (the earliest expiry is 0 days out), so the case asserts the rc and the count, not silence.
+WC30_TODAY="$(python3 - "$REPO_TRUE_ROOT/scripts/encryption-posture-ledger.json" "$TODAY" <<'PY'
+import json, sys
+led = json.load(open(sys.argv[1]))
+dates = [r["at_rest"]["exception"]["expires_on"] for r in led["stores"] if "exception" in r.get("at_rest", {})]
+dates += [c["in_transit"]["exception"]["expires_on"] for c in led["connections"] if "exception" in c.get("in_transit", {})]
+print(min(dates) if dates else sys.argv[2])
+PY
+)"
+run_case_reports "WC-30 the real ledger with the web-2 row flipped to luks passes on the REAL tree (--today $WC30_TODAY)" 0 \
+  "0 failing checks" --repo-sweep --repo-root "$REPO_TRUE_ROOT" --ledger "$LEDGER_REALFLIP" --today "$WC30_TODAY"
 
 # WC-31: the attachment binds a different host than the key chain's consumer.
 V_SID="$(wc_variant server-id)"
@@ -1980,9 +2020,167 @@ rd_case "RD-9 client under node_modules is skipped -> PASS" 0 "encryption-postur
   node_modules/somepkg/package.json '{ "dependencies": { "ioredis": "5.4.1" } }'
 
 # ---------------------------------------------------------------------------
+# Guard 1 (#8620, CTO ruling 2026-12-06): every disclosed_as other than
+# not-publicly-claimed resolves, on EVERY store mechanism and on connections with
+# either cert_verification value; a docs/legal/<file> citation also resolves in the
+# published mirror plugins/soleur/docs/pages/legal/<file> when that file exists.
+# Guard 2: no exception expires_on more than EXCEPTION_MAX_DAYS (90) after the
+# sweep date (ADR-140 R3 horizon cap). Every fixture is written by the generator
+# below (synthesized, no real values); boundary dates derive from $TODAY.
+# ---------------------------------------------------------------------------
+G_ROOT="$TMPDIR_TEST/g"
+assert_fixture_dir "$G_ROOT"
+D30="$(python3 -c 'import sys,datetime as d;print(d.date.fromisoformat(sys.argv[1])+d.timedelta(days=30))' "$TODAY")"
+D45="$(python3 -c 'import sys,datetime as d;print(d.date.fromisoformat(sys.argv[1])+d.timedelta(days=45))' "$TODAY")"
+D90="$(python3 -c 'import sys,datetime as d;print(d.date.fromisoformat(sys.argv[1])+d.timedelta(days=90))' "$TODAY")"
+D91="$(python3 -c 'import sys,datetime as d;print(d.date.fromisoformat(sys.argv[1])+d.timedelta(days=91))' "$TODAY")"
+python3 - "$G_ROOT" "$REPO_TS1" "$D30" "$D45" "$D90" "$D91" <<'PY'
+import json, shutil, sys
+from pathlib import Path
+root, ts1, d30, d45, d90, d91 = Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:]
+PP = "# Privacy Policy\n\n## Storage\n\nAnchor Alpha: a fixture disclosure sentence.\n\nTransport note: all traffic uses TLS with certificate verification.\n"
+DPD = "# Data Protection Disclosure\n\nAnchor Beta: a second fixture disclosure sentence.\n"
+def w(p, s):
+    p.parent.mkdir(parents=True, exist_ok=True); p.write_text(s)
+def legal(repo, mirror=None):
+    w(repo / "docs/legal/privacy-policy.md", PP)
+    w(repo / "docs/legal/data-protection-disclosure.md", DPD)
+    if mirror is not None:
+        w(repo / "plugins/soleur/docs/pages/legal/privacy-policy.md", mirror)
+# repos
+legal(root / "pm")                                   # canonical only, no mirror tree
+legal(root / "mirror-bad", mirror="# Privacy Policy\n\nNo matching sentence here.\n")
+legal(root / "mirror-ok", mirror=PP)
+w(root / "outside.md", "Anchor Outside: present, but outside every fixture repo root.\n")
+shutil.copytree(ts1, root / "luks")
+legal(root / "luks")
+def pm(name, disclosed):
+    return {"store": name, "kind": "provider-db", "at_rest": {
+        "mechanism": "provider-managed:Fixture-SOC2-Type-II",
+        "evidence": "fixture trust center compliance page",
+        "attestation_url": "https://example.invalid/security",
+        "retrieved_on": "2026-06-01",
+        "defends_against": "a seized or decommissioned physical disk at the provider",
+        "does_not_defend": "a leaked service-role key or an RLS bypass",
+        "disclosed_as": disclosed, "live_verification": "unavailable:no probe in this fixture"}}
+def exc_store(name, expires):
+    return {"store": name, "kind": "provider-db", "at_rest": {
+        "mechanism": "plaintext-exception",
+        "evidence": "fixture plaintext store",
+        "defends_against": "nothing at rest in this fixture",
+        "does_not_defend": "a seized or RMA'd disk; a raw volume snapshot",
+        "disclosed_as": "not-publicly-claimed", "live_verification": "unavailable:no probe in this fixture",
+        "exception": {"justification": "fixture exception row for the expiry ceiling", "tracking_issue": "#1",
+                      "reevaluate_when": "never -- fixture row", "expires_on": expires}}}
+def conn(name, cert, disclosed, expires=None):
+    it = {"tls": "TLS 1.3", "cert_verification": cert,
+          "does_not_defend": "a compromised endpoint holding the session keys", "disclosed_as": disclosed}
+    if expires:
+        it["exception"] = {"justification": "fixture exception row for a cert-off link", "tracking_issue": "#2",
+                           "reevaluate_when": "never -- fixture row", "expires_on": expires}
+    return {"connection": name, "enforced_at": "fixture", "in_transit": it}
+def ledger(name, stores=(), conns=()):
+    stores = list(stores)
+    w(root / f"{name}.json", json.dumps({"schema_version": 1, "store_classes": {}, "non_store_types": [],
+        "non_iac_stores": [s["store"] for s in stores], "stores": stores, "connections": list(conns)}, indent=1))
+PPX = "docs/legal/privacy-policy.md:No Such Anchor Xyzzy"
+PPA = "docs/legal/privacy-policy.md:Anchor Alpha"
+ledger("g1-2", [pm("fixture.pm_bad", PPX)])
+ledger("g1-3", conns=[conn("fixture link on", "on", PPX)])
+ledger("g1-h2c", conns=[conn("fixture link on", "on", "not-publicly-claimed")])
+ledger("g1-4", [pm("fixture.pm_first", PPA), pm("fixture.pm_second", PPX)])
+ledger("g1-5", [pm("fixture.pm_outside", "../outside.md:Anchor Outside")])
+ledger("g1-8", [pm("fixture.pm_mirror", PPA)])
+ledger("g1-11a", conns=[conn("fixture link off", "off", PPX, d45)])
+ledger("g1-11b", conns=[conn("fixture link off", "off", "docs/legal/privacy-policy.md:Transport note", d45)])
+ledger("g2-2", conns=[conn("fixture link off", "off", "not-publicly-claimed", d91)])
+ledger("g2-3", [exc_store("fixture.exc_first", d30), exc_store("fixture.exc_second", d91)])
+ledger("g2-h2", conns=[conn("fixture link off", "off", "not-publicly-claimed", d45)])
+# luks rows: the TS-1 ledger with only disclosed_as changed
+base = json.loads((ts1.parent / "ts1-ledger.json").read_text())
+for name, d in (("g1-1", PPX), ("g1-h1b", PPA), ("g1-h2", "docs/legal/data-protection-disclosure.md:Anchor Beta")):
+    b = json.loads(json.dumps(base)); b["stores"][0]["at_rest"]["disclosed_as"] = d
+    w(root / f"{name}.json", json.dumps(b, indent=1))
+PY
+
+# run_case_counted <name> <exit> <needle> <n-failing> <args...>: exit code, needle AND the
+# summary's failing-check count, so a fixture that FAILs for a second reason cannot pass.
+run_case_counted() {
+  local name="$1" expected="$2" needle="$3" nfail="$4"; shift 4
+  local actual=0 out
+  out="$(python3 "$SUT" "$@" 2>&1)" || actual=$?
+  if [[ "$actual" != "$expected" ]]; then fail "$name" "expected exit=$expected actual=$actual; output: $out"; return; fi
+  if ! grep -qF -- "$needle" <<<"$out"; then fail "$name" "report did not mention '$needle'. output: $out"; return; fi
+  if grep -qF -- " ${nfail} failing checks" <<<"$out"; then pass "$name"; else fail "$name" "expected ${nfail} failing checks. output: $out"; fi
+}
+
+# Guard 1 matrix
+run_case_counted "G1-1 luks row with an unresolvable disclosed_as anchor -> FAIL" 1 \
+  "hcloud_volume.git_data_luks disclosed_as docs/legal/privacy-policy.md:No Such Anchor Xyzzy does not resolve" 1 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-1.json" --today "$TODAY"
+run_case_counted "G1-H1b control: the same luks row citing a present anchor -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-h1b.json" --today "$TODAY"
+run_case_counted "G1-H2 luks row citing a different real anchor (DPD) -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-h2.json" --today "$TODAY"
+run_case_counted "G1-2 provider-managed row with an unresolvable anchor -> FAIL" 1 "fixture.pm_bad disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-2.json" --today "$TODAY"
+run_case_counted "G1-H2c control: cert-on connection citing not-publicly-claimed is schema-valid -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-h2c.json" --today "$TODAY"
+run_case_counted "G1-3 cert-on connection with an unresolvable anchor -> FAIL" 1 "fixture link on disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-3.json" --today "$TODAY"
+run_case_counted "G1-4 second of two provider-managed rows unresolvable -> FAIL names the second" 1 \
+  "fixture.pm_second disclosed_as docs/legal/privacy-policy.md:No Such Anchor Xyzzy does not resolve" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-4.json" --today "$TODAY"
+run_case_counted "G1-5 a citation outside the repo root (file holds the anchor) -> FAIL hermetic" 1 "fixture.pm_outside disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-5.json" --today "$TODAY"
+run_case_counted "G1-8 anchor absent from the published mirror -> FAIL" 1 "does not resolve in the published mirror plugins/soleur/docs/pages/legal/privacy-policy.md" 1 \
+  --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
+python3 - "$G_ROOT/g1-8.json" "$G_ROOT/g1-8b.json" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+assert s.count("docs/legal/privacy-policy.md:Anchor Alpha") == 1
+open(sys.argv[2], "w").write(s.replace("docs/legal/privacy-policy.md:Anchor Alpha", "./docs/legal/privacy-policy.md:Anchor Alpha"))
+PY
+run_case_counted "G1-8b a non-normalised ./docs/legal/ spelling is still checked against the mirror -> FAIL" 1 "published mirror" 1 \
+  --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-8b.json" --today "$TODAY"
+run_case_counted "G1-H2b anchor in both the canonical file and its mirror -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
+run_case_counted "G1-H2b no published mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
+G1_10_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_TS17" --ledger "$LEDGER_TS18" --today "$TODAY" 2>&1)" || true
+G1_10_N="$(grep -c 'does not resolve' <<<"$G1_10_OUT" || true)"
+if [[ "$G1_10_N" == "1" ]]; then pass "G1-10 TS-18 reports 'does not resolve' exactly once"; else fail "G1-10 TS-18 reports 'does not resolve' exactly once" "count=$G1_10_N output: $G1_10_OUT"; fi
+G1_11_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11a.json" --today "$TODAY" 2>&1)" || true
+G1_11_N="$(grep -c 'does not resolve' <<<"$G1_11_OUT" || true)"
+if [[ "$G1_11_N" == "1" ]]; then pass "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once"; else fail "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once" "count=$G1_11_N output: $G1_11_OUT"; fi
+run_case_counted "G1-11b cert-off connection whose resolvable anchor asserts TLS -> FAIL" 1 "asserts secure transport" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11b.json" --today "$TODAY"
+
+# Guard 2 matrix
+LEDGER_G2_1="$G_ROOT/g2-1.json"
+mk_exception_ledger "$LEDGER_G2_1" "{
+          \"justification\": \"Redis AOF encryption lands in a follow-up; the job payloads are short-lived\",
+          \"tracking_issue\": \"#6600\",
+          \"reevaluate_when\": \"when the Redis-to-LUKS cutover (mirrors #6588) ships\",
+          \"expires_on\": \"$D91\"
+        }"
+LEDGER_G2_4="$G_ROOT/g2-4.json"
+sed "s/\"expires_on\": \"$D91\"/\"expires_on\": \"$D90\"/" "$LEDGER_G2_1" > "$LEDGER_G2_4"
+run_case_counted "G2-1 store exception 91 days out -> FAIL" 1 "hcloud_volume.inngest_redis exception.expires_on $D91 is 91 days out (> 90" 1 --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_G2_1" --today "$TODAY"
+run_case_counted "G2-7 the FAIL line prints the latest allowed date" 1 "on or before $D90" 1 --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_G2_1" --today "$TODAY"
+run_case_counted "G2-4 store exception exactly 90 days out -> PASS (boundary)" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_G2_4" --today "$TODAY"
+run_case_counted "G2-2 cert-off connection exception 91 days out -> FAIL" 1 "fixture link off in_transit exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-2.json" --today "$TODAY"
+run_case_counted "G2-3 second of two store exceptions 91 days out -> FAIL names the second" 1 "fixture.exc_second exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-3.json" --today "$TODAY"
+run_case_counted "G2-H2 connection exception 45 days out -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-h2.json" --today "$TODAY"
+
+# Guard 1 / Guard 2 mutation rows
+run_mutation "MB-14/G1-1" "MB-14" "$G_ROOT/luks" "$G_ROOT/g1-1.json"
+run_mutation "MB-14/G1-2" "MB-14" "$G_ROOT/pm" "$G_ROOT/g1-2.json"
+run_mutation "MB-14/G1-3" "MB-14" "$G_ROOT/pm" "$G_ROOT/g1-3.json"
+run_mutation "MB-14/G1-4" "MB-14" "$G_ROOT/pm" "$G_ROOT/g1-4.json"
+run_mutation "MB-14/TS-18" "MB-14" "$REPO_TS17" "$LEDGER_TS18"
+run_mutation "MB-16/G1-8" "MB-16" "$G_ROOT/mirror-bad" "$G_ROOT/g1-8.json"
+run_mutation "MB-15/G2-1" "MB-15" "$REPO_EXC" "$LEDGER_G2_1"
+# Reorder, not delete: the helper call moves below check_at_rest's luks early return
+# (the range is scoped to check_at_rest because `if mech == "luks":` also occurs in run_sweep).
+run_mutation_sed "G1-7 reorder" '/^def check_at_rest/,/^def /{/^    check_disclosed_as_resolves(/d;/return  # resolved separately by check_luks_row()/a\
+    check_disclosed_as_resolves(store, ar.get("disclosed_as", ""), repo_root, fails)
+}' "$G_ROOT/luks" "$G_ROOT/g1-1.json"
+run_mutation_sed "G2-6 ceiling 90->91" 's/^EXCEPTION_MAX_DAYS = 90$/EXCEPTION_MAX_DAYS = 91/' "$REPO_EXC" "$LEDGER_G2_1"
+
+# ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=139  # measured TOTAL (117 at #9941 + RD-1..9 and MB-R1 for the Redis client dependency check); raise with every added case (slack is attack budget)
+MIN_CASES=169  # measured TOTAL (139 before #8620 + 30 for the disclosed_as resolution and 90-day ceiling guards); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

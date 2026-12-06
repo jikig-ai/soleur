@@ -5274,8 +5274,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # it skips node_modules/.git/.next/.worktrees/.claude/.terraform/dist/build by name,
 # so every top-level dir except .claude gets a dir-anchored glob:<dir>/**package.json
 # row and the root file an exact entry). The ledger's disclosed_as citations are
-# resolved against the real tree too — currently docs/legal/privacy-policy.md
-# (resolve_disclosed_as). Fixture trees are writes.
+# resolved against the real tree too, on every row since #8620 — currently
+# docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
+# their published mirrors under plugins/soleur/docs/pages/legal/
+# (check_disclosed_as_resolves). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
@@ -5288,6 +5290,9 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "glob:apps/*/infra/**"
   "plugins/soleur/skills/plan/references/plan-issue-templates.md"
   "docs/legal/privacy-policy.md"
+  "docs/legal/data-protection-disclosure.md"
+  "plugins/soleur/docs/pages/legal/privacy-policy.md"
+  "plugins/soleur/docs/pages/legal/data-protection-disclosure.md"
   "package.json"
   "glob:.agents/**package.json"
   "glob:.claude-plugin/**package.json"

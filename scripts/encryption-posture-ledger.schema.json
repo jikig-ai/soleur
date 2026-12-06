@@ -113,7 +113,7 @@
               "minLength": 8
             },
             "disclosed_as": {
-              "description": "R5: the docs/legal/** file:anchor making a public claim about this store, or the literal not-publicly-claimed. Layer A FAILs a plaintext-exception / cert_verification:off row whose disclosed_as resolves to text asserting encryption.",
+              "description": "R5: the docs/legal/** file:anchor making a public claim about this store, or the literal not-publicly-claimed. Layer A FAILs any row whose disclosed_as (other than not-publicly-claimed) does not resolve, in the canonical docs/legal file and in its published mirror under plugins/soleur/docs/pages/legal/ when that exists (#8620), and a plaintext-exception / cert_verification:off row whose disclosed_as resolves to text asserting encryption.",
               "type": "string"
             },
             "live_verification": {
@@ -151,7 +151,7 @@
       }
     },
     "exception": {
-      "description": "Present ONLY when mechanism is plaintext-exception OR cert_verification is off. R3: expires_on is Layer-A-enforced (<=90 days); an expired exception FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
+      "description": "Present ONLY when mechanism is plaintext-exception OR cert_verification is off. R3: expires_on is Layer-A-enforced (<=90 days): check_exception_block FAILs an expires_on in the past and one more than EXCEPTION_MAX_DAYS (90) after the sweep date (#8620), and either FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
       "type": "object",
       "required": ["justification", "tracking_issue", "reevaluate_when", "expires_on"],
       "additionalProperties": false,
