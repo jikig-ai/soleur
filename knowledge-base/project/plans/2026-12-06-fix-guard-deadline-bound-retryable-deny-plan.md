@@ -383,9 +383,9 @@ deny_deadline() { # <why> [<likely cause>]: a clock alone stopped the check, and
 `ask_bound` appends `${SEAM_NOTE}` the same way, and `BOUND_NOTE` gains `${SEAM_NOTE}` at its end (Kieran
 finding 7; an append, not the rewording Fork 7 ruled out).
 
-    The seam block, the flags and `DEADLINE_TAIL` sit at top level before the first function that reads them
-    (`scan_narrow`, `ask_bound`), so no `set -u` unbound-variable exit (status 1, a non-blocking error the
-    harness treats as no decision) is possible. Every `bound-deadline` row parses the output with `jqchk`
+The seam block, the flags and `DEADLINE_TAIL` sit at top level before the first function that reads them
+(`scan_narrow`, `ask_bound`), so no `set -u` unbound-variable exit (status 1, a non-blocking error the
+harness treats as no decision) is possible. Every `bound-deadline` row parses the output with `jqchk`
     (a `jq -e` parse), so malformed JSON reds the row, not only a wrong reason.
 
 2.6 `ask_parse`: a `"lexer alarm")` arm calling
