@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Follow-through probe for #13587: the first completed runs of the `deploy-channel-absent-check` job printed nothing
+# but its closed vocabulary into the PUBLIC run log (CPO sign-off condition 3, CTO rulings F8 and D2-D4).
+#
+# Evidence bar:
+#   * every run of scheduled-terraform-drift.yml on main, event workflow_dispatch, status completed, created at or after
+#     `earliest` (the committer time of the commit that added this file, i.e. the merge), every attempt of it;
+#   * job presence is proven from the per-attempt jobs JSON by EXACT job name, never from a log grep; the probe step is
+#     resolved by exact step name to its number, and its log is read through the per-step logs endpoint (the step
+#     column of `gh run view --log` degrades to UNKNOWN STEP on aged jobs);
+#   * each line has CR and every UTF-8 BOM removed and its timestamp stripped, a `##[debug]` prefix is removed and the
+#     payload still checked, and the line must match the allowlist: the check script's own `--vocabulary` (one
+#     source; `::error::x` renders as `##[error]x`) plus the runner preamble of that step (group header, the colour-
+#     escaped echo of the step's `run:` source, `shell:`, the `env:` block with the token masked and the workflow-level
+#     version pins, `##[endgroup]`, the runner's exit-code line).
+#
+# Exit semantics (sweep-followthroughs.sh contract):
+#   0 PASS              >= 2 qualifying runs, every probe-step line of every attempt on the allowlist
+#   2 NOT YET           fewer than 2 qualifying runs (no run, a skipped job or step, or one clean run)
+#   3 CANNOT ESTABLISH  a lookup or fetch failed, a page was incomplete, the step could not be resolved, a log was
+#                       empty or broke the parser (a stray control byte, NUL, an overlong or untimestamped line)
+#   5 ACTION REQUIRED   a confirmed off-list line in ANY checked run (exits at once; the leak response in the tracker)
+#  78 REFUSED           xtrace is enabled while GH_TOKEN is live (#7797)
+# A fetch failure is 3, never 5: it must not start the leak response.
+#
+# OUTPUT IS LOCATION ONLY. The sweeper posts this probe's last 4 KB of stdout AND stderr to a public comment, so stderr
+# is closed straight after the xtrace refusal and every outcome is a fixed slug on stdout; an off-list line is reported
+# as `run <id> line <n>` only -- no content and no length (a length would reveal a secret's length).
+#
+# CREDENTIAL POSTURE: GH_TOKEN only (the sweeper's GITHUB_TOKEN, actions: read), declared via the directive's
+# `secrets=GH_TOKEN`. No Doppler credential. The probe reads GitHub run metadata and one step log per attempt.
+# Known limit: the runner preamble format is pinned as measured on ubuntu-24.04 runners; a format change makes the probe
+# exit 5 on the changed line (fail-closed) or 3 (unparseable), never 0.
+# RETIREMENT: when its tracker closes, delete this file, deploy-channel-first-run-log-13587.test.sh, their
+# scripts/test-all.sh run_suite line, scripts/lib/test-affected-paths.sh entry and scripts/suite-durations.tsv /
+# scripts/suite-shard-legs.tsv rows; re-census with `git grep deploy-channel-first-run-log`.
+
+set -uo pipefail
+
+case "$-" in
+  *x*)
+    printf 'REFUSED: xtrace is on; this probe holds GH_TOKEN and -x would print it (#7797)\n'
+    exit 78
+    ;;
+esac
+
+exec 2>/dev/null
+
+REPO='jikig-ai/soleur'
+WF_FILE='scheduled-terraform-drift.yml'
+JOB='deploy-channel-absent-check'
+STEP='Check the deploy-channel names stay out of prd_terraform'
+RUN_SRC='bash scripts/check-deploy-channel-absent-prd-terraform.sh'
+LIMIT=200
+MAX_LINE=4096
+NEED=2
+
+cannot() { # cannot <slug> [<run id>]
+  printf 'CANNOT ESTABLISH: %s%s\n' "$1" "${2:+ run $2}"
+  exit 3
+}
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || cannot repo-root-unresolved
+REPO_ROOT="$(cd "$HERE/../.." && pwd)" || cannot repo-root-unresolved
+case "$REPO_ROOT" in /*/*) : ;; *) cannot repo-root-unresolved ;; esac
+CHECK="${DCAC_CHECK_SCRIPT:-$REPO_ROOT/scripts/check-deploy-channel-absent-prd-terraform.sh}"
+RETRY_SLEEP="${DCAC_RETRY_SLEEP:-3}"
+[[ "$RETRY_SLEEP" =~ ^[0-9]+$ ]] || RETRY_SLEEP=3
+
+if [[ -z "${GH_TOKEN:-}" ]]; then
+  cannot gh-token-unset
+fi
+
+# earliest: the override (suite only; the sweeper forwards no such variable), else the committer time of the commit
+# that added this file (the sweeper checks out with full history).
+earliest_raw="${DCAC_PROBE_EARLIEST:-}"
+if [[ -z "$earliest_raw" ]]; then
+  earliest_raw="$(git -C "$REPO_ROOT" log --diff-filter=A --format=%cI -- scripts/followthroughs/deploy-channel-first-run-log-13587.sh | tail -n 1)" \
+    || earliest_raw=""
+fi
+[[ "$earliest_raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || cannot earliest-unknown
+EARLIEST="$(date -u -d "$earliest_raw" +%Y-%m-%dT%H:%M:%SZ)" || EARLIEST=""
+[[ "$EARLIEST" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || cannot earliest-unknown
+
+TMPD="$(mktemp -d -t dcac-probe-13587.XXXXXXXX)" || cannot mktemp-failed
+case "$TMPD" in /*/*) : ;; *) cannot mktemp-failed ;; esac
+trap 'rm -rf -- "$TMPD"' EXIT
+
+ghx() { # bounded, retried once; stdout to the caller
+  local attempt
+  for attempt in 1 2; do
+    if timeout 60 gh "$@"; then return 0; fi
+    if [[ "$attempt" == 1 ]]; then sleep "$RETRY_SLEEP"; fi
+  done
+  return 1
+}
+
+# ── The allowlist: the check script's vocabulary (rendered) plus the step's runner preamble ─────────────────────
+ALLOW="$TMPD/allow"
+bash "$CHECK" --vocabulary >"$TMPD/vocab" || cannot vocabulary-unreadable
+sed -e 's/^\^::error::/^##\\[error\\]/' -e 's/^\^::notice::/^##\\[notice\\]/' "$TMPD/vocab" | grep -v '^$' >"$ALLOW" \
+  || cannot vocabulary-unreadable
+(( $(wc -l <"$ALLOW") >= 7 )) || cannot vocabulary-unreadable
+ESC=$'\x1b'
+SRC_RE="${RUN_SRC//./\\.}"
+{
+  printf '%s\n' "^##\\[group\\]Run ${SRC_RE}\$"
+  printf '%s\n' "^(${ESC}\\[36;1m)?${SRC_RE}(${ESC}\\[0m)?\$"
+  printf '%s\n' '^shell: /usr/bin/bash -e \{0\}$'
+  printf '%s\n' '^env:$'
+  printf '%s\n' '^  DOPPLER_TOKEN: \*\*\*$'
+  printf '%s\n' '^  TERRAFORM_VERSION: [0-9]+\.[0-9]+\.[0-9]+$'
+  printf '%s\n' '^  TF_VAR_terraform_version: [0-9]+\.[0-9]+\.[0-9]+$'
+  printf '%s\n' '^##\[endgroup\]$'
+  printf '%s\n' '^##\[error\]Process completed with exit code [12]\.$'
+} >>"$ALLOW"
+
+# ── Runs ───────────────────────────────────────────────────────────────────────────────────────────────────────
+ghx run list -R "$REPO" --workflow "$WF_FILE" --branch main --event workflow_dispatch --status completed \
+  --created ">=${EARLIEST}" --limit "$LIMIT" --json databaseId,attempt,createdAt,status,conclusion,headBranch,event \
+  >"$TMPD/runs.json" || cannot run-list-failed
+jq -e 'type == "array"' "$TMPD/runs.json" >/dev/null || cannot run-list-unreadable
+n_listed="$(jq 'length' "$TMPD/runs.json")" || cannot run-list-unreadable
+(( n_listed < LIMIT )) || cannot run-list-saturated
+jq -r --arg e "$EARLIEST" '
+  [.[] | select((.databaseId | type) == "number" and (.attempt | type) == "number" and .status == "completed"
+                and .headBranch == "main" and .event == "workflow_dispatch" and (.createdAt | type) == "string"
+                and .createdAt >= $e)]
+  | sort_by(.createdAt) | .[] | "\(.databaseId) \(.attempt)"' "$TMPD/runs.json" >"$TMPD/runs.txt" \
+  || cannot run-list-unreadable
+
+TS_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z '
+CTRL="$(printf '[\001-\010\011\013-\032\034-\037\177]')"
+
+# check_log <file> <run id> -> 0 clean, 5 off-list (location lines printed by the caller), 3 unparseable
+check_log() {
+  local raw="$1" f="$TMPD/clean.log" c="$TMPD/content.log"
+  [[ -s "$raw" ]] || return 4
+  # NUL anywhere breaks line parsing: compare sizes with NULs removed.
+  [[ "$(tr -d '\000' <"$raw" | wc -c)" == "$(wc -c <"$raw")" ]] || return 3
+  tr -d '\r' <"$raw" | sed 's/\xef\xbb\xbf//g' >"$f" || return 3
+  [[ -s "$f" ]] || return 4
+  LC_ALL=C awk -v max="$MAX_LINE" 'length($0) > max { bad = 1 } END { exit bad }' "$f" || return 3
+  if LC_ALL=C grep -aq "$CTRL" "$f"; then return 3; fi
+  if LC_ALL=C grep -avqE "$TS_RE" "$f"; then return 3; fi
+  LC_ALL=C sed -E "s/${TS_RE}//; s/^##\\[debug\\]//" "$f" >"$c" || return 3
+  LC_ALL=C grep -avnEf "$ALLOW" "$c" | cut -d: -f1 >"$TMPD/off" || true
+  [[ -s "$TMPD/off" ]] && return 5
+  return 0
+}
+
+qualifying=0
+cannot_slug=""
+cannot_run=""
+while read -r run_id attempts; do
+  [[ "$run_id" =~ ^[0-9]+$ && "$attempts" =~ ^[0-9]+$ ]] || cannot run-list-unreadable
+  run_measured=0
+  run_cannot=0
+  for ((a = 1; a <= attempts; a++)); do
+    jf="$TMPD/jobs-$run_id-$a.json"
+    if ! ghx api "repos/${REPO}/actions/runs/${run_id}/attempts/${a}/jobs?per_page=100" >"$jf"; then
+      cannot_slug="${cannot_slug:-jobs-read-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    if ! jq -e 'type == "object" and (.total_count | type) == "number" and (.jobs | type) == "array"' "$jf" >/dev/null; then
+      cannot_slug="${cannot_slug:-jobs-read-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    if (( $(jq '.total_count' "$jf") > $(jq '.jobs | length' "$jf") )); then
+      cannot_slug="${cannot_slug:-jobs-page-incomplete}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    n_job="$(jq --arg j "$JOB" '[.jobs[] | select(.name == $j)] | length' "$jf")"
+    if [[ "$n_job" == "0" ]]; then continue; fi
+    if [[ "$n_job" != "1" ]]; then
+      cannot_slug="${cannot_slug:-job-ambiguous}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    job_id="$(jq -r --arg j "$JOB" '.jobs[] | select(.name == $j) | .id' "$jf")"
+    job_conclusion="$(jq -r --arg j "$JOB" '.jobs[] | select(.name == $j) | .conclusion // ""' "$jf")"
+    [[ "$job_id" =~ ^[0-9]+$ ]] || { cannot_slug="${cannot_slug:-job-unresolved}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue; }
+    if [[ "$job_conclusion" == "skipped" ]]; then continue; fi
+    n_step="$(jq --arg j "$JOB" --arg s "$STEP" '[.jobs[] | select(.name == $j) | .steps[]? | select(.name == $s)] | length' "$jf")"
+    if [[ "$n_step" != "1" ]]; then
+      cannot_slug="${cannot_slug:-step-unresolved}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    step_no="$(jq -r --arg j "$JOB" --arg s "$STEP" '.jobs[] | select(.name == $j) | .steps[] | select(.name == $s) | .number' "$jf")"
+    step_conclusion="$(jq -r --arg j "$JOB" --arg s "$STEP" '.jobs[] | select(.name == $j) | .steps[] | select(.name == $s) | .conclusion // ""' "$jf")"
+    [[ "$step_no" =~ ^[0-9]+$ ]] || { cannot_slug="${cannot_slug:-step-unresolved}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue; }
+    if [[ "$step_conclusion" == "skipped" ]]; then continue; fi
+    lf="$TMPD/log-$job_id-$step_no.txt"
+    if ! ghx api --allow-escape-sequences "repos/${REPO}/actions/jobs/${job_id}/steps/${step_no}/logs" >"$lf"; then
+      cannot_slug="${cannot_slug:-step-log-fetch-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
+    fi
+    check_log "$lf" "$run_id"
+    verdict=$?
+    case "$verdict" in
+      0) run_measured=1 ;;
+      5)
+        printf 'ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response in the tracker\n'
+        while read -r n; do
+          [[ "$n" =~ ^[0-9]+$ ]] && printf 'run %s line %s\n' "$run_id" "$n"
+        done <"$TMPD/off"
+        exit 5
+        ;;
+      4) cannot_slug="${cannot_slug:-step-log-empty}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1 ;;
+      *) cannot_slug="${cannot_slug:-step-log-unparseable}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1 ;;
+    esac
+  done
+  if (( run_measured == 1 && run_cannot == 0 )); then qualifying=$((qualifying + 1)); fi
+done <"$TMPD/runs.txt"
+
+if [[ -n "$cannot_slug" ]]; then
+  cannot "$cannot_slug" "$cannot_run"
+fi
+if (( qualifying >= NEED )); then
+  printf 'PASS: %s completed run(s) since %s carry only the closed vocabulary in the probe step\n' "$qualifying" "$EARLIEST"
+  exit 0
+fi
+printf 'NOT YET: %s qualifying run(s) since %s; PASS needs %s\n' "$qualifying" "$EARLIEST" "$NEED"
+exit 2

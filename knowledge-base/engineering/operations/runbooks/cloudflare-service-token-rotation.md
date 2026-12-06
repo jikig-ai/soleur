@@ -92,12 +92,29 @@ Confirm the deploy step completes with HTTP 200 (not 403).
 - **Token name:** `github-actions-deploy`
 - **Resource:** none (forgotten from Terraform state by #9294; the token itself lives in Cloudflare)
 - **Admitted ids:** `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`
-- **Secrets:** Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. The legacy Tier-A `soleur/prd_terraform` and repository-level GitHub Actions copies are deleted and must not be recreated by rotation tooling.
+- **Secrets:** Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. The legacy Tier-A `soleur/prd_terraform` and repository-level GitHub Actions copies are deleted and must not be recreated by rotation tooling. A re-created name is detected: see [Names-only absence check](#names-only-absence-check-13587).
 - **Default lifetime:** 8760h (~1 year)
 - **Created:** 2026-03-21
 - **Expected expiry:** ~2027-03-21
 - **Parent issue:** #974; **re-homed by:** #9294
 - **Originating PR:** #963 (token); server-side provisioning #971 / #967
+
+## Names-only absence check (#13587)
+
+The job `deploy-channel-absent-check` in `.github/workflows/scheduled-terraform-drift.yml` runs twice daily (06:00 and 18:00 UTC, dispatched by the Inngest cron `cron-terraform-drift`, main only). It runs `scripts/check-deploy-channel-absent-prd-terraform.sh`, which lists the **names only** of `soleur/prd_terraform` (never a value; every listed value must be exactly `{}` or the check refuses to read) and fails if any name is in the deploy-channel family: the stems of the `@stems` record in `tests/scripts/trio-baseline.tsv`, with an optional `TF_VAR_` prefix and any `_SUFFIX` (for example `_NEXT`), in any case.
+
+- **Clean:** the job is green and closes its could-not-read issue.
+- **Finding (`verdict=present`):** a p1 issue under the `infra-drift` label, titled "infra: a deploy-channel credential name is back in the Terraform credential config", naming the matched names and the run. Each later run comments on it.
+- **Could not read:** a p2 issue under `infra-drift` with its own title; the probe step's one error slug names the cause.
+- If a filer or the clear step fails, an email goes out through `notify-ops-email`. No Sentry check-in covers this job yet (#10430).
+
+**Removal procedure (owner-authorized; removing a name is a production write, an agent prepares but does not run it):**
+
+1. The owner deletes each matched name from `soleur/prd_terraform`.
+2. Confirm with a names-only listing (prints names, never values): `doppler secrets --only-names --json -p soleur -c prd_terraform | jq -r 'keys[]'`, and check no family name remains.
+3. Rotate the planted credential with this runbook's own rotation steps (the Access pair above, or the webhook secret generations below): its value sat in a branch-reachable config, so absence alone is not resolution.
+4. The next scheduled drift run (or an owner-authorized `gh workflow run scheduled-terraform-drift.yml` on main) must report `verdict=clean`. A clean run only comments on the finding issue.
+5. The owner closes the finding issue after the rotation. Target: within 24 hours of the issue, since the forge-a-deploy path stays open until rotation.
 
 ## Webhook HMAC secret (`WEBHOOK_DEPLOY_SECRET`) — three generations
 
