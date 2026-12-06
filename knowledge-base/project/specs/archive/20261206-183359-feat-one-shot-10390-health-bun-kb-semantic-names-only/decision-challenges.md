@@ -60,13 +60,13 @@ replace), #10290 (trigger is the next probe_schema bump), the #9294 rotation its
 
 | Item | Class | Ruling |
 |---|---|---|
-| Split #12990 from #13587 at work time | technical | Applied CTO ruling (split row above): the measured diff is ~2,200 lines (Part A 243, Part B ~1,960), past the 800-line trigger. PR #13619 carries Part A only (`Ref #12990`); Part B moved, uncommitted and byte-verified, to branch `feat-one-shot-13587-deploy-channel-names-only` (based on this branch's HEAD) and ships as its own PR with `Closes #13587`. Matches the CPO fallback "ship #12990 first". |
+| Split #12990 from #13587 at work time | taste | Applied CTO ruling (split row above): the measured diff is ~2,200 lines (Part A 243, Part B ~1,960), past the 800-line trigger. PR #13619 carries Part A only (`Ref #12990`); Part B moved, uncommitted and byte-verified, to branch `feat-one-shot-13587-deploy-channel-names-only` (based on this branch's HEAD) and ships as its own PR with `Closes #13587`. Matches the CPO fallback "ship #12990 first". |
 
 ## Review amendments (PR #13619, 12-seat panel, 2026-12-06)
 
 Appended, not edited in place: F1 and D6 above stand as the record of what was first ruled.
 
-| Row | Kind | Ruling |
+| Item | Class | Ruling |
 |---|---|---|
 | F1/D6 amended — (PAR) mechanism | technical | Ruled by CTO agent, 2026-12-06: `install_profile` and its UNPARSEABLE class are replaced by a verbatim comparison. Every install step in a paired ci.yml job (npm ci-family incl. `npm --prefix X ci`, local `npm install/i/add`, `bun/pnpm/yarn install/i/add`, any `uses: ./`) must appear in the same-named monitor job with identical (normpath effective working-directory, run text), or (uses, with). A monitor step or job with `if:`/truthy `continue-on-error` matches nothing; ci.yml-side `if:` is ignored. Six seats showed a same-named monitor step cancelled an UNPARSEABLE marker, and four showed a second `npm ci`/`--prefix` went unseen; comparing text closes the parser-gap class by construction. Flip: a legitimately different monitor install gets a per-step allowlist, not a classifier. |
 | Q2 cache rows | technical | Ruled by CTO agent, 2026-12-06: cache-dependency-path subset rows dropped; a missing entry only weakens setup-node's cache key, never reds the leg. Monitor cache entries must exist (Q4). |
