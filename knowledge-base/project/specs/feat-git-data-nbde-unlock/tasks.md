@@ -54,10 +54,10 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 
 ## Phase 4: Watcher and observability (web-platform)
 
-- [ ] 4.1 `server/inngest/_keyward-module-hash.ts` and `test/server/inngest/cron-keyward-deploy-watch.test.ts`: Guard 2 rows 1–6, written first.
-- [ ] 4.2 `server/inngest/functions/cron-keyward-deploy-watch.ts`. Register it in `app/api/inngest/route.ts`, `cron-manifest.ts`, `execution-placement.ts` and `routine-metadata.ts` (`manualTrigger: "allowed"`).
-- [ ] 4.3 `infra/uptime-alerts.tf`: `betteruptime_monitor.keyward_health`.
-- [ ] 4.4 `infra/sentry/issue-alerts.tf`: `keyward_release` and `keyward_refusal_or_watch`.
+- [x] 4.1 `server/inngest/_keyward-module-hash.ts` and `test/server/inngest/cron-keyward-deploy-watch.test.ts`: Guard 2 rows 1–6, written first.
+- [x] 4.2 `server/inngest/functions/cron-keyward-deploy-watch.ts`. Register it in `app/api/inngest/route.ts`, `cron-manifest.ts`, `execution-placement.ts` and `routine-metadata.ts` (`manualTrigger: "allowed"`).
+- [x] 4.3 `infra/uptime-alerts.tf`: `betteruptime_monitor.keyward_health`.
+- [x] 4.4 `infra/sentry/issue-alerts.tf`: `keyward_release` and `keyward_refusal_or_watch`.
 
 ## Phase 5: CI, ledger, docs
 

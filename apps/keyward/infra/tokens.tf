@@ -28,3 +28,11 @@ resource "doppler_secret" "keyward_watch_cf_token" {
   name    = "KEYWARD_WATCH_CF_TOKEN"
   value   = cloudflare_account_token.keyward_watch.value
 }
+
+# Not a secret; written next to the token so the watcher reads both from one place.
+resource "doppler_secret" "keyward_watch_cf_account_id" {
+  project = "soleur"
+  config  = "prd"
+  name    = "KEYWARD_WATCH_CF_ACCOUNT_ID"
+  value   = var.cf_account_id
+}

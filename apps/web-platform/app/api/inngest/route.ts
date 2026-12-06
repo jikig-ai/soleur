@@ -58,6 +58,7 @@ import { cronGrowthExecution } from "@/server/inngest/functions/cron-growth-exec
 import { cronInngestConfigDrift } from "@/server/inngest/functions/cron-inngest-config-drift";
 import { cronInngestCronWatchdog } from "@/server/inngest/functions/cron-inngest-cron-watchdog";
 import { cronKbTemplateHealth } from "@/server/inngest/functions/cron-kb-template-health";
+import { cronKeywardDeployWatch } from "@/server/inngest/functions/cron-keyward-deploy-watch";
 import { cronLegalAudit } from "@/server/inngest/functions/cron-legal-audit";
 import { cronLinkedinTokenCheck } from "@/server/inngest/functions/cron-linkedin-token-check";
 import { cronMainHealthMonitor } from "@/server/inngest/functions/cron-main-health-monitor";
@@ -167,6 +168,7 @@ const handlers = serve({
     cronInngestConfigDrift,
     cronInngestCronWatchdog,
     cronKbTemplateHealth,
+    cronKeywardDeployWatch,
     cronLegalAudit,
     cronLinkedinTokenCheck,
     cronMainHealthMonitor,
