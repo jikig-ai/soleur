@@ -169,7 +169,7 @@ converts a Mastra agent stream into the AI SDK UI message stream. In a Next.js A
 // app/api/chat/route.ts
 import { handleChatStream } from "@mastra/ai-sdk";
 import { createUIMessageStreamResponse } from "ai";
-import { mastra } from "../../../mastra"; // the project's Mastra instance
+import { mastra } from "@/src/mastra"; // Mastra's default src/mastra layout
 
 export async function POST(req: Request) {
   const session = await getSession(req); // the project's existing auth
