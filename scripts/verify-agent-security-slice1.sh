@@ -113,6 +113,8 @@ EOF
             case "$v" in GIT_*) unset "$v" ;; esac
           done
           unset SOLEUR_DISABLE_DESTRUCTIVE_GUARD
+          # the guard's test seams (tests only) would flip these probes to a bound-deadline deny if left in the caller's environment
+          unset SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD
           cd "$tmp" && printf '%s' "$env_json" | HOME="$tmp" bash "$guard" 2>/dev/null
         )" || out=""
         printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true
