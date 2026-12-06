@@ -32,3 +32,29 @@ Structural-cause roll-up: two roots. (1) The guard pinned call text, not the val
 ## Mutation battery (fix range, sandbox, Guard 2 filter)
 
 Control 190/190; 21/21 landed mutants killed (printf -v / read reassignment, GHCR repoint, early timeout shadow, count check deleted, DONE hardcoded, verify ignoring its argument, copy order swapped, completion `exit 1` dropped, `true ||`, bridge in the id-token job, verify push login, tools loop deleted, cosign presence deleted, unsigned predicate without rc, probe accepting rc 1, sign always, sig-tag check dropped, reason classification narrowed, paths drop trusted root, pairs swapped, second pair dropped). Three rows re-run with unique anchors (late timeout shadow, engine export, id-token on mirror-zot): all three killed, control green. Total 24/24.
+
+## Dedup ledger (fix round 1 → round-2 fixes)
+
+Fix round on b5e8fe2e0b..e3e9a2aa0c, 11 seats (security, structural, test-design, architecture, code-quality, pattern, user-impact, agent-native, data-integrity, performance, SAST). Round-1 findings: all closed or deferred by ruling (F36 restore half and F49 build-time verify to PR-3b). No P1. Two P2, both test-design.
+
+| raw finding | canonical defect key | reporting seat(s) | fix |
+|---|---|---|---|
+| pin inputs (DIGEST, UPSTREAM_REPO, MIRROR_REPO, MIRROR_TAG) rewritable after print-pin | guard narrower than property: unpinned inputs (P2) | test-design, structural | single-writer pins on the four `pin_field` lines; `local`/`read` judged with expansions removed |
+| `shell: true {0}` default/job/step turns run steps into no-ops | guard narrower than property: execution shell (P2) | test-design | workflow `defaults`, `env`, `concurrency` pinned; every job's key set pinned; every step's shell is bash |
+| quoted `printf -v`, `unset`, a name passed to a writer helper | guard narrower than property: write forms | structural, test-design | dequoted `printf -v`; closed set (`unset`, `declare`, `typeset`, namerefs, `printf -v`, `read -a`, `mapfile`, `eval`) refused anywhere |
+| `function timeout {` / `timeout () {` after the integrity loop | guard narrower than property: tool shadows | structural, test-design | last-definition grammar = definitionCount's; no engine function may carry a tool's name |
+| `${COSIGN_X:=}`, SIGSTORE_*/TUF_* env | guard narrower than property: cosign env | test-design, security, structural | runtime refusal `^(COSIGN|SIGSTORE|TUF)_`; static writersOf over the same family |
+| crane step body, mirror-zot step list, a pre-step writing $GITHUB_PATH | guard narrower than property: workflow steps | security, structural, test-design | crane body pinned in all jobs and the only $GITHUB_PATH writer; mirror-zot step list pinned; engine step bodies pinned |
+| completion body compared but never run | guard narrower than property: completion check | test-design | each job's body run under bash against synthesized logs |
+| zot copies read GHCR by tag after the digest check | check/use gap | architecture, structural | both zot copies by digest; `assert_sig_tag_at_ghcr` keeps and logs the signature digest |
+| first pair's reason wins; "no matching attestations" read as identity mismatch | diagnosability: reason tokens | pattern, security | `not_verified` reason; transient answers outrank a mismatch |
+| remedies wrong per mode (unsigned after sign, GHCR unsigned in mirror-zot, 404 in mirror-zot, sig tag read failure) | diagnosability: remedies | performance, architecture, pattern, agent-native | per-mode, per-target remedies; `sig_tag_absent` only on MANIFEST_UNKNOWN/NAME_UNKNOWN/404, else `infra` |
+| successful sign output discarded; sig digest not printed | audit evidence | pattern, agent-native | cosign output kept on stderr; `IRON_PROXY_MIRROR_SIG tag= digest=` line |
+| overclaims: "zot never holds…", "re-run adds no log entry", "three" cosign lines, Doppler unpinned, F44 issue, ADR log-entry fields, C4 "once per digest" | doc drift | code-quality, data-integrity, architecture, pattern | engine/test/workflow comments, F41/F42/F44/F45/F48/F49 amendments, ADR-325 wording; the C4 edge keeps "once per digest" because its JSON render needs the renderer, deferred off the contended machine (the ADR states the exact rule) |
+| "merge writes nothing to production" | record drift | architecture | F22 corrected: no infra apply and no mirror, but the routine web-platform release fires (test under apps/web-platform/) |
+| signature-with-no-image verifies | measurement | data-integrity | engine comment, F49 row, measurements |
+| #13477 lacks the engine's signer pairs | follow-through | user-impact | comment on #13477 (retire order) |
+| post-merge order not on #11637; failed-run reading | discoverability | agent-native | workflow header; comment on #11637 |
+| ci-deploy.sh name drift | naming | pattern | recorded in F49 for PR-3b's shared constant |
+| three fake-tool harnesses | duplication | pattern | declined: they drive three different surfaces (curl visibility, cosign/crane signing, whole engine) with different recorders; a shared helper couples them for ~10 lines |
+| 15 SAST rows, SC1091 | — | semgrep-sast | all false positives (fixed inputs in test code; sourced file not followed without -x) |

@@ -162,7 +162,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   });
 });
 
-type Step = { name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown> };
+type Step = { name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown>; shell?: string };
 type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; "continue-on-error"?: unknown; environment?: unknown };
 
 const MIRROR_IF = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'";
@@ -292,12 +292,40 @@ const DONE_LINES = Object.fromEntries(Object.entries(DONE_SPEC).map(([j, s]) => 
 const isEngineStep = (s: Step) => /scripts\/iron-proxy-image-mirror\.sh/.test(`${s.run ?? ""} ${s.uses ?? ""}`);
 const runLines = (run: string | undefined) => (run ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
 const stepKey = (s: Step) => s.uses ?? s.name ?? "?";
+// Each job's whole key set: a job-level `env:`, `defaults:`, `container:` or `services:` would change what
+// every step runs with, so none may appear unreviewed (security and test-design review, 2026-12-06).
+const JOB_KEYS: Record<JobName, string[]> = {
+  rehearse: ["if", "permissions", "runs-on", "steps", "timeout-minutes"],
+  "mirror-ghcr": ["environment", "if", "permissions", "runs-on", "steps", "timeout-minutes"],
+  "mirror-zot": ["environment", "if", "needs", "permissions", "runs-on", "steps", "timeout-minutes"],
+  verify: ["if", "permissions", "runs-on", "steps", "timeout-minutes"],
+};
+// The crane install, the same body in every job: the only step allowed to write $GITHUB_PATH.
+const CRANE_STEP = "Install crane (pinned, sha256-checked)";
+const CRANE_INSTALL = [
+  "set -euo pipefail",
+  'url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"',
+  `curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"`,
+  'echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -',
+  'mkdir -p "$RUNNER_TEMP/bin"',
+  'tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane',
+  'echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"',
+];
+// The engine step's whole body per job: the engine, its mode, the log the completion step reads.
+const ENGINE_STEP_BODY = (j: JobName): string[] => [
+  "set -euo pipefail",
+  (j === "verify" ? "doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- env -u DOPPLER_TOKEN " : "") +
+    `bash scripts/iron-proxy-image-mirror.sh --mode ${j} 2>&1 | tee ${LOG}`,
+];
 
 describe("Guard 2 — mirror workflow shape", () => {
   const text = read(WORKFLOW);
   const wf = parseYaml(text) as {
     on: Record<string, unknown>;
     permissions?: unknown;
+    defaults?: unknown;
+    concurrency?: unknown;
+    env?: Record<string, unknown>;
     jobs: Record<string, Job>;
   };
   const pin = parsePin(read(SIDECAR));
@@ -330,6 +358,11 @@ describe("Guard 2 — mirror workflow shape", () => {
 
   it("has exactly the rehearse, mirror-ghcr, mirror-zot and verify jobs, each with its exact gate, needs, permissions and environment", () => {
     expect(wf.permissions).toEqual({});
+    // A default shell of `true {0}` would turn every run step into a no-op (test-design review, 2026-12-06;
+    // the same spellings .github/scripts/test/test-infra-suite-registration-mutations.sh refuses).
+    expect(wf.defaults, "workflow defaults").toEqual({ run: { shell: "bash" } });
+    expect(Object.keys(wf.env ?? {}).sort(), "workflow env").toEqual(["CRANE_SHA256", "CRANE_VERSION"]);
+    expect(wf.concurrency, "concurrency").toEqual({ group: "iron-proxy-image-mirror-${{ github.event_name }}-${{ github.ref }}", "cancel-in-progress": false });
     expect(Object.keys(wf.jobs).sort()).toEqual(Object.keys(JOBS).sort());
     for (const [j, want] of Object.entries(JOBS)) {
       const job = wf.jobs[j];
@@ -338,6 +371,20 @@ describe("Guard 2 — mirror workflow shape", () => {
       expect(job.permissions, `${j} permissions`).toEqual(want.permissions);
       expect(job.environment, `${j} environment`).toBe(want.environment);
       expect(job["continue-on-error"], `${j} continue-on-error`).toBeUndefined();
+      expect(Object.keys(job).sort(), `${j} keys`).toEqual(JOB_KEYS[j as JobName]);
+      for (const s of job.steps ?? []) expect(s.shell ?? "bash", `${j}/${stepKey(s)} shell`).toBe("bash");
+    }
+  });
+
+  it("every job installs crane with the one pinned body, and no other step writes $GITHUB_PATH or $GITHUB_ENV", () => {
+    for (const j of Object.keys(JOBS)) {
+      const steps = wf.jobs[j].steps ?? [];
+      const crane = steps.filter((s) => s.name === CRANE_STEP);
+      expect(crane.length, `${j}: crane install steps`).toBe(1);
+      expect(runLines(crane[0].run), `${j}: crane install body`).toEqual(CRANE_INSTALL);
+      for (const s of steps.filter((x) => x.name !== CRANE_STEP)) {
+        expect(`${s.run ?? ""} ${JSON.stringify(s.with ?? {})}`, `${j}/${stepKey(s)}`).not.toMatch(/GITHUB_PATH|GITHUB_ENV/);
+      }
     }
   });
 
@@ -358,6 +405,7 @@ describe("Guard 2 — mirror workflow shape", () => {
       expect(run, `${j}: no escape hatch`).not.toMatch(/\|\||set\s+[+]e|exit\s+0|\\\s*\n/);
       const modes = [...run.matchAll(/--mode\s+(\S+)/g)].map((m) => m[1]);
       expect(modes, `${j}: --mode`).toEqual([j]);
+      expect(runLines(run), `${j}: engine step body`).toEqual(ENGINE_STEP_BODY(j));
       expect(run, `${j}: the engine's output goes to the log the completion step reads`).toContain(`2>&1 | tee ${LOG}`);
       const done = steps[at + 1];
       expect(done?.name, `${j}: the completion step follows the engine`).toBe("Require the engine's completion line");
@@ -400,6 +448,45 @@ describe("Guard 2 — mirror workflow shape", () => {
     }
   });
 
+  it("the zot-writing job runs exactly checkout, crane, cosign, the bridge, the engine, the completion check and the teardown", () => {
+    expect((wf.jobs["mirror-zot"].steps ?? []).map(stepKey)).toEqual([
+      "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
+      CRANE_STEP,
+      COSIGN_INSTALLER,
+      "./.github/actions/cf-tunnel-registry-bridge",
+      "Copy the signature and the image to zot and verify",
+      "Require the engine's completion line",
+      "Tear down cloudflared registry bridge",
+    ]);
+  });
+
+  // The completion body run as bash against synthesized logs, so a check line dropped from both the
+  // generator and the workflow still reds here.
+  it.each(Object.keys(DONE_SPEC))("%s: the completion step passes only on a log with its line, its count and one marker per target", (j) => {
+    const job = j as JobName;
+    const { done, mark, targets } = DONE_SPEC[job];
+    const markers = targets.map(([pat]) => `${mark} target=${pat.replace(/\\/g, "")}x@sha256:00`);
+    const runDone = (log: string[]) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "mirror-done-"));
+      try {
+        writeFileSync(path.join(dir, "engine.log"), log.join("\n") + "\n");
+        return spawnSync("bash", ["-c", doneBody(job).join("\n")], {
+          encoding: "utf8",
+          timeout: 15_000,
+          env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: path.join(dir, "summary") } as unknown as NodeJS.ProcessEnv,
+        }).status;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(runDone([...markers, done]), "good log").toBe(0);
+    expect(runDone(markers), "no completion line").toBe(1);
+    expect(runDone([done]), "no marker").toBe(1);
+    if (markers.length > 1) expect(runDone([markers[0], done]), "a target's marker missing").toBe(1);
+    expect(runDone([...markers, markers[0], done]), "a duplicated marker").toBe(1);
+    if (markers.length > 1) expect(runDone([markers[0], markers[0], done]), "both markers on one target").toBe(1);
+  });
+
   it("the verify job's bridge never logs in with the push credential, and the rehearse job has no bridge and no Doppler token", () => {
     const bridges = (j: string) => (wf.jobs[j].steps ?? []).filter((s) => (s.uses ?? "") === "./.github/actions/cf-tunnel-registry-bridge");
     expect(bridges("verify").length).toBe(1);
@@ -412,31 +499,47 @@ describe("Guard 2 — mirror workflow shape", () => {
 });
 
 // Names whose value decides what is signed, verified or copied, and the writes that could change them.
-// A writer is any line that could assign the name: `NAME=`, `NAME+=`, `NAME[...]=`, `printf -v NAME`,
-// `read ... NAME`, `for NAME in`, `mapfile`/`readarray ... NAME`, `declare`/`local`/`export`/`readonly`/
-// `typeset ... NAME`, and `${NAME:=...}`. Each name must have exactly one writer: its pin line.
+// A writer is any line that could assign the name: `NAME=`, `NAME+=`, `NAME[...]=`, `printf -v NAME`
+// (the name quoted or not), `read ... NAME`, `for NAME in`, `mapfile`/`readarray ... NAME`, `declare`/
+// `local`/`export`/`readonly`/`typeset ... NAME`, and `${NAME:=...}`. The declaration forms are judged
+// with quoted strings and `${...}` expansions removed, so `local ref="${1:?}@${DIGEST}"` reads `DIGEST`
+// and does not write it. Each name must have exactly one writer: its pin line. `unset`, namerefs and a
+// name passed to a writer at runtime are refused outright (CLOSED_WRITE_FORMS below).
+const unexpanded = (l: string): string => l.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\$\{[^}]*\}/g, " ");
 function writersOf(engine: string, name: string): string[] {
   const n = name;
-  const res = [
+  const raw = [
     new RegExp(`(?:^|[\\s;&|({])${n}(?:\\[[^\\]]*\\])?\\+?=`),
     new RegExp(`\\bprintf\\b[^;|&]*\\s-v\\s*${n}\\b`),
-    new RegExp(`\\bread\\b[^;|&]*\\b${n}\\b`),
     new RegExp(`\\bfor\\s+${n}\\b`),
-    new RegExp(`\\b(?:mapfile|readarray)\\b[^;|&]*\\b${n}\\b`),
-    new RegExp(`\\b(?:declare|typeset|local|export|readonly)\\b[^;|&]*\\b${n}\\b`),
     new RegExp(`\\$\\{${n}:?=`),
+  ];
+  const bare = [
+    new RegExp(`\\bread\\b[^;|&]*(?:^|\\s)${n}(?![\\w])`),
+    new RegExp(`\\b(?:mapfile|readarray)\\b[^;|&]*(?:^|\\s)${n}(?![\\w])`),
+    new RegExp(`\\b(?:declare|typeset|local|export|readonly)\\b[^;|&]*(?:^|\\s)${n}(?![\\w])`),
   ];
   return shellCode(engine)
     .split("\n")
     .map((l) => stripComment(l).trim())
-    .filter((l) => l && res.some((re) => re.test(l)));
+    .filter((l) => l && (raw.some((re) => re.test(l) || re.test(dequote(l))) || bare.some((re) => re.test(unexpanded(l)))));
 }
+// Write forms the engine never uses, refused anywhere in its code (quoted strings removed): they can
+// change a pinned name without spelling it, or drop an array element.
+const CLOSED_WRITE_FORMS = /\b(?:unset|declare|typeset|mapfile|readarray|eval)\b|\bprintf\s+-v\b|\blocal\s+-n\b|\bread\s+(?:-\w+\s+)*-[A-Za-z]*a[A-Za-z]*\b/;
+// The pin inputs every target is built from, read once from the pin file.
+const PIN_INPUT_LINES = [
+  'DIGEST="$(pin_field digest)"',
+  'UPSTREAM_REPO="$(pin_field upstream_repo)"',
+  'MIRROR_REPO="$(pin_field mirror_repo)"',
+  'MIRROR_TAG="$(pin_field mirror_tag)"',
+];
 
 describe("Guard 2 — the signing identity and every target are pinned in the engine, written once each (PR-3a0)", () => {
   const text = read(ENGINE);
   const lines = text.split("\n").map((l) => l.trim());
 
-  it.each([...IDENTITY_PIN_LINES, ...TARGET_PIN_LINES])("pin %s is one whole engine line and the only writer of its name", (want) => {
+  it.each([...IDENTITY_PIN_LINES, ...TARGET_PIN_LINES, ...PIN_INPUT_LINES])("pin %s is one whole engine line and the only writer of its name", (want) => {
     const name = want.slice(0, want.indexOf("="));
     expect(lines.filter((l) => l === want).length, `${name} pinned line`).toBe(1);
     expect(writersOf(text, name), `${name} writers`).toEqual([want]);
@@ -451,9 +554,20 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     ["a default assignment", (n: string) => `: "\${${n}:=x}"`],
     ["declare", (n: string) => `declare -g ${n}=x`],
     ["an array element", (n: string) => `${n}[1]="x"`],
+    ["printf -v with a double-quoted name", (n: string) => `printf -v "${n}" '%s' x`],
+    ["printf -v with a single-quoted name", (n: string) => `printf -v '${n}' '%s' x`],
+    ["local after an expansion", (n: string) => `local a="\${x}" ${n}=y`],
   ])("writersOf sees a write by %s", (_label, write) => {
-    for (const name of ["COSIGN_IDENTITIES", "GHCR_REPO", "ZOT", "ROOT"]) {
+    for (const name of ["COSIGN_IDENTITIES", "GHCR_REPO", "ZOT", "ROOT", "DIGEST", "MIRROR_REPO"]) {
       expect(writersOf(`${text}\n${write(name)}\n`, name).length, name).toBe(2);
+    }
+  });
+
+  it("the engine uses none of the closed write forms (unset, declare, typeset, namerefs, printf -v, read -a, mapfile, eval)", () => {
+    const code = shellCode(text).split("\n").map((l) => unexpanded(stripComment(l)));
+    expect(code.filter((l) => CLOSED_WRITE_FORMS.test(l))).toEqual([]);
+    for (const add of ["unset 'COSIGN_IDENTITIES[1]'", 'set_pin() { printf -v "$1" "%s" "$2"; }', "local -n p=GHCR_REPO", "declare -x COSIGN_REPOSITORY=x", "read -ra COSIGN_WF_REPOS <<<x"]) {
+      expect(unexpanded(add), add).toMatch(CLOSED_WRITE_FORMS);
     }
   });
 
@@ -467,12 +581,15 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     expect(shellCode(text)).not.toMatch(/certificate-identity-regexp|certificate-oidc-issuer-regexp/);
   });
 
-  it("the engine exports nothing and writes no COSIGN_* name beyond its pins (cosign reads COSIGN_* from its environment)", () => {
+  it("the engine exports nothing and writes no COSIGN_*, SIGSTORE_* or TUF_* name beyond its pins (cosign reads them from its environment)", () => {
     // The normalised view: comments dropped and fail messages blanked, so prose naming "export" is not a write.
     const code = normaliseEngine(text).map((l) => l.trim()).filter(Boolean);
     expect(code.filter((l) => /\bexport\b/.test(l))).toEqual([]);
-    const cosignWrites = code.filter((l) => /(?:^|[\s;&|({])COSIGN_[A-Z_]+(?:\[[^\]]*\])?\+?=|\bprintf\b[^;|&]*\s-v\s*COSIGN_|\bread\b[^;|&]*\bCOSIGN_/.test(l));
-    expect(cosignWrites).toEqual(IDENTITY_PIN_LINES.filter((l) => l.startsWith("COSIGN_")));
+    const ENV_NAME = "(?:COSIGN|SIGSTORE|TUF)_[A-Z0-9_]*";
+    expect(writersOf(text, ENV_NAME)).toEqual(IDENTITY_PIN_LINES.filter((l) => l.startsWith("COSIGN_")));
+    for (const add of [': "${COSIGN_REPOSITORY:=ghcr.io/x}"', "SIGSTORE_ID_TOKEN=x", 'printf -v "TUF_ROOT" x']) {
+      expect(writersOf(`${text}\n${add}\n`, ENV_NAME).length, add).toBe(IDENTITY_PIN_LINES.filter((l) => l.startsWith("COSIGN_")).length + 1);
+    }
   });
 
   it("the tool presence checks and the integrity block run exactly once, after every function definition and before the dispatch", () => {
@@ -487,7 +604,14 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     // spell the same words.
     const dispatch = raw.indexOf('case "$MODE" in');
     expect(dispatch, "dispatch found").toBeGreaterThan(0);
-    const lastDef = Math.max(...code.flatMap((c, i) => (/^[A-Za-z_][A-Za-z0-9_]*\(\) \{/.test(c) ? [i] : [])));
+    // Every definition spelling definitionCount knows: `NAME()`, `NAME ()`, `function NAME`.
+    const lastDef = Math.max(...code.flatMap((c, i) => (/(?:^|[;&|{(]|\b(?:then|do|else|elif)\b)\s*(?:function\s+[A-Za-z_][\w-]*|[A-Za-z_][\w-]*\s*\(\s*\))/.test(c) ? [i] : [])));
+    // No engine function may carry a tool's name, wherever it is defined (the runtime check runs once).
+    for (const tool of ["cosign", "crane", "timeout", "jq", "sleep", "grep", "sed", "tee"]) {
+      expect(definitionCount(shellCode(text), tool), `${tool} defined in the engine`).toBe(0);
+      expect(definitionCount(shellCode(`${text}\nfunction ${tool} { :; }\n`), tool), `${tool} keyword form seen`).toBe(1);
+      expect(definitionCount(shellCode(`${text}\n${tool} () { :; }\n`), tool), `${tool} spaced form seen`).toBe(1);
+    }
     for (const l of PRESENCE_LINES) expect(at(l), l).toBeLessThan(dispatch);
     for (const l of INTEGRITY_LINES) {
       const i = at(l);
@@ -508,9 +632,9 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
 // - copy() and retry() are each defined exactly once (definitionCount: `NAME()`, `NAME ()`, `function
 //   NAME`), their bodies are pinned, copy() is called exactly by the five reviewed arm lines, and every
 //   retry call has the pinned shape;
-// - cosign is named on exactly three lines (CTO F41 as amended by F45 and F47): the one `cosign sign` inside
-//   sign(), the one `cosign verify` inside cosign_verify(), and the `command -v cosign` presence check, plus
-//   the tool-integrity loop that names it as data. sign(), cosign_verify() and probe_signature() are each
+// - cosign is named on exactly four lines (CTO F41 as amended by F45 and F47): the one `cosign sign` inside
+//   sign(), the one `cosign verify` inside cosign_verify(), the `command -v cosign` presence check, and the
+//   tool-integrity loop that names it as data. sign(), cosign_verify() and probe_signature() are each
 //   defined once with pinned bodies or callers: sign is called by one bare statement in the mirror-ghcr arm,
 //   cosign_verify only from probe_signature, and probe_signature only from assert_signed,
 //   assert_unsigned_refused and sign;
@@ -527,8 +651,9 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
 // newline, a definition made by alias or by sourcing another file, anything inside an external binary.
 // An author with write access can edit this guard: review is the control.
 const CRANE_READ_SUBCOMMANDS = new Set(["auth", "digest", "manifest", "blob", "validate"]);
-// The fifth carries the GHCR signature tag to zot (CTO F37: sign once, copy the signature).
-const COPY_CALLS = ['copy "$SRC" "$A"', 'copy "$A" "$B"', 'copy "$SRC" "$GHCR_REF"', 'copy "$GHCR_REF" "$ZOT_REF"', 'copy "$GHCR_SIG" "$ZOT_SIG"'];
+// The fifth carries the GHCR signature to zot (CTO F37: sign once, copy the signature). Both zot copies
+// read GHCR by the digest just checked, never by a tag that could have moved since.
+const COPY_CALLS = ['copy "$SRC" "$A"', 'copy "$A" "$B"', 'copy "$SRC" "$GHCR_REF"', 'copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"', 'copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"'];
 // The one cosign write, inside sign(), whose whole body is pinned (it signs only while no identity pair
 // verifies; CTO F45).
 const SIGN_LINE = 'err="$(timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" 2>&1 </dev/null)" || rc=$?';
@@ -545,6 +670,7 @@ const SIGN_BODY = [
   "esac",
   'echo "IRON_PROXY_MIRROR_SIGN target=${GHCR_REPO}@${DIGEST}"',
   SIGN_LINE,
+  `printf '%s\\n' "$err" >&2`,
   `last="\${err##*$'\\n'}"`,
   '[[ "$rc" -eq 0 ]] || fail STAGE MSG',
 ];
@@ -573,8 +699,8 @@ const PRESENCE_LINES = [
   '[[ -r "$TRUSTED_ROOT" ]] || fail setup "the cosign trusted root is not readable: ${TRUSTED_ROOT}"',
 ];
 const INTEGRITY_LINES = [
-  `cosign_env="$(compgen -e | grep '^COSIGN_' || true)"`,
-  `[[ -z "$cosign_env" ]] || fail setup "a COSIGN_* environment variable is set (\${cosign_env//$'\\n'/ }); it changes where cosign signs and verifies. Unset it in the calling step"`,
+  `cosign_env="$(compgen -e | grep -E '^(COSIGN|SIGSTORE|TUF)_' || true)"`,
+  `[[ -z "$cosign_env" ]] || fail setup "a COSIGN_*, SIGSTORE_* or TUF_* environment variable is set (\${cosign_env//$'\\n'/ }); cosign reads it to change where it signs, verifies or fetches its trust. Unset it in the calling step"`,
   TOOLS_LINE,
   '[[ "$(type -t "$tool")" == "file" ]] || fail setup "${tool} must resolve to a binary on PATH, not a function, alias or builtin"',
 ];
@@ -607,7 +733,7 @@ const BC_CURL_LINE =
 const RISKY_TAIL = /crane|\bcopy\b|\bcurl\b|\$\(|`|\beval\b/;
 // Registry tools the engine and the library must not run, refused as a whole word anywhere, so a global
 // flag before the subcommand (`docker --context x push`) or any subcommand (`cosign attach`) is refused
-// too; cosign's three pinned lines above are the only exceptions. A neighbouring `.`, `-`, `$` or word character, or a following `=` or `\`, makes it a different
+// too; cosign's four pinned lines above are the only exceptions. A neighbouring `.`, `-`, `$` or word character, or a following `=` or `\`, makes it a different
 // word: `docker.io`, the engine's `^docker\.io/` pattern, `vnd.docker.`, `skip-docker-login` and `$ctr`
 // stay green. A leading `/` or `\` does not (`/usr/bin/docker`, `\docker`).
 const REGISTRY_TOOLS = /(?<![\w.$-])(?:oras|skopeo|gcrane|regctl|docker|podman|buildah|nerdctl|ctr|cosign|helm)(?![\w.=\\-])/;
@@ -839,8 +965,7 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["11d a second bc_curl", () => insertAfter(text, VT, "  bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- https://x.example"), /2 bc_curl lines/],
     ["12a a second plain curl", () => insertAfter(text, VT, '  curl -s "http://${ZOT}/v2/"'), /not the pinned zot reachability read/],
     ["12b curl -X PUT", () => insertAfter(text, VT, '  curl -X PUT "http://${ZOT}/v2/x/manifests/y"'), /not the pinned zot reachability read/],
-    // The two cosign exceptions (CTO F41) and nothing wider.
-    // The three cosign lines (CTO F41 as amended by F45/F47) and nothing wider.
+    // The four cosign lines (CTO F41 as amended by F45/F47) and nothing wider.
     ["13a a second cosign sign line inside sign()", () => insertAfter(text, SIGN, '  timeout -k 5 180 cosign sign --yes "${ZOT_REPO}@${DIGEST}" </dev/null || fail sign "x"'), /sign\(\) body changed/],
     ["13b cosign sign outside sign()", () => insertAfter(text, VT, '  cosign sign --yes "${ZOT_REPO}@${DIGEST}"'), /another registry-writing tool/],
     ["13c cosign verify outside cosign_verify()", () => insertAfter(text, VT, '  cosign verify "$1" >/dev/null'), /another registry-writing tool/],
@@ -850,7 +975,8 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["13g the pinned sign line moved out of sign()", () => insertAfter(text, VT, '  err="$(timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" 2>&1 </dev/null)" || rc=$?'), /another registry-writing tool/],
     ["13h sign called from the verify arm", () => text.replace('\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac', '\n    sign\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac'), SIGN_CALLS],
     ["13i sign called from the rehearse arm", () => text.replace('    assert_unsigned_refused "$B_REPO"\n', '    assert_unsigned_refused "$B_REPO"\n    sign\n'), SIGN_CALLS],
-    ["13i2 sign called from the mirror-zot arm", () => text.replace('    copy "$GHCR_SIG" "$ZOT_SIG"\n', '    sign\n    copy "$GHCR_SIG" "$ZOT_SIG"\n'), SIGN_CALLS],
+    ["13i2 sign called from the mirror-zot arm", () => text.replace('    copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"\n', '    sign\n    copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"\n'), SIGN_CALLS],
+    ["copy 6 the zot image copy reading GHCR by tag", () => text.replace('copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"', 'copy "$GHCR_REF" "$ZOT_REF"'), ARM_SET],
     ["13j a second sign() definition", () => `${text}\nfunction sign { :; }\n`, /sign\(\) defined 2 times/],
     ["13k cosign_verify called from another function", () => insertAfter(text, VT, '  err="$(cosign_verify "$ref" "$i" 2>&1 >/dev/null)" || rc=$?'), VERIFY_CALLS],
     ["13l cosign_verify called with a tag, not the digest", () => text.replace('err="$(cosign_verify "$ref" "$i"', 'err="$(cosign_verify "${1:?}:${MIRROR_TAG}" "$i"'), VERIFY_CALLS],
@@ -947,8 +1073,8 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
       'verify_target "$GHCR_REF"',
       'assert_signed "$GHCR_REPO"',
       "assert_sig_tag_at_ghcr",
-      'copy "$GHCR_SIG" "$ZOT_SIG"',
-      'copy "$GHCR_REF" "$ZOT_REF"',
+      'copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"',
+      'copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"',
       'verify_target "$ZOT_REF"',
       'assert_signed "$ZOT_REPO"',
     ]);
@@ -982,12 +1108,12 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
 
   it("mirror-zot: the GHCR signature and its tag are re-checked before any zot write; the signature tag reaches zot before the image", () => {
     const a = arm("mirror-zot");
-    const sigCopy = idx(a, 'copy "$GHCR_SIG" "$ZOT_SIG"');
-    const imgCopy = idx(a, 'copy "$GHCR_REF" "$ZOT_REF"');
+    const sigCopy = idx(a, 'copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"');
+    const imgCopy = idx(a, 'copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"');
     expect(idx(a, "assert_zot_reachable"), "a dead bridge fails before any write").toBeLessThan(sigCopy);
     expect(idx(a, 'assert_signed "$GHCR_REPO"'), "GHCR signature verified before any zot write").toBeLessThan(sigCopy);
     expect(idx(a, "assert_sig_tag_at_ghcr"), "signature tag confirmed right before the first zot write").toBe(sigCopy - 1);
-    expect(imgCopy, "zot never holds the image tag without its signature tag").toBe(sigCopy + 1);
+    expect(imgCopy, "this run writes the image tag at zot only after its signature tag").toBe(sigCopy + 1);
     expect(idx(a, 'assert_signed "$ZOT_REPO"'), "zot signature verified last").toBe(a.length - 1);
   });
 
@@ -1317,10 +1443,10 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stderr).not.toContain("delete the package");
   });
 
-  it.each(["verify", "mirror-zot"])("%s: a 404 fails on the first read and says to re-run mirror, not verify", (mode) => {
+  it.each(["verify", "mirror-zot"])("%s: a 404 fails on the first read and says to dispatch mode=mirror", (mode) => {
     const r = run(mode, "assert_ghcr_private", ["404", PRIVATE]);
     expect([r.rc, r.calls, r.sleeps]).toEqual([1, 1, ""]);
-    expect(r.stderr).toContain("re-run mirror mode, not verify");
+    expect(r.stderr).toContain("then dispatch the workflow with mode=mirror");
     expect(r.stderr).not.toContain("delete the package");
   });
 
@@ -1427,13 +1553,15 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     othersigner: [1, COSIGN_OTHER_SIGNER_LINE],
     typo: [1, "Error: unknown flag: --certificate-identityy\nerror during command execution: unknown flag: --certificate-identityy"],
     timeout: [124, ""],
+    // A successful sign prints its transparency-log entry; the engine must keep that line in the log.
+    "signed-ok": [0, "tlog entry created with index: 4242"],
     "unsigned-rc1": [1, COSIGN_UNSIGNED_LINE],
     "rc10-other": [COSIGN_UNSIGNED_RC, "Error: something else"],
   };
   type Run = { rc: number | null; stdout: string; stderr: string; argv: string[][]; crane: string[][] };
   const records = (file: string): string[][] =>
     (existsSync(file) ? readFileSync(file, "utf8") : "").split("---\n").filter(Boolean).map((rec) => rec.replace(/\n$/, "").split("\n"));
-  const run = (call: string, answers: string[], craneAnswers: string[] = []): Run => {
+  const run = (call: string, answers: string[], craneAnswers: string[] = [], mode = "verify"): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "mirror-cosign-"));
     try {
       const bin = path.join(dir, "bin");
@@ -1460,13 +1588,15 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
         path.join(bin, "crane"),
         `#!/usr/bin/env bash\nfor a in "$@"; do printf '%s\\n' "$a" >> "${dir}/crane-argv"; done\necho --- >> "${dir}/crane-argv"\n` +
           `n=$(cat "${dir}/crane-calls"); echo $((n + 1)) > "${dir}/crane-calls"\nk=$(sed -n "$((n + 1))p" "${dir}/crane-answers")\n` +
-          `[[ "$k" == ok ]] && { echo "${DIGEST}"; exit 0; }\necho "FAKE crane: MANIFEST_UNKNOWN" >&2; exit 1\n`,
+          `[[ "$k" == ok ]] && { echo "${DIGEST}"; exit 0; }\n` +
+          `[[ "$k" == 5xx ]] && { echo "Error: GET https://ghcr.io/v2/x: unexpected status code 503 Service Unavailable" >&2; exit 1; }\n` +
+          `echo "Error: GET https://ghcr.io/v2/x: MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1\n`,
       );
       writeFileSync(path.join(bin, "sleep"), "#!/usr/bin/env bash\nexit 0\n");
       for (const b of ["cosign", "crane", "sleep"]) chmodSync(path.join(bin, b), 0o755);
       const script =
-        `set -euo pipefail\nDIGEST=${DIGEST}\nGHCR_REPO=${GHCR_REPO}\nGHCR_SIG=${GHCR_SIG}\nSIGNED=0\nREFUSED=0\n${extract()}\n` +
-        `${call}\necho "REACHED-NEXT-STEP signed=$SIGNED refused=$REFUSED"\n`;
+        `set -euo pipefail\nMODE=${mode}\nDIGEST=${DIGEST}\nGHCR_REPO=${GHCR_REPO}\nGHCR_SIG=${GHCR_SIG}\nSIGNED=0\nREFUSED=0\n${extract()}\n` +
+        `${call}\necho "REACHED-NEXT-STEP signed=$SIGNED refused=$REFUSED sig=\${SIG_DIGEST:-}"\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         timeout: 15_000,
@@ -1513,8 +1643,13 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
   it.each([
     [["unsigned", "unsigned"], "reason=unsigned"],
     [["wrongid", "wrongid"], "reason=identity_mismatch"],
-    [["othersigner", "othersigner"], "reason=identity_mismatch"],
+    [["othersigner", "othersigner"], "reason=not_verified"],
     [["unsigned", "wrongid"], "reason=identity_mismatch"],
+    // After the ADR-340 transfer one pair always answers identity_mismatch: the other pair's transient
+    // answer must win, or a re-runnable failure reads "do not re-run".
+    [["wrongid", "timeout"], "reason=timeout"],
+    [["wrongid", "typo"], "reason=infra"],
+    [["wrongid", "othersigner"], "reason=not_verified"],
     [["typo", "typo"], "reason=infra"],
     [["timeout", "timeout"], "reason=timeout"],
     [["unsigned-rc1", "unsigned-rc1"], "reason=infra"],
@@ -1526,6 +1661,20 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     expect(r.stdout).not.toContain("IRON_PROXY_MIRROR_SIGNED");
     expect(r.stderr).toMatch(new RegExp(`^::error::IRON_PROXY_MIRROR_FAIL stage=signature ${reason} `, "m"));
     expect(r.argv).toEqual([verifyArgv(G, 0), verifyArgv(G, 1)]);
+  });
+
+  it.each([
+    ["mirror-ghcr", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*read-after-write lag\. Re-run the failed job/],
+    ["mirror-zot", GHCR_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Dispatch the workflow again with mode=mirror/],
+    ["mirror-zot", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Escalate/],
+    ["verify", ZOT_REPO, ["unsigned", "unsigned"], /reason=unsigned .*Dispatch mode=mirror first/],
+    ["verify", GHCR_REPO, ["wrongid", "wrongid"], /reason=identity_mismatch .*do not re-run/],
+    ["verify", GHCR_REPO, ["othersigner", "othersigner"], /reason=not_verified .*trusted root.*Do not re-run/],
+    ["verify", GHCR_REPO, ["wrongid", "timeout"], /reason=timeout .*Transient: re-run the failed job/],
+  ])("assert_signed in %s on %s names the remedy for its reason", (mode, repo, answers, remedy) => {
+    const r = run(`assert_signed ${repo}`, answers as string[], [], mode as string);
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`^::error::IRON_PROXY_MIRROR_FAIL stage=signature ${(remedy as RegExp).source}`, "m"));
   });
 
   it("assert_unsigned_refused: only the measured unsigned answer from both pairs counts as a refusal", () => {
@@ -1552,11 +1701,12 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     expect(r.stderr).toMatch(new RegExp(`^::error::IRON_PROXY_MIRROR_FAIL stage=signature ${reason} `, "m"));
   });
 
-  it("sign: signs the GHCR digest, never a tag, only after both pairs answer unsigned", () => {
-    const r = run("sign", ["unsigned", "unsigned", "ok"]);
+  it("sign: signs the GHCR digest, never a tag, only after both pairs answer unsigned, and keeps cosign's log-entry line", () => {
+    const r = run("sign", ["unsigned", "unsigned", "signed-ok"]);
     expect(r.rc, r.stderr).toBe(0);
     expect(r.argv).toEqual([verifyArgv(G, 0), verifyArgv(G, 1), ["sign", "--yes", G]]);
     expect(r.stdout).toContain(`IRON_PROXY_MIRROR_SIGN target=${G}\n`);
+    expect(r.stderr).toMatch(/^tlog entry created with index: 4242$/m);
   });
 
   it.each([
@@ -1584,14 +1734,24 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     expect(r.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=sign cosign sign failed .*\(rc=1\): error during command execution: unknown flag/m);
   });
 
-  it("assert_sig_tag_at_ghcr: reads exactly the GHCR signature tag; an absent tag fails with its own reason after the retries", () => {
+  it("assert_sig_tag_at_ghcr: reads exactly the GHCR signature tag and logs and keeps its digest", () => {
     const ok = run("assert_sig_tag_at_ghcr", [], ["ok"]);
     expect(ok.rc, ok.stderr).toBe(0);
     expect(ok.crane).toEqual([["digest", GHCR_SIG]]);
-    const absent = run("assert_sig_tag_at_ghcr", [], ["fail", "fail", "fail"]);
-    expect(absent.rc).toBe(1);
-    expect(absent.crane.length).toBe(3);
-    expect(absent.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=signature reason=sig_tag_absent /m);
+    expect(ok.stdout).toContain(`IRON_PROXY_MIRROR_SIG tag=${GHCR_SIG} digest=${DIGEST}\n`);
+    expect(ok.stdout).toContain(`REACHED-NEXT-STEP signed=0 refused=0 sig=${DIGEST}`);
+  });
+
+  it.each([
+    [["absent", "absent", "absent"], "reason=sig_tag_absent", /a re-run cannot fix this/],
+    [["5xx", "5xx", "5xx"], "reason=infra", /Re-run the failed job/],
+  ])("assert_sig_tag_at_ghcr: %j fails after the retries with %s", (answers, reason, remedy) => {
+    const r = run("assert_sig_tag_at_ghcr", [], answers as string[]);
+    expect(r.rc).toBe(1);
+    expect(r.crane.length).toBe(3);
+    expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(r.stderr).toMatch(new RegExp(`^::error::IRON_PROXY_MIRROR_FAIL stage=signature ${reason} `, "m"));
+    expect(r.stderr).toMatch(remedy as RegExp);
   });
 
   // The engine's own count check and completion line, per mode: the line it prints is the one the
@@ -1643,10 +1803,10 @@ describe("Guard 2d — each cosign answer leads where CTO F36, F39, F42, F43 and
     }
   };
 
-  it("an inherited COSIGN_* variable stops the run at setup before any tool runs", () => {
-    const r = runEngine({ COSIGN_REPOSITORY: "ghcr.io/x/y" });
+  it.each(["COSIGN_REPOSITORY", "SIGSTORE_ID_TOKEN", "TUF_MIRROR"])("an inherited %s stops the run at setup before any tool runs", (name) => {
+    const r = runEngine({ [name]: "x" });
     expect(r.rc).toBe(1);
-    expect(r.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=setup a COSIGN_\* environment variable is set \(COSIGN_REPOSITORY\)/m);
+    expect(r.stderr).toMatch(new RegExp(`^::error::IRON_PROXY_MIRROR_FAIL stage=setup a COSIGN_\\*, SIGSTORE_\\* or TUF_\\* environment variable is set \\(${name}\\)`, "m"));
     expect(r.calls).toBe("");
   });
 

@@ -19,11 +19,17 @@
 #                steps are exactly checkout, crane, cosign, the engine and the completion check (no
 #                registry bridge, no Doppler install), pinned by the image-pin test (CTO F44).
 #   mirror-zot   PRODUCTION WRITE, after mirror-ghcr in the same dispatch; no id-token. Re-checks the
-#                GHCR copy and its signature, then copies the signature tag and then the image to zot
-#                through the cf-tunnel bridge and verifies both offline with the pinned identity.
+#                GHCR copy and its signature, then copies the signature and then the image to zot (both
+#                by the digest just checked) through the cf-tunnel bridge and verifies both offline with
+#                the pinned identity. If only this job fails, `gh run rerun <run-id> --failed` repeats it.
 #   verify       Read-only. Dispatch from main with mode=verify, at least 3 hours after mirror, so zot
 #                retention (untagged after 2 h, gc every 1 h) has had its chance to prune. Re-verifies
-#                both copies and both signatures.
+#                both copies and both signatures. The copies made on 2026-12-02, before signing landed,
+#                are unsigned: verify answers reason=unsigned until the first signing mirror run.
+#
+# Reading a run: each job's step summary is written only when it succeeds. A failed job prints one
+# `IRON_PROXY_MIRROR_FAIL stage=<stage> [reason=<reason>] ...` line naming its remedy; read it with
+# `gh run view <run-id> --log-failed`. A skipped mirror-zot means mirror-ghcr failed first.
 #
 # No schedule and no push trigger: nothing here runs against production as a side effect of a merge.
 name: iron-proxy image mirror
@@ -192,7 +198,8 @@ jobs:
     # job with no completion line, which the operator reads as a failed run.
     timeout-minutes: 45
     environment: infra-privileged
-    # No id-token here: this job runs the registry bridge, whose Doppler install is not SHA-pinned.
+    # No id-token here: this job runs the registry bridge, whose Doppler step (a SHA-pinned action) runs
+    # Doppler's remote install script, which is not pinned.
     permissions:
       contents: read
       packages: read

@@ -37,7 +37,8 @@
 #
 # Exit codes: 0 every target verified; 1 a copy or a check failed (with one
 # `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr; signature failures carry a
-# `reason=` token: unsigned, identity_mismatch, timeout, infra, accepted, unexpected_answer); 64 usage;
+# `reason=` token: unsigned, identity_mismatch, not_verified, timeout, infra, accepted, unexpected_answer,
+# sig_tag_absent; each failure names the remedy for its reason); 64 usage;
 # 78 refused to run under xtrace (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
 # target, one `IRON_PROXY_MIRROR_SIGNED target=<repo>@<D> pair=<org/repo>` per verified signature or
@@ -182,7 +183,7 @@ assert_ghcr_private() {
     # it, so re-running the same mode can never pass.
     case "$MODE" in
       mirror-ghcr) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so zot is not reached. Nothing public was read: re-run the workflow" ;;
-      verify | mirror-zot) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; this mode pushed nothing to GHCR, so the package was deleted or is not linked to this repository. Confirm a green mirror run exists and re-run mirror mode, not verify" ;;
+      verify | mirror-zot) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; this mode pushed nothing to GHCR, so the package was deleted or is not linked to this repository. Confirm the package exists, then dispatch the workflow with mode=mirror" ;;
       *) fail visibility "GHCR self-test package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; nothing was pushed to it. It is missing, or this run's token cannot see it. rehearse is advisory: on a fork PR, whose token cannot see it, this is expected" ;;
     esac
   fi
@@ -271,8 +272,9 @@ verify_target() {
 }
 
 # One predicate for the measured unsigned answer (cosign v3.1.1, 2026-12-06): exit 10 and exactly this
-# stderr line. A repository that does not exist answers the same (measured), so every caller runs only
-# after verify_target has read the same repository.
+# stderr line. A repository that does not exist answers the same (measured), and a signature tag whose
+# image is absent VERIFIES (exit 0, measured on zot v2.1.22, 2026-12-06): a verified signature never proves
+# the image is there, so every probe runs only after verify_target has read the same repository.
 is_unsigned_answer() { [[ "$1" -eq 10 ]] && grep -qxF 'Error: no signatures found' <<<"$2"; }
 
 # The one cosign read: verify <ref> offline with identity pair <index>. Its only caller is
@@ -287,10 +289,12 @@ cosign_verify() {
 
 # probe_signature <repo>: prints exactly one verdict line for <repo>@DIGEST and never exits, so it is
 # safe inside $(...). `signed pair=<org/repo>` when any identity pair verifies; `unsigned` when every
-# pair gives the measured unsigned answer; otherwise `refused reason=<identity_mismatch|timeout|infra>
-# pair=<org/repo> rc=<n> <last stderr line>` for the first pair that answered anything else.
+# pair gives the measured unsigned answer; otherwise `refused reason=<reason> pair=<org/repo> rc=<n>
+# <last stderr line>` for the pair whose answer ranks highest: timeout, then infra, then not_verified,
+# then identity_mismatch. A transient answer outranks a mismatch, because after the ADR-340 transfer one
+# pair always answers identity_mismatch and must not hide the other pair's timeout.
 probe_signature() {
-  local ref="${1:?}@${DIGEST}" i rc err last other="" unsigned=0 reason
+  local ref="${1:?}@${DIGEST}" i rc err last other="" rank=0 r unsigned=0 reason
   for i in "${!COSIGN_IDENTITIES[@]}"; do
     rc=0
     err="$(cosign_verify "$ref" "$i" 2>&1 >/dev/null)" || rc=$?
@@ -302,15 +306,18 @@ probe_signature() {
       unsigned=$((unsigned + 1))
       continue
     fi
-    if [[ -z "$other" ]]; then
+    case "${rc}:${err}" in
+      124:* | 137:*) reason=timeout r=4 ;;
+      # A certificate from another workflow identity (measured 2026-12-06 on a real keyless signature).
+      *"failed to verify certificate identity"* | *"none of the expected identities matched"*) reason=identity_mismatch r=1 ;;
+      # A signature that does not verify for another cause: no matching log entry (measured on a
+      # key-signed copy), or a trusted root gone stale after a Sigstore key rotation.
+      *"no matching attestations"* | *"no matching signatures"*) reason=not_verified r=2 ;;
+      *) reason=infra r=3 ;;
+    esac
+    if [[ "$r" -gt "$rank" ]]; then
+      rank="$r"
       last="${err##*$'\n'}"
-      case "${rc}:${err}" in
-        124:* | 137:*) reason=timeout ;;
-        # A signature exists but is not from a pinned pair: another workflow's certificate, or a
-        # signature by another signer with no matching log entry (both measured 2026-12-06).
-        *"no matching attestations"* | *"no matching signatures"*) reason=identity_mismatch ;;
-        *) reason=infra ;;
-      esac
       other="reason=${reason} pair=${COSIGN_WF_REPOS[$i]} rc=${rc} ${last//[$'\r\n']/ }"
     fi
   done
@@ -321,11 +328,8 @@ probe_signature() {
   fi
 }
 
-# Refuses on every verdict but `signed`. The failure names a remedy per reason: identity_mismatch means
-# a signature exists but not from the pinned workflow (do not re-run; compare the pins with the
-# repository and org names); unsigned in verify mode means mirror has not run since signing landed;
-# timeout and infra are re-runs. Right after a successful sign, a stale shared trusted root can also
-# cause a refusal (CTO F48).
+# Refuses on every verdict but `signed`, with the remedy for that reason and, for unsigned, that mode and
+# target. A "re-run" is `gh run rerun <run-id> --failed`; mirror-ghcr signs only while nothing verifies.
 assert_signed() {
   local repo="$1" verdict
   verdict="$(probe_signature "$repo")"
@@ -333,10 +337,18 @@ assert_signed() {
     "signed pair="*)
       echo "IRON_PROXY_MIRROR_SIGNED target=${repo}@${DIGEST} ${verdict#signed }"
       SIGNED=$((SIGNED + 1))
+      return 0
       ;;
-    unsigned) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature from the pinned identity pairs. In verify mode run mirror first (copies made before signing landed are unsigned); in a mirror mode escalate, a re-run will not sign a zot copy" ;;
-    "refused "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. identity_mismatch: do not re-run, compare the pinned identity pairs with the repository and org names. timeout or infra: re-run the mode. Right after a successful sign, a stale shared trusted root (apps/web-platform/infra/cosign-trusted-root.json, also read by ci-deploy.sh) can cause this too" ;;
-    *) fail signature "reason=infra the signature probe gave no verdict for ${repo}@${DIGEST}; re-run the mode" ;;
+  esac
+  case "${verdict}:${MODE}:${repo}" in
+    "unsigned:mirror-ghcr:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} reads unsigned right after it was signed: GHCR read-after-write lag. Re-run the failed job; it signs again only if the signature is still absent" ;;
+    "unsigned:mirror-zot:${GHCR_REPO}") fail signature "reason=unsigned ${repo}@${DIGEST} lost the signature mirror-ghcr verified. Dispatch the workflow again with mode=mirror (a re-run of mirror-zot alone cannot sign)" ;;
+    "unsigned:verify:"*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature from the pinned identity pairs: copies made before signing landed are unsigned. Dispatch mode=mirror first" ;;
+    unsigned:*) fail signature "reason=unsigned ${repo}@${DIGEST} carries no signature although its signature tag was just written there. Escalate: a re-run does not sign at zot" ;;
+    "refused reason=identity_mismatch "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. A signature from another workflow identity: do not re-run; compare the pinned identity pairs with the repository and org names" ;;
+    "refused reason=not_verified "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. A signature exists but does not verify: the shared trusted root (apps/web-platform/infra/cosign-trusted-root.json, also read by ci-deploy.sh) may be stale after a Sigstore key rotation, or a foreign signature sits at the sha256-<hex> tag. Do not re-run; refresh the root or inspect the tag (CTO F48)" ;;
+    "refused "*) fail signature "${verdict#refused } at ${repo}@${DIGEST}. Transient: re-run the failed job" ;;
+    *) fail signature "reason=infra the signature probe gave no verdict for ${repo}@${DIGEST}; re-run the failed job" ;;
   esac
 }
 
@@ -357,7 +369,9 @@ assert_unsigned_refused() {
 }
 
 # The one cosign write: keyless-sign the GHCR index by digest with the mirror-ghcr job's OIDC token, and
-# only when no identity pair verifies yet (CTO F45), so a re-run adds no transparency-log entry.
+# only when no identity pair verifies yet (CTO F45), so a re-run after a successful sign adds no
+# transparency-log entry. A sign whose log entry was written but whose registry push failed is signed
+# again by the re-run (one more entry). cosign's own output is kept in the log: it names the entry.
 sign() {
   local verdict rc=0 err last
   verdict="$(probe_signature "$GHCR_REPO")"
@@ -371,16 +385,27 @@ sign() {
   esac
   echo "IRON_PROXY_MIRROR_SIGN target=${GHCR_REPO}@${DIGEST}"
   err="$(timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" 2>&1 </dev/null)" || rc=$?
+  printf '%s\n' "$err" >&2
   last="${err##*$'\n'}"
-  [[ "$rc" -eq 0 ]] || fail sign "cosign sign failed for ${GHCR_REPO}@${DIGEST} (rc=${rc}): ${last}. Nothing reached zot; re-run mirror (it signs only while no signature verifies)"
+  [[ "$rc" -eq 0 ]] || fail sign "cosign sign failed for ${GHCR_REPO}@${DIGEST} (rc=${rc}): ${last}. Nothing reached zot; re-run the failed job (it signs only while no signature verifies)"
 }
 
 # The signature tag must exist at GHCR before zot receives anything (CTO F42). cosign writes it because
 # GHCR has no referrers API; if GHCR gains one, cosign stops writing the tag, and this refuses with that
-# cause before zot holds the image without its signature.
+# cause before zot receives anything. Sets SIG_DIGEST, the digest mirror-zot copies, and logs it.
 assert_sig_tag_at_ghcr() {
-  retry timeout -k 5 60 crane digest "$GHCR_SIG" </dev/null >/dev/null \
-    || fail signature "reason=sig_tag_absent ${GHCR_SIG} is not readable at GHCR although the signature verified there. GHCR may now serve the OCI referrers API, so cosign wrote no fallback tag; a re-run cannot fix this, the copy needs a code change"
+  local out rc=0
+  out="$(retry timeout -k 5 60 crane digest "$GHCR_SIG" 2>&1 </dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    case "$out" in
+      *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*) fail signature "reason=sig_tag_absent ${GHCR_SIG} does not exist at GHCR although the signature verified there. GHCR may now serve the OCI referrers API, so cosign wrote no fallback tag; a re-run cannot fix this, the engine needs a code change" ;;
+      *) fail signature "reason=infra ${GHCR_SIG} could not be read (rc=${rc}): ${out##*$'\n'}. Re-run the failed job" ;;
+    esac
+  fi
+  [[ "$out" == *$'\n'* ]] && printf '%s\n' "${out%$'\n'*}" >&2
+  SIG_DIGEST="${out##*$'\n'}"
+  [[ "$SIG_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail signature "reason=infra reading ${GHCR_SIG} returned an unexpected digest shape. Re-run the failed job"
+  echo "IRON_PROXY_MIRROR_SIG tag=${GHCR_SIG} digest=${SIG_DIGEST}"
 }
 
 copy() {
@@ -406,11 +431,11 @@ GHCR_SIG="${GHCR_REPO}:sha256-${DIGEST#sha256:}"
 ZOT_SIG="${ZOT_REPO}:sha256-${DIGEST#sha256:}"
 PACKAGE="${MIRROR_REPO#*/}"
 
-# Tool integrity (CTO F47), checked after every function is defined: a COSIGN_* variable redirects
-# where cosign signs and verifies, and a function or alias named like a tool would replace the binary
-# the pinned lines run.
-cosign_env="$(compgen -e | grep '^COSIGN_' || true)"
-[[ -z "$cosign_env" ]] || fail setup "a COSIGN_* environment variable is set (${cosign_env//$'\n'/ }); it changes where cosign signs and verifies. Unset it in the calling step"
+# Tool integrity (CTO F47), checked after every function is defined: a COSIGN_*, SIGSTORE_* or TUF_*
+# variable redirects where cosign signs, verifies or fetches its trust, and a function or alias named like
+# a tool would replace the binary the pinned lines run.
+cosign_env="$(compgen -e | grep -E '^(COSIGN|SIGSTORE|TUF)_' || true)"
+[[ -z "$cosign_env" ]] || fail setup "a COSIGN_*, SIGSTORE_* or TUF_* environment variable is set (${cosign_env//$'\n'/ }); cosign reads it to change where it signs, verifies or fetches its trust. Unset it in the calling step"
 for tool in cosign crane timeout; do
   [[ "$(type -t "$tool")" == "file" ]] || fail setup "${tool} must resolve to a binary on PATH, not a function, alias or builtin"
 done
@@ -450,11 +475,13 @@ case "$MODE" in
     verify_target "$GHCR_REF"
     assert_signed "$GHCR_REPO"
     assert_sig_tag_at_ghcr
-    # The signature tag goes first, so zot never holds the image tag without its signature tag. zot
-    # accepts a referrer before its subject (measured 2026-12-06); if the image copy then fails, a
-    # signature with no image stays behind, which is harmless and a re-run completes it.
-    copy "$GHCR_SIG" "$ZOT_SIG"
-    copy "$GHCR_REF" "$ZOT_REF"
+    # This run writes the signature tag before the image tag, so it never leaves the image tag at zot
+    # without its signature tag (copies made before signing landed stay unsigned until the first
+    # mirror-zot run). zot accepts a referrer before its subject (measured 2026-12-06); if the image copy
+    # then fails, a signature with no image stays behind, which is harmless and a re-run completes it.
+    # Both copies read GHCR by the digests just checked, so a tag moved since the checks reaches nothing.
+    copy "${GHCR_REPO}@${SIG_DIGEST}" "$ZOT_SIG"
+    copy "${GHCR_REPO}@${DIGEST}" "$ZOT_REF"
     verify_target "$ZOT_REF"
     assert_signed "$ZOT_REPO"
     ;;
