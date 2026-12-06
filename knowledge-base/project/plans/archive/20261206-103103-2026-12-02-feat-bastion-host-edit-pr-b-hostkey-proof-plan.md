@@ -47,7 +47,8 @@ This session delivers the plan and draft PR #13428. Implementation is split:
   inputs, lint, unit suite, rehearsal, heartbeat, ledger, C4, ADR addendum and runbook.
 
 B's merge and B's replace are each the owner's typed go naming the exact command. The earliest
-merge is **2026-12-16T01:41:49Z** (the rehearsal re-read's 14-day window, `## Measurement`).
+real replace is **2026-12-16T01:41:49Z** (the rehearsal re-read's 14-day window, `## Measurement`); the merge
+needs only the re-read thresholds (ADR-327 Re-read, amended 2026-12-06: Ruled by CTO agent).
 
 ## Enhancement Summary
 
@@ -266,7 +267,7 @@ No community skill or agent covers sshd gating, boot host-key proofs or PermitOp
 | --- | --- |
 | By job conclusion | 91 success, 0 failure, 21 cancelled, over about 0.8 day |
 | Executions (≥ 50 needed) | reached |
-| Span (≥ 14 days needed) | not reached; **earliest merge 2026-12-16T01:41:49Z** |
+| Span (≥ 14 days needed) | not reached; **earliest real replace 2026-12-16T01:41:49Z** (the merge no longer waits for it: ADR-327 amended 2026-12-06) |
 | Not yet done | the verdict-line SKIP read and the re-run-copy dedupe |
 
 **At merge** the re-read is redone by verdict line, not job conclusion: jobs per attempt, re-run
@@ -308,7 +309,7 @@ Every line is TAKEN, REFUSED or N/A by name. All rulings: Ruled by CTO agent, 20
 | B-pre-4b | the grace PR merged | TAKE | merged and 480 s read back live |
 | B-pre-4c | `paused=false status=up` re-read when B opens and at each dialer merge | TAKE | read at ready and at merge |
 | B-pre-5 | #12880 decided | TAKE | met (ruling 7338248949) |
-| B-pre-6 | the re-read with the four reopen conditions | TAKE | unmet until 2026-12-16T01:41:49Z (`## Measurement`) |
+| B-pre-6 | the re-read with the four reopen conditions | TAKE | at merge: >=50 executions, <10% gate-red, no episode >4 h; the 14-day span gates the real replace, not the merge (ADR-327 amended 2026-12-06) |
 | Draft before preconditions | — | consistent | no auto-merge; the PR body lists open preconditions; draft → ready counts as "opens" |
 | B-1 | sshd never listens without the closed ruleset (first boot, any reboot, `on_err`) | TAKE | bootcmd mask, armed marker (F3), gate, `Requires=nftables.service`, `on_err` masks first |
 | B-2 | sshd returns after a plain reboot | TAKE | ssh.socket masked every boot, persistent armed marker |
@@ -1135,13 +1136,13 @@ ordering recorded by the rehearsal.
 - Hold: B merges only after the grace PR is merged and grace 480 s is read back live [Gate to add (added by the plan's author): `pr-merged <grace PR>` once that PR exists]
 - Hold: no bastion create, replace or recovery run and no infra apply is queued, waiting or in progress when B merges (bastion-host-replace.yml and bastion-host-create.yml are reusable workflows whose runs are listed under apply-web-platform-infra.yml)
   Gate: no-inflight-run apply-web-platform-infra.yml
-- Hold: Operator-authorizes: the merge of B, `gh pr merge 13428 --squash`, not before 2026-12-16T01:41:49Z and only after the verdict-line re-read is clean, B-pre-1 and B-pre-4c read green, and the three #12880 sign-off reads pass (one typed go naming that command)
-- Hold: Operator-authorizes: B's bastion replace from main at or after B's merge commit, first `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='<why>'`, then the real run with `-f plan_only=false -f confirm=REPLACE-bastion@<sha>` (each a separate typed go naming the exact command)
+- Hold: Operator-authorizes: the merge of B, `gh pr merge 13428 --squash`, only after the verdict-line re-read at merge shows at least 50 executions, under 10% gate-red and no episode over 4 h, B-pre-1 and B-pre-4c read green, and the three #12880 sign-off reads pass (one typed go naming that command)
+- Hold: Operator-authorizes: B's bastion replace from main at or after B's merge commit, first `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='<why>'`, then the real run with `-f plan_only=false -f confirm=REPLACE-bastion@<sha>`, the real run not before 2026-12-16T01:41:49Z and only once the re-read window holds 14 days and 50 executions (each a separate typed go naming the exact command)
 - Hold: Operator-authorizes: if B's replace is not ready, the merge of the revert PR of B and the replace that follows it (each a separate typed go naming the exact command)
 
 ## Class R Checks
 
-- Unverified: the verdict-line re-read (14 days, 50 executions) - not before 2026-12-16T01:41:49Z.
+- Unverified: the verdict-line re-read at merge (>=50 executions, <10% gate-red, no episode >4 h; 2026-12-06 read: 355, 2.3%, 3 h 23 min); the 14-day span before the real replace - not before 2026-12-16T01:41:49Z.
 - Unverified: B-pre-1, main's web-platform deploy and latest push-apply green with the SSH stage - read at ready and at merge.
 - Unverified: B-pre-4c, `soleur-bastion-prd` `paused=false status=up` - read at ready and at merge.
 - Unverified: B-12, the three #12880 reads - at sign-off.
@@ -1283,7 +1284,7 @@ ordering recorded by the rehearsal.
   row is re-applied every 15 min and a non-root change cannot persist), or edit the
   gate. Each needs root on the bastion, which already defeats every on-host check; recorded in the
   ADR addendum.
-- **The ruled earliest merge** (2026-12-16) can slip with any precondition; B stays a draft until then.
+- **The ruled earliest real replace** (2026-12-16) can slip with any precondition; the merge may come earlier on the re-read thresholds (ADR-327 amended 2026-12-06).
 
 ## Sharp Edges
 

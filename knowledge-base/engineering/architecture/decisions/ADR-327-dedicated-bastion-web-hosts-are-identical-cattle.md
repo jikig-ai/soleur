@@ -347,6 +347,11 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
   the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
   dispatch runs of `apply-web-platform-infra.yml`. It needs 14 days and 50 executions; if unmet, the PR waits.
+  Amended 2026-12-06 (Ruled by CTO agent): for host-edit PR B only, which moves no caller and whose merge applies
+  nothing to the bastion, the merge needs the verdict-line re-read at merge to show at least 50 executions, a point
+  estimate under 10% gate-red, and no episode over 4 h. The 14-day span moves to B's first real `bastion-host-replace`
+  dispatch (`plan_only=false`), which waits until the window holds 14 days and 50 executions. The jump and connector
+  PRs keep this rule unchanged.
 
 ### Constraints on the later PRs
 
