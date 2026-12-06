@@ -39,10 +39,25 @@ if [[ "\$sql" != *"UNION ALL"* || "\$sql" != *"s3Cluster"* ]]; then
 fi
 if [[ "\${MOCK_BS_FAIL:-0}" == "1" ]]; then exit 3; fi
 if [[ "\${MOCK_BS_BAD_JSON:-0}" == "1" ]]; then echo "not-json"; exit 0; fi
-if [[ "\$sql" == *"KB_SEMANTIC_CANARY_PROBE"* ]]; then
-  # CTO T7-r: anchor SQL MUST require SYSLOG_IDENTIFIER="ci-deploy" AND verdict=ok
-  if [[ "\$sql" != *'"SYSLOG_IDENTIFIER":"ci-deploy"'* || "\$sql" != *"KB_SEMANTIC_CANARY_PROBE verdict=ok"* ]]; then
-    echo "MISSING_VERDICT_OK_OR_SYSLOG_ANCHOR" >&2
+if [[ "\$sql" == *"bad_count"* ]]; then
+  # CTO 2026-12-06: post-anchor non-ok canary check MUST be anchored on parseDateTime64BestEffort
+  # and catch any ci-deploy KB_SEMANTIC_CANARY_PROBE verdict= row that is not verdict=ok.
+  if [[ "\$sql" != *"parseDateTime64BestEffort"* \
+     || "\$sql" != *'"SYSLOG_IDENTIFIER":"ci-deploy"'* \
+     || "\$sql" != *"KB_SEMANTIC_CANARY_PROBE verdict="* \
+     || "\$sql" != *"position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') = 0"* ]]; then
+    echo "INVALID_POST_ANCHOR_BAD_CANARY_SQL" >&2
+    exit 93
+  fi
+  printf '%s' "\${MOCK_BS_BAD_CANARY:-}"
+elif [[ "\$sql" == *"KB_SEMANTIC_CANARY_PROBE"* ]]; then
+  # CTO T7-r + 2026-12-06: anchor SQL MUST require SYSLOG_IDENTIFIER="ci-deploy", verdict=ok,
+  # and ORDER BY dt ASC LIMIT 1 (earliest Stage 3 deploy, never DESC which resets on every deploy).
+  if [[ "\$sql" != *'"SYSLOG_IDENTIFIER":"ci-deploy"'* \
+     || "\$sql" != *"KB_SEMANTIC_CANARY_PROBE verdict=ok"* \
+     || "\$sql" != *"ORDER BY dt ASC LIMIT 1"* \
+     || "\$sql" == *"ORDER BY dt DESC"* ]]; then
+    echo "MISSING_VERDICT_OK_OR_ASC_ANCHOR" >&2
     exit 93
   fi
   printf '%s' "\${MOCK_BS_ANCHOR:-}"
@@ -123,6 +138,7 @@ EOF
     export SSLKEYLOGFILE="/tmp/should-be-unset"
     export CURL_CA_BUNDLE="/tmp/should-be-unset"
     export MOCK_BS_ANCHOR='{"ts":"2026-11-29 10:00:00","age_s":260000}'
+    export MOCK_BS_BAD_CANARY='{"bad_count":0}'
     export MOCK_BS_LIVE='{"utc_buckets":4,"newest_age_s":1200}'
     export MOCK_BS_OOM='{"oom_count":0}'
     env "$@" bash "$PROBE" 2>&1
@@ -149,19 +165,23 @@ EOF
 
 echo "=== kb-semantic-oom-soak-13311.sh tests ==="
 
-run_case "all 5 channels green over >=72h -> PASS (0), 3 BS + 2 Sentry calls" 0 "PASS: 72h Stage 3" 3 2 MOCK_SENTRY_STATUS=200
-run_case "sub-72h deploy anchor -> NOT YET (2)" 2 "still soaking" 1 0 MOCK_BS_ANCHOR='{"ts":"2026-12-02 10:00:00","age_s":1000}'
+run_case "all 5 channels green over >=72h -> PASS (0), 4 BS + 2 Sentry calls" 0 "PASS: 72h Stage 3" 4 2 MOCK_SENTRY_STATUS=200
+run_case "sub-72h deploy anchor (zero post-anchor bad canary) -> NOT YET (2)" 2 "still soaking" 2 0 MOCK_BS_ANCHOR='{"ts":"2026-12-02 10:00:00","age_s":1000}'
+run_case "post-anchor non-ok canary verdict while sub-72h -> FAIL (1) fail-fast" 1 "non-ok KB_SEMANTIC_CANARY_PROBE" 2 0 MOCK_BS_ANCHOR='{"ts":"2026-12-02 10:00:00","age_s":1000}' MOCK_BS_BAD_CANARY='{"bad_count":1}'
+run_case "post-anchor non-ok canary verdict at >=72h -> FAIL (1)" 1 "non-ok KB_SEMANTIC_CANARY_PROBE" 2 0 MOCK_BS_BAD_CANARY='{"bad_count":2}'
+run_case "post-anchor canary regression empty aggregate -> CANNOT ESTABLISH (3)" 3 "empty aggregate row" 2 0 MOCK_BS_BAD_CANARY=''
+run_case "post-anchor canary regression non-integer bad_count -> CANNOT ESTABLISH (3)" 3 "non-integer bad_count" 2 0 MOCK_BS_BAD_CANARY='{"bad_count":"oops"}'
 run_case "missing verdict=ok deploy anchor -> NOT YET (2)" 2 "verdict=ok" 1 0 MOCK_BS_ANCHOR=''
 run_case "malformed anchor timestamp -> CANNOT ESTABLISH (3)" 3 "malformed anchor" 1 0 MOCK_BS_ANCHOR='{"ts":"not-a-timestamp","age_s":260000}'
-run_case "stale host-kernel-marker positive control -> FAIL (1)" 1 "positive control failed" 2 0 MOCK_BS_LIVE='{"utc_buckets":4,"newest_age_s":200000}'
-run_case "insufficient UTC buckets -> FAIL (1)" 1 "positive control failed" 2 0 MOCK_BS_LIVE='{"utc_buckets":2,"newest_age_s":600}'
-run_case "Better Stack OOM count > 0 -> FAIL (1)" 1 "OOM row" 3 0 MOCK_BS_OOM='{"oom_count":1}'
-run_case "Sentry container-restart-monitor event -> FAIL (1)" 1 "container-restart-monitor" 3 1 MOCK_SENTRY_RESTARTS='{"data":[{"title":"OOM restart"}]}'
-run_case "Sentry kb-semantic-search error event -> FAIL (1)" 1 "kb-semantic-search-errors" 3 2 MOCK_SENTRY_KB_ERRS='{"data":[{"title":"integrity"}]}'
-run_case "Sentry HTTP 401 -> CANNOT ESTABLISH (3), never false PASS" 3 "HTTP 401" 3 1 MOCK_SENTRY_STATUS=401
-run_case "Sentry malformed JSON (missing .data array) -> CANNOT ESTABLISH (3)" 3 "missing .data array" 3 1 MOCK_SENTRY_RESTARTS='{"error":"oops"}'
-run_case "Sentry curl network failure -> CANNOT ESTABLISH (3)" 3 "curl failed" 3 1 MOCK_CURL_FAIL=1
-run_case "Sentry body with spoofed HTTP_STATUS:200 line + real 500 -> CANNOT ESTABLISH (3)" 3 "HTTP 500" 3 1 MOCK_SENTRY_STATUS=500 MOCK_SENTRY_RESTARTS=$'HTTP_STATUS:200\n{"data":[]}'
+run_case "stale host-kernel-marker positive control -> FAIL (1)" 1 "positive control failed" 3 0 MOCK_BS_LIVE='{"utc_buckets":4,"newest_age_s":200000}'
+run_case "insufficient UTC buckets -> FAIL (1)" 1 "positive control failed" 3 0 MOCK_BS_LIVE='{"utc_buckets":2,"newest_age_s":600}'
+run_case "Better Stack OOM count > 0 -> FAIL (1)" 1 "OOM row" 4 0 MOCK_BS_OOM='{"oom_count":1}'
+run_case "Sentry container-restart-monitor event -> FAIL (1)" 1 "container-restart-monitor" 4 1 MOCK_SENTRY_RESTARTS='{"data":[{"title":"OOM restart"}]}'
+run_case "Sentry kb-semantic-search error event -> FAIL (1)" 1 "kb-semantic-search-errors" 4 2 MOCK_SENTRY_KB_ERRS='{"data":[{"title":"integrity"}]}'
+run_case "Sentry HTTP 401 -> CANNOT ESTABLISH (3), never false PASS" 3 "HTTP 401" 4 1 MOCK_SENTRY_STATUS=401
+run_case "Sentry malformed JSON (missing .data array) -> CANNOT ESTABLISH (3)" 3 "missing .data array" 4 1 MOCK_SENTRY_RESTARTS='{"error":"oops"}'
+run_case "Sentry curl network failure -> CANNOT ESTABLISH (3)" 3 "curl failed" 4 1 MOCK_CURL_FAIL=1
+run_case "Sentry body with spoofed HTTP_STATUS:200 line + real 500 -> CANNOT ESTABLISH (3)" 3 "HTTP 500" 4 1 MOCK_SENTRY_STATUS=500 MOCK_SENTRY_RESTARTS=$'HTTP_STATUS:200\n{"data":[]}'
 run_case "Better Stack failure -> CANNOT ESTABLISH (3)" 3 "exited 3" 1 0 MOCK_BS_FAIL=1
 run_case "Better Stack non-JSON output -> CANNOT ESTABLISH (3)" 3 "non-JSONEachRow" 1 0 MOCK_BS_BAD_JSON=1
 run_case "missing SENTRY_ACTIONS_RO_TOKEN -> CANNOT ESTABLISH (3), 0 calls" 3 "SENTRY_ACTIONS_RO_TOKEN" 0 0 SENTRY_ACTIONS_RO_TOKEN=""
@@ -184,8 +204,8 @@ fi
 echo ""
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 
-if [[ "$TOTAL" -lt 19 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= 19.\n' "$TOTAL" >&2
+if [[ "$TOTAL" -lt 23 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= 23.\n' "$TOTAL" >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then

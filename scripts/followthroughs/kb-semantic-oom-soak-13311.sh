@@ -3,8 +3,9 @@
 #
 # READ-ONLY, verify-completion (CTO T7-r). Evaluates live Better Stack ClickHouse
 # (hot remote() UNION ALL archive s3Cluster()) and Sentry Events API channels:
-#   1. Deploy anchor (`SYSLOG_IDENTIFIER="ci-deploy"` with `KB_SEMANTIC_CANARY_PROBE verdict=ok`)
-#      aged >= 72h (internal floor).
+#   1. Deploy anchor: earliest `SYSLOG_IDENTIFIER="ci-deploy"` row with
+#      `KB_SEMANTIC_CANARY_PROBE verdict=ok` in the 30d hot+archive window aged >= 72h,
+#      plus zero post-anchor non-`ok` `KB_SEMANTIC_CANARY_PROBE verdict=` rows (fail-fast).
 #   2. Web-host liveness (`host-kernel-marker`) across >= 3 distinct UTC day buckets,
 #      newest row <= 26h old (positive control against silent ingest blackout).
 #   3. Zero kernel OOM rows AND zero `soleur-web-platform` OOM/137/fatal rows in Better Stack
@@ -88,10 +89,12 @@ run_bs_sql() {
   return 0
 }
 
-# ---- 1. Deploy anchor >= SOAK_SECONDS (hot + S3 archive UNION) ----
-# CTO T7-r: require SYSLOG_IDENTIFIER="ci-deploy" AND KB_SEMANTIC_CANARY_PROBE verdict=ok.
+# ---- 1. Deploy anchor >= SOAK_SECONDS + post-anchor canary integrity (hot + S3 archive UNION) ----
+# CTO T7-r + 2026-12-06: anchor on the EARLIEST SYSLOG_IDENTIFIER="ci-deploy" row with
+# KB_SEMANTIC_CANARY_PROBE verdict=ok (`ORDER BY dt ASC LIMIT 1`, never DESC which resets on
+# every routine deploy) and fail fast on any subsequent non-ok verdict since that anchor.
 # Uses position() (never LIKE, where underscores are single-char wildcards).
-ANCHOR_SQL="SELECT toString(dt) AS ts, greatest(0, toInt64(dateDiff('second', dt, now()))) AS age_s FROM ${BS_UNION} WHERE dt >= now() - INTERVAL 30 DAY AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') > 0 ORDER BY dt DESC LIMIT 1 FORMAT JSONEachRow"
+ANCHOR_SQL="SELECT toString(dt) AS ts, greatest(0, toInt64(dateDiff('second', dt, now()))) AS age_s FROM ${BS_UNION} WHERE dt >= now() - INTERVAL 30 DAY AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') > 0 ORDER BY dt ASC LIMIT 1 FORMAT JSONEachRow"
 ANCHOR_OUT=$(run_bs_sql "$ANCHOR_SQL") || exit 3
 if [[ -z "$ANCHOR_OUT" ]]; then
   echo "NOT YET: no Stage 3 KB_SEMANTIC_CANARY_PROBE verdict=ok ci-deploy anchor observed yet in Better Stack (30d hot+archive)"
@@ -107,6 +110,24 @@ if ! [[ "$ANCHOR_TS" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]T][0-9]{2}:[0-9]{2}
   echo "TRANSIENT: malformed anchor timestamp ts='$ANCHOR_TS'" >&2
   exit 3
 fi
+
+# ---- 1b. Post-anchor canary regression check (fail-fast before 72h age gate) ----
+BAD_CANARY_SQL="SELECT count() AS bad_count FROM ${BS_UNION} WHERE dt >= parseDateTime64BestEffort('${ANCHOR_TS}', 6, 'UTC') AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') = 0 FORMAT JSONEachRow"
+BAD_CANARY_OUT=$(run_bs_sql "$BAD_CANARY_SQL") || exit 3
+if [[ -z "$BAD_CANARY_OUT" ]]; then
+  echo "TRANSIENT: empty aggregate row from Better Stack post-anchor canary regression query" >&2
+  exit 3
+fi
+BAD_CANARY_COUNT=$(printf '%s\n' "$BAD_CANARY_OUT" | jq -r '.bad_count // ""' | head -1)
+if ! [[ "$BAD_CANARY_COUNT" =~ ^[0-9]+$ ]]; then
+  echo "TRANSIENT: non-integer bad_count='$BAD_CANARY_COUNT'" >&2
+  exit 3
+fi
+if [[ "$BAD_CANARY_COUNT" -ne 0 ]]; then
+  echo "FAIL: observed ${BAD_CANARY_COUNT} non-ok KB_SEMANTIC_CANARY_PROBE row(s) since deploy anchor ${ANCHOR_TS}"
+  exit 1
+fi
+
 if [[ "$ANCHOR_AGE_S" -lt "$SOAK_SECONDS" ]]; then
   echo "NOT YET: still soaking — deploy anchor ts=${ANCHOR_TS} age_s=${ANCHOR_AGE_S} < required ${SOAK_SECONDS}s (72h)"
   exit 2
@@ -131,7 +152,7 @@ if [[ "$UTC_BUCKETS" -lt "$MIN_UTC_BUCKETS" || "$NEWEST_AGE_S" -gt "$LIVENESS_MA
 fi
 
 # ---- 3. Better Stack: ZERO kernel OOM & ZERO soleur-web-platform OOM/137/fatal rows since deploy anchor ----
-OOM_SQL="SELECT count() AS oom_count FROM ${BS_UNION} WHERE dt >= parseDateTime64BestEffort('${ANCHOR_TS}', 3, 'UTC') AND ((position(raw, '\"SYSLOG_IDENTIFIER\":\"kernel\"') > 0 AND (position(raw, 'Out of memory:') > 0 OR position(raw, 'oom-kill') > 0 OR position(raw, 'Killed process') > 0)) OR (position(raw, '\"CONTAINER_NAME\":\"soleur-web-platform\"') > 0 AND (position(raw, 'JavaScript heap out of memory') > 0 OR position(raw, 'ENOMEM') > 0 OR position(raw, 'exit code 137') > 0))) FORMAT JSONEachRow"
+OOM_SQL="SELECT count() AS oom_count FROM ${BS_UNION} WHERE dt >= parseDateTime64BestEffort('${ANCHOR_TS}', 6, 'UTC') AND ((position(raw, '\"SYSLOG_IDENTIFIER\":\"kernel\"') > 0 AND (position(raw, 'Out of memory:') > 0 OR position(raw, 'oom-kill') > 0 OR position(raw, 'Killed process') > 0)) OR (position(raw, '\"CONTAINER_NAME\":\"soleur-web-platform\"') > 0 AND (position(raw, 'JavaScript heap out of memory') > 0 OR position(raw, 'ENOMEM') > 0 OR position(raw, 'exit code 137') > 0))) FORMAT JSONEachRow"
 OOM_OUT=$(run_bs_sql "$OOM_SQL") || exit 3
 if [[ -z "$OOM_OUT" ]]; then
   echo "TRANSIENT: empty aggregate row from Better Stack OOM query" >&2
@@ -192,5 +213,5 @@ check_sentry_zero() {
 check_sentry_zero "container-restart-monitor" 'feature:"container-restart-monitor" !op:"recovered"' || exit $?
 check_sentry_zero "kb-semantic-search-errors" 'feature:"kb-semantic-search" level:error' || exit $?
 
-echo "PASS: 72h Stage 3 KB semantic OOM soak green (anchor_ts=${ANCHOR_TS} age_s=${ANCHOR_AGE_S} utc_buckets=${UTC_BUCKETS} newest_age_s=${NEWEST_AGE_S} bs_oom=0 sentry_restarts=0 sentry_kb_errors=0)"
+echo "PASS: 72h Stage 3 KB semantic OOM soak green (anchor_ts=${ANCHOR_TS} age_s=${ANCHOR_AGE_S} post_anchor_bad_canary=0 utc_buckets=${UTC_BUCKETS} newest_age_s=${NEWEST_AGE_S} bs_oom=0 sentry_restarts=0 sentry_kb_errors=0)"
 exit 0
