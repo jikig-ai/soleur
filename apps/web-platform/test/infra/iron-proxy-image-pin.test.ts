@@ -162,7 +162,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   });
 });
 
-type Step = { name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown>; shell?: string };
+type Step = { name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown>; shell?: string; env?: Record<string, string> };
 type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; "continue-on-error"?: unknown; environment?: unknown };
 
 const MIRROR_IF = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'";
