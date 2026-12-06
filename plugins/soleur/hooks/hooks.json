@@ -123,7 +123,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/unkept-promise-hook.sh"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/unkept-promise-hook.sh",
+            "timeout": 10
           }
         ]
       }

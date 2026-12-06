@@ -831,7 +831,7 @@ Present proposals one at a time using **AskUserQuestion** with options:
 
 **Options:**
 
-1. **Accept** - Write the bullet to the definition file and add the definition name to the learning's `synced_to` frontmatter. If the learning has no YAML frontmatter block, prepend a minimal `---` block with only `synced_to: [definition-name]`.
+1. **Accept** - Write the bullet to the definition file beside its closest related bullet, never last in its list (#13545), and add the definition name to the learning's `synced_to` frontmatter. If the learning has no YAML frontmatter block, prepend a minimal `---` block with only `synced_to: [definition-name]`.
 2. **Skip** - Move to next proposal. No tracking written (proposal may reappear on next run).
 3. **Edit** - Modify the bullet text, then re-display for final Accept/Skip.
 4. **Done reviewing** - Stop Phase 4. Unreviewed proposals reappear on next `soleur:sync` run.

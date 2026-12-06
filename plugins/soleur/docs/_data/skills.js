@@ -36,7 +36,7 @@ const SKILL_CATEGORIES = {
   "social-distribute": "Content & Release",
   triage: "Content & Release",
 
-  // Development (14)
+  // Development (16)
   "agent-native-architecture": "Development",
   "agent-native-audit": "Development",
   "andrew-kane-gem-writer": "Development",
@@ -46,6 +46,8 @@ const SKILL_CATEGORIES = {
   "docs-site": "Development",
   "dspy-ruby": "Development",
   "frontend-design": "Development",
+  mastra: "Development",
+  "nextjs-react": "Development",
   "pencil-setup": "Development",
   "skill-creator": "Development",
   "spec-templates": "Development",
