@@ -111,6 +111,9 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          # #13199 P3: only the web-root leg plans the R2 buckets; every other leg keeps the
+          # stand-in. The census (G8a) pins this exact expression.
+          r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' }}
 
       - name: Generate CI SSH key
         run: |

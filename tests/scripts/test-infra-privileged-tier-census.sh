@@ -2523,15 +2523,87 @@ G6_OPTIN_EXPECTED = ({"workflows/apply-deploy-pipeline-fix.yml::apply",
                       "workflows/apply-web-platform-infra.yml::web_host_create",
                       "workflows/apply-web-platform-infra.yml::web_host_replace"}
                      if CHECK_GIT else {"workflows/tierb-apply.yml::apply"})
-g6_optin = set()
+# The OPT-IN WALKER, shared by G6q and G8a (#13199 P3, S2). A loader step counts as opted in to
+# <key> whenever the key is PRESENT and its value is anything other than the literal `false`: a
+# literal-`true`-only count is blind to an `${{ ... }}` expression that evaluates to "true" at run
+# time. Values are normalised (a YAML bool becomes "true"/"false") and compared by EXACT string
+# against an expected (job -> value) map, so an expression where `true` belongs reds as well.
+def loader_optins(key):
+    got = {}
+    for j in jobs:
+        for st in j.steps:
+            if "infra-credentials" not in str(st.get("uses") or ""):
+                continue
+            w = st.get("with") or {}
+            if key not in w:
+                continue
+            v = w[key]
+            v = ("true" if v else "false") if isinstance(v, bool) else str(v).strip()
+            if v != "false":
+                got[j.id] = v
+    return got
+
+def optin_diff(got, want):
+    return "missing=%s extra=%s wrong-value=%s" % (
+        sorted(set(want) - set(got)), sorted(set(got) - set(want)),
+        sorted("%s=%s" % (k, got[k]) for k in got if k in want and got[k] != want[k]))
+
+G6_OPTIN_MAP = {k: "true" for k in G6_OPTIN_EXPECTED}
+g6_optin = loader_optins("github-app-runtime-token")
+check("G6q: exactly the delivering jobs opt in to the token (github-app-runtime-token: true; any value but the "
+      "literal false counts) [%d opted in, %d expected]" % (len(g6_optin), len(G6_OPTIN_EXPECTED)),
+      g6_optin == G6_OPTIN_MAP, optin_diff(g6_optin, G6_OPTIN_MAP))
+
+# G8a (#13199 P3) -- the EXACT set of jobs that opt in to the two account-wide R2 tokens, with the
+# exact value each carries. The drift job opts in only on its web-root leg, by exactly this
+# expression; its matrix must still list that leg, or a renamed directory leaves an opt-in that
+# never fires (and the web leg's R2 refresh 401s). To add a job: the `with:` line on its loader
+# step AND this map, in the same PR (runbook infra-credential-tiers-8209.md, "R2 account tokens").
+R2_DRIFT_EXPR = "${{ matrix.directory == 'apps/web-platform/infra' }}"
+R2_OPTIN_EXPECTED = ({"workflows/apply-web-platform-infra.yml::apply": "true",
+                      "workflows/apply-deploy-pipeline-fix.yml::apply": "true",
+                      "workflows/scheduled-terraform-drift.yml::drift-check": R2_DRIFT_EXPR}
+                     if CHECK_GIT else
+                     {"workflows/tierb-apply.yml::apply": "true",
+                      "workflows/tierb-drift.yml::drift-check": R2_DRIFT_EXPR})
+r2_optin = loader_optins("r2-account-tokens")
+g8a_bad = []
+for jid, v in sorted(r2_optin.items()):
+    if v != R2_DRIFT_EXPR:
+        continue
+    jb = next((j for j in jobs if j.id == jid), None)
+    dirs = (((jb.body.get("strategy") or {}).get("matrix") or {}).get("directory") or []) if jb else []
+    flat = [str(d) for d in dirs] if isinstance(dirs, list) else []
+    if "apps/web-platform/infra" not in flat:
+        g8a_bad.append("%s: matrix.directory does not list apps/web-platform/infra" % jid)
+check("G8a: exactly the R2-managing jobs opt in to r2-account-tokens, each with its exact value, and the drift "
+      "job's matrix still lists the web root [%d opted in, %d expected]" % (len(r2_optin), len(R2_OPTIN_EXPECTED)),
+      r2_optin == R2_OPTIN_EXPECTED and not g8a_bad,
+      "%s %s" % (optin_diff(r2_optin, R2_OPTIN_EXPECTED), g8a_bad))
+
+# G8b (#13199 P3, R6/S5) -- every job that opts into r2-account-tokens or github-app-runtime-token has
+# EXACTLY ONE loader step: a later loader step re-exports the stand-in (or "") and overwrites the
+# delivered value. The population is the union of both opt-in maps, asserted equal to the expected
+# union (not >= 1). Second clause: no composite action other than the loader itself `uses:` the
+# loader, so an opt-in cannot hide behind a wrapper the job walk does not see. Reusable
+# (workflow_call) workflows are walked as jobs already and are not banned.
+g8b_pop = set(r2_optin) | set(g6_optin)
+g8b_bad = []
 for j in jobs:
-    for s in j.steps:
-        if "infra-credentials" in str(s.get("uses") or "") and \
-           str((s.get("with") or {}).get("github-app-runtime-token", "")).strip().lower() == "true":
-            g6_optin.add(j.id)
-check("G6q: exactly the delivering jobs opt in to the token (github-app-runtime-token: true) [%d opted in, %d expected]"
-      % (len(g6_optin), len(G6_OPTIN_EXPECTED)), g6_optin == G6_OPTIN_EXPECTED,
-      "missing=%s extra=%s" % (sorted(G6_OPTIN_EXPECTED - g6_optin), sorted(g6_optin - G6_OPTIN_EXPECTED)))
+    if j.id not in g8b_pop:
+        continue
+    k = sum(1 for st in j.steps if re.match(r"^\./\.github/actions/infra-credentials/?$", str(st.get("uses") or "").strip()))
+    if k != 1:
+        g8b_bad.append("%s has %d loader steps" % (j.id, k))
+for ap in sorted(glob.glob(os.path.join(GHDIR, "actions", "*", "action.y*ml"))):
+    if os.path.basename(os.path.dirname(ap)) == "infra-credentials":
+        continue
+    if re.search(r"uses:\s*['\"]?\./\.github/actions/infra-credentials", open(ap, encoding="utf-8", errors="replace").read()):
+        g8b_bad.append("composite %s uses the loader" % os.path.relpath(ap, GHDIR))
+g8b_want = len(set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED))
+check("G8b: every opted-in job (r2-account-tokens or github-app-runtime-token) has exactly one loader step, and no "
+      "composite action wraps the loader [%d opted-in jobs, %d expected]" % (len(g8b_pop), g8b_want),
+      len(g8b_pop) == g8b_want and not g8b_bad, g8b_bad[:5])
 
 # G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b),
 # widened for #13471 dual-org soak: jikig-ai/soleur + soleur-ai/soleur).
@@ -2629,7 +2701,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=52  # 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=54  # 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -2823,6 +2895,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           github-app-runtime-token: true
+          r2-account-tokens: true
       - name: Extract backend credentials
         run: |
           set -euo pipefail
@@ -2841,6 +2914,27 @@ jobs:
               -target=doppler_service_token.write \
               -target=github_actions_secret.doppler_token_write
           bash scripts/tierb-helper.sh
+EOF
+
+# (#13199 P3) The drift-shaped R2 opt-in: a matrix job that opts in only on its web-root leg, by
+# the exact expression G8a expects. G8a also reads this job's matrix for that leg.
+cat > "$FIX/tree/.github/workflows/tierb-drift.yml" <<'EOF'
+name: fixture tier-b drift
+on: workflow_dispatch
+jobs:
+  drift-check:
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    strategy:
+      matrix:
+        directory:
+          - apps/web-platform/infra
+          - apps/web-platform/infra/sentry
+    steps:
+      - uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' }}
 EOF
 
 # A local reusable-workflow pair (#12873): the caller passes the environment secret BY NAME and
@@ -5029,6 +5123,49 @@ if fixture_written g6q-fourth-opt-in "$MUTDIR/tree/.github/workflows/zz-g6q.yml"
   fixcensus "$MUTDIR" "$T/mut/g6q-extra.tsv" ""
   mutant_red g6q-fourth-opt-in wf_row "$T/mut/g6q-extra.tsv" "G6q:"
 fi
+# Row q (S2, #13199 P3) — an expression where `true` belongs: a literal-true-only walker missed it.
+MUTDIR="$(fixcopy g6q-expr)"; assert_fixture_dir "$MUTDIR"
+if mutate g6q-opt-in-expression "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 "s/^          github-app-runtime-token: true\$/          github-app-runtime-token: \${{ github.event_name == 'push' }}/"; then
+  fixcensus "$MUTDIR" "$T/mut/g6q-expr.tsv" ""
+  mutant_red g6q-opt-in-expression wf_row "$T/mut/g6q-expr.tsv" "G6q:"
+fi
+# G8a (#13199 P3) — the R2 opt-in map: an opt-in dropped, the drift expression widened to `true`,
+# the drift matrix losing its web-root leg, and a third job opting in.
+MUTDIR="$(fixcopy g8a-drop)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-opt-in-dropped "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          r2-account-tokens: true$/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-drop.tsv" ""
+  mutant_red g8a-opt-in-dropped wf_row "$T/mut/g8a-drop.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-widen)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-drift-expression-widened "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          r2-account-tokens: \$\{\{ matrix\.directory == .apps\/web-platform\/infra. \}\}$/          r2-account-tokens: true/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-widen.tsv" ""
+  mutant_red g8a-drift-expression-widened wf_row "$T/mut/g8a-widen.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-leg)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-matrix-web-leg-renamed "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's/^          - apps\/web-platform\/infra$/          - apps\/web-platform\/infra-renamed/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-leg.tsv" ""
+  mutant_red g8a-matrix-web-leg-renamed wf_row "$T/mut/g8a-leg.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8a-extra)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  extra:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n          r2-account-tokens: true\n' > "$MUTDIR/tree/.github/workflows/zz-g8a.yml"
+if fixture_written g8a-third-opt-in "$MUTDIR/tree/.github/workflows/zz-g8a.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-extra.tsv" ""
+  mutant_red g8a-third-opt-in wf_row "$T/mut/g8a-extra.tsv" "G8a:"
+fi
+# G8b (#13199 P3) — a second loader step in an opted-in job (it would re-export the stand-in over
+# the delivered value), and a composite that wraps the loader.
+MUTDIR="$(fixcopy g8b-second)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-second-loader-step "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 1 "/^          r2-account-tokens: \\\$\\{\\{ matrix/a\\      - uses: ./.github/actions/infra-credentials"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-second.tsv" ""
+  mutant_red g8b-second-loader-step wf_row "$T/mut/g8b-second.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-wrap)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-wrap"
+printf 'name: zz wrap\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/infra-credentials\n' > "$MUTDIR/tree/.github/actions/zz-wrap/action.yml"
+if fixture_written g8b-composite-wraps-loader "$MUTDIR/tree/.github/actions/zz-wrap/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-wrap.tsv" ""
+  mutant_red g8b-composite-wraps-loader wf_row "$T/mut/g8b-wrap.tsv" "G8b:"
+fi
 # Row s — the caller-ref pin dropped; the tag arm restored; the repository value resolved and wrong.
 MUTDIR="$(fixcopy g6s-ref)"; assert_fixture_dir "$MUTDIR"
 if mutate g6s-workflow-ref-flag-dropped "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 1 '/--certificate-github-workflow-ref=/d'; then
@@ -5750,7 +5887,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=205  # union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=212  # 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -5839,7 +5976,8 @@ _ran=$((passes + fails))
 #   floor is a minimum-only backstop, so it must be raised in the same diff as the rows it counts.
 #   Measured: 507 ran.
 # 507 -> 509 (#13471): g6s-repository-third-entry mutant (1 landing + 1 verdict).
-FLOOR=509
+# 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
+FLOOR=525
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
