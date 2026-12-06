@@ -46,10 +46,10 @@ Ref #13199, Ref #13201, Ref #13623, Ref #13626, Ref #13627. Never print a token 
 
 ## Phase 6 — Verification and tracking
 
-- [ ] 6.1 AC-P1..P8 (loader suite, census, merge-base diff empty for `apps/web-platform`, `infra-validation.yml`, diagrams; workflow size; posture lint; no skip line in any branch commit; runbook titles match fix sentences).
+- [x] 6.1 AC-P1..P8 (loader suite, census, merge-base diff empty for `apps/web-platform`, `infra-validation.yml`, diagrams; workflow size; posture lint; no skip line in any branch commit; runbook titles match fix sentences).
 - [x] 6.2 Comment on #13199: checklist line for the deferred `variables.tf` scope-ledger update (F9).
 - [x] 6.3 Comment on #13201: checklist line — retiring `CF_API_TOKEN_R2` drops it from `R2_NAMES` in the same PR (R2).
-- [ ] 6.4 PR body: Ref #13199 / #13201 / #13623 / #13626 / #13627 (no closing keyword); S1 value claim verbatim; one part of the P3 precondition; withheld is not revoked; `Operator-authorizes: gh pr merge <N> --squash` (runs the production push-apply). `ship` marks ready and stops; no auto-merge.
+- [x] 6.4 PR body: Ref #13199 / #13201 / #13623 / #13626 / #13627 (no closing keyword); S1 value claim verbatim; one part of the P3 precondition; withheld is not revoked; `Operator-authorizes: gh pr merge <N> --squash` (runs the production push-apply). `ship` marks ready and stops; no auto-merge. (Also `Closes #13638`, the merge-hold issue, which the merge alone satisfies.)
 
 ## Post-merge (owner's typed go only; agent reads, never dispatches)
 
