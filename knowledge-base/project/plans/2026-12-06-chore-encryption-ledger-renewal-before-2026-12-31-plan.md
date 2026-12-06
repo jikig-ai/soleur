@@ -732,48 +732,48 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
 
 ## Acceptance Criteria
 
-- [ ] AC1 — `jq -r '.stores[] | select(.store=="hcloud_volume.git_data_luks") | .at_rest | has("exception"), .disclosed_as' scripts/encryption-posture-ledger.json`
+- [x] AC1 — `jq -r '.stores[] | select(.store=="hcloud_volume.git_data_luks") | .at_rest | has("exception"), .disclosed_as' scripts/encryption-posture-ledger.json`
   prints `false` and `docs/legal/privacy-policy.md:Encrypted workspace storage`.
-- [ ] AC2 — that row's `does_not_defend` contains each of: `joint seizure`, `root on the running host`,
+- [x] AC2 — that row's `does_not_defend` contains each of: `joint seizure`, `root on the running host`,
   `7455216936`, `#13620`, `2026-12-06`, `git-data-luks-reopen.sh`, `no expiry`, `system disk`, and
   does NOT contain `permanent` (CLO wording ruling). Check with one `jq … | grep -c`
   per token, each `>= 1`.
-- [ ] AC3 — `expires_on` is `2027-03-06` for both `git_data.baked_credentials_on_host` and
+- [x] AC3 — `expires_on` is `2027-03-06` for both `git_data.baked_credentials_on_host` and
   `hcloud_volume.rehearsal` (jq select by `store`). `grep -c '"expires_on": "2026-12-31"' scripts/encryption-posture-ledger.json`
   → `0`.
-- [ ] AC4 — `TZ=UTC python3 scripts/lint-encryption-posture.py --repo-sweep` exits 0 with
+- [x] AC4 — `TZ=UTC python3 scripts/lint-encryption-posture.py --repo-sweep` exits 0 with
   `0 failing checks -> PASS`, and with `--today 2027-01-01` also exits 0. (`TZ=UTC` because
   2027-03-06 is exactly 90 days from 2026-12-06; a machine whose local date lags UTC on that day sees
   91 days and FAILs. CI runners are UTC.)
-- [ ] AC5 — `bash scripts/lint-encryption-posture.test.sh` ends `FAIL=0`, TOTAL > 139. It includes
+- [x] AC5 — `bash scripts/lint-encryption-posture.test.sh` ends `FAIL=0`, TOTAL > 139. It includes
   passing rows for Guard 1 matrix 1-5, 7, 8, 10 and 11, Guard 2 matrix 1-4, 6 and 7, the MB-14,
   MB-15 and MB-16 regressions, the existing MB-1, MB-4 and MB-11 regressions (still green after the
   fixture migration), and the committed harness rows Guard 1 H1b/H2/H2b/H2c and Guard 2 H2. The
   one-time harness edits (Guard 1 H1, Guard 2 H1) are run once and recorded in the PR body. Matrix rows 7 (Guard 1) and 6 (Guard 2) run through
   `run_mutation_sed`.
-- [ ] AC6 — `grep -c '2099-01-01' scripts/lint-encryption-posture.test.sh` → `0`. WC-30's `--today`
+- [x] AC6 — `grep -c '2099-01-01' scripts/lint-encryption-posture.test.sh` → `0`. WC-30's `--today`
   is derived from the real ledger's earliest `expires_on`, with a comment explaining why.
-- [ ] AC7 — row 21's `exception.justification` and `reevaluate_when` each contain `SUPERSEDED 2026-12-06`.
+- [x] AC7 — row 21's `exception.justification` and `reevaluate_when` each contain `SUPERSEDED 2026-12-06`.
   `reevaluate_when` contains `40954446982`, `41180737686` and `6508446609`. `justification` names
   `Better Stack ingest token`, `Sentry DSN`, and says the Doppler token is outside the exception.
-- [ ] AC8 — row 8's `exception.justification` contains `SUPERSEDED 2026-12-06` adjacent to
+- [x] AC8 — row 8's `exception.justification` contains `SUPERSEDED 2026-12-06` adjacent to
   `mirrors the PROD plaintext store`. `reevaluate_when` contains `#11433`, `non-synthetic` and
   `42042079868`.
-- [ ] AC9 — the sibling census suites pass on the final diff: `bash scripts/lib/inngest-probe-row.test.sh`
+- [x] AC9 — the sibling census suites pass on the final diff: `bash scripts/lib/inngest-probe-row.test.sh`
   and `bash scripts/lint-betterstack-emitter-read.test.sh`. Any file that `rg -l 'encryption-posture-ledger\.json' --glob '!knowledge-base/**'`
   lists and the 2026-12-06 census table does not is classified before ship.
-- [ ] AC10 — `scripts/lib/test-affected-paths.sh` lists all three new paths under
+- [x] AC10 — `scripts/lib/test-affected-paths.sh` lists all three new paths under
   `AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS`: `docs/legal/data-protection-disclosure.md`,
   `plugins/soleur/docs/pages/legal/privacy-policy.md` and
   `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`.
-- [ ] AC11 — `git diff --name-only origin/main...HEAD` shows no `docs/legal/`,
+- [x] AC11 — `git diff --name-only origin/main...HEAD` shows no `docs/legal/`,
   `plugins/soleur/docs/pages/legal/`, `apps/`, `.github/` or `doppler` path. The only
   `knowledge-base/legal/` path is `article-30-register.md`.
-- [ ] AC12 — `article-30-register.md` PA-36 carries exactly one `2026-12-06 AMENDMENT (#8620)`
+- [x] AC12 — `article-30-register.md` PA-36 carries exactly one `2026-12-06 AMENDMENT (#8620)`
   (`rg -c '2026-12-06 AMENDMENT \(#8620\)' knowledge-base/legal/article-30-register.md` → `1`).
   `bash scripts/lint-legal-registers.sh` exits 0, and `bash scripts/lint-art30-reverification.sh`
   exits 0 or reports only a trigger event the PR body records.
-- [ ] AC13 — decision-challenges.md has one row per ruling, with the owner acceptance as
+- [x] AC13 — decision-challenges.md has one row per ruling, with the owner acceptance as
   `operator (legal-risk)` linking comment 7455216936.
 - [ ] AC14 — the PR body cites #8620 comments 7455177067 and 7455216936 and #6897. It uses `Ref #8620`
   and `Ref #6897` (neither issue closes here). It notes #8626 and #13428 as possible rebase conflicts.
