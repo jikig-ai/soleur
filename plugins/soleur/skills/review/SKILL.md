@@ -272,6 +272,8 @@ These agents run ONLY when the PR matches the criteria below:
 
 **If project is a Rails app (Gemfile AND config/routes.rb exist at repo root):**
 
+(`bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.sh"` prints `rails=yes` exactly when this check holds; plan-review uses the same script.)
+
 9. Task soleur:engineering:review:kieran-rails-reviewer(PR content) - Rails conventions and quality bar
 10. Task soleur:engineering:review:dhh-rails-reviewer(PR title) - Rails philosophy and anti-patterns
 
@@ -387,6 +389,8 @@ Tier resolution + the no-double-invoke rule: [risk-tier-and-fix-rounds.md](refer
 **If the diff touches a domain-model business-rule surface (#5871):**
 
 17. Domain-model register drift note — run when `git diff main...HEAD --name-only` matches `(^|/)apps/web-platform/supabase/migrations/.*\.sql$`, `(^|/)apps/web-platform/server/workspace-resolver\.ts$`, or `(^|/)knowledge-base/engineering/architecture/domain-model\.md$` (same surface as preflight Check 11). Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/domain-model-drift.sh" drift --repo . --register knowledge-base/engineering/architecture/domain-model.md` and surface **one informational line** in the review summary: `domain-model register: N stale citation(s), M undocumented table(s) — see soleur:sync domain-model`. Purely informational — the blocking enforcement is preflight Check 11 (stale-only); the non-redundant value here is the **undocumented-facts** pointer, which the ship gate deliberately does not surface (the register is a curated subset). Never blocks; no coordination logic.
+
+**Next.js/React (`soleur:nextjs-react`), every review:** run `bash "${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)" --changed-files "$(git rev-parse --git-dir)/review-changed.txt"`; on `review_trigger=true` or a non-zero exit, spawn a general-purpose Task that applies `${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/references/review-checklist.md` to the diff, given the `stack=` and `app_dirs=` lines.
 
 #### Boundary disambiguation — gdpr-gate vs. soleur:engineering:review:data-integrity-guardian vs. soleur:engineering:review:security-sentinel {#boundaries}
 

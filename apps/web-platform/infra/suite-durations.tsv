@@ -144,6 +144,7 @@ apps/web-platform/infra/nonlocal-bind-sysctl.test.sh	4000	floor
 apps/web-platform/infra/origin-tls-probe.test.sh	4000	floor
 apps/web-platform/infra/orphan-reaper.test.sh	0	measured
 apps/web-platform/infra/pages-build-identity-probe.test.sh	1000	measured
+apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	4000	floor
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	0	measured
 apps/web-platform/infra/private-nic-guard.test.sh	4000	measured
 apps/web-platform/infra/r2-soleur-account.test.sh	4000	floor

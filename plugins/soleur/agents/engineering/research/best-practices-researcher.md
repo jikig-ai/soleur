@@ -26,6 +26,7 @@ Before going online, check if curated knowledge already exists in skills:
    - Rails/Ruby → `dhh-rails-style`, `andrew-kane-gem-writer`, `dspy-ruby`
    - Frontend/Design → `frontend-design`, `swiss-design`
    - TypeScript/Node.js → `typescript-node`
+   - Next.js/React → `nextjs-react`
    - AI/Agents → `agent-native-architecture`, `create-agent-skills`
    - Documentation → `compound-capture`, `every-style-editor`
    - File operations → `rclone`, `git-worktree`
