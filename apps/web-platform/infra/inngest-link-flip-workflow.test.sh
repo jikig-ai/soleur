@@ -140,7 +140,7 @@ read -r BUD_STEP <<<"$(env -i PATH="$PATH" bash -c 'source "$1"; echo "$FLIP_STE
 [[ "$BUD_MARGIN" -ge 600 && "$BUD_MARGIN" -lt "$BUD_LEASE" ]] && ok "A63 the web-2 lease margin is at least 600 s and below the lease" || bad "A63 margin=$BUD_MARGIN lease=$BUD_LEASE"
 [[ "$FLIP_STEP_MIN" =~ ^[0-9]+$ && "$FLIP_STEP_MIN" == $(( (BUD_STEP + 59) / 60 )) ]] && ok "A64 the Run-the-flip step has its OWN timeout-minutes ($FLIP_STEP_MIN) = FLIP_STEP_BUDGET_S (${BUD_STEP} s) rounded up, so a hung flip is cut before the revert's window is spent" || bad "A64 flip step minutes=$FLIP_STEP_MIN budget=$BUD_STEP"
 check "A20 the script parses clean (bash -n)" bash -n "$BODY"
-if command -v shellcheck >/dev/null 2>&1; then check "A21 shellcheck is clean" shellcheck "$BODY"; else ok "A21 shellcheck not installed; skipped"; fi
+if command -v shellcheck >/dev/null 2>&1; then check "A21 shellcheck is clean" "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$BODY"; else ok "A21 shellcheck not installed; skipped"; fi
 
 printf '\n=== B. behaviour against stubs ===\n'
 assert_fixture_dir() {

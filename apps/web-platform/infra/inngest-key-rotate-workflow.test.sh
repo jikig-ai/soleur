@@ -205,7 +205,7 @@ RB_ADMIT_RUN="$(yq 'next(s["run"] for s in jobs["reboot"]["steps"] if s.get("id"
 
 printf '\n=== B. static: the script ===\n'
 check "B1 the script parses clean (bash -n)" bash -n "$BODY"
-if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" shellcheck "$BODY"; else ok "B2 shellcheck not installed; skipped"; fi
+if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$BODY"; else ok "B2 shellcheck not installed; skipped"; fi
 check "B3 no eval, no -k/--insecure, no credential in an argument list" bash -c "! grep -Eq '\\beval\\b|--insecure| -k |-H .?(Authorization|X-Signature)' < <(grep -v '^ *#' '$BODY')"
 check "B4 the script refuses to run under xtrace (Rule E: it handles live credentials)" grep -q 'refusing to run under xtrace' "$BODY"
 # Guard 2: the Terraform chokepoint. Strip comments and the kr_tf body, then no `terraform` word may start a command.

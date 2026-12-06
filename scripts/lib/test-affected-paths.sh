@@ -5575,3 +5575,19 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
   "scripts/lib/scratch-root.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# plugins/soleur/test/shellcheck-polite.test.sh (#13636) — T14/T15 exercise scripts/lint-workflows.sh
+# and verify call-site wiring across all 7 routed callers (5 outside plugins/soleur/), which 3-level
+# $REPO_ROOT derivation cannot resolve automatically.
+AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/lib/shellcheck-polite.sh"
+  "plugins/soleur/test/shellcheck-polite.test.sh"
+  "scripts/lint-workflows.sh"
+  "plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
+  "apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
+  "apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
+  "apps/web-platform/infra/inngest-nic-wait.test.sh"
+  "apps/web-platform/infra/key-rotate-workflow.test.sh"
+  "plugins/soleur/test/pr-overlap-preflight.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)

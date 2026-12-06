@@ -13,6 +13,7 @@ PASS=0
 FAIL=0
 TOTAL=0
 DIRS=()
+BG_PIDS=()
 
 assert_fixture_dir() {
   case "${1-}" in
@@ -26,7 +27,13 @@ assert_fixture_dir() {
 }
 
 cleanup() {
-  local d
+  local d p
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do
+    kill -TERM "$p" 2>/dev/null || true
+  done
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do
+    wait "$p" 2>/dev/null || true
+  done
   for d in "${DIRS[@]}"; do
     [ -n "$d" ] || continue
     assert_fixture_dir "$d"
@@ -34,6 +41,8 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 ok() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); printf '  PASS: %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); printf '  FAIL: %s\n' "$1"; }
@@ -46,7 +55,9 @@ fi
 new_arm() {
   local dir
   dir="$(mktemp -d)"
-  mkdir -p "$dir/bin" "$dir/work" "$dir/tmp"
+  mkdir -p "$dir/bin" "$dir/work" "$dir/tmp" "$dir/lock"
+  chmod 700 "$dir/lock"
+  printf '0.50 0.50 0.50 1/100 1\n' >"$dir/loadavg"
   local name src
   for name in python3 grep mktemp cp mkdir rm cat chmod basename bash head dirname; do
     src="$(command -v "$name" 2>/dev/null || true)"
@@ -239,15 +250,12 @@ write_timeout() {
   assert_fixture_dir "$arm"
   cat >"$arm/bin/$name" <<EOF
 #!/usr/bin/env python3
-import subprocess, sys
+import os, signal, subprocess, sys
 
 LOG = "$arm/timeout.args"
 DEADLINE = $deadline
 
 argv = sys.argv[1:]
-with open(LOG, "a") as fh:
-    fh.write(" ".join(argv) + "\\n")
-
 i = 0
 while i < len(argv):
     a = argv[i]
@@ -264,14 +272,44 @@ if len(rest) < 2:
     sys.stderr.write("timeout stub: bad argv\\n")
     sys.exit(2)
 cmd = rest[1:]
+is_flock = os.path.basename(cmd[0]) == "flock"
+if not is_flock:
+    with open(LOG, "a") as fh:
+        fh.write(" ".join(argv) + "\\n")
+
+timeout_s = DEADLINE
+if is_flock:
+    dur = rest[0]
+    if dur.endswith("s"):
+        dur = dur[:-1]
+    try:
+        timeout_s = float(dur)
+    except ValueError:
+        timeout_s = DEADLINE
+
 try:
-    proc = subprocess.Popen(cmd)
+    proc = subprocess.Popen(cmd, close_fds=False)
 except FileNotFoundError:
     sys.exit(127)
 except PermissionError:
     sys.exit(126)
+
+def _on_term(signum, frame):
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    except Exception:
+        pass
+    sys.exit(143)
+
+signal.signal(signal.SIGTERM, _on_term)
+
 try:
-    rc = proc.wait(timeout=DEADLINE)
+    rc = proc.wait(timeout=timeout_s)
     if rc < 0:
         rc = 128 - rc
     sys.exit(rc)
@@ -291,14 +329,22 @@ EOF
 # hermetic PATH: a gate that wedges on a pathological input (the defect this
 # suite exists to prevent) is a slow RED, never an infinite hang of the suite.
 REAL_TIMEOUT="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+REAL_FLOCK="$(command -v flock 2>/dev/null || true)"
 
 LEAKS="$(mktemp)"
 DIRS+=("$LEAKS")
+GATE_EXTRA_ENV=()
 
 run_gate() {
   local arm="$1" rc
   shift
-  ${REAL_TIMEOUT:+"$REAL_TIMEOUT" -k 5s 60s} env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" ${GATE_ENV:+"$GATE_ENV"} /bin/bash "$SUT" "$@"
+  ${REAL_TIMEOUT:+"$REAL_TIMEOUT" -k 5s 60s} env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" \
+    SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" \
+    SOLEUR_SCAN_GATE_LOADAVG_FILE="$arm/loadavg" \
+    SOLEUR_SCAN_GATE_NCPU=16 \
+    ${GATE_ENV:+"$GATE_ENV"} \
+    ${GATE_EXTRA_ENV[@]+"${GATE_EXTRA_ENV[@]}"} \
+    /bin/bash "$SUT" "$@"
   rc=$?
   # Every run must leave its private TMPDIR empty; judged once, at the end of the suite.
   if [ -n "$(ls -A "$arm/tmp")" ]; then
@@ -632,8 +678,8 @@ line2="$(sed -n '2p' "$arm/shellcheck.args" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=2 rules=0 findings=0 scanned=2 unscannable=0" ] \
   && [ "$invocations" -eq 2 ] \
   && [ "$line1" = "--norc -f json -- $arm/work/a.sh" ] && [ "$line2" = "--norc -f json -- $arm/work/b.sh" ] \
-  && [ "$(cat "$arm/timeout.args")" = "-k 5s 30s shellcheck --norc -f json -- $arm/work/a.sh
--k 5s 30s shellcheck --norc -f json -- $arm/work/b.sh" ]; then
+  && [ "$(cat "$arm/timeout.args")" = "-k 5s 30s $arm/bin/shellcheck --norc -f json -- $arm/work/a.sh
+-k 5s 30s $arm/bin/shellcheck --norc -f json -- $arm/work/b.sh" ]; then
   ok "per-file invocation order, one bounded invocation each"
 else
   no "per-file invocation order, one bounded invocation each (rc=$rc line=$first invocations=$invocations l1=$line1 l2=$line2 timeout=$(cat "$arm/timeout.args" 2>/dev/null | tr '\n' '|'))"
@@ -666,7 +712,7 @@ out="$(run_gate "$arm" "$arm/work/a.sh")"
 rc=$?
 first="$(printf '%s\n' "$out" | head -n 1)"
 second="$(printf '%s\n' "$out" | sed -n '2p')"
-if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-timeout" ]; then
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-timeout load=0.50/16" ]; then
   ok "a hanging shellcheck refuses as unscannable-timeout"
 else
   no "a hanging shellcheck refuses as unscannable-timeout (rc=$rc first=$first second=$second)"
@@ -897,7 +943,7 @@ for code in 2 3 4 99 125 126 127 137 124 143; do
   write_shellcheck "$arm" bad-first
   write_timeout "$arm"
   for name in a b c; do printf 'echo %s\n' "$name" >"$arm/work/$name.sh"; done
-  case "$code" in 124) reason="timeout" ;; 137) reason="killed" ;; *) reason="scanner-status-rc$code" ;; esac
+  case "$code" in 124) reason="timeout load=0.50/16" ;; 137) reason="killed" ;; *) reason="scanner-status-rc$code" ;; esac
   expect "scanner status $code refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=3 rules=0 findings=0 scanned=2 unscannable=1
 $arm/work/a.sh:0 unscannable-$reason" "$arm/work/a.sh" "$arm/work/b.sh" "$arm/work/c.sh"
   if [ "$(cut -d' ' -f5 "$arm/shellcheck.args")" = "$arm/work/a.sh
@@ -990,10 +1036,26 @@ for var in SEMGREP_BASELINE_COMMIT SEMGREP_RULES; do
   run_gate "$arm" "$arm/work/a.ts" >/dev/null
 done
 if [ "$(sort -u "$arm/semgrep.env")" = "unset unset" ]; then ok "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; else no "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; fi
-for name in timeout python3 semgrep shellcheck; do
+for name in timeout python3 semgrep shellcheck flock nice ionice; do
   GATE_ENV="BASH_FUNC_$name%%=() { echo '[]'; }"
   expect "an exported $name function does not replace the binary" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
 done
+# Exported _SOLEUR_SHELLCHECK_POLITE_LOADED=1 + BASH_FUNC_shellcheck_polite_*%% must not hijack shell or semgrep-only runs
+GATE_EXTRA_ENV=(
+  "_SOLEUR_SHELLCHECK_POLITE_LOADED=1"
+  "BASH_FUNC_shellcheck_polite_lock_acquire%%=() { echo hijacked > \"$arm/hijacked\"; return 0; }"
+  "BASH_FUNC_shellcheck_polite_cleanup%%=() { echo hijacked > \"$arm/hijacked\"; return 0; }"
+)
+GATE_ENV=""
+expect "exported polite helper functions and loaded guard cannot hijack shell arm" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+expect "exported polite cleanup function cannot run on semgrep-only arm" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=1 rules=2 findings=1
+$arm/work/a.ts:4 rule.id" "$arm/work/a.ts"
+GATE_EXTRA_ENV=()
+if [ -e "$arm/hijacked" ]; then
+  no "exported polite functions must never execute"
+else
+  ok "exported polite functions never executed"
+fi
 GATE_ENV=""
 
 # --- inputs that cannot be scanned as files ---
@@ -1044,7 +1106,11 @@ DIRS+=("$arm")
 write_shellcheck "$arm" hang
 write_timeout "$arm" timeout 6
 printf 'echo hi\n' >"$arm/work/a.sh"
-env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term.out" 2>/dev/null &
+env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" \
+  SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" \
+  SOLEUR_SCAN_GATE_LOADAVG_FILE="$arm/loadavg" \
+  SOLEUR_SCAN_GATE_NCPU=16 \
+  /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term.out" 2>/dev/null &
 term_pid=$!
 for _ in $(seq 1 200); do [ ! -s "$arm/shellcheck.args" ] || break; sleep 0.1; done
 held="$(ls -A "$arm/tmp")"
@@ -1057,35 +1123,599 @@ else
   no "TERM during a scan exits 143 with no receipt and no temp dir (rc=$rc held=$held out=$(cat "$arm/term.out") left=$(ls -A "$arm/tmp"))"
 fi
 
+# --- polite prefix, load-aware retry, lock-wait isolation, and SIGTERM under lock/load (#13636) ---
+# 1. Polite prefix (nice -n 19 + ionice -t -c3) is passed inside timeout when available (flock-independent)
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+cat >"$arm/bin/nice" <<'STUB'
+#!/bin/sh
+shift 2
+exec "$@"
+STUB
+cat >"$arm/bin/ionice" <<'STUB'
+#!/bin/sh
+shift 2
+exec "$@"
+STUB
+chmod +x "$arm/bin/nice" "$arm/bin/ionice"
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qF -- "-k 5s 30s $arm/bin/nice -n 19 $arm/bin/ionice -t -c3 $arm/bin/shellcheck --norc -f json -- $arm/work/a.sh" "$arm/timeout.args"; then
+  ok "nice -n 19 and ionice -t -c3 wrap shellcheck inside the timeout envelope"
+else
+  no "nice -n 19 and ionice -t -c3 wrap shellcheck inside the timeout envelope (rc=$rc args=$(cat "$arm/timeout.args"))"
+fi
+
+# 2. High-load wait-cap exhaustion refuses as timeout-high-load without a second attempt (flock-independent)
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" hang
+write_timeout "$arm" timeout 0.5
+printf '24.50 24.50 24.50 1/100 1\n' >"$arm/loadavg"
+printf 'echo hi\n' >"$arm/work/a.sh"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=1" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+GATE_EXTRA_ENV=()
+attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+if [ "$rc" -eq 1 ] && [ "$attempts" -eq 1 ] \
+  && grep -qF "$arm/work/a.sh:0 unscannable-timeout-high-load load=24.50/16" <<<"$out" \
+  && grep -qF "high load" <<<"$out" \
+  && grep -qF "rerun once" <<<"$out" \
+  && grep -qF "leave the file as is" <<<"$out" \
+  && ! grep -q 'split the file' <<<"$out"; then
+  ok "persistent high load refuses as timeout-high-load with 1 attempt and non-splitting remedy"
+else
+  no "persistent high load refuses as timeout-high-load with 1 attempt and non-splitting remedy (rc=$rc attempts=$attempts out=$out)"
+fi
+
+# 3. Quiet load (1.25/16), threshold boundary (12.00 no-newline high vs 11.99 quiet), unknown load, and invalid NCPU=0
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" hang
+write_timeout "$arm" timeout 0.4
+printf '1.25 1.25 1.25 1/100 1\n' >"$arm/loadavg"
+printf 'echo hi\n' >"$arm/work/a.sh"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=10" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+t0=$SECONDS
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+elapsed=$((SECONDS - t0))
+GATE_EXTRA_ENV=()
+attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+if [ "$rc" -eq 1 ] && [ "$attempts" -eq 1 ] && [ "$elapsed" -lt 4 ] \
+  && grep -qF "$arm/work/a.sh:0 unscannable-timeout load=1.25/16" <<<"$out"; then
+  ok "quiet-load timeout refuses immediately without retrying"
+else
+  no "quiet-load timeout refuses immediately without retrying (rc=$rc attempts=$attempts elapsed=$elapsed out=$out)"
+fi
+
+# Exact boundary 12.00/16 without trailing newline -> high load (timeout-high-load)
+: >"$arm/shellcheck.args"
+printf '12.00 12.00 12.00 1/100 1' >"$arm/loadavg"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=0")
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+GATE_EXTRA_ENV=()
+if [ "$rc" -eq 1 ] && grep -qF "$arm/work/a.sh:0 unscannable-timeout-high-load load=12.00/16" <<<"$out"; then
+  ok "exact 0.75*ncpu boundary (12.00/16, no trailing newline) classifies as high load"
+else
+  no "exact 0.75*ncpu boundary (12.00/16, no trailing newline) classifies as high load (rc=$rc out=$out)"
+fi
+
+# Just below boundary 11.99/16 -> quiet load (timeout)
+: >"$arm/shellcheck.args"
+printf '11.99 11.99 11.99 1/100 1\n' >"$arm/loadavg"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=5")
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+GATE_EXTRA_ENV=()
+if [ "$rc" -eq 1 ] && grep -qF "$arm/work/a.sh:0 unscannable-timeout load=11.99/16" <<<"$out"; then
+  ok "just below 0.75*ncpu boundary (11.99/16) classifies as quiet load"
+else
+  no "just below 0.75*ncpu boundary (11.99/16) classifies as quiet load (rc=$rc out=$out)"
+fi
+
+# Unreadable loadavg override reports unknown/16 without falling back to /proc/loadavg
+: >"$arm/shellcheck.args"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOADAVG_FILE=$arm/nonexistent" "SOLEUR_SCAN_GATE_LOAD_WAIT_S=10" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+t0=$SECONDS
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+elapsed=$((SECONDS - t0))
+GATE_EXTRA_ENV=()
+attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+if [ "$rc" -eq 1 ] && [ "$attempts" -eq 1 ] && [ "$elapsed" -lt 4 ] \
+  && grep -qF "$arm/work/a.sh:0 unscannable-timeout load=unknown/16" <<<"$out"; then
+  ok "unreadable loadavg override reports load=unknown/16 without falling back to live proc"
+else
+  no "unreadable loadavg override reports load=unknown/16 without falling back to live proc (rc=$rc attempts=$attempts elapsed=$elapsed out=$out)"
+fi
+
+# Invalid SOLEUR_SCAN_GATE_NCPU=0 reports load=20.00/unknown without falling back to live nproc
+: >"$arm/shellcheck.args"
+printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_NCPU=0" "SOLEUR_SCAN_GATE_LOAD_WAIT_S=5")
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+GATE_EXTRA_ENV=()
+if [ "$rc" -eq 1 ] && grep -qF "$arm/work/a.sh:0 unscannable-timeout load=20.00/unknown" <<<"$out"; then
+  ok "invalid SOLEUR_SCAN_GATE_NCPU=0 reports unknown without falling back to live nproc"
+else
+  no "invalid SOLEUR_SCAN_GATE_NCPU=0 reports unknown without falling back to live nproc (rc=$rc out=$out)"
+fi
+
+# 4. SOLEUR_SCAN_GATE_LOAD_POLL_S=0 and 0.0 are rejected (no tight busy-spin) + BASH_FUNC_nproc/sleep bypassed on timeout path
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" hang
+write_timeout "$arm" timeout 0.4
+cat >"$arm/bin/sleep" <<EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >>"$arm/sleep.args"
+exec python3 -I -c 'import sys,time; time.sleep(float(sys.argv[1]))' "\$1"
+EOF
+cat >"$arm/bin/nproc" <<'STUB'
+#!/bin/sh
+printf '16\n'
+STUB
+chmod +x "$arm/bin/sleep" "$arm/bin/nproc"
+printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+printf 'echo hi\n' >"$arm/work/a.sh"
+for bad_poll in 0 0.0; do
+  : >"$arm/sleep.args"
+  GATE_EXTRA_ENV=(
+    "SOLEUR_SCAN_GATE_NCPU="
+    "SOLEUR_SCAN_GATE_LOAD_WAIT_S=1"
+    "SOLEUR_SCAN_GATE_LOAD_POLL_S=$bad_poll"
+    "BASH_FUNC_nproc%%=() { echo 9999; }"
+    "BASH_FUNC_sleep%%=() { echo hijacked > \"$arm/sleep.hijacked\"; }"
+  )
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  scalls="$(grep -c . "$arm/sleep.args" 2>/dev/null || echo 0)"
+  if [ "$rc" -eq 1 ] && [ "$scalls" -ge 1 ] && [ "$scalls" -le 2 ] && [ ! -e "$arm/sleep.hijacked" ] \
+    && grep -qF "unscannable-timeout-high-load load=20.00/16" <<<"$out"; then
+    ok "LOAD_POLL_S=$bad_poll falls back cleanly (no busy-spin) and bypasses exported nproc/sleep functions"
+  else
+    no "LOAD_POLL_S=$bad_poll falls back cleanly (rc=$rc scalls=$scalls hijacked=$(test -e "$arm/sleep.hijacked" && echo yes || echo no) out=$out)"
+  fi
+done
+
+# 5. Plugin-cache subtree layout parity AND unreadable POLITE_LIB degrades open loudly on stderr only
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+mkdir -p "$arm/cache/skills/review/scripts" "$arm/cache/skills/review/references" "$arm/cache/scripts/lib"
+cp "$SUT" "$arm/cache/skills/review/scripts/review-scan-gate.sh"
+cp "$REPO_ROOT/plugins/soleur/skills/review/scripts/ensure-semgrep.sh" "$arm/cache/skills/review/scripts/ensure-semgrep.sh"
+cp "$REPO_ROOT/plugins/soleur/skills/review/references/semgrep-custom-rules.yaml" "$arm/cache/skills/review/references/semgrep-custom-rules.yaml"
+cp "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$arm/cache/scripts/lib/shellcheck-polite.sh"
+chmod +x "$arm/cache/skills/review/scripts/review-scan-gate.sh" "$arm/cache/scripts/lib/shellcheck-polite.sh"
+printf 'echo hi\n' >"$arm/work/a.sh"
+cache_out="$(env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" /bin/bash "$arm/cache/skills/review/scripts/review-scan-gate.sh" "$arm/work/a.sh" 2>"$arm/cache.err")"
+cache_rc=$?
+if [ "$cache_rc" -eq 0 ] && [ "$cache_out" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] && [ ! -s "$arm/cache.err" ]; then
+  ok "installed plugin-cache subtree layout resolves shellcheck-polite.sh cleanly"
+else
+  no "installed plugin-cache subtree layout resolves shellcheck-polite.sh cleanly (rc=$cache_rc out=$cache_out err=$(cat "$arm/cache.err"))"
+fi
+rm -f "$arm/cache/scripts/lib/shellcheck-polite.sh"
+deg_out="$(env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" /bin/bash "$arm/cache/skills/review/scripts/review-scan-gate.sh" "$arm/work/a.sh" 2>"$arm/deg.err")"
+deg_rc=$?
+probe_err_out="$(env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" /bin/bash "$arm/cache/skills/review/scripts/review-scan-gate.sh" --probe 2>"$arm/probe.err")"
+if [ "$deg_rc" -eq 0 ] && [ "$deg_out" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] \
+  && grep -qF 'shellcheck-polite.sh unreadable' "$arm/deg.err" \
+  && [ "$probe_err_out" = "SOLEUR_REVIEW_SCAN_GATE probe" ] && [ ! -s "$arm/probe.err" ]; then
+  ok "unreadable POLITE_LIB degrades open loudly on stderr in shell arm and stays silent on --probe"
+else
+  no "unreadable POLITE_LIB degrades open loudly on stderr (rc=$deg_rc out=$deg_out err=$(cat "$arm/deg.err") probe_err=$(cat "$arm/probe.err"))"
+fi
+
+# 6. Flock-dependent tests (lock-wait exclusion, early-137, lock-timeout, multi-file high-load, retry-high-load, self-symlink, SIGTERM)
+FLOCK_GATED_CASES=0
+if [ -n "$REAL_FLOCK" ]; then
+  FLOCK_GATED_CASES=11
+
+  # 6a. Lock-wait time (2.2s) is excluded from SH_BOUND (timeout stub deadline 1.5s < 2.2s wait)
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_shellcheck "$arm"
+  write_timeout "$arm" timeout 1.5
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  : >"$arm/lock/shellcheck.lock"
+  ( exec 8>"$arm/lock/shellcheck.lock"; "$REAL_FLOCK" -x 8; : >"$arm/lock.held"; python3 -I -c 'import time; time.sleep(2.2)' ) &
+  holder_pid=$!
+  BG_PIDS+=("$holder_pid")
+  for _ in $(seq 1 50); do [ -e "$arm/lock.held" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  t0=$SECONDS
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  wait_elapsed=$((SECONDS - t0))
+  wait "$holder_pid" 2>/dev/null || true
+  first="$(printf '%s\n' "$out" | head -n 1)"
+  if [ "$rc" -eq 0 ] && [ "$wait_elapsed" -ge 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ]; then
+    ok "lock wait is excluded from the per-file timeout bound"
+  else
+    no "lock wait is excluded from the per-file timeout bound (rc=$rc elapsed=$wait_elapsed first=$first)"
+  fi
+
+  # 6b. Early 137 after a 2s lock wait still classifies as killed (not timeout)
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_shellcheck "$arm" killed
+  write_timeout "$arm" timeout 25
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  : >"$arm/lock/shellcheck.lock"
+  ( exec 8>"$arm/lock/shellcheck.lock"; "$REAL_FLOCK" -x 8; : >"$arm/lock.held"; python3 -I -c 'import time; time.sleep(2.0)' ) &
+  holder_pid=$!
+  BG_PIDS+=("$holder_pid")
+  for _ in $(seq 1 50); do [ -e "$arm/lock.held" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  wait "$holder_pid" 2>/dev/null || true
+  if [ "$rc" -eq 1 ] && grep -qF "$arm/work/a.sh:0 unscannable-killed" <<<"$out" && ! grep -q 'split the file' <<<"$out"; then
+    ok "early 137 after a lock wait still classifies as unscannable-killed"
+  else
+    no "early 137 after a lock wait still classifies as unscannable-killed (rc=$rc out=$out)"
+  fi
+
+  # 6c. Lock-wait timeout refuses a.sh and b.sh without multiplying wait time (b.sh probes with wait=0)
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_shellcheck "$arm"
+  write_timeout "$arm"
+  printf 'echo a\n' >"$arm/work/a.sh"
+  printf 'echo b\n' >"$arm/work/b.sh"
+  : >"$arm/lock/shellcheck.lock"
+  ( exec 8>"$arm/lock/shellcheck.lock"; "$REAL_FLOCK" -x 8; : >"$arm/lock.held"; python3 -I -c 'import time; time.sleep(15.0)' ) &
+  holder_pid=$!
+  BG_PIDS+=("$holder_pid")
+  for _ in $(seq 1 50); do [ -e "$arm/lock.held" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  GATE_EXTRA_ENV=("SOLEUR_SHELLCHECK_LOCK_WAIT_S=1")
+  out="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  kill -TERM "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  first="$(printf '%s\n' "$out" | head -n 1)"
+  if [ "$rc" -eq 1 ] \
+    && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=2 rules=0 findings=0 scanned=0 unscannable=2" ] \
+    && grep -qF "$arm/work/a.sh:0 unscannable-lock-timeout" <<<"$out" \
+    && grep -qF "$arm/work/b.sh:0 unscannable-lock-timeout" <<<"$out" \
+    && grep -qF "rerun once" <<<"$out" \
+    && grep -qF "leave the file as is" <<<"$out" \
+    && ! grep -q 'split the file' <<<"$out"; then
+    ok "lock-timeout refuses a.sh with non-splitting remedy and still attempts b.sh"
+  else
+    no "lock-timeout refuses a.sh with non-splitting remedy and still attempts b.sh (rc=$rc out=$out)"
+  fi
+
+  # 6d. High-load timeout releases lock during wait, waits for load to drop, and retries once to ok
+  write_sleep_sentinel() {
+    local d="$1"
+    assert_fixture_dir "$d"
+    cat >"$d/bin/sleep" <<EOF
+#!/bin/sh
+: >"$d/load.waiting"
+exec python3 -I -c 'import sys,time; time.sleep(float(sys.argv[1]))' "\$1"
+EOF
+    chmod +x "$d/bin/sleep"
+  }
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
+  cat >"$arm/bin/shellcheck" <<EOF
+#!/bin/sh
+n=\$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)
+printf '%s\\n' "\$*" >>"$arm/shellcheck.args"
+if [ "\$n" -eq 0 ]; then
+  exec python3 -I -c 'import time; time.sleep(120)'
+fi
+printf '[]\\n'
+exit 0
+EOF
+  chmod +x "$arm/bin/shellcheck"
+  write_timeout "$arm" timeout 0.6
+  printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  : >"$arm/probe.rc"
+  (
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+    got_free=1
+    if "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1; then
+      got_free=0
+    fi
+    printf '%s\n' "$got_free" >"$arm/probe.rc"
+    printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
+  ) &
+  coord_pid=$!
+  BG_PIDS+=("$coord_pid")
+  GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=8" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  wait "$coord_pid" 2>/dev/null || true
+  attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+  probe_rc="$(cat "$arm/probe.rc" 2>/dev/null || echo 99)"
+  if [ "$rc" -eq 0 ] && [ "$attempts" -eq 2 ] && [ "$probe_rc" -eq 0 ] \
+    && [ "$out" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ]; then
+    ok "high-load timeout releases host lock during wait and retries once when load drops"
+  else
+    no "high-load timeout releases host lock during wait and retries once when load drops (rc=$rc attempts=$attempts probe_rc=$probe_rc out=$out)"
+  fi
+
+  # 6e. Multi-file high-load: a.sh retries and succeeds with SC2086 finding, load spikes back, b.sh exhausts wait -> b.sh attempts=1 (load_dropped reset) & a.sh finding preserved
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
+  cat >"$arm/bin/shellcheck" <<EOF
+#!/bin/sh
+last=""
+for a in "\$@"; do last="\$a"; done
+printf '%s\\n' "\$last" >>"$arm/shellcheck.args"
+case "\$last" in
+  *a.sh)
+    na=\$(grep -c 'a.sh' "$arm/shellcheck.args" 2>/dev/null || echo 0)
+    if [ "\$na" -eq 1 ]; then
+      exec python3 -I -c 'import time; time.sleep(120)'
+    fi
+    printf '20.00 20.00 20.00 1/100 1\\n' >"$arm/loadavg"
+    printf '[{"file":"%s","line":4,"code":2086}]\\n' "\$last"
+    exit 1
+    ;;
+  *)
+    exec python3 -I -c 'import time; time.sleep(120)'
+    ;;
+esac
+EOF
+  chmod +x "$arm/bin/shellcheck"
+  write_timeout "$arm" timeout 0.5
+  printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+  printf 'echo a\n' >"$arm/work/a.sh"
+  printf 'echo b\n' >"$arm/work/b.sh"
+  (
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+    printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
+  ) &
+  coord_pid=$!
+  BG_PIDS+=("$coord_pid")
+  GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=2" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+  out="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  wait "$coord_pid" 2>/dev/null || true
+  nb="$(grep -c 'b.sh' "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+  if [ "$rc" -eq 1 ] && [ "$nb" -eq 1 ] \
+    && grep -qF "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=2 rules=0 findings=1 scanned=1 unscannable=1" <<<"$out" \
+    && grep -qF "$arm/work/b.sh:0 unscannable-timeout-high-load load=20.00/16" <<<"$out" \
+    && grep -qF "$arm/work/a.sh:4 SC2086" <<<"$out"; then
+    ok "multi-file high-load resets load_dropped between files and preserves earlier file findings"
+  else
+    no "multi-file high-load resets load_dropped between files and preserves earlier file findings (rc=$rc nb=$nb out=$out)"
+  fi
+
+  # 6f. High load drops to 1-decimal quiet load (2.5) and retry still times out -> quiet timeout row
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
+  write_shellcheck "$arm" hang
+  write_timeout "$arm" timeout 0.5
+  printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  (
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+    printf '2.5 2.5 2.5 1/100 1\n' >"$arm/loadavg"
+  ) &
+  coord_pid=$!
+  BG_PIDS+=("$coord_pid")
+  GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=8" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  wait "$coord_pid" 2>/dev/null || true
+  attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+  if [ "$rc" -eq 1 ] && [ "$attempts" -eq 2 ] \
+    && grep -qF "$arm/work/a.sh:0 unscannable-timeout load=2.5/16" <<<"$out" \
+    && grep -qF "split the file" <<<"$out"; then
+    ok "retry timeout after load drops to 1-decimal quiet load emits unscannable-timeout load=2.5/16"
+  else
+    no "retry timeout after load drops to 1-decimal quiet load emits unscannable-timeout load=2.5/16 (rc=$rc attempts=$attempts out=$out)"
+  fi
+
+  # 6g. Retry timeout while load spikes back above threshold -> timeout-high-load (non-splitting)
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_sleep_sentinel "$arm"
+  cat >"$arm/bin/shellcheck" <<EOF
+#!/bin/sh
+n=\$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)
+printf '%s\\n' "\$*" >>"$arm/shellcheck.args"
+if [ "\$n" -ge 1 ]; then
+  printf '22.00 22.00 22.00 1/100 1\\n' >"$arm/loadavg"
+fi
+exec python3 -I -c 'import time; time.sleep(120)'
+EOF
+  chmod +x "$arm/bin/shellcheck"
+  write_timeout "$arm" timeout 0.5
+  printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  (
+    for _ in $(seq 1 200); do [ -e "$arm/load.waiting" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+    printf '4.00 4.00 4.00 1/100 1\n' >"$arm/loadavg"
+  ) &
+  coord_pid=$!
+  BG_PIDS+=("$coord_pid")
+  GATE_EXTRA_ENV=("SOLEUR_SCAN_GATE_LOAD_WAIT_S=8" "SOLEUR_SCAN_GATE_LOAD_POLL_S=0.2")
+  out="$(run_gate "$arm" "$arm/work/a.sh")"
+  rc=$?
+  GATE_EXTRA_ENV=()
+  wait "$coord_pid" 2>/dev/null || true
+  attempts="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || echo 0)"
+  if [ "$rc" -eq 1 ] && [ "$attempts" -eq 2 ] \
+    && grep -qF "$arm/work/a.sh:0 unscannable-timeout-high-load load=22.00/16" <<<"$out" \
+    && ! grep -q 'split the file' <<<"$out"; then
+    ok "retry timeout while load spikes back high emits unscannable-timeout-high-load"
+  else
+    no "retry timeout while load spikes back high emits unscannable-timeout-high-load (rc=$rc attempts=$attempts out=$out)"
+  fi
+
+  # 6h. Self-symlink shellcheck -> shellcheck-polite.sh on PATH does NOT deadlock review-scan-gate.sh
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  mkdir -p "$arm/bin0"
+  ln -sf "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$arm/bin0/shellcheck"
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_shellcheck "$arm"
+  write_timeout "$arm" timeout 5
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  out="$(env -i PATH="$arm/bin0:$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" \
+    SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" \
+    SOLEUR_SCAN_GATE_LOADAVG_FILE="$arm/loadavg" \
+    SOLEUR_SCAN_GATE_NCPU=16 \
+    /bin/bash "$SUT" "$arm/work/a.sh" 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ "$out" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ]; then
+    ok "self-symlinked shellcheck on PATH skips wrapper instead of self-deadlocking"
+  else
+    no "self-symlinked shellcheck on PATH skips wrapper instead of self-deadlocking (rc=$rc out=$out)"
+  fi
+
+  # 6i. SIGTERM during lock wait exits 143 within 2s with no receipt and clean TMPDIR
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  cat >"$arm/bin/flock" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "-w" ]; then
+    : >"$arm/waiting.flag"
+    break
+  fi
+done
+exec "$REAL_FLOCK" "\$@"
+EOF
+  chmod +x "$arm/bin/flock"
+  write_shellcheck "$arm"
+  write_timeout "$arm"
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  : >"$arm/lock/shellcheck.lock"
+  ( exec 8>"$arm/lock/shellcheck.lock"; "$REAL_FLOCK" -x 8; : >"$arm/lock.held"; python3 -I -c 'import time; time.sleep(15)' ) &
+  holder_pid=$!
+  BG_PIDS+=("$holder_pid")
+  for _ in $(seq 1 50); do [ -e "$arm/lock.held" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" \
+    SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" \
+    SOLEUR_SCAN_GATE_LOADAVG_FILE="$arm/loadavg" \
+    SOLEUR_SCAN_GATE_NCPU=16 \
+    SOLEUR_SHELLCHECK_LOCK_WAIT_S=30 \
+    /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term-lock.out" 2>/dev/null &
+  term_pid=$!
+  BG_PIDS+=("$term_pid")
+  for _ in $(seq 1 100); do [ -e "$arm/waiting.flag" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  held="$(ls -A "$arm/tmp")"
+  t0=$SECONDS
+  kill -TERM "$term_pid" 2>/dev/null || true
+  wait "$term_pid"
+  rc=$?
+  elapsed=$((SECONDS - t0))
+  kill -TERM "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  if [ "$rc" -eq 143 ] && [ -e "$arm/waiting.flag" ] && [ -n "$held" ] && [ "$elapsed" -le 2 ] && [ ! -s "$arm/term-lock.out" ] && [ -z "$(ls -A "$arm/tmp")" ]; then
+    ok "TERM during lock wait exits 143 within 2s with clean TMPDIR"
+  else
+    no "TERM during lock wait exits 143 within 2s with clean TMPDIR (rc=$rc waiting=$(test -e "$arm/waiting.flag" && echo yes || echo no) held=$held elapsed=$elapsed out=$(cat "$arm/term-lock.out") left=$(ls -A "$arm/tmp"))"
+  fi
+
+  # 6j. SIGTERM during high-load wait sleep (no sleep binary on PATH -> python3 -I fallback) exits 143 in <= 2s
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  ln -sf "$REAL_FLOCK" "$arm/bin/flock"
+  write_shellcheck "$arm" hang
+  write_timeout "$arm" timeout 0.4
+  printf '20.00 20.00 20.00 1/100 1\n' >"$arm/loadavg"
+  printf 'echo hi\n' >"$arm/work/a.sh"
+  env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" \
+    SOLEUR_SHELLCHECK_LOCK_DIR="$arm/lock" \
+    SOLEUR_SCAN_GATE_LOADAVG_FILE="$arm/loadavg" \
+    SOLEUR_SCAN_GATE_NCPU=16 \
+    SOLEUR_SCAN_GATE_LOAD_WAIT_S=30 \
+    SOLEUR_SCAN_GATE_LOAD_POLL_S=10 \
+    /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term-load.out" 2>/dev/null &
+  term_pid=$!
+  BG_PIDS+=("$term_pid")
+  for _ in $(seq 1 100); do [ -s "$arm/shellcheck.args" ] && break; python3 -I -c 'import time; time.sleep(0.05)'; done
+  for _ in $(seq 1 100); do
+    "$REAL_FLOCK" -n -x "$arm/lock/shellcheck.lock" /bin/bash -c ':' >/dev/null 2>&1 && break
+    python3 -I -c 'import time; time.sleep(0.05)'
+  done
+  held="$(ls -A "$arm/tmp")"
+  python3 -I -c 'import time; time.sleep(0.2)'
+  t0=$SECONDS
+  kill -TERM "$term_pid" 2>/dev/null || true
+  wait "$term_pid"
+  rc=$?
+  elapsed=$((SECONDS - t0))
+  if [ "$rc" -eq 143 ] && [ -n "$held" ] && [ "$elapsed" -le 2 ] && [ ! -s "$arm/term-load.out" ] && [ -z "$(ls -A "$arm/tmp")" ]; then
+    ok "TERM during high-load wait sleep (python3 fallback) exits 143 within 2s with clean TMPDIR"
+  else
+    no "TERM during high-load wait sleep (python3 fallback) exits 143 within 2s with clean TMPDIR (rc=$rc held=$held elapsed=$elapsed out=$(cat "$arm/term-load.out") left=$(ls -A "$arm/tmp"))"
+  fi
+  ok "flock-dependent suite block ran completely"
+else
+  printf '  SKIP: flock not installed; %s flock-dependent cases skipped\n' "11"
+fi
+
 # --- remedy lines ---
 remedies="$(sed -n 's/^ *[a-z*-]*) echo "\(next: .*\)" ;;$/\1/p' "$SUT")"
-if [ "$(grep -c . <<<"$remedies")" -eq 16 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 16 ] \
+if [ "$(grep -c . <<<"$remedies")" -eq 18 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 18 ] \
   && ! LC_ALL=C grep -qE '^.{201}|[^ -~]|[$`]|SOLEUR_|:[0-9]+ ' <<<"$remedies"; then
-  ok "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
+  ok "remedies are eighteen distinct static ASCII lines that no row or receipt reader can match"
 else
-  no "remedies are sixteen distinct static ASCII lines that no row or receipt reader can match"
+  no "remedies are eighteen distinct static ASCII lines that no row or receipt reader can match"
 fi
 n_reasons=0
 while IFS= read -r reason; do
   if grep -q "^ *$reason) echo \"next: " "$SUT"; then ok "reason $reason has a remedy"; else no "reason $reason has a remedy"; fi
   n_reasons=$((n_reasons + 1))
-done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|killed|malformed-json)).*$/\2/p' "$SUT" | sort -u)
+done < <(sed -nE 's/^.*(refuse|unscannable "[^"]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|lock-timeout|scanner-status|mktemp|accounting|path|parse|timeout|killed|malformed-json)).*$/\2/p' "$SUT" | sort -u)
 
-if [ "$n_reasons" -eq 15 ]; then ok "all 15 reasons were checked"; else no "all 15 reasons were checked (n=$n_reasons)"; fi
+if [ "$n_reasons" -eq 17 ]; then ok "all 17 reasons were checked"; else no "all 17 reasons were checked (n=$n_reasons)"; fi
 
 # --- an rc 137 at or past the bound stays a timeout; only an earlier one is an outside kill ---
 # No row can drive a real late 137 without a 35s wait, so pin the shape: one bound literal feeds both
-# the timeout(1) call and the elapsed test, and the 137 arm keeps both outcomes.
-arm137="$(awk '/^      137\)$/,/^        ;;$/' "$SUT")"
+# the timeout(1) call and the elapsed test, lock acquire precedes sh_start, and the 137 arm keeps both outcomes.
+run_one_fn="$(awk '/^_run_one_shellcheck\(\) \{$/,/^}$/' "$SUT")"
+arm137="$(awk '/^    137\)$/,/^      ;;$/' <<<"$run_one_fn")"
+l_acq="$(grep -nF 'shellcheck_polite_lock_acquire' <<<"$run_one_fn" | head -n 1 | cut -d: -f1)"
+# shellcheck disable=SC2016 # quoted $ text is literal gate source, not an expansion
+l_start="$(grep -nF 'sh_start=$SECONDS' <<<"$run_one_fn" | head -n 1 | cut -d: -f1)"
+# shellcheck disable=SC2016 # quoted $ text is literal gate source, not an expansion
+l_to="$(grep -nF '"$TIMEOUT_BIN" -k 5s "${SH_BOUND}s"' <<<"$run_one_fn" | head -n 1 | cut -d: -f1)"
 # shellcheck disable=SC2016 # the quoted $ text is literal gate source, not an expansion
 if grep -qx '  SH_BOUND=30  # one literal for the bound and the early-kill test below' "$SUT" \
-  && grep -qF '"$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" shellcheck' "$SUT" \
+  && [ -n "$l_acq" ] && [ -n "$l_start" ] && [ -n "$l_to" ] \
+  && [ "$l_acq" -lt "$l_start" ] && [ "$l_start" -lt "$l_to" ] \
+  && grep -qF '"$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" ${_SP_POLITE_PREFIX[@]+"${_SP_POLITE_PREFIX[@]}"} "$SHELLCHECK_BIN"' <<<"$run_one_fn" \
   && grep -qF -e '-lt "$SH_BOUND" ]' <<<"$arm137" \
-  && grep -qF 'unscannable "$sh_file" killed' <<<"$arm137" \
-  && grep -qF 'unscannable "$sh_file" timeout' <<<"$arm137"; then
-  ok "the 137 arm splits on the scan bound and keeps both outcomes"
+  && grep -qF '_ONE_KIND="killed"' <<<"$arm137" \
+  && grep -qF '_ONE_KIND="timeout"' <<<"$arm137" \
+  && grep -qF 'unscannable "$sh_file" killed' "$SUT" \
+  && grep -qF 'unscannable "$sh_file" timeout' "$SUT"; then
+  ok "the 137 arm splits on the scan bound, starts clock after lock acquire, and keeps both outcomes"
 else
-  no "the 137 arm splits on the scan bound and keeps both outcomes"
+  no "the 137 arm splits on the scan bound, starts clock after lock acquire, and keeps both outcomes (l_acq=$l_acq l_start=$l_start l_to=$l_to)"
 fi
 
 # --- every gate run left its TMPDIR empty ---
@@ -1154,4 +1784,13 @@ else
 fi
 
 printf '\n=== review-scan-gate.test.sh: %s passed, %s failed (%s assertions) ===\n' "$PASS" "$FAIL" "$TOTAL"
+MIN_TOTAL=$((156 + FLOCK_GATED_CASES))
+if [ "$TOTAL" -lt "$MIN_TOTAL" ]; then
+  printf '[FATAL] assertion floor: only %s assertion(s) ran, floor is %s\n' "$TOTAL" "$MIN_TOTAL" >&2
+  exit 1
+fi
+if [ $((PASS + FAIL)) -ne "$TOTAL" ]; then
+  printf '[FATAL] verdict/total mismatch: %s vs %s\n' "$((PASS + FAIL))" "$TOTAL" >&2
+  exit 1
+fi
 [ "$FAIL" -eq 0 ]
