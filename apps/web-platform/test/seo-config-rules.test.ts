@@ -57,6 +57,13 @@ const VARIABLES_PATH = path.join(
   "apps/web-platform/infra/variables.tf",
 );
 
+// The pull_request plan's inert -var-file fixture (#13461); the tfvars walk exempts it by identity only.
+const PR_PLAN_INERT_FIXTURE = "apps/web-platform/infra/tests/pr-plan-inert.tfvars";
+// The tfvars walk's ONLY exemption: exact path identity, and only while the file names no origin-TLS variable.
+function isInertFixtureExempt(rel: string, content: string): boolean {
+  return rel === PR_PLAN_INERT_FIXTURE && !/enable_origin_tls_/i.test(content);
+}
+
 const RESOURCE_NAME = "seo_config_settings";
 const RESOURCE_ADDRESS = `cloudflare_ruleset.${RESOURCE_NAME}`;
 
@@ -476,12 +483,35 @@ describe("seo-config-rules.tf origin-TLS cleanup tombstones (ADR-321 item 13)", 
         if (e.isDirectory()) {
           if (e.name !== ".terraform" && e.name !== "node_modules") walk(full);
         } else if (/(^|\.)(auto\.)?tfvars(\.json)?$/.test(e.name) || /\.auto\.tfvars(\.json)?$/.test(e.name)) {
-          offenders.push(path.relative(REPO_ROOT, full));
+          const rel = path.relative(REPO_ROOT, full);
+          // The one exemption is by file identity: the pull_request plan's inert fixture (#13461), and only while it
+          // names no origin-TLS variable. That suite (apps/web-platform/infra/pr-plan-inert-tfvars.test.sh) pins its read
+          // sites and its exact variable names (row 2), which is what catches a switch re-added under another name.
+          if (isInertFixtureExempt(rel, readFileSync(full, "utf-8"))) continue;
+          offenders.push(rel);
         }
       }
     };
     walk(dir);
-    expect(offenders, "a tfvars file could set enable_origin_tls_* without a Doppler change").toEqual([]);
+    expect(
+      offenders,
+      "a tfvars file could set enable_origin_tls_* without a Doppler change; exemptions are by identity only " +
+        "(isInertFixtureExempt), and each one must also join row 6a's set in apps/web-platform/infra/pr-plan-inert-tfvars.test.sh",
+    ).toEqual([]);
+  });
+
+  // Pins the exemption in both directions: the clean fixture is exempt (control), and no near-miss path or a fixture
+  // that names an origin-TLS variable is.
+  test.each([
+    [PR_PLAN_INERT_FIXTURE, 'app_url = "placeholder"', true],
+    [PR_PLAN_INERT_FIXTURE, "enable_origin_tls_strict = true", false],
+    [PR_PLAN_INERT_FIXTURE, "ENABLE_ORIGIN_TLS_STRICT = true", false],
+    ["apps/web-platform/infra/tests/other.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/tests/x.pr-plan-inert.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/pr-plan-inert.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/tests/pr-plan-inert.auto.tfvars", 'app_url = "placeholder"', false],
+  ])("tfvars exemption: isInertFixtureExempt(%s, %s) === %s", (rel, content, want) => {
+    expect(isInertFixtureExempt(rel, content)).toBe(want);
   });
 
   test("no workflow sets either switch (TF_VAR_enable_origin_tls_* or -var enable_origin_tls_*)", () => {

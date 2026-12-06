@@ -933,7 +933,8 @@ jobs:
           # otherwise pass green while all 27 paging rules go dark.
           bash "${GITHUB_WORKSPACE}/scripts/sentry-monitor-binding-gate.sh" /tmp/sentry-apply-plan.json
 
-          # Guard A(ii) — no run ever creates a sentry_issue_alert again.
+          # Guards A(ii), 2 and 5 — no sentry_issue_alert create, no legacy-trigger
+          # write, no trigger Sentry refuses (guard map in the script header).
           bash "${GITHUB_WORKSPACE}/scripts/sentry-issue-alert-create-tripwire.sh" /tmp/sentry-apply-plan.json
 
           # AC2/AC10 — the adoption is EXACTLY an adoption: 2 forgets, 2

@@ -14,30 +14,43 @@ files or with the detector the row names (ignore anything under `node_modules/`)
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
 | a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
+| `detect-nextjs-react.sh` (below) prints `stack=nextjs` or `stack=react` | `soleur:nextjs-react` |
 | `detect-mastra.sh` (below) prints `stack=mastra`, or the feature description says the work adds or uses Mastra | `soleur:mastra` |
 | `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
 
-For the Mastra row, run the detector from the repository root on every plan, and the privacy
-preflight only when the row matches. Both read files only and make no network call. The preflight
-also reads skill and plugin folders under `$HOME` dot folders, and checks `.env` files for whether a
-Platform token is set (never its value):
+Run both detectors from the repository root on every plan. They read files only and make no network
+call:
 
 ```bash
+bash "${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)"
 bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/detect-mastra.sh" .
+```
+
+**Unknown detection counts as a match.** A detector that exits non-zero or prints no `stack=` line
+has not answered: record the row as matched with `(detection unknown: <reason>)`, never as "not this
+stack". Exit 127 or a `No such file` error means the plugin root is wrong, not that detection failed:
+fix the root per the notice above and rerun.
+
+When the Mastra row matches, also run the privacy preflight. It reads files only and makes no network
+call; it also reads skill and plugin folders under `$HOME` dot folders, and checks `.env` files for
+whether a Platform token is set (never its value):
+
+```bash
 bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/privacy-check.sh" .
 ```
 
-A non-zero exit or a missing `stack=` line means the detection is unknown: record it as unknown,
-never as "not Mastra". For the preflight, no `mastra-privacy:` line or an exit other than 0 counts as
-`error`: record `privacy: error`, never an empty finding list.
+No `mastra-privacy:` line or an exit other than 0 counts as `error`: record `privacy: error`, never an
+empty finding list.
 
 For each matched skill:
 
 1. Load it (`soleur:<name>`) and apply it to the plan: its conventions, its testing guidance, and
    the formatter/linter commands the plan's verification steps should run (the skill's own
-   precedence rule applies — the project's existing tooling wins).
-2. Write a `## Stack Skills` section into the plan, one bullet per matched skill, using the
-   `soleur:` prefix (a bare `mastra` could resolve to a same-named third-party skill):
+   precedence rule applies — the project's existing tooling wins). For `soleur:nextjs-react`, apply
+   its "When planning" section, and only to work inside the app directories the detector reports.
+2. Write a `## Stack Skills` section into the plan, one bullet per matched skill: `- soleur:<name>`,
+   always with the `soleur:` prefix (a bare name could resolve to a same-named third-party skill),
+   followed by the detector's findings in parentheses when the row has a detector:
 
    ```markdown
    ## Stack Skills
@@ -46,14 +59,13 @@ For each matched skill:
    - soleur:mastra (stack=mastra; dirs=apps/agent)
    ```
 
-   Use `- soleur:mastra (detection unknown: <reason>)` when the detector failed but the feature names
-   Mastra. Under the Mastra bullet, add `privacy:` followed by the finding kinds the preflight printed
-   on `risk:` and `notice:` lines (for example `privacy: vendor-skill-feedback, telemetry-on`), never
-   their paths. Omit the section when no row matches.
+   Under the Mastra bullet, add `privacy:` followed by the finding kinds the preflight printed on
+   `risk:` and `notice:` lines (for example `privacy: vendor-skill-feedback, telemetry-on`), never
+   their paths.
 
-`soleur:work` loads every skill listed there before writing code, and passes the list to any
-subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
-name.
+   `soleur:work` loads every skill listed there before writing code, and passes the list to any
+   subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+   name. Omit the section when no row matches.
 
 ## Community discovery (conditional)
 
