@@ -723,15 +723,18 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
 
 ## Acceptance Criteria
 
-- [ ] AC1 — `.github/workflows/main-health-monitor.yml` job `test-bun` has a step whose `working-directory` is
+- [x] AC1 — `.github/workflows/main-health-monitor.yml` job `test-bun` has a step whose `working-directory` is
   `plugins/soleur/lib/kb-semantic` and whose `run` is `npm ci --ignore-scripts`, and its `cache-dependency-path` lists both
   `package-lock.json` and `plugins/soleur/lib/kb-semantic/package-lock.json` (checked by Guard 1, not by grep).
-- [ ] AC2 — Guard 1 is drivable RED: with `MHM_WORKFLOW` pointed at `git show 7ce06e96fb:.github/workflows/main-health-monitor.yml`,
+- [x] AC2 — Guard 1 is drivable RED: with `MHM_WORKFLOW` pointed at `git show 7ce06e96fb:.github/workflows/main-health-monitor.yml`,
   `bash plugins/soleur/test/main-health-monitor-workflow.test.sh` exits non-zero and prints a `(PAR)` FAIL naming `test-bun`; on the
   branch it exits 0.
-- [ ] AC3 — Guard 1's in-suite mutation rows 1-8 (incl. 8b) and harness rows H2-H3 run and pass, each asserting its violation kind (mutants killed, must-PASS inputs green);
+- [x] AC3 — Guard 1's in-suite mutation rows 1-8 (incl. 8b) and harness rows H2-H3 run and pass, each asserting its violation kind (mutants killed, must-PASS inputs green);
   `MIN_ASSERTIONS` equals the measured `anti-vacuity: N assertions ran` count.
-- [ ] AC4 — `scripts/lib/test-affected-paths.sh` lists `.github/workflows/ci.yml` in the monitor suite's affected-paths array.
+- [x] AC4 — `scripts/lib/test-affected-paths.sh` lists `.github/workflows/ci.yml` in the monitor suite's affected-paths array.
+> **Split 2026-12-06:** the diff passed 800 lines, so AC5-AC11 and the #13587 half of AC12/AC13 moved with Part B to branch
+> `feat-one-shot-13587-deploy-channel-names-only` (see decision-challenges.md, "Work phase"). This PR (#13619) ships Part A.
+
 - [ ] AC5 — `scripts/check-deploy-channel-absent-prd-terraform.test.sh` runs Guard 2 rows 1-10 (incl. 9b, 9c) and H1-H3, and
   `plugins/soleur/test/deploy-channel-absent-check.test.sh` runs Guard 3 rows 1, 2, 2b-2e, 3-7, all green,
   and its row floor fires when rows are removed.

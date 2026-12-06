@@ -55,3 +55,9 @@ replace), #10290 (trigger is the next probe_schema bump), the #9294 rotation its
 | D6 Part A non-npm installs | technical | Ruled by CTO agent, 2026-12-06: `bun install`/`pnpm install`/`yarn install` in a paired ci.yml job -> UNPARSEABLE (none exist today, fail closed for later); `setup-*` actions out of scope (SHA-pinned toolchain). F1's apt/likec4/`npm -g` exclusion holds. |
 | Security P0 probe stderr | taste | Auto-applied review finding (mechanical): Applied: probe starts `exec 2>/dev/null`; failures via fixed slugs; Guard 4 row 3d (the sweeper folds stderr into the public 4000-byte tail - verified in `scripts/sweep-followthroughs.sh`). |
 | Security 4-8, test-design 1-8, learnings (per-step log endpoint, BOM/CR strip, `--event workflow_dispatch`), observability 1-4, verify-the-negative inconsistencies | taste | Auto-applied review finding (mechanical): Applied (see the plan's Enhancement Summary). |
+
+## Work phase (2026-12-06) — split applied
+
+| Item | Class | Ruling |
+|---|---|---|
+| Split #12990 from #13587 at work time | technical | Applied CTO ruling (split row above): the measured diff is ~2,200 lines (Part A 243, Part B ~1,960), past the 800-line trigger. PR #13619 carries Part A only (`Ref #12990`); Part B moved, uncommitted and byte-verified, to branch `feat-one-shot-13587-deploy-channel-names-only` (based on this branch's HEAD) and ships as its own PR with `Closes #13587`. Matches the CPO fallback "ship #12990 first". |
