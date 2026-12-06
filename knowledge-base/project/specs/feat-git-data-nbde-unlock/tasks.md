@@ -40,11 +40,11 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 
 ## Phase 2: Terraform root
 
-- [ ] 2.1 `apps/keyward/infra/main.tf`: R2 backend (key `keyward/terraform.tfstate`), `cloudflare ~> 5.30` (default provider plus a `cloudflare.minter` alias), `doppler`, and the retry budget.
-- [ ] 2.2 `worker.tf`: the script, the subdomain (disabled), and the custom domain with previews off.
-- [ ] 2.3 `tokens.tf`: `cloudflare_account_token.keyward_watch` (through the minter alias, with `expires_on`) and `doppler_secret.keyward_watch_cf_token`.
-- [ ] 2.4 `variables.tf` and `outputs.tf`. No output carries a secret.
-- [ ] 2.5 `main.test.sh`: `terraform validate` plus Guard 3, rows 1–5.
+- [x] 2.1 `apps/keyward/infra/main.tf`: R2 backend (key `keyward/terraform.tfstate`), `cloudflare ~> 5.30` (default provider plus a `cloudflare.minter` alias), `doppler`, and the retry budget.
+- [x] 2.2 `worker.tf`: the script, the subdomain (disabled), and the custom domain with previews off.
+- [x] 2.3 `tokens.tf`: `cloudflare_account_token.keyward_watch` (through the minter alias, with `expires_on`) and `doppler_secret.keyward_watch_cf_token`.
+- [x] 2.4 `variables.tf` and `outputs.tf`. No output carries a secret.
+- [x] 2.5 `main.test.sh`: `terraform validate` plus Guard 3, rows 1–5.
 
 ## Phase 3: Operator tooling
 

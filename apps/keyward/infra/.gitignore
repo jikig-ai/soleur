@@ -1,0 +1,8 @@
+.terraform/
+terraform.tfstate
+terraform.tfstate.backup
+*.tfvars
+*.tfvars.json
+# keyward-admin deploy writes its plan here; a plan file carries the watcher
+# token and the doppler token in cleartext. Never commit it.
+tfplan*
