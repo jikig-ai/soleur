@@ -15,6 +15,38 @@ lane: cross-domain
 
 # fix: health-monitor test-bun kb-semantic install + ci.yml parity guard; names-only deploy-channel absence check
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-06
+**Sections enhanced:** 9 (Part A step 1, Part B steps 2, 3, 6-9, User-Brand Impact, Observability, Task Design, Guard Contract,
+Acceptance Criteria, Dependencies & Risks)
+**Agents used:** security-sentinel, test-design-reviewer, user-impact-reviewer, observability-coverage-reviewer, a verify-the-negative +
+self-audit sweep, a learnings/precedent researcher, and the CTO agent for six contested rulings (D1-D6 in `decision-challenges.md`).
+Gates 4.6 (User-Brand Impact), 4.7 (Observability), 4.8 (PAT), 4.11 (Guard Contract lint), 4.12 (Scope Check), 4.13 (Task Design)
+pass; 4.5/4.55/4.9/4.10 do not fire (no network-outage hypothesis, no downtime operation, no UI, no new store or connection class).
+
+### Key Improvements
+
+1. The follow-through probe reads the probe step through the per-step logs endpoint (`UNKNOWN STEP` makes the `gh run view --log`
+   step column unreliable on aged jobs), checks every completed run and needs 2 clean ones, silences its own stderr (the sweeper
+   posts stderr publicly), and prints `run <id> line <n>` only.
+2. The check script runs the CLI in a throwaway `HOME`/config dir, never with `--token`, with traps that delete the key file; the
+   job passes outputs to filers through `env:` and emails through the existing `notify-ops-email` action when a filer fails.
+3. Guard 3 gains rows for `GITHUB_ENV`/step-summary/artifact/cache/xtrace-shell routes, `--token`/login, `${{ }}` in `run:`, and the
+   email trigger; Guard 2 gains exact-argv stub matching, reason-slug assertions, a kill-mid-run row and a behavioural
+   closed-vocabulary row; Guard 1 asserts violation kinds and exact resolved site sets.
+4. The leak response names its actor (the owner) and a 24 h log-deletion target; the plan states the branch-dispatch exposure is
+   ADR-241's existing one, not a property Guard 3 provides.
+
+### New Considerations Discovered
+
+- The sweeper folds probe stderr into a PUBLIC comment (`scripts/sweep-followthroughs.sh`, `tail -c 4000`), so the probe itself was
+  a leak path.
+- Drift runs are `workflow_dispatch` (Inngest), so the precedent's `--event schedule` run filter would match nothing.
+- Liveness when Inngest stops dispatching is already covered by the `scheduled-terraform-drift` Sentry monitor; a skipped job inside
+  a healthy run is not, and stays with #10430.
+- Estimated diff is now ~800 lines; re-measure at work and split per CTO plan-review ruling (b) if it passes 800.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -166,7 +198,9 @@ Build in-house. Community discovery (Phase 1.5): no uncovered stack (shell, Pyth
      whose `run:` invokes `npm ci` as a command, resolved step `working-directory` -> job `defaults.run.working-directory` ->
      workflow `defaults.run.working-directory` -> `.` (Kieran 7); `cache` = the set of non-empty lines of every
      `with.cache-dependency-path` (scalar or block). A `run:` whose `npm ci` is not the first command of the script (a `cd <dir> &&`
-     prefix, a subshell, a variable directory) is returned as an explicit `UNPARSEABLE:<step name>` member, which can never be in
+     prefix, a subshell, a variable directory) - and any `bun install`, `pnpm install` or `yarn install` in a paired ci.yml job
+     (CTO deepen ruling 6; `setup-*` actions stay out of scope, they are SHA-pinned toolchain, not dependency sets) - is returned
+     as an explicit `UNPARSEABLE:<step name>` member, which can never be in
      the monitor's set, so it reds rather than vanishes. No `cd` parser: no workflow uses that shape today, and `UNPARSEABLE` already
      fails closed (plan review, DHH + simplicity F5).
    - For every job in `LEG_JOBS` that also exists in ci.yml: assert `ci.sites <= monitor.sites` and `ci.cache <= monitor.cache`
@@ -195,7 +229,11 @@ Build in-house. Community discovery (Phase 1.5): no uncovered stack (shell, Pyth
    (`cq-test-fixtures-synthesized-only`); no real config listing is committed.
 2. **Script.** `scripts/check-deploy-channel-absent-prd-terraform.sh` (spells no stem; header points at `@stems` as its source and
    names `scripts/sweep-followthroughs.sh` as the other production consumer):
-   - `set -uo pipefail`, never `set -x`; an EXIT trap publishes `verdict=could-not-read` ONLY when no verdict has been written yet,
+   - Starts `set +x; unset BASH_ENV ENV SHELLOPTS; set -uo pipefail` (never `set -x`); runs the CLI with
+     `HOME` and `DOPPLER_CONFIG_DIR` pointed at a `mktemp -d -p "$RUNNER_TEMP"` directory and `DOPPLER_ENABLE_VERSION_CHECK=false`,
+     so nothing lands in the runner's real home; the token reaches the CLI only through the `DOPPLER_TOKEN` env var, never `--token`
+     argv, and the script never calls `doppler login`/`configure` (deepen: security 6). The key file is `mktemp -p "$RUNNER_TEMP"`,
+     removed by the EXIT trap and by a TERM/INT trap; `timeout` exit 124/137 maps to `listing_failed` (deepen: security 7). An EXIT trap publishes `verdict=could-not-read` ONLY when no verdict has been written yet,
      so a normal `exit 1` after `present` keeps its verdict (plan review, spec-flow 4).
    - Stems: parsed with the same awk as `scripts/sweep-followthroughs.sh` `load_trio_set` (`$1 == "@stems"`, whitespace-split - the
      record separates `@stems` from its list with a space, not a tab, so a `cut -f2` parser would read nothing; Kieran 5): exactly
@@ -226,6 +264,8 @@ Build in-house. Community discovery (Phase 1.5): no uncovered stack (shell, Pyth
    3. `Check the deploy-channel names stay out of prd_terraform` (`id: probe`, `if: ${{ !cancelled() && steps.doppler_cli.outcome == 'success' }}`,
       2 min), the ONLY step that binds `DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}`; runs `bash scripts/check-deploy-channel-absent-prd-terraform.sh`
       and keeps the exit status for the gate (`|| true` is not used; the gate reads the verdict output);
+   Every filer/clear step receives `verdict`/`matched` through its `env:` block, never `${{ }}` inside `run:` (script-injection
+   shape; deepen: security 8).
    4. finding filer (`if: always() && steps.probe.outputs.verdict == 'present'`): exact-title dedupe among open `infra-drift`
       issues, title `infra: a deploy-channel credential name is back in the Terraform credential config`, labels `infra-drift`,
       `action-required`, `priority/p1-high`; body = matched names, run link, the runbook link, and the sentence that deleting the
@@ -241,7 +281,11 @@ Build in-house. Community discovery (Phase 1.5): no uncovered stack (shell, Pyth
       is rotated") and leave it open - a re-planted name means its value sat in a branch-reachable config, so absence alone is not
       resolution (plan review, spec-flow 5; this deliberately differs from the sole-copy clear step, which closes its finding);
       a list or author-lookup failure reds the step;
-   7. `Fail the run on any verdict that is not clean` (`if: always()`).
+   7. `Email notification` via the EXISTING `.github/actions/notify-ops-email` action (already called five-plus times in this file),
+      `if: always() && (steps.file_finding.outcome == 'failure' || steps.file_cnp.outcome == 'failure' || steps.clear.outcome == 'failure')`,
+      fixed text plus the run link, no names (CTO deepen ruling 1: a failed filer is the one case where nothing else reaches the
+      owner; reusing the action is not the new email path F4 ruled out);
+   8. `Fail the run on any verdict that is not clean` (`if: always()`).
    Job `timeout-minutes` above the sum of its step bounds; `if: github.ref == 'refs/heads/main'`; no `environment:`.
 4. **Registration.** `run_suite "scripts/check-deploy-channel-absent-prd-terraform" bash scripts/check-deploy-channel-absent-prd-terraform.test.sh`
    in the `want_scripts` region of `scripts/test-all.sh` beside `scripts/check-cloudflare-token-drift`, and the step-8 probe suite
@@ -258,45 +302,64 @@ Build in-house. Community discovery (Phase 1.5): no uncovered stack (shell, Pyth
    dispatch) confirms `verdict=clean`; the owner closes the finding issue after the rotation. `infra-credential-tiers-8209.md` Group 3: a row
    `scheduled-terraform-drift.yml::deploy-channel-absent-check` (workflow_dispatch; main-gated; no environment; `DOPPLER_TOKEN` ->
    `doppler secrets --only-names` of `soleur/prd_terraform`; read, names only; Tier A).
-6. **#10430.** One comment on #10430 asking that the check-in work also cover `deploy-channel-absent-check` (done at ship time).
+6. **#10430.** One comment on #10430 asking that the check-in work also cover `deploy-channel-absent-check`, by reading
+   `needs.deploy-channel-absent-check.result` the way `orphan-sweeps-checkin` reads its jobs, so a skipped job inside a healthy
+   run is visible (done at ship time; deepen: observability 4).
 7. **Closed-vocabulary printing (CTO F8, prevention first — the repo is public, so a run log is readable as it is written).** The
    script prints ONLY through one printer function `emit <token> [<validated field>...]` whose tokens are a fixed list (the
    summary line and the fixed `::error::`/`::notice::` slugs `deploy_channel_listing_failed`,
    `deploy_channel_listing_unparseable`, `deploy_channel_listing_not_names_only`, `deploy_channel_stems_unparseable`,
-   `deploy_channel_name_present`); `--vocabulary` prints the same list as regexes. No BEGIN/END sentinels: the log probe checks
+   `deploy_channel_name_present`); `--vocabulary` prints the same list as regexes. `emit` is also the only writer of
+   `GITHUB_OUTPUT` (deepen: security 8 - so the "no other printer" rule has no exception). No BEGIN/END sentinels: the log probe checks
    EVERY line of the probe step, not a fenced region (plan review, Kieran 3 + simplicity). Doppler's stdout flows only into the `jq` filter above (keys out, values never captured); its stderr goes to
    `/dev/null` and is replaced by the fixed `deploy_channel_listing_failed` slug; `DOPPLER_TOKEN` is `unset` immediately after the
-   listing (CTO F7). The job-level `if: github.ref == 'refs/heads/main'` is hygiene, not a boundary: `secrets.DOPPLER_TOKEN` is a
-   Tier-A repository secret any branch's workflow can already bind (ADR-241), so the protection against a leaking edit is the
-   pre-merge static rows of Guard 3 (the PR goes red), not the branch gate. The job header says so.
+   listing (CTO F7). The job-level `if: github.ref == 'refs/heads/main'` is hygiene, not a boundary. Guard 3 protects MERGED code:
+   a leaking edit reds its PR. A write-access branch dispatch (`gh workflow run --ref <branch>`) of an edited workflow runs no PR
+   guard; that is the existing exposure of the repository-level `DOPPLER_TOKEN`, already referenced 15 times in
+   `scheduled-terraform-drift.yml` and described by ADR-241 - not new to this job, and no new tracker is filed (CTO deepen
+   ruling 5). The job header says so.
 8. **First-run log check, as a follow-through probe (CTO F8, restructured at plan review).** Instead of a standalone script an
    agent must remember to run, the check is a probe under the repo's existing follow-through convention
    (`knowledge-base/engineering/operations/runbooks/followthrough-convention.md`), so `scheduled-followthrough-sweeper.yml` owns
    running it after the session ends (plan review: spec-flow P0 2, Kieran 2, CTO devex P1). Files:
    `scripts/followthroughs/deploy-channel-first-run-log-13587.sh` and its `.test.sh` (stub `gh`). Credential posture in the header:
    `secrets=GH_TOKEN` only (the sweeper's `GITHUB_TOKEN`, which has `actions: read`); no Doppler. It:
-   - finds the first `scheduled-terraform-drift.yml` run on `main` created after the directive's `earliest=` that has COMPLETED and
+   - checks EVERY `scheduled-terraform-drift.yml` run on `main` created after the directive's `earliest=` that has COMPLETED and
      contains a job named exactly `deploy-channel-absent-check` (job presence proven from `gh run view <id> --json jobs`, never from
-     a log grep); none yet -> exit **2 NOT YET**;
-   - fetches that job's log and parses the real line format: `JOB<TAB>STEP<TAB>TIMESTAMP text` (Kieran 1), keeps only the lines of
-     the step `Check the deploy-channel names stay out of prd_terraform`, and checks every one of them against the allowlist =
+     a log grep); fewer than 2 such runs, all clean -> exit **2 NOT YET** (CTO deepen ruling 2: PASS needs both dispatch slots);
+   - fetches ONLY the probe step's log through the per-step endpoint
+     (`gh api --allow-escape-sequences repos/<repo>/actions/jobs/<job_id>/steps/<n>/logs`, step number from the jobs JSON - the
+     `scripts/followthroughs/machinery-drain-actor-gate-13122.sh` precedent), because the step column of `gh run view --log`
+     degrades to `UNKNOWN STEP` on aged jobs (followthrough-convention.md "Sharp edges for gh run view --log probes"; deepen:
+     learnings). Run lookup follows `jobs1-stopgap-7432.sh`: `gh run list --workflow scheduled-terraform-drift.yml --branch main
+     --event workflow_dispatch --status completed --created ">=$EARLIEST" --limit 200`, CANNOT ESTABLISH when the result fills the
+     limit (note: `--event schedule`, used by `bearer-curl-first-runs-9811.sh`, would match nothing here). Each line has CR and
+     every UTF-8 BOM stripped, and the leading timestamp removed, before matching; each remaining line is checked against the allowlist =
      the script's `--vocabulary` regexes in their rendered form (`::error::x` renders as `##[error]x`) plus the runner's own
      preamble lines for that step (`##[group]Run ...`, the echoed `run:` source line, the `env:` block with `***` masked values,
      `##[endgroup]`) - the convention's own warning that GitHub echoes each step's `run:` source into the log;
    - zero step lines, a fetch or lookup failure, or a `gh` error -> exit **3 CANNOT ESTABLISH** (bounded retry inside the probe;
      never the leak path; spec-flow P0 1);
-   - a confirmed off-list line -> exit **5 ACTION REQUIRED**, printing only `line <n> length <len>` per mismatch (the sweeper posts
-     the probe's last 4 KB to a public comment, so content never prints);
-   - every step line on the allowlist -> exit **0 PASS** (the sweeper closes the tracker). The probe runs WHATEVER the verdict of
-     that run (a red `could-not-read` first run is still checked for leakage; spec-flow 3).
-   Its suite's must-PASS fixture copies the SHAPE of a real drift-job log line (columns, `##[group]`, masked env) with synthesized
-   content (`cq-test-fixtures-synthesized-only`).
+   - a confirmed off-list line in ANY checked run -> exit **5 ACTION REQUIRED** at once, printing only `run <id> line <n>` per
+     mismatch - no length, no content, on stdout or stderr (the sweeper posts the probe's last 4 KB to a public comment, and a
+     length would reveal a secret's length; CTO deepen ruling 3);
+   - at least 2 qualifying runs, every step line of each on the allowlist -> exit **0 PASS** (the sweeper closes the tracker).
+     Every run is checked WHATEVER its verdict (a red `could-not-read` run is still checked for leakage; spec-flow 3).
+   The probe's FIRST statement is `exec 2>/dev/null`: the sweeper folds stderr into the 4000-byte tail it posts publicly, so a
+   bash, `jq` or `gh` error quoting log text would otherwise leak; every failure is reported through a fixed slug on stdout
+   (deepen: security P0). `##[debug]` lines (a debug re-run) are allowlisted by shape and their payload is still checked
+   (deepen: security 4). Its suite's must-PASS fixture copies the SHAPE of a real per-step log (timestamps, BOM, `##[group]Run`,
+   echoed source, masked env) with synthesized content (`cq-test-fixtures-synthesized-only`).
 9. **Tracker and leak response.** At ship, after merge, file ONE `follow-through` tracker whose body carries the unfenced
    column-0 directive (`script=scripts/followthroughs/deploy-channel-first-run-log-13587.sh`, `earliest=<merge time UTC>`,
-   `secrets=GH_TOKEN`) and the leak response for exit 5: delete the run's logs
-   (`gh api -X DELETE repos/jikig-ai/soleur/actions/runs/<id>/logs`; reduces exposure only, `gh run delete-logs` does not exist),
-   file ONE `action-required` issue for the owner to rotate every `soleur/prd_terraform` credential (line numbers only), and open
-   `soleur:incident`; rotation itself is owner-run (it can lock users out). No early supervised dispatch is planned, so no
+   `secrets=GH_TOKEN`), labels `follow-through` and `action-required` (so an exit-5 ACTION REQUIRED comment notifies the owner), and
+   the leak response for exit 5 (CTO deepen rulings 3-4): the ACTOR is the owner, notified by the tracker's GitHub notification;
+   any agent session reading the tracker may prepare the steps, but the deletion and the rotation wait for the owner's go. TARGET:
+   the named runs' logs deleted within 24 hours of the FAIL comment
+   (`gh api -X DELETE repos/jikig-ai/soleur/actions/runs/<id>/logs` per named run; reduces exposure only, `gh run delete-logs` does
+   not exist), then rotation of every `soleur/prd_terraform` credential a value could have exposed, and `soleur:incident` opened.
+   Rotation is owner-run (it can lock users out). Log deletion is not automated: the sweeper holds only `actions: read` and is
+   shared by about 200 probes (flips to a dedicated deletion workflow if a real leak happens). No early supervised dispatch is planned, so no
    Production Envelope section is written (plan review, DHH + simplicity: the Inngest dispatch runs the job anyway).
 
 ## Files to Edit
@@ -391,6 +454,13 @@ review stalls.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** ruled by the CTO agent (F6): one leaked value is enough to harm users, and unlike the
   2026-12-05 `aggregate pattern` ruling, this diff does touch a value path (the token).
+- **Leak response actor and target (CTO deepen ruling 4):** the owner acts, notified by the follow-through tracker
+  (`action-required`); named runs' logs deleted within 24 hours of the FAIL comment; rotation follows if a value could have been
+  exposed. A re-planted name (verdict `present`) is likewise owner-handled from its p1 issue: delete the name, rotate the planted
+  credential, close the issue - target within 24 hours of the issue, since the forge-a-deploy path stays open until rotation.
+- **Detecting use of a leaked credential:** the plan adds no new signal. The decision to tell users therefore does NOT wait on
+  detection: if a deploy-signing or Stripe value is confirmed exposed in a public log, the incident (`soleur:incident`) decides
+  disclosure on exposure, not on observed use (deepen: user-impact 3).
 - **Leak response (CPO condition 4), triggered by the follow-through probe's exit 5 (Part B step 9):** delete the run's logs (`gh api -X DELETE repos/jikig-ai/soleur/actions/runs/<id>/logs`), file one
   `action-required` issue for the owner to rotate every `soleur/prd_terraform` credential (deploy webhook secret, deploy SSH key and
   Stripe webhook secret first), and open an incident with `soleur:incident`. Internal only; no user-facing disclosure unless a leaked
@@ -402,7 +472,7 @@ review stalls.
 
 ```yaml
 liveness_signal:
-  what: "scheduled-terraform-drift.yml run, job deploy-channel-absent-check, summary line 'deploy-channel-absent-check verdict=<v> names_listed=<n> matched=<m>'"
+  what: "workflow-level: the existing scheduled-terraform-drift Sentry cron monitor (layer 3), checked in by the drift-check job's final step, which goes red within its 60-min margin if Inngest stops dispatching (cron-terraform-drift.ts header, Liveness Design A); job-level: scheduled-terraform-drift.yml run, job deploy-channel-absent-check, summary line 'deploy-channel-absent-check verdict=<v> names_listed=<n> matched=<m>'"
   cadence: "twice daily (06:00 and 18:00 UTC), dispatched by the Inngest cron cron-terraform-drift"
   alert_target: "GitHub issue under the infra-drift label (action-required; p1 on a finding, p2 on could-not-read)"
   configured_in: ".github/workflows/scheduled-terraform-drift.yml (job deploy-channel-absent-check); apps/web-platform/server/inngest/functions/cron-terraform-drift.ts"
@@ -411,19 +481,25 @@ error_reporting:
   fail_loud: "::error::deploy_channel_name_present or ::error::deploy_channel_listing_failed on the run, and the final gate step 'Fail the run on any verdict that is not clean'"
 failure_modes:
   - mode: "a deploy-channel family name is present in soleur/prd_terraform"
-    detection: "verdict=present from the names-only listing"
+    detection: "layer 6 workflow run log: ::error::deploy_channel_name_present and the summary line verdict=present"
     alert_route: "p1 infra-drift issue (exact-title dedupe), red job"
   - mode: "listing failed, empty, non-JSON, or not names-only (a value other than {})"
-    detection: "verdict=could-not-read"
+    detection: "layer 6 workflow run log: ::error::deploy_channel_listing_failed / deploy_channel_listing_unparseable / deploy_channel_listing_not_names_only, summary line verdict=could-not-read"
     alert_route: "p2 infra-drift issue with a distinct title, red job"
   - mode: "@stems record missing, duplicated or below the 3-stem floor"
-    detection: "verdict=could-not-read (reason stems-unparseable)"
+    detection: "layer 6 workflow run log: ::error::deploy_channel_stems_unparseable, verdict=could-not-read"
     alert_route: "p2 infra-drift issue, red job"
   - mode: "probe step crashed or never ran (empty verdict)"
-    detection: "the could-not-perform filer is the complement of clean and present, so an empty verdict files"
+    detection: "layer 6 workflow run log: the gate step 'Fail the run on any verdict that is not clean'; the could-not-perform filer is the complement of clean and present, so an empty verdict files"
     alert_route: "p2 infra-drift issue, red job"
+  - mode: "a filer or the clear step fails (dedupe list error, renamed label, lost permission)"
+    detection: "layer 6 workflow run log: the failed step's ::error:: slug; the step outcome is failure"
+    alert_route: "email via the existing .github/actions/notify-ops-email action (fixed text + run link), red job"
+  - mode: "the job is skipped or never starts inside an otherwise healthy drift run"
+    detection: "none today - the drift-check job's Sentry check-in (layer 3) reports the RUN, not this job; tracked on #10430 (comment asks for needs.deploy-channel-absent-check.result)"
+    alert_route: "out of scope for this PR (#10430)"
   - mode: "a value or other off-vocabulary text printed into the probe step's public log"
-    detection: "follow-through probe scripts/followthroughs/deploy-channel-first-run-log-13587.sh exit 5 on the first completed run (pre-merge: Guard 3 rows and Guard 2 rows 6-9)"
+    detection: "follow-through probe scripts/followthroughs/deploy-channel-first-run-log-13587.sh exit 5 on any of the first completed runs (PASS needs 2) (pre-merge: Guard 3 rows and Guard 2 rows 6-9)"
     alert_route: "the sweeper's ACTION REQUIRED comment on the follow-through tracker, then the leak response in that tracker's body"
   - mode: "health-monitor bun leg red for a missing install (Part A)"
     detection: "main-health-monitor report job (bun=failure) and, pre-merge, the (PAR) row in main-health-monitor-workflow.test.sh"
@@ -448,6 +524,13 @@ tasks:
     human_reentry: "close or comment on the filed issue; the owner removes a planted name (owner-authorized production write); a manual dispatch re-runs the check"
     dedupe: "exact-title match among open infra-drift issues before filing (comment instead of a second issue); the clear step closes only the github-actions-authored could-not-read issue and only comments on the finding issue, which the owner closes after rotation"
     source_dedupe: "not a ticket source"
+  - task: "deploy-channel-first-run-log-13587 (follow-through probe)"
+    trigger: "scheduled-followthrough-sweeper.yml, enrolled by the unfenced soleur:followthrough directive in one follow-through tracker filed after merge (earliest=<merge time UTC>)"
+    services: "reads GitHub Actions run/job metadata and the deploy-channel-absent-check job log via GH_TOKEN (actions: read); writes only the sweeper's comment/close on its own tracker"
+    next: "exit 0 closes the tracker (the sweeper); exit 5 leaves it open with an ACTION REQUIRED comment, and the tracker body names the leak response"
+    human_reentry: "comment on or close the tracker and remove its follow-through label to stop the probe; edit the directive's earliest= to re-target"
+    dedupe: "one tracker per probe, filed once at ship; the probe is read-only and keyed to the completed runs after earliest=, so repeated sweeps re-measure the same run instead of filing anything"
+    source_dedupe: "not a ticket source"
 ```
 
 ## Guard Contract
@@ -461,7 +544,9 @@ setup-node `cache-dependency-path` entry of the ci.yml job is also present in th
 with ci.yml's `jobs` keys, read by PyYAML from the two files named by `MHM_WORKFLOW` and `MHM_CI_WORKFLOW`; per job, the install
 sites are EVERY step whose `run:` invokes `npm ci` (by command, not by step name), placed by step -> job -> workflow
 `working-directory`, else `UNPARSEABLE:<step>`; the cache set is every step's `with.cache-dependency-path` split into lines. One
-chokepoint per side (the parsed `jobs` map), no name-keyed shortcut. Anchor: ci.yml is the reference and runs under the required
+chokepoint per side (the parsed `jobs` map), no name-keyed shortcut. One verdict function returns EVERY violation with its kind
+(`missing-site`, `missing-cache`, `unparseable`, `pairs<5`, `installs<3`), and each mutation row asserts its own kind (deepen:
+test-design 1). Anchor: ci.yml is the reference and runs under the required
 `test` check; one diff can edit both files consistently, which is allowed (the property is parity, not integrity).
 
 **Mutation matrix:**
@@ -470,12 +555,13 @@ chokepoint per side (the parsed `jobs` map), no name-keyed shortcut. Anchor: ci.
 |---|---|---|
 | 1 | Delete the monitor's kb-semantic `npm ci` step from `test-bun` (deep copy; the real pre-fix file at `7ce06e96fb` is the one-off Phase 2 proof) | RED |
 | 2 | Drop `plugins/soleur/lib/kb-semantic/package-lock.json` from the monitor's `test-bun` `cache-dependency-path` | RED |
-| 3 | Dispatch: rename ci.yml's `test-bun:` job key (pairs compared fall to 4, below the floor of 5) | RED |
+| 3 | Dispatch: rename ci.yml's `test-bun:` job key (pairs compared fall to 4, below the floor of 5) | RED, kind `pairs<5` |
 | 4 | Second member: add a new `npm ci` site (`working-directory: spike`) to ci.yml `test-webplat-mutations`, after the compliant `test-webplat` pair | RED |
 | 5 | Write ci.yml's kb-semantic install as `run: cd plugins/soleur/lib/kb-semantic && npm ci --ignore-scripts` with no `working-directory` | RED (`UNPARSEABLE:<step>`) |
-| 6 | Dispatch: a ci.yml document that is not a mapping (`safe_load` returns `None`) | RED through the pair floor's `bad()`, not a crash |
+| 6 | Dispatch: a ci.yml document that is not a mapping (`safe_load` returns `None`) | RED, kind `pairs<5`, not a crash |
 | 7 | Add a third path to ci.yml `test-bun`'s block-scalar cache list | RED |
-| 8 | Move ci.yml `test-bun`'s kb-semantic directory into job `defaults.run.working-directory` and drop the step key | still compared as `plugins/soleur/lib/kb-semantic` (must-PASS on the fixed monitor; RED once the monitor's step is deleted) |
+| 8 | Move ci.yml `test-bun`'s kb-semantic directory into job `defaults.run.working-directory`, drop the step key, and give the root install step an explicit `working-directory: .` | the resolved ci.yml site set equals exactly `{., plugins/soleur/lib/kb-semantic}` (must-PASS); RED once the monitor's kb-semantic step is deleted |
+| 8b | Same move at WORKFLOW-level `defaults.run.working-directory` | same exact-set assertion (deepen: test-design 2) |
 
 **Harness rows:** (H1, one-off Phase 2 proof, not in-suite) replace the parity function with one that returns no violations: the
 in-suite mutation rows report "mutant survived" and the suite reds; (H2) must-PASS: the monitor carries an EXTRA install site and cache path ci.yml lacks;
@@ -500,13 +586,14 @@ EXIT trap that publishes `could-not-read` only when no verdict was written.
 | 1 | Listing contains stem 1 exactly | RED (`present`, exit 1) |
 | 2 | Second member: listing `[AWS_ACCESS_KEY_ID, HCLOUD_TOKEN, lower-case(stem 3)+"_NEXT"]` | RED (`present`, matched names only that one) |
 | 3 | Listing contains `TF_VAR_` + stem 2 | RED (`present`) |
-| 4 | Dispatch: `@stems` record absent / duplicated / two stems / a malformed stem | RED (`could-not-read`, exit 2, never clean) |
-| 5 | Stub exits 1 / prints nothing / prints non-JSON / prints `{}` | RED (`could-not-read`) |
+| 4 | Dispatch: `@stems` record absent / duplicated / two stems / a malformed stem, with a VALID clean listing from the stub | RED (`could-not-read`, exit 2, slug `deploy_channel_stems_unparseable`) |
+| 5 | Stub prints a valid names-only listing THEN exits 1 / prints nothing / prints non-JSON / prints `{}` | RED (`could-not-read`, slug `deploy_channel_listing_failed` or `_unparseable` as applicable; the first case proves `PIPESTATUS[0]` is read) |
 | 6 | Stub mode "CLI behaviour change": `--only-names` PRESENT, exit 0, members carry synthesized sentinel values | RED (`could-not-read`), sentinel in none of stdout, stderr, `GITHUB_OUTPUT` |
-| 7 | Remove `--only-names` from a copy of the script, stub mode "refuse": exits 64 on such argv | RED (`could-not-read`), and the stub's argv log shows the flag missing |
+| 7 | Remove `--only-names` (or change `-p soleur`/`-c prd_terraform`) in a copy of the script; the stub accepts EXACTLY `secrets --only-names --json -p soleur -c prd_terraform` and exits 64 + logs anything else | RED (`could-not-read`); every pristine row asserts the refusal log is EMPTY (deepen: test-design 4) |
 | 8 | Delete the `all(.[]; . == {})` assertion from a copy of the script and feed it row 6's stub mode (values present, flag present) | RED: the mutant reports `clean`, so row 6's assertion on that copy fails and the suite marks the `{}` check load-bearing (mutant killed) |
-
 | 9 | `present` verdict then the EXIT trap fires on `exit 1` | `GITHUB_OUTPUT` and stdout still read `present` (one `verdict=` line) |
+| 9b | Kill the script mid-run (stub sleeps; suite sends TERM) | `could-not-read` written by the trap alone, key file removed |
+| 9c | Behavioural closed-vocabulary check: every stdout and stderr line produced by EVERY row above matches `--vocabulary` | any extra line reds (catches `set -o xtrace`, `cat`, `printenv`, a dropped redirect; deepen: test-design 5) |
 | 10 | Parse the COMMITTED `tests/scripts/trio-baseline.tsv` (no fixture) | must-PASS: >= 3 stems read; a reshaped `@stems` record reds on the PR, not in production (CTO devex P2) |
 
 (Former row 8, "flag removed, values leak", was cut at plan review as a duplicate of rows 6 and 8 - DHH, simplicity F3.)
@@ -519,7 +606,8 @@ floor on the number of rows dispatched, reported by `printf` + `exit`, never thr
 
 **Property.** The names-only check runs only outside pull_request on main, holds the Doppler token in exactly one step, prints only
 its closed vocabulary, installs the same pinned Doppler CLI as the sole-copy job, and every reporter keys on its verdict with the
-could-not-perform filer as the complement. (Spelling no stem is the trio census's property, not this guard's.)
+could-not-perform filer as the complement. Must-PASS control: the pristine workflow passes and the suite locates the single
+token binding by itself, printing the step it found. (Spelling no stem is the trio census's property, not this guard's.)
 
 **Assembly.** The whole `scheduled-terraform-drift.yml` document (`on:` and the `deploy-channel-absent-check` job, parsed with
 PyYAML) plus the full text of the check script.
@@ -528,39 +616,47 @@ PyYAML) plus the full text of the check script.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Add `pull_request:` (or `pull_request_target:`, `push:`) to the drift workflow's `on:` | RED |
+| 1 | Add `pull_request:`, `pull_request_target:`, `push:`, `schedule:` or `workflow_run:` to the drift workflow's `on:` (PyYAML key `True` normalised to `on`, as `sole-copy-drift-check.test.sh` does; the row asserts the key set EQUALS `{workflow_dispatch}`) | RED |
 | 2 | Second member: bind `DOPPLER_TOKEN` in a second step of the job, after the probe | RED |
-| 2b | Bind `DOPPLER_TOKEN` in the job-level `env:`, the workflow-level `env:`, or any step's `with:` | RED (architecture review 4) |
+| 2b | Bind `DOPPLER_TOKEN` in the job-level `env:`, the workflow-level `env:`, or any step's `with:` (the row counts `secrets.DOPPLER_TOKEN` across the new job and requires exactly one, at the probe step's `env:`) | RED (architecture review 4) |
+| 2c | Add to the job a `GITHUB_ENV`/`GITHUB_STEP_SUMMARY` write, an `actions/upload-artifact` or `actions/cache` step, `shell: bash -x {0}`, or `bash -x` on the probe's run line | RED (deepen: security 5) |
+| 2d | Add `--token`, `doppler login` or `doppler configure` to the check script | RED (deepen: security 6) |
+| 2e | Inline `${{ steps.probe.outputs.matched }}` (or `.verdict`) inside a filer's `run:` instead of `env:` | RED (deepen: security 8) |
 | 3 | Dispatch: rename the job id (the row reports job-not-found as a FAIL, not a skip) | RED |
 | 4 | Change the new job's `Install Doppler CLI (pinned)` step so it is no longer byte-identical to the sole-copy job's (version or sha256) | RED |
 | 5 | Change the could-not-perform filer's `if:` to `verdict == 'could-not-read'` (an empty verdict no longer files) | RED |
-| 6 | Add `set -x` to the script, or a `printf`/`echo` that is not the `emit` printer | RED |
+| 6 | Add `set -x` to the script, or a `printf`/`echo` that is not the `emit` printer (static; the behavioural twin is Guard 2 row 9c) | RED |
+| 7 | Drop `steps.file_finding.outcome == 'failure'` from the email step's `if:` (or remove the email step) | RED (CTO deepen ruling 1) |
 
 (Former row 4, "literal stem in the issue body", was cut at plan review: `tests/scripts/test-trio-baseline-census.sh` already scans
 `.github/` and reds on it - simplicity F6.)
 
 ### Guard 4 — first-run log probe (`scripts/followthroughs/deploy-channel-first-run-log-13587.sh`)
 
-**Property.** The probe exits 0 only when the first completed drift run after `earliest=` contains the job and EVERY line of the
-probe step is on the allowlist; it exits 5 only on a confirmed off-list line, 2 when no such run exists yet, 3 when it cannot
-measure; it never prints a log line's content.
+**Property.** The probe exits 0 only when at least 2 completed drift runs after `earliest=` contain the job and EVERY line of each
+one's probe step is on the allowlist; it exits 5 on a confirmed off-list line in any checked run, 2 when fewer than 2 such runs
+exist, 3 when it cannot measure; it never prints a log line's content or length.
 
 **Assembly.** One run lookup (`gh run list` + `gh run view --json jobs`, job matched by exact name), one log fetch, one line parser
 for `JOB<TAB>STEP<TAB>TIMESTAMP text`, one allowlist = the check script's `--vocabulary` output (rendered `##[error]`/`##[notice]`
-forms) plus the runner preamble lines of that step, one reporter that emits `line <n> length <len>` only.
+forms) plus the runner preamble lines of that step, one reporter that emits `run <id> line <n>` only.
 
 **Mutation matrix** (stub `gh`):
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | A synthesized value-shaped line inside the probe step | exit 5, output carries only its line number and length |
+| 1 | A synthesized value-shaped line inside the probe step | exit 5, output carries only `run <id> line <n>` (no length) |
+| 1b | Second member: run 1 clean, run 2 carries the bad line | exit 5 naming run 2 |
 | 2 | Second member: a valid summary line followed by a bad line | exit 5 |
-| 3 | Dispatch: the job is absent from the run, or the step has zero lines | exit 3 (never 0, never 5) |
+| 3 | Dispatch: the qualifying run's probe step has zero lines, or its step number cannot be resolved | exit 3 (never 0, never 5) |
+| 3b | No completed run after `earliest=` contains the job (job absent everywhere) | exit 2 NOT YET (deepen: test-design 7) |
+| 3c | A summary line whose `matched=` field carries a value-shaped token; an env line with an unmasked value instead of `***`; a `run:` echo line that differs from the workflow's literal source | exit 5 each (deepen: test-design 6) |
+| 3d | A log field that breaks the parser (stray tab, NUL, overlong line) | exit 3, and the field's content appears in neither stdout nor stderr (deepen: security P0) |
 | 4 | `gh` fails on the log fetch | exit 3 (never 5 - a fetch failure must not start the leak response) |
-| 5 | No completed run after `earliest=` | exit 2 |
+| 5 | No completed run after `earliest=`, or exactly one clean run | exit 2 |
 | 6 | The check script gains a new slug and the probe's allowlist does not | must-PASS: the probe reads `--vocabulary`, so it accepts the new slug with no probe edit |
 
-**Harness rows:** must-PASS: a log fixture with the real column shape (tabs, timestamps, `##[group]Run`, masked env, one
+**Harness rows:** a `printf`+`exit` floor on the number of rows dispatched (deepen: test-design 8); must-PASS: a per-step log fixture with the real shape (tabs, timestamps, `##[group]Run`, masked env, one
 `##[notice]` slug) exits 0; the stub records argv and the suite asserts the job id came from the exact-name lookup.
 
 ## Scope Check
@@ -593,7 +689,7 @@ forms) plus the runner preamble lines of that step, one reporter that emits `lin
 ### Split Assessment
 
 - Subsystems touched: 3 — `.github/workflows`, `scripts` (+ `plugins/soleur/test`), `knowledge-base/engineering/operations/runbooks`
-- Planned files: 17 | Estimated changed lines: ~750
+- Planned files: 15 (10 edited + 5 created) | Estimated changed lines: ~800 (deepen added guard rows; re-measure at work and split per CTO ruling (b) if it passes 800)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR (orchestrator scope; CPO: do not split, but if #13587's review stalls, ship #12990 first)
 
@@ -632,14 +728,14 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
 - [ ] AC2 — Guard 1 is drivable RED: with `MHM_WORKFLOW` pointed at `git show 7ce06e96fb:.github/workflows/main-health-monitor.yml`,
   `bash plugins/soleur/test/main-health-monitor-workflow.test.sh` exits non-zero and prints a `(PAR)` FAIL naming `test-bun`; on the
   branch it exits 0.
-- [ ] AC3 — Guard 1's in-suite mutation rows 1-8 and harness rows H2-H3 run and pass (mutants killed, must-PASS inputs green);
+- [ ] AC3 — Guard 1's in-suite mutation rows 1-8 (incl. 8b) and harness rows H2-H3 run and pass, each asserting its violation kind (mutants killed, must-PASS inputs green);
   `MIN_ASSERTIONS` equals the measured `anti-vacuity: N assertions ran` count.
 - [ ] AC4 — `scripts/lib/test-affected-paths.sh` lists `.github/workflows/ci.yml` in the monitor suite's affected-paths array.
-- [ ] AC5 — `scripts/check-deploy-channel-absent-prd-terraform.test.sh` runs Guard 2 rows 1-10 and H1-H3, and
-  `plugins/soleur/test/deploy-channel-absent-check.test.sh` runs Guard 3 rows 1-6, all green,
+- [ ] AC5 — `scripts/check-deploy-channel-absent-prd-terraform.test.sh` runs Guard 2 rows 1-10 (incl. 9b, 9c) and H1-H3, and
+  `plugins/soleur/test/deploy-channel-absent-check.test.sh` runs Guard 3 rows 1, 2, 2b-2e, 3-7, all green,
   and its row floor fires when rows are removed.
-- [ ] AC6 — `scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh` runs Guard 4 rows 1-6 and its must-PASS row, all
-  green, and asserts the probe never exits 0 or 5 on a fetch failure.
+- [ ] AC6 — `scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh` runs Guard 4 rows 1, 1b, 2, 3, 3b-3d, 4-6, its
+  row floor and its must-PASS row, all green; the probe never exits 0 or 5 on a fetch failure and never prints a length.
 - [ ] AC7 — Neither new script nor the new job spells a stem: `tests/scripts/test-trio-baseline-census.sh` stays green with no
   `tests/scripts/trio-baseline.tsv` row added, and `tests/scripts/test-infra-privileged-tier-census.sh` stays green.
 - [ ] AC8 — `scheduled-terraform-drift.yml` `on:` carries only `workflow_dispatch`; the new job is main-gated, declares no
@@ -652,7 +748,7 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
 - [ ] AC12 — The PR body carries `Closes #12990`, `Closes #13587` and `Ref #10390` (body, not title), and #10430 has the comment.
 - [ ] AC13 (post-merge) — a `follow-through` tracker with the unfenced column-0 directive for
   `scripts/followthroughs/deploy-channel-first-run-log-13587.sh` (`earliest=<merge time>`, `secrets=GH_TOKEN`) and the leak
-  response is open; the sweeper closes it on PASS. The first drift run's verdict is `clean`, or its could-not-read / present issue
+  response is open; the sweeper closes it on PASS (at least 2 clean runs). The first drift run's verdict is `clean`, or its could-not-read / present issue
   is triaged and this AC stays open until a clean run. The next health-monitor run reports `bun=success`, else #12990 is reopened.
 
 ## Test Scenarios
@@ -664,7 +760,7 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
 - Given a stub that leaks values (`--only-names` removed from a script copy), when the check runs, then verdict `could-not-read`
   and the sentinel value is printed nowhere (unit).
 - Given a broken `@stems` record, when the check runs, then verdict `could-not-read`, never `clean` (unit).
-- Given a job log with a value-shaped line in the probe step, when the follow-through probe runs, then exit 5 and only `line <n> length <len>`
+- Given a job log with a value-shaped line in the probe step, when the follow-through probe runs, then exit 5 and only `run <id> line <n>`
   is printed (unit).
 - Given the merged workflow, when the 06:00/18:00 UTC drift run fires, then the job prints one closed-vocabulary summary with
   `verdict=clean` (post-merge verification, AC13).
@@ -680,8 +776,9 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
   `{}` check, stub suites, Guard 3) carries the risk until the follow-through probe reads the first run's log.
 - The follow-through probe depends on the log line format (`JOB<TAB>STEP<TAB>TIMESTAMP`, `##[...]` command rendering). A format
   change makes it exit 3 (CANNOT ESTABLISH, retried each sweep), never 0 or 5.
-- No email when a filer fails (CTO F4: no new email path); a failed filer reds the job and the next run retries. Declined at plan
-  review (spec-flow 8); recorded in `decision-challenges.md`.
+- A failed filer or clear step emails through the existing `notify-ops-email` action (CTO deepen ruling 1, reversing the
+  plan-review decline); the job's own per-job liveness gap (a skipped job inside a healthy run) stays with #10430, whose comment
+  asks for `needs.deploy-channel-absent-check.result` the way `orphan-sweeps-checkin` reads its jobs (deepen: observability 4).
 - `scheduled-terraform-drift.yml` is 4,108 lines; step ids in the new job must not collide with `tunnel_zone` or the token-drift
   step ids that whole-file first-match walkers key on.
 
