@@ -543,8 +543,10 @@ function writersOf(engine: string, name: string): string[] {
 // Write forms the engine never uses, refused anywhere in its code (quoted strings removed): they can
 // change a pinned name without spelling it, or drop an array element.
 const CLOSED_WRITE_FORMS = /\b(?:unset|declare|typeset|mapfile|readarray|eval)\b|\bprintf\s+-v\b|\blocal\s+(?:-\w+\s+)*-[A-Za-z]*n|\bread\s+(?:-\w+\s+)*-[A-Za-z]*a[A-Za-z]*\b/;
-// `read` into a name chosen at runtime (`read -r "$1"`): judged on the raw line, before quotes are removed.
-const READ_RUNTIME_NAME = /\bread\b[^;|&<]*\$/;
+// `read` into a name chosen at runtime (`read -r "$1"`): `read` in command position (after an optional VAR=
+// prefix), judged on the normalised view (comments dropped, fail messages blanked) so prose such as
+// `fail verify "could not read ${x}"` is not a read.
+const READ_RUNTIME_NAME = /(?:^|[;&|({]|\b(?:then|do|else|while|until|if)\b)\s*(?:[A-Za-z_]\w*=\S*\s+)*read\b[^;|&<]*\$/;
 // The pin inputs every target is built from, read once from the pin file.
 const PIN_INPUT_LINES = [
   'DIGEST="$(pin_field digest)"',
@@ -589,12 +591,15 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
 
   it("the engine uses none of the closed write forms (unset, declare, typeset, namerefs, printf -v, read -a, mapfile, eval)", () => {
     const lines = shellCode(text).split("\n").map((l) => stripComment(l));
-    expect(lines.filter((l) => CLOSED_WRITE_FORMS.test(unexpanded(l)) || READ_RUNTIME_NAME.test(l))).toEqual([]);
+    expect(lines.filter((l) => CLOSED_WRITE_FORMS.test(unexpanded(l)))).toEqual([]);
+    expect(normaliseEngine(text).filter((l) => READ_RUNTIME_NAME.test(l.trim()))).toEqual([]);
     for (const add of ["unset 'COSIGN_IDENTITIES[1]'", 'set_pin() { printf -v "$1" "%s" "$2"; }', "local -n p=GHCR_REPO", "local -rn p=GHCR_REPO", "declare -x COSIGN_REPOSITORY=x", "read -ra COSIGN_WF_REPOS <<<x"]) {
       expect(unexpanded(add), add).toMatch(CLOSED_WRITE_FORMS);
     }
     expect('set_pin() { read -r "$1" <<<"$2"; }').toMatch(READ_RUNTIME_NAME);
     expect("while IFS= read -r blob; do").not.toMatch(READ_RUNTIME_NAME);
+    expect('IFS= read -r "${1:?}" <<<x').toMatch(READ_RUNTIME_NAME);
+    expect('fail verify "could not read the index at ${repo}"').not.toMatch(READ_RUNTIME_NAME);
   });
 
   it("the identities are this workflow on main under both orgs, in ci-deploy.sh's repository order, with no regexp flag anywhere", () => {

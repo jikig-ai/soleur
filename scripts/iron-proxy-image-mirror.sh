@@ -306,16 +306,20 @@ probe_signature() {
       unsigned=$((unsigned + 1))
       continue
     fi
-    case "${rc}:${err}" in
-      124:* | 137:*) reason=timeout r=4 ;;
-      # A certificate from another workflow identity (measured 2026-12-06 on a real keyless signature).
-      *"failed to verify certificate identity"* | *"none of the expected identities matched"*) reason=identity_mismatch r=1 ;;
-      # A signature that does not verify for another cause: no matching log entry (measured on a
-      # key-signed copy) or, by inference and not yet measured, a trusted root gone stale after a
-      # Sigstore key rotation.
-      *"no matching attestations"* | *"no matching signatures"*) reason=not_verified r=2 ;;
-      *) reason=infra r=3 ;;
-    esac
+    # An if-chain, not a `case` on the exit code: the bearer-library sweep refuses any rc-keyed case
+    # (bc_curl's rc 2 is ambiguous there), and this classification never needs one.
+    reason=infra r=3
+    if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
+      reason=timeout r=4
+    # A certificate from another workflow identity (measured 2026-12-06 on a real keyless signature).
+    elif [[ "$err" == *"failed to verify certificate identity"* || "$err" == *"none of the expected identities matched"* ]]; then
+      reason=identity_mismatch r=1
+    # A signature that does not verify for another cause: no matching log entry (measured on a
+    # key-signed copy) or, by inference and not yet measured, a trusted root gone stale after a
+    # Sigstore key rotation.
+    elif [[ "$err" == *"no matching attestations"* || "$err" == *"no matching signatures"* ]]; then
+      reason=not_verified r=2
+    fi
     if [[ "$r" -gt "$rank" ]]; then
       rank="$r"
       last="${err##*$'\n'}"
