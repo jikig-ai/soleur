@@ -3798,6 +3798,7 @@ AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS=(
   ".markdownlintignore"
   ".mcp.json"
   ".nvmrc"
+  ".soleur-format-lint.json"
   ".soleur-test-gate.json"
   "AGENTS.md"
   "AGENTS.rules.md"

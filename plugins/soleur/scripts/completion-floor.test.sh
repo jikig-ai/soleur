@@ -112,8 +112,11 @@ case "$1 $2" in
 esac
 STUB
 chmod +x "$T/sbin/gh"
+# The fixture names a remote (never contacted: the gh stub answers) so the
+# verifier takes the PR path; a zero-remote repo is ship's local-merge path.
 ( git_fixture_env "$T/srepo" && git -C "$T/srepo" init -q -b feat-x \
-  && git -C "$T/srepo" commit -q --allow-empty -m "x" ) >/dev/null 2>&1 \
+  && git -C "$T/srepo" commit -q --allow-empty -m "x" \
+  && git -C "$T/srepo" remote add origin "$T/no-such-remote.git" ) >/dev/null 2>&1 \
   || { echo "FATAL: ship fixture repo setup failed" >&2; exit 2; }
 floor_ship() { # <detached: 0|1> [verifier args...] ; prints "<rc>|<stdout>|<stderr>"
   local det="$1"; shift

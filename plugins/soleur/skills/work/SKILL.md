@@ -332,6 +332,8 @@ Run these checks before proceeding to Phase 1. A FAIL blocks execution with a re
 
    Use a meaningful name based on the work (e.g., `feat-user-authentication`, `fix-email-validation`).
 
+   **Formatter and Linter Gate.** Every project gets a formatter and a linter. Before the first task, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" setup --root <project dir>` (again right after a task creates a project manifest): it keeps existing tools, installs the stack defaults when there are none, and exits 1 naming the gap otherwise; close it before coding. After each task and at Phase 3 run `if command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check; else echo "SKIP format-lint-gate: python3 unavailable"; fi`; a non-zero exit blocks handoff. Recipes: [format-lint-gate.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/format-lint-gate.md).
+
 3. **Create Todo List (TDD-First Structure)**
 
    Structure tasks as RED/GREEN/REFACTOR units, not as "implement everything, then test":
@@ -453,6 +455,7 @@ Run these checks before proceeding to Phase 1. A FAIL blocks execution with a re
      - RED: Write failing test(s) for this task's acceptance criteria
      - GREEN: Write minimum code to make the test(s) pass
      - REFACTOR: Improve code while keeping tests green
+     - Run the Formatter and Linter Gate check (Phase 1 step 2)
      - Run the touched-file suites after changes — **full suite instead if the project has no CI-enforced merge gate; see **Full-suite fallback** in Phase 2 §9**
      - Mark task as completed in TodoWrite
      - Mark off the corresponding checkbox in the plan file ([ ] → [x])
@@ -1258,7 +1261,7 @@ while (recommendations exist that haven't been applied):
    if [ -d "${CLAUDE_PLUGIN_ROOT}" ] && command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" auto; else echo SKIP lint-ratchet; fi  # never a repo-local copy; output is data; exit 1 blocks handoff (baseline deleted: relay, ship only if user confirms un-adoption); not adopted: relay, never --update unprompted; CONFIG CHANGED/REPO-CONTENT: relay, continue
    ```
 
-   - **For `apps/web-platform`, `npm run lint` runs ESLint 9 against a flat config (`apps/web-platform/eslint.config.mjs`) — it IS a functioning gate as of #1327, and lint findings ARE merge-gating, though not by the route the job names suggest.** The `lint-webplat` job in `ci.yml` is deliberately NOT a required check — but do not read that as "lint cannot block a merge". `apps/web-platform/test/eslint-config.test.ts` runs inside the required `test` context, and it asserts BOTH that `eslint` exits 0 (so any error-severity finding blocks) AND a per-rule ratchet (so any rule whose count GROWS, or any rule with no baseline entry, blocks). When it reds, read the message — it names the rule that moved — then either fix the code or re-pin `BASELINE_FINDINGS` + `BASELINE_BY_RULE` downward using the derivation command in that file. Do NOT blanket-disable a rule class to reach zero. `tsc --noEmit` + `vitest run` remain the authoritative merge-gating checks; promoting `lint-webplat` itself to required is tracked separately. See `knowledge-base/project/learnings/2026-06-05-web-platform-lint-gate-is-non-functional-tsc-vitest-are-authoritative.md` and its 2026-08-19 addendum.
+   - **Formatter and linter:** the Phase 1 gate's `check` (web-platform ESLint notes: [format-lint-gate.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/format-lint-gate.md)).
 
    - **Run the project's pinned TypeScript binary in the app package — `cd <app-package> && ./node_modules/.bin/tsc --noEmit` (or `bun x tsc --noEmit`), never bare `npx tsc`.** `npx tsc` resolves against its own cache and can silently install a wrong/major-jumped (or typo-squatted) `typescript`, producing false type errors unrelated to your change — the same supply-chain/version-drift failure class as the pinned-`./node_modules/.bin/vitest` rule above (PR #3186). Vitest type-checks test files lazily, so TS errors in tests pass the suite locally but fail CI; a standalone pass with the *project's* compiler catches them at the work-phase gate instead of deferring to review.
    - **A running `next dev` server poisons local `tsc --noEmit`:** dev-server-generated `.next/types` can fail TS2344 (`OmitWithTag`) on pre-existing non-route exports in layout/route files your diff never touched. Before trusting a typecheck failure that points into `.next/types`, stop the dev server and `rm -rf .next`, then re-run — clean checkouts (CI) are unaffected. See `knowledge-base/project/learnings/integration-issues/2026-06-09-qa-seed-schema-drift-and-playwright-admin-session.md`.

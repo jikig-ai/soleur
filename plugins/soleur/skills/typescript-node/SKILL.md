@@ -206,6 +206,8 @@ Type-check with `tsc --noEmit` (`tsc -b --noEmit` when the root tsconfig has `re
 
 ## Formatter and linter defaults
 
+Machine-readable form, read by the formatter and linter gate (ADR-336): [format-lint-defaults.md](./references/format-lint-defaults.md). Change both together.
+
 **Default: [Biome](https://biomejs.dev/) for formatting, linting and import sorting, plus `tsc` for
 type-checking.**
 
