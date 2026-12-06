@@ -8,9 +8,9 @@
 #          armed marker exists, the printed input chain is exactly the closed chain (policy drop
 #          header first, then the four accept rows, the connector row last), and the proof passes.
 #          Success removes the verdict file.
-# Sourced with no argument it only defines functions (the suites load it that way). Run as a
-# command with no argument, or with any other argument, it exits 64, so an ExecStartPre that lost
-# or misspelt its mode fails closed.
+# Loaded with the argument `lib` it only defines functions (the suites source it that way). With no
+# argument, or any other argument, it exits 64 however it is invoked (a renamed or symlinked copy
+# included), so an ExecStartPre that lost or misspelt its mode fails closed.
 #
 # Every production path and binary below is a fixed absolute path: ssh.service carries
 # EnvironmentFile=-/etc/default/ssh and that environment reaches ExecStartPre, so no variable may
@@ -98,17 +98,12 @@ bastion_gate() {
 }
 
 case ${1-} in
-  '')
-    case $0 in
-      */bastion-hostkey-proof.sh|bastion-hostkey-proof.sh)
-        printf 'bastion-hostkey-proof.sh: no mode (proof|gate)\n' >&2; exit 64 ;;
-    esac
-    ;;
+  lib) : ;;
   proof) bastion_proof /usr/sbin/sshd /etc/soleur/bastion-ssh-pin; exit $? ;;
   gate)
     bastion_gate /usr/sbin/nft /usr/sbin/sshd /var/lib/soleur/ssh-armed /etc/soleur/bastion-ssh-pin \
       /etc/soleur/bastion-ssh-gate.env /run/soleur/ssh-gate.verdict
     exit $?
     ;;
-  *) printf 'bastion-hostkey-proof.sh: unknown mode [%s] (proof|gate)\n' "$1" >&2; exit 64 ;;
+  *) printf 'bastion-hostkey-proof.sh: unknown or missing mode [%s] (proof|gate)\n' "${1-}" >&2; exit 64 ;;
 esac

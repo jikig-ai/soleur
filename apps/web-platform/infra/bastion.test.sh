@@ -776,11 +776,14 @@ exit "${HB_CURL_RC:-0}"
 STUB
 chmod +x "$WORK/hbbin/curl"
 HB_FAKE="$WORK/hbbin/curl"
-# (#12867 PR B) The ssh arms read ssh.service through exactly these two systemctl calls; anything else is refused.
+# (#12867 PR B) The ssh arms read ssh.service through exactly these three systemctl calls; anything else is refused.
+# HB_SSH_STATE is <ActiveState>[:<SubState>]; the SubState defaults to start.
 cat > "$WORK/hbbin/systemctl" <<'STUB'
 #!/bin/bash
+st="${HB_SSH_STATE:-active}"; sub=start; [[ "$st" == *:* ]] && { sub="${st#*:}"; st="${st%%:*}"; }
 case "$*" in
-  "is-active ssh.service") printf '%s\n' "${HB_SSH_STATE:-active}"; [[ "${HB_SSH_STATE:-active}" == active ]] ;;
+  "is-active ssh.service") printf '%s\n' "$st"; [[ "$st" == active ]] ;;
+  "show -p SubState --value ssh.service") printf '%s\n' "$sub" ;;
   "show -p Result --value ssh.service") printf '%s\n' "${HB_SSH_RESULT:-success}" ;;
   *) printf 'REFUSED systemctl: %s\n' "$*" >> "$HB_REFUSED"; exit 64 ;;
 esac
@@ -915,6 +918,8 @@ ssh_row "armed, a directory at the verdict path is invalid" 0 "fail reason=ssh_g
 ssh_row "armed, activating: no request, 108" 108 "" 1 - activating
 ssh_row "armed, reloading: no request, 108" 108 "" 1 - reloading
 ssh_row "armed, deactivating (a restart): no request, 108" 108 "" 1 - deactivating
+ssh_row "armed, activating in auto-restart with no verdict (sshd -t failing, retried forever): ssh_down_<Result>" 0 "fail reason=ssh_down_exit-code" 1 - activating:auto-restart exit-code
+ssh_row "armed, a verdict outranks auto-restart (the gate's refusal retried)" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' activating:auto-restart exit-code
 ssh_row "armed, failed at its start limit: /fail ssh_down_<Result>" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit
 ssh_row "armed, inactive after a crash: ssh_down_signal" 0 "fail reason=ssh_down_signal" 1 - inactive signal
 ssh_row "armed, an unexpected Result is ssh_down_unknown" 0 "fail reason=ssh_down_unknown" 1 - failed 'Bad Result!'
@@ -963,8 +968,13 @@ ssh_mut "the verdict read dropped" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 '
 ssh_mut "the verdict read gated on the marker again (F1)" 0 "fail reason=ssh_gate_not_armed" 0 'not_armed\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'elif [[ -e "$SSH_ARMED" ]] && [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then'
 ssh_mut "the symlink refusal dropped" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active success '&& ! -L "$SSH_VERDICT" ]]; then word=' ' ]]; then word='
 ssh_mut "the word pattern widened" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active success '"$word" =~ ^[a-z_]{1,32}$' '"$word" =~ ^[A-Za-z_]{1,32}$'
-ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'activating|reloading|deactivating) log "ssh.service ${state}; no beat sent"; exit 108 ;;' 'activating|reloading|deactivating) ;;'
-ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '      reason="ssh_down_${result}"' '      :'
+ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'then log "ssh.service ${state}; no beat sent"; exit 108; fi' 'then :; fi'
+ssh_mut "auto-restart read as starting (silent forever)" 0 "fail reason=ssh_down_exit-code" 1 - activating:auto-restart exit-code '[[ "$state" != activating || "$sub" != auto-restart ]]' 'true'
+ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '      reason="ssh_down_${result}"
+      ;;
+  esac' '      :
+      ;;
+  esac'
 ssh_mut "the ssh arms outrank a stale stamp" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'fi
 if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 1000 1901.00
 HB_PATH_EXTRA="$WORK/hbrace"
@@ -1876,9 +1886,34 @@ sshd_row "runcmd touches the armed marker in an early stage" '    STAGE=egress_l
 ' '    STAGE=egress_load; D=/run/soleur-stage-detail
     touch /var/lib/soleur/ssh-armed
 ' "the armed marker is not written exactly once"
+sshd_row "runcmd reverts ssh.service (drops the mask and the gate drop-in)" '    STAGE=egress_load; D=/run/soleur-stage-detail
+' '    STAGE=egress_load; D=/run/soleur-stage-detail
+    systemctl revert ssh.service
+' "starts, unmasks or enables ssh outside the ssh_listen stage"
+sshd_row "runcmd runs /sbin/sshd -D" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    /sbin/sshd -D &
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "write_files: a drop-in under the sshd.service alias" '  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' '  - path: /etc/systemd/system/sshd.service.d/20-x.conf
+    content: |
+      [Service]
+      ExecStartPre=
+    owner: root:root
+    permissions: '"'"'0644'"'"'
+  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' "outside the pinned ssh paths"
+sshd_row "write_files: a sibling sshd_config.d file (a second auth path)" '  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' '  - path: /etc/ssh/sshd_config.d/03-x.conf
+    content: |
+      AuthorizedKeysCommand /bin/true
+    owner: root:root
+    permissions: '"'"'0644'"'"'
+  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' "outside the pinned ssh paths"
 sshd_row "02-jump.conf loses ForceCommand" '        ForceCommand /usr/sbin/nologin
 ' '' "02-jump.conf is not the pinned text"
-SS_RED_N=31
+SS_RED_N=35
 h1="$(passes=0; fails=0; for r in "${SS_RED[@]}"; do check x RED true "$r" "$TF" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
 if [[ "${#SS_RED[@]}" -eq "$SS_RED_N" && "$h1" == "0 $SS_RED_N" ]]; then pass "sshd H1: all $SS_RED_N RED rows fail against a lint replaced by true"; else fail "sshd H1: rows=${#SS_RED[@]} neutered=$h1"; fi
@@ -2100,7 +2135,7 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 399 unconditional rows (387 before the #13428 review round: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# 406 unconditional rows (399 before review round 2: 4 lint rows, 2 auto-restart rows and a mutant; 387 before round 1: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
 # connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
@@ -2110,7 +2145,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((399 + 2 * NFT_RAN))
+MIN_CASES=$((406 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

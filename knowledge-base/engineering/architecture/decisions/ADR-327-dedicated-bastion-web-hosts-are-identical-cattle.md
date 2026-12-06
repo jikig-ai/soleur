@@ -439,7 +439,8 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   `ForceCommand /usr/sbin/nologin`; the nft output row for that set is bound to `meta skuid soleur-jump`.
 - **Rulings F1-F4.** F1: a later boot's failure reaches Better Stack through the heartbeat (`/fail
   reason=ssh_gate_<verdict>` whether or not the marker exists, the verdict outranking the unit's state, or, once armed,
-  `ssh_down_<Result>`; `activating`, `reloading` and `deactivating` send nothing);
+  `ssh_down_<Result>`, which includes `activating` in `auto-restart` (a non-gate start failure retried with no start
+  limit); any other `activating`, `reloading` and `deactivating` send nothing);
   no second emitter. F2: no `ListenAddress` (it would break P2 when the private NIC attaches late); P5 is the exact input
   row. F3: the gate refuses without the armed marker, so P1 does not depend on unit ordering against bootcmd (the
   rehearsal prints that ordering as a fact, ORD). F4: `Requires=nftables.service` but only `Wants=bastion-egress.service`:

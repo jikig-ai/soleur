@@ -386,6 +386,13 @@ def sshd(render, tf_path):
     # The whole list, exactly: no item may be appended to the record, and nothing else touches ssh at bootcmd.
     if boot != [BOOT_RECORD, BOOT_SOCKET, BOOT_SERVICE]:
         bad.append("bootcmd is not exactly [the first-bootcmd record, the ssh.socket mask, the ssh.service mask]: %r" % boot)
+    # write_files may touch the ssh unit, sshd's config, the marker's directory or runtime units only at the
+    # pinned paths (a drop-in under the sshd.service alias or service.d, a 03-*.conf, the marker itself).
+    pinned = {DROPIN, "/etc/ssh/sshd_config.d/01-hardening.conf", "/etc/ssh/sshd_config.d/02-jump.conf", JUMP_ACL_PATH}
+    for w in doc.get("write_files") or []:
+        wp = str(w.get("path", ""))
+        if re.match(r"/etc/systemd/system/(ssh|sshd|service)\b|/run/systemd/|/etc/ssh/|/var/lib/soleur/|/lib/systemd/", wp) and wp not in pinned:
+            bad.append("write_files writes %s, outside the pinned ssh paths" % wp)
     # The users block: default first, then the jump account with no home, no password and no shell.
     users = doc.get("users") or []
     ju = [u for u in users if isinstance(u, dict) and u.get("name") == JUMP_USER]
@@ -473,12 +480,13 @@ def sshd(render, tf_path):
     if arm != ["ssh_listen"]:
         bad.append("the armed marker is not written exactly once, in the ssh_listen stage (after the proof): %s" % arm)
     unit = r"(?<![\w/.-])sshd?(\.service|\.socket)?(?![\w/.-])"
-    starts = stage_of(r"\bsystemctl\b[^\n]*\b(start|restart|reload|unmask|enable|reenable|link)\b[^\n]*%s" % unit)
+    starts = stage_of(r"\bsystemctl\b[^\n]*\b(start|restart|reload|unmask|enable|reenable|link|revert|preset|preset-all|edit)\b[^\n]*%s" % unit)
     if not starts or set(starts) != {"ssh_listen"}:
         bad.append("a runcmd line starts, unmasks or enables ssh outside the ssh_listen stage: %s" % starts)
     # sshd run outside systemd, or a unit file or drop-in written from runcmd, bypasses the gate.
     for l in lines:
-        if re.search(r"(^|[\s;&|(])(/usr/sbin/)?sshd(\s|$)|/etc/systemd/system/(ssh|sshd)(\.service)?(\.d)?\b|/lib/systemd/system/sshd?\.", l):
+        if re.search(r"(^|[\s;&|(\"'])((/usr)?/s?bin/+)?sshd([\s;&|)\"']|$)|/etc/systemd/system/(ssh|sshd)(\.service)?(\.d)?\b"
+                     r"|/etc/systemd/system/service\.d\b|/run/systemd/system/|/lib/systemd/system/sshd?\.", l):
             bad.append("a runcmd line runs sshd or writes an ssh unit outside write_files: %s" % l)
     return bad
 

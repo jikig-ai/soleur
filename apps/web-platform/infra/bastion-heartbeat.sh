@@ -15,6 +15,8 @@
 #   ssh.service active                           -> beat
 #   ssh.service activating, reloading or         -> no request, exit 108 (sshd starting, reloading or restarting)
 #   deactivating
+#   ssh.service activating in auto-restart       -> /fail reason=ssh_down_<Result> (a start that failed outside the
+#                                                    gate, e.g. `sshd -t`, retries forever with no start limit)
 #   ssh.service anything else                    -> /fail reason=ssh_down_<Result> (^[a-z_-]{1,32}$, else unknown)
 # Before the marker exists (first boot, a not-ready boot) the unit's state is not reported.
 #
@@ -91,7 +93,13 @@ elif [[ -e "$SSH_ARMED" ]]; then
   state="$(timeout 5 systemctl is-active ssh.service 2>/dev/null)"
   case "$state" in
     active) ;;
-    activating|reloading|deactivating) log "ssh.service ${state}; no beat sent"; exit 108 ;;
+    activating|reloading|deactivating)
+      sub="$(timeout 5 systemctl show -p SubState --value ssh.service 2>/dev/null)"
+      if [[ "$state" != activating || "$sub" != auto-restart ]]; then log "ssh.service ${state}; no beat sent"; exit 108; fi
+      result="$(timeout 5 systemctl show -p Result --value ssh.service 2>/dev/null)"
+      [[ "$result" =~ ^[a-z_-]{1,32}$ ]] || result=unknown
+      reason="ssh_down_${result}"
+      ;;
     *)
       result="$(timeout 5 systemctl show -p Result --value ssh.service 2>/dev/null)"
       [[ "$result" =~ ^[a-z_-]{1,32}$ ]] || result=unknown

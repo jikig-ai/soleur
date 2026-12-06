@@ -376,7 +376,9 @@ reason carries its variable part in the token itself (`ssh_gate_<word>`, `ssh_do
   on a host that never armed it. The verdict outranks the unit's state. A refused reload leaves the old sshd serving; a
   refused start retries every 10 s, and the page clears by itself if a retry passes.
 - `reason=ssh_down_<Result>`: the marker exists, sshd is not running and no verdict was written (crash, stop, a failed
-  dependency). `activating`, `reloading` and `deactivating` send nothing (exit 108).
+  dependency), or it is retrying a start that failed outside the gate (`activating` in `auto-restart` with no
+  verdict, for example `sshd -t` refusing the config after an upgrade: it retries every 10 s with no start limit).
+  `activating` (any other sub-state), `reloading` and `deactivating` send nothing (exit 108).
 - An empty `response_content` (if step 5 of "Replacing the bastion" found the body is not kept): the cause is not
   readable from the page. Read 3 cannot help on a later boot (no event), so the only reading is the monitor's state;
   treat it as `ssh_down_unknown` below.

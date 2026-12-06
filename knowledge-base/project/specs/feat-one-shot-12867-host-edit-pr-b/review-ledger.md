@@ -67,3 +67,19 @@ arm, the proof arm's pin, `expect()`, the chain compare and the templated-body c
 (floor 399 + 2 nft), size and target parity 558/558, discoverability 179/179, guard-vacuity-floor 32/32,
 web-hosts-generic 79/79, encryption-posture PASS, lint-diagnosis-claims OK, rehearsal static 116/116.
 Stored user_data 26,132 B, raw 61,245 B, cap 32,768 B (6,636 B headroom).
+
+## Round 2 (verification seat on d5a0037bda..4e13671069)
+
+- P2 fixed (fix-introduced): with no start limit, a start that fails outside the gate (`sshd -t`) retried forever in
+  `activating`/`auto-restart` and the heartbeat exited 108 forever. It now pages `ssh_down_<Result>` in auto-restart
+  with no verdict (2 rows, 1 mutant).
+- P3 fixed: lint verbs `revert|preset|preset-all|edit`; `sshd` by any `/s?bin` path or in `$(...)`; drop-ins under
+  `sshd.service.d`, `service.d`, `/run/systemd/system`; a `write_files` allowlist for ssh unit, `/etc/ssh/`,
+  `/var/lib/soleur/` and runtime unit paths (4 RED rows). The proof script loads only with `lib`; no argument exits 64
+  however invoked (renamed copy and sourced rows). Chain compare: a line after the closing brace refuses, trailing
+  whitespace passes (prefix-match and no-trim mutants killed).
+- P3 accepted: `StartLimitIntervalSec=0` is held by the static DROPIN_TEXT pin only (RB-G label says so); the
+  marker-after-enable window fails closed (no pinned unit starts ssh there).
+- Verified: proof 75/75, parity 10/10, bastion.test.sh 408/408 (floor 406 + 2 nft), rehearsal static 116/116 and rows
+  B1, B2, SL-G 186/186 (wall 481 s), size and target parity 557/558 with one timing flake under load average 23-32
+  that passes alone. Stored user_data 26,284 B, raw 61,728 B, cap 32,768 B (6,484 B headroom).

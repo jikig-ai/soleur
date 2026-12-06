@@ -18,8 +18,8 @@
 #          Must-FAIL non-canonical inputs: `policy drop` only in a rule comment (one line, or a
 #          multi-line comment carrying the header line), an extra accept row (a runcmd append), a
 #          printed source the expected address is a prefix of, an env value carrying shell syntax.
-#   DISPATCH sourcing with no argument runs nothing; run as a command with no argument or an
-#          unknown mode it exits 64 (an ExecStartPre that lost its mode fails closed); the real
+#   DISPATCH sourcing with `lib` only defines the functions; with no argument (run, sourced, or a
+#          renamed copy) or an unknown mode it exits 64 (an ExecStartPre that lost its mode fails closed); the real
 #          `gate` and `proof` arms, on a copy whose fixed paths point at the stubs, pass the
 #          gate's rc and verdict through and read the pin; PATH is fixed at the top of the script.
 #
@@ -178,14 +178,14 @@ chmod +x "$W/stub-nft" "$W/stub-sshd"
 cat > "$W/wrap-run.sh" <<'RUN'
 _sut=$1; shift
 _load() { . "$_sut"; }
-_load
+_load lib
 _out=$(bastion_proof "$@"); _rc=$?
 printf '%s %s\n' "$_rc" "$_out"
 RUN
 cat > "$W/gate-run.sh" <<'RUN'
 _sut=$1; shift
 _load() { . "$_sut"; }
-_load
+_load lib
 bastion_gate "$@"; _rc=$?
 printf '%s\n' "$_rc"
 RUN
@@ -244,6 +244,11 @@ derive m5.txt '/udp sport 67/a\		tcp dport 22 counter accept'
 gate_case "must-FAIL: an extra open tcp/22 accept row (a runcmd append to the baseline)" 1 chain_not_closed "$W/m5.txt"
 derive extra.txt '/iif "lo"/a\		tcp dport 443 accept comment "soleur-egress: nftables.service"'
 gate_case "must-FAIL: any extra accept row" 1 chain_not_closed "$W/extra.txt"
+derive tail.txt '$a\
+		tcp dport 22 accept'
+gate_case "must-FAIL: a line after the chain's closing brace" 1 chain_not_closed "$W/tail.txt"
+derive tws.txt 's/$/ \t/'
+gate_case "must-PASS: trailing spaces and tabs on every line (trimmed)" 0 ABSENT "$W/tws.txt"
 derive noconn.txt '/tcp dport 22/d'
 gate_case "connector row missing" 1 chain_not_closed "$W/noconn.txt"
 derive othersrc.txt 's/saddr 10\.0\.1\.12 /saddr 10.0.1.13 /'
@@ -300,16 +305,22 @@ fi
 cat > "$W/load-only.sh" <<'RUN'
 _sut=$1
 _load() { . "$_sut"; }
-_load
+_load lib
 command -v bastion_gate >/dev/null && command -v bastion_proof >/dev/null && printf 'defined %s\n' "$PATH"
 RUN
-expect "DISPATCH: sourcing with no argument runs nothing and defines the functions; PATH is fixed" \
+expect "DISPATCH: sourcing with lib runs nothing and defines the functions; PATH is fixed" \
   "defined /usr/sbin:/usr/bin:/sbin:/bin" \
   "$(PATH="$W/nokg:/usr/bin:/bin" "$DASH" "$W/load-only.sh" "$SUT" 2>&1)"
 "$DASH" "$SUT" gaet > "$W/disp.out" 2>&1; _drc=$?
 expect "DISPATCH: an unknown mode exits 64 (an ExecStartPre typo fails closed)" 64 "$_drc"
 "$DASH" "$SUT" > "$W/disp0.out" 2>&1; _drc=$?
 expect "DISPATCH: run as a command with no argument it exits 64 (a lost mode fails closed)" 64 "$_drc"
+cp "$SUT" "$W/renamed-copy"
+"$DASH" "$W/renamed-copy" > /dev/null 2>&1; _drc=$?
+expect "DISPATCH: a renamed copy run with no argument also exits 64 (no name test)" 64 "$_drc"
+printf '. "%s"\necho reached\n' "$SUT" > "$W/src-noarg.sh"
+_dout=$("$DASH" "$W/src-noarg.sh" 2>/dev/null); _drc=$?
+expect "DISPATCH: sourced with no argument it exits 64 before anything after it runs" "64 " "$_drc $_dout"
 # The real arms, on a copy whose six fixed paths point at the stubs (same file name, so $0 matches).
 mkdir -p "$W/dcopy"
 DC="$W/dcopy/bastion-hostkey-proof.sh"
@@ -338,8 +349,8 @@ _dout=$(STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" proof 2>/dev/null); _drc=$?
 expect "DISPATCH: proof arm with the pin absent refuses" "1 hostkey_mismatch" "$_drc $_dout"
 
 # Floor and conservation — printf + exit, never through fail(). Threshold is the literal below.
-if [ "$cases" -lt 69 ]; then
-  printf 'FLOOR: only %s assertions ran (expected at least 69) — rows were lost\n' "$cases"; exit 1
+if [ "$cases" -lt 75 ]; then
+  printf 'FLOOR: only %s assertions ran (expected at least 75) — rows were lost\n' "$cases"; exit 1
 fi
 if [ $((passes + fails)) -ne "$cases" ]; then
   printf 'CONSERVATION: passes(%s) + fails(%s) != cases(%s) — a verdict was discarded\n' "$passes" "$fails" "$cases"; exit 1

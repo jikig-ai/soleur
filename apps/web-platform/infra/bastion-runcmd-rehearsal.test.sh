@@ -2367,7 +2367,7 @@ sys.exit(0 if mine and all(ok(r) for r in mine) else 1)' "$RD/f/$1.stub" "$SRC" 
   rk "RB: the gate ran as ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/rb.gate"; echo $?)" "$(head -c 400 "$RD/f/rb.gate" 2>/dev/null)"
   rk "RB: the heartbeat (uptime pinned at 100 s) ran, exited 106 (no stamp yet) and sent nothing" \
     "$(grep -qx 'ran=yes status=106' "$RD/f/rb.hb" && [ "$(stubn rb)" = 0 ]; echo $?)" "$(rf rb.hb) stub=$(stubn rb)"
-  rk "RB-G: began from the restored egress script without the uptime seam; the gate refused at least twice, systemd kept retrying (no start-limit line), the unit is activating (auto-restart), nothing listens and the verdict reads hostkey_mismatch" \
+  rk "RB-G: began from the restored egress script without the uptime seam; the gate refused at least twice, systemd kept retrying (no start-limit line; StartLimitIntervalSec=0 itself is held by the static DROPIN_TEXT pin, since RestartSec=10s never reaches the default limit), the unit is activating (auto-restart), nothing listens and the verdict reads hostkey_mismatch" \
     "$(grep -qx 'egress=orig seam=absent' "$RD/f/rbg-pre.out" && grep -q '^active=activating .* listen=\[\] .*verdict=\[hostkey_mismatch\]' "$RD/f/rbg.ssh" \
        && grep -Eq '^stamp=[a-z]+ refused=([2-9]|[1-9][0-9]+) limit=0$' "$RD/f/rbg.out"; echo $?)" \
     "pre=$(rf rbg-pre.out) $(rf rbg.ssh) $(rf rbg.out) sysrun=$(rf rbg.sysrun)"
