@@ -348,6 +348,11 @@ apply.)
      showed the member-only selector could revive an older passing line over a newer non-member failing one).
      `head=` is the full archive commit; a failed re-read, a missing checker and a post that may have landed each
      get their own `ARCHIVE_ROUTE` line. Rows R0-R8 run it verbatim.
+   - **Addendum 2026-12-06 (escalated review of #13578):** the checker takes only a full 40-hex evidence head (a
+     short one can name a prefix-colliding commit, which the route would post back as a full head), ignores local
+     `refs/replace`, refuses a partial directory move and a symlink naming a moved path; the route refuses a plugin
+     root that is relative, not a Soleur install, or inside the checkout; the review template posts the full head.
+     Rows A18c/e/f, A23, A24/A24b, R2d, R9 and R10; the stub answers only the route's own calls. Rows R0-R10 run it.
 
      > **Superseded (the route as planned, before review; kept as the record):**
 
@@ -666,7 +671,7 @@ surface or architectural decision (the change extends existing contracts in plac
   `grep -c 'bunx tsc --noEmit' …` prints ≥ 1; the file contains `tsc skipped:` and `rc 124`. The predicate gives
   rc 0 on `85543cf3b7^ 85543cf3b7`, rc 1 on `a4f8275875^ a4f8275875`, and rc > 1 on a missing ref.
 - [x] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1, A1b,
-  A2-A22, A3b, A5b, A16d-f, A18b/c and the route rows R0-R7 (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3
+  A2-A24, A3b, A5b, A16d-i, A18b-f, A24b and the route rows R0-R10 with R2b-R2d (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3
   `ARCHIVE_COMMIT_PURE=0`); the Guard 1 sandbox mutation
   table (8 rows, all killed, control green) is in the PR body; and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/archive-kb/scripts/archive-kb.sh` exits 0.

@@ -24,7 +24,9 @@
 # rc 2 tokens: usage bad-evidence not-ancestor git-error
 #
 # Gates, in order, each fail-closed on anything it cannot measure:
-#   1. evidence line: `^Review-Evidence: head=<7-40 hex>[; ]`, `; coverage=full[; ]` and
+#   1. evidence line: `^Review-Evidence: head=<40 hex>[; ]` (a short head can name a prefix-colliding commit when
+#      the reviewed one is absent locally or a ref shadows it, and this route would post it back as a full head),
+#      `; coverage=full[; ]` and
 #      `; unresolved-P1-P2=0([; ]|$)`; `coverage=` and `unresolved-P1-P2=` each exactly once, as the arm
 #      check counts them (bad-evidence)
 #   2. ancestry: the evidence head is an ancestor of H (not-ancestor)
@@ -33,13 +35,14 @@
 #      covered": a merge and its conflict resolution are unchecked).
 #   4. entry census over every `git diff-tree -r -z --no-renames --raw C^ C` entry: modes regular and
 #      equal across a pair (mode); paths safe and inside the archive mapping (not-archive-path);
-#      every A paired with its D (not-rename); at least one pair (no-archive)
+#      every A paired with its D, and no file left behind in a moved directory (not-rename); at least
+#      one pair (no-archive)
 #   5. content: each pair's post-image is its pre-image, or archive-kb's own link rewrite of it
 #      (content-change; no-perl when perl is absent)
 #   6. reference census: no moved file or directory is named by its `<kind>/<name>` tail (which every
 #      `knowledge-base/project/`-relative spelling contains) in tree C outside knowledge-base/**/*.md,
-#      bounded so `<name>-other` is not a hit (referenced-path). Not covered: a path built at runtime,
-#      a glob, or a moved script's own relative reads.
+#      bounded so `<name>-other` is not a hit, nor any symlink in tree C whose target names one
+#      (referenced-path). Not covered: a path built at runtime, a glob, or a moved script's own relative reads.
 #
 # Archive mapping (archive-kb.sh archive_artifact), one shared <TS> matching ^[0-9]{8}-[0-9]{6}$:
 #   lone file  knowledge-base/project/<kind>/<name>       -> <kind>/archive/<TS>-<name>
@@ -49,6 +52,8 @@
 
 set -uo pipefail
 export LC_ALL=C
+# A local refs/replace entry would make every read below see substituted objects.
+export GIT_NO_REPLACE_OBJECTS=1
 
 COMMIT="-"
 
@@ -120,7 +125,7 @@ count_of() { # count_of <haystack> <needle>
 # final `unresolved-P1-P2=0` fails `([; ]|$)` there too); only the embedded-byte check reads the stripped LINE.
 RAW="$LINE"; LINE="${LINE%$'\r'}"
 case "$LINE" in *$'\n'*|*$'\r'*) verdict 2 bad-evidence ;; esac
-re_head='^Review-Evidence: head=([0-9a-f]{7,40})[; ]'
+re_head='^Review-Evidence: head=([0-9a-f]{40})[; ]'
 re_cov='; coverage=full[; ]'
 re_p12='; unresolved-P1-P2=0([; ]|$)'
 [[ "$LINE" =~ $re_head ]] || verdict 2 bad-evidence
@@ -132,8 +137,8 @@ EV_ARG="${BASH_REMATCH[1]}"
 # --- Gate 2: ancestry ---
 
 EV="$(git rev-parse --verify --quiet "${EV_ARG}^{commit}")" || verdict 2 git-error
-# A branch or tag named like the short head would win over the commit it abbreviates.
-[[ "$EV" == "$EV_ARG"* ]] || verdict 2 bad-evidence
+# A full head resolves to itself: anything else is a ref or object substitution.
+[[ "$EV" == "$EV_ARG" ]] || verdict 2 bad-evidence
 H="$(git rev-parse --verify --quiet "${H_ARG}^{commit}")" || verdict 2 git-error
 git merge-base --is-ancestor "$EV" "$H"
 case $? in
@@ -193,6 +198,7 @@ TS=""
 declare -A DEL=()       # old path -> entry index
 declare -a A_IDX=() A_SRC=() A_REL=()
 declare -A TAILS=()   # <kind>/<name> per moved file or dir: a moved dir is one key, not one per file
+declare -A MDIRS=()   # source directory of each moved dir
 for (( i = 0; i < N_ENT; i++ )); do
   p="${PA[i]}"
   case "${ST[i]}" in
@@ -209,7 +215,7 @@ for (( i = 0; i < N_ENT; i++ )); do
       TS="$ts"
       A_IDX+=("$i"); A_REL+=("$rel"); TAILS["$kind/$name"]=1
       if [[ -n "$rel" ]]; then
-        A_SRC+=("knowledge-base/project/$kind/$name/$rel")
+        A_SRC+=("knowledge-base/project/$kind/$name/$rel"); MDIRS["knowledge-base/project/$kind/$name"]=1
       else
         A_SRC+=("knowledge-base/project/$kind/$name")
       fi ;;
@@ -226,6 +232,10 @@ for (( k = 0; k < ${#A_IDX[@]}; k++ )); do
 done
 for p in "${!DEL[@]}"; do
   [[ -n "${CLAIMED[$p]+x}" ]] || verdict 1 not-rename
+done
+# archive-kb.sh moves a spec directory whole: a source directory still present in tree C is a partial move.
+for p in "${!MDIRS[@]}"; do
+  git rev-parse --verify --quiet "$COMMIT:$p" >/dev/null && verdict 1 not-rename
 done
 
 # 4e. A pair keeps its mode.
@@ -298,6 +308,21 @@ if (( ${#CAND[@]} )); then
     *) verdict 2 git-error ;;
   esac
 fi
+# git grep never reads a symlink's target, so check every tracked symlink in tree C against the same patterns.
+mapfile -d '' -t LNK < <(git ls-tree -r -z --full-tree "$COMMIT"; printf 'rc=%s\0' "$?")
+[[ "${LNK[${#LNK[@]}-1]}" == "rc=0" ]] || verdict 2 git-error
+unset 'LNK[${#LNK[@]}-1]'
+for e in "${LNK[@]}"; do
+  [[ "$e" == "120000 blob "* ]] || continue
+  o="${e#120000 blob }"; o="${o%%$'\t'*}"
+  tgt="$(git cat-file blob "$o")" || verdict 2 git-error
+  grep -qE "${PATS[@]}" <<<"$tgt"
+  case $? in
+    0) verdict 1 referenced-path ;;
+    1) : ;;
+    *) verdict 2 git-error ;;
+  esac
+done
 
 printf 'ARCHIVE_COMMIT_PURE=1 commit=%s renames=%s rewrites=%s\n' "$COMMIT" "${#A_IDX[@]}" "$REWRITES"
 exit 0

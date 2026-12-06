@@ -331,8 +331,8 @@ ac_commit() {
   git -C "$D" add -A && git -C "$D" commit -qm "$1" --allow-empty
   HEADSHA="$(git -C "$D" rev-parse HEAD)"
 }
-# ac_ev: record the current HEAD as the reviewed evidence head; sets EV (short).
-ac_ev() { assert_fixture_dir "$D"; EV="$(git -C "$D" rev-parse --short=12 HEAD)"; EVFULL="$(git -C "$D" rev-parse HEAD)"; }
+# ac_ev: record the current HEAD as the reviewed evidence head; sets EV (full, as the template posts it) and EVSHORT.
+ac_ev() { assert_fixture_dir "$D"; EV="$(git -C "$D" rev-parse HEAD)"; EVFULL="$EV"; EVSHORT="$(git -C "$D" rev-parse --short=12 HEAD)"; }
 # ac_archive: run the REAL archive-kb.sh for slug demo; it stages, never commits.
 ac_archive() { assert_fixture_dir "$D"; ( cd "$D" && bash "$SUT" demo ) >/dev/null 2>&1; }
 
@@ -355,7 +355,7 @@ ac_new a1; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev
 ac_archive; ac_commit archive
 ac_expect "A1 pure archive (0419a90bf1 shape)" "$(evl "$EV")" "$HEADSHA" 0 \
   "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=4 rewrites=1"
-A1_D="$D"; A1_EV="$EV"; A1_EVFULL="$EVFULL"; A1_C="$HEADSHA"
+A1_D="$D"; A1_EV="$EV"; A1_EVFULL="$EVFULL"; A1_EVSHORT="$EVSHORT"; A1_C="$HEADSHA"
 
 # A1b a lone plan with no relative link: zero rewrites is still pure (must-pass).
 ac_new a1b; assert_fixture_dir "$D"
@@ -515,7 +515,7 @@ else
 fi
 # An unrelated root commit is never an ancestor of the PR head.
 NR="$(git -C "$D" commit-tree "$A1_EVFULL^{tree}" -m unrelated)"
-ac_expect "A10 evidence head not an ancestor" "$(evl "${NR:0:12}")" "$A1_C" 2 \
+ac_expect "A10 evidence head not an ancestor" "$(evl "$NR")" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=not-ancestor"
 ac_expect "A10b unresolvable PR head" "$(evl "$A1_EV")" "0000000000000000000000000000000000000001" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=git-error"
@@ -623,11 +623,21 @@ ac_expect "A18 unresolved-P1-P2= field twice" "$(evl "$A1_EV"); unresolved-P1-P2
 # A18b a CRLF comment body: the arm check's split keeps the CR and still passes, so the checker does too.
 ac_expect "A18b evidence line ending in CR" "$(evl "$A1_EV")"$'\r' "$A1_C" 0 \
   "ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
-# A18c a branch named like the short evidence head would resolve before the commit it abbreviates.
-git -C "$A1_D" branch -q "$A1_EV" "$A1_C"
-ac_expect "A18c short head shadowed by a branch" "$(evl "$A1_EV")" "$A1_C" 2 \
+# A18c a short head, even one that resolves to the reviewed commit: a short head can name a prefix-colliding
+# commit (a shadowing ref, or the reviewed one absent locally), so only a full 40-hex head is read. Two guards hold
+# this row: the 40-hex regex and the resolved-equals-typed check; reverting one alone leaves it green by design.
+ac_expect "A18c short evidence head" "$(evl "$A1_EVSHORT")" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
-git -C "$A1_D" branch -q -D "$A1_EV"
+# A18e a branch named like the full head does not shadow it: a 40-hex name resolves to the object itself.
+git -C "$A1_D" branch -q "$A1_EV" "$A1_C" 2>/dev/null
+ac_expect "A18e full head with a same-named branch" "$(evl "$A1_EV")" "$A1_C" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
+git -C "$A1_D" branch -q -D "$A1_EV" 2>/dev/null
+# A18f a local refs/replace entry must not substitute the archive commit's objects.
+git -C "$A1_D" replace -f "$A1_C" "$A1_EV"
+ac_expect "A18f refs/replace ignored" "$(evl "$A1_EV")" "$A1_C" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
+git -C "$A1_D" replace -d "$A1_C" >/dev/null
 # A18d a CR right after a final `unresolved-P1-P2=0`: the arm check's `([; ]|$)` refuses it, so the checker does too.
 ac_expect "A18d CR after a final unresolved-P1-P2=0" "Review-Evidence: head=$A1_EV; coverage=full; unresolved-P1-P2=0"$'\r' "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
@@ -754,7 +764,28 @@ ac_expect "A22 gitlink under .gitmodules ignore=all" "$(evl "$EV")" "$HEADSHA" 1
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=mode"
 rm -f "$D/.gitmodules"
 
-# R1-R7 the `## Evidence route after the archive commit` block of SKILL.md, run verbatim against a
+# A23 a partial spec-dir move: archive-kb.sh moves a directory whole, so a file left behind is not its move.
+ac_new a23; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev
+mkdir -p "$D/knowledge-base/project/specs/archive/20261204-000000-feat-demo"
+git -C "$D" mv knowledge-base/project/specs/feat-demo/tasks.md knowledge-base/project/specs/archive/20261204-000000-feat-demo/tasks.md
+ac_commit archive
+ac_expect "A23 one file of a spec dir moved, the rest left" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-rename"
+
+# A24 a tracked symlink outside the KB whose target names a moved plan: git grep never reads it.
+ac_new a24; assert_fixture_dir "$D"; ac_demo_files; mkdir -p "$D/scripts"
+ln -s ../knowledge-base/project/plans/2026-12-04-chore-demo-plan.md "$D/scripts/current-plan"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A24 symlink naming a moved plan" "$(evl "$EV")" "$HEADSHA" 1 \
+  "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
+# A24b control: a symlink naming a sibling that only shares the prefix is not a hit.
+ac_new a24b; assert_fixture_dir "$D"; ac_demo_files; mkdir -p "$D/scripts"
+ln -s ../knowledge-base/project/plans/2026-12-04-chore-demo-plan.md-other "$D/scripts/current-plan"
+ac_commit base; ac_ev; ac_archive; ac_commit archive
+ac_expect "A24b symlink naming a prefix-sharing sibling" "$(evl "$EV")" "$HEADSHA" 0 \
+  "ARCHIVE_COMMIT_PURE=1 commit=$HEADSHA renames=4 rewrites=1"
+
+# R0-R10 the `## Evidence route after the archive commit` block of SKILL.md, run verbatim against a
 # stub gh (real jq evaluates each --jq program over a JSON fixture). The block is the only reader of
 # the checker's success line and the only writer of a carried-forward evidence comment.
 SKILL_MD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/SKILL.md"
@@ -763,27 +794,35 @@ REF_MD="$PLUGIN_ROOT_DIR/skills/review/references/review-evidence-comment.md"
 ROUTE="$(awk '/^## Evidence route after the archive commit/{f=1} f&&/^```bash$/{g=1;next} g&&/^```$/{exit} g' "$SKILL_MD")"
 ROUTE="${ROUTE//PR_NUMBER/7}"
 ARMQ="$(sed -n "s/^EV=[$](gh pr view PR_NUMBER --json comments --jq '\(.*\)') [\\\\]\$/\1/p" "$REF_MD")"
+ROUTEQ="$(sed -n "s/^q='\(.*\)'\$/\1/p" <<<"$ROUTE")"
 STUB="$ROOT/ghstub"; mkdir -p "$STUB"
 cat > "$STUB/gh" <<'STUBEOF'
 #!/usr/bin/env bash
-# pr view N --json F --jq Q -> jq -r Q over $STUB_JSON ($STUB_JSON2 from the 2nd comments read on, when set;
-#                              the comments read numbered $STUB_FAIL_CNT fails)
-# pr comment N --body B     -> B into $STUB_POSTED, rc $STUB_COMMENT_RC
-case "$1 $2" in
-  "pr view")
-    [[ "${STUB_VIEW_RC:-0}" == 0 ]] || exit "$STUB_VIEW_RC"
-    shift 3; f=""; q=""
-    while [[ $# -gt 0 ]]; do case "$1" in --json) f="$2"; shift 2 ;; --jq) q="$2"; shift 2 ;; *) shift ;; esac; done
-    src="$STUB_JSON"
-    if [[ "$f" == comments ]]; then
+# Answers ONLY the route's own three calls, for PR 7; any other call is logged to $STUB_REFUSED and exits 64,
+# and every route_run asserts that log is empty (a call to another PR, field or selector reds the row).
+#   pr view 7 --json comments --jq "$STUB_Q"     -> jq -r over $STUB_JSON ($STUB_JSON2 from the 2nd read on,
+#                                                   when set; the read numbered $STUB_FAIL_CNT fails)
+#   pr view 7 --json headRefOid --jq .headRefOid -> jq -r over $STUB_JSON
+#   pr comment 7 --body B                        -> B into $STUB_POSTED, rc $STUB_COMMENT_RC
+refuse() { printf 'gh %s\n' "$*" >> "$STUB_REFUSED"; exit 64; }
+if [[ $# == 7 && "$1 $2 $3 $4 $6" == "pr view 7 --json --jq" ]]; then
+  [[ "${STUB_VIEW_RC:-0}" == 0 ]] || exit "$STUB_VIEW_RC"
+  src="$STUB_JSON"
+  case "$5" in
+    comments)
+      [[ "$7" == "$STUB_Q" ]] || refuse "$@"
       n=$(( $(cat "$STUB_CNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_CNT"
       [[ "$n" -ge 2 && -n "${STUB_JSON2:-}" ]] && src="$STUB_JSON2"
-      [[ "$n" == "${STUB_FAIL_CNT:-0}" ]] && { echo "HTTP 502 stub" >&2; exit 1; }
-    fi
-    jq -r "$q" "$src" ;;
-  "pr comment") printf '%s' "$5" > "$STUB_POSTED"; exit "${STUB_COMMENT_RC:-0}" ;;
-  *) echo "UNEXPECTED gh $*" >&2; exit 9 ;;
-esac
+      [[ "$n" == "${STUB_FAIL_CNT:-0}" ]] && { echo "HTTP 502 stub" >&2; exit 1; } ;;
+    headRefOid) [[ "$7" == .headRefOid ]] || refuse "$@" ;;
+    *) refuse "$@" ;;
+  esac
+  jq -r "$7" "$src"
+elif [[ $# == 5 && "$1 $2 $3 $4" == "pr comment 7 --body" ]]; then
+  printf '%s' "$5" > "$STUB_POSTED"; exit "${STUB_COMMENT_RC:-0}"
+else
+  refuse "$@"
+fi
 STUBEOF
 chmod +x "$STUB/gh"
 mkjson() { # mkjson <authorAssociation> <evidence body> <head>
@@ -794,16 +833,17 @@ mkjson() { # mkjson <authorAssociation> <evidence body> <head>
 route_run() {
   local label="$1" d="$2" json="$3" want="$4" last; shift 4
   assert_fixture_dir "$d"
-  rm -f "$ROOT/posted" "$ROOT/cnt"
-  R_OUT="$( cd "$d" && env CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT_DIR" PATH="$STUB:$PATH" STUB_JSON="$json" \
-            STUB_POSTED="$ROOT/posted" STUB_CNT="$ROOT/cnt" "$@" bash -c "$ROUTE" 2>&1 )"
+  rm -f "$ROOT/posted" "$ROOT/cnt" "$ROOT/refused"
+  R_OUT="$( cd "$d" && env CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT_DIR" PATH="$STUB:$PATH" STUB_JSON="$json" STUB_Q="$ROUTEQ" \
+            STUB_POSTED="$ROOT/posted" STUB_CNT="$ROOT/cnt" STUB_REFUSED="$ROOT/refused" "$@" bash -c "$ROUTE" 2>&1 )"
   last="${R_OUT##*$'\n'}"
   cases=$((cases + 1))
-  if [[ "$last" == "$want" ]]; then pass "$label: '$want'"; else fail "$label: last='$last' (want '$want') out='$R_OUT'"; fi
+  if [[ "$last" == "$want" && ! -e "$ROOT/refused" ]]; then pass "$label: '$want'"
+  else fail "$label: last='$last' (want '$want') stub-refused='$(cat "$ROOT/refused" 2>/dev/null)' out='$R_OUT'"; fi
 }
 cases=$((cases + 1))
-if [[ "$ROUTE" == *archive-commit-check.sh* && -n "$ARMQ" ]]; then pass "R0 route block and arm-check filter extracted"
-else fail "R0 extraction: route=${#ROUTE} bytes, arm filter=${#ARMQ} bytes"; fi
+if [[ "$ROUTE" == *archive-commit-check.sh* && -n "$ARMQ" && -n "$ROUTEQ" ]]; then pass "R0 route block, its selector and the arm-check filter extracted"
+else fail "R0 extraction: route=${#ROUTE} bytes, route selector=${#ROUTEQ} bytes, arm filter=${#ARMQ} bytes"; fi
 
 mkjson OWNER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r1.json"
 route_run "R1 pure archive posts" "$A1_D" "$ROOT/r1.json" "ARCHIVE_ROUTE posted head=$A1_C: re-run the arm check"
@@ -833,6 +873,16 @@ cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R2b nothing posted"; else fail "R2b posted '$(cat "$ROOT/posted")'"; fi
 
 mkjson MEMBER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r2c.json"
+# R2d selector parity (CTO R7): a newer lowercase, indented failing line is the latest comment for the arm check's
+# filter too, so the route must refuse rather than fall back to the older passing line.
+jq --arg b "  review-evidence: head=$A1_EV; coverage=full; unresolved-P1-P2=3" '.comments += [{authorAssociation:"OWNER",body:$b}]' "$ROOT/r1.json" > "$ROOT/r2d.json"
+route_run "R2d newer lowercase indented failing line" "$A1_D" "$ROOT/r2d.json" \
+  "ARCHIVE_ROUTE refused: ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence; run soleur:review"
+got="$(jq -r "$ARMQ" "$ROOT/r2d.json")"
+cases=$((cases + 1))
+if [[ -z "$got" && ! -e "$ROOT/posted" ]]; then pass "R2d the arm check's filter also refuses it, and nothing posted"
+else fail "R2d arm filter gave '$got', posted='$(cat "$ROOT/posted" 2>/dev/null)'"; fi
+
 route_run "R2c evidence from a MEMBER is carried" "$A1_D" "$ROOT/r2c.json" "ARCHIVE_ROUTE posted head=$A1_C: re-run the arm check"
 
 mkjson OWNER "$(evl "$A2_EV")" "$A2_C" > "$ROOT/r3.json"
@@ -851,8 +901,26 @@ route_run "R6 a re-review lands during the check" "$A1_D" "$ROOT/r1.json" \
 cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R6 nothing posted"; else fail "R6 posted '$(cat "$ROOT/posted")'"; fi
 
+RW="; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call, or run soleur:review"
 route_run "R7 checker missing" "$A1_D" "$ROOT/r1.json" \
-  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call (never a path inside this checkout), or run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+  "ARCHIVE_ROUTE refused: plugin root unset, relative, not a Soleur install or inside this checkout ($ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh)$RW" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R7 nothing posted"; else fail "R7 posted '$(cat "$ROOT/posted")'"; fi
+# R9/R10 a complete plugin copy INSIDE the checkout, absolute or relative: the commit under check could have
+# edited that copy, so the route never runs it (the same guard as settle-then-admin-merge.md).
+PLUG="$A1_D/plug"; assert_fixture_dir "$PLUG"
+mkdir -p "$PLUG/.claude-plugin" "$PLUG/skills/archive-kb/scripts"
+cp "$PLUGIN_ROOT_DIR/.claude-plugin/plugin.json" "$PLUG/.claude-plugin/"
+cp "$CHECK" "$PLUG/skills/archive-kb/scripts/"
+route_run "R9 plugin root inside the checkout" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE refused: plugin root unset, relative, not a Soleur install or inside this checkout ($PLUG/skills/archive-kb/scripts/archive-commit-check.sh)$RW" CLAUDE_PLUGIN_ROOT="$PLUG"
+# R10 is relative but resolves OUTSIDE the checkout to the real plugin, so only the `/*` clause refuses it.
+RELROOT="$(realpath --relative-to="$A1_D" "$PLUGIN_ROOT_DIR")"
+route_run "R10 relative plugin root" "$A1_D" "$ROOT/r1.json" \
+  "ARCHIVE_ROUTE refused: plugin root unset, relative, not a Soleur install or inside this checkout ($RELROOT/skills/archive-kb/scripts/archive-commit-check.sh)$RW" CLAUDE_PLUGIN_ROOT="$RELROOT"
+cases=$((cases + 1))
+if [[ ! -e "$ROOT/posted" ]]; then pass "R9-R10 nothing posted"; else fail "R9-R10 posted '$(cat "$ROOT/posted")'"; fi
+rm -rf "$PLUG"
 
 # R8 the pre-post re-read fails: a failed read, not a changed comment (no review is owed).
 route_run "R8 re-read fails" "$A1_D" "$ROOT/r1.json" \
@@ -867,7 +935,7 @@ if [[ $((PASS + FAIL)) -ne "$cases" ]]; then
   printf '[FATAL] accounting conservation: %s + %s != %s\n' "$PASS" "$FAIL" "$cases" >&2
   exit 1
 fi
-MIN_ASSERTIONS=78
+MIN_ASSERTIONS=89
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s case(s) ran, floor is %s\n' "$cases" "$MIN_ASSERTIONS" >&2
   exit 1

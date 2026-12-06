@@ -94,27 +94,31 @@ when its author is `OWNER` or `MEMBER`; otherwise `L` is empty and the block ref
 any other author, such as a failing re-review, is never skipped in favour of an older passing one; #12721 is the arm
 check's own author gap). The checker applies the arm check's `coverage=full` and `unresolved-P1-P2=0` conditions to
 `L` itself (`reason=bad-evidence`) and reads the evidence head only from `L`, so a typed head cannot launder
-unreviewed commits. The posted line is rebuilt from those checked fields, never copied: `head=` is the full archive
-commit and `carried-from=` the reviewed head. Before posting, the block re-reads `L` and refuses if a newer comment
-arrived meanwhile. Each outcome prints one `ARCHIVE_ROUTE` line naming the next step: `posted` (re-run the arm
-check), `refused` with the checker's verdict (`reason=<token>`, listed by `--help`) or `checker did not run` (run
-`soleur:review`), `refused: checker not found` (the plugin root did not resolve: re-run with the installed plugin
-root as a `CLAUDE_PLUGIN_ROOT=<installed plugin root>` prefix in the same call, never a path inside this checkout, whose copy the commit
-under check could have changed; else run `soleur:review`), `read-failed`
+unreviewed commits; it takes only a full 40-hex head (an evidence line with a short head refuses `bad-evidence`). The
+posted line is rebuilt from those checked fields, never copied: `head=` is the full archive commit and
+`carried-from=` the head `L` named. Before posting, the block re-reads `L` and refuses if the latest evidence line
+changed meanwhile. It refuses when any commit follows the archive commit (`not-one-commit`), such as ship's
+feature-tweet draft or a stale-reference repoint: run `soleur:review` then. Each outcome prints one `ARCHIVE_ROUTE`
+line naming the next step: `posted` (re-run the arm check), `refused` with the checker's verdict (`reason=<token>`,
+listed by `--help`) or `checker did not run` (run `soleur:review`), `refused: plugin root` (the root is unset,
+relative, not a Soleur install, or inside this checkout, whose copy the commit under check could have changed: re-run
+with `CLAUDE_PLUGIN_ROOT=<installed plugin root>` as a prefix in the same call, the root being a loaded soleur
+skill's quoted "Base directory" cut at its last `/skills/`; else run `soleur:review`), `read-failed`
 (re-run this block once, then `soleur:review`) or `post-failed` (re-run the arm check first: the comment may have
 landed; if it refuses, re-run this block).
 
 ```bash
 q='[.comments[]|select(.body|test("^\\s*review-evidence:";"i"))]|last|if . != null and (.authorAssociation=="OWNER" or .authorAssociation=="MEMBER") then .body|split("\n")[0] else "" end'
 K="${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh"
-if ! { L=$(gh pr view PR_NUMBER --json comments --jq "$q") && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid); }; then
+_top=$(git rev-parse --show-toplevel 2>/dev/null)
+if ! [[ "${CLAUDE_PLUGIN_ROOT}" == /* && -r "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json" && -f "$K" && ( -z "$_top" || "$(realpath "${CLAUDE_PLUGIN_ROOT}")/" != "$_top/"* ) ]]; then
+  echo "ARCHIVE_ROUTE refused: plugin root unset, relative, not a Soleur install or inside this checkout ($K); re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call, or run soleur:review"
+elif ! { L=$(gh pr view PR_NUMBER --json comments --jq "$q") && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid); }; then
   echo "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review"
-elif [ ! -f "$K" ]; then
-  echo "ARCHIVE_ROUTE refused: checker not found at $K; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call (never a path inside this checkout), or run soleur:review"
 else
   M=$(bash "$K" --evidence-line "$L" "$H" | tail -1)
   C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$M")
-  E=$(sed -n 's/^Review-Evidence: head=\([0-9a-f]\{7,40\}\)[; ].*/\1/p' <<<"$L")
+  E=$(sed -n 's/^Review-Evidence: head=\([0-9a-f]\{40\}\)[; ].*/\1/p' <<<"$L")
   if [ -z "$C" ] || [ -z "$E" ]; then
     echo "ARCHIVE_ROUTE refused: ${M:-checker did not run}; run soleur:review"
   elif ! L2=$(gh pr view PR_NUMBER --json comments --jq "$q"); then
@@ -139,4 +143,4 @@ fi
 - Exit code 0 for success (including "no artifacts found")
 - Exit code 1 for errors (not in git repo, invalid arguments)
 - Spec directories are moved as a whole via `git mv` on the directory
-- [archive-commit-check.sh](./scripts/archive-commit-check.sh) `--evidence-line <line> <H>` prints `ARCHIVE_COMMIT_PURE=1` only when the one commit after the Review-Evidence head is a pure move made by this script (same modes, content equal to the source or to this script's link rewrite, no moved path read by code); the `## Evidence route after the archive commit` block above runs it.
+- [archive-commit-check.sh](./scripts/archive-commit-check.sh) `--evidence-line <line> <H>` prints `ARCHIVE_COMMIT_PURE=1` only when the one commit after the Review-Evidence head is a pure move made by this script (same modes, whole directories, content equal to the source or to this script's link rewrite, no moved path read by code or named by a symlink); the `## Evidence route after the archive commit` block above runs it.
