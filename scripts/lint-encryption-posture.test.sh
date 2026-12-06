@@ -2199,13 +2199,13 @@ run_case_counted "G2-8 an impossible calendar date (2027-02-30) -> FAIL line, no
 
 # IC-1 instrument control: run_case_counted itself must reject a wrong exit, a wrong needle and a
 # wrong failing-check count (each row above relies on it; gutting it would leave every row green).
-IC_OUT="$(PASS=0; FAIL=0; TOTAL=0
+IC_OUT="$(p0=$PASS; f0=$FAIL
   G2A=(--repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-2.json" --today "$TODAY")
   run_case_counted "ic-exit" 0 "fixture.pm_bad disclosed_as" 1 "${G2A[@]}" >/dev/null
   run_case_counted "ic-needle" 1 "no such needle xyzzy" 1 "${G2A[@]}" >/dev/null
   run_case_counted "ic-count" 1 "fixture.pm_bad disclosed_as" 2 "${G2A[@]}" >/dev/null
   run_case_counted "ic-good" 1 "fixture.pm_bad disclosed_as" 1 "${G2A[@]}" >/dev/null
-  echo "$PASS/$FAIL")"
+  echo "$((PASS - p0))/$((FAIL - f0))")"
 if [[ "$IC_OUT" == "1/3" ]]; then pass "IC-1 run_case_counted rejects a wrong exit, needle and count (and accepts a right one)"; else fail "IC-1 run_case_counted rejects a wrong exit, needle and count (and accepts a right one)" "PASS/FAIL inside the control = $IC_OUT (expected 1/3)"; fi
 
 # Guard 1 / Guard 2 mutation rows
