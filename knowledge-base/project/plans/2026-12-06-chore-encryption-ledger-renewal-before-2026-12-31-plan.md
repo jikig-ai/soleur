@@ -413,15 +413,22 @@ ruling gate on its own line and read its rc; never pipe it). They are not repeat
   future row claim a public disclosure that no longer exists in `docs/legal/privacy-policy.md`.
 - **If this leaks, the user's data is exposed via:** no new exposure. The change records an existing
   one: root on the git-data host, or a joint seizure of its root disk and LUKS volume while the
-  baked Doppler token is valid, reads users' repository copies (held there since 2026-11-05).
+  baked Doppler token is valid (and possibly after it is revoked, if a first-boot Doppler fallback
+  file is still on that disk; not measured, #13634), reads users' repository copies (held there
+  since 2026-11-05).
   Recording it accurately is the point. Mis-recording it (for example, leaving it under an expiring
   exception that silently lapses, or citing `not-publicly-claimed` while the privacy policy claims
   LUKS) misleads the next reviewer.
 - **Brand-survival threshold:** `aggregate pattern`.
-- **Threshold decision (challengeable):** the PR re-records and re-dates an existing, already
-  publicly qualified exposure and adds none. The owner's permanent acceptance (2026-12-06) is the
-  operator-class decision for the residual itself. A `single-user incident` tier would apply to the
-  residual, which this PR does not change.
+- **Threshold decision (challengeable):** the PR adds no store, credential or reach. The exposure
+  it records (root on the git-data host, or a copy of that host's system disk taken together with
+  its LUKS volume) exists today and is already qualified in the public documents (#8624, #13173).
+  The PR does change how that exposure is governed: it removes the residual's 2026-12-31 deadline by
+  moving it from an expiring plaintext exception to an owner acceptance with no expiry and named
+  re-evaluation triggers. That change is the owner's decision (#8620 comment 7455216936), which this
+  PR records; it is not a choice the PR makes on its own. The review panel ran at
+  `single-user incident` depth, user-impact seat included, so this label does not narrow the review.
+  (Wording per CLO ruling L1 on the #13621 review, 2026-12-06.)
 
 ## Encryption Posture
 
@@ -810,3 +817,26 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
 - MB-11's span is re-scoped by this PR (it holds the unresolved FAIL today). After the edit it must
   surround only the content-regex FAIL, or MB-11 stops regressing TS-17.
 - Do not describe a guard in the PR body or the ADR before its test is green (learning 2026-10-12).
+
+## Review Revisions (2026-12-06, #13621 review panel)
+
+The sections above record the design as planned. The 12-seat review changed it as follows. The rulings are in `knowledge-base/project/specs/feat-one-shot-encryption-ledger-renewal-2026-12/decision-challenges.md`.
+
+- **Row 5 (`hcloud_volume.git_data_luks`):**
+  - `does_not_defend` no longer limits the joint-seizure leg to "while that token is still valid". It also covers a root-disk image that holds the first-boot Doppler fallback file (#13634), and cites `git-data-luks-reopen.service` ExecStart for the fetch.
+  - `disclosed_as` anchors the qualifier sentence "the passphrase is reachable through a credential held on the server that uses it, so the at-rest encryption does not by itself resist a compromise of that server", not the bullet heading.
+  - The arms-length trigger cites #13635.
+- **Row 21 (`git_data.baked_credentials_on_host`):** the exception covers the plaintext presence of every credential baked into user_data, including the host SSH private key and the Doppler token. It no longer covers "the write-only credentials only". The token's reach stays on row 5 and #6167.
+- **Append-only restorations:** row 21 `defends_against` and `reevaluate_when`, and row 8 `reevaluate_when`, now keep their earlier text verbatim under a dated SUPERSEDED marker.
+- **PA-36 (g) amendment:** reworded per the CLO's L5 ruling.
+- **ADR-140:** a 2026-12-06 addendum supersedes the 2026-10-10 sentence "disclosed_as is not graded for a luks row".
+- **Guard 1 now FAILs:**
+  - an empty `disclosed_as`;
+  - an anchor under 8 characters;
+  - a citation outside `docs/legal/`, including the mirror path and non-normalised spellings;
+  - a missing mirror file when the mirror directory exists;
+  - an exception block on a row that needs none.
+- **Guard 1 encryption check:** it now reads every occurrence of the anchor, in both the canonical file and the mirror.
+- **Dates:** an impossible date is a FAIL line, not a traceback.
+- **WC-30:** the date is now derived as the latest expiry minus 90 days.
+- **Test suite:** 185 cases, up from 169.

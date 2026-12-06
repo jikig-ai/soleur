@@ -113,7 +113,7 @@
               "minLength": 8
             },
             "disclosed_as": {
-              "description": "R5: the docs/legal/** file:anchor making a public claim about this store, or the literal not-publicly-claimed. Layer A FAILs any row whose disclosed_as (other than not-publicly-claimed) does not resolve, in the canonical docs/legal file and in its published mirror under plugins/soleur/docs/pages/legal/ when that exists (#8620), and a plaintext-exception / cert_verification:off row whose disclosed_as resolves to text asserting encryption.",
+              "description": "R5: the docs/legal/** file:anchor making a public claim about this store, or the literal not-publicly-claimed. Layer A FAILs any row whose disclosed_as (other than not-publicly-claimed) does not resolve, in the canonical docs/legal file and in its published mirror under plugins/soleur/docs/pages/legal/ (a missing mirror file FAILs whenever that mirror directory exists; #8620), and a plaintext-exception / cert_verification:off row whose disclosed_as resolves to text asserting encryption.",
               "type": "string"
             },
             "live_verification": {

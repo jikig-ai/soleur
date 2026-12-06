@@ -418,7 +418,7 @@ run_case_reports "TS-7 plaintext-exception all fields + future expires_on -> PAS
 run_case_reports "TS-7b exception expiring in 7 days -> PASS with an advance warning" 0 "expires in 7 day(s)" \
   --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "2026-08-25"
 TS7C_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "$TODAY" 2>&1)" || true
-if grep -qF "expires in" <<<"$TS7C_OUT"; then fail "TS-7c far-future exception prints no expiry warning" "output: $TS7C_OUT"; else pass "TS-7c far-future exception prints no expiry warning"; fi
+if grep -qF "expires in" <<<"$TS7C_OUT"; then fail "TS-7c exception beyond the warning window prints no expiry warning" "output: $TS7C_OUT"; else pass "TS-7c exception beyond the warning window prints no expiry warning"; fi
 
 # ---------------------------------------------------------------------------
 # TS-8: unknown resource type absent from store_classes/non_store_types
@@ -695,7 +695,7 @@ run_mutation() {
   score_mutant "$mb" "$marker" "deleting the branch" "$mutated" "$repo" "$ledger"
 }
 
-# score_mutant <mb> <what> <how> <mutated> <repo> <ledger>: the shared tail of run_mutation and
+# score_mutant <mb> <marker> <how> <mutated> <repo> <ledger>: the shared tail of run_mutation and
 # run_mutation_sed. The mutant must compile and must exit 0 on a fixture the baseline FAILs.
 score_mutant() {
   local mb="$1" marker="$2" how="$3" mutated="$4" repo="$5" ledger="$6"
@@ -1565,17 +1565,19 @@ if found != 1:
     sys.exit("WC-30: the hcloud_volume.workspaces row was not found exactly once in the real ledger")
 json.dump(ledger, open(sys.argv[2], "w"), indent=2)
 PY
-# The sweep date is DERIVED from the real ledger: its earliest exception expires_on. Whenever the
-# CI sweep passes on the real date, that date passes both the not-past check and the 90-day
-# ceiling (#8620), and the suite never reads the wall clock, so it cannot redden by itself on an
-# expiry day; --repo-sweep in ci.yml stays the only real-time gate. ::warning:: lines are EXPECTED
-# here (the earliest expiry is 0 days out), so the case asserts the rc and the count, not silence.
+# The sweep date is DERIVED from the real ledger: its LATEST exception expires_on minus 90 days.
+# Whenever the CI sweep passes on the real date R, every expires_on is >= R and <= R+90, so this
+# date D is <= R and <= the earliest expiry: D passes the not-past check and the 90-day ceiling
+# (#8620), and every check that tightens as the date moves later (R9's 365-day attestation age)
+# is no stricter at D than at R. The suite never reads the wall clock, so it cannot redden by
+# itself on an expiry day; --repo-sweep in ci.yml stays the only real-time gate. ::warning::
+# lines may appear here, so the case asserts the rc and the count, not silence.
 WC30_TODAY="$(python3 - "$REPO_TRUE_ROOT/scripts/encryption-posture-ledger.json" "$TODAY" <<'PY'
-import json, sys
+import datetime, json, sys
 led = json.load(open(sys.argv[1]))
 dates = [r["at_rest"]["exception"]["expires_on"] for r in led["stores"] if "exception" in r.get("at_rest", {})]
 dates += [c["in_transit"]["exception"]["expires_on"] for c in led["connections"] if "exception" in c.get("in_transit", {})]
-print(min(dates) if dates else sys.argv[2])
+print(datetime.date.fromisoformat(max(dates)) - datetime.timedelta(days=90) if dates else sys.argv[2])
 PY
 )"
 run_case_reports "WC-30 the real ledger with the web-2 row flipped to luks passes on the REAL tree (--today $WC30_TODAY)" 0 \
@@ -2051,6 +2053,10 @@ def legal(repo, mirror=None):
 legal(root / "pm")                                   # canonical only, no mirror tree
 legal(root / "mirror-bad", mirror="# Privacy Policy\n\nNo matching sentence here.\n")
 legal(root / "mirror-ok", mirror=PP)
+w(root / "mirror-ok/docs/other/privacy-policy.md", PP)  # same name, outside docs/legal/
+legal(root / "mirror-enc", mirror=PP.replace("a fixture disclosure sentence.", "a fixture disclosure sentence; stored encrypted."))
+legal(root / "multi")
+w(root / "multi/docs/legal/privacy-policy.md", PP + "\n" + "filler line.\n" * 60 + "Anchor Alpha, restated: held on a LUKS volume.\n")
 w(root / "outside.md", "Anchor Outside: present, but outside every fixture repo root.\n")
 shutil.copytree(ts1, root / "luks")
 legal(root / "luks")
@@ -2063,13 +2069,13 @@ def pm(name, disclosed):
         "defends_against": "a seized or decommissioned physical disk at the provider",
         "does_not_defend": "a leaked service-role key or an RLS bypass",
         "disclosed_as": disclosed, "live_verification": "unavailable:no probe in this fixture"}}
-def exc_store(name, expires):
+def exc_store(name, expires, disclosed="not-publicly-claimed"):
     return {"store": name, "kind": "provider-db", "at_rest": {
         "mechanism": "plaintext-exception",
         "evidence": "fixture plaintext store",
         "defends_against": "nothing at rest in this fixture",
         "does_not_defend": "a seized or RMA'd disk; a raw volume snapshot",
-        "disclosed_as": "not-publicly-claimed", "live_verification": "unavailable:no probe in this fixture",
+        "disclosed_as": disclosed, "live_verification": "unavailable:no probe in this fixture",
         "exception": {"justification": "fixture exception row for the expiry ceiling", "tracking_issue": "#1",
                       "reevaluate_when": "never -- fixture row", "expires_on": expires}}}
 def conn(name, cert, disclosed, expires=None):
@@ -2096,9 +2102,22 @@ ledger("g1-11b", conns=[conn("fixture link off", "off", "docs/legal/privacy-poli
 ledger("g2-2", conns=[conn("fixture link off", "off", "not-publicly-claimed", d91)])
 ledger("g2-3", [exc_store("fixture.exc_first", d30), exc_store("fixture.exc_second", d91)])
 ledger("g2-h2", conns=[conn("fixture link off", "off", "not-publicly-claimed", d45)])
+ledger("g1-12", [pm("fixture.pm_empty", "")])
+ledger("g1-12b", conns=[conn("fixture link blank", "on", "")])
+ledger("g1-13", [pm("fixture.pm_trivial", "docs/legal/privacy-policy.md:")])
+ledger("g1-14", [pm("fixture.pm_mirrorcite", "plugins/soleur/docs/pages/legal/privacy-policy.md:Anchor Alpha")])
+ledger("g1-15", [pm("fixture.pm_other", "docs/other/privacy-policy.md:Anchor Alpha")])
+ledger("g1-16", [pm("fixture.pm_nocolon", "docs/legal/privacy-policy.md")])
+ledger("g1-19", [exc_store("fixture.exc_claim", d30, PPA)])
+ledger("g2-8", [exc_store("fixture.exc_bad_date", "2027-02-30")])
+ledger("g1-21", [pm("fixture.pm_dpd", "docs/legal/data-protection-disclosure.md:Anchor Beta")])
+stray = pm("fixture.pm_stray", "not-publicly-claimed")
+stray["at_rest"]["exception"] = exc_store("x", d45)["at_rest"]["exception"]
+ledger("g1-22", [stray])
+ledger("g1-23", conns=[conn("fixture link stray", "on", "not-publicly-claimed", d45)])
 # luks rows: the TS-1 ledger with only disclosed_as changed
 base = json.loads((ts1.parent / "ts1-ledger.json").read_text())
-for name, d in (("g1-1", PPX), ("g1-h1b", PPA), ("g1-h2", "docs/legal/data-protection-disclosure.md:Anchor Beta")):
+for name, d in (("g1-1", PPX), ("g1-h1b", PPA)):
     b = json.loads(json.dumps(base)); b["stores"][0]["at_rest"]["disclosed_as"] = d
     w(root / f"{name}.json", json.dumps(b, indent=1))
 PY
@@ -2118,7 +2137,6 @@ run_case_counted() {
 run_case_counted "G1-1 luks row with an unresolvable disclosed_as anchor -> FAIL" 1 \
   "hcloud_volume.git_data_luks disclosed_as docs/legal/privacy-policy.md:No Such Anchor Xyzzy does not resolve" 1 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-1.json" --today "$TODAY"
 run_case_counted "G1-H1b control: the same luks row citing a present anchor -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-h1b.json" --today "$TODAY"
-run_case_counted "G1-H2 luks row citing a different real anchor (DPD) -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-h2.json" --today "$TODAY"
 run_case_counted "G1-2 provider-managed row with an unresolvable anchor -> FAIL" 1 "fixture.pm_bad disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-2.json" --today "$TODAY"
 run_case_counted "G1-H2c control: cert-on connection citing not-publicly-claimed is schema-valid -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-h2c.json" --today "$TODAY"
 run_case_counted "G1-3 cert-on connection with an unresolvable anchor -> FAIL" 1 "fixture link on disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-3.json" --today "$TODAY"
@@ -2131,12 +2149,14 @@ python3 - "$G_ROOT/g1-8.json" "$G_ROOT/g1-8b.json" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
 assert s.count("docs/legal/privacy-policy.md:Anchor Alpha") == 1
-open(sys.argv[2], "w").write(s.replace("docs/legal/privacy-policy.md:Anchor Alpha", "./docs/legal/privacy-policy.md:Anchor Alpha"))
+open(sys.argv[2], "w").write(s.replace("docs/legal/privacy-policy.md:Anchor Alpha", "docs/legal//privacy-policy.md:Anchor Alpha"))
 PY
-run_case_counted "G1-8b a non-normalised ./docs/legal/ spelling is still checked against the mirror -> FAIL" 1 "published mirror" 1 \
-  --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-8b.json" --today "$TODAY"
+# The anchor is in both files here, so only the normalisation check can FAIL this row (it kills
+# the `norm = path_str` mutant, under which the doubled slash resolves in both files and PASSes).
+run_case_counted "G1-8b a non-normalised docs/legal// spelling -> FAIL" 1 "must cite a regular file under docs/legal/" 1 \
+  --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-8b.json" --today "$TODAY"
 run_case_counted "G1-H2b anchor in both the canonical file and its mirror -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
-run_case_counted "G1-H2b no published mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
+run_case_counted "G1-H2d no published mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
 G1_10_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_TS17" --ledger "$LEDGER_TS18" --today "$TODAY" 2>&1)" || true
 G1_10_N="$(grep -c 'does not resolve' <<<"$G1_10_OUT" || true)"
 if [[ "$G1_10_N" == "1" ]]; then pass "G1-10 TS-18 reports 'does not resolve' exactly once"; else fail "G1-10 TS-18 reports 'does not resolve' exactly once" "count=$G1_10_N output: $G1_10_OUT"; fi
@@ -2144,6 +2164,20 @@ G1_11_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_R
 G1_11_N="$(grep -c 'does not resolve' <<<"$G1_11_OUT" || true)"
 if [[ "$G1_11_N" == "1" ]]; then pass "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once"; else fail "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once" "count=$G1_11_N output: $G1_11_OUT"; fi
 run_case_counted "G1-11b cert-off connection whose resolvable anchor asserts TLS -> FAIL" 1 "asserts secure transport" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11b.json" --today "$TODAY"
+run_case_counted "G1-12 an empty disclosed_as on a store -> FAIL (not a silent not-claimed)" 1 "fixture.pm_empty disclosed_as is empty" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-12.json" --today "$TODAY"
+run_case_counted "G1-12b a present-but-empty disclosed_as on a connection -> FAIL" 1 "fixture link blank disclosed_as is empty" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-12b.json" --today "$TODAY"
+run_case_counted "G1-13 an empty anchor (matches at offset 0) -> FAIL" 1 "fixture.pm_trivial disclosed_as docs/legal/privacy-policy.md: has an anchor shorter than 8" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-13.json" --today "$TODAY"
+run_case_counted "G1-14 citing the published mirror instead of the canonical file -> FAIL" 1 "fixture.pm_mirrorcite disclosed_as plugins/soleur/docs/pages/legal/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-14.json" --today "$TODAY"
+run_case_counted "G1-15 a file outside docs/legal/ whose name exists in the mirror -> FAIL" 1 "fixture.pm_other disclosed_as docs/other/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-15.json" --today "$TODAY"
+run_case_counted "G1-16 a disclosed_as with no ':<anchor>' -> FAIL, no traceback" 1 "fixture.pm_nocolon disclosed_as docs/legal/privacy-policy.md has no ':<anchor>'" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-16.json" --today "$TODAY"
+run_case_counted "G1-17 a canonical miss in a repo WITH the mirror is reported once" 1 "fixture.pm_bad disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-2.json" --today "$TODAY"
+run_case_counted "G1-19 plaintext row: only the published mirror asserts encryption -> FAIL" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha asserts encryption" 1 --repo-sweep --repo-root "$G_ROOT/mirror-enc" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
+run_case_counted "G1-H19 control: the same row where neither copy asserts encryption -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
+run_case_counted "G1-21 the mirror tree exists but this file has no mirror -> FAIL" 1 "fixture.pm_dpd disclosed_as docs/legal/data-protection-disclosure.md:Anchor Beta has no published mirror plugins/soleur/docs/pages/legal/data-protection-disclosure.md" 1 --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-21.json" --today "$TODAY"
+run_case_counted "G1-H21 control: the same citation with no mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-21.json" --today "$TODAY"
+run_case_counted "G1-22 an exception block on a provider-managed store (needs none) -> FAIL" 1 "fixture.pm_stray carries an exception block but needs none" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-22.json" --today "$TODAY"
+run_case_counted "G1-23 an exception block on a cert-on connection (needs none) -> FAIL" 1 "fixture link stray in_transit carries an exception block but needs none" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-23.json" --today "$TODAY"
+run_case_counted "G1-20 plaintext row: only a SECOND occurrence of the anchor asserts encryption -> FAIL" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha asserts encryption" 1 --repo-sweep --repo-root "$G_ROOT/multi" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
 
 # Guard 2 matrix
 LEDGER_G2_1="$G_ROOT/g2-1.json"
@@ -2161,6 +2195,18 @@ run_case_counted "G2-4 store exception exactly 90 days out -> PASS (boundary)" 0
 run_case_counted "G2-2 cert-off connection exception 91 days out -> FAIL" 1 "fixture link off in_transit exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-2.json" --today "$TODAY"
 run_case_counted "G2-3 second of two store exceptions 91 days out -> FAIL names the second" 1 "fixture.exc_second exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-3.json" --today "$TODAY"
 run_case_counted "G2-H2 connection exception 45 days out -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-h2.json" --today "$TODAY"
+run_case_counted "G2-8 an impossible calendar date (2027-02-30) -> FAIL line, no traceback" 1 "fixture.exc_bad_date exception.expires_on is missing or not a real YYYY-MM-DD date" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-8.json" --today "$TODAY"
+
+# IC-1 instrument control: run_case_counted itself must reject a wrong exit, a wrong needle and a
+# wrong failing-check count (each row above relies on it; gutting it would leave every row green).
+IC_OUT="$(PASS=0; FAIL=0; TOTAL=0
+  G2A=(--repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-2.json" --today "$TODAY")
+  run_case_counted "ic-exit" 0 "fixture.pm_bad disclosed_as" 1 "${G2A[@]}" >/dev/null
+  run_case_counted "ic-needle" 1 "no such needle xyzzy" 1 "${G2A[@]}" >/dev/null
+  run_case_counted "ic-count" 1 "fixture.pm_bad disclosed_as" 2 "${G2A[@]}" >/dev/null
+  run_case_counted "ic-good" 1 "fixture.pm_bad disclosed_as" 1 "${G2A[@]}" >/dev/null
+  echo "$PASS/$FAIL")"
+if [[ "$IC_OUT" == "1/3" ]]; then pass "IC-1 run_case_counted rejects a wrong exit, needle and count (and accepts a right one)"; else fail "IC-1 run_case_counted rejects a wrong exit, needle and count (and accepts a right one)" "PASS/FAIL inside the control = $IC_OUT (expected 1/3)"; fi
 
 # Guard 1 / Guard 2 mutation rows
 run_mutation "MB-14/G1-1" "MB-14" "$G_ROOT/luks" "$G_ROOT/g1-1.json"
@@ -2172,15 +2218,30 @@ run_mutation "MB-16/G1-8" "MB-16" "$G_ROOT/mirror-bad" "$G_ROOT/g1-8.json"
 run_mutation "MB-15/G2-1" "MB-15" "$REPO_EXC" "$LEDGER_G2_1"
 # Reorder, not delete: the helper call moves below check_at_rest's luks early return
 # (the range is scoped to check_at_rest because `if mech == "luks":` also occurs in run_sweep).
-run_mutation_sed "G1-7 reorder" '/^def check_at_rest/,/^def /{/^    check_disclosed_as_resolves(/d;/return  # resolved separately by check_luks_row()/a\
-    check_disclosed_as_resolves(store, ar.get("disclosed_as", ""), repo_root, fails)
-}' "$G_ROOT/luks" "$G_ROOT/g1-1.json"
+G17_PROG='/^def check_at_rest/,/^def /{/^    regions = check_disclosed_as_resolves(/d;/return  # resolved separately by check_luks_row()/a\
+    regions = check_disclosed_as_resolves(store, ar.get("disclosed_as"), repo_root, fails)
+}'
+# Both halves must land: a reworded anchor would let only the delete land, and G1-7 would then
+# silently test a deletion instead of the reorder it names.
+sed -e "$G17_PROG" "$SUT" > "$TMPDIR_TEST/g17-probe.py"
+if python3 - "$TMPDIR_TEST/g17-probe.py" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+body = src[src.index("def check_at_rest"):]
+body = body[:body.index("\ndef ", 1)]
+lines = body.splitlines()
+calls = [i for i, l in enumerate(lines) if "check_disclosed_as_resolves(" in l]
+ret = [i for i, l in enumerate(lines) if "return  # resolved separately by check_luks_row()" in l]
+sys.exit(0 if len(calls) == 1 and len(ret) == 1 and calls[0] > ret[0] else 1)
+PY
+then pass "G1-7 the reorder mutation lands both halves (call moved below the luks return)"; else fail "G1-7 the reorder mutation lands both halves (call moved below the luks return)" "probe: $TMPDIR_TEST/g17-probe.py"; fi
+run_mutation_sed "G1-7 reorder" "$G17_PROG" "$G_ROOT/luks" "$G_ROOT/g1-1.json"
 run_mutation_sed "G2-6 ceiling 90->91" 's/^EXCEPTION_MAX_DAYS = 90$/EXCEPTION_MAX_DAYS = 91/' "$REPO_EXC" "$LEDGER_G2_1"
 
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=169  # measured TOTAL (139 before #8620 + 30 for the disclosed_as resolution and 90-day ceiling guards); raise with every added case (slack is attack budget)
+MIN_CASES=185  # measured TOTAL (139 before #8620 + 46 for the disclosed_as resolution and 90-day ceiling guards); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
