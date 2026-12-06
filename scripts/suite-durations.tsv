@@ -482,7 +482,6 @@ scripts/git-data-reboot-evidence-landed-8210	1407	measured
 scripts/git-data-rehearsal-evidence-8211	14070	measured
 scripts/git-data-replication-signal-11704	2158	measured
 scripts/guard-vacuity-floor	56001	measured
-scripts/health-colo-capture-12846	2147	measured
 scripts/host-kernel-cadence-12008	7436	measured
 scripts/host-tcp-exposure	9807	measured
 scripts/hosted-destroy-ask-window-9776	11174	measured

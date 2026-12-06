@@ -484,7 +484,6 @@ scripts/git-data-reboot-evidence-landed-8210	6
 scripts/git-data-rehearsal-evidence-8211	1
 scripts/git-data-replication-signal-11704	3
 scripts/guard-vacuity-floor	7
-scripts/health-colo-capture-12846	12
 scripts/host-kernel-cadence-12008	9
 scripts/host-tcp-exposure	2
 scripts/hosted-destroy-ask-window-9776	8
