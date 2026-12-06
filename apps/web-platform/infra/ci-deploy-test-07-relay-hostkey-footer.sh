@@ -658,11 +658,11 @@ for _kb_case in "1:failjson" "2:rc2" "1:empty"; do
   fi
   _kb_detail_ok=0
   if [[ "$_kb_kind" == "empty" ]]; then
-    if printf '%s\n' "$KB_LOG" | grep -qE "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${_kb_rc} blocking=true detail=$"; then
+    if grep -qE "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${_kb_rc} blocking=true detail=$" <<< "$KB_LOG"; then
       _kb_detail_ok=1
     fi
   else
-    if printf '%s\n' "$KB_LOG" | grep -qF "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${_kb_rc} blocking=true detail=${_kb_want_detail}"; then
+    if grep -qF "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${_kb_rc} blocking=true detail=${_kb_want_detail}" <<< "$KB_LOG"; then
       _kb_detail_ok=1
     fi
   fi
@@ -700,7 +700,7 @@ for _kb_irc in 124 125 126 127 137 143; do
   if [[ "$KB_RC" -eq 0 && "$KB_EXIT_CODE" == "0" && "$KB_REASON" == "ok" \
      && "$KB_LOG" != *"DEPLOY_ROLLBACK"* \
      && "$KB_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
-     && printf '%s\n' "$KB_LOG" | grep -qF "KB_SEMANTIC_CANARY_PROBE verdict=infra_error rc=${_kb_irc} non_blocking=true detail=infra-fault-rc-${_kb_irc}"; then
+     && grep -qF "KB_SEMANTIC_CANARY_PROBE verdict=infra_error rc=${_kb_irc} non_blocking=true detail=infra-fault-rc-${_kb_irc}" <<< "$KB_LOG"; then
     kb_check "KB-4 #4941 infra exit code rc=${_kb_irc}: verdict=infra_error, non-blocking, promotes cleanly" ok
   else
     kb_check "KB-4 #4941 infra exit code rc=${_kb_irc}: verdict=infra_error, non-blocking, promotes cleanly" bad
