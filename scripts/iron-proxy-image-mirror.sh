@@ -19,7 +19,7 @@
 #                mirror, so zot retention has had its chance to prune).
 #
 # Signing (obligation 8 of the dependency review; PR-3a0 of #11637, CTO F22 and F36-F50, recorded in
-# knowledge-base/project/specs/feat-credential-broker-pr3a0-11637/decision-challenges.md): the index is
+# knowledge-base/project/specs/archive/20261206-184125-feat-credential-broker-pr3a0-11637/decision-challenges.md): the index is
 # signed ONCE, at GHCR. cosign v3.1.1 writes the bundle as an OCI referrer (its child carries `subject`)
 # and, because GHCR has no referrers API, also at the fallback tag sha256-<hex> (measured on GHCR
 # 2026-12-06). That tag is copied to zot like any other tag, where zot indexes the child as a referrer.

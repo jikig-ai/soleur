@@ -198,7 +198,7 @@ const JOBS = {
 type JobName = keyof typeof JOBS;
 
 // Signing (PR-3a0 of #11637, obligation 8; CTO rulings F22 and F36-F50 of 2026-12-06, recorded in
-// knowledge-base/project/specs/feat-credential-broker-pr3a0-11637/decision-challenges.md). The mirror-ghcr
+// knowledge-base/project/specs/archive/20261206-184125-feat-credential-broker-pr3a0-11637/decision-challenges.md). The mirror-ghcr
 // job signs the index once, at GHCR; mirror-zot copies the signature tag and then the image to zot; every
 // mode verifies OFFLINE with exactly one of two identity pairs (this workflow on main, under either org
 // during the ADR-340 transfer), the way ci-deploy.sh verifies the app image on the host. Not the app
