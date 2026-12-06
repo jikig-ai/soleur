@@ -68,6 +68,7 @@
 #   M19 "${VAR_ARGS[@]}" dropped from the terraform plan command                   -> 5 (invoke)
 #   M20 a VAR_ARGS element appended after the fixture form                         -> 5 (last)
 #   M21 seo-config-rules.test.ts stops naming the fixture (its exemption widened)  -> 6a (missing)
+#   M22 git_fixture_env refuses (a scratch-repository setup failure)               -> 1 (setup, never a pass)
 # Harness: (a) an empty `@stems` record trips the 3-stem floor; (b) a different 64-character [A-Za-z0-9] placeholder webhook
 # value PASSES rows 2-4 (a non-canonical input the rows must accept).
 #
@@ -472,17 +473,21 @@ ignored() {
 }
 
 r1() { # <gitignore> <listing>
-  local gi="$1" listing="$2" s t
+  local gi="$1" listing="$2" s t rc
   grep -qxF "$FIXTURE_REL" "$listing" || printf '1 untracked: the fixture is not in git ls-files\n'
   grep -qxF -- "$NEG_LINE" "$gi" || printf '1 negation: the exact line %s is absent\n' "$NEG_LINE"
-  if ignored "$gi" "$FIXTURE_REL"; then printf '1 ignored: the rules ignore the fixture\n'; fi
+  # ignored: 0 ignored, 1 not ignored, anything else a setup failure, which is a violation (never a pass).
+  ignored "$gi" "$FIXTURE_REL"; rc=$?
+  case $rc in 0) printf '1 ignored: the rules ignore the fixture\n' ;; 1) : ;; *) printf '1 setup: rc=%s for %s\n' "$rc" "$FIXTURE_REL" ;; esac
   for s in "$ROOT_REL/tests/x.auto.tfvars" "$ROOT_REL/tests/terraform.tfvars" "$ROOT_REL/terraform.tfvars" \
            "$ROOT_REL/x.auto.tfvars.json" "$ROOT_REL/terraform.tfvars.json" "$ROOT_REL/tests/x.auto.tfvars.json"; do
-    ignored "$gi" "$s" || printf '1 sibling: %s is no longer ignored\n' "$s"
+    ignored "$gi" "$s"; rc=$?
+    case $rc in 0) : ;; 1) printf '1 sibling: %s is no longer ignored\n' "$s" ;; *) printf '1 setup: rc=%s for %s\n' "$rc" "$s" ;; esac
   done
   while IFS= read -r t; do
     [[ -n "$t" ]] || continue
-    if ignored "$gi" "$t"; then printf '1 tracked-but-ignored: %s\n' "$t"; fi
+    ignored "$gi" "$t"; rc=$?
+    case $rc in 0) printf '1 tracked-but-ignored: %s\n' "$t" ;; 1) : ;; *) printf '1 setup: rc=%s for %s\n' "$rc" "$t" ;; esac
   done < <(grep -E "^${ROOT_REL}/(.*/)?[^/]*\\.tfvars[^/]*\$" "$listing" || true)
 }
 
@@ -625,6 +630,10 @@ OUT="$(r1 "$G9" "$LISTING")"
 has "M9 RED on 1 (the exact negation line is absent)" "$OUT" "1 negation:"
 has "M9 RED on 1 (the rules now ignore the fixture)" "$OUT" "1 ignored:"
 
+# M22: the scratch repository cannot be built; row 1 must report a setup failure, never read it as "not ignored"
+has "M22 RED on 1 (a setup failure is a violation, not a pass)" \
+  "$( git_fixture_env() { return 2; }; r1 "$GI_REL" "$LISTING" )" "1 setup: rc=2 for $FIXTURE_REL"
+
 # M10: a walk that checked nothing
 L10="$M/listing10.txt"; : > "$L10"
 landed "M10" "$LISTING" "$L10"
@@ -750,7 +759,7 @@ eq "Hb passes row 4" "$(r4 "$F_B")" ""
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=70
+MIN_CASES=71
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-plan-inert-tfvars: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
