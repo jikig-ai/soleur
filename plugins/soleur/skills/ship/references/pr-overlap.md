@@ -104,8 +104,12 @@ Record the CTO ruling as a `decision-challenges.md` row whose Item is `overlap v
 A plain-language block, then ONE last machine line for the agent:
 
 ```text
-SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
 ```
+
+`skipped=no-remote` (always with `exit=0 prs=none vehicle=none`): the repository has no git remote
+at all, so no other change can exist. The block is then one line, and no `gh` call is made. Ship's
+path for that case: [no-remote-local-merge.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/no-remote-local-merge.md).
 
 An exit 13 with `deadline=hit` is NOT a clean 13: the run stopped comparing early, so a duplicate by a
 team author may be unchecked. Continue, but say plainly that the duplicate check was only partial.
