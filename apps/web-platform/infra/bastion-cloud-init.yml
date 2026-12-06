@@ -30,9 +30,10 @@ ssh_keys:
 # every boot, which also clears a symlink a package upgrade re-creates. ssh.service is masked unless the armed
 # marker exists. The marker is written only at ssh_listen, after the host-key proof, and on_err removes it,
 # so a first boot, the kernel-settle boot and a not-ready host never listen; a plain reboot of a ready host
-# starts ssh.service through the gate. The first item records ssh.socket's state for the rehearsal's ORD line.
+# starts ssh.service through the gate. The first item records, once per disk (so the kernel-settle boot cannot
+# overwrite it), both units' active/enabled state as the first bootcmd saw them: the first-boot window residual.
 bootcmd:
-  - mkdir -p /run/soleur && { systemctl is-active ssh.socket > /run/soleur/ssh-socket-at-bootcmd 2>/dev/null || true; }
+  - test -e /var/lib/soleur/ssh-at-first-bootcmd || { mkdir -p /var/lib/soleur && printf 'socket=%s/%s service=%s/%s' "$(systemctl is-active ssh.socket 2>/dev/null)" "$(systemctl is-enabled ssh.socket 2>/dev/null)" "$(systemctl is-active ssh.service 2>/dev/null)" "$(systemctl is-enabled ssh.service 2>/dev/null)" > /var/lib/soleur/ssh-at-first-bootcmd; } || true
   - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
   - test -e /var/lib/soleur/ssh-armed || systemctl mask --now ssh.service >/dev/null 2>&1 || true
 
@@ -302,13 +303,19 @@ write_files:
     permissions: '0600'
   # Every start and reload of ssh.service runs the gate; it needs the closed chain loaded (Requires=), and a
   # stop kills soleur-jump's sessions (KillMode=process leaves established forwards running otherwise).
+  # ExecStart drops $SSHD_OPTS, so the daemon started is the one the gate proved; a refused start retries
+  # every 10 s with no start limit, while the verdict file pages (on_err's mask ends the loop on a first boot).
   - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
     content: |
       [Unit]
       Requires=nftables.service
       After=nftables.service bastion-egress.service
       Wants=bastion-egress.service
+      StartLimitIntervalSec=0
       [Service]
+      ExecStart=
+      ExecStart=/usr/sbin/sshd -D
+      RestartSec=10s
       ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
       ExecStopPost=-/usr/bin/pkill -KILL -u soleur-jump
       ExecReload=
@@ -526,19 +533,20 @@ runcmd:
     # (#12867 PR B) Arm, then bring sshd up through its gate, then require a listener (positive check). The
     # detail names the unit's Result and the gate's verdict word.
     STAGE=ssh_listen
-    mkdir -p /var/lib/soleur; : > /var/lib/soleur/ssh-armed
-    systemctl unmask ssh.service >/dev/null
-    systemctl enable ssh.service >/dev/null 2>&1
     _sl_why() {
       _sl_r=$(timeout 10 systemctl show -p Result --value ssh.service 2>/dev/null) || _sl_r=unread
-      _sl_v=$(head -c 33 /run/soleur/ssh-gate.verdict 2>/dev/null | head -1 | tr -cd 'a-z_') || _sl_v=
+      _sl_v=$(head -c 33 /run/soleur/ssh-gate.verdict 2>/dev/null | head -1) || _sl_v=
+      [ -z "$_sl_v" ] || printf '%s\n' "$_sl_v" | grep -qxE '[a-z_]{1,32}' || _sl_v=invalid
       printf 'result=%s verdict=%s' "$_sl_r" "$_sl_v" > $D
     }
+    systemctl unmask ssh.service >/dev/null || { _sl_why; exit 1; }
+    systemctl enable ssh.service >/dev/null 2>&1 || { _sl_why; exit 1; }
+    mkdir -p /var/lib/soleur; : > /var/lib/soleur/ssh-armed
     timeout 60 systemctl start ssh.service || { _sl_why; exit 1; }
     i=0; until [ "$(systemctl is-active ssh.service 2>/dev/null || true)" = active ] && [ -n "$(ss -Htln 'sport = :22' 2>/dev/null || true)" ]; do i=$((i+1)); [ "$i" -lt 15 ] || { _sl_why; exit 1; }; sleep 1; done
     _emit "soleur-cloud-init boot stage" ssh_listen info
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
-    # (#12867 PR B) The ready event records ssh.socket's state as bootcmd saw it (the first-boot window residual).
-    printf 'ssh_socket_at_bootcmd=%s' "$(head -c 16 /run/soleur/ssh-socket-at-bootcmd 2>/dev/null | tr -cd 'a-z-')" > $D
+    # (#12867 PR B) The ready event records both units' state as the first bootcmd saw it (first-boot window residual).
+    printf 'ssh_at_first_bootcmd=%s' "$(head -c 96 /var/lib/soleur/ssh-at-first-bootcmd 2>/dev/null | tr -cd 'a-z/= -')" > $D
     _emit "soleur-cloud-init boot stage" fresh_boot_ready info
     trap - EXIT

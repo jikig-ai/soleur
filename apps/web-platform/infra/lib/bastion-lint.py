@@ -110,7 +110,12 @@ def derived_jump(infra=None):
     if not m:
         raise ValueError("no web_hosts default block in variables.tf")
     hosts = []
-    for name, body in re.findall(r'^\s*"([^"]+)"\s*=\s*\{(.*)\}\s*$', m.group(1), re.M):
+    # Each host must be written on one line; an entry this parser cannot read raises, never shrinks the set.
+    opened = len(re.findall(r'^\s*"[^"]+"\s*=\s*\{', m.group(1), re.M))
+    entries = re.findall(r'^\s*"([^"]+)"\s*=\s*\{(.*)\}\s*$', m.group(1), re.M)
+    if opened != len(entries):
+        raise ValueError("web_hosts default has %d host entries but %d are one-line (write each host on one line)" % (opened, len(entries)))
+    for name, body in entries:
         ip = re.search(r'\bprivate_ip\s*=\s*"([0-9.]+)"', body)
         if not ip:
             raise ValueError("web host %s has no private_ip literal" % name)
@@ -335,7 +340,11 @@ DROPIN_TEXT = """[Unit]
 Requires=nftables.service
 After=nftables.service bastion-egress.service
 Wants=bastion-egress.service
+StartLimitIntervalSec=0
 [Service]
+ExecStart=
+ExecStart=/usr/sbin/sshd -D
+RestartSec=10s
 ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
 ExecStopPost=-/usr/bin/pkill -KILL -u soleur-jump
 ExecReload=
@@ -343,6 +352,10 @@ ExecReload=/usr/sbin/sshd -t
 ExecReload=/usr/local/sbin/bastion-hostkey-proof.sh gate
 ExecReload=/bin/kill -HUP $MAINPID
 """
+HARDENING_TEXT = ("PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nMaxAuthTries 3\n"
+                  "LoginGraceTime 30\nHostKey /etc/ssh/ssh_host_ed25519_key\nAllowAgentForwarding no\n"
+                  "AllowStreamLocalForwarding no\nX11Forwarding no\nPermitTunnel no\nGatewayPorts no\nPermitUserEnvironment no\n")
+BOOT_RECORD = 'test -e /var/lib/soleur/ssh-at-first-bootcmd || { mkdir -p /var/lib/soleur && printf \'socket=%s/%s service=%s/%s\' "$(systemctl is-active ssh.socket 2>/dev/null)" "$(systemctl is-enabled ssh.socket 2>/dev/null)" "$(systemctl is-active ssh.service 2>/dev/null)" "$(systemctl is-enabled ssh.service 2>/dev/null)" > /var/lib/soleur/ssh-at-first-bootcmd; } || true'
 BOOT_SOCKET = "systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true"
 BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 || true" % ARMED
 ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
@@ -370,9 +383,9 @@ def sshd(render, tf_path):
                        (BOOT_SERVICE, "ssh.service is not masked in bootcmd while the armed marker is absent")):
         if boot.count(want) != 1:
             bad.append("%s: want the item [%s]" % (what, want))
-    for c in boot:
-        if re.search(r"\bssh\.(service|socket)\b", c) and c not in (BOOT_SOCKET, BOOT_SERVICE) and not c.startswith("mkdir -p /run/soleur && { systemctl is-active ssh.socket "):
-            bad.append("a bootcmd item names ssh outside the two pinned masks: %s" % c)
+    # The whole list, exactly: no item may be appended to the record, and nothing else touches ssh at bootcmd.
+    if boot != [BOOT_RECORD, BOOT_SOCKET, BOOT_SERVICE]:
+        bad.append("bootcmd is not exactly [the first-bootcmd record, the ssh.socket mask, the ssh.service mask]: %r" % boot)
     # The users block: default first, then the jump account with no home, no password and no shell.
     users = doc.get("users") or []
     ju = [u for u in users if isinstance(u, dict) and u.get("name") == JUMP_USER]
@@ -415,9 +428,10 @@ def sshd(render, tf_path):
             bad.append("PermitOpen is not exactly the derived jump set at :22 (%s): %r" % (" ".join(targets), po))
         if jc != want_jump:
             bad.append("02-jump.conf is not the pinned text")
-    h = files.get("/etc/ssh/sshd_config.d/01-hardening.conf", "")
-    if not re.search(r"^PermitRootLogin no$", h, re.M):
-        bad.append("01-hardening.conf does not carry PermitRootLogin no")
+    # The whole hardening file, so no second way to open a soleur-jump session (TrustedUserCAKeys,
+    # AuthorizedKeysCommand, HostbasedAuthentication) and no second listener can be added to it.
+    if files.get("/etc/ssh/sshd_config.d/01-hardening.conf") != HARDENING_TEXT:
+        bad.append("01-hardening.conf is not the pinned text")
     # runcmd: on_err's head, the stage order, the proof call, the marker after the proof, ready last.
     text = "\n".join(str(i) for i in doc.get("runcmd") or [])
     lines = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -454,12 +468,18 @@ def sshd(render, tf_path):
         return hits
     if stage_of(r"%s proof\b" % re.escape(PROOF)) != ["ssh_hostkey"]:
         bad.append("the proof is not called exactly once, in the ssh_hostkey stage: %s" % stage_of(r"%s proof\b" % re.escape(PROOF)))
-    arm = stage_of(r":\s*>\s*%s\b" % re.escape(ARMED))
+    # Any line naming the marker, other than on_err's removal, is a write (`: >`, touch, install, cp).
+    arm = stage_of(r"^(?!rm -f %s \|\| :$).*%s" % (re.escape(ARMED), re.escape(ARMED)))
     if arm != ["ssh_listen"]:
         bad.append("the armed marker is not written exactly once, in the ssh_listen stage (after the proof): %s" % arm)
-    starts = stage_of(r"\bsystemctl (start|restart|reload|unmask|enable)\b[^\n]*\bssh\.(service|socket)\b")
+    unit = r"(?<![\w/.-])sshd?(\.service|\.socket)?(?![\w/.-])"
+    starts = stage_of(r"\bsystemctl\b[^\n]*\b(start|restart|reload|unmask|enable|reenable|link)\b[^\n]*%s" % unit)
     if not starts or set(starts) != {"ssh_listen"}:
         bad.append("a runcmd line starts, unmasks or enables ssh outside the ssh_listen stage: %s" % starts)
+    # sshd run outside systemd, or a unit file or drop-in written from runcmd, bypasses the gate.
+    for l in lines:
+        if re.search(r"(^|[\s;&|(])(/usr/sbin/)?sshd(\s|$)|/etc/systemd/system/(ssh|sshd)(\.service)?(\.d)?\b|/lib/systemd/system/sshd?\.", l):
+            bad.append("a runcmd line runs sshd or writes an ssh unit outside write_files: %s" % l)
     return bad
 
 

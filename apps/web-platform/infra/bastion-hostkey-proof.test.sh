@@ -11,16 +11,18 @@
 #          `[ -z "$_hk_want" ] ||` arm from a copy (cmp proves it landed); row 6 neuters the body.
 #   WRAP   bastion_proof: sshd -T failure is sshd_t_failed (rc 2); an unreadable pin file is
 #          hostkey_mismatch; a pin with trailing blank lines is ok.
-#   GATE   bastion_gate refusal words in the plan's order (not_armed, chain_absent, chain_not_drop,
-#          gate_env_invalid, connector_row_absent, the proof word), each written to the verdict file;
+#   GATE   bastion_gate refusal words in order (not_armed, chain_absent, gate_env_invalid,
+#          chain_not_closed, the proof word), each written to the verdict file;
 #          success removes a stale verdict. The good-path chain is a committed `nft list` capture
 #          (fixtures/bastion-hostkey-proof/nft-input-chain.txt, nftables 1.0.9 on ubuntu:24.04).
-#          Must-FAIL non-canonical inputs: `policy drop` only in a rule comment, a printed source the
-#          expected address is a prefix of, an env value carrying shell syntax (never sourced).
-#   DISPATCH sourcing with no argument runs nothing; an unknown mode exits 64 (a typo in
-#          ExecStartPre fails closed); PATH is fixed at the top of the script.
+#          Must-FAIL non-canonical inputs: `policy drop` only in a rule comment (one line, or a
+#          multi-line comment carrying the header line), an extra accept row (a runcmd append), a
+#          printed source the expected address is a prefix of, an env value carrying shell syntax.
+#   DISPATCH sourcing with no argument runs nothing; run as a command with no argument or an
+#          unknown mode it exits 64 (an ExecStartPre that lost its mode fails closed); the real
+#          `gate` and `proof` arms, on a copy whose fixed paths point at the stubs, pass the
+#          gate's rc and verdict through and read the pin; PATH is fixed at the top of the script.
 #
-# Phase 0 file: not *.test.sh, so no runner sees it until PR B's Phase 1 renames and registers it.
 # ANTI-VACUITY: instrument self-test; `cases` moves at the call site; floor and conservation are
 # reported by printf + exit, never through fail() (ADR-193).
 set -uo pipefail
@@ -50,6 +52,16 @@ expect() {  # <name> <want> <got>
   cases=$((cases + 1))
   if [ "$3" = "$2" ]; then pass "$1"; else fail "$1" "want [$2], got [$3]"; fi
 }
+# The verdict-owning helper is an instrument too: a mismatch must fail and a match must pass.
+expect "instrument self-test (expect mismatch)" a b >/dev/null
+expect "instrument self-test (expect match)" a a >/dev/null
+if [ "$passes" -ne 1 ] || [ "$fails" -ne 1 ] || [ "$cases" -ne 2 ]; then
+  printf 'INSTRUMENT BROKEN: expect() did not judge (passes=%s fails=%s cases=%s)\n' "$passes" "$fails" "$cases"
+  exit 2
+fi
+passes=0
+fails=0
+cases=0
 
 assert_fixture_dir() {
   case "${1-}" in
@@ -216,28 +228,36 @@ gate_case "must-PASS: a stale verdict is removed on success" 0 ABSENT "$FIX"
 rm -rf "$W/run"
 gate_case "marker absent" 1 not_armed "$FIX" 0 "$W/no-armed"
 expect "GATE: a refusal with the verdict directory absent creates it" "yes" "$([ -d "$W/run/soleur" ] && echo yes || echo no)"
-expect "GATE: the verdict file is 0644 (the heartbeat's sandboxed User= reads it)" 644 "$(stat -c %a "$VERD" 2>/dev/null)"
+expect "GATE: the verdict file is 0644 (the heartbeat reads it as root with no capabilities)" 644 "$(stat -c %a "$VERD" 2>/dev/null)"
 gate_case "nft list exits 1" 1 chain_absent /dev/null 1
 derive accept.txt 's/policy drop;/policy accept;/'
-gate_case "policy accept" 1 chain_not_drop "$W/accept.txt"
+gate_case "policy accept" 1 chain_not_closed "$W/accept.txt"
 derive nohook.txt '/type filter hook input/d'
-gate_case "regular chain (no hook line)" 1 chain_not_drop "$W/nohook.txt"
+gate_case "regular chain (no hook line)" 1 chain_not_closed "$W/nohook.txt"
 derive comment.txt 's/policy drop;/policy accept;/; /iif "lo"/a\		tcp dport 1 accept comment "type filter hook input priority filter; policy drop;"'
-gate_case "must-FAIL: policy drop only inside a rule comment" 1 chain_not_drop "$W/comment.txt"
+gate_case "must-FAIL: policy drop only inside a rule comment" 1 chain_not_closed "$W/comment.txt"
+derive mlcomment.txt 's/policy drop;/policy accept;/; /iif "lo"/a\		tcp dport 1 accept comment "x\
+type filter hook input priority filter; policy drop;\
+y"'
+gate_case "must-FAIL: a multi-line comment carrying the policy-drop header (policy accept chain)" 1 chain_not_closed "$W/mlcomment.txt"
+derive m5.txt '/udp sport 67/a\		tcp dport 22 counter accept'
+gate_case "must-FAIL: an extra open tcp/22 accept row (a runcmd append to the baseline)" 1 chain_not_closed "$W/m5.txt"
+derive extra.txt '/iif "lo"/a\		tcp dport 443 accept comment "soleur-egress: nftables.service"'
+gate_case "must-FAIL: any extra accept row" 1 chain_not_closed "$W/extra.txt"
 derive noconn.txt '/tcp dport 22/d'
-gate_case "connector row missing" 1 connector_row_absent "$W/noconn.txt"
+gate_case "connector row missing" 1 chain_not_closed "$W/noconn.txt"
 derive othersrc.txt 's/saddr 10\.0\.1\.12 /saddr 10.0.1.13 /'
-gate_case "connector row from another source" 1 connector_row_absent "$W/othersrc.txt"
+gate_case "connector row from another source" 1 chain_not_closed "$W/othersrc.txt"
 derive otherdst.txt 's/daddr 10\.0\.1\.70 /daddr 10.0.1.71 /'
-gate_case "connector row to another destination" 1 connector_row_absent "$W/otherdst.txt"
+gate_case "connector row to another destination" 1 chain_not_closed "$W/otherdst.txt"
 derive wider.txt 's/ tcp dport 22 accept/ tcp dport 22 counter accept/'
-gate_case "connector row carrying an extra statement" 1 connector_row_absent "$W/wider.txt"
+gate_case "connector row carrying an extra statement" 1 chain_not_closed "$W/wider.txt"
 derive second.txt '/saddr 10\.0\.1\.12 /i\		ip saddr 10.0.1.13 ip daddr 10.0.1.70 tcp dport 22 accept comment "soleur-egress: ssh.service"'
-gate_case "must-PASS: the right row second, after another tcp/22 row" 0 ABSENT "$W/second.txt"
+gate_case "must-FAIL: the right row second, after another tcp/22 row" 1 chain_not_closed "$W/second.txt"
 printf 'BASTION_PRIVATE_IP=10.0.1.70\nSSH_SOURCE_IP=10.0.1.12' > "$W/nonl.env"
 gate_case "must-PASS: env file whose last line has no newline" 0 ABSENT "$FIX" 0 "" "$W/nonl.env"
 printf 'SSH_SOURCE_IP=10.0.1.1\nBASTION_PRIVATE_IP=10.0.1.70\n' > "$W/prefix.env"
-gate_case "must-FAIL: expected source is a prefix of the printed one (10.0.1.1 vs 10.0.1.12)" 1 connector_row_absent "$FIX" 0 "" "$W/prefix.env"
+gate_case "must-FAIL: expected source is a prefix of the printed one (10.0.1.1 vs 10.0.1.12)" 1 chain_not_closed "$FIX" 0 "" "$W/prefix.env"
 : > "$W/empty.env"
 gate_case "empty gate env file" 1 gate_env_invalid "$FIX" 0 "" "$W/empty.env"
 printf 'BASTION_PRIVATE_IP=10.0.1.70\n' > "$W/nosrc.env"
@@ -251,6 +271,13 @@ gate_case "must-FAIL: env value carrying shell syntax" 1 gate_env_invalid "$FIX"
 expect "GATE: the gate env file is parsed, never sourced (canary not created)" "absent" "$([ -e "$W/canary" ] && echo present || echo absent)"
 printf 'SSH_SOURCE_IP=10.0.1.12.5\nBASTION_PRIVATE_IP=10.0.1.70\n' > "$W/fivedot.env"
 gate_case "gate env with a five-octet address" 1 gate_env_invalid "$FIX" 0 "" "$W/fivedot.env"
+# Fixed malformed addresses, independent of any path (the shell-syntax row above depends on $W).
+_bi=0
+for _bad in a.b.c.d .10.0.1.1 10.0.1.1. 10..0.1; do
+  _bi=$((_bi + 1))
+  printf 'SSH_SOURCE_IP=%s\nBASTION_PRIVATE_IP=10.0.1.70\n' "$_bad" > "$W/bad$_bi.env"
+  gate_case "gate env with a malformed address [$_bad]" 1 gate_env_invalid "$FIX" 0 "" "$W/bad$_bi.env"
+done
 printf 'hostkey %s\n' "$W/b" > "$W/dump-b"
 gate_case "proof mismatch (sshd serves the other key)" 1 hostkey_mismatch "$FIX" 0 "" "" "$W/dump-b"
 printf 'hostkey %s\nhostkey %s\n' "$W/a" "$W/b" > "$W/dump-two"
@@ -281,10 +308,38 @@ expect "DISPATCH: sourcing with no argument runs nothing and defines the functio
   "$(PATH="$W/nokg:/usr/bin:/bin" "$DASH" "$W/load-only.sh" "$SUT" 2>&1)"
 "$DASH" "$SUT" gaet > "$W/disp.out" 2>&1; _drc=$?
 expect "DISPATCH: an unknown mode exits 64 (an ExecStartPre typo fails closed)" 64 "$_drc"
+"$DASH" "$SUT" > "$W/disp0.out" 2>&1; _drc=$?
+expect "DISPATCH: run as a command with no argument it exits 64 (a lost mode fails closed)" 64 "$_drc"
+# The real arms, on a copy whose six fixed paths point at the stubs (same file name, so $0 matches).
+mkdir -p "$W/dcopy"
+DC="$W/dcopy/bastion-hostkey-proof.sh"
+sed -e "s#/usr/sbin/nft#$W/stub-nft#g" -e "s#/usr/sbin/sshd#$W/stub-sshd#g" \
+    -e "s#/var/lib/soleur/ssh-armed#$W/d-armed#g" -e "s#/etc/soleur/bastion-ssh-pin#$W/d-pin#g" \
+    -e "s#/etc/soleur/bastion-ssh-gate.env#$W/gate.env#g" -e "s#/run/soleur/ssh-gate.verdict#$W/d-run/ssh-gate.verdict#g" \
+    "$SUT" > "$DC"
+_landed=yes
+for _p in /usr/sbin/nft /usr/sbin/sshd /var/lib/soleur/ssh-armed /etc/soleur/bastion-ssh-pin \
+          /etc/soleur/bastion-ssh-gate.env /run/soleur/ssh-gate.verdict; do
+  grep -qF "$_p" "$SUT" || _landed="no: $_p absent from the SUT"
+  ! grep -qF "$_p" "$DC" || _landed="no: $_p survived in the copy"
+done
+expect "DISPATCH: the six fixed paths were rewritten in the copy" yes "$_landed"
+cp "$W/a.pub" "$W/d-pin"
+rm -f "$W/d-armed"
+STUB_NFT_OUT="$FIX" STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" gate > /dev/null 2>&1; _drc=$?
+expect "DISPATCH: gate arm passes the refusal through (rc and verdict)" "1 not_armed" "$_drc $(cat "$W/d-run/ssh-gate.verdict" 2>/dev/null)"
+: > "$W/d-armed"
+STUB_NFT_OUT="$FIX" STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" gate > /dev/null 2>&1; _drc=$?
+expect "DISPATCH: gate arm passes success through (rc 0, verdict removed)" "0 ABSENT" "$_drc $([ -e "$W/d-run/ssh-gate.verdict" ] && echo PRESENT || echo ABSENT)"
+_dout=$(STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" proof 2>/dev/null); _drc=$?
+expect "DISPATCH: proof arm reads the pin and passes rc through" "0 ok" "$_drc $_dout"
+rm -f "$W/d-pin"
+_dout=$(STUB_SSHD_DUMP="$W/dump-good" "$DASH" "$DC" proof 2>/dev/null); _drc=$?
+expect "DISPATCH: proof arm with the pin absent refuses" "1 hostkey_mismatch" "$_drc $_dout"
 
 # Floor and conservation — printf + exit, never through fail(). Threshold is the literal below.
-if [ "$cases" -lt 53 ]; then
-  printf 'FLOOR: only %s assertions ran (expected at least 53) — rows were lost\n' "$cases"; exit 1
+if [ "$cases" -lt 69 ]; then
+  printf 'FLOOR: only %s assertions ran (expected at least 69) — rows were lost\n' "$cases"; exit 1
 fi
 if [ $((passes + fails)) -ne "$cases" ]; then
   printf 'CONSERVATION: passes(%s) + fails(%s) != cases(%s) — a verdict was discarded\n' "$passes" "$fails" "$cases"; exit 1

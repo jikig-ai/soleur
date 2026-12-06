@@ -457,7 +457,7 @@
     "defends_against": "nothing at rest; there is no user data on this disk to protect",
     "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key, the Sentry DSN, the heartbeat URL (which can only send beats or a /fail for that one monitor) and the Logs token (which can only write rows, forged bastion kernel rows included, to the bastion-only source); a reader of main-root Terraform state reads the host private key and the heartbeat URL in clear",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:no read of the at-rest files from outside the host; since #12867 PR B sshd listens only for the soleur-jump account's port forwarding from the connector holder's private address (zero-rule Hetzner firewall, closed nft input chain) and no client exists until the jump PR; the replace boot trail's ssh_hostkey and ssh_listen breadcrumbs before fresh_boot_ready are the boot-time evidence (they replace the step 2a 'sshd masked' text); born 2026-11-28 (bastion-host-create run 46196464336)",
+    "live_verification": "unavailable:no read of the at-rest files from outside the host; since #12867 PR B (effective from its post-merge bastion-host-replace; until then the live host keeps sshd masked) sshd listens only for the soleur-jump account's port forwarding from the connector holder's private address (zero-rule Hetzner firewall, closed nft input chain) and no client exists until the jump PR; the replace boot trail's ssh_hostkey and ssh_listen breadcrumbs before fresh_boot_ready are the boot-time evidence (they replace the step 2a 'sshd masked' text); born 2026-11-28 (bastion-host-create run 46196464336)",
     "exception": {
      "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secrets are its own host key, the write-only Sentry DSN, one heartbeat URL and one write-only Logs ingest token, so it would move the plaintext rather than remove it",
      "tracking_issue": "#12867",
@@ -630,11 +630,11 @@
   },
   {
    "connection": "jump client -> bastion sshd (tcp/22 from the connector holder's private address, #12867 PR B)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf (AllowUsers soleur-jump, key-only, PermitRootLogin no) and the nft input row admitting only the connector holder's address",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 01-hardening.conf (key-only, PermitRootLogin no) and 02-jump.conf (AllowUsers soleur-jump, PermitOpen), and the nft input row admitting only the connector holder's address",
    "in_transit": {
     "tls": "SSH (OpenSSH, public-key only)",
     "cert_verification": "on",
-    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host; a stolen CI private key used from the connector holder's address",
+    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host, and `on` here holds only once that client pins it (the jump PR re-verifies this row: no StrictHostKeyChecking=accept-new); a stolen CI private key used from the connector holder's address",
     "disclosed_as": "not-publicly-claimed"
    }
   },

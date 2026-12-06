@@ -5,10 +5,12 @@
 # (root:root 0700). POSIX sh (dash), no `set -e`. Two callers:
 #   proof  runcmd stage ssh_hostkey: prints one word; rc 0 ok | 1 FATAL | 2 could-not-measure.
 #   gate   ssh.service ExecStartPre and ExecReload: refuses (exit 1, verdict written) unless the
-#          armed marker exists, the input chain is a base chain with policy drop holding the exact
-#          connector row, and the proof passes. Success removes the verdict file.
-# Sourced with no argument it only defines functions (the suites load it that way); any other
-# argument exits 64, so a typo in the unit's ExecStartPre fails closed.
+#          armed marker exists, the printed input chain is exactly the closed chain (policy drop
+#          header first, then the four accept rows, the connector row last), and the proof passes.
+#          Success removes the verdict file.
+# Sourced with no argument it only defines functions (the suites load it that way). Run as a
+# command with no argument, or with any other argument, it exits 64, so an ExecStartPre that lost
+# or misspelt its mode fails closed.
 #
 # Every production path and binary below is a fixed absolute path: ssh.service carries
 # EnvironmentFile=-/etc/default/ssh and that environment reaches ExecStartPre, so no variable may
@@ -47,24 +49,12 @@ _bastion_ipv4() {
   esac
 }
 
-# _bastion_has_line <text> <line>: rc 0 when a whole trimmed line of <text> equals <line>.
-# Whole lines, never substrings: a rule comment holding `policy drop`, or a printed source that
-# merely starts with the expected address, must not satisfy it.
-_bastion_has_line() {
-  while read -r _bl_l; do
-    [ "$_bl_l" = "$2" ] && return 0
-  done <<EOF
-$1
-EOF
-  return 1
-}
-
 # _bastion_gate_check <nft> <sshd> <armed> <pin> <gate_env>: prints the verdict word.
+# The printed chain must equal the closed chain line for line (each line trimmed): no extra accept row
+# (a runcmd append to the baseline), no header smuggled in a multi-line comment, no wider connector row.
 _bastion_gate_check() {
   [ -e "$3" ] || { echo not_armed; return 1; }
   _bg_chain=$("$1" list chain inet soleur_bastion input 2>/dev/null) || { echo chain_absent; return 1; }
-  _bastion_has_line "$_bg_chain" 'type filter hook input priority filter; policy drop;' \
-    || { echo chain_not_drop; return 1; }
   _bg_src=; _bg_dst=
   if [ -r "$5" ]; then
     while IFS= read -r _bg_l || [ -n "$_bg_l" ]; do
@@ -75,15 +65,23 @@ _bastion_gate_check() {
     done < "$5"
   fi
   if ! _bastion_ipv4 "$_bg_src" || ! _bastion_ipv4 "$_bg_dst"; then echo gate_env_invalid; return 1; fi
-  _bastion_has_line "$_bg_chain" \
-    "ip saddr $_bg_src ip daddr $_bg_dst tcp dport 22 accept comment \"soleur-egress: ssh.service\"" \
-    || { echo connector_row_absent; return 1; }
+  _bg_want="table inet soleur_bastion {
+chain input {
+type filter hook input priority filter; policy drop;
+iif \"lo\" accept comment \"soleur-egress: nftables.service\"
+ct state established,related accept comment \"soleur-egress: nftables.service\"
+udp sport 67 udp dport 68 accept comment \"soleur-egress: systemd-networkd\"
+ip saddr $_bg_src ip daddr $_bg_dst tcp dport 22 accept comment \"soleur-egress: ssh.service\"
+}
+}"
+  _bg_got=$(printf '%s\n' "$_bg_chain" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [ "$_bg_got" = "$_bg_want" ] || { echo chain_not_closed; return 1; }
   _bg_word=$(bastion_proof "$2" "$4") || { echo "$_bg_word"; return 1; }
   echo "$_bg_word"
 }
 
 # bastion_gate <nft> <sshd> <armed> <pin> <gate_env> <verdict-file>
-# The verdict is one non-secret word, written 0644 so the heartbeat's sandboxed User= can read it.
+# The verdict is one non-secret word, written 0644 (the heartbeat reads it as root with no capabilities).
 # The directory is created here, not by RuntimeDirectory= (systemd deletes that when the unit
 # stops, erasing the verdict exactly when ssh failed).
 bastion_gate() {
@@ -100,7 +98,12 @@ bastion_gate() {
 }
 
 case ${1-} in
-  '') : ;;
+  '')
+    case $0 in
+      */bastion-hostkey-proof.sh|bastion-hostkey-proof.sh)
+        printf 'bastion-hostkey-proof.sh: no mode (proof|gate)\n' >&2; exit 64 ;;
+    esac
+    ;;
   proof) bastion_proof /usr/sbin/sshd /etc/soleur/bastion-ssh-pin; exit $? ;;
   gate)
     bastion_gate /usr/sbin/nft /usr/sbin/sshd /var/lib/soleur/ssh-armed /etc/soleur/bastion-ssh-pin \

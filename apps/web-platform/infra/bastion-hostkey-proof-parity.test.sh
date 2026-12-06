@@ -10,7 +10,6 @@
 # extraction, a second definition after a compliant first, and a rename skipped. Tracked files are
 # never edited. The git-data body must carry no `${` (template text then equals the render).
 #
-# Phase 0 file: not *.test.sh, so no runner sees it until PR B's Phase 1 renames and registers it.
 # ANTI-VACUITY: instrument self-test; floor and conservation by printf + exit (ADR-193).
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -71,19 +70,28 @@ parity_check() {
   if ! grep -q 'hostkey_mismatch' "$W/pc-b"; then echo bastion_extraction_empty; return 1; fi
   if ! grep -q 'hostkey_mismatch' "$W/pc-g"; then echo gitdata_extraction_empty; return 1; fi
   # shellcheck disable=SC2016  # literal ${ is the point
-  if grep -qF '${' "$W/pc-g"; then echo gitdata_body_templated; return 1; fi
+  if grep -qE '[$%]\{' "$W/pc-g"; then echo gitdata_body_templated; return 1; fi
   sed '1s/^git_data_hostkey_proof() {$/bastion_hostkey_proof() {/' "$W/pc-g" > "$W/pc-g-renamed"
   if ! diff -u "$W/pc-g-renamed" "$W/pc-b" > "$W/pc-diff"; then echo bodies_differ; return 1; fi
   echo parity
 }
 
-expect_fail() {  # <name> <bastion-copy> <gitdata-copy> <original> <copy>
+expect_fail() {  # <name> <bastion-copy> <gitdata-copy> <original> <copy> <want-word>
   cases=$((cases + 1))
   local out rc
   if cmp -s "$4" "$5"; then fail "$1" "the mutation did not land ($5 equals $4)"; return; fi
   out="$(parity_check "$2" "$3")"; rc=$?
-  if [ "$rc" -ne 0 ]; then pass "$1 -> red ($out)"; else fail "$1" "parity_check still passed"; fi
+  if [ "$rc" -ne 0 ] && [ "$out" = "$6" ]; then pass "$1 -> red ($out)"
+  else fail "$1" "want red [$6], got rc $rc [$out]"; fi
 }
+
+# expect_fail is an instrument too: a landed edit that keeps parity must FAIL the row.
+cp "$BASTION" "$W/st.orig"; { cat "$BASTION"; printf '# self-test tail\n'; } > "$W/st.copy"
+expect_fail "instrument self-test (expect_fail on a parity-keeping edit)" "$W/st.copy" "$GITDATA" "$W/st.orig" "$W/st.copy" bodies_differ >/dev/null
+if [ "$fails" -ne 1 ] || [ "$cases" -ne 1 ]; then
+  printf 'INSTRUMENT BROKEN: expect_fail() passed a row whose check stayed green (fails=%s cases=%s)\n' "$fails" "$cases"; exit 2
+fi
+passes=0; fails=0; cases=0
 
 for _f in "$BASTION" "$GITDATA"; do
   if [ ! -s "$_f" ]; then
@@ -110,30 +118,36 @@ cp "$BASTION" "$W/b.orig"; cp "$GITDATA" "$W/g.orig"
 
 # row 1: one character changed in the bastion copy.
 sed '/^bastion_hostkey_proof() {$/,/^}$/ s/echo hostkey_count/echo hostkey_counT/' "$W/b.orig" > "$W/b1"
-expect_fail "row 1: one character changed in the bastion copy" "$W/b1" "$W/g.orig" "$W/b.orig" "$W/b1"
+expect_fail "row 1: one character changed in the bastion copy" "$W/b1" "$W/g.orig" "$W/b.orig" "$W/b1" bodies_differ
 # row 2: one character changed in the git-data copy.
 sed '/^    git_data_hostkey_proof() {$/,/^    }$/ s/echo hostkey_count/echo hostkey_counT/' "$W/g.orig" > "$W/g2"
-expect_fail "row 2: one character changed in the git-data copy" "$W/b.orig" "$W/g2" "$W/g.orig" "$W/g2"
+expect_fail "row 2: one character changed in the git-data copy" "$W/b.orig" "$W/g2" "$W/g.orig" "$W/g2" bodies_differ
 # row 3a: the bastion copy loses its closing brace at column 0 (unclosed extraction).
 awk 'f==0 && /^bastion_hostkey_proof\(\) \{$/{f=1} f==1 && $0=="}"{print "  :"; f=2; next} {print}' "$W/b.orig" > "$W/b3a"
-expect_fail "row 3a: bastion extraction unclosed" "$W/b3a" "$W/g.orig" "$W/b.orig" "$W/b3a"
+expect_fail "row 3a: bastion copy loses its closing brace (the extraction runs on)" "$W/b3a" "$W/g.orig" "$W/b.orig" "$W/b3a" bodies_differ
 # row 3b: the git-data copy re-indented by one space (its exact header no longer matches).
 sed 's/^    git_data_hostkey_proof() {$/     git_data_hostkey_proof() {/' "$W/g.orig" > "$W/g3b"
-expect_fail "row 3b: git-data extraction empty (header moved)" "$W/b.orig" "$W/g3b" "$W/g.orig" "$W/g3b"
+expect_fail "row 3b: git-data extraction empty (header moved)" "$W/b.orig" "$W/g3b" "$W/g.orig" "$W/g3b" gitdata_extraction_empty
 # row 4: a second definition appended after a compliant first (a later definition overrides in sh).
 { cat "$W/b.orig"; printf 'bastion_hostkey_proof() {\n  echo ok\n}\n'; } > "$W/b4"
-expect_fail "row 4: a second bastion definition after a compliant first" "$W/b4" "$W/g.orig" "$W/b.orig" "$W/b4"
+expect_fail "row 4: a second bastion definition after a compliant first" "$W/b4" "$W/g.orig" "$W/b.orig" "$W/b4" bastion_definitions=2
 # row 5: the rename not applied (the bastion copy keeps the git-data name).
 sed 's/^bastion_hostkey_proof() {$/git_data_hostkey_proof() {/' "$W/b.orig" > "$W/b5"
-expect_fail "row 5: rename not applied in the bastion copy" "$W/b5" "$W/g.orig" "$W/b.orig" "$W/b5"
+expect_fail "row 5: rename not applied in the bastion copy" "$W/b5" "$W/g.orig" "$W/b.orig" "$W/b5" bastion_definitions=0
 # row 6: the git-data body gains a template interpolation.
 # shellcheck disable=SC2016  # literal ${ is the point
+# The same edit is mirrored in the bastion copy, so only the templated-body check can red it.
 sed '/^    git_data_hostkey_proof() {$/,/^    }$/ s/echo ok/echo ${ok}/' "$W/g.orig" > "$W/g6"
-expect_fail "row 6: git-data body carries \${ (template text would differ from the render)" "$W/b.orig" "$W/g6" "$W/g.orig" "$W/g6"
+sed '/^bastion_hostkey_proof() {$/,/^}$/ s/echo ok/echo ${ok}/' "$W/b.orig" > "$W/b6"
+expect_fail "row 6: both bodies carry the same \${ (template text would differ from the render)" "$W/b6" "$W/g6" "$W/g.orig" "$W/g6" gitdata_body_templated
+# row 6b: the same with a %{ template directive.
+sed '/^    git_data_hostkey_proof() {$/,/^    }$/ s/echo ok/echo %{ok}/' "$W/g.orig" > "$W/g6b"
+sed '/^bastion_hostkey_proof() {$/,/^}$/ s/echo ok/echo %{ok}/' "$W/b.orig" > "$W/b6b"
+expect_fail "row 6b: both bodies carry the same %{ (a template directive)" "$W/b6b" "$W/g6b" "$W/g.orig" "$W/g6b" gitdata_body_templated
 
 # Floor and conservation — printf + exit, never through fail(). Threshold is the literal below.
-if [ "$cases" -lt 9 ]; then
-  printf 'FLOOR: only %s assertions ran (expected at least 9) — rows were lost\n' "$cases"; exit 1
+if [ "$cases" -lt 10 ]; then
+  printf 'FLOOR: only %s assertions ran (expected at least 10) — rows were lost\n' "$cases"; exit 1
 fi
 if [ $((passes + fails)) -ne "$cases" ]; then
   printf 'CONSERVATION: passes(%s) + fails(%s) != cases(%s) — a verdict was discarded\n' "$passes" "$fails" "$cases"; exit 1

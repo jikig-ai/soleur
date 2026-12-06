@@ -68,7 +68,7 @@ pass. No technical ruling was re-opened.
    killed when sshd stops or `on_err` fires.
 2. cloud-init order corrected (write_files before users): the jump key lives at
    `/etc/ssh/authorized_keys.d/soleur-jump`, `root:root 0644`, with `from=<source>`.
-3. The heartbeat cannot send `ssh_down` when nftables fails at a reboot (no egress stamp); rows and
+3. The heartbeat cannot send `ssh_down_<Result>` when nftables fails at a reboot (no egress stamp); rows and
    failure modes now expect missed beats then `egress_refresh_stale`, and `ssh_down_<Result>` tells
    causes apart.
 4. Rendered-input drift gets an owner and a detector (`bastion-jump-inputs.lock` + a locals tftest);
@@ -139,7 +139,7 @@ None is re-opened here.
 | P3 | sshd serves exactly the Terraform-minted host key, proved before it serves anything | `bastion_hostkey_proof` at `ssh_hostkey` and in the gate |
 | P4 | the only login reaches only .10/.11/.20 tcp/22 | `soleur-jump` + `PermitOpen` + uid/destination-bound nft output rows |
 | P5 | inbound tcp/22 only from the connector holder's private address | the exact nft input row |
-| P6 | a bad boot is a not-ready verdict the replace reads; a bad later boot pages | Sentry `fresh_boot_not_ready_<stage>` (first boot); heartbeat `/fail reason=ssh_gate_<verdict>` or `ssh_down` (later boots) |
+| P6 | a bad boot is a not-ready verdict the replace reads; a bad later boot pages | Sentry `fresh_boot_not_ready_<stage>` (first boot); heartbeat `/fail reason=ssh_gate_<verdict>` or `ssh_down_<Result>` (later boots) |
 | P7 | the stored user_data stays under 32,768 B, with the headroom stated | PR A's precondition and BUDGET row, read again in B's PR body |
 
 ### Cut List (Phase 0.6b)
@@ -237,7 +237,7 @@ Not triggered: B's justification is a security property, not a cost saving.
 
 ### Related issues and PRs
 
-#13376 (PR A), #13414, #13417/#13113 (D5), the grace PR (unnumbered), #13116/#13117 (jump PR gates),
+#13376 (PR A), #13414, #13417/#13113 (D5), the grace PR #13540 (merged 2026-12-05, 5caba973cf), #13116/#13117 (jump PR gates),
 #12880 (allowlist), #12931 (list (a) git-data replace), #12871 (web-1 retirement, step 7), #13401
 (kernel-marker dead-man).
 
@@ -249,7 +249,7 @@ No community skill or agent covers sshd gating, boot host-key proofs or PermitOp
 
 | Claim (ruling or review input) | Reality on base `b8e43febc0` / PR A | Plan response |
 | --- | --- | --- |
-| "Later-boot gate failure must reach Sentry/Better Stack" (Unverified: can the emitter run outside runcmd) | `_emit` is a function inside runcmd item 1 with the DSN interpolated; no on-host emitter exists | F1: the heartbeat's existing Better Stack `/fail` carries `ssh_gate_<verdict>` / `ssh_down` |
+| "Later-boot gate failure must reach Sentry/Better Stack" (Unverified: can the emitter run outside runcmd) | `_emit` is a function inside runcmd item 1 with the DSN interpolated; no on-host emitter exists | F1: the heartbeat's existing Better Stack `/fail` carries `ssh_gate_<verdict>` / `ssh_down_<Result>` |
 | "ssh.service Requires/After nftables + bastion-egress" (ruling 7360545736) | a DNS blip fails bastion-egress.service; nothing retries ssh.service | F4: `Wants=` for bastion-egress.service; the gate reads the closed input chain itself |
 | "Unverified: ssh.service ordered after bootcmd on 24.04" | `Alias=sshd.service` exists only when ssh.service is enabled (`cloud-init-git-data.yml` #8043 note) | F3: the gate refuses without the marker, so safety does not depend on it; rehearsal row ORD records the ordering |
 | "suite-durations.tsv and suite-shard-legs.tsv are in PR A's diff" | a registered infra suite needs both (corpus weight budget) | Phase 0 suites carry `.suite.sh` names; Phase 1 renames and registers |
@@ -288,7 +288,8 @@ gh api "repos/jikig-ai/soleur/actions/jobs/<job_id>/logs"
 **Reopen criteria (ADR-327 addendum 2026-12-01), read 2026-12-02:**
 
 1. A rehearsal blocking a real recovery or replace for more than 4 h: **not triggered** (D2 run
-   46894373066 passed the rehearsal).
+   46894373066: its bastion-boot-rehearsal job passed; the same run's bastion_host_replace job failed,
+   so read that job before relying on the run as a whole).
 2. The re-read ≥ 10% gate-red (point estimate) or an episode > 4 h: **not evaluable** until the
    window is valid (2026-12-16T01:41:49Z); clean on the current evidence. Read again at merge.
 3. A dialer PR merging without its fallback: **not applicable** to B (B has none; it moves no caller).
@@ -414,7 +415,7 @@ in the unit's `ExecStartPre` fails closed (added at Phase 0 implementation, 2026
   `/run/soleur/ssh-gate.verdict`): no environment variable selects a path or a binary, because
   Ubuntu's ssh.service carries `EnvironmentFile=-/etc/default/ssh` and that environment reaches
   ExecStartPre. The suites call the functions with their own arguments.
-- The verdict file's owner and mode are set so the heartbeat's sandboxed `User=` can read it (the
+- The verdict file's owner and mode are set so the heartbeat (root, no capabilities) can read it (the
   Phase 0 spike measures which; root-only 0600 is not assumed). Phase 0 writes it root:root 0644 (one
   non-secret word, under `umask 022`); the sandboxed read itself is measured at Phase 4.
 - No `producer | grep -q` anywhere (pipefail early-exit pattern): outputs are captured first.
@@ -504,7 +505,7 @@ exists (first boot before `ssh_listen`, a not-ready boot) it reports nothing abo
 
 Consequence, stated so no row expects otherwise: when nftables.service fails at a reboot,
 bastion-egress.service cannot run either, the stamp under `/run` is gone, and the page is missed
-beats then `egress_refresh_stale`, never `ssh_down`.
+beats then `egress_refresh_stale`, never `ssh_down_<Result>`.
 
 ## Implementation Phases
 
@@ -680,7 +681,7 @@ raw and stored bytes and headroom (AB-2).
 
 `bastion-heartbeat.sh` ssh arms (F1) and their rows in `bastion.test.sh` HEARTBEAT: stale stamp
 first; no stamp → no beat; marker absent → no ssh report; verdict word validated; `activating` →
-no report; not active → `ssh_down`.
+no report; not active → `ssh_down_<Result>`.
 
 ### Phase 5 — budget, ledger, C4
 
@@ -691,7 +692,7 @@ no report; not active → `ssh_down`.
   `reevaluate_when` unchanged.
 - `model.c4`: the bastion element (sshd behind the gate, `soleur-jump` reaching three private
   addresses, unused until the jump PR); the `bastion -> sentry` edge (stages `ssh_hostkey`,
-  `ssh_listen`); the `bastion -> betterstack` edge (`ssh_gate_<verdict>`, `ssh_down`). Regenerate
+  `ssh_listen`); the `bastion -> betterstack` edge (`ssh_gate_<verdict>`, `ssh_down_<Result>`). Regenerate
   `model.likec4.json`; run `apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts` and
   `plugins/soleur/test/c4-count-parity.test.sh`.
 
@@ -702,7 +703,7 @@ no report; not active → `ssh_down`.
   before those callers, because the replace that delivers them must be ready before the jump PR),
   AB-1, the residuals below.
 - `bastion-host.md`: sshd state lines; the new not-ready stages and their recovery; the heartbeat's
-  ssh reasons and their recovery (`ssh_down` or `ssh_gate_<word>` on a ready host is recovered by a
+  ssh reasons and their recovery (`ssh_down_<Result>` or `ssh_gate_<word>` on a ready host is recovered by a
   replace on the owner's typed go; a gate refusal makes ssh.service hit its start limit, which is
   expected and clears on the replace); the pages expected while a not-ready replace and its revert
   are in progress (missed beats until the next ready boot).
@@ -803,8 +804,9 @@ modes after its replace, L3 to L7, so a later reader does not start at sshd.
   the bastion can open tcp/22 to both web hosts and to git-data, where users' repositories live. Any
   member of the private network can already open a connection to git-data port 22 (ADR-327 residual;
   #12880's allowlist narrows git-data to .10-.19 plus the bastion, so the bastion stays inside it). A
-  holder of the CI private key plus the ssh. Access service token could, after the jump PR, reach
-  git-data's sshd through the bastion; git-data still requires its own key and forced commands. The
+  process on the connector host (web-2, 10.0.1.11) holding the CI private key can, from B's replace
+  (no Access token needed: the source is the connector's private address), reach git-data's sshd
+  through the bastion; git-data still requires its own key and forced commands. The
   same holder reaches the web hosts' sshd through the bastion, where the CI key is root, which exposes
   every user's workspace and the keys that decrypt stored BYOK keys; that holder already has this
   today through web-1, and B adds no separation for it (`## Encryption Posture` `does_not_defend`).
@@ -823,9 +825,13 @@ modes after its replace, L3 to L7, so a later reader does not start at sshd.
   becomes ready (an AC below). C4: `soleur:legal:clo` confirms at review whether a breach through
   this path triggers breach-notification duties (an AC below).
 - **gdpr-gate (plan audit, advisory), 2026-12-03:** no Critical/High/Medium. Low 1 (Art. 32): sshd
-  auth and forward events of `soleur-jump` are not shipped off the host by B; they matter once a
-  caller exists, so the jump PR's plan (tracked on #12867, which stays open) owns shipping them to
-  Better Stack. Low 2 (Art. 30): the bastion's path to the repository store is recorded by B's C4
+  auth and forward events of `soleur-jump` are not shipped off the host by B. **Amended 2026-12-06
+  (review, user-impact P3; CTO ruling D7):** this is a blind window, not a no-caller window: from
+  B's replace until the jump PR, a `soleur-jump` login from the connector host is not logged off the
+  host. Accepted because that host already reaches git-data:22 and the web hosts directly over the
+  private network with the same CI key as root, equally unlogged off-host, so the bastion adds no
+  unlogged reach; the jump PR's plan (tracked on #12867, which stays open) ships the log to Better
+  Stack, with #13598's runbook trigger. Low 2 (Art. 30): the bastion's path to the repository store is recorded by B's C4
   and ADR edits.
 
 ## Observability
@@ -837,7 +843,7 @@ liveness_signal:
   alert_target: Better Stack monitor soleur-bastion-prd (armed, paused=false status=up), paging on /fail or on missed beats
   configured_in: apps/web-platform/infra/bastion-cloud-init.yml (bastion-heartbeat.timer, ssh.service.d/10-soleur-gate.conf), apps/web-platform/infra/bastion-heartbeat.sh
 error_reporting:
-  destination: "first boot: Sentry boot-stage events from the runcmd _emit (fresh_boot_not_ready_ssh_hostkey, fresh_boot_not_ready_ssh_listen), read by bastion-boot-verify into the replace run's summary; later boots: Better Stack /fail reasons ssh_gate_<verdict> and ssh_down (F1)"
+  destination: "first boot: Sentry boot-stage events from the runcmd _emit (fresh_boot_not_ready_ssh_hostkey, fresh_boot_not_ready_ssh_listen), read by bastion-boot-verify into the replace run's summary; later boots: Better Stack /fail reasons ssh_gate_<verdict> and ssh_down_<Result> (F1)"
   fail_loud: "fatal Sentry event naming the stage, detail = the verdict word (hostkey_count, hostkey_mismatch) or why=ssh_keygen_absent / why=sshd_t_failed; on a later boot a /fail whose reason names the gate's verdict word, and boot-verify powers a not-ready replace off"
 failure_modes:
   - mode: sshd serves another or an extra host key at first boot
@@ -1263,7 +1269,7 @@ ordering recorded by the rehearsal.
   RB/RB-G run the real gate against the real nft output.
 - **Rendered-input drift**: see `### Distinctness / drift safeguards`.
 - **The heartbeat's `systemctl is-active` and verdict-file read under its sandbox**
-  (`CapabilityBoundingSet=` empty, `ProtectSystem=strict`, its `User=`) are measured once, by the
+  (`CapabilityBoundingSet=` empty, `ProtectSystem=strict`, root with no `User=`) are measured once, by the
   Phase 0 spike; a refusal amends the plan before Phase 4.
 - **First-boot window before write_files (residual, already present today):** F3's "safety does not
   depend on ordering" holds from write_files on. Before it, only bootcmd's `mask --now` protects the

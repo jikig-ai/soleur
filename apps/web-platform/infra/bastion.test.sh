@@ -27,7 +27,7 @@
 #           keys, and the runcmd/bootcmd lines that name nft, /etc/soleur or an installed script.
 #
 # THE RAW-SCRIPT CONTRACT (#13414), by layer:
-#   (1) terraform-target-parity.test.ts: bastion.tf's map keys and the three script values, as text;
+#   (1) terraform-target-parity.test.ts: bastion.tf's map keys and the four script values, as text;
 #       required at merge.
 #   (2) bastion.tf's raw-script precondition on hcloud_server.bastion: the REAL render on prod inputs, at
 #       every plan that reaches the bastion (deferred to the create when the render is unknown). Authoritative.
@@ -899,10 +899,12 @@ ssh_row() {
   ssh_set "$4" "$5"
   HB_SSH_STATE="$6" HB_SSH_RESULT="${7:-success}" hb_row "ssh: $1" "$2" "$3" - "${8:-10}" "${9:-20.00}"
 }
-ssh_row "not armed: a verdict file and a failed unit report nothing (first boot, not-ready boot)" 0 "beat " 0 'hostkey_mismatch\n' failed exit-code
+ssh_row "not armed, no verdict: a failed unit reports nothing (first boot, not-ready boot)" 0 "beat " 0 - failed exit-code
+ssh_row "not armed, a gate verdict still pages (F1: whether or not the marker exists)" 0 "fail reason=ssh_gate_hostkey_mismatch" 0 'hostkey_mismatch\n' failed exit-code
+ssh_row "not armed, the gate's own not_armed refusal pages" 0 "fail reason=ssh_gate_not_armed" 0 'not_armed\n' failed exit-code
 ssh_row "armed, no verdict, active: beat" 0 "beat " 1 - active
 ssh_row "armed, a gate verdict word: /fail ssh_gate_<word>" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active
-ssh_row "armed, the verdict outranks the unit (start-limit-hit after a refusal)" 0 "fail reason=ssh_gate_connector_row_absent" 1 'connector_row_absent\n' failed start-limit-hit
+ssh_row "armed, the verdict outranks the unit (failed after a refusal)" 0 "fail reason=ssh_gate_chain_not_closed" 1 'chain_not_closed\n' failed exit-code
 ssh_row "armed, only the verdict's first line is read" 0 "fail reason=ssh_gate_chain_absent" 1 'chain_absent\nRM -RF\n' active
 ssh_row "armed, a 33-byte word is invalid" 0 "fail reason=ssh_gate_invalid" 1 'abcdefghijklmnopqrstuvwxyzabcdefg\n' active
 ssh_row "armed, a 32-byte word is valid" 0 "fail reason=ssh_gate_abcdefghijklmnopqrstuvwxyzabcdef" 1 'abcdefghijklmnopqrstuvwxyzabcdef\n' active
@@ -912,6 +914,7 @@ ssh_row "armed, a symlinked verdict is invalid whatever it points at" 0 "fail re
 ssh_row "armed, a directory at the verdict path is invalid" 0 "fail reason=ssh_gate_invalid" 1 DIR active
 ssh_row "armed, activating: no request, 108" 108 "" 1 - activating
 ssh_row "armed, reloading: no request, 108" 108 "" 1 - reloading
+ssh_row "armed, deactivating (a restart): no request, 108" 108 "" 1 - deactivating
 ssh_row "armed, failed at its start limit: /fail ssh_down_<Result>" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit
 ssh_row "armed, inactive after a crash: ssh_down_signal" 0 "fail reason=ssh_down_signal" 1 - inactive signal
 ssh_row "armed, an unexpected Result is ssh_down_unknown" 0 "fail reason=ssh_down_unknown" 1 - failed 'Bad Result!'
@@ -956,13 +959,14 @@ ssh_mut() { # <label> <want-rc> <want-sent> <armed> <verdict> <state> <result> <
   ssh_set "$4" "$5"; HB_SSH_STATE="$6" HB_SSH_RESULT="$7" hb_mut "ssh: $1" "$2" "$3" "${10:-10}" "${11:-20.00}" "$8" "$9"; ssh_set 0 -
 }
 ssh_mut "the marker gate dropped" 0 "beat " 0 - failed exit-code 'elif [[ -e "$SSH_ARMED" ]]; then' 'elif true; then'
-ssh_mut "the verdict read dropped" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active success 'if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'if false; then'
+ssh_mut "the verdict read dropped" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active success 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'elif false; then'
+ssh_mut "the verdict read gated on the marker again (F1)" 0 "fail reason=ssh_gate_not_armed" 0 'not_armed\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'elif [[ -e "$SSH_ARMED" ]] && [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then'
 ssh_mut "the symlink refusal dropped" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active success '&& ! -L "$SSH_VERDICT" ]]; then word=' ' ]]; then word='
 ssh_mut "the word pattern widened" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active success '"$word" =~ ^[a-z_]{1,32}$' '"$word" =~ ^[A-Za-z_]{1,32}$'
-ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'activating|reloading) log "ssh.service ${state}; no beat sent"; exit 108 ;;' 'activating|reloading) ;;'
-ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '        reason="ssh_down_${result}"' '        :'
-ssh_mut "the ssh arms outrank a stale stamp" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 'elif [[ -e "$SSH_ARMED" ]]; then' 'fi
-if [[ -e "$SSH_ARMED" ]]; then' 1000 1901.00
+ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'activating|reloading|deactivating) log "ssh.service ${state}; no beat sent"; exit 108 ;;' 'activating|reloading|deactivating) ;;'
+ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '      reason="ssh_down_${result}"' '      :'
+ssh_mut "the ssh arms outrank a stale stamp" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'fi
+if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 1000 1901.00
 HB_PATH_EXTRA="$WORK/hbrace"
 hb_mut "the uptime is read before the stamp" 0 "beat " 100 1000.99 'have_stamp=1; at=' 'have_stamp=1; now="$(head -n 1 "$UPTIME_FILE")"; at='
 HB_PATH_EXTRA=""
@@ -992,7 +996,7 @@ cases=$((cases + 1))
 if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
 
 # The render of this suite's own input map (tpl_inputs), as the host would receive it: the URL base64 in one
-# 0600 file and nowhere else, the three scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
+# 0600 file and nowhere else, the four scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
 # values for those keys are held by terraform-target-parity.test.ts), both heartbeat units and the refresh
 # timer whole, the two boot commands, the order of the intervals. Every assert message is one line:
 # hbr_mut reads only the last line of the output.
@@ -1021,7 +1025,7 @@ TOP = ["ssh_deletekeys", "ssh_keys", "bootcmd", "users", "apt", "write_files", "
 assert sorted(doc) == sorted(TOP), "top-level keys: extra %s, missing %s" % (sorted(set(doc) - set(TOP)), sorted(set(TOP) - set(doc)))
 f = {w["path"]: w for w in doc["write_files"]}
 SCRIPTS = [tuple(l.split("=", 1)) for l in os.environ["HB_SCRIPTS"].splitlines() if l]
-# (#13414) The installed scripts are exactly the three this suite compares; a fourth (or a renamed one) names itself.
+# (#13414) The installed scripts are exactly the four this suite compares; a fifth (or a renamed one) names itself.
 want = {"/usr/local/sbin/" + p for p, _ in SCRIPTS}
 got = {p for p in f if re.fullmatch(r"/usr/local/sbin/bastion-.*\.sh", p)}
 assert got == want, "script paths: extra %s, missing %s: update every site in the #13414 change-together list in bastion-cloud-init.yml" % (sorted(got - want), sorted(want - got))
@@ -1632,8 +1636,8 @@ EXPECT="0 live fresh_boot_ready" check "emitter: the ready call deleted, the wor
 mutate "$TPL" "$WORK/em2.yml" "    STAGE=ssh_listen
 " "$READY_EMIT    STAGE=ssh_listen
 " > /dev/null
-SOCK_DETAIL='    # (#12867 PR B) The ready event records ssh.socket'\''s state as bootcmd saw it (the first-boot window residual).
-    printf '\''ssh_socket_at_bootcmd=%s'\'' "$(head -c 16 /run/soleur/ssh-socket-at-bootcmd 2>/dev/null | tr -cd '\''a-z-'\'')" > $D
+SOCK_DETAIL='    # (#12867 PR B) The ready event records both units'\'' state as the first bootcmd saw it (first-boot window residual).
+    printf '\''ssh_at_first_bootcmd=%s'\'' "$(head -c 96 /var/lib/soleur/ssh-at-first-bootcmd 2>/dev/null | tr -cd '\''a-z/= -'\'')" > $D
 '
 mutate "$WORK/em2.yml" "$WORK/em2b.yml" "    _emit \"soleur-cloud-init boot stage\" cloud_init_complete info
 $SOCK_DETAIL$READY_EMIT" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
@@ -1793,6 +1797,14 @@ sshd_row "G1-8: ssh.socket no longer masked in bootcmd" '  - systemctl unmask ss
 sshd_row "G1-8b: ssh.socket masked without being disabled first" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
 ' '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
 ' "ssh.socket is not unmasked, disabled and masked"
+sshd_row "bootcmd: a start appended to the first-bootcmd record (no prefix exemption)" '/var/lib/soleur/ssh-at-first-bootcmd; } || true
+' '/var/lib/soleur/ssh-at-first-bootcmd; } || true; systemctl unmask ssh.service; systemctl start ssh.service
+' "bootcmd is not exactly"
+sshd_row "bootcmd: the record rewritten every boot (the settle boot overwrites the first reading)" '  - test -e /var/lib/soleur/ssh-at-first-bootcmd || {' '  - false || {' "bootcmd is not exactly"
+sshd_row "D3: the drop-in no longer pins ExecStart (SSHD_OPTS reaches the daemon)" '      ExecStart=/usr/sbin/sshd -D
+' '' "is not exactly the gate drop-in"
+sshd_row "D8: the drop-in loses RestartSec (a refusal exhausts the start limit in a second)" '      RestartSec=10s
+' '' "is not exactly the gate drop-in"
 sshd_row "G1-7: the drop-in loses ExecStartPre" '      ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
 ' '' "is not exactly the gate drop-in"
 sshd_row "G1-7b: the drop-in loses the ExecReload= reset" '      ExecReload=
@@ -1847,10 +1859,26 @@ sshd_row "the proof script installed 0755" "      \${indent(6, bastion_hostkey_p
     permissions: '0755'" "is not one raw root:root 0700"
 sshd_row "PermitRootLogin yes" '      PermitRootLogin no
 ' '      PermitRootLogin yes
-' "PermitRootLogin no"
+' "01-hardening.conf is not the pinned text"
+sshd_row "01-hardening.conf gains TrustedUserCAKeys (a second way to log in as soleur-jump)" '      PermitUserEnvironment no
+' '      PermitUserEnvironment no
+      TrustedUserCAKeys /etc/ssh/ssh_host_ed25519_key.pub
+' "01-hardening.conf is not the pinned text"
+sshd_row "runcmd runs sshd directly (no gate)" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    /usr/sbin/sshd -p 2222
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "runcmd writes an ssh.service drop-in (resets the gate)" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    printf "[Service]\\nExecStartPre=\\n" > /etc/systemd/system/ssh.service.d/20-x.conf
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "runcmd touches the armed marker in an early stage" '    STAGE=egress_load; D=/run/soleur-stage-detail
+' '    STAGE=egress_load; D=/run/soleur-stage-detail
+    touch /var/lib/soleur/ssh-armed
+' "the armed marker is not written exactly once"
 sshd_row "02-jump.conf loses ForceCommand" '        ForceCommand /usr/sbin/nologin
 ' '' "02-jump.conf is not the pinned text"
-SS_RED_N=23
+SS_RED_N=31
 h1="$(passes=0; fails=0; for r in "${SS_RED[@]}"; do check x RED true "$r" "$TF" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
 if [[ "${#SS_RED[@]}" -eq "$SS_RED_N" && "$h1" == "0 $SS_RED_N" ]]; then pass "sshd H1: all $SS_RED_N RED rows fail against a lint replaced by true"; else fail "sshd H1: rows=${#SS_RED[@]} neutered=$h1"; fi
@@ -2072,7 +2100,7 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 387 unconditional rows (386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# 399 unconditional rows (387 before the #13428 review round: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
 # connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
@@ -2082,7 +2110,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((387 + 2 * NFT_RAN))
+MIN_CASES=$((399 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

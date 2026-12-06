@@ -1469,7 +1469,7 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
     expect(size).toBeLessThan(HETZNER_CAP);
     const rebase =
-      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~0.8 KB higher, and checks the cap)";
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
     expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
     expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
   });

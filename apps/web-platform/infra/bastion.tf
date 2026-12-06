@@ -43,7 +43,7 @@ locals {
   # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
   # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
   # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
-  # (#13414) The three scripts go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
+  # (#13414) The four scripts (three since #13414, the proof script since #12867 PR B) go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
   # (#12867 PR B) The jump account's reach and the one source sshd admits, derived here and nowhere else.
   # bastion-jump-inputs.lock records the values; bastion.test.sh JUMP reds when they drift, and the PR that
   # moves them owns a "bastion replace follows" hold. one() is today's role shape (exactly one connector):

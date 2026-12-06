@@ -6,16 +6,17 @@
 #   no stamp and uptime <= 900 s                  -> no request, exit 106 (a boot whose first refresh has
 #                                                    not loaded yet; absence pages if it stays that way)
 #   anything else                                 -> <url>/fail, reason=egress_refresh_stale age_s=<n|unknown>
-# (#12867 PR B, F1) Only when the egress verdict is a beat, and only once sshd has been armed
-# (/var/lib/soleur/ssh-armed, written at ssh_listen):
-#   the gate's verdict file exists               -> /fail reason=ssh_gate_<word> (a regular file's first line,
-#                                                    at most 33 bytes, matching ^[a-z_]{1,32}$), else
-#                                                    reason=ssh_gate_invalid; it outranks the unit's state, so a
-#                                                    unit stopped at its start limit still names the refusal
+# (#12867 PR B, F1) Only when the egress verdict is a beat:
+#   the gate's verdict file exists, whether or not -> /fail reason=ssh_gate_<word> (a regular file's first line,
+#   the armed marker does                            at most 33 bytes, matching ^[a-z_]{1,32}$), else
+#                                                    reason=ssh_gate_invalid; it outranks the unit's state, and a
+#                                                    verdict exists only if the gate ran (so `not_armed` reaches it)
+# then, only once sshd has been armed (/var/lib/soleur/ssh-armed, written at ssh_listen):
 #   ssh.service active                           -> beat
-#   ssh.service activating or reloading          -> no request, exit 108 (sshd starting at ssh_listen or a boot)
+#   ssh.service activating, reloading or         -> no request, exit 108 (sshd starting, reloading or restarting)
+#   deactivating
 #   ssh.service anything else                    -> /fail reason=ssh_down_<Result> (^[a-z_-]{1,32}$, else unknown)
-# Before the marker exists (first boot, a not-ready boot) nothing about ssh is reported.
+# Before the marker exists (first boot, a not-ready boot) the unit's state is not reported.
 #
 # A successful /fail exits 0: the incident is the signal. EXIT CODES name one cause each: 101 env file
 # unreadable, 102 bad URL, 103/104/105 a 3xx/4xx/5xx answer, 106 above, 107 an answer outside 2xx-5xx,
@@ -81,23 +82,22 @@ what=beat
 reason=""
 if [[ "$age" == unknown || "$age" -gt "$MAX_AGE_S" ]]; then
   reason="egress_refresh_stale age_s=${age}"
+elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then
+  word=""
+  if [[ -f "$SSH_VERDICT" && ! -L "$SSH_VERDICT" ]]; then word="$(head -c 33 "$SSH_VERDICT" 2>/dev/null | head -n 1)"; fi
+  if [[ "$word" =~ ^[a-z_]{1,32}$ ]]; then reason="ssh_gate_${word}"; else reason=ssh_gate_invalid; fi
 elif [[ -e "$SSH_ARMED" ]]; then
-  if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then
-    word=""
-    if [[ -f "$SSH_VERDICT" && ! -L "$SSH_VERDICT" ]]; then word="$(head -c 33 "$SSH_VERDICT" 2>/dev/null | head -n 1)"; fi
-    if [[ "$word" =~ ^[a-z_]{1,32}$ ]]; then reason="ssh_gate_${word}"; else reason=ssh_gate_invalid; fi
-  else
-    state="$(systemctl is-active ssh.service 2>/dev/null)"
-    case "$state" in
-      active) ;;
-      activating|reloading) log "ssh.service ${state}; no beat sent"; exit 108 ;;
-      *)
-        result="$(systemctl show -p Result --value ssh.service 2>/dev/null)"
-        [[ "$result" =~ ^[a-z_-]{1,32}$ ]] || result=unknown
-        reason="ssh_down_${result}"
-        ;;
-    esac
-  fi
+  # Bounded reads: a stalled PID 1 must not eat the unit's TimeoutStartSec before curl runs.
+  state="$(timeout 5 systemctl is-active ssh.service 2>/dev/null)"
+  case "$state" in
+    active) ;;
+    activating|reloading|deactivating) log "ssh.service ${state}; no beat sent"; exit 108 ;;
+    *)
+      result="$(timeout 5 systemctl show -p Result --value ssh.service 2>/dev/null)"
+      [[ "$result" =~ ^[a-z_-]{1,32}$ ]] || result=unknown
+      reason="ssh_down_${result}"
+      ;;
+  esac
 fi
 if [[ -n "$reason" ]]; then
   what=fail

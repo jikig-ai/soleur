@@ -2,7 +2,7 @@
 # bastion-runcmd-rehearsal.test.sh — soleur-bastion's first boot, rehearsed under REAL cloud-init (#12941).
 #
 # PROPERTY. The rendered bastion user-data (bastion-cloud-init.yml through terraform's own
-# templatefile, the three scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
+# templatefile, the four scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
 # with systemd as PID 1 in the pinned ubuntu:24.04 image, reaches `fresh_boot_ready` with no fatal;
 # and each named boot fault class makes it report `fresh_boot_not_ready_<stage>` (or the named
 # missing evidence) for the stage that owns the fault. A stub Sentry on its own container records the
@@ -136,7 +136,7 @@ declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=
 declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled)
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=43 [B2]=22 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=18 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4)
+declare -A ROW_CASES=([B1]=43 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=18 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4)
 STATIC_CASES=116
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
@@ -2131,26 +2131,30 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
       "$(X nft list chain inet soleur_bastion input 2>/dev/null | grep -c 'tcp dport 22 accept')" > "$RD/f/rb.out"
     X systemctl show -p ExecStartPre ssh.service > "$RD/f/rb.gate" 2>&1
     hbrun rb
-    # RB-G: egress restored and the uptime seam removed, the pin wrong, then a reboot: the gate refuses every start
-    # until the unit's start limit; the verdict outranks the unit's state in the heartbeat.
+    # RB-G: egress restored and the uptime seam removed, the pin wrong, then a reboot: the gate refuses and the unit
+    # retries (D8: no start limit, RestartSec=10s); the verdict outranks the unit's state in the heartbeat. Then the
+    # pin is restored with no manual start: the next retry passes the gate and sshd listens (recovery).
     X cp -p /var/lib/brh/egress.orig /usr/local/sbin/bastion-egress.sh
     X rm -f /etc/systemd/system/bastion-heartbeat.service.d/brh.conf
     docker exec -i "$C" sh -c 'cat > /etc/soleur/bastion-ssh-pin' < "$WORK/k/other.pub"
     printf 'egress=%s seam=%s\n' "$(X cmp -s /usr/local/sbin/bastion-egress.sh /var/lib/brh/egress.orig && echo orig || echo changed)" \
       "$(X test -e /etc/systemd/system/bastion-heartbeat.service.d/brh.conf && echo present || echo absent)" > "$RD/f/rbg-pre.out"
     restart_once rbg
-    # Measured 2026-12-05 (systemd 255): the refusals stop at StartLimitBurst (5) and the unit ends failed, but its
-    # Result stays exit-code (systemd keeps the first failure's result), so the wait is for failed, not start-limit-hit.
-    for i in $(seq 1 60); do
-      [ "$(X systemctl is-active ssh.service 2>/dev/null)" = failed ] && break
+    for i in $(seq 1 45); do
+      X journalctl -u ssh.service --since "@$(cat "$RD/f/rbg.t0")" --no-pager -o cat > "$RD/f/rbg.journal" 2>&1
+      [ "$(grep -c 'bastion-ssh-gate: refused: hostkey_mismatch' "$RD/f/rbg.journal")" -ge 2 ] && break
       sleep 1
     done
     sshstate rbg
-    X journalctl -u ssh.service --since "@$(cat "$RD/f/rbg.t0")" --no-pager -o cat > "$RD/f/rbg.journal" 2>&1
-    printf 'stamp=%s refused=%s limit=%s burst=%s\n' "$(X test -e /run/bastion-egress.ok && echo present || echo absent)" \
-      "$(grep -c 'bastion-ssh-gate: refused: hostkey_mismatch' "$RD/f/rbg.journal")" "$(grep -c 'Start request repeated too quickly' "$RD/f/rbg.journal")" \
-      "$(X systemctl show -p StartLimitBurst --value ssh.service 2>/dev/null)" > "$RD/f/rbg.out"
+    printf 'stamp=%s refused=%s limit=%s\n' "$(X test -e /run/bastion-egress.ok && echo present || echo absent)" \
+      "$(grep -c 'bastion-ssh-gate: refused: hostkey_mismatch' "$RD/f/rbg.journal")" "$(grep -c 'Start request repeated too quickly' "$RD/f/rbg.journal")" > "$RD/f/rbg.out"
     hbrun rbg
+    X cp -p /var/lib/brh/pin.orig /etc/soleur/bastion-ssh-pin
+    for i in $(seq 1 30); do
+      [ "$(X systemctl is-active ssh.service 2>/dev/null)" = active ] && [ -n "$(X ss -Htln 'sport = :22' 2>/dev/null)" ] && break
+      sleep 1
+    done
+    sshstate rbgr
     # RB-M: pin restored, the closed baseline made unloadable, uptime pinned at 5000 s: nftables.service fails,
     # ssh.service (Requires=) never starts, and the heartbeat reports the missing stamp.
     X cp -p /var/lib/brh/pin.orig /etc/soleur/bastion-ssh-pin
@@ -2236,7 +2240,6 @@ sshd_jump_ok() { # <sshd -T -C user=soleur-jump dump>
     grep -qxF "$l" "$f" 2>/dev/null || return 1
   done
 }
-# not_listening <tag-prefix>: the unit reached a final state (not activating) and nothing listens on :22.
 ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and not active, nothing on :22
   # inactive or failed: a gate refusal leaves the unit failed when on_err masks it (CI, 2026-12-05); either is not active.
   grep -qxE 'service masked (inactive|failed)' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
@@ -2266,12 +2269,12 @@ healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
     "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"
-  rk "the ready event's detail records ssh.socket's state at bootcmd (ssh_socket_at_bootcmd=<word>)" \
+  rk "the ready event's detail records both units' state at the first bootcmd (ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>)" \
     "$(python3 -c '
 import json, re, sys
 d = [((r.get("body") or {}).get("tags") or {}).get("detail", "") for r in map(json.loads, filter(str.strip, open(sys.argv[1])))
      if r.get("src") == sys.argv[2] and ((r.get("body") or {}).get("tags") or {}).get("stage") == "fresh_boot_ready"]
-sys.exit(0 if len(d) == 1 and re.fullmatch(r"ssh_socket_at_bootcmd=[a-z-]+", d[0]) else 1)' "$RD/capture-boot.log" "$SRC" 2>/dev/null; echo $?)" \
+sys.exit(0 if len(d) == 1 and re.fullmatch(r"ssh_at_first_bootcmd=socket=[a-z-]+/[a-z-]+ service=[a-z-]+/[a-z-]+", d[0]) else 1)' "$RD/capture-boot.log" "$SRC" 2>/dev/null; echo $?)" \
     "$(grep -o '"stage": "fresh_boot_ready"[^}]*' "$RD/capture-boot.log" 2>/dev/null | head -c 300)"
   rk "soleur-jump is a system account (uid < 1000) with /usr/sbin/nologin" \
     "$(awk -F: '$1 == "soleur-jump" && $3 < 1000 && $7 == "/usr/sbin/nologin" {ok = 1} END {exit !ok}' "$RD/f/jumpuser.out"; echo $?)" "$(rf jumpuser.out)"
@@ -2308,7 +2311,7 @@ assert_B1() {
     "$([ "$(jfrc fwd)" = 0 ] && jf fwd | grep -q 'tgt=1 out=\[BRH-JF-TARGET\]'; echo $?)" "$(jfd fwd) $(head -c 300 "$RD/f/jf.out" 2>/dev/null)"
   rk "JF refused: -W to $JF_DENIED:22, outside the set (PermitOpen)" "$(jf denied | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc denied)" -ne 0 ]; echo $?)" "$(jfd denied)"
   rk "JF refused: -W to a permitted address on another port ($JF_TARGET:2222)" "$(jf port | grep -q 'tgt=1 out=\[\]' && [ "$(jfrc port)" -ne 0 ]; echo $?)" "$(jfd port)"
-  rk "JF refused: an exec request runs the forced nologin, never the command" "$(jf exec | grep -q 'tgt=1 ' && ! jf exec | grep -q BRH-EXEC && [ "$(jfrc exec)" -ne 0 ]; echo $?)" "$(jfd exec)"
+  rk "JF refused: an exec request runs the forced nologin, never the command" "$(jf exec | grep -q 'tgt=1 ' && ! grep -q BRH-EXEC < <(jf exec) && [ "$(jfrc exec)" -ne 0 ]; echo $?)" "$(jfd exec)"
   rk "JF refused: a shell request runs the forced nologin" "$(jf shell | grep -q 'tgt=1 ' && [ "$(jfrc shell)" -ne 0 ]; echo $?)" "$(jfd shell)"
   rk "JF refused: -R (remote forward), and nothing listens on :2299" \
     "$(jf remote | grep -q 'tgt=1 ' && [ "$(jfrc remote)" -ne 0 ] && [ "$(jfrc remote)" -ne 124 ] && grep -qx 'listen2299 \[\]' "$RD/f/jf.out"; echo $?)" "$(jfd remote) $(grep listen2299 "$RD/f/jf.out" 2>/dev/null)"
@@ -2364,10 +2367,12 @@ sys.exit(0 if mine and all(ok(r) for r in mine) else 1)' "$RD/f/$1.stub" "$SRC" 
   rk "RB: the gate ran as ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/rb.gate"; echo $?)" "$(head -c 400 "$RD/f/rb.gate" 2>/dev/null)"
   rk "RB: the heartbeat (uptime pinned at 100 s) ran, exited 106 (no stamp yet) and sent nothing" \
     "$(grep -qx 'ran=yes status=106' "$RD/f/rb.hb" && [ "$(stubn rb)" = 0 ]; echo $?)" "$(rf rb.hb) stub=$(stubn rb)"
-  rk "RB-G: began from the restored egress script without the uptime seam; the gate refused exactly StartLimitBurst starts, systemd stopped retrying (its start-limit line), the unit is failed, nothing listens and the verdict reads hostkey_mismatch" \
-    "$(grep -qx 'egress=orig seam=absent' "$RD/f/rbg-pre.out" && grep -q '^active=failed .* listen=\[\] .*verdict=\[hostkey_mismatch\]' "$RD/f/rbg.ssh" \
-       && grep -Eq '^stamp=[a-z]+ refused=([1-9][0-9]*) limit=[1-9][0-9]* burst=\1$' "$RD/f/rbg.out"; echo $?)" \
+  rk "RB-G: began from the restored egress script without the uptime seam; the gate refused at least twice, systemd kept retrying (no start-limit line), the unit is activating (auto-restart), nothing listens and the verdict reads hostkey_mismatch" \
+    "$(grep -qx 'egress=orig seam=absent' "$RD/f/rbg-pre.out" && grep -q '^active=activating .* listen=\[\] .*verdict=\[hostkey_mismatch\]' "$RD/f/rbg.ssh" \
+       && grep -Eq '^stamp=[a-z]+ refused=([2-9]|[1-9][0-9]+) limit=0$' "$RD/f/rbg.out"; echo $?)" \
     "pre=$(rf rbg-pre.out) $(rf rbg.ssh) $(rf rbg.out) sysrun=$(rf rbg.sysrun)"
+  rk "RB-G recovery: the pin restored, no manual start: a retry passed the gate, sshd listens on :22 and the verdict file is gone" \
+    "$(grep -q '^active=active .* listen=\[[^]]*:22 [^]]*\] marker=present verdict=\[\]' "$RD/f/rbgr.ssh"; echo $?)" "$(rf rbgr.ssh)"
   rk "RB-G: with a fresh stamp, the heartbeat sends /fail reason=ssh_gate_hostkey_mismatch, never ssh_down_*" \
     "$(grep -q '^stamp=present ' "$RD/f/rbg.out" && grep -q '^ran=yes status=0' "$RD/f/rbg.hb" && stubl rbg 'reason=ssh_gate_hostkey_mismatch'; echo $?)" "$(rf rbg.hb) $(head -c 300 "$RD/f/rbg.stub" 2>/dev/null)"
   rk "RB-M: began from the original pin with a baseline nft refuses, and nftables.service failed this boot (no soleur_bastion table)" \
@@ -2489,10 +2494,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 116 static assertions + 121 row assertions (B1 43, B2 22, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 18, HB404 5, HK 4,
-# SL 5, SL-G 4; #12867 PR B added 9 static and 52 row assertions; the static literal was one under its count before); a subset run (PARTIAL only) floors at
+# 116 static assertions + 122 row assertions (B1 43, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 18, HB404 5, HK 4,
+# SL 5, SL-G 4; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); the static literal was one under its count before); a subset run (PARTIAL only) floors at
 # BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=237
+MIN_CASES=238
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

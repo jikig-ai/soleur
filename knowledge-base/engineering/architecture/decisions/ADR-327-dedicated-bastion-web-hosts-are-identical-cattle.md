@@ -427,14 +427,19 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   2026-12-05 on openssh-server 1:9.6p1-3ubuntu13.20), and masks `ssh.service` while the armed marker
   (`/var/lib/soleur/ssh-armed`, written at `ssh_listen` after the proof) is absent. The gate
   (`bastion-hostkey-proof.sh gate`, ssh.service's `ExecStartPre` and `ExecReload`) refuses unless the marker exists, the
-  input chain is a policy-drop base chain holding the exact connector row, and the proof passes; a refusal writes a
-  one-word verdict to `/run/soleur/ssh-gate.verdict`. The drop-in adds `Requires=`/`After=nftables.service` and
-  `Wants=`/`After=bastion-egress.service`. `on_err` disarms, masks and kills `soleur-jump` sessions before anything else.
+  printed input chain equals the closed chain line for line (policy-drop header first, then the loopback, established,
+  DHCP and connector rows, nothing else: an appended accept row or a header smuggled in a multi-line comment refuses as
+  `chain_not_closed`), and the proof passes; a refusal writes a one-word verdict to `/run/soleur/ssh-gate.verdict`. The
+  drop-in adds `Requires=`/`After=nftables.service` and `Wants=`/`After=bastion-egress.service`, resets `ExecStart` to
+  `/usr/sbin/sshd -D` (no `$SSHD_OPTS` from `/etc/default/ssh`, so the daemon started is the daemon proved), and sets
+  `StartLimitIntervalSec=0` with `RestartSec=10s` (a refusal that clears recovers by itself while the verdict pages;
+  F4's principle). bootcmd records both units' active/enabled state once per disk. `on_err` disarms, masks and kills `soleur-jump` sessions before anything else.
   `02-jump.conf` allows only `soleur-jump`, by a root-owned key file holding the CI public key with
   `from="<source>",restrict,port-forwarding`, with `AllowTcpForwarding local`, `PermitOpen` to the rendered set, no tty and
   `ForceCommand /usr/sbin/nologin`; the nft output row for that set is bound to `meta skuid soleur-jump`.
 - **Rulings F1-F4.** F1: a later boot's failure reaches Better Stack through the heartbeat (`/fail
-  reason=ssh_gate_<verdict>`, the verdict outranking the unit's state, or `ssh_down_<Result>`; `activating` sends nothing);
+  reason=ssh_gate_<verdict>` whether or not the marker exists, the verdict outranking the unit's state, or, once armed,
+  `ssh_down_<Result>`; `activating`, `reloading` and `deactivating` send nothing);
   no second emitter. F2: no `ListenAddress` (it would break P2 when the private NIC attaches late); P5 is the exact input
   row. F3: the gate refuses without the armed marker, so P1 does not depend on unit ordering against bootcmd (the
   rehearsal prints that ordering as a fact, ORD). F4: `Requires=nftables.service` but only `Wants=bastion-egress.service`:
@@ -460,6 +465,13 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   about ssh), rewrite the loaded input chain between egress refreshes (each refresh re-loads the whole baseline), or edit
   the gate; each already defeats every on-host check. Before `write_files` on the first boot only bootcmd's mask protects
   the host; if the image ever enabled `ssh.socket`, sshd could listen from `sockets.target` with the image's
-  configuration. The ready event's detail records `ssh_socket_at_bootcmd=<state>`, read on the replace.
-- **The stored budget.** Measured with B (terraform 1.17.2, fixture inputs, 2026-12-05): see the PR body's AB-2 line;
-  `bastion.test.sh` BUDGET and the plan-time precondition hold the cap.
+  configuration. The ready event's detail records `ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>` (written once
+  per disk, so the settle boot cannot overwrite it), read on the replace. If boot-verify powers a host off between the
+  marker and `fresh_boot_ready`, a later manual power-on starts sshd through the same gate checks, with no off-host ready
+  report. Until the jump PR, a `soleur-jump` login is not logged off the host; accepted because the connector holder
+  already reaches git-data:22 and the web hosts over the private network with the same key, equally unlogged off-host
+  (the jump PR ships the log, with its runbook trigger, #13598). `ExecStopPost`'s `pkill` runs on every restart
+  (an openssh upgrade, an nftables restart), so the jump PR's callers must retry a dropped forward.
+- **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
+  `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
+  "user_data headroom" section); that row and the plan-time precondition hold the cap.
