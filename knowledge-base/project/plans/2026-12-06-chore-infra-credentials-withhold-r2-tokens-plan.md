@@ -4,7 +4,7 @@ date: 2026-12-06
 slug: chore-infra-credentials-withhold-r2-tokens
 branch: feat-one-shot-13199-p3-r2-token-withhold
 issue: 13199
-closes: null   # PR body uses "Ref #13199" and "Ref #13201" only; this PR alone does not meet #13199's "Done when"
+closes: null   # PR body uses "Ref #13199", "Ref #13201" and "Ref #13623" only; this PR alone does not meet #13199's "Done when"
 type: chore
 priority: p2
 domain: engineering
@@ -15,11 +15,43 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-06
+**Sections enhanced:** 11 (Overview, Decisions, Phases 1-3, User-Brand Impact, Observability, Encryption
+Posture (new), Guard Contract, Risks, Scope Check, Acceptance Criteria)
+**Agents used:** verify-the-negative pass, `soleur:engineering:review:security-sentinel`,
+`soleur:engineering:review:test-design-reviewer`, `soleur:engineering:research:git-history-analyzer`,
+`soleur:engineering:cto` (rulings S1-S5). Deepen gates 4.6, 4.7, 4.8, 4.10, 4.11, 4.12 run; 4.5, 4.55,
+4.9, 4.13 not triggered.
+
+### Key Improvements
+
+1. A second residual found and tracked: `DOPPLER_TOKEN_TF`, a personal token that reads every Doppler
+   project, is still exported to every Tier-B job. The value claim is reworded (S1) and #13626 now blocks
+   #13199 alongside #13623.
+2. A pre-existing loader hole found: `BASH_ENV`/`SHELLOPTS` inherited from `$GITHUB_ENV` act at bash startup,
+   before any mask or refusal. Filed as #13627 (type/security, p1) with the correct launch-time fix; it also
+   blocks #13199.
+3. The census counts any opt-in that is not literal `false` (S2), closing an expression-shaped bypass in
+   both G8a and the existing App-runtime row G6q; strict `true|false` input check added (S3).
+4. Test rows hardened: mutants range-limited per arm, stand-in precondition, regexes checked on their own
+   with Python, 9.3c both-absent case, env-file-wide absence of fixture values.
+5. Observability probe moved to an allowlisted verb; Encryption Posture section added (no new store).
+
+### New Considerations Discovered
+
+- The narrow project's contents are not verifiable from the repo; the loop skip makes that irrelevant.
+- "45 jobs" re-measured: 48 broad-project loader jobs plus 11 narrow.
+- A strict input check on `github-app-runtime-token` needs its default confirmed first (checklist line).
+
 ## Overview
 
 The shared Tier-B credential loader (`.github/actions/infra-credentials`) hands the two account-wide
 Cloudflare R2 tokens, `CF_API_TOKEN_R2` (legacy account) and `CF_API_TOKEN_R2_SOLEUR` (Soleur account),
-to every job that loads the privileged Doppler project: about 45 jobs today. Each token can read, write
+to every job that loads the privileged Doppler project: 48 jobs today (measured 2026-12-06 by walking
+every `uses: ./.github/actions/infra-credentials` step in `.github/workflows/*.yml`; 11 more use the narrow
+deploy-channel project). Each token can read, write
 and delete every R2 bucket of its account. This plan narrows that reach to the three jobs that manage R2
 buckets, before any object moves into a Soleur-account bucket (#13199 P3 precondition, epic #13201;
 Ref #12931, Ref #13505).
@@ -43,9 +75,14 @@ Shape (CTO rulings F1-F13, X1-X4, R1-R6, 2026-12-06, in `## Decisions`):
 
 Withholding is not revocation: both tokens stay live in `soleur-infra-privileged/prd`.
 
-This PR is HALF of the P3 precondition (CTO X3, 2026-12-06): it narrows who sees the tokens in a job's
-environment, not who can read them from Doppler. The other half, isolating both tokens in their own Doppler
-project, is #13623, which blocks #13199.
+Value claim, worded per CTO S1: this PR **removes the R2 tokens' plaintext from the environment of every
+Tier-B job except three; any job holding `DOPPLER_TOKEN_TF` can still fetch them.**
+
+This PR is ONE PART of the P3 precondition (CTO X3/S1/S4, 2026-12-06): it narrows who sees the tokens in a
+job's environment, not who can read them from Doppler. Three filed issues block #13199's cutover alongside
+it: #13623 (isolate both tokens in their own Doppler project), #13626 (narrow `DOPPLER_TOKEN_TF`, a personal
+token that reads every project and is still exported to every Tier-B job), and #13627 (strip
+`BASH_ENV`/`SHELLOPTS` at the loader's shell launch).
 
 ## Research Insights
 
@@ -70,7 +107,7 @@ project, is #13623, which blocks #13199.
   narrower default therefore inherits no gate that needs the R2 tokens.
 - `prd_terraform` no longer holds `CF_API_TOKEN_R2` (ADR-241 amendment 2026-10-12: "absent from
   `soleur/prd_terraform`"; runbook O10 done 2026-10-20). `CF_API_TOKEN_R2_SOLEUR` was minted straight
-  into `soleur-infra-privileged/prd` and never lived in Tier A. Withholding in the loader is therefore
+  into `soleur-infra-privileged/prd` (archived P2 plan, 2026-12-02); no Tier-A placement is recorded. Withholding in the loader is therefore
   withholding from the job — unless the loader exports a stand-in.
 
 ### Property List (Phase 0.6b)
@@ -100,7 +137,8 @@ project, is #13623, which blocks #13199.
 - Census reverse-coverage row ("every R2-reaching job is opted in") → P1/P2 → cut at plan review (R1):
   provider 4.52.7's bucket Read turns any error into a failing diagnostic, so a missed opt-in fails loudly;
   a text-matching row would false-red on saved-plan applies, continuation lines and nested roots.
-- Narrow-arm opt-in verdict → P3 → cut (R2): the narrow project never holds the names, the exact-set
+- Narrow-arm opt-in verdict → P3 → cut (R2): by design the narrow project never holds the names (not
+  verifiable from the repo; the loop skip makes it irrelevant), the exact-set
   census row reds any narrow opt-in, and the stand-in fails the R2 read loudly anyway.
 - Stand-in equality pin to `infra-validation.yml` → P5 → replaced (R3) by asserting the property itself
   (both validation regexes).
@@ -133,6 +171,10 @@ reader, no `${X:-$(doppler secrets get X)}` fallback for either name; the only R
 sit under `apps/web-platform/infra/` but declare no R2 variable.
 
 ### Merge-trigger facts
+
+Network-outage gate (deepen 4.5): not triggered. The plan addresses no connectivity symptom; the merge's
+push-apply runs the existing default target set with no `.tf` change, so it carries no SSH dependency
+that today's push-applies do not already carry.
 
 - `apply-web-platform-infra.yml` `push.paths` includes its own file, so the PR that opts its `apply`
   job in fires the production push-apply on merge. A `[skip-web-platform-apply]` line would skip it,
@@ -242,7 +284,7 @@ All technical forks were ruled by the CTO agent on 2026-12-06 and are persisted 
 | F12 | Rewrite the reach sentence in the three `*_soleur` ledger rows; keep the bucket-scoped re-evaluation clause. |
 | F13 | Brand-survival threshold `single-user incident`. |
 | X1 | Every arm's notice line carries `r2_account_tokens=`. |
-| X2 | ADR-241 amendment records as an accepted residual that an opted-in job exposes both tokens to every later step of that job. |
+| X2 | (wording widened by S5) ADR-241 amendment records as an accepted residual that in an opted-in job the real values reach every later step, every third-party action, and every Terraform provider or plugin process started under `doppler run --preserve-env`. |
 | X3 | This PR narrows who SEES the tokens in a job environment, not who can READ them: any job holding `DOPPLER_TOKEN_INFRA_PRIVILEGED` can still fetch both from `soleur-infra-privileged/prd`. This PR alone does NOT satisfy the P3 precondition (revises the 2026-12-04 ruling); the other half is isolating both tokens in their own Doppler project read only by the three opted-in jobs (D10/D11 precedent), filed as #13623, which now blocks #13199 (`gh issue edit 13199 --add-blocked-by 13623`, done at plan time). Bucket-scoped tokens rejected as that fix (Terraform needs account-level R2 permission to manage buckets; unverified). |
 | X4 | No new pre-merge AC; evidence collected at plan time: cloudflare/cloudflare 4.52.7 (lock file), `internal/framework/service/r2_bucket/resource.go` Read: `if err != nil { resp.Diagnostics.AddError("failed reading R2 bucket", err.Error()); return }` — any error (a 401 from the stand-in, even a 404) is a diagnostic; Read never removes the resource, so a plan stops rather than treating a bucket as gone (which would plan a CREATE; `prevent_destroy` on all six buckets does not guard that). The ADR-241 amendment adds: any cloudflare provider bump must re-check this Read path (5.x differs). |
 | R1 | Delete the census reverse-coverage row. Replacement: runbook symptom entry (`failed reading R2 bucket` + 401 -> the job is missing `r2-account-tokens: true`; any new advisory full-root plan step must opt in). Dissent (CTO): the one quiet case is an advisory untargeted plan whose failure is only `::error::`; today that is `apply-deploy-pipeline-fix`, which is opted in. |
@@ -250,6 +292,11 @@ All technical forks were ruled by the CTO agent on 2026-12-06 and are persisted 
 | R3 | Row 9.0 asserts the property: the stand-in matches the `cf_api_token_r2_soleur` validation regex read from `apps/web-platform/infra/variables.tf` AND the provider's `api_token` check `^[0-9A-Za-z\-_]{40,80}$` (cloudflare/cloudflare v4.52.7 `internal/framework/provider/provider.go`). No equality pin; no `infra-validation.yml` edit. |
 | R4 | No `model.c4` / `model.likec4.json` change. |
 | R5 | No `[skip-web-platform-apply]` anywhere in the branch. This merge's push-apply runs and is the live proof; the merge is an `Operator-authorizes:` hold naming the exact `gh pr merge <N> --squash` and stating it runs the default production push-apply of `apps/web-platform/infra`. Safe because the PR changes no `.tf`: with the opt-in working the apply equals today's; broken, the loader exits 1 or the refresh 401s before any change, and `notify-apply-failure` fires; recovery is `manual-rerun` after the fix. Not merging outside the queue (bypasses a ruleset); not a pre-merge queue read (racy). |
+| S1 | Residual stated as fact: every Tier-B job keeps `DOPPLER_TOKEN_TF` (personal token, reads every project); value claim reworded ("removes the R2 tokens' plaintext from every Tier-B job's environment except three; any job holding `DOPPLER_TOKEN_TF` can still fetch them"). Narrowing it is out of scope (feeds the `doppler` provider in most web-root jobs; would widen a merge that runs the production apply) — filed #13626, blocks #13199; #13623 amended "necessary, not sufficient". |
+| S2 | Census counts an opt-in whenever the input key is present and its value is not the literal `false`; any (job, value) pair outside the expected map (exact-string compare) reds. Applied to G8a AND to the existing G6q (App-runtime) in this PR; mutants `${{ github.event_name == 'push' }}` and `${{ inputs.x }}`. |
+| S3 | `r2-account-tokens` accepts only `true`/`false`; anything else exits 1, verdict `r2_account_tokens_input_invalid` (row + mutant). Not applied to `github-app-runtime-token` here (its omitted value may be `""`); checklist line in the runbook. |
+| S4 | `BASH_ENV`/`SHELLOPTS`/`BASH_XTRACEFD`/`ENV` act at bash startup, before any in-script refusal — fix is a custom shell that strips them at launch plus stderr redirect of the Tier-B download; pre-existing, every Tier-B secret, ~59 loader jobs — filed separately as #13627 (type/security, p1), blocks #13199. Not in this PR. |
+| S5 | Census assertion: no composite action under `.github/actions/` `uses:` the loader (none today). Reusable workflows NOT banned (`bastion-host-create.yml`/`bastion-host-replace.yml` are `workflow_call` and call the loader directly; the census already walks them, and S2 catches an `${{ inputs.* }}` opt-in). X2 widened. |
 | R6 | Census row: each job that opts into `r2-account-tokens` or `github-app-runtime-token` has exactly one `infra-credentials` step (today: one each). No loader "skip the stand-in if already set" rule — it would reopen the `--preserve-env` plant hole. |
 
 ## Implementation Phases
@@ -268,48 +315,70 @@ File: `.github/actions/infra-credentials/infra-credentials.test.sh`.
    code to `extract_loader`'s marker tuple so a truncated extraction cannot pass.
 2. Flip row3's `TF_VAR_cf_api_token_r2_soleur` assertion: by default, `env_last` of each of the four names
    equals the stand-in literal (not the fixture value `cf-soleur-fixture` / `cf-fixture`).
-3. New Guard 9 block (model it on Guard 8, ~l.903). Rows:
-   - 9.0 (R3) The loader's stand-in (read from `action.yml`, anchored on the `R2_STANDIN=` assignment)
-     full-matches BOTH real constraints: the `cf_api_token_r2_soleur` validation regex READ from
-     `apps/web-platform/infra/variables.tf` (anchored on that variable's `validation` block, never
-     retyped), and the provider's `api_token` check `^[0-9A-Za-z\-_]{40,80}$` (cloudflare/cloudflare
-     v4.52.7 `internal/framework/provider/provider.go`, cited in a comment with the version). A must-FAIL
-     companion: a 39-char and an 81-char string fail the same assertion (the row is not vacuous).
-   - 9.1 Tier B, not opted in, both tokens in the project: all four names' last value is the stand-in;
-     notice says `r2_account_tokens=withheld`; `HCLOUD_TOKEN` still exported (withholding withholds nothing else).
+3. New Guard 9 block (model it on Guard 8, ~l.903). First, a precondition every row depends on
+   (deepen, test-design): the expected stand-in constant is non-empty and exactly 40 characters, or the
+   block aborts RED — otherwise an undefined name would pass `[[ "" == "" ]]`. Rows:
+   - 9.0 (R3) The stand-in value a run actually WROTE (`env_last` of `TF_VAR_cf_api_token_r2_soleur`
+     from the 9.1 run, not the `R2_STANDIN=` source text) full-matches BOTH real constraints, each tested
+     ON ITS OWN with Python `re.fullmatch` (not bash `=~`, whose ERE reads `\-_` as a range):
+     (i) the `cf_api_token_r2_soleur` validation regex READ from `apps/web-platform/infra/variables.tf` —
+     assert the extraction is non-empty and comes from exactly one match inside that variable's
+     `validation` block; companions: a 39-char string and a 40-char string containing `.` must FAIL it;
+     (ii) the provider's `api_token` check `^[0-9A-Za-z\-_]{40,80}$` (cloudflare/cloudflare v4.52.7
+     `internal/framework/provider/provider.go`, cited in a comment with the version; written as the
+     Python pattern `^[0-9A-Za-z_-]{40,80}$`); companions: an 81-char string and a `.`-containing string
+     must FAIL it.
+   - 9.1 Tier B, not opted in, both tokens in the project: each of the four names is DEFINED
+     (`env_last … >/dev/null`, as row 8.1 does) and its last value is the stand-in; neither fixture value
+     (`cf-fixture`, `cf-soleur-fixture`) appears ANYWHERE in the env file (`grep -cF` == 0, not just "not
+     last"); notice says `r2_account_tokens=withheld`; `HCLOUD_TOKEN` still exported (withholding
+     withholds nothing else).
    - 9.2 Tier B, opted in, both present: all four names' last value is the fixture value; each fixture
-     value appears in stdout only inside its `::add-mask::` line; notice `delivered`.
+     value appears in the loader's combined stdout+stderr exactly once, inside its `::add-mask::` line;
+     notice `delivered`. (No ordering claim: stdout and the env file are separate files.)
    - 9.3 SECOND MEMBER: opted in, only `CF_API_TOKEN_R2_SOLEUR` present -> rc != 0, verdict
      `r2_account_token_absent` names `CF_API_TOKEN_R2`; and the mirror case (only `CF_API_TOKEN_R2`
-     present) names `CF_API_TOKEN_R2_SOLEUR`. A check that stops at the first token fails one of the two.
+     present) names `CF_API_TOKEN_R2_SOLEUR`; and 9.3c opted in with NEITHER present names BOTH. A check
+     that reads or reports only one token fails one of the three.
      In both cases no real-value export line for either name reaches `$GITHUB_ENV` (CTO X4: an opted-in
      job never plans against the stand-in or a half-delivered pair).
    - 9.4 Legacy arm + opt-in -> rc != 0, verdict `r2_account_tokens_legacy_arm` (R2), no real-value
-     line written;
+     line written, and the stub's calls log has NO `secrets get` line (proves the refusal runs before any
+     legacy Doppler read);
      legacy arm, not opted in -> rc 0, the four names DEFINED as the stand-in (pre-split export), and
      `effective` precedence: a planted `prd_terraform` value cannot win (reuse the `effective_tfvar` idea
      with an R2-specific name).
    - 9.5 Narrow arm, payload carrying both names (fixture-only; the real narrow project never holds
-     them), opted in AND not opted in -> names stay at the stand-in, notice `r2_account_tokens=withheld`,
-     rc 0 (R2: no narrow-arm verdict; the loop skip alone carries P3).
+     them by design — not verifiable from the repo), opted in AND not opted in -> names stay at the
+     stand-in, neither fixture value anywhere in the env file, notice `r2_account_tokens=withheld`, rc 0
+     (R2: no narrow-arm verdict; the loop skip alone carries P3).
    - 9.6 Not opted in, both tokens absent from the project -> rc 0, notice `absent`, names = stand-in.
    - 9.6b Not opted in, exactly one token present -> rc 0, notice `withheld` (a live token was withheld;
-     `absent` means BOTH names missing from the payload).
+     `absent` means BOTH names missing from the payload); the present fixture value appears nowhere in the
+     env file.
    - 9.6c `exported=` in the Tier-B notice counts generic-loop keys only: a payload of K keys including
      both R2 names reports `exported=K-2` whether or not the job opted in.
    - 9.6d Anti-vacuity is untouched by the stand-in: a Tier-B payload whose ONLY keys are the two R2
      names (and an empty payload) still fails `privileged_empty` with rc != 0 — the pre-split stand-in
      export never increments `n` (plan review, architecture).
    - 9.7 Input default: `action.yml`'s `inputs.r2-account-tokens.default` is the string `"false"`
-     (PyYAML read, not grep).
+     (PyYAML read, not grep; assert `isinstance(default, str)` — an unquoted `false` parses as a bool).
    - 9.8 Every refusal message (`r2_account_token_absent`, `r2_account_tokens_legacy_arm`) carries
      `r2_account_tokens=refused` and its fix sentence (anchored on the runbook section title), and
      contains no `${` expansion of a token value (row 1i's rule).
+   - 9.9 (S3) `r2-account-tokens` values `True`, `1`, a leading-space `true` and the empty string each -> rc != 0, verdict
+     `r2_account_tokens_input_invalid`, no real-value line, before any Doppler call (calls log empty of
+     `secrets`); `true` and `false` pass the check.
    - 9.m Mutants (same `extract_loader`, real `action.yml` with one edit each) — the single list; Guard 1's
      matrix references these ids: (a) the Tier-B loop's R2 skip removed -> 9.1 RED; (b) the opt-in
      comparison inverted -> 9.1/9.2 RED; (c) the pre-split stand-in export deleted -> 9.4 legacy row RED;
-     (d) the F3 check honours only the first missing token -> 9.3 mirror case RED; (e) the narrow loop's
-     R2 skip removed -> 9.5 RED; (f) the legacy-arm opt-in check deleted -> 9.4 RED.
+     (d) the F3 check reads only `CF_API_TOKEN_R2_SOLEUR` -> 9.3 / 9.3c RED; (e) the narrow loop's R2 skip
+     removed -> 9.5 RED; (f) the legacy-arm opt-in check deleted -> 9.4 RED; (g) the S3 input check
+     deleted -> 9.9 RED.
+     Mutant mechanics (deepen, test-design): both loops will carry a textually identical skip line, so a
+     bare `sed s///` hits the FIRST (narrow) loop. Each mutant's sed is range-limited to its arm, anchored
+     on an arm-unique marker; the harness asserts exactly one line changed inside that range, and that
+     the mutant fails its NAMED row (not any row). A control run of the unmutated tree is green first.
 4. Raise `MIN_ASSERTIONS` from 176 to the measured count, with a dated ledger comment line in the
    existing style ("176 -> N (2026-12-xx, #13199 P3): … Measured: N ran.").
 
@@ -319,7 +388,9 @@ File: `.github/actions/infra-credentials/action.yml`.
 
 1. Input `r2-account-tokens` (default `"false"`, description naming the three opting jobs, the two
    refusal verdicts and the runbook section) and env `R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}` on the `load` step.
-2. Before the arm split, beside `export_gar ""`: `readonly R2_NAMES` (the two names), `readonly
+2. Before the arm split, FIRST validate the input (S3): `case "${R2_ACCOUNT_TOKENS_OPT_IN}" in true|false) ;;
+   *) ::error verdict=r2_account_tokens_input_invalid (static text, names the accepted values and the
+   runbook section) ; exit 1 ;; esac`. Then, beside `export_gar ""`: `readonly R2_NAMES` (the two names), `readonly
    R2_STANDIN='0000000000tierAplaceholder0000000000zzzz'`, an `export_pair <NAME> <value>` helper (shared with GAR) writing
    the plain and `TF_VAR_<lower>` names with a random heredoc delimiter (same shape as `export_gar`), and
    the stand-in export for both names. The stand-in is not a secret; it is not masked. Plan review (DHH):
@@ -362,19 +433,30 @@ File: `.github/actions/infra-credentials/action.yml`.
 
 File: `tests/scripts/test-infra-privileged-tier-census.sh`.
 
-1. Row G6r-style "exact R2 opt-in set" (choose an unused id, e.g. `G8a`): every loader step whose
-   `with.r2-account-tokens` is the string `true` or the exact F5 expression; expected set on the real
-   tree = the three F6 jobs, with the drift job required to carry exactly the F5 expression; fixture
-   expected set = `tierb-apply.yml::apply` (add `r2-account-tokens: true` to the fixture). Mutants:
-   opt-in dropped (RED), a fourth opted-in job (RED), the drift expression replaced by literal `true`
-   (RED).
+1. Row "exact R2 opt-in set" (e.g. `G8a`). Counting rule (S2): a loader step counts as opted in whenever
+   `with.r2-account-tokens` is PRESENT and its value is anything other than the literal `false` — a
+   literal-`true`-only count is blind to an expression that evaluates to `"true"`. The row compares the
+   observed (job, value) map against an expected map by exact string: real tree = the three F6 jobs,
+   `true` for the two applies and exactly `${{ matrix.directory == 'apps/web-platform/infra' }}` for
+   `drift-check`, and it also asserts that job's `matrix.directory` list contains
+   `apps/web-platform/infra` (otherwise a renamed matrix leaves an opt-in that never fires). Fixture
+   (deepen, test-design): `tierb-apply.yml::apply` (`true`) plus a fixture drift-shaped job carrying the
+   F5 expression with its matrix. Mutants: opt-in dropped (RED); a fourth opted-in job (RED); the fixture
+   drift job's expression replaced by literal `true` (RED); by `${{ true }}` (RED); by the expression
+   with a different path (RED); a new job with `${{ github.event_name == 'push' }}` (RED); a new job with
+   `${{ inputs.x }}` (RED); must-PASS: an explicit `r2-account-tokens: false` job stays GREEN.
+   Apply the same counting rule to the EXISTING G6q (`github-app-runtime-token`) in this PR (S2), with the
+   two expression mutants mirrored there.
 2. Row "one loader step per opted-in job" (e.g. `G8b`, R6): every job that sets `r2-account-tokens`
    (to `true` or the F5 expression) or `github-app-runtime-token: true` on an `infra-credentials` step has
    exactly ONE `uses: ./.github/actions/infra-credentials` step (a later loader step would overwrite the
    delivered values with the stand-in). Real-tree population = the union of the R2 and App-runtime
    opted-in jobs, asserted equal to `len(R2_OPTIN_EXPECTED ∪ GAR_OPTIN_EXPECTED)` (not `>= 1`). Mutant: a
    second loader step appended to the fixture's opted-in job (RED); must-PASS: a NON-opted fixture job
-   with two loader steps (the `cutover-inngest.yml::cutover` shape) stays GREEN.
+   with two loader steps (the `cutover-inngest.yml::cutover` shape) stays GREEN. Same row, second
+   assertion (S5): no file under `.github/actions/` other than the loader itself `uses:` the loader
+   (none today); mutant: a fixture composite action that `uses: ./.github/actions/infra-credentials`
+   (RED). Reusable (`workflow_call`) workflows are NOT banned — the walk already covers them.
    Both rows share one `R2_OPTIN_EXPECTED` constant (devex), print missing AND extra jobs like G6q, and
    the failure text names the fix (add/remove the `with:` line, or update the constant in the same PR).
    Build G8a as a second input on G6q's existing loader-step walker, not a new walker (simplicity).
@@ -400,12 +482,17 @@ File: `tests/scripts/test-infra-privileged-tier-census.sh`.
    -> expired/revoked token: rotate in place, never delete either name; any new advisory full-root plan
    step on the web root must opt in — R1), how to add a job (`with:` line + `R2_OPTIN_EXPECTED` in the
    census, one loader step), the `exported=` count change (-2), retiring a token (same PR drops the name
-   from the loader list), the X3 residual and its follow-up #13623. Update the Tier-B names paragraph (~l.37-46) with one clause.
+   from the loader list), the `r2_account_tokens_input_invalid` verdict (S3), a checklist line "apply the
+   strict `true|false` check to `github-app-runtime-token` once its declared default is confirmed" (S3),
+   and the residuals with their gating issues: X3 / #13623, S1 `DOPPLER_TOKEN_TF` / #13626, S4 shell
+   launch / #13627. Update the Tier-B names paragraph (~l.37-46) with one clause.
 2. ADR-241: new amendment-log entry dated 2026-12-xx (#13199 P3), status unchanged: the reach, the
    corrected 2026-10-23 "accepted residual" sentence (now: R2 tokens only in the three jobs), X2 residual,
-   X3 residual (#13623 is the second half of the P3 precondition), the X4 provider-version note
+   X3 residual (#13623 is one of the three remaining parts of the P3 precondition), the X4 provider-version note
    (a cloudflare provider bump must re-check the R2 bucket Read error path AND the `api_token` 40-80 check
-   R3 asserts), and the R1 dissent (an advisory untargeted plan is the one quiet failure).
+   R3 asserts), the R1 dissent (an advisory untargeted plan is the one quiet failure), the S1 residual
+   (`DOPPLER_TOKEN_TF` in every Tier-B job; #13626), the S4 residual (startup variables; #13627), and the
+   widened X2 wording (S5).
 3. `scripts/encryption-posture-ledger.json`: the three `*_soleur` rows' reach sentence becomes "The
    infra-credentials loader delivers this token only to apply-web-platform-infra.yml::apply,
    apply-deploy-pipeline-fix.yml::apply and the apps/web-platform/infra leg of
@@ -422,7 +509,9 @@ File: `tests/scripts/test-infra-privileged-tier-census.sh`.
    loader's `R2_NAMES` list in the same change, or every opted-in job fails `r2_account_token_absent`
    (CTO R2)".
 3. Done at plan time: #13623 filed (isolate the two R2 tokens in their own Doppler project) and linked
-   as blocking #13199. The PR body says this PR is half of the P3 precondition.
+   as blocking #13199; deepen pass: #13626 (`DOPPLER_TOKEN_TF`) and #13627 (loader shell launch) filed and
+   linked as blocking #13199, and #13623 amended "necessary, not sufficient". The PR body says this PR is
+   one part of the P3 precondition.
 
 ## Files to Edit
 
@@ -465,13 +554,16 @@ Matches from open `code-review` issues against the planned files:
 - **If this leaks, the user's data is exposed via:** an account-wide R2 token that can delete every bucket
   of its account. After later P3 cutovers those buckets hold the privileged Terraform state and the LUKS
   header escrow without which a user's workspace volume cannot be unlocked. Today the token sits in the
-  environment of about 45 jobs (and every third-party action and provider those jobs run); after this PR,
-  three (ambient environment exposure only — see the residual below). **Residual that this PR does NOT close (X3):** every Tier-B job holds
-  `DOPPLER_TOKEN_INFRA_PRIVILEGED`, which can still read both tokens straight from
-  `soleur-infra-privileged/prd`; a change merged to `main` can fetch them. This PR removes ambient
-  exposure, not the ability of a main-merged workflow (or code already running in a Tier-B job) to read
-  the project. This PR alone therefore does NOT satisfy the P3 precondition: #13623 (isolate both tokens in
-  their own Doppler project read only by the three opted-in jobs) is the other half and blocks #13199.
+  environment of 48 jobs (and every third-party action and provider those jobs run); after this PR, the
+  plaintext sits in three. **Residuals this PR does NOT close:**
+  - (S1) every Tier-B job still has `DOPPLER_TOKEN_TF` / `TF_VAR_doppler_token_tf` in its environment from
+    the generic loop: a workplace personal token that reads every Doppler project (ADR-241), so any later
+    step in any Tier-B job is one API call away from both R2 tokens — #13626;
+  - (X3) the loader step itself holds `DOPPLER_TOKEN_INFRA_PRIVILEGED`, which reads the whole project; a
+    change merged to `main` can fetch the tokens — #13623;
+  - (S4) an earlier step that writes `BASH_ENV` or `SHELLOPTS` into `$GITHUB_ENV` runs code or traces
+    inside the loader step before any mask — #13627.
+  This PR alone therefore does NOT satisfy the P3 precondition; #13623, #13626 and #13627 all block #13199.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** Ruled by CTO agent (F13): this PR is the stated precondition for
   moving user-unlock material into buckets this token can delete, so a withhold that looks done but is not
@@ -494,7 +586,7 @@ liveness_signal:
   configured_in: .github/actions/infra-credentials/action.yml (notice + verdicts); .github/workflows/scheduled-terraform-drift.yml
 error_reporting:
   destination: GitHub Actions job failure + ::error annotation (no Sentry: CI-only surface)
-  fail_loud: "::error title=infra-privileged::verdict=r2_account_token_absent r2_account_tokens=refused" or "verdict=r2_account_tokens_legacy_arm r2_account_tokens=refused", each with its fix sentence, exit 1
+  fail_loud: "::error title=infra-privileged::verdict=r2_account_token_absent r2_account_tokens=refused", "verdict=r2_account_tokens_legacy_arm r2_account_tokens=refused" or "verdict=r2_account_tokens_input_invalid", each with its fix sentence, exit 1
 failure_modes:
   - mode: an opted-in job cannot get the real tokens (a token missing from Tier B; the job fell back to the legacy arm)
     detection: loader exits 1 with a named verdict before any Terraform runs
@@ -512,8 +604,22 @@ logs:
   where: GitHub Actions run logs (gh run view <id> --log)
   retention: 90 days (repository default)
 discoverability_test:
-  command: gh run view "$(gh run list --workflow=scheduled-terraform-drift.yml -L 1 --json databaseId -q '.[0].databaseId')" --log | grep -o 'r2_account_tokens=[a-z]*' | sort | uniq -c
-  expected_output: "one line per leg-state, e.g. `1 r2_account_tokens=delivered` and `4 r2_account_tokens=withheld` (post-merge; pre-merge the field is absent)"
+  # Check 10 allowlists curl/bash/grep/rg/jq/python3/node/bun/printf/git, and run logs need GitHub auth;
+  # this probe proves the signal is emitted by the shipped loader. The runtime read (AC-M0/AC-M1) is
+  # `gh run view <id> --log | grep -o 'r2_account_tokens=[a-z]*'`, run by the merging session.
+  command: grep -m1 -o "r2_account_tokens=" .github/actions/infra-credentials/action.yml
+  expected_output: "r2_account_tokens="
+```
+
+## Encryption Posture
+
+```yaml
+# No new persistent store and no new cross-component connection: the change narrows which CI jobs
+# receive two existing Cloudflare API tokens. The six R2 buckets and their existing ledger rows are
+# unchanged in mechanism; only the reach sentence inside the three `*_soleur` rows' `does_not_defend`
+# is rewritten (F12), and `scripts/lint-encryption-posture.py` re-validates them (AC-P6).
+at_rest: []
+in_transit: []
 ```
 
 ## Guard Contract
@@ -539,10 +645,11 @@ only the Tier-B opt-in block writes real values.
 | 1 | 9.m(a) Remove the `R2_NAMES` skip from the Tier-B generic loop | RED (9.1: a non-opted-in job gets the real value) |
 | 2 | 9.m(b) Invert the opt-in comparison (`!= "true"`) | RED (9.1 and 9.2) |
 | 3 | 9.m(c) Delete the pre-split stand-in export | RED (9.4 legacy row: names undefined, a plant wins) |
-| 4 | 9.m(d) Honor only the first missing token in the F3 check (second member) | RED (9.3 mirror case) |
+| 4 | 9.m(d) The F3 check reads only `CF_API_TOKEN_R2_SOLEUR` (second member) | RED (9.3 mirror case, 9.3c) |
 | 5 | 9.m(e) Remove the narrow loop's `R2_NAMES` skip | RED (9.5) |
 | 6 | 9.m(f) Delete the legacy-arm opt-in check | RED (9.4: legacy + opt-in exits 0 on the stand-in) |
-| 7 | Own dispatch: `run_loader` drops positional argument 9 | RED (9.2: an opted-in run can never deliver) |
+| 7 | 9.m(g) Delete the S3 input check | RED (9.9: `True`/`1` pass silently) |
+| 8 | Own dispatch: `run_loader` drops positional argument 9 | RED (9.2: an opted-in run can never deliver) |
 
 **Harness rows.** Suite edit that must RED: make the stub payload omit both R2 names in 9.2 (the
 "delivered" row then reads the stand-in and fails). Must-PASS non-canonical input: a Tier-B payload where the
@@ -554,8 +661,9 @@ assertion floor `MIN_ASSERTIONS` is a literal raised in the same diff.
 
 ### Guard 2 — census: the exact R2 opt-in set
 
-**Property.** The set of loader steps with `r2-account-tokens` equal to `true` (or, for `drift-check`, the
-exact F5 expression) equals the three F6 jobs on the real tree.
+**Property.** The map of (job, value) over loader steps whose `r2-account-tokens` is present and not the
+literal `false` equals, by exact string, the three F6 jobs with their expected values (S2); the same rule
+holds for `github-app-runtime-token` in G6q.
 
 **Assembly.** Every `uses: ./.github/actions/infra-credentials` step in every `.github/workflows/*.yml`
 job, parsed by G6q's existing loader-step walker (same population). The companion row G8b reads the same
@@ -567,10 +675,13 @@ population and asserts one loader step per job opted into either credential (R6)
 |---|---|---|
 | 1 | Drop the fixture job's `r2-account-tokens: true` | RED |
 | 2 | Add a second opted-in job after the compliant first (`zz-r2.yml`) | RED |
-| 3 | Replace the drift expression with literal `true` | RED |
+| 3 | Replace the fixture drift job's expression with literal `true`, with `${{ true }}`, or with a different path | RED (each) |
+| 3b | New job opting in by `${{ github.event_name == 'push' }}` or `${{ inputs.x }}` | RED (S2; mirrored in G6q) |
+| 3c | Must-PASS: a job with explicit `r2-account-tokens: false` | GREEN |
 | 4 | Own dispatch: the row's walker finds zero loader steps (empty tree) | RED (population floor, not `>= 1`) |
 | 5 | G8b: a second loader step appended to the fixture's opted-in job | RED |
 | 6 | G8b must-PASS: a non-opted fixture job with two loader steps (`cutover-inngest` shape) | GREEN |
+| 7 | G8b (S5): a fixture composite action that `uses:` the loader | RED |
 
 **Harness rows.** RED: the expected set edited to include a fourth job while the tree has three. Must-PASS:
 an opted-in job whose `with:` key order differs and whose value is quoted `"true"`.
@@ -649,7 +760,7 @@ nothing in Doppler, Terraform state or any bucket changes in either direction. I
 push-apply fails on this change, the faster recovery is fix-forward plus `manual-rerun`.
 
 **Cut-off.** Once any object sits in a Soleur-account (`*_soleur`) bucket, revert is forbidden — it would
-put a token that can delete user-unlock material back in front of ~45 jobs. Fix forward instead.
+put a token that can delete user-unlock material back in front of 48 jobs. Fix forward instead.
 
 **Owner.** The session that runs the owner's merge go reads the merge's push-apply and the first
 post-merge drift run per AC-M1, posts the result on #13199, and opens the fix or revert PR the same day if
@@ -671,12 +782,28 @@ AC-M1 fails.
   opted-in jobs (unchanged by this PR; non-opted-in jobs never use it). Runbook entry: rotate in place,
   never delete either name; `delivered` + 401 = expired token, `withheld` + 401 = missing opt-in.
 - **Retiring a token.** Retiring `CF_API_TOKEN_R2` (epic #13201) removes `variable "cf_api_token_r2"` and
-  must drop the name from the loader's `R2_NAMES` in the same PR (checklist line on #13201, Phase 6.2).
+  must drop the name from the `R2_NAMES` list this PR adds, in the same PR (the comment Phase 6.2 adds to
+  #13201).
 - **Not a residual today (verified 2026-12-06):** `scripts/check-cloudflare-token-drift.sh` fetches token
   values from Doppler itself, but from project `${DOPPLER_PROJECT:-soleur}`; no workflow sets
-  `DOPPLER_PROJECT`, and `CF_API_TOKEN_R2_SOLEUR` lives only in `soleur-infra-privileged`. If that script is
+  `DOPPLER_PROJECT` to anything but `soleur` (~100 literal `DOPPLER_PROJECT: soleur` settings; the one
+  dynamic site, `dev-migration-drift-probe/action.yml`, serves a different probe), and `CF_API_TOKEN_R2_SOLEUR` lives only in `soleur-infra-privileged`. If that script is
   ever pointed at Tier B (the P2 Tier-B scanner-coverage follow-up), it becomes an X3-class reader and
   must be named in the ADR-241 amendment.
+- **Precedent diff (deepen 4.4).** The opt-in copies the App-runtime token (#8609, `action.yml` ~l.74,
+  ~l.157, ~l.208-231, ~l.540-552). Side by side:
+
+  | Aspect | `github-app-runtime-token` (precedent) | `r2-account-tokens` (this plan) | Why it differs |
+  |---|---|---|---|
+  | Value when withheld | `""` (variable defaults to `""`) | 40-char stand-in | R2 variables have no default and a shape validation (F1) |
+  | Opted in, value absent | `absent`, rc 0 | exit 1 `r2_account_token_absent` | absence is always a broken plan (R2) |
+  | Legacy arm + opt-in | name stays `""`, rc 0 | exit 1 `r2_account_tokens_legacy_arm` | legacy cannot supply; distinct fix (R2) |
+  | Narrow arm | loop skip, flag forced false | loop skip, no verdict | same (R2) |
+  | Input validation | none | strict `true\|false` (S3) | GAR default unconfirmed; checklist line |
+  | Terraform-side flag | `TF_VAR_github_app_runtime_token_delivered` | none | F8 |
+  | Census | G6q (fixed to not-literal-`false` in this PR, S2) | G8a + G8b | — |
+  | Writer | `export_gar` | shared `export_pair` (both) | one heredoc writer |
+
 - **First real execution is the merge's push-apply** (advisor consult). A pre-merge dispatch of the drift
   plan from the PR branch was considered and rejected: Tier B is a main-only environment secret (ADR-241),
   so a branch run takes the legacy arm and cannot exercise the opt-in; and a dispatch needs the owner's
@@ -692,11 +819,11 @@ AC-M1 fails.
 |---|---------------------|-----------|--------|
 | 1 | "the `.github/actions/infra-credentials` loader must WITHHOLD `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2` by default (and their TF_VAR_ mappings, e.g. TF_VAR_cf_api_token_r2_soleur)" [brief] | Phase 2 (action.yml), F1 | mapped |
 | 2 | "Only jobs that manage R2 resources opt in, using the same opt-in shape as the existing App-runtime token" [brief] | Phase 2 input `r2-account-tokens`, F2-F4, R2 | mapped |
-| 3 | "Add loader test rows in `infra-credentials.test.sh` asserting both tokens are withheld by default, delivered on opt-in, and never delivered in narrow mode" [brief] | Phase 1 rows 9.0-9.8, 9.m, row3 flip | mapped |
+| 3 | "Add loader test rows in `infra-credentials.test.sh` asserting both tokens are withheld by default, delivered on opt-in, and never delivered in narrow mode" [brief] | Phase 1 rows 9.0-9.9, 9.m, row3 flip | mapped |
 | 4 | "Find every workflow job that needs these tokens today ... and opt them in explicitly" [brief] | Research Insights per-job table; Phase 4 | mapped |
 | 5 | "any job that only needs object access must use bucket-scoped S3 credentials, not the account token" [brief] | Cut List (already true, measured) | mapped |
 | 6 | "Update `infra-credential-tiers-8209.md` and any Tier-B census test" [brief] | Phase 5.1; Phase 3 | mapped |
-| 7 | "Must land before any object moves into a Soleur-account bucket" [brief] | Sequencing; #13623 blocks #13199 | mapped |
+| 7 | "Must land before any object moves into a Soleur-account bucket" [brief] | Sequencing; #13623, #13626, #13627 block #13199 | mapped |
 | 8 | "confirm whether the merge itself is an apply; if it is, the merge needs the owner's typed go" [brief] | Merge-trigger facts; R5 (the merge IS the production push-apply); AC-P9 | mapped |
 | 9 | "PR body uses \"Ref #13199\" and \"Ref #13201\", never a closing keyword" [brief] | frontmatter `closes: null`; AC-P10 | mapped |
 
@@ -711,6 +838,8 @@ AC-M1 fails.
 | runbook section | ask 6 | asked |
 | ADR-241 amendment | — | inferred — justification: `wg-architecture-decision-is-a-plan-deliverable`; ADR-241's 2026-10-23 accepted residual states today's whole-project reach and would lie after this PR (F11) |
 | `encryption-posture-ledger.json` | — | inferred — justification: three `does_not_defend` entries state the reach this PR changes; a stale posture ledger is the defect ADR-140 exists to prevent (F12) |
+| G6q counting-rule fix (S2) | — | inferred — justification: the same literal-`true` blind spot lets an expression opt-in to the App-runtime token escape the census; same few lines as G8a (CTO S2) |
+| #13626, #13627 + blocked-by links; #13623 amended | ask 7 | asked — CTO S1/S4: the withhold plus #13623 still leave two reads of the tokens before "any object moves" |
 | Census one-loader-step row (G8b) | — | inferred — justification: without it a second loader step silently overwrites the delivered values with the stand-in (R6) |
 | #13623 + blocked-by link | ask 7 | asked — CTO X3: the withhold alone does not meet "before any object moves" |
 
@@ -725,16 +854,16 @@ AC-M1 fails.
 
 ### Pre-merge (PR)
 
-- [ ] AC-P1 `bash .github/actions/infra-credentials/infra-credentials.test.sh` passes; rows 9.0-9.8 and mutants 9.m(a)-(f) present and green; row3 asserts the stand-in by default; `MIN_ASSERTIONS` raised to the measured count with a one-clause ledger line.
+- [ ] AC-P1 `bash .github/actions/infra-credentials/infra-credentials.test.sh` passes; rows 9.0-9.9 and mutants 9.m(a)-(g) present and green; row3 asserts the stand-in by default; `MIN_ASSERTIONS` raised to the measured count with a one-clause ledger line.
 - [ ] AC-P2 Row 9.0 reads the `cf_api_token_r2_soleur` validation regex from `apps/web-platform/infra/variables.tf` and asserts the loader's stand-in full-matches it and `^[0-9A-Za-z\-_]{40,80}$`; its 39/81-char companions fail.
-- [ ] AC-P3 `bash tests/scripts/test-infra-privileged-tier-census.sh` passes with `CENSUS_ROWS=54`; G8a lists exactly the three F6 jobs with the drift job carrying `${{ matrix.directory == 'apps/web-platform/infra' }}`; G8b finds exactly one loader step in each R2- and App-runtime-opted job; all new mutants RED and the must-PASS rows GREEN; `MUTANT_FLOOR`/`FLOOR` raised.
+- [ ] AC-P3 `bash tests/scripts/test-infra-privileged-tier-census.sh` passes with `CENSUS_ROWS=54`; G8a (not-literal-`false` counting, S2) maps exactly the three F6 jobs with the drift job carrying `${{ matrix.directory == 'apps/web-platform/infra' }}`; G6q uses the same counting rule; G8b asserts no composite action uses the loader and finds exactly one loader step in each R2- and App-runtime-opted job; all new mutants RED and the must-PASS rows GREEN; `MUTANT_FLOOR`/`FLOOR` raised.
 - [ ] AC-P4 `git diff --name-only origin/main...HEAD -- apps/web-platform .github/workflows/infra-validation.yml knowledge-base/engineering/architecture/diagrams` is empty (merge-base diff; F9, R3, R4).
 - [ ] AC-P5 `bun test plugins/soleur/test/workflow-file-size.test.ts` passes (apply workflow under 488,000 bytes).
 - [ ] AC-P6 `python3 scripts/lint-encryption-posture.py` passes on the edited ledger.
 - [ ] AC-P7 `git log origin/main..HEAD --format=%B | grep -c 'skip-web-platform-apply'` prints 0 (R5: no skip line anywhere in the branch, so this merge cannot skip another queued PR's apply).
 - [ ] AC-P8 Each refusal verdict's runbook section exists under the exact title the loader's fix sentence names (`grep -F` both sides).
 - [ ] AC-P9 Merge hold (R5): `ship` marks the PR ready and stops without arming auto-merge. The PR body carries `Operator-authorizes: gh pr merge <N> --squash — runs the default production push-apply of apps/web-platform/infra (no .tf change; proof that the R2 opt-in delivers)`. No agent merges, arms auto-merge, dispatches or applies; the merge runs only on the owner's own typed go naming that exact command (`hr-menu-option-ack-not-prod-write-auth`).
-- [ ] AC-P10 PR body: "Ref #13199", "Ref #13201", "Ref #13623"; no closing keyword; states the PR is half of the P3 precondition and that withholding is not revocation.
+- [ ] AC-P10 PR body: "Ref #13199", "Ref #13201", "Ref #13623", "Ref #13626", "Ref #13627"; no closing keyword; carries the S1 value claim verbatim, states this PR is one part of the P3 precondition (#13623, #13626, #13627 also block #13199), and that withholding is not revocation.
 - [ ] AC-P11 No token value is printed anywhere: every new row reads fixture values only; `grep -c` of each fixture value in the loader's stdout equals 1 (its mask line).
 
 ### Post-merge (automated reads; no dispatch)
@@ -750,6 +879,7 @@ AC-M1 fails.
 - unit — Given opt-in and exactly one token, then exit 1, `r2_account_token_absent` names the missing one, and no real-value line is written (9.3, both directions).
 - unit — Given the legacy arm with opt-in, then exit 1 `r2_account_tokens_legacy_arm`; without opt-in, the names are defined as the stand-in and a planted `prd_terraform` value cannot win (9.4).
 - unit — Given the narrow arm, opted in or not, then names stay at the stand-in, notice `withheld`, rc 0 (9.5).
+- unit — Given `r2-account-tokens: True` (or `1`, a leading-space `true`, or empty), then exit 1 `r2_account_tokens_input_invalid` before any Doppler call (9.9).
 - unit — Given the stand-in, then it full-matches the `variables.tf` validation and the provider's 40-80 check (9.0).
 - unit — Given each census mutant (dropped opt-in, fourth opt-in, literal-`true` drift, second loader step in an opted job), then the row reds; given a non-opted job with two loader steps, then GREEN.
 - integration (post-merge, read-only) — AC-M0 (the merge's push-apply) and AC-M1 (first drift run).
