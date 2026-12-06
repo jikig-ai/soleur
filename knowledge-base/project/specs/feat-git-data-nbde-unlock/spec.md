@@ -37,14 +37,14 @@ So Hetzner, or a legal order served on it, or a reader of the state, or a Dopple
 
 ## Functional Requirements
 
-- FR1: keyward (a Cloudflare Worker with a Durable Object) holds a KEK generated inside the Durable Object and never exported, and derives the volume passphrase on an authenticated request.
-- FR2: A request is authenticated by a host Ed25519 signature, the server ID, the source IP, and a one-time credential. The credential rotates on every release, and the previous one stays valid until the host confirms the new one.
+- FR1: keyward (a Cloudflare Worker with a Durable Object) holds a KEK generated inside the Durable Object, never a Terraform input or output, and derives the volume passphrase on an authenticated request. *Amended 2026-12-06 (CTO D1):* any credential that can deploy code to the keyward script can read the KEK, so deploy custody equals KEK custody; the deploy is attended from the operator machine only.
+- FR2: A request is authenticated by a host Ed25519 signature, a fresh timestamp, a strictly increasing counter, and (prd) the source IPv4 of a stable primary IP. A credential rotates on every release, and the previous one stays valid until the host confirms the new one. *Amended 2026-12-06 (CTO D4, D5):* the server ID is dropped (not attestable); the credential sits on the same disk as the host key, so it is clone detection, not a second factor.
 - FR3: Every release emits a Better Stack row and a Sentry page. Releases are rate-limited. An operator kill switch refuses all releases.
 - FR4: The reopen unit tries keyward first, falls back to Doppler only in phase 1, and emits `unlock_path=keyward|doppler`.
-- FR5: Enrollment uses a single-use token that expires within minutes, delivered through `user_data`.
+- FR5: Enrollment happens inside an operator-signed window (label, expiry of at most 30 min, replace/new_kek flags, nonce) opened right before the attended replace. *Amended 2026-12-06 (CTO D4):* no ticket rides in `user_data`, which Hetzner can read and which the reviewer-less replace job renders.
 - FR6: An offline recovery keyslot is held by the operator, and a read-back confirms it opens the volume before phase 2.
 - FR7: Phase 2 removes the Doppler keyslot, the `GIT_DATA_LUKS_KEY` secret and `random_password.git_data_luks` from state.
-- FR8: Phase 3 runs an online LUKS2 re-encrypt after a verified backup.
+- FR8: Phase 3 runs an online LUKS2 re-encrypt after a verified backup. *Amended 2026-12-06 (CTO D8):* deferred to #13633, blocked on #13350; promoted to required if the R2 state bucket kept old state versions.
 
 ## Technical Requirements
 
