@@ -53,3 +53,11 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - Every production dispatch needs the owner's typed go naming the exact command.
 - Do not merge B before the 14-day/50-execution window (2026-12-16T01:41:49Z) and the grace PR merged; then soleur:review and the owner's merge go naming push apply, app release and production deploy.
 - Suites run detached with exit-code files.
+
+## Review Phase (2026-12-06)
+- 12/12 seats at d5a0037bda; CTO rulings D1-D8; two targeted fix rounds (f575ba9ca6, 4e13671069, 59bae044a5);
+  main merged (746e2f5e83); trailers f0c634b649 + 776a4b7b19; Review-Evidence comment 7448575832; PR body rewritten.
+- Ledger: review-ledger.md. Filed #13607 (pre-existing lint gap).
+- Next: confirm CI on 776a4b7b19 (known reds only: plan #13461, draft-light test), soleur:compound, then ship to
+  ready (gh pr ready; full battery must be green except #13461/#13349). Never merge: earliest 2026-12-16T01:41:49Z
+  with the owner's typed go naming gh pr merge 13428 --squash. Then plan the four dialer PRs (brief step 3).
