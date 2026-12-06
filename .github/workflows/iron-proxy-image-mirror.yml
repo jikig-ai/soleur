@@ -108,6 +108,12 @@ jobs:
           rows="$(grep -E '^\| amd64 \| `ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}` \|' apps/web-platform/infra/zot-image.provenance.md || true)"
           [[ "$(grep -c . <<<"$rows")" == "1" ]] || { echo "::error::expected exactly one amd64 zot pin row in apps/web-platform/infra/zot-image.provenance.md"; exit 1; }
           ref="$(grep -oE 'ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}' <<<"$rows")"
+          # A GHCR pull can drop mid-stream (EOF, 2026-12-06); retry the pull, never the run.
+          for i in 1 2 3; do
+            docker pull -q "$ref" >/dev/null && break
+            [[ "$i" -lt 3 ]] || { echo "::error::could not pull the zot image after 3 tries (GHCR); re-run the job"; exit 1; }
+            sleep $((i * 10))
+          done
           docker run -d --rm --name rehearse-zot -p 127.0.0.1:5000:5000 "$ref"
           for _ in $(seq 1 30); do
             code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/v2/ || true)"
