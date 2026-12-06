@@ -18,6 +18,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 - [ ] 1.3 Update consumers: `infra/inngest-bootstrap-mirror-only.test.sh`, `infra/registry-zot-inventory-workflow-guard.test.sh`, the image-pin test, `scripts/pr-fanout-ledger.txt` row.
 - [ ] 1.4 Ship (AC-A15). PR #13625. Its review moved two apps/web-platform/infra edits (the provenance Signature section and the zot retention comment) onto this branch (commit d1873bfa5e, CTO F50 placement); they ship with PR-3a. Hold: mirror and verify dispatches only on the operator's go-ahead.
   - Carried from PR-3a0 review (2026-12-06): change the C4 `github -> sigstore` edge text in `knowledge-base/engineering/architecture/diagrams/model.c4` from "once per digest" to "only while no signature verifies" and regenerate `model.likec4.json` (`bash scripts/regenerate-c4-model.sh`); the renderer timed out on a contended machine during PR-3a0.
+  - Carried from the PR-3a0 mirror run 47706845678 (2026-12-06): cosign v3.1.1 `sign` does not name the transparency-log entry (it prints "Generating ephemeral keys… Signing artifact… Pushing signature to: …"). Correct the `sign()` comment in the mirror engine ("where the log entry is expected to be named") and append the measurement to the archived F45 row (`knowledge-base/project/specs/archive/20261206-184125-feat-credential-broker-pr3a0-11637/decision-challenges.md`).
 
 ## PR-3a — approval surfaces (this branch)
 
