@@ -96,6 +96,8 @@ plugins/soleur/scripts/sync-pr-behind.test.sh	knowledge-base/engineering/archite
 plugins/soleur/scripts/taste-profile-update.test.sh	knowledge-base
 plugins/soleur/scripts/taste-profile-update.test.sh	knowledge-base/marketing
 plugins/soleur/scripts/taste-profile-update.test.sh	knowledge-base/marketing/brand-guide.md
+plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-base/project
+plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-base/project/specs
 plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	knowledge-base/project/specs/archive
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	knowledge-base/product
@@ -263,7 +265,9 @@ scripts/guard-vacuity-floor	knowledge-base/engineering/operations/runbooks/key-r
 scripts/guard-vacuity-floor	knowledge-base/engineering/security/skill-overrides
 scripts/guard-vacuity-floor	knowledge-base/legal/audits
 scripts/guard-vacuity-floor	knowledge-base/legal/audits/2026-10-31-clo-ruling-10455-census-method.md
+scripts/guard-vacuity-floor	knowledge-base/project
 scripts/guard-vacuity-floor	knowledge-base/project/learnings/2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md
+scripts/guard-vacuity-floor	knowledge-base/project/specs
 scripts/guard-vacuity-floor	knowledge-base/project/specs/archive
 scripts/inngest-flip-canary-retired-12878	knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md
 scripts/inngest-probe-heartbeat-feeder	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md

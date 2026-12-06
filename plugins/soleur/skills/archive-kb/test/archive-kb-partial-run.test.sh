@@ -629,6 +629,7 @@ ac_expect "A18b evidence line ending in CR" "$(evl "$A1_EV")"$'\r' "$A1_C" 0 \
 ac_expect "A18c short evidence head" "$(evl "$A1_EVSHORT")" "$A1_C" 2 \
   "ARCHIVE_COMMIT_PURE=0 commit=- reason=bad-evidence"
 # A18e a branch named like the full head does not shadow it: a 40-hex name resolves to the object itself.
+assert_fixture_dir "$A1_D"
 git -C "$A1_D" branch -q "$A1_EV" "$A1_C" 2>/dev/null
 ac_expect "A18e full head with a same-named branch" "$(evl "$A1_EV")" "$A1_C" 0 \
   "ARCHIVE_COMMIT_PURE=1 commit=$A1_C renames=4 rewrites=1"
@@ -726,7 +727,7 @@ ac_new a20; assert_fixture_dir "$D"
 printf '# P\n' > "$D/knowledge-base/project/plans/caf"$'\xc3\xa9'".md"
 ac_commit base; ac_ev
 mkdir -p "$D/knowledge-base/project/plans/archive"
-git -C "$D" mv "$FIXTURE_KBP/plans/caf"$'\xc3\xa9'".md" "$FIXTURE_KBP/plans/archive/20261204-171612-caf"$'\xc3\xa9'".md"
+git -C "$D" mv "$D/$FIXTURE_KBP/plans/caf"$'\xc3\xa9'".md" "$D/$FIXTURE_KBP/plans/archive/20261204-171612-caf"$'\xc3\xa9'".md"
 git -C "$D" commit -qm archive; HEADSHA="$(git -C "$D" rev-parse HEAD)"
 ac_expect "A20 non-ASCII byte in a moved path" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-archive-path"
@@ -795,7 +796,7 @@ ROUTE="$(awk '/^## Evidence route after the archive commit/{f=1} f&&/^```bash$/{
 ROUTE="${ROUTE//PR_NUMBER/7}"
 ARMQ="$(sed -n "s/^EV=[$](gh pr view PR_NUMBER --json comments --jq '\(.*\)') [\\\\]\$/\1/p" "$REF_MD")"
 ROUTEQ="$(sed -n "s/^q='\(.*\)'\$/\1/p" <<<"$ROUTE")"
-STUB="$ROOT/ghstub"; mkdir -p "$STUB"
+STUB="$ROOT/ghstub"; mkdir -p "$STUB"; assert_fixture_dir "$STUB"
 cat > "$STUB/gh" <<'STUBEOF'
 #!/usr/bin/env bash
 # Answers ONLY the route's own three calls, for PR 7; any other call is logged to $STUB_REFUSED and exits 64,
@@ -844,6 +845,8 @@ route_run() {
 cases=$((cases + 1))
 if [[ "$ROUTE" == *archive-commit-check.sh* && -n "$ARMQ" && -n "$ROUTEQ" ]]; then pass "R0 route block, its selector and the arm-check filter extracted"
 else fail "R0 extraction: route=${#ROUTE} bytes, route selector=${#ROUTEQ} bytes, arm filter=${#ARMQ} bytes"; fi
+# Re-assert at top level: the fixture scanner's guard window for the redirects below starts at route_run's head.
+assert_fixture_dir "$ROOT"
 
 mkjson OWNER "$(evl "$A1_EV")" "$A1_C" > "$ROOT/r1.json"
 route_run "R1 pure archive posts" "$A1_D" "$ROOT/r1.json" "ARCHIVE_ROUTE posted head=$A1_C: re-run the arm check"
