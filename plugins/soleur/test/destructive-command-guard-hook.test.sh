@@ -1066,7 +1066,7 @@ chk "constants: no message names DEADLINE_S as the limit (the read-time extensio
 # Two CLOSED lists of reviewed code lines (comment-stripped as _hcode is, whitespace-trimmed, matched whole): every code line that mentions
 # SECONDS, and every code line that assigns BOUND_SOFT=, must be one of them. Any other spelling of a clock read, or a cap that sets BOUND_SOFT
 # itself, is a new line and reds; a change to a listed line forces a fresh review here. Floors: each helper is called at least once.
-# (catches M-a2 and M-c)
+# (catches M-a2 and M-c; it also reds on any edit to a listed line: M-a, M-g and the equivalent M-c2)
 _CEN_SECONDS=(
   'SECONDS=0'
   'clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }'
@@ -2357,7 +2357,7 @@ bound_row "${_R2A[@]}"
 bound_row "${_R3[@]}"
 # R4: a rejected seam value changes nothing. A fast 4-record command cannot show a wrongly accepted value through the decision, so each bad value
 # is paired with a forcing value on the OTHER seam and its rejection is read from the reason: a valid value is named there (SEAM_NOTE).
-# catches M-e (abc, -1, 0x0, ' 0'), M-a3 and M-h (the TRIP-forced rows)
+# catches M-e (abc, -1, 0x0, ' 0', 05), M-a3 and M-h (the TRIP-forced rows)
 _r4_row() { # <variable> <bad value> <forcing ENV=VAL on the other seam>
   bound_row "bound-deadline R4: ${1}='${2}' is rejected (the other seam forces the trip): deny bound-deadline" deny - "$_POLL" "${DENY_RX}bound-deadline: " "${1}=${2}" "$3"
   jqchk "bound-deadline R4: ${1}='${2}' is rejected: the reason does not say it is set" '.hookSpecificOutput.permissionDecisionReason | contains($s) | not' --arg s "${1} is set"
