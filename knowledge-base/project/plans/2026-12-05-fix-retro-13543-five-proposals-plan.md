@@ -656,40 +656,40 @@ surface or architectural decision (the change extends existing contracts in plac
 
 ## Acceptance Criteria
 
-- [ ] AC1 `bash plugins/soleur/test/ci-head-verdict.test.sh` passes with rows W16, W16b-W16e, W16p, W16t and
+- [x] AC1 `bash plugins/soleur/test/ci-head-verdict.test.sh` passes with rows W16, W16b-W16e, W16p, W16t and
   mutants M132-M136 killed; W16 shows `reason=conflicting`, rc 1, 1 poll.
-- [ ] AC2 `bash plugins/soleur/scripts/ci-head-verdict.sh --help | grep -c conflicting` prints ≥ 1 (run as a
+- [x] AC2 `bash plugins/soleur/scripts/ci-head-verdict.sh --help | grep -c conflicting` prints ≥ 1 (run as a
   capture, not `grep -q`), and the header's wait reason enum names `conflicting`.
-- [ ] AC3 ready-run-wait.md `## Outcomes` has an `exit 1, \`conflicting\`` row whose Do cell says never
+- [x] AC3 ready-run-wait.md `## Outcomes` has an `exit 1, \`conflicting\`` row whose Do cell says never
   `--undo`, and the `no-run` row's Do cell starts with running `verdict`.
-- [ ] AC4 `grep -c 'tsc --noEmit &&' plugins/soleur/skills/ship/references/ready-run-wait.md` prints 0;
+- [x] AC4 `grep -c 'tsc --noEmit &&' plugins/soleur/skills/ship/references/ready-run-wait.md` prints 0;
   `grep -c 'bunx tsc --noEmit' …` prints ≥ 1; the file contains `tsc skipped:` and `rc 124`. The predicate gives
   rc 0 on `85543cf3b7^ 85543cf3b7`, rc 1 on `a4f8275875^ a4f8275875`, and rc > 1 on a missing ref.
-- [ ] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1, A1b,
+- [x] AC5 `bash plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh` passes, including A1, A1b,
   A2-A22, A3b, A5b, A16d-f, A18b/c and the route rows R0-R7 (A1 `ARCHIVE_COMMIT_PURE=1`; A2 and A3
   `ARCHIVE_COMMIT_PURE=0`); the Guard 1 sandbox mutation
   table (8 rows, all killed, control green) is in the PR body; and
   `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/archive-kb/scripts/archive-kb.sh` exits 0.
-- [ ] AC6 `git diff origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md`
+- [x] AC6 `git diff origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md`
   has no removed line from the `EV=` arm-check code block; the file has one new bullet after the main-sync
   bullet naming `archive-commit-check.sh`, `ARCHIVE_COMMIT_PURE=1` and `soleur:review`; the arm check's
   `select(test("; coverage=full[; ]")` filter text appears exactly once in the file and 0 times in
   `plugins/soleur/skills/archive-kb/SKILL.md` (as built: the route lives in archive-kb/SKILL.md and the checker
   applies the conditions; amended at review of #13578);
   `grep -c archive-commit-check plugins/soleur/skills/ship/SKILL.md` prints 0.
-- [ ] AC7 `bash plugins/soleur/test/sync-pr-behind.test.sh` passes, including the `pos=3`, `pos=-` and
+- [x] AC7 `bash plugins/soleur/test/sync-pr-behind.test.sh` passes, including the `pos=3`, `pos=-` and
   mock-gap rows.
-- [ ] AC8 `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` passes for both fences, including Q13
+- [x] AC8 `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` passes for both fences, including Q13
   (state lines exactly at `[1/90]`, `[4/90]`, `[16/90]`; one `[ship.phase7.queued]` line with `pos=`), Q13b,
   Q13c, H4a, H4, H4b/H4d/H4e, H4c, H4f and the static census.
-- [ ] AC9 `grep -c 'every 15th while queued' plugins/soleur/skills/ship/SKILL.md` ≥ 1;
+- [x] AC9 `grep -c 'every 15th while queued' plugins/soleur/skills/ship/SKILL.md` ≥ 1;
   `grep -c '3 consecutive failed reads' plugins/soleur/skills/ship/SKILL.md` ≥ 1;
   `grep -cE 'ship\.phase7\.queued\]` (prints )?once' plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/merge-pr/SKILL.md`
   prints 0 for each file.
-- [ ] AC10 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes and
+- [x] AC10 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes and
   `wc -c < plugins/soleur/skills/ship/SKILL.md` ≤ 273905 on the head that is readied.
-- [ ] AC11 `bash scripts/lint-orphan-test-suites.sh` and `bash scripts/guard-vacuity-floor.test.sh` pass.
-- [ ] AC12 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
+- [x] AC11 `bash scripts/lint-orphan-test-suites.sh` and `bash scripts/guard-vacuity-floor.test.sh` pass.
+- [x] AC12 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
 
 ## Test Scenarios
 
