@@ -23,7 +23,7 @@ Session-end retrospective that mines a session transcript and `run_health.json` 
 
 ## Input & Cost Control (`#12575`, `#12576`)
 
-- **Two-tier trigger:** [scripts/triage-session.sh](./scripts/triage-session.sh) and the cheap-tier triage agent (`soleur:engineering:research:session-retrospective-analyst`, `model: haiku`) evaluate six calibrated signals (`run_health_non_clean`, `run_health_unsealed`, `operator_correction >= 1`, `tool_failure >= 3`, `abandoned_approach >= 1`, `long_duration > 1800s`) and emit `WARRANTS_DEEP_ANALYSIS: true|false`. Judgment-tier deep forensic analysis (`soleur:engineering:review:session-forensics-analyst`, `model: inherit`) runs only when triage outputs `WARRANTS_DEEP_ANALYSIS: true`.
+- **Two-tier trigger:** [scripts/triage-session.sh](./scripts/triage-session.sh) and the cheap-tier triage agent (`soleur:engineering:research:session-retrospective-analyst`, `model: haiku`) evaluate seven calibrated signals (`run_health_non_clean`, `run_health_unsealed`, `operator_correction >= 1`, `tool_failure >= 3`, `compaction >= 2`, `abandoned_approach >= 1`, `long_duration > 1800s`; on a Claude transcript `tool_failure` and `compaction` count the whole file, the other transcript signals read its tail; an unrecognized transcript is matched on the tail only and never raises `compaction`) and emit `WARRANTS_DEEP_ANALYSIS: true|false`. Judgment-tier deep forensic analysis (`soleur:engineering:review:session-forensics-analyst`, `model: inherit`) runs only when triage outputs `WARRANTS_DEEP_ANALYSIS: true`.
 - **Input:** Raw transcript plus optional `.soleur/runs/<run-id>/run_health.json` and `phase_prompts/` for maximum signal fidelity.
 - **Output:** Scrubbed by the fail-closed ADR-095 redaction gate [scripts/retrospective-redact.sh](./scripts/retrospective-redact.sh) before persistence to [scripts/proposal-queue.sh](./scripts/proposal-queue.sh) (raw in, scrubbed out).
 
@@ -46,11 +46,11 @@ Session-end retrospective that mines a session transcript and `run_health.json` 
    ```
 
 3. When subagent spawning is available and further transcript header disambiguation is needed, spawn `soleur:engineering:research:session-retrospective-analyst` with ONLY the transcript path, `run_health.json` path, pre-computed `triage-session.sh` output, and framing note (zero conversation history).
-4. If the triage verdict is `WARRANTS_DEEP_ANALYSIS: false`, report the rationale and stop cleanly.
+4. If the triage verdict is `WARRANTS_DEEP_ANALYSIS: false`, report the rationale and stop cleanly, unless the RATIONALE starts `Inconclusive:` (it carries `count=tail-only` or `read=failed`) or stderr printed a `triage-session: warning:` read line: then report the result as inconclusive, quoting that line, and do not call the session clean.
 
 ### Phase 2: Fresh-Context Deep Forensic Analysis (`#12574`)
 
-When `WARRANTS_DEEP_ANALYSIS: true`, spawn `soleur:engineering:review:session-forensics-analyst` (`model: inherit`) with ONLY the raw transcript path, optional `run_health.json` + `phase_prompts/` directory, and a framing note that quotes the triage `SIGNALS_MATCHED` and `RATIONALE` lines. When `run_health_unsealed` is among them, the note says the ledger is partial: derive phase outcomes from the transcript, and propose the missing `--seal` as a finding. The analyst correlates prompts to failures and produces proposals across:
+When `WARRANTS_DEEP_ANALYSIS: true`, spawn `soleur:engineering:review:session-forensics-analyst` (`model: inherit`) with ONLY the raw transcript path, optional `run_health.json` + `phase_prompts/` directory, and a framing note that quotes the triage `SIGNALS_MATCHED` and `RATIONALE` lines. A `RATIONALE` carrying `count=tail-only` means the whole-file read failed and `tool_failure`/`compaction` came from the tail only: say so in the framing note, and quote any `triage-session: warning:` stderr line there too. When `run_health_unsealed` is among them, the note says the ledger is partial: derive phase outcomes from the transcript, and propose the missing `--seal` as a finding. The analyst correlates prompts to failures and produces proposals across:
 
 1. **Workflow/agent/skill/rule/operator-guidance improvement proposals** — formatted to the `soleur:heal-skill` Step 4 diff preview contract (`**Target:**`, `**Issue discovered:**`, `**Root cause:**`, `**Current (incorrect):**`, `**Corrected:**`, `**Verification:**`).
 2. **New-component proposals** — tagged `file-as: forensics-proposal` (filed as GitHub issues with label `forensics-proposal` only after operator approval).

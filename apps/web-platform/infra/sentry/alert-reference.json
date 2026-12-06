@@ -1063,28 +1063,8 @@
     "enabled": true,
     "frequency": 48,
     "name": "dsar-workspace-source-unavailable",
-    "triggerConditions": [
-      {
-        "comparison": true,
-        "type": "first_seen_event"
-      },
-      {
-        "comparison": true,
-        "type": "reappeared_event"
-      },
-      {
-        "comparison": true,
-        "type": "regression_event"
-      },
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
-    "triggerLogicType": "any-short"
+    "triggerConditions": [],
+    "triggerLogicType": "single"
   },
   "egress-audit-read-failure": {
     "actionFilters": [
