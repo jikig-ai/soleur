@@ -48,9 +48,9 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 
 ## Phase 3: Operator tooling
 
-- [ ] 3.1 `apps/keyward/bin/keyward-admin.ts`: `keygen`, `window`, `lock` (with `--lock-key`), `arm`, `status`, `ack-recovery`, `deploy`. Refuse key files readable by group or others; refuse non-https URLs.
-- [ ] 3.2 `apps/keyward/bin/keyward-custody-audit.sh`: tokens plus members and roles. Flag Workers Scripts:Edit, API Tokens:Edit, Pages:Edit and zone Workers Routes/DNS edit. Exit non-zero on any flag.
-- [ ] 3.3 `apps/keyward/README.md`: deploy-token lifecycle, `deploy`, one operator at a time, break-glass, steady-state replace.
+- [x] 3.1 `apps/keyward/bin/keyward-admin.ts`: `keygen`, `window`, `lock` (with `--lock-key`), `arm`, `status`, `ack-recovery`, `deploy`. Refuse key files readable by group or others; refuse non-https URLs.
+- [x] 3.2 `apps/keyward/bin/keyward-custody-audit.sh`: tokens plus members and roles. Flag Workers Scripts:Edit, API Tokens:Edit, Pages:Edit and zone Workers Routes/DNS edit. Exit non-zero on any flag.
+- [x] 3.3 `apps/keyward/README.md`: deploy-token lifecycle, `deploy`, one operator at a time, break-glass, steady-state replace.
 
 ## Phase 4: Watcher and observability (web-platform)
 
