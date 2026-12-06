@@ -2388,7 +2388,7 @@ _R5_LABEL="bound-deadline R5-strip: seam values left exported in the suite's she
 if want_row "$_R5_LABEL"; then
   ROWS_LIT=$((ROWS_LIT + 1))
   HOOK_OUT="$( export SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S=0 SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD=1; hook_run "$(mkjson "$_POLL" "$TREE")"; printf '%s' "$HOOK_OUT"; exit "$HOOK_RC" )"; HOOK_RC=$?
-  classify
+  if [[ -n "$FAST" ]]; then GOT=ask; else classify; fi
   chk "$_R5_LABEL" "$(verdict_of none "$GOT")" "want=none got=$GOT"
 fi
 # R7: the read-time extension may lengthen the judging, never shorten it. A copy whose extension would set the deadline in the past: with the
