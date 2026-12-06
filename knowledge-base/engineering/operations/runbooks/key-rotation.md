@@ -11,7 +11,8 @@ related_adrs: [ADR-317, ADR-307, ADR-241]
 
 One dispatch-only workflow, `.github/workflows/key-rotate.yml` (body `scripts/key-rotate.sh`, decision record
 [ADR-317](../architecture/decisions/ADR-317-key-rotation-second-dispatch-only-route-sourcing-the-inngest-route.md)), rotates ONE
-secret per dispatch and then redeploys the web fleet canary-then-prod. This page is the procedure; the rationale lives in the ADR.
+secret per dispatch and then redeploys the web fleet canary-then-prod, except the three `soleur/dev` keys: no production container
+reads them, so their rotation runs no redeploy (#11927). This page is the procedure; the rationale lives in the ADR.
 Everything here runs from GitHub Actions, the Doppler CLI of the owner's own shell, and Better Stack reads. There is no host shell step
 anywhere in this procedure and none is needed.
 
@@ -79,10 +80,10 @@ post-approval if a conflicting run started while it waited.
 
 | `key` input | What changes | Consumer and pickup | Notes |
 |---|---|---|---|
-| `inngest_manual_trigger_secret_dev` | `random_id` and `soleur/dev INNGEST_MANUAL_TRIGGER_SECRET` (replaced together) | developer shells and dev servers read `soleur/dev` at their own start; no production container consumes it, so the redeploy is a rehearsal of the route's last leg, not a pickup (#11927) | shakedown key, rotate it first |
+| `inngest_manual_trigger_secret_dev` | `random_id` and `soleur/dev INNGEST_MANUAL_TRIGGER_SECRET` (replaced together) | developer shells and dev servers read `soleur/dev` at their own start; no production container consumes it, so the rotation runs no redeploy and ends `rotate_ok_no_redeploy` (#11927) | shakedown key, rotate it first; no redeploy |
 | `inngest_manual_trigger_secret_prd` | `random_id` and `soleur/prd INNGEST_MANUAL_TRIGGER_SECRET` (replaced together) | host-side readers pick it up at apply; the routes `trigger-cron`, `schedule-reminder`, `cohort` and `home-census` return 401 on a host whose container has not swapped yet | — |
-| `inngest_signing_key_dev` | `random_id` and `soleur/dev INNGEST_SIGNING_KEY` | as the dev manual trigger | dev only |
-| `inngest_event_key_dev` | `random_id` and `soleur/dev INNGEST_EVENT_KEY` | as the dev manual trigger | dev only |
+| `inngest_signing_key_dev` | `random_id` and `soleur/dev INNGEST_SIGNING_KEY` | as the dev manual trigger: no redeploy runs; ends `rotate_ok_no_redeploy` | dev only |
+| `inngest_event_key_dev` | `random_id` and `soleur/dev INNGEST_EVENT_KEY` | as the dev manual trigger: no redeploy runs; ends `rotate_ok_no_redeploy` | dev only |
 | `kb_drift_ingest_signing_key` | `random_id` only; BOTH copies (`soleur/prd_kb_drift_walker` and `soleur/prd`) update in place in the same apply | the walker reads its config at its next run; the `soleur/prd` copy needs the redeploy | refuses inside the 03:00-03:30 UTC window and while a walker run is in flight |
 | `egress_audit_ingest_token` | `random_id`; CURRENT updates in place and `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` is `-replace`d with the old value in the SAME apply (apply-A), then `-replace`d back to empty by a later clear apply | the app accepts CURRENT+PREVIOUS after the redeploy; Vector reads CURRENT only at process start, so the run restarts `vector.service` on every web host through the deploy webhook before PREVIOUS is cleared (#11920) | see the egress sequence below; a failed host keeps PREVIOUS — the old token stays valid (lossless) |
 | `github_webhook_secret` | `random_id` only; `soleur/prd GITHUB_APP_WEBHOOK_SECRET` updates in place | the verifier uses ONE secret (a grace window is #11922); deliveries fail 401 until the owner step below | `webhook_patch_ready=true`, ends `owner_step_pending` |
@@ -92,7 +93,9 @@ post-approval if a conflicting run started while it waited.
 1. `mode=plan` for the key you are about to rotate. The first plan dispatch also proves that `DOPPLER_TOKEN_TF` can read the copies
    (`copy_unreadable` otherwise). That read has worked in 30 pre-state readings of `key-rotate.yml` since 2026-11-04 (its first
    plan run 41885962147).
-2. Dev shakedown first: `inngest_manual_trigger_secret_dev`, then `inngest_signing_key_dev` and `inngest_event_key_dev`. Two premises
+2. Dev shakedown first: `inngest_manual_trigger_secret_dev`, then `inngest_signing_key_dev` and `inngest_event_key_dev`. They shake
+   down the guard, the approval, the apply, the notify job and the `ignore_changes` premise below. They no longer exercise the
+   redeploy leg: a dev rotation skips it and ends `rotate_ok_no_redeploy` (#11927). Two premises
    of the route, as read on 2026-12-01 (run logs expire, so this page and the two ADRs are the durable copy):
    - **`-replace` of a `doppler_secret` carrying `ignore_changes=[value]` recreates it with the new value: observed.** Seven dev
      rotates ended `rotate_ok` with `post-state copy dev: present-changed` (42114013956, 42242126927, 42247583939, 42249175972,
@@ -112,6 +115,17 @@ post-approval if a conflicting run started while it waited.
      `rotate` of the Verdicts table, itself the unobserved path; a refusal before the write leaves the copy absent, so stop and get a
      ruling. Do not stage an interruption: it leaves state half-applied on the R2 backend, which has no lock and is
      shared with production.
+
+   **Override after a route change.** After any change to `scripts/key-rotate.sh` or to the redeploy job, run step 5
+   (`inngest_manual_trigger_secret_prd`) before steps 3 and 4. No dev rotation runs the redeploy leg, so that rotate is the leg's
+   first live run at that head. The override applies when the last commit touching the route is newer than the head of the last
+   successful prd-class rotate. Find that commit with
+   `git log -1 --format='%H %cI' origin/main -- scripts/key-rotate.sh scripts/inngest-key-rotate.sh .github/workflows/key-rotate.yml`,
+   and find the head with
+   `gh run list --workflow key-rotate.yml --event workflow_dispatch --limit 100 --json displayTitle,headSha,conclusion`:
+   take the first row whose `displayTitle` is `key-rotate rotate <key>` for a key outside `KK_NO_REDEPLOY_KEYS` and whose
+   `conclusion` is `success`. The override applies when that `headSha` is not a descendant of the commit
+   (`git merge-base --is-ancestor <commit> <headSha>` exits 1), or when no such row exists. Otherwise the order above stands.
 3. `kb_drift_ingest_signing_key`, started outside the window the guard computes (roughly 00:45 to 03:30 UTC; the guard prints the
    refusal if you are inside it).
 4. `egress_audit_ingest_token` — an egress rotate exercises the full approval → vector-restart → clear chain; the run parks at
@@ -148,8 +162,10 @@ gh run view <id> --log | grep -E '(pre|post)-state copy'
 
 The first command prints the run id (`databaseId`). `gh run watch --exit-status` exits non-zero when the run fails. The third prints
 every verdict line and every guard boolean (`key-rotate check <name>=<bool>`); the fourth prints the per-copy states
-(`present`, `absent`, `present-unchanged`, `present-changed`, `unknown`, never a value). **Exit codes:** `guard_ok`, `plan_ok` and
-`rotate_ok` exit 0; every other verdict exits non-zero.
+(`present`, `absent`, `present-unchanged`, `present-changed`, `unknown`, never a value). **Exit codes:** `guard_ok`, `plan_ok`,
+`rotate_ok`, `rotate_ok_no_redeploy` and `vector_restarted` (the egress interim marker) exit 0; every other verdict exits non-zero.
+A guard line ending `redeploy=skipped` (both modes) means the dispatched key is in the committed `KK_NO_REDEPLOY_KEYS` column: its
+rotate runs no fleet redeploy.
 
 ### What `plan_ok` tells you
 
@@ -173,6 +189,7 @@ exercise it. The Inngest `redeploy` job holds no `web-1-swap`, so its own overla
 42365250045 logged
 one host `lock_contention`, holder not traced. It settles on
 a release or pipeline-fix run whose swap job really queues behind a `redeploy` job. Every other related workflow still blocks.
+Since #11927 only prd-class rotates run a `redeploy` job, so only their overlaps can settle it.
 
 ## The egress rotate sequence (`egress_audit_ingest_token`)
 
@@ -213,13 +230,14 @@ Do not arm reminders and do not tag cohorts while it runs: between the apply and
 
 A refusal before any write prints one fixed verdict (`key-rotate verdict=<token>`), writes nothing, fails the job and files no issue.
 Every token below is in `bash scripts/key-rotate.sh --print-contract`; the suite fails when a printed token is missing from this page.
-The three passing verdicts (`guard_ok`, `plan_ok`, `rotate_ok`) are the first rows.
+The four passing verdicts (`guard_ok`, `plan_ok`, `rotate_ok`, `rotate_ok_no_redeploy`) are the first rows.
 
 | Verdict | Cause | Next action |
 |---|---|---|
 | `guard_ok` | passing: every guard rung passed (exit 0; the guard wrote nothing) | none: the apply job runs |
 | `plan_ok` | passing: the plan gate passed in `mode=plan` (exit 0; nothing was applied); `rotate_would_refuse` is advisory (see above) | read `rotate_would_refuse`, then dispatch the rotate when it is `none` |
 | `rotate_ok` | passing: the apply landed, every copy changed and the fleet redeploy was confirmed by `track.sh` (exit 0); for egress it also means every web host reported a fresh `component=vector` success frame AND the clear apply emptied PREVIOUS | none (it does not prove each consumer picked up the value) |
+| `rotate_ok_no_redeploy` | passing (the three `soleur/dev` keys only): the apply landed, every copy changed and the copies are equal; no production container reads `soleur/dev`, so no fleet redeploy runs (exit 0). It proves what the rotate-complete verdict above proves, minus the fleet pickup a dev key never had | none: developer shells and dev servers pick up the new value at their next start |
 | `vector_restarted` | passing interim marker (egress only): the fleet redeploy and the per-host vector restart were confirmed; the PREVIOUS clear leg is next — the terminal green is still the rotate-complete verdict above | none unless the run stalls: if it never reaches the terminal green, the clear leg failed — see `previous_not_cleared` below |
 | `ref_refused` | dispatched from a ref other than `main` | dispatch from `main` |
 | `inputs_invalid` | mode not `plan`/`rotate`, or key not one of the seven (an API dispatch bypasses the choice list) | correct the input |
@@ -262,7 +280,7 @@ which retains the old value in `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` for the boun
 | `copies_differ` (kb_drift) | both present, unequal | new | old | fresh `rotate` outside the cron window |
 | `partial_absent_state` (single-copy key, copy absent) | absent | partial | old | URGENT, not auto-repaired: do not restart anything; run the recovery `rotate` now (every copy absent is the shape a rotate recovers) |
 | `partial_absent_state` (kb_drift, copies mixed) | some present, some absent | partial | old | URGENT, not auto-repaired: do not restart anything. A rotate refuses identically while the copies are mixed: recreate the missing copy in Doppler (or accept the mixed state), then rotate |
-| `rotated_redeploy_failed` | new | new | old, or a MIXED fleet if the canary swapped and prod did not | fresh `rotate` (kb_drift: the next 03:00 UTC walker run is rejected until a redeploy lands; manual trigger prd: `soleur:trigger-cron` answers 401; dev keys: none; egress: the vector-restart leg and the clear apply land here too — PREVIOUS is retained, the old token stays accepted, and the run log names the host that missed its fresh `component=vector` success frame). The new value is landed; the redeploy re-check never refuses on staleness, the kb window or `quiet_window`: it waits up to 480 s (30 s polls) for a blocking related run, an earlier run or a walker to clear, and the verdict names the workflow that blocked it |
+| `rotated_redeploy_failed` | new | new | old, or a MIXED fleet if the canary swapped and prod did not | fresh `rotate` (kb_drift: the next 03:00 UTC walker run is rejected until a redeploy lands; manual trigger prd: `soleur:trigger-cron` answers 401; egress: the vector-restart leg and the clear apply land here too — PREVIOUS is retained, the old token stays accepted, and the run log names the host that missed its fresh `component=vector` success frame). The new value is landed; the redeploy re-check never refuses on staleness, the kb window or `quiet_window`: it waits up to 480 s (30 s polls) for a blocking related run, an earlier run or a walker to clear, and the verdict names the workflow that blocked it |
 | `previous_not_cleared` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` still set | PREVIOUS populated | new | the old token stays accepted — the lossless direction. Re-dispatch the rotate (the clear leg re-runs); if it refuses again, clear `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` by hand in Doppler soleur/prd |
 | `previous_not_staged` (egress) | CURRENT new; `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` absent or empty after apply-A (the staged old value did not land, or reads back wrong) | PREVIOUS empty | old | the old token is accepted NOWHERE — the lossy direction: every host still on the old env is rejected. Redeploy the web fleet NOW so hosts pick up the new CURRENT; if old-env hosts must be served first, set `EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` in Doppler soleur/prd to the prior token value (recoverable from a running host's env or the Doppler audit log — drift-free under `ignore_changes`), then re-dispatch the rotate to land the clear |
 | `owner_step_pending` | new | new | new | the single owner action below (the issue carries no re-dispatch command) |
@@ -275,13 +293,31 @@ apply, a full Terraform apply against a state this route left partial.
 
 Restart-while-absent consequence per key: manual trigger, 503 on `/api/internal/*` (old containers: 401); webhook, 500 on every
 delivery (while the secrets disagree, deliveries are rejected 401 and GitHub does not retry them); kb_drift, 500 on ingest (the 03:00
-UTC walker run is rejected 401 until the copies agree and a redeploy lands). The stop sentence and the issue name this per key. On the all-absent recovery path the redeploy leg is mandatory and the log says the old value survives only in running
-containers.
+UTC walker run is rejected 401 until the copies agree and a redeploy lands). The stop sentence and the issue name this per key. On the all-absent recovery path, for every key that redeploys, the redeploy leg is
+mandatory and the log says the old value survives only in running containers. For a `soleur/dev` key the log says instead that no
+production container reads `soleur/dev`, that developer shells and dev servers pick up the new value at their next start, and that no
+redeploy runs.
 
-Every verdict except `rotate_ok` and `plan_ok` fails the job, and a failure after the apply files ONE `action-required` issue titled
-`key-rotate <key> <verdict> (run <id>)` from the `notify` job (de-duplicated on key, verdict and run; a different verdict opens a new
-issue, and a re-run of the notify job adds nothing to an identical open issue). On `rotate_ok`, and on `owner_step_pending`, the key's
+Every verdict except `guard_ok`, `plan_ok`, `rotate_ok`, `rotate_ok_no_redeploy` and `vector_restarted` fails the job, and a failure after the apply files ONE
+`action-required` issue titled `key-rotate <key> <verdict> (run <id>)` from the `notify` job (de-duplicated on key, verdict and run; a different verdict opens a new
+issue, and a re-run of the notify job adds nothing to an identical open issue). On `rotate_ok`, on `rotate_ok_no_redeploy` (only for a
+key in the committed `KK_NO_REDEPLOY_KEYS` column, with the apply green and the redeploy skipped), and on `owner_step_pending`, the key's
 earlier open `key-rotate` issues are closed (never an `owner_step_pending` one); a failed close prints a `::warning::`. `rotate_ok` means the fleet redeploy was confirmed by `track.sh`; it does not mean each consumer was individually verified.
+
+A `job_cancelled` issue for a dev key that says "the new value landed in soleur/dev; no redeploy is needed for this key" means the
+apply's own post-state checks passed before the job was cancelled or failed. Read the run, then close the issue.
+
+A `job_cancelled` issue filed when no upstream job failed or was cancelled now also fails the run. Examples: a prd-class key whose
+redeploy was skipped, a redeploy that exited 0 without the rotate-complete verdict, or a run cancelled after a successful apply (the
+skipped jobs report no failure). The notify log then carries `::error::key-rotate verdict=job_cancelled notify: ...` and the step
+summary the same reason. Find it and the issue with:
+
+```bash
+gh run view <id> --log | grep -E 'key-rotate (verdict|check)'
+gh issue list --state open -L 100 --label action-required --search 'key-rotate in:title'
+```
+
+Read the run; unless you cancelled it yourself, treat it as a route fault.
 
 ## The GitHub webhook owner step
 
@@ -328,10 +364,12 @@ the bare phrase "signature verification failed" also matches the Stripe and Rese
   fields and deleted).
 - A manual `workflow_dispatch` of `kb-drift-walker.yml` mid-rotation is not blocked (the guard sees a walker in flight, but only at
   its own check times).
-- Dev-key rotations gain no pickup from the production redeploy (#11927); it runs anyway because it is the shakedown of the route.
-  Ruled 2026-12-01 (CTO): skipping it is "yes in principle, later". The trigger is the first dev-key `rotate_ok` at a head that contains
-  the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy`, driven by a committed per-key column in `scripts/key-rotate.sh`,
-  never a dispatch input. Not built; today every rotate redeploys.
+- No dev rotation exercises the redeploy leg (#11927). The committed `KK_NO_REDEPLOY_KEYS` column in `scripts/key-rotate.sh`, never a
+  dispatch input, lists the three `soleur/dev` keys; a listed key skips the redeploy only when it has at least one copy and
+  every copy is in `soleur/dev`, and then ends `rotate_ok_no_redeploy`. A listed key that fails that check is refused by the guard
+  (`internal_error`) and would otherwise redeploy. A redeploy regression surfaces first on a prd-class rotate as
+  `rotated_redeploy_failed` (new value landed, old containers running). The two queueing unknowns now settle only on prd-class
+  redeploy overlaps. The override paragraph in the dispatch order bounds this after a route change.
 - The redeploy poll skips workflows per file, but `web-1-swap` membership is per job. `apply-web-platform-infra.yml` has six swap jobs
   and is deliberately NOT skipped in redeploy mode (its routine apply job is not in the group). This is the conservative side and it
   is UNVERIFIED live: a merge to main during a redeploy can queue one of that file's jobs, block the poll for the 480 s wait and end in

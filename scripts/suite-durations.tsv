@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-04T08:19:51Z
+# generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -486,7 +486,6 @@ scripts/git-data-reboot-evidence-landed-8210	1407	measured
 scripts/git-data-rehearsal-evidence-8211	14070	measured
 scripts/git-data-replication-signal-11704	2158	measured
 scripts/guard-vacuity-floor	56001	measured
-scripts/health-colo-capture-12846	2147	measured
 scripts/host-kernel-cadence-12008	7436	measured
 scripts/host-tcp-exposure	9807	measured
 scripts/hosted-destroy-ask-window-9776	11174	measured
@@ -623,6 +622,7 @@ scripts/pre-push-ratchet-lane	10803	measured
 scripts/probe-github-app-mint	673	measured
 scripts/probe-legal-corpus-truth-live	116	measured
 scripts/prod-version-drift-check	15137	measured
+scripts/r2-soleur-token-expiry-13505	1535	floor
 scripts/raise-tmp-tmpfs-ceiling	1279	measured
 scripts/registry-htpasswd-stdin-10119	1201	measured
 scripts/registry-luks-live-8386	2737	measured
