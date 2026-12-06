@@ -98,7 +98,7 @@ resume an interrupted run, add `resumeFromRunId: "<runId>"` — unchanged
 ## Ported so far
 
 + always-on dimension agents (class-gated 2/4/8 fan-out)
-+ conditional dimensions (Rails ×2, migration ×2, test-design, semgrep-SAST,
++ conditional dimensions (Rails ×2, TypeScript, migration ×2, test-design, semgrep-SAST,
   shellcheck (bash), real `gdpr-gate` skill, anti-slop Tier-1, user-impact)
   from deterministic `triggers`
 + deterministic-tool findings auto-confirmed (skip adversarial verify)

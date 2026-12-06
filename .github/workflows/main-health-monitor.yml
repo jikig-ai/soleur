@@ -206,8 +206,7 @@ jobs:
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -326,8 +325,7 @@ jobs:
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 

@@ -59,6 +59,9 @@ Two changes applied:
 
 **1. Brainstorm skill fix — Phase 0.25 Roadmap Freshness Check:**
 
+> **Superseded 2026-11-26:** the recipe below (update statuses, bump dates, commit) no longer
+> applies; brainstorm Phase 0.25 is report-only; see the ADR-094 amendment of 2026-11-26.
+
 Added a new step between Phase 0 (setup) and Phase 0.5 (domain assessment) that syncs roadmap status columns from GitHub milestone data before domain leaders are spawned:
 
 ```markdown
@@ -94,6 +97,8 @@ The fix ensures the roadmap is synced with GitHub issue states before any domain
 ## Prevention
 
 - The Phase 0.25 Roadmap Freshness Check now prevents this class of error for all future brainstorms
+  (Superseded 2026-11-26: the check now reports phase-count drift to the leaders instead of editing
+  the roadmap, and it does not check feature-row statuses.)
 - When adding new workflows that read `roadmap.md` for decision-making, consider whether a freshness check is needed
 - The existing AGENTS.md workflow gate ("update roadmap when changing milestones") prevents staleness at the write side; Phase 0.25 adds defense at the read side
 
