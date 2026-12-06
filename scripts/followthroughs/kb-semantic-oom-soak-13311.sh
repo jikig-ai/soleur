@@ -15,7 +15,7 @@
 #
 # Exit contract (scripts/sweep-followthroughs.sh):
 #   0 = PASS             (all 5 checks green over >= 72h -> ready to authorize role-prd flip)
-#   1 = FAIL             (dead liveness positive control, OOM detected, or Sentry error detected)
+#   1 = FAIL             (post-anchor non-ok canary probe, dead liveness positive control, OOM detected, or Sentry error detected)
 #   2 = NOT YET          (deploy anchor absent or soak window < 72h — still soaking)
 #   3 = CANNOT ESTABLISH (missing secret, HTTP != 200, query error, or malformed JSON — retry)
 #
@@ -69,7 +69,7 @@ if [[ ! -f "$BETTERSTACK_QUERY" ]]; then
   exit 3
 fi
 
-readonly BS_UNION="(SELECT dt, raw FROM remote(\$BS_TABLE) UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3))"
+readonly BS_UNION="(SELECT dt, raw FROM remote(\$BS_TABLE) UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)"
 
 run_bs_sql() {
   local sql="$1" out="" rc=0
@@ -80,7 +80,7 @@ run_bs_sql() {
     return 3
   fi
   if [[ -n "$out" ]]; then
-    if ! printf '%s\n' "$out" | jq -e -s 'all(.[]; type == "object")' >/dev/null 2>&1; then
+    if ! printf '%s\n' "$out" | jq -e -s 'length > 0 and all(.[]; type == "object")' >/dev/null 2>&1; then
       echo "TRANSIENT: Better Stack returned non-JSONEachRow output" >&2
       return 3
     fi
@@ -94,7 +94,7 @@ run_bs_sql() {
 # KB_SEMANTIC_CANARY_PROBE verdict=ok (`ORDER BY dt ASC LIMIT 1`, never DESC which resets on
 # every routine deploy) and fail fast on any subsequent non-ok verdict since that anchor.
 # Uses position() (never LIKE, where underscores are single-char wildcards).
-ANCHOR_SQL="SELECT toString(dt) AS ts, greatest(0, toInt64(dateDiff('second', dt, now()))) AS age_s FROM ${BS_UNION} WHERE dt >= now() - INTERVAL 30 DAY AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') > 0 ORDER BY dt ASC LIMIT 1 FORMAT JSONEachRow"
+ANCHOR_SQL="SELECT toString(dt) AS ts, greatest(0, toInt64(dateDiff('second', dt, now()))) AS age_s FROM ${BS_UNION} WHERE dt >= now() - INTERVAL 30 DAY AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok ') > 0 ORDER BY dt ASC LIMIT 1 FORMAT JSONEachRow"
 ANCHOR_OUT=$(run_bs_sql "$ANCHOR_SQL") || exit 3
 if [[ -z "$ANCHOR_OUT" ]]; then
   echo "NOT YET: no Stage 3 KB_SEMANTIC_CANARY_PROBE verdict=ok ci-deploy anchor observed yet in Better Stack (30d hot+archive)"
@@ -106,13 +106,13 @@ if ! [[ "$ANCHOR_AGE_S" =~ ^[0-9]+$ ]]; then
   echo "TRANSIENT: non-integer anchor age_s='$ANCHOR_AGE_S'" >&2
   exit 3
 fi
-if ! [[ "$ANCHOR_TS" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z?$ ]]; then
+if ! [[ "$ANCHOR_TS" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:blank:]T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z?$ ]] || [[ "$ANCHOR_TS" == *$'\t'* ]]; then
   echo "TRANSIENT: malformed anchor timestamp ts='$ANCHOR_TS'" >&2
   exit 3
 fi
 
 # ---- 1b. Post-anchor canary regression check (fail-fast before 72h age gate) ----
-BAD_CANARY_SQL="SELECT count() AS bad_count FROM ${BS_UNION} WHERE dt >= parseDateTime64BestEffort('${ANCHOR_TS}', 6, 'UTC') AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok') = 0 FORMAT JSONEachRow"
+BAD_CANARY_SQL="SELECT count() AS bad_count FROM ${BS_UNION} WHERE dt >= parseDateTime64BestEffort('${ANCHOR_TS}', 6, 'UTC') AND position(raw, '\"SYSLOG_IDENTIFIER\":\"ci-deploy\"') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=') > 0 AND position(raw, 'KB_SEMANTIC_CANARY_PROBE verdict=ok ') = 0 FORMAT JSONEachRow"
 BAD_CANARY_OUT=$(run_bs_sql "$BAD_CANARY_SQL") || exit 3
 if [[ -z "$BAD_CANARY_OUT" ]]; then
   echo "TRANSIENT: empty aggregate row from Better Stack post-anchor canary regression query" >&2
