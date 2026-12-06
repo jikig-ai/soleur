@@ -68,7 +68,7 @@ No design protects a running host. The host must read the data to serve it, and 
 
 ## Open Questions
 
-- Do Durable Objects need the Workers paid plan (about $5/month)? The account's current plan is unverified. This is the operator's money decision, to settle at plan time.
+- ~~Workers paid plan spend~~ **Approved by the operator 2026-12-06:** about $5/month for the Workers paid plan is acceptable if Durable Objects need it.
 - Which Cloudflare account should host keyward, given the pending account move (#13199, #12931)?
 - Should the Durable Object use the `jurisdiction: "eu"` placement? The CLO prefers an EU region for a key holder. The plan should verify it is available.
 - Does the R2 state bucket keep object versions? #7992 says there is no versioning. If any copy of the old state persists, phase 3 becomes mandatory rather than optional.
