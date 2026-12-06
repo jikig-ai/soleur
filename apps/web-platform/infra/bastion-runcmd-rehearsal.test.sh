@@ -911,10 +911,14 @@ ip -n js link set lo up; ip -n js link set vs1 up; ip -n js addr add "$S/32" dev
 ip -n jt link set lo up; ip -n jt link set vt1 up; ip -n jt addr add "$T/32" dev vt1; ip -n jt addr add "$N/32" dev vt1; ip -n jt route add default dev vt1
 ip netns exec jt python3 "$D/tgt.py" "$D" > "$D/tgt.err" 2>&1 &
 i=0; until [ -e "$D/tgt.ready" ]; do i=$((i+1)); [ "$i" -lt 40 ] || { echo "setup target"; exit 0; }; sleep 0.25; done
+# The client pins the key sshd serves, never trust-on-first-use (test-no-tofu-ssh): the on-host ed25519 public key,
+# which the host-key proof has already matched to the Terraform pin. A mismatch fails every probe, fwd included.
+printf '%s %s\n' "$B" "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" > "$D/kh" \
+  && grep -cE '^[0-9.]+ ssh-ed25519 [A-Za-z0-9+/=]+$' "$D/kh" >/dev/null || { echo "setup kh"; exit 0; }
 c() { # <probe> <ssh args...>
   n=$1; shift
-  timeout 20 ip netns exec js ssh -F /dev/null -i "$K" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o LogLevel=ERROR "$@" < /dev/null > "$D/$n.out" 2> "$D/$n.err"
+  timeout 20 ip netns exec js ssh -F /dev/null -i "$K" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$D/kh" -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -o LogLevel=ERROR "$@" < /dev/null > "$D/$n.out" 2> "$D/$n.err"
   r=$?
   printf '%s rc=%s tgt=%s out=[%s] err=[%s]\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "$(tr -cd '[:print:]' < "$D/$n.out" | head -c 80)" "$(tr '\n' ' ' < "$D/$n.err" | tr -cd '[:print:]' | head -c 200)"
 }

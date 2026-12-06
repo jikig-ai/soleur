@@ -634,7 +634,7 @@
    "in_transit": {
     "tls": "SSH (OpenSSH, public-key only)",
     "cert_verification": "on",
-    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host, and `on` here holds only once that client pins it (the jump PR re-verifies this row: no StrictHostKeyChecking=accept-new); a stolen CI private key used from the connector holder's address",
+    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host, and `on` here holds only once that client pins it (the jump PR re-verifies this row: the client pins the host key, never trust-on-first-use); a stolen CI private key used from the connector holder's address",
     "disclosed_as": "not-publicly-claimed"
    }
   },
