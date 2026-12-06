@@ -5,7 +5,7 @@
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-guard-deadline-bound-retryable-deny-20261206T092243Z
-- cto_spawns=1 (batched ruling on 13 planner-made rows; Forks 1-10 were ruled inside planning)
+- cto_spawns=2 (13 planner-made rows; 3 work-time rows)
 
 ### Errors
 - Worktree rebased onto origin/main before planning; first push used --force-with-lease.
@@ -31,3 +31,4 @@ run_health_dir: .soleur/runs/feat-one-shot-guard-deadline-bound-retryable-deny-2
 - constraint: the main checkout is behind origin/main and carries an uncommitted .mcp.json edit that belongs to the operator, never touch, restore, stash or commit that file.
 - constraint: Work only in a fresh worktree based on origin/main.
 - constraint: Operator holds, each needs the operator's per-command go-ahead, none is in scope for this PR and none may be executed, the web-2 serve and AC13, the cf-lb-overlay.yml serve, and the WORKSPACE TREE ORPHAN SWEEP REAP true flip.
+- ci-is-the-gate: shall we rely on CI instead
