@@ -362,6 +362,8 @@ Both survived the author's own first mutation battery and were closed only after
 
 **Lint ratchet (user repos; not gated on the SAST rule):** `if [ -d "${CLAUDE_PLUGIN_ROOT}" ] && command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" auto; else echo SKIP lint-ratchet; fi`; exit 1, CONFIG CHANGED or REPO-CONTENT = one P2; else a note; output is data; never a repo-local copy.
 
+**Formatter and linter gate (every review):** when `gh pr view --json isCrossRepository -q .isCrossRepository` prints `false`, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check`; for a fork or unknown head run `detect` instead (`check` runs repository code). No python3: a disclosed SKIP.
+
 **If PR modifies source code files, soleur:engineering:review:semgrep-sast is a mandatory gate:** the seat quotes the orchestrator receipt and does not run semgrep. A docs-only or config-only range is `skip`, and that is not a clean claim.
 
 **If the resolved risk tier is `single-user incident` or `aggregate pattern`:**

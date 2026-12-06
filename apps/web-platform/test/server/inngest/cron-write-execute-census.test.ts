@@ -101,10 +101,7 @@ const VENDORED_MISS_DISPOSITIONS: Record<string, string> = {
   "ux-audit ./scripts/bot-fixture.ts": "handler-side import in cron-ux-audit.ts (bot-fixture-seed step), never agent-executed",
   "ux-audit ./scripts/bot-signin.ts": "handler-side import in cron-ux-audit.ts (bot-signin step), never agent-executed",
   "ux-audit ./scripts/dedup-hash.ts": "degrades: ux-audit's allowlist holds no interpreter verb",
-  "ship ../../../../scripts/lint-rule-bodies.py": "degrades: event-ship-merge has no bash allowlist (fail-closed)",
-  "ship scripts/lint-rule-bodies.py": "degrades: event-ship-merge has no bash allowlist (fail-closed)",
-  "ship ../../../../scripts/lint-skill-body-budget.py": "degrades: event-ship-merge has no bash allowlist (fail-closed)",
-  "ship scripts/lint-skill-body-budget.py": "degrades: event-ship-merge has no bash allowlist (fail-closed)",
+  "ship ${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py": "degrades: event-ship-merge has no bash allowlist (fail-closed)",
 };
 const VENDORED_EXTENSIONS = new Set(["md", "json", "njk", "yml", "yaml", "sh", "txt"]);
 

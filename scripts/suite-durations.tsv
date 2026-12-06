@@ -105,6 +105,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	472	measured
 plugins/soleur/scripts/completion-floor.test.sh	7	measured
 plugins/soleur/scripts/delegation-verify.test.sh	192834	measured
 plugins/soleur/scripts/emit-decision.test.sh	299	measured
+plugins/soleur/scripts/format-lint-gate.test.sh	1539	floor
 plugins/soleur/scripts/merge-effect-class.test.sh	8027	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	11460	measured
 plugins/soleur/scripts/precommit-guard.test.sh	586	measured

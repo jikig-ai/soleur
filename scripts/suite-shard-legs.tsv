@@ -107,6 +107,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	5
 plugins/soleur/scripts/completion-floor.test.sh	9
 plugins/soleur/scripts/delegation-verify.test.sh	10
 plugins/soleur/scripts/emit-decision.test.sh	8
+plugins/soleur/scripts/format-lint-gate.test.sh	10
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
