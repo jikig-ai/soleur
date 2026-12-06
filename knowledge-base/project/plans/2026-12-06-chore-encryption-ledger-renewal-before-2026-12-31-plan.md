@@ -197,9 +197,11 @@ its own commit that passes the CURRENT lint (`--repo-sweep` and `--today 2027-01
 commit Phase 1 (lint arms, test-first) and Phase 2d.
 
 **Split rule.** If this PR has not merged by 2026-12-17 (the day the 14-day `::warning::` starts),
-split it: ship the Phase 2a-2c ledger commit alone as a new PR (`Ref #8620`, `Ref #6897`) and keep
-the lint arms and Phase 2d here. The ledger commit stands on its own because it passes the existing
-lint unchanged.
+split it: ship `scripts/encryption-posture-ledger.json` as it stands at this PR's head, together with
+the PA-36 (g) amendment, as a new PR (`Ref #8620`, `Ref #6897`), and keep the lint arms here. Do NOT
+ship the Phase 2a-2c commit eb7a47f540 alone: the review found its row 5 and row 21 wording false
+(CTO T1/T2). Before opening the split PR, run main's lint on it with `--repo-sweep` and with
+`--repo-sweep --today 2027-01-01`. (Amended on the #13621 review, 2026-12-06.)
 
 ### Phase 1 — Lint arms, test-first (`scripts/lint-encryption-posture.py`, `scripts/lint-encryption-posture.test.sh`)
 

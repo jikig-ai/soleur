@@ -2115,11 +2115,29 @@ stray = pm("fixture.pm_stray", "not-publicly-claimed")
 stray["at_rest"]["exception"] = exc_store("x", d45)["at_rest"]["exception"]
 ledger("g1-22", [stray])
 ledger("g1-23", conns=[conn("fixture link stray", "on", "not-publicly-claimed", d45)])
+ledger("g1-24", [pm("fixture.pm_seven", "docs/legal/privacy-policy.md:Transpo")])
+ledger("g1-h24", [pm("fixture.pm_eight", "docs/legal/privacy-policy.md:Transpor")])
+ledger("g1-25", [pm("fixture.pm_padded", "docs/legal/privacy-policy.md:      Anchor")])
+ledger("g1-26", [pm("fixture.pm_newline", "docs/legal/privacy-policy.md:Anchor Alpha\nfixture")])
+ledger("g1-12c", conns=[conn("fixture link null", "on", None)])
+nokey = conn("fixture link nokey", "on", "x"); del nokey["in_transit"]["disclosed_as"]
+ledger("g1-27", conns=[nokey])
+ledger("g1-30", [pm("fixture.pm_nofile", "docs/legal/no-such-file.md:Anchor Alpha")])
+ledger("g1-31", [pm("fixture.pm_symdir", "docs/legal/sub/privacy-policy.md:Anchor Alpha")])
+ledger("g1-32", [pm("fixture.pm_symleaf", "docs/legal/leaf.md:Anchor Alpha")])
+import os
+legal(root / "symdir")
+w(root / "symdir/docs/notlegal/privacy-policy.md", PP)
+os.symlink("../notlegal", root / "symdir/docs/legal/sub")
+os.symlink("privacy-policy.md", root / "symdir/docs/legal/leaf.md")
 # luks rows: the TS-1 ledger with only disclosed_as changed
 base = json.loads((ts1.parent / "ts1-ledger.json").read_text())
 for name, d in (("g1-1", PPX), ("g1-h1b", PPA)):
     b = json.loads(json.dumps(base)); b["stores"][0]["at_rest"]["disclosed_as"] = d
     w(root / f"{name}.json", json.dumps(b, indent=1))
+b = json.loads(json.dumps(base))
+b["stores"][0]["at_rest"]["exception"] = exc_store("x", d45)["at_rest"]["exception"]
+w(root / "g1-29.json", json.dumps(b, indent=1))
 PY
 
 # run_case_counted <name> <exit> <needle> <n-failing> <args...>: exit code, needle AND the
@@ -2166,7 +2184,7 @@ if [[ "$G1_11_N" == "1" ]]; then pass "G1-11a cert-off connection, unresolvable 
 run_case_counted "G1-11b cert-off connection whose resolvable anchor asserts TLS -> FAIL" 1 "asserts secure transport" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11b.json" --today "$TODAY"
 run_case_counted "G1-12 an empty disclosed_as on a store -> FAIL (not a silent not-claimed)" 1 "fixture.pm_empty disclosed_as is empty" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-12.json" --today "$TODAY"
 run_case_counted "G1-12b a present-but-empty disclosed_as on a connection -> FAIL" 1 "fixture link blank disclosed_as is empty" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-12b.json" --today "$TODAY"
-run_case_counted "G1-13 an empty anchor (matches at offset 0) -> FAIL" 1 "fixture.pm_trivial disclosed_as docs/legal/privacy-policy.md: has an anchor shorter than 8" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-13.json" --today "$TODAY"
+run_case_counted "G1-13 an empty anchor (matches at offset 0) -> FAIL" 1 "fixture.pm_trivial disclosed_as 'docs/legal/privacy-policy.md:' has an anchor shorter than 8" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-13.json" --today "$TODAY"
 run_case_counted "G1-14 citing the published mirror instead of the canonical file -> FAIL" 1 "fixture.pm_mirrorcite disclosed_as plugins/soleur/docs/pages/legal/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-14.json" --today "$TODAY"
 run_case_counted "G1-15 a file outside docs/legal/ whose name exists in the mirror -> FAIL" 1 "fixture.pm_other disclosed_as docs/other/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-15.json" --today "$TODAY"
 run_case_counted "G1-16 a disclosed_as with no ':<anchor>' -> FAIL, no traceback" 1 "fixture.pm_nocolon disclosed_as docs/legal/privacy-policy.md has no ':<anchor>'" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-16.json" --today "$TODAY"
@@ -2177,6 +2195,17 @@ run_case_counted "G1-21 the mirror tree exists but this file has no mirror -> FA
 run_case_counted "G1-H21 control: the same citation with no mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-21.json" --today "$TODAY"
 run_case_counted "G1-22 an exception block on a provider-managed store (needs none) -> FAIL" 1 "fixture.pm_stray carries an exception block but needs none" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-22.json" --today "$TODAY"
 run_case_counted "G1-23 an exception block on a cert-on connection (needs none) -> FAIL" 1 "fixture link stray in_transit carries an exception block but needs none" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-23.json" --today "$TODAY"
+run_case_counted "G1-24 a 7-character anchor -> FAIL" 1 "fixture.pm_seven disclosed_as 'docs/legal/privacy-policy.md:Transpo' has an anchor shorter than 8" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-24.json" --today "$TODAY"
+run_case_counted "G1-H24 control: an 8-character anchor present in the file -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-h24.json" --today "$TODAY"
+run_case_counted "G1-25 a whitespace-padded 6-character anchor -> FAIL" 1 "fixture.pm_padded disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-25.json" --today "$TODAY"
+run_case_counted "G1-26 an anchor spanning lines -> FAIL" 1 "fixture.pm_newline disclosed_as" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-26.json" --today "$TODAY"
+run_case_counted "G1-12c a null disclosed_as on a connection -> FAIL, no traceback" 1 "fixture link null disclosed_as is empty or not a string" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-12c.json" --today "$TODAY"
+run_case_counted "G1-27 a cert-on connection with NO disclosed_as key claims nothing -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-27.json" --today "$TODAY"
+run_case_counted "G1-28 plaintext row whose anchor is missing from the mirror -> one FAIL, no traceback" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha does not resolve in the published mirror" 1 --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
+run_case_counted "G1-29 an exception block on a luks row (needs none) -> FAIL" 1 "hcloud_volume.git_data_luks carries an exception block but needs none (mechanism luks)" 1 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-29.json" --today "$TODAY"
+run_case_counted "G1-30 a docs/legal file that does not exist -> FAIL names the path" 1 "docs/legal/no-such-file.md does not exist" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-30.json" --today "$TODAY"
+run_case_counted "G1-31 a citation through a symlinked directory under docs/legal/ -> FAIL" 1 "fixture.pm_symdir disclosed_as docs/legal/sub/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-31.json" --today "$TODAY"
+run_case_counted "G1-32 a citation of a symlinked file under docs/legal/ -> FAIL" 1 "fixture.pm_symleaf disclosed_as docs/legal/leaf.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-32.json" --today "$TODAY"
 run_case_counted "G1-20 plaintext row: only a SECOND occurrence of the anchor asserts encryption -> FAIL" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha asserts encryption" 1 --repo-sweep --repo-root "$G_ROOT/multi" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
 
 # Guard 2 matrix
@@ -2195,7 +2224,7 @@ run_case_counted "G2-4 store exception exactly 90 days out -> PASS (boundary)" 0
 run_case_counted "G2-2 cert-off connection exception 91 days out -> FAIL" 1 "fixture link off in_transit exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-2.json" --today "$TODAY"
 run_case_counted "G2-3 second of two store exceptions 91 days out -> FAIL names the second" 1 "fixture.exc_second exception.expires_on $D91 is 91 days out" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-3.json" --today "$TODAY"
 run_case_counted "G2-H2 connection exception 45 days out -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-h2.json" --today "$TODAY"
-run_case_counted "G2-8 an impossible calendar date (2027-02-30) -> FAIL line, no traceback" 1 "fixture.exc_bad_date exception.expires_on is missing or not a real YYYY-MM-DD date" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-8.json" --today "$TODAY"
+run_case_counted "G2-8 an impossible calendar date (2027-02-30) -> FAIL line, no traceback" 1 "fixture.exc_bad_date exception.expires_on '2027-02-30' is missing or not a real YYYY-MM-DD date" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g2-8.json" --today "$TODAY"
 
 # IC-1 instrument control: run_case_counted itself must reject a wrong exit, a wrong needle and a
 # wrong failing-check count (each row above relies on it; gutting it would leave every row green).
@@ -2241,7 +2270,7 @@ run_mutation_sed "G2-6 ceiling 90->91" 's/^EXCEPTION_MAX_DAYS = 90$/EXCEPTION_MA
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=185  # measured TOTAL (139 before #8620 + 46 for the disclosed_as resolution and 90-day ceiling guards); raise with every added case (slack is attack budget)
+MIN_CASES=196  # measured TOTAL (139 before #8620 + 57 for the disclosed_as resolution and 90-day ceiling guards); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
