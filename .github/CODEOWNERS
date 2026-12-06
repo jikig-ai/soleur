@@ -51,6 +51,8 @@
 /tests/scripts/test-inngest-host-replace-gate.sh        @deruelle
 /.github/scripts/tf-init-retry.sh                       @deruelle
 /.github/scripts/test/test-tf-init-retry.sh             @deruelle
+/.github/scripts/apt-install-retry.sh                   @deruelle
+/.github/scripts/test/test-apt-install-retry.sh         @deruelle
 /scripts/test-all.sh                                    @deruelle
 /scripts/lint-orphan-test-suites.sh                    @deruelle
 
