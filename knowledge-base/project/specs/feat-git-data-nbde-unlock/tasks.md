@@ -61,12 +61,12 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 
 ## Phase 5: CI, ledger, docs
 
-- [ ] 5.1 `scripts/test-all.sh` and `.github/workflows/ci.yml`: register the keyward bun suite and `infra/main.test.sh`. Check the lockfile gate.
-- [ ] 5.2 `scripts/encryption-posture-ledger.json`: 1 store and 5 connections. `lint-encryption-posture.py` must be green.
-- [ ] 5.3 ADR-341 and the C4 edits to `model.c4` and `views.c4`.
-- [ ] 5.4 `knowledge-base/operations/expenses.md`: Workers Free and Durable Objects at $0 (Paid $5/month pre-approved).
-- [ ] 5.5 Comment on #13350: git-data LUKS header backup belongs to the backup work (CTO C3).
-- [ ] 5.6 Re-check the ADR ordinal against a freshly fetched `origin/main` before merge.
+- [x] 5.1 `scripts/test-all.sh` and `.github/workflows/ci.yml`: register the keyward bun suite and `infra/main.test.sh`. Check the lockfile gate.
+- [x] 5.2 `scripts/encryption-posture-ledger.json`: 1 store and 5 connections. `lint-encryption-posture.py` must be green.
+- [x] 5.3 ADR-341 and the C4 edits to `model.c4` and `views.c4`.
+- [x] 5.4 `knowledge-base/operations/expenses.md`: Workers Free and Durable Objects at $0 (Paid $5/month pre-approved).
+- [x] 5.5 Comment on #13350: git-data LUKS header backup belongs to the backup work (CTO C3).
+- [x] 5.6 Re-check the ADR ordinal against a freshly fetched `origin/main` before merge.  Re-checked 2026-12-06: origin/main tops out at ADR-340. Ship re-checks again.
 
 ## Post-merge: act 1 (attended; the operator's typed go)
 
