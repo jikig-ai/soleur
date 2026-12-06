@@ -1443,4 +1443,4 @@ rule. Operating detail (input, notice states, refusals, symptom map): runbook
   (the loader suite's row r2.0 pins the second against the stand-in).
 
 Ruled by the CTO agent, 2026-12-06; rulings in
-`knowledge-base/project/specs/feat-one-shot-13199-p3-r2-token-withhold/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261206-183523-feat-one-shot-13199-p3-r2-token-withhold/decision-challenges.md`.
