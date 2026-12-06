@@ -584,7 +584,7 @@ row_W16e() { local d ms; for ms in blocked unknown behind unstable has_hooks; do
 # that reads it with no recovery row (it would fall back to the no-run row's --undo, the wrong move for `conflicting`).
 row_W16p() { local doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md" hdr hlp tbl code
   hdr=$(grep -m1 '^#   SOLEUR_CI_WAIT_READY_RUN ' "$SUT" | sed -E 's/.*reason=<([^>]*)>.*/\1/' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
-  hlp=$(bash "$SUT" --help 2>&1 | grep -m1 'SOLEUR_CI_WAIT_READY_RUN ' | sed -E 's/.*reason=<([^>]*)>.*/\1/' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
+  hlp=$(bash "$SUT" --help 2>&1); hlp=$(grep -m1 'SOLEUR_CI_WAIT_READY_RUN ' <<<"$hlp" | sed -E 's/.*reason=<([^>]*)>.*/\1/' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
   tbl=$(grep -oE '^\| exit [0-9], `[a-z-]+`' "$doc" | sed -E 's/.*`([a-z-]+)`/\1/' | LC_ALL=C sort | tr '\n' ' ')
   code=$(grep -v '^[[:space:]]*#' "$SUT" | grep -oE 'WAIT_REASON="?[a-z-]+' | sed -E 's/WAIT_REASON="?//' | LC_ALL=C sort -u | tr '\n' ' ')
   ok W16p.header-has-seven-tokens test "$(wc -w <<<"$hdr")" -eq 7
