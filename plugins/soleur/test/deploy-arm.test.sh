@@ -681,6 +681,14 @@ cases=$((cases + 1))
 expected_gate="gh pr diff <number> --name-only | grep -qE 'plugins/soleur/skills/(ship|postmerge)/SKILL\\.md|plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet\\.md|plugins/soleur/scripts/deploy-arm\\.sh' && PIPELINE_GATE_CHANGE=1"
 if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF "$expected_gate" "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.7 gate regex watches its reference and deploy-arm.sh"
 else fail "postmerge 3.7 gate regex does not watch its reference and deploy-arm.sh"; fi
+cases=$((cases + 1))
+expected_tweet='cd "$(git rev-parse --show-toplevel)" && bash scripts/lib/tweet-eligibility.sh <merged-pr-number>'
+wrong_tweet='bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/tweet-eligibility.sh" <merged-pr-number>'
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF "$expected_tweet" "$POSTMERGE_DEPLOY_WATCH" && ! grep -qF "$wrong_tweet" "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.8 uses the repo-owned tweet-eligibility script"
+else fail "postmerge 3.8 does not use the repo-owned tweet-eligibility script"; fi
+cases=$((cases + 1))
+if [[ -s "$POSTMERGE_DEPLOY_WATCH" ]] && grep -qF 'missing-file/exit-127 result is evidence uncertainty' "$POSTMERGE_DEPLOY_WATCH" && grep -qF '**Ineligible** (exit 1 with `excluded: <reason>`)' "$POSTMERGE_DEPLOY_WATCH"; then pass "postmerge 3.8 does not read a missing eligibility script as exclusion"
+else fail "postmerge 3.8 does not exclude a missing eligibility script distinctly"; fi
 
 # The workflow lines the script keys on.
 cases=$((cases + 1))

@@ -64,12 +64,14 @@ It only *generates* a draft as a catch-up when `soleur:ship` was hand-rolled and
 draft never landed.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/tweet-eligibility.sh" <merged-pr-number>
+cd "$(git rev-parse --show-toplevel)" && bash scripts/lib/tweet-eligibility.sh <merged-pr-number>
 ```
+
+`tweet-eligibility.sh` is repo-owned, not plugin payload, so this command intentionally does not use `${CLAUDE_PLUGIN_ROOT}`; the leading `cd` pins execution to the git top level instead of the caller's CWD. A missing-file/exit-127 result is evidence uncertainty, not an `excluded:` verdict — stop and report it instead of treating the PR as ineligible.
 
 Branch on eligibility, then on whether the draft is already on `main`:
 
-- **Ineligible** (exit non-zero, `excluded: <reason>`) → **silent no-op.** Most
+- **Ineligible** (exit 1 with `excluded: <reason>`) → **silent no-op.** Most
   PRs land here (fixes, infra, non-product); exclusion is the designed outcome,
   not a fault. Do not surface it in the report.
 - **Eligible AND a draft for this PR is on `main`** (the `soleur:ship` pre-merge
