@@ -1428,8 +1428,15 @@ rule. Operating detail (input, notice states, refusals, symptom map): runbook
   `doppler run --preserve-env` through `$GITHUB_ENV` — the same residual as the App-runtime token (D10).
 - **The one quiet failure (CTO dissent, recorded).** A non-opted job whose plan refreshes an R2 bucket
   fails with a 401 rather than a named refusal. The provider fails such a Read loudly, so every case is
-  an error, not a silent change; the quiet case is an *advisory* untargeted plan, and today the only one
-  (`apply-deploy-pipeline-fix`) is opted in. A census row for it was rejected as false-red-prone.
+  an error, not a silent change; the quiet case is an *advisory* untargeted plan, and today both advisory
+  full-root plans of the web root (`apply-deploy-pipeline-fix`'s post-apply plan and the drift job's web
+  leg) are opted in. A census row for it was rejected as false-red-prone.
+- **Review hardening (CTO rulings D1-D5, 2026-12-06).** Both opt-in inputs are exactly `true` or `false`,
+  refused before any `$GITHUB_ENV` write; any other Tier-B key holding an R2 value is refused
+  (`r2_account_tokens_aliased`); key names are compared upper-cased, so a lower-case R2 or App-runtime
+  key never reaches the generic export.
+- **No revert after the cutover.** Once any object sits in a `*_soleur` bucket, a revert of this change
+  puts `CF_API_TOKEN_R2_SOLEUR` back into every Tier-B job; fix forward.
 - **Provider-version note.** The stand-in's safety rests on two facts measured on cloudflare provider
   4.52.7: the R2 bucket Read turns any error into a diagnostic and never removes the resource from state,
   and the provider's `api_token` check is `^[0-9A-Za-z_-]{40,80}$`. A provider bump must re-check both

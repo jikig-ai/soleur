@@ -2523,22 +2523,51 @@ G6_OPTIN_EXPECTED = ({"workflows/apply-deploy-pipeline-fix.yml::apply",
                       "workflows/apply-web-platform-infra.yml::web_host_create",
                       "workflows/apply-web-platform-infra.yml::web_host_replace"}
                      if CHECK_GIT else {"workflows/tierb-apply.yml::apply"})
+# ONE loader identity for G6q, G8a and G8b (#13199 P3 review): any `uses:` whose `.github`-relative
+# target is the loader, however it is spelled -- local, `..`-spelled, or a remote
+# owner/repo/.github/...@ref pin (g7f_target normalises all three). G8b then requires the one
+# canonical spelling, so a variant is counted here AND refused there.
+G8_LOADER_TARGET, G8_LOADER_CANON = "actions/infra-credentials", "./.github/actions/infra-credentials"
+G8_OPTIN_KEYS = ("r2-account-tokens", "github-app-runtime-token")
+def is_loader(uses):
+    return g7f_target(uses) == G8_LOADER_TARGET
+
+# RAW scalars for the opt-in values (#13199 P3 review): yaml.safe_load turns `yes`/`on`/`True` into a
+# bool, which the walker used to read back as "true" -- green for a value the loader refuses. This
+# loader drops ONLY the bool resolver, so every unquoted scalar stays the string Actions passes on.
+class _G8StrLoader(yaml.SafeLoader):
+    pass
+_G8StrLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
+    for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+_g8_raw = {}
+def raw_steps(j):
+    if j.rel not in _g8_raw:
+        try:
+            d = yaml.load(j.wtext, Loader=_G8StrLoader)
+        except Exception:
+            d = None
+        _g8_raw[j.rel] = d if isinstance(d, dict) else {}
+    jobs_ = _g8_raw[j.rel].get("jobs")
+    body = jobs_.get(j.name) if isinstance(jobs_, dict) else None
+    st_ = body.get("steps") if isinstance(body, dict) else None
+    return [x for x in (st_ or []) if isinstance(x, dict)]
+
 # The OPT-IN WALKER, shared by G6q and G8a (#13199 P3, S2). A loader step counts as opted in to
-# <key> whenever the key is PRESENT and its value is anything other than the literal `false`: a
+# <key> whenever the key is PRESENT and its RAW value is anything other than the literal `false`: a
 # literal-`true`-only count is blind to an `${{ ... }}` expression that evaluates to "true" at run
-# time. Values are normalised (a YAML bool becomes "true"/"false") and compared by EXACT string
-# against an expected (job -> value) map, so an expression where `true` belongs reds as well.
+# time. Values are compared by EXACT string (no strip, no bool coercion) against an expected
+# (job -> value) map, so an expression where `true` belongs, a `yes`, or a `' true'` reds as well.
 def loader_optins(key):
     got = {}
     for j in jobs:
-        for st in j.steps:
-            if "infra-credentials" not in str(st.get("uses") or ""):
+        for st in raw_steps(j):
+            if not is_loader(st.get("uses")):
                 continue
-            w = st.get("with") or {}
-            if key not in w:
+            w = st.get("with")
+            if not isinstance(w, dict) or key not in w:
                 continue
-            v = w[key]
-            v = ("true" if v else "false") if isinstance(v, bool) else str(v).strip()
+            v = "" if w[key] is None else str(w[key])
             if v != "false":
                 got[j.id] = v
     return got
@@ -2572,7 +2601,9 @@ for jid, v in sorted(r2_optin.items()):
     if v != R2_DRIFT_EXPR:
         continue
     jb = next((j for j in jobs if j.id == jid), None)
-    dirs = (((jb.body.get("strategy") or {}).get("matrix") or {}).get("directory") or []) if jb else []
+    strat = jb.body.get("strategy") if jb else None
+    mat = strat.get("matrix") if isinstance(strat, dict) else None
+    dirs = mat.get("directory") if isinstance(mat, dict) else None
     flat = [str(d) for d in dirs] if isinstance(dirs, list) else []
     if "apps/web-platform/infra" not in flat:
         g8a_bad.append("%s: matrix.directory does not list apps/web-platform/infra" % jid)
@@ -2584,26 +2615,42 @@ check("G8a: exactly the R2-managing jobs opt in to r2-account-tokens, each with 
 # G8b (#13199 P3, R6/S5) -- every job that opts into r2-account-tokens or github-app-runtime-token has
 # EXACTLY ONE loader step: a later loader step re-exports the stand-in (or "") and overwrites the
 # delivered value. The population is the union of both opt-in maps, asserted equal to the expected
-# union (not >= 1). Second clause: no composite action other than the loader itself `uses:` the
-# loader, so an opt-in cannot hide behind a wrapper the job walk does not see. Reusable
-# (workflow_call) workflows are walked as jobs already and are not banned.
+# union, asserted EQUAL to the expected union as a set (not a count). Further clauses, each closing a
+# way around the job walk: (ii) every loader step anywhere is spelled exactly G8_LOADER_CANON (a
+# remote pin or a `..` path would run a different loader than the one this suite tests); (iii) no
+# step passes an opt-in input to anything but the loader (a renamed copy); (iv) no composite action
+# at ANY depth under actions/, other than the loader, uses the loader or carries its R2 names, read
+# from parsed YAML. Reusable (workflow_call) workflows are walked as jobs already and are not banned.
 g8b_pop = set(r2_optin) | set(g6_optin)
+g8b_want = set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED)
 g8b_bad = []
 for j in jobs:
-    if j.id not in g8b_pop:
+    for st in raw_steps(j):
+        u = str(st.get("uses") or "")
+        if is_loader(u) and u != G8_LOADER_CANON:
+            g8b_bad.append("%s spells the loader %r, not %s" % (j.id, u, G8_LOADER_CANON))
+        w = st.get("with")
+        if not is_loader(u) and isinstance(w, dict) and any(k in w for k in G8_OPTIN_KEYS):
+            g8b_bad.append("%s passes an opt-in input to %r, not the loader" % (j.id, u))
+    if j.id in g8b_pop:
+        k = sum(1 for st in raw_steps(j) if is_loader(st.get("uses")))
+        if k != 1:
+            g8b_bad.append("%s has %d loader steps" % (j.id, k))
+for rel, (doc, text) in sorted(docs.items()):
+    if not rel.startswith("actions/") or rel.startswith(G8_LOADER_TARGET + "/"):
         continue
-    k = sum(1 for st in j.steps if re.match(r"^\./\.github/actions/infra-credentials/?$", str(st.get("uses") or "").strip()))
-    if k != 1:
-        g8b_bad.append("%s has %d loader steps" % (j.id, k))
-for ap in sorted(glob.glob(os.path.join(GHDIR, "actions", "*", "action.y*ml"))):
-    if os.path.basename(os.path.dirname(ap)) == "infra-credentials":
-        continue
-    if re.search(r"uses:\s*['\"]?\./\.github/actions/infra-credentials", open(ap, encoding="utf-8", errors="replace").read()):
-        g8b_bad.append("composite %s uses the loader" % os.path.relpath(ap, GHDIR))
-g8b_want = len(set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED))
-check("G8b: every opted-in job (r2-account-tokens or github-app-runtime-token) has exactly one loader step, and no "
-      "composite action wraps the loader [%d opted-in jobs, %d expected]" % (len(g8b_pop), g8b_want),
-      len(g8b_pop) == g8b_want and not g8b_bad, g8b_bad[:5])
+    runs_ = doc.get("runs")
+    for st in ((runs_.get("steps") or []) if isinstance(runs_, dict) else []):
+        if isinstance(st, dict) and is_loader(st.get("uses")):
+            g8b_bad.append("composite %s uses the loader" % rel)
+    ins = doc.get("inputs")
+    if (isinstance(ins, dict) and any(k in ins for k in G8_OPTIN_KEYS)) or "CF_API_TOKEN_R2" in text:
+        g8b_bad.append("composite %s carries the loader's R2 opt-in or names (a copy?)" % rel)
+check("G8b: every opted-in job (r2-account-tokens or github-app-runtime-token) has exactly one loader step, every "
+      "loader step is spelled %s, and no other action wraps or copies the loader [%d opted-in jobs, %d expected]"
+      % (G8_LOADER_CANON, len(g8b_pop), len(g8b_want)),
+      g8b_pop == g8b_want and not g8b_bad,
+      "missing=%s extra=%s %s" % (sorted(g8b_want - g8b_pop), sorted(g8b_pop - g8b_want), g8b_bad[:5]))
 
 # G6s -- the verifier-side identity pin on the verify whose rc 0 hands out the key (CTO ruling (b),
 # widened for #13471 dual-org soak: jikig-ai/soleur + soleur-ai/soleur).
@@ -2701,7 +2748,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=54  # 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=55  # 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -5166,6 +5213,35 @@ if fixture_written g8b-composite-wraps-loader "$MUTDIR/tree/.github/actions/zz-w
   fixcensus "$MUTDIR" "$T/mut/g8b-wrap.tsv" ""
   mutant_red g8b-composite-wraps-loader wf_row "$T/mut/g8b-wrap.tsv" "G8b:"
 fi
+# (#13199 P3 review) the loader-identity and raw-value holes: a YAML `yes`, a `..`-spelled loader, a
+# remote-pinned loader, a renamed copy taking the opt-in input, and a NESTED composite wrapper.
+MUTDIR="$(fixcopy g8a-yes)"; assert_fixture_dir "$MUTDIR"
+if mutate g8a-yaml-yes-value "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 's/^          r2-account-tokens: true$/          r2-account-tokens: yes/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8a-yes.tsv" ""
+  mutant_red g8a-yaml-yes-value wf_row "$T/mut/g8a-yes.tsv" "G8a:"
+fi
+MUTDIR="$(fixcopy g8b-dotdot)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-dotdot-loader-spelling "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: ./.github/actions/../actions/infra-credentials|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-dotdot.tsv" ""
+  mutant_red g8b-dotdot-loader-spelling wf_row "$T/mut/g8b-dotdot.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-remote)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-remote-pinned-loader "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: jikig-ai/soleur/.github/actions/infra-credentials@0123456789abcdef0123456789abcdef01234567|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-remote.tsv" ""
+  mutant_red g8b-remote-pinned-loader wf_row "$T/mut/g8b-remote.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-copy)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-renamed-copy-takes-opt-in "$MUTDIR/tree/.github/workflows/tierb-drift.yml" 2 's|^      - uses: \./\.github/actions/infra-credentials$|      - uses: ./.github/actions/infra-creds-copy|'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-copy.tsv" ""
+  mutant_red g8b-renamed-copy-takes-opt-in wf_row "$T/mut/g8b-copy.tsv" "G8b:"
+fi
+MUTDIR="$(fixcopy g8b-nested)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz/nested"
+printf 'name: zz nested\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/../actions/infra-credentials\n' > "$MUTDIR/tree/.github/actions/zz/nested/action.yml"
+if fixture_written g8b-nested-composite-wraps-loader "$MUTDIR/tree/.github/actions/zz/nested/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-nested.tsv" ""
+  mutant_red g8b-nested-composite-wraps-loader wf_row "$T/mut/g8b-nested.tsv" "G8b:"
+fi
 # Row s — the caller-ref pin dropped; the tag arm restored; the repository value resolved and wrong.
 MUTDIR="$(fixcopy g6s-ref)"; assert_fixture_dir "$MUTDIR"
 if mutate g6s-workflow-ref-flag-dropped "$MUTDIR/tree/apps/web-platform/infra/ci-deploy.sh" 1 '/--certificate-github-workflow-ref=/d'; then
@@ -5887,7 +5963,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=212  # 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=217  # 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -5977,7 +6053,8 @@ _ran=$((passes + fails))
 #   Measured: 507 ran.
 # 507 -> 509 (#13471): g6s-repository-third-entry mutant (1 landing + 1 verdict).
 # 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
-FLOOR=525
+# 525 -> 535 (#13199 P3 review): 5 mutants (landing + verdict each, 10). Measured: 535 ran.
+FLOOR=535
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

@@ -54,5 +54,5 @@ Ref #13199, Ref #13201, Ref #13623, Ref #13626, Ref #13627. Never print a token 
 ## Post-merge (owner's typed go only; agent reads, never dispatches)
 
 - [ ] 7.1 AC-M0: the merge's push-apply shows `r2_account_tokens=delivered` and succeeds.
-- [ ] 7.2 AC-M1: first drift run on the merge SHA — web leg `delivered` + plan success; other legs `withheld`/`absent`; posted on #13199.
-- [ ] 7.3 AC-M2: next deploy-pipeline-fix `apply` shows `delivered` (or a 14-day note).
+- [ ] 7.2 AC-M1: first drift run on the merge SHA — web leg `delivered` + plan success; other legs `withheld`/`absent`; posted on #13199; read only annotation lines with the job column (plan AC-M1 command), require no `Terraform plan failed in web-platform` annotation, and check ancestry with `git merge-base --is-ancestor`.
+- [ ] 7.3 AC-M2: next deploy-pipeline-fix `apply` shows `delivered` (or a 14-day note, due 14 days after the merge date); tracked as a dated checklist line on #13199.

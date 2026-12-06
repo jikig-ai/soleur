@@ -689,8 +689,13 @@ both (plain names and their `TF_VAR_` forms) from every job that does not opt in
 recorded once, in ADR-241's amendment log (2026-12-06, #13199 P3); this section is the operating
 manual.
 
+**Do not revert #13615 once any object sits in a `*_soleur` bucket** (for example, once the first
+#13199 cutover PR has merged). A revert puts `CF_API_TOKEN_R2_SOLEUR` back into the environment of
+every Tier-B job. Fix forward instead.
+
 **The input.** A loader step opts in with `r2-account-tokens: true`. The value must be exactly
-`true` or `false`; anything else stops the job (verdict below). Opted in today, and pinned by the
+`true` or `false`; anything else stops the job (verdict below). `github-app-runtime-token` is held
+to the same rule (`github_app_runtime_token_input_invalid`). Opted in today, and pinned by the
 census row G8a:
 
 | Job | Value | Why |
@@ -699,7 +704,9 @@ census row G8a:
 | `apply-deploy-pipeline-fix.yml::apply` | `true` | its post-apply full-root drift plan refreshes them |
 | `scheduled-terraform-drift.yml::drift-check` | `${{ matrix.directory == 'apps/web-platform/infra' }}` | only the web-root leg plans them |
 
-A job that only reads or writes objects never opts in: it uses a bucket-scoped S3 pair.
+A job that only reads or writes objects never opts in: it uses a bucket-scoped S3 pair. A job that
+targets `doppler_secret.workspaces_luks_header_bucket` or `doppler_secret.workspaces_luks_web_header_bucket`
+(they read the R2 bucket resources) needs the opt-in as well.
 
 **What a job that does not opt in gets.** Both names, and both `TF_VAR_` forms, set to the inert
 stand-in `0000000000tierAplaceholder0000000000zzzz`. It passes the `cf_api_token_r2_soleur`
@@ -708,54 +715,76 @@ it authenticates as nobody. It is not a secret and is not masked. Because the tw
 longer in the generic export, the Tier-B notice's `exported=` count is 2 lower than before this
 change.
 
-**The notice field.** Every loader run prints `r2_account_tokens=<state>` (on the Tier-B notice,
-the deploy-channel notice and the legacy warning):
+**The notice field.** Every loader run that gets past its input checks prints
+`r2_account_tokens=<state>` (on the Tier-B notice, the deploy-channel notice and the legacy
+warning); an input refusal stops before it:
 
 | State | Meaning |
 |---|---|
 | `delivered` | opted in, both real values exported |
-| `withheld` | not opted in (or the deploy-channel or legacy arm, which never deliver); stand-ins exported |
+| `withheld` | not opted in, or the deploy-channel or legacy arm (which never deliver, even for an opted-in job); stand-ins exported |
 | `absent` | not opted in, and neither token is in the Doppler project |
-| `refused` | opted in and the run stopped; the `::error` line names the verdict |
+| `refused` | on `::error` lines only: the run stopped; the line names the verdict |
+| (no field) | the loader step predates #13615, or the job never ran the loader |
 
 **Refusals, by verdict.**
 
-- `r2_account_tokens_input_invalid` — the input is not exactly `true` or `false`. Checked before any
-  Doppler call. Fix: set `true` on a job that manages R2 buckets, or delete the line.
-- `r2_account_token_absent missing=<names>` — opted in, but the named token(s) are not in the
-  project the loader reads them from (today `soleur-infra-privileged/prd`). Nothing was delivered.
-  Fix: mint the missing token into that project, under its own go-ahead.
-- `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm (no
-  `DOPPLER_TOKEN_INFRA_PRIVILEGED` in its environment), where the tokens are never delivered. Fix:
-  restore that environment secret.
+- `r2_account_tokens_input_invalid` (and `github_app_runtime_token_input_invalid`) — the input is not
+  exactly `true` or `false`. Checked before any Doppler call and before anything is written to
+  `$GITHUB_ENV`. Fix: set `true` on a job that needs it, or delete the line.
+- `r2_account_tokens_absent project=<p> missing=<names>` — opted in, but the named token(s) are not in
+  that project's `prd` config (today `soleur-infra-privileged`). Nothing was delivered. Fix: mint the
+  missing token into that project, under its own go-ahead.
+- `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm, where the tokens are
+  never delivered. That arm runs when `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job: either the
+  job has no Tier-B `environment:` (or ran outside `main`), or that environment's secret is missing.
+  Fix whichever applies.
+- `r2_account_tokens_aliased aliased=<keys>` — another key in `soleur-infra-privileged/prd` holds
+  exactly the value of an R2 token (an alias, upper- or lower-case), which the generic export would
+  hand to every Tier-B job. Nothing was exported. Fix: delete the alias key(s). Residuals this check
+  does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
+  `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
+  skip a lower-case R2 or App-runtime key name).
 
-**Symptom map.** A plan or apply that fails reading an R2 bucket with a 401:
+**Symptom map.** A plan or apply fails with `Error: failed reading R2 bucket` and
+`Authentication error (10000)` (Terraform shows no HTTP status). First read the loader state from
+the job's annotations, not from `gh run view --log-failed` (the loader step succeeded, so its line
+is not in that output):
 
-- with `r2_account_tokens=withheld` on the loader line → the job is missing its opt-in. Add it (and
-  its G8a row). Any **new** advisory full-root plan step on the web root must opt in too: a quiet
-  401 there is the one failure this design does not refuse up front (ADR-241, R1 dissent).
-- with `r2_account_tokens=delivered` → the token itself is expired or revoked. Rotate it in place;
-  never delete either name, or every opted-in job stops at `r2_account_token_absent`.
+```bash
+gh api repos/jikig-ai/soleur/check-runs/<job_id>/annotations \
+  --jq '.[] | select(.title == "infra-privileged") | .message'
+```
 
-**Adding a job.** In one PR: the `r2-account-tokens:` line on the job's loader step, and the job's
-entry in `R2_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`. The job must
-have exactly one loader step (census G8b): a second step would export the stand-in over the real
-value. No composite action may wrap the loader (also G8b).
+- `r2_account_tokens=withheld` → the job is missing its opt-in (or ran on the deploy-channel or
+  legacy arm). Add it, and its G8a row. Any **new** advisory full-root plan step on the web root must
+  opt in too: a quiet 401 there is the one failure this design does not refuse up front (ADR-241
+  amendment 2026-12-06, "The one quiet failure").
+- `r2_account_tokens=absent` → neither token is in the project; an opted-in job would have refused, so
+  the job is also missing its opt-in. Both need fixing.
+- `r2_account_tokens=delivered` → the token itself is expired, revoked, or mis-scoped (a live token
+  without R2 permission or the right account also returns `10000`). Rotate or re-scope it in place;
+  never delete either name, or every opted-in job stops at `r2_account_tokens_absent`.
+- no `r2_account_tokens=` field → the run used a loader from before #13615.
+
+**Adding a job.** In one PR: the `r2-account-tokens:` line on the job's loader step; the job's entry
+in `R2_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`; this section's table;
+and, if the job widens who can see the tokens, the reach sentence in
+`scripts/encryption-posture-ledger.json`. The job must have exactly one loader step, spelled
+`./.github/actions/infra-credentials` (census G8b): a second step would export the stand-in over the
+real value. No other action may wrap or copy the loader (also G8b).
 
 **Retiring a token.** The PR that retires `CF_API_TOKEN_R2` (removing `variable "cf_api_token_r2"`
 and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
 `.github/actions/infra-credentials/action.yml`. Otherwise every opted-in job stops at
-`r2_account_token_absent`.
-
-**Follow-ups.**
-
-- [ ] Apply the same strict `true|false` check to `github-app-runtime-token` once its declared
-  default is confirmed.
+`r2_account_tokens_absent`.
 
 **Residuals, each with its gating issue** (each blocks #13199):
 
 - #13623 — the two tokens still sit in `soleur-infra-privileged/prd`, which every Tier-B job's
   Doppler token can read directly. Moving them to their own project is necessary, not sufficient.
+  When it lands, the delivery path must mask the values itself (today it relies on the Tier-B mask
+  loop over the payload).
 - #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
   read every Doppler project, the R2 tokens' included.
 - #13627 — the loader's shell launch honours `BASH_ENV`/`SHELLOPTS` a job could set, and the Tier-B
