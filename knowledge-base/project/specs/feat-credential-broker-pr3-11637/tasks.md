@@ -17,6 +17,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 - [ ] 1.2 Mirror workflow + engine cosign-sign at GHCR and zot; `id-token: write` on `mirror`; `verify` pins the identity.
 - [ ] 1.3 Update consumers: `infra/inngest-bootstrap-mirror-only.test.sh`, `infra/registry-zot-inventory-workflow-guard.test.sh`, the image-pin test, `scripts/pr-fanout-ledger.txt` row.
 - [ ] 1.4 Ship (AC-A15). PR #13625. Its review moved two apps/web-platform/infra edits (the provenance Signature section and the zot retention comment) onto this branch (commit d1873bfa5e, CTO F50 placement); they ship with PR-3a. Hold: mirror and verify dispatches only on the operator's go-ahead.
+  - Carried from PR-3a0 review (2026-12-06): change the C4 `github -> sigstore` edge text in `knowledge-base/engineering/architecture/diagrams/model.c4` from "once per digest" to "only while no signature verifies" and regenerate `model.likec4.json` (`bash scripts/regenerate-c4-model.sh`); the renderer timed out on a contended machine during PR-3a0.
 
 ## PR-3a — approval surfaces (this branch)
 
