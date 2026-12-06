@@ -170,7 +170,8 @@ const JOBS = {
   },
   mirror: {
     if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'",
-    permissions: { contents: "read", packages: "write" },
+    // id-token: write is the OIDC token `cosign sign` exchanges with Fulcio (PR-3a0, CTO F22/F38).
+    permissions: { contents: "read", packages: "write", "id-token": "write" },
     environment: "infra-privileged",
   },
   verify: {
@@ -179,6 +180,43 @@ const JOBS = {
     environment: undefined,
   },
 } as const;
+
+// Signing (PR-3a0 of #11637, obligation 8; CTO rulings F22 and F36-F41 of 2026-12-06, recorded in
+// knowledge-base/project/specs/feat-credential-broker-pr3a0-11637/decision-challenges.md). The mirror
+// job signs the index once, at GHCR; the signature tag is copied to zot; every mode verifies OFFLINE
+// with exactly this identity, the way ci-deploy.sh verifies the app image on the host. The identity is
+// the mirror workflow on main and nothing else (not the app image's COSIGN_IDENTITY_REGEXP).
+const COSIGN_IDENTITY = `https://github.com/jikig-ai/soleur/.github/workflows/${path.basename(WORKFLOW)}@refs/heads/main`;
+const COSIGN_ISSUER = "https://token.actions.githubusercontent.com";
+const COSIGN_WF_REPO = "jikig-ai/soleur";
+const COSIGN_WF_REF = "refs/heads/main";
+const TRUSTED_ROOT = "apps/web-platform/infra/cosign-trusted-root.json";
+// The same installer SHA and cosign version as reusable-release.yml, and the same cosign version as
+// ci-deploy.sh's verifier container (v3.1.1).
+const COSIGN_INSTALLER = "sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6";
+const COSIGN_RELEASE = "v3.1.1";
+// Each pin is one whole engine line, assigned exactly once.
+const COSIGN_PIN_LINES = [
+  `COSIGN_IDENTITY="${COSIGN_IDENTITY}"`,
+  `COSIGN_ISSUER="${COSIGN_ISSUER}"`,
+  `COSIGN_WF_REPO="${COSIGN_WF_REPO}"`,
+  `COSIGN_WF_REF="${COSIGN_WF_REF}"`,
+  `TRUSTED_ROOT="$ROOT/${TRUSTED_ROOT}"`,
+  'GHCR_SIG="${GHCR_REPO}:sha256-${DIGEST#sha256:}"',
+  'ZOT_SIG="${ZOT_REPO}:sha256-${DIGEST#sha256:}"',
+];
+// Measured 2026-12-06 with cosign v3.1.1 (the pinned verifier container, against a throwaway zot):
+// an unsigned image exits 10 and prints exactly this line on stderr. A flag typo, an unreadable trusted
+// root and an unreachable registry each exit 1 with other text, so none of them reads as a refusal.
+const COSIGN_UNSIGNED_RC = 10;
+const COSIGN_UNSIGNED_LINE = "Error: no signatures found";
+// What each job's completion step requires: the whole completion line and the count of its marker.
+const DONE_LINES = {
+  rehearse: "IRON_PROXY_MIRROR_DONE mode=rehearse targets=2 signed=0 unsigned_refused=2",
+  mirror: "IRON_PROXY_MIRROR_DONE mode=mirror targets=2 signed=2 unsigned_refused=0",
+  verify: "IRON_PROXY_MIRROR_DONE mode=verify targets=2 signed=2 unsigned_refused=0",
+} as const;
+const DONE_MARKERS = { rehearse: "IRON_PROXY_MIRROR_UNSIGNED_REFUSED", mirror: "IRON_PROXY_MIRROR_SIGNED", verify: "IRON_PROXY_MIRROR_SIGNED" } as const;
 
 const isEngineStep = (s: Step) => /scripts\/iron-proxy-image-mirror\.sh/.test(`${s.run ?? ""} ${s.uses ?? ""}`);
 
@@ -203,6 +241,8 @@ describe("Guard 2 — mirror workflow shape", () => {
       "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
       // The engine sends its GitHub read through this library (ADR-280): a library-only change can break rehearse.
       "scripts/lib/bearer-curl.sh",
+      // Every mode verifies offline against this root; rehearse reads it on every PR.
+      TRUSTED_ROOT,
     ]);
     const dispatch = wf.on.workflow_dispatch as { inputs?: Record<string, { default?: string; options?: string[] }> };
     expect(Object.keys(dispatch.inputs ?? {})).toEqual(["mode"]);
@@ -244,12 +284,50 @@ describe("Guard 2 — mirror workflow shape", () => {
       expect(run, `${j}: no escape hatch`).not.toMatch(/\|\||set\s+[+]e|exit\s+0|\\\s*\n/);
       const modes = [...run.matchAll(/--mode\s+(\S+)/g)].map((m) => m[1]);
       expect(modes, `${j}: --mode`).toEqual([j]);
-      const done = steps.slice(at + 1).filter((s) => (s.run ?? "").includes(`grep -qx 'IRON_PROXY_MIRROR_DONE mode=${j} targets=2'`));
+      const want = DONE_LINES[j as keyof typeof DONE_LINES];
+      const done = steps.slice(at + 1).filter((s) => (s.run ?? "").includes(`grep -qx '${want}' "$RUNNER_TEMP/engine.log"`));
       expect(done.length, `${j}: completion-line step after the engine`).toBe(1);
+      const marker = DONE_MARKERS[j as keyof typeof DONE_MARKERS];
+      expect(done[0].run, `${j}: the completion step counts the ${marker} lines`).toContain(
+        `[[ "$(grep -c '^${marker} ' "$RUNNER_TEMP/engine.log")" == "2" ]]`,
+      );
       expect(done[0].if, `${j}: completion step if`).toBeUndefined();
       expect(done[0]["continue-on-error"], `${j}: completion step continue-on-error`).toBeUndefined();
       expect((done[0].run ?? "").trimStart().startsWith("set -euo pipefail\n"), `${j}: completion pipefail`).toBe(true);
     }
+  });
+
+  it("each job installs the pinned cosign once, before the engine, with no escape hatch", () => {
+    for (const j of Object.keys(JOBS)) {
+      const steps = wf.jobs[j].steps ?? [];
+      const installs = steps.map((s, i) => [s, i] as const).filter(([s]) => (s.uses ?? "").startsWith("sigstore/cosign-installer@"));
+      expect(installs.length, `${j}: cosign installer steps`).toBe(1);
+      const [s, i] = installs[0];
+      expect(s.uses, `${j}: installer SHA`).toBe(COSIGN_INSTALLER);
+      expect((s.with as Record<string, unknown> | undefined)?.["cosign-release"], `${j}: cosign version`).toBe(COSIGN_RELEASE);
+      expect(s.if, `${j}: installer if`).toBeUndefined();
+      expect(i, `${j}: installer before the engine`).toBeLessThan(steps.findIndex(isEngineStep));
+    }
+  });
+});
+
+describe("Guard 2 — the signing identity is pinned in the engine, once each (PR-3a0)", () => {
+  const text = read(ENGINE);
+  const lines = text.split("\n").map((l) => l.trim());
+
+  it("each pin is one whole engine line, and no pin variable is assigned anywhere else", () => {
+    for (const want of COSIGN_PIN_LINES) {
+      const name = want.slice(0, want.indexOf("="));
+      expect(lines.filter((l) => l === want).length, `${name} pinned line`).toBe(1);
+      expect(lines.filter((l) => l.startsWith(`${name}=`)).length, `${name} assignments`).toBe(1);
+      expect(text.match(new RegExp(`\\b(?:readonly|declare|local|export)\\b[^\\n]*\\b${name}=`, "g")) ?? [], `${name} re-declared`).toEqual([]);
+    }
+  });
+
+  it("the identity is the mirror workflow on main, exactly, and the issuer is GitHub's", () => {
+    expect(COSIGN_IDENTITY).toMatch(/^https:\/\/github\.com\/jikig-ai\/soleur\/\.github\/workflows\/[a-z0-9-]+-image-mirror\.yml@refs\/heads\/main$/);
+    expect(read(path.join(REPO_ROOT, TRUSTED_ROOT)).length, "the trusted root the engine reads exists").toBeGreaterThan(100);
+    expect(text).not.toMatch(/certificate-identity-regexp|certificate-oidc-issuer-regexp/);
   });
 });
 
@@ -276,7 +354,24 @@ describe("Guard 2 — mirror workflow shape", () => {
 // newline, a definition made by alias or by sourcing another file, anything inside an external binary.
 // An author with write access can edit this guard: review is the control.
 const CRANE_READ_SUBCOMMANDS = new Set(["auth", "digest", "manifest", "blob", "validate"]);
-const COPY_CALLS = ['copy "$SRC" "$A"', 'copy "$A" "$B"', 'copy "$SRC" "$GHCR_REF"', 'copy "$GHCR_REF" "$ZOT_REF"'];
+// The fifth carries the GHCR signature tag to zot (CTO F37: sign once, copy the signature).
+const COPY_CALLS = ['copy "$SRC" "$A"', 'copy "$A" "$B"', 'copy "$SRC" "$GHCR_REF"', 'copy "$GHCR_REF" "$ZOT_REF"', 'copy "$GHCR_SIG" "$ZOT_SIG"'];
+// The two cosign exceptions (CTO F41): cosign writes a registry only in sign(), and reads only in
+// cosign_verify(). Each function is defined once with this exact body; `cosign` anywhere else in the
+// engine stays refused, and so does any other cosign subcommand.
+const SIGN_BODY = [
+  'echo "IRON_PROXY_MIRROR_SIGN ref=${GHCR_REPO}@${DIGEST}"',
+  'timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" </dev/null || fail STAGE MSG',
+];
+const COSIGN_VERIFY_BODY = [
+  'timeout -k 5 120 cosign verify --offline --trusted-root="$TRUSTED_ROOT" --certificate-identity "$COSIGN_IDENTITY" ' +
+    '--certificate-oidc-issuer "$COSIGN_ISSUER" --certificate-github-workflow-repository "$COSIGN_WF_REPO" ' +
+    '--certificate-github-workflow-ref "$COSIGN_WF_REF" "${1:?}" </dev/null',
+];
+const COSIGN_PRESENCE_LINE = "command -v cosign >/dev/null || fail STAGE MSG";
+// cosign_verify is called by exactly these two lines, one in each of these functions.
+const COSIGN_VERIFY_CALL = 'err="$(cosign_verify "${repo}@${DIGEST}" 2>&1 >/dev/null)" || rc=$?';
+const COSIGN_VERIFY_CALLERS = ["assert_signed() {", "assert_unsigned_refused() {"];
 // Measured on the engine: 8 crane calls plus `command -v crane`. A normalised view that loses them
 // (an empty or truncated view) reads below this floor instead of passing with nothing to judge.
 const CRANE_TOKEN_FLOOR = 9;
@@ -379,12 +474,36 @@ function engineProblems(text: string): string[] {
   const problems: string[] = [];
   // bodyOf pins the FIRST definition; bash runs the LAST, so a second one must red.
   const code = shellCode(text);
-  for (const f of ["copy", "retry"]) {
+  for (const f of ["copy", "retry", "sign", "cosign_verify", "assert_signed", "assert_unsigned_refused"]) {
     const n = definitionCount(code, f);
     if (n !== 1) problems.push(`${f}() defined ${n} times (want exactly 1)`);
   }
   const cp = bodyOf(lines, "copy() {");
   const rt = bodyOf(lines, "retry() {");
+  const sg = bodyOf(lines, "sign() {");
+  const cv = bodyOf(lines, "cosign_verify() {");
+  const within = (b: { start: number; end: number }, i: number) => b.start >= 0 && b.end >= 0 && i > b.start && i < b.end;
+  if (sg.start < 0 || sg.end < 0) problems.push("sign() body not found");
+  else if (JSON.stringify(sg.body) !== JSON.stringify(SIGN_BODY)) problems.push(`sign() body changed: ${JSON.stringify(sg.body)}`);
+  if (cv.start < 0 || cv.end < 0) problems.push("cosign_verify() body not found");
+  else if (JSON.stringify(cv.body) !== JSON.stringify(COSIGN_VERIFY_BODY)) problems.push(`cosign_verify() body changed: ${JSON.stringify(cv.body)}`);
+  // The one line on which each cosign exception may name cosign; judged with that one word removed.
+  const cosignAllowed = (l: string, i: number): boolean =>
+    (within(sg, i) && collapse(l) === SIGN_BODY[1]) || (within(cv, i) && collapse(l) === COSIGN_VERIFY_BODY[0]) || collapse(l) === COSIGN_PRESENCE_LINE;
+  // sign is called by one bare statement, in the mirror arm; cosign_verify by the two pinned callers.
+  const mirrorArm = { start: lines.findIndex((l) => l === "  mirror)"), end: -1 };
+  mirrorArm.end = mirrorArm.start < 0 ? -1 : lines.findIndex((l, i) => i > mirrorArm.start && l.trim() === ";;");
+  const signCalls = lines.flatMap((l, i) => (!within(sg, i) && i !== sg.start && /(?<![\w.$-])sign(?![\w.=\\-])/.test(l) ? [[collapse(l), i] as const] : []));
+  if (signCalls.length !== 1 || signCalls[0][0] !== "sign" || !within(mirrorArm, signCalls[0][1])) {
+    problems.push(`sign calls ${JSON.stringify(signCalls.map(([l]) => l))} are not exactly one bare sign statement in the mirror arm`);
+  }
+  const callerBodies = COSIGN_VERIFY_CALLERS.map((h) => bodyOf(lines, h));
+  const verifyCalls = lines.flatMap((l, i) => (!within(cv, i) && i !== cv.start && /\bcosign_verify\b/.test(l) ? [[collapse(l), i] as const] : []));
+  const callersOk =
+    verifyCalls.length === 2 &&
+    verifyCalls.every(([l]) => l === COSIGN_VERIFY_CALL) &&
+    callerBodies.every((b) => verifyCalls.filter(([, i]) => within(b, i)).length === 1);
+  if (!callersOk) problems.push(`cosign_verify calls ${JSON.stringify(verifyCalls.map(([l]) => l))} are not exactly the two pinned callers`);
   if (cp.start < 0 || cp.end < 0) problems.push("copy() body not found");
   else if (JSON.stringify(cp.body) !== JSON.stringify(COPY_BODY)) problems.push(`copy() body changed: ${JSON.stringify(cp.body)}`);
   if (rt.start < 0 || rt.end < 0) problems.push("retry() body not found");
@@ -406,7 +525,7 @@ function engineProblems(text: string): string[] {
     for (const re of [/crane/g, /\bcopy\b/g]) {
       if ((d.match(re) ?? []).length > (l.match(re) ?? []).length) problems.push(`${at}: crane or copy spelled through quotes or escapes`);
     }
-    for (const what of writerHits(l)) problems.push(`${at}: ${what}`);
+    for (const what of writerHits(cosignAllowed(l, i) ? l.replace(/\bcosign\b/, "") : l)) problems.push(`${at}: ${what}`);
     if (BACKTICK.test(l)) problems.push(`${at}: a backtick command substitution`);
     if (/\bretry\b/.test(l) && l !== "retry() {" && !/\bretry\s+timeout -k 5 \d+ crane\s/.test(l)) problems.push(`${at}: retry call shape`);
     if (/\bcurl\b/.test(l) && !CURL_LINES.has(collapse(l))) problems.push(`${at}: a curl call that is not the pinned zot reachability read`);
@@ -424,7 +543,7 @@ function engineProblems(text: string): string[] {
     .flatMap((l, i) => (i >= cp.start && i <= cp.end && cp.start >= 0 ? [] : /\bcopy\b/.test(l) ? [l.trim()] : []))
     .sort();
   if (JSON.stringify(calls) !== JSON.stringify([...COPY_CALLS].sort())) {
-    problems.push(`copy calls ${JSON.stringify(calls)} are not exactly the four reviewed arm lines`);
+    problems.push(`copy calls ${JSON.stringify(calls)} are not exactly the five reviewed arm lines`);
   }
   return problems;
 }
@@ -444,8 +563,11 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
   const BC_URL = '"https://api.github.com/orgs/${org}/packages/container/${package}")" \\';
   const NOT_ALLOWED = /is not an allowed subcommand here/;
   const QUOTED = /spelled through quotes or escapes/;
-  const ARM_SET = /are not exactly the four reviewed arm lines/;
+  const ARM_SET = /are not exactly the five reviewed arm lines/;
   const BC = /the bc_curl call is not the pinned visibility read/;
+  const SIGN = /^sign\(\) \{$/m;
+  const SIGN_CALLS = /are not exactly one bare sign statement in the mirror arm/;
+  const VERIFY_CALLS = /are not exactly the two pinned callers/;
   const mutants: [string, () => string, RegExp][] = [
     ["1 a non-allowed subcommand", () => insertAfter(text, VT, "  crane index append a b"), /crane index is not an allowed/],
     ["2 a flag before the subcommand", () => insertAfter(text, LOGIN, "  crane --insecure copy a b"), /crane --insecure is not an allowed/],
@@ -497,6 +619,20 @@ describe("Guard 2b self-test — the registry-write guard reds on each reviewed 
     ["11d a second bc_curl", () => insertAfter(text, VT, "  bc_curl iron-proxy-image-mirror 'Authorization:Bearer :GITHUB_TOKEN' -- https://x.example"), /2 bc_curl lines/],
     ["12a a second plain curl", () => insertAfter(text, VT, '  curl -s "http://${ZOT}/v2/"'), /not the pinned zot reachability read/],
     ["12b curl -X PUT", () => insertAfter(text, VT, '  curl -X PUT "http://${ZOT}/v2/x/manifests/y"'), /not the pinned zot reachability read/],
+    // The two cosign exceptions (CTO F41) and nothing wider.
+    ["13a a second cosign sign line inside sign()", () => insertAfter(text, SIGN, '  timeout -k 5 180 cosign sign --yes "${ZOT_REPO}@${DIGEST}" </dev/null || fail sign "x"'), /sign\(\) body changed/],
+    ["13b cosign sign outside sign()", () => insertAfter(text, VT, '  cosign sign --yes "${ZOT_REPO}@${DIGEST}"'), /another registry-writing tool/],
+    ["13c cosign verify outside cosign_verify()", () => insertAfter(text, VT, '  cosign verify "$1" >/dev/null'), /another registry-writing tool/],
+    ["13d a cosign verify flag that differs from the pin", () => text.replace('--certificate-oidc-issuer "$COSIGN_ISSUER"', '--certificate-oidc-issuer-regexp ".*"'), /cosign_verify\(\) body changed/],
+    ["13e cosign copy", () => insertAfter(text, VT, '  cosign copy "$1" "$2"'), /another registry-writing tool/],
+    ["13f cosign attach", () => insertAfter(text, VT, '  cosign attach signature "$1"'), /another registry-writing tool/],
+    ["13g the pinned sign line moved out of sign()", () => insertAfter(text, VT, '  timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" </dev/null || fail sign "x"'), /another registry-writing tool/],
+    ["13h sign called from the verify arm", () => text.replace('\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac', '\n    sign\n    verify_target "$ZOT_REF"\n    assert_signed "$ZOT_REPO"\n    ;;\nesac'), SIGN_CALLS],
+    ["13i sign called from the rehearse arm", () => text.replace('    assert_unsigned_refused "$B_REPO"\n', '    assert_unsigned_refused "$B_REPO"\n    sign\n'), SIGN_CALLS],
+    ["13j a second sign() definition", () => `${text}\nfunction sign { :; }\n`, /sign\(\) defined 2 times/],
+    ["13k cosign_verify called from another function", () => insertAfter(text, VT, '  err="$(cosign_verify "${repo}@${DIGEST}" 2>&1 >/dev/null)" || rc=$?'), VERIFY_CALLS],
+    ["13l cosign_verify called with a tag, not the digest", () => text.replace('err="$(cosign_verify "${repo}@${DIGEST}"', 'err="$(cosign_verify "${repo}:${MIRROR_TAG}"'), VERIFY_CALLS],
+    ["13m a quoted cosign", () => insertAfter(text, VT, '  "cosign" sign x'), /another registry-writing tool/],
   ];
 
   it.each(mutants)("mutant %s is refused for its reason", (_label, make, reason) => {
@@ -556,13 +692,17 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
 
   it("each mode runs exactly these statements, in this order; crane writes a registry only in copy()", () => {
     expect(arm("rehearse")).toEqual([
-      'A="${ZOT}/rehearse/a:${MIRROR_TAG}"',
-      'B="${ZOT}/rehearse/b:${MIRROR_TAG}"',
+      'A_REPO="${ZOT}/rehearse/a"',
+      'B_REPO="${ZOT}/rehearse/b"',
+      'A="${A_REPO}:${MIRROR_TAG}"',
+      'B="${B_REPO}:${MIRROR_TAG}"',
       'copy "$SRC" "$A"',
       'verify_target "$A"',
+      'assert_unsigned_refused "$A_REPO"',
       'assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"',
       'copy "$A" "$B"',
       'verify_target "$B"',
+      'assert_unsigned_refused "$B_REPO"',
     ]);
     expect(arm("mirror")).toEqual([
       "ghcr_login",
@@ -571,8 +711,12 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
       'copy "$SRC" "$GHCR_REF"',
       'assert_ghcr_private "$PACKAGE"',
       'verify_target "$GHCR_REF"',
+      "sign",
+      'assert_signed "$GHCR_REPO"',
       'copy "$GHCR_REF" "$ZOT_REF"',
+      'copy "$GHCR_SIG" "$ZOT_SIG"',
       'verify_target "$ZOT_REF"',
+      'assert_signed "$ZOT_REPO"',
     ]);
     expect(arm("verify")).toEqual([
       "ghcr_login",
@@ -582,9 +726,38 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
       "assert_zot_reachable",
       'assert_ghcr_private "$PACKAGE"',
       'verify_target "$GHCR_REF"',
+      'assert_signed "$GHCR_REPO"',
       'verify_target "$ZOT_REF"',
+      'assert_signed "$ZOT_REPO"',
     ]);
     expect(engineProblems(text), "crane allowlist and copy call set").toEqual([]);
+  });
+
+  it("mirror: signed and verified at GHCR before any zot write; the signature reaches zot and is verified there", () => {
+    const a = arm("mirror");
+    const ghcrChecked = idx(a, 'verify_target "$GHCR_REF"');
+    const sign = idx(a, "sign");
+    const ghcrSigned = idx(a, 'assert_signed "$GHCR_REPO"');
+    const zotCopy = idx(a, 'copy "$GHCR_REF" "$ZOT_REF"');
+    const sigCopy = idx(a, 'copy "$GHCR_SIG" "$ZOT_SIG"');
+    const zotSigned = idx(a, 'assert_signed "$ZOT_REPO"');
+    expect(sign, "sign after the GHCR digest and children check").toBeGreaterThan(ghcrChecked);
+    expect(ghcrSigned, "GHCR signature verified right after signing").toBe(sign + 1);
+    expect(ghcrSigned, "GHCR signature verified before any zot write").toBeLessThan(zotCopy);
+    expect(sigCopy, "signature copied after the image").toBeGreaterThan(zotCopy);
+    expect(zotSigned, "zot signature verified last").toBe(a.length - 1);
+  });
+
+  it("verify: each target's signature is verified after its digest check", () => {
+    const a = arm("verify");
+    expect(idx(a, 'assert_signed "$GHCR_REPO"')).toBe(idx(a, 'verify_target "$GHCR_REF"') + 1);
+    expect(idx(a, 'assert_signed "$ZOT_REPO"')).toBe(idx(a, 'verify_target "$ZOT_REF"') + 1);
+  });
+
+  it("rehearse: the real cosign must refuse each unsigned copy, right after that copy is checked", () => {
+    const a = arm("rehearse");
+    expect(idx(a, 'assert_unsigned_refused "$A_REPO"')).toBe(idx(a, 'verify_target "$A"') + 1);
+    expect(idx(a, 'assert_unsigned_refused "$B_REPO"')).toBe(idx(a, 'verify_target "$B"') + 1);
   });
 
   it("mirror: absent-or-private, push, private, then zot", () => {
@@ -997,6 +1170,114 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(pub.rc).toBe(1);
     expect(pub.stdout).not.toContain("REACHED-NEXT-STEP");
     expect(pub.stderr).toContain("delete the package");
+  });
+});
+
+// Guard 2d drives the engine's own signing functions (extracted from the engine, run with the engine's
+// own `fail` and its own pin lines) against a fake cosign on PATH. It covers AC-A15's "verify fails on
+// an unsigned index" and the mirror-leg half of AC-L8's "refuses an unsigned or wrongly signed index"
+// (CTO F36; the restore-engine half lands with obligation 7 in PR-3b). The wrong-identity answer's exact
+// cosign text is not measured (no keyless-signed image was available offline); the engine treats every
+// non-zero answer as a refusal, so the fixture's text does not decide the verdict.
+describe("Guard 2d — each cosign answer leads where CTO F36 and F39 say", () => {
+  const text = read(ENGINE);
+  const FUNCS = ["cosign_verify", "assert_signed", "assert_unsigned_refused", "sign"];
+  const DIGEST = `sha256:${"ab".repeat(32)}`;
+  const GHCR_REPO = "ghcr.io/jikig-ai/mirror-under-test";
+  const extract = (): string => {
+    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], `ROOT=${JSON.stringify(REPO_ROOT)}`];
+    for (const want of COSIGN_PIN_LINES.slice(0, 5)) parts.push(text.split("\n").find((l) => l === want));
+    for (const f of FUNCS) parts.push(new RegExp(`^${f}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0]);
+    if (parts.some((p) => !p)) throw new Error("could not extract the engine's signing functions");
+    return parts.join("\n");
+  };
+  // Fake cosign answers: `ok` (exit 0, a JSON payload), `unsigned` (the measured v3.1.1 answer),
+  // `wrongid` (exit 12, an unmeasured mismatch text), `typo` (the measured unknown-flag answer, exit 1),
+  // `unsigned-rc1` (the unsigned text under another exit code) and `rc10-other` (exit 10, other text).
+  const ANSWERS: Record<string, [number, string]> = {
+    ok: [0, ""],
+    unsigned: [COSIGN_UNSIGNED_RC, `${COSIGN_UNSIGNED_LINE}\nerror during command execution: no signatures found`],
+    wrongid: [12, "Error: no matching signatures: none of the expected identities matched what was in the certificate"],
+    typo: [1, "Error: unknown flag: --certificate-identityy\nerror during command execution: unknown flag: --certificate-identityy"],
+    "unsigned-rc1": [1, COSIGN_UNSIGNED_LINE],
+    "rc10-other": [COSIGN_UNSIGNED_RC, "Error: something else"],
+  };
+  type Run = { rc: number | null; stdout: string; stderr: string; argv: string[][] };
+  const run = (call: string, answer: string): Run => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mirror-cosign-"));
+    try {
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      const [rc, err] = ANSWERS[answer];
+      writeFileSync(path.join(dir, "err"), err ? `${err}\n` : "");
+      // One record per call: each argument on its own line, then a separator line.
+      writeFileSync(
+        path.join(bin, "cosign"),
+        `#!/usr/bin/env bash\nfor a in "$@"; do printf '%s\\n' "$a" >> "${dir}/argv"; done\necho --- >> "${dir}/argv"\n` +
+          `[[ -t 0 ]] || cat >/dev/null\nprintf '[{"critical":{}}]\\n'\ncat "${dir}/err" >&2\nexit ${rc}\n`,
+      );
+      chmodSync(path.join(bin, "cosign"), 0o755);
+      const script =
+        `set -euo pipefail\nDIGEST=${DIGEST}\nGHCR_REPO=${GHCR_REPO}\nSIGNED=0\nREFUSED=0\n${extract()}\n` +
+        `${call}\necho "REACHED-NEXT-STEP signed=$SIGNED refused=$REFUSED"\n`;
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir } as unknown as NodeJS.ProcessEnv });
+      const raw = existsSync(path.join(dir, "argv")) ? readFileSync(path.join(dir, "argv"), "utf8") : "";
+      const argv = raw.split("---\n").filter(Boolean).map((rec) => rec.replace(/\n$/, "").split("\n"));
+      return { rc: r.status, stdout: r.stdout, stderr: r.stderr, argv };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const verifyArgv = (ref: string) => [
+    "verify", "--offline", `--trusted-root=${path.join(REPO_ROOT, TRUSTED_ROOT)}`,
+    "--certificate-identity", COSIGN_IDENTITY,
+    "--certificate-oidc-issuer", COSIGN_ISSUER,
+    "--certificate-github-workflow-repository", COSIGN_WF_REPO,
+    "--certificate-github-workflow-ref", COSIGN_WF_REF,
+    ref,
+  ];
+
+  it("assert_signed: a verified signature proceeds, counts, and cosign got exactly the pinned flags on the digest", () => {
+    const r = run(`assert_signed ${GHCR_REPO}`, "ok");
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`IRON_PROXY_MIRROR_SIGNED target=${GHCR_REPO}@${DIGEST}`);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP signed=1 refused=0");
+    expect(r.argv).toEqual([verifyArgv(`${GHCR_REPO}@${DIGEST}`)]);
+  });
+
+  it.each(["unsigned", "wrongid", "typo", "unsigned-rc1", "rc10-other"])("assert_signed refuses the %s answer and stops the run", (answer) => {
+    const r = run(`assert_signed ${GHCR_REPO}`, answer);
+    expect(r.rc).toBe(1);
+    expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(r.stdout).not.toContain("IRON_PROXY_MIRROR_SIGNED");
+    expect(r.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=signature /m);
+    expect(r.argv).toEqual([verifyArgv(`${GHCR_REPO}@${DIGEST}`)]);
+  });
+
+  it("assert_unsigned_refused: only the measured unsigned answer counts as a refusal", () => {
+    const r = run(`assert_unsigned_refused ${GHCR_REPO}`, "unsigned");
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`IRON_PROXY_MIRROR_UNSIGNED_REFUSED target=${GHCR_REPO}@${DIGEST}`);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP signed=0 refused=1");
+    expect(r.argv).toEqual([verifyArgv(`${GHCR_REPO}@${DIGEST}`)]);
+  });
+
+  it.each(["ok", "wrongid", "typo", "unsigned-rc1", "rc10-other"])("assert_unsigned_refused fails the run on the %s answer", (answer) => {
+    const r = run(`assert_unsigned_refused ${GHCR_REPO}`, answer);
+    expect(r.rc).toBe(1);
+    expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(r.stdout).not.toContain("IRON_PROXY_MIRROR_UNSIGNED_REFUSED");
+    expect(r.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=rehearse-signature /m);
+  });
+
+  it("sign: signs the GHCR digest, never a tag, and a failed sign stops the run", () => {
+    const ok = run("sign", "ok");
+    expect(ok.rc, ok.stderr).toBe(0);
+    expect(ok.argv).toEqual([["sign", "--yes", `${GHCR_REPO}@${DIGEST}`]]);
+    const bad = run("sign", "typo");
+    expect(bad.rc).toBe(1);
+    expect(bad.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(bad.stderr).toMatch(/^::error::IRON_PROXY_MIRROR_FAIL stage=sign /m);
   });
 });
 

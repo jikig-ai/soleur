@@ -9,12 +9,16 @@
 #   rehearse  every pull request that touches the pin, engine, guard test, zot pin, the bearer
 #             library the engine sends its token through (scripts/lib/bearer-curl.sh) or this file.
 #             Copies the pinned index between two repos of a throwaway zot inside the runner and
-#             checks both copies the same way production is checked. Writes nothing outside the
-#             runner. Advisory (not a required check); the guard test is the required gate.
+#             checks both copies the same way production is checked, then requires the real cosign
+#             to REFUSE each unsigned copy (no OIDC here, so nothing signs). Writes nothing outside
+#             the runner. Advisory (not a required check); the guard test is the required gate.
 #   mirror    PRODUCTION WRITE. Dispatch from main with mode=mirror, only on the operator's
-#             go-ahead. docker.io -> GHCR (private) -> zot through the cf-tunnel bridge.
+#             go-ahead. docker.io -> GHCR (private), keyless-signed there with this workflow's
+#             identity (id-token: write), then the image and its signature tag -> zot through the
+#             cf-tunnel bridge; each signature is verified offline with the pinned identity.
 #   verify    Read-only. Dispatch from main with mode=verify, at least 3 hours after mirror, so zot
-#             retention (untagged after 2 h, gc every 1 h) has had its chance to prune.
+#             retention (untagged after 2 h, gc every 1 h) has had its chance to prune. Re-verifies
+#             both copies and both signatures.
 #
 # No schedule and no push trigger: nothing here runs against production as a side effect of a merge.
 name: iron-proxy image mirror
@@ -28,6 +32,7 @@ on:
       - 'apps/web-platform/infra/zot-image.provenance.md'
       - 'apps/web-platform/test/infra/iron-proxy-image-pin.test.ts'
       - 'scripts/lib/bearer-curl.sh'
+      - 'apps/web-platform/infra/cosign-trusted-root.json'
   workflow_dispatch:
     inputs:
       mode:
@@ -79,6 +84,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Install cosign (pinned; the same SHA and cosign version as reusable-release.yml and ci-deploy.sh)
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.1
+
       - name: Start a throwaway zot (the production zot image pin)
         run: |
           set -euo pipefail
@@ -107,8 +117,10 @@ jobs:
       - name: Require the engine's completion line
         run: |
           set -euo pipefail
-          grep -qx 'IRON_PROXY_MIRROR_DONE mode=rehearse targets=2' "$RUNNER_TEMP/engine.log" \
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=rehearse targets=2 signed=0 unsigned_refused=2' "$RUNNER_TEMP/engine.log" \
             || { echo "::error::engine did not print its completion line"; exit 1; }
+          [[ "$(grep -c '^IRON_PROXY_MIRROR_UNSIGNED_REFUSED ' "$RUNNER_TEMP/engine.log")" == "2" ]] \
+            || { echo "::error::engine did not print two IRON_PROXY_MIRROR_UNSIGNED_REFUSED lines"; exit 1; }
           { echo '### iron-proxy image rehearsal'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   mirror:
@@ -121,6 +133,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # The OIDC token the engine's keyless `cosign sign` exchanges with Fulcio (PR-3a0 of #11637).
+      id-token: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -135,6 +149,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install cosign (pinned; the same SHA and cosign version as reusable-release.yml and ci-deploy.sh)
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.1
 
       # Logs docker in to zot (127.0.0.1:5000) with the push credential; crane reads the same
       # docker config, so the engine's zot copy uses it.
@@ -155,8 +174,10 @@ jobs:
       - name: Require the engine's completion line
         run: |
           set -euo pipefail
-          grep -qx 'IRON_PROXY_MIRROR_DONE mode=mirror targets=2' "$RUNNER_TEMP/engine.log" \
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=mirror targets=2 signed=2 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
             || { echo "::error::engine did not print its completion line"; exit 1; }
+          [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED ' "$RUNNER_TEMP/engine.log")" == "2" ]] \
+            || { echo "::error::engine did not print two IRON_PROXY_MIRROR_SIGNED lines"; exit 1; }
           { echo '### iron-proxy image mirror'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tear down cloudflared registry bridge
@@ -192,6 +213,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Install cosign (pinned; the same SHA and cosign version as reusable-release.yml and ci-deploy.sh)
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.1
+
       - name: Install Doppler CLI
         uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
 
@@ -218,8 +244,10 @@ jobs:
       - name: Require the engine's completion line
         run: |
           set -euo pipefail
-          grep -qx 'IRON_PROXY_MIRROR_DONE mode=verify targets=2' "$RUNNER_TEMP/engine.log" \
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=verify targets=2 signed=2 unsigned_refused=0' "$RUNNER_TEMP/engine.log" \
             || { echo "::error::engine did not print its completion line"; exit 1; }
+          [[ "$(grep -c '^IRON_PROXY_MIRROR_SIGNED ' "$RUNNER_TEMP/engine.log")" == "2" ]] \
+            || { echo "::error::engine did not print two IRON_PROXY_MIRROR_SIGNED lines"; exit 1; }
           { echo '### iron-proxy image verify'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tear down cloudflared registry bridge

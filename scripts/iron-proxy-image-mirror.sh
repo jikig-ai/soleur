@@ -6,11 +6,20 @@
 #
 #   print-pin  print the parsed pin (no network). Used by the guard test.
 #   rehearse   docker.io@D -> 127.0.0.1:5000/rehearse/a -> 127.0.0.1:5000/rehearse/b on a throwaway
-#              registry inside the runner; also proves GITHUB_TOKEN can read GHCR package visibility.
-#   mirror     docker.io@D -> ghcr.io/<mirror_repo>:<tag> -> 127.0.0.1:5000/<mirror_repo>:<tag> (zot
-#              through the cf-tunnel bridge). PRODUCTION WRITE: run only on the operator's go-ahead.
-#   verify     read-only re-check of both production copies (run >= 3 h after mirror, so zot
-#              retention has had its chance to prune).
+#              registry inside the runner; also proves GITHUB_TOKEN can read GHCR package visibility,
+#              and that the real cosign verify REFUSES each unsigned copy (no OIDC here, so nothing signs).
+#   mirror     docker.io@D -> ghcr.io/<mirror_repo>:<tag>, signed there (keyless cosign, the mirror
+#              workflow's own identity) and verified, then the image and its signature tag ->
+#              127.0.0.1:5000/<mirror_repo> (zot through the cf-tunnel bridge), verified again.
+#              PRODUCTION WRITE: run only on the operator's go-ahead.
+#   verify     read-only re-check of both production copies and both signatures (run >= 3 h after
+#              mirror, so zot retention has had its chance to prune).
+#
+# Signing (obligation 8 of the dependency review; PR-3a0 of #11637, CTO F22 and F36-F41): the index is
+# signed ONCE, at GHCR, and the signature tag sha256-<hex> is copied to zot like any other tag (the
+# shape scripts/registry-restore-from-ghcr.sh already restores). Every verification is offline against
+# the trusted root ci-deploy.sh uses, with EXACTLY the identity below: the mirror workflow on main.
+# cosign signs only in sign() and verifies only in cosign_verify(); the guard test pins both bodies.
 #
 # The only input is --mode. The image, digest and tag come from the pin file; any other argument is
 # refused. Every copy is digest-preserving (crane copies the index bytes unchanged), and every
@@ -22,7 +31,10 @@
 # Exit codes: 0 every target verified; 1 a copy or a check failed (with one
 # `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr); 64 usage; 78 refused to run under xtrace (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
-# target, then `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>`. The workflow requires that last line.
+# target, one `IRON_PROXY_MIRROR_SIGNED target=<repo>@<D>` per verified signature (mirror, verify) or
+# one `IRON_PROXY_MIRROR_UNSIGNED_REFUSED target=<repo>@<D>` per refused unsigned copy (rehearse), then
+# `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n> signed=<n> unsigned_refused=<n>`. The workflow
+# requires that last line and the count of its mode's marker.
 set -euo pipefail
 # Never trace (#7797): this script handles a live credential, and a refusal conditional on the
 # environment would open whenever the credential is acquired after this line.
@@ -48,6 +60,14 @@ ZOT="127.0.0.1:5000"
 # Existing private package pushed by this repository's own workflow; the rehearsal reads its
 # visibility to prove the GHCR API path works with GITHUB_TOKEN before the first real mirror.
 VISIBILITY_SELFTEST_PACKAGE="soleur-inngest-bootstrap"
+# The signing identity, pinned. Only the mirror job of this workflow, on main, can produce a signature
+# that verifies; the app image's COSIGN_IDENTITY_REGEXP (reusable-release.yml) does not. Offline, as
+# ci-deploy.sh verifies on the host, so a stale trusted root fails here rather than there.
+COSIGN_IDENTITY="https://github.com/jikig-ai/soleur/.github/workflows/iron-proxy-image-mirror.yml@refs/heads/main"
+COSIGN_ISSUER="https://token.actions.githubusercontent.com"
+COSIGN_WF_REPO="jikig-ai/soleur"
+COSIGN_WF_REF="refs/heads/main"
+TRUSTED_ROOT="$ROOT/apps/web-platform/infra/cosign-trusted-root.json"
 
 # One row per field in the sidecar's Pin table: `| <field> | `<value>` |`. Zero or two rows refuse.
 # The value is one backticked (or bare) cell, the same strict shape the guard test parses.
@@ -79,6 +99,8 @@ fi
 
 command -v crane >/dev/null || fail setup "crane is not installed"
 command -v jq >/dev/null || fail setup "jq is not installed"
+command -v cosign >/dev/null || fail setup "cosign is not installed"
+[[ -r "$TRUSTED_ROOT" ]] || fail setup "the cosign trusted root is not readable: ${TRUSTED_ROOT}"
 
 # Bounded retry around registry restarts and tunnel resets; keeps the last exit status. Never use
 # it inside a pipe. A $(...) capture keeps every attempt's output, so a partial failed try is
@@ -181,6 +203,8 @@ assert_zot_reachable() {
 }
 
 VERIFIED=0
+SIGNED=0
+REFUSED=0
 INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json "
 # The blobs an attestation manifest names: its config and every layer, one per line. A missing or
 # null digest anywhere refuses (jq -e sees no output); none is skipped. The guard test runs this
@@ -233,6 +257,48 @@ verify_target() {
   VERIFIED=$((VERIFIED + 1))
 }
 
+# The one cosign read: verify <repo>@<digest> offline with the pinned identity. Its only callers are
+# assert_signed and assert_unsigned_refused, and both pass the digest form, never a tag.
+cosign_verify() {
+  timeout -k 5 120 cosign verify --offline --trusted-root="$TRUSTED_ROOT" --certificate-identity "$COSIGN_IDENTITY" \
+    --certificate-oidc-issuer "$COSIGN_ISSUER" --certificate-github-workflow-repository "$COSIGN_WF_REPO" \
+    --certificate-github-workflow-ref "$COSIGN_WF_REF" "${1:?}" </dev/null
+}
+
+# Every non-zero answer refuses: no signature, a signature by any other identity, an unreadable trusted
+# root, a registry fault. None of them is retried: a re-run of the mode is the retry.
+assert_signed() {
+  local repo="$1" rc=0 err last
+  err="$(cosign_verify "${repo}@${DIGEST}" 2>&1 >/dev/null)" || rc=$?
+  last="${err##*$'\n'}"
+  [[ "$rc" -eq 0 ]] || fail signature "cosign verify refused ${repo}@${DIGEST} with the pinned identity (rc=${rc}): ${last}. Nothing downstream of this check ran"
+  echo "IRON_PROXY_MIRROR_SIGNED target=${repo}@${DIGEST} identity=pinned"
+  SIGNED=$((SIGNED + 1))
+}
+
+# Rehearse has no OIDC token, so nothing signs; the real cosign must REFUSE the unsigned copy, and only
+# the measured unsigned answer counts (cosign v3.1.1: exit 10 and this exact stderr line). A flag typo,
+# an unreadable trusted root or an unreachable registry exits 1 with other text and fails the run, so a
+# broken call cannot pass as a refusal.
+assert_unsigned_refused() {
+  local repo="$1" rc=0 err last
+  err="$(cosign_verify "${repo}@${DIGEST}" 2>&1 >/dev/null)" || rc=$?
+  last="${err##*$'\n'}"
+  [[ "$rc" -ne 0 ]] || fail rehearse-signature "cosign verify ACCEPTED the unsigned rehearsal copy ${repo}@${DIGEST}: the pinned identity check cannot refuse"
+  if [[ "$rc" -ne 10 ]] || ! grep -qxF 'Error: no signatures found' <<<"$err"; then
+    fail rehearse-signature "cosign verify failed on ${repo}@${DIGEST} for a reason other than a missing signature (rc=${rc}): ${last}. A broken call is not a refusal"
+  fi
+  echo "IRON_PROXY_MIRROR_UNSIGNED_REFUSED target=${repo}@${DIGEST}"
+  REFUSED=$((REFUSED + 1))
+}
+
+# The one cosign write: keyless-sign the GHCR index by digest (the mirror job's OIDC token). Mirror mode
+# only, after the GHCR copy is checked and before anything reaches zot.
+sign() {
+  echo "IRON_PROXY_MIRROR_SIGN ref=${GHCR_REPO}@${DIGEST}"
+  timeout -k 5 180 cosign sign --yes "${GHCR_REPO}@${DIGEST}" </dev/null || fail sign "cosign sign failed for ${GHCR_REPO}@${DIGEST}; nothing reached zot. Re-run mirror mode (the GHCR copy is digest-identical, so a re-run re-signs it)"
+}
+
 copy() {
   local src="$1" dst="$2"
   echo "IRON_PROXY_MIRROR_COPY src=${src} dst=${dst}"
@@ -246,19 +312,28 @@ ghcr_login() {
 }
 
 SRC="${UPSTREAM_REPO}@${DIGEST}"
-GHCR_REF="ghcr.io/${MIRROR_REPO}:${MIRROR_TAG}"
-ZOT_REF="${ZOT}/${MIRROR_REPO}:${MIRROR_TAG}"
+GHCR_REPO="ghcr.io/${MIRROR_REPO}"
+ZOT_REPO="${ZOT}/${MIRROR_REPO}"
+GHCR_REF="${GHCR_REPO}:${MIRROR_TAG}"
+ZOT_REF="${ZOT_REPO}:${MIRROR_TAG}"
+# The signature's tag: cosign keys it on the signed digest (the referrers tag scheme GHCR serves).
+GHCR_SIG="${GHCR_REPO}:sha256-${DIGEST#sha256:}"
+ZOT_SIG="${ZOT_REPO}:sha256-${DIGEST#sha256:}"
 PACKAGE="${MIRROR_REPO#*/}"
 
 case "$MODE" in
   rehearse)
-    A="${ZOT}/rehearse/a:${MIRROR_TAG}"
-    B="${ZOT}/rehearse/b:${MIRROR_TAG}"
+    A_REPO="${ZOT}/rehearse/a"
+    B_REPO="${ZOT}/rehearse/b"
+    A="${A_REPO}:${MIRROR_TAG}"
+    B="${B_REPO}:${MIRROR_TAG}"
     copy "$SRC" "$A"
     verify_target "$A"
+    assert_unsigned_refused "$A_REPO"
     assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"
     copy "$A" "$B"
     verify_target "$B"
+    assert_unsigned_refused "$B_REPO"
     ;;
   mirror)
     ghcr_login
@@ -271,8 +346,14 @@ case "$MODE" in
     copy "$SRC" "$GHCR_REF"
     assert_ghcr_private "$PACKAGE"
     verify_target "$GHCR_REF"
+    # Signed and verified at GHCR before anything reaches zot, so zot never holds an unsigned copy
+    # this run produced.
+    sign
+    assert_signed "$GHCR_REPO"
     copy "$GHCR_REF" "$ZOT_REF"
+    copy "$GHCR_SIG" "$ZOT_SIG"
     verify_target "$ZOT_REF"
+    assert_signed "$ZOT_REPO"
     ;;
   verify)
     ghcr_login
@@ -282,9 +363,16 @@ case "$MODE" in
     assert_zot_reachable
     assert_ghcr_private "$PACKAGE"
     verify_target "$GHCR_REF"
+    assert_signed "$GHCR_REPO"
     verify_target "$ZOT_REF"
+    assert_signed "$ZOT_REPO"
     ;;
 esac
 
 [[ "$VERIFIED" -eq 2 ]] || fail count "verified ${VERIFIED} targets, expected 2"
-echo "IRON_PROXY_MIRROR_DONE mode=${MODE} targets=${VERIFIED}"
+if [[ "$MODE" == "rehearse" ]]; then
+  [[ "$REFUSED" -eq 2 && "$SIGNED" -eq 0 ]] || fail count "rehearse saw ${REFUSED} unsigned refusals and ${SIGNED} signatures, expected 2 and 0"
+else
+  [[ "$SIGNED" -eq 2 && "$REFUSED" -eq 0 ]] || fail count "${MODE} verified ${SIGNED} signatures, expected 2"
+fi
+echo "IRON_PROXY_MIRROR_DONE mode=${MODE} targets=${VERIFIED} signed=${SIGNED} unsigned_refused=${REFUSED}"
