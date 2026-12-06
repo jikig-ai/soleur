@@ -478,7 +478,7 @@ def action_env(env, w):
         if not m:
             if "${{" in v: fatal("env %s: unrendered expression %r" % (k, v))
             res[k] = v; continue
-        mi = re.fullmatch(r"inputs\.([a-z-]+)", m.group(1))
+        mi = re.fullmatch(r"inputs\.([a-z][a-z0-9-]*)", m.group(1))
         if mi and mi.group(1) in inp: res[k] = inp[mi.group(1)]
         else: fatal("action.yml env %s: unknown expression form %r; add the form to action_env()" % (k, m.group(1)))
     return res
