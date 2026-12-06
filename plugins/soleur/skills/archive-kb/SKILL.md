@@ -99,7 +99,7 @@ commit and `carried-from=` the reviewed head. Before posting, the block re-reads
 arrived meanwhile. Each outcome prints one `ARCHIVE_ROUTE` line naming the next step: `posted` (re-run the arm
 check), `refused` with the checker's verdict (`reason=<token>`, listed by `--help`) or `checker did not run` (run
 `soleur:review`), `refused: checker not found` (the plugin root did not resolve: re-run with the installed plugin
-root as a `CLAUDE_PLUGIN_ROOT=` prefix in the same call, never a path inside this checkout, whose copy the commit
+root as a `CLAUDE_PLUGIN_ROOT=<installed plugin root>` prefix in the same call, never a path inside this checkout, whose copy the commit
 under check could have changed; else run `soleur:review`), `read-failed`
 (re-run this block once, then `soleur:review`) or `post-failed` (re-run the arm check first: the comment may have
 landed; if it refuses, re-run this block).
@@ -110,7 +110,7 @@ K="${CLAUDE_PLUGIN_ROOT}/skills/archive-kb/scripts/archive-commit-check.sh"
 if ! { L=$(gh pr view PR_NUMBER --json comments --jq "$q") && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid); }; then
   echo "ARCHIVE_ROUTE read-failed: re-run this block once; if it fails again, run soleur:review"
 elif [ ! -f "$K" ]; then
-  echo "ARCHIVE_ROUTE refused: checker not found at $K; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root, never inside this checkout> in the same call, or run soleur:review"
+  echo "ARCHIVE_ROUTE refused: checker not found at $K; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call (never a path inside this checkout), or run soleur:review"
 else
   M=$(bash "$K" --evidence-line "$L" "$H" | tail -1)
   C=$(sed -n 's/^ARCHIVE_COMMIT_PURE=1 commit=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$M")

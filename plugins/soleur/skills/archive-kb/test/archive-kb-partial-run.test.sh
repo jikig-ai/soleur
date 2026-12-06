@@ -852,7 +852,7 @@ cases=$((cases + 1))
 if [[ ! -e "$ROOT/posted" ]]; then pass "R6 nothing posted"; else fail "R6 posted '$(cat "$ROOT/posted")'"; fi
 
 route_run "R7 checker missing" "$A1_D" "$ROOT/r1.json" \
-  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root, never inside this checkout> in the same call, or run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
+  "ARCHIVE_ROUTE refused: checker not found at $ROOT/nowhere/skills/archive-kb/scripts/archive-commit-check.sh; re-run with CLAUDE_PLUGIN_ROOT=<installed plugin root> in the same call (never a path inside this checkout), or run soleur:review" CLAUDE_PLUGIN_ROOT="$ROOT/nowhere"
 
 # R8 the pre-post re-read fails: a failed read, not a changed comment (no review is owed).
 route_run "R8 re-read fails" "$A1_D" "$ROOT/r1.json" \
