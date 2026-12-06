@@ -35,10 +35,10 @@ On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By
 
 A commit trailer is invisible to a reader of `gh pr merge`, so post one PR comment after the trailer. A comment is
 not a push, so it is also safe on a PR already in the merge queue. State what actually ran, never more, and fill
-every placeholder from the review you ran, deriving each value with a command in the same call that posts it (`git rev-parse --short HEAD` for the head; a sha typed from memory shipped wrong on #12307) — and `seats=`, the one value no command prints, from this session's own spawn records: an agent seat by the `subagent_type` of a call that returned substantive output, a skill-level or deterministic seat (the no-agent-id seats in `fix-round-seats.sh`) by its seat name, never from the planned roster; seats that returned nothing go in `missing=`, and the count must equal the `--agents-ran` passed to `emit-review-trailer.sh` (#13017 named three seats that never ran) (do not post the template as written):
+every placeholder from the review you ran, deriving each value with a command in the same call that posts it (`git rev-parse HEAD` for the head, full 40 hex: the archive-commit route refuses a short one, which can name a prefix-colliding commit; a sha typed from memory shipped wrong on #12307) — and `seats=`, the one value no command prints, from this session's own spawn records: an agent seat by the `subagent_type` of a call that returned substantive output, a skill-level or deterministic seat (the no-agent-id seats in `fix-round-seats.sh`) by its seat name, never from the planned roster; seats that returned nothing go in `missing=`, and the count must equal the `--agents-ran` passed to `emit-review-trailer.sh` (#13017 named three seats that never ran) (do not post the template as written):
 
 ```bash
-gh pr comment <number> --body "Review-Evidence: head=<short sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; seats=<agents that returned>; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
+gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; seats=<agents that returned>; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
 ```
 
 This is a self-attestation by the reviewing agent, not tamper-proof: anyone with comment access can post the same
@@ -98,8 +98,8 @@ Where a skill wraps the merge in the merge-main lock, run the first statement an
 the second, all in one Bash call: the `exit 1` stops the call before the lock block, and the lock block's
 `${H:?…}` aborts if it runs without the check. End the lock block's first `gh pr merge` line at its
 `--match-head-commit` operand: the hook refuses text after it there (`; echo ...`, `2>&1`). A hook refusal is fixed by
-editing the call. On an `ARM_CHECK refused` line, run `soleur:review`, which posts fresh evidence, then run the check
-again; never arm around it. If it refuses again after that review, stop and report the PR unarmed
+editing the call. On an `ARM_CHECK refused` line, first try the archive-commit bullet below; otherwise run
+`soleur:review`, which posts fresh evidence, then run the check again; never arm around it. If it refuses again after that review, stop and report the PR unarmed
 with the `evidence=` and `unreviewed=` values its refusal line prints: shell state does not survive the call, so
 that line is the only record of them. `unreviewed=` lists `git rev-list --first-parent --no-merges "$EV..$H"`, the
 commits after the evidence head; `evidence=none` means no passing comment (or the first `gh pr view` read failed), and `unreviewed=none` beside a real
@@ -110,6 +110,18 @@ when it reaches `git rev-list`, so a shell that already holds `R` from another P
 
 - A main-sync merge (`git merge origin/main`, or GitHub's update-branch) passes: `--first-parent` keeps main's
   commits, which arrive through the merge's second parent, out of the range. Without it every synced PR refuses.
+- Ship Phase 6.45's archive commit lands after the evidence head, so the check refuses it. Invoke
+  `soleur:archive-kb` and, in the next call, run only its `## Evidence route after the archive commit` block (the
+  skill loader fills in the plugin root there; it never arms). It runs
+  [archive-commit-check.sh](../../archive-kb/scripts/archive-commit-check.sh), which reads the evidence head from
+  the evidence line itself and prints `ARCHIVE_COMMIT_PURE=1` only when the one first-parent non-merge commit after
+  it is a pure archive-kb move (same modes, content equal to the source or to archive-kb's own link rewrite, no
+  moved path read by code). It uses the latest evidence comment, the one this check reads, only when its author is
+  `OWNER` or `MEMBER`, then posts a new line rebuilt from the checked fields (`head=` the full archive commit,
+  `carried-from=` the head the evidence named) plus the checker's line, and prints `ARCHIVE_ROUTE posted`: re-run the arm
+  check after it. Every other outcome prints an `ARCHIVE_ROUTE` line naming its next step. Same "Not covered" limit as the
+  main-sync bullet: a merge, and any conflict resolution inside it, passes unchecked; so does a path the census
+  cannot see (built at runtime, a glob) and a moved script's own relative reads.
 - No qualifying comment leaves `EV` empty and `merge-base` errors, so the check fails closed. So do a rebase or
   force-push that drops the reviewed commit and a PR head missing from the local object store (`git fetch` first).
 - Only the latest comment counts: a re-review that finds P1s, or one that ran degraded, refuses until a later
