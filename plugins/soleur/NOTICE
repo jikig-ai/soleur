@@ -336,6 +336,53 @@ mattpocock/skills
 
 --------------------------------------------------------------------------------
 
+mastra-ai/skills (skills/mastra)
+  License: Apache-2.0
+  URL: https://github.com/mastra-ai/skills
+  Pinned at: commit 3f7ff836aa30afdb8f87cd63469ee3ce2833dfeb (2026-11-26)
+  Description: Mastra's official agent skill for its TypeScript AI agent
+    framework: documentation lookup, core concepts, model selection,
+    common errors and migrations.
+  Used in: skills/mastra/SKILL.md, skills/mastra/references/docs-lookup.md,
+    skills/mastra/references/common-errors.md
+  Portions adopted: The "installed docs first, then installed types, then
+    public docs" lookup order, the embedded-docs directory layout and
+    SOURCE_MAP.json lookup, the provider/model id rule, the ES2022 module
+    requirements, and the symptom/cause list of common errors. The text
+    was rewritten and condensed; each adapted file carries a header naming
+    its upstream source and stating that Soleur modified it.
+  Not carried over: the instruction to file bug and documentation reports
+    with Mastra on the agent's own initiative (references/feedback.md and
+    the matching SKILL.md section and description text), which would send
+    session content off the machine; the Mastra Platform, Gateway, trace
+    query and `mastra api` references; the companion mastra-factory skill;
+    and scripts/provider-registry.mjs, which calls a network service
+    (replaced by a lookup in the registry file the installed package
+    ships). skills/mastra/references/testing-agents.md and the scripts
+    and tests under skills/mastra/ are written for Soleur from the
+    embedded docs of @mastra/core and @mastra/evals (Apache-2.0) and are
+    not derived from mastra-ai/skills.
+  Not a content-vendoring bundle: rewritten rather than lifted
+    (knowledge-base/engineering/policies/content-vendoring.md section 1,
+    out of scope); no drift tracking.
+  Full licence text: licenses/Apache-2.0.txt
+
+  Apache License 2.0 (upstream LICENSE file, reproduced verbatim)
+
+  Copyright (c) 2026 Kepler Software, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+
 vercel/ai-elements
   License: Apache-2.0
   Copyright: Copyright 2023 Vercel, Inc.

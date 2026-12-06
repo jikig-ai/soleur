@@ -44,6 +44,7 @@
 // (ADR-334), and the destructive guard's "--plugin-dir plugins/soleur" predates #12824. Search "DRIFT (2026-12-06". ADR-340 (soleur-ai org migration) Phase A is in code (dual-accept
 // cosign/IDENTITY_REGEXP, SOLEUR_REPO_OWNER defaulting to jikig-ai). No modelled claim contradicts it, and the
 // ADR assigns the C4 text updates to the transfer PR (#13472), so the jikig-ai references here stay as they are.
+// 2026-11-26 audit (mastra): skills +1 for soleur:mastra; counts only.
 model {
 
   codex = system "Codex" {
@@ -254,7 +255,7 @@ model {
 
       skills = container "Skills" {
         technology "Markdown SKILL.md"
-        description "111 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+        description "112 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
       }
       agents = container "Agents" {
         technology "Markdown Agent Defs"
