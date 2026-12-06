@@ -85,3 +85,13 @@ through `safe_load` cannot check a value the consumer receives as a string, so r
     a 600 s bound on a loaded host.
 13. **Five auto-compactions in one session.** **Prevention:** the resume prompt recommends a fresh
     session for ship.
+14. **A third consumer of the binding broke in CI** (`test-scripts (8/12)`). The load drive in
+    `tests/scripts/test-cf-account-migration-scope.sh` parses `action.yml`'s `env:` map with
+    `inputs\.([a-z-]+)`, so the digit in `r2-account-tokens` made it fatal as an unknown form; 11
+    checks never ran. The suite was not in the locally selected set. Recovery: `[a-z][a-z0-9-]*`,
+    82/82. **Prevention:** when a composite action gains an input or an `env:` binding, run every suite
+    that reads that `action.yml`: `git grep -l 'infra-credentials/action.yml' -- tests scripts
+    apps/*/infra`, not only the suites named in the plan.
+15. **The technical-ruling gate failed at ship on a "Ruled by lead" row.** Recovery: the row changed
+    nothing, so it moved below the table as a note. **Prevention:** a wording check that changes
+    nothing is a note, never a table row.
