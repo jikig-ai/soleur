@@ -11918,11 +11918,13 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 12).
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 17; the last five are
+// #12867 PR B's: the proof script and the jump inputs).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
-  "bastion_betterstack_ingest_host",
+  "bastion_betterstack_ingest_host", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
+  "jump_authorized_key",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
 const BASTION_HB_PINS: Record<string, string> = {
@@ -12049,6 +12051,20 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     if (env !== 1 || (map.match(/\bbastion_kernel_marker_env_b64\b/g) ?? []).length !== 1) v.push(`the marker env file is baked ${env} times, want 1`);
     const host = [...map.matchAll(/^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$/gm)].length;
     if (host !== 1 || (map.match(/\bbastion_betterstack_ingest_host\s*=/g) ?? []).length !== 1) v.push(`the egress Logs host is passed ${host} times, want 1`);
+  }
+
+  // (#12867 PR B) The proof script raw, and the jump inputs derived only from the two locals (var.web_hosts and
+  // git-data) and the CI key, each exactly once. bastion.test.sh's tfpin pins the same lines and the two locals.
+  for (const [what, rx, key] of [
+    ["the proof script", /^\s*bastion_hostkey_proof_sh\s*=\s*file\("\$\{path\.module\}\/bastion-hostkey-proof\.sh"\)\s*$/gm, /\bbastion_hostkey_proof_sh\b/g],
+    ["the PermitOpen list", /^\s*bastion_permitopen\s*=\s*join\(" ", \[for ip in local\.bastion_jump_targets : "\$\{ip\}:22"\]\)\s*$/gm, /\bbastion_permitopen\b/g],
+    ["the jump set", /^\s*bastion_jump_set\s*=\s*join\(", ", local\.bastion_jump_targets\)\s*$/gm, /\bbastion_jump_set\b/g],
+    ["the ssh source", /^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip\s*$/gm, /\bssh_source_ip\s*=/g],
+    ["the jump key", /^\s*jump_authorized_key\s*=\s*local\.ci_ssh_pubkey\s*$/gm, /\bjump_authorized_key\b/g],
+  ] as [string, RegExp, RegExp][]) {
+    const n = [...map.matchAll(rx)].length;
+    const k = (map.match(key) ?? []).length;
+    if (n !== 1 || k !== 1) v.push(`user_data passes ${what} ${n} times over ${k} keys, want 1 over 1`);
   }
 
   // user_data must stay replace-forcing: an ignored user_data would never deliver a changed beat.

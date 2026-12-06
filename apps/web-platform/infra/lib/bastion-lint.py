@@ -11,7 +11,13 @@ Called by apps/web-platform/infra/bastion.test.sh. Each mode prints one violatio
                                              item's top level, no journalctl runs outside it, and
                                              each of its 6 reads is `timeout 10` (FAULT-B, #12941)
   settle  <cloud-init.yml> <bastion.yml>     Guard 3: the ADR-326 blocks are the web hosts' bytes
-  hostkey <render.yml> <pub> <priv-file>     Guard 4: the only host key is the Terraform key
+  hostkey <render.yml> <pub> <priv-file>     Guard 4: the only host key is the Terraform key, and the
+                                             gate's pin file is that key's public half
+  sshd    <render.yml> <bastion.tf>          #12867 PR B Guards 1, 3, 4: sshd starts only through the
+                                             gate (bootcmd masks, drop-in, proof script, on_err, stage
+                                             order) and the jump account reaches only the derived set
+  jump    <infra-dir> <lock>                 #12867 PR B: bastion-jump-inputs.lock equals the jump set and
+                                             ssh source derived from variables.tf and git-data.tf
   shape   <infra-dir> <repo-root>            SHAPE: firewall, IP, type, literals, push filters
   script-bytes <script>                      #13414: the script rides a raw `content: |` slot byte for
                                              byte (strict UTF-8, no CR, YAML-safe characters, one final
@@ -58,6 +64,10 @@ WIDENERS = [(re.compile(r"\b\d+\s*-\s*\d+\b"), "a port range"), (re.compile(r"!=
 PRIVATE = [ipaddress.ip_network(n) for n in
            ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "0.0.0.0/8")]
 METADATA_ROW = "meta skuid 0 ip daddr 169.254.169.254 tcp dport 80"
+# (#12867 PR B) The infra directory the jump set is derived from (variables.tf web_hosts, git-data.tf), never
+# the render: a diff that widens the render must also move those files. The suite points it at copies.
+INFRA = os.environ.get("BASTION_LINT_INFRA") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+JUMP_USER = "soleur-jump"
 # Output accepts with no destination: exactly these, each pinned to the one daemon that needs it.
 # Anything else must say where it goes, so no row can reach git-data:22 or the registry by omission.
 USER_ONLY = {"meta skuid systemd-timesync udp dport 123", "meta skuid systemd-network udp sport 68 udp dport 67"}
@@ -88,6 +98,45 @@ def load_render(path):
     if not isinstance(doc, dict):
         raise ValueError("render is not a YAML mapping")
     return doc, body
+
+
+def derived_jump(infra=None):
+    """(targets, sources): every web host's private_ip plus git-data's, sorted as HCL sort() does (lexically),
+    and the private_ip of every web host with tunnel_connector = true, read from the files bastion.tf derives
+    them from. Raises when either file cannot be read as expected (a harness fault, never a pass)."""
+    infra = infra or INFRA
+    v = _read(os.path.join(infra, "variables.tf"))
+    m = re.search(r'^variable "web_hosts" \{\n.*?^  default = \{\n(.*?)^  \}\n', v, re.M | re.S)
+    if not m:
+        raise ValueError("no web_hosts default block in variables.tf")
+    hosts = []
+    # Each host must be written on one line; an entry this parser cannot read raises, never shrinks the set.
+    opened = len(re.findall(r'^\s*"[^"]+"\s*=\s*\{', m.group(1), re.M))
+    entries = re.findall(r'^\s*"([^"]+)"\s*=\s*\{(.*)\}\s*$', m.group(1), re.M)
+    if opened != len(entries):
+        raise ValueError("web_hosts default has %d host entries but %d are one-line (write each host on one line)" % (opened, len(entries)))
+    for name, body in entries:
+        ip = re.search(r'\bprivate_ip\s*=\s*"([0-9.]+)"', body)
+        if not ip:
+            raise ValueError("web host %s has no private_ip literal" % name)
+        hosts.append((ip.group(1), bool(re.search(r"\btunnel_connector\s*=\s*true\b", body))))
+    if not hosts:
+        raise ValueError("no web host in the web_hosts default")
+    g = re.search(r'^\s*git_data_private_ip\s*=\s*"([0-9.]+)"', _read(os.path.join(infra, "git-data.tf")), re.M)
+    if not g:
+        raise ValueError("no git_data_private_ip literal in git-data.tf")
+    return sorted([ip for ip, _ in hosts] + [g.group(1)]), [ip for ip, c in hosts if c]
+
+
+def bastion_ip(tf):
+    m = re.search(r'^\s*bastion_private_ip\s*=\s*"([0-9.]+)"', tf, re.M)
+    return m.group(1) if m else None
+
+
+def render_users(doc):
+    """The system accounts the render's users: block creates (the jump account): nft resolves them from
+    /etc/passwd, which cloud-init's users module writes before runcmd loads the ruleset."""
+    return {u["name"] for u in doc.get("users") or [] if isinstance(u, dict) and u.get("system") is True and u.get("name")}
 
 
 def files_of(doc):
@@ -138,9 +187,17 @@ def egress(render, tf_path):
     if pkgs is None:
         bad.append("the render carries no single bounded apt_install line, so the users its skuid rows name cannot be traced to a package")
         pkgs = []
-    assumed = image_assumed_users()
+    assumed = image_assumed_users() | render_users(doc)
     consumers = set(BASE_CONSUMERS) | set(files) | (set(pkgs) & (set(USER_PACKAGE.values()) | set(GROUP_PACKAGE.values())))
     consumers |= {os.path.basename(p) for p in files if p.startswith("/etc/systemd/system/")}
+    # A drop-in (/etc/systemd/system/<unit>.d/...) makes its unit, which the image ships, a consumer.
+    consumers |= {m.group(1) for m in (re.match(r"^/etc/systemd/system/([\w@.-]+\.service)\.d/", p) for p in files) if m}
+    targets, sources = derived_jump()
+    bip = bastion_ip(tf)
+    connector = "ip saddr %s ip daddr %s tcp dport 22" % (sources[0], bip) if len(sources) == 1 and bip else None
+    if connector is None:
+        bad.append("no single connector row can be derived (sources %s, bastion_private_ip %s): exactly one web host must hold tunnel_connector" % (sources, bip))
+    jump_rows, ssh_inputs = [], []
     base = files.get(BASELINE)
     script = files.get("/usr/local/sbin/bastion-egress.sh")
     apt_cfg = doc.get("apt") if isinstance(doc.get("apt"), dict) else {}
@@ -205,13 +262,26 @@ def egress(render, tf_path):
         if structural:
             continue
         if re.match(r"^add rule inet soleur_bastion input\b", s):
-            if match not in INPUT_OPEN:
-                bad.append("input accept row outside the closed set %s: %s" % (sorted(INPUT_OPEN), s))
+            if re.search(r"\btcp dport 22\b", match):
+                ssh_inputs.append(s)
+            if match != connector and match not in INPUT_OPEN:
+                bad.append("input accept row outside the closed set %s plus the connector row [%s]: %s" % (sorted(INPUT_OPEN), connector, s))
             continue
         for rx, what in WIDENERS:
             if rx.search(match):
                 bad.append("output accept row carries %s: %s" % (what, s))
         addrs = daddrs(match)
+        # (#12867 PR B, Guard 4) The one private-destination row: the jump account, tcp/22, exactly the derived set.
+        if JUMP_USER in sk_names(match, "skuid"):
+            jump_rows.append(s)
+            want = "meta skuid %s ip daddr { %s } tcp dport 22" % (JUMP_USER, ", ".join(targets))
+            if len(jump_rows) > 1:
+                bad.append("a second private-destination row (only the one jump row may reach the private network): %s" % s)
+            elif re.sub(r"\{[^}]*\}", "{}", match) != re.sub(r"\{[^}]*\}", "{}", want) or sorted(addrs or []) != targets:
+                bad.append("the private-destination row is not exactly [%s] (any address order): %s" % (want, s))
+            if md_drop is not None and i < md_drop:
+                bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
+            continue
         if addrs is None and match not in USER_ONLY:
             bad.append("output accept row names no destination (ip daddr); only %s may rely on the sending user alone: %s" % (sorted(USER_ONLY), s))
         for a in addrs or []:
@@ -224,6 +294,12 @@ def egress(render, tf_path):
                 bad.append("output accept row reaches a private, loopback or link-local destination %s: %s" % (a, s))
         if md_drop is not None and (i > md_drop) == (match == METADATA_ROW):
             bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
+    if len(ssh_inputs) > 1:
+        bad.append("%d tcp/22 input rows (exactly one, the connector row): %s" % (len(ssh_inputs), " | ".join(ssh_inputs)))
+    if not jump_rows:
+        bad.append("no jump row (meta skuid %s ... tcp dport 22) in the ruleset" % JUMP_USER)
+    if connector and not ssh_inputs:
+        bad.append("no connector row (%s) in the input chain" % connector)
     # Resolver allowlist rows (between ALLOW=' and the closing quote).
     m = re.search(r"^ALLOW='\n(.*?)^'", script, re.M | re.S)
     if script and not m:
@@ -248,14 +324,185 @@ def egress(render, tf_path):
         bad.append("hostname rows remain but the refresh timer is not installed")
     if hosts and "/etc/systemd/system/bastion-egress.service" not in files:
         bad.append("hostname rows remain but bastion-egress.service is not installed")
-    boot = " ".join(str(c) for c in (doc.get("bootcmd") or []))
-    if not re.search(r"systemctl mask\b[^\n]*\bssh\.service\b", boot):
-        bad.append("ssh.service is not masked in bootcmd")
     srv = tf_block(tf, "hcloud_server", "bastion")
     if srv is None:
         bad.append("hcloud_server.bastion is absent from bastion.tf")
     elif not re.search(r"^\s*ipv6_enabled\s*=\s*false\s*$", srv, re.M):
         bad.append("hcloud_server.bastion does not set ipv6_enabled = false")
+    return bad
+
+
+# (#12867 PR B) sshd behind the gate.
+ARMED = "/var/lib/soleur/ssh-armed"
+PROOF = "/usr/local/sbin/bastion-hostkey-proof.sh"
+DROPIN = "/etc/systemd/system/ssh.service.d/10-soleur-gate.conf"
+DROPIN_TEXT = """[Unit]
+Requires=nftables.service
+After=nftables.service bastion-egress.service
+Wants=bastion-egress.service
+StartLimitIntervalSec=0
+[Service]
+ExecStart=
+ExecStart=/usr/sbin/sshd -D
+RestartSec=10s
+ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
+ExecStopPost=-/usr/bin/pkill -KILL -u soleur-jump
+ExecReload=
+ExecReload=/usr/sbin/sshd -t
+ExecReload=/usr/local/sbin/bastion-hostkey-proof.sh gate
+ExecReload=/bin/kill -HUP $MAINPID
+"""
+HARDENING_TEXT = ("PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nMaxAuthTries 3\n"
+                  "LoginGraceTime 30\nHostKey /etc/ssh/ssh_host_ed25519_key\nAllowAgentForwarding no\n"
+                  "AllowStreamLocalForwarding no\nX11Forwarding no\nPermitTunnel no\nGatewayPorts no\nPermitUserEnvironment no\n")
+BOOT_RECORD = 'test -e /var/lib/soleur/ssh-at-first-bootcmd || { mkdir -p /var/lib/soleur && printf \'socket=%s/%s service=%s/%s\' "$(systemctl is-active ssh.socket 2>/dev/null)" "$(systemctl is-enabled ssh.socket 2>/dev/null)" "$(systemctl is-active ssh.service 2>/dev/null)" "$(systemctl is-enabled ssh.service 2>/dev/null)" > /var/lib/soleur/ssh-at-first-bootcmd; } || true'
+BOOT_SOCKET = "systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true"
+BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 || true" % ARMED
+ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
+               "pkill -KILL -u soleur-jump >/dev/null 2>&1 || :"]
+STAGE_ORDER = ["egress_load", "apt_path", "private_ip", "ssh_hostkey", "heartbeat_timer", "kernel_marker_timer", "ssh_listen"]
+# The jump account's sshd AuthorizedKeysFile (a path, not a secret: it holds the CI PUBLIC key).
+JUMP_ACL_PATH = "/etc/ssh/authorized_keys.d/soleur-jump"
+
+
+def _entry(doc, path):
+    hits = [w for w in doc.get("write_files") or [] if w.get("path") == path]
+    return hits[0] if len(hits) == 1 else None
+
+
+def sshd(render, tf_path):
+    bad = []
+    doc, _ = load_render(render)
+    files = files_of(doc)
+    targets, sources = derived_jump()
+    src = sources[0] if len(sources) == 1 else None
+    bip = bastion_ip(_read(tf_path))
+    # Guard 1 row 8 / Guard 3 row 1: the two bootcmd masks, as whole items; no other bootcmd item names ssh.
+    boot = [str(c).strip() for c in doc.get("bootcmd") or []]
+    for want, what in ((BOOT_SOCKET, "ssh.socket is not unmasked, disabled and masked unconditionally in bootcmd (a start path the gate does not guard; a mask alone leaves ssh.service requiring it)"),
+                       (BOOT_SERVICE, "ssh.service is not masked in bootcmd while the armed marker is absent")):
+        if boot.count(want) != 1:
+            bad.append("%s: want the item [%s]" % (what, want))
+    # The whole list, exactly: no item may be appended to the record, and nothing else touches ssh at bootcmd.
+    if boot != [BOOT_RECORD, BOOT_SOCKET, BOOT_SERVICE]:
+        bad.append("bootcmd is not exactly [the first-bootcmd record, the ssh.socket mask, the ssh.service mask]: %r" % boot)
+    # write_files may touch the ssh unit, sshd's config, the marker's directory or runtime units only at the
+    # pinned paths (a drop-in under the sshd.service alias or service.d, a 03-*.conf, the marker itself).
+    pinned = {DROPIN, "/etc/ssh/sshd_config.d/01-hardening.conf", "/etc/ssh/sshd_config.d/02-jump.conf", JUMP_ACL_PATH}
+    for w in doc.get("write_files") or []:
+        wp = str(w.get("path", ""))
+        if re.match(r"/etc/systemd/system/(ssh|sshd|service)\b|/run/systemd/|/etc/ssh/|/var/lib/soleur/|/lib/systemd/", wp) and wp not in pinned:
+            bad.append("write_files writes %s, outside the pinned ssh paths" % wp)
+    # The users block: default first, then the jump account with no home, no password and no shell.
+    users = doc.get("users") or []
+    ju = [u for u in users if isinstance(u, dict) and u.get("name") == JUMP_USER]
+    if not users or users[0] != "default":
+        bad.append("users: does not keep default first (root's CI key and the image's default user)")
+    if len(ju) != 1 or {k: ju[0].get(k) for k in ("system", "no_create_home", "lock_passwd", "shell")} != {
+            "system": True, "no_create_home": True, "lock_passwd": True, "shell": "/usr/sbin/nologin"}:
+        bad.append("users: %s is not exactly one system account with no home, a locked password and /usr/sbin/nologin" % JUMP_USER)
+    # The drop-in, the proof script, the pin and the gate env file.
+    d = _entry(doc, DROPIN)
+    if d is None or d.get("content") != DROPIN_TEXT or (d.get("owner"), str(d.get("permissions"))) != ("root:root", "0644"):
+        bad.append("%s is not exactly the gate drop-in (root:root 0644): %r" % (DROPIN, (d or {}).get("content")))
+    pr = _entry(doc, PROOF)
+    if pr is None or (pr.get("owner"), str(pr.get("permissions"))) != ("root:root", "0700") or "encoding" in pr:
+        bad.append("%s is not one raw root:root 0700 write_files entry" % PROOF)
+    elif pr.get("content") != _read(os.path.join(INFRA, "bastion-hostkey-proof.sh")):
+        bad.append("%s is not byte-identical to bastion-hostkey-proof.sh" % PROOF)
+    g = _entry(doc, "/etc/soleur/bastion-ssh-gate.env")
+    if g is None or (g.get("owner"), str(g.get("permissions"))) != ("root:root", "0600") or g.get("content") != "SSH_SOURCE_IP=%s\nBASTION_PRIVATE_IP=%s\n" % (src, bip):
+        bad.append("the gate env file is not root:root 0600 holding the connector row's two addresses (SSH_SOURCE_IP=%s, BASTION_PRIVATE_IP=%s)" % (src, bip))
+    pin = _entry(doc, "/etc/soleur/bastion-ssh-pin")
+    if pin is None or (pin.get("owner"), str(pin.get("permissions"))) != ("root:root", "0600"):
+        bad.append("the pin file /etc/soleur/bastion-ssh-pin is not one root:root 0600 entry")
+    # Guard 4 row 7: the key file, root-owned, from= exactly the source.
+    a = _entry(doc, JUMP_ACL_PATH)
+    lines = [l for l in str((a or {}).get("content", "")).splitlines() if l.strip()]
+    if a is None or (a.get("owner"), str(a.get("permissions"))) != ("root:root", "0644") or len(lines) != 1 \
+            or not re.fullmatch(r'from="%s",restrict,port-forwarding ssh-ed25519 [A-Za-z0-9+/=]+( \S+)?' % re.escape(str(src)), lines[0]):
+        bad.append("%s is not one root:root 0644 line [from=\"%s\",restrict,port-forwarding ssh-ed25519 ...]: %r" % (JUMP_ACL_PATH, src, lines))
+    # Guard 4 rows 2-3: 02-jump.conf, exactly, with PermitOpen equal to the derived set at :22.
+    want_jump = ("AllowUsers soleur-jump\nAllowTcpForwarding no\nMatch User soleur-jump\n  AuthorizedKeysFile %s\n"
+                 "  AllowTcpForwarding local\n  PermitOpen %s\n  PermitTTY no\n  ForceCommand /usr/sbin/nologin\n") % (
+                     JUMP_ACL_PATH, " ".join("%s:22" % t for t in targets))
+    jc = files.get("/etc/ssh/sshd_config.d/02-jump.conf")
+    if jc is None:
+        bad.append("02-jump.conf is absent from the render")
+    else:
+        po = re.findall(r"^\s*PermitOpen\s+(.*)$", jc, re.M)
+        if len(po) != 1 or sorted(po[0].split()) != sorted("%s:22" % t for t in targets):
+            bad.append("PermitOpen is not exactly the derived jump set at :22 (%s): %r" % (" ".join(targets), po))
+        if jc != want_jump:
+            bad.append("02-jump.conf is not the pinned text")
+    # The whole hardening file, so no second way to open a soleur-jump session (TrustedUserCAKeys,
+    # AuthorizedKeysCommand, HostbasedAuthentication) and no second listener can be added to it.
+    if files.get("/etc/ssh/sshd_config.d/01-hardening.conf") != HARDENING_TEXT:
+        bad.append("01-hardening.conf is not the pinned text")
+    # runcmd: on_err's head, the stage order, the proof call, the marker after the proof, ready last.
+    text = "\n".join(str(i) for i in doc.get("runcmd") or [])
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+    try:
+        k = lines.index("on_err() {")
+    except ValueError:
+        bad.append("runcmd defines no on_err() {")
+        k = None
+    if k is not None:
+        if lines[k + 1] != "trap - EXIT" or lines[k + 2:k + 5] != ON_ERR_HEAD:
+            bad.append("on_err does not open with trap - EXIT, then %r (disarm, mask, kill before the flush): %r" % (ON_ERR_HEAD, lines[k + 1:k + 5]))
+        body = []
+        for l in lines[k + 1:]:
+            if l == "}":
+                break
+            body.append(l)
+        for l in body[1:]:
+            if not (l.endswith("|| :") or l.endswith("|| :; fi") or l.startswith(("_emit ", "exit "))):
+                bad.append("an on_err command does not end || : (set -e is on inside the trap): %s" % l)
+    stages = [m.group(1) for m in (re.match(r"^STAGE=(\w+)", l) for l in lines) if m]
+    seen = [x for x in stages if x in STAGE_ORDER]
+    if seen != STAGE_ORDER:
+        bad.append("stage order is %s, want %s" % (seen, STAGE_ORDER))
+    if stages and stages[-1] != "ssh_listen":
+        bad.append("ssh_listen is not the last stage (%s)" % stages[-1])
+    def stage_of(rx):
+        cur, hits = None, []
+        for l in lines:
+            m = re.match(r"^STAGE=(\w+)", l)
+            if m:
+                cur = m.group(1)
+            elif re.search(rx, l):
+                hits.append(cur)
+        return hits
+    if stage_of(r"%s proof\b" % re.escape(PROOF)) != ["ssh_hostkey"]:
+        bad.append("the proof is not called exactly once, in the ssh_hostkey stage: %s" % stage_of(r"%s proof\b" % re.escape(PROOF)))
+    # Any line naming the marker, other than on_err's removal, is a write (`: >`, touch, install, cp).
+    arm = stage_of(r"^(?!rm -f %s \|\| :$).*%s" % (re.escape(ARMED), re.escape(ARMED)))
+    if arm != ["ssh_listen"]:
+        bad.append("the armed marker is not written exactly once, in the ssh_listen stage (after the proof): %s" % arm)
+    unit = r"(?<![\w/.-])sshd?(\.service|\.socket)?(?![\w/.-])"
+    starts = stage_of(r"\bsystemctl\b[^\n]*\b(start|restart|reload|unmask|enable|reenable|link|revert|preset|preset-all|edit)\b[^\n]*%s" % unit)
+    if not starts or set(starts) != {"ssh_listen"}:
+        bad.append("a runcmd line starts, unmasks or enables ssh outside the ssh_listen stage: %s" % starts)
+    # sshd run outside systemd, or a unit file or drop-in written from runcmd, bypasses the gate.
+    for l in lines:
+        if re.search(r"(^|[\s;&|(\"'])((/usr)?/s?bin/+)?sshd([\s;&|)\"']|$)|/etc/systemd/system/(ssh|sshd)(\.service)?(\.d)?\b"
+                     r"|/etc/systemd/system/service\.d\b|/run/systemd/system/|/lib/systemd/system/sshd?\.", l):
+            bad.append("a runcmd line runs sshd or writes an ssh unit outside write_files: %s" % l)
+    return bad
+
+
+def jump(infra, lock):
+    targets, sources = derived_jump(infra)
+    got = {}
+    for l in _read(lock).splitlines():
+        if l.strip() and not l.startswith("#"):
+            k, _, v = l.partition(" ")
+            got[k] = v.split()
+    bad = []
+    if got.get("jump_targets") != targets:
+        bad.append("bastion-jump-inputs.lock jump_targets %s != derived %s: update the lock, and this PR owns a 'bastion replace follows' hold (bastion-host.md)" % (got.get("jump_targets"), targets))
+    if got.get("ssh_source_ip") != sources:
+        bad.append("bastion-jump-inputs.lock ssh_source_ip %s != derived %s: update the lock, and this PR owns a 'bastion replace follows' hold" % (got.get("ssh_source_ip"), sources))
     return bad
 
 
@@ -418,6 +665,9 @@ def settle(web, bastion):
 def hostkey(render, pub, priv_file):
     bad = []
     doc, _ = load_render(render)
+    # (#12867 PR B) The gate's pin is the Terraform public key, read from the render inputs, never the template.
+    if str(files_of(doc).get("/etc/soleur/bastion-ssh-pin", "")).strip() != pub.strip():
+        bad.append("the gate's pin file /etc/soleur/bastion-ssh-pin is not the Terraform key's public half")
     keys = doc.get("ssh_keys")
     if not isinstance(keys, dict):
         return ["the ssh_keys block is absent (sshd would mint its own keys)"]
@@ -628,6 +878,10 @@ def main(argv):
             bad = emitter(*args)
         elif mode == "egresswhy":
             bad = egresswhy(*args)
+        elif mode == "sshd":
+            bad = sshd(*args)
+        elif mode == "jump":
+            bad = jump(*args)
         elif mode == "script-bytes":
             bad = script_bytes(*args)
         else:
