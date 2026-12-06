@@ -38,6 +38,6 @@ Rulings: decision-challenges.md (F1-F8, CPO sign-off, plan review). Never print 
 - 4.2 Re-measure the diff; if it passes 800 lines, split Part A into its own PR (CTO plan-review ruling (b)).
 
 ## Phase 5 - Ship / post-merge
-- 5.1 Comment on #10430 (ask for needs.deploy-channel-absent-check.result like orphan-sweeps-checkin); PR body `Closes #12990`, `Closes #13587`, `Ref #10390`.
+- 5.1 Comment on #10430 (ask for needs.deploy-channel-absent-check.result like orphan-sweeps-checkin); PR body `Closes #13587`, `Ref #12990`, `Ref #10390`; post-merge, confirm the monitor closed #12990 on its next green run.
 - 5.2 After merge: file the follow-through tracker (labels follow-through + action-required; unfenced column-0 directive, earliest=<merge time>, secrets=GH_TOKEN; leak response in body: owner acts, logs deleted within 24 h, rotation, soleur:incident).
 - 5.3 Next monitor run reports bun=success, else reopen #12990; first drift run verdict clean or its issue triaged.
