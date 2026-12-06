@@ -1286,3 +1286,15 @@ operative reframe.
 
 See plan §"Open Questions" OQ4 for the full dissent text and re-evaluation
 criteria.
+
+## Addendum — 2026-12-05 (#13559)
+
+The provider-schema statement in the Decision section ("`trigger_conditions` offers ...
+`event_frequency_count`") stays true of provider `0.15.7`, but it no longer describes what
+Sentry accepts. Since getsentry/sentry PR #129225 (2026-11-19) every workflow create and update
+rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+`event_frequency_count` is an action-filter condition. Rules stored before that change keep
+firing. New or edited rules use only the four lifecycle triggers, or an empty group to page on
+every event; tripwire Guard 5 enforces it. Recipes and the legacy-rule migration:
+`apps/web-platform/infra/sentry/README.md` "Trigger conditions Sentry accepts (#13559)";
+tracking #13563.

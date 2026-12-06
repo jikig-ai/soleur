@@ -272,6 +272,8 @@ These agents run ONLY when the PR matches the criteria below:
 
 **If project is a Rails app (Gemfile AND config/routes.rb exist at repo root):**
 
+(`bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.sh"` prints `rails=yes` exactly when this check holds; plan-review uses the same script.)
+
 9. Task soleur:engineering:review:kieran-rails-reviewer(PR content) - Rails conventions and quality bar
 10. Task soleur:engineering:review:dhh-rails-reviewer(PR title) - Rails philosophy and anti-patterns
 

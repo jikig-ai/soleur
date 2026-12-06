@@ -126,6 +126,12 @@ on:
       - ".github/workflows/git-data-cutover.yml"
       - ".github/workflows/apply-web-platform-infra.yml"
       - ".github/workflows/scheduled-terraform-drift.yml"
+      # (#13461, F8) The other workflows that apply apps/web-platform/infra. pr-plan-inert-tfvars.test.sh
+      # proves no apply path reads the PR plan's inert placeholder file; a PR editing only one of these
+      # must run it. The bastion pair is a glob on purpose: test-bastion-host-replace-workflow.sh S9 counts every
+      # line naming either file as a caller.
+      - ".github/workflows/apply-deploy-pipeline-fix.yml"
+      - ".github/workflows/bastion-host-*.yml"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
@@ -1867,6 +1873,16 @@ jobs:
           VAR_ARGS=()
           if grep -q 'variable "ssh_key_path"' variables.tf 2>/dev/null; then
             VAR_ARGS+=(-var="ssh_key_path=/tmp/ci_ssh_key.pub")
+          fi
+          # (#13461) Inert placeholders for this root's no-default deploy-channel variables; why, precedence
+          # and the no-apply rule are in the header of the file below. Root-keyed, fail-closed, LAST so it
+          # wins; apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins this block.
+          if [[ "$PWD" == */apps/web-platform/infra ]]; then
+            if [[ ! -f tests/pr-plan-inert.tfvars ]]; then
+              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/tests/pr-plan-inert.tfvars (restore it; see #13461)"
+              exit 1
+            fi
+            VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)
           fi
           # NARROW BRACKET around the capture only. Actions runs a run: block with no shell:
           # key under `bash -e {0}`, so errexit is ON here even though this body sets no

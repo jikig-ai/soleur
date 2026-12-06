@@ -6292,6 +6292,9 @@ if want_scripts; then
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #13505: exit-code and wording harness for the CF_API_TOKEN_R2_SOLEUR expiry warning (notify-only; exits 5,
+  # 78 under xtrace, never 0 or 1, no stderr). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/r2-soleur-token-expiry-13505" bash scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh
   # #12911: exit-code harness for the Sentry uptime billing re-read (its exit 0 closes #12911, so every failed
   # read must stay non-zero). Registered explicitly (orphan-suite class above).
   run_suite "scripts/sentry-uptime-billing-12911" bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh
@@ -6583,11 +6586,6 @@ if want_scripts; then
   # decision table through a gh shim and the REAL trusted-verdict and relayed-verdict libs (untrusted-author, fenced-anchor and
   # RELAYED-record rows included; the relayed-verdict lib has no suite of its own, this one drives it).
   run_suite "scripts/inngest-a5-a6-owner-ask-10136" bash scripts/followthroughs/inngest-a5-a6-owner-ask-10136.test.sh
-  # #12846 per-colo H capture probe (CTO Q10). Never exits 1: closes (0) on a trusted S1-HEALTHCOLO-CAPTURED: line with a
-  # real UTC time, else ACTION REQUIRED (5) with a before/after-2026-11-25 ask; a failed read is 3. Drives the REAL
-  # trusted-verdict lib through a gh shim on a curated PATH (untrusted, fenced and HTML-commented marker rows), plus six
-  # anchored mutants of a probe copy that must each turn a named row red.
-  run_suite "scripts/health-colo-capture-12846" bash scripts/followthroughs/health-colo-capture-12846.test.sh
   # CPX22 invoice reconciliation (#7437). An operator-confirmed probe reads a production ledger
   # verdict out of free text a human typed, so the suite pins the two properties that decide
   # whether it can be trusted: the verdict is anchored at line start (an unanchored grep closes

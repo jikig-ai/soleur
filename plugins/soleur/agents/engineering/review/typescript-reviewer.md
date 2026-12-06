@@ -36,6 +36,11 @@ of the change.
 Leave general security, performance and architecture to their own reviewers; report them only when
 the cause is TypeScript-specific (for example an `as` cast that hides an unvalidated request body).
 
+**Exception — `plan-review`:** there is no diff yet. Review the plan instead: its TypeScript files
+(in the "Files to ..." sections) and the design it proposes for them. Apply the checklist below to
+the planned types, module boundaries, async and error handling, and tooling choices. Do not run
+`git diff` and do not report that the diff is empty.
+
 ## 3. Check against the skill's review checklist
 
 Walk every item of the skill's `## Review checklist` over the changed lines, using the skill's
