@@ -1189,7 +1189,7 @@ done
 assert_eq "0" "$(grep -cF -- '--issue' "$SCRIPT" || true)" "the --issue option is gone from the script, header included"
 assert_eq "1" "$(grep -cF -- 'diff -z --no-renames --ignore-submodules=none --name-only' "$CODE" || true)" "our file list is read NUL-separated, without rename detection or submodule hiding"
 if command -v shellcheck >/dev/null 2>&1; then
-  set +e; shellcheck -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
+  set +e; "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
   assert_eq "0" "$rc" "shellcheck -S warning is clean on the script"
 else
   echo "  SKIP: shellcheck not installed"; SKIPPED=$((SKIPPED + 1))

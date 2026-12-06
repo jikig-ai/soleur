@@ -39,7 +39,7 @@ add_reason() {
 }
 
 unscannable() {
-  unscannable_rows+=("$1:0 unscannable-$2")
+  unscannable_rows+=("$1:0 unscannable-$2${3:+ $3}")
   add_reason "${2%-rc[0-9]*}"
 }
 
@@ -50,6 +50,8 @@ next_step() {
     shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
     timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
     timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound" ;;
+    timeout-high-load) echo "next: the host was under high load at the timeout (see load= in the row); wait for load to drop and rerun the gate; leave the file as is" ;;
+    lock-timeout) echo "next: another shellcheck run held the host lock past the wait cap; wait for sibling sessions to finish and rerun the gate; leave the file as is" ;;
     killed) echo "next: the scanner was killed from outside before its 30s bound (memory pressure or a host killer); rerun the gate once when the host is quiet; if it repeats, report the kill and leave the file as is" ;;
     scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
     malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
@@ -199,9 +201,177 @@ if [ "$files" -eq 0 ]; then
 fi
 
 TMP="$(mktemp -d)" || refuse mktemp
-trap 'rm -rf "$TMP"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+_scan_pid=""
+# shellcheck disable=SC2329 # invoked via EXIT/INT/TERM traps
+_cleanup() {
+  if [ -n "$_scan_pid" ]; then
+    builtin kill -TERM "$_scan_pid" 2>/dev/null || true
+    wait "$_scan_pid" 2>/dev/null || true
+    _scan_pid=""
+  fi
+  if declare -F shellcheck_polite_cleanup >/dev/null 2>&1; then
+    shellcheck_polite_cleanup
+  fi
+  if [ -n "${TMP:-}" ]; then
+    rm -rf "$TMP"
+  fi
+}
+trap '_cleanup' EXIT
+trap '_cleanup; exit 130' INT
+trap '_cleanup; exit 143' TERM
+
+_read_load1() {
+  local v="" raw="" sysctl_bin uptime_bin
+  if [ -n "${SOLEUR_SCAN_GATE_LOADAVG_FILE:-}" ]; then
+    if [ -r "$SOLEUR_SCAN_GATE_LOADAVG_FILE" ]; then
+      read -r v _ <"$SOLEUR_SCAN_GATE_LOADAVG_FILE" 2>/dev/null || v=""
+    fi
+    if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      printf '%s\n' "$v"
+    else
+      printf 'unknown\n'
+    fi
+    return 0
+  fi
+  if [ -r /proc/loadavg ]; then
+    read -r v _ </proc/loadavg 2>/dev/null || v=""
+  else
+    sysctl_bin="$(type -P sysctl 2>/dev/null || true)"
+    if [ -n "$sysctl_bin" ]; then
+      raw="$(LC_ALL=C "$sysctl_bin" -n vm.loadavg 2>/dev/null || true)"
+      raw="${raw//[\{\}]/}"
+      read -r v _ <<<"$raw"
+    else
+      uptime_bin="$(type -P uptime 2>/dev/null || true)"
+      if [ -n "$uptime_bin" ]; then
+        raw="$(LC_ALL=C "$uptime_bin" 2>/dev/null || true)"
+        case "$raw" in
+          *"load average:"*) raw="${raw##*load average:}" ;;
+          *"load averages:"*) raw="${raw##*load averages:}" ;;
+          *) raw="" ;;
+        esac
+        read -r v _ <<<"$raw"
+        v="${v%,}"
+      fi
+    fi
+  fi
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    printf '%s\n' "$v"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+_read_ncpu() {
+  local n="" nproc_bin sysctl_bin getconf_bin l
+  if [ -n "${SOLEUR_SCAN_GATE_NCPU:-}" ]; then
+    if [[ "$SOLEUR_SCAN_GATE_NCPU" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "$(( 10#$SOLEUR_SCAN_GATE_NCPU ))"
+    else
+      printf 'unknown\n'
+    fi
+    return 0
+  fi
+  nproc_bin="$(type -P nproc 2>/dev/null || true)"
+  if [ -n "$nproc_bin" ]; then
+    n="$("$nproc_bin" 2>/dev/null || true)"
+  else
+    sysctl_bin="$(type -P sysctl 2>/dev/null || true)"
+    if [ -n "$sysctl_bin" ]; then
+      n="$("$sysctl_bin" -n hw.ncpu 2>/dev/null || true)"
+    else
+      getconf_bin="$(type -P getconf 2>/dev/null || true)"
+      if [ -n "$getconf_bin" ]; then
+        n="$("$getconf_bin" _NPROCESSORS_ONLN 2>/dev/null || true)"
+      elif [ -r /proc/cpuinfo ]; then
+        n=0
+        while IFS= read -r l; do
+          case "$l" in
+            processor*) n=$((n + 1)) ;;
+          esac
+        done </proc/cpuinfo
+      fi
+    fi
+  fi
+  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "$(( 10#$n ))"
+  else
+    printf 'unknown\n'
+  fi
+}
+
+_is_high_load() {
+  local load1="$1" ncpu="$2" whole frac
+  if [[ ! "$load1" =~ ^[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$ncpu" =~ ^[1-9][0-9]*$ ]]; then
+    return 1
+  fi
+  case "$load1" in
+    *.*)
+      whole="${load1%%.*}"
+      frac="${load1#*.}00"
+      frac="${frac:0:2}"
+      ;;
+    *)
+      whole="$load1"
+      frac="00"
+      ;;
+  esac
+  (( 10#$whole * 100 + 10#$frac >= 10#$ncpu * 75 ))
+}
+
+_sleep_async() {
+  local sleep_bin py_bin
+  sleep_bin="$(type -P sleep 2>/dev/null || true)"
+  if [ -n "$sleep_bin" ]; then
+    "$sleep_bin" "$1" &
+  else
+    py_bin="$(type -P python3 2>/dev/null || true)"
+    if [ -n "$py_bin" ]; then
+      "$py_bin" -I -c 'import sys,time; time.sleep(float(sys.argv[1]))' "$1" &
+    else
+      return 1
+    fi
+  fi
+  _scan_pid=$!
+  wait "$_scan_pid" 2>/dev/null || true
+  _scan_pid=""
+  return 0
+}
+
+_run_one_shellcheck() {
+  local sh_file="$1" acq_rc sh_start sh_elapsed sh_rc
+  _ONE_KIND=""
+  _ONE_RC=0
+  acq_rc=0
+  shellcheck_polite_lock_acquire || acq_rc=$?
+  if [ "$acq_rc" -eq 124 ]; then
+    _ONE_KIND="lock-timeout"
+    return 0
+  fi
+  sh_start=$SECONDS
+  "$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" ${_SP_POLITE_PREFIX[@]+"${_SP_POLITE_PREFIX[@]}"} "$SHELLCHECK_BIN" --norc -f json -- "$sh_file" >"$TMP/sh-one.json" 2>/dev/null 9>&- </dev/null &
+  _scan_pid=$!
+  sh_rc=0
+  wait "$_scan_pid" || sh_rc=$?
+  _scan_pid=""
+  sh_elapsed=$((SECONDS - sh_start))
+  shellcheck_polite_lock_release
+  _ONE_RC="$sh_rc"
+  # timeout(1) returns 124 at the bound and 137 only after its own KILL, 5s past it. A 137 that
+  # arrives before the bound is an outside kill, and its remedy differs (#13443 fix round).
+  case "$sh_rc" in
+    0|1) _ONE_KIND="ok" ;;
+    124) _ONE_KIND="timeout" ;;
+    137)
+      if [ "$sh_elapsed" -lt "$SH_BOUND" ]; then
+        _ONE_KIND="killed"
+      else
+        _ONE_KIND="timeout"
+      fi
+      ;;
+    *) _ONE_KIND="scanner-status" ;;
+  esac
+}
 
 if [ "${#sources[@]}" -gt 0 ]; then
   if ! bash "$ENSURE" >/dev/null 2>&1; then
@@ -330,43 +500,97 @@ fi
 
 if [ "${#shells[@]}" -gt 0 ]; then
   # Per-file bounded scanning (ADR-324 as amended): each classified shell input gets one
-  # `timeout -k 5s 30s` run of full analysis. No byte-size prefilter and no degraded pass. A run counts
-  # as scanned only when its status is 0 or 1, its output is a list of rows for that file that agrees
-  # with the status, and no row says ShellCheck stopped at parse. Anything else is unscannable, and one
-  # unscannable input refuses. In-file directives are a named residual (ADR-324).
+  # `timeout -k 5s 30s` run of full analysis behind the host-wide polite lock (lock wait excluded
+  # from the bound), with one bounded wait-and-retry on a high-load timeout. No byte-size prefilter
+  # and no degraded pass. A run counts as scanned only when its status is 0 or 1, its output is a
+  # list of rows for that file that agrees with the status, and no row says ShellCheck stopped at
+  # parse. Anything else is unscannable, and one unscannable input refuses. In-file directives are a
+  # named residual (ADR-324).
   # `type -P`: an exported shell function must not stand in for a binary.
+  POLITE_LIB="$SCRIPT_DIR/../../../scripts/lib/shellcheck-polite.sh"
+  if [ -r "$POLITE_LIB" ]; then
+    # shellcheck source=/dev/null
+    . "$POLITE_LIB"
+    shellcheck_polite_build_prefix
+  else
+    printf 'review-scan-gate: shellcheck-polite.sh unreadable at %s, running unlocked\n' "$POLITE_LIB" >&2
+    _SP_POLITE_PREFIX=()
+    shellcheck_polite_lock_acquire() { return 0; }
+    shellcheck_polite_lock_release() { return 0; }
+    # shellcheck disable=SC2329 # invoked via _cleanup when POLITE_LIB is unreadable
+    shellcheck_polite_cleanup() { return 0; }
+  fi
   TIMEOUT_BIN="$(type -P timeout || type -P gtimeout || true)"
+  SHELLCHECK_BIN="$(type -P shellcheck || true)"
   missing=""
-  if ! type -P shellcheck >/dev/null; then
+  if [ -z "$SHELLCHECK_BIN" ]; then
     missing="shellcheck-binary-missing"
   elif [ -z "$TIMEOUT_BIN" ]; then
     missing="timeout-binary-missing"
   fi
   sh_out="$TMP/sh-one.json"
   SH_BOUND=30  # one literal for the bound and the early-kill test below
+  LOAD_WAIT_S="${SOLEUR_SCAN_GATE_LOAD_WAIT_S:-60}"
+  if [[ "$LOAD_WAIT_S" =~ ^[0-9]+$ ]]; then
+    LOAD_WAIT_S=$(( 10#$LOAD_WAIT_S ))
+  else
+    LOAD_WAIT_S=60
+  fi
+  LOAD_POLL_S="${SOLEUR_SCAN_GATE_LOAD_POLL_S:-5}"
+  if [[ ! "$LOAD_POLL_S" =~ ^[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$LOAD_POLL_S" =~ [1-9] ]]; then
+    LOAD_POLL_S=5
+  fi
   sh_parsed="$TMP/sh-parsed.txt"
   for sh_file in "${shells[@]}"; do
     if [ -n "$missing" ]; then
       unscannable "$sh_file" "$missing"
       continue
     fi
-    sh_start=$SECONDS
-    "$TIMEOUT_BIN" -k 5s "${SH_BOUND}s" shellcheck --norc -f json -- "$sh_file" >"$sh_out" 2>/dev/null
-    sh_rc=$?
-    # timeout(1) returns 124 at the bound and 137 only after its own KILL, 5s past it. A 137 that
-    # arrives before the bound is an outside kill, and its remedy differs (#13443 fix round).
-    case "$sh_rc" in
-      0|1) ;;
-      124) unscannable "$sh_file" timeout; continue ;;
-      137)
-        if [ $((SECONDS - sh_start)) -lt "$SH_BOUND" ]; then
-          unscannable "$sh_file" killed
+    _run_one_shellcheck "$sh_file"
+    if [ "$_ONE_KIND" = "timeout" ]; then
+      load1="$(_read_load1)"
+      ncpu="$(_read_ncpu)"
+      if ! _is_high_load "$load1" "$ncpu"; then
+        unscannable "$sh_file" timeout "load=${load1}/${ncpu}"
+        continue
+      fi
+      load_dropped=0
+      wait_start=$SECONDS
+      while [ $((SECONDS - wait_start)) -lt "$LOAD_WAIT_S" ]; do
+        rem=$((LOAD_WAIT_S - (SECONDS - wait_start)))
+        poll_use="$LOAD_POLL_S"
+        if [[ "$poll_use" =~ ^[0-9]+$ ]] && [ "$((10#$poll_use))" -gt "$rem" ]; then
+          poll_use="$rem"
+        fi
+        _sleep_async "$poll_use" || break
+        load1="$(_read_load1)"
+        ncpu="$(_read_ncpu)"
+        if ! _is_high_load "$load1" "$ncpu"; then
+          load_dropped=1
+          break
+        fi
+      done
+      if [ "$load_dropped" -eq 0 ]; then
+        unscannable "$sh_file" timeout-high-load "load=${load1}/${ncpu}"
+        continue
+      fi
+      _run_one_shellcheck "$sh_file"
+      if [ "$_ONE_KIND" = "timeout" ]; then
+        load1="$(_read_load1)"
+        ncpu="$(_read_ncpu)"
+        if _is_high_load "$load1" "$ncpu"; then
+          unscannable "$sh_file" timeout-high-load "load=${load1}/${ncpu}"
         else
-          unscannable "$sh_file" timeout
+          unscannable "$sh_file" timeout "load=${load1}/${ncpu}"
         fi
         continue
-        ;;
-      *) unscannable "$sh_file" "scanner-status-rc$sh_rc"; continue ;;
+      fi
+    fi
+    case "$_ONE_KIND" in
+      ok) sh_rc="$_ONE_RC" ;;
+      lock-timeout) unscannable "$sh_file" lock-timeout; continue ;;
+      killed) unscannable "$sh_file" killed; continue ;;
+      *) unscannable "$sh_file" "scanner-status-rc$_ONE_RC"; continue ;;
     esac
     "$(type -P python3)" -I - "$sh_out" "$sh_file" "$sh_rc" >"$sh_parsed" 2>/dev/null <<'PY'
 import json, sys

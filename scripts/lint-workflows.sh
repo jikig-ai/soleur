@@ -59,13 +59,24 @@ if ! command -v actionlint >/dev/null 2>&1; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHELLCHECK_POLITE="$SCRIPT_DIR/../plugins/soleur/scripts/lib/shellcheck-polite.sh"
+ACTIONLINT_ARGS=()
+if type -P shellcheck >/dev/null 2>&1; then
+  if [[ ! -x "$SHELLCHECK_POLITE" ]]; then
+    echo "lint-workflows: shellcheck-polite.sh missing or not executable at $SHELLCHECK_POLITE" >&2
+    exit 1
+  fi
+  ACTIONLINT_ARGS+=(-shellcheck="$SHELLCHECK_POLITE")
+fi
+
 # An OWNING trap, not an inline rm: the script can exit between allocation and cleanup via
 # the `set -u` / signal paths, and a leaked file in a shared /tmp is the count-shaped growth
 # tmpfs-guard cannot reclaim (#6734, ADR-129).
 out="$(mktemp -t lint-workflows.XXXXXXXX.out)"
 trap 'rm -f "$out"' EXIT INT TERM HUP
 
-timeout 120 actionlint "${TARGETS[@]}" > "$out" 2>&1
+timeout 300 actionlint ${ACTIONLINT_ARGS[@]+"${ACTIONLINT_ARGS[@]}"} "${TARGETS[@]}" > "$out" 2>&1
 rc=$?
 
 cat "$out"

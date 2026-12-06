@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1535
+# default-weight-ms=1532
 # generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
@@ -341,6 +341,7 @@ plugins/soleur/test/scripts-shard-totality.test.sh	16980	measured
 plugins/soleur/test/seat-liveness.test.sh	1539	floor
 plugins/soleur/test/session-state.test.sh	40179	measured
 plugins/soleur/test/shell-argv-parity.test.sh	1106	measured
+plugins/soleur/test/shellcheck-polite.test.sh	1532	floor
 plugins/soleur/test/ship-battery-owed.test.sh	34783	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	44522	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	1355	measured
