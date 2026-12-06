@@ -43,9 +43,16 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-12)
      (>365 days, R9) both FAIL.
   d. plaintext-exception / cert_verification:off require an exception block
      with justification, tracking_issue (^#\\d+$), reevaluate_when, expires_on;
-     an expired exception FAILs (R3, offline date arithmetic only).
-  e. disclosed_as (R5): a plaintext-exception row whose disclosed_as anchor
-     resolves to text asserting encryption FAILs (the exact `#6588` join gap).
+     an expired exception FAILs, and so does an expires_on more than
+     EXCEPTION_MAX_DAYS (90) after the sweep date (R3's horizon cap, #8620;
+     offline date arithmetic only).
+  e. disclosed_as (R5): every value other than not-publicly-claimed, on every
+     store mechanism and every connection, must resolve to a real path:anchor,
+     and a docs/legal/<file> citation must also resolve in its published mirror
+     plugins/soleur/docs/pages/legal/<file> when that exists (#8620). A
+     plaintext-exception row whose anchor resolves to text asserting encryption
+     FAILs (the exact `#6588` join gap); so does a cert_verification:off
+     connection whose anchor asserts secure transport.
   f. does_not_defend is mandatory and rejected when empty/none/n/a (NOT a
      verbatim-restatement regex — R10 deleted that as a vacuous semantic check).
   g. Positive-work floor (R8): expected store count is computed from a *.tf
@@ -61,6 +68,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -1342,6 +1350,15 @@ def check_exception_block(
         # `test`, so an expiry is a repo-wide merge freeze on the day it lands;
         # this line is the only warning an operator gets before that day.
         days_left = (date.fromisoformat(expires_on) - today).days
+        # MUTATION-TARGET: MB-15 start (ADR-140 R3 horizon cap: <=90 days out)
+        if days_left > EXCEPTION_MAX_DAYS:
+            latest = date.fromordinal(today.toordinal() + EXCEPTION_MAX_DAYS)
+            fails.append(
+                f"FAIL: {label} exception.expires_on {expires_on} is {days_left} days out "
+                f"(> {EXCEPTION_MAX_DAYS} from this sweep's date; ADR-140 R3 horizon cap) "
+                f"-> set expires_on on or before {latest.isoformat()}"
+            )
+        # MUTATION-TARGET: MB-15 end
         if days_left <= EXPIRY_WARN_DAYS:
             print(
                 f"::warning::encryption-posture: {label} exception expires in "
@@ -1353,6 +1370,19 @@ def check_exception_block(
 
 # Days before an exception's expires_on at which the sweep starts warning.
 EXPIRY_WARN_DAYS = 14
+
+# ADR-140 R3: an exception's expires_on sits at most 90 days from acceptance. The schema
+# has no acceptance-date field (R3 deleted accepted_by), so the sweep's own date stands in
+# for acceptance: this caps how far out a date may sit (a horizon), not how long a residual
+# has been accepted in total. Rolling renewals pass by design; each is a reviewed PR. The
+# sweep date is date.today() on the runner (UTC on GitHub-hosted runners) unless --today
+# or EP_TODAY is given. (#8620)
+EXCEPTION_MAX_DAYS = 90
+
+# Canonical legal docs and their published mirror (#8620, CLO 2026-12-06): readers see
+# the mirror, so a docs/legal/<file> citation must resolve in both when the mirror exists.
+LEGAL_CANONICAL_PREFIX = "docs/legal/"
+LEGAL_MIRROR_PREFIX = "plugins/soleur/docs/pages/legal/"
 
 
 def resolve_disclosed_as(
@@ -1379,26 +1409,57 @@ def resolve_disclosed_as(
     return text[start:end], path_str
 
 
+def check_disclosed_as_resolves(
+    label: str, disclosed: str, repo_root: Path, fails: list[str]
+) -> None:
+    """Every disclosed_as other than not-publicly-claimed resolves, on any store
+    mechanism and on any connection (#8620, CTO ruling 2026-12-06). Fails CLOSED:
+    a public claim the gate cannot find is a claim nobody verifies. A
+    docs/legal/<file> citation must also resolve in the published mirror
+    plugins/soleur/docs/pages/legal/<file> when that file exists, because the
+    mirror is what readers see (CLO, 2026-12-06)."""
+    if not disclosed or disclosed == "not-publicly-claimed":
+        return
+    region, _cite = resolve_disclosed_as(disclosed, repo_root)
+    # MUTATION-TARGET: MB-14 start (the canonical citation resolves)
+    if region is None:
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} does not resolve "
+            "(path/anchor not found) -> cannot verify the disclosure claim; "
+            "fix the anchor or set disclosed_as: not-publicly-claimed"
+        )
+        return
+    # MUTATION-TARGET: MB-14 end
+    path_str, anchor = disclosed.split(":", 1)
+    norm = posixpath.normpath(path_str)
+    if not norm.startswith(LEGAL_CANONICAL_PREFIX):
+        return
+    mirror_rel = LEGAL_MIRROR_PREFIX + norm[len(LEGAL_CANONICAL_PREFIX):]
+    if not (repo_root / mirror_rel).is_file():
+        return
+    mirror_region, _m = resolve_disclosed_as(f"{mirror_rel}:{anchor}", repo_root)
+    # MUTATION-TARGET: MB-16 start (the published mirror resolves too)
+    if mirror_region is None:
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} does not resolve in the "
+            f"published mirror {mirror_rel} -> sync the mirror with {norm} or "
+            "fix the anchor"
+        )
+    # MUTATION-TARGET: MB-16 end
+
+
 def check_disclosed_as_not_encrypted(
     store: str, ar: dict, repo_root: Path, fails: list[str]
 ) -> None:
     """R5: a plaintext-exception row whose disclosed_as citation resolves to
-    text asserting encryption is exactly the `#6588` join gap."""
+    text asserting encryption is exactly the `#6588` join gap. An unresolvable
+    citation is reported once, by check_disclosed_as_resolves()."""
     disclosed = ar.get("disclosed_as", "")
-    # MUTATION-TARGET: MB-11 start
     if not disclosed or disclosed == "not-publicly-claimed":
         return
     region, _cite = resolve_disclosed_as(disclosed, repo_root)
-    if region is None:
-        # Fail CLOSED: a plaintext-exception naming a disclosure anchor that does
-        # not resolve cannot be verified against reality -- the exact join gap R5
-        # exists to close. A moved/bogus anchor must not pass silently.
-        fails.append(
-            f"FAIL: {store} disclosed_as {disclosed} does not resolve "
-            "(path/anchor not found) -> cannot verify the disclosure claim; "
-            "fix the anchor or set disclosed_as: not-publicly-claimed"
-        )
-    elif re.search(r"LUKS|encrypt", region, re.IGNORECASE):
+    # MUTATION-TARGET: MB-11 start
+    if region is not None and re.search(r"LUKS|encrypt", region, re.IGNORECASE):
         fails.append(
             f"FAIL: {store} disclosed_as {disclosed} asserts encryption while "
             "mechanism is plaintext-exception -> correct the disclosure to "
@@ -1412,6 +1473,7 @@ def check_at_rest(row: dict, today: date, repo_root: Path, fails: list[str]) -> 
     ar = row["at_rest"]
     mech = ar["mechanism"]
     does_not_defend_check(f"{store} at_rest", ar.get("does_not_defend", ""), fails)
+    check_disclosed_as_resolves(store, ar.get("disclosed_as", ""), repo_root, fails)
     if mech == "luks":
         return  # resolved separately by check_luks_row()
     if mech.startswith("provider-managed:"):
@@ -1439,18 +1501,13 @@ def check_connection(conn: dict, today: date, repo_root: Path, fails: list[str])
     label = conn["connection"]
     it = conn["in_transit"]
     does_not_defend_check(f"{label} in_transit", it.get("does_not_defend", ""), fails)
+    check_disclosed_as_resolves(label, it.get("disclosed_as") or "", repo_root, fails)
     if it.get("cert_verification") == "off":
         check_exception_block(f"{label} in_transit", it, today, fails)
         disclosed = it.get("disclosed_as")
         if disclosed and disclosed != "not-publicly-claimed":
             region, _cite = resolve_disclosed_as(disclosed, repo_root)
-            if region is None:
-                fails.append(
-                    f"FAIL: {label} disclosed_as {disclosed} does not resolve "
-                    "(path/anchor not found) -> cannot verify the disclosure "
-                    "claim; fix the anchor or set disclosed_as: not-publicly-claimed"
-                )
-            elif re.search(r"LUKS|encrypt|TLS|verifi", region, re.IGNORECASE):
+            if region is not None and re.search(r"LUKS|encrypt|TLS|verifi", region, re.IGNORECASE):
                 fails.append(
                     f"FAIL: {label} disclosed_as {disclosed} asserts secure "
                     "transport while cert_verification is off -> correct the "
