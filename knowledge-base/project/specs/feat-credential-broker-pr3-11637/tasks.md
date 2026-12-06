@@ -9,14 +9,14 @@ Legend: [x] done · [~] partial · [ ] todo.
 
 - [x] 0.1 DONE 2026-12-05 (cleared with conditions AC-L1..L12; diff re-screen of PR-3b still owed) — CLO re-screen of memo s13 item 5 on both plans (A-6 allow arm, A-5 approach, r9 hook custody per F13/F26, approval-free push discovery per F20, obligations 7/8 ordering, obligation 10 "met by construction" per F31, F30 stores). Record the verdict in the plan's Domain Review → Legal.
 - [ ] 0.2 Operator reconnects the Pencil MCP connection; ux-design-lead draws frame 06 and redraws frames 24-28 to the copy deck (1 h countdowns, amber under 10 min, 04B denied line, force-push chip). Owed before Phase A2 (CPO C1).
-- [ ] 0.3 File the C4 tracking issue (copywriter sign-off on final strings + B-2 cards-per-task figure), blocking the flag-on PR.
+- [x] 0.3 DONE 2026-12-06 as #13618 — File the C4 tracking issue (copywriter sign-off on final strings + B-2 cards-per-task figure), blocking the flag-on PR.
 
 ## PR-3a0 — signing (own branch off main, merged first; F22)
 
 - [ ] 1.1 RED: static identity-pin test for `--certificate-identity` and the OIDC issuer; rehearse row proving refusal of an unsigned index.
 - [ ] 1.2 Mirror workflow + engine cosign-sign at GHCR and zot; `id-token: write` on `mirror`; `verify` pins the identity.
 - [ ] 1.3 Update consumers: `infra/inngest-bootstrap-mirror-only.test.sh`, `infra/registry-zot-inventory-workflow-guard.test.sh`, the image-pin test, `scripts/pr-fanout-ledger.txt` row.
-- [ ] 1.4 Ship (AC-A15). Hold: mirror and verify dispatches only on the operator's go-ahead.
+- [ ] 1.4 Ship (AC-A15). PR #13625. Its review moved two apps/web-platform/infra edits (the provenance Signature section and the zot retention comment) onto this branch (commit d1873bfa5e, CTO F50 placement); they ship with PR-3a. Hold: mirror and verify dispatches only on the operator's go-ahead.
 
 ## PR-3a — approval surfaces (this branch)
 
