@@ -14,6 +14,31 @@ lane: cross-domain
 
 # chore(encryption-posture): renew the 2026-12-31 ledger exceptions and re-home the git-data key residual
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-06
+**Sections enhanced:** 6 (Phase 1, Phase 2a/2d, Phase 3, Guard Contract, Consumer census, Acceptance Criteria)
+**Agents used:** plan-review panel (DHH, Kieran, code-simplicity, CTO devex) before the deepen pass;
+deepen pass: citation and negative-claim verifier (general-purpose), `soleur:engineering:review:test-design-reviewer`.
+Halt gates 4.6, 4.7, 4.8, 4.10, 4.11, 4.12 pass; 4.5, 4.55, 4.9, 4.13 do not trigger.
+
+### Key Improvements
+
+1. Guard matrix rows now go RED for the reason they name: anchor-missing vs file-missing, a real
+   outside-root file for the hermetic row, provider-managed rows for the "names the second row" case,
+   a schema-valid connection builder, and `1 failing checks` on every row.
+2. MB-11's span is re-scoped deliberately (it holds the unresolved FAIL today), TS-18's single FAIL
+   is counted with `grep -c` and mutation-tested, and the cert-off duplicate gets its own cases.
+3. Commit order puts the ledger fix first, with a split rule at 2026-12-17; `TZ=UTC` on the
+   exact-90-day renewal.
+
+### New Considerations Discovered
+
+- Run 38140050880 (cited five times in the current ledger) now answers HTTP 404, like 40954446982.
+- Run 34836141887 concluded `failure`; the new text names both 2026-09-14 runs without "born by".
+- `scripts/lib/test-affected-paths.sh` has no dedicated test; the derive suites cover it.
+- Every Article 30 amendment marker uses a colon after `(#N)`; the PA-36 marker now matches.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -137,6 +162,7 @@ no workflow dispatch, and no secret is read. `doppler.json` is never opened.
 | `scripts/lib/test-affected-paths.sh` `AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS` | path index; lists `docs/legal/privacy-policy.md` but NOT `docs/legal/data-protection-disclosure.md` (already resolved by the plaintext arm for `web_host.container_writable_layer`) | Add the DPD path and refresh the comment ("disclosed_as citations are resolved against the real tree"), because Guard 1 widens resolution to every row |
 | Article 30 / legal sync (`generate-article-30-register.sh`, `lint-art30-reverification.sh`, `check-pa-22.sh`, `check-tom4-rls-posture.sh`) | none read the ledger (`grep encryption-posture` → no hit; tom4's "ledger" hits are DB WORM ledgers) | Unaffected. The `records` field appears only on `inngest_redis_luks` and `supabase.inngest`, which are untouched. |
 | `.gitleaks.toml` | ledger `non_store_types` comment | Unaffected |
+| `workspaces-plaintext-hold-9348.sh`, `web-hosts-generic.test.sh`, `list-runs.ts`, `variables.tf`, `cloud-init-registry.yml`, `semgrep-custom-rules.yaml` | name the ledger path in an echo, prose or a comment; none parses it (deepen verification, 2026-12-06) | Unaffected |
 | `.github/workflows/ci.yml:779` | runs `--repo-sweep` | Runs the new arms |
 
 **Institutional learnings applied.**
@@ -193,7 +219,9 @@ suite and see the new cases RED, then implement.
      `plugins/soleur/docs/pages/legal/<file>` exists, the anchor must also resolve there, or FAIL
      with `disclosed_as <value> does not resolve in the published mirror plugins/soleur/docs/pages/legal/<file>`.
      All three live citations resolve in both copies today (privacy-policy: 1 and 1; DPD: 2 and 2).
-     The mirror lookup goes through the same hermetic path check.
+     The mirror lookup goes through the same hermetic path check. Normalise the cited path
+     (`PurePosixPath` / `os.path.normpath`) BEFORE testing the `docs/legal/` prefix, so a spelling
+     such as `docs/legal/./privacy-policy.md` cannot skip the mirror check.
    - Keep the FAIL text `does not resolve` byte-identical, because TS-18 asserts it.
    - Wrap the canonical FAIL condition INSIDE the helper body in `# MUTATION-TARGET: MB-14 start/end`,
      and the published-mirror FAIL condition in `# MUTATION-TARGET: MB-16 start/end` (paired with
@@ -202,7 +230,12 @@ suite and see the new cases RED, then implement.
      `py_compile` and the row would report "must still compile" instead of a real result. Never wrap
      the `def` line (the mutant would crash with a NameError, not miss a FAIL) or one call site (the
      other would stay covered and the mutant would survive half the property).
-   - Keep MB-11's markers around the content check only, so MB-11 still regresses TS-17.
+   - **Re-scope MB-11 on purpose (deepen verification, 2026-12-06).** Today MB-11's span in
+     `check_disclosed_as_not_encrypted` starts right after `disclosed = ar.get("disclosed_as", "")` and
+     holds the `not-publicly-claimed` early return, the `resolve_disclosed_as` call, the "does not
+     resolve" FAIL and the `LUKS|encrypt` content regex. Removing the duplicate unresolved FAIL edits
+     that span. After the edit, MB-11 wraps the content-regex FAIL only (the early return and the
+     resolve call stay outside it, so the body never empties), and MB-11 must still regress TS-17.
    - **`run_mutation_sed` variant (Kieran review).** `run_mutation` can only delete a marker span, so
      Guard 1 matrix row 7 (reorder the call below the luks return) and Guard 2 matrix row 6 (90 → 91)
      cannot run on it. Add `run_mutation_sed <mb> <sed-program> <repo> <ledger>`, which applies an
@@ -263,8 +296,9 @@ suite and see the new cases RED, then implement.
    `"plugins/soleur/docs/pages/legal/privacy-policy.md"` and
    `"plugins/soleur/docs/pages/legal/data-protection-disclosure.md"` to
    `AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS`. Update the comment above it ("currently
-   docs/legal/privacy-policy.md" → the canonical and published copies of both files). Run that file's own test if one exists
-   (`grep -l test-affected-paths scripts/*test*.sh tests/scripts/*.sh`).
+   docs/legal/privacy-policy.md" → the canonical and published copies of both files). The file has no dedicated test
+   (deepen verification, 2026-12-06). Run the derive suites that source it:
+   `bash scripts/test-affected-derive.test.sh` and `bash scripts/test-affected-derive-cache.test.sh`.
 
 ### Phase 2 — Ledger edits (`scripts/encryption-posture-ledger.json`)
 
@@ -288,7 +322,7 @@ may tighten wording but not drop a fact, a citation or a marker.
     2026-12-02, #13173 / PR #13348).
 - `live_verification` (CTO Q4): keep the `unavailable:` prefix and "no per-volume host posture probe
   on the git-data host yet … tracked #6897", and add:
-  > "SUPERSEDED 2026-12-06 (#8620): the host births this cell named (born 2026-09-14 by run 34836141887, re-birthed by run 34861860722) are no longer the current host; the host was replaced on 2026-10-11 (rotate run 38140050880), 2026-10-29 (git-data-host-replace run 40954446982, documented on #11194 comment 6508446609; the run record now answers HTTP 404) and 2026-10-31 (run 41180737686); dispatch 41883725355 on 2026-11-04 was plan-only (apply skipped). boot_complete luks_mounted=yes stays a point-in-time device claim per boot."
+  > "SUPERSEDED 2026-12-06 (#8620): the host births this cell named (2026-09-14, runs 34836141887 and 34861860722) are no longer the current host; the host was replaced on 2026-10-11 (rotate run 38140050880; the run record now answers HTTP 404), 2026-10-29 (git-data-host-replace run 40954446982, documented on #11194 comment 6508446609; the run record now answers HTTP 404) and 2026-10-31 (run 41180737686); dispatch 41883725355 on 2026-11-04 was plan-only (apply skipped). boot_complete luks_mounted=yes stays a point-in-time device claim per boot."
   - "Volume preserved" may be written ONLY for a replace whose record says so. The 2026-10-31 record
     does (runbook § "Rehearsal 2 record": "LUKS volume preserved"). Check the 2026-10-11 and
     2026-10-29 records (#11194 comment 6508446609; the 2026-10-12 plan or ADR-239 amendment for
@@ -325,15 +359,16 @@ may tighten wording but not drop a fact, a citation or a marker.
 - `exception.expires_on`: `2026-12-31` → `2027-03-06` (CTO Q1: ADR-140 cap, inside the owner's
   2027-03-31 outer limit; CLO 2026-12-06: no owner decision needed, record the outer limit, done
   above).
+- `exception.tracking_issue`: stays `#6897` (open).
 
 **2d. `knowledge-base/legal/article-30-register.md` PA-36 (g) TOMs** (CLO recommendation,
 2026-12-06; internal register, not a public legal doc). The register's encryption-at-rest item says
 encryption at rest is ACTIVE from 2026-09-25, but it lacks the on-host credential limitation that
 the three public documents carry since 2026-12-02. Append one dated marker, in the register's own
-convention (`**[2026-12-06 AMENDMENT (#8620): …]**`, the form PA-14 uses, e.g. `[2026-11-05 AMENDMENT (#8624)]`), to that item in the PA-36 `(g) TOMs (Art. 32)`
+convention (`**[2026-12-06 AMENDMENT (#8620): …]**`, colon after `(#N)` as every existing marker has it; the form PA-14 uses, e.g. `[2026-11-05 AMENDMENT (#8624)]`), to that item in the PA-36 `(g) TOMs (Art. 32)`
 cell:
 
-> "**[2026-12-06 AMENDMENT (#8620), as to encryption at rest: the passphrase is reachable through a credential held on the git-data host (the baked Doppler token fetches GIT_DATA_LUKS_KEY at every boot, ADR-198 Addendum 2026-09-18), so the at-rest encryption does not by itself resist root on that host or a seizure of its system disk while the credential is valid. Residual risk accepted by the owner on 2026-12-06 (#8620 comment 7455216936), no expiry; re-evaluated if #13620 lands, if the token's scope changes (#6167), at the first arms-length user, or on any compromise of the host. Ledger: scripts/encryption-posture-ledger.json hcloud_volume.git_data_luks does_not_defend.]**"
+> "**[2026-12-06 AMENDMENT (#8620): as to encryption at rest, the passphrase is reachable through a credential held on the git-data host (the baked Doppler token fetches GIT_DATA_LUKS_KEY at every boot, ADR-198 Addendum 2026-09-18), so the at-rest encryption does not by itself resist root on that host or a seizure of its system disk while the credential is valid. Residual risk accepted by the owner on 2026-12-06 (#8620 comment 7455216936), no expiry; re-evaluated if #13620 lands, if the token's scope changes (#6167), at the first arms-length user, or on any compromise of the host. Ledger: scripts/encryption-posture-ledger.json hcloud_volume.git_data_luks does_not_defend.]**"
 
 - Locate the item by content anchor (the sentence ending "encryption at rest is ACTIVE for this
   store's serving device from that date"). Never locate it by line number.
@@ -342,13 +377,12 @@ cell:
   message and do not edit the manifest to silence it.
 - Before writing, check how the register spells its amendment markers and match the exact form:
   `rg -o '\[20[0-9-]+ AMENDMENT \(#[0-9]+\)' knowledge-base/legal/article-30-register.md | sort | uniq -c | head`.
-- `exception.tracking_issue`: stays `#6897` (open).
 
 ### Phase 3 — Verification (local; no network beyond `gh` reads)
 
 1. Validate the JSON:
    `python3 -c "import json;json.load(open('scripts/encryption-posture-ledger.json'))"`.
-2. Run the sweep from the worktree root: `python3 scripts/lint-encryption-posture.py --repo-sweep`.
+2. Run the sweep from the worktree root: `TZ=UTC python3 scripts/lint-encryption-posture.py --repo-sweep`.
    Expected: `0 failing checks -> PASS` and no `::warning::` line.
 3. Run the sweep at the forward dates:
    - `--today 2026-12-20`: expect no warning for rehearsal or baked_credentials.
@@ -442,7 +476,7 @@ liveness_signal:
   configured_in: .github/workflows/ci.yml (the step running --repo-sweep) and scripts/lint-encryption-posture.py EXPIRY_WARN_DAYS / EXCEPTION_MAX_DAYS
 error_reporting:
   destination: GitHub Actions check annotations and job log (FAIL lines on stderr)
-  fail_loud: "FAIL: <row> exception.expires_on ... is in the past" / "... days out (> 90, ADR-140 R3)" / "disclosed_as ... does not resolve"
+  fail_loud: "FAIL: <row> exception.expires_on ... is in the past" / "... days out (> 90 from this sweep's date; ADR-140 R3 horizon cap) -> set expires_on on or before <date>" / "disclosed_as ... does not resolve" / "... does not resolve in the published mirror ..."
 failure_modes:
   - mode: an exception reaches expires_on unrenewed
     detection: --repo-sweep FAILs on the real date; ::warning:: from 14 days before
@@ -488,22 +522,27 @@ added to the ledger later would be outside the assembly. It is named here as a k
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Fixture: a `luks` row (otherwise passing TS-1-style fixture) with `disclosed_as: docs/legal/privacy-policy.md:No Such Anchor Xyzzy` | RED (`does not resolve`) |
+| 1 | Fixture: a `luks` row (otherwise passing TS-1-style fixture) with `disclosed_as: docs/legal/privacy-policy.md:No Such Anchor Xyzzy`; the fixture tree WRITES `docs/legal/privacy-policy.md` without that anchor (anchor-missing, not file-missing) | RED (`does not resolve`), `1 failing checks` |
 | 2 | Fixture: a `provider-managed:` row with an unresolvable anchor | RED |
-| 3 | Fixture: a connection with `cert_verification: on` and an unresolvable anchor | RED |
-| 4 | Fixture: two luks rows, the FIRST with a resolvable anchor and the SECOND unresolvable | RED, and the FAIL line names the second row |
-| 5 | Fixture: `disclosed_as: docs/../../etc/passwd:root` (escapes `repo_root`) | RED (hermetic refusal → unresolved) |
+| 3 | Fixture: a schema-valid connection (built by a new `mk_connection_ledger`) with `cert_verification: on` and an unresolvable anchor | RED, `1 failing checks` |
+| 4 | Fixture: two `provider-managed:` rows in the `REPO_LCF` tree, the FIRST with a resolvable anchor and the SECOND unresolvable (not two luks rows: a second luks row also FAILs `check_luks_row`, which would match the needle for the wrong reason) | RED; needle `<second-store> disclosed_as … does not resolve`, `1 failing checks` |
+| 5 | Fixture: write `$TMPDIR_TEST/outside.md` CONTAINING the anchor, outside the fixture repo root, and cite `../outside.md:<anchor>` | RED (hermetic refusal → unresolved; the file exists and holds the anchor, so only the `relative_to` refusal can make it RED) |
 | 6 | Lint: delete the MB-14 block (canonical FAIL condition) → cases 1-4 | each flips to PASS (mutation battery MB-14 asserts regression) |
-| 7 | Lint: move the helper call in `check_at_rest` BELOW the `if mech == "luks": return` line (reorder, not delete; runs through `run_mutation_sed`) | case 1 PASS → suite RED (the reorder row: the property is about which rows the window covers) |
-| 8 | Fixture: anchor present in `docs/legal/privacy-policy.md`, absent from `plugins/soleur/docs/pages/legal/privacy-policy.md` (the mirror exists) | RED (`published mirror`) |
+| 7 | Lint: move the helper call in `check_at_rest` BELOW the `if mech == "luks": return` line (reorder, not delete; runs through `run_mutation_sed` with the sed range limited to `/^def check_at_rest/,/^def /`, because `if mech == "luks":` also occurs in `run_sweep`; `run_mutation_sed` asserts the mutant differs from `$SUT` with `cmp -s`, as `run_mutation_inverse` does) | case 1 PASS → suite RED (the reorder row: the property is about which rows the window covers) |
+| 8 | Fixture: anchor present in `docs/legal/privacy-policy.md`, absent from `plugins/soleur/docs/pages/legal/privacy-policy.md` (the mirror exists) | RED (needle `published mirror`; the mirror message also contains `does not resolve`), `1 failing checks` |
 | 9 | Lint: delete the MB-16 block (mirror FAIL condition) → case 8 | flips to PASS (MB-16 regression) |
+| 10 | Fixture: TS-18 (plaintext row, unresolvable anchor) after the refactor | `grep -c 'does not resolve'` = 1 (the duplicate FAIL is gone); plus `run_mutation "MB-14/TS-18"` flips it to PASS, which holds only if the plaintext path no longer emits its own copy |
+| 11 | Fixture: a cert-OFF connection with an unresolvable anchor, and a second with a resolvable anchor whose text asserts secure transport (written BEFORE the refactor, both green before and after) | first: exactly one `does not resolve`; second: RED `asserts secure transport` |
 
 **Harness rows.**
 
 | # | Suite edit | Expected |
 |---|---|---|
 | H1 | Swap case 1's ledger for the canonical passing fixture (expected rc stays 1) | suite RED |
+| H1b | Committed control: case 1's fixture with only `disclosed_as` changed to an anchor the written `privacy-policy.md` contains | PASS (rc 0); the committed twin of H1 |
 | H2 | Must-PASS: a luks row citing a DIFFERENT real anchor in the fixture tree (e.g. a `data-protection-disclosure.md` fixture anchor), not the canonical `Encrypted workspace storage` | PASS (rc 0, `0 failing checks`) |
+| H2b | Must-PASS: the anchor present in BOTH the canonical file and its mirror; and a second run with no `plugins/soleur/docs/pages/legal/` directory at all | both PASS (rules out an implementation that FAILs whenever a mirror exists) |
+| H2c | Must-PASS: a cert-on connection citing `not-publicly-claimed`, run before rows 3/11 | PASS (proves the connection fixture is schema-valid, so rows 3/11 go RED at the guard, not at schema validation) |
 | H3 | Must-PASS: the real ledger on the real tree (WC-30 and the CI sweep), with three resolvable non-canonical citations (privacy-policy ×2 anchors, DPD ×1) | PASS |
 
 **Anchor.** No stored value is compared. The thing protected is the published text in
@@ -532,12 +571,17 @@ and stated here so it is not read as covered.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Fixture: store exception `expires_on` = TODAY + 91 days | RED (`days out (> 90`) |
-| 2 | Fixture: connection (cert off) exception = TODAY + 91 | RED |
-| 3 | Fixture: two store exceptions, the first at TODAY + 30 and the second at TODAY + 91 | RED, naming the second |
+| 2 | Fixture: schema-valid connection (cert off, `mk_connection_ledger`) exception = TODAY + 91 | RED, `1 failing checks` |
+| 3 | Fixture: two store exceptions, the first at TODAY + 30 and the second at TODAY + 91 | RED; needle `<second> exception.expires_on 2026-10-23 is 91 days out` |
 | 4 | Fixture: exception at TODAY + 90 exactly | PASS (boundary; proves `>` not `>=`) |
 | 5 | Lint: delete the MB-15 block → case 1 | flips to PASS (MB-15 regression) |
 | 6 | Lint: change `EXCEPTION_MAX_DAYS = 90` to `91` (through `run_mutation_sed`) | case 1 PASS → suite RED |
 | 7 | Fixture: store exception at TODAY + 91 under `--today 2026-07-24` | the FAIL line contains `on or before 2026-10-22` (pins the printed latest-allowed date) |
+
+Boundary dates (TODAY + 30/45/90/91 and the printed latest-allowed date) are computed from `$TODAY`
+in the suite with `python3 -c`, not hard-coded, so moving `TODAY` cannot silently break the pair.
+Every new case passes `--today` explicitly; without it the lint falls back to `EP_TODAY` or the wall
+clock.
 
 **Harness rows.**
 
@@ -682,8 +726,9 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
 - **WC-30's date is derived from the ledger** (its earliest `expires_on`), so the suite never reads
   the wall clock. A ledger in which the gap between the earliest and latest expiry exceeds 90 days
   cannot pass the real sweep either.
-- **Run 40954446982 answers HTTP 404.** The citation leans on #11194 comment 6508446609 as its
-  durable record.
+- **Runs 40954446982 and 38140050880 answer HTTP 404.** The first citation leans on #11194 comment
+  6508446609 as its durable record. The second is already cited five times in the current ledger;
+  the new text marks it "run record now answers HTTP 404" rather than adding a new dependency on it.
 
 ## Acceptance Criteria
 
@@ -696,12 +741,15 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
 - [ ] AC3 — `expires_on` is `2027-03-06` for both `git_data.baked_credentials_on_host` and
   `hcloud_volume.rehearsal` (jq select by `store`). `grep -c '"expires_on": "2026-12-31"' scripts/encryption-posture-ledger.json`
   → `0`.
-- [ ] AC4 — `python3 scripts/lint-encryption-posture.py --repo-sweep` exits 0 with
-  `0 failing checks -> PASS`, and with `--today 2027-01-01` also exits 0.
+- [ ] AC4 — `TZ=UTC python3 scripts/lint-encryption-posture.py --repo-sweep` exits 0 with
+  `0 failing checks -> PASS`, and with `--today 2027-01-01` also exits 0. (`TZ=UTC` because
+  2027-03-06 is exactly 90 days from 2026-12-06; a machine whose local date lags UTC on that day sees
+  91 days and FAILs. CI runners are UTC.)
 - [ ] AC5 — `bash scripts/lint-encryption-posture.test.sh` ends `FAIL=0`, TOTAL > 139. It includes
-  passing rows for Guard 1 matrix 1-5, 7 and 8, Guard 2 matrix 1-4, 6 and 7, the MB-14, MB-15 and
-  MB-16 regressions, the existing MB-1, MB-4 and MB-11 regressions (still green after the fixture
-  migration), and harness H1/H2 of both guards. Matrix rows 7 (Guard 1) and 6 (Guard 2) run through
+  passing rows for Guard 1 matrix 1-5, 7, 8, 10 and 11, Guard 2 matrix 1-4, 6 and 7, the MB-14,
+  MB-15 and MB-16 regressions, the existing MB-1, MB-4 and MB-11 regressions (still green after the
+  fixture migration), and the committed harness rows Guard 1 H1b/H2/H2b/H2c and Guard 2 H2. The
+  one-time harness edits (Guard 1 H1, Guard 2 H1) are run once and recorded in the PR body. Matrix rows 7 (Guard 1) and 6 (Guard 2) run through
   `run_mutation_sed`.
 - [ ] AC6 — `grep -c '2099-01-01' scripts/lint-encryption-posture.test.sh` → `0`. WC-30's `--today`
   is derived from the real ledger's earliest `expires_on`, with a comment explaining why.
@@ -759,5 +807,6 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
   (sibling censuses read the ledger path).
 - `git grep` over the whole repo exceeds 120 s here. Use `rg` with path limits.
 - TS-18's expected substring `does not resolve` must stay byte-identical after the refactor.
-- MB-11's markers must still surround only the content regex, or MB-11 stops regressing TS-17.
+- MB-11's span is re-scoped by this PR (it holds the unresolved FAIL today). After the edit it must
+  surround only the content-regex FAIL, or MB-11 stops regressing TS-17.
 - Do not describe a guard in the PR body or the ADR before its test is green (learning 2026-10-12).
