@@ -4,7 +4,7 @@ date: 2026-12-06
 slug: fix-health-bun-kb-semantic-parity-and-deploy-channel-names-only-check
 branch: feat-one-shot-10390-health-bun-kb-semantic-names-only
 issue: 12990
-closes: [12990, 13587]
+closes: [13587]
 type: bug
 priority: p1
 domain: engineering
@@ -434,12 +434,13 @@ review stalls.
    `gh api -X DELETE` recipe lives only in the follow-through tracker body (filed by the agent, not by a workflow step) and never in
    a filer's issue body. Local `test-all.sh --affected` may degrade to the full battery (the affected-paths edit); CI's full
    battery is the gate.
-6. **Ship-time.** Comment on #10430; PR body `Closes #12990`, `Closes #13587`, `Ref #10390`. After merge, file the
+6. **Ship-time.** Comment on #10430; PR body `Closes #13587`, `Ref #12990`, `Ref #10390` (CTO ruling, decision-challenges row "`Closes #12990`"). After merge, file the
    follow-through tracker (Part B step 9).
 7. **Post-merge.** The sweeper runs the probe until it PASSes (or exits 5: leak response). The next health-monitor run (every 6 h)
-   must report `bun=success`. `Closes #12990` closes the tracker at merge (the orchestrator's ask); #12990 carries the monitor's
-   `<!-- soleur:main-health-monitor -->` sentinel (checked 2026-12-06), so if bun is still red the agent REOPENS #12990 rather
-   than letting the monitor file a fresh one (plan review, spec-flow 7).
+   must report `bun=success`. #12990 is only referenced (`Ref`), never closed at merge: it carries the monitor's
+   `<!-- soleur:main-health-monitor -->` marker, and the monitor's own "Close issue on success" step closes it on the first run
+   where all six legs pass and mint is not red. Post-merge verification confirms the monitor closed #12990 on its next green run
+   (a `Closes` would make a still-red run file a duplicate, since the red path searches only open issues - CTO ruling).
 
 ## User-Brand Impact
 
@@ -671,7 +672,7 @@ forms) plus the runner preamble lines of that step, one reporter that emits `run
 | 4 | "(B) close #13587" | Part B steps 1-9 | mapped |
 | 5 | "lists names only, never prints a value, fails if any of the three is present" | Part B steps 2, 7; Guards 2-3 | mapped |
 | 6 | "the key-rotation or drift runbook names it" | Part B step 5 | mapped |
-| 7 | "Close with `Closes #12990` and `Closes #13587` in the PR body (not the title); `Ref #10390`" | Phase 6; AC12 | mapped |
+| 7 | "Close with `Closes #12990` and `Closes #13587` in the PR body (not the title); `Ref #10390`" | Phase 6; AC12 | amended by CTO ruling: `Ref #12990`, monitor closes it |
 | 8 | "Note those as standing items, do not plan work for them" | `## Standing Items (not in this PR)` | mapped |
 
 ### Plan-Item Provenance
@@ -745,7 +746,7 @@ issue body; agent-checked first run; leak response in the plan; least privilege 
 - [ ] AC10 — The cross-guard sweep in Phase 5 is green.
 - [ ] AC11 — `cloudflare-service-token-rotation.md` names `deploy-channel-absent-check` and carries the removal procedure
   (delete, names-only confirm, rotate, re-run, owner closes the finding); `infra-credential-tiers-8209.md` has its Group 3 row.
-- [ ] AC12 — The PR body carries `Closes #12990`, `Closes #13587` and `Ref #10390` (body, not title), and #10430 has the comment.
+- [ ] AC12 — The PR body carries `Closes #13587`, `Ref #12990` and `Ref #10390` (body, not title), and #10430 has the comment.
 - [ ] AC13 (post-merge) — a `follow-through` tracker with the unfenced column-0 directive for
   `scripts/followthroughs/deploy-channel-first-run-log-13587.sh` (`earliest=<merge time>`, `secrets=GH_TOKEN`) and the leak
   response is open; the sweeper closes it on PASS (at least 2 clean runs). The first drift run's verdict is `clean`, or its could-not-read / present issue
