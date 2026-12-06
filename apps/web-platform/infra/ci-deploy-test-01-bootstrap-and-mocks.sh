@@ -850,13 +850,17 @@ if [[ "${1:-}" == "exec" && "$*" == *"node /app/infra/lib/sdk-bash-probe.mjs"* ]
 fi
 
 # #13311 KB semantic weight-free canary probe (run_kb_semantic_canary_probe), BEFORE the
-# trace recorder so non-blocking observability execs match run_sdk_bash_smoke's trace posture.
+# trace recorder so existing exact-order DOCKER_TRACE rows stay untouched.
+# MOCK_KB_SEMANTIC_PROBE_OUT uses +x so an explicitly empty string ("") is preserved.
 if [[ "${1:-}" == "exec" && "$*" == *kb-semantic-canary-probe.mjs* ]]; then
   if [[ "$*" == *"test -f"* ]]; then
     exit "${MOCK_KB_SEMANTIC_PROBE_ABSENT:-0}"
   fi
-  _kb_probe_default='{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}'
-  printf '%s\n' "${MOCK_KB_SEMANTIC_PROBE_OUT:-$_kb_probe_default}"
+  if [[ -n "${MOCK_KB_SEMANTIC_PROBE_OUT+x}" ]]; then
+    printf '%s\n' "$MOCK_KB_SEMANTIC_PROBE_OUT"
+  else
+    printf '{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}\n'
+  fi
   exit "${MOCK_KB_SEMANTIC_PROBE_RC:-0}"
 fi
 
