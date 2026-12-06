@@ -97,7 +97,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 
 | Component | Count |
 |-----------|-------|
-| Agents | 69 |
+| Agents | 70 |
 | Commands | 4 |
 | Skills | 109 |
 | MCP Servers | 5 |
@@ -139,14 +139,14 @@ Agents are organized by domain, then by function.
 | `legal-document-generator` | Generate draft legal documents (Terms, Privacy Policy, Cookie Policy, GDPR, AUP, DPA, Disclaimer) |
 | `legal-compliance-auditor` | Audit legal documents for compliance gaps, outdated clauses, and cross-document consistency |
 
-### Engineering (33)
+### Engineering (34)
 
 | Agent | Description |
 |-------|-------------|
 | `cto` | Engineering domain leader -- assesses technical implications and flags architecture risks during brainstorm and planning |
 | `prompt-engineer` | Author, optimize, and test prompts and agent/skill definitions; ship happy/edge/failure prompt test cases |
 
-#### Review (17)
+#### Review (18)
 
 | Agent | Description |
 |-------|-------------|
@@ -166,6 +166,7 @@ Agents are organized by domain, then by function.
 | `security-sentinel` | Security audits, vulnerability assessments, and multi-org / workspace boundary integrity (R1-R6 checklist) |
 | `semgrep-sast` | Deterministic SAST scanning using semgrep CLI for known vulnerability patterns |
 | `test-design-reviewer` | Score test quality using Farley's 8 properties with weighted rubric |
+| `typescript-reviewer` | Review TypeScript/Node.js changes against the `typescript-node` skill (type safety, promises, ESM layout, strictness, TSDoc) |
 | `user-impact-reviewer` | Enumerate user-facing failure modes when a plan declares Brand-survival threshold = single-user incident |
 
 #### Discovery (2)
@@ -298,6 +299,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
+| `typescript-node` | TypeScript/Node.js style, ESM package layout, strict tsconfig, TSDoc, and Biome formatter/linter defaults |
 | `user-story-writer` | Decompose features into INVEST-compliant stories using Elephant Carpaccio |
 
 ### Review & Planning

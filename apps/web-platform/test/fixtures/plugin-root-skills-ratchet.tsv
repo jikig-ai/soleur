@@ -48,7 +48,6 @@
 1	plugins/soleur/skills/one-shot/SKILL.md	bash plugins/soleur/scripts/grok-pre-push-gate.sh
 1	plugins/soleur/skills/plan/references/plan-sharp-edges.md	python3 scripts/lint-agents-rule-budget.py
 1	plugins/soleur/skills/postmerge/SKILL.md	/hooks/deploy
-1	plugins/soleur/skills/postmerge/SKILL.md	/hooks/inngest-liveness
 2	plugins/soleur/skills/postmerge/SKILL.md	bash plugins/soleur/scripts/deploy-arm.sh
 1	plugins/soleur/skills/postmerge/references/deploy-status-debugging.md	/hooks/deploy
 6	plugins/soleur/skills/postmerge/references/deploy-status-debugging.md	/hooks/deploy-status

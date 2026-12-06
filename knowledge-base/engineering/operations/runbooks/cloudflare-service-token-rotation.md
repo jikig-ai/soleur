@@ -31,13 +31,16 @@ Where the pair lives: Doppler `soleur-infra-privileged/prd` (`CF_ACCESS_CLIENT_I
 by the loader (`.github/actions/infra-credentials`). The token's id (not secret) is the committed constant
 `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`; the deploy application's policy admits exactly those ids.
 
-1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); write the client id and secret straight into
-   `soleur-infra-privileged/prd` without printing them. Do not delete the old token yet.
+1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); capture the client id and secret into a
+   0600 local file without printing them. Do not write the live Doppler holders yet and do not delete the old token yet: writing the
+   holders before the new id is admitted would make consumers use a pair Cloudflare still denies.
 2. **PR-A — admit both.** Add the new id to `local.deploy_service_token_ids` (old and new, in one list). The apply changes the policy in
    place, so the merge commit message carries a line containing exactly `[ack-deploy-policy]` (`[ack-destroy]` does not count). The
    web-platform apply's deploy-policy gate (`tests/scripts/lib/deploy-policy-gate.sh`) refuses any other policy change.
-3. **Switch the secrets.** Update both Tier-B copies (the privileged project and, once it exists, the narrow deploy-channel project) and verify
-   them hash-equal. Then canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
+3. **Switch the secrets.** Before the first holder write, save the current old pair to a local 0600 file without printing it: Cloudflare
+   never re-shows a service-token secret, so the overwrite is the irreversible point and the saved pair is the only rollback path if the
+   canary fails. Then update both Tier-B copies (the privileged project and the narrow deploy-channel project) and verify them hash-equal.
+   Canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
 4. **PR-B — drop the old id.** Remove the old id from the list, again with `[ack-deploy-policy]`, then delete the old token in Cloudflare.
 5. **Probe.** The old pair must now be denied at Access (HTTP 403) and the new pair must deploy.
 
@@ -50,16 +53,16 @@ The ADR-329 `tunnel` phase recreates the tunnel's Access gate on the Soleur Clou
 existing Terraform addresses; the sequence is in `cloudflare-account-migration.md`, and the gates and detection are in
 [ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md). Ref #12937.
 
-**Deploy pair (minted outside Terraform).** The first mint on the Soleur account is
-`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). It
-writes the pair to every copy below from one in-memory value, with the values on stdin, and prints only the token UUID, which goes into
-`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`. Later rotations follow the procedure above and write the same copies:
+**Deploy pair (minted outside Terraform).** The first mint on the Soleur account used
+`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). That helper is first-mint-only:
+it refuses when a token of the same name exists and writes holders immediately, so it must NOT be used for later overlap rotations. Later rotations follow the
+two-PR procedure above: mint and capture the new pair without writing holders, admit its id, save the old pair, then write exactly the two surviving Tier-B copies below.
+The first-mint helper must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies.
 
 | Copy | Names | How it is checked |
 |---|---|---|
-| GitHub repo secrets, written with the infra GitHub App installation token (never a PAT) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Cannot be read back. The deploy arm's `deploy.soleur.ai/hooks/deploy-status` call passing Access proves it |
 | Doppler `soleur-infra-privileged/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
-| Doppler `soleur/prd_terraform` (the TF var source for the `server.tf` `push-infra-config.sh` local-exec) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
+| Doppler `soleur-deploy-channel/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
 
 **`registry_push` (Terraform-managed).** Rotate it by bumping `client_secret_version` on
 `cloudflare_zero_trust_access_service_token.registry_push` in a PR. The apply rotates the secret in place, and
@@ -89,12 +92,24 @@ Confirm the deploy step completes with HTTP 200 (not 403).
 - **Token name:** `github-actions-deploy`
 - **Resource:** none (forgotten from Terraform state by #9294; the token itself lives in Cloudflare)
 - **Admitted ids:** `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`
-- **Secrets:** Doppler `soleur-infra-privileged/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (the Tier-A and repo-secret copies are deleted in a later owner-named step). Corrected 2026-11-19 (#12937): those copies are still read, by the GitHub repo secrets and Doppler `soleur/prd_terraform`, so every copy is in the table under "Soleur-account tokens (#12937)"
+- **Secrets:** Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. The legacy Tier-A `soleur/prd_terraform` and repository-level GitHub Actions copies are deleted and must not be recreated by rotation tooling.
 - **Default lifetime:** 8760h (~1 year)
 - **Created:** 2026-03-21
 - **Expected expiry:** ~2027-03-21
 - **Parent issue:** #974; **re-homed by:** #9294
 - **Originating PR:** #963 (token); server-side provisioning #971 / #967
+
+## Webhook HMAC secret (`WEBHOOK_DEPLOY_SECRET`) — three generations
+
+The deploy webhook signs requests with a separate secret from the Access pair above, and its delivery to the hosts works differently. Since #13382 the delivery triggers in `apps/web-platform/infra/server.tf` hash only credential-free renders and the committed `webhook_secret_generation` literal. **Changing `WEBHOOK_DEPLOY_SECRET` or `WEBHOOK_DEPLOY_SECRET_NEXT` in Doppler on its own changes nothing on the hosts.** Every change to either value needs a `webhook_secret_generation` bump in the same PR, or the apply reports no changes and the hosts keep the old rules.
+
+Never swap the primary in one step. Signers would move to the new value while the hosts still accept only the old one, so every hook would return 403, including the fix-up push to web-1. Rotate in three phases, each one its own PR that bumps the generation by one:
+
+1. **Phase A (stage):** set `WEBHOOK_DEPLOY_SECRET_NEXT` to the new value wherever Terraform and the signers read the webhook secret. Bump the generation. Hosts now accept the old (still signing) or the new value.
+2. **Phase B (promote):** set `WEBHOOK_DEPLOY_SECRET` to the new value and `WEBHOOK_DEPLOY_SECRET_NEXT` to the old one. Bump. Signers now use the new value; canary one release.
+3. **Phase C (retire):** clear `WEBHOOK_DEPLOY_SECRET_NEXT`. Bump. Hosts accept only the new value. A request signed with the saved old value must now return 403.
+
+From Phase A to Phase C, freeze releases, `apply-deploy-pipeline-fix` runs other than the rotation's own bumps, and fresh web-host creation (a new host bakes the then-current primary from cloud-init). If web-1 updates and web-2 fails during a phase, re-run that phase's apply before starting the next one. The generation literal makes the push idempotent.
 
 ## Related: CLA Evidence R2 token rotation
 

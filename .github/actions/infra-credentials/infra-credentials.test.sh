@@ -282,6 +282,7 @@ full_payload() {
     DOPPLER_TOKEN_TF: "dp.pt.FIXTURE-NOT-A-REAL-TOKEN",
     HCLOUD_TOKEN: "hcloud-fixture",
     CF_API_TOKEN_R2: "cf-fixture",
+    CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture",
     GITHUB_INFRA_APP_ID: "999999",
     GITHUB_INFRA_APP_INSTALLATION_ID: "888888",
     GITHUB_INFRA_APP_PRIVATE_KEY: $pem,
@@ -323,6 +324,8 @@ run_loader "dp.st.TIERB-FIXTURE" "dp.st.LEGACY-FIXTURE" "" "$(full_payload)"
 [[ "$(out_get source)" == "tier_b" ]] && pass "row3: source=tier_b" || fail "row3: source=$(out_get source)"
 env_has "HCLOUD_TOKEN"    && pass "row3: exports the plain name"  || fail "row3: no plain HCLOUD_TOKEN"
 env_has "TF_VAR_hcloud_token" && pass "row3: exports the TF_VAR_ form" || fail "row3: no TF_VAR_hcloud_token"
+# #13199 P2: the Soleur-account R2 token reaches Terraform through the generic TF_VAR_ loop (pins existing behaviour).
+env_has "TF_VAR_cf_api_token_r2_soleur" && pass "row3: maps CF_API_TOKEN_R2_SOLEUR -> TF_VAR_cf_api_token_r2_soleur" || fail "row3: no TF_VAR_cf_api_token_r2_soleur"
 # The PEM must survive intact: a `printf 'K=V\n'` export truncates at the first newline
 # and the provider then reports an unparseable key.
 grep -qF -- "$PEM_E" "$LOADER_DIR/github_env" \
@@ -1406,8 +1409,9 @@ fi
 # broad-fixture negative), dc4 +1 (the delivered-flag forced-false pin), dc7 (3), dc8 (2), dc9 (4).
 # Measured: 159 ran.
 # 159 -> 175 (Ref #12742): the Doppler download rows D1 (4), D2 (3), D3 (4), D4 (3), D5 (2). Measured: 175 ran.
+# 175 -> 176 (2026-12-02, #13199 P2): row3 maps CF_API_TOKEN_R2_SOLEUR -> TF_VAR_cf_api_token_r2_soleur. Measured: 176 ran.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=175
+MIN_ASSERTIONS=176
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { stripSqlComments, collapseSql } from "../helpers/sql-lex";
+import { blobId } from "../helpers/git-blob-id";
 
 // Migration-shape test for 187_workspace_kb_sync_held_files.sql (#12714, rulings W2 and D29(1)/(3)/(10), AC21).
 //
@@ -42,17 +42,11 @@ const COLS = ["kb_sync_held_files", "kb_sync_held_checked_at"] as const;
 const fnStmt = (): string =>
   upExec.match(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${FN}\\([\\s\\S]*?\\$\\$[\\s\\S]*?\\$\\$;`, "i"))?.[0] ?? "";
 
-/** git's blob id of a file's bytes (`git hash-object`): what the dev ledger's content_sha records. */
-const gitBlobId = (p: string): string => {
-  const bytes = existsSync(p) ? readFileSync(p) : Buffer.alloc(0);
-  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-};
-
 describe("migration 187_workspace_kb_sync_held_files (AC21)", () => {
   it("the up and down files are byte-identical to the bodies dev applied (a migration applied to dev is immutable, #8583)", () => {
     // tenant-integration run 44096996911 applied b58aead86e; the parity gate reds on any other blob (verify-data-sec P1-1).
-    expect(gitBlobId(UP)).toBe("b58aead86e3c62d38e84717263c1cf53d692de01");
-    expect(gitBlobId(DOWN)).toBe("a89eccc0c0524fa247233b22db793fb1aabf7d8b");
+    expect(blobId(UP)).toBe("b58aead86e3c62d38e84717263c1cf53d692de01");
+    expect(blobId(DOWN)).toBe("a89eccc0c0524fa247233b22db793fb1aabf7d8b");
   });
 
   it("the up, down and verify files exist", () => {

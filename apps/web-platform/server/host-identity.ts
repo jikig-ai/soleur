@@ -114,14 +114,27 @@ export interface HostIdentityBootReport {
 }
 
 /**
+ * Is this process the PRODUCTION web host run (not the deploy canary, not the
+ * cloud-init first-boot run, not dev)? Pure: reads only `env`.
+ *
+ * Keyed on SOLEUR_PROXY_BIND === "0.0.0.0", a literal only the ci-deploy.sh PROD
+ * `docker run` sets (the canary sets it empty, the cloud-init first-boot run does
+ * not set it). It deliberately does NOT depend on the identity inputs: a prod host
+ * whose private NIC was late at deploy gets an EMPTY SOLEUR_HOST_PRIVATE_IP, falls
+ * back off its key, and is still a prod host run — that is the #12910 incident
+ * shape, not the canary. The one predicate for "prod web run": the boot report
+ * composes it with the identity source, the workspace-tree erasure reconciler uses
+ * it alone (R3-6).
+ */
+export function isProdHostRun(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === "production" && env.SOLEUR_PROXY_BIND?.trim() === "0.0.0.0";
+}
+
+/**
  * The boot-time identity report (#12910). Pure: reads only `env`.
  *
- * `reportFallback` is keyed on SOLEUR_PROXY_BIND === "0.0.0.0", a literal only the
- * ci-deploy.sh PROD `docker run` sets (the canary sets it empty, the cloud-init
- * first-boot run does not set it). It deliberately does NOT depend on the identity
- * inputs: a prod host whose private NIC was late at deploy gets an EMPTY
- * SOLEUR_HOST_PRIVATE_IP, falls back off its key, and must still report — that is
- * the #12910 incident shape, not the canary.
+ * `reportFallback` = {@link isProdHostRun} AND the identity fell back off a
+ * verified `web-host-key`.
  */
 export function hostIdentityBootReport(
   env: NodeJS.ProcessEnv = process.env,
@@ -135,10 +148,7 @@ export function hostIdentityBootReport(
     source = "unresolved";
     line = `host_identity source=unresolved key=${classifyHostKey(env).source}`;
   }
-  const reportFallback =
-    env.NODE_ENV === "production" &&
-    env.SOLEUR_PROXY_BIND?.trim() === "0.0.0.0" &&
-    source !== "web-host-key";
+  const reportFallback = isProdHostRun(env) && source !== "web-host-key";
   return { source, line, reportFallback };
 }
 

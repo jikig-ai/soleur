@@ -227,6 +227,20 @@ jobs:
           jq -e '.numPassedTests >= 32 and .numPendingTests == 0 and .numFailedTests == 0' "$report" >/dev/null \
             || { echo "::error::git-data erasure ledger live-database cases did not all execute"; jq '{numPassedTests,numPendingTests,numFailedTests}' "$report"; exit 1; }
 
+      # Same not-skipped assertion for the workspace-tree erasure ledger cases (#13364, migrations 195-197;
+      # PR #13387 R4-11): a describe.skipIf that silently skips would otherwise read as green.
+      - name: Assert the workspace-tree erasure ledger cases executed (not skipped)
+        working-directory: apps/web-platform
+        env:
+          RLS_FUZZ_LOCAL: "1"
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/workspace-tree-erasure-ledger-report.json"
+          ./node_modules/.bin/vitest run test/rls-fuzz/workspace-tree-erasure-ledger.integration.test.ts \
+            --reporter=json --outputFile="$report"
+          jq -e '.numPassedTests >= 24 and .numPendingTests == 0 and .numFailedTests == 0' "$report" >/dev/null \
+            || { echo "::error::workspace-tree erasure ledger live-database cases did not all execute"; jq '{numPassedTests,numPendingTests,numFailedTests}' "$report"; exit 1; }
+
       # Prod-parity catalog diff — read-only introspection over the run-verify
       # doppler path. Skipped when the prod-readonly token secret is not set (so
       # the gate does not hard-fail before the secret is provisioned).
