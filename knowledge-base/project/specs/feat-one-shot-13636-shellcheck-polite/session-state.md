@@ -30,3 +30,24 @@ None
 ## Operator Constraints
 
 - constraint: none (#13636 target)
+
+## Review Dedup Ledger (Panel SHA c83b1203c8)
+
+dedup: 33 raw -> 14 unique
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| Exported `_SOLEUR_SHELLCHECK_POLITE_LOADED=1` + `BASH_FUNC_shellcheck_polite_*%%` hijack & ungated `_cleanup` | `P1:polite-lib-env-hijack` | `security-sentinel`, `code-simplicity-reviewer` | review fix commit |
+| T15 bare-`shellcheck` regex misses indented/`if`/`check` calls, T15b passes on wrong rc, and `ROUTED_CALLERS` omits `$REPO_ROOT/` for `--affected` | `P1:wiring-check-regex-and-affected-edges` | `test-design-reviewer`, `code-quality-analyst`, `git-history-analyzer` | review fix commit |
+| Guard 1 mutation survivors (`sh_start` ordering pin, multi-file `load_dropped` reset, retry-high-load, `POLITE_LIB` degrade, `LOAD_POLL_S=0`, `12.00`/`11.99` boundary, flock-ungated floor) | `P1:scan-gate-mutation-survivors-and-edge-tests` | `test-design-reviewer`, `architecture-strategist` | review fix commit |
+| Fixed-sleep sync races, `env -i` stripping `SOLEUR_SHELLCHECK_LOCK_DIR`, unguarded `FLOCK_REAL`/`TIMEOUT_REAL`, BG PID trap | `P1:test-sync-races-and-env-i` | `test-design-reviewer`, `code-quality-analyst` | review fix commit |
+| Lock dir `0o022` allows `0755` cross-user `O_RDONLY` flock DoS; `/` allowed; lock file owner/umask; 9× duplicated unsafe warning | `P2:lock-dir-077-root-owner-and-dedup` | `security-sentinel`, `code-simplicity-reviewer`, `pattern-recognition-specialist` | review fix commit |
+| Non-timeout `flock` errors collapse to `124`; `build_prefix` inside lock; missing non-blocking `flock -n` fast path; `wait_s` int64 cap | `P2:flock-rc-discrimination-and-fast-path` | `architecture-strategist`, `agent-native-reviewer`, `performance-oracle`, `code-quality-analyst`, `code-simplicity-reviewer`, `security-sentinel` | review fix commit |
+| Self-symlinked `shellcheck` on `PATH` deadlocks `review-scan-gate.sh` | `P2:self-symlink-deadlock-in-scan-gate` | `security-sentinel`, `architecture-strategist` | review fix commit |
+| `_sleep_async` swallows non-zero rc (busy-spin); float `LOAD_POLL_S` unclamped; double `$SECONDS` read | `P2:sleep-async-rc-and-poll-clamp` | `code-quality-analyst`, `performance-oracle`, `security-sentinel` | review fix commit |
+| `_read_load1`/`_read_ncpu` EOF-without-newline wipe, `sysctl`-shadowed fallbacks, FIFO guard, `NCPU` caching & cap | `P2:load-ncpu-probes-and-fallbacks` | `code-quality-analyst`, `code-simplicity-reviewer`, `security-sentinel`, `performance-oracle` | review fix commit |
+| Multi-file `N * 300s` / `N * 60s` wait compounding, Bash `timeout: 600000`, SKILL.md trim, and `next:` rerun-once cap | `P2:multi-file-wait-cap-and-remedy-bound` | `agent-native-reviewer`, `performance-oracle`, `code-simplicity-reviewer` | review fix commit |
+| `scripts/lint-workflows.sh` `rc=124` #7002-vs-contention honesty, stale header, async `timeout -k 5s 300` + `180s` lock wait | `P2:lint-workflows-124-honesty-and-sigterm` | `architecture-strategist`, `git-history-analyzer`, `performance-oracle`, `pattern-recognition-specialist`, `code-simplicity-reviewer` | review fix commit |
+| `scripts/suite-durations.tsv` auto-tabled default-floor weight `1532` for background-proc suite | `P2:suite-durations-honest-weight` | `test-design-reviewer` | review fix commit |
+| `ADR-324:38` worst-case bound omits retry's second lock acquisition | `P2:adr-324-worst-case-bound` | `pattern-recognition-specialist`, `architecture-strategist`, `git-history-analyzer`, `code-simplicity-reviewer` | review fix commit |
+| Split `sh_out="$TMP/sh-one.json"` definition in `review-scan-gate.sh` | `P3:sh-out-single-binding` | `code-simplicity-reviewer`, `pattern-recognition-specialist` | review fix commit |

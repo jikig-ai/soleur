@@ -40,7 +40,21 @@ assert_fixture_dir() {
 }
 
 SANDBOX="$(mktemp -d)"; assert_fixture_dir "$SANDBOX"
-trap 'rm -rf "$SANDBOX"' EXIT
+BG_PIDS=()
+# shellcheck disable=SC2329 # invoked via EXIT/INT/TERM traps
+cleanup_suite() {
+  local p
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do
+    kill -TERM "$p" 2>/dev/null || true
+  done
+  for p in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do
+    wait "$p" 2>/dev/null || true
+  done
+  rm -rf "$SANDBOX"
+}
+trap 'cleanup_suite' EXIT
+trap 'cleanup_suite; exit 130' INT
+trap 'cleanup_suite; exit 143' TERM
 
 BASH_REAL="$(type -P bash 2>/dev/null || true)"
 ENV_REAL="$(type -P env 2>/dev/null || true)"
@@ -57,8 +71,8 @@ RM_REAL="$(type -P rm 2>/dev/null || true)"
 ACTIONLINT_REAL="$(type -P actionlint 2>/dev/null || true)"
 SHELLCHECK_REAL="$(type -P shellcheck 2>/dev/null || true)"
 
-if [[ -z "$PY_REAL" ]]; then
-  printf '[FATAL] python3 is required for shellcheck-polite.test.sh\n' >&2
+if [[ -z "$PY_REAL" || -z "$FLOCK_REAL" || -z "$TIMEOUT_REAL" ]]; then
+  printf '[FATAL] python3, flock, and timeout are required for shellcheck-polite.test.sh\n' >&2
   exit 2
 fi
 
@@ -251,7 +265,7 @@ exit 1
 STUB
 chmod +x "$d/bin/shellcheck"
 rc=0
-SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" env -i PATH="$d/bin" bash "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
+env -i SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
 if [[ "$rc" -eq 1 && "$(cat "$d/out")" == "minimal-ok:a.sh" && ! -s "$d/err" ]]; then
   pass "T05-minimal-path-silent-degradation"
 else
@@ -263,7 +277,7 @@ CASES_RUN=$((CASES_RUN + 1))
 d="$(make_case_dir t06)"
 link_core_bins "$d/bin"
 rc=0
-SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" env -i PATH="$d/bin" bash "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
+env -i SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
 if [[ "$rc" -eq 127 && ! -s "$d/out" ]] && grep -Fq 'shellcheck not found' "$d/err"; then
   pass "T06-missing-shellcheck-exits-127"
 else
@@ -407,6 +421,86 @@ else
   fail "T08f-fifo-lock-file-not-opened: rc=$rc out=$(cat "$d/out") err=$(cat "$d/err")"
 fi
 
+# T08g: 0755 lock_dir rejected (0o077 mask prevents cross-user O_RDONLY flock DoS)
+d="$(make_case_dir t08g)"
+link_core_bins "$d/bin"
+cat >"$d/bin/shellcheck" <<'STUB'
+#!/usr/bin/env bash
+printf '[]\n'
+exit 0
+STUB
+chmod +x "$d/bin/shellcheck"
+chmod 755 "$d/lock"
+run_unsafe_case "T08g-0755-lock-dir-rejected" "$d/lock" "$d/bin" "$d/lock/shellcheck.lock"
+
+# T08h: lock_dir="/" rejected
+d="$(make_case_dir t08h)"
+link_core_bins "$d/bin"
+cat >"$d/bin/shellcheck" <<'STUB'
+#!/usr/bin/env bash
+printf '[]\n'
+exit 0
+STUB
+chmod +x "$d/bin/shellcheck"
+run_unsafe_case "T08h-root-dir-rejected" "/" "$d/bin" ""
+
+# T08i: find absent -> python3 -I fallback accepts 0700 and rejects 0755
+CASES_RUN=$((CASES_RUN + 1))
+d="$(make_case_dir t08i)"
+link_core_bins "$d/bin"
+rm -f "$d/bin/find"
+cat >"$d/bin/shellcheck" <<'STUB'
+#!/usr/bin/env bash
+printf '[]\n'
+exit 0
+STUB
+chmod +x "$d/bin/shellcheck"
+rc_ok=0
+env -i SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" "$WRAPPER" a.sh >"$d/out1" 2>"$d/err1" || rc_ok=$?
+chmod 755 "$d/lock"
+rc_bad=0
+env -i SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" "$WRAPPER" a.sh >"$d/out2" 2>"$d/err2" || rc_bad=$?
+if [[ "$rc_ok" -eq 0 && ! -s "$d/err1" && "$rc_bad" -eq 0 ]] && grep -Fq 'unsafe lock path, running unlocked' "$d/err2"; then
+  pass "T08i-find-absent-python3-fallback-enforces-0700"
+else
+  fail "T08i-find-absent-python3-fallback-enforces-0700: rc_ok=$rc_ok err1=$(cat "$d/err1") rc_bad=$rc_bad err2=$(cat "$d/err2")"
+fi
+
+# T08j: both find and python3 absent -> fails closed (unsafe lock path warning, unlocked)
+d="$(make_case_dir t08j)"
+link_core_bins "$d/bin"
+rm -f "$d/bin/find" "$d/bin/python3"
+cat >"$d/bin/shellcheck" <<'STUB'
+#!/usr/bin/env bash
+printf '[]\n'
+exit 0
+STUB
+chmod +x "$d/bin/shellcheck"
+run_unsafe_case "T08j-find-and-python3-absent-fails-closed" "$d/lock" "$d/bin" "$d/lock/shellcheck.lock"
+
+# T08k: non-timeout flock error (rc=64 EX_USAGE) degrades unlocked with diagnostic, never 124
+CASES_RUN=$((CASES_RUN + 1))
+d="$(make_case_dir t08k)"
+link_core_bins "$d/bin"
+rm -f "$d/bin/flock"
+cat >"$d/bin/flock" <<'STUB'
+#!/usr/bin/env bash
+exit 64
+STUB
+cat >"$d/bin/shellcheck" <<'STUB'
+#!/usr/bin/env bash
+printf '[]\n'
+exit 0
+STUB
+chmod +x "$d/bin/flock" "$d/bin/shellcheck"
+rc=0
+env -i SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
+if [[ "$rc" -eq 0 && "$(cat "$d/out")" == "[]" ]] && grep -Fq 'flock failed (rc=64), running unlocked' "$d/err"; then
+  pass "T08k-flock-non-timeout-rc-degrades-unlocked"
+else
+  fail "T08k-flock-non-timeout-rc-degrades-unlocked: rc=$rc out=$(cat "$d/out") err=$(cat "$d/err")"
+fi
+
 # T09: Lock-wait timeout returns 124 (never 1) and does not invoke shellcheck
 CASES_RUN=$((CASES_RUN + 1))
 d="$(make_case_dir t09)"
@@ -418,9 +512,13 @@ exit 0
 STUB
 chmod +x "$d/bin/shellcheck"
 : >"$d/lock/shellcheck.lock"
-( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; exec "$SLEEP_REAL" 10 ) &
+( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; : >"$d/lock.held"; exec "$SLEEP_REAL" 15 ) &
 holder_pid=$!
-"$PY_REAL" -I -c 'import time; time.sleep(0.2)'
+BG_PIDS+=("$holder_pid")
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -e "$d/lock.held" ]] && break
+  "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
+done
 rc=0
 T09_RAN="$d/ran" SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" SOLEUR_SHELLCHECK_LOCK_WAIT_S=1 PATH="$d/bin" \
   bash "$WRAPPER" a.sh >"$d/out" 2>"$d/err" || rc=$?
@@ -443,9 +541,13 @@ exit 0
 STUB
 chmod +x "$d/bin/shellcheck"
 : >"$d/lock/shellcheck.lock"
-( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; exec "$SLEEP_REAL" 10 ) &
+( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; : >"$d/lock.held"; exec "$SLEEP_REAL" 15 ) &
 holder_pid=$!
-"$PY_REAL" -I -c 'import time; time.sleep(0.2)'
+BG_PIDS+=("$holder_pid")
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -e "$d/lock.held" ]] && break
+  "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
+done
 rc=0
 T10_RAN="$d/ran" SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" SOLEUR_SHELLCHECK_LOCK_WAIT_S=1 PATH="$d/bin" \
   "$TIMEOUT_REAL" 6 "$PY_REAL" -I -c '
@@ -465,19 +567,39 @@ fi
 CASES_RUN=$((CASES_RUN + 1))
 d="$(make_case_dir t11a)"
 link_core_bins "$d/bin"
+rm -f "$d/bin/flock"
+cat >"$d/bin/flock" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" == "-w" ]]; then
+    : >"$d/waiting.flag"
+    break
+  fi
+done
+exec "$FLOCK_REAL" "\$@"
+EOF
+chmod +x "$d/bin/flock"
 cat >"$d/bin/shellcheck" <<'STUB'
 #!/usr/bin/env bash
 exit 0
 STUB
 chmod +x "$d/bin/shellcheck"
 : >"$d/lock/shellcheck.lock"
-( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; exec "$SLEEP_REAL" 10 ) &
+( exec 8>"$d/lock/shellcheck.lock"; "$FLOCK_REAL" -x 8; : >"$d/lock.held"; exec "$SLEEP_REAL" 15 ) &
 holder_pid=$!
-"$PY_REAL" -I -c 'import time; time.sleep(0.2)'
+BG_PIDS+=("$holder_pid")
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -e "$d/lock.held" ]] && break
+  "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
+done
 SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" SOLEUR_SHELLCHECK_LOCK_WAIT_S=30 PATH="$d/bin" \
   bash "$WRAPPER" a.sh >"$d/out" 2>"$d/err" &
 waiter_pid=$!
-"$PY_REAL" -I -c 'import time; time.sleep(0.3)'
+BG_PIDS+=("$waiter_pid")
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+  [[ -e "$d/waiting.flag" ]] && break
+  "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
+done
 t0=$SECONDS
 kill -TERM "$waiter_pid" 2>/dev/null || true
 rc=0; wait "$waiter_pid" || rc=$?
@@ -486,10 +608,10 @@ kill -TERM "$holder_pid" 2>/dev/null || true
 wait "$holder_pid" 2>/dev/null || true
 lock_free=0
 "$FLOCK_REAL" -n -x "$d/lock/shellcheck.lock" "$BASH_REAL" -c ':' || lock_free=$?
-if [[ "$rc" -eq 143 && "$elapsed" -le 2 && "$lock_free" -eq 0 ]]; then
+if [[ "$rc" -eq 143 && -e "$d/waiting.flag" && "$elapsed" -le 2 && "$lock_free" -eq 0 ]]; then
   pass "T11a-sigterm-mid-lock-wait-exits-143"
 else
-  fail "T11a-sigterm-mid-lock-wait-exits-143: rc=$rc elapsed=$elapsed lock_free=$lock_free"
+  fail "T11a-sigterm-mid-lock-wait-exits-143: rc=$rc waiting=$(test -e "$d/waiting.flag" && echo yes || echo no) elapsed=$elapsed lock_free=$lock_free"
 fi
 
 # T11b: SIGTERM mid-scan exits 143 within 2s, kills shellcheck, releases lock immediately
@@ -505,9 +627,10 @@ chmod +x "$d/bin/shellcheck"
 T11B_PID="$d/sc.pid" SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" \
   bash "$WRAPPER" a.sh >"$d/out" 2>"$d/err" &
 wpid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+BG_PIDS+=("$wpid")
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
   [[ -s "$d/sc.pid" ]] && break
-  "$PY_REAL" -I -c 'import time; time.sleep(0.1)'
+  "$PY_REAL" -I -c 'import time; time.sleep(0.05)'
 done
 t0=$SECONDS
 kill -TERM "$wpid" 2>/dev/null || true
@@ -520,11 +643,11 @@ if [[ -n "$sc_pid" ]] && kill -0 "$sc_pid" 2>/dev/null; then
   kill -KILL "$sc_pid" 2>/dev/null || true
 fi
 lock_free=0
-"$FLOCK_REAL" -n -x "$d/lock/shellcheck.lock" true || lock_free=$?
-if [[ "$rc" -eq 143 && "$elapsed" -le 2 && "$sc_alive" -eq 0 && "$lock_free" -eq 0 ]]; then
+"$FLOCK_REAL" -n -x "$d/lock/shellcheck.lock" "$BASH_REAL" -c ':' || lock_free=$?
+if [[ "$rc" -eq 143 && -n "$sc_pid" && "$elapsed" -le 2 && "$sc_alive" -eq 0 && "$lock_free" -eq 0 ]]; then
   pass "T11b-sigterm-mid-scan-kills-and-releases-lock"
 else
-  fail "T11b-sigterm-mid-scan-kills-and-releases-lock: rc=$rc elapsed=$elapsed sc_alive=$sc_alive lock_free=$lock_free"
+  fail "T11b-sigterm-mid-scan-kills-and-releases-lock: rc=$rc sc_pid=${sc_pid:-empty} elapsed=$elapsed sc_alive=$sc_alive lock_free=$lock_free"
 fi
 
 # T12: Exported BASH_FUNC_shellcheck%% is bypassed by type -aP
@@ -584,6 +707,24 @@ if [[ "$rc" -eq 0 && "$(cat "$d/err")" == "stderr-still-open" ]]; then
   pass "T13-sourced-api-set-u-and-lock-lifecycle"
 else
   fail "T13-sourced-api-set-u-and-lock-lifecycle: rc=$rc out=$(cat "$d/out") err=$(cat "$d/err")"
+fi
+
+# T13b: Exported _SOLEUR_SHELLCHECK_POLITE_LOADED=1 cannot bypass sourcing (P1 security pin)
+CASES_RUN=$((CASES_RUN + 1))
+d="$(make_case_dir t13b)"
+link_core_bins "$d/bin"
+rc=0
+# shellcheck disable=SC2016 # $1 expands in the child bash -c shell
+env -i _SOLEUR_SHELLCHECK_POLITE_LOADED=1 SOLEUR_SHELLCHECK_LOCK_DIR="$d/lock" PATH="$d/bin" "$BASH_REAL" -u -c '
+  . "$1"
+  declare -F shellcheck_polite_lock_acquire >/dev/null || exit 21
+  shellcheck_polite_lock_acquire || exit 22
+  shellcheck_polite_lock_release || exit 23
+' _ "$WRAPPER" >"$d/out" 2>"$d/err" || rc=$?
+if [[ "$rc" -eq 0 && ! -s "$d/err" ]]; then
+  pass "T13b-exported-loaded-guard-cannot-bypass-sourcing"
+else
+  fail "T13b-exported-loaded-guard-cannot-bypass-sourcing: rc=$rc err=$(cat "$d/err")"
 fi
 
 # T14: scripts/lint-workflows.sh 3-branch synthesized workflow test
@@ -706,14 +847,15 @@ else
 fi
 
 # T15: Explicit-array call-site wiring check across the 7 routed local callers
+# Prefixed with $REPO_ROOT so test-all.sh --affected Pass 3 derives every edge automatically.
 ROUTED_CALLERS=(
-  "scripts/lint-workflows.sh"
-  "plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
-  "apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
-  "apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
-  "apps/web-platform/infra/inngest-nic-wait.test.sh"
-  "apps/web-platform/infra/key-rotate-workflow.test.sh"
-  "plugins/soleur/test/pr-overlap-preflight.test.sh"
+  "$REPO_ROOT/scripts/lint-workflows.sh"
+  "$REPO_ROOT/plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
+  "$REPO_ROOT/apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
+  "$REPO_ROOT/apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
+  "$REPO_ROOT/apps/web-platform/infra/inngest-nic-wait.test.sh"
+  "$REPO_ROOT/apps/web-platform/infra/key-rotate-workflow.test.sh"
+  "$REPO_ROOT/plugins/soleur/test/pr-overlap-preflight.test.sh"
 )
 
 check_caller_wired() {
@@ -724,16 +866,19 @@ lines = open(p).read().splitlines()
 has_wrapper = False
 bare_hits = []
 for idx, raw in enumerate(lines, 1):
-    # Strip full-line comments and trailing shell comments outside quotes
     stripped = raw.lstrip()
     if stripped.startswith("#"):
         continue
     code = re.sub(r'\s+#.*$', '', raw)
     if "shellcheck-polite.sh" in code:
         has_wrapper = True
-    # Detect bare executable `shellcheck` invocation (not `command -v shellcheck`, `type -P shellcheck`,
-    # `-shellcheck=`, `"$SHELLCHECK_POLITE"`, or quoted prose messages)
-    if re.search(r'(^|[;&|]\s*|&&\s*|\|\|\s*|!\s*)shellcheck(\s|$)', code):
+    # Remove quoted string literals, availability probes, actionlint flag, and wrapper path
+    scrub = re.sub(r'"[^"]*"|\'[^\']*\'', ' "" ', code)
+    scrub = re.sub(r'\b(command\s+-v|type\s+-[a-zA-Z]*P)\s+shellcheck\b', '', scrub)
+    scrub = re.sub(r'-shellcheck=[^\s]*', '', scrub)
+    scrub = scrub.replace("shellcheck-polite.sh", "")
+    # Flag any remaining bare executable `shellcheck` token (including indented, after if/then, or after check "...")
+    if re.search(r'(^|[\s;&|!(\`])shellcheck(\s|$|[;&|)])', scrub):
         bare_hits.append((idx, raw))
 if not has_wrapper:
     print(f"MISSING_WRAPPER:{p}")
@@ -747,10 +892,10 @@ PY
 
 CASES_RUN=$((CASES_RUN + 1))
 wiring_bad=""
-for rel in "${ROUTED_CALLERS[@]}"; do
+for caller in "${ROUTED_CALLERS[@]}"; do
   wout=""
   wrc=0
-  wout="$(check_caller_wired "$REPO_ROOT/$rel" 2>&1)" || wrc=$?
+  wout="$(check_caller_wired "$caller" 2>&1)" || wrc=$?
   if [[ "$wrc" -ne 0 ]]; then
     wiring_bad="${wiring_bad}${wout}; "
   fi
@@ -761,27 +906,55 @@ else
   fail "T15a-all-7-routed-callers-wired-no-bare-shellcheck: $wiring_bad"
 fi
 
-# T15b: Mutation proof — reverting a caller to bare `shellcheck` must fail check_caller_wired
+# T15b: Mutation proofs — reverting a caller to bare shellcheck (even when wrapper is also referenced!) must exit 2 (BARE_CALL)
 CASES_RUN=$((CASES_RUN + 1))
-mut_file="$SANDBOX/t15-mutant.sh"
-cat >"$mut_file" <<'MUT'
+mut_ok=1
+mut_diag=""
+for mut_kind in indented if_clause check_wrapper; do
+  mut_file="$SANDBOX/t15-mutant-${mut_kind}.sh"
+  case "$mut_kind" in
+    indented)
+      cat >"$mut_file" <<'MUT'
 #!/usr/bin/env bash
-# shellcheck-polite.sh mentioned in comment only
+WRAPPER="plugins/soleur/scripts/lib/shellcheck-polite.sh"
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S warning "$SCRIPT"
 fi
 MUT
-mut_rc=0
-check_caller_wired "$mut_file" >/dev/null 2>&1 || mut_rc=$?
-if [[ "$mut_rc" -ne 0 ]]; then
-  pass "T15b-wiring-check-catches-bare-shellcheck-mutant"
+      ;;
+    if_clause)
+      cat >"$mut_file" <<'MUT'
+#!/usr/bin/env bash
+WRAPPER="plugins/soleur/scripts/lib/shellcheck-polite.sh"
+if command -v shellcheck >/dev/null 2>&1; then
+  if shellcheck -s sh "$HELPER"; then echo ok; fi
+fi
+MUT
+      ;;
+    check_wrapper)
+      cat >"$mut_file" <<'MUT'
+#!/usr/bin/env bash
+WRAPPER="plugins/soleur/scripts/lib/shellcheck-polite.sh"
+if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" shellcheck "$BODY"; fi
+MUT
+      ;;
+  esac
+  mut_rc=0
+  mut_out="$(check_caller_wired "$mut_file" 2>&1)" || mut_rc=$?
+  if [[ "$mut_rc" -ne 2 ]] || ! grep -Fq 'BARE_CALL:' <<<"$mut_out"; then
+    mut_ok=0
+    mut_diag="${mut_diag}${mut_kind}(rc=$mut_rc out=$mut_out) "
+  fi
+done
+if [[ "$mut_ok" -eq 1 ]]; then
+  pass "T15b-wiring-check-catches-indented-if-and-check-mutants-rc2"
 else
-  fail "T15b-wiring-check-catches-bare-shellcheck-mutant: mutant unexpectedly passed"
+  fail "T15b-wiring-check-catches-indented-if-and-check-mutants-rc2: $mut_diag"
 fi
 
 echo
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails ledger=${#FAILED[@]}"
-_min_cases=29
+_min_cases=35
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2
   exit 1
