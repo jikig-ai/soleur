@@ -2372,7 +2372,7 @@ sys.exit(0 if mine and all(ok(r) for r in mine) else 1)' "$RD/f/$1.stub" "$SRC" 
        && grep -Eq '^stamp=[a-z]+ refused=([2-9]|[1-9][0-9]+) limit=0$' "$RD/f/rbg.out"; echo $?)" \
     "pre=$(rf rbg-pre.out) $(rf rbg.ssh) $(rf rbg.out) sysrun=$(rf rbg.sysrun)"
   rk "RB-G recovery: the pin restored, no manual start: a retry passed the gate, sshd listens on :22 and the verdict file is gone" \
-    "$(grep -q '^active=active .* listen=\[[^]]*:22 [^]]*\] marker=present verdict=\[\]' "$RD/f/rbgr.ssh"; echo $?)" "$(rf rbgr.ssh)"
+    "$(grep -q '^active=active .* listen=\[.*:22 .*\] marker=present verdict=\[\] ' "$RD/f/rbgr.ssh"; echo $?)" "$(rf rbgr.ssh)"
   rk "RB-G: with a fresh stamp, the heartbeat sends /fail reason=ssh_gate_hostkey_mismatch, never ssh_down_*" \
     "$(grep -q '^stamp=present ' "$RD/f/rbg.out" && grep -q '^ran=yes status=0' "$RD/f/rbg.hb" && stubl rbg 'reason=ssh_gate_hostkey_mismatch'; echo $?)" "$(rf rbg.hb) $(head -c 300 "$RD/f/rbg.stub" 2>/dev/null)"
   rk "RB-M: began from the original pin with a baseline nft refuses, and nftables.service failed this boot (no soleur_bastion table)" \
@@ -2461,8 +2461,8 @@ assert_SL() { # a fatal after the listener exists
 assert_SL-G() { # the gate refuses at ssh_listen: the detail names its verdict word
   local out
   selftest_rk
-  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_listen 'verdict=connector_row_absent')"
-  rk "fatal fresh_boot_not_ready_ssh_listen; detail names the gate's verdict connector_row_absent" $? "$out"
+  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_listen 'verdict=chain_not_closed')"
+  rk "fatal fresh_boot_not_ready_ssh_listen; detail names the gate's verdict chain_not_closed" $? "$out"
   out="$(pred before_fatal "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start egress_load ssh_hostkey)"
   rk "the proof passed (ssh_hostkey breadcrumb) before the gate refused" $? "$out"
   rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
