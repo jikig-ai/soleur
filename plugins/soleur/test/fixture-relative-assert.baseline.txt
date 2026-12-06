@@ -342,6 +342,7 @@
 3	.claude/hooks/ship-kb-archive-gate.test.sh
 1	.claude/hooks/ship-soak-followthrough-gate.test.sh
 2	.claude/hooks/ship-unpushed-commits-gate.sh
+4	.claude/hooks/ship-unpushed-commits-gate.test.sh
 1	.claude/hooks/skill-invocation-logger.sh
 4	.claude/hooks/skill-invocation-logger.test.sh
 2	.github/scripts/ghcr-pull-with-retry.sh
@@ -432,6 +433,7 @@
 4	plugins/soleur/skills/registry-breakglass-mirror/scripts/mirror-ghcr-to-zot.sh
 1	plugins/soleur/skills/review/test/ensure-semgrep.test.sh
 2	plugins/soleur/skills/ship/scripts/hold-gate-eval.sh
+2	plugins/soleur/skills/ship/scripts/local-merge-no-remote.sh
 4	plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh
 2	plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh
 3	plugins/soleur/skills/skill-security-scan/scripts/run-scan.sh
@@ -452,6 +454,7 @@
 1	plugins/soleur/test/drain-prs.test.sh
 1	plugins/soleur/test/ext-filter-detect-hook.test.sh
 6	plugins/soleur/test/fanout-suite-scope.test.sh
+4	plugins/soleur/test/feature-orchestrator-graph.test.sh
 1	plugins/soleur/test/fixture-dir-operand-assert.test.sh
 2	plugins/soleur/test/fixture-env-adoption.test.sh
 1	plugins/soleur/test/fixture-relative-assert.test.sh

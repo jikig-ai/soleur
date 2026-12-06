@@ -313,9 +313,28 @@ fi
 # back to the whole of HEAD is the conservative direction: it can only ever
 # suppress an extra commit, never emit a spurious one.
 BASE_REF=""
-for cand in origin/main origin/master main master; do
-  if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
-done
+# Zero git remotes (ship/references/no-remote-local-merge.md): the default may be any name (a bare
+# root's HEAD, init.defaultBranch), so take it from ship's `detect`. Without this, a default not
+# named main/master falls back to scope HEAD, finds the trailer an earlier local merge brought onto
+# the default, and never marks a later branch -- which the local merge then refuses forever.
+if _nr_remotes="$(git remote 2>/dev/null)" && [[ -z "$_nr_remotes" ]]; then
+  _nr_line="$(bash "$(dirname -- "${BASH_SOURCE[0]}")/../../ship/scripts/local-merge-no-remote.sh" detect 2>/dev/null)" || _nr_line=""
+  case "$_nr_line" in
+    "SHIP_REMOTE=none base=unresolved") ;;
+    "SHIP_REMOTE=none base="?*)
+      if [[ "$BRANCH" == "${_nr_line#SHIP_REMOTE=none base=}" ]]; then
+        echo "emit-review-trailer: on the default branch '$BRANCH' — nothing to mark, skipping."
+        exit 0
+      fi
+      BASE_REF="refs/heads/${_nr_line#SHIP_REMOTE=none base=}"
+      ;;
+  esac
+fi
+if [[ -z "$BASE_REF" ]]; then
+  for cand in origin/main origin/master main master; do
+    if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE_REF="$cand"; break; fi
+  done
+fi
 if [[ -n "$BASE_REF" ]] && [[ "$(git rev-parse "$BASE_REF")" != "$(git rev-parse HEAD)" ]]; then
   SCOPE="${BASE_REF}..HEAD"
 else

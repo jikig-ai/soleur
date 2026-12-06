@@ -91,6 +91,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 | `compound` | Capture learnings for future work |
 | `ship` | Prepare the feature for production deployment |
 | `one-shot` | Full autonomous workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 
 ## Components
 
@@ -98,7 +99,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 |-----------|-------|
 | Agents | 70 |
 | Commands | 4 |
-| Skills | 110 |
+| Skills | 112 |
 | MCP Servers | 5 |
 
 ## Agents
@@ -295,6 +296,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `dhh-rails-style` | Write Ruby/Rails code in DHH's 37signals style |
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
+| `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no session content sent off-machine |
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
 | `nextjs-react` | Next.js and React guidance for plan, work and review, deferring to the project's own Next.js docs |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
@@ -332,6 +334,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `invoice` | Get paid via your own Stripe account: list who owes you, create/send behind an approval preview, chase overdue (test mode only in v1) |
 | `merge-pr` | Autonomous single-PR merge with conflict resolution and cleanup |
 | `one-shot` | Full autonomous engineering workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 | `pencil-setup` | Auto-detect, install, and register Pencil MCP server with Claude Code CLI |
 | `rclone` | Upload files to S3, Cloudflare R2, Backblaze B2, and cloud storage |
 | `reproduce-bug` | Reproduce bugs using logs, console, and browser screenshots |
