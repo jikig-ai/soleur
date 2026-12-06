@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-retro-13543-five-proposals
 
-Plan: [2026-12-05-fix-retro-13543-five-proposals-plan.md](../../plans/2026-12-05-fix-retro-13543-five-proposals-plan.md)
+Plan: [2026-12-05-fix-retro-13543-five-proposals-plan.md](../../../plans/2026-12-05-fix-retro-13543-five-proposals-plan.md)
 Rulings: [decision-challenges.md](./decision-challenges.md)
 
 ## Phase 1 — wait-ready-run conflicting arm
