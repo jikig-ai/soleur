@@ -689,7 +689,7 @@ ac_expect "A16e sibling dir sharing the prefix" "$(evl "$EV")" "$HEADSHA" 0 \
 # A16f a project-relative read (no knowledge-base/project/ prefix) still names the <kind>/<name> tail.
 ac_new a16f; assert_fixture_dir "$D"; ac_demo_files
 mkdir -p "$D/scripts"
-printf 'cd knowledge-base/project && cat plans/2026-12-04-chore-demo-plan.md\n' > "$D/scripts/read.sh"
+printf 'cd %s && cat plans/2026-12-04-chore-demo-plan.md\n' "$FIXTURE_KBP" > "$D/scripts/read.sh"
 ac_commit base; ac_ev; ac_archive; ac_commit archive
 ac_expect "A16f project-relative read" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=referenced-path"
@@ -768,7 +768,7 @@ rm -f "$D/.gitmodules"
 # A23 a partial spec-dir move: archive-kb.sh moves a directory whole, so a file left behind is not its move.
 ac_new a23; assert_fixture_dir "$D"; ac_demo_files; ac_commit base; ac_ev
 mkdir -p "$D/knowledge-base/project/specs/archive/20261204-000000-feat-demo"
-git -C "$D" mv knowledge-base/project/specs/feat-demo/tasks.md knowledge-base/project/specs/archive/20261204-000000-feat-demo/tasks.md
+git -C "$D" mv "$D/$FIXTURE_KBP/specs/feat-demo/tasks.md" "$D/$FIXTURE_KBP/specs/archive/20261204-000000-feat-demo/tasks.md"
 ac_commit archive
 ac_expect "A23 one file of a spec dir moved, the rest left" "$(evl "$EV")" "$HEADSHA" 1 \
   "ARCHIVE_COMMIT_PURE=0 commit=$HEADSHA reason=not-rename"
