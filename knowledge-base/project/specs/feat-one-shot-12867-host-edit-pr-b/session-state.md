@@ -61,3 +61,9 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, sol
 - Next: confirm CI on 776a4b7b19 (known reds only: plan #13461, draft-light test), soleur:compound, then ship to
   ready (gh pr ready; full battery must be green except #13461/#13349). Never merge: earliest 2026-12-16T01:41:49Z
   with the owner's typed go naming gh pr merge 13428 --squash. Then plan the four dialer PRs (brief step 3).
+
+## Ship Phase (draft-hold, 2026-12-06)
+- Main merged again (6470add6a5; conflicts in guard-vacuity-floor PROMOTED_FILES, test-affected-paths, risk-tier reference, all resolved as a union); local guard-vacuity-floor 32/32, test-affected-derive 139/139.
+- Rehearsal: 776a4b7b19 attempts 1-2 (and 4e13671069) BRH_SKIP_CEILING = Ubuntu archive timeout (infra flake); run 47589160633 attempt 3 PASS 238/238, wall 277 s (waves 179/217/252), archive probes 200/200. Only red: plan (#13461).
+- PR body: AB-2 both rows (59,895/25,648/7,120 pre-review; 61,728/26,284/6,484 after), six plan deviations, CI table, C2, C4/#13598, Operator Holds, nine queued retrospective proposals, Merge Danger, Changelog. tasks 5.1, 7.1, 7.2 ticked.
+- PR stays DRAFT, no auto-merge. Open: 5.3 (vitest C4 at ready), 8.1-8.3 (owner's go; merge not before 2026-12-16T01:41:49Z, only on the owner's typed go naming gh pr merge 13428 --squash).

@@ -59,7 +59,7 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 
 ## Phase 5: Budget, ledger, C4
 
-- [ ] 5.1 AB-2 bytes and headroom in the PR body
+- [x] 5.1 AB-2 bytes and headroom in the PR body
 - [x] 5.2 Ledger row `bastion.baked_credentials_on_host`; `lint-encryption-posture.py` green
 - [ ] 5.3 `model.c4` texts, regenerate `model.likec4.json`, C4 tests green
 
@@ -70,8 +70,8 @@ Ref #12867 (never Closes). Draft PR #13428. No dispatch, no host login, no `git 
 
 ## Before ready
 
-- [ ] 7.1 CPO conditions C2-C4 (erasure-path claim checked, user-impact-reviewer resolved, CLO answer)
-- [ ] 7.2 PR body lists open merge preconditions; no auto-merge
+- [x] 7.1 CPO conditions C2-C4 (erasure-path claim checked, user-impact-reviewer resolved, CLO answer)
+- [x] 7.2 PR body lists open merge preconditions; no auto-merge
 
 ## Merge and post-merge (owner's typed go naming each exact command)
 
