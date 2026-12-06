@@ -58,3 +58,21 @@ Fix round on b5e8fe2e0b..e3e9a2aa0c, 11 seats (security, structural, test-design
 | ci-deploy.sh name drift | naming | pattern | recorded in F49 for PR-3b's shared constant |
 | three fake-tool harnesses | duplication | pattern | declined: they drive three different surfaces (curl visibility, cosign/crane signing, whole engine) with different recorders; a shared helper couples them for ~10 lines |
 | 15 SAST rows, SC1091 | — | semgrep-sast | all false positives (fixed inputs in test code; sourced file not followed without -x) |
+
+Local battery on the round-2 tree was stopped at the operator's request (contended machine): 4 valid kills (unset second pair, spaced `timeout ()` late, workflow default shell `true {0}`, verify completion step `shell: true {0}`), 4 rows lost to load (exit 137/124, no verdict), 17 not run. CI on adc53ac35e green (rehearse re-run after a GHCR pull EOF; the draft `test` aggregate fails by design).
+
+## Verification pass (round 2)
+
+One read-only seat on e3e9a2aa0c..adc53ac35e: no P1; two P2, both fixed in the next commit.
+
+| finding | fix |
+|---|---|
+| P2 writersOf's expansion-free `bare` view dropped quoted names (`read -r "DIGEST"`, `local "X"`), a hole round 1 had closed | `bare` also judged on the dequoted, expansion-free line; two rows added to the write table |
+| P2 step-level `env` / `working-directory` unpinned | every step's keys limited; only the engine step carries `env`, pinned per job |
+| P3 `local -rn`, `read -r "$1"` | combined nameref flags refused; a `read` with a runtime name refused on the raw line |
+| P3 sig-tag reason classified across all three attempts | classified on the last attempt only |
+| P3 SIG_DIGEST without a single-writer pin | pinned to its shape-checked read |
+| P3 completion runner had no wrong-target case | row added |
+| P3 "only step that writes $GITHUB_PATH" | "only inline step" |
+| P3 unmeasured prose (log entry named in sign output; stale-root cause; log entry contents) | stated as expected/inferred, to be confirmed on the first mirror-ghcr run |
+| C4 edge "once per digest" | carried: regenerate with PR-3a, whose merge is already the next production-touching change |

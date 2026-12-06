@@ -311,7 +311,8 @@ probe_signature() {
       # A certificate from another workflow identity (measured 2026-12-06 on a real keyless signature).
       *"failed to verify certificate identity"* | *"none of the expected identities matched"*) reason=identity_mismatch r=1 ;;
       # A signature that does not verify for another cause: no matching log entry (measured on a
-      # key-signed copy), or a trusted root gone stale after a Sigstore key rotation.
+      # key-signed copy) or, by inference and not yet measured, a trusted root gone stale after a
+      # Sigstore key rotation.
       *"no matching attestations"* | *"no matching signatures"*) reason=not_verified r=2 ;;
       *) reason=infra r=3 ;;
     esac
@@ -371,7 +372,8 @@ assert_unsigned_refused() {
 # The one cosign write: keyless-sign the GHCR index by digest with the mirror-ghcr job's OIDC token, and
 # only when no identity pair verifies yet (CTO F45), so a re-run after a successful sign adds no
 # transparency-log entry. A sign whose log entry was written but whose registry push failed is signed
-# again by the re-run (one more entry). cosign's own output is kept in the log: it names the entry.
+# again by the re-run (one more entry). cosign's own output is kept in the log, where the log entry is
+# expected to be named (unmeasured for v3.1.1 until the first mirror-ghcr run).
 sign() {
   local verdict rc=0 err last
   verdict="$(probe_signature "$GHCR_REPO")"
@@ -397,7 +399,8 @@ assert_sig_tag_at_ghcr() {
   local out rc=0
   out="$(retry timeout -k 5 60 crane digest "$GHCR_SIG" 2>&1 </dev/null)" || rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    case "$out" in
+    # Classify the last attempt only: an earlier 404 followed by 5xx answers is a transient failure.
+    case "${out##*$'\n'}" in
       *MANIFEST_UNKNOWN* | *NAME_UNKNOWN* | *"404 Not Found"*) fail signature "reason=sig_tag_absent ${GHCR_SIG} does not exist at GHCR although the signature verified there. GHCR may now serve the OCI referrers API, so cosign wrote no fallback tag; a re-run cannot fix this, the engine needs a code change" ;;
       *) fail signature "reason=infra ${GHCR_SIG} could not be read (rc=${rc}): ${out##*$'\n'}. Re-run the failed job" ;;
     esac

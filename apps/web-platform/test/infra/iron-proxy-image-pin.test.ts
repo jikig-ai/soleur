@@ -300,7 +300,14 @@ const JOB_KEYS: Record<JobName, string[]> = {
   "mirror-zot": ["environment", "if", "needs", "permissions", "runs-on", "steps", "timeout-minutes"],
   verify: ["if", "permissions", "runs-on", "steps", "timeout-minutes"],
 };
-// The crane install, the same body in every job: the only step allowed to write $GITHUB_PATH.
+// Step keys allowed anywhere; `env` only on the engine step, pinned by ENGINE_STEP_ENV.
+const STEP_KEYS = new Set(["name", "uses", "with", "run", "if", "shell", "env"]);
+const ENGINE_STEP_ENV = (j: JobName): Record<string, string> => ({
+  GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+  ...(j === "verify" ? { DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_PRD }}" } : {}),
+});
+// The crane install, the same body in every job: the only INLINE step allowed to write $GITHUB_PATH
+// (cosign-installer and the bridge action write it or $GITHUB_ENV from their own pinned code).
 const CRANE_STEP = "Install crane (pinned, sha256-checked)";
 const CRANE_INSTALL = [
   "set -euo pipefail",
@@ -372,11 +379,18 @@ describe("Guard 2 — mirror workflow shape", () => {
       expect(job.environment, `${j} environment`).toBe(want.environment);
       expect(job["continue-on-error"], `${j} continue-on-error`).toBeUndefined();
       expect(Object.keys(job).sort(), `${j} keys`).toEqual(JOB_KEYS[j as JobName]);
-      for (const s of job.steps ?? []) expect(s.shell ?? "bash", `${j}/${stepKey(s)} shell`).toBe("bash");
+      for (const s of job.steps ?? []) {
+        expect(s.shell ?? "bash", `${j}/${stepKey(s)} shell`).toBe("bash");
+        // A step-level env (BASH_ENV, PATH) or working-directory changes what that step runs.
+        expect(Object.keys(s).filter((k) => !STEP_KEYS.has(k)), `${j}/${stepKey(s)} keys`).toEqual([]);
+        if (s.env !== undefined) expect(isEngineStep(s), `${j}/${stepKey(s)}: only the engine step carries env`).toBe(true);
+      }
+      const engineStep = (job.steps ?? []).find(isEngineStep);
+      expect(engineStep?.env, `${j}: engine step env`).toEqual(ENGINE_STEP_ENV(j as JobName));
     }
   });
 
-  it("every job installs crane with the one pinned body, and no other step writes $GITHUB_PATH or $GITHUB_ENV", () => {
+  it("every job installs crane with the one pinned body, and no other inline step writes $GITHUB_PATH or $GITHUB_ENV", () => {
     for (const j of Object.keys(JOBS)) {
       const steps = wf.jobs[j].steps ?? [];
       const crane = steps.filter((s) => s.name === CRANE_STEP);
@@ -484,6 +498,7 @@ describe("Guard 2 — mirror workflow shape", () => {
     expect(runDone([done]), "no marker").toBe(1);
     if (markers.length > 1) expect(runDone([markers[0], done]), "a target's marker missing").toBe(1);
     expect(runDone([...markers, markers[0], done]), "a duplicated marker").toBe(1);
+    expect(runDone([...markers.slice(1), `${mark} target=elsewhere/x@sha256:00`, done]), "a marker on a target outside the pins").toBe(1);
     if (markers.length > 1) expect(runDone([markers[0], markers[0], done]), "both markers on one target").toBe(1);
   });
 
@@ -522,11 +537,14 @@ function writersOf(engine: string, name: string): string[] {
   return shellCode(engine)
     .split("\n")
     .map((l) => stripComment(l).trim())
-    .filter((l) => l && (raw.some((re) => re.test(l) || re.test(dequote(l))) || bare.some((re) => re.test(unexpanded(l)))));
+    .filter((l) => l && (raw.some((re) => re.test(l) || re.test(dequote(l))) ||
+      bare.some((re) => re.test(unexpanded(l)) || re.test(dequote(l.replace(/\$\{[^}]*\}/g, " "))))));
 }
 // Write forms the engine never uses, refused anywhere in its code (quoted strings removed): they can
 // change a pinned name without spelling it, or drop an array element.
-const CLOSED_WRITE_FORMS = /\b(?:unset|declare|typeset|mapfile|readarray|eval)\b|\bprintf\s+-v\b|\blocal\s+-n\b|\bread\s+(?:-\w+\s+)*-[A-Za-z]*a[A-Za-z]*\b/;
+const CLOSED_WRITE_FORMS = /\b(?:unset|declare|typeset|mapfile|readarray|eval)\b|\bprintf\s+-v\b|\blocal\s+(?:-\w+\s+)*-[A-Za-z]*n|\bread\s+(?:-\w+\s+)*-[A-Za-z]*a[A-Za-z]*\b/;
+// `read` into a name chosen at runtime (`read -r "$1"`): judged on the raw line, before quotes are removed.
+const READ_RUNTIME_NAME = /\bread\b[^;|&<]*\$/;
 // The pin inputs every target is built from, read once from the pin file.
 const PIN_INPUT_LINES = [
   'DIGEST="$(pin_field digest)"',
@@ -557,18 +575,26 @@ describe("Guard 2 — the signing identity and every target are pinned in the en
     ["printf -v with a double-quoted name", (n: string) => `printf -v "${n}" '%s' x`],
     ["printf -v with a single-quoted name", (n: string) => `printf -v '${n}' '%s' x`],
     ["local after an expansion", (n: string) => `local a="\${x}" ${n}=y`],
+    ["read into a quoted name", (n: string) => `IFS= read -r "${n}" <<<"x"`],
+    ["local of a quoted name", (n: string) => `local "${n}"`],
   ])("writersOf sees a write by %s", (_label, write) => {
     for (const name of ["COSIGN_IDENTITIES", "GHCR_REPO", "ZOT", "ROOT", "DIGEST", "MIRROR_REPO"]) {
       expect(writersOf(`${text}\n${write(name)}\n`, name).length, name).toBe(2);
     }
   });
 
+  it("SIG_DIGEST, the source of the zot signature copy, has exactly one writer: the shape-checked read in assert_sig_tag_at_ghcr", () => {
+    expect(writersOf(text, "SIG_DIGEST")).toEqual([`SIG_DIGEST="\${out##*$'\\n'}"`]);
+  });
+
   it("the engine uses none of the closed write forms (unset, declare, typeset, namerefs, printf -v, read -a, mapfile, eval)", () => {
-    const code = shellCode(text).split("\n").map((l) => unexpanded(stripComment(l)));
-    expect(code.filter((l) => CLOSED_WRITE_FORMS.test(l))).toEqual([]);
-    for (const add of ["unset 'COSIGN_IDENTITIES[1]'", 'set_pin() { printf -v "$1" "%s" "$2"; }', "local -n p=GHCR_REPO", "declare -x COSIGN_REPOSITORY=x", "read -ra COSIGN_WF_REPOS <<<x"]) {
+    const lines = shellCode(text).split("\n").map((l) => stripComment(l));
+    expect(lines.filter((l) => CLOSED_WRITE_FORMS.test(unexpanded(l)) || READ_RUNTIME_NAME.test(l))).toEqual([]);
+    for (const add of ["unset 'COSIGN_IDENTITIES[1]'", 'set_pin() { printf -v "$1" "%s" "$2"; }', "local -n p=GHCR_REPO", "local -rn p=GHCR_REPO", "declare -x COSIGN_REPOSITORY=x", "read -ra COSIGN_WF_REPOS <<<x"]) {
       expect(unexpanded(add), add).toMatch(CLOSED_WRITE_FORMS);
     }
+    expect('set_pin() { read -r "$1" <<<"$2"; }').toMatch(READ_RUNTIME_NAME);
+    expect("while IFS= read -r blob; do").not.toMatch(READ_RUNTIME_NAME);
   });
 
   it("the identities are this workflow on main under both orgs, in ci-deploy.sh's repository order, with no regexp flag anywhere", () => {
