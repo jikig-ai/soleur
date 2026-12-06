@@ -171,6 +171,9 @@ The single list. ADR-325's amendment and the DPIA memo's section 14 point here.
    `verify` run (at least three hours later, and newer than the last zot recut or replace) are
    recorded in the provenance file: run ids, the observed index digest at GHCR and zot, and the
    GHCR visibility.
+   > Addendum 2026-12-06 (PR-3a0, CTO F36-F50): those runs must also verify both signatures with the
+   > pinned identities (`signed=2`). The copies made on 2026-12-02 carry no signature, so they do not
+   > satisfy this obligation; the first signing `mirror` run does.
 2. Production configuration references the image by the pinned digest from zot, never by tag and
    never from Docker Hub.
 3. The CLO re-screen of section 13 item 5 of the DPIA memo confirms gate A-5 against that run.
@@ -185,6 +188,10 @@ The single list. ADR-325's amendment and the DPIA memo's section 14 point here.
    it from GHCR, landing together with obligation 8.
 8. Signing: the mirrored index is cosign-signed at GHCR and zot (ruling T7); restore refuses an
    unsigned image, so this lands with obligation 7.
+   > Addendum 2026-12-06 (PR-3a0, CTO F36, F37, F42): signing lands first, in PR-3a0, ahead of
+   > obligation 7. The index is signed once at GHCR and its signature tag is carried to zot before the
+   > image, then verified at both. The restore half ("restore refuses an unsigned or wrongly signed
+   > image") lands with obligation 7 in PR-3b, with the same identity check (F36).
 9. Freshness: an upstream release and GHSA poll for iron-proxy (ruling T6), and image CVE scan
    coverage for the pinned digest.
 10. Values outside the repository: a production value supplied at run time (a Doppler Terraform

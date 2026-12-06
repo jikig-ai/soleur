@@ -1631,17 +1631,6 @@
 "id": "18qt3whw1zxxc",
 "title": "Step 3"
 },
-"198ah9kid4ha3": {
-"technology": "HTTPS (cosign)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "sigstore"
-},
-"id": "198ah9kid4ha3",
-"title": "Keyless-signs the released app image digest (cosign, OIDC→Fulcio→Rekor) (#5933 Item 4)"
-},
 "1apgbd4u4mbk": {
 "source": {
 "model": "codex"
@@ -2980,6 +2969,17 @@
 },
 "id": "3czdvmt9evxi3",
 "title": "Supplies the immutable run binding"
+},
+"3dnb19q4n6brh": {
+"technology": "HTTPS (cosign)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "sigstore"
+},
+"id": "3dnb19q4n6brh",
+"title": "Keyless-signs the released app image digest (cosign, OIDC→Fulcio→Rekor) (#5933 Item 4), and the mirrored egress-injector image index at GHCR from the mirror workflow's id-token job, once per digest (#11637 PR-3a0, ADR-325)"
 },
 "3dygujozzss1t": {
 "source": {
@@ -10181,7 +10181,7 @@
 },
 "parent": null,
 "relations": [
-"198ah9kid4ha3",
+"3dnb19q4n6brh",
 "3oox3icg3ye4g"
 ],
 "color": "gray",
@@ -16847,7 +16847,7 @@
 },
 "parent": null,
 "relations": [
-"198ah9kid4ha3",
+"3dnb19q4n6brh",
 "3oox3icg3ye4g"
 ],
 "color": "gray",
