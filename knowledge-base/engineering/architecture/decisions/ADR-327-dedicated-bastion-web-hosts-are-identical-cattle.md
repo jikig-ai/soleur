@@ -414,7 +414,7 @@ marker is live only once the owner-approved bastion replace boots from this temp
 **Status: adopting until the post-merge replace.** The repository carries the target state from B's merge; the bastion
 listens only once the owner-approved replace boots from this template and boot-verify reads `fresh_boot_ready` with the
 `ssh_hostkey` and `ssh_listen` breadcrumbs before it. Plan:
-`knowledge-base/project/plans/2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md` (rulings on #12880,
+`knowledge-base/project/plans/archive/20261206-103103-2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md` (rulings on #12880,
 comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges file).
 
 - **Invariants.** P1: sshd never accepts a connection while the closed input chain (policy drop) is not loaded. P2: sshd
