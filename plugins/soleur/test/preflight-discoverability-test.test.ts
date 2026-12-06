@@ -3194,7 +3194,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
   // soleur-bastion-prd`) reads the live grace through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
   // NO SUBSTITUTE: a heartbeat's live grace has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 108;
+  // 108 -> 109 on 2026-12-05 (#12867, host-edit PR B; merged with main at 5caba973cf, where #13364 took 107 and PR #13540 took 108): the new entry is
+  // `2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 109;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
