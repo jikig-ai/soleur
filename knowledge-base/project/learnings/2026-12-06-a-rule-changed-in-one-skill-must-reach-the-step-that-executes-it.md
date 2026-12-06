@@ -11,7 +11,7 @@ pr: 13603
 
 ## Problem
 
-PR #13545 was dequeued from the merge queue because two PRs had each appended a bullet to the end of `plan/references/plan-sharp-edges.md`. compound's route step told agents to give each file "a single bullet-point append", so every routed learning landed at the same tail.
+PR #13545 was dequeued from the merge queue once (its second dequeue) because two PRs had each appended a bullet to the end of `plan/references/plan-sharp-edges.md`. compound's route step told agents to give each file "a single bullet-point append", so every routed learning landed at the same tail.
 
 ## Solution
 
@@ -31,5 +31,5 @@ A second, smaller point: "never as the last line" named the wrong boundary. A `#
 4. **The affected-test gate returned budget-deferred (rc=6) with four `[KILLED]` suites.** Recovery: ran every direct consumer suite of the changed files; all green. Prevention: none needed; budget-deferred is a designed outcome and CI is the authoritative gate.
 5. **A 30-minute Monitor expired with no event because the gate ran longer.** Recovery: read the rc file directly. Prevention: one-off.
 6. **markdownlint MD038/MD022/MD032 in the plan and session-state.** Recovery: fixed and committed. Prevention: lint every branch markdown file (`git diff --name-only origin/main...HEAD`), not just the files staged in the last commit.
-7. **The rule change missed its executing delegate (compound-capture 8.4, sync.md).** Recovery: review caught it; fixed inline. Prevention: bullet routed to `plan-sharp-edges.md` (below).
+7. **The rule change missed its executing delegate (compound-capture 8.4, sync.md).** Recovery: review caught it; fixed inline. Prevention: bullet routed to `plan/references/plan-sharp-edges.md` ("A plan that changes a rule in skill A must carry it to the step that EXECUTES it").
 8. **"#13545 was dequeued for this" was written before checking the timeline.** It was dequeued twice and only the second was a tail-bullet conflict. Recovery: reworded to "dequeued once for this". Prevention: already covered by the rule that a claim lifted from an issue is a precondition to verify.
