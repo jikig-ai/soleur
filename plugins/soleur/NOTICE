@@ -333,3 +333,16 @@ mattpocock/skills
   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+vercel/next.js (docs: eslint.config.mjs example)
+  License: MIT
+  Copyright (c) 2025 Vercel, Inc.
+  URL: https://github.com/vercel/next.js (commit cf73f8ca1b6b27a29acf064d401b177f7aa875bb)
+  Used in: skills/nextjs-react/SKILL.md (section "Formatter and linter defaults")
+  Portions adopted: one 9-line eslint.config.mjs snippet adapted from
+    docs/01-app/03-api-reference/05-config/03-eslint.mdx (comments removed,
+    the two documented configs combined). All other text in the skill is
+    Soleur's own; upstream skills and docs are linked, not copied. Full
+    licence text: skills/nextjs-react/references/nextjs-license.txt.

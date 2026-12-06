@@ -805,7 +805,7 @@
 },
 "technology": "Markdown SKILL.md",
 "description": {
-"txt": "108 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+"txt": "110 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
 },
 "title": "Skills",
 "kind": "container",
@@ -818,7 +818,7 @@
 },
 "technology": "Markdown Agent Defs",
 "description": {
-"txt": "69 domain agents across 8 departments"
+"txt": "70 domain agents across 8 departments"
 },
 "title": "Agents",
 "kind": "container",
@@ -19377,7 +19377,7 @@
 "size": "md"
 },
 "description": {
-"txt": "108 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+"txt": "110 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
 },
 "tags": [],
 "notation": "Container",
@@ -19414,7 +19414,7 @@
 "size": "md"
 },
 "description": {
-"txt": "69 domain agents across 8 departments"
+"txt": "70 domain agents across 8 departments"
 },
 "tags": [],
 "notation": "Container",

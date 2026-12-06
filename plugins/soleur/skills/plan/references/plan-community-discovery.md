@@ -1,4 +1,46 @@
-# Community Discovery Check (Conditional)
+# Stack Skills and Community Discovery Check
+
+## Built-in stack skills (always runs)
+
+Run this part on every plan, before the community check below and regardless of its skip condition.
+It loads the skills Soleur ships for the project's stack so the plan, and the `soleur:work`
+run that executes it, follow that stack's conventions.
+
+**Step 0: Detect built-in stack skills** with Glob and Grep over `package.json` files, or the detector a
+row names (ignore anything under `node_modules/`):
+
+| Signature (any one) | Stack skill |
+|---------------------|-------------|
+| a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
+| `bash "<plugin-root>/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)"` prints `stack=nextjs` or `stack=react`, or exits non-zero other than 127 (unknown counts as a match) | `soleur:nextjs-react` |
+| `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
+
+`<plugin-root>` is the prefix of the path this file was read from, cut at its last `/skills/` (this
+file is Read, so `${CLAUDE_PLUGIN_ROOT}` is not substituted here). It must be an absolute path; if
+you cannot name one, skip this row and say so. A `No such file` error or exit 127 means the path is
+wrong, not that detection failed: fix `<plugin-root>` and rerun.
+
+For each matched skill:
+
+1. Read its `SKILL.md` and apply it to the plan: module layout, strictness settings, tests, docs,
+   and the formatter/linter commands the plan's verification steps should run (the skill's own
+   precedence rule applies — the project's existing tooling wins). For `soleur:nextjs-react`, apply
+   its "When planning" section, and only to work inside the app directories the detector reports.
+2. Write a `## Stack Skills` section into the plan, one bullet per matched skill, `- soleur:<name>`
+   (here, a TypeScript Next.js app):
+
+   ```markdown
+   ## Stack Skills
+
+   - soleur:typescript-node
+   - soleur:nextjs-react
+   ```
+
+   `soleur:work` loads every skill listed there before writing code, and passes the list to any
+   subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+   name. Omit the section when no signature matches.
+
+## Community discovery (conditional)
 
 After local research completes, check whether the project uses a stack not covered by built-in agents. If so, offer to install community agents from trusted registries.
 
@@ -39,4 +81,4 @@ and present suggestions for user approval."
 - If all suggestions were skipped: continue silently.
 - If soleur:engineering:discovery:agent-finder failed (network errors): continue silently. Discovery must never block planning.
 
-**Skip condition:** If no uncovered stacks are detected, skip this phase entirely with no output.
+**Skip condition (community steps 1–4 only):** If no uncovered stacks are detected, skip steps 1–4 with no output. The built-in stack-skills step above still runs.
