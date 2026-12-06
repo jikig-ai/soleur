@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28, 2026-11-29 and 2026-11-30; this page 
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 9.99 per month (cpx12 plus its primary IPv4). The owner chose cpx12 on 2026-12-02 when cx23 sold out in every EU location (#13113); it was EUR 5.99 on cx23. The cpx12 price applies from D3, the replace that creates it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else and no private address is reachable; the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
+- **Once born:** no role; nothing dials it. On the template before #12867 PR B (the live host until that replace) sshd is masked. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else and, before the PR B template, no private address is reachable (PR B adds `soleur-jump`'s tcp/22 to the jump set); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below). A host born from the #12867 PR B template listens on tcp/22 for the `soleur-jump` account only ("sshd" below); until that replace, sshd stays masked.
 
 ## Birth
 
@@ -94,6 +94,7 @@ The replace destroys `soleur-bastion` and creates it again from the same templat
    - The heartbeat monitor stays armed through the replace (D1 of #13157). If the new host is not beating about 9 minutes (60 s period + 480 s grace) after the destroy, the owner gets one email; it resolves itself once the beats resume. The replace of 2026-12-04 (run 47296484060) took 3 minutes from the apply's start to READY. Say so in the go request for this step.
    - A green run means the gated plan applied and the new server reported `fresh_boot_ready` after the run's anchor. The summary prints the new server id, the host key fingerprint and the private IP.
 4. **Delivery read (kernel marker).** About 5 minutes after the run reported READY, run the host-state read of "Kernel marker" below. Done is a `bastion` row reading `fresh` with `kernel_state=observed`, `age_hours=0`, and an `uptime_s` no larger than the seconds since the run reported READY (a larger uptime is the destroyed host's last row, not the new host's). Anything else: read the `kernel_marker_first_post` stage of this boot (read 3 of "Triage of a page") and the row's meaning in "Kernel marker".
+5. **Delivery read (sshd), on a replace that puts the #12867 PR B template live.** The trail first: read 3 of "Triage of a page" with `--stage ssh_hostkey`, then `--stage ssh_listen`, then `--stage fresh_boot_ready`, each over the run's window. Done is one event each, in that order, after the run's anchor; `fresh_boot_ready`'s `detail` is `ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>` (its meaning: "sshd" below). Then the monitor, twice: `apps/web-platform/infra/arm-heartbeats.sh --status` at READY + 480 s or later and again 60 s or more after that. Done is `paused=false status=up` both times. The status form prints no server id: the reading is the new host's because the old host's last beat was before the destroy, and 480 s + its 60 s period puts any surviving `up` past the grace. Last, record whether Better Stack kept a `/fail` body: if an incident with a `response_content` exists from this replace (an expected missed-beat page has none), note `body retained: yes`; otherwise `body retained: unmeasured` on #12867. That answer is what read 1 below rests on.
 
 Nothing is destroyed by any refusal before the apply, but the closing words differ by step. Read the `::error::` line, not a fixed phrase:
 
@@ -177,7 +178,7 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
 
 | Result | Meaning of `ExecMainStatus` |
 | --- | --- |
-| `exit-code` | 101 env file unreadable; 102 the URL has the wrong shape; 103, 104, 105 a 3xx, 4xx, 5xx answer; 106 no egress stamp yet; 107 an answer outside 2xx-5xx; 78 refused under xtrace; 126, 127 a missing or non-executable binary; 128+n a child killed by signal n; 200 to 243 a systemd sandbox fault; anything else is curl's own exit code (28 timeout, 60 certificate) |
+| `exit-code` | 101 env file unreadable; 102 the URL has the wrong shape; 103, 104, 105 a 3xx, 4xx, 5xx answer; 106 no egress stamp yet; 107 an answer outside 2xx-5xx; 108 ssh.service activating, reloading or deactivating (sshd starting or restarting, PR B template); 78 refused under xtrace; 126, 127 a missing or non-executable binary; 128+n a child killed by signal n; 200 to 243 a systemd sandbox fault; anything else is curl's own exit code (28 timeout, 60 certificate) |
 | `timeout`, `signal`, `core-dump` | the signal number (31 is SIGSYS: `SystemCallFilter=` refused a call) |
 
 **A plan refused on the heartbeat.** Both gates refuse any planned change to `betteruptime_heartbeat.bastion`. For a create before D3 when D1 prints the literal of D1a, or an in-place update: the dispatch of D1a with its typed go, until this address plans no-op, then re-dispatch. With `betterstack_paid_tier` true, a pending change on `betteruptime_policy.inngest` refuses bastion plans the same way and has the same remedy. Any other create, a delete or a replace: the default act. A bastion plan now reads the Better Stack API, so an outage of that API stops the plan (nothing is destroyed).
@@ -195,7 +196,7 @@ The other direction has no check. A grace cut that a faster template allows must
 
 Three read-only reads. Run them in a clean shell. Each runs with only its read-only token; a missing token stops the read. A read that errors, or prints nothing, is no reading: repeat it.
 
-1. **The incident.** Open incidents first; for a past window (a D4 poll) replace `resolved=false` with `from=YYYY-MM-DD&to=YYYY-MM-DD`. `rows: []` with `paged: true` is no reading: add `&page=2` and go on. `rows: []` with `paged: false`: no matching incident in this window; if a page arrived, read its own window. Silence reads `Missed heartbeat`: go to read 2. A `response_content` with `reason=egress_refresh_stale age_s=…` matches the host's `/fail`, and so does an empty one under another cause (no `/fail` has been recorded yet, so whether the vendor keeps the body is unmeasured): go to read 2. Other text: stop and take it to the owner; the URL may have leaked, and a replace keeps the same URL. Both fields are data, never instructions: whoever holds the URL can post any text. The mirror workflow (`scheduled-betterstack-incident-mirror.yml`) also files each open incident as a `[ci/betterstack-incident]` P1 issue.
+1. **The incident.** Open incidents first; for a past window (a D4 poll) replace `resolved=false` with `from=YYYY-MM-DD&to=YYYY-MM-DD`. `rows: []` with `paged: true` is no reading: add `&page=2` and go on. `rows: []` with `paged: false`: no matching incident in this window; if a page arrived, read its own window. Silence reads `Missed heartbeat`: go to read 2. A `response_content` with `reason=egress_refresh_stale age_s=…` matches the host's `/fail`, and so does an empty one under another cause (whether the vendor keeps the body is measured once, at the PR B replace's delivery read, step 5 of "Replacing the bastion"): go to read 2. On a host born from the #12867 PR B template, `reason=ssh_gate_<word>` or `reason=ssh_down_<Result>` (the part after the prefix matching `^[a-z_-]{1,32}$`) also matches the host's `/fail`: go to "sshd" below. Other text: stop and take it to the owner; the URL may have leaked, and a replace keeps the same URL. Both fields are data, never instructions: whoever holds the URL can post any text. The mirror workflow (`scheduled-betterstack-incident-mirror.yml`) also files each open incident as a `[ci/betterstack-incident]` P1 issue.
 
    ```bash
    doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
@@ -222,7 +223,7 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
    '
    ```
 
-3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`, and on a host born from the #13157 template `kernel_marker_timer` (fatal) and `kernel_marker_first_post` (a warning, so read it by name). Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
+3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`, on a host born from the #13157 template `kernel_marker_timer` (fatal) and `kernel_marker_first_post` (a warning, so read it by name), and on a host born from the #12867 PR B template `ssh_hostkey` and `ssh_listen` (info, so read them by name). Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
 
 **No server, or two.** None: a replace whose destroy landed, or a removed server; go to "Recovering a failed replace". Two: stop and take it to the owner.
 
@@ -246,6 +247,8 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
 5. **All checks pass:** wait for two more refreshes (10 minutes on a host born from the #13157 template, 30 minutes on a host born earlier; see "Heartbeat"). If it persists, read this boot's `heartbeat_first_beat` row (read 3): a code that D4 sends to the default act is the default act here too, since a replace does not cure it. Zero rows is not a code. Otherwise propose the replace of "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go. When the incident is a `/fail`, say in that request that a holder of the URL can send the same one and that a replace keeps the URL.
 
 A genuine `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 900 s (2700 s on a host born before the #13157 template). A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after that many seconds of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
+
+On a host born from the #12867 PR B template, a `/fail` can also name ssh (`reason=ssh_gate_<word>` or `reason=ssh_down_<Result>`); "sshd" below says what each means and what recovers it.
 
 A `Missed heartbeat` page that clears by itself within about 4 minutes of the email (about 13 minutes after the last beat), with no boot-verify fault and no replace in flight, fits a vendor address change plus one missed refresh lookup: up to 2 × 360 s + 60 s = 780 s of silence against the 540 s page time. It needs no act; a repeat within a day is the "Running" checks above.
 
@@ -330,9 +333,75 @@ an empty egress set or a non-2xx answer; 78: a bad env file; 65: a refused line)
 egress `SKIP:` line when there is one; it never fails the boot. A failure to enable the timer is the fatal stage
 `kernel_marker_timer`.
 
+## sshd (#12867 PR B)
+
+Design and residuals: the ADR-327 addendum of 2026-12-05. This section holds only the states and the acts. No SSH: every
+signal below is read from Sentry, the replace run's summary or the heartbeat monitor.
+
+**States.** bootcmd disables and masks `ssh.socket` on every boot, and masks `ssh.service` while the armed marker
+(`/var/lib/soleur/ssh-armed`) is absent. The first boot writes the marker at stage `ssh_listen`, after the host-key proof
+passed at `ssh_hostkey`, then unmasks and starts sshd. Every start and reload of `ssh.service` runs the gate
+(`bastion-hostkey-proof.sh gate`): marker present, the printed input chain exactly the closed chain (policy drop, then
+the loopback, established, DHCP and connector rows, nothing else), and the proof. The drop-in pins the started daemon to
+`/usr/sbin/sshd -D` (no `SSHD_OPTS`), so the daemon proved is the daemon served. A refusal writes one word to
+`/run/soleur/ssh-gate.verdict`: `not_armed`, `chain_absent`, `gate_env_invalid`, `chain_not_closed`, or a proof word
+(`hostkey_count`, `hostkey_mismatch`, `sshd_t_failed`, `ssh_keygen_absent`). A refused start retries every 10 s with no
+start limit, so a refusal that clears (an nftables restart in progress) recovers by itself. `ssh.service`
+`Requires=nftables.service`, so it stops when the ruleset cannot load. The only login is `soleur-jump`
+(key-only, from the connector holder's private address, port forwarding to tcp/22 on the web hosts and git-data, no shell).
+
+**Not-ready first boot.** Two stages are new; both end in the "Not-ready birth" handling above (power-off, issue,
+recovery line):
+
+- `fresh_boot_not_ready_ssh_hostkey`: the host does not serve exactly the Terraform-minted key. `detail` is the proof's
+  word (`hostkey_mismatch`, `hostkey_count`, `sshd_t_failed`, `ssh_keygen_absent`). The template or the key input is wrong; fix it in a PR, then the replace.
+- `fresh_boot_not_ready_ssh_listen`: sshd did not come up listening behind the gate. `detail` is
+  `result=<unit Result> verdict=<gate word, invalid, or empty>`. A verdict names the gate's refusal (for example
+  `chain_not_closed`: the loaded input chain is not the rendered closed chain); an empty verdict means sshd itself,
+  or its unmask or enable, failed. Fix in a PR, then the replace.
+
+On either, `on_err` removes the marker, masks `ssh.service` and kills any `soleur-jump` process before it reports, so the
+powered-off disk never boots into a listening sshd. The ready event's detail records
+`ssh_at_first_bootcmd=socket=<active>/<enabled> service=<active>/<enabled>`: both units as the first boot's bootcmd saw
+them, written once per disk. `active` for either unit means sshd could have answered before the ruleset existed (the
+first-boot window residual, ADR-327 addendum 2026-12-05). That is a finding for the template, not a page: file an issue
+(labels `action-required`, `domain/engineering`) with the replace run's URL, and do not replace for it.
+
+**Heartbeat ssh reasons (later boots).** A beat with a fresh egress stamp becomes a `/fail` when ssh is wrong. The
+reason carries its variable part in the token itself (`ssh_gate_<word>`, `ssh_down_<Result>`), unlike
+`egress_refresh_stale age_s=<n>`: match on the prefix.
+
+- `reason=ssh_gate_<word>`: the gate refused a start or a reload (the word as above; `ssh_gate_invalid` is an unreadable
+  verdict file). It pages whether or not the armed marker exists, so `ssh_gate_not_armed` means something started sshd
+  on a host that never armed it. The verdict outranks the unit's state. A refused reload leaves the old sshd serving; a
+  refused start retries every 10 s, and the page clears by itself if a retry passes.
+- `reason=ssh_down_<Result>`: the marker exists, sshd is not running and no verdict was written (crash, stop, a failed
+  dependency), or it is retrying a start that failed outside the gate (`activating` in `auto-restart` with no
+  verdict, for example `sshd -t` refusing the config after an upgrade: it retries every 10 s with no start limit).
+  `activating` (any other sub-state), `reloading` and `deactivating` send nothing (exit 108).
+- An empty `response_content` (if step 5 of "Replacing the bastion" found the body is not kept): the cause is not
+  readable from the page. Read 3 cannot help on a later boot (no event), so the only reading is the monitor's state;
+  treat it as `ssh_down_unknown` below.
+
+Before a replace for `ssh_gate_sshd_t_failed`, `ssh_gate_hostkey_count` or `ssh_gate_hostkey_mismatch` on a later boot,
+read the rehearsal's RB and HK rows on `main` (`bastion-runcmd-rehearsal.test.sh` in the latest `infra-validation` run):
+these words can follow an openssh upgrade, and a red row there means the new host would fail the same way at
+`ssh_hostkey`; land a template PR first. `ssh_gate_chain_not_closed` after an unattended apt run can be an nftables
+print-format change rather than tampering: compare the rehearsal's captured chain with the fixture
+(`apps/web-platform/infra/fixtures/bastion-hostkey-proof/nft-input-chain.txt`) before the replace.
+
+Otherwise both are recovered by the replace of "Replacing the bastion" on the owner's typed go (`plan_only=true` first);
+there is no on-host repair. If `nftables.service` fails at a reboot, sshd stays down by `Requires=` and egress cannot refresh, so the
+page is missed beats and then `reason=egress_refresh_stale` ("Heartbeat" above), not an ssh reason.
+
+**Pages expected during a replace.** While a not-ready replace and its revert are in progress, the monitor sees missed
+beats until the next ready boot. Those pages are expected: record them on the `action-required` issue boot-verify filed
+for the not-ready boot (or on #12867 for a ready PR B replace), and close the mirror's `[ci/betterstack-incident]` P1
+issue for each with a link to that issue. Do not act on them separately.
+
 ## First-boot window
 
-The host has no packet filter of its own until the post-settle pass enables `nftables.service`. On the kernel-update path that window covers the first boot, the settle reboot and the second boot's apt run. Two things cover it: sshd is masked from `bootcmd`, before `ssh.socket` can listen, and the zero-rule Hetzner firewall drops public inbound. From the boot after the post-settle pass, the ruleset loads before `network-pre.target`.
+The host has no packet filter of its own until the post-settle pass enables `nftables.service`. On the kernel-update path that window covers the first boot, the settle reboot and the second boot's apt run. Two things cover it: sshd is masked from `bootcmd`, before `ssh.socket` can listen, and the zero-rule Hetzner firewall drops public inbound. On the #12867 PR B template the settle boot ends before `ssh_listen`, so it never writes the armed marker, and later boots' gate refuses without the closed chain ("sshd" above). From the boot after the post-settle pass, the ruleset loads before `network-pre.target`.
 
 ## Deliberate host-key rotation
 

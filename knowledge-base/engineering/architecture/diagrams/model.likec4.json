@@ -1338,7 +1338,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3. sshd is masked on the host born before #12867 PR B; TARGET state until the owner-gated replace boots the PR B template: sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row), unused until the jump PR; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -1957,17 +1957,6 @@
 "id": "1qaph839sxqkq",
 "title": "CONNECT tunnel per entitled session — Proxy-Authorization Basic <workspaceId>:<sessionToken>; TLS handshake metadata only, payloads end-to-end"
 },
-"1ry39ri4r59sx": {
-"technology": "curl -> Sentry store API (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "sentry"
-},
-"id": "1ry39ri4r59sx",
-"title": "Birth readiness: boot-stage breadcrumbs, then fresh_boot_ready (info) or fresh_boot_not_ready_<stage> (fatal) from the DSN baked at birth (host_name=soleur-bastion). bastion-host-create reads it in strict mode and is ready only on a positive verdict. bastion-host-replace reads it the same way. A failed first heartbeat is one heartbeat_first_beat warning (#13113)"
-},
 "1sqwkvp8bvaqw": {
 "technology": "HTTPS/SSH",
 "source": {
@@ -2163,6 +2152,17 @@
 },
 "id": "211yipviuwoh8",
 "title": "Incident alerts (native integration)"
+},
+"21me4id9zxkr": {
+"technology": "curl (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "21me4id9zxkr",
+"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 900 s of uptime (refresh every 5 min) on a host born from the #13157 template; a host born earlier refreshed every 15 min and allowed 2700 s; it posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 9 minutes (grace 480 s). Armed 2026-12-02 (runbook bastion-host.md, D4): born paused, armed after the replace delivered the beat. On the #12867 PR B template, once sshd is armed, a fresh-stamp beat becomes /fail with reason=ssh_gate_<verdict> (the gate refused) or ssh_down_<Result> (sshd not running)"
 },
 "21oqpwt1wvybl": {
 "technology": "HTTPS (GitHub REST search API, App installation token)",
@@ -2905,6 +2905,17 @@
 "id": "394luvufs3uia",
 "title": "Bash-path deny routes agent-browser snapshot through the same predicate"
 },
+"3a1o3k7elr0ys": {
+"technology": "curl -> Sentry store API (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "sentry"
+},
+"id": "3a1o3k7elr0ys",
+"title": "Birth readiness: boot-stage breadcrumbs, then fresh_boot_ready (info) or fresh_boot_not_ready_<stage> (fatal) from the DSN baked at birth (host_name=soleur-bastion). bastion-host-create reads it in strict mode and is ready only on a positive verdict. bastion-host-replace reads it the same way. A failed first heartbeat is one heartbeat_first_beat warning (#13113). The #12867 PR B template adds the ssh_hostkey and ssh_listen breadcrumbs before ready, and fresh_boot_not_ready_ssh_hostkey or _ssh_listen (fatal) when the proof or the gated start fails"
+},
 "3ammh647d1w8y": {
 "technology": "DNS (node:dns Resolver)",
 "source": {
@@ -3162,17 +3173,6 @@
 },
 "id": "3osbltichpca8",
 "title": "Gates adapter creation"
-},
-"3p5vl34ljjog9": {
-"technology": "curl (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "3p5vl34ljjog9",
-"title": "Heartbeat soleur-bastion-prd (#13113): a 60 s timer beats while the egress allowlist was refreshed within 900 s of uptime (refresh every 5 min) on a host born from the #13157 template; a host born earlier refreshed every 15 min and allowed 2700 s; it posts /fail with reason=egress_refresh_stale otherwise; silence pages after about 9 minutes (grace 480 s). Armed 2026-12-02 (runbook bastion-host.md, D4): born paused, armed after the replace delivered the beat"
 },
 "3ppguetoti2i": {
 "technology": "Doppler CLI (secrets get)",
@@ -8171,9 +8171,9 @@
 "relations": [
 "1axp5evk7qezf",
 "1eiqdhwmybug3",
+"21me4id9zxkr",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
-"3p5vl34ljjog9",
 "olj1xtpe9msz"
 ],
 "color": "gray",
@@ -8235,8 +8235,8 @@
 },
 "parent": null,
 "relations": [
-"1ry39ri4r59sx",
 "26c9aw13zugvx",
+"3a1o3k7elr0ys",
 "3c8of06gao2w5",
 "jzagcoobk6s8",
 "rukmrzv940cv"
@@ -19196,7 +19196,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3. sshd is masked on the host born before #12867 PR B; TARGET state until the owner-gated replace boots the PR B template: sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row), unused until the jump PR; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace boots from the template. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
 "tags": [],
 "notation": "Container",
@@ -27173,7 +27173,7 @@
 "parent": null,
 "relations": [
 "1axp5evk7qezf",
-"3p5vl34ljjog9"
+"21me4id9zxkr"
 ],
 "color": "gray",
 "line": "dashed",
@@ -27970,7 +27970,7 @@
 },
 "parent": null,
 "relations": [
-"1ry39ri4r59sx"
+"3a1o3k7elr0ys"
 ],
 "color": "gray",
 "line": "dashed",
