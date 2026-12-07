@@ -152,6 +152,8 @@ naming alongside:
    artifact and the label is the right remedy, not a trailer naming you for
    someone else's rename.
 
+   > **Superseded 2026-12-07 (#13657):** do not use the label for a sync-merge red. The `-M` check above uses git's 50% default and no copy detection, so it misses a copy the PR made that the guard (5%, `--find-copies`) reports. Prove each hit is main's own and rebase instead, per `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet).
+
 9. **`workflow_run` `head_sha` is the default-branch tip, not the triggering
    commit.** postmerge Phase 3.7's prescribed query
    (`head_sha=<merge sha>&event=workflow_run`) returned nothing for this merge,

@@ -18,6 +18,7 @@
 - (b) wording: guard's 5% copy detection reports a main-added file as a copy (C).
 - (c) add `<merge>^1..<merge>^2` log + content check + rebase onto newest sync merge's ^2.
 - Replace broken `git diff --quiet <merge> HEAD` with `git diff --quiet ORIG_HEAD HEAD`.
+- Superseded at review and fix round 1 (2026-12-07): a main-added file is a `C` hit only when at least 5% similar to a file the same diff changed; the bullet is now five steps (attribute each guard pair to a commit, check each merge pair, rebase onto the newest merge's `^2`, then require both `same` and `based`).
 
 ### Components Invoked
 
@@ -26,3 +27,22 @@
 ## Operator Constraints
 
 - constraint: no prod apply, no workflow dispatch, no credential change; never read secrets; never open doppler.json.
+
+## Review Dedup Ledger (fix round 1, 2026-12-07)
+
+dedup: 17 raw → 10 unique (fix range 6398c37eb2..0ed1198a71)
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| third 2026-09 learning still prescribes the label | sweep-incomplete: label advice survivor | pattern-recognition-specialist, code-quality-analyst | fix round 1 |
+| step 5 `based` reuses step 4's merge; newest not re-derivable after rebase | unpinned-newest-merge | agent-native-reviewer, security-sentinel, code-quality-analyst | fix round 1 |
+| step 4 conflict labelled real after step 3 proved main's | conflict-verdict-mislabel | agent-native-reviewer, code-quality-analyst | fix round 1 |
+| no undo / no do-not-push when step 5 fails | missing-undo-on-failed-check | agent-native-reviewer, security-sentinel | fix round 1 |
+| pair matched by name passes a PR-made pair a merge also lists; stale guard base adds main's pairs | pair-attribution-by-name | security-sentinel, code-quality-analyst | fix round 1 |
+| step 3 is-ancestor against a stale origin/main | stale-origin-main | code-quality-analyst | fix round 1 |
+| plan AC2 grep has literal backslashes (0 vs 1) | ac2-unrunnable | git-history-analyzer, code-quality-analyst | fix round 1 |
+| plan AC3 keeps a removed command | ac3-stale | code-quality-analyst | fix round 1 |
+| secret-scanning.md "main's own renames and copies"; plan Files-to-Edit and session-state decisions keep old texts | stale-wording-own-artifacts | pattern-recognition-specialist | fix round 1 |
+| 2026-12-07 sync-by-merge learning presents tree check alone as proof | sweep-incomplete: tree-check survivor | pattern-recognition-specialist | fix round 1 |
+
+Wontfix: "main's own renames" in `review/references/risk-tier-and-fix-rounds.md` and two learnings is pre-existing and true (renames on main are re-attributed, the subject of #8348); it omits copies but prescribes nothing wrong.

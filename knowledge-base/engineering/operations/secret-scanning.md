@@ -527,7 +527,8 @@ Mitigations in place:
    to a violation; widening the source set fails the guard open).
 
    A red right after syncing `main` into a PR by merge can be the merge commit
-   carrying `main`'s own renames and copies, because the guard scans each
+   carrying `main`'s changes that git's 5% detection reports as `R` or `C` (a
+   file `main` only added can read as a copy), because the guard scans each
    commit's first-parent diff. Do not apply the override for that case: follow
    `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which proves each hit is `main`'s own and rebases.
 
