@@ -27,7 +27,7 @@ The CTO agent ruled the design on 2026-12-06 in three passes: the brainstorm, pr
 The work ships in three PRs:
 
 - **Slice A (this branch):** the keyward service, its Terraform root, the operator CLI, the ADR and C4, Sentry alerts, an uptime monitor and a deploy watcher. Dark, and deployed *after* merge.
-- **Slice B:** the host client, enroll and bind at birth, dual-path reopen (keyward first, Doppler fallback), the primary IPv4, the replace gate, and the app's outage message.
+- **Slice B:** the host client, enroll and bind at birth, dual-path reopen (keyward first, Doppler fallback), the primary IPv4, the replace gate, and the app's unavailability message.
 - **Slice C:** after a 14-day observation period, removal of the Doppler keyslot, the secret, the token and the `random_password` state, plus the legal text.
 
 Phase 3 (online re-encrypt) is deferred to #13633.
@@ -241,7 +241,7 @@ A failed send increments `_control.telemetry_failures`. Workers Logs is on, with
    - **Ordering.** Not ordered after time sync, because v2 has no timestamp.
 3. **Reporter unit.** It stops reading `GIT_DATA_LUKS_KEY`, so the passphrase only ever lives inside the reopen process.
 4. **Replace gate (C7).** The `git_data_host_replace` job refuses unless `window-open?label=prd` is true, and the rung-2 rehearsal waits for the rehearsal window. Both are operator-attended, because only the operator can open windows.
-5. **App outage message (CPO condition).** When git-data is unavailable, the web app shows a "temporarily unavailable — the operator has been alerted" state, not a generic error. It needs a `.pen` wireframe first (`wg-ui-feature-requires-pen-wireframe`) and a ready-to-send tester message template.
+5. **App unavailability message (CPO condition).** When git-data is unavailable, the web app shows a "temporarily unavailable — the operator has been alerted" state, not a generic error. It needs a `.pen` wireframe first (`wg-ui-feature-requires-pen-wireframe`) and a ready-to-send tester message template.
 
 ### Break-glass (keyward or KEK lost)
 
@@ -368,7 +368,7 @@ Inngest cron-keyward-deploy-watch ──CF read token──▶ CF script content
 
 A headless session files an `action-required` issue instead of performing act 1.
 
-#### Slice B — host client, dual path, gate, outage message (next PR, Ref #13620)
+#### Slice B — host client, dual path, gate, unavailability message (next PR, Ref #13620)
 
 **Files:**
 
@@ -381,7 +381,7 @@ A headless session files an `action-required` issue instead of performing act 1.
   - `git-data-luks-reopen.test.sh` (U17, S12) and `git-data-luks.test.sh`.
 - A test asserting the `public_net` edit appears only in a plan that also replaces `hcloud_server.git_data`, never `-target` alone.
 - Workflow: the `git_data_host_replace` window gate, and the rung-2 rehearsal attended-window step.
-- Sentry stage filters, the ledger key-chain step, the app outage state plus its `.pen` wireframe, and the tester template.
+- Sentry stage filters, the ledger key-chain step, the app unavailability state plus its `.pen` wireframe, and the tester template.
 
 **Acts** (each needs the operator's typed go):
 
@@ -418,7 +418,7 @@ As in Proposed Solution.
 ## User-Brand Impact
 
 <!-- lint-infra-ignore start: keyward custody design (ADR-341, CTO D2): these are threat-model properties and the attended-by-design deploy/unlock path, not operator runbook steps -->
-- **If this lands broken, the user experiences:** git-data fails to unlock after a reboot or replace. Every session, clone and push fails closed, and the app shows a "temporarily unavailable, operator alerted" message (slice B). This lasts until keyward recovers, since non-terminal failures are retried indefinitely, or until the operator acts: an arm, a window, or break-glass. In slice B the Doppler fallback bounds the outage; after slice C, R is the bound.
+- **If this lands broken, the user experiences:** git-data fails to unlock after a reboot or replace. Every session, clone and push fails closed, and the app shows a "temporarily unavailable, operator alerted" message (slice B). This lasts until keyward recovers, since non-terminal failures are retried indefinitely, or until the operator acts: an arm, a window, or break-glass. In slice B the Doppler fallback bounds the unavailability; after slice C, R is the bound.
 <!-- lint-infra-ignore end -->
 - **If this leaks, the user's data is exposed via:**
   - a keyward deploy (any credential that can edit the Worker or mint a token that can, or a Pages Function binding the DO, which still needs the host signature) reading the KEK, combined with a Hetzner-side copy of the volume;
@@ -432,7 +432,7 @@ Artifact and vector pairs:
 
 | Artifact | Vector |
 |---|---|
-| `git-data-luks-reopen.service` unlock path | outage; sessions fail closed |
+| `git-data-luks-reopen.service` unlock path | unavailability; sessions fail closed |
 | The keyward Worker's deploy custody | KEK exfiltration, which exposes every repository |
 | The label DO's `age_r` while unacknowledged, plus the operator's age identity | offline unlock of every repository |
 | `hcloud_server.git_data.user_data` | the Doppler token until slice C; R during a break-glass until its slot is killed |
@@ -659,9 +659,9 @@ An unauthenticated request mutates no state.
   2. **Crash tests:** Guard 1, plus the slice B client tests.
   3. **14-day observation period before slice C:** a slice C gate.
   4. **Self-clearing refusals retried:** the client retries non-terminal failures without limit.
-  5. **Rate-limit outage:** no longer applies, because there is no rate limit.
+  5. **Rate-limit unavailability:** no longer applies, because there is no rate limit.
   6. **Replace refuses without a window:** C7.
-  7. **App outage message and tester template:** slice B.
+  7. **App unavailability message and tester template:** slice B.
 - **Legal (CLO):**
   - Art. 34(3)(a) counts only after slice C.
   - Claims are made per volume, with no overclaim.
@@ -669,7 +669,7 @@ An unauthenticated request mutates no state.
   - The DOs are in the EU jurisdiction.
 - **GDPR gate:** keyward stores no personal data. It holds the KEK, host public keys, a server IPv4, counters and age ciphertext. Telemetry carries the label, event, reason, boot_id and server IP, with no repository path or user ID. Cloudflare is already a processor. `soleur:gdpr-gate` runs on the diff (lefthook) at work and at ship.
 - **Marketing, Sales, Support:**
-  - Support: the tester outage template (slice B).
+  - Support: the tester unavailability template (slice B).
   - Marketing: none.
   - Sales: none.
 - **Finance and Operations:** the `expenses.md` lines.
@@ -689,7 +689,7 @@ An unauthenticated request mutates no state.
 | A Pages Function binds `KeywardDO` and forges the IP | The host signature, verified inside the DO, still gates every release. Pages:Edit is in the audit. |
 | Hetzner alone (root disk plus routing) gets one release | Accepted and paged, and recorded in the ADR. The operator locks on any unexpected release. |
 | Cloudflare sees P at its TLS edge and controls the DOs | Inherent to G4. Recorded in the ADR and the ledger. |
-| A lower counter after a root-disk snapshot restore | The release is refused and the operator is paged. Re-enroll through a window, which is correct but is an outage (CTO dissent C1). |
+| A lower counter after a root-disk snapshot restore | The release is refused and the operator is paged. Re-enroll through a window, which is correct but is an unavailability window (CTO dissent C1). |
 | The operator's laptop is lost | The admin keys are backed up in the password manager and the age identity is stored offline separately. A phone lock-only key still covers P4. |
 | An expected watcher mismatch fires between merge and attended apply | It groups into one Sentry issue, and the apply resolves it (C6). |
 | cloudflare 5.30.0 is younger than 7 days before 2026-12-11 | Wait, or record a dependency-age exception in the PR. |
@@ -722,7 +722,7 @@ An unauthenticated request mutates no state.
 | ADR-341 + C4 edits | ask 1 | asked |
 | `expenses.md` lines | ask 3 | asked |
 | Slice B host client, enroll unit, primary IP, replace gate | ask 2 | asked |
-| Slice B app outage message + tester template | — | inferred — justification: CPO sign-off condition 5 (`requires_cpo_signoff: true`) |
+| Slice B app unavailability message + tester template | — | inferred — justification: CPO sign-off condition 5 (`requires_cpo_signoff: true`) |
 | Slice C removal | ask 2 | asked |
 | Phase 3 issue #13633; #13350 comment | — | inferred — justification: `wg-when-deferring-a-capability-create-a`; CTO D8, C3 |
 
