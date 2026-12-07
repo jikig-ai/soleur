@@ -1227,12 +1227,15 @@ run_gh_step "$NLF_BODY" "$GH_ISSUES_NONE" DETAIL="web scheduler QUIESCED" REMEDY
 assert "#13534 no-live-scheduler filer EXECUTED: the created body quotes the op=resume remedy and never op=rollback (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue create' '$STEP_BODIES') -eq 1 && \$(grep -c 'op=rollback' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: $NL_AR_REMEDY.' '$STEP_BODIES'"
 # #7674 review R3: facing an OPEN no-live-scheduler issue it comments AND refreshes that issue's body,
-# so a remedy that changed (brake -> awaiting-resume) does not stay stale in the headline.
+# so a remedy that changed (brake -> awaiting-resume) does not stay stale in the headline. Q3: the
+# lookup is title-filtered — #32, an unrelated issue listed NEWEST under the same label, is never touched.
 ISSUES_NOLIVE="$(mktemp)"; SCRATCH+=("$ISSUES_NOLIVE")
-printf '[{"number":31,"title":"[ci/inngest-no-live-scheduler] No live inngest scheduler (web quiesced, dedicated host not serving)","labels":["ci/inngest-no-live-scheduler","action-required"]}]\n' > "$ISSUES_NOLIVE"
+printf '[{"number":32,"title":"[ci/inngest-no-live-scheduler] an unrelated note under this label","labels":["ci/inngest-no-live-scheduler"]},{"number":31,"title":"[ci/inngest-no-live-scheduler] No live inngest scheduler (web quiesced, dedicated host not serving)","labels":["ci/inngest-no-live-scheduler","action-required"]}]\n' > "$ISSUES_NOLIVE"
 run_gh_step "$NLF_BODY" "$ISSUES_NOLIVE" DETAIL="web scheduler QUIESCED" REMEDY="$NL_AR_REMEDY"
 assert "#7674 no-live-scheduler filer EXECUTED facing open #31: one comment and one edit of #31, no create (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue comment num=31 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=31 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$STEP_BODIES') -eq 2 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: $NL_AR_REMEDY.' '$STEP_BODIES'"
+assert "#7674 …and never comments on or edits #32, the newer unrelated issue under the same label" \
+  "[[ \$(grep -c '^=== issue [a-z]* num=32 ' '$STEP_BODIES') -eq 0 ]]"
 assert "#13534 the strict gh stub refused no argv from the executed filer and close steps" "[[ ! -s '$REFUSALS' ]]"
 
 echo
@@ -1302,7 +1305,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 242 -> 245 (#7674 review Q2, +3): the reopen skips a NOT_PLANNED close (1) and a human-filed issue
 # (1), and a failed reopen warns and files anew (1). The closed fixtures now carry stateReason and the
 # live author shape.
-EXPECTED_ASSERTIONS=245
+# 245 -> 246 (#7674 review Q3, +1): the no-live-scheduler lookup is title-filtered — a newer unrelated
+# issue under its label is never commented on or edited (1; #31's row now runs against both issues).
+EXPECTED_ASSERTIONS=246
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
