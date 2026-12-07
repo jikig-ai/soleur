@@ -14,10 +14,11 @@ brand_survival_threshold: single-user incident
 
 Move the two remaining container-overlay plaintext tenant surfaces on web hosts — host-local git worktrees (`/var/lib/soleur/worktrees`) and Claude Agent SDK session transcripts (`/home/soleur/.claude/projects`) — onto per-container-generation bind mounts backed by the existing host LUKS volume (`/dev/mapper/workspaces` mounted at `/mnt/data`), with fail-closed host-side and in-container refusal guards, idempotent post-swap reaping of old generation directories, fresh-boot parity in `cloud-init.yml`, and an ADR-068 addendum cross-referencing ADR-119.
 
-### Scope Boundary (Engineering PR-3 ONLY)
+### Scope Boundary (PR-3a `#13677` vs Fast-Follow PR-3b — `R-PR3-ROLLOUT-ORDER` & `R-PR3-CLAUDE-MOUNT`)
 
-- **In scope:** Engineering code, container image (`Dockerfile`), deploy pipeline (`ci-deploy.sh`), fresh-boot config (`cloud-init.yml`), closed-world `docker-run-tuple.py` validator, in-container readiness/boot verification (`readiness.ts`), ADR-068 addendum, and full unit/shell/mutation tests.
-- **Explicitly OUT of scope (follow-up docs PR-C):** No edits to published legal disclosures (`apps/web-platform/app/(marketing)/legal/...`, privacy/security/subprocessor docs) and no edits to `scripts/encryption-posture-ledger.json` (`plaintext-exception` -> `luks`). Per CLO ruling (`#13365` comment 2), PR-C lands ONLY after PR-3 merges, deploys on both `soleur-web-platform` and `soleur-web-2`, and produces verified Better Stack evidence of the `findmnt` check and in-container write probe passing on both hosts.
+- **In scope for PR-3a (`#13677`):** Container image (`Dockerfile`), deploy pipeline (`ci-deploy.sh`), fresh-boot config (`cloud-init.yml`), closed-world `docker-run-tuple.py` validator, and full shell/tuple/posture tests using disjoint sibling bind mounts (`<gen>/worktrees:/var/lib/soleur/worktrees` and `<gen>/claude:/home/soleur/.claude`).
+- **Deferred to fast-follow PR-3b (after PR-3a's `ci-deploy.sh` is verified live on both web hosts):** In-container readiness/boot enforcement (`apps/web-platform/server/readiness.ts`, `apps/web-platform/test/server/readiness.test.ts`) and `ADR-068` addendum (`R-PR3-ROLLOUT-ORDER` prevents an image carrying `readiness.ts` `st_dev` enforcement from hitting HTTP `503` on a host whose `ci-deploy.sh` has not yet been updated).
+- **Explicitly OUT of scope (follow-up docs PR-C):** No edits to published legal disclosures (`apps/web-platform/app/(marketing)/legal/...`, privacy/security/subprocessor docs) and no edits to `scripts/encryption-posture-ledger.json` (`plaintext-exception` -> `luks`). Per CLO ruling (`#13365` comment 2), PR-C lands ONLY after PR-3a + PR-3b merge, deploy on both `soleur-web-platform` and `soleur-web-2`, and produce verified Better Stack evidence of the `findmnt` check and in-container write probe passing on both hosts.
 - **Issue linkage:** Always `Ref #13365` (NEVER `Closes #13365`).
 
 ## Research Insights
@@ -62,7 +63,7 @@ Move the two remaining container-overlay plaintext tenant surfaces on web hosts 
 ### Cut List (Deliberately Not Built in PR-3)
 
 - **Cut 1:** Any edit to published legal pages or `scripts/encryption-posture-ledger.json` — belongs to docs PR-C after live Better Stack verification on both hosts.
-- **Cut 2:** Any new Terraform Sentry alert resource or Better Stack exploration resource — reusing `sentry_alert.workspaces_luks_drift` (`feature="workspaces-luks"`, `op="workspaces-luks-drift"`) and `vector.toml` Source 4 (`SYSLOG_IDENTIFIER="ci-deploy"`) + Source 1 (container warn stdout) delivers immediate paging and Better Stack proof with zero Terraform alert drift.
+- **Cut 2:** Any new Terraform Sentry alert resource or Better Stack exploration resource — reusing `sentry_alert.workspaces_luks_drift` (`feature="workspaces-luks"`, `op="workspaces-luks-drift"`) and `vector.toml` Source 4 (`SYSLOG_IDENTIFIER="ci-deploy"`) + Source 3 (`app_container_journald`, container warn stdout in PR-3b) delivers immediate paging and Better Stack proof with zero Terraform alert drift.
 - **Cut 3:** Any `/etc/sudoers.d/` edit or host systemd unit change — unnecessary under the `docker run --rm -u 0` pattern.
 - **Cut 4:** Hetzner volume resize — both hosts have ~18.8–19.8 GB free.
 
@@ -293,8 +294,8 @@ This guarantees `/home/soleur/.claude` is owned `1001:1001` before Docker overla
 | Host (`ci-deploy.sh`) failure | `DEPLOY_ABORT: worktrees_luks_not_mounted phase=... target=... source=... expected=/dev/mapper/workspaces` | journald (`SYSLOG_IDENTIFIER=ci-deploy`) -> Vector Source 4 -> Better Stack | Better Stack queryable + Sentry POST (`feature=workspaces-luks`, `op=workspaces-luks-drift`, `reason=worktrees_luks_not_mounted`) pages immediately via existing `sentry_alert.workspaces_luks_drift` (`issue-alerts.tf:2381`) |
 | Host (`ci-deploy.sh`) pass | `WORKTREES_LUKS_CHECK: ok phase=<canary\|prod> target=... source=/dev/mapper/workspaces gen=...` and `WORKTREES_LUKS_CANARY: ok worktrees_on_luks=true ...` | journald (`ci-deploy`) -> Vector Source 4 -> Better Stack | Satisfies CLO L3 Better Stack deploy evidence on both `soleur-web-platform` and `soleur-web-2` |
 | Host (`ci-deploy.sh`) reap | `WORKTREES_REAP: mode=<except\|single> target=... reaped_count=<N> freed_bytes=<B>` | journald (`ci-deploy`) -> Vector Source 4 -> Better Stack | Verifies generation cleanup and bytes reclaimed on every deploy |
-| App (`readiness.ts`) failure | `reportSilentFallback(..., { feature: "workspaces-luks", op: "workspaces-luks-drift", tags: { reason: "worktrees_luks_not_mounted", ... } })` + HTTP `503` on `/internal/readyz` | Sentry + container stderr/stdout warn log -> Vector Source 1 -> Better Stack | Pages via existing `sentry_alert.workspaces_luks_drift`; also caught by daily `luks-monitor.sh` (`wl_probe_readyz`) |
-| App (`readiness.ts`) boot pass | `worktrees_luks_probe enforced=1 worktrees_on_luks=1 worktrees_writable=1 transcripts_on_luks=1 transcripts_writable=1` (warn level) | Container stdout -> Vector Source 1 -> Better Stack | Proves in-container `st_dev` + write probe passed at boot on both `soleur-web-platform` and `soleur-web-2` |
+| App (`readiness.ts`, PR-3b) failure | `reportSilentFallback(..., { feature: "workspaces-luks", op: "workspaces-luks-drift", tags: { reason: "worktrees_luks_not_mounted", ... } })` + HTTP `503` on `/internal/readyz` | Sentry + container stderr/stdout warn log -> Vector Source 3 -> Better Stack | Pages via existing `sentry_alert.workspaces_luks_drift`; also caught by daily `luks-monitor.sh` (`wl_probe_readyz`) |
+| App (`readiness.ts`, PR-3b) boot pass | `worktrees_luks_probe enforced=1 worktrees_on_luks=1 worktrees_writable=1 transcripts_on_luks=1 transcripts_writable=1` (warn level) | Container stdout -> Vector Source 3 -> Better Stack | Proves in-container `st_dev` + write probe passed at boot on both `soleur-web-platform` and `soleur-web-2` |
 
 ## Test Scenarios
 

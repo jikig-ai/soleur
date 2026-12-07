@@ -1743,51 +1743,8 @@ transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are p
 (`gitDataPushRefspecs` in `server/git-data-replication.ts`), so in-flight checkpoint state is not in a
 store-built export; that is what `uncommitted_changes_not_included` states.
 
-## Addendum — 2026-12-07 (#13365): host-local worktrees and session transcripts live on the LUKS volume, ephemeral per container generation
-
-Supersedes the earlier "container writable layer on the root disk" placement for both host-local git worktrees
-(`WORKTREE_ROOT`, default `/var/lib/soleur/worktrees`) and Claude Agent SDK session transcripts
-(`/home/soleur/.claude/projects`). Cross-references **ADR-119** (LUKS at-rest encryption for `/mnt/data` via
-`/dev/mapper/workspaces`) and **ADR-263** (fresh-boot LUKS provisioning on web hosts).
-
-### Decision
-
-1. **Per-container-generation LUKS bind mounts (no root-disk tenant plaintext).** Both
-   `/var/lib/soleur/worktrees` and `/home/soleur/.claude/projects` are bind-mounted from a per-container-generation
-   directory on the host LUKS volume (`/mnt/data/worktrees/<gen>` and `/mnt/data/worktrees/<gen>/claude-projects`,
-   owned `1001:1001`, mode `0700`):
-   - `apps/web-platform/infra/ci-deploy.sh` generates distinct `canary-<UTC>-<pid>` and `prod-<UTC>-<pid>`
-     directories via the closed-world one-shot root helper container `soleur-worktrees-prep` (zero sudoers
-     expansion) and binds them onto both the canary and prod `docker run` tuples.
-   - `apps/web-platform/infra/cloud-init.yml` creates and `chown 1001:1001`s
-     `/mnt/data/worktrees/first-boot/claude-projects` strictly after its `workspaces_luks_not_mounted` hard gate
-     and binds both paths onto the first-boot container.
-   - `apps/web-platform/Dockerfile` pre-creates `/home/soleur/.claude/projects` and `chown -R 1001:1001`s
-     `/home/soleur/.claude` before `USER soleur` so Docker never auto-creates `/home/soleur/.claude` as
-     `root:root 0755` when mounting the child `projects` bind.
-   - `apps/web-platform/infra/lib/docker-run-tuple.py` enforces both bind mounts closed-world across `canary`,
-     `prod`, and `first-boot` and enforces closed-world option/env/mount specs on `soleur-worktrees-prep` and
-     `soleur-worktrees-reap`.
-2. **Dual fail-closed refusal invariants (host-side + in-container).**
-   - **Host-side (`ci-deploy.sh`):** before creating the root, before starting canary, before stopping old prod,
-     and immediately before starting prod (closing the mount TOCTOU window), `findmnt -no SOURCE --target` MUST
-     confirm `/dev/mapper/workspaces`. Any mismatch aborts with `worktrees_luks_not_mounted`, leaves the running
-     production container untouched, and emits to journald (Better Stack) and Sentry
-     (`feature=workspaces-luks`, `op=workspaces-luks-drift`).
-   - **In-container (`apps/web-platform/server/readiness.ts`):** when `NODE_ENV === "production"` and
-     `GIT_DATA_STORE_ENABLED === "true"`, `/internal/readyz` and boot-time `verifyWorkspacesMountOnce()` reject
-     symlinks, verify `st_dev(WORKTREE_ROOT) === st_dev(WORKSPACES_ROOT)` and
-     `st_dev($HOME/.claude/projects) === st_dev(WORKSPACES_ROOT)`, and execute `O_EXCL` write+unlink probes on
-     both paths. Any failure flips `ready: false` (HTTP `503`), emits rate-limited `workspaces-luks-drift` to
-     Sentry, and aborts canary promotion in `ci-deploy.sh` (while still permitting `web-2`'s expected
-     `workspaces_populated: false` HTTP `503` when all four LUKS checks pass, and permitting pre-PR-3 rollback
-     images via `probe_absent`).
-3. **Rollback-safe idempotent reaping.** Canary rollbacks and `production_start_failed` reap only the unused
-   new generation directory (`soleur-worktrees-reap` in `single` mode), never touching the running production
-   container's generation. Post-swap reaping (`except` mode) runs only after `docker inspect` confirms
-   `soleur-web-platform` is running, removing prior `prod-*`, `canary-*`, and `first-boot` directories and
-   logging `reaped_count` and `freed_bytes` to journald.
-
-Cross-host Art. 17 erasure of host-local copies remains governed by ADR-338. Published legal disclosures and
-`scripts/encryption-posture-ledger.json` (`web_host.container_writable_layer`) are updated only in follow-up docs
-PR-C after live Better Stack verification on both `soleur-web-platform` and `soleur-web-2`.
+**Pending, not authored here:** the worktree-placement amendment (bind a per-generation directory on the
+LUKS volume onto the unchanged in-container `WORKTREE_ROOT`, with session transcripts moved alongside, CTO
+Q1) is PR-3's deliverable on #13365. Until it lands, the working copy, the session transcripts and the
+export temp dir stay in the container writable layer on the unencrypted root disk (encryption-posture row
+`web_host.container_writable_layer`). The cross-host erasure of these host-local copies is ADR-338.

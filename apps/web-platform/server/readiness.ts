@@ -1,4 +1,4 @@
-import { lstatSync, statSync, writeFileSync, unlinkSync } from "fs";
+import { writeFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import type { IncomingMessage, ServerResponse } from "http";
@@ -6,8 +6,6 @@ import { countWorkspaceDirsAt } from "./session-metrics";
 import { reportSilentFallback } from "./observability";
 import { hasProxyMarkers, isLoopbackHost, isLoopbackPeer } from "./loopback";
 import { getProxyStatus, type ProxyStatus } from "./proxy-listener-status";
-import { isGitDataStoreEnabled, workspaceEffectiveRoot } from "./workspace-resolver";
-import logger from "./logger";
 
 // Deep-readiness (#5966, ADR-068 Sharp Edge C1). `/health` is liveness-only
 // (hardcoded status:"ok" + a SHARED-Supabase probe) — neither signal reflects
@@ -26,31 +24,21 @@ import logger from "./logger";
 // incident; a false 503 on web-1 drains the origin. Both are single-user-
 // incident class, so every ambiguous branch resolves to not-ready.
 
-export interface ReadinessChecks {
-  // Host can create+unlink under WORKSPACES_ROOT — proves the volume is
-  // mounted AND writable from inside the container. This is the ONLY signal
-  // that actually works here: /workspaces is a docker `-v` bind mount over an
-  // overlay root, so the classic st_dev mountpoint check is inert (always
-  // distinct) and cannot detect a failed Hetzner volume attach (docker
-  // auto-creates the source dir on the host root fs). A write probe catches
-  // absent (ENOENT), read-only (EROFS), permission (EACCES) and I/O (EIO).
-  workspaces_writable: boolean;
-  // ≥1 host-local workspace dir (`.orphaned-`/`.cron`/`lost+found` excluded).
-  // Rejects a fresh/empty volume that is writable but carries no state.
-  workspaces_populated: boolean;
-  // #13365 (ADR-068 addendum): in production with GIT_DATA_STORE_ENABLED=true,
-  // WORKTREE_ROOT and $HOME/.claude/projects MUST be bind-mounted from the same
-  // host LUKS volume (/dev/mapper/workspaces) that backs WORKSPACES_ROOT
-  // (st_dev equality + non-symlink + O_EXCL write+unlink probe).
-  worktrees_on_luks?: boolean;
-  worktrees_writable?: boolean;
-  transcripts_on_luks?: boolean;
-  transcripts_writable?: boolean;
-}
-
 export interface ReadinessResponse {
   ready: boolean;
-  checks: ReadinessChecks;
+  checks: {
+    // Host can create+unlink under WORKSPACES_ROOT — proves the volume is
+    // mounted AND writable from inside the container. This is the ONLY signal
+    // that actually works here: /workspaces is a docker `-v` bind mount over an
+    // overlay root, so the classic st_dev mountpoint check is inert (always
+    // distinct) and cannot detect a failed Hetzner volume attach (docker
+    // auto-creates the source dir on the host root fs). A write probe catches
+    // absent (ENOENT), read-only (EROFS), permission (EACCES) and I/O (EIO).
+    workspaces_writable: boolean;
+    // ≥1 host-local workspace dir (`.orphaned-`/`.cron`/`lost+found` excluded).
+    // Rejects a fresh/empty volume that is writable but carries no state.
+    workspaces_populated: boolean;
+  };
   // NON-GATING (#12167): what this host's session relay is actually bound to. It is
   // deliberately NOT part of `ready`: web-1 has no relay bind or TLS material, so
   // folding it in would make web-1 permanently not-ready and break luks-monitor.
@@ -58,36 +46,8 @@ export interface ReadinessResponse {
   proxy: ProxyStatus;
 }
 
-export interface ReadinessOptions {
-  nodeEnv?: string;
-  gitDataStoreEnabled?: boolean;
-  workspacesRoot?: string;
-  worktreeRoot?: string;
-  transcriptsRoot?: string;
-  statFn?: typeof statSync;
-  lstatFn?: typeof lstatSync;
-}
-
-const WORKTREE_ROOT_FALLBACK = "/var/lib/soleur/worktrees";
-const WORKTREES_LUKS_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
-let _lastWorktreesLuksAlertMs = 0;
-
-export function __resetWorktreesLuksAlertForTests(): void {
-  _lastWorktreesLuksAlertMs = 0;
-}
-
 function getWorkspacesRoot(): string {
   return process.env.WORKSPACES_ROOT || "/workspaces";
-}
-
-export function resolveTranscriptsRoot(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.HOME || "/home/soleur", ".claude", "projects");
-}
-
-function resolveWorktreeRootForReadiness(options?: ReadinessOptions): string {
-  if (options?.worktreeRoot) return options.worktreeRoot;
-  if (isGitDataStoreEnabled()) return workspaceEffectiveRoot();
-  return process.env.WORKTREE_ROOT || WORKTREE_ROOT_FALLBACK;
 }
 
 // Write+unlink a probe. The probe is a regular file (not a dir), so
@@ -114,74 +74,6 @@ function isWorkspacesWritable(root: string): boolean {
   }
 }
 
-function probeSameDeviceAndWritable(
-  targetRoot: string,
-  workspacesDev: number | null,
-  fns: { statFn: typeof statSync; lstatFn: typeof lstatSync },
-): { onLuks: boolean; writable: boolean } {
-  try {
-    const lst = fns.lstatFn(targetRoot);
-    if (lst.isSymbolicLink() || !lst.isDirectory()) {
-      return { onLuks: false, writable: false };
-    }
-    const st = fns.statFn(targetRoot);
-    const onLuks = workspacesDev !== null && st.dev === workspacesDev;
-    const writable = isWorkspacesWritable(targetRoot);
-    return { onLuks, writable };
-  } catch {
-    return { onLuks: false, writable: false };
-  }
-}
-
-function formatWorktreesLuksProbeLine(checks: ReadinessChecks): string {
-  return (
-    `worktrees_luks_probe enforced=1` +
-    ` worktrees_on_luks=${checks.worktrees_on_luks ? 1 : 0}` +
-    ` worktrees_writable=${checks.worktrees_writable ? 1 : 0}` +
-    ` transcripts_on_luks=${checks.transcripts_on_luks ? 1 : 0}` +
-    ` transcripts_writable=${checks.transcripts_writable ? 1 : 0}`
-  );
-}
-
-function hasWorktreesLuksFailure(checks: ReadinessChecks): boolean {
-  return (
-    checks.worktrees_on_luks === false ||
-    checks.worktrees_writable === false ||
-    checks.transcripts_on_luks === false ||
-    checks.transcripts_writable === false
-  );
-}
-
-function emitWorktreesLuksFailure(
-  checks: ReadinessChecks,
-  opts?: { worktreeRoot?: string; transcriptsRoot?: string; skipWarn?: boolean; nowMs?: number },
-): void {
-  const now = opts?.nowMs ?? Date.now();
-  if (_lastWorktreesLuksAlertMs !== 0 && now - _lastWorktreesLuksAlertMs < WORKTREES_LUKS_ALERT_COOLDOWN_MS) {
-    return;
-  }
-  _lastWorktreesLuksAlertMs = now;
-  if (!opts?.skipWarn) {
-    logger.warn(formatWorktreesLuksProbeLine(checks));
-  }
-  reportSilentFallback(null, {
-    feature: "workspaces-luks",
-    op: "workspaces-luks-drift",
-    message: "worktrees or session transcripts not on LUKS volume or not writable",
-    tags: {
-      reason: "worktrees_luks_not_mounted",
-      worktrees_on_luks: String(checks.worktrees_on_luks),
-      worktrees_writable: String(checks.worktrees_writable),
-      transcripts_on_luks: String(checks.transcripts_on_luks),
-      transcripts_writable: String(checks.transcripts_writable),
-    },
-    extra: {
-      worktree_root: opts?.worktreeRoot ?? resolveWorktreeRootForReadiness(),
-      transcripts_root: opts?.transcriptsRoot ?? resolveTranscriptsRoot(),
-    },
-  });
-}
-
 // Read-only populated signal (no write probe, nothing written to disk): the one
 // definition shared by the readyz builder and the per-minute relay_probe line.
 // It counts the legacy /workspaces root only, never WORKTREE_ROOT (per-user git-data
@@ -196,57 +88,17 @@ export function isWorkspacesPopulated(root: string = getWorkspacesRoot()): boole
 // Never throws — any internal error resolves to ready:false (fail-closed). The
 // route handler wraps this too (belt-and-suspenders), but keeping the builder
 // itself total means the boot mirror and any future caller are equally safe.
-export function buildReadinessResponse(options?: ReadinessOptions): ReadinessResponse {
+export function buildReadinessResponse(): ReadinessResponse {
   try {
     // Resolve the root ONCE and pass it into BOTH signals — do NOT call
     // getActiveWorkspaceCount() (it reads a module-load cached root, which would
     // split-brain with the `root` the write probe uses).
-    const root = options?.workspacesRoot ?? getWorkspacesRoot();
+    const root = getWorkspacesRoot();
     const workspaces_writable = isWorkspacesWritable(root);
     const workspaces_populated = isWorkspacesPopulated(root);
-    const enforceWorktreesLuks =
-      (options?.nodeEnv ?? process.env.NODE_ENV) === "production" &&
-      (options?.gitDataStoreEnabled ?? isGitDataStoreEnabled());
-
-    if (!enforceWorktreesLuks) {
-      // `ready` is host-local volume state ONLY; the proxy block never gates it.
-      const ready = workspaces_writable && workspaces_populated;
-      return { ready, checks: { workspaces_writable, workspaces_populated }, proxy: getProxyStatus() };
-    }
-
-    const statFn = options?.statFn ?? statSync;
-    const lstatFn = options?.lstatFn ?? lstatSync;
-    let workspacesDev: number | null = null;
-    try {
-      const wsLst = lstatFn(root);
-      if (!wsLst.isSymbolicLink() && wsLst.isDirectory()) {
-        workspacesDev = statFn(root).dev;
-      }
-    } catch {
-      workspacesDev = null;
-    }
-
-    const worktreeRoot = resolveWorktreeRootForReadiness(options);
-    const transcriptsRoot = options?.transcriptsRoot ?? resolveTranscriptsRoot();
-    const wt = probeSameDeviceAndWritable(worktreeRoot, workspacesDev, { statFn, lstatFn });
-    const tr = probeSameDeviceAndWritable(transcriptsRoot, workspacesDev, { statFn, lstatFn });
-
-    const checks: ReadinessChecks = {
-      workspaces_writable,
-      workspaces_populated,
-      worktrees_on_luks: wt.onLuks,
-      worktrees_writable: wt.writable,
-      transcripts_on_luks: tr.onLuks,
-      transcripts_writable: tr.writable,
-    };
-    const ready =
-      workspaces_writable &&
-      workspaces_populated &&
-      wt.onLuks &&
-      wt.writable &&
-      tr.onLuks &&
-      tr.writable;
-    return { ready, checks, proxy: getProxyStatus() };
+    // `ready` is host-local volume state ONLY; the proxy block never gates it.
+    const ready = workspaces_writable && workspaces_populated;
+    return { ready, checks: { workspaces_writable, workspaces_populated }, proxy: getProxyStatus() };
   } catch {
     return {
       ready: false,
@@ -294,9 +146,6 @@ export function handleReadyzRequest(
       return;
     }
     const readiness = build();
-    if (hasWorktreesLuksFailure(readiness.checks)) {
-      emitWorktreesLuksFailure(readiness.checks);
-    }
     res.writeHead(readiness.ready ? 200 : 503, {
       "Content-Type": "application/json",
     });
@@ -325,13 +174,6 @@ export function verifyWorkspacesMountOnce(): void {
   if (_bootChecked) return;
   _bootChecked = true;
   const r = buildReadinessResponse();
-  if (r.checks.worktrees_on_luks !== undefined) {
-    // Positive in-container liveness proof on BOTH web-1 and web-2 (#13365).
-    logger.warn(formatWorktreesLuksProbeLine(r.checks));
-    if (hasWorktreesLuksFailure(r.checks)) {
-      emitWorktreesLuksFailure(r.checks, { skipWarn: true });
-    }
-  }
   if (!r.ready) {
     reportSilentFallback(null, {
       feature: "workspaces-mount",

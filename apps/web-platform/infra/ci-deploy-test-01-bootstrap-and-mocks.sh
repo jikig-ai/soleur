@@ -267,9 +267,28 @@ create_mock_findmnt() {
   cat > "$1/findmnt" << 'MOCK'
 #!/bin/bash
 if [[ -n "${MOCK_FINDMNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_FINDMNT_LOG"; fi
+_fm_target="" _fm_prev=""
+for _fm_a in "$@"; do
+  [[ "$_fm_prev" == "--target" ]] && _fm_target="$_fm_a"
+  _fm_prev="$_fm_a"
+done
+if [[ -n "$_fm_target" && ! -e "$_fm_target" ]]; then
+  exit 1
+fi
 if [[ -n "${MOCK_FINDMNT_FAIL_ON_MATCH:-}" && "$*" == *"$MOCK_FINDMNT_FAIL_ON_MATCH"* ]]; then
   printf '%s\n' "${MOCK_FINDMNT_FAIL_SOURCE-}"
   exit "${MOCK_FINDMNT_FAIL_RC:-0}"
+fi
+if [[ -n "${MOCK_FINDMNT_FAIL_AFTER:-}" && -n "${MOCK_FINDMNT_LOG:-}" ]]; then
+  _fm_cnt="$(wc -l < "$MOCK_FINDMNT_LOG" 2>/dev/null || echo 0)"
+  if (( _fm_cnt >= MOCK_FINDMNT_FAIL_AFTER )); then
+    printf '%s\n' "${MOCK_FINDMNT_FAIL_SOURCE-}"
+    exit "${MOCK_FINDMNT_FAIL_RC:-0}"
+  fi
+fi
+if [[ "${MOCK_FINDMNT_STACKED:-}" == "1" ]]; then
+  printf '%s\n%s\n' "${MOCK_FINDMNT_STACKED_BASE:-/dev/mapper/workspaces}" "${MOCK_FINDMNT_SOURCE-/dev/mapper/workspaces}"
+  exit "${MOCK_FINDMNT_RC:-0}"
 fi
 printf '%s\n' "${MOCK_FINDMNT_SOURCE-/dev/mapper/workspaces}"
 exit "${MOCK_FINDMNT_RC:-0}"
@@ -615,16 +634,21 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-prep"* ]]; then
     echo "docker: soleur-worktrees-prep failed (mock)" >&2
     exit 1
   fi
-  _wtp_root=""; _wtp_gen=""; _wtp_prev=""
+  _wtp_root=""; _wtp_gen=""; _wtp_script=""; _wtp_prev=""
   for _wtp_a in "$@"; do
     [[ "$_wtp_prev" == "-v" && "$_wtp_a" == *":/worktrees-root" ]] && _wtp_root="${_wtp_a%:/worktrees-root}"
     [[ "$_wtp_prev" == "-e" && "$_wtp_a" == WORKTREE_GEN=* ]] && _wtp_gen="${_wtp_a#WORKTREE_GEN=}"
+    [[ "$_wtp_prev" == "-c" ]] && _wtp_script="$_wtp_a"
     _wtp_prev="$_wtp_a"
   done
-  if [[ -n "$_wtp_root" && -n "$_wtp_gen" && "$_wtp_gen" != */* && "$_wtp_gen" != *..* ]]; then
-    mkdir -p "${_wtp_root}/${_wtp_gen}/claude-projects"
+  if [[ -z "$_wtp_root" || -z "$_wtp_script" ]]; then
+    echo "docker mock: soleur-worktrees-prep missing -v /worktrees-root or -c script" >&2
+    exit 64
   fi
-  exit 0
+  _wtp_rewritten="${_wtp_script//\/worktrees-root/$_wtp_root}"
+  _wtp_mock_dir="$(dirname "$0")"
+  WORKTREE_GEN="$_wtp_gen" PATH="$_wtp_mock_dir:/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtp_rewritten"
+  exit $?
 fi
 if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
   if [[ -n "${MOCK_WORKTREES_REAP_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_REAP_LOG"; fi
@@ -632,39 +656,23 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
     echo "docker: soleur-worktrees-reap failed (mock)" >&2
     exit 1
   fi
-  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_prev=""
+  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_script=""; _wtr_prev=""
   for _wtr_a in "$@"; do
     [[ "$_wtr_prev" == "-v" && "$_wtr_a" == *":/worktrees-root" ]] && _wtr_root="${_wtr_a%:/worktrees-root}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == REAP_MODE=* ]] && _wtr_mode="${_wtr_a#REAP_MODE=}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == TARGET_GEN=* ]] && _wtr_gen="${_wtr_a#TARGET_GEN=}"
+    [[ "$_wtr_prev" == "-c" ]] && _wtr_script="$_wtr_a"
     _wtr_prev="$_wtr_a"
   done
-  _wtr_c=0; _wtr_b=0
-  if [[ -n "$_wtr_root" && -d "$_wtr_root" && -n "$_wtr_gen" && "$_wtr_gen" != */* && "$_wtr_gen" != *..* ]]; then
-    if [[ "$_wtr_mode" == "single" ]]; then
-      _wtr_p="${_wtr_root}/${_wtr_gen}"
-      if [[ -e "$_wtr_p" || -L "$_wtr_p" ]]; then
-        _wtr_sz=$(du -sb "$_wtr_p" 2>/dev/null | awk '{print $1}' || echo 0)
-        [[ "$_wtr_sz" =~ ^[0-9]+$ ]] || _wtr_sz=0
-        rm -rf -- "$_wtr_p"
-        _wtr_c=1; _wtr_b=$_wtr_sz
-      fi
-    elif [[ "$_wtr_mode" == "except" ]]; then
-      for _wtr_d in "$_wtr_root"/*; do
-        [[ -e "$_wtr_d" || -L "$_wtr_d" ]] || continue
-        _wtr_base="$(basename "$_wtr_d")"
-        [[ "$_wtr_base" == "$_wtr_gen" ]] && continue
-        _wtr_sz=$(du -sb "$_wtr_d" 2>/dev/null | awk '{print $1}' || echo 0)
-        [[ "$_wtr_sz" =~ ^[0-9]+$ ]] || _wtr_sz=0
-        rm -rf -- "$_wtr_d"
-        _wtr_c=$((_wtr_c + 1)); _wtr_b=$((_wtr_b + _wtr_sz))
-      done
-    fi
+  if [[ -z "$_wtr_root" || -z "$_wtr_script" ]]; then
+    echo "docker mock: soleur-worktrees-reap missing -v /worktrees-root or -c script" >&2
+    exit 64
   fi
-  printf 'reaped_count=%s freed_bytes=%s\n' "$_wtr_c" "$_wtr_b"
-  exit 0
+  _wtr_rewritten="${_wtr_script//\/worktrees-root/$_wtr_root}"
+  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtr_rewritten"
+  exit $?
 fi
-if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "$*" == *"soleur-web-platform"* ]]; then
+if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "${*: -1}" == "soleur-web-platform" ]]; then
   printf '%s\n' "${MOCK_PROD_RUNNING-true}"
   exit 0
 fi

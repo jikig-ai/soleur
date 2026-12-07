@@ -468,19 +468,20 @@ RUN set -e; \
 
 # Non-root user (UID 1001 avoids collision with node:22-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365),
-# both /var/lib/soleur/worktrees and /home/soleur/.claude/projects are bind-mounted from a per-container-generation
-# directory on the host LUKS volume (/mnt/data/worktrees/<gen>). Pre-creating and chowning both paths to 1001:1001
-# ensures /var/lib/soleur/worktrees stays writable in local/dev runs and prevents Docker from auto-creating
-# /home/soleur/.claude as root:root 0755 when mounting /home/soleur/.claude/projects. Only the leaf is chowned
-# under /var/lib/soleur so /var/lib/soleur stays root-owned (egress-token mount). git-data-flag-precheck.sh gates
-# the flip on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
+# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
+# R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint
+# sibling directories on the host LUKS volume (/mnt/data/worktrees/<gen>/worktrees and
+# /mnt/data/worktrees/<gen>/claude). Pre-creating, chowning to 1001:1001, and chmod 0700 on
+# /home/soleur/.claude and /home/soleur/.claude/projects ensures local/dev runs stay writable and private
+# while keeping /var/lib/soleur root-owned (egress-token mount). git-data-flag-precheck.sh gates the flip
+# on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
 RUN useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
     && chown 1001:1001 /var/lib/soleur/worktrees \
     && mkdir -p /home/soleur/.claude/projects \
-    && chown -R 1001:1001 /home/soleur/.claude
+    && chown -R 1001:1001 /home/soleur/.claude \
+    && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects
 USER soleur
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global

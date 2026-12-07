@@ -141,18 +141,18 @@ _SCALARS_APP = _SCALARS | {"--init", "--memory", "--memory-swap"}
 # The host session-token dir (server.tf: 1001:1001, 0711). Prod and first-boot mount it and set SOLEUR_EGRESS_REAPER;
 # the canary's argv neither mounts it nor reaps (ADR-278 canary isolation: its /proc cannot see prod forwarders).
 _EGRESS_TOKENS_VOL = "/var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens"
-# Per-generation LUKS worktrees & session transcripts binds (#13365, ADR-068 addendum).
+# Disjoint sibling per-generation LUKS worktrees & .claude binds (#13365, R-PR3-CLAUDE-MOUNT).
 _CANARY_WORKTREE_VOLS = {
-    "$CANARY_WORKTREE_DIR:/var/lib/soleur/worktrees",
-    "$CANARY_WORKTREE_DIR/claude-projects:/home/soleur/.claude/projects",
+    "${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude",
 }
 _PROD_WORKTREE_VOLS = {
-    "$PROD_WORKTREE_DIR:/var/lib/soleur/worktrees",
-    "$PROD_WORKTREE_DIR/claude-projects:/home/soleur/.claude/projects",
+    "${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude",
 }
 _FIRST_BOOT_WORKTREE_VOLS = {
-    "/mnt/data/worktrees/first-boot:/var/lib/soleur/worktrees",
-    "/mnt/data/worktrees/first-boot/claude-projects:/home/soleur/.claude/projects",
+    "/mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees",
+    "/mnt/data/worktrees/first-boot/claude:/home/soleur/.claude",
 }
 
 # tuple name -> declared spec. `file` is the basename of the file the tuple lives in.
@@ -203,6 +203,7 @@ EXEMPT_RUN_NAMED_SPECS = {
         "flags": {"--rm"},
         "value_opts": {
             "--name": {"soleur-worktrees-prep"},
+            "--network": {"none"},
             "-u": {"0"},
             "--entrypoint": {"/bin/sh"},
             "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
@@ -214,6 +215,7 @@ EXEMPT_RUN_NAMED_SPECS = {
         "flags": {"--rm"},
         "value_opts": {
             "--name": {"soleur-worktrees-reap"},
+            "--network": {"none"},
             "-u": {"0"},
             "--entrypoint": {"/bin/sh"},
             "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
@@ -871,12 +873,15 @@ def scan(root):
     unreadable = []
     node_viols = []
     covered = {}      # file -> set of line numbers owned by an accepted app tuple or already reported
+    named_exempt_counts = {k: 0 for k in EXEMPT_RUN_NAMED_SPECS}
+    readable_main = set()
 
     for fname in MAIN_FILES:
         text, why = read_text(os.path.join(infra, fname))
         if text is None:
             unreadable.append((fname, why))
             continue
+        readable_main.add(fname)
         lines, unterminated, ambiguous = logical_lines(text)
         for ln in ambiguous:
             scan_viols.append("FAIL UNPARSEABLE_OPTION: a heredoc opener inside ${ }, $[ ], $'...' or [[ ]] in %s:%d cannot be decided "
@@ -894,6 +899,8 @@ def scan(root):
                 if s.kind == "app":
                     own.update(range(s.line, s.end_line + 1))
                     app_sites.append(s)
+                elif getattr(s, "exempt_key", None) in named_exempt_counts:
+                    named_exempt_counts[s.exempt_key] += 1
                 # an exempt site does NOT own its lines: the indirect-wrapper and app-name scans below still read them
             else:
                 own.update(range(s.line, s.end_line + 1))
@@ -913,6 +920,10 @@ def scan(root):
         node_viols.extend(check_forbidden_env(lines, fname))
         if fname == "ci-deploy.sh":
             node_viols.extend(check_node_options(lines))
+
+    for (ef, ename), cnt in sorted(named_exempt_counts.items()):
+        if ef in readable_main and cnt != 1:
+            extra.append("FAIL UNCLASSIFIED_DOCKER_RUN: %s expected exactly 1 exempt docker run for %s, got %d" % (ef, ename, cnt))
 
     # wider scope: the app container name in any other deployable text
     seen = 0
@@ -989,10 +1000,13 @@ def classify_site(s, fname):
         s.kind = "exempt"
         return None
     if s.verb == "run" and s.plain and name is not None and (fname, name) in EXEMPT_RUN_NAMED:
+        if not s.prefix_ok():
+            return "exempt `docker run` of %s run behind an unexpected command prefix '%s'" % (name, " ".join(s.prefix))
         bad = named_exempt_run_violation(s, fname, name)
         if bad:
             return "exempt `docker run` of %s %s (an exempt site is parsed closed-world: only its real option set is allowed)" % (name, bad)
         s.kind = "exempt"
+        s.exempt_key = (fname, name)
         return None
     if s.verb == "create" and s.plain and name is not None and (fname, name) in EXEMPT_CREATE:
         bad = exempt_create_violation(s)
@@ -1008,6 +1022,8 @@ def _statement(toks):
     """Tokens up to the first punctuation token (`;`, `&&`, `|`, a redirect): the docker command's own words."""
     for k, t in enumerate(toks):
         if t and all(c in "();<>|&" for c in t):
+            if k > 0 and t[0] in "<>" and toks[k - 1].isdigit():
+                return toks[:k - 1]
             return toks[:k]
     return toks
 
@@ -1059,22 +1075,39 @@ def named_exempt_run_violation(s, fname, name):
     value_opts = spec["value_opts"]
     want_image = spec["image"]
     words = _statement(s.toks)
+    seen_flags = set()
+    seen_opts = {}
     i = 2
     n = len(words)
     while i < n:
         t = words[i]
         if t in flags:
+            if t in seen_flags:
+                return "carries duplicate option %s" % t
+            seen_flags.add(t)
             i += 1
             continue
+        if t.startswith("--") and "=" in t:
+            opt, val = t.split("=", 1)
+            if opt in value_opts:
+                if val not in value_opts[opt]:
+                    return "has an unexpected value for %s" % opt
+                vals = seen_opts.setdefault(opt, set())
+                if val in vals or (len(value_opts[opt]) == 1 and vals):
+                    return "carries duplicate option %s" % opt
+                vals.add(val)
+                i += 1
+                continue
+            return "carries the option %s" % opt
         if t in value_opts:
             if i + 1 >= n or words[i + 1] not in value_opts[t]:
                 return "has an unexpected value for %s" % t
+            val = words[i + 1]
+            vals = seen_opts.setdefault(t, set())
+            if val in vals or (len(value_opts[t]) == 1 and vals):
+                return "carries duplicate option %s" % t
+            vals.add(val)
             i += 2
-            continue
-        if t.startswith("--name="):
-            if t.split("=", 1)[1] != name:
-                return "names a different container (%s)" % t
-            i += 1
             continue
         if t.startswith("-"):
             return "carries the option %s" % t
@@ -1082,6 +1115,13 @@ def named_exempt_run_violation(s, fname, name):
             return "starts a different image or command (%s) instead of %s" % (t, want_image)
         # image reached: `-c` plus exactly one script token, then the statement ends
         if i + 2 < n and words[i + 1] == "-c" and i + 3 == n:
+            missing_flags = sorted(flags - seen_flags)
+            if missing_flags:
+                return "is missing required flag %s" % ", ".join(missing_flags)
+            for opt, req_vals in sorted(value_opts.items()):
+                missing_vals = sorted(req_vals - seen_opts.get(opt, set()))
+                if missing_vals:
+                    return "is missing required option %s %s" % (opt, ", ".join(missing_vals))
             return None
         if i + 1 < n:
             return "carries words beyond `%s -c <script>`: %s" % (want_image, " ".join(words[i + 1:i + 6]))
