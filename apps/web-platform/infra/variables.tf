@@ -406,11 +406,13 @@ variable "cf_api_token_bot_management" {
   sensitive   = true
 }
 
-# No default: an unprovisioned no-default var fails the WHOLE merge-triggered apply (Terraform
-# resolves all root vars before -target pruning), so CF_API_TOKEN_R2 MUST be provisioned into
-# Doppler prd_terraform BEFORE this merges (ADR-065 sequencing). Scope: Workers R2 Storage:Edit
-# only (no API Tokens:Edit — no cloudflare_api_token resource is minted; the S3 creds are a
-# separately-minted R2 API Token written to prd_workspaces_luks). See workspaces-luks-header.tf.
+# No default: Terraform resolves all root vars before -target pruning, so a job that plans this
+# root with neither the real value nor the stand-in fails the WHOLE apply. The infra-credentials
+# loader reads CF_API_TOKEN_R2 from Doppler soleur-infra-privileged/prd; only jobs that set
+# `r2-account-tokens: true` receive the real value, and every other loader job gets an inert
+# stand-in (#13199 P3). Scope: Workers R2 Storage:Edit only (no API Tokens:Edit — no
+# cloudflare_api_token resource is minted; the S3 creds are a separately-minted R2 API Token
+# written to prd_workspaces_luks). See workspaces-luks-header.tf.
 variable "cf_api_token_r2" {
   description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604"
   type        = string
@@ -423,9 +425,13 @@ variable "cf_api_token_r2" {
 #   practice that is read, write and delete on EVERY R2 bucket and object of that account: a
 #   Cloudflare token carrying an R2 permission can be turned into S3 credentials, so it is not
 #   bucket-scoped. After each group's cutover that reach covers the privileged state and the
-#   LUKS header escrow; P3+ must re-evaluate with bucket-scoped credentials.
-# DELIVERY: like CF_API_TOKEN_R2, to every step of every job that runs the Tier-B loader
-#   (.github/actions/infra-credentials); the PR plan gets an inert placeholder.
+#   LUKS header escrow. Narrowing to bucket-scoped credentials remains open: the P3 withhold
+#   narrowed which jobs receive the token, not what the token can do.
+# DELIVERY: like CF_API_TOKEN_R2, the real value reaches only the three jobs that set
+#   `r2-account-tokens: true` on the Tier-B loader (.github/actions/infra-credentials):
+#   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
+#   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
+#   job gets an inert stand-in, and the PR plan gets a placeholder.
 # OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
 #   reads project soleur unless DOPPLER_PROJECT overrides it, and no workflow points it at
 #   soleur-infra-privileged) ->
@@ -433,9 +439,10 @@ variable "cf_api_token_r2" {
 #   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
-# REACH: the infra-credentials export loop hands this account-wide token to every job that runs the
-#   loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing
-#   it is a P3 precondition (#13199 comment 7405905577).
+# REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
+#   hands this token to every job. The remaining readers are any holder of
+#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), and any holder of
+#   DOPPLER_TOKEN_TF (#13626).
 # ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
