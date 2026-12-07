@@ -152,8 +152,15 @@ export async function createApprovalRequest(client: ApprovalRpcClient, p: Create
     if (code === "AP429" || code === "AP430") throw new ApprovalCapReachedError("create_approval_request", code);
     throw e;
   }
-  // notify / expires_at are additive fields: an absent one (a database that predates them) degrades safely
-  // (notify true = the Owner is nudged; expiresAt from the row), a PRESENT one of the wrong type is a bad payload.
+  return parseCreateApprovalResult("create_approval_request", data);
+}
+
+/**
+ * The answer of `create_approval_request` and of mig 198's `create_vend_approval_request` (same return shape). `notify` /
+ * `expires_at` are additive fields: an absent one (a database that predates them) degrades safely (notify true = the Owner is
+ * nudged; expiresAt from the row), a PRESENT one of the wrong type is a bad payload.
+ */
+export function parseCreateApprovalResult(fn: string, data: unknown): CreateApprovalResult {
   if (
     !isObj(data) ||
     typeof data.created !== "boolean" ||
@@ -161,9 +168,9 @@ export async function createApprovalRequest(client: ApprovalRpcClient, p: Create
     (data.notify !== undefined && typeof data.notify !== "boolean") ||
     (data.expires_at !== undefined && typeof data.expires_at !== "string")
   ) {
-    throw new ApprovalServiceError("create_approval_request", "bad_payload");
+    throw new ApprovalServiceError(fn, "bad_payload");
   }
-  const approval = parseApprovalRow("create_approval_request", data.approval);
+  const approval = parseApprovalRow(fn, data.approval);
   return {
     approval,
     created: data.created,

@@ -95,12 +95,14 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
   });
 
   it("an all-zero old or new sha (create / delete) and a 64-hex sha are accepted", () => {
-    const f = gitPush();
-    f.updates = [
-      { ref: "refs/heads/a", old: ZERO40, new: SHA40 },
-      { ref: "refs/heads/b", old: SHA40, new: ZERO40 },
-      { ref: "refs/heads/c", old: "c".repeat(64), new: "d".repeat(64), fast_forward: "yes" },
-    ];
+    const f = {
+      ...gitPush(),
+      updates: [
+        { ref: "refs/heads/a", old: ZERO40, new: SHA40 },
+        { ref: "refs/heads/b", old: SHA40, new: ZERO40 },
+        { ref: "refs/heads/c", old: "c".repeat(64), new: "d".repeat(64), fast_forward: "yes" },
+      ],
+    };
     expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(3);
   });
 

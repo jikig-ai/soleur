@@ -290,10 +290,12 @@ describe("approval_decide", () => {
     expect(woken).toBe("not woken");
     expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "stale" });
     expect(frames(s).some((f) => f.type === "error")).toBe(false);
-    const ops = h.report.mock.calls.map((c) => (c[1] as { op?: string }).op);
-    expect(ops).toContain("approval-vend-unshown");
-    expect(ops).not.toContain("approval-decide-failed");
-    expect(JSON.stringify(h.report.mock.calls.find((c) => (c[1] as { op?: string }).op === "approval-vend-unshown"))).toContain(APPROVAL_ID);
+    // vendUnshown is warn-level (ops.ts): it goes to warnSilentFallback, never to the error channel.
+    const op = (c: unknown[]) => (c[1] as { op?: string }).op;
+    expect(h.warn.mock.calls.map(op)).toContain("approval-vend-unshown");
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-vend-unshown");
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-decide-failed");
+    expect(JSON.stringify(h.warn.mock.calls.find((c) => op(c) === "approval-vend-unshown"))).toContain(APPROVAL_ID);
   });
 
   it("the loser of a two-Owner race gets the final row (conflict) and the waiter is woken with the final status", async () => {

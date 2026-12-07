@@ -86,6 +86,9 @@ const SUBREASONS = new Set<string>([
   "key-unavailable",
   "method-mismatch",
   "list-failed",
+  // #11637 PR-3a (AC-A9): an approval RPC past its deadline (vend-limits.ts).
+  "list-timeout",
+  "consume-timeout",
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
 ]);
 const CLASSES = new Set(["git-push", "rest", "graphql", "read", "unknown"]);

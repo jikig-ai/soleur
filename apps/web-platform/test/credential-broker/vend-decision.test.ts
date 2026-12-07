@@ -14,6 +14,8 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
+import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const BINDING: VendBinding = { sessionId: id(1), workspaceId: id(2), conversationId: id(3), requesterUserId: id(4) };
@@ -366,5 +368,57 @@ describe("shape", () => {
     expect(Object.keys(d.audit.refused.mock.calls[0]?.[0] ?? {}).sort()).toEqual(["class", "host", "method", "reason", "request_id", "session", "source"]);
     await decideVend(d, BINDING, { ...REST, method: "/secret/path", kind: "canary" as never });
     expect(JSON.stringify(d.audit.refused.mock.calls)).not.toMatch(/acme|pulls|secret|canary/);
+  });
+});
+
+// #11637 PR-3a task 5.1 (AC-A9, P7): a hung approval RPC never holds the hook open. Each RPC has its own deadline; past it the
+// decision refuses `approval-unavailable` (the agent retries once), with a subreason that says which RPC hung.
+describe("RPC deadlines (AC-A9)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = <T,>() => new Promise<T>(() => {});
+
+  it("a list RPC that never answers refuses approval-unavailable/list-timeout at the deadline, and never consumes", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.listLive.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_LIST_DEADLINE_MS - 1);
+    expect(d.audit.refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "list-timeout" });
+    expect(d.consume).not.toHaveBeenCalled();
+    expect(safeVendFields(d.audit.refused.mock.calls[0]?.[0]).subreason).toBe("list-timeout");
+  });
+
+  it("a consume RPC that never answers refuses approval-unavailable/consume-timeout at its deadline, naming the row", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.consume.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_CONSUME_DEADLINE_MS);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+    expect(d.audit.vended).not.toHaveBeenCalled();
+    expect(safeVendFields(d.audit.refused.mock.calls[0]?.[0]).subreason).toBe("consume-timeout");
+  });
+
+  it("must-pass: an RPC that answers just inside its deadline still decides normally", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), VEND_LIST_DEADLINE_MS - 5)));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_LIST_DEADLINE_MS);
+    await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
+  });
+
+  it("the deadlines are positive and bounded, and the body cap is the 3 MiB the agent text names", () => {
+    for (const ms of [VEND_LIST_DEADLINE_MS, VEND_CONSUME_DEADLINE_MS]) {
+      expect(ms).toBeGreaterThan(0);
+      expect(ms).toBeLessThanOrEqual(5_000);
+    }
+    expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
+    expect(vendAgentText("body-too-large", {})).toContain("3 MiB");
   });
 });

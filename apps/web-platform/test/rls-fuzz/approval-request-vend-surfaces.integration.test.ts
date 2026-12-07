@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
 import { connect, rolledBackRaw } from "./harness-fixture";
+import type { ApprovalRpcClient } from "@/server/approval/service";
+import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
 
 // Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
 // A27/A28). They run on the throwaway local Supabase that rls-authz-fuzz.yml starts, BEFORE any PR lets the dev lane apply
@@ -338,6 +340,68 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
           ${c.owner}::uuid, ${VEND}::text, ${H2}::text, ${t.json(VEND_CANON as never)}::jsonb, 60)`),
       );
     });
+  });
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Vend create contract (task 5.2): the wrapper PR-3b's dispatcher calls, against the real function
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /**
+   * An RPC client that runs the call as service_role in this transaction, in NAMED notation: a parameter name the wrapper
+   * sends that the function does not declare fails with 42883, so the call itself proves the names against the catalog.
+   */
+  const txClient = (t: Txn): ApprovalRpcClient => ({
+    rpc: async (fn, args = {}) => {
+      const keys = Object.keys(args);
+      if (!/^[a-z_]+$/.test(fn) || !keys.every((k) => /^p_[a-z0-9_]+$/.test(k))) throw new Error("unsafe identifier");
+      const cast = (k: string) => (k === "p_canonical_action" ? "jsonb" : k.endsWith("_id") || k === "p_requested_by" ? "uuid" : "text");
+      const list = keys.map((k, i) => `${k} => $${i + 1}::${cast(k)}`).join(", ");
+      const vals = keys.map((k) => (k === "p_canonical_action" ? JSON.stringify(args[k]) : args[k]));
+      try {
+        return await as(t, "service_role", null, () =>
+          t.savepoint(async (sp) => {
+            const [r] = await sp.unsafe(`select public.${fn}(${list}) as r`, vals as never[]);
+            return { data: (r as { r: unknown }).r, error: null };
+          }),
+        );
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        return { data: null, error: { message: err.message ?? "", code: err.code } };
+      }
+    },
+  });
+  const PUSH_REQ = {
+    kind: "git-push",
+    host: "github.com",
+    fields: {
+      repository: "example-org/example-repo",
+      updates: [{ ref: "refs/heads/feature-x", old: "0".repeat(40), new: "a".repeat(40) }],
+      capabilities: ["report-status"],
+      push_options: [],
+    },
+  };
+
+  test("vend create contract: the wrapper's call creates the row decideVend looks up; a repeat answers the same row; a denied one is denied-recently", async () => {
+    const pepper = process.env.SENTRY_USERID_PEPPER;
+    process.env.SENTRY_USERID_PEPPER = "rls-fuzz-vend-contract-pepper";
+    try {
+      await scenario(async (t, c) => {
+        const b = { workspaceId: c.ws, conversationId: c.convs[0], requesterUserId: c.owner };
+        const first = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        expect(first).toMatchObject({ ok: true, created: true, requestCount: 1 });
+        if (!first.ok) return;
+        const r = await row(t, first.approvalId);
+        expect([r.tool_name, r.status, r.workspace_id, r.conversation_id, r.requested_by_user_id]).toEqual([VEND, "pending", c.ws, c.convs[0], c.owner]);
+        expect(r.canonical_action.tool).toBe(VEND);
+        const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        expect(again).toMatchObject({ ok: true, created: false, approvalId: first.approvalId });
+        await decide(t, c.owner, first.approvalId, "deny");
+        await expect(createVendApprovalRequest(txClient(t), b, PUSH_REQ)).resolves.toEqual({ ok: false, reason: "denied-recently" });
+      });
+    } finally {
+      if (pepper === undefined) Reflect.deleteProperty(process.env, "SENTRY_USERID_PEPPER");
+      else process.env.SENTRY_USERID_PEPPER = pepper;
+    }
   });
 
   // ---------------------------------------------------------------------------------------------------------------
