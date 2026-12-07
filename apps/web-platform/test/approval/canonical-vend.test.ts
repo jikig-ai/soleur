@@ -99,7 +99,7 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     f.updates = [
       { ref: "refs/heads/a", old: ZERO40, new: SHA40 },
       { ref: "refs/heads/b", old: SHA40, new: ZERO40 },
-      { ref: "refs/heads/c", old: "c".repeat(64), new: "d".repeat(64) },
+      { ref: "refs/heads/c", old: "c".repeat(64), new: "d".repeat(64), fast_forward: "yes" },
     ];
     expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(3);
   });
@@ -125,7 +125,7 @@ describe("canonicalizeVendAction: every field mutation flips the hash", () => {
   const gitMutations: Array<[string, () => VendCanonicalAction]> = [
     ["repository", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), repository: "example-org/other-repo" })],
     ["updates[0].ref", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], ref: "refs/heads/main" }] })],
-    ["updates[0].old", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], old: SHA40_B }] })],
+    ["updates[0].old", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], old: SHA40_B, fast_forward: "yes" }] })],
     ["updates[0].new", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], new: SHA40_B }] })],
     ["a second update", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [...gitPush().updates, { ref: "refs/tags/v1", old: ZERO40, new: SHA40_B }] })],
     ["capabilities", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["report-status"] })],
@@ -372,6 +372,52 @@ describe("computeActionHash over a vend action", () => {
     const action = canonicalizeVendAction("git-push", "github.com", gitPush());
     expect(canonicalJson({ tool_name: CREDENTIAL_VEND_TOOL, workspace_id: WORKSPACE_ID, conversation_id: CONVERSATION_ID, action })).toBe(KAT_TEXT);
     expect(hashOf(action)).toBe(KAT_HASH);
+  });
+
+  it("hashes a non-fast-forward update to the externally computed HMAC (known answer, CTO F51)", () => {
+    // Computed OUTSIDE this codebase the same way as the KAT above (python hmac/hashlib, same pepper and HKDF info).
+    vi.stubEnv("SENTRY_USERID_PEPPER", "kat-pepper-0123456789abcdef");
+    const KAT_TEXT =
+      '{"action":{"fields":{"capabilities":["report-status","side-band-64k"],"host":"github.com","kind":"git-push",' +
+      '"push_options":[],"repository":"example-org/example-repo","updates":[{"fast_forward":"no","new":"a91c3e2a91c3e2a91c3e2a91c3e2a91c3e2a91c3",' +
+      '"old":"b82d4f3b82d4f3b82d4f3b82d4f3b82d4f3b82d4","ref":"refs/heads/feature-x"}]},"tool":"mcp__soleur_platform__credential_vend","v":1},' +
+      '"conversation_id":"00000000-0000-4000-8000-000000000003","tool_name":"mcp__soleur_platform__credential_vend",' +
+      '"workspace_id":"00000000-0000-4000-8000-000000000001"}';
+    const KAT_HASH = "4bf0200d756ca9b2c468499bbfeaf56d7a03de5ef4eb93caa707400381d82534";
+    const action = canonicalizeVendAction("git-push", "github.com", {
+      ...gitPush(),
+      updates: [{ ref: "refs/heads/feature-x", old: SHA40_B, new: SHA40, fast_forward: "no" }],
+    });
+    expect(canonicalJson({ tool_name: CREDENTIAL_VEND_TOOL, workspace_id: WORKSPACE_ID, conversation_id: CONVERSATION_ID, action })).toBe(KAT_TEXT);
+    expect(hashOf(action)).toBe(KAT_HASH);
+  });
+});
+
+// #11637 PR-3a (CTO F51): whether an update of an existing branch keeps its history is part of the hashed action, so the card
+// can show a force-push from the action alone. Required on an update, forbidden on a create or a delete (they have no history
+// to keep), and every value hashes differently.
+describe("canonicalizeVendAction: fast_forward (CTO F51)", () => {
+  const update = (over: Record<string, unknown>) => ({ ...gitPush(), updates: [{ ref: "refs/heads/main", old: SHA40_B, new: SHA40, ...over }] });
+  it("an update of an existing branch accepts yes, no and unknown, and each hashes differently", () => {
+    const hashes = (["yes", "no", "unknown"] as const).map((v) => hashOf(canonicalizeVendAction("git-push", "github.com", update({ fast_forward: v }))));
+    expect(new Set(hashes).size).toBe(3);
+  });
+  it("an update without it is refused", () => {
+    expectCode(() => canonicalizeVendAction("git-push", "github.com", update({})), "invalid_input");
+  });
+  it("any other value is refused", () => {
+    for (const v of [true, false, "Yes", "", null, 1, "maybe", undefined]) expectCode(() => canonicalizeVendAction("git-push", "github.com", update({ fast_forward: v })), "invalid_input");
+  });
+  it("a create (all-zero old) or a delete (all-zero new) carrying it is refused, whatever its value", () => {
+    for (const v of ["yes", "no", "unknown"]) {
+      expectCode(() => canonicalizeVendAction("git-push", "github.com", update({ old: ZERO40, fast_forward: v })), "invalid_input");
+      expectCode(() => canonicalizeVendAction("git-push", "github.com", update({ new: ZERO40, fast_forward: v })), "invalid_input");
+      expectCode(() => canonicalizeVendAction("git-push", "github.com", update({ old: "0".repeat(64), new: "d".repeat(64), fast_forward: v })), "invalid_input");
+    }
+  });
+  it("a create and a delete without it are accepted", () => {
+    expect(canonicalizeVendAction("git-push", "github.com", update({ old: ZERO40 })).fields.updates).toHaveLength(1);
+    expect(canonicalizeVendAction("git-push", "github.com", update({ new: ZERO40 })).fields.updates).toHaveLength(1);
   });
 });
 

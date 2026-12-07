@@ -20,7 +20,7 @@ const BINDING: VendBinding = { sessionId: id(1), workspaceId: id(2), conversatio
 const SHA = (c: string) => c.repeat(40);
 const PUSH = {
   repository: "acme/widgets",
-  updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b") }],
+  updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }],
   capabilities: ["report-status"],
   push_options: [] as string[],
 };
@@ -167,12 +167,13 @@ describe("the one allow", () => {
 describe("a row that is not this action's does not allow", () => {
   const mutations: [string, Partial<typeof PUSH>][] = [
     ["repository", { repository: "acme/other" }],
-    ["ref", { updates: [{ ref: "refs/heads/main", old: SHA("a"), new: SHA("b") }] }],
-    ["old", { updates: [{ ref: "refs/heads/feat", old: SHA("d"), new: SHA("b") }] }],
-    ["new", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("d") }] }],
-    ["an added ref", { updates: [...PUSH.updates, { ref: "refs/heads/x", old: SHA("a"), new: SHA("b") }] }],
+    ["ref", { updates: [{ ref: "refs/heads/main", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }] }],
+    ["old", { updates: [{ ref: "refs/heads/feat", old: SHA("d"), new: SHA("b"), fast_forward: "yes" }] }],
+    ["new", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("d"), fast_forward: "yes" }] }],
+    ["an added ref", { updates: [...PUSH.updates, { ref: "refs/heads/x", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }] }],
     ["capabilities", { capabilities: [] }],
     ["push_options", { push_options: ["ci.skip"] }],
+    ["fast_forward (CTO F51)", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b"), fast_forward: "no" }] }],
   ];
   it.each(mutations)("%s changed after approval: no-approval", async (_n, over) => {
     await expectRefused(harness([row()]), BINDING, { ...REQUEST, fields: { ...PUSH, ...over } }, { reason: "no-approval" }, { rpcs: true });

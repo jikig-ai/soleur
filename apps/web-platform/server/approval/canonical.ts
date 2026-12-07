@@ -288,12 +288,27 @@ function pathInRepository(path: string, repository: string): boolean {
   return rest.split("/").every((s) => PATH_SEGMENT.test(s)) && !decoded.split("/").some((s) => DOT_SEGMENT.test(s));
 }
 
+/** The all-zero sha: as `old` the update creates the ref, as `new` it deletes it. */
+export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
+
+/**
+ * Whether an update of an existing ref keeps its history (CTO F51): `yes` (old is an ancestor of new), `no` (a force-push) or
+ * `unknown` (the server could not tell; the card shows it as a force-push). Computed by the server, never taken from the agent
+ * (PR-3b). Required when old and new are both non-zero; forbidden on a create or a delete, which have no history to keep.
+ */
+export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
+const vendUpdate = z
+  .strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
+  // An explicit `fast_forward: undefined` is refused here as `invalid_input`, never left for `sortValue` to throw on.
+  .refine((u) => (Object.hasOwn(u, "fast_forward") ? u.fast_forward !== undefined : true))
+  .refine((u) => (u.fast_forward !== undefined) === (!isZeroCommitSha(u.old) && !isZeroCommitSha(u.new)));
+
 const VEND_SCHEMA = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("git-push"),
     host: z.literal("github.com"),
     repository: vendRepository,
-    updates: z.array(z.strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha })).min(1).max(100),
+    updates: z.array(vendUpdate).min(1).max(100),
     capabilities: capabilitySet,
     push_options: z.array(printable(256)).max(16),
   }),

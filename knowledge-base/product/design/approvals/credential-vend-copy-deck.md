@@ -42,6 +42,7 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Pending, buttons | Deny / Approve |
 | Card | Warning: force-push (title) | Overwrites the history of `{branch}` |
 | Card | Warning: force-push (body) | This is a force-push. Instead of adding to the branch, it replaces what is on GitHub now. Work on this branch that your agent's version does not include will no longer be on the branch. |
+| Card | Warning: force-push, history not confirmed (extra line in the force-push warning when `fast_forward` is `unknown`, CTO F51; copywriter sign-off owed, C4) | Soleur could not confirm this keeps the branch history, so it is shown as a force-push. |
 | Card | Warning: branch deletion (title) | Deletes the branch `{branch}` |
 | Card | Warning: branch deletion (body) | This removes the branch from {owner/repo}. Work that exists only on this branch will no longer appear in the repository. |
 | Card | Warning: DELETE request (title) | Deletes `{path}` in {owner/repo} |
@@ -98,6 +99,7 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Agent | denied-recently | The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this {push / request}. You can ask again after {time}. Ask the user what they want instead. |
 | Agent | expired | Nobody decided within 1 hour, so this request expired. The Owner's GitHub access was not used for this {push / request}. Retrying the same command shows the Owner a new approval card. |
 | Agent | cap | This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox, then retry. |
+| Agent | cap, conversation limit (AP429) | This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox, then retry. |
 | Agent | approval-unavailable | The approval check did not answer in time. The Owner's GitHub access was not used for this {push / request}. Retry the same command once in a minute; if it fails again, tell the user. |
 | Agent | cap, per-requester limit (AP432; deferred migration, PR-4 precondition) | You already have 10 requests waiting for the workspace Owner. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox before you ask again. |
 | Agent | flag-off | Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used for this {push / request}. For a push, use the `github_push_branch` platform tool. |
