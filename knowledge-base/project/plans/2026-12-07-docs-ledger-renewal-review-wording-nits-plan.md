@@ -93,7 +93,7 @@ None.
 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
-| Add `T1, ` to the archived note | "add T1" | asked |
+| Add "T1, " to the archived note | "add T1" | asked |
 | Rewording (b) | "fix the wording so it matches what the guard actually detects" | asked |
 | `<merge>^1..<merge>^2 -- <path>` check and `<merge>^2 <merge> -- <path>` content check | "add the concrete command" for "inspecting the merged-in side" | asked |
 | `git rebase <merge>^2` | "no `<merge>^2` command" | asked |

@@ -4,7 +4,7 @@ Plan: `knowledge-base/project/plans/2026-12-07-docs-ledger-renewal-review-wordin
 
 ## 1. Core edits
 
-- [ ] 1.1 In the archived `knowledge-base/project/specs/archive/20261207-070021-feat-one-shot-encryption-ledger-renewal-2026-12/decision-challenges.md`, add `T1, ` to the trailing `Note (2026-12-07):` line. Touch nothing else.
+- [ ] 1.1 In the archived `knowledge-base/project/specs/archive/20261207-070021-feat-one-shot-encryption-ledger-renewal-2026-12/decision-challenges.md`, add "T1, " to the trailing `Note (2026-12-07):` line. Touch nothing else.
 - [ ] 1.2 In `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, apply the wording for (b) in the rename-guard merge bullet, which replaces "renamed or copied".
 - [ ] 1.3 In the same bullet, apply the wording for (c): the `<merge>^1..<merge>^2 -- <path>` check, the `<merge>^2 <merge> -- <path>` content check, `git rebase <merge>^2` with the newest-merge clause, and `ORIG_HEAD HEAD`.
 
