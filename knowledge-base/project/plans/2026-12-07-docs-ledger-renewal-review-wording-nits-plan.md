@@ -11,11 +11,43 @@ lane: single-domain
 
 PR #13621 (merge `bb0a2dbee5`) review-evidence comment: "The verification pass confirmed every fix and left 3 P3 wording nits open under the round cap: T1 is missing from the reshape-attribution note, the bullet says 'renamed or copied', and the bullet gives no `<merge>^2` command." This PR fixes those three wording problems in two docs. It adds no code, workflow or infra.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-07
+
+**Scope of the pass.** This deepen pass ran deepen-plan's mechanical halts and quality checks itself. It skipped the per-section, skill and all-agent fan-out, which is out of proportion for a 2-line wording change in two docs. The plan-review panel (DHH, Kieran, code-simplicity) had already read the plan, and two of those seats checked the git semantics in scratch repos.
+
+**Gates:**
+
+| Gate | Result |
+|---|---|
+| 4.6 User-Brand Impact | pass |
+| 4.7 Observability | added, because a `.md` under `plugins/*/skills/` is not exempt; the probe verb gate exits 0 |
+| 4.8 PAT | no hits |
+| 4.9 / 4.10 / 4.11 / 4.13 | not triggered |
+| 4.12 Scope Check | rewritten to the canonical three-subsection schema |
+
+**Changes from plan review:**
+
+1. A one-path `git log` hides the rename or copy source, so the plan no longer claims the merged-in-side check shows `R`/`C` status.
+2. Empty output now means "merge resolution introduced it".
+3. Added the content check `git diff --quiet <merge>^2 <merge> -- <path>`.
+4. The existing `git diff --quiet <merge> HEAD` was wrong whenever a commit followed the merge (measured rc=1), so it is replaced by `ORIG_HEAD HEAD`.
+5. Added the "use the newest merge" clause.
+6. Every AC is now a command with a count.
+7. The archive-edit fork was ruled by the CTO agent (edit in place), and the ruling is recorded in this branch's `decision-challenges.md`.
+
+**Attribution checks:**
+
+- `bb0a2dbee5` is on main, and #13621 is MERGED.
+- `413133eb88` and `3961a0d717` are #13621 PR-branch commits. They are not ancestors of main but are present locally.
+- #13374 is OPEN and touches a different archived file.
+
 ## Research Insights
 
 **Premise validation (all held):**
 
-- (a) T1 belongs in the note. The note is on the last line of `knowledge-base/project/specs/archive/20261207-070021-feat-one-shot-encryption-ledger-renewal-2026-12/decision-challenges.md` and says "the rationale text after the dash on the T2, T3, T4, T5, T2 follow-up and L5 follow-up rows was written when the rows were reshaped". Reshape commit `413133eb88` also rewrote the T1 row: the old text was `Ruled by CTO agent, 2026-12-06 (T1): reword row 5 …; file #13634 …` and the new text adds `- the fallback file outlives revocation, so the "while valid" limit is false (T1; …)`. So the T1 row also has reshape-era text after the dash, and the note leaves it out.
+- (a) T1 belongs in the note. The note is on the last line of `knowledge-base/project/specs/archive/20261207-070021-feat-one-shot-encryption-ledger-renewal-2026-12/decision-challenges.md` and says "the rationale text after the dash on the T2, T3, T4, T5, T2 follow-up and L5 follow-up rows was written when the rows were reshaped". Reshape commit `413133eb88` also rewrote the T1 row. That commit is on the #13621 PR branch; it reached main squashed into `bb0a2dbee5`. `git merge-base --is-ancestor 413133eb88 origin/main` returns false, and `git cat-file -t 413133eb88` gives `commit`. In that commit the old text was `Ruled by CTO agent, 2026-12-06 (T1): reword row 5 …; file #13634 …` and the new text adds `- the fallback file outlives revocation, so the "while valid" limit is false (T1; …)`. So the T1 row also has reshape-era text after the dash, and the note leaves it out.
 - (b) "renamed or copied" says more than happened. The learning `knowledge-base/project/learnings/2026-12-07-syncing-main-by-merge-reddened-the-rename-guard-and-my-ticked-acs-went-stale.md` records that main had only **added** the two files that hit: `references/collision-gate.md` and one other. The guard's 5% copy detection read them as copies of `one-shot/SKILL.md` and `postmerge/SKILL.md`, which the same diff modified. I reproduced this in a scratch repo. Main modified `a.txt` and added `references/d.md`. On main's side, `git log --name-status <merge>^1..<merge>^2 -- references/d.md` shows `A`. The guard's flags on the merge (`--diff-merges=first-parent --diff-filter=RC --find-renames=5% --find-copies=5%`, from `apps/web-platform/scripts/rename-guard.sh` around the `MUT:renamethresh` marker) report `C028 a.txt references/d.md`. The guard's comment block says the same thing: "with copy detection on, the same laundering shows up as C (copy)".
 - (c) What `<merge>^2` is. Ship syncs with `git merge origin/main --no-edit` on the PR branch (`plugins/soleur/scripts/sync-pr-behind.sh`, the `rc=0; out="$(git merge origin/main --no-edit` line). So `^1` is the branch tip and `^2` is the `origin/main` commit that was merged in. In the scratch repo I checked `^1=feat1 | ^2=main adds c.md`. After `git rebase -q <merge>^2`, `git diff --quiet <merge> HEAD` returned 0 and `git log --merges <merge>^2..HEAD` was empty. <!-- verified: 2026-12-07 source: local git, scratch repo -->
 - Overlap: no open `code-review` issue names either file. Open PR #13374 matched the search but touches a different archived `decision-challenges.md`.
@@ -49,22 +81,66 @@ None.
 
 ## Scope Check
 
-| Ask | Plan item | Provenance |
-|---|---|---|
-| (a) add T1 to the reshape-attribution note | archived `decision-challenges.md` note edit | stated |
-| (b) fix "renamed or copied" to match the guard | bullet rewording (b) | stated |
-| (c) add a concrete `<merge>^2` command | bullet addition (c): the merged-in-side check and `git rebase <merge>^2` | stated |
-| (none) | `ORIG_HEAD` replaces `<merge>` in the existing same-tree check | inferred: the existing command returns rc=1 when any commit follows the merge (measured), and the sentence is being rewritten anyway |
-| (none) | the "use the newest merge" clause | inferred: an older merge's `^2` replays main's later commits as branch commits |
+### Ask Mapping
 
-The ask does not need splitting.
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "The reshape-attribution note in … decision-challenges.md … omits ruling T1 from the list of rulings it attributes — add T1." | Files to Edit: archived `decision-challenges.md` note edit | mapped |
+| 2 | "The rename-guard diagnosis bullet in plugins/soleur/skills/ship/references/ci-run-diagnosis.md says \"renamed or copied\" — fix the wording so it matches what the guard actually detects (check the guard's own flags)." | Files to Edit: bullet edit (b) | mapped |
+| 3 | "That same ci-run-diagnosis.md bullet gives no `<merge>^2` command for inspecting the merged-in side of ship's sync merge — add the concrete command." | Files to Edit: bullet edit (c), the merged-in-side check and `git rebase <merge>^2` | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Add `T1, ` to the archived note | "add T1" | asked |
+| Rewording (b) | "fix the wording so it matches what the guard actually detects" | asked |
+| `<merge>^1..<merge>^2 -- <path>` check and `<merge>^2 <merge> -- <path>` content check | "add the concrete command" for "inspecting the merged-in side" | asked |
+| `git rebase <merge>^2` | "no `<merge>^2` command" | asked |
+| `ORIG_HEAD` replaces `<merge>` in the existing same-tree check | — | inferred. Justification: the existing `git diff --quiet <merge> HEAD` returns rc=1 whenever any commit follows the merge (measured in the scratch repo), and it sits in the sentence that (c) rewrites. Leaving it would ship a known-wrong command next to the new one. |
+| The "use the newest merge" clause | — | inferred. Justification: with several sync merges, rebasing onto an older merge's `^2` replays main's later commits as branch commits. This is a safety limit on the command (c) adds. |
+
+### Split Assessment
+
+- Subsystems touched: 2. `knowledge-base/project/specs/` (archive) and `plugins/soleur/skills/ship/`.
+- Planned files: 2. Estimated changed lines: 2.
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** nothing user-facing. The worst case is that an agent reading the ship CI-diagnosis bullet misreads a rename-guard red after a sync merge and rebases when the hit is a real branch rename. The (c) check exists to prevent that.
+- **If this lands broken, the user experiences:** nothing user-facing. The worst case is that an agent reading the ship CI-diagnosis bullet takes a rename-guard hit introduced by the merge's own conflict resolution to be main's, then rebases past a real finding. The (c) check exists to prevent that. A branch-side rename does not appear among the merge commit's hits: the guard flags it on the branch commit.
 - **If this leaks, the user's data / workflow / money is exposed via:** no vector. These are internal docs and hold no data or credentials.
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** the change edits wording in two internal docs and no runtime path, so `aggregate pattern` does not apply.
+
+## Observability
+
+The deepen-plan Phase 4.7 trigger applies because a `.md` under `plugins/*/skills/` is not exempt. Nothing here runs: the edited bullet is instruction text that ship agents read when diagnosing a `secret-guards` red.
+
+```yaml
+liveness_signal:
+  what: the rewritten bullet in plugins/soleur/skills/ship/references/ci-run-diagnosis.md, read by ship agents during CI-run diagnosis
+  cadence: per ship run that diagnoses a secret-guards red after a sync merge
+  alert_target: the PR's required secret-guards check, which stays red if the procedure is wrong
+  configured_in: plugins/soleur/skills/ship/references/ci-run-diagnosis.md (rename-guard merge bullet)
+error_reporting:
+  destination: GitHub required-check status on the PR (secret-guards / rename-guard.sh exit code)
+  fail_loud: rename-guard.sh prints its rename-pair error and exits non-zero; a wrong rebase target shows as a non-empty git diff --quiet ORIG_HEAD HEAD
+failure_modes:
+  - mode: an agent rebases past a hit that the merge resolution introduced
+    detection: the merged-in-side log check prints nothing for that path, which the bullet defines as a real finding
+    alert_route: secret-guards stays red on the PR after the rebase
+  - mode: an agent rebases onto an older merge's ^2 when there are several merges
+    detection: git diff --quiet ORIG_HEAD HEAD returns 1
+    alert_route: the bullet tells the agent to stop before force-pushing
+logs:
+  where: git history of ci-run-diagnosis.md and the PR's check-run logs
+  retention: git history is permanent; GitHub Actions logs are kept 90 days
+discoverability_test:
+  command: grep -c -F 'ORIG_HEAD HEAD' plugins/soleur/skills/ship/references/ci-run-diagnosis.md
+  expected_output: "1"
+```
 
 ## Acceptance Criteria
 
