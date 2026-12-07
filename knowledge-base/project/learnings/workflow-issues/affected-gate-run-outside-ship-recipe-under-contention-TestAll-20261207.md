@@ -30,11 +30,13 @@ Recorded the owner's ruling as a `- ci-is-the-gate: <words>` token under `## Ope
 branch's `session-state.md`, emitted the fix-round trailer, and let CI's full battery at ready carry the test
 evidence. The token is what turns contention into a recorded decision: `battery-owed.sh --token-only` reads it
 and exits 42, and `plugins/soleur/scripts/gate-or-skip.sh` (the token-aware front door review's lead gate
-already calls) then prints `AFFECTED_GATE_SKIPPED reason=operator-ci-is-the-gate` instead of running the gate.
+already calls) then prints `AFFECTED_GATE_SKIPPED reason=operator-ci-is-the-gate` instead of running the gate. The reader looks only at the live `specs/<branch>/session-state.md`; ship's
+Phase 6.45 archival moves that file, so after archival the token no longer applies and the gate runs.
 
 `battery-refusal-wait.sh` was the wrong mechanism for this case. It runs only after an rc=4 sibling refusal,
-and a plain `--affected` run is never refused: it queues on the lock and either finishes or ends at rc 6
-(`AFFECTED_GATE_BUDGET_DEFERRED`, "CI authoritative"). Its own exit 42 means "budget elapsed, sibling still
+and an `--affected` run is not refused unless it degraded to the full battery (`AFFECTED_FALLBACK`): it
+queues on the lock and ends with its own verdict, rc 6 (`AFFECTED_GATE_BUDGET_DEFERRED`, "CI authoritative")
+among them. Its own exit 42 means "budget elapsed, sibling still
 running", a separate contract from the token reader's 42.
 
 ## Key Insight
