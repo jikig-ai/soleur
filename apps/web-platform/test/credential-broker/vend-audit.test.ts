@@ -176,7 +176,16 @@ describe("one emitter", () => {
   const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
   it("no other file in server/credential-broker/ logs or captures", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
-    expect(files.sort()).toEqual(["flag.ts", "inject-hosts.ts", "vend-audit-keys.ts", "vend-audit.ts", "vend-decision.ts"]);
+    expect(files.sort()).toEqual([
+      "flag.ts",
+      "inject-hosts.ts",
+      "vend-agent-text.ts",
+      "vend-audit-keys.ts",
+      "vend-audit.ts",
+      "vend-create.ts",
+      "vend-decision.ts",
+      "vend-limits.ts",
+    ]);
     expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);

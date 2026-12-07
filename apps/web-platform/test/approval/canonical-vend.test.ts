@@ -457,7 +457,8 @@ describe("canonicalizeVendAction: capabilities set, push_options list, abort cap
   });
 
   it("an over-long query is refused before the method-override check parses it", () => {
-    const parse = vi.spyOn(globalThis, "URLSearchParams");
+    // The prototype, not the constructor: a spied constructor does not construct under `new`.
+    const parse = vi.spyOn(URLSearchParams.prototype, "has");
     try {
       canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "q".repeat(2048) });
       expect(parse).toHaveBeenCalledTimes(1); // control: an in-cap query is parsed once
