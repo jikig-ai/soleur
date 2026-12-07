@@ -335,7 +335,7 @@ echo "  (if_rows harness canary OK — deliberate FAIL above is expected and sub
 echo "== #13660 producer gate and consumer shapes (AC5, CTO ruling R2) =="
 # Over the YAML: (1) the six producers each carry the literal checkout conjunct; (2) every
 # steps.<id> referenced in a job-probe if: names a step declared in job probe, and `checkout` is
-# the probe job's own; (3) no named consumer (the 6 witness consumers + the dedicated step's 4) uses
+# the probe job's own; (3) no named consumer (the 6 witness consumers + the dedicated step's 5) uses
 # failure(), or `steps.X.outcome != 'success'` without `steps.X.outcome != 'skipped'`. Each check
 # prints its offenders, so an empty list is the pass and the counts are non-vacuity pins.
 SHAPE="$(python3 -I -c '
@@ -350,7 +350,8 @@ consumers = ["File or comment gate-witness refusal issue", "File or comment gate
              "Gate-witness consumer crashed", "Auto-close gate-witness refusal issue",
              "Auto-close gate-witness storage-failure issue", "Auto-close gate-witness crash issue",
              "Note the known brake", "File or comment dedicated-host issue",
-             "Dedicated-host consumer crashed", "Auto-close dedicated-host issue"]
+             "Dedicated-host consumer crashed", "Auto-close dedicated-host issue",
+             "Auto-close dedicated-host consumer-broken issue"]
 bad_p = [p for p in producers if find(p) is None or "steps.checkout.outcome == '"'"'success'"'"'" not in str(find(p).get("if", ""))]
 refs, undeclared = 0, []
 for st in steps:
@@ -385,7 +386,7 @@ assert "#13660 every steps.<id> in a job-probe if: is declared in job probe (ref
   "[[ -z \"\$(shape_val undeclared)\" && \"\$(shape_val refs)\" -ge 40 ]]"
 assert "#13660 steps.checkout names the probe job's own actions/checkout step" "[[ \"\$(shape_val checkout_is_probe_step)\" == yes ]]"
 assert "#13660 no named consumer uses failure() or a skip-unsafe != 'success' (consumers $(shape_val consumers), offenders: '$(shape_val consumers_bad)')" \
-  "[[ -z \"\$(shape_val consumers_bad)\" && \"\$(shape_val consumers)\" -eq 10 ]]"
+  "[[ -z \"\$(shape_val consumers_bad)\" && \"\$(shape_val consumers)\" -eq 11 ]]"
 
 echo "== #13660 text pins (T-W5..T-W7) =="
 step_range() { # $1 = name prefix; prints the step from its `- name:` line to the next step

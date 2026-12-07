@@ -1172,10 +1172,23 @@ jobs:
       # `EXISTING` lookup returns empty and the next tick FILES A NEW ONE, every 15 minutes. A real
       # `not-serving` would then arrive as comment N+1 on a channel trained to be ignored. So the
       # brake gets the run log only; the issue channel is reserved for verdicts that need a human.
+      # It FILES nothing, but it does CLOSE an open not-serving issue (title-filtered, so the
+      # consumer-broken issue is left to its own close): the brake now explains the stop, and that
+      # issue's recovery advice (an awaiting-resume op=resume, an UNEXPLAINED diagnosis) no longer
+      # applies. Without this, only a `healthy` verdict closed it, which a standing brake never gives.
       - name: Note the known brake (run log only, no issue)
         if: always() && steps.dedicated.outputs.verdict == 'stopped-by-brake'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FLAG: ${{ steps.dedicated.outputs.flag }}
         run: |
-          echo "::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=${{ steps.dedicated.outputs.flag }}) — known state, tracked by #7674, no issue filed and no restart dispatched."
+          set -uo pipefail
+          echo "::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=${FLAG}) — known state, tracked by #7674, no issue filed and no restart dispatched."
+          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("Dedicated inngest host is not serving")) | .number' 2>/dev/null || true); do
+            gh issue close "$n" --repo "$GH_REPO" \
+              --comment "Now stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674 — this issue's earlier recovery advice no longer applies." || true
+          done
 
       - name: File or comment dedicated-host issue (#7674)
         if: always() && steps.dedicated.outputs.verdict != '' && steps.dedicated.outputs.verdict != 'healthy' && steps.dedicated.outputs.verdict != 'stopped-by-brake'
@@ -1279,6 +1292,23 @@ jobs:
               --label ci/inngest-dedicated-host --label action-required --label priority/p1-high \
               --body "$BODY" || true
           fi
+
+      # #13534 review: the consumer-broken issue closed only on a `healthy` verdict (the label-wide close
+      # below), so a one-time crash followed by a standing brake or a genuine not-serving left it open
+      # for good. Keyed on the step OUTCOME, like the gate-witness crash close; title-filtered, so a
+      # not-serving issue under the same label is never closed by this step.
+      - name: Auto-close dedicated-host consumer-broken issue (consumer recovered)
+        if: always() && steps.dedicated.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("Dedicated-host probe consumer is broken")) | .number' 2>/dev/null || true); do
+            gh issue close "$n" --repo "$GH_REPO" \
+              --comment "The dedicated-host probe consumer completed on a later run (outcome=success), so it works again. Auto-closed by ${RUN_URL}." || true
+          done
 
       - name: Auto-close dedicated-host issue (serving again)
         if: always() && steps.dedicated.outputs.verdict == 'healthy'

@@ -940,6 +940,7 @@ if_rows() { # stdin: if_eval rows; asserts each
 }
 S_BRAKE='Note the known brake'; S_FILER='File or comment dedicated-host issue'
 S_CRASH='Dedicated-host consumer crashed'; S_CLOSE='Auto-close dedicated-host issue'
+S_CBCLOSE='Auto-close dedicated-host consumer-broken issue'
 C_CANCEL='{"__job_status":"cancelled","steps.checkout.outcome":"cancelled"}'
 C_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure"}'
 C_SKIP_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure","steps.dedicated.outcome":"skipped"}'
@@ -962,8 +963,12 @@ filer files verdict=awaiting-resume	$S_FILER	true	$C_AR
 brake note is false for awaiting-resume	$S_BRAKE	false	$C_AR
 healthy close is false for awaiting-resume	$S_CLOSE	false	$C_AR
 crash fires when the dedicated step failed after a good checkout	$S_CRASH	true	{"__job_status":"failure","steps.checkout.outcome":"success","steps.dedicated.outcome":"failure"}
+consumer-broken close is false with dedicated skipped (job failure)	$S_CBCLOSE	false	$C_SKIP_FAIL
+consumer-broken close is false with dedicated skipped (job cancelled)	$S_CBCLOSE	false	$C_SKIP_CANCEL
+consumer-broken close fires when the dedicated step succeeded (any verdict)	$S_CBCLOSE	true	$C_AR
+consumer-broken close is false when the dedicated step failed	$S_CBCLOSE	false	{"__job_status":"failure","steps.checkout.outcome":"success","steps.dedicated.outcome":"failure"}
 EOF
-assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 15 ]]"
+assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 19 ]]"
 # HARNESS CANARY: a wrong expectation must FAIL, then subtract.
 _I_P=$PASS; _I_F=$FAIL
 if_rows <<EOF
@@ -1038,7 +1043,36 @@ assert "#13534 awaiting-resume footer: 'The recovery is op=resume, named above.'
 run_filer "$ISSUES_NOTSERVING" not-serving
 assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, never 'The recovery is op=resume'" \
   "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
-assert "#13534 the strict gh stub refused no argv from the executed filer" "[[ ! -s '$REFUSALS' ]]"
+
+# #13534 review W5/W6: the brake note's not-serving close and the consumer-broken close, EXECUTED under
+# the strict gh stub against ONE fixture holding both titles (#11 consumer-broken, #12 not-serving):
+# each step closes exactly its own title and never the other.
+BRAKE_BODY="$(mktemp)"; SCRATCH+=("$BRAKE_BODY")
+extract_run '^      - name: Note the known brake' > "$BRAKE_BODY"
+CBCLOSE_BODY="$(mktemp)"; SCRATCH+=("$CBCLOSE_BODY")
+extract_run '^      - name: Auto-close dedicated-host consumer-broken issue' > "$CBCLOSE_BODY"
+assert "#13534 the brake note and consumer-broken close run bodies extracted (each >=4 lines; got $(grep -c . "$BRAKE_BODY")/$(grep -c . "$CBCLOSE_BODY"))" \
+  "[[ \$(grep -c . '$BRAKE_BODY') -ge 4 && \$(grep -c . '$CBCLOSE_BODY') -ge 4 ]]"
+STEP_RC=0; STEP_BODIES=""; STEP_LOG=""
+run_gh_step() { # $1 = extracted run body, $2 = open-issues JSON file
+  local ghargv bodies log; ghargv="$(mktemp)"; bodies="$(mktemp)"; log="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies" "$log")
+  STEP_RC=0
+  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" FLAG=rolled-back RUN_URL=https://example.invalid/run/2
+    export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$2" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
+    export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
+    bash --noprofile --norc -eo pipefail "$1" ) >"$log" 2>&1 || STEP_RC=$?
+  STEP_BODIES="$bodies"; STEP_LOG="$log"
+}
+run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
+assert "#13534 brake note EXECUTED: closes exactly #12 (not-serving), never #11 (consumer-broken), with the brake comment (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\" '$STEP_BODIES'"
+# FLAG reaches the step through env: an inline ${{ }} left in run: would not expand under bash.
+assert "#13534 …and its ::notice:: carries the flag passed via env" \
+  "grep -qF '::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=rolled-back)' '$STEP_LOG'"
+run_gh_step "$CBCLOSE_BODY" "$ISSUES_NOTSERVING"
+assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=11 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF 'probe consumer completed on a later run' '$STEP_BODIES'"
+assert "#13534 the strict gh stub refused no argv from the executed filer and close steps" "[[ ! -s '$REFUSALS' ]]"
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
@@ -1077,7 +1111,11 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 212 -> 216 (#13534 review W4, +4): the garbled-body run names stage=jq (arm_case + detail/warning
 # row, 2); the rollback-then-resume run approves only the resume url (arm_case + url row, 2). The gh
 # failure rows were re-worded to stage=gh in place (count unchanged).
-EXPECTED_ASSERTIONS=216
+# 216 -> 224 (#13534 review W5/W6, +8): the consumer-broken close if: rows (4; IFV re-pinned 15 -> 19
+# in place); the brake note and close-step extraction (1); the brake note's executed close of #12 only
+# and its env-carried flag (2); the consumer-broken close's executed close of #11 only (1). The
+# refusal-log row was re-worded in place and moved after them (count unchanged).
+EXPECTED_ASSERTIONS=224
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
