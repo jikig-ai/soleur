@@ -14,15 +14,17 @@
 # synthesized content. The preamble lines, the step name and the workflow-level env are READ from the workflow file at
 # run time, so a workflow edit that the probe's allowlist does not follow reds the must-PASS row here, pre-merge. The
 # summary line of the present-shaped fixture is built from the committed @stems record at run time (this file spells
-# no stem). The probe runs with SIGPIPE ignored and stdin at /dev/null, as in CI.
+# no stem). The probe runs with SIGPIPE ignored and stdin at /dev/null, as in CI. The derived-floor rows build a
+# throwaway git repo (constructed env: no inherited GIT_* variable, no global or system config) holding a copy of the
+# probe, so `earliest` is derived from real history.
 #
 # Run: bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
 
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=39
-ASSERT_FLOOR=107
+ROW_FLOOR=51
+ASSERT_FLOOR=142
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
@@ -47,6 +49,7 @@ row() { ROWS=$((ROWS + 1)); printf -- '-- %s\n' "$1"; }
 
 WORK="$(mktemp -d "$TMPDIR/dcac-probe-suite.XXXXXX")" || { printf 'FATAL: mktemp -d failed\n' >&2; exit 2; }
 case "$WORK" in /*/*) : ;; *) printf 'FATAL: scratch dir %q is not absolute\n' "$WORK" >&2; exit 2 ;; esac
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() { [[ -n "${WORK:-}" && -d "$WORK" ]] && rm -rf -- "$WORK"; return 0; }
 trap cleanup EXIT
 
@@ -94,6 +97,11 @@ present_log() {
   printf '%s ##[error]deploy_channel_name_present\n%s deploy-channel-absent-check verdict=present names_listed=197 matched=%s_NEXT\n%s ##[error]Process completed with exit code 1.\n' \
     "$TS" "$TS" "$REAL_STEM1" "$TS" >>"$1"
 }
+cnr_log() { # a could-not-read run: on the allowlist, but it states nothing about the config
+  preamble "$1"
+  printf '%s ##[error]deploy_channel_listing_failed\n%s deploy-channel-absent-check verdict=could-not-read names_listed=0 matched=-\n%s ##[error]Process completed with exit code 2.\n' \
+    "$TS" "$TS" "$TS" >>"$1"
+}
 
 # ── The stub gh ──────────────────────────────────────────────────────────────────────────────────────────────
 STUBBIN="$WORK/bin"
@@ -118,6 +126,17 @@ if [[ "$1" == "api" ]]; then
       cat "$d/jobs-$id-$a.json"; exit 0 ;;
     repos/jikig-ai/soleur/actions/jobs/*/steps/*/logs)
       p="${1#repos/jikig-ai/soleur/actions/jobs/}"; jid="${p%%/*}"; p="${p#*/steps/}"; n="${p%%/*}"
+      # A flaky first call: `partial-124` prints the log's first 40 bytes then exits 124 (a timeout mid-stream),
+      # `fail-once` exits 1; every later call serves the full log.
+      if [[ -f "$d/log-$jid-$n.flaky" ]]; then
+        k=$(( $(cat "$d/log-$jid-$n.calls" 2>/dev/null || echo 0) + 1 )); echo "$k" >"$d/log-$jid-$n.calls"
+        if (( k == 1 )); then
+          case "$(cat "$d/log-$jid-$n.flaky")" in
+            partial-124) head -c 40 "$d/log-$jid-$n.txt"; exit 124 ;;
+            fail-once) exit 1 ;;
+          esac
+        fi
+      fi
       [[ -f "$d/log-$jid-$n.fail" ]] && { printf 'gh: HTTP 500 %s\n' "$(head -c 64 "$d/log-$jid-$n.txt" 2>/dev/null)" >&2; exit 1; }
       [[ -f "$d/log-$jid-$n.txt" ]] || exit 1
       cat "$d/log-$jid-$n.txt"; exit 0 ;;
@@ -156,7 +175,7 @@ run_probe() { # run_probe [extra env...]
   (
     trap '' PIPE
     env -i PATH="$STUBBIN:/usr/local/bin:/usr/bin:/bin" GH_TOKEN="ghs_synthetic_suite_token" STUB_DIR="$CASE" \
-      DCAC_PROBE_EARLIEST="$EARLIEST" DCAC_RETRY_SLEEP=0 "$@" bash "$PROBE" </dev/null >"$CASE/out" 2>"$CASE/err"
+      DCAC_PROBE_EARLIEST="$EARLIEST" DCAC_RETRY_SLEEP=0 "$@" bash "${PROBE_UNDER_TEST:-$PROBE}" </dev/null >"$CASE/out" 2>"$CASE/err"
   )
   RC=$?
 }
@@ -168,7 +187,7 @@ want_absent() { if grep -qaF -- "$2" "$CASE/out" "$CASE/err"; then fail "$1: [$2
 PASS_LINE="PASS: 2 completed run(s) since ${EARLIEST} carry only the closed vocabulary in the probe step"
 NOTYET0="NOT YET: 0 qualifying run(s) since ${EARLIEST}; PASS needs 2"
 NOTYET1="NOT YET: 1 qualifying run(s) since ${EARLIEST}; PASS needs 2"
-AR="ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response in the tracker"
+AR="ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5"
 
 two_clean() { # two clean runs 1001 (job 777) and 1002 (job 778)
   add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; clean_log "$FX/log-777-3.txt"
@@ -260,6 +279,24 @@ want_rc 2 R5b; want_out R5b "$NOTYET1"
 row "R5c a run whose job was skipped is not a measurement"
 new_case r5c; two_clean; jobs 1002 1 778 skipped skipped; run_probe
 want_rc 2 R5c; want_out R5c "$NOTYET1"
+row "R5c2 the job concluded failure and its probe step was skipped"
+new_case r5c2; two_clean; jobs 1002 1 778 skipped failure; run_probe
+want_rc 2 R5c2; want_out R5c2 "$NOTYET1"
+row "R5c3 only the job was skipped (its step record says success)"
+new_case r5c3; two_clean; jobs 1002 1 778 success skipped; run_probe
+want_rc 2 R5c3; want_out R5c3 "$NOTYET1"
+row "R5f two could-not-read runs are not measurements"
+new_case r5f
+add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; cnr_log "$FX/log-777-3.txt"
+add_run 1002 1 "2026-12-07T06:00:01Z"; jobs 1002 1 778; cnr_log "$FX/log-778-3.txt"
+run_probe
+want_rc 2 R5f; want_out R5f "$NOTYET0"; want_err_empty R5f
+row "R5g reading stops once 2 runs qualify (a later run is not read)"
+new_case r5g; two_clean
+add_run 1003 1 "2026-12-07T18:00:01Z"; jobs 1003 1 781; clean_log "$FX/log-781-3.txt"; printf '%s %s\n' "$TS" "dp.st.SYNTHLATERRUN" >>"$FX/log-781-3.txt"
+run_probe
+want_rc 0 R5g; want_out R5g "$PASS_LINE"
+if ! grep -q 'actions/runs/1003/' "$CASE/argv"; then pass "R5g: run 1003 was never fetched"; else fail "R5g: run 1003 was fetched after 2 runs qualified"; fi
 row "R5d a run before earliest is ignored"
 new_case r5d; two_clean
 jq '(.[] | select(.databaseId == 1001) | .createdAt) = "2026-12-05T06:00:00Z"' "$FX/runs.json" >"$FX/runs.tmp" && mv "$FX/runs.tmp" "$FX/runs.json"; run_probe
@@ -315,6 +352,59 @@ want_rc 3 R4e; want_out R4e "CANNOT ESTABLISH: gh-token-unset"
 row "R4f a malformed earliest override"
 new_case r4f; two_clean; run_probe DCAC_PROBE_EARLIEST="yesterday"
 want_rc 3 R4f; want_out R4f "CANNOT ESTABLISH: earliest-unknown"
+
+# ── Row 7: a gh attempt that fails mid-stream never concatenates with its retry ──────────────────────────────
+row "R7a the log fetch prints part of the log then exits 124; the retry serves it whole"
+new_case r7a; two_clean; printf 'partial-124\n' >"$FX/log-777-3.flaky"; run_probe
+want_rc 0 R7a; want_out R7a "$PASS_LINE"; want_err_empty R7a
+n_fetch="$(grep -c -- 'actions/jobs/777/steps/3/logs' "$CASE/argv")"
+if [[ "$n_fetch" == "2" ]]; then pass "R7a: the log was fetched twice (first attempt discarded)"; else fail "R7a: the log was fetched $n_fetch time(s)"; fi
+row "R7b the log fetch fails once, then succeeds (the retry is real)"
+new_case r7b; two_clean; printf 'fail-once\n' >"$FX/log-777-3.flaky"; run_probe
+want_rc 0 R7b; want_out R7b "$PASS_LINE"
+n_fetch="$(grep -c -- 'actions/jobs/777/steps/3/logs' "$CASE/argv")"
+if [[ "$n_fetch" == "2" ]]; then pass "R7b: the log was fetched twice"; else fail "R7b: the log was fetched $n_fetch time(s)"; fi
+
+# ── Row 8: a cancelled or timed-out step is CANNOT ESTABLISH, never 5 on the runner's own lines ──────────────
+row "R8a the runner's cancel line"
+new_case r8a; two_clean; printf '%s ##[error]The operation was canceled.\n' "$TS" >>"$FX/log-777-3.txt"; run_probe
+want_rc 3 R8a; want_out R8a "CANNOT ESTABLISH: step-cancelled run 1001"; want_err_empty R8a
+row "R8b the runner's timeout line"
+new_case r8b; two_clean; printf '%s ##[error]The action has timed out.\n' "$TS" >>"$FX/log-777-3.txt"; run_probe
+want_rc 3 R8b; want_out R8b "CANNOT ESTABLISH: step-cancelled run 1001"
+row "R8c the probe step concluded cancelled"
+new_case r8c; two_clean; jobs 1001 1 777 cancelled cancelled; run_probe
+want_rc 3 R8c; want_out R8c "CANNOT ESTABLISH: step-cancelled run 1001"
+row "R8d a cancel line does not hide an off-list line in the same log"
+new_case r8d; two_clean; printf '%s %s\n%s ##[error]The operation was canceled.\n' "$TS" "$LEAK" "$TS" >>"$FX/log-777-3.txt"; run_probe
+want_rc 5 R8d; want_out R8d "$(printf '%s\nrun 1001 line 11' "$AR")"; want_absent R8d "$LEAK"
+
+# ── Row 9: `earliest` derived from git history (no override) ─────────────────────────────────────────────────
+GITENV=(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$WORK" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  GIT_AUTHOR_NAME=suite GIT_AUTHOR_EMAIL=suite@example.invalid GIT_COMMITTER_NAME=suite GIT_COMMITTER_EMAIL=suite@example.invalid)
+mk_git_repo() { # <dir> <commits: 1|2> -- the probe copy added in commit 1 at a fixed committer time
+  local d="$1"
+  mkdir -p "$d/scripts/followthroughs"
+  cp "$PROBE" "$d/scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "${GITENV[@]}" git -C "$d" init -q -b main
+  "${GITENV[@]}" git -C "$d" add scripts
+  "${GITENV[@]}" GIT_AUTHOR_DATE="2026-11-01T00:00:00Z" GIT_COMMITTER_DATE="2026-12-06T09:30:00+01:00" git -C "$d" commit -q -m add
+  if [[ "$2" == 2 ]]; then
+    printf 'x\n' >"$d/other"; "${GITENV[@]}" git -C "$d" add other
+    "${GITENV[@]}" GIT_COMMITTER_DATE="2026-12-08T09:30:00Z" git -C "$d" commit -q -m later
+  fi
+}
+row "R9a the floor is the committer time of the commit that added the probe"
+new_case r9a; mk_git_repo "$WORK/git-a" 1
+PROBE_UNDER_TEST="$WORK/git-a/scripts/followthroughs/deploy-channel-first-run-log-13587.sh" run_probe DCAC_PROBE_EARLIEST= DCAC_CHECK_SCRIPT="$CHECK"
+want_rc 2 R9a; want_out R9a "NOT YET: 0 qualifying run(s) since 2026-12-06T08:30:00Z; PASS needs 2"; want_err_empty R9a
+if grep -q -- '--created >=2026-12-06T08:30:00Z' "$CASE/argv"; then pass "R9a: the run lookup used the derived floor"; else fail "R9a: the run lookup argv was [$(grep '^run list' "$CASE/argv")]"; fi
+row "R9b a shallow checkout is refused"
+new_case r9b; mk_git_repo "$WORK/git-b" 2
+"${GITENV[@]}" git clone -q --depth 1 "file://$WORK/git-b" "$WORK/git-b-shallow"
+if [[ "$("${GITENV[@]}" git -C "$WORK/git-b-shallow" rev-parse --is-shallow-repository)" == true ]]; then pass "R9b: the fixture clone is shallow"; else fail "R9b: the fixture clone is not shallow"; fi
+PROBE_UNDER_TEST="$WORK/git-b-shallow/scripts/followthroughs/deploy-channel-first-run-log-13587.sh" run_probe DCAC_PROBE_EARLIEST= DCAC_CHECK_SCRIPT="$CHECK"
+want_rc 3 R9b; want_out R9b "CANNOT ESTABLISH: history-shallow"; want_err_empty R9b
 
 # ── Row 6: a new slug in the check script is accepted with no probe edit ─────────────────────────────────────
 row "R6 the check script gains a slug -> the probe accepts it through --vocabulary"

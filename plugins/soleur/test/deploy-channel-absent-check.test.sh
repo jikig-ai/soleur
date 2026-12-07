@@ -7,7 +7,10 @@
 # xtrace shell, an expression inside a run:); prints only through the script's single printer; installs the same
 # pinned Doppler CLI as the sole-copy job; and every reporter keys on the probe's verdict output, with the
 # could-not-perform filer as the COMPLEMENT of clean and present (an empty verdict files) and the email step firing
-# when any filer or the clear step fails. Spelling no stem is the trio census's property, not this guard's.
+# on a present verdict, on a NEWLY created could-not-read issue (`created=true`, written only as the filer's last line,
+# after a successful create) and when any filer or the clear step fails; the clear step closes exactly one kind of issue
+# (`gh issue close` once, inside the could-not-read branch); the gate's `clean` arm is its only arm without `exit 1`.
+# Spelling no stem is the trio census's property, not this guard's.
 #
 # HOW. One python verdict function `check(wf, script_text)` returns every violation as (kind, detail). The pristine
 # workflow and script must return none (the must-PASS control, which also prints the step it found binding the token).
@@ -23,8 +26,8 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=44
-ASSERT_FLOOR=45
+ROW_FLOOR=52
+ASSERT_FLOOR=53
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 case "$REPO_ROOT" in
@@ -54,7 +57,11 @@ IF_PROBE = "${{ !cancelled() && steps.doppler_cli.outcome == 'success' }}"
 IF_FINDING = "always() && steps.probe.outputs.verdict == 'present'"
 IF_CNP = "always() && steps.probe.outputs.verdict != 'clean' && steps.probe.outputs.verdict != 'present'"
 IF_CLEAR = "always() && steps.probe.outputs.verdict == 'clean'"
-EMAIL_TERMS = ("steps.file_finding.outcome == 'failure'", "steps.file_cnp.outcome == 'failure'", "steps.clear.outcome == 'failure'")
+EMAIL_TERMS = ("steps.probe.outputs.verdict == 'present'", "steps.file_cnp.outputs.created == 'true'",
+               "steps.file_finding.outcome == 'failure'", "steps.file_cnp.outcome == 'failure'", "steps.clear.outcome == 'failure'")
+CREATED_LINE = 'echo "created=true" >> "$GITHUB_OUTPUT"'
+CLEAR_CNP_BRANCH = re.compile(r'if \[\[ "\$T" == "\$CNP" \]\]; then\n(.*?)\n[ \t]*else\n', re.S)
+CLOSE = re.compile(r"\bgh issue close\b")
 
 PASSES = FAILS = ROWS = 0
 def ok(m):
@@ -196,6 +203,29 @@ def check(wf, script_text):
     gate = step_by_id(job, "gate")
     if gate is None or norm(gate.get("if")) != "always()" or steps[-1] is not gate:
         v.append(("gate", "the final step is not the always() gate"))
+    # Row 5b: the gate's case statement -- `clean` is the only arm without `exit 1`, and a `*` arm exists.
+    grun = str((gate or {}).get("run") or "")
+    cm = re.search(r"\bcase\b.*?\bin\b(.*)\besac\b", grun, re.S)
+    arms = []
+    for chunk in (cm.group(1).split(";;") if cm else []):
+        chunk = chunk.strip()
+        if chunk:
+            pat, _, body = chunk.partition(")")
+            arms.append((pat.strip(), body))
+    pats = [a for a, _ in arms]
+    wrong = [a for a, b in arms if (a == "clean") == bool(re.search(r"\bexit 1\b", b))]
+    if pats.count("clean") != 1 or "*" not in pats or wrong:
+        v.append(("gate-arms", "gate arms %s; arms on the wrong side of exit 1: %s" % (pats, wrong)))
+    # Row 5c: the clear step closes only the could-not-read issue.
+    crun = str((step_by_id(job, "clear") or {}).get("run") or "")
+    br = CLEAR_CNP_BRANCH.search(crun)
+    if len(CLOSE.findall(crun)) != 1 or br is None or len(CLOSE.findall(br.group(1))) != 1:
+        v.append(("clear-close", "gh issue close appears %d time(s) in the clear step, %s inside the could-not-read branch"
+                  % (len(CLOSE.findall(crun)), "none" if br is None else len(CLOSE.findall(br.group(1))))))
+    # Row 5d: created=true only on the could-not-perform filer's successful create path (its last line).
+    clines = [l.strip() for l in str((step_by_id(job, "file_cnp") or {}).get("run") or "").splitlines() if l.strip()]
+    if sum("created=true" in l for l in clines) != 1 or not clines or clines[-1] != CREATED_LINE:
+        v.append(("cnp-created", "file_cnp does not write created=true exactly once, as its last line"))
     # Row 7: the email fires when any filer or the clear step fails.
     em = step_by_id(job, "notify")
     if em is None or str(em.get("uses") or "") != "./.github/actions/notify-ops-email":
@@ -345,18 +375,41 @@ mrow("R5 the gate is not the last step", "gate",
      lambda wf: J(wf)["steps"].append({"name": "after", "run": "true"}))
 mrow("R5 the finding filer stops receiving the verdict through env:", "finding-if",
      lambda wf: S(wf, "file_finding")["env"].pop("VERDICT"))
+# Row 5b: the gate arms
+mrow("R5b the gate gains a second arm without exit 1", "gate-arms",
+     lambda wf: S(wf, "gate").__setitem__("run", S(wf, "gate")["run"].replace("\n  *)\n", "\n  present) echo ok ;;\n  *)\n", 1)))
+mrow("R5b the gate's * arm exits 0", "gate-arms",
+     lambda wf: S(wf, "gate").__setitem__("run", S(wf, "gate")["run"].replace("    exit 1 ;;", "    exit 0 ;;", 1)))
+# Row 5c: the clear step's close
+mrow("R5c the clear step also closes the finding issue", "clear-close",
+     lambda wf: S(wf, "clear").__setitem__("run", S(wf, "clear")["run"].replace(
+         '; then failed=1; fi\n    fi\n  done', '; then failed=1; fi\n      gh issue close "$N"\n    fi\n  done', 1)))
+mrow("R5c the close moves out of the could-not-read branch", "clear-close",
+     lambda wf: S(wf, "clear").__setitem__("run", S(wf, "clear")["run"].replace(
+         '      if ! gh issue close "$N"; then failed=1; fi\n', '', 1).replace('    fi\n  done\ndone', '    fi\n    gh issue close "$N"\n  done\ndone', 1)))
+# Row 5d: created=true
+mrow("R5d created=true is also written on the comment path", "cnp-created",
+     lambda wf: S(wf, "file_cnp").__setitem__("run", S(wf, "file_cnp")["run"].replace(
+         'echo "Commented on #${EXISTING}."', 'echo "Commented on #${EXISTING}."\n    ' + CREATED_LINE, 1)))
+mrow("R5d created=true is dropped", "cnp-created",
+     lambda wf: S(wf, "file_cnp").__setitem__("run", S(wf, "file_cnp")["run"].replace(CREATED_LINE + "\n", "", 1)))
 # Row 6
 mrow("R6 set -x in the script", "printer", lambda wf: None,
      lambda s: s.replace("\nset -uo pipefail\n", "\nset -uo pipefail\nset -x\n", 1))
+PS_LINE = 'ps=("${PIPESTATUS[@]}")\n'
 mrow("R6 an echo outside emit()", "printer", lambda wf: None,
-     lambda s: s.replace("\nunset DOPPLER_TOKEN\n\nif", '\nunset DOPPLER_TOKEN\necho "$first"\n\nif', 1))
+     lambda s: s.replace(PS_LINE, PS_LINE + 'echo "$first"\n', 1))
 mrow("R6 a printf outside emit()", "printer", lambda wf: None,
-     lambda s: s.replace("\nunset DOPPLER_TOKEN\n\nif", '\nunset DOPPLER_TOKEN\nprintf "%s\\n" "${ps[@]}"\n\nif', 1))
+     lambda s: s.replace(PS_LINE, PS_LINE + 'printf "%s\\n" "${ps[@]}"\n', 1))
 mrow("R6 cat of the key file", "printer", lambda wf: None,
-     lambda s: s.replace("\nunset DOPPLER_TOKEN\n\nif", '\nunset DOPPLER_TOKEN\ncat "$KEYS" >&2\n\nif', 1))
+     lambda s: s.replace(PS_LINE, PS_LINE + 'cat "$KEYS" >&2\n', 1))
 # Row 7
 mrow("R7 drop the file_finding failure term from the email if:", "email",
      lambda wf: S(wf, "notify").__setitem__("if", S(wf, "notify")["if"].replace("steps.file_finding.outcome == 'failure'", "false")))
+mrow("R7 drop the present-verdict term from the email if: (R-Q1)", "email",
+     lambda wf: S(wf, "notify").__setitem__("if", S(wf, "notify")["if"].replace("steps.probe.outputs.verdict == 'present'", "false")))
+mrow("R7 drop the could-not-read created term from the email if: (R-Q2)", "email",
+     lambda wf: S(wf, "notify").__setitem__("if", S(wf, "notify")["if"].replace("steps.file_cnp.outputs.created == 'true'", "false")))
 mrow("R7 remove the email step", "email",
      lambda wf: J(wf)["steps"].remove(S(wf, "notify")))
 # Ceiling

@@ -3217,13 +3217,15 @@ jobs:
   # owner closes it after rotating that credential (cloudflare-service-token-rotation.md, "Names-only absence check").
   #
   # NOTHING CONSUMES THIS JOB'S CONCLUSION. cron-terraform-drift.ts only dispatches the workflow, and no Sentry check-in
-  # covers this job (tracked: #10430), so a red run alone reaches nobody: the issue filers, the email step (when a filer
+  # covers this job (tracked: #10430), so a red run alone reaches nobody: the issue filers, the email step (on a present
+  # verdict, when the could-not-perform filer CREATES its issue -- once per could-not-read episode -- and when a filer
   # or the clear step fails) and the gate below are the channel. A skipped job inside an otherwise healthy run is not
   # seen by anything yet; #10430 is asked to read `needs.deploy-channel-absent-check.result`.
   #
-  # BOUNDED WAITS. The job has a 20-minute ceiling, above the sum of the step bounds (2 + 3 + 2 + 2 + 2 + 2 = 13; a suite
-  # pins it above that sum). Inside the probe, the listing runs under `timeout -k 5 60`; the Doppler download has
-  # `--max-time 120`. The notify step is bounded inside its own action and the gate is a case statement.
+  # BOUNDED WAITS. The job has a 20-minute ceiling, above the sum of the step bounds (2 + 3 + 2 + 1 + 2 + 2 + 2 = 14; a
+  # suite pins it above that sum). Inside the probe, the listing runs under `timeout -k 5 60`. The Doppler CLI install
+  # is bounded by its step's timeout-minutes (3), not by curl's `--max-time 120`, which bounds a single attempt of a
+  # `--retry 3` download. The notify step is bounded inside its own action and the gate is a case statement.
   #
   # RETIREMENT. When the `@stems` record is retired: delete this job, scripts/check-deploy-channel-absent-prd-terraform.sh
   # and its suite, plugins/soleur/test/deploy-channel-absent-check.test.sh, the follow-through probe and its suite, their
@@ -3231,7 +3233,7 @@ jobs:
   # infra-credential-tiers-8209.md; re-census with `git grep deploy-channel-absent`.
   deploy-channel-absent-check:
     runs-on: ubuntu-24.04
-    # Above the sum of the step bounds (2 + 3 + 2 + 2 + 2 + 2 = 13): the job cap must never fire before a step's own.
+    # Above the sum of the step bounds (2 + 3 + 2 + 1 + 2 + 2 + 2 = 14): the job cap must never fire before a step's own.
     timeout-minutes: 20
     # Hygiene only, NOT a security boundary (see the header above).
     if: github.ref == 'refs/heads/main'
@@ -3270,6 +3272,22 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: bash scripts/check-deploy-channel-absent-prd-terraform.sh
+
+      # The filers file under these labels; create any that is missing (the sibling jobs' create-if-missing pattern,
+      # same descriptions and colours). `gh label create` on an existing label fails, hence `|| true`.
+      - name: Ensure the deploy-channel check's issue labels exist
+        id: labels
+        if: always() && steps.probe.outputs.verdict != 'clean'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create "infra-drift" --description "Terraform detected infrastructure drift" --color "D93F0B" 2>/dev/null || true
+          gh label create "action-required" --description "Needs a human action" --color "B60205" 2>/dev/null || true
+          gh label create "priority/p1-high" --description "High priority" --color "D93F0B" 2>/dev/null || true
+          gh label create "priority/p2-medium" --description "Medium priority" --color "FBCA04" 2>/dev/null || true
 
       # ── Finding filer: a family name is present. Exact-title dedupe among open infra-drift issues (the search flag
       # matches fuzzily, so it is not used). While the condition holds each run adds ONE comment. A list failure creates
@@ -3342,7 +3360,9 @@ jobs:
           fi
 
       # ── Could-not-perform filer: the COMPLEMENT of clean and present, so an empty verdict (a probe that crashed, timed
-      # out or never ran) files too. One comment per run while it holds.
+      # out or never ran) files too. One comment per run while it holds. The probe's `reason` output (a slug from the
+      # check script's closed set) is printed as `Cause:`. Output `created=true` is written ONLY on the successful
+      # create path (never on a comment), so the email below fires once per could-not-read episode.
       - name: File an issue when the deploy-channel names check could not read prd_terraform
         id: file_cnp
         timeout-minutes: 2
@@ -3354,6 +3374,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERDICT: ${{ steps.probe.outputs.verdict }}
+          REASON: ${{ steps.probe.outputs.reason }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
@@ -3361,6 +3382,7 @@ jobs:
           set -uo pipefail
           set +e
           RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          if ! [[ "${REASON:-}" =~ ^deploy_channel_[a-z_]+$ ]]; then REASON="none"; fi
           TITLE="infra: the deploy-channel names-only check could not read the Terraform credential config"
           list_status=0
           OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title)" || list_status=$?
@@ -3370,7 +3392,7 @@ jobs:
           fi
           EXISTING="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t) | .number] | .[0] // empty' <<<"$OPEN")" \
             || { echo "::error::deploy_channel_cnp_list_unreadable — the issue list was not valid JSON."; exit 1; }
-          COMMENT="Run ${RUN_URL}: verdict ${VERDICT:-none}. The names-only check is still not able to run."
+          COMMENT="Run ${RUN_URL}: verdict ${VERDICT:-none}. Cause: ${REASON}. The names-only check is still not able to run."
           if [[ -n "$EXISTING" ]]; then
             if gh issue comment "$EXISTING" --body "$COMMENT"; then
               echo "Commented on #${EXISTING}."
@@ -3384,6 +3406,7 @@ jobs:
             echo "The check that keeps deploy-channel credential names out of the Terraform credential config (soleur/prd_terraform) could not complete, so this run made no statement about that config."
             echo ""
             echo "- Check verdict: ${VERDICT:-none}"
+            echo "- Cause: ${REASON}"
             echo "- Run: ${RUN_URL}"
             echo ""
             echo "Open the linked run and read the probe step (or the first failed step before it): its one error slug names the cause. deploy_channel_listing_failed: the names listing failed or timed out (check that the DOPPLER_TOKEN repository secret can still read soleur/prd_terraform). deploy_channel_listing_unparseable or deploy_channel_listing_not_names_only: the CLI answered in an unexpected shape, so the check refused to read it. deploy_channel_stems_unparseable: the @stems record of tests/scripts/trio-baseline.tsv is missing or malformed. deploy_channel_check_incomplete or an empty verdict: the probe ended without a verdict."
@@ -3407,10 +3430,12 @@ jobs:
             echo "::error::deploy_channel_cnp_create_failed — gh issue create did not succeed; the unperformed check may have reached no issue."
             exit 1
           fi
+          echo "created=true" >> "$GITHUB_OUTPUT"
 
       # ── Clear step: a clean run CLOSES the could-not-read issue (bot-authored only) and only COMMENTS on an open
-      # finding issue (the owner closes that one after rotating the planted credential). A human-opened issue is left
-      # alone (a ::notice:: only). A list or author-lookup failure reds the step.
+      # finding issue (the owner closes that one after rotating the planted credential), once: when the finding issue's
+      # last comment already carries the "name no longer present" note, it is not commented again. A human-opened issue
+      # is left alone (a ::notice:: only). A list, author or comment lookup failure reds the step.
       - name: Clear the deploy-channel check issues on a clean run
         id: clear
         timeout-minutes: 2
@@ -3450,6 +3475,14 @@ jobs:
                 if ! gh issue comment "$N" --body "cleared in run ${RUN_URL}: verdict ${VERDICT}, the names-only check read the config"; then failed=1; continue; fi
                 if ! gh issue close "$N"; then failed=1; fi
               else
+                LAST="$(gh issue view "$N" --json comments --jq '.comments | last | .body // ""')" || {
+                  echo "::error::deploy_channel_clear_comment_lookup_failed — could not read the last comment of #${N}; it was not commented."
+                  failed=1; continue
+                }
+                if [[ "$LAST" == *"name no longer present"* ]]; then
+                  echo "#${N} already carries the clean-run note; not commented again."
+                  continue
+                fi
                 if ! gh issue comment "$N" --body "name no longer present in run ${RUN_URL}; close this issue once the planted credential is rotated"; then failed=1; fi
               fi
             done
@@ -3459,13 +3492,16 @@ jobs:
             exit 1
           fi
 
-      # A failed filer or clear step is the one case where nothing else reaches the owner (CTO deepen ruling D1). Fixed
-      # text plus the run link; no names. It must never fail the job itself.
+      # A failed filer or clear step is the one case where nothing else reaches the owner (CTO deepen ruling D1); a
+      # present verdict (CTO ruling R-Q1) and a NEWLY created could-not-read issue (R-Q2: once per episode, then the p2
+      # issue carries it) also email. Fixed text plus the run link; no names. It must never fail the job itself.
       - name: Email notification (deploy-channel names check)
         id: notify
         if: >-
           always()
-          && (steps.file_finding.outcome == 'failure'
+          && (steps.probe.outputs.verdict == 'present'
+              || steps.file_cnp.outputs.created == 'true'
+              || steps.file_finding.outcome == 'failure'
               || steps.file_finding.outcome == 'cancelled'
               || steps.file_cnp.outcome == 'failure'
               || steps.file_cnp.outcome == 'cancelled'
@@ -3474,8 +3510,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/notify-ops-email
         with:
-          subject: '[INFRA DRIFT] The deploy-channel names check could not reach its issue'
-          body: '<p><strong>The twice-daily deploy-channel names-only check could not file, comment on or clear its issue.</strong> Verdict: <code>${{ steps.probe.outputs.verdict }}</code>.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the failed step: its error slug names the cause.</p><p>Issue filers: finding filer <code>${{ steps.file_finding.outcome }}</code>, could-not-perform filer <code>${{ steps.file_cnp.outcome }}</code>, clear step <code>${{ steps.clear.outcome }}</code>. A verdict of <code>present</code> means a deploy-channel credential name is in the Terraform credential config: removing it is an owner-authorized production write, and the planted credential must be rotated (cloudflare-service-token-rotation.md).</p>'
+          subject: '[INFRA DRIFT] The deploy-channel names check needs attention'
+          body: '<p><strong>The twice-daily deploy-channel names-only check needs attention:</strong> it found a deploy-channel credential name in the Terraform credential config, opened a could-not-read issue, or could not file, comment on or clear its issue. Verdict: <code>${{ steps.probe.outputs.verdict }}</code>.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the probe step and any failed step: its error slug names the cause.</p><p>Issue filers: finding filer <code>${{ steps.file_finding.outcome }}</code>, could-not-perform filer <code>${{ steps.file_cnp.outcome }}</code>, clear step <code>${{ steps.clear.outcome }}</code>. A verdict of <code>present</code> means a deploy-channel credential name is in the Terraform credential config: removing it is an owner-authorized production write, and the planted credential must be rotated (cloudflare-service-token-rotation.md).</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # LAST, after the filers: red on every verdict that is not clean, an empty verdict included. Not continue-on-error.

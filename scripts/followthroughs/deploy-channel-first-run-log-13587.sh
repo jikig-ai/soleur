@@ -4,7 +4,11 @@
 #
 # Evidence bar:
 #   * every run of scheduled-terraform-drift.yml on main, event workflow_dispatch, status completed, created at or after
-#     `earliest` (the committer time of the commit that added this file, i.e. the merge), every attempt of it;
+#     `earliest` (the committer time of the commit that added this file, i.e. the merge; a shallow checkout is refused
+#     because its boundary commit would read as the adding one), every attempt of it, read in createdAt order; reading
+#     stops once 2 runs qualify with nothing unestablished so far;
+#   * a run QUALIFIES only when a checked probe-step log carries a summary line with verdict=clean or verdict=present (a
+#     could-not-read-only run measured nothing about the config, so it is NOT YET, never PASS);
 #   * job presence is proven from the per-attempt jobs JSON by EXACT job name, never from a log grep; the probe step is
 #     resolved by exact step name to its number, and its log is read through the per-step logs endpoint (the step
 #     column of `gh run view --log` degrades to UNKNOWN STEP on aged jobs);
@@ -12,16 +16,23 @@
 #     payload still checked, and the line must match the allowlist: the check script's own `--vocabulary` (one
 #     source; `::error::x` renders as `##[error]x`) plus the runner preamble of that step (group header, the colour-
 #     escaped echo of the step's `run:` source, `shell:`, the `env:` block with the token masked and the workflow-level
-#     version pins, `##[endgroup]`, the runner's exit-code line).
+#     version pins, `##[endgroup]`, the runner's exit-code line);
+#   * a cancelled or timed-out step (step conclusion `cancelled`, or the runner's own `##[error]The operation was
+#     canceled.` / `##[error]The action has timed out.` line) is CANNOT ESTABLISH (3), never 5 on those runner lines;
+#     every other line of such a log is still checked against the allowlist.
 #
 # Exit semantics (sweep-followthroughs.sh contract):
 #   0 PASS              >= 2 qualifying runs, every probe-step line of every attempt on the allowlist
-#   2 NOT YET           fewer than 2 qualifying runs (no run, a skipped job or step, or one clean run)
-#   3 CANNOT ESTABLISH  a lookup or fetch failed, a page was incomplete, the step could not be resolved, a log was
-#                       empty or broke the parser (a stray control byte, NUL, an overlong or untimestamped line)
-#   5 ACTION REQUIRED   a confirmed off-list line in ANY checked run (exits at once; the leak response in the tracker)
+#   2 NOT YET           fewer than 2 qualifying runs (no run, a skipped job or step, one clean run, or runs whose
+#                       only verdict was could-not-read)
+#   3 CANNOT ESTABLISH  a lookup or fetch failed, a page was incomplete, the step could not be resolved, the step was
+#                       cancelled or timed out, a log was empty or broke the parser (a stray control byte, NUL, an
+#                       overlong or untimestamped line), or the checkout is shallow
+#   5 ACTION REQUIRED   a confirmed off-list line in ANY checked run (exits at once; the leak response is the runbook
+#                       section cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5)
 #  78 REFUSED           xtrace is enabled while GH_TOKEN is live (#7797)
-# A fetch failure is 3, never 5: it must not start the leak response.
+# A fetch failure is 3, never 5: it must not start the leak response. Each gh attempt writes its own scratch file and
+# only a successful attempt's bytes are kept, so a timed-out partial first attempt never concatenates with the retry.
 #
 # OUTPUT IS LOCATION ONLY. The sweeper posts this probe's last 4 KB of stdout AND stderr to a public comment, so stderr
 # is closed straight after the xtrace refusal and every outcome is a fixed slug on stdout; an off-list line is reported
@@ -31,9 +42,10 @@
 # `secrets=GH_TOKEN`. No Doppler credential. The probe reads GitHub run metadata and one step log per attempt.
 # Known limit: the runner preamble format is pinned as measured on ubuntu-24.04 runners; a format change makes the probe
 # exit 5 on the changed line (fail-closed) or 3 (unparseable), never 0.
-# RETIREMENT: when its tracker closes, delete this file, deploy-channel-first-run-log-13587.test.sh, their
-# scripts/test-all.sh run_suite line, scripts/lib/test-affected-paths.sh entry and scripts/suite-durations.tsv /
-# scripts/suite-shard-legs.tsv rows; re-census with `git grep deploy-channel-first-run-log`.
+# RETIREMENT: when its tracker (the follow-through tracker filed by ship Phase 7 Step 3.5 at merge) closes, delete this
+# file, deploy-channel-first-run-log-13587.test.sh, their scripts/test-all.sh run_suite line, the
+# AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS array of scripts/lib/test-affected-paths.sh and the
+# scripts/suite-durations.tsv / scripts/suite-shard-legs.tsv rows; re-census with `git grep deploy-channel-first-run-log`.
 
 set -uo pipefail
 
@@ -75,7 +87,9 @@ fi
 # that added this file (the sweeper checks out with full history).
 earliest_raw="${DCAC_PROBE_EARLIEST:-}"
 if [[ -z "$earliest_raw" ]]; then
-  earliest_raw="$(git -C "$REPO_ROOT" log --diff-filter=A --format=%cI -- scripts/followthroughs/deploy-channel-first-run-log-13587.sh | tail -n 1)" \
+  # A shallow clone's boundary commit shows every file as added, so it would derive a too-late floor: refuse it.
+  [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository)" == false ]] || cannot history-shallow
+  earliest_raw="$(git -C "$REPO_ROOT" log --no-renames --diff-filter=A --format=%cI -- scripts/followthroughs/deploy-channel-first-run-log-13587.sh | tail -n 1)" \
     || earliest_raw=""
 fi
 [[ "$earliest_raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || cannot earliest-unknown
@@ -86,10 +100,18 @@ TMPD="$(mktemp -d -t dcac-probe-13587.XXXXXXXX)" || cannot mktemp-failed
 case "$TMPD" in /*/*) : ;; *) cannot mktemp-failed ;; esac
 trap 'rm -rf -- "$TMPD"' EXIT
 
-ghx() { # bounded, retried once; stdout to the caller
-  local attempt
+ghx() { # ghx <out file> <gh args...>: bounded, retried once. Each attempt writes its OWN scratch file and only a
+  # successful attempt's bytes become <out file>, so a timed-out partial first attempt never reaches the parser.
+  local out="$1" attempt part
+  shift
+  rm -f -- "$out"
   for attempt in 1 2; do
-    if timeout 60 gh "$@"; then return 0; fi
+    part="$out.attempt-$attempt"
+    if timeout 60 gh "$@" >"$part"; then
+      mv -f -- "$part" "$out" || return 1
+      return 0
+    fi
+    rm -f -- "$part"
     if [[ "$attempt" == 1 ]]; then sleep "$RETRY_SLEEP"; fi
   done
   return 1
@@ -116,9 +138,9 @@ SRC_RE="${RUN_SRC//./\\.}"
 } >>"$ALLOW"
 
 # ── Runs ───────────────────────────────────────────────────────────────────────────────────────────────────────
-ghx run list -R "$REPO" --workflow "$WF_FILE" --branch main --event workflow_dispatch --status completed \
+ghx "$TMPD/runs.json" run list -R "$REPO" --workflow "$WF_FILE" --branch main --event workflow_dispatch --status completed \
   --created ">=${EARLIEST}" --limit "$LIMIT" --json databaseId,attempt,createdAt,status,conclusion,headBranch,event \
-  >"$TMPD/runs.json" || cannot run-list-failed
+  || cannot run-list-failed
 jq -e 'type == "array"' "$TMPD/runs.json" >/dev/null || cannot run-list-unreadable
 n_listed="$(jq 'length' "$TMPD/runs.json")" || cannot run-list-unreadable
 (( n_listed < LIMIT )) || cannot run-list-saturated
@@ -131,10 +153,17 @@ jq -r --arg e "$EARLIEST" '
 
 TS_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z '
 CTRL="$(printf '[\001-\010\011\013-\032\034-\037\177]')"
+# The runner's own lines for a cancelled or timed-out step: never a leak (5), always CANNOT ESTABLISH (3).
+RUNNER_STOP_RE='^##\[error\](The operation was canceled\.|The action has timed out\.)$'
+# A summary line that states a verdict about the config (could-not-read states none).
+DECIDED_RE='^deploy-channel-absent-check verdict=(clean|present) '
 
-# check_log <file> <run id> -> 0 clean, 5 off-list (location lines printed by the caller), 3 unparseable
+# check_log <file> <run id> -> 0 on the allowlist, 5 off-list (location lines printed by the caller), 3 unparseable,
+# 4 empty, 6 the runner stopped the step (cancel / timeout; every other line was on the allowlist).
+# Sets LOG_DECIDED=1 when the log carries a verdict=clean|present summary line.
 check_log() {
-  local raw="$1" f="$TMPD/clean.log" c="$TMPD/content.log"
+  local raw="$1" f="$TMPD/clean.log" c="$TMPD/content.log" stopped=0
+  LOG_DECIDED=0
   [[ -s "$raw" ]] || return 4
   # NUL anywhere breaks line parsing: compare sizes with NULs removed.
   [[ "$(tr -d '\000' <"$raw" | wc -c)" == "$(wc -c <"$raw")" ]] || return 3
@@ -144,8 +173,11 @@ check_log() {
   if LC_ALL=C grep -aq "$CTRL" "$f"; then return 3; fi
   if LC_ALL=C grep -avqE "$TS_RE" "$f"; then return 3; fi
   LC_ALL=C sed -E "s/${TS_RE}//; s/^##\\[debug\\]//" "$f" >"$c" || return 3
-  LC_ALL=C grep -avnEf "$ALLOW" "$c" | cut -d: -f1 >"$TMPD/off" || true
+  if LC_ALL=C grep -aqE "$RUNNER_STOP_RE" "$c"; then stopped=1; fi
+  LC_ALL=C grep -avnEf "$ALLOW" "$c" | LC_ALL=C grep -avE "^[0-9]+:${RUNNER_STOP_RE#^}" | cut -d: -f1 >"$TMPD/off" || true
   [[ -s "$TMPD/off" ]] && return 5
+  if LC_ALL=C grep -aqE "$DECIDED_RE" "$c"; then LOG_DECIDED=1; fi
+  (( stopped == 0 )) || return 6
   return 0
 }
 
@@ -158,7 +190,7 @@ while read -r run_id attempts; do
   run_cannot=0
   for ((a = 1; a <= attempts; a++)); do
     jf="$TMPD/jobs-$run_id-$a.json"
-    if ! ghx api "repos/${REPO}/actions/runs/${run_id}/attempts/${a}/jobs?per_page=100" >"$jf"; then
+    if ! ghx "$jf" api "repos/${REPO}/actions/runs/${run_id}/attempts/${a}/jobs?per_page=100"; then
       cannot_slug="${cannot_slug:-jobs-read-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
     fi
     if ! jq -e 'type == "object" and (.total_count | type) == "number" and (.jobs | type) == "array"' "$jf" >/dev/null; then
@@ -185,25 +217,30 @@ while read -r run_id attempts; do
     [[ "$step_no" =~ ^[0-9]+$ ]] || { cannot_slug="${cannot_slug:-step-unresolved}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue; }
     if [[ "$step_conclusion" == "skipped" ]]; then continue; fi
     lf="$TMPD/log-$job_id-$step_no.txt"
-    if ! ghx api --allow-escape-sequences "repos/${REPO}/actions/jobs/${job_id}/steps/${step_no}/logs" >"$lf"; then
+    if ! ghx "$lf" api --allow-escape-sequences "repos/${REPO}/actions/jobs/${job_id}/steps/${step_no}/logs"; then
       cannot_slug="${cannot_slug:-step-log-fetch-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
     fi
     check_log "$lf" "$run_id"
     verdict=$?
+    # A cancelled step is never a measurement: its log is still checked for off-list lines, then it is 3.
+    if [[ "$step_conclusion" == "cancelled" && "$verdict" != 5 ]]; then verdict=6; fi
     case "$verdict" in
-      0) run_measured=1 ;;
+      0) if [[ "$LOG_DECIDED" == 1 ]]; then run_measured=1; fi ;;
       5)
-        printf 'ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response in the tracker\n'
+        printf 'ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5\n'
         while read -r n; do
           [[ "$n" =~ ^[0-9]+$ ]] && printf 'run %s line %s\n' "$run_id" "$n"
         done <"$TMPD/off"
         exit 5
         ;;
       4) cannot_slug="${cannot_slug:-step-log-empty}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1 ;;
+      6) cannot_slug="${cannot_slug:-step-cancelled}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1 ;;
       *) cannot_slug="${cannot_slug:-step-log-unparseable}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1 ;;
     esac
   done
   if (( run_measured == 1 && run_cannot == 0 )); then qualifying=$((qualifying + 1)); fi
+  # Oldest first: once NEED runs qualify with nothing unestablished so far, later runs are not read.
+  if (( qualifying >= NEED )) && [[ -z "$cannot_slug" ]]; then break; fi
 done <"$TMPD/runs.txt"
 
 if [[ -n "$cannot_slug" ]]; then

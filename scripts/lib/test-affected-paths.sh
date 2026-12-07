@@ -4253,6 +4253,17 @@ AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
   "tests/scripts/trio-baseline.tsv"
 )
 
+# scripts/deploy-channel-first-run-log-13587 (#13587, Guard 4) — the probe suite reads the drift workflow's probe step
+# (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
+AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's
 # registration corpus; subject is the runner itself.
 AFFECTED_PLUGINS_SOLEUR_TEST_FANOUT_SUITE_SCOPE_TEST_SH_PATHS=(

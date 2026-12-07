@@ -103,18 +103,28 @@ Confirm the deploy step completes with HTTP 200 (not 403).
 
 The job `deploy-channel-absent-check` in `.github/workflows/scheduled-terraform-drift.yml` runs twice daily (06:00 and 18:00 UTC, dispatched by the Inngest cron `cron-terraform-drift`, main only). It runs `scripts/check-deploy-channel-absent-prd-terraform.sh`, which lists the **names only** of `soleur/prd_terraform` (never a value; every listed value must be exactly `{}` or the check refuses to read) and fails if any name is in the deploy-channel family: the stems of the `@stems` record in `tests/scripts/trio-baseline.tsv`, with an optional `TF_VAR_` prefix and any `_SUFFIX` (for example `_NEXT`), in any case.
 
-- **Clean:** the job is green and closes its could-not-read issue.
-- **Finding (`verdict=present`):** a p1 issue under the `infra-drift` label, titled "infra: a deploy-channel credential name is back in the Terraform credential config", naming the matched names and the run. Each later run comments on it.
-- **Could not read:** a p2 issue under `infra-drift` with its own title; the probe step's one error slug names the cause.
+**Coverage.** A re-created name in `soleur/prd_terraform` is detected; repository-level Actions secret copies are not. Out of scope: prefixed or renamed plants (`OLD_<name>`, `<name>` glued to another word) are not detected: names only, census family (ruling F2).
+
+- **Clean:** the job is green and closes its could-not-read issue. On an open finding issue it adds one "name no longer present" comment, once (not again while that comment is the issue's last).
+- **Finding (`verdict=present`):** a p1 issue under the `infra-drift` label, titled "infra: a deploy-channel credential name is back in the Terraform credential config", naming the matched names and the run. Each later run comments on it, and each such run emails through `notify-ops-email` (fixed text, no names).
+- **Could not read:** a p2 issue under `infra-drift` with its own title; its body and every comment carry `Cause: <slug>`, the probe's one error slug. A could-not-read episode emails once (when its issue is created), then stays on the p2 issue.
 - If a filer or the clear step fails, an email goes out through `notify-ops-email`. No Sentry check-in covers this job yet (#10430).
 
-**Removal procedure (owner-authorized; removing a name is a production write, an agent prepares but does not run it):**
+**Removal procedure.** Steps 1, 3 and 5 are owner-authorized production writes: an agent prepares them but does not run them. Steps 2 and 4 are read-only.
 
-1. The owner deletes each matched name from `soleur/prd_terraform`.
-2. Confirm with a names-only listing (prints names, never values): `doppler secrets --only-names --json -p soleur -c prd_terraform | jq -r 'keys[]'`, and check no family name remains.
+1. The owner deletes each matched name from `soleur/prd_terraform`, one command per matched name: `doppler secrets delete <NAME> -p soleur -c prd_terraform --yes > /dev/null` (the bare command prints every remaining secret of the config, values included).
+2. Confirm by running the committed check locally, never by re-implementing the listing: export a read token for `soleur/prd_terraform` from a non-echoing source (`read -rs DOPPLER_TOKEN; export DOPPLER_TOKEN`, never inline on the command line), then `bash scripts/check-deploy-channel-absent-prd-terraform.sh` and expect its summary line to read `verdict=clean`. `unset DOPPLER_TOKEN` afterwards.
 3. Rotate the planted credential with this runbook's own rotation steps (the Access pair above, or the webhook secret generations below): its value sat in a branch-reachable config, so absence alone is not resolution.
-4. The next scheduled drift run (or an owner-authorized `gh workflow run scheduled-terraform-drift.yml` on main) must report `verdict=clean`. A clean run only comments on the finding issue.
+4. The next scheduled drift run must report `verdict=clean`. An agent MAY re-dispatch it instead of waiting (every job of the workflow is read-only apart from issue filing): `gh workflow run scheduled-terraform-drift.yml --ref main`, then watch that run to completion. Readout: the `deploy-channel-absent-check` job concluded `success` (`gh run view <run id> --json jobs --jq '.jobs[] | select(.name == "deploy-channel-absent-check") | .conclusion'`), or grep the probe step's log for `verdict=`. A clean run only comments on the finding issue.
 5. The owner closes the finding issue after the rotation. Target: within 24 hours of the issue, since the forge-a-deploy path stays open until rotation.
+
+### Leak response (follow-through exit 5)
+
+The first-run log probe `scripts/followthroughs/deploy-channel-first-run-log-13587.sh` exits 5 when a probe-step log line of a named run is off the closed vocabulary. It prints only `run <id> line <n>`, never the line. Treat every named run's log as possibly carrying a value from `soleur/prd_terraform` (the token can read every value of that config). The owner authorizes each step; an agent prepares them.
+
+1. Within 24 hours, delete each named run's logs: `gh api -X DELETE repos/jikig-ai/soleur/actions/runs/<id>/logs`.
+2. Open an owner rotation issue for the values in `soleur/prd_terraform` (every value the token could read is in scope until the off-list line is shown to carry none).
+3. Open an incident with `soleur:incident`.
 
 ## Webhook HMAC secret (`WEBHOOK_DEPLOY_SECRET`) — three generations
 

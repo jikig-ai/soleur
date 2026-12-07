@@ -7,8 +7,9 @@
 # script prints with `--vocabulary` ever reaches stdout, stderr or GITHUB_OUTPUT.
 #
 # HOW. A stub `doppler` on PATH accepts EXACTLY `secrets --only-names --json -p soleur -c prd_terraform` (anything
-# else is logged to a refusal log and exits 64; every pristine row asserts that log is EMPTY), records its argv and
-# the HOME / config dir it was given, and plays one mode per row. The stems come from a SYNTHESIZED fixture TSV whose
+# else is logged to a refusal log and exits 64; every pristine row asserts that log is EMPTY), records its argv,
+# the HOME / config dir it was given and whether the token reached it (TOKEN_SET=1 or empty, never the value), and
+# plays one mode per row. A jq wrapper on the same PATH records whether the token reached jq (it must not). The stems come from a SYNTHESIZED fixture TSV whose
 # @stems record carries made-up stems, and every family name a row feeds the stub is BUILT from the stems this suite
 # reads out of that fixture at run time, so this file spells no real stem (it is input to the trio census). Row 10
 # alone reads the committed tests/scripts/trio-baseline.tsv, again building its name at run time.
@@ -25,8 +26,8 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=32
-ASSERT_FLOOR=150
+ROW_FLOOR=36
+ASSERT_FLOOR=161
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$REPO_ROOT" in
@@ -52,6 +53,7 @@ case "$WORK" in
   /*/*) : ;;
   *) printf 'FATAL: scratch dir %q is not an absolute nested path\n' "$WORK" >&2; exit 2 ;;
 esac
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() { [[ -n "${WORK:-}" && -d "$WORK" ]] && rm -rf -- "$WORK"; return 0; }
 trap cleanup EXIT
 
@@ -61,7 +63,7 @@ mkdir -p "$STUBBIN"
 cat >"$STUBBIN/doppler" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_ARGV_LOG"
-printf 'HOME=%s\nCONFIG_DIR=%s\nVERSION_CHECK=%s\n' "$HOME" "${DOPPLER_CONFIG_DIR:-}" "${DOPPLER_ENABLE_VERSION_CHECK:-}" >>"$STUB_ENV_LOG"
+printf 'HOME=%s\nCONFIG_DIR=%s\nVERSION_CHECK=%s\nTOKEN_SET=%s\n' "$HOME" "${DOPPLER_CONFIG_DIR:-}" "${DOPPLER_ENABLE_VERSION_CHECK:-}" "${DOPPLER_TOKEN:+1}" >>"$STUB_ENV_LOG"
 if [[ "${STUB_MODE:-}" != "permissive" ]]; then
   if [[ "$#" -ne 7 || "$*" != "secrets --only-names --json -p soleur -c prd_terraform" ]]; then
     printf '%s\n' "$*" >>"$STUB_REFUSAL_LOG"
@@ -76,11 +78,19 @@ case "${STUB_MODE:-}" in
   emptyobj) printf '{}\n' ;;
   timeout) exit 124 ;;
   stderr-noise) printf 'doppler error: %s\n' "$STUB_SENTINEL" >&2; exit 1 ;;
-  sleep) sleep 3; cat "$STUB_LISTING" ;;
+  sleep) sleep 1; cat "$STUB_LISTING" ;;
   *) printf 'stub: unknown mode\n' >&2; exit 99 ;;
 esac
 STUB
 chmod +x "$STUBBIN/doppler"
+# The jq wrapper: records JQ_TOKEN_SET (1 or empty, never the value), then runs the real jq.
+REAL_JQ="$(command -v jq)"
+cat >"$STUBBIN/jq" <<STUB
+#!/usr/bin/env bash
+if [[ -n "\${STUB_ENV_LOG:-}" ]]; then printf 'JQ_TOKEN_SET=%s\n' "\${DOPPLER_TOKEN:+1}" >>"\$STUB_ENV_LOG"; fi
+exec "$REAL_JQ" "\$@"
+STUB
+chmod +x "$STUBBIN/jq"
 
 # ── The synthesized stems fixture (made-up stems; never the real ones) ─────────────────────────────────────
 FIXTURE_STEMS="ZETA_SIGNING_KEY,OMEGA_GATE_ID,OMEGA_GATE_SECRET"
@@ -126,11 +136,11 @@ want_out() { # <label> <expected stdout, exact>
   local got; got="$(cat "$CASE/out")"
   if [[ "$got" == "$2" ]]; then pass "$1: stdout is exactly the expected closed-vocabulary lines"; else fail "$1: stdout was [$got], want [$2]"; fi
 }
-want_gho() { # <label> <verdict> <n> <matched>
+want_gho() { # <label> <verdict> <n> <matched> <reason slug>
   local got want
   got="$(cat "$CASE/gho")"
-  want="$(printf 'verdict=%s\nnames_listed=%s\nmatched=%s' "$2" "$3" "$4")"
-  if [[ "$got" == "$want" ]]; then pass "$1: GITHUB_OUTPUT carries exactly one verdict ($2)"; else fail "$1: GITHUB_OUTPUT was [$got], want [$want]"; fi
+  want="$(printf 'verdict=%s\nnames_listed=%s\nmatched=%s\nreason=%s' "$2" "$3" "$4" "$5")"
+  if [[ "$got" == "$want" ]]; then pass "$1: GITHUB_OUTPUT carries exactly one verdict ($2) and its reason ($5)"; else fail "$1: GITHUB_OUTPUT was [$got], want [$want]"; fi
 }
 want_err_empty() { if [[ ! -s "$CASE/err" ]]; then pass "$1: stderr empty"; else fail "$1: stderr not empty ($(wc -l <"$CASE/err") lines)"; fi; }
 want_refusal_empty() { if [[ ! -s "$CASE/refusal" ]]; then pass "$1: the stub refused nothing (exact argv)"; else fail "$1: the stub refused argv [$(head -c 200 "$CASE/refusal")]"; fi; }
@@ -170,13 +180,15 @@ row "P0 control: clean names-only listing"
 run_check p0 "$SCRIPT" listing "$BASE" "$TSV"
 want_rc 0 P0
 want_out P0 "$(printf '::notice::deploy_channel_names_absent\n'; summary clean 5 -)"
-want_gho P0 clean 5 -
+want_gho P0 clean 5 - deploy_channel_names_absent
 want_err_empty P0; want_refusal_empty P0; want_argv_exact P0; want_rt_empty P0
 want_absent P0 "$TOKEN"
 if grep -qF -- "$TOKEN" "$CASE/argv"; then fail "P0: the token reached the CLI argv"; else pass "P0: the token never reached the CLI argv (env only)"; fi
 if grep -qx "HOME=$CASE/rt/.*" "$CASE/env" && ! grep -qx "HOME=$CASE/home" "$CASE/env"; then pass "P0: the CLI ran with a throwaway HOME under RUNNER_TEMP"; else fail "P0: the CLI HOME was [$(grep '^HOME=' "$CASE/env")]"; fi
 if grep -qx "CONFIG_DIR=$CASE/rt/.*" "$CASE/env"; then pass "P0: the CLI config dir is under RUNNER_TEMP"; else fail "P0: the CLI config dir was [$(grep '^CONFIG_DIR=' "$CASE/env")]"; fi
 if grep -qx "VERSION_CHECK=false" "$CASE/env"; then pass "P0: the CLI version check is off"; else fail "P0: version check env was [$(grep '^VERSION_CHECK=' "$CASE/env")]"; fi
+if grep -qx "TOKEN_SET=1" "$CASE/env"; then pass "P0: the token reached the CLI through its environment"; else fail "P0: the CLI ran without the token (TOKEN_SET line [$(grep '^TOKEN_SET=' "$CASE/env")])"; fi
+if grep -qx "JQ_TOKEN_SET=" "$CASE/env" && ! grep -qx "JQ_TOKEN_SET=1" "$CASE/env"; then pass "P0: jq ran without the token in its environment"; else fail "P0: jq's token record was [$(grep '^JQ_TOKEN_SET=' "$CASE/env" | paste -sd, -)]"; fi
 collect
 
 row "P0b control: no GITHUB_OUTPUT set (local run) still prints the verdict"
@@ -192,7 +204,7 @@ L="$WORK/r1.json"; mk_listing "${BASE_NAMES[@]}" "$S1" >"$L"
 run_check r1 "$SCRIPT" listing "$L" "$TSV"
 want_rc 1 R1
 want_out R1 "$(printf '::error::deploy_channel_name_present\n'; summary present 6 "$S1")"
-want_gho R1 present 6 "$S1"
+want_gho R1 present 6 "$S1" deploy_channel_name_present
 want_err_empty R1; want_refusal_empty R1; want_rt_empty R1
 collect
 
@@ -202,7 +214,7 @@ L="$WORK/r2.json"; mk_listing AWS_ACCESS_KEY_ID HETZNER_LOCATION "$N2" >"$L"
 run_check r2 "$SCRIPT" listing "$L" "$TSV"
 want_rc 1 R2
 want_out R2 "$(printf '::error::deploy_channel_name_present\n'; summary present 3 "$N2")"
-want_gho R2 present 3 "$N2"
+want_gho R2 present 3 "$N2" deploy_channel_name_present
 want_refusal_empty R2
 collect
 
@@ -212,7 +224,7 @@ L="$WORK/r3.json"; mk_listing "${BASE_NAMES[@]}" "$N3" >"$L"
 run_check r3 "$SCRIPT" listing "$L" "$TSV"
 want_rc 1 R3
 want_out R3 "$(printf '::error::deploy_channel_name_present\n'; summary present 6 "$N3")"
-want_gho R3 present 6 "$N3"
+want_gho R3 present 6 "$N3" deploy_channel_name_present
 collect
 
 row "R3b every matched name is reported, sorted, comma-joined"
@@ -220,7 +232,23 @@ L="$WORK/r3b.json"; mk_listing "${BASE_NAMES[@]}" "$S1" "${S1}_NEXT" "TF_VAR_${S
 run_check r3b "$SCRIPT" listing "$L" "$TSV"
 want_rc 1 R3b
 EXP="$(printf '%s\n' "$S1" "${S1}_NEXT" "TF_VAR_${S3}" | LC_ALL=C sort | paste -sd, -)"
-want_gho R3b present 8 "$EXP"
+want_gho R3b present 8 "$EXP" deploy_channel_name_present
+collect
+
+row "R3c a two-part suffix on stem 2"
+N3C="${S2}_PREV_2"
+L="$WORK/r3c.json"; mk_listing "${BASE_NAMES[@]}" "$N3C" >"$L"
+run_check r3c "$SCRIPT" listing "$L" "$TSV"
+want_rc 1 R3c
+want_gho R3c present 6 "$N3C" deploy_channel_name_present
+collect
+
+row "R3d the lower-case TF_VAR_ form of stem 1 with a two-part suffix"
+N3D="$(tr '[:upper:]' '[:lower:]' <<<"TF_VAR_${S1}_A_B")"
+L="$WORK/r3d.json"; mk_listing "${BASE_NAMES[@]}" "$N3D" >"$L"
+run_check r3d "$SCRIPT" listing "$L" "$TSV"
+want_rc 1 R3d
+want_gho R3d present 6 "$N3D" deploy_channel_name_present
 collect
 
 # ── Row 4: the @stems record is unusable -> could-not-read, and the CLI is never called ──────────────────────
@@ -231,7 +259,7 @@ r4() { # <id> <label> <tsv lines...>
   run_check "$id" "$SCRIPT" listing "$BASE" "$t"
   want_rc 2 "R4 $label"
   want_out "R4 $label" "$(printf '::error::deploy_channel_stems_unparseable\n'; summary could-not-read 0 -)"
-  want_gho "R4 $label" could-not-read 0 -
+  want_gho "R4 $label" could-not-read 0 - deploy_channel_stems_unparseable
   if [[ ! -s "$CASE/argv" ]]; then pass "R4 $label: the CLI was never called"; else fail "R4 $label: the CLI was called with unusable stems"; fi
   want_err_empty "R4 $label"; want_rt_empty "R4 $label"
   collect
@@ -254,7 +282,7 @@ r5() { # <id> <mode> <slug> <label>
   run_check "$1" "$SCRIPT" "$2" "$BASE" "$TSV"
   want_rc 2 "R5 $4"
   want_out "R5 $4" "$(printf '::error::%s\n' "$3"; summary could-not-read 0 -)"
-  want_gho "R5 $4" could-not-read 0 -
+  want_gho "R5 $4" could-not-read 0 - "$3"
   want_err_empty "R5 $4"; want_refusal_empty "R5 $4"; want_rt_empty "R5 $4"
   collect
 }
@@ -271,6 +299,19 @@ run_check r5g "$SCRIPT" listing "$L" "$TSV"
 want_rc 2 R5g
 want_out R5g "$(printf '::error::deploy_channel_listing_unparseable\n'; summary could-not-read 0 -)"
 collect
+row "R5h a key that is not an identifier (a hyphenated family name)"
+L="$WORK/r5h.json"; mk_listing "${BASE_NAMES[@]}" "${S1}-NEXT" >"$L"
+run_check r5h "$SCRIPT" listing "$L" "$TSV"
+want_rc 2 R5h
+want_out R5h "$(printf '::error::deploy_channel_listing_unparseable\n'; summary could-not-read 0 -)"
+want_gho R5h could-not-read 0 - deploy_channel_listing_unparseable
+collect
+row "R5i a key ending in a newline (jq's \$ would accept it; \\z does not)"
+L="$WORK/r5i.json"; jq -cn '{"AWS_ACCESS_KEY_ID": {}, "HETZNER_LOCATION\n": {}}' >"$L"
+run_check r5i "$SCRIPT" listing "$L" "$TSV"
+want_rc 2 R5i
+want_out R5i "$(printf '::error::deploy_channel_listing_unparseable\n'; summary could-not-read 0 -)"
+collect
 
 # ── Row 6: CLI behaviour change -- the flag is present, but values come back ────────────────────────────────
 VALUES="$WORK/values.json"
@@ -280,7 +321,7 @@ row6() { # <case> <script> -- returns 0 when the row's own assertions all hold
   run_check "$1" "$2" listing "$VALUES" "$TSV"
   want_rc 2 "R6[$1]"
   want_out "R6[$1]" "$(printf '::error::deploy_channel_listing_not_names_only\n'; summary could-not-read 0 -)"
-  want_gho "R6[$1]" could-not-read 0 -
+  want_gho "R6[$1]" could-not-read 0 - deploy_channel_listing_not_names_only
   want_absent "R6[$1]" "$SENTINEL"
   want_err_empty "R6[$1]"; want_rt_empty "R6[$1]"
   [[ "$FAIL" == "$before" ]]
@@ -325,6 +366,7 @@ fi
 
 # ── Row 8: the {} assertion is load-bearing ────────────────────────────────────────────────────────────────
 row "R8 drop the all(.[]; . == {}) assertion -> row 6 must catch the mutant"
+# shellcheck disable=SC2016 # sed pattern matches the literal jq $d
 mutant r8 's/(\$d | all(\.\[\]; \. == {}))/true/' 'all(.[]; . == {})'
 if [[ -n "$MUT" ]]; then
   # Row 6 runs in a SUBSHELL here: its FAIL lines on the mutant are the expected kill and must not reach the tally.
@@ -363,7 +405,7 @@ kill -TERM "$pid" 2>/dev/null
 wait "$pid"; RC=$?
 want_rc 2 R9b
 want_out R9b "$(printf '::error::deploy_channel_check_incomplete\n'; summary could-not-read 0 -)"
-want_gho R9b could-not-read 0 -
+want_gho R9b could-not-read 0 - deploy_channel_check_incomplete
 want_rt_empty R9b
 collect
 
@@ -390,10 +432,11 @@ printf '+ doppler secrets --only-names\n' >"$WORK/neg"
 if on_vocab "$WORK/neg"; then fail "R9c control: an xtrace line matched the vocabulary (the matcher cannot fail)"; else pass "R9c control: an xtrace line is off the vocabulary"; fi
 printf 'deploy-channel-absent-check verdict=clean names_listed=5 matched=dp.st.abc\n' >"$WORK/neg2"
 if on_vocab "$WORK/neg2"; then fail "R9c control: a non-family matched= field matched the vocabulary"; else pass "R9c control: a matched= field outside the family is off the vocabulary"; fi
-mutant r9cx 's/^set -uo pipefail$/set -uo pipefail; set -o xtrace/' "@@never@@"
+# The script closes its stderr, so the mutant sends its trace to stdout (the log), where the vocabulary must catch it.
+mutant r9cx 's/^set -uo pipefail$/set -uo pipefail; BASH_XTRACEFD=1; set -o xtrace/' "@@never@@"
 if [[ -n "$MUT" ]]; then
   run_check r9cx "$MUT" listing "$BASE" "$TSV"
-  if [[ -s "$CASE/err" ]] && ! on_vocab "$CASE/err"; then pass "R9c: the xtrace mutant is killed by the vocabulary check"; else fail "R9c: the xtrace mutant produced no off-vocabulary line"; fi
+  if [[ -s "$CASE/out" ]] && ! on_vocab "$CASE/out"; then pass "R9c: the xtrace mutant is killed by the vocabulary check"; else fail "R9c: the xtrace mutant produced no off-vocabulary line"; fi
 fi
 
 # ── Row 10: the COMMITTED @stems record parses (a reshaped record reds here, not in production) ─────────────

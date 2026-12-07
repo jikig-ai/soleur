@@ -10,51 +10,68 @@
 #
 # WHO RUNS IT. The `deploy-channel-absent-check` job of .github/workflows/scheduled-terraform-drift.yml (Inngest-
 # dispatched twice daily, main only). Lineage: CTO ruling F6 of the archived #13461 spec; rulings F2-F8 and D1-D6 in
-# knowledge-base/project/specs/feat-one-shot-10390-health-bun-kb-semantic-names-only/decision-challenges.md.
+# knowledge-base/project/specs/archive/20261206-183359-feat-one-shot-10390-health-bun-kb-semantic-names-only/decision-challenges.md.
 #
 # THE LISTING IS NAMES ONLY, AND THE TOKEN CAN READ EVERY VALUE. DOPPLER_TOKEN reaches the CLI through the
-# environment only (never argv, never a login or configure call). The CLI runs with HOME and its config dir pointed at
+# environment only (never argv, never a login or configure call), and jq runs with it removed from its environment
+# (`env -u`). The CLI runs with HOME and its config dir pointed at
 # a throwaway directory under RUNNER_TEMP and its version check off. Its stdout flows into ONE jq filter in the same
 # pipeline, so no value ever sits in a shell variable or on disk: only the key list reaches the scratch file. Its
 # stderr is discarded and replaced by a fixed slug. Every member's value must be exactly {} (the runtime catch for a
-# dropped --only-names or a CLI behaviour change); anything else is could-not-read with nothing echoed. The token is
-# unset straight after the listing.
+# dropped --only-names or a CLI behaviour change), and every key a whole-string identifier (\A...\z: jq's ^/$ are
+# line anchors, so a key with a newline would otherwise pass); anything else is could-not-read with nothing echoed.
+# The token is unset straight after the listing. The script's own stderr is closed at the top (after `set +x`), so no
+# bash runtime or job-status line reaches the log; LC_ALL=C makes the case folding locale-independent.
 #
 # CLOSED VOCABULARY. Every byte this script prints goes through emit(), the ONLY printer and the ONLY writer of
 # GITHUB_OUTPUT. `--vocabulary` prints the allowlist regexes (one per line); the first-run log probe
 # scripts/followthroughs/deploy-channel-first-run-log-13587.sh reads it, so the two cannot drift.
 #   stdout: at most one ::error::/::notice:: slug line, then exactly one summary line
 #     deploy-channel-absent-check verdict=<clean|present|could-not-read> names_listed=<n> matched=<names|->
-#   GITHUB_OUTPUT (when set): verdict=, names_listed=, matched=
+#   GITHUB_OUTPUT (when set): verdict=, names_listed=, matched=, and reason=<slug> (the one slug of this run, from the
+#     closed slug set; the drift workflow's could-not-perform filer prints it as the issue's `Cause:`)
 #   exit: 0 clean, 1 present, 2 could-not-read. The EXIT trap publishes could-not-read only when no verdict was written.
 #
-# Local run (owner, read-only): DOPPLER_TOKEN=<a read token for soleur/prd_terraform> bash <this file>
+# Local run (owner, read-only): export DOPPLER_TOKEN from a non-echoing source (`read -rs DOPPLER_TOKEN; export
+# DOPPLER_TOKEN`, a read token for soleur/prd_terraform; never inline on the command line), then `bash <this file>`.
 # Suites: scripts/check-deploy-channel-absent-prd-terraform.test.sh (behaviour, stub doppler) and
 #         plugins/soleur/test/deploy-channel-absent-check.test.sh (job wiring and this file's static shape).
-# RETIREMENT: when the @stems record is retired, delete this file, its suite, the drift job, the probe
-# scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite, their test-all/affected-paths/shard rows,
-# and the rows in cloudflare-service-token-rotation.md and infra-credential-tiers-8209.md; re-census with
+# RETIREMENT: when the @stems record is retired, delete this file, its suite, the drift job, the wiring suite
+# plugins/soleur/test/deploy-channel-absent-check.test.sh, the probe
+# scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite, their scripts/test-all.sh run_suite lines,
+# scripts/lib/test-affected-paths.sh arrays, scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv rows, the
+# section "Names-only absence check" of knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
+# (#names-only-absence-check-13587) and the row in infra-credential-tiers-8209.md; re-census with
 # `git grep deploy-channel-absent`.
 
 set +x
+exec 2>/dev/null
 unset BASH_ENV ENV
 export -n SHELLOPTS 2>/dev/null
 set -uo pipefail
+export LC_ALL=C
 
 VERDICT_WRITTEN=0
 WORK=""
 
+SLUGS="deploy_channel_listing_failed deploy_channel_listing_unparseable deploy_channel_listing_not_names_only"
+SLUGS+=" deploy_channel_stems_unparseable deploy_channel_name_present deploy_channel_check_incomplete"
+SLUGS+=" deploy_channel_names_absent"
+
 emit() {
   case "$1" in
     summary)
-      # summary <verdict> <names_listed> <matched>; a field that fails validation degrades to could-not-read.
-      local v="$2" n="$3" m="$4"
+      # summary <verdict> <names_listed> <matched> [<reason slug>]; a field that fails validation degrades to
+      # could-not-read; a reason outside the closed slug set is not written.
+      local v="$2" n="$3" m="$4" r="${5:-}"
       case "$v" in clean | present | could-not-read) : ;; *) v="could-not-read" ;; esac
       [[ "$n" =~ ^[0-9]+$ ]] || n=0
       [[ "$m" =~ ^(-|[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*)$ ]] || m="-"
+      [[ -n "$r" && " $SLUGS " == *" $r "* ]] || r=""
       printf 'deploy-channel-absent-check verdict=%s names_listed=%s matched=%s\n' "$v" "$n" "$m"
       if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
         printf 'verdict=%s\nnames_listed=%s\nmatched=%s\n' "$v" "$n" "$m" >>"$GITHUB_OUTPUT"
+        if [[ -n "$r" ]]; then printf 'reason=%s\n' "$r" >>"$GITHUB_OUTPUT"; fi
       fi
       VERDICT_WRITTEN=1
       ;;
@@ -78,11 +95,12 @@ emit() {
   esac
 }
 
+# shellcheck disable=SC2329 # invoked by the EXIT trap
 on_exit() {
   if [[ -n "$WORK" && -d "$WORK" ]]; then rm -rf -- "$WORK"; fi
   if [[ "$VERDICT_WRITTEN" != 1 && "${VOCAB_MODE:-0}" != 1 ]]; then
     emit deploy_channel_check_incomplete
-    emit summary could-not-read 0 -
+    emit summary could-not-read 0 - deploy_channel_check_incomplete
   fi
 }
 trap on_exit EXIT
@@ -91,7 +109,7 @@ trap 'exit 2' TERM INT HUP
 finish() { # finish <verdict> <names_listed> <matched> [<slug>]
   unset DOPPLER_TOKEN
   if [[ -n "${4:-}" ]]; then emit "$4"; fi
-  emit summary "$1" "$2" "$3"
+  emit summary "$1" "$2" "$3" "${4:-}"
   case "$1" in clean) exit 0 ;; present) exit 1 ;; *) exit 2 ;; esac
 }
 
@@ -160,10 +178,11 @@ export HOME="$WORK/home" DOPPLER_CONFIG_DIR="$WORK/config" DOPPLER_ENABLE_VERSIO
 # ── The listing: ONE pipeline, statuses read on the very next line. The jq program reads the whole stream as text,
 # so non-JSON is classified instead of crashing: "@U" unparseable (not JSON, not an object, zero names, a name that is
 # not an identifier), "@N" not names-only (any value other than {}), else the sorted keys.
+# shellcheck disable=SC2016 # the single-quoted program is jq's; $d is a jq variable, not a shell one
 timeout -k 5 60 doppler secrets --only-names --json -p soleur -c prd_terraform 2>/dev/null |
-  jq -Rrs '(try fromjson catch null) as $d
+  env -u DOPPLER_TOKEN jq -Rrs '(try fromjson catch null) as $d
     | if ($d | type) != "object" or ($d | length) == 0 then "@U"
-      elif ($d | keys | all(test("^[A-Za-z_][A-Za-z0-9_]*$")) | not) then "@U"
+      elif ($d | keys | all(test("\\A[A-Za-z_][A-Za-z0-9_]*\\z")) | not) then "@U"
       elif ($d | all(.[]; . == {})) then ($d | keys[])
       else "@N" end' 2>/dev/null >"$KEYS"
 ps=("${PIPESTATUS[@]}")
