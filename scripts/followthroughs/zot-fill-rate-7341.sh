@@ -96,15 +96,19 @@ WINDOW="${ZOT_FILL_WINDOW:-72h}"
 [[ -x "$QUERY" ]] || { echo "TRANSIENT: ${QUERY} is not executable"; exit 2; }
 [[ -r "$PARSE_LIB" ]] || { echo "TRANSIENT: ${PARSE_LIB} is not readable — refusing to hand-roll the trusted-region parse"; exit 2; }
 command -v python3 >/dev/null || { echo "TRANSIENT: python3 is not on PATH"; exit 2; }
-# NOT sourced, and the reason is mechanical rather than a preference. `zot_trusted_region` is
-# `sort | sed 's/ zot_last_err=.*//'`, which cuts to END OF LINE — on a JSONEachRow row that also
-# removes the closing `"}`, so the row no longer decodes and every sample silently vanishes
-# (measured: n=0 from 144 rows). The library's consumers grep whole lines; this probe must decode
-# them, so the same three invariants are applied post-decode below, each labelled with the library
-# function it mirrors. Duplicating a security invariant is the hazard the library's own header
-# warns about, so this divergence is filed for reconciliation rather than left implicit — a
-# JSON-aware variant belongs in the library. The readability check above stays: if the library is
-# missing, the invariants it documents are probably being reasoned about wrongly here too.
+# SOURCED (#10463). zot_samples_json is the JSON-aware form of the three invariants above
+# (zot_trusted_region / zot_newest_boot / zot_scope_to_boot cut to END OF LINE, which on a
+# JSONEachRow row removes the closing quote and brace, so the row no longer decodes). This probe
+# kept a private copy until the library grew that form; it no longer does.
+# The load and the call are both checked, and both refusals are HEADERLESS: with no
+# `zot-fill-rate` header line the workflow classifies the run UNEVALUATED and files the
+# probe-defect issue, where an ordinary TRANSIENT would be suppressed by ALARM_EXIT 2/3/4. This
+# probe has no `set -e`, so an unchecked call that crashed would read as `no_real_boot_id`.
+# shellcheck source=scripts/lib/zot-telemetry-parse.sh
+if ! source "$PARSE_LIB" || ! declare -F zot_samples_json >/dev/null; then
+  echo "TRANSIENT: ${PARSE_LIB} did not load or does not define zot_samples_json; refusing to hand-roll the parse"
+  exit 2
+fi
 
 # Keep stderr AND the exit code. `2>/dev/null` here destroyed the most likely first-run failure:
 # an unprovisioned secret resolves to "", the sweeper still forwards it (it tests for SET, not
@@ -143,52 +147,10 @@ if [[ "${rows_env:-0}" -eq 0 ]]; then
   exit 2
 fi
 
-samples="$(printf '%s\n' "$envelope" | BOOT_OUT="$WORK_BOOT" python3 -c '
-import sys, json, re, datetime, os
-rows=[]
-for line in sys.stdin:
-    line=line.strip()
-    if not line: continue
-    try: row=json.loads(line)
-    except Exception: continue
-    dt=row.get("dt","")
-    inner=row.get("raw","")
-    if isinstance(inner,str) and inner.lstrip().startswith("{"):
-        try: inner=json.loads(inner)
-        except Exception: pass
-    msg=inner.get("message","") if isinstance(inner,dict) else str(inner)
-    # MIRRORS zot_trusted_region: cut the free-text zot_last_err tail BEFORE any key=value parse,
-    # so a crafted zot log line cannot spoof pcent= or boot_id=. Applied to the decoded message
-    # rather than the raw line, which is the only difference from the library.
-    msg=msg.split(" zot_last_err=")[0]
-    b=re.search(r"boot_id=([0-9a-fA-F-]+)", msg)
-    # MIRRORS zot_newest_boot: "unknown" is cloud-init /proc fallback, not an identity.
-    if not b or b.group(1)=="unknown": continue
-    # Does NOT match the pcent=-1 df-failure sentinel; with the tail already cut there is nothing
-    # further along to fall through to.
-    # {1,3} plus a trailing non-digit lookahead: an over-long digit string DROPS the row. The old
-    # `(\d+)` let a 5000-digit forgery crash int() (ValueError, a probe defect) or a 7-digit one
-    # become `cur`. This can only turn a crash or forgery into exit 2, never into a PASS.
-    m=re.search(r"pcent=([0-9]{1,3})(?![0-9])", msg)
-    if not (dt and m): continue
-    # Better Stack emits dt NAIVE IN UTC. .timestamp() on a naive datetime assumes LOCAL, which on
-    # a UTC+2 host read every sample two hours old and made the staleness gate call a live
-    # heartbeat 124 minutes stale. Differences are immune to a constant offset, so span and slope
-    # were never affected -- only the wall-clock comparison. Pin it, do not inherit the host.
-    try:
-        ts=(datetime.datetime.fromisoformat(dt.split(".")[0])
-            .replace(tzinfo=datetime.timezone.utc).timestamp())
-    except Exception: continue
-    rows.append((int(ts), int(m.group(1)), b.group(1)))
-if not rows:
-    raise SystemExit(0)
-rows.sort()
-# MIRRORS zot_scope_to_boot: newest real boot wins; a host replace reuses the hostname, so boot_id
-# is what separates old-host from new-host events.
-current=rows[-1][2]
-open(os.environ["BOOT_OUT"],"w").write(current)
-print("\n".join(f"{t} {p}" for t,p,b in rows if b==current))
-')"
+samples="$(printf '%s\n' "$envelope" | zot_samples_json "$WORK_BOOT")" || {
+  echo "TRANSIENT: zot_samples_json rc=$? on ${rows_env} envelope rows; the shared parse failed, NOT evidence about the store"
+  exit 2
+}
 
 n="$(printf '%s\n' "$samples" | grep -c '[0-9]' || true)"
 boot="$(cat "$WORK_BOOT" 2>/dev/null || true)"

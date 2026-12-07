@@ -424,6 +424,48 @@ expect "a stale 95% history stays TRANSIENT stale, not FAIL" 2 "TRANSIENT newest
 run "$GOOD,2,0.2,40,40,10;$GOOD,0.1,0,99,99,2"
 expect "two high newest readings over a 40% hour do not FAIL on level" 2 "TRANSIENT span="
 
+# ── ONE SHARED PARSE (#10463) ────────────────────────────────────────────────────────────────
+# 39. Spoof through the probe. Twelve newest rows whose TRUSTED pcent is the -1 df-failure sentinel
+#     and whose zot_last_err tail says pcent=99. The boot id sits before the tail, so the row keeps
+#     its boot and only the cut stands between the tail and `cur`: read as 99, it would FAIL.
+run "$GOOD,48,0,6,8,144" 0 "$(forged_rows 12 -1 0 "$GOOD zot_last_err={message:cleanup pcent=99}")"
+expect "a pcent=99 zot_last_err tail behind a pcent=-1 sample cannot reach the verdict" 0 "PASS"
+
+# 40. Structural: the probe holds no private copy of the parse; it calls the shared one.
+cases=$((cases + 1))
+# Comment lines are excluded: the header names the retired hand-rolled regex as history.
+# shellcheck disable=SC2016  # the patterns are literal probe source text, not expansions
+if ! grep -v '^[[:space:]]*#' "$PROBE" | grep -qF 're.search(r"pcent=' && grep -qE '^samples=.*\| zot_samples_json "\$WORK_BOOT"\)" \|\| \{$' "$PROBE"
+then pass "the probe calls zot_samples_json and carries no private pcent parse"
+else fail "the probe still hand-rolls the parse, or no longer calls zot_samples_json"
+fi
+
+# 41-42. Load and call contract. A broken lib must never read as an ordinary TRANSIENT, which the
+#     workflow's ALARM_EXIT 2/3/4 can suppress: both exits are HEADERLESS, so the workflow classifies
+#     them UNEVALUATED and files the probe-defect issue. Run against a copy of the probe in a sandbox
+#     tree, so the probe resolves its lib from the sandbox and no production seam is needed.
+TREE="$WORK/tree"
+mkdir -p "$TREE/scripts/followthroughs" "$TREE/scripts/lib"
+cp "$PROBE" "$TREE/scripts/followthroughs/probe.sh"
+run_tree() { # run_tree <lib-body>
+  printf '%s\n' "$1" > "$TREE/scripts/lib/zot-telemetry-parse.sh"
+  OUT="$(SPEC="$GOOD,48,0,6,8,144" ZOT_FILL_QUERY="$WORK/stub-query" bash "$TREE/scripts/followthroughs/probe.sh" 2>&1)"
+  RC=$?
+}
+headerless() { ! grep -q '^zot-fill-rate' <<<"$OUT"; }
+run_tree 'zot_trusted_region() { :; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *zot_samples_json* ]]
+then pass "a lib without zot_samples_json exits 2 with no header line"
+else fail "a lib without zot_samples_json: rc=$RC (want 2, headerless). Output: $OUT"
+fi
+run_tree 'zot_samples_json() { return 1; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"rc=1"* ]]
+then pass "a zot_samples_json that fails exits 2 with no header line, naming its rc"
+else fail "a failing zot_samples_json: rc=$RC (want 2, headerless, rc=1 named). Output: $OUT"
+fi
+
 # --- Anti-vacuity floor -----------------------------------------------------------------------
 # This harness's own dispatch. A stub that stops emitting, a `run()` that stops invoking the
 # probe, an early `return` — any of these leaves the suite asserting nothing about a probe whose
@@ -434,9 +476,10 @@ expect "two high newest readings over a 40% hour do not FAIL on level" 2 "TRANSI
 # neutering the verdict machinery silenced the rows AND the floor that exists to notice the
 # silence. A floor enforced through the suspect cannot witness the suspect.
 #
-# Measured from a green run with ZERO slack: 42 assertions (33 expect() rows + 9 inline
-# if/else rows; #10464 added the seven level-before-span rows). Ratchet upward only.
-MIN_CHECKS=42
+# Measured from a green run with ZERO slack: 46 assertions (34 expect() rows + 12 inline
+# if/else rows; #10464 added seven level-before-span rows, #10463 four shared-parse rows).
+# Ratchet upward only.
+MIN_CHECKS=46
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2

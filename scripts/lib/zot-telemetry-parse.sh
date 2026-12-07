@@ -69,3 +69,57 @@ zot_scope_to_boot() {
 zot_nonsentinel_values() {
   grep -oE "$1=-?[0-9]+" | cut -d= -f2 | grep -vE '^-' || true
 }
+
+# zot_samples_json <boot_out_path>: stdin = envelope-anchored JSONEachRow rows (the output of
+# zot_envelope_anchor). Prints "<epoch> <pcent>" for each sample of the newest real boot, in time
+# order, and writes that boot id to <boot_out_path>. Prints nothing (rc 0, file untouched) when no
+# row qualifies.
+#
+# The JSON-aware sibling of zot_trusted_region + zot_newest_boot + zot_scope_to_boot (#10463).
+# Those three cut to END OF LINE, which on a JSONEachRow row also removes the closing quote and
+# brace, so a consumer that must DECODE the row (the fill-rate probe reads dt) got n=0 from 144
+# rows. This applies the same three invariants to the decoded message instead:
+#   - the free-text zot_last_err tail is cut BEFORE any key=value parse (trusted region);
+#   - boot_id=unknown, the cloud-init /proc fallback, is not an identity (the hex-only boot_id
+#     class already refuses it, since u is not hex; the explicit comparison is an equivalent,
+#     kept so a widened class cannot quietly admit it);
+#   - only the newest real boot is emitted (a host replace reuses the hostname).
+# pcent is bounded to 1-3 digits with a non-digit lookahead: an over-long digit string DROPS the
+# row instead of crashing int() or becoming a level, and pcent=-1 (df failed) does not match.
+# dt is Better Stack naive UTC and is pinned to UTC, never read as host-local time.
+zot_samples_json() {
+  local boot_out="${1:?zot_samples_json: boot-id output path required}"
+  BOOT_OUT="$boot_out" python3 -c '
+import sys, json, re, datetime, os
+rows=[]
+for line in sys.stdin:
+    line=line.strip()
+    if not line: continue
+    try: row=json.loads(line)
+    except Exception: continue
+    if not isinstance(row,dict): continue
+    dt=row.get("dt","")
+    inner=row.get("raw","")
+    if isinstance(inner,str) and inner.lstrip().startswith("{"):
+        try: inner=json.loads(inner)
+        except Exception: pass
+    msg=inner.get("message","") if isinstance(inner,dict) else str(inner)
+    if not isinstance(msg,str): continue
+    msg=msg.split(" zot_last_err=")[0]
+    b=re.search(r"boot_id=([0-9a-fA-F-]+)", msg)
+    if not b or b.group(1)=="unknown": continue
+    m=re.search(r"pcent=([0-9]{1,3})(?![0-9])", msg)
+    if not (dt and m): continue
+    try:
+        ts=(datetime.datetime.fromisoformat(str(dt).split(".")[0])
+            .replace(tzinfo=datetime.timezone.utc).timestamp())
+    except Exception: continue
+    rows.append((int(ts), int(m.group(1)), b.group(1)))
+if not rows:
+    raise SystemExit(0)
+rows.sort()
+current=rows[-1][2]
+open(os.environ["BOOT_OUT"],"w").write(current)
+print("\n".join(f"{t} {p}" for t,p,b in rows if b==current))
+'
+}
