@@ -10,16 +10,16 @@ Legend: [x] done · [ ] todo.
 
 ## Phase 1 - PR-A commit 1: #10464 level FAIL before the span gate
 
-- [ ] 1.1 RED: add the 2 h/90% FAIL case, the post-reclaim (100 -> ~10, ~24 samples at 90 over 2 h) FAIL case and the controls (50% span TRANSIENT, 2-post-drop-beat NOT FAIL, 1-post-drop accepted FAIL, full store with one low newest outlier FAIL, stale history TRANSIENT `newest_sample_`, ten 40s + two 99s NOT FAIL); record both FAIL cases failing on the unmodified probe
+- [ ] 1.1 RED: add cases A-G with the exact SPECs in plan Phase 1.1 (A 85% boundary FAIL; B three-segment reclaim FAIL `_fit_from_reclaim`; C 84% TRANSIENT `span=`; D 2-post-drop TRANSIENT `span=2.0h_of_history`; E SPEC-built newest-outlier FAIL `last=10`, not GLITCH; F stale TRANSIENT `newest_sample_60min_old`; G 40s/99s TRANSIENT `span=`); record A, B, E failing on the unmodified probe
 - [ ] 1.2 GREEN: hoist the whole `tail=`..`ends` block above the span gate; early FAIL needs trailing-12 median AND trailing-3 median >= `PCENT_MAX`
 - [ ] 1.3 Update the breach issue wording in `scheduled-zot-restart-loop.yml`
-- [ ] 1.4 Ratchet `MIN_CHECKS`; keep the conservation check exact
+- [ ] 1.4 Ratchet `MIN_CHECKS` from 35 (A-G now, H-I in commit 2); keep the conservation check exact
 - [ ] 1.5 Update the probe header comment
 
 ## Phase 2 - PR-A commit 2: #10463 one shared parse
 
-- [ ] 2.1 RED: create `scripts/lib/zot-telemetry-parse.test.sh` (well-formed, spoofed tail, unknown boot, oversize pcent, sentinel, naive dt, two boots, empty input; `zot_trusted_region` pin)
-- [ ] 2.2 GREEN: append the function to `scripts/lib/zot-telemetry-parse.sh`; probe sources it via `PARSE_LIB` with the `declare -F` load check (no header line before it); delete private copy, "MIRRORS" and "NOT sourced" comments
+- [ ] 2.1 RED: create `scripts/lib/zot-telemetry-parse.test.sh` (well-formed; sentinel-plus-tail spoofs `pcent=-1`/tail `pcent=99` and `boot_id=unknown`/tail `boot_id=deadbeef`; oversize pcent; naive dt; two boots; empty input; `zot_trusted_region` pin); add probe cases H (spoof row dropped) and I (AC3 grep as counted case)
+- [ ] 2.2 GREEN: append the function to `scripts/lib/zot-telemetry-parse.sh`; probe sources it via `PARSE_LIB` with the `declare -F` load check and a call-site rc check, both headerless exits (RED case: stub function exits 1); delete private copy, "MIRRORS" and "NOT sourced" comments
 - [ ] 2.3 Existing probe harness green with no case edited
 - [ ] 2.4 Consumer suites green (`scripts/zot-restart-loop-alarm.test.sh`, `scripts/zot-restart-loop-alarm-scrub.test.sh`, htpasswd-stdin-10119, last-err-redact-7500, registry-luks-live-8386, registry-boot-guard)
 
@@ -46,11 +46,11 @@ Legend: [x] done · [ ] todo.
 ## Phase 6 - PR-B: #13134 shim removal
 
 - [ ] 6.1 Create branch/worktree `feat-one-shot-13134-remove-v0415-shim`
-- [ ] 6.2 RED: T7 replacement (four occurrences, one local) fails on main
-- [ ] 6.3 GREEN: revert server.tf locals, preflight script, two workflow console calls, hints, runbook paragraphs; keep test-affected-paths entries still read; run `scripts/lint-orphan-test-suites.sh`
+- [ ] 6.2 RED: T7 replacement (four executable evaluations anchored like T7, local name compared, `-input=false` kept, plus a `terraform console ... host_scripts` sweep over .github/apps/scripts) fails on main
+- [ ] 6.3 GREEN by hand (not `git revert`): server.tf locals, preflight script, two workflow console calls, break-glass hint :793, image_tag description, hints; runbook paragraphs summarized without `v0.415.0`/digest tokens; keep test-affected-paths entries still read; run `scripts/lint-orphan-test-suites.sh`
 - [ ] 6.4 Assert no live input carries `bc3e411c3c3a`
-- [ ] 6.5 Merge gate (primary): `terraform console` value check recorded in PR body
-- [ ] 6.6 Merge gate (secondary): plan shows no change for `hcloud_server.web`; post-merge applies show no change
+- [ ] 6.5 Merge gate (primary): `terraform console` value check on scratch copies with a local-backend override (command in plan 6.5), plus v0.415.0 digest sanity run and the two direct checks, recorded in PR body
+- [ ] 6.6 Drift guard (secondary): plan shows no change for `hcloud_server.web`; post-merge applies show no change; any verifier re-push traced to pre-existing drift
 
 ## Owner (Operator-reserved, legal-risk)
 
