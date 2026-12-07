@@ -93,6 +93,11 @@ gh workflow run cutover-inngest.yml -f op=resume
 > on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
 > 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
 > 7407921261).
+>
+> **A Better Stack heartbeat incident is also open in this state, and that is expected.**
+> `scripts/inngest-probe-heartbeat-feeder.sh` deliberately keeps grading `activating` + `done` as
+> `not-serving` (ruling F2, #13534), so it sends `/fail` while the host awaits resume. It needs no
+> separate action: it resolves on its own once the host serves after `op=resume`.
 
 `op=resume` exists for exactly this state. Its G1 requires the flag to be `done` (only that
 evidences a completed flip), G3 requires the host to be audible, G4 (#9177) requires the current

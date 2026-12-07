@@ -599,6 +599,10 @@ assert "#13534 awaiting-resume detail names the known cause and the runbook sect
   "grep -qF 'the cause is known' <<<\"\$AR_DETAIL\" && grep -qF 'Inherited done after a host replace' <<<\"\$AR_DETAIL\" && [[ \$(grep -c 'UNEXPLAINED' <<<\"\$AR_DETAIL\") -eq 0 ]]"
 assert "#13534 awaiting-resume detail carries returned=<n>/500 for the guard read" \
   "grep -qF 'returned=2/500' <<<\"\$AR_DETAIL\""
+# The heartbeat feeder keeps grading activating + done as not-serving (ruling F2), so a Better Stack
+# heartbeat incident is open too: the detail must say it is expected and clears after op=resume.
+assert "#13534 awaiting-resume detail says the heartbeat incident is expected, needs no action, and resolves after op=resume" \
+  "grep -qF 'A Better Stack heartbeat incident is also open in this state (scripts/inngest-probe-heartbeat-feeder.sh deliberately keeps grading activating + done as not-serving, ruling F2): it is expected, needs no separate action, and resolves on its own once the host serves after op=resume.' <<<\"\$AR_DETAIL\""
 # T-D9: the evidence read is conditional. Exactly 2 reader calls here, and exactly 1 gh call.
 assert "#13534 activating+done makes exactly 2 reader calls (got $(reader_calls))" "[[ \"\$(reader_calls)\" -eq 2 ]]"
 assert "#13534 awaiting-resume makes exactly 1 gh call (the waiting-run lookup; got $(gh_calls))" "[[ \"\$(gh_calls)\" -eq 1 ]]"
@@ -1172,7 +1176,8 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # The c5_case canary's deliberate FAIL is subtracted.
 # 228 -> 229 (#13534 review T1, +1): the flip-guard logger line and the arm's match share the exact
 # `no done-owner marker` substring (T6 removed an unread variable; no assertion change).
-EXPECTED_ASSERTIONS=229
+# 229 -> 230 (#13534 review X1, +1): the awaiting-resume detail names the expected heartbeat incident.
+EXPECTED_ASSERTIONS=230
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
