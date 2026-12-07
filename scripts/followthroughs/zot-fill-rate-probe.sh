@@ -24,9 +24,10 @@
 #
 # ── EVERY PARSE STEP BELOW IS A GUARD. DO NOT REGEX THE WHOLE ROW. ───────────────────────────
 #
-# This probe reads a multiplexed log stream and its exit code AUTO-CLOSES a P1 incident tracker.
-# Three of the guards come from `scripts/lib/zot-telemetry-parse.sh`, which exists so the #6288
-# soak, the #6291 restart-loop alarm and this probe cannot drift apart on them; its header calls
+# This probe reads a multiplexed log stream and its verdict files, and through the workflow's
+# 6-hour hysteresis closes, the [ci/zot-fill-rate] breach issue. Three of the guards come from
+# `scripts/lib/zot-telemetry-parse.sh`, which exists so its consumers (listed in its header)
+# cannot drift apart on them; its header calls
 # duplicating them "a maintenance hazard", and the first version of this file was that hazard
 # realised — it hand-rolled `re.search(r"pcent=(\d+)")` over the raw row and had all three holes.
 # Each was demonstrated flipping a verdict, not argued:
@@ -104,8 +105,8 @@ command -v python3 >/dev/null || { echo "TRANSIENT: python3 is not on PATH"; exi
 # (zot_trusted_region / zot_newest_boot / zot_scope_to_boot cut to END OF LINE, which on a
 # JSONEachRow row removes the closing quote and brace, so the row no longer decodes). This probe
 # kept a private copy until the library grew that form; it no longer does.
-# The load (source rc, then the function's presence) and the call are each checked, and every
-# refusal is HEADERLESS: with no
+# The load (the source rc, then the presence of each function the probe calls) and the call are
+# each checked, and every refusal is HEADERLESS: with no
 # `zot-fill-rate` header line the workflow classifies the run UNEVALUATED and files the
 # probe-defect issue, where an ordinary TRANSIENT would be suppressed by ALARM_EXIT 2/3/4. This
 # probe has no `set -e`, so an unchecked call that crashed would read as `no_real_boot_id`.
@@ -114,10 +115,12 @@ if ! source "$PARSE_LIB"; then
   echo "TRANSIENT: ${PARSE_LIB} did not load (source rc non-zero); refusing to hand-roll the parse"
   exit 2
 fi
-if ! declare -F zot_samples_json zot_envelope_anchor >/dev/null; then
-  echo "TRANSIENT: ${PARSE_LIB} does not define zot_samples_json and zot_envelope_anchor; refusing to hand-roll the parse"
-  exit 2
-fi
+for _fn in zot_samples_json zot_envelope_anchor; do
+  if ! declare -F "$_fn" >/dev/null; then
+    echo "TRANSIENT: ${PARSE_LIB} does not define ${_fn}; refusing to hand-roll the parse"
+    exit 2
+  fi
+done
 
 # Keep stderr AND the exit code. `2>/dev/null` here destroyed the most likely first-run failure:
 # an unprovisioned secret resolves to "", the sweeper still forwards it (it tests for SET, not
@@ -128,7 +131,9 @@ qerr="$(mktemp)"; WORK_BOOT="$(mktemp)"
 # trap owns every tempfile the script creates (ADR-129 rule (c)) rather than each call site
 # hand-rolling its own rm on each exit path.
 AERR="$(mktemp)"; APERR="$(mktemp)"
-trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT INT TERM
+# EXIT only: bash runs it when a signal ends the script. A cleanup-only INT/TERM trap would remove
+# the tempfiles and let the script run on.
+trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT
 # Capture rc on its OWN line. Inside `if ! cmd; then`, `$?` is the negated test result, not the
 # command's exit status, so `qrc` read 0 for every failure and the rc=3 credential branch below
 # was unreachable. The harness caught it; a live run would have printed "exited 0".
@@ -246,12 +251,13 @@ level_fail=f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day
 # reboot read TRANSIENT for up to 25h. The trailing-3 median must agree as well: a reclaim registers
 # as a cut only after 12 following samples, so for its first few beats the trailing-12 median still
 # reads the pre-reclaim level. What that buys is bounded (R4 refinement): on a boot YOUNGER than the
-# span gate, beats 2-11 after a reclaim read TRANSIENT instead of FAIL; beat 1 still FAILs here (two
-# of the last three samples are pre-reclaim). On an OLDER boot the post-span level check below is
-# median-only, so it still FAILs beats 1-6 after a reclaim.
+# span gate, beats 2-6 after a reclaim read TRANSIENT instead of FAIL (from beat 7 the trailing-12
+# median is below the line anyway); beat 1 still FAILs here, two of the last three samples being
+# pre-reclaim. On an OLDER boot beat 1 FAILs here too, and the median-only post-span check below
+# FAILs beats 2-6.
 last3=sorted(ys[-3:])
 if cur >= pmax and last3[len(last3)//2] >= pmax:
-    print(level_fail + "_level_check=early")
+    print(level_fail + "_level_check=pre_span")
     raise SystemExit(0)
 
 if span < min_span:

@@ -52,12 +52,16 @@ BASE_PATH="/usr/local/bin:/usr/bin:/bin"
 
 # One trap, one scratch root: every file this suite creates lives under $S.
 S="$(mktemp -d -t zot-fill-wiring.XXXXXXXX)" || { echo "FATAL: mktemp failed" >&2; exit 2; }
-# A signal must END the suite after the cleanup: a trap that only cleans up lets the run continue
-# against a deleted $S and print a page of false "mutation did not apply" FAILs (seen under timeout).
-trap 'rm -rf "$S"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+# EXIT only: bash runs it when a signal ends the suite (rc 128+n), so the suite stops instead of a
+# cleanup-only INT/TERM trap letting it run on against a deleted $S (a page of false "mutation did
+# not apply" FAILs under timeout). It first TERMs the background mutation children and their own
+# children: they start with SIGINT ignored and would otherwise outlive the parent.
+reap_and_clean() {
+  local j
+  for j in $(jobs -p); do pkill -TERM -P "$j" 2>/dev/null; kill -TERM "$j" 2>/dev/null; done
+  rm -rf "$S"
+}
+trap reap_and_clean EXIT
 
 # Canonical copy of the fixture-dir guard from plugins/soleur/test/test-helpers.sh (byte-identical
 # per fixture-dir-operand-assert.test.sh). Sourcing the helper file is not an option here: it sets

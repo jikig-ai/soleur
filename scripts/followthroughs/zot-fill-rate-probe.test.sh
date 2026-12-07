@@ -54,6 +54,7 @@ trap 'rm -rf "$WORK"' EXIT
 # that never closes and an alarm that never fires.
 cat > "$WORK/stub-query" <<'STUB'
 #!/usr/bin/env bash
+[[ -n "${STUB_ERR:-}" ]] && printf '%b' "$STUB_ERR" >&2
 [[ "${STUB_RC:-0}" == "0" ]] || exit "${STUB_RC}"
 argv="$*"
 # The stub DISPATCHES on --grep, because the probe now issues a SECOND query: the attribution
@@ -106,7 +107,7 @@ for extra in os.environ.get("EXTRA", "").split("\n"):
 STUB
 chmod +x "$WORK/stub-query"
 
-run() { # run <spec> [stub_rc] [extra] [tail] [glitch] [gcrows] [gc_rc]
+run() { # run <spec> [stub_rc] [extra] [tail] [glitch] [gcrows] [gc_rc]   (STUB_ERR from the caller's env)
   OUT="$(SPEC="$1" STUB_RC="${2:-0}" EXTRA="${3:-}" TAIL="${4:-}" GLITCH="${5:-}" \
          GCROWS="${6:-}" GC_RC="${7:-0}" \
          ZOT_FILL_QUERY="$WORK/stub-query" bash "$PROBE" 2>&1)"
@@ -136,7 +137,8 @@ RC=0; OUT="zot-fill-rate: PASS x"
 expect "expect() self-test (match)" 0 "PASS" >/dev/null
 RC=1; expect "expect() self-test (rc mismatch)" 0 "" 2>/dev/null
 RC=0; OUT="zot-fill-rate[#7341]: PASS x"; expect "expect() self-test (header mismatch)" 0 "PASS" 2>/dev/null
-if (( passes != 1 || fails != 2 || cases != 3 )); then
+RC=0; OUT=$'zot-fill-rate: PASS x\nzot-fill-rate: PASS y'; expect "expect() self-test (two headers)" 0 "PASS" 2>/dev/null
+if (( passes != 1 || fails != 3 || cases != 4 )); then
   printf 'expect() self-test failed: passes=%s fails=%s cases=%s\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
@@ -415,7 +417,10 @@ expect "a newest sample 2 min ahead (clock skew) is tolerated" 0 "PASS"
 # to 25h: the leg was blind exactly when a fast refill is live. Only the SLOPE needs the baseline.
 # 32. Boundary: flat at exactly 85 on a 2h-old boot. At exactly 85 so `>=` -> `>` reds.
 run "$GOOD,2,0,85,85,24"
-expect "a young boot at exactly 85 fails on level, not TRANSIENT span" 1 "pcent=85_at_or_over_85"
+expect "a young boot at exactly 85 fails on level, before the span gate" 1 "pcent=85_at_or_over_85_slope=+0.00pp/day_"
+cases=$((cases + 1))
+if [[ "$OUT" == *"_level_check=pre_span"* ]]; then pass "case 32 FAILed at the pre-span level check"
+else fail "case 32 did not FAIL at the pre-span level check. Output: $OUT"; fi
 
 # 33. Post-reclaim. The one-sample 10 segment is load-bearing: a single 10->90 ramp has a trailing-12
 #     median of 73 and stays TRANSIENT since_reclaim.
@@ -457,7 +462,9 @@ cases=$((cases + 1))
 # captured first and searched from a here-string: `grep -v | grep -q` under pipefail lets the early
 # exit of `grep -q` SIGPIPE the reader, and `!` then turns a found private parse into a pass. The
 # private-parse pattern is any regex spelling of a pcent field (`"pcent=`, `'pcent=`, `pcent=(`,
-# `pcent=[`, `pcent=\`), not one call form; the probe's f-strings only ever print `pcent={`.
+# `pcent=[`, `pcent=\`), not one call form; the probe's f-strings only ever print `pcent={`. A
+# helper call (`field(msg,"pcent")`) or `partition(" pcent=")` gets past it: case 44 is the
+# behavioural guard, this one only catches the regex the probe used to carry.
 probe_body="$(grep -v '^[[:space:]]*#' "$PROBE")"
 # shellcheck disable=SC2016  # the patterns are literal probe source text, not expansions
 if ! grep -qE "[\"']pcent=|pcent=[(\\[\\\\]" <<<"$probe_body" && grep -qE '^samples=.*\| zot_samples_json "\$WORK_BOOT"\)" \|\| \{$' "$PROBE"
@@ -480,7 +487,7 @@ run_tree() { # run_tree <lib-body>
 headerless() { ! grep -q '^zot-fill-rate' <<<"$OUT"; }
 run_tree 'zot_trusted_region() { :; }'
 cases=$((cases + 1))
-if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_samples_json and zot_envelope_anchor"* ]]
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_samples_json"* ]]
 then pass "a lib without zot_samples_json exits 2 with no header line, at the presence check"
 else fail "a lib without zot_samples_json: rc=$RC (want 2, headerless). Output: $OUT"
 fi
@@ -517,7 +524,24 @@ fi
 #     check after the span gate can FAIL it. Disabled, this returns PASS and closes the tracker.
 run "$GOOD,48,0.2,95,95,144;$GOOD,0.1,0,10,10,2"
 expect "a 48h store at 95 two beats after a reclaim FAILs at the post-span level check" 1 "pcent=95_at_or_over_85"
-[[ "$OUT" == *"_level_check=post_span"* ]] || { cases=$((cases + 1)); fail "case 45 reached the wrong level check. Output: $OUT"; }
+cases=$((cases + 1))
+if [[ "$OUT" == *"_level_check=post_span"* ]]; then pass "case 45 FAILed at the post-span level check"
+else fail "case 45 reached the wrong level check. Output: $OUT"; fi
+
+# 46. Only zot_envelope_anchor missing: refused at the presence check, naming it. Without that check
+#     the call fails as `command not found`, the envelope reads empty, and the probe prints a HEADED
+#     `TRANSIENT no_emission_rows` blaming the heartbeat, which ALARM_EXIT 2/3/4 suppresses.
+run_tree 'zot_samples_json() { cat >/dev/null; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_envelope_anchor"* ]]
+then pass "a lib without zot_envelope_anchor exits 2 with no header line, naming the function"
+else fail "a lib without zot_envelope_anchor: rc=$RC (want 2, headerless, named). Output: $OUT"
+fi
+
+# 47. A query whose stderr carries a newline and a header-shaped line still yields exactly ONE
+#     header: the stderr is flattened before it is printed (expect() requires exactly one).
+STUB_ERR='creds missing\nzot-fill-rate: PASS pcent=1\n' run "$GOOD,48,0,6,8,144" 3
+expect "a header-shaped line in the query's stderr cannot add a second header" 2 "TRANSIENT query_rc=3"
 
 # --- Anti-vacuity floor -----------------------------------------------------------------------
 # This harness's own dispatch. A stub that stops emitting, a `run()` that stops invoking the
@@ -529,10 +553,10 @@ expect "a 48h store at 95 two beats after a reclaim FAILs at the post-span level
 # neutering the verdict machinery silenced the rows AND the floor that exists to notice the
 # silence. A floor enforced through the suspect cannot witness the suspect.
 #
-# Measured from a green run with ZERO slack: 49 assertions (35 expect() rows + 14 inline
-# if/else rows; #10464 added seven level-before-span rows and the post-span row, #10463 six
-# shared-parse rows). Ratchet upward only.
-MIN_CHECKS=49
+# Measured from a green run with ZERO slack: 53 assertions (36 expect() rows + 17 inline
+# if/else rows; #10464 added ten level-check rows, #10463 eight shared-parse rows). Ratchet
+# upward only.
+MIN_CHECKS=53
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2

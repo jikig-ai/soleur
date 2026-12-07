@@ -3,7 +3,9 @@
 # telemetry stream (cloud-init-registry.yml emit line, Better Stack Logs source 2457081).
 #
 # WHY THIS EXISTS (single source of truth for the spoof-resistance invariant): every consumer of
-# this stream must parse it identically. The trusted-region strip + newest-boot scoping is a
+# this stream must apply the same invariants. (The line-oriented helpers below are looser than
+# zot_samples_json: zot_newest_boot takes the LAST boot_id= match, unanchored. Reconciling them is
+# #13682 item 5.) The trusted-region strip + newest-boot scoping is a
 # *security* guard (a crafted zot_last_err log tail must not spoof boot_id=/exit_code=137);
 # duplicating a security invariant across scripts is a maintenance hazard, so it lives here and the
 # consumers `source` it: the #6288 soak probe (scripts/followthroughs/zot-restart-plateau-6288.sh),
@@ -84,8 +86,8 @@ zot_nonsentinel_values() {
 # rows. This applies the same invariants to the decoded message instead:
 #   - the free-text zot_last_err tail is cut at its FIRST occurrence, BEFORE any key=value parse
 #     (trusted region);
-#   - each key is read at its FIRST occurrence on a field boundary (start of message or after
-#     whitespace) and then validated. A refused value DROPS the row; the search never walks on to
+#   - each key is read at its FIRST occurrence on a field boundary (start of message or after a
+#     space, the emitter's only separator) and then validated. A refused value DROPS the row; the search never walks on to
 #     a later occurrence or into a longer key that ends in the same name (`x_pcent=`, `prev_boot_id=`);
 #   - boot_id must be hex (with dashes); boot_id=unknown, the cloud-init /proc fallback, is not an
 #     identity and fails that class;
@@ -104,7 +106,7 @@ def no_dups(pairs):
     if len(keys)!=len(set(keys)): raise ValueError("duplicate key")
     return dict(pairs)
 def field(msg, key):
-    m=re.search(r"(?:^|\s)"+key+r"=(\S*)", msg)
+    m=re.search(r"(?:^| )"+key+r"=(\S*)", msg)
     return m.group(1) if m else None
 rows=[]
 for line in sys.stdin:

@@ -2256,10 +2256,12 @@ ADR-218 (see the rejected alternatives below).
 >   the trailing-3 medians are at or over 85 percent, the probe FAILs from the trailing hour alone. On a boot younger
 >   than 24 hours, a store whose trailing-12 median is at or over 85 but whose trailing-3 median is under it still
 >   reads `TRANSIENT`, and the slope verdict still needs 24 hours. After a reclaim or a host replace, a store back over
->   the line FAILs again within about an hour (12 samples). That is about an hour after the heartbeat itself stops
->   pinging at 85 percent, so the early warning is still the heartbeat's and the slope's; this leg no longer goes blind
->   for the day after. On a boot older than 24 hours the level check after the span gate stays median-only, by ruling,
->   so a just-emptied store FAILs there for about 30 minutes. The close condition is unchanged: below the line the
+>   the line FAILs again once the trailing-12 median crosses it, about half an hour (6 samples) after it did. The
+>   heartbeat itself stops pinging at 85 percent first, so the early warning is still the heartbeat's and the
+>   slope's; this leg no longer goes blind for the day after. On a boot older than 24 hours the level check after the
+>   span gate stays median-only, by ruling, so a just-emptied store FAILs for about 30 minutes (beat 1 at the
+>   pre-span check, beats 2 to 6 at the post-span one). The FAIL detail ends `_level_check=pre_span` or
+>   `_level_check=post_span`. The close condition is unchanged: below the line the
 >   probe reads `TRANSIENT` (young boot) or `PASS` (beats 7 to 11 after an in-boot reclaim on an older boot, where the
 >   fit still spans the drop), and the breach issue closes only after the workflow's 6-hour hysteresis.
 > - **2026-10-16 parenthetical: superseded.** "unchanged apart from a bounded pcent parse and a future_dated gate" no
