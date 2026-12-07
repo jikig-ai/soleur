@@ -1141,7 +1141,7 @@ jobs:
             WAIT_URLS="$(strip_log_injection "$(printf '%s' "$WAIT_URLS" | tr '\n' ' ' | sed -E 's/ +$//')")"
             # Who may act (runbook inngest-server.md, A1b): the environment approval is a GitHub
             # required-reviewer action, never delegable; the dispatch is, only under a recorded delegation.
-            RESUME_AUTHORITY="Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b)."
+            RESUME_AUTHORITY="Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation or an in-session per-command owner go (runbook A1b)."
             if [[ -n "$WAIT_URLS" ]]; then
               NEXT_STEP="Approve ${WAIT_URLS} (the op=resume run already waiting on the inngest-cutover environment). ${RESUME_AUTHORITY}"
             else
