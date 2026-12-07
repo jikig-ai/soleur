@@ -43,7 +43,7 @@ Draft PR #13684. Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-
 7. **Jump listener stays on `127.0.0.1:2222`**, today's port. The earlier move to 2221 was this plan's own choice, not a ruling, and keeping 2222 leaves the tests and comments that pin it true.
 
 ### New Considerations Discovered
-- The `if: github.ref == 'refs/heads/main'` check is advisory, and none of the eight bridge callers has a protected `environment:`. This cross-workflow gap gets its own issue at ship.
+- The `if: github.ref == 'refs/heads/main'` check is advisory, and none of the eight bridge callers has a protected `environment:`. This cross-workflow gap gets its own issue at ship (Ruled by CTO agent, 2026-12-07): the bridge keys come from the repo-level `DOPPLER_TOKEN`, so the issue moves the bridge credential into a protected environment; an environment on the probe alone would limit nothing.
 - #12880 (a git-data nftables SSH source allowlist on the next git-data replace) must admit the jump holder's address: `10.0.1.10` today, and `10.0.1.70` after J-b.
 - R6's group is declared at workflow level in `apply-web-platform-infra.yml`, not per job, so the test row asserts that.
 
