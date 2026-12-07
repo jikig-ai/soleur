@@ -4257,6 +4257,7 @@ AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
 # (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
 AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
   ".github/workflows/scheduled-terraform-drift.yml"
+  "knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"  # the exit-5 pointer names its #leak-response-follow-through-exit-5 anchor (R10)
   "scripts/check-deploy-channel-absent-prd-terraform.sh"
   "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
   "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"

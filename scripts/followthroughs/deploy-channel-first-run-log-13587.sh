@@ -112,13 +112,14 @@ TMPD="$(mktemp -d -t dcac-probe-13587.XXXXXXXX)" || cannot mktemp-failed
 case "$TMPD" in /*/*) : ;; *) cannot mktemp-failed ;; esac
 trap 'rm -rf -- "$TMPD"' EXIT
 
-ghx() { # ghx <out file> <gh args...>: bounded, retried once. Each attempt writes its OWN scratch file and only a
-  # successful attempt's bytes become <out file>, so a timed-out partial first attempt never reaches the parser.
-  local out="$1" attempt part
+ghx() { # ghx <out name> <gh args...>: bounded, retried once. Each attempt writes its OWN scratch file and only a
+  # successful attempt's bytes become $TMPD/<out name>, so a timed-out partial first attempt never reaches the parser.
+  # Every write is rooted at $TMPD (asserted absolute above): a name, never a caller-supplied path.
+  local name="$1" out="$TMPD/$1" attempt part
   shift
   rm -f -- "$out"
   for attempt in 1 2; do
-    part="$out.attempt-$attempt"
+    part="$TMPD/$name.attempt-$attempt"
     if timeout 60 gh "$@" >"$part"; then
       mv -f -- "$part" "$out" || return 1
       return 0
@@ -153,7 +154,7 @@ LC_ALL=C grep -Eqf "$ALLOW" </dev/null
 (( $? <= 1 )) || cannot vocabulary-unreadable
 
 # ── Runs ───────────────────────────────────────────────────────────────────────────────────────────────────────
-ghx "$TMPD/runs.json" run list -R "$REPO" --workflow "$WF_FILE" --branch main --event workflow_dispatch --status completed \
+ghx runs.json run list -R "$REPO" --workflow "$WF_FILE" --branch main --event workflow_dispatch --status completed \
   --created ">=${EARLIEST}" --limit "$LIMIT" --json databaseId,attempt,createdAt,status,conclusion,headBranch,event \
   || cannot run-list-failed
 jq -e 'type == "array"' "$TMPD/runs.json" >/dev/null || cannot run-list-unreadable
@@ -211,8 +212,8 @@ while read -r run_id attempts; do
   run_cannot=0
   run_stopped=0
   for ((a = 1; a <= attempts; a++)); do
-    jf="$TMPD/jobs-$run_id-$a.json"
-    if ! ghx "$jf" api "repos/${REPO}/actions/runs/${run_id}/attempts/${a}/jobs?per_page=100"; then
+    jname="jobs-$run_id-$a.json"; jf="$TMPD/$jname"
+    if ! ghx "$jname" api "repos/${REPO}/actions/runs/${run_id}/attempts/${a}/jobs?per_page=100"; then
       cannot_slug="${cannot_slug:-jobs-read-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
     fi
     if ! jq -e 'type == "object" and (.total_count | type) == "number" and (.jobs | type) == "array"' "$jf" >/dev/null; then
@@ -238,8 +239,8 @@ while read -r run_id attempts; do
     step_conclusion="$(jq -r --arg j "$JOB" --arg s "$STEP" '.jobs[] | select(.name == $j) | .steps[] | select(.name == $s) | .conclusion // ""' "$jf")"
     [[ "$step_no" =~ ^[0-9]+$ ]] || { cannot_slug="${cannot_slug:-step-unresolved}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue; }
     if [[ "$step_conclusion" == "skipped" ]]; then continue; fi
-    lf="$TMPD/log-$job_id-$step_no.txt"
-    if ! ghx "$lf" api --allow-escape-sequences "repos/${REPO}/actions/jobs/${job_id}/steps/${step_no}/logs"; then
+    lname="log-$job_id-$step_no.txt"; lf="$TMPD/$lname"
+    if ! ghx "$lname" api --allow-escape-sequences "repos/${REPO}/actions/jobs/${job_id}/steps/${step_no}/logs"; then
       cannot_slug="${cannot_slug:-step-log-fetch-failed}"; cannot_run="${cannot_run:-$run_id}"; run_cannot=1; continue
     fi
     check_log "$lf"

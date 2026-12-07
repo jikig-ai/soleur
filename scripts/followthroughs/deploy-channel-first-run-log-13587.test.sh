@@ -25,9 +25,6 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=58
-ASSERT_FLOOR=169
-
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 case "$REPO_ROOT" in
@@ -48,6 +45,18 @@ ROWS=0
 pass() { printf '  pass: %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf '  FAIL: %s\n' "$1"; FAIL=$((FAIL + 1)); }
 row() { ROWS=$((ROWS + 1)); printf -- '-- %s\n' "$1"; }
+# The canonical fixture-dir assertion (byte-equal to plugins/soleur/test/test-helpers.sh; fixture-dir-operand-assert pins the
+# copies): mk_git_repo's `git -C "$d"` writes must not reach the caller's repository through an empty or relative operand.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 WORK="$(mktemp -d "$TMPDIR/dcac-probe-suite.XXXXXX")" || { printf 'FATAL: mktemp -d failed\n' >&2; exit 2; }
 case "$WORK" in /*/*) : ;; *) printf 'FATAL: scratch dir %q is not absolute\n' "$WORK" >&2; exit 2 ;; esac
@@ -411,7 +420,7 @@ new_case r10; two_clean
 for ((i = 0; i < 400; i++)); do printf '%s %s%s\n' "$TS" "$LEAK" "$i"; done >>"$FX/log-777-3.txt"
 run_probe
 want_rc 5 R10; want_err_empty R10; want_absent R10 "$LEAK"
-if tail -c 4000 "$CASE/out" | grep -qxF -- "$AR"; then pass "R10: the pointer is within the last 4000 bytes of stdout"; else fail "R10: the pointer is not within the last 4000 bytes of stdout"; fi
+if grep -qxF -- "$AR" < <(tail -c 4000 "$CASE/out"); then pass "R10: the pointer is within the last 4000 bytes of stdout"; else fail "R10: the pointer is not within the last 4000 bytes of stdout"; fi
 if [[ "$(tail -n 1 "$CASE/out")" == "$AR" ]]; then pass "R10: the pointer is the last line"; else fail "R10: the last line is [$(tail -n 1 "$CASE/out" | head -c 80)]"; fi
 if [[ "$(grep -c '^run 1001 line [0-9]*$' "$CASE/out")" == 20 ]] && grep -qx 'and 380 more' "$CASE/out" \
   && [[ "$(head -n 1 "$CASE/out")" == "run 1001 line 11" ]]; then
@@ -432,6 +441,7 @@ GITENV=(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$WORK" GIT_CONFIG_NOSYS
   GIT_AUTHOR_NAME=suite GIT_AUTHOR_EMAIL=suite@example.invalid GIT_COMMITTER_NAME=suite GIT_COMMITTER_EMAIL=suite@example.invalid)
 mk_git_repo() { # <dir> <commits: 1|2> -- the probe copy added in commit 1 at a fixed committer time
   local d="$1"
+  assert_fixture_dir "$d"
   mkdir -p "$d/scripts/followthroughs"
   cp "$PROBE" "$d/scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
   "${GITENV[@]}" git -C "$d" init -q -b main
@@ -496,6 +506,10 @@ if [[ ! -s "$CASE/argv" ]]; then pass "X: gh was never called"; else fail "X: gh
 
 # ── Floors (printf + exit, never through pass/fail) ──────────────────────────────────────────────────────────
 printf '\n=== Results: %s passed, %s failed (%s assertions, %s rows) ===\n' "$PASS" "$FAIL" "$((PASS + FAIL))" "$ROWS"
+# The floor literals sit directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block into a neutered
+# mutant and needs the bindings in the slice): raise them in the same commit as a new row.
+ROW_FLOOR=58
+ASSERT_FLOOR=169
 if (( ROWS < ROW_FLOOR )); then
   printf 'FATAL: only %s rows dispatched; floor %s\n' "$ROWS" "$ROW_FLOOR" >&2
   exit 1

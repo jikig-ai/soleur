@@ -26,9 +26,6 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=36
-ASSERT_FLOOR=161
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "$REPO_ROOT" in
   "" | / | // | /.) printf 'FATAL: repo root resolved to %q\n' "$REPO_ROOT" >&2; exit 2 ;;
@@ -463,6 +460,10 @@ collect
 
 # ── H3: the floors (printf + exit, never through pass/fail) ────────────────────────────────────────────────
 printf '\n=== Results: %s passed, %s failed (%s assertions, %s rows) ===\n' "$PASS" "$FAIL" "$((PASS + FAIL))" "$ROWS"
+# The floor literals sit directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block into a neutered
+# mutant and needs the bindings in the slice): raise them in the same commit as a new row.
+ROW_FLOOR=36
+ASSERT_FLOOR=161
 if (( ROWS < ROW_FLOOR )); then
   printf 'FATAL: only %s rows dispatched; floor %s\n' "$ROWS" "$ROW_FLOOR" >&2
   exit 1
