@@ -1129,10 +1129,13 @@ jobs:
             fi
             rm -f "$WAIT_ERR"
             WAIT_URLS="$(strip_log_injection "$(printf '%s' "$WAIT_URLS" | tr '\n' ' ' | sed -E 's/ +$//')")"
+            # Who may act (runbook inngest-server.md, A1b): the environment approval is a GitHub
+            # required-reviewer action, never delegable; the dispatch is, only under a recorded delegation.
+            RESUME_AUTHORITY="Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b)."
             if [[ -n "$WAIT_URLS" ]]; then
-              NEXT_STEP="Approve ${WAIT_URLS} (the op=resume run already waiting on the inngest-cutover environment)."
+              NEXT_STEP="Approve ${WAIT_URLS} (the op=resume run already waiting on the inngest-cutover environment). ${RESUME_AUTHORITY}"
             else
-              NEXT_STEP="Dispatch: gh workflow run cutover-inngest.yml -f op=resume, then approve the inngest-cutover environment (runs: ${RUNS_PAGE})${WAIT_FAIL}."
+              NEXT_STEP="Dispatch: gh workflow run cutover-inngest.yml -f op=resume, then approve the inngest-cutover environment (runs: ${RUNS_PAGE})${WAIT_FAIL}. ${RESUME_AUTHORITY}"
             fi
           fi
 
@@ -1196,16 +1199,27 @@ jobs:
           # is newest under the label — including the crash step's "consumer is broken" issue. One
           # issue per host outage: awaiting-resume and not-serving both land here (CTO ruling R1).
           EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          # The footer follows the verdict: awaiting-resume has a named recovery (op=resume, in DETAIL),
+          # so the brake/cutover-window sentence would point the reader at the wrong remedy.
+          if [[ "$VERDICT" == "awaiting-resume" ]]; then
+            FOOTER="This arm dispatches **no** restart: \`restart-inngest-server.yml\` is LB-routed to the web host and cannot reach 10.0.1.40. The recovery is op=resume, named above."
+          else
+            FOOTER="This arm dispatches **no** restart: \`restart-inngest-server.yml\` is LB-routed to the web host and cannot reach 10.0.1.40, and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674."
+          fi
           # Built with printf rather than a multi-line assignment: continuation lines at column 0
           # inside a `run: |` block scalar terminate the block and break the workflow YAML.
           BODY="$(printf '%s\n' \
             "verdict: \`${VERDICT}\`" "" \
             "${DETAIL}" "" \
             "Run: ${RUN_URL}" "" \
-            "This arm dispatches **no** restart: \`restart-inngest-server.yml\` is LB-routed to the web host and cannot reach 10.0.1.40, and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.")"
+            "${FOOTER}")"
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
               echo "::warning::#7674 could not comment on issue #${EXISTING}"
+            # #13534: the body is the issue's headline, so it always carries the CURRENT verdict — a
+            # later not-serving must not leave an "Approve/Dispatch op=resume" body above it.
+            gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
+              echo "::warning::#13534 could not refresh issue #${EXISTING} body"
           else
             gh issue create --repo "$GH_REPO" --title "$TITLE" \
               --label ci/inngest-dedicated-host --label action-required --label priority/p1-high \

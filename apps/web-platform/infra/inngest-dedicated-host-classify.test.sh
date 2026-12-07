@@ -290,7 +290,7 @@ esac
 STUB
 # The gh stub models exactly the waiting-run lookup (live-captured 2026-12-07: a JSON array, newest
 # first, exactly the four requested keys, `[]` when nothing waits) and the issue-filer shapes the
-# executed filer bodies use. `issue list` serves the open issues of $STUB_GH_ISSUES under the asked
+# executed filer bodies use (issue edit included: the filer refreshes an open issue's body). `issue list` serves the open issues of $STUB_GH_ISSUES under the asked
 # label and applies --jq the way gh does, so a label-only dedupe really does see a sibling issue.
 mkdir -p "$STUB_DIR/bin"
 cat > "$STUB_DIR/bin/gh" <<'STUB'
@@ -318,7 +318,7 @@ case "$verb" in
     out="$(jq -c --arg l "$label" '[.[] | select(.labels | index($l)) | {number, title}]' "$STUB_GH_ISSUES")"
     if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
     exit 0 ;;
-  "issue create"|"issue comment"|"issue close")
+  "issue create"|"issue comment"|"issue close"|"issue edit")
     title=""; body=""; num=""; a=("$@")
     for ((i = 2; i < ${#a[@]}; i++)); do
       case "${a[i]}" in
@@ -587,6 +587,9 @@ ARM_GUARD_FX="$(fx "$G_BLOCK")"
 arm_case "#13534 awaiting-resume with no waiting run" "$(fx "$R_ACT_DONE")" "awaiting-resume"
 assert "#13534 …the detail says Dispatch and NOT Approve, and links the runs page" \
   "grep -qF 'Dispatch: gh workflow run cutover-inngest.yml -f op=resume' <<<\"\$ARM_DETAIL\" && [[ \$(grep -c 'Approve' <<<\"\$ARM_DETAIL\") -eq 0 ]] && grep -qF 'actions/workflows/cutover-inngest.yml' <<<\"\$ARM_DETAIL\""
+# Who may act: both arms (Approve above, Dispatch here) carry the owner-only approval sentence.
+assert "#13534 both NEXT_STEP arms say the approval is the owner's and an agent never approves it (runbook A1b)" \
+  "grep -qF \"Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b).\" <<<\"\$AR_DETAIL\" && grep -qF 'an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b).' <<<\"\$ARM_DETAIL\""
 ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_RESUME"; ARM_GH_RUNS_RC=1
 arm_case "#13534 awaiting-resume when the waiting-run lookup fails" "$(fx "$R_ACT_DONE")" "awaiting-resume"
 assert "#13534 …the detail says Dispatch and that the waiting runs could not be listed (gh rc=1), rc 0" \
@@ -993,10 +996,10 @@ extract_run '^      - name: File or comment dedicated-host issue' > "$FILER_BODY
 FILER_N=$(wc -l < "$FILER_BODY" | tr -d '[:space:]')
 assert "#13534 the not-serving filer's run body extracted non-vacuously (>15 lines, got $FILER_N)" "[[ '$FILER_N' -gt 15 ]]"
 FILER_RC=0; FILER_GH=""; FILER_BODIES=""
-run_filer() { # $1 = open-issues JSON file
+run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resume)
   local ghargv bodies; ghargv="$(mktemp)"; bodies="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies")
   FILER_RC=0
-  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" VERDICT=awaiting-resume DETAIL="NOT serving, and the cause is known" RUN_URL=https://example.invalid/run/1
+  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" VERDICT="${2:-awaiting-resume}" DETAIL="NOT serving, and the cause is known" RUN_URL=https://example.invalid/run/1
     export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$1" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
     export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
     bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >/dev/null 2>&1 || FILER_RC=$?
@@ -1012,6 +1015,15 @@ assert "#13534 filer EXECUTED facing an open consumer-broken issue: gh issue cre
 run_filer "$ISSUES_NOTSERVING"
 assert "#13534 filer EXECUTED facing an open not-serving issue: gh issue comment on #12, no create (rc $FILER_RC)" \
   "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue create' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
+# The body is refreshed to the CURRENT verdict alongside the comment: exactly one edit, of #12 only.
+assert "#13534 …and refreshes that issue's body: exactly one gh issue edit, of #12" \
+  "[[ \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit' '$FILER_BODIES') -eq 1 ]]"
+# The footer follows the verdict: awaiting-resume names op=resume, never the brake/cutover-window text.
+assert "#13534 awaiting-resume footer: 'The recovery is op=resume, named above.' and no standing-rollback-flag sentence" \
+  "grep -qF 'cannot reach 10.0.1.40. The recovery is op=resume, named above.' '$FILER_BODIES' && [[ \$(grep -c 'standing rollback flag' '$FILER_BODIES') -eq 0 ]]"
+run_filer "$ISSUES_NOTSERVING" not-serving
+assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, never 'The recovery is op=resume'" \
+  "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
 assert "#13534 the strict gh stub refused no argv from the executed filer" "[[ ! -s '$REFUSALS' ]]"
 
 echo
@@ -1045,7 +1057,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # matrix and its dispatch count (canary subtracted); the byte-identical filer if: and the producer
 # conjunct; the run-name pin and the resume-only filter; the 5-argument census; the executed
 # not-serving filer (extraction, two dedupe rows, refusal log).
-EXPECTED_ASSERTIONS=208
+# 208 -> 212 (#13534 review W1-W3, +4): both NEXT_STEP arms carry the owner-only approval sentence
+# (1); the filer refreshes the open issue's body with exactly one issue edit (1); the verdict-aware
+# footer, awaiting-resume and not-serving (2).
+EXPECTED_ASSERTIONS=212
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
