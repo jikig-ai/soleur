@@ -77,7 +77,7 @@ describe("keyward-admin envelopes", () => {
     expect(st.json.labels.map((l) => l.label)).toEqual(["prd"]);
     expect(st.json.global_lock).toBeNull();
     expect(cap.sent.length).toBeGreaterThan(0);
-    expect(cap.sent.every((s) => s.url.includes("sentry.io"))).toBe(true);
+    expect(cap.sent.every((s) => new URL(s.url).hostname.endsWith(".sentry.io"))).toBe(true);
   });
 
   test("the lock-only key cannot arm or open a window", async () => {
