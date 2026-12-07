@@ -1136,13 +1136,14 @@ assert "#7674 filer EXECUTED, same verdict but a changed detail: exactly one edi
   "[[ \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
 # Same verdict AND same body: #12 carries exactly the body this run would write, except its `Run:`
 # line names an older run. Built from the filer's own created body, so it tracks any footer change.
+# The body is edited on every run (E3), so this still edits — the verdict gate keeps the comment off.
 run_filer "$GH_ISSUES_NONE"
 IDENT_BODY="$(sed '1d' "$FILER_BODIES" | sed 's|^Run: .*|Run: https://example.invalid/run/0|')"
 ISSUES_IDENT="$(mktemp)"; SCRATCH+=("$ISSUES_IDENT")
 jq -n --arg b "$IDENT_BODY" '[{number: 12, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], body: $b}]' > "$ISSUES_IDENT"
 run_filer "$ISSUES_IDENT"
-assert "#7674 filer EXECUTED, same verdict and the same body but for its Run: line: no comment, no edit, no create (rc $FILER_RC)" \
-  "grep -qF 'verdict: \`awaiting-resume\`' '$ISSUES_IDENT' && [[ \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
+assert "#7674 filer EXECUTED, same verdict and the same body but for its Run: line: one edit of #12 (edited every run), no comment, no create (rc $FILER_RC)" \
+  "grep -qF 'verdict: \`awaiting-resume\`' '$ISSUES_IDENT' && [[ \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
 run_filer "$ISSUES_DIFF"
 assert "#7674 filer EXECUTED, issue's FIRST line reports another verdict: exactly one comment and one edit of #12" \
   "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 2 && '$FILER_RC' -eq 0 ]]"
@@ -1315,6 +1316,8 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 246 (#13534 review E1, +0): the waiting-run pin now reads `timeout 20 gh run list` (in place).
 # 246 -> 248 (#8077 review E2, +2): the no-live-scheduler close fires with no probe failure mode (1)
 # and not when the probe recorded one (1); IFV re-pinned 19 -> 21 in place.
+# 248 (#7674 review E3, +0): the filer edits the body on every run — the identical-body row now
+# expects one edit and no comment (re-worded in place).
 EXPECTED_ASSERTIONS=248
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
