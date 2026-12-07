@@ -681,6 +681,270 @@ def line_comment_view(text: str) -> str:
     return re.sub(r"(?m)(^|[\s;&|()])#.*$", r"\1", text)
 
 
+_C_COMMENT_EXTS = frozenset({".ts", ".tsx", ".js", ".mjs", ".cjs"})
+
+
+def _skip_js_quoted(text: str, i: int, quote: str) -> int:
+    """text[i] is `'` or `"`; return the index just past its closing quote (or
+    at an unescaped newline, since JS single/double-quoted strings cannot cross
+    unescaped newlines)."""
+    n = len(text)
+    j = i + 1
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "\n":
+            return j
+        if c == quote:
+            return j + 1
+        j += 1
+    return n
+
+
+def _scan_js_template(text: str, i: int, out: list[str]) -> int:
+    """text[i] is `` ` ``; preserve template text while blanking `//` and
+    `/* */` comments inside `${ ... }` interpolations."""
+    n = len(text)
+    j = i + 1
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "`":
+            return j + 1
+        if text.startswith("${", j):
+            j = _scan_js_code(text, j + 2, out, stop_on_rbrace=True)
+            continue
+        j += 1
+    return n
+
+
+def _scan_js_code(
+    text: str, start: int, out: list[str], stop_on_rbrace: bool = False
+) -> int:
+    n = len(text)
+    i = start
+    depth = 0
+    while i < n:
+        c = text[i]
+        if stop_on_rbrace:
+            if c == "{":
+                depth += 1
+                i += 1
+                continue
+            if c == "}":
+                if depth == 0:
+                    return i + 1
+                depth -= 1
+                i += 1
+                continue
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if c in ('"', "'"):
+            i = _skip_js_quoted(text, i, c)
+            continue
+        if c == "`":
+            i = _scan_js_template(text, i, out)
+            continue
+        i += 1
+    return n
+
+
+def js_comment_view(text: str) -> str:
+    """JS/TS code view for POSITIVE-evidence scans (.ts/.tsx/.js/.mjs/.cjs):
+    blanks `//` and `/* */` comments outside string and template literals
+    (including comments inside `${...}` template interpolations), while
+    preserving string literals so URLs like `"https://..."` are not corrupted."""
+    out = list(text)
+    _scan_js_code(text, 0, out, stop_on_rbrace=False)
+    return "".join(out)
+
+
+def _enforcement_view(f: Path, cache: dict) -> str:
+    """Language-appropriate comment-stripped view of an enforcement file."""
+    if f.suffix.lower() in _C_COMMENT_EXTS:
+        key = (f, "js-view")
+        if key not in cache:
+            text = cache.get(f)
+            if text is None:
+                text = read_text(f)
+                cache[f] = text
+            cache[key] = js_comment_view(text)
+        return cache[key]
+    return _infra_view(f, cache)
+
+
+def _resolve_confined_path(
+    path: str,
+    repo_root: Path,
+    *,
+    infra_file_set: set[Path] | None = None,
+    require_apps: bool = False,
+) -> Path | None:
+    """Canonical hermetic path confinement: relative POSIX spelling with no
+    `.`, `..`, or `//`, regular file under `repo_root`, no symlink at any
+    depth. Optionally requires membership in `infra_file_set` (`apps/*/infra/`)
+    or placement under `apps/<app>/<file>` (`len(parts) >= 3`)."""
+    pp = PurePosixPath(path)
+    if pp.as_posix() != path or pp.is_absolute() or ".." in pp.parts or not pp.parts:
+        return None
+    if require_apps and (pp.parts[0] != "apps" or len(pp.parts) < 3):
+        return None
+    target = repo_root / path
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return None
+    if resolved != target or not target.is_file():
+        return None
+    if infra_file_set is not None and target not in infra_file_set:
+        return None
+    return target
+
+
+def check_bind_mounted_luks_row(
+    row: dict,
+    stores_by_name: dict[str, list[dict]],
+    ledger: dict,
+    tf_inventory: dict[str, list[str]],
+    infra_files: list[Path],
+    cache: dict,
+    fails: list[str],
+    repo_root: Path,
+) -> None:
+    """R-PR3C-LEDGER-LUKS (#13365): verify a non-IaC mechanism:luks row backed
+    by bind mounts onto one or more IaC device_binding LUKS volumes."""
+    store_addr = row["store"]
+    bmo = row["bind_mounted_onto"]
+    mapper = bmo["mapper"]
+
+    parsed = parse_address(store_addr)
+    store_type = parsed[0] if parsed else ""
+    tf_addrs = {addr for addrs in tf_inventory.values() for addr in addrs}
+    # MUTATION-TARGET: MB-B1 start (hard IaC partition — no Terraform store_classes type or inventoried resource may use bind_mounted_onto)
+    if store_type in ledger["store_classes"] or store_addr in tf_addrs:
+        fails.append(
+            f"FAIL: {store_addr} is an IaC-managed resource and cannot use "
+            "bind_mounted_onto -> use device_binding for IaC store_classes / "
+            "Terraform-inventoried resources"
+        )
+        return
+    # MUTATION-TARGET: MB-B1 end
+
+    # MUTATION-TARGET: MB-B2 start (direct LUKS backing-store and mapper join — rejects plaintext, missing/dup/self, transitive bind_mounted_onto, and mapper mismatch)
+    for target_store in bmo["stores"]:
+        if target_store == store_addr:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.stores cannot reference itself "
+                f"({target_store}) -> reference the backing host device_binding luks store(s)"
+            )
+            return
+        matches = stores_by_name.get(target_store, [])
+        if len(matches) != 1:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.stores target '{target_store}' "
+                f"resolved to {len(matches)} ledger row(s) (expected 1) -> reference an "
+                "existing unique device_binding luks row"
+            )
+            return
+        t_row = matches[0]
+        t_mech = t_row["at_rest"]["mechanism"]
+        t_db = t_row.get("device_binding")
+        if t_mech != "luks" or not t_db:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.stores target '{target_store}' "
+                f"is not a direct device_binding luks row (mechanism={t_mech!r}, "
+                f"has_device_binding={bool(t_db)}) -> a bind-mounted row must be backed "
+                "directly by mechanism:luks store(s) carrying device_binding"
+            )
+            return
+        if t_db["mapper"] != mapper:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.mapper '{mapper}' does not match "
+                f"backing store '{target_store}' device_binding.mapper '{t_db['mapper']}' "
+                "-> make bind_mounted_onto.mapper match every backing store's device_binding.mapper"
+            )
+            return
+    # MUTATION-TARGET: MB-B2 end
+
+    infra_file_set = set(infra_files)
+    for mp in bmo["mount_points"]:
+        mp_path = mp["file"]
+        target = _resolve_confined_path(
+            mp_path, repo_root, infra_file_set=infra_file_set
+        )
+        if target is None:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.mount_points file '{mp_path}' "
+                "must be a canonical relative path to a regular file under apps/*/infra/ "
+                "(no '..', '.', '//' or symlink) -> fix the mount_points path"
+            )
+            continue
+        view = _infra_view(target, cache)
+        min_occ = mp["min_occurrences"]
+        # MUTATION-TARGET: MB-B3 start (comment-stripped -v bind-mount verification)
+        for cpath in mp["container_paths"]:
+            pat = re.compile(
+                rf"(?:^|\s)-v\s+[\"']?[^\s\"']+:{re.escape(cpath)}(?::[^\s\"']+)?[\"']?(?=\s|\\|$)",
+                re.MULTILINE,
+            )
+            count = len(pat.findall(view))
+            if count < min_occ:
+                fails.append(
+                    f"FAIL: {store_addr} bind_mounted_onto mount_points {mp_path} has "
+                    f"{count} '-v ...:{cpath}' bind-mount(s) (expected >= {min_occ}) -> "
+                    f"verify the container bind mount for {cpath} is present and uncommented"
+                )
+        # MUTATION-TARGET: MB-B3 end
+        # MUTATION-TARGET: MB-B4 start (host-side LUKS mapper pin in every mount_points file)
+        mapper_dev = f"/dev/mapper/{mapper}"
+        if mapper_dev not in view:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto mount_points {mp_path} does not "
+                f"reference '{mapper_dev}' (comment-stripped) -> verify the host-side "
+                f"LUKS mapper pin '{mapper_dev}' is present and uncommented in {mp_path}"
+            )
+        # MUTATION-TARGET: MB-B4 end
+
+    for eb in bmo["enforced_by"]:
+        eb_path = eb["file"]
+        target = _resolve_confined_path(eb_path, repo_root, require_apps=True)
+        if target is None:
+            fails.append(
+                f"FAIL: {store_addr} bind_mounted_onto.enforced_by file '{eb_path}' "
+                "must be a canonical relative path to a regular file under apps/ "
+                "(at least apps/<app>/<file>, no '..', '.', '//' or symlink) -> "
+                "fix the enforced_by path"
+            )
+            continue
+        view = _enforcement_view(target, cache)
+        # MUTATION-TARGET: MB-B5 start (comment-stripped enforcement anchor verification)
+        for anchor in eb["anchors"]:
+            if anchor not in view:
+                fails.append(
+                    f"FAIL: {store_addr} bind_mounted_onto enforced_by {eb_path} is "
+                    f"missing anchor '{anchor}' (comment-stripped) -> restore the "
+                    f"enforcement anchor in {eb_path} or update the ledger"
+                )
+        # MUTATION-TARGET: MB-B5 end
+
+
 def decl_blocks(f: Path, cache: dict) -> list[tuple[str, str, str, str]]:
     """[(type, name, code_block, skeleton_block)] for one .tf file; headers are matched on the
     comment-free code view and braces on the string-free skeleton."""
@@ -1738,6 +2002,105 @@ def _validate_store(s: dict, i: int) -> list[str]:
                         )
                     for f in sorted(set(kc) - set(KEY_CHAIN_FIELDS)):
                         errs.append(f"{prefix}.device_binding.key_chain has unexpected key '{f}'")
+    if "device_binding" in s and "bind_mounted_onto" in s:
+        errs.append(
+            f"{prefix} cannot carry both 'device_binding' and 'bind_mounted_onto' (mutually exclusive)"
+        )
+    if "bind_mounted_onto" in s:
+        mech = (s.get("at_rest") or {}).get("mechanism") if isinstance(s.get("at_rest"), dict) else None
+        if mech != "luks":
+            errs.append(f"{prefix}.bind_mounted_onto applies to a mechanism:luks row only")
+        bmo = s["bind_mounted_onto"]
+        if not isinstance(bmo, dict):
+            errs.append(f"{prefix}.bind_mounted_onto must be an object")
+        else:
+            bmo_req = ("mapper", "stores", "mount_points", "enforced_by")
+            for f in bmo_req:
+                if f not in bmo:
+                    errs.append(f"{prefix}.bind_mounted_onto missing '{f}'")
+            for f in sorted(set(bmo) - set(bmo_req)):
+                errs.append(f"{prefix}.bind_mounted_onto has unexpected key '{f}'")
+            if "mapper" in bmo and not (isinstance(bmo["mapper"], str) and bmo["mapper"].strip()):
+                errs.append(f"{prefix}.bind_mounted_onto.mapper must be a non-empty string")
+            if "stores" in bmo:
+                st = bmo["stores"]
+                if not isinstance(st, list) or not st:
+                    errs.append(f"{prefix}.bind_mounted_onto.stores must be a non-empty list")
+                elif any(not (isinstance(x, str) and x) for x in st):
+                    errs.append(f"{prefix}.bind_mounted_onto.stores entries must be non-empty strings")
+                elif len(set(st)) != len(st):
+                    errs.append(f"{prefix}.bind_mounted_onto.stores must not contain duplicates")
+            if "mount_points" in bmo:
+                mps = bmo["mount_points"]
+                if not isinstance(mps, list) or not mps:
+                    errs.append(f"{prefix}.bind_mounted_onto.mount_points must be a non-empty list")
+                else:
+                    mp_req = ("file", "container_paths", "min_occurrences")
+                    for j, mp in enumerate(mps):
+                        mp_pfx = f"{prefix}.bind_mounted_onto.mount_points[{j}]"
+                        if not isinstance(mp, dict):
+                            errs.append(f"{mp_pfx} must be an object")
+                            continue
+                        for f in mp_req:
+                            if f not in mp:
+                                errs.append(f"{mp_pfx} missing '{f}'")
+                        for f in sorted(set(mp) - set(mp_req)):
+                            errs.append(f"{mp_pfx} has unexpected key '{f}'")
+                        if "file" in mp and not (isinstance(mp["file"], str) and mp["file"]):
+                            errs.append(f"{mp_pfx}.file must be a non-empty string")
+                        if "container_paths" in mp:
+                            cps = mp["container_paths"]
+                            if not isinstance(cps, list) or not cps:
+                                errs.append(f"{mp_pfx}.container_paths must be a non-empty list")
+                            elif any(
+                                not isinstance(cp, str)
+                                or not cp.startswith("/")
+                                or len(cp) < 2
+                                or "\n" in cp
+                                for cp in cps
+                            ):
+                                errs.append(
+                                    f"{mp_pfx}.container_paths entries must be absolute paths matching '^/.+'"
+                                )
+                            elif len(set(cps)) != len(cps):
+                                errs.append(f"{mp_pfx}.container_paths must not contain duplicates")
+                        if "min_occurrences" in mp:
+                            mo = mp["min_occurrences"]
+                            if not isinstance(mo, int) or isinstance(mo, bool) or mo < 1:
+                                errs.append(f"{mp_pfx}.min_occurrences must be an integer >= 1")
+            if "enforced_by" in bmo:
+                ebs = bmo["enforced_by"]
+                if not isinstance(ebs, list) or not ebs:
+                    errs.append(f"{prefix}.bind_mounted_onto.enforced_by must be a non-empty list")
+                else:
+                    eb_req = ("file", "anchors")
+                    for j, eb in enumerate(ebs):
+                        eb_pfx = f"{prefix}.bind_mounted_onto.enforced_by[{j}]"
+                        if not isinstance(eb, dict):
+                            errs.append(f"{eb_pfx} must be an object")
+                            continue
+                        for f in eb_req:
+                            if f not in eb:
+                                errs.append(f"{eb_pfx} missing '{f}'")
+                        for f in sorted(set(eb) - set(eb_req)):
+                            errs.append(f"{eb_pfx} has unexpected key '{f}'")
+                        if "file" in eb and not (isinstance(eb["file"], str) and eb["file"]):
+                            errs.append(f"{eb_pfx}.file must be a non-empty string")
+                        if "anchors" in eb:
+                            ancs = eb["anchors"]
+                            if not isinstance(ancs, list) or not ancs:
+                                errs.append(f"{eb_pfx}.anchors must be a non-empty list")
+                            elif any(
+                                not isinstance(a, str)
+                                or len(a.strip()) < MIN_ANCHOR_LEN
+                                or "\n" in a
+                                for a in ancs
+                            ):
+                                errs.append(
+                                    f"{eb_pfx}.anchors entries must be single-line strings (>= {MIN_ANCHOR_LEN} chars)"
+                                )
+                            elif len(set(ancs)) != len(ancs):
+                                errs.append(f"{eb_pfx}.anchors must not contain duplicates")
     return errs
 
 
@@ -1867,10 +2230,33 @@ def run_sweep(
     check_password_claims(ledger, tf_files, cache, fails)
     check_apparatus_pins(ledger, fails)
 
+    stores_by_name: dict[str, list[dict]] = {}
+    for row in ledger["stores"]:
+        stores_by_name.setdefault(row["store"], []).append(row)
+
     for row in ledger["stores"]:
         mech = row["at_rest"]["mechanism"]
         if mech == "luks":
-            check_luks_row(row, tf_files, infra_files, cache, fails, repo_root)
+            if row.get("device_binding"):
+                check_luks_row(row, tf_files, infra_files, cache, fails, repo_root)
+            elif row.get("bind_mounted_onto"):
+                check_bind_mounted_luks_row(
+                    row,
+                    stores_by_name,
+                    ledger,
+                    tf_inventory,
+                    infra_files,
+                    cache,
+                    fails,
+                    repo_root,
+                )
+            else:
+                fails.append(
+                    f"FAIL: {row['store']} mechanism:luks requires device_binding"
+                    "{volume,attachment,mapper} or bind_mounted_onto"
+                    "{mapper,stores,mount_points,enforced_by} -> add device_binding "
+                    "(IaC volume) or bind_mounted_onto (non-IaC bind mount) to the stores[] row"
+                )
         check_at_rest(row, today, repo_root, fails)
 
     for conn in ledger["connections"]:

@@ -5319,13 +5319,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # resolved against the real tree too, on every row since #8620 — currently
 # docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
 # their published mirrors under plugins/soleur/docs/pages/legal/
-# (check_disclosed_as_resolves). Fixture trees are writes.
+# (check_disclosed_as_resolves). Since #13365 (R-PR3C-LEDGER-LUKS), non-IaC
+# bind_mounted_onto LUKS rows also verify enforcement anchors in
+# apps/web-platform/server/readiness.ts (ci-deploy.sh and cloud-init.yml are
+# already covered by glob:apps/*/infra/**). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
   "apps/web-platform/infra/"
+  "apps/web-platform/server/readiness.ts"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
