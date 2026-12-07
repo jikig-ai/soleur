@@ -6701,6 +6701,11 @@ if want_scripts; then
   # .github/actions/**/*.test.sh is not in SUITE_GLOBS, so without this line the suite
   # runs in zero runners (the #5417 class: green CI over no coverage).
   run_suite "scripts/infra-credentials-loader" bash .github/actions/infra-credentials/infra-credentials.test.sh
+  # #12867 J-a: the cf-tunnel-ssh-bridge generator, teardown and run-body suites. .github/actions/**
+  # is not in SUITE_GLOBS, so these lines are their only registration.
+  run_suite "actions/cf-tunnel-ssh-bridge/write-ssh-config" bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/teardown" bash .github/actions/cf-tunnel-ssh-bridge/teardown.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/bridge-run-bodies" bash .github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh
   # APP_DOMAIN_BASE derivation, consumed by both D10 arms of registry-luks-recut and by
   # cf-tunnel-registry-bridge. It replaced a Doppler read of a secret that exists in no config
   # of the soleur project. Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
