@@ -28,7 +28,7 @@ The work ships in three PRs:
 
 - **Slice A (this branch):** the keyward service, its Terraform root, the operator CLI, the ADR and C4, Sentry alerts, an uptime monitor and a deploy watcher. Dark, and deployed *after* merge.
 - **Slice B:** the host client, enroll and bind at birth, dual-path reopen (keyward first, Doppler fallback), the primary IPv4, the replace gate, and the app's outage message.
-- **Slice C:** after a 14-day soak, removal of the Doppler keyslot, the secret, the token and the `random_password` state, plus the legal text.
+- **Slice C:** after a 14-day observation period, removal of the Doppler keyslot, the secret, the token and the `random_password` state, plus the legal text.
 
 Phase 3 (online re-encrypt) is deferred to #13633.
 
@@ -657,7 +657,7 @@ An unauthenticated request mutates no state.
 - **Product (CPO):** *sign-off with conditions*. Here is how v2 handles each condition:
   1. **No false locks:** met. There is no automatic lock.
   2. **Crash tests:** Guard 1, plus the slice B client tests.
-  3. **14-day soak before slice C:** a slice C gate.
+  3. **14-day observation period before slice C:** a slice C gate.
   4. **Self-clearing refusals retried:** the client retries non-terminal failures without limit.
   5. **Rate-limit outage:** no longer applies, because there is no rate limit.
   6. **Replace refuses without a window:** C7.
@@ -823,7 +823,7 @@ Founder-stated check: none was captured. This run continued after a context comp
 
 ## Success Metrics
 
-- After slice B, every git-data reopen reports `unlock_path=keyward` (Better Stack, by stage) over the 14-day soak, with zero false refusals.
+- After slice B, every git-data reopen reports `unlock_path=keyward` (Better Stack, by stage) over the 14-day observation period, with zero false refusals.
 - After slice C, the git-data key chain in the encryption ledger is exactly keyward plus R. No unlock credential remains in `user_data`, state or Doppler.
 
 ## References & Research
