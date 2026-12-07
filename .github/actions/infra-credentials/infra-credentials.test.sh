@@ -94,7 +94,9 @@ if body is None:
 for marker in ("PRIV_BUCKET=", "META_FILTER=", "git_data_root_state_pair_half_set",
                "privileged_source_missing", "legacy_hcloud_readonly_absent",
                "MIN_EXPORTED=", "GAR_NAME=",
-               "DP_DEPLOY_CHANNEL", "soleur-deploy-channel", "tier_b_deploy_channel"):
+               "DP_DEPLOY_CHANNEL", "soleur-deploy-channel", "tier_b_deploy_channel",
+               "R2_NAMES=", "R2_STANDIN=", "r2_account_tokens_absent", "r2_account_tokens_legacy_arm",
+               "r2_account_tokens_aliased", "github_app_runtime_token_input_invalid"):
     if marker not in body:
         print(f"EXTRACTION LOST A DEFINING CONSTRUCT: {marker!r}", file=sys.stderr)
         sys.exit(3)
@@ -187,7 +189,11 @@ dc_clienv_tls="DOPPLER_VERIFY""_TLS"
 #
 # Runs the extracted body under the RUNNER's shell, not ours.
 run_loader() {
-  local infra="$1" legacy="$2" migrated="$3" payload_json="$4" download_rc="${5:-0}" optin="${6:-false}" project="${7:-soleur-infra-privileged}" deploy_tok="${8:-}"
+  local infra="$1" legacy="$2" migrated="$3" payload_json="$4" download_rc="${5:-0}" optin="${6-false}" project="${7:-soleur-infra-privileged}" deploy_tok="${8:-}"
+  # Argument 6 is `-` not `:-` too, so gar.1 can pass an explicit "" (D1).
+  # Argument 9 (#13199 P3): the R2 account-token opt-in. POSITIONAL, like the App-runtime knob,
+  # so it cannot leak into a later row; `-` not `:-`, so an explicit "" reaches the loader (r2.9).
+  local r2optin="${9-false}"
   local case_dir; case_dir="$(mktemp -d "$WORK/case.XXXXXXXX")"
   assert_fixture_dir "$case_dir"
   printf '%s' "$payload_json" > "$case_dir/payload.json"
@@ -206,6 +212,7 @@ run_loader() {
     STUB_EXPECT_DEPLOY_TOKEN="${STUB_EXPECT_DEPLOY_TOKEN:-dp.st.DEPLOY-FIXTURE}" \
     GIT_DATA_ROOT_STATE_MIGRATED="$migrated" \
     GITHUB_APP_RUNTIME_OPT_IN="$optin" \
+    R2_ACCOUNT_TOKENS_OPT_IN="$r2optin" \
     STUB_CALLS="$case_dir/calls" \
     STUB_PAYLOAD="$case_dir/payload.json" \
     STUB_DEPLOY_PAYLOAD="${STUB_DEPLOY_PAYLOAD:-}" \
@@ -316,6 +323,10 @@ run_loader "" "" "" "{}"
 [[ "$LOADER_RC" -ne 0 ]] && pass "row2: no credential source is a refusal" || fail "row2: exited 0"
 said "no_credential_source" && pass "row2: names the verdict" || fail "row2: no verdict word"
 
+# The inert R2 stand-in the loader writes for a withheld token (#13199 P3). One definition for
+# every row below; a literal here, so an edit to the loader's own constant reds rows 3/dc4/r2.*.
+R2_STANDIN_EXPECTED="0000000000tierAplaceholder0000000000zzzz"
+
 # ======================================================================
 # ROW 3 — Tier-B happy path.
 # ======================================================================
@@ -324,8 +335,11 @@ run_loader "dp.st.TIERB-FIXTURE" "dp.st.LEGACY-FIXTURE" "" "$(full_payload)"
 [[ "$(out_get source)" == "tier_b" ]] && pass "row3: source=tier_b" || fail "row3: source=$(out_get source)"
 env_has "HCLOUD_TOKEN"    && pass "row3: exports the plain name"  || fail "row3: no plain HCLOUD_TOKEN"
 env_has "TF_VAR_hcloud_token" && pass "row3: exports the TF_VAR_ form" || fail "row3: no TF_VAR_hcloud_token"
-# #13199 P2: the Soleur-account R2 token reaches Terraform through the generic TF_VAR_ loop (pins existing behaviour).
-env_has "TF_VAR_cf_api_token_r2_soleur" && pass "row3: maps CF_API_TOKEN_R2_SOLEUR -> TF_VAR_cf_api_token_r2_soleur" || fail "row3: no TF_VAR_cf_api_token_r2_soleur"
+# #13199 P3 (was P2's "maps through the generic loop"): by DEFAULT the account-wide R2 token is
+# WITHHELD -- the name is defined, and its last value is the inert stand-in, not the fixture.
+[[ "$(env_last TF_VAR_cf_api_token_r2_soleur)" == "$R2_STANDIN_EXPECTED" ]] \
+  && pass "row3: TF_VAR_cf_api_token_r2_soleur is the stand-in by default (withheld, #13199 P3)" \
+  || fail "row3: TF_VAR_cf_api_token_r2_soleur=[$(env_last TF_VAR_cf_api_token_r2_soleur >/dev/null && echo '<not the stand-in>' || echo '<undefined>')]"
 # The PEM must survive intact: a `printf 'K=V\n'` export truncates at the first newline
 # and the provider then reports an unparseable key.
 grep -qF -- "$PEM_E" "$LOADER_DIR/github_env" \
@@ -759,8 +773,8 @@ grep -qxF "::add-mask::dc-cf-secret-fixture" "$LOADER_DIR/stdout" \
 
 # ROW dc4 -- narrow mode runs NONE of the broad-mode behaviour. The trap is fully
 # armed: every trigger is present in the payload AND in the env (opt-in true,
-# migrated=1), and none may fire.
-run_loader "" "dp.st.LEGACY-FIXTURE" "1" "$(dc_payload)" 0 true "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE"
+# migrated=1, and since #13199 P3 the R2 opt-in too), and none may fire.
+run_loader "" "dp.st.LEGACY-FIXTURE" "1" "$(dc_payload)" 0 true "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE" true
 [[ "$LOADER_RC" -eq 0 ]] && pass "dc4: rc 0 even with GIT_DATA_ROOT_STATE_MIGRATED=1 (the latch is broad-only)" \
   || fail "dc4: rc=$LOADER_RC -- the migrated latch ran in narrow mode"
 env_has "AWS_ACCESS_KEY_ID" && fail "dc4: state-bucket aliasing ran in narrow mode (AWS_ACCESS_KEY_ID defined)" \
@@ -783,6 +797,11 @@ env_has "TF_STATE_AWS_ACCESS_KEY_ID" && pass "dc4: the TF_STATE pair still expor
 [[ "$(env_last TF_VAR_github_app_runtime_token_delivered)" == "false" ]] \
   && pass "dc4: the delivering flag is forced back to false inside the narrow arm" \
   || fail "dc4: delivered flag=[$(env_last TF_VAR_github_app_runtime_token_delivered || echo '<undefined>')] — an opted-in narrow job reported itself a deliverer"
+# #13199 P3: the R2 opt-in is armed too; with no narrow-arm verdict the run still exits 0 (above)
+# and the Soleur-account name stays at the stand-in.
+[[ "$(env_last TF_VAR_cf_api_token_r2_soleur)" == "$R2_STANDIN_EXPECTED" ]] \
+  && pass "dc4: an R2-opted-in narrow job keeps the stand-in (narrow mode never delivers the R2 tokens)" \
+  || fail "dc4: TF_VAR_cf_api_token_r2_soleur is not the stand-in in an R2-opted-in narrow run"
 
 # ======================================================================
 # ROW dc5 -- mutation fixtures. Each mutant is the REAL action.yml with one edit,
@@ -1349,6 +1368,352 @@ else
   fail "siteB: the PR-plan step could not be extracted (the workflow no longer has the verdict word, or the step was renamed)"
 fi
 
+# ======================================================================
+# GUARD R2 (#13199 P3 precondition; plan rows 9.0-9.9 and mutants 9.m(a)-(g), labelled r2.N
+# here because "row9" already names the --preserve-env sentinel above).
+#
+# PROPERTY. CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2 (plain + TF_VAR_) are, in every job whose
+# loader step SUCCEEDS, either the real value (Tier-B arm, opted in, both present) or the inert
+# stand-in -- never absent (a prd_terraform plant would win under --preserve-env) and never the
+# real value without the opt-in. The value that must never appear is the fixture value in a
+# non-opted run, so that is what most rows assert, over the whole env file. An input refusal
+# runs before ANY $GITHUB_ENV write (r2.9 and gar.1 assert the file is empty).
+# ======================================================================
+R2_ALL=(CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur CF_API_TOKEN_R2 TF_VAR_cf_api_token_r2)
+R2_RUNBOOK_TITLE="R2 account tokens: withheld by default (#13199 P3)"
+r2_payload() { # <jq-filter applied to full_payload>
+  full_payload | "$REAL_JQ" -c "${1:-.}"
+}
+r2_run() { # <r2-optin> <payload> [infra] [legacy] [project] [deploy-token]
+  run_loader "${3-dp.st.TIERB-FIXTURE}" "${4-}" "" "$2" 0 false "${5:-soleur-infra-privileged}" "${6:-}" "$1"
+}
+# 0 when all four names are DEFINED and their last value is the stand-in.
+r2_standin() {
+  local n
+  for n in "${R2_ALL[@]}"; do
+    env_last "$n" >/dev/null || { R2_WHY="$n undefined"; return 1; }
+    [[ "$(env_last "$n")" == "$R2_STANDIN_EXPECTED" ]] || { R2_WHY="$n is not the stand-in"; return 1; }
+  done
+}
+# 0 when NO given value (default: both R2 fixtures) appears anywhere in the env file (not just
+# "not last"). grep's own status is read: 1 is "absent", 0 "present", 2 an unreadable file.
+r2_no_fixture() {
+  local v rc
+  (( $# )) || set -- cf-soleur-fixture cf-fixture
+  for v in "$@"; do
+    rc=0; grep -qF -- "$v" "$LOADER_DIR/github_env" || rc=$?
+    [[ "$rc" -eq 1 ]] || { R2_WHY="$v reached \$GITHUB_ENV (grep rc=$rc)"; return 1; }
+  done
+}
+# No Doppler call of ANY kind ran (the stub records every invocation).
+r2_no_secrets_call() { [[ ! -s "$LOADER_DIR/calls" ]]; }
+
+# ---- predicates (one per named row; the mutants below must turn the NAMED one red) ----
+R2_WHY=""
+p_r2_1() { # Tier B, not opted in, both present: withheld.
+  r2_run false "$(full_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  r2_standin || return 1
+  r2_no_fixture || return 1
+  said "r2_account_tokens=withheld" || { R2_WHY="no r2_account_tokens=withheld"; return 1; }
+  env_has "HCLOUD_TOKEN" || { R2_WHY="withholding withheld HCLOUD_TOKEN too"; return 1; }
+}
+p_r2_2() { # Tier B, opted in, both present: delivered, masked, printed only inside the mask.
+  r2_run true "$(full_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local n v
+  for n in CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur; do
+    [[ "$(env_last "$n")" == "cf-soleur-fixture" ]] || { R2_WHY="$n not delivered"; return 1; }
+  done
+  for n in CF_API_TOKEN_R2 TF_VAR_cf_api_token_r2; do
+    [[ "$(env_last "$n")" == "cf-fixture" ]] || { R2_WHY="$n not delivered"; return 1; }
+  done
+  for v in cf-soleur-fixture cf-fixture; do
+    [[ "$(cat "$LOADER_DIR/stdout" "$LOADER_DIR/stderr" | grep -cF -- "$v" || true)" -eq 1 ]] \
+      || { R2_WHY="$v printed outside its mask line"; return 1; }
+    grep -qxF -- "::add-mask::$v" "$LOADER_DIR/stdout" || { R2_WHY="$v never masked"; return 1; }
+  done
+  said "r2_account_tokens=delivered" || { R2_WHY="no r2_account_tokens=delivered"; return 1; }
+}
+p_r2_3() { # SECOND MEMBER: opted in with one, the other, or neither -> refusal naming exactly the missing ones.
+  local spec filter want
+  for spec in 'del(.CF_API_TOKEN_R2)|CF_API_TOKEN_R2' \
+              'del(.CF_API_TOKEN_R2_SOLEUR)|CF_API_TOKEN_R2_SOLEUR' \
+              'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)|CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2'; do
+    filter="${spec%%|*}"; want="${spec#*|}"
+    r2_run true "$(r2_payload "$filter")"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$want missing] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_absent" || { R2_WHY="[$want missing] no verdict"; return 1; }
+    said "missing=${want} " || { R2_WHY="[$want missing] did not name exactly missing=${want}"; return 1; }
+    r2_no_fixture || return 1
+  done
+}
+p_r2_4a() { # Legacy arm + opt-in: refused BEFORE any legacy Doppler read.
+  r2_run true "{}" "" "dp.st.LEGACY-FIXTURE"
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0"; return 1; }
+  said "verdict=r2_account_tokens_legacy_arm" || { R2_WHY="no verdict"; return 1; }
+  r2_no_secrets_call || { R2_WHY="a Doppler secrets call ran before the refusal"; return 1; }
+  r2_no_fixture || return 1
+}
+p_r2_4b() { # Legacy arm, not opted in: the stand-in is defined (pre-split), so a prd_terraform plant cannot win.
+  r2_run false "{}" "" "dp.st.LEGACY-FIXTURE"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  r2_standin || return 1  # defined, so a prd_terraform plant cannot win under --preserve-env
+  said "r2_account_tokens=withheld" || { R2_WHY="no r2_account_tokens=withheld on the legacy arm"; return 1; }
+}
+r2_dc_payload() { dc_payload | "$REAL_JQ" -c '. + {CF_API_TOKEN_R2: "cf-fixture", CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture"}'; }
+p_r2_5() { # Narrow arm, both names in the payload (fixture-only), opted in AND not: never delivered.
+  local o
+  for o in true false; do
+    r2_run "$o" "$(r2_dc_payload)" "" "dp.st.LEGACY-FIXTURE" "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[opt-in=$o] rc=$LOADER_RC"; return 1; }
+    r2_standin || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    r2_no_fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    said "r2_account_tokens=withheld" || { R2_WHY="[opt-in=$o] no r2_account_tokens=withheld"; return 1; }
+  done
+}
+p_r2_9() { # S3: only the literal true/false is accepted, before any Doppler call and any env write.
+  local v
+  for v in True TRUE 1 yes truex " true" "true " ""; do
+    r2_run "$v" "$(full_payload)"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$v] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_input_invalid" || { R2_WHY="[$v] no verdict"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[$v] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$v] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
+}
+p_gar_1() { # D1: github-app-runtime-token is held to the same literal true/false, same placement.
+  local v
+  for v in ture True yes ""; do
+    run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 0 "$v"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$v] rc 0"; return 1; }
+    said "verdict=github_app_runtime_token_input_invalid" || { R2_WHY="[$v] no verdict"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[$v] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$v] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
+}
+p_r2_10() { # D4: any other key holding an R2 value (upper-case alias; lower-case key) is refused by NAME.
+  local pl
+  pl="$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-soleur-fixture", cf_api_token_r2: "cf-fixture"}')"
+  for o in false true; do
+    r2_run "$o" "$pl"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[opt-in=$o] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_aliased" || { R2_WHY="[opt-in=$o] no verdict"; return 1; }
+    said "aliased=CF_R2_ALIAS_FIXTURE,cf_api_token_r2 " || { R2_WHY="[opt-in=$o] did not name exactly both alias keys"; return 1; }
+    r2_no_fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+  done
+}
+p_r2_11() { # D5: lower-case R2 / App-runtime keys (distinct values) never reach $GITHUB_ENV, either arm.
+  local lc='{cf_api_token_r2_soleur: "lc-r2-fixture", github_app_runtime_doppler_token: "lc-gar-fixture"}'
+  r2_run false "$(r2_payload ". + $lc")"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[tier-b] rc=$LOADER_RC"; return 1; }
+  r2_no_fixture lc-r2-fixture lc-gar-fixture || { R2_WHY="[tier-b] $R2_WHY"; return 1; }
+  r2_standin || { R2_WHY="[tier-b] $R2_WHY"; return 1; }
+  r2_run false "$(r2_dc_payload | "$REAL_JQ" -c ". + $lc")" "" "dp.st.LEGACY-FIXTURE" "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  r2_no_fixture lc-r2-fixture lc-gar-fixture || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+  r2_standin || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+}
+r2_row() { # <predicate> <label>
+  R2_WHY=""
+  if "$1"; then pass "$2"; else fail "$2 -- $R2_WHY"; fi
+}
+
+r2_row p_r2_1 "r2.1: not opted in -> all four names are the stand-in, no fixture value anywhere, notice withheld, HCLOUD_TOKEN still exported"
+# r2.0 (R3) reads the stand-in a run actually WROTE, from its own run (not a neighbour's).
+r2_run false "$(full_payload)"
+R2_WRITTEN="$(env_last TF_VAR_cf_api_token_r2_soleur || true)"
+r2_row p_r2_2 "r2.2: opted in, both present -> delivered, masked, each value printed only inside its mask line"
+r2_row p_r2_3 "r2.3: opted in with one/other/neither present -> r2_account_tokens_absent naming exactly the missing names, nothing delivered"
+r2_row p_r2_4a "r2.4a: legacy arm + opt-in -> r2_account_tokens_legacy_arm, before any Doppler read"
+r2_row p_r2_4b "r2.4b: legacy arm, not opted in -> stand-in defined, a prd_terraform plant cannot win, notice withheld"
+r2_row p_r2_5 "r2.5: narrow arm, opted in and not -> never delivered, notice withheld"
+r2_row p_r2_9 "r2.9: r2-account-tokens True/TRUE/1/yes/truex/' true'/'true '/'' -> r2_account_tokens_input_invalid before any Doppler call or env write"
+r2_row p_gar_1 "gar.1: github-app-runtime-token ture/True/yes/'' -> github_app_runtime_token_input_invalid before any Doppler call or env write"
+r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case cf_api_token_r2 holding the R2 values -> r2_account_tokens_aliased naming both keys, no value exported"
+r2_row p_r2_11 "r2.11: lower-case R2 and App-runtime keys never reach \$GITHUB_ENV, Tier-B and narrow arms"
+
+# r2.0 (R3) -- the WRITTEN stand-in satisfies BOTH real constraints, each tested on its own with
+# Python re.fullmatch (bash =~ is ERE, which reads `\-_` as a range). (i) is READ from
+# variables.tf; (ii) is the provider's api_token check, cloudflare/cloudflare v4.52.7
+# internal/framework/provider/provider.go `^[0-9A-Za-z\-_]{40,80}$`, written as Python.
+# A cloudflare provider bump must re-check (ii) (ADR-241 amendment, X4).
+r2_re_out="$(python3 - "$HERE/../../../apps/web-platform/infra/variables.tf" "$R2_WRITTEN" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+written = sys.argv[2]
+m = re.search(r'variable "cf_api_token_r2_soleur" \{(.*?)\n\}', src, re.S)
+if not m:
+    print("NO-VARIABLE"); sys.exit(0)
+block = m.group(1)
+v = re.search(r'validation \{(.*?)\n  \}', block, re.S)
+found = re.findall(r'regex\("((?:[^"\\]|\\.)*)", var\.cf_api_token_r2_soleur\)', v.group(1) if v else "")
+if len(found) != 1:
+    print(f"EXTRACT-{len(found)}"); sys.exit(0)
+tf_re = found[0].replace('\\\\', '\\')
+prov_re = r'^[0-9A-Za-z_-]{40,80}$'
+print("tf-written", bool(re.fullmatch(tf_re, written)))
+print("tf-39", bool(re.fullmatch(tf_re, "a" * 39)))
+print("tf-dot", bool(re.fullmatch(tf_re, "a" * 39 + ".")))
+print("prov-written", bool(re.fullmatch(prov_re, written)))
+print("prov-81", bool(re.fullmatch(prov_re, "a" * 81)))
+print("prov-dot", bool(re.fullmatch(prov_re, "a" * 39 + ".")))
+PY
+)"
+if [[ -z "$R2_WRITTEN" ]]; then
+  fail "r2.0: the r2.1 run wrote no stand-in to read back"
+elif grep -qE '^(NO-VARIABLE|EXTRACT-)' <<<"$r2_re_out"; then
+  fail "r2.0: could not extract exactly one cf_api_token_r2_soleur validation regex from variables.tf ($r2_re_out)"
+else
+  grep -qx 'tf-written True' <<<"$r2_re_out" && pass "r2.0: the written stand-in matches the variables.tf validation" || fail "r2.0: stand-in fails the variables.tf validation"
+  grep -qx 'tf-39 False' <<<"$r2_re_out" && grep -qx 'tf-dot False' <<<"$r2_re_out" \
+    && pass "r2.0: the variables.tf regex rejects a 39-char and a '.'-containing value (it discriminates)" \
+    || fail "r2.0: the extracted variables.tf regex accepts what it must refuse ($r2_re_out)"
+  grep -qx 'prov-written True' <<<"$r2_re_out" && pass "r2.0: the written stand-in matches the provider api_token check (v4.52.7)" || fail "r2.0: stand-in fails the provider api_token check"
+  grep -qx 'prov-81 False' <<<"$r2_re_out" && grep -qx 'prov-dot False' <<<"$r2_re_out" \
+    && pass "r2.0: the provider pattern rejects an 81-char and a '.'-containing value (it discriminates)" \
+    || fail "r2.0: the provider pattern accepts what it must refuse ($r2_re_out)"
+fi
+
+# r2.6 -- not opted in, both absent -> rc 0, notice absent, names still the stand-in.
+r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"
+R2_WHY=""
+{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=absent" && r2_standin; } \
+  && pass "r2.6: not opted in, both absent -> rc 0, notice absent, names are the stand-in" \
+  || fail "r2.6: rc=$LOADER_RC $R2_WHY"
+# r2.6b -- not opted in, exactly one present -> withheld (a live token was withheld), and the
+# present value appears nowhere.
+r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2)')"
+R2_WHY=""
+{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=withheld" && r2_no_fixture; } \
+  && pass "r2.6b: not opted in, one present -> withheld, the present value is nowhere in \$GITHUB_ENV" \
+  || fail "r2.6b: rc=$LOADER_RC $R2_WHY"
+# r2.6c -- `exported=` counts generic-loop keys only, measured DIFFERENTIALLY: the full payload
+# (opted in or not) reports the same n as the same payload with both R2 names removed.
+r2_exported() { grep -o 'exported=[0-9]*' "$LOADER_DIR/stdout" | head -1; }
+r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"; r2_base="$(r2_exported)"
+for o in false true; do
+  r2_run "$o" "$(full_payload)"
+  [[ -n "$r2_base" && "$(r2_exported)" == "$r2_base" ]] \
+    && pass "r2.6c: opt-in=$o reports $r2_base, the same as the payload without the R2 names" \
+    || fail "r2.6c: opt-in=$o reports [$(r2_exported)], the payload without the R2 names [$r2_base]"
+done
+# r2.6d -- the stand-in never feeds the anti-vacuity floor: a payload of ONLY the two R2 names, and
+# an empty one, still fail privileged_empty.
+for pl in '{"CF_API_TOKEN_R2_SOLEUR":"cf-soleur-fixture","CF_API_TOKEN_R2":"cf-fixture"}' '{}'; do
+  r2_run false "$pl"
+  [[ "$LOADER_RC" -ne 0 ]] && said "verdict=privileged_empty" \
+    && pass "r2.6d: payload $pl -> privileged_empty (the R2 names and the stand-in never count toward n)" \
+    || fail "r2.6d: payload $pl rc=$LOADER_RC -- the floor counted the R2 names or the stand-in"
+done
+
+# r2.7 -- the input default is the STRING "false" (an unquoted false parses as a YAML bool, which
+# the S3 check would then see as "false" only by Actions' coercion).
+r2_default="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1]))["inputs"]["r2-account-tokens"]["default"]; print(type(d).__name__, d)' "$ACTION_YML" 2>/dev/null || true)"
+[[ "$r2_default" == "str false" ]] && pass "r2.7: inputs.r2-account-tokens.default is the string \"false\"" \
+  || fail "r2.7: inputs.r2-account-tokens.default=[$r2_default]"
+
+# r2.8 -- every refusal carries r2_account_tokens=refused and its fix sentence anchored on the
+# runbook section title, and the annotation text expands nothing but the missing NAMES.
+r2_run true "$(r2_payload 'del(.CF_API_TOKEN_R2)')"
+{ said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
+  && pass "r2.8: r2_account_tokens_absent carries r2_account_tokens=refused and the runbook section" \
+  || fail "r2.8: r2_account_tokens_absent message lacks the refused field or the runbook section"
+said "project=soleur-infra-privileged " && pass "r2.8: r2_account_tokens_absent names the Doppler project it read" \
+  || fail "r2.8: r2_account_tokens_absent does not name project=soleur-infra-privileged"
+r2_run false "$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-fixture"}')"
+{ said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
+  && pass "r2.8: r2_account_tokens_aliased carries r2_account_tokens=refused and the runbook section" \
+  || fail "r2.8: r2_account_tokens_aliased message lacks the refused field or the runbook section"
+r2_run true "{}" "" "dp.st.LEGACY-FIXTURE"
+{ said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
+  && pass "r2.8: r2_account_tokens_legacy_arm carries r2_account_tokens=refused and the runbook section" \
+  || fail "r2.8: r2_account_tokens_legacy_arm message lacks the refused field or the runbook section"
+r2_run True "$(full_payload)"
+{ said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
+  && pass "r2.8: r2_account_tokens_input_invalid carries r2_account_tokens=refused and the runbook section" \
+  || fail "r2.8: r2_account_tokens_input_invalid message lacks the refused field or the runbook section"
+if awk '/verdict=r2_account_/ { l = $0; gsub(/\$\{(r2_missing|r2_aliased|PROJECT)\}/, "", l); if (l ~ /\$[A-Za-z_{(]/) bad = 1 } END { exit bad ? 0 : 1 }' "$ACTION_YML"; then
+  fail "r2.8: an r2 refusal annotation expands something other than the key names or the project"
+else
+  grep -q 'verdict=r2_account_' "$ACTION_YML" && pass "r2.8: the r2 refusal annotations are static apart from the key NAMES and the allowlisted project" \
+    || fail "r2.8: no r2 refusal annotation found (the static check would be vacuous)"
+fi
+
+# ---- r2.12 (review P2): the `load` step's env: WIRING. Both suites drive the loader with the env
+# already set, so a wiring edit (`R2_ACCOUNT_TOKENS_OPT_IN: "true"`, or the App-runtime input bound
+# to the R2 name) would hand the tokens to every job with every row green. Parse the step and
+# require both exact expressions; then prove the check reds on a one-line mutant of each.
+r2_wire() { # <action.yml> -> prints OK or the reason
+  python3 -I - "$1" <<'PY2'
+import sys, yaml
+a = yaml.safe_load(open(sys.argv[1]))
+st = [x for x in a["runs"]["steps"] if x.get("id") == "load"]
+if len(st) != 1:
+    print(f"load steps={len(st)}"); sys.exit(0)
+env = st[0].get("env") or {}
+want = {"R2_ACCOUNT_TOKENS_OPT_IN": "${{ inputs.r2-account-tokens }}",
+        "GITHUB_APP_RUNTIME_OPT_IN": "${{ inputs.github-app-runtime-token }}"}
+bad = [f"{k}={env.get(k)!r}" for k, v in want.items() if env.get(k) != v]
+print("OK" if not bad else "; ".join(bad))
+PY2
+}
+r2_w="$(r2_wire "$ACTION_YML")"
+[[ "$r2_w" == "OK" ]] && pass "r2.12: the load step binds both opt-in flags to their own inputs, exactly" \
+  || fail "r2.12: load step env wiring: $r2_w"
+for spec in 'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: "true"' \
+            'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.github-app-runtime-token }}' \
+            'GITHUB_APP_RUNTIME_OPT_IN: ${{ inputs.github-app-runtime-token }}|GITHUB_APP_RUNTIME_OPT_IN: "true"'; do
+  r2_wm="$WORK/action.wiremut.yml"
+  python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o,n=sys.argv[2].split("|",1); assert s.count(o)==1, s.count(o); open(sys.argv[3],"w").write(s.replace(o,n))' \
+    "$ACTION_YML" "$spec" "$r2_wm" 2>/dev/null || { fail "r2.12 mutant [${spec#*|}]: did not land exactly once"; continue; }
+  [[ "$(r2_wire "$r2_wm")" != "OK" ]] && pass "r2.12 mutant [${spec#*|}]: caught" \
+    || fail "r2.12 mutant [${spec#*|}]: SURVIVED"
+done
+
+# ---- r2 mutants (plan 9.m(a)-(g), review (h)-(m)). Each is the REAL action.yml with ONE line changed INSIDE a
+# named arm's range (both Tier-B and narrow loops carry a textually identical skip line, so an
+# unranged sed would hit the first), extracted through the same function, and must turn its NAMED
+# row red. The control is the real tree, whose rows ran green above.
+r2_arm_range() { # <arm> -> "start end" line numbers of that arm in action.yml
+  case "$1" in
+    inputs)   awk '/# ---- The two opt-in inputs/ {s=NR} /# ---- #8609: the runtime App key/ {print s, NR; exit}' "$ACTION_YML" ;;
+    presplit) awk '/# ---- #13199 P3: the account-wide R2 tokens/ {s=NR} /# ---- Arm N:/ {print s, NR; exit}' "$ACTION_YML" ;;
+    narrow)   awk '/# ---- Arm N:/ {s=NR} /# ---- Arm 1: legacy/ {print s, NR; exit}' "$ACTION_YML" ;;
+    legacy)   awk '/# ---- Arm 1: legacy/ {s=NR} /# ---- Arm 2: Tier B/ {print s, NR; exit}' "$ACTION_YML" ;;
+    tierb)    awk '/# ---- Arm 2: Tier B/ {s=NR} END {print s, NR}' "$ACTION_YML" ;;
+  esac
+}
+r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
+  local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed
+  range="$(r2_arm_range "$2")"; s="${range% *}"; e="${range#* }"
+  if [[ -z "$s" || -z "$e" ]]; then fail "r2 mutant $id: arm '$2' has no range in action.yml"; return 0; fi
+  assert_fixture_dir "$WORK"
+  S="$s" E="$e" perl -pe "if (\$. >= \$ENV{S} && \$. <= \$ENV{E}) { $3 }" "$ACTION_YML" > "$mut"
+  changed="$(diff "$ACTION_YML" "$mut" | grep -c '^<' || true)"
+  if [[ "$changed" -ne 1 ]]; then fail "r2 mutant $id: changed $changed lines in arm $2, want exactly 1"; return 0; fi
+  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $id: extraction failed"; return 0; fi
+  if LOADER_SH="$msh" "$4"; then
+    fail "r2 mutant $id: SURVIVED -- $4 is still green with the edit"
+  else
+    pass "r2 mutant $id: caught by $4"
+  fi
+}
+r2_mutant "(a) tier-B loop R2 skip removed"   tierb    's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_1
+r2_mutant "(b) opt-in comparison inverted"    tierb    's/"\$\{R2_ACCOUNT_TOKENS_OPT_IN\}" == "true"/"\${R2_ACCOUNT_TOKENS_OPT_IN}" != "true"/' p_r2_1
+r2_mutant "(c) pre-split stand-in deleted"    presplit 's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do export_pair "\$r2n" "\$R2_STANDIN"; done$/$1:/' p_r2_4b
+r2_mutant "(d) F3 check reads one token"      tierb    's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do$/$1for r2n in "\${R2_NAMES[0]}"; do/' p_r2_3
+r2_mutant "(e) narrow loop R2 skip removed"   narrow   's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_5
+r2_mutant "(f) legacy opt-in check deleted"   legacy   's/^(\s*)if \[\[ "\$\{R2_ACCOUNT_TOKENS_OPT_IN\}" == "true" \]\]; then r2_refuse_legacy; fi$/$1:/' p_r2_4a
+# (f) and (g) each delete a call site that is ONE line in action.yml; keep them one line.
+r2_mutant "(g) S3 input check deleted"        inputs   's/^(\s*)case "\$\{R2_ACCOUNT_TOKENS_OPT_IN:-\}" in true\|false\) ;; \*\) r2_refuse_input ;; esac$/$1:/' p_r2_9
+r2_mutant "(h) delivery export loop deleted" tierb    's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do export_pair "\$r2n" "\$\(r2_read "\$r2n"\)"; done$/$1:/' p_r2_2
+r2_mutant "(i) D1 GAR input check deleted"  inputs   's/^(\s*)case "\$\{GITHUB_APP_RUNTIME_OPT_IN:-\}" in true\|false\) ;; \*\) gar_refuse_input ;; esac$/$1:/' p_gar_1
+r2_mutant "(j) D4 alias refusal disarmed"   tierb    's/^(\s*)if \[\[ -n "\$r2_aliased" \]\]; then$/$1if false; then/' p_r2_10
+r2_mutant "(k) tier-B R2 skip case-sensitive" tierb  's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
+r2_mutant "(l) narrow R2 skip case-sensitive" narrow 's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
+r2_mutant "(m) tier-B GAR skip case-sensitive" tierb 's/"\$\{k\^\^\}" == "\$GAR_NAME"/"\$k" == "\$GAR_NAME"/' p_r2_11
+
 # ---- Verdict --------------------------------------------------------------
 #
 # Failures print FIRST, then the floor. The floor must enforce ITSELF -- a direct printf
@@ -1410,8 +1775,11 @@ fi
 # Measured: 159 ran.
 # 159 -> 175 (Ref #12742): the Doppler download rows D1 (4), D2 (3), D3 (4), D4 (3), D5 (2). Measured: 175 ran.
 # 175 -> 176 (2026-12-02, #13199 P2): row3 maps CF_API_TOKEN_R2_SOLEUR -> TF_VAR_cf_api_token_r2_soleur. Measured: 176 ran.
+# 176 -> 206 (2026-12-06, #13199 P3): Guard R2 rows, mutants and dc4's R2 arm. Measured: 206 ran.
+# 206 -> 221 (2026-12-06, #13199 P3 review): gar.1, r2.10, r2.11, r2.12 (+3 wiring mutants), r2.8 (+2),
+# r2.6c differential (-1 net 0), mutants (h)-(m) (6). Measured: 221 ran.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=176
+MIN_ASSERTIONS=221
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

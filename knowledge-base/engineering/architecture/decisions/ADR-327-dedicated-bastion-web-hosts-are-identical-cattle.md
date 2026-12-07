@@ -347,11 +347,57 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
   the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
   dispatch runs of `apply-web-platform-infra.yml`. It needs 14 days and 50 executions; if unmet, the PR waits.
+  (Its 14-day span is superseded 2026-12-07, below; the window, scope and method stand.)
   Amended 2026-12-06 (Ruled by CTO agent): for host-edit PR B only, which moves no caller and whose merge applies
   nothing to the bastion, the merge needs the verdict-line re-read at merge to show at least 50 executions, a point
   estimate under 10% gate-red, and no episode over 4 h. The 14-day span moves to B's first real `bastion-host-replace`
   dispatch (`plan_only=false`), which waits until the window holds 14 days and 50 executions. The jump and connector
-  PRs keep this rule unchanged.
+  PRs keep this rule unchanged. (Superseded 2026-12-07, below.)
+  Amended 2026-12-07 (#12867, ruled by CTO agent; measurement: #12867 issuecomment-7477175772): this replaces the
+  re-read's 14-day span with the conditions below and adds the connector and CI-dial conditions; no other gate
+  changes. Re-read at the ruling, method as above, from the M2 follow-up's merge (#13290, 2026-12-02T01:41:49Z), the
+  start this rule sets, to the last concluded execution's end (2026-12-07T07:01:27Z): 387 executions, 8 gate-red,
+  2.1% (0.6 to 7.1% at an effective n of about 100; plain Wilson 1.1 to 4.0%). The 387 include 7
+  `bastion-host-replace` dispatch rehearsals, all from plan-only runs, all green. Longest episode: 7 reds on
+  2026-12-06, an archive outage, 3 h 23 min from the last green's end (00:21:53Z) to the first green's start
+  (03:44:34Z). Executions fall on 6 UTC days, Wednesday to Monday.
+  - **Base check.** A re-read at the act shows at least 50 executions, a point estimate under 10% gate-red, no episode
+    over 4 h, and no open episode (the latest execution is green). An archive-outage episode is one whose every red
+    logs "with the archive probe failing".
+  - **Replace.** The first real `bastion-host-replace` dispatch (`plan_only=false`) needs the base check and a live read
+    just before it that shows no caller names the bastion: not `jump_holder`, not `tunnel_connector_holders`, and no
+    workflow on `main` (nor a secret it reads) names the bastion as an SSH host or jump.
+  - **Jump PR, and connector and registry PR.** Each merge needs the base check, executions on at least 7 distinct UTC
+    days covering all seven weekdays, and one archive-outage episode in the window that ended within 4 h (2026-12-06
+    qualifies while it is inside the window). Criterion 3 must not fire: the jump PR's fallback is its drain PR, the
+    connector PR's is the non-bastion connector, both as below; if either is missing, the PR waits. Before the jump PR
+    merges, its drain PR (`jump_holder` back to web-1) is open, stacked on the jump PR's head, with green checks, and
+    the jump PR's plan shows that the drain's apply moves `ssh.` without dialing through `ssh.`. At every later merge
+    or dispatch while `jump_holder` is the bastion, the drain PR is rebased on `main` with green checks.
+  - **Connector PR.** At its merge, a Cloudflare API read of the tunnel's connections lists two connectors with active
+    connections, each connection's `origin_ip` matched to one `tunnel_connector_holders` holder's public IPv4. The PR
+    shows that `deploy.`, `ssh.` and `registry.` each answer through the bastion connector, that `registry.` also
+    answers through the non-bastion connector, and that the bastion's egress admits exactly their origins; one tunnel
+    balances across both connectors, so its plan names how it isolates each connector for the check. After it merges, a
+    bastion replace and a replace of the other connector's holder start only when that read shows both connectors
+    active. A bastion recovery is exempt.
+  - **CI dial change.** A change to what CI dials takes the jump PR's conditions. In place of the jump drain, its own
+    revert PR is open with green checks, and that revert's apply does not need the path it reverts.
+  - **Sole path.** 14 days and 50 executions stay for any merge or dispatch after which a caller has no path but the
+    bastion and no one-merge fallback: `tunnel_connector_holders` is the bastion alone; the jump drain target is removed,
+    retired or re-targeted (web-1, its jump config or its CI key removed; step 7, #12871, included, beside criterion 4);
+    or CI or `registry.` is reachable only through the bastion.
+  - **No re-read.** A #12867 PR needs none only when its plan leaves `jump_holder`, `tunnel_connector_holders` and every
+    CI SSH destination unchanged and its diff changes no bastion user_data input (PermitOpen list, jump set, connector
+    source address, key `from=`, `jump_authorized_key`).
+  - **No date.** Outside "Sole path", these conditions bind at each act whenever it runs; no calendar date gates them.
+  - **Why.** The span guards against reds that bunch in time and block a recovery while a caller depends on the
+    bastion. Before the jump PR no caller does; after it, a one-merge fallback kept ready limits the harm to the owner's
+    go and one apply. What the span bought was calendar coverage; the weekday and outage conditions test it directly.
+  - **Dissent.** Six days cannot show a two-weekly or monthly cause. Saturday had 23 executions. The 2026-12-06 episode
+    ended 37 min under the 4 h line.
+  - **Owner-only stands unchanged.** Every act on the Owner-only list under "Constraints on the later PRs" still needs
+    the owner's typed go naming the exact command.
 
 ### Constraints on the later PRs
 
@@ -364,8 +410,9 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   the user-facing check #12867 asks for, with at least one dial that crosses the jump and a stop and a reverse rule.
 - **Input, not ruling.** The obligations drafted for each PR are review input (PR 13252, issuecomment-7309334018), copied to
   #12867 after this merges. Each dialer PR's plan takes or refuses every line by name, with a CTO ruling.
-- **Owner-only.** This addendum authorizes no production act and narrows no existing gate. Each of these, among others, needs
-  the owner's typed go naming the exact command:
+- **Owner-only.** This addendum authorizes no production act and narrows no existing gate (its own re-read span
+  excepted, as amended 2026-12-06 and 2026-12-07). Each of these, among others, needs the owner's typed go naming the
+  exact command:
   - every act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included (AC13
     of #12879's plan is one);
   - each dispatch of the jump dial in a user-facing check;

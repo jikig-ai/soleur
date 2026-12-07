@@ -2712,6 +2712,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SOLE_COPY_DRIFT_CHECK_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# plugins/soleur/test/deploy-channel-absent-check.test.sh (#13587, Guard 3) — parses the drift workflow's
+# deploy-channel-absent-check job (and its Doppler pin against the sole-copy job) plus the check script's text.
+AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_CHANNEL_ABSENT_CHECK_TEST_SH_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "plugins/soleur/test/deploy-channel-absent-check.test.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/hosted-ship-shallow-merge-base.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
@@ -4234,6 +4243,28 @@ AFFECTED_SCRIPTS_CHECK_CLOUDFLARE_TOKEN_DRIFT_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/check-deploy-channel-absent-prd-terraform (#13587, Guard 2) — row 10 parses the committed @stems record, and
+# the script runs as the drift workflow's deploy-channel-absent-check probe.
+AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/deploy-channel-first-run-log-13587 (#13587, Guard 4) — the probe suite reads the drift workflow's probe step
+# (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
+AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"  # the exit-5 pointer names its #leak-response-follow-through-exit-5 anchor (R10)
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's
 # registration corpus; subject is the runner itself.
 AFFECTED_PLUGINS_SOLEUR_TEST_FANOUT_SUITE_SCOPE_TEST_SH_PATHS=(
@@ -5276,8 +5307,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # it skips node_modules/.git/.next/.worktrees/.claude/.terraform/dist/build by name,
 # so every top-level dir except .claude gets a dir-anchored glob:<dir>/**package.json
 # row and the root file an exact entry). The ledger's disclosed_as citations are
-# resolved against the real tree too — currently docs/legal/privacy-policy.md
-# (resolve_disclosed_as). Fixture trees are writes.
+# resolved against the real tree too, on every row since #8620 — currently
+# docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
+# their published mirrors under plugins/soleur/docs/pages/legal/
+# (check_disclosed_as_resolves). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
@@ -5290,6 +5323,9 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "glob:apps/*/infra/**"
   "plugins/soleur/skills/plan/references/plan-issue-templates.md"
   "docs/legal/privacy-policy.md"
+  "docs/legal/data-protection-disclosure.md"
+  "plugins/soleur/docs/pages/legal/privacy-policy.md"
+  "plugins/soleur/docs/pages/legal/data-protection-disclosure.md"
   "package.json"
   "glob:.agents/**package.json"
   "glob:.claude-plugin/**package.json"

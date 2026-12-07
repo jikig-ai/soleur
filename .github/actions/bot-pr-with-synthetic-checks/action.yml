@@ -225,7 +225,8 @@ runs:
         # `test` is content-scoped too since #6907: it aggregates the
         # encryption-posture sweep, whose surface is the ledger, every *.tf,
         # every file under apps/*/infra/, and the docs/legal/ disclosed_as
-        # anchors the ledger cites. That sweep's surface is disjoint from
+        # anchors the ledger cites, in docs/legal/ and in their published
+        # mirrors under plugins/soleur/docs/pages/legal/ (#8620). That sweep's surface is disjoint from
         # {weakness-digest.md} today. The whole `test` surface is NOT: since
         # #12348 it also holds lint-cve-safe-status, which scans knowledge-base/
         # wholesale (on diffs the oracle lane does not skip), and the same lint
