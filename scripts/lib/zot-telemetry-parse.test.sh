@@ -8,9 +8,10 @@
 # the three invariants; this suite pins the one shared copy instead.
 #
 # Spoof fixtures put the FIRST match inside the trusted region on a value the parse must refuse
-# (pcent=-1, boot_id=unknown) and the spoof in the zot_last_err tail. A tail spoof placed after a
-# VALID trusted value proves nothing: re.search stops at the trusted match, so it survives deleting
-# the cut.
+# (pcent=-1, boot_id=unknown) or leave the key out of the trusted region entirely, and put the
+# spoof in the zot_last_err tail. A tail spoof placed after a VALID trusted value proves nothing:
+# the first-occurrence read stops at the trusted match, so it survives deleting the cut. Case 12
+# repeats the delimiter, so a cut at the LAST occurrence also reds.
 #
 # Auto-globbed by test-all.sh (`scripts/lib/*.test.sh`); no run_suite line needed.
 # Values are synthesized (cq-test-fixtures-synthesized-only).
@@ -42,12 +43,14 @@ fails=0
 
 [[ -f "$LIB" ]] || { printf 'library missing at scripts/lib/zot-telemetry-parse.sh\n' >&2; exit 1; }
 
-# The lib must load with no side effects: no output, no shell-option change.
-before="$-"
+# The lib must load with no side effects: no output, no shell-option change. `$-` does not show
+# pipefail or any shopt, so the comparison is over the full `set +o` and `shopt -p` listings.
+before="$(set +o; shopt -p)"
 # shellcheck source=scripts/lib/zot-telemetry-parse.sh
-load_out="$(source "$LIB" 2>&1; printf 'opts=%s' "$-")"
-if [[ "$load_out" == "opts=$before" ]]; then pass "sourcing the lib prints nothing and changes no shell option"
-else fail "sourcing the lib had side effects: '$load_out' (expected 'opts=$before')"; fi
+after="$(source "$LIB" >"$SANDBOX/load.out" 2>&1; set +o; shopt -p)"
+load_out="$(cat "$SANDBOX/load.out")"
+if [[ -z "$load_out" && "$after" == "$before" ]]; then pass "sourcing the lib prints nothing and changes no shell option"
+else fail "sourcing the lib had side effects: output '$load_out'; options changed: $(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | tr '\n' ' ')"; fi
 
 # shellcheck source=scripts/lib/zot-telemetry-parse.sh
 source "$LIB"
@@ -82,6 +85,18 @@ check() { # check <label> <want-out> <want-boot>
   if [[ "$RC" == 0 && "$OUT" == "$2" && "$BOOT" == "$3" && -z "$ERR" ]]; then pass "$1"
   else fail "$1 — rc=$RC out='$OUT' (want '$2') boot='$BOOT' (want '$3') err='$ERR'"; fi
 }
+
+# Instrument self-test for check(), which decides most rows below: one match and one mismatch
+# must each move exactly one counter. Reported directly, never through the helper under test.
+p0=$passes; f0=$fails
+RC=0; OUT="x"; BOOT="y"; ERR=""
+check "check() self-test (match)" "x" "y" >/dev/null
+check "check() self-test (mismatch)" "z" "y" 2>/dev/null
+if (( passes - p0 != 1 || fails - f0 != 1 )); then
+  printf 'check() self-test failed: pass delta=%s fail delta=%s\n' "$((passes - p0))" "$((fails - f0))" >&2
+  exit 1
+fi
+passes=$p0; fails=$f0
 
 # 1. Well-formed row.
 run "$(row "$T0" "$(msg 42 "$A")")"
@@ -139,8 +154,32 @@ want="$(printf '%s\n' 'a pcent=2zot_last_err=y' 'b pcent=1')"
 if [[ "$got" == "$want" ]]; then pass "zot_trusted_region sorts and cuts only at ' zot_last_err='"
 else fail "zot_trusted_region changed: got '$got' want '$want'"; fi
 
+# 12. The cut is at the FIRST ' zot_last_err='. Each spoof row leaves one key OUT of its trusted
+#     region and supplies it from a tail that repeats the delimiter, so a cut at the last occurrence
+#     (or no cut) admits a pcent of 99 for A and a newer boot B.
+run "$(row "$T0" "$(msg 7 "$A")")
+$(row "$T1" "SOLEUR_ZOT_DISK fs_size_gb=59 boot_id=$A zot_last_err={x pcent=99 y} zot_last_err=z")
+$(row "$T2" "SOLEUR_ZOT_DISK pcent=60 fs_size_gb=59 zot_last_err={x boot_id=$B y} zot_last_err=z")"
+check "a tail that repeats ' zot_last_err=' cannot supply pcent or boot_id" "$E0 7" "$A"
+
+# 13. Keys are read at their FIRST occurrence on a field boundary. A refused trusted value drops the
+#     row; the read does not walk on to a longer key that ends in the same name.
+run "$(row "$T0" "$(msg 7 "$A")")
+$(row "$T1" "SOLEUR_ZOT_DISK x_inode_pcent=97 pcent=-1 x_prev_boot_id=abcdef boot_id=unknown")
+$(row "$T2" "SOLEUR_ZOT_DISK pcent=5 boot_id=- zot_restarts=0")"
+check "x_pcent=/x_prev_boot_id= are not pcent/boot_id, and boot_id=- is not an identity" "$E0 7" "$A"
+
+# 14. An inner raw with two "message" keys is dropped: the envelope check reads the first, json.loads
+#     would keep the last.
+DUP="$(python3 -c 'import json,sys
+print(json.dumps({"dt":sys.argv[1],"raw":"{\"message\":\"%s\",\"message\":\"%s\"}" % (sys.argv[2], sys.argv[3])},separators=(",",":")))' \
+  "$T1" "$(msg 5 "$A")" "$(msg 99 "$B")")"
+run "$(row "$T0" "$(msg 7 "$A")")
+$DUP"
+check "an inner raw that repeats the message key is dropped" "$E0 7" "$A"
+
 total=$((passes + fails))
-MIN_ASSERTIONS=13
+MIN_ASSERTIONS=16
 if (( total < MIN_ASSERTIONS )); then
   printf 'suite ran only %s assertions, expected at least %s -- assertions are not running\n' "$total" "$MIN_ASSERTIONS" >&2
   exit 1
