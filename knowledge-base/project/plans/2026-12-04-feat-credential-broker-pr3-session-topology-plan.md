@@ -263,8 +263,8 @@ logs:
   where: app container stdout to journald, Vector to Better Stack (unchanged)
   retention: Better Stack retention of the web-platform source (existing); approval_request rows per ADR-309 (PA-38 30-day action-text removal)
 discoverability_test:
-  command: git grep -q "approval-vend-unshown" -- apps/web-platform/server && echo true
-  expected_output: "true"
+  command: git grep -l "approval-vend-unshown" -- apps/web-platform/server
+  expected_output: "apps/web-platform/server/approval/ops.ts"
 ```
 
 ## Encryption Posture
