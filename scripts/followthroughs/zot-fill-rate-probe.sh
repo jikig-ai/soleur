@@ -125,7 +125,7 @@ trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT INT TERM
 # was unreachable. The harness caught it; a live run would have printed "exited 0".
 raw="$("$QUERY" --since "$WINDOW" --grep SOLEUR_ZOT_DISK --limit 5000 2>"$qerr")"; qrc=$?
 if (( qrc != 0 )); then
-  echo "zot-fill-rate[#7341]: TRANSIENT query_rc=${qrc}"
+  echo "zot-fill-rate: TRANSIENT query_rc=${qrc}"
   echo "TRANSIENT: betterstack-query.sh exited ${qrc}: $(head -c 600 "$qerr")"
   [[ "$qrc" == "3" ]] && echo "  rc=3 is the credential guard — BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} unset or EMPTY."
   echo "  NOT evidence about the store."
@@ -137,7 +137,7 @@ envelope="$(printf '%s\n' "$raw" | { grep -F '"raw":"{\"message\":\"SOLEUR_ZOT_D
 rows_env="$(printf '%s\n' "$envelope" | grep -c '[^[:space:]]' || true)"
 
 if [[ "${rows_env:-0}" -eq 0 ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT no_emission_rows rows_returned=${rows_total} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT no_emission_rows rows_returned=${rows_total} window=${WINDOW}"
   echo "TRANSIENT: the query answered but ZERO rows matched the emission envelope. A MEASURED"
   echo "  absence, not a query failure: the heartbeat is not landing, so the registry is currently"
   echo "  UNOBSERVABLE from THIS instrument. A dead heartbeat is not a low disk. (Since 2026-08-12"
@@ -156,14 +156,14 @@ n="$(printf '%s\n' "$samples" | grep -c '[0-9]' || true)"
 boot="$(cat "$WORK_BOOT" 2>/dev/null || true)"
 rows_scoped="$n"
 if [[ -z "$boot" ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT no_real_boot_id rows_env=${rows_env} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT no_real_boot_id rows_env=${rows_env} window=${WINDOW}"
   echo "TRANSIENT: no emission carries a usable boot_id — every row has boot_id=unknown (cloud-init's"
   echo "  /proc fallback), so samples cannot be scoped to a boot. Unscoped, a recut reads as a trend,"
   echo "  the exact defect this probe exists to prevent. Refusing rather than guessing."
   exit 2
 fi
 if [[ "${n:-0}" -lt 12 ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT too_few_samples n=${n:-0} rows_env=${rows_env} rows_scoped=${rows_scoped} boot=${boot:0:8} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT too_few_samples n=${n:-0} rows_env=${rows_env} rows_scoped=${rows_scoped} boot=${boot:0:8} window=${WINDOW}"
   if [[ "${rows_scoped:-0}" -ge 12 ]]; then
     echo "TRANSIENT: ${rows_scoped} rows for this boot but only ${n:-0} parsed — the marker shape may"
     echo "  have changed, or every row carries the pcent=-1 df-failure sentinel. A PARSE problem, not a quiet store."
@@ -393,7 +393,7 @@ else:
 # boot= on EVERY verdict: the correctness argument of this check is boot scoping, so the artifact
 # an operator reads must say which boot was measured, or a stale-vs-recut ambiguity is not
 # checkable from the issue comment alone.
-echo "zot-fill-rate[#7341]: ${verdict} ${detail} samples=${n} boot=${boot:0:8} window=${WINDOW}"
+echo "zot-fill-rate: ${verdict} ${detail} samples=${n} boot=${boot:0:8} window=${WINDOW}"
 case "$verdict" in
   PASS) exit 0 ;;
   FAIL) echo "The store is at or refilling toward the threshold (a level FAIL can arrive on a young boot, within an hour of a reclaim). The zot#4235 fix (#4236) ships in v2.1.21+ and is in the v2.1.22 pin (staged; the live host may still run the older one), so if this host is on that pin weigh other causes, including the orphaned .uploads/ lead (i/o timeout during PatchBlobUpload cleanup, observed 2026-08-10)."

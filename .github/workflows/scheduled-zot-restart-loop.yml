@@ -710,11 +710,11 @@ jobs:
           # Headers are read from the RAW output and anchored at column 0, so a carriage return
           # cannot be stripped into a spoofed header. SINGLE backslashes: `run: |` is a literal
           # block and sed receives these bytes verbatim.
-          headers="$(printf '%s\n' "$out" | sed -n 's/^zot-fill-rate\[#7341\]: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p')" || headers=""
+          headers="$(printf '%s\n' "$out" | sed -n 's/^zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p')" || headers=""
           hdr_count="$(printf '%s' "$headers" | sed -n '$=')" || hdr_count=0
           hdr_count="${hdr_count:-0}"
           hdr_verdict="$(printf '%s\n' "$headers" | sed -n '1p')" || hdr_verdict=""
-          hdr_line="$(printf '%s\n' "$out" | sed -n 's/^\(zot-fill-rate\[#7341\]: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}\)$/\1/p' | sed -n '1p')" || hdr_line=""
+          hdr_line="$(printf '%s\n' "$out" | sed -n 's/^\(zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}\)$/\1/p' | sed -n '1p')" || hdr_line=""
 
           case "$rc" in
             0) mapped=PASS ;;
@@ -733,7 +733,7 @@ jobs:
           cause=""
           rows_scoped=""
           if [[ "$verdict" == "TRANSIENT" ]]; then
-            cause="$(printf '%s\n' "$hdr_line" | sed -n 's/^zot-fill-rate\[#7341\]: TRANSIENT \([^ ]*\).*$/\1/p')" || cause=""
+            cause="$(printf '%s\n' "$hdr_line" | sed -n 's/^zot-fill-rate: TRANSIENT \([^ ]*\).*$/\1/p')" || cause=""
             rows_scoped="$(printf '%s\n' "$hdr_line" | sed -n 's/^.* rows_scoped=\([0-9]*\)\( .*\)\{0,1\}$/\1/p')" || rows_scoped=""
           fi
 
@@ -767,7 +767,7 @@ jobs:
           if [[ "$verdict" == "UNEVALUATED" ]]; then
             raw_line="UNEVALUATED rc=${rc} headers=${hdr_count}"
           fi
-          fill_line="$(strip_log_injection "$raw_line" | sed 's/^zot-fill-rate\[#7341\]: //' | tr -d '#@`')" || fill_line=""
+          fill_line="$(strip_log_injection "$raw_line" | sed 's/^zot-fill-rate: //' | tr -d '#@`')" || fill_line=""
           fill_line="${fill_line:0:400}"
 
           {
