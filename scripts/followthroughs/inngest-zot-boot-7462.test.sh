@@ -8,7 +8,7 @@
 # FIXTURES ARE PRODUCTION-SHAPED, AND THAT IS LOAD-BEARING. betterstack-query.sh emits JSONEachRow
 # whose `raw` column is a JSON-ENCODED STRING containing a JSON document. A fixture that emitted
 # `raw` as a bare object would let a substring-matching parse pass every case here while failing in
-# production — the sibling probe's harness paid for exactly that (see zot-fill-rate-7341.test.sh).
+# production — the sibling probe's harness paid for exactly that (see zot-fill-rate-probe.test.sh).
 # So rows are built with jq and `raw` is genuinely double-encoded.
 #
 # Values are synthesized (cq-test-fixtures-synthesized-only): the envelope and field shape mirror a
