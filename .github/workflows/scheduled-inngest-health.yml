@@ -1791,18 +1791,33 @@ jobs:
           # The remedy is split by cause, as scripts/monitor-streak-state.sh behaves: fetch dies on an
           # unreadable store (listing or download) under EITHER bootstrap value, and discards only an
           # unusable newest artifact under bootstrap=true (prior=0, so the streak restarts at 0).
+          # The FIRST line names the failed-step set: the comment decision below keys on it.
           BODY="$(printf '%s\n' \
+            "failed step(s): \`${FAILED}\`" "" \
             "**A one-off failure needs no action:** this issue auto-closes on the next watchdog run whose four streak steps (fetch, seal, assert, upload) all succeed. If it stays open, read the failed step's log; the cause decides the fix:" "" \
             "- The **fetch** step failed **listing or downloading** the artifact (the artifact API, or the token): \`bootstrap=true\` does **not** help — fetch treats an unreadable store as fatal under either value. Fix that cause; the issue closes on the next run whose four storage steps succeed." \
             "- Only when the fetch step says the **newest streak artifact itself is unusable** (not an archive, wrong member, malformed value) does \`gh workflow run scheduled-inngest-health.yml --ref main -f bootstrap=true\` reseed it. That discards the artifact and resets the refusal streak to 0." \
             "- The **assert** step alone (no prior generation: the artifact expired or was never written) self-heals: this run still uploads its value and the next run restores it." "" \
-            "failed step(s): \`${FAILED}\`" "" \
             "This is **not** an execute-gate refusal. The gate-witness streak store (the ADR-296 artifact carrier, \`scripts/monitor-streak-state.sh\`) could not fetch, seal, assert or upload the streak this run, so the refusal streak was not measured or persisted." "" \
             "context: gate token \`${TOKEN:-<none>}\`, cutover flag \`${FLAG:-<none>}\`" "" \
             "Run: ${RUN_URL}")"
           if [[ -n "$EXISTING" ]]; then
-            gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
-              echo "::warning::#13660 could not comment on issue #${EXISTING}"
+            # The dedicated filer's rule: COMMENT only when the failed-step set (the body's first line)
+            # changes, or when the body cannot be read (fail toward visibility); a standing storage fault
+            # otherwise comments every 15 minutes. The body is EDITED every run (an edit notifies nobody).
+            CUR_RC=0
+            CUR_BODY="$(gh issue view "$EXISTING" --repo "$GH_REPO" --json body --jq .body 2>/dev/null)" || CUR_RC=$?
+            if [[ "$CUR_RC" -eq 0 && "${CUR_BODY%%$'\n'*}" == "failed step(s): \`${FAILED}\`" ]]; then
+              echo "::notice::#13660 storage-failure issue #${EXISTING} already reports failed step(s) ${FAILED}; no comment"
+            else
+              if [[ "$CUR_RC" -ne 0 ]]; then
+                echo "::warning::#13660 could not read issue #${EXISTING} body (rc=${CUR_RC}); commenting anyway"
+              fi
+              gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
+                echo "::warning::#13660 could not comment on issue #${EXISTING}"
+            fi
+            gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
+              echo "::warning::#13660 could not refresh issue #${EXISTING} body"
           else
             gh issue create --repo "$GH_REPO" --title "$TITLE" \
               --label ci/inngest-gate-witness --label action-required --label priority/p2-medium \

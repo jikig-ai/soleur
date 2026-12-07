@@ -483,8 +483,9 @@ extract_run() { # $1 = name prefix; prints the de-indented run: body of that ste
 REFUSALS="$FIXTURE_DIR/refusals"; : > "$REFUSALS"
 mkdir -p "$FIXTURE_DIR/bin"
 # A strict gh stub: label create, issue list (served from $STUB_GH_ISSUES under the asked label, --jq
-# applied the way gh does), and issue create/comment/close (recorded with title and body). Anything
-# else is refused with exit 64 and logged; the suite asserts that log is empty.
+# applied the way gh does), issue create/comment/close/edit (recorded with title and body), and the
+# storage filer's exact body read (issue view, failing with $STUB_GH_VIEW_RC). Anything else is refused
+# with exit 64 and logged; the suite asserts that log is empty.
 cat > "$FIXTURE_DIR/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 refuse() { printf 'gh: unmodeled argv: %s\n' "$*" >> "$STUB_REFUSALS"; exit 64; }
@@ -505,7 +506,7 @@ case "$verb" in
     out="$(jq -c --arg l "$label" '[.[] | select(.labels | index($l)) | {number, title}]' "$STUB_GH_ISSUES")"
     if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
     exit 0 ;;
-  "issue create"|"issue comment"|"issue close")
+  "issue create"|"issue comment"|"issue close"|"issue edit")
     title=""; body=""; num=""; a=("$@")
     for ((i = 2; i < ${#a[@]}; i++)); do
       case "${a[i]}" in
@@ -515,6 +516,12 @@ case "$verb" in
     done
     # The number is recorded only when there is one (comment/close), so a create line is unchanged.
     printf '=== %s%s title=%s\n%s\n' "$verb" "${num:+ num=$num}" "$title" "$body" >> "$STUB_GH_BODIES"
+    exit 0 ;;
+  "issue view")
+    num="${3:-}"; [[ "$num" =~ ^[0-9]+$ ]] || refuse "$@"
+    [[ "$*" == "issue view $num --repo $STUB_GH_REPO --json body --jq .body" ]] || refuse "$@"
+    if [[ "${STUB_GH_VIEW_RC:-0}" != 0 ]]; then echo "HTTP 502: stubbed failure" >&2; exit "$STUB_GH_VIEW_RC"; fi
+    jq -r --argjson n "$num" '[.[] | select(.number == $n)][0].body // ""' "$STUB_GH_ISSUES"
     exit 0 ;;
 esac
 refuse "$@"
@@ -564,6 +571,22 @@ run_storage "$ISSUES_STORAGE" UPLOAD_OUTCOME=failure
 SB="$(cat "$SF_BODIES")"
 assert "#13660 storage filer EXECUTED facing an open STORAGE issue: comments, no create" \
   "[[ \$(grep -c '^=== issue comment' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue create' <<<\"\$SB\") -eq 0 ]]"
+# E4: comment only when the failed-step set (the body's first line) changes; edit every run. #22 last
+# reported witness-seal alone.
+ISSUES_STORAGE_SEAL="$FIXTURE_DIR/issues-storage-seal.json"
+printf '[{"number":22,"title":"[ci/inngest-gate-witness] streak storage failed","labels":["ci/inngest-gate-witness"],"body":"failed step(s): `witness-seal`\\n\\nolder body"}]\n' > "$ISSUES_STORAGE_SEAL"
+run_storage "$ISSUES_STORAGE_SEAL" SEAL_OUTCOME=failure
+SB="$(cat "$SF_BODIES")"
+assert "#13660 storage filer EXECUTED, same failed set (witness-seal): no comment, one edit of #22, the ::notice:: (rc $SF_RC)" \
+  "[[ \$(grep -c '^=== issue comment' <<<\"\$SB\") -eq 0 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qF '::notice::#13660 storage-failure issue #22 already reports failed step(s) witness-seal; no comment' '$SF_OUT'"
+run_storage "$ISSUES_STORAGE_SEAL" FETCH_OUTCOME=failure SEAL_OUTCOME=failure
+SB="$(cat "$SF_BODIES")"
+assert "#13660 storage filer EXECUTED, a different failed set (witness-fetch, witness-seal): one comment and one edit of #22, the new set first (rc $SF_RC)" \
+  "[[ \$(grep -c '^=== issue comment num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qxF 'failed step(s): \`witness-fetch, witness-seal\`' < <(grep -A1 -F '=== issue edit num=22 ' <<<\"\$SB\")"
+run_storage "$ISSUES_STORAGE_SEAL" SEAL_OUTCOME=failure STUB_GH_VIEW_RC=1
+SB="$(cat "$SF_BODIES")"
+assert "#13660 storage filer EXECUTED, the body read fails: comments and edits #22 anyway, and warns (rc $SF_RC)" \
+  "[[ \$(grep -c '^=== issue comment num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qF '::warning::#13660 could not read issue #22 body (rc=1); commenting anyway' '$SF_OUT'"
 
 # T-W4b: the witness body with a --file-refusal helper that prints a TOKEN (the `*)` misdispatch).
 # The step must still write every output (seal needs its verdict), then fail LOUDLY so the crash
@@ -700,7 +723,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # place; W-UP1/W-UP2 now carry their seal verdicts).
 # 157 -> 158 (#13660 review R8(b), +1): --file-refusal with three operands (a streak above the
 # threshold plus an extra operand) exits 2 with no stdout.
-EXPECTED_ASSERTIONS=158
+# 158 -> 161 (#13660 review E4, +3): the storage filer comments only on a failed-set change — same set
+# (no comment, one edit), different set (comment + edit, new set first), unreadable body (comment +
+# edit + warning).
+EXPECTED_ASSERTIONS=161
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
