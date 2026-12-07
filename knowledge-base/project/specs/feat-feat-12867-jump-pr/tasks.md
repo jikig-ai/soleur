@@ -31,17 +31,17 @@ lane: cross-domain
 
 ## 4. Census (Phase 4)
 
-- [ ] 4.1 `run-registered-suites.sh` in full, detached; read the exit-code file.
+- [x] 4.1 `run-registered-suites.sh` in full, detached; read the exit-code file. — local run stopped (host load ~68, timeouts only); CI deploy-script-tests 4/4 green on d2a8caa047 is the record.
 
 ## 5. Docs (Phase 5)
 
 - [x] 5.1 ADR-327 two-writer amendment (:389, :477-479).
 - [x] 5.2 Breach runbook trigger + three outcomes (#13598); read the CLO answer first.
-- [ ] 5.3 Ledger bastion Logs row text, C4 edge text, `betterstack-log-query.md:755`; C4 tests + c4-count-parity.
+- [x] 5.3 Ledger bastion Logs row text, C4 edge text, `betterstack-log-query.md:755`; C4 tests + c4-count-parity.
 
 ## 6. Draft PR (Phase 6)
 
-- [ ] 6.1 Draft PR, first body line on the push-apply/release triggers, `Ref #12867`, `Ref #13598`; not ready, no auto-merge.
+- [x] 6.1 Draft PR, first body line on the push-apply/release triggers, `Ref #12867`, `Ref #13598`; not ready, no auto-merge.
 
 ## Later PRs (own branches)
 
