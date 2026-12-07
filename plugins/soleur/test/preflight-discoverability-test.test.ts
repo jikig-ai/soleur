@@ -3204,7 +3204,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
   // (`bash scripts/check-deploy-channel-absent-prd-terraform.sh`) lists the soleur/prd_terraform config's secret NAMES with a
   // Doppler read token (DOPPLER_TOKEN). NO SUBSTITUTE: a Doppler config's name set has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 110;
+  // 110 -> 111 on 2026-12-07 (#10462/#10463/#10464, PR #13658): the new entry is
+  // `2026-12-07-chore-zot-registry-arc-10205-residuals-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/zot-fill-rate-probe.sh`)
+  // reads the SOLEUR_ZOT_DISK stream through Better Stack's authenticated query API. NO SUBSTITUTE: the store's fill
+  // level is emitted only into that telemetry, which has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 111;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
