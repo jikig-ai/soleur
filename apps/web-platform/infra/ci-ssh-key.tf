@@ -23,6 +23,14 @@
 # subsequent dispatch of `apply-deploy-pipeline-fix.yml` uses the new
 # `DEPLOY_SSH_PRIVATE_KEY` and authenticates successfully.
 #
+# Rotation gate first (#12867 J-a, C2): every apply of this root runs, on
+# the saved plan it applies,
+#   terraform -chdir=apps/web-platform/infra show -json tfplan > plan.json && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json'
+# which refuses any plan that deletes or creates tls_private_key.ci_ssh
+# unless the jump holder is clear (committed a web host, live ssh. ingress
+# not the bastion). The order is drain (jump_holder off the bastion),
+# rotate, bastion-host-replace, flip back.
+#
 # Rotation: `terraform apply -replace=tls_private_key.ci_ssh` rolls the
 # keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
 # same apply (no `ignore_changes`). `terraform_data.root_authorized_keys`

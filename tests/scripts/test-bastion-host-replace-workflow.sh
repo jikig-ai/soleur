@@ -253,9 +253,11 @@ TFPLAN_LINES = [
     ('plan', 'if ! bastion_host_replace_gate "$PLAN_DIR/tfplan.json" "$EXPECTED_ID" "$PLAN_DIR/hetzner-servers.json"; then'),
     ('plan', 'grep -E \'will be destroyed|must be replaced|will be updated in-place|Plan:\' "$PLAN_DIR/tfplan.txt" | head -30 >&2'),
     ('plan', 'if ! stock_preflight_gate tfplan.json; then'),
+    ('plan', 'if ! ci_key_rotation_gate "$PLAN_DIR/tfplan.json"; then'),
     ('plan', 'grep -E \'^Plan:\' "$PLAN_DIR/tfplan.txt" || true'),
     ('plan_summary', 'if [[ "${PLAN_OUTCOME}" == success && -f "${PLAN_DIR:-/nonexistent}/tfplan.json" ]]; then'),
     ('plan_summary', 'jq -r \'.resource_changes[] | select((.change.actions | index("no-op")) == null and (.change.actions | index("read")) == null) | "- `\\(.change.actions | join(","))` `\\(.address)`"\' "$PLAN_DIR/tfplan.json"'),
+    ('toctou', 'if ! bastion_replace_host_key_refusal "$PLAN_DIR/tfplan.json"; then'),
     ('toctou', 'fw_id="$(jq -r \'[.resource_changes[] | select(.address == "hcloud_firewall.bastion") | .change.after.id | tostring][0] // ""\' "$PLAN_DIR/tfplan.json")"'),
     ('apply', 'if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -no-color -input=false "$PLAN_DIR/tfplan" 2>&1 | tf_redact_random_ids; then'),
     ('apply', 'stock_recovery_report bastion-host-replace "$PLAN_DIR/tfplan.json" --probe-state'),
@@ -278,7 +280,7 @@ STEP_ENV = {
     "n-verify-required-secrets-present": "DOPPLER_TOKEN_CHECK",
     "n-extract-r2-backend-credentials-assert-sentry-dsn": "DOPPLER_CONFIG DOPPLER_PROJECT DOPPLER_TOKEN",
     "plan": "DOPPLER_TOKEN EXPECTED_ID", "plan_summary": "COMMIT_SHA EXPECTED_ID PLAN_ONLY PLAN_OUTCOME",
-    "toctou": "EXPECTED_ID", "apply": "DOPPLER_TOKEN",
+    "toctou": "DOPPLER_TOKEN EXPECTED_ID", "apply": "DOPPLER_TOKEN",
     "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
     "cancel_poweroff": "PRE_IDS", "record_pin": "DOPPLER_TOKEN SERVER_ID",
     "summary": "APPLY_OUTCOME CANCEL_POWEROFF COMMENT_RESULT COMMENT_TARGET DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
@@ -291,6 +293,7 @@ WSL, WTL = "${GITHUB_WORKSPACE}/scripts/lib/", "${GITHUB_WORKSPACE}/tests/script
 SOURCES = Counter([("readiness", WSL + "bastion-birth-readiness.sh"), ("read", WSL + "bastion-boot-verify.sh"),
                    ("plan", WTL + "tf-redact-random-ids.sh"), ("plan", WTL + "bastion-host-replace-gate.sh"),
                    ("plan", WTL + "stock-preflight-gate.sh"), ("toctou", WSL + "bastion-boot-verify.sh"),
+                   ("toctou", WTL + "bastion-host-replace-gate.sh"),
                    ("apply", WTL + "tf-redact-random-ids.sh"), ("apply", WTL + "stock-preflight-gate.sh"),
                    ("verify", WSL + "bastion-boot-verify.sh"), ("cancel_poweroff", WSL + "bastion-boot-verify.sh"),
                    ("summary", WSL + "bastion-boot-verify.sh"), ("summary", WTL + "bastion-host-replace-gate.sh")])
@@ -648,6 +651,26 @@ def structural(wf, cwf, repo):
             if m and not l.lstrip().startswith("#"):
                 callers[(os.path.basename(p), m.group(1))] += 1
     emit("S9-callers-closed", callers == Counter({("apply-web-platform-infra.yml", "bastion-host-create"): 1, ("apply-web-platform-infra.yml", "bastion-host-replace"): 1}), repr(sorted(callers.items())))
+    # R6 (#12867 J-a, Ruled by CTO agent 2026-12-07): a replace and a push-apply cannot overlap. This file is workflow_call
+    # only and declares no concurrency (top level or job); its ONE caller job is apply-web-platform-infra.yml's
+    # bastion_host_replace, which declares no concurrency of its own; and that workflow holds
+    # `group: terraform-apply-web-platform-host` at WORKFLOW level, so every job of it (this one included) inherits it.
+    try:
+        awpi = load(os.path.join(repo, ".github/workflows/apply-web-platform-infra.yml"))
+    except Exception:
+        awpi = {}
+    awpi = awpi if isinstance(awpi, dict) else {}
+    ajobs = awpi.get("jobs") if isinstance(awpi.get("jobs"), dict) else {}
+    r6_callers = sorted(n for n, j in ajobs.items() if isinstance(j, dict) and re.search(r"workflows/bastion-host-replace\.ya?ml", str(j.get("uses", ""))))
+    wconc = awpi.get("concurrency")
+    r6_group = wconc.get("group") if isinstance(wconc, dict) else wconc
+    r6_on = (doc or {}).get(True)
+    rjobs = (doc or {}).get("jobs") if isinstance((doc or {}).get("jobs"), dict) else {}
+    r6 = (isinstance(r6_on, dict) and set(r6_on) == {"workflow_call"} and r6_callers == ["bastion_host_replace"]
+          and r6_group == "terraform-apply-web-platform-host"
+          and "concurrency" not in ajobs.get("bastion_host_replace", {})
+          and "concurrency" not in (doc or {}) and all("concurrency" not in (j or {}) for j in rjobs.values()))
+    emit("S9-R6-replace-serialized", r6, "callers %r workflow-level group %r on %r" % (r6_callers, r6_group, sorted(map(str, r6_on)) if isinstance(r6_on, dict) else r6_on))
     rehearsal_rows("S9", doc, job, repo)
     emit("S9-job-keys-closed", set(job) == JOB_KEYS and job.get("runs-on") == "ubuntu-24.04", "keys %r runs-on %r" % (sorted(job), job.get("runs-on")))
     skeys = sorted({k for s in steps for k in s} - STEP_KEYS)
@@ -879,6 +902,10 @@ mkws() { # <dir> <real|stubbv|broken>: a fake GITHUB_WORKSPACE
   printf '%s\n' \
     'bastion_host_replace_gate() { printf "gate %s\n" "$*" >> "$STUB_LOG"; echo "stub gate rc=${STUB_GATE_RC:-0}"; return "${STUB_GATE_RC:-0}"; }' \
     'bastion_replace_next_dispatch() { printf "next_dispatch %s\n" "$*" >> "$STUB_LOG"; echo "next dispatch: STUB LINE"; }' \
+    '_jga_fake() { local w="$1" rc="$2"; shift 2; printf "%s %s\n" "$w" "$*" >> "$STUB_LOG"; echo "stub $w rc=$rc"; return "$rc"; }' \
+    'bastion_replace_jump_refusal() { _jga_fake dr1 "${STUB_DR1_RC:-0}" "$@"; }' \
+    'bastion_replace_host_key_refusal() { _jga_fake r10 "${STUB_R10_RC:-0}" "$@"; }' \
+    'ci_key_rotation_gate() { _jga_fake c2 "${STUB_C2_RC:-0}" "$@"; }' \
     > "$ws/tests/scripts/lib/bastion-host-replace-gate.sh"
   printf '%s\n' \
     'stock_preflight_gate() { printf "stock %s cwd=%s\n" "$*" "$PWD" >> "$STUB_LOG"; return "${STUB_STOCK_RC:-0}"; }' \
@@ -1023,6 +1050,7 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
         [[ "$key" == verify && "${seen[$sub]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
       terraform\ *|doppler\ *|ssh-keygen\ *) ;;
       gate\ *|stock\ *|stock_abort_closing\ *|stock_recovery_report\ *|next_dispatch\ *|boot_verify\ *|poweroff\ *) ;;
+      dr1\ *|r10\ *|c2\ *) ;;
       *) aud_bad "$key" "$line" ;;
     esac
   done < <(cat "$LOG" 2>/dev/null)
@@ -1236,7 +1264,21 @@ analyze() {
          v P-plan-failure-stops $?
          newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}" HCLOUD_TOKEN=
          [[ "$RS_RC" -ne 0 ]] && logged "gate " && ! logged "stock "
-         v P-no-token-stops $? ;;
+         v P-no-token-stops $?
+         # DR-1 and C2 (#12867 J-a): after the gate, in that order, before the stock preflight; each refusal stops the plan.
+         newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}"
+         awk -v g="gate $PD/tfplan.json 111 $PD/hetzner-servers.json" -v d="dr1 111" -v c="c2 $PD/tfplan.json" '
+           $0 == g { a = NR } $0 == d { b = NR } $0 == c { k = NR } /^stock / && !s { s = NR }
+           END { exit !(a && b && k && s && a < b && b < k && k < s) }' "$LOG"
+         v P-dr1-then-c2-after-the-gate $? "(want: gate, dr1 <pin>, c2 <plan json>, then stock, in that order)"
+         newpd "$FX/s-none.json"; run_step plan "$WS" "${penv[@]}" @inputs.expected_bastion_server_id=none
+         [[ "$RS_RC" -eq 0 ]] && logged "dr1 none" && logged "c2 $PD/tfplan.json"; v P-dr1-recovery-pin-passed $?
+         newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}" STUB_DR1_RC=1
+         [[ "$RS_RC" -ne 0 ]] && logged "dr1 111" && grep -qF 'DR-1 ABORTED' "$OUT" && ! logged "c2 " && ! logged "stock "
+         v P-dr1-refusal-stops $?
+         newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}" STUB_C2_RC=1
+         [[ "$RS_RC" -ne 0 ]] && logged "c2 $PD/tfplan.json" && grep -qF 'C2 ABORTED' "$OUT" && ! logged "stock "
+         v P-c2-refusal-stops $? ;;
       A) newpd "$FX/s111.json"; run_step apply "$WS" PLAN_DIR="$PD"
          [[ "$RS_RC" -eq 0 && "$(grep -c '^terraform' "$LOG")" -eq 1 ]] && grep -qxF "terraform apply -no-color -input=false $PD/tfplan" "$LOG" && ! logged TFREFUSED
          v A-applies-only-the-gated-plan $?
@@ -1280,7 +1322,15 @@ analyze() {
            refused "Q-firewall-${c%%:*}" "firewall is applied to a label selector or to a server other than the pin"
          done
          toctou "$FX/s-none.json" "$FX/s-none.json" "$FX/fw111.json" none
-         refused Q-firewall-bound-on-recovery "firewall is applied to a label selector or to a server other than the pin" ;;
+         refused Q-firewall-bound-on-recovery "firewall is applied to a label selector or to a server other than the pin"
+         # R10 and DR-1 re-checked immediately before the apply (#12867 J-a), on the graded plan JSON and the dispatch pin.
+         toctou "$FX/s111.json" "$FX/s111.json" "$FX/fw111.json" 111
+         [[ "$RS_RC" -eq 0 && "$(cat "$GO")" == "pre_ids=111" ]] && logged "r10 $PD/tfplan.json" && logged "dr1 111"
+         v Q-r10-and-dr1-rechecked $?
+         toctou "$FX/s111.json" "$FX/s111.json" "$FX/fw111.json" 111 "$FX/plan.json" STUB_R10_RC=1
+         refused Q-r10-refusal "TOCTOU R10 re-check refused"
+         toctou "$FX/s111.json" "$FX/s111.json" "$FX/fw111.json" 111 "$FX/plan.json" STUB_DR1_RC=1
+         refused Q-dr1-refusal "TOCTOU DR-1 re-check refused" ;;
       B) run_step verify "$WSV" @steps.apply.outcome=failure STUB_BV_RC=1
          [[ "$RS_RC" -eq 1 ]] && grep -qxF "boot_verify 4: 1700000000 failure bastion-host-replace 111" "$LOG"
          v B-verify-passes-four-args-and-its-rc $?
@@ -1776,7 +1826,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=296  # measured 2026-11-30 (#12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=304  # measured 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -2063,6 +2113,12 @@ mut "create: the plan error text traded for a second plan" create S S10-create-l
 mut "create: a split terraform word" create S S10-create-lines-closed "$O"'ins("          terraform show -no-color tfplan > tfplan.txt", "          terra\"\"form version")'
 mut "create: a second GITHUB_ENV write on one line" create S S10-create-lines-closed "$O"'once("          printf \x27CI_SSH_PUB=%s\\n\x27 ", "          printf \x27BASH_ENV=%s\\n\x27 x >> \"$GITHUB_ENV\"; printf \x27CI_SSH_PUB=%s\\n\x27 ")'
 mut "create: a TF_WORKSPACE in the plan body" create S S10-create-lines-closed "$O"'ins("          terraform show -no-color tfplan > tfplan.txt", "          export TF_WORKSPACE=x")'
+# #12867 J-a: DR-1, R10 and C2 in the plan and TOCTOU steps, and R6.
+mut "replace: the plan step's DR-1 call switched off" replace P P-dr1-then-c2-after-the-gate "$O"'once("          if ! bastion_replace_jump_refusal \"$EXPECTED_ID\"; then\n            echo \"::error::bastion-host-replace DR-1", "          if false; then\n            echo \"::error::bastion-host-replace DR-1")'
+mut "replace: C2 grades another plan JSON than the one applied" replace P P-dr1-then-c2-after-the-gate "$O"'once("ci_key_rotation_gate \"$PLAN_DIR/tfplan.json\"", "ci_key_rotation_gate \"$PLAN_DIR/other.json\"")'
+mut "replace: the TOCTOU DR-1 re-check switched off" replace Q Q-r10-and-dr1-rechecked "$O"'once("          if ! bastion_replace_jump_refusal \"$EXPECTED_ID\"; then\n            echo \"::error::bastion-host-replace: the TOCTOU DR-1", "          if false; then\n            echo \"::error::bastion-host-replace: the TOCTOU DR-1")'
+mut "replace: the TOCTOU R10 re-check switched off" replace Q Q-r10-and-dr1-rechecked "$O"'once("          if ! bastion_replace_host_key_refusal \"$PLAN_DIR/tfplan.json\"; then", "          if false; then")'
+mut "replace: a workflow-level concurrency of its own (R6)" replace S S9-R6-replace-serialized "$O"'once("permissions:\n  contents: read\n\nenv:", "concurrency: x\npermissions:\n  contents: read\n\nenv:")'
 mut "create: the Commit line carries the real-run value" create S S10-create-lines-closed "$O"'once("echo \"**Commit:** \\`${COMMIT_SHA}\\`\"", "echo \"**Commit:** \\`BIRTH-bastion@${COMMIT_SHA}\\`\"")'
 mut "replace: a flow-style job calls the create callee" replace S S9-callers-closed "$O"'s = s.rstrip("\n") + "\n  third: {uses: ./.github/workflows/bastion-host-create.yml}\n"; n = s.count("\n  third: ")'
 for w in replace:D create:X; do
@@ -2086,7 +2142,7 @@ for w in replace:V:REPLACE create:X:BIRTH; do
 done
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=272  # the literal number of mut + equiv rows above
+MIN_MUT=277  # the literal number of mut + equiv rows above (#12867 J-a: 272 -> 277)
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

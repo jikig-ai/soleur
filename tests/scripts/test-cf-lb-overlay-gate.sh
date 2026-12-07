@@ -1050,6 +1050,12 @@ source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/cf-lb-overlay-gate.sh"
   terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
   exit 1
 }}
+# C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+# holder is clear; any other plan passes without a live read (this step carries no Doppler token, so a
+# key-rotating plan here refuses as live-unreadable: rotate through the per-merge apply instead).
+# shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/jump-holder-gate.sh"
+ci_key_rotation_gate "$RUNNER_TEMP/{slug}-plan.json" || exit 1
 """,
       WRITE[0]: """set -euo pipefail
 # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
@@ -1225,6 +1231,7 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "the grader call masked" "$gj" 'b.replace("-plan.json\" || {", "-plan.json\" || true || {").replace("MODE}\" || {", "MODE}\" || true || {")' "run differs from the reviewed literal"
   ga_job_row "the gate handler exits 0" "$gj" 're.sub(r"(head -30 >&2 \|\| true\n\s+)exit 1", r"\1exit 0", b)' "run differs from the reviewed literal"
   ga_job_row "the write step uses no saved plan" "$gj" 'b.replace("-auto-approve tfplan", "-auto-approve")' "run differs from the reviewed literal"
+  ga_job_row "the C2 rotation gate masked (#12867)" "$gj" 'b.replace("-plan.json\" || exit 1", "-plan.json\" || true", 1)' "run differs from the reviewed literal"
   ga_job_row "if: false on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        if: false\n", b)' "steps differ from the reviewed list"
   ga_job_row "continue-on-error on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        continue-on-error: true\n", b)' "steps differ from the reviewed list"
   ga_job_row "shell on the write step" "$gj" 'b.replace("(the graded tfplan)\n", "(the graded tfplan)\n        shell: bash\n")' "steps differ from the reviewed list"

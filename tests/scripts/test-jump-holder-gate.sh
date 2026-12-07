@@ -1,0 +1,868 @@
+#!/usr/bin/env bash
+# Guards 4 and 5 of #12867 J-a: tests/scripts/lib/jump-holder-gate.sh (DR-1's verdict, C2) and the DR-1 call
+# bastion_replace_jump_refusal in tests/scripts/lib/bastion-host-replace-gate.sh, plus the two repo sweeps over
+# every .github/workflows/*.yml.
+#
+# PROPERTY (Guard 4). A bastion-host-replace run with a server-id pin passes DR-1 only while the committed jump
+#   holder is not `bastion`, the live ssh. ingress is not ssh://10.0.1.70:22, and the live read succeeded. Pin `none`
+#   (recovery) is exempt and reads nothing. Every workflow that replaces a bastion address calls DR-1 before its apply.
+# PROPERTY (Guard 5). No `terraform apply` of apps/web-platform/infra applies a plan that deletes or creates any
+#   instance of tls_private_key.ci_ssh unless the verdict is `clear`; a plan that leaves the key alone passes WITHOUT a
+#   live read. Every apply of that root is preceded, in its job, by a blocking ci_key_rotation_gate call on the JSON of
+#   the very plan file it applies.
+#
+# HARNESS. tunnel_config_read is replaced by a stub that copies a synthesized config and counts its calls in a file
+# (the verdict runs in command substitutions, so a shell counter would not persist). curl, doppler and terraform are
+# PATH stubs that log and fail, so nothing here reaches a network; the credential-loader rows give doppler and
+# terraform a synthetic answer. The live-read rows set CF_API_TOKEN/TUNNEL_* to synthetic shapes so the loader is
+# skipped. Without the read stub the must-PASS row is live-unreadable (row H-stub). Fixtures are synthesized
+# (cq-test-fixtures-synthesized-only).
+#
+# MUTATION ROWS are committed rows that drive the mutated input and assert red (the Guard 4/5 matrices, labelled
+# G4-n / G5-n). LIB MUTANTS edit a scratch copy of the gate exactly once and must turn a named row red. H1 replays every
+# RED row against neutered gates and requires every one to flip. The floors are printf + exit 1, never fail().
+#
+# The sweeps are a parser of the workflow YAML (python3 -I, yaml.safe_load) plus a bash-aware line scanner over each
+# run: body (line continuations joined, comments and heredoc bodies dropped, cd/-chdir/working-directory/env
+# resolved). It reads what the runner would run in the literal spellings it knows; it proves no absence.
+#
+# Run:  bash tests/scripts/test-jump-holder-gate.sh
+#       bash tests/scripts/test-jump-holder-gate.sh --list-apply-sites   # the R4 apply-site enumeration, then exit
+# shellcheck disable=SC2016,SC2030,SC2031,SC2329
+# SC2016: jq, python and workflow text are passed literally; SC2030/SC2031: row counters run in subshells on purpose
+# (controls and replays unwind with them); SC2329: stubs and helpers reached through "$@" or by name.
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${DIR}/../.." && pwd)"
+case "$ROOT" in /*) : ;; *) printf 'HARNESS: ROOT is not absolute\n' >&2; exit 2 ;; esac
+JLIB="${ROOT}/tests/scripts/lib/jump-holder-gate.sh"
+RGATE="${ROOT}/tests/scripts/lib/bastion-host-replace-gate.sh"
+WFDIR="${ROOT}/.github/workflows"
+NAME=test-jump-holder-gate
+
+cases=0
+passes=0
+fails=0
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -z "${2:-}" ]] || printf '       %s\n' "$(head -c 900 <<<"$2")"; }
+
+# INSTRUMENT SELF-TEST (ADR-193): each helper moves its own counter and only it.
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail)" >/dev/null
+if [[ "$passes" -ne 1 || "$fails" -ne 1 ]]; then
+  printf 'FATAL: INSTRUMENT BROKEN (passes=%d fails=%d after one call each)\n' "$passes" "$fails" >&2
+  exit 2
+fi
+passes=0
+fails=0
+
+harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || harness "jq is required"
+command -v python3 >/dev/null 2>&1 || harness "python3 is required"
+python3 -I -c 'import yaml' 2>/dev/null || harness "python3 PyYAML is required"
+WORK="$(mktemp -d "${TMPDIR}/jhg.XXXXXXXX")" || harness "mktemp failed"
+case "$WORK" in /*/jhg.*) : ;; *) harness "mktemp returned '$WORK'" ;; esac
+trap 'rm -rf "${WORK:?}"' EXIT
+
+# ── The sweep (python3 -I): modes list | dr1 | c2, over one workflows directory ──────────────────────────────────
+SWEEP="$WORK/sweep.py"
+cat > "$SWEEP" <<'PY'
+import glob, os, posixpath, re, shlex, sys
+import yaml
+
+ROOT_DIR = "apps/web-platform/infra"
+mode, wfdir = sys.argv[1], sys.argv[2]
+MARK = re.compile(r"""-replace=['"]?(hcloud_server\.bastion|tls_private_key\.bastion_host_ssh)\b"""
+                  r"""|(^|[\s;&|(])(source|\.)\s+\S*bastion-host-replace-gate\.sh""", re.M)
+HEREDOC = re.compile(r"""(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
+CMDPOS = r"""(?:^|[;&|(!{]|\$\(|\bthen\b|\bdo\b|\belse\b|\bif\b|\btime\b|\s--)\s*!?\s*"""
+# terraform itself, or scripts/lib/doppler-read.sh's tf/tfapply modes (they cd to apps/web-platform/infra first).
+TF = re.compile(CMDPOS + r"""(?P<kw>terraform(?P<chdir>(?:\s+-chdir=(?:"[^"]*"|'[^']*'|[^\s;|&)]+))?)"""
+                r"""|(?:bash\s+)?["']?[^\s"']*doppler-read\.sh["']?\s+(?:tf|tfapply))\s+(?P<sub>apply|plan|show)\b""")
+CALL = r"""(?:^|[;&|{(]|\bthen\b|\bdo\b|\belse\b)\s*(if\s+!\s*|!\s*)?(?P<kw>%s)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)(\s*\|\|)?"""
+GATE = re.compile(CALL % "ci_key_rotation_gate")
+DR1 = re.compile(CALL % "bastion_replace_jump_refusal")
+CD = re.compile(r"""(?:^|[;&]|\bthen\b)\s*(?P<kw>cd)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)""")
+VALOPT = {"-var", "-var-file", "-target", "-replace", "-state", "-state-out", "-backup", "-parallelism", "-lock-timeout", "-out"}
+
+def unq(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        return s[1:-1]
+    return s
+
+def subst(text, env):
+    text = re.sub(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", lambda m: env.get(m.group(1), m.group(0)), text)
+    text = re.sub(r"\$\{GITHUB_WORKSPACE\}/|\$GITHUB_WORKSPACE/", "", text)
+    text = re.sub(r"\$\{GITHUB_WORKSPACE\}|\$GITHUB_WORKSPACE\b", ".", text)
+    def var(m):
+        n = m.group(1) or m.group(2)
+        return env[n] if n in env else m.group(0)
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", var, text)
+
+def norm(path, wd):
+    p = unq(path)
+    if p.startswith(("/", "$", "~")):
+        return posixpath.normpath(p)
+    return posixpath.normpath(posixpath.join(wd or ".", p))
+
+def strip_comment(line):
+    q = None; i = 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and q != "'":
+            i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c in "\"'":
+            q = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;"):
+            return line[:i]
+        i += 1
+    return line
+
+def logical_lines(body):
+    out, buf, hd = [], "", None
+    for raw in body.split("\n"):
+        if hd is not None:
+            if raw.strip() == hd: hd = None
+            continue
+        line = (buf + " " + raw.lstrip()) if buf else raw
+        if line.rstrip().endswith("\\") and not line.rstrip().endswith("\\\\"):
+            buf = line.rstrip()[:-1]; continue
+        buf = ""
+        line = strip_comment(line)
+        if not line.strip(): continue
+        m = HEREDOC.search(line)
+        if m: hd = m.group(2)
+        out.append(line)
+    if buf: out.append(buf)
+    return out
+
+def code_mask(line):
+    """True at each offset that the shell reads as code: not inside a quoted string, except inside $( ) there."""
+    mask = [False] * len(line); st = ["c"]; i = 0
+    while i < len(line):
+        c, top = line[i], st[-1]
+        mask[i] = top in ("c", "s")
+        if c == "\\" and top != "q":
+            i += 2; continue
+        if top == "q":
+            if c == "'": st.pop()
+        elif top == "d":
+            if c == '"': st.pop()
+            elif line.startswith("$(", i): st.append("s"); i += 1
+        else:
+            if c == "'": st.append("q")
+            elif c == '"': st.append("d")
+            elif line.startswith("$(", i): st.append("s"); i += 1
+            elif c == "(" and top == "s": st.append("s")
+            elif c == ")" and top == "s": st.pop()
+        i += 1
+    return mask
+
+def segment(rest):
+    """The argument text of one command: up to the first unquoted | ; & ) and its stdout redirect target."""
+    q = None; i = 0
+    while i < len(rest):
+        c = rest[i]
+        if c == "\\" and q != "'":
+            i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c in "\"'":
+            q = c
+        elif c == "&" and ((i > 0 and rest[i - 1] in "<>") or rest[i + 1:i + 2] == ">"):
+            pass
+        elif c in "|;&)":
+            break
+        i += 1
+    seg = rest[:i]
+    out = None
+    for m in re.finditer(r"""(\d*)(>>?)\s*(&\d+|"[^"]*"|'[^']*'|[^\s"'<>|;&)]+)""", seg):
+        if m.group(1) in ("", "1") and not m.group(3).startswith("&"):
+            out = m.group(3)
+    seg = re.sub(r"""\d*>>?\s*(&\d+|"[^"]*"|'[^']*'|[^\s"'<>|;&)]+)""", " ", seg)
+    return seg, out
+
+def words(seg):
+    try:
+        return shlex.split(seg, posix=True)
+    except ValueError:
+        return None
+
+def positional(ws):
+    pos, skip = [], False
+    for w in ws:
+        if skip: skip = False; continue
+        if w.startswith("-"):
+            if w in VALOPT: skip = True
+            continue
+        pos.append(w)
+    return pos
+
+def events_of(run, wd, env):
+    ev = []
+    for line in logical_lines(subst(run, env)):
+        found = []
+        code = code_mask(line)
+        for m in CD.finditer(line):
+            if code[m.start("kw")]: found.append((m.start(), "cd", unq(m.group(2))))
+        for m in TF.finditer(line):
+            if not code[m.start("kw")]: continue
+            if m.group("kw").startswith("terraform"):
+                chdir = (m.group("chdir") or "").strip()
+                eff = norm(chdir.split("=", 1)[1], wd) if chdir else wd
+            else:
+                eff = ROOT_DIR
+            seg, out = segment(line[m.end():])
+            ws = words(seg)
+            found.append((m.start(), m.group("sub"), (eff, ws, out)))
+        for kind, rx in (("gate", GATE), ("dr1", DR1)):
+            for m in rx.finditer(line):
+                if code[m.start("kw")]:
+                    found.append((m.start(), kind, (unq(m.group(3)), bool(m.group(1) and "!" in m.group(1)) or bool(m.group(4)))))
+        for _, kind, data in sorted(found, key=lambda t: t[0]):
+            if kind == "cd":
+                wd = norm(data, wd)
+                continue
+            if kind in ("apply", "plan", "show"):
+                eff, ws, out = data
+                if kind == "apply":
+                    plan = None if ws is None else (positional(ws)[0] if positional(ws) else None)
+                    ev.append({"k": "apply", "wd": eff, "plan": norm(plan, eff) if plan else None, "parsed": ws is not None})
+                elif kind == "plan" and ws:
+                    o = None
+                    for j, w in enumerate(ws):
+                        if w.startswith("-out="): o = w[5:]
+                        elif w == "-out" and j + 1 < len(ws): o = ws[j + 1]
+                    if o: ev.append({"k": "planout", "wd": eff, "plan": norm(o, eff)})
+                elif kind == "show" and ws and "-json" in ws and out:
+                    pos = positional(ws)
+                    if pos: ev.append({"k": "show", "wd": eff, "plan": norm(pos[0], eff), "json": norm(out, wd)})
+            else:
+                arg, blocking = data
+                ev.append({"k": kind, "wd": wd, "arg": norm(arg, wd) if kind == "gate" else arg, "blocking": blocking})
+    return ev
+
+def load(path):
+    with open(path) as f:
+        text = f.read()
+    try:
+        return text, yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        return text, e
+
+files = sorted(glob.glob(os.path.join(wfdir, "*.yml")))
+if not files:
+    print("UNREADABLE no workflow files in " + wfdir); sys.exit(3)
+sites = 0; viol = []; marked = []; nfiles = 0; dr1_sites = 0
+for path in files:
+    base = os.path.basename(path)
+    text, doc = load(path)
+    if not isinstance(doc, dict):
+        viol.append("%s: UNPARSEABLE workflow (%s)" % (base, doc)); continue
+    nfiles += 1
+    wenv = {k: str(v) for k, v in (doc.get("env") or {}).items()}
+    wdef = ((doc.get("defaults") or {}).get("run") or {}).get("working-directory")
+    is_marked = bool(MARK.search(text))
+    if is_marked: marked.append(base)
+    for jname, job in (doc.get("jobs") or {}).items():
+        if not isinstance(job, dict) or not isinstance(job.get("steps"), list): continue
+        jenv = dict(wenv); jenv.update({k: str(v) for k, v in (job.get("env") or {}).items()})
+        jdef = ((job.get("defaults") or {}).get("run") or {}).get("working-directory") or wdef
+        ev = []
+        for st in job["steps"]:
+            if not isinstance(st, dict) or not isinstance(st.get("run"), str): continue
+            senv = dict(jenv); senv.update({k: str(v) for k, v in (st.get("env") or {}).items()})
+            wd = st.get("working-directory") or jdef or "."
+            wd = norm(subst(str(wd), senv), ".")
+            for e in events_of(st["run"], wd, senv):
+                e["step"] = st.get("name") or st.get("id") or "<unnamed>"
+                ev.append(e)
+        for i, e in enumerate(ev):
+            if e["k"] != "apply": continue
+            where = "%s job=%s step=%r" % (base, jname, e["step"])
+            if is_marked:
+                dr1_sites += 1
+                if not any(x["k"] == "dr1" and x["blocking"] for x in ev[:i]):
+                    viol.append("DR1 %s: a workflow that replaces a bastion address applies with no blocking bastion_replace_jump_refusal before it in this job" % where)
+            if not e["parsed"]:
+                if mode == "c2": viol.append("C2 %s: the apply's arguments did not parse" % where)
+                continue
+            if e["wd"] != ROOT_DIR: continue
+            sites += 1
+            if mode == "list":
+                saved = "plan-saved" if e["plan"] else "NO-SAVED-PLAN"
+                gated = "-"
+            if not e["plan"]:
+                if mode == "c2": viol.append("C2 %s: applies %s without a saved plan (convert to plan -out, show -json, gate, apply <plan>)" % (where, ROOT_DIR))
+                if mode == "list": print("SITE %s job=%s step=%r plan=- %s" % (base, jname, e["step"], "NO-SAVED-PLAN"))
+                continue
+            start = max([j for j in range(i) if ev[j]["k"] == "planout" and ev[j]["plan"] == e["plan"]], default=-1)
+            ok = False; other = False; unblocked = False
+            for s in range(start + 1, i):
+                if ev[s]["k"] != "show" or ev[s]["plan"] != e["plan"]: continue
+                for g in range(s + 1, i):
+                    if ev[g]["k"] != "gate": continue
+                    if ev[g]["arg"] == ev[s]["json"]:
+                        if ev[g]["blocking"]: ok = True
+                        else: unblocked = True
+            if not ok:
+                other = any(ev[g]["k"] == "gate" for g in range(start + 1, i))
+            if mode == "list":
+                print("SITE %s job=%s step=%r plan=%s %s" % (base, jname, e["step"], e["plan"], "gated" if ok else "UNGATED"))
+            if mode == "c2" and not ok:
+                why = ("its ci_key_rotation_gate call is not blocking (use `|| exit 1` or `if !`)" if unblocked
+                       else "a ci_key_rotation_gate runs on a different plan JSON than the one this apply applies" if other
+                       else "no ci_key_rotation_gate on the show -json of the plan it applies precedes it in this job")
+                viol.append("C2 %s: applies %s: %s" % (where, e["plan"], why))
+if mode == "list":
+    print("FILES=%d SITES=%d" % (nfiles, sites)); sys.exit(0)
+want = "DR1 " if mode == "dr1" else "C2 "
+mine = [v for v in viol if v.startswith(want) or "UNPARSEABLE" in v]
+for v in mine: print("VIOLATION " + v)
+for m in marked: print("MARKED " + m)
+print("FILES=%d SITES=%d DR1_SITES=%d MARKED=%d VIOLATIONS=%d" % (nfiles, sites, dr1_sites, len(marked), len(mine)))
+sys.exit(1 if mine else 0)
+PY
+
+if [[ "${1:-}" == --list-apply-sites ]]; then
+  python3 -I "$SWEEP" list "$WFDIR"
+  exit $?
+fi
+
+# ── PATH stubs: nothing here reaches a network ───────────────────────────────────────────────────────────────────
+mkdir -p "$WORK/bin"
+EXT_LOG="$WORK/ext.log"; : > "$EXT_LOG"
+for t in curl doppler terraform; do
+  cat > "$WORK/bin/$t" <<SH
+#!/usr/bin/env bash
+printf '%s %s\n' "$t" "\$*" >> "$EXT_LOG"
+case "\${STUB_LOADER:-off}/$t/\$*" in
+  on/doppler/"secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw") printf 'SYNTH-LOADED-TOKEN'; exit 0 ;;
+  on/terraform/*" output -raw cf_tunnel_id") printf '11111111-2222-3333-4444-555555555555'; exit 0 ;;
+  on/terraform/*" output -raw cf_tunnel_account_id") printf '0123456789abcdef0123456789abcdef'; exit 0 ;;
+esac
+exit 97
+SH
+  chmod +x "$WORK/bin/$t"
+done
+export PATH="$WORK/bin:$PATH"
+export CF_API_TOKEN=SYNTH-ENV-TOKEN TUNNEL_ACCOUNT_ID=fedcba9876543210fedcba9876543210 TUNNEL_ID=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+
+# ── The libraries under test ─────────────────────────────────────────────────────────────────────────────────────
+LIB_PRESENT=0
+if [[ -f "$JLIB" && -f "$RGATE" ]]; then
+  # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
+  source "$RGATE"
+  declare -F jump_holder_verdict >/dev/null && declare -F ci_key_rotation_gate >/dev/null \
+    && declare -F bastion_replace_jump_refusal >/dev/null && declare -F bastion_replace_host_key_refusal >/dev/null && LIB_PRESENT=1
+fi
+# RED until the libraries exist: every row then fails on the stub, never skips.
+if [[ "$LIB_PRESENT" != 1 ]]; then
+  jump_holder_verdict() { echo "NOT-IMPLEMENTED"; return 99; }
+  ci_key_rotation_gate() { echo "ci_key_rotation_gate: NOT IMPLEMENTED"; return 99; }
+  bastion_replace_jump_refusal() { echo "bastion_replace_jump_refusal: NOT IMPLEMENTED"; return 99; }
+  bastion_replace_host_key_refusal() { echo "bastion_replace_host_key_refusal: NOT IMPLEMENTED"; return 99; }
+fi
+
+READS="$WORK/reads.log"
+STUB_CFG=""
+STUB_READ_RC=0
+# The read stub: records what the verdict handed it, then copies the fixture config (or fails with STUB_READ_RC).
+install_read_stub() {
+  tunnel_config_read() {
+    printf 'read token=%s acct=%s tun=%s\n' "${CF_API_TOKEN:-}" "${TUNNEL_ACCOUNT_ID:-}" "${TUNNEL_ID:-}" >> "$READS"
+    # The real helper's input refusal (121), so a loader that hands it nothing cannot read as clear.
+    [[ -n "${CF_API_TOKEN:-}" && "${TUNNEL_ACCOUNT_ID:-}" =~ ^[0-9a-f]{32}$ && "${TUNNEL_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 121
+    [[ "${STUB_READ_RC:-0}" -eq 0 ]] || return "$STUB_READ_RC"
+    cp "$STUB_CFG" "${1:?}"
+  }
+}
+install_read_stub
+nreads() { grep -c '^read ' "$READS" 2>/dev/null || true; }
+
+# ── Synthesized fixtures ─────────────────────────────────────────────────────────────────────────────────────────
+mkrepo() { # <name> <variables.tf body> -> path of a fixture repo root
+  local d="$WORK/repo-$1"
+  mkdir -p "$d/apps/web-platform/infra" || harness "mkdir $d"
+  printf '%s\n' "$2" > "$d/apps/web-platform/infra/variables.tf"
+  printf '%s' "$d"
+}
+holder_tf() { printf 'variable "jump_holder" {\n  description = "synthetic"\n  type        = string\n  default     = "%s"\n}\n' "$1"; }
+REPO_W1="$(mkrepo w1 "$(holder_tf web-1)")"
+REPO_W2="$(mkrepo w2 "$(holder_tf web-2)")"
+REPO_B="$(mkrepo b "$(holder_tf bastion)")"
+REPO_BAD="$(mkrepo bad "$(holder_tf web-1; holder_tf bastion)")"
+REPO_NONE="$WORK/repo-none"; mkdir -p "$REPO_NONE"
+mkcfg() { # <name> <ssh-service...> -> a tunnel configurations body with one ssh. rule per service
+  local f="$WORK/cfg-$1.json" s rules='[{"hostname":"deploy.example.test","service":"http://10.0.1.10:9000"}'
+  shift
+  for s in "$@"; do rules+=",{\"hostname\":\"ssh.example.test\",\"service\":\"$s\"}"; done
+  rules+=',{"service":"http_status:404"}]'
+  jq -n --argjson r "$rules" '{success: true, errors: [], result: {config: {ingress: $r}}}' > "$f" || harness "cfg $1"
+  printf '%s' "$f"
+}
+CFG_W1="$(mkcfg w1 'ssh://10.0.1.10:22')"
+CFG_W2="$(mkcfg w2 'ssh://10.0.1.11:22')"
+CFG_B="$(mkcfg b 'ssh://10.0.1.70:22')"
+CFG_W1B="$(mkcfg w1b 'ssh://10.0.1.10:22' 'ssh://10.0.1.70:22')"
+CFG_NOSSH="$(mkcfg nossh)"
+CFG_B71="$(mkcfg b71 'ssh://10.0.1.71:22')"
+CFG_BPORT="$(mkcfg bport 'ssh://10.0.1.70:2222')"
+
+mkplan() { # <name> <resource_changes json> -> a plan JSON
+  local f="$WORK/plan-$1.json"
+  jq -n --argjson rc "$2" '{format_version: "1.2", resource_changes: $rc}' > "$f" || harness "plan $1"
+  printf '%s' "$f"
+}
+rc_entry() { printf '{"address":"%s","type":"tls_private_key","name":"%s","change":{"actions":%s}}' "$1" "$2" "$3"; }
+OTHER='{"address":"hcloud_firewall.web","type":"hcloud_firewall","name":"web","change":{"actions":["update"]}}'
+P_NOKEY="$(mkplan nokey "[$OTHER]")"
+P_NOOP="$(mkplan noop "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["no-op"]'),$OTHER]")"
+P_REPL="$(mkplan repl "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["delete","create"]')]")"
+P_CBD="$(mkplan cbd "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["create","delete"]')]")"
+P_DEL="$(mkplan del "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["delete"]')]")"
+P_INST="$(mkplan inst "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["no-op"]'),$(rc_entry 'tls_private_key.ci_ssh[\"second\"]' ci_ssh '["create"]')]")"
+P_DEPOSED="$(mkplan deposed "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["no-op"]'),$(jq -cn '{address: "tls_private_key.ci_ssh", type: "tls_private_key", name: "ci_ssh", deposed: "00000001", change: {actions: ["delete"]}}')]")"
+P_PREFIX="$(mkplan prefix "[$(rc_entry tls_private_key.ci_ssh_other ci_ssh_other '["delete","create"]')]")"
+P_READ="$(mkplan read "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["read"]')]")"
+P_EMPTY="$(mkplan empty '[]')"
+printf '{"format_version":"1.2"}\n' > "$WORK/plan-norc.json"; P_NORC="$WORK/plan-norc.json"
+printf 'not json' > "$WORK/plan-garbage.json"; P_GARBAGE="$WORK/plan-garbage.json"
+P_MISSING="$WORK/plan-missing.json"
+K_NOOP="$(mkplan knoop "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["no-op"]')]")"
+K_CREATE="$(mkplan kcreate "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["create"]')]")"
+K_REPL="$(mkplan krepl "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["delete","create"]')]")"
+K_DEL="$(mkplan kdel "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["delete"]')]")"
+
+# ── Row helpers (each owns a verdict; CONTROLS below drive each with a must-fail input) ──────────────────────────
+RED_ROWS=()
+# vrow <label> <repo> <cfg> <read-rc> <want-verdict> <want-reads>
+vrow() {
+  local label="$1" repo="$2" out n
+  cases=$((cases + 1))
+  : > "$READS"
+  out="$(STUB_CFG="$3" STUB_READ_RC="$4" jump_holder_verdict "$repo" 2>/dev/null)"
+  n="$(nreads)"
+  if [[ "$out" == "$5" && "$n" == "$6" ]]; then pass "$label"; else fail "$label (want verdict '$5' with $6 read(s), got '$out' with $n)"; fi
+}
+# grow <label> <fn> <PASS|RED> <substring> <reads> <args...>: a gate function's rc, an ABORT line naming <substring>, the read count
+grow() {
+  local label="$1" fn="$2" want="$3" msg="$4" wr="$5" out rc n ok=1
+  shift 5
+  cases=$((cases + 1))
+  : > "$READS"
+  [[ "$want" == RED ]] && RED_ROWS+=("$label|$fn|$msg|$wr|${STUB_CFG}|${STUB_READ_RC}|$*")
+  out="$("$fn" "$@" 2>&1)"; rc=$?
+  n="$(nreads)"
+  if [[ "$want" == PASS ]]; then
+    [[ "$rc" -eq 0 && "$out" == *PASS* && "$out" != *ABORT* ]] || ok=0
+  else
+    [[ "$rc" -eq 1 && "$out" == *"ABORT"* && "$out" == *"$msg"* ]] || ok=0
+  fi
+  [[ "$wr" == any || "$n" == "$wr" ]] || ok=0
+  if [[ "$ok" == 1 ]]; then pass "$label"; else fail "$label (want $want${msg:+ naming '$msg'} with $wr read(s); rc=$rc reads=$n)" "$out"; fi
+}
+# The read stub's inputs ride globals for grow (they are not arguments of the gates).
+with() { STUB_CFG="$1"; STUB_READ_RC="$2"; }
+
+echo "Guard 4: jump_holder_verdict"
+vrow "V-clear: committed web-1, live ssh://10.0.1.10:22 is clear after ONE read" "$REPO_W1" "$CFG_W1" 0 clear 1
+vrow "V-pass (must-PASS): committed web-2, live ssh://10.0.1.11:22 is clear" "$REPO_W2" "$CFG_W2" 0 clear 1
+vrow "G4-1: committed web-1, live ssh://10.0.1.70:22 is bastion-live" "$REPO_W1" "$CFG_B" 0 bastion-live 1
+vrow "G4-1b: a second ssh. rule naming the bastion after a compliant first is bastion-live" "$REPO_W1" "$CFG_W1B" 0 bastion-live 1
+vrow "G4-2: the tunnel read exits non-zero (curl 7) is live-unreadable" "$REPO_W1" "$CFG_W1" 7 live-unreadable 1
+vrow "G4-2b: the API answered success != true (120) is live-unreadable" "$REPO_W1" "$CFG_W1" 120 live-unreadable 1
+vrow "G4-2c: the read refused its input (121) is live-unreadable" "$REPO_W1" "$CFG_W1" 121 live-unreadable 1
+vrow "G4-2d: a config with NO ssh. rule is live-unreadable (an absent route attests nothing)" "$REPO_W1" "$CFG_NOSSH" 0 live-unreadable 1
+vrow "G4-3: committed bastion is bastion-committed and the read is never attempted" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
+vrow "G4-3b: two jump_holder blocks (the committed value unreadable) is committed-unreadable, no read" "$REPO_BAD" "$CFG_W1" 0 committed-unreadable 0
+vrow "G4-3c: no variables.tf is committed-unreadable, no read" "$REPO_NONE" "$CFG_W1" 0 committed-unreadable 0
+vrow "V-exact: ssh://10.0.1.71:22 is not the bastion (exact address)" "$REPO_W1" "$CFG_B71" 0 clear 1
+vrow "V-exact: ssh://10.0.1.70:2222 is not the bastion's ssh service (exact port)" "$REPO_W1" "$CFG_BPORT" 0 clear 1
+cases=$((cases + 1))
+out="$(set -x; jump_holder_verdict "$REPO_W1" 2>/dev/null)"
+if [[ "$out" == live-unreadable ]]; then pass "V-xtrace: under xtrace the verdict reads no credential and is live-unreadable"; else fail "V-xtrace: under xtrace the verdict must be live-unreadable (got '$out')"; fi
+
+echo "Guard 4: the credential loader (the verifier's reads) and no leak"
+cases=$((cases + 1))
+: > "$READS"; : > "$EXT_LOG"
+out="$(unset CF_API_TOKEN TUNNEL_ACCOUNT_ID TUNNEL_ID; STUB_LOADER=on STUB_CFG="$CFG_W1" STUB_READ_RC=0 jump_holder_verdict "$REPO_W1" 2>/dev/null)"
+if [[ "$out" == clear ]] && grep -qxF 'read token=SYNTH-LOADED-TOKEN acct=0123456789abcdef0123456789abcdef tun=11111111-2222-3333-4444-555555555555' "$READS" \
+   && grep -qxF 'doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw' "$EXT_LOG" \
+   && grep -qxF "terraform -chdir=${REPO_W1}/apps/web-platform/infra output -raw cf_tunnel_id" "$EXT_LOG" \
+   && grep -qxF "terraform -chdir=${REPO_W1}/apps/web-platform/infra output -raw cf_tunnel_account_id" "$EXT_LOG"; then
+  pass "L1: with no credential in the environment the verdict reads CF_API_TOKEN from doppler prd_terraform and the tunnel ids from terraform output, and hands them to the read"
+else
+  fail "L1: the loader reads (doppler prd_terraform CF_API_TOKEN, terraform output cf_tunnel_id/cf_tunnel_account_id)" "out=$out reads=$(cat "$READS") ext=$(cat "$EXT_LOG")"
+fi
+cases=$((cases + 1))
+: > "$READS"; : > "$EXT_LOG"
+out="$(unset CF_API_TOKEN TUNNEL_ACCOUNT_ID TUNNEL_ID; export STUB_LOADER=on; STUB_CFG="$CFG_W1" STUB_READ_RC=0; jump_holder_verdict "$REPO_W1" >/dev/null 2>&1; printf '%s|%s|%s' "${CF_API_TOKEN-unset}" "${TUNNEL_ID-unset}" "${TUNNEL_ACCOUNT_ID-unset}")"
+if [[ "$out" == "unset|unset|unset" ]]; then pass "L2: the loaded credential does not leak into the caller's shell"; else fail "L2: the loaded credential leaked into the caller ($out)"; fi
+cases=$((cases + 1))
+: > "$READS"; : > "$EXT_LOG"
+out="$(unset CF_API_TOKEN TUNNEL_ACCOUNT_ID TUNNEL_ID; STUB_CFG="$CFG_W1" STUB_READ_RC=0 jump_holder_verdict "$REPO_W1" 2>/dev/null)"
+if [[ "$out" == live-unreadable ]]; then pass "L3: a loader whose doppler and terraform reads fail is live-unreadable, never clear"; else fail "L3: failed credential reads must be live-unreadable (got '$out')"; fi
+cases=$((cases + 1))
+: > "$READS"; : > "$EXT_LOG"
+out="$(STUB_LOADER=on STUB_CFG="$CFG_W1" STUB_READ_RC=0 jump_holder_verdict "$REPO_W1" 2>/dev/null)"
+if [[ "$out" == clear && ! -s "$EXT_LOG" ]] && grep -qxF 'read token=SYNTH-ENV-TOKEN acct=fedcba9876543210fedcba9876543210 tun=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' "$READS"; then
+  pass "L4: a credential already in the environment is used as is (no doppler, no terraform)"
+else
+  fail "L4: env credential used without loader calls" "reads=$(cat "$READS") ext=$(cat "$EXT_LOG")"
+fi
+cases=$((cases + 1))
+: > "$EXT_LOG"
+# shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
+out="$(source "$RGATE"; STUB_LOADER=off jump_holder_verdict "$REPO_W2" 2>/dev/null)"
+if [[ "$out" == live-unreadable ]] && grep -q '^curl .*api.cloudflare.com/client/v4/accounts/fedcba9876543210fedcba9876543210/cfd_tunnel/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/configurations' "$EXT_LOG"; then
+  pass "H-stub: without the read stub the must-PASS case is live-unreadable (the real read met the failing curl stub: the PASS rows depend on the read stub, and nothing reached a network)"
+else
+  fail "H-stub: without the stub the must-PASS case must be live-unreadable through the curl stub (got '$out')" "$(cat "$EXT_LOG")"
+fi
+
+echo "Guard 4: bastion_replace_jump_refusal (DR-1)"
+PIN=61234567
+with "$CFG_W2" 0
+grow "R-pass (must-PASS): pin, committed web-2, live ssh://10.0.1.11:22 passes after one read" bastion_replace_jump_refusal PASS "" 1 "$PIN" "$REPO_W2"
+with "$CFG_B" 0
+grow "G4-1: pin, committed web-1, live bastion refuses naming bastion-live" bastion_replace_jump_refusal RED "bastion-live" 1 "$PIN" "$REPO_W1"
+grow "R-none: pin none (recovery) passes with NO read even while the live ingress names the bastion" bastion_replace_jump_refusal PASS "" 0 none "$REPO_W1"
+grow "R-none-b: pin none passes with no read even while the committed holder is bastion" bastion_replace_jump_refusal PASS "" 0 none "$REPO_B"
+with "$CFG_W1" 7
+grow "G4-2: pin, the tunnel read fails, refuses naming live-unreadable" bastion_replace_jump_refusal RED "live-unreadable" 1 "$PIN" "$REPO_W1"
+with "$CFG_W1" 0
+grow "G4-3: pin, committed bastion refuses without a read" bastion_replace_jump_refusal RED "bastion-committed" 0 "$PIN" "$REPO_B"
+grow "G4-3b: pin, committed value unreadable refuses without a read" bastion_replace_jump_refusal RED "committed-unreadable" 0 "$PIN" "$REPO_BAD"
+grow "R-tail: every refusal ends NOTHING HAS BEEN DESTROYED" bastion_replace_jump_refusal RED "NOTHING HAS BEEN DESTROYED" 0 "$PIN" "$REPO_B"
+grow "R-pin: a malformed pin refuses without a read" bastion_replace_jump_refusal RED "pin argument malformed" 0 "12a" "$REPO_W1"
+grow "R-pin-empty: an empty pin refuses without a read" bastion_replace_jump_refusal RED "pin argument malformed" 0 "" "$REPO_W1"
+cases=$((cases + 1))
+out="$(jump_holder_verdict() { :; }; bastion_replace_jump_refusal "$PIN" "$REPO_W1" 2>&1)"; rc=$?
+if [[ "$rc" -eq 1 && "$out" == *ABORT*"<empty verdict>"* ]]; then pass "G4-6: the verdict function prints nothing: the empty verdict refuses"; else fail "G4-6: an empty verdict must refuse (rc=$rc)" "$out"; fi
+cases=$((cases + 1))
+out="$(jump_holder_verdict() { echo cleared; }; bastion_replace_jump_refusal "$PIN" "$REPO_W1" 2>&1)"; rc=$?
+if [[ "$rc" -eq 1 && "$out" == *ABORT* ]]; then pass "G4-6b: an unknown verdict word (cleared) refuses: only the exact word clear passes"; else fail "G4-6b: an unknown verdict must refuse (rc=$rc)" "$out"; fi
+cases=$((cases + 1))
+: > "$READS"
+out="$(cd "$WORK" && STUB_CFG="$CFG_W1" STUB_READ_RC=0 bastion_replace_jump_refusal "$PIN" 2>&1)"; rc=$?
+if [[ "$rc" -eq 0 && "$out" == *PASS* ]]; then pass "R-root: with no repo-root argument the refusal reads THIS repo's committed holder (from the library's own location, not the cwd)"; else fail "R-root: the default repo root is the library's repo (rc=$rc)" "$out"; fi
+
+echo "Guard 4: R10, bastion_replace_host_key_refusal (the TOCTOU re-check)"
+grow "R10-pass: the host key no-op passes" bastion_replace_host_key_refusal PASS "" 0 "$K_NOOP"
+grow "G4-7: a plan that creates tls_private_key.bastion_host_ssh refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_CREATE"
+grow "R10-b: a plan that replaces the host key refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_REPL"
+grow "R10-c: a plan that deletes the host key refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_DEL"
+grow "R10-d: an unreadable plan refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_GARBAGE"
+grow "R10-e: a missing plan refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_MISSING"
+grow "R10-f: a plan with no resource_changes refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_NORC"
+
+echo "Guard 5: ci_key_rotation_gate (C2)"
+with "$CFG_B" 0
+grow "G5-4: a plan that leaves the key no-op passes with NO read (live bastion, never consulted)" ci_key_rotation_gate PASS "" 0 "$P_NOOP" "$REPO_B"
+grow "C-nokey: a plan without the key at all passes with no read" ci_key_rotation_gate PASS "" 0 "$P_NOKEY" "$REPO_B"
+grow "C-empty: an empty resource_changes passes with no read" ci_key_rotation_gate PASS "" 0 "$P_EMPTY" "$REPO_B"
+grow "C-prefix: tls_private_key.ci_ssh_other replaced is not the key (no read)" ci_key_rotation_gate PASS "" 0 "$P_PREFIX" "$REPO_B"
+grow "C-read: a data read action on the key is not a delete or create (no read)" ci_key_rotation_gate PASS "" 0 "$P_READ" "$REPO_B"
+with "$CFG_W1" 0
+grow "G5-1: the key replaced while the committed holder is bastion refuses" ci_key_rotation_gate RED "bastion-committed" 0 "$P_REPL" "$REPO_B"
+with "$CFG_W1" 7
+grow "G5-2: the key replaced and the read fails refuses" ci_key_rotation_gate RED "live-unreadable" 1 "$P_REPL" "$REPO_W1"
+with "$CFG_B" 0
+grow "G5-3: a no-op on the key then a create on a second instance address refuses (every instance)" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
+grow "C-deposed: a deposed instance's delete refuses" ci_key_rotation_gate RED "bastion-live" 1 "$P_DEPOSED" "$REPO_W1"
+grow "C-cbd: create-before-destroy on the key refuses" ci_key_rotation_gate RED "bastion-live" 1 "$P_CBD" "$REPO_W1"
+grow "C-del: a bare delete of the key refuses" ci_key_rotation_gate RED "bastion-live" 1 "$P_DEL" "$REPO_W1"
+with "$CFG_W1" 0
+grow "C-pass (must-PASS): the key replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_REPL" "$REPO_W1"
+grow "C-unread: an unreadable plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_GARBAGE" "$REPO_W1"
+grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_MISSING" "$REPO_W1"
+grow "C-norc: a plan with no resource_changes refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_NORC" "$REPO_W1"
+grow "C-tail: a refusal ends NOTHING HAS BEEN APPLIED" ci_key_rotation_gate RED "NOTHING HAS BEEN APPLIED." 0 "$P_REPL" "$REPO_B"
+cases=$((cases + 1))
+out="$(jump_holder_verdict() { :; }; ci_key_rotation_gate "$P_REPL" "$REPO_W1" 2>&1)"; rc=$?
+if [[ "$rc" -eq 1 && "$out" == *ABORT*"<empty verdict>"* ]]; then pass "C-empty-verdict: an empty verdict refuses"; else fail "C-empty-verdict: an empty verdict must refuse (rc=$rc)" "$out"; fi
+
+echo "Anchor: the bastion address against bastion.tf"
+cases=$((cases + 1))
+tf_ip="$(sed -nE 's/^[[:space:]]*bastion_private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)"[[:space:]]*$/\1/p' "$ROOT/apps/web-platform/infra/bastion.tf")"
+if [[ "$(grep -c . <<<"$tf_ip")" -eq 1 && -n "$tf_ip" && "${JUMP_GATE_BASTION_SSH_SERVICE:-}" == "ssh://${tf_ip}:22" ]]; then
+  pass "A1: JUMP_GATE_BASTION_SSH_SERVICE (${JUMP_GATE_BASTION_SSH_SERVICE}) is ssh://<bastion.tf local.bastion_private_ip>:22"
+else
+  fail "A1: the gate's bastion address must be ssh://<bastion.tf local.bastion_private_ip>:22 (bastion.tf: '${tf_ip}', gate: '${JUMP_GATE_BASTION_SSH_SERVICE:-<unset>}')"
+fi
+cases=$((cases + 1))
+if [[ "$(grep -cE '^[[:space:]]*bastion_private_ip[[:space:]]*=' "$ROOT/apps/web-platform/infra/bastion.tf")" -eq 1 && "$(grep -cF '10.0.1.70' "$JLIB" 2>/dev/null)" -eq 1 ]]; then
+  pass "A2: bastion.tf defines local.bastion_private_ip once and the gate spells 10.0.1.70 exactly once"
+else
+  fail "A2: one definition in bastion.tf and one spelling in the gate"
+fi
+cases=$((cases + 1))
+if [[ "${JUMP_GATE_CI_KEY_ADDR:-}" == tls_private_key.ci_ssh ]] && grep -qE '^resource "tls_private_key" "ci_ssh" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf"; then
+  pass "A3: the C2 key address equals ci-ssh-key.tf's resource \"tls_private_key\" \"ci_ssh\""
+else
+  fail "A3: JUMP_GATE_CI_KEY_ADDR must be tls_private_key.ci_ssh, declared in ci-ssh-key.tf"
+fi
+cases=$((cases + 1))
+if grep -qE '^resource "tls_private_key" "bastion_host_ssh" \{$' "$ROOT/apps/web-platform/infra/bastion.tf" \
+   && grep -qF '_BGC_KEY_ADDR="tls_private_key.bastion_host_ssh"' "$ROOT/tests/scripts/lib/bastion-gate-common.sh"; then
+  pass "A4: R10's key address (bastion-gate-common.sh _BGC_KEY_ADDR) is bastion.tf's resource \"tls_private_key\" \"bastion_host_ssh\""
+else
+  fail "A4: R10's key address must equal bastion.tf's host key resource"
+fi
+
+echo "Runbook: ci-ssh-key.tf names the C2 gate's runnable command first, and it runs"
+RUNBOOK_CMD="terraform -chdir=apps/web-platform/infra show -json tfplan > plan.json && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json'"
+cases=$((cases + 1))
+cmd_line="$(grep -nF -- "$RUNBOOK_CMD" "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" | head -1 | cut -d: -f1)"
+rot_line="$(grep -nE '^# Rotation: ' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" | head -1 | cut -d: -f1)"
+if [[ -n "$cmd_line" && -n "$rot_line" && "$cmd_line" -lt "$rot_line" ]]; then
+  pass "RB1: ci-ssh-key.tf's rotation comment names the gate command (line ${cmd_line}) before the -replace lever (line ${rot_line})"
+else
+  fail "RB1: ci-ssh-key.tf must name '${RUNBOOK_CMD}' before its '# Rotation:' line (cmd ${cmd_line:-absent}, rotation ${rot_line:-absent})"
+fi
+cases=$((cases + 1))
+cp "$P_NOOP" "$WORK/plan.json"
+: > "$READS"
+out="$(cd "$ROOT" && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$WORK/plan.json" 2>&1)"; rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"PASS"*"no live read"* ]]; then
+  pass "RB2: the runbook's gate half runs from the repo root and passes an untouched plan without a read"
+else
+  fail "RB2: the runbook gate command must run from the repo root (rc=$rc)" "$out"
+fi
+
+# ── Lib mutants: one exact edit in a scratch copy of the gate must turn the named row RED ────────────────────────
+echo "Lib mutants"
+LMUT=0
+lm_build() { # <from> <to> -> LM_LIB (the mutated copy, in a scratch tree beside copies of its two scripts/lib sources)
+  LMUT=$((LMUT + 1))
+  local d="$WORK/lm$LMUT"
+  mkdir -p "$d/tests/scripts/lib" "$d/scripts/lib" || return 1
+  cp "$ROOT/scripts/lib/jump-holder.sh" "$ROOT/scripts/lib/tunnel-config-read.sh" "$d/scripts/lib/" || return 1
+  [[ "$LIB_PRESENT" == 1 ]] || return 1
+  python3 -I - "$JLIB" "$d/tests/scripts/lib/jump-holder-gate.sh" "$1" "$2" <<'PY' || return 1
+import sys
+s, d, a, b = sys.argv[1:]
+t = open(s).read()
+if t.count(a) != 1: sys.exit(1)
+open(d, "w").write(t.replace(a, b))
+PY
+  cmp -s "$JLIB" "$d/tests/scripts/lib/jump-holder-gate.sh" && return 1
+  LM_LIB="$d/tests/scripts/lib/jump-holder-gate.sh"
+}
+# lmrow <label> <from> <to> <row-helper and its args...>: the row, run against the mutant, must FAIL
+lmrow() {
+  local label="$1" from="$2" to="$3" r
+  shift 3
+  cases=$((cases + 1))
+  if ! lm_build "$from" "$to"; then fail "lib mutation did not land: $label"; return; fi
+  # shellcheck source=/dev/null
+  r="$( source "$LM_LIB"; install_read_stub; passes=0; fails=0; RED_ROWS=(); "$@" >/dev/null 2>&1; printf '%s %s' "$passes" "$fails" )"
+  if [[ "$r" == "0 1" ]]; then pass "lib mutation caught: $label"; else fail "lib mutation SURVIVED: $label (row passes/fails=$r)"; fi
+}
+lmrow "LM1 the bastion address changed to 10.0.1.71" 'ssh://10.0.1.70:22' 'ssh://10.0.1.71:22' \
+  vrow "G4-1 under LM1" "$REPO_W1" "$CFG_B" 0 bastion-live 1
+lmrow "LM2 the untouched-key short-circuit dropped (the gate always reads)" '[[ "$touched" -eq 0 ]]' '[[ "$touched" -lt 0 ]]' \
+  grow "G5-4 under LM2" ci_key_rotation_gate PASS "" 0 "$P_NOOP" "$REPO_W1"
+lmrow "LM3 the instance match narrowed to the bare address" '(.address | startswith($k + "["))' 'false' \
+  grow "G5-3 under LM3" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
+lmrow "LM4 the committed-bastion short-circuit dropped" '[[ "$committed" == bastion ]]' '[[ "$committed" == nobody ]]' \
+  vrow "G4-3 under LM4" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
+lmrow "LM5 every ssh. service compared, not only the first: first-only" 'split(",")[]' 'split(",")[0]' \
+  vrow "G4-1b under LM5" "$REPO_W1" "$CFG_W1B" 0 bastion-live 1
+lmrow "LM6 an empty ssh. route read as clear" 'echo live-unreadable; return 0; fi # no ssh. route' 'echo clear; return 0; fi # no ssh. route' \
+  vrow "G4-2d under LM6" "$REPO_W1" "$CFG_NOSSH" 0 live-unreadable 1
+lmrow "LM7 create dropped from the touched actions" 'any(. == "delete" or . == "create")' 'any(. == "delete")' \
+  grow "G5-3 under LM7" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
+
+# ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
+# swrow <label> <dr1|c2> <workflows-dir> <0|1 want rc> <substring of the output, or ""> [forbidden substring]
+swrow() {
+  local label="$1" m="$2" d="$3" want="$4" sub="$5" nope="${6:-}" out rc
+  cases=$((cases + 1))
+  out="$(python3 -I "$SWEEP" "$m" "$d" 2>&1)"; rc=$?
+  if [[ "$rc" -eq "$want" && ( -z "$sub" || "$out" == *"$sub"* ) && ( -z "$nope" || "$out" != *"$nope"* ) ]]; then
+    pass "$label"
+  else
+    fail "$label (want rc=$want${sub:+ naming '$sub'}; rc=$rc)" "$out"
+  fi
+}
+FX=0
+fxdir() { FX=$((FX + 1)); mkdir -p "$WORK/wf$FX"; printf '%s' "$WORK/wf$FX"; }
+# A synthetic job: the canonical C2 shape of this root, optionally edited by the caller's sed/python.
+canon_job() {
+  cat <<'YML'
+name: synth
+on: workflow_dispatch
+env:
+  INFRA_DIR: apps/web-platform/infra
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Plan
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform plan -no-color -input=false -out=tfplan \
+              -target=cloudflare_load_balancer_monitor.web 2>&1 | tf_redact_random_ids
+      - name: Gate
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/plan.json" || exit 1
+      - name: Apply
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          echo "::error::terraform apply (synthetic) is spelled in a message, not run"
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+YML
+}
+fx() { # <python edit of s, or ""> -> a workflows dir holding the canonical job, edited exactly once
+  local d; d="$(fxdir)"
+  canon_job > "$d/synth.yml"
+  if [[ -n "$1" ]]; then
+    python3 -I - "$d/synth.yml" "$1" <<'PY' || harness "fixture edit did not land: $1"
+import sys
+p, code = sys.argv[1], sys.argv[2]
+s = open(p).read(); before = s; n = 0
+exec(code)
+if n != 1 or s == before: sys.exit(1)
+open(p, "w").write(s)
+PY
+  fi
+  printf '%s' "$d"
+}
+echo "Sweep (2) C2: the synthetic matrix"
+swrow "SW-c2-canon: the canonical plan -out, show -json, blocking gate, apply <plan> passes" c2 "$(fx '')" 0 "SITES=1 " "VIOLATION "
+swrow "G5-5: an apply of this root with no preceding gate call" c2 "$(fx 'n = s.count("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1"); s = s.replace("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1", "true")')" 1 "no ci_key_rotation_gate"
+swrow "G5-6: the gate runs on a different plan JSON than the one applied" c2 "$(fx 'n = s.count("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\""); s = s.replace("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\"", "ci_key_rotation_gate \"$RUNNER_TEMP/other.json\"")')" 1 "different plan JSON"
+swrow "G5-6b: the show -json reads a different plan file than the one applied" c2 "$(fx 'n = s.count("show -json tfplan >"); s = s.replace("show -json tfplan >", "show -json tfplan-old >")')" 1 "different plan JSON"
+swrow "C2-unsaved: an apply with no saved plan (positional) is refused" c2 "$(fx 'n = s.count("-auto-approve tfplan 2>&1"); s = s.replace("-auto-approve tfplan 2>&1", "-auto-approve -target=cloudflare_load_balancer_monitor.web 2>&1")')" 1 "without a saved plan"
+swrow "C2-replan: a new plan -out of the same file between the gate and the apply" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Replan\n        working-directory: ${{ env.INFRA_DIR }}\n        run: terraform plan -out=tfplan\n      - name: Apply\n")')" 1 "no ci_key_rotation_gate"
+swrow "C2-unblocked: a bare gate call (its refusal not acted on) is refused" c2 "$(fx 'n = s.count(" || exit 1\n"); s = s.replace(" || exit 1\n", "\n")')" 1 "not blocking"
+swrow "C2-ifnot: the if ! form is blocking and passes" c2 "$(fx 'n = s.count("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1"); s = s.replace("ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1", "if ! ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\"; then exit 1; fi")')" 0 "SITES=1 " "VIOLATION "
+swrow "C2-after: the gate moved AFTER the apply" c2 "$(fx 'a = "      - name: Gate\n"; b = "      - name: Apply\n"; i, j = s.index(a), s.index(b); n = 1; s = s[:i] + s[j:] + s[i:j]')" 1 "no ci_key_rotation_gate"
+swrow "C2-chdir: an apply of this root by -chdir from the repo root is a site and needs the gate" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: terraform -chdir=apps/web-platform/infra apply -auto-approve tfplan2\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplan2"
+swrow "C2-cd: an apply after cd into this root is a site" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          cd apps/web-platform/infra\n          terraform apply tfplan3\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplan3"
+swrow "C2-other-root: an apply of a sub-root (apps/web-platform/infra/sentry) is not this root's site" c2 "$(fx 'n = s.count("INFRA_DIR: apps/web-platform/infra\n"); s = s.replace("INFRA_DIR: apps/web-platform/infra\n", "INFRA_DIR: apps/web-platform/infra/sentry\n")')" 0 "SITES=0 " "VIOLATION "
+swrow "C2-heredoc: a terraform apply line inside a heredoc body is text, not a site" c2 "$(fx 'n = s.count("          echo \"::error::terraform apply (synthetic)"); s = s.replace("          echo \"::error::terraform apply (synthetic)", "          cat <<EOF\n          terraform apply -auto-approve\n          EOF\n          echo \"::error::terraform apply (synthetic)")')" 0 "SITES=1 " "VIOLATION "
+swrow "C2-other-job: a gate in ANOTHER job does not cover the apply" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Apply\n")')" 1 "job=other"
+
+echo "Sweep (1) DR-1: the synthetic matrix"
+DR_FIX_OK='n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh\"\n          bastion_replace_jump_refusal \"$EXPECTED_ID\" || exit 1\n")'
+swrow "SW-dr1-canon: a workflow that sources the replace gate and calls DR-1 before its apply passes" dr1 "$(fx "$DR_FIX_OK")" 0 "MARKED synth.yml" "VIOLATION "
+swrow "G4-5: a second workflow with -replace='hcloud_server.bastion' and no DR-1 call" dr1 "$(fx 'n = s.count("-target=cloudflare_load_balancer_monitor.web 2>&1"); s = s.replace("-target=cloudflare_load_balancer_monitor.web 2>&1", "-replace='"'"'hcloud_server.bastion'"'"' 2>&1")')" 1 "no blocking bastion_replace_jump_refusal"
+swrow "G4-5b: -replace=tls_private_key.bastion_host_ssh with no DR-1 call" dr1 "$(fx 'n = s.count("-target=cloudflare_load_balancer_monitor.web 2>&1"); s = s.replace("-target=cloudflare_load_balancer_monitor.web 2>&1", "-replace=tls_private_key.bastion_host_ssh 2>&1")')" 1 "no blocking bastion_replace_jump_refusal"
+swrow "G4-5c: sourcing bastion-host-replace-gate.sh with no DR-1 call" dr1 "$(fx 'n = s.count("lib/jump-holder-gate.sh"); s = s.replace("lib/jump-holder-gate.sh", "lib/bastion-host-replace-gate.sh")')" 1 "no blocking bastion_replace_jump_refusal"
+swrow "G4-4: reorder, the DR-1 call moved after the apply step" dr1 "$(fx "$DR_FIX_OK"'
+a = "      - name: Gate\n"; b = "      - name: Apply\n"; i, j = s.index(a), s.index(b); s = s[:i] + s[j:] + s[i:j]')" 1 "no blocking bastion_replace_jump_refusal"
+swrow "DR-unblocked: a bare DR-1 call is not blocking" dr1 "$(fx 'n = s.count("lib/jump-holder-gate.sh\"\n"); s = s.replace("lib/jump-holder-gate.sh\"\n", "lib/bastion-host-replace-gate.sh\"\n          bastion_replace_jump_refusal \"$EXPECTED_ID\"\n")')" 1 "no blocking bastion_replace_jump_refusal"
+swrow "DR-comment: a comment naming the gate file does not mark a workflow" dr1 "$(fx 'n = s.count("          set -euo pipefail\n"); s = s.replace("          set -euo pipefail\n", "          set -euo pipefail\n          # see tests/scripts/lib/bastion-host-replace-gate.sh\n")')" 0 "MARKED=0 " "VIOLATION "
+
+echo "Sweep (1) DR-1 over the REAL bastion-host-replace.yml, mutated"
+wfmut() { # <python edit of s over a copy of bastion-host-replace.yml> -> dir
+  local d; d="$(fxdir)"
+  cp "$WFDIR/bastion-host-replace.yml" "$d/" || harness "copy"
+  python3 -I - "$d/bastion-host-replace.yml" "$1" <<'PY' || harness "real-workflow edit did not land: $1"
+import sys
+p, code = sys.argv[1], sys.argv[2]
+s = open(p).read(); before = s; n = 0
+exec(code)
+if n < 1 or s == before: sys.exit(1)
+open(p, "w").write(s)
+PY
+  printf '%s' "$d"
+}
+swrow "DR-real-drop: bastion-host-replace.yml with every DR-1 call removed reds" dr1 "$(wfmut 'import re; s, n = re.subn(r"bastion_replace_jump_refusal ", "true ", s)')" 1 "bastion-host-replace.yml job=bastion_host_replace"
+swrow "DR-real-after: the DR-1 calls renamed so only a call AFTER the apply remains reds" dr1 "$(wfmut 'import re; s, n = re.subn(r"bastion_replace_jump_refusal ", "true ", s); s = s.replace("          echo \"replace applied.", "          bastion_replace_jump_refusal \"$EXPECTED_ID\" || exit 1\n          echo \"replace applied.", 1)')" 1 "bastion-host-replace.yml job=bastion_host_replace"
+swrow "C2-real-drop: bastion-host-replace.yml without its C2 call reds" c2 "$(wfmut 'import re; s, n = re.subn(r"ci_key_rotation_gate ", "true ", s)')" 1 "bastion-host-replace.yml job=bastion_host_replace"
+
+echo "Sweeps over the repository's workflows"
+swrow "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_replace_jump_refusal before its apply" dr1 "$WFDIR" 0 "MARKED bastion-host-replace.yml" "VIOLATION "
+cases=$((cases + 1))
+c2out="$(python3 -I "$SWEEP" c2 "$WFDIR" 2>&1)"; c2rc=$?
+c2sites="$(sed -nE 's/.* SITES=([0-9]+) .*/\1/p' <<<"$c2out")"
+MIN_SITES=24  # measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md); a sweep that stops finding sites fails here
+if [[ "$c2rc" -eq 0 && "${c2sites:-0}" -ge "$MIN_SITES" ]]; then
+  pass "SW2 (C2): every terraform apply of apps/web-platform/infra (${c2sites} sites, floor ${MIN_SITES}) is preceded in its job by a blocking ci_key_rotation_gate on the JSON of the plan it applies"
+else
+  fail "SW2 (C2): rc=${c2rc}, sites=${c2sites:-?} (floor ${MIN_SITES}); $(grep -c '^VIOLATION' <<<"$c2out") ungated site(s):"
+  grep '^VIOLATION' <<<"$c2out" | sed 's/^VIOLATION C2 /       /' | head -80
+fi
+cases=$((cases + 1))
+dr1sites="$(python3 -I "$SWEEP" dr1 "$WFDIR" 2>&1 | sed -nE 's/.* DR1_SITES=([0-9]+) .*/\1/p')"
+if [[ "${dr1sites:-0}" -ge 1 ]]; then pass "SW1-nonvacuous: the DR-1 sweep graded ${dr1sites} apply site(s) in marked workflows"; else fail "SW1-nonvacuous: the DR-1 sweep graded no apply site"; fi
+
+# ── H1: every RED row flips against neutered gates ───────────────────────────────────────────────────────────────
+echo "H1 (neutered gates)"
+h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
+  ( if [[ "$1" == 1 ]]; then
+      bastion_replace_jump_refusal() { echo "neutered: PASS"; return 0; }
+      ci_key_rotation_gate() { echo "neutered: PASS"; return 0; }
+      bastion_replace_host_key_refusal() { echo "neutered: PASS"; return 0; }
+    fi
+    passes=0; fails=0; cases=0
+    for r in "${RED_ROWS[@]}"; do
+      IFS='|' read -r l fn m wr cfg rrc args <<<"$r"
+      STUB_CFG="$cfg"; STUB_READ_RC="$rrc"
+      read -ra a <<<"$args"
+      grow "$l" "$fn" RED "$m" "$wr" "${a[@]}" >/dev/null
+    done
+    printf '%s %s' "$passes" "$fails" )
+}
+MIN_RED=23  # the literal number of grow RED rows above (never derived)
+h1="$(h1_replay 1)"
+cases=$((cases + 1))
+if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
+  pass "H1: all ${#RED_ROWS[@]} RED rows fail against neutered gates"
+else
+  fail "H1: RED rows=${#RED_ROWS[@]} (want ${MIN_RED}), neutered passes/fails=${h1}"
+fi
+
+# ── CONTROLS: every verdict-owning helper must still reject a must-fail input ────────────────────────────────────
+control() { # <label> <helper> <args...>
+  local label="$1" r; shift
+  r="$( passes=0; fails=0; cases=0; RED_ROWS=(); "$@" >/dev/null 2>&1; printf '%s %s' "$passes" "$fails" )"
+  if [[ "$r" != "0 1" ]]; then
+    printf '%s: FAIL (CONTROL %s: the helper did not reject a must-fail input; passes/fails=%s)\n' "$NAME" "$label" "$r" >&2
+    exit 1
+  fi
+}
+control "vrow: wrong verdict" vrow ctl "$REPO_W1" "$CFG_W1" 0 bastion-live 1
+control "vrow: right verdict, wrong read count" vrow ctl "$REPO_W1" "$CFG_W1" 0 clear 0
+control "grow: RED wanted, the gate passed" grow ctl ci_key_rotation_gate RED "" any "$P_NOOP" "$REPO_W1"
+control "grow: PASS wanted, the gate refused" grow ctl ci_key_rotation_gate PASS "" any "$P_GARBAGE" "$REPO_W1"
+control "grow: right rc, wrong message" grow ctl ci_key_rotation_gate RED "NO-SUCH-TEXT" any "$P_GARBAGE" "$REPO_W1"
+control "grow: right verdict, wrong read count" grow ctl ci_key_rotation_gate PASS "" 1 "$P_NOOP" "$REPO_W1"
+control "swrow: a violating fixture wanted green" swrow ctl c2 "$(fx 'n = s.count(" || exit 1\n"); s = s.replace(" || exit 1\n", "\n")')" 0 ""
+control "swrow: right rc, wrong substring" swrow ctl c2 "$(fx '')" 0 "NO-SUCH-TEXT"
+control "lmrow: a behaviour-identical mutant SURVIVES" lmrow ctl 'JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"' "JUMP_GATE_CI_KEY_ADDR='tls_private_key.ci_ssh'" vrow x "$REPO_W2" "$CFG_W2" 0 clear 1
+if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
+  printf '%s: FAIL (CONTROL H1: the replay failed every RED row against the REAL gates)\n' "$NAME" >&2
+  exit 1
+fi
+
+echo
+MIN_CASES=97  # the literal assertion count (never derived from the rows)
+if [[ "$cases" -ne "$MIN_CASES" ]]; then
+  printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ $((passes + fails)) -ne "$cases" ]]; then
+  printf '%s: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$NAME" "$((passes + fails))" "$cases" >&2
+  exit 1
+fi
+if [[ "$fails" -gt 0 ]]; then
+  printf '%s: FAIL (%d of %d assertions failed)\n' "$NAME" "$fails" "$cases" >&2
+  exit 1
+fi
+printf '%s: PASS (%d assertions, 0 failed)\n' "$NAME" "$cases"

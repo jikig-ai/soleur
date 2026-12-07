@@ -76,6 +76,9 @@ if [[ "$GATE_PRESENT" != 1 ]]; then
   bastion_replace_identity() { echo "bastion_replace_identity: NOT IMPLEMENTED"; return 99; }
   bastion_replace_next_dispatch() { echo "bastion_replace_next_dispatch: NOT IMPLEMENTED"; return 99; }
 fi
+# R10 and DR-1 (#12867 J-a): RED until they exist.
+declare -F bastion_replace_host_key_refusal >/dev/null || bastion_replace_host_key_refusal() { echo "bastion_replace_host_key_refusal: NOT IMPLEMENTED"; return 99; }
+declare -F bastion_replace_jump_refusal >/dev/null || bastion_replace_jump_refusal() { echo "bastion_replace_jump_refusal: NOT IMPLEMENTED"; return 99; }
 GATE_FN=bastion_host_replace_gate
 
 PIN=61234567
@@ -538,6 +541,54 @@ nrow "the state read failed: no next dispatch" "post-failure state read FAILED; 
 nrow "the line names the route and its confirm token" "-f apply_target=bastion-host-replace -f confirm=REPLACE-bastion" "$PIN" "$A1" 1
 nrow "a non-numeric API id is never printed into a line" "no line to copy" "$PIN" "$(mk "$A1" '.servers[0].id = "1;rm"')" 1 "gh workflow run"
 
+# ── R10 (#12867 J-a): a replace never mints a host key, recovery included ───────────────────────────────────────
+echo "R10: the host key is never deleted or created on this route"
+R10_MSG="a replace never mints a host key"
+KEY_SET="$SET"' set("tls_private_key.bastion_host_ssh"; '
+R10_REC_CREATE="$(mk "$V" "$KEY_SET"'.change.actions = ["create"] | .change.before = null)')"
+row "R10-1: recovery (pin none) whose plan creates the host key refuses" RED "$R10_REC_CREATE" none "$A0" "$R10_MSG"
+row "R10-2: recovery whose plan replaces the host key refuses" RED "$(mk "$V" "$KEY_SET"'.change.actions = ["delete","create"])')" none "$A0" "$R10_MSG"
+row "R10-3: replace arm, the host key create-before-destroy refuses" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["create","delete"])')" "$PIN" "$A1" "$R10_MSG"
+row "R10-4: replace arm, the host key replaced refuses naming R10" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["delete","create"])')" "$PIN" "$A1" "HOST KEY (R10)"
+row "R10-5: replace arm, the host key deleted refuses" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["delete"])')" "$PIN" "$A1" "$R10_MSG"
+row "R10-6: the host key updated is not R10's (no delete or create) and still refuses as an action (#13116)" RED "$(mk "$R" "$KEY_SET"'.change.actions = ["update"])')" "$PIN" "$A1" "ACTION NOT ALLOWED"
+# krow <label> <want-rc> <substring> <plan>: the TOCTOU re-check alone (bastion_replace_host_key_refusal)
+krow() {
+  local out rc
+  cases=$((cases + 1))
+  out="$(bastion_replace_host_key_refusal "$4" 2>&1)"; rc=$?
+  printf '%s\n' "$out" >> "$ALL_OUT"
+  if [[ "$rc" -eq "$2" && "$out" == *"$3"* ]]; then pass "$1"; else fail "$1 (want rc=$2 naming '$3'; rc=$rc)" "$out"; fi
+}
+krow "R10-T1: the TOCTOU re-check passes the canonical replace plan" 0 "PASS" "$R"
+krow "R10-T2: the TOCTOU re-check passes the canonical recovery plan" 0 "PASS" "$V"
+krow "R10-T3: the TOCTOU re-check refuses a recovery plan that creates the host key" 1 "$R10_MSG" "$R10_REC_CREATE"
+krow "R10-T4: the TOCTOU re-check refuses an unreadable plan" 1 "unreadable" "$WORK/garbage.json"
+krow "R10-T5: the TOCTOU re-check refuses a plan with no resource_changes" 1 "unreadable" "$(mk "$R" 'del(.resource_changes)')"
+krow "R10-T6: a refusal never prints a private_key_* value and ends NOTHING HAS BEEN DESTROYED" 1 "NOTHING HAS BEEN DESTROYED" "$(mk "$R" "$KEY_SET"'.change.actions = ["delete","create"])')"
+
+# ── DR-1 (#12867 J-a): bastion_replace_jump_refusal on the verdict (the verdict itself: test-jump-holder-gate.sh) ──
+echo "DR-1: the replace refuses while the bastion holds the jump"
+DR1_CALLS="$WORK/dr1-verdict-calls"
+# drow <label> <want-rc> <substring> <pin> <stubbed verdict word, or EMPTY> <want verdict calls>
+drow() {
+  local out rc n
+  cases=$((cases + 1))
+  : > "$DR1_CALLS"
+  out="$(jump_holder_verdict() { echo call >> "$DR1_CALLS"; [[ "$V_WORD" == EMPTY ]] || echo "$V_WORD"; }
+         V_WORD="$5" bastion_replace_jump_refusal "$4" "$WORK" 2>&1)"; rc=$?
+  n="$(grep -c . "$DR1_CALLS")"
+  if [[ "$rc" -eq "$2" && "$out" == *"$3"* && "$n" == "$6" ]]; then pass "$1"; else fail "$1 (want rc=$2 naming '$3' with $6 verdict call(s); rc=$rc calls=$n)" "$out"; fi
+}
+drow "DR1-1: a pinned replace passes on the verdict clear" 0 "PASS" "$PIN" clear 1
+drow "DR1-2: a pinned replace refuses on bastion-committed" 1 "ABORT — bastion-committed" "$PIN" bastion-committed 1
+drow "DR1-3: a pinned replace refuses on bastion-live" 1 "ABORT — bastion-live" "$PIN" bastion-live 1
+drow "DR1-4: a pinned replace refuses on live-unreadable" 1 "ABORT — live-unreadable" "$PIN" live-unreadable 1
+drow "DR1-5: a pinned replace refuses on an empty verdict" 1 "ABORT — <empty verdict>" "$PIN" EMPTY 1
+drow "DR1-6: recovery (pin none) passes WITHOUT consulting the verdict, even when it would be bastion-live" 0 "no live read" none bastion-live 0
+drow "DR1-7: a malformed pin refuses without consulting the verdict" 1 "pin argument malformed" "12a" clear 0
+drow "DR1-8: a DR-1 refusal ends NOTHING HAS BEEN DESTROYED" 1 "NOTHING HAS BEEN DESTROYED" "$PIN" bastion-live 1
+
 # ── Gate mutations: one exact replacement in the gate or the common file, sourced from a scratch copy ──
 # gmrow <label> <from> <to> <plan> <pin> <api> <msg>: the mutant must make that RED row FAIL through
 # row() itself, while the mutant still passes the canonical replace (so the edit weakened one arm).
@@ -683,6 +734,9 @@ gmrow "M48 the heartbeat exempted from the out-of-scope count" '    | select(IN(
   "$HB_UPDATE" "$PIN" "$A1" "out-of-scope change(s): betteruptime_heartbeat.bastion"
 gmrow "M49 the out-of-scope count stops at the first entry (G2-4)" 'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[]' \
   'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[0:1][]' "$HB_THEN_FOREIGN" "$PIN" "$A1" "out-of-scope change(s): hcloud_firewall.web"
+gmrow "M50 the R10 arm dropped from the gate (the per-address table alone names #13116, not R10)" \
+  '  bastion_replace_host_key_refusal "$plan_json" "$g" || return 1' '  true' "$R10_REC_CREATE" none "$A0" "$R10_MSG"
+gmrow "M51 R10 blind to a create (delete only)" 'any(. == "delete" or . == "create")' 'any(. == "delete")' "$R10_REC_CREATE" none "$A0" "$R10_MSG"
 
 # ── The key marker: no gate output any row captured carries a private_key_* value ──────────────
 cases=$((cases + 1))
@@ -707,7 +761,7 @@ h1_replay() {
 # h1_ok <passes-fails>: the H1 verdict, every RED row failed and the floor is met.
 h1_ok() { [[ "${#RED_ROWS[@]}" -ge "$MIN_RED" && "$1" == "0 ${#RED_ROWS[@]}" ]]; }
 h1="$(h1_replay neutered)"
-MIN_RED=106  # measured 2026-11-29 (#13113: 102 -> 106, the Guard 2 heartbeat rows; 2026-11-28 round 3: 102, the live-binding rule; review: 58 -> 73, Q-R1/Q-R2/B5/B6; round 2: 76, the before.firewall_id rows): the literal RED-row count (H3), never derived from the table
+MIN_RED=112  # measured 2026-12-07 (#12867 J-a: 106 -> 112, the R10 rows; 2026-11-29 #13113: 102 -> 106, the Guard 2 heartbeat rows; 2026-11-28 round 3: 102, the live-binding rule; review: 58 -> 73, Q-R1/Q-R2/B5/B6; round 2: 76, the before.firewall_id rows): the literal RED-row count (H3), never derived from the table
 cases=$((cases + 1))
 if h1_ok "$h1"; then
   pass "H1: all ${#RED_ROWS[@]} RED rows fail against a neutered gate"
@@ -746,7 +800,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=211  # measured 2026-11-29 (#13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=233  # measured 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
