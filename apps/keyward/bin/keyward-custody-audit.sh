@@ -6,18 +6,28 @@
 # Workers scripts, mint tokens, edit Pages (a Pages Function can bind
 # KeywardDO), or edit zone Workers routes / DNS:
 #   - account-owned API tokens and their policies;
-#   - account members, their roles and their policies. A member's user API
-#     tokens are bounded by that member's permissions, so auditing members
-#     covers user tokens without needing each member's credentials.
+#   - account members, their roles and their policies (pending invitations
+#     included: only rejected/removed members are skipped);
+#   - account user groups and their policies (GET /accounts/{id}/iam/user_groups):
+#     every group whose policies confer custody is flagged, whoever its members.
+#   A member's user API tokens are bounded by that member's permissions, so
+#   auditing members covers user tokens only to the extent that a custodian's
+#   own user tokens are trusted: they are NOT listed here (residual, README).
 #
 # Allowed holders: the token ids in KEYWARD_ALLOW_TOKEN_IDS (the attended
 # deploy token, and the short-lived minter during a rotation), and the member
-# ids or emails listed one per line in KEYWARD_CUSTODIANS_FILE.
+# ids or emails listed one per line in KEYWARD_CUSTODIANS_FILE. Every allowed
+# token id must appear in the listing with a custody permission, which proves
+# the permission-group names were parsed; otherwise the audit cannot measure.
 #
-# Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read and Account Settings:Read),
-#      CF_ACCOUNT_ID, KEYWARD_ALLOW_TOKEN_IDS, KEYWARD_CUSTODIANS_FILE.
-#      KEYWARD_AUDIT_FIXTURE_DIR replaces the API with <dir>/tokens.json and
-#      <dir>/members.json (tests only).
+# Names are matched case-insensitively. A permission group or role without a
+# name means the audit cannot measure (exit 2), never "nothing dangerous".
+#
+# Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
+#      read access to account members and user groups), CF_ACCOUNT_ID,
+#      KEYWARD_ALLOW_TOKEN_IDS, KEYWARD_CUSTODIANS_FILE.
+#      KEYWARD_AUDIT_FIXTURE_DIR replaces the API with <dir>/tokens.json,
+#      <dir>/members.json and <dir>/user_groups.json (tests only).
 #
 # Exit: 0 no flags; 1 at least one flag; 2 could not measure (never read as 0).
 set -euo pipefail
@@ -26,17 +36,18 @@ die() { printf 'custody-audit: %s\n' "$*" >&2; exit 2; }
 
 : "${CF_ACCOUNT_ID:?CF_ACCOUNT_ID is required}"
 [[ "$CF_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || die "CF_ACCOUNT_ID is not a 32-hex account id"
-allow_tokens=" ${KEYWARD_ALLOW_TOKEN_IDS:-} "
 custodians=""
 if [[ -n "${KEYWARD_CUSTODIANS_FILE:-}" && -f "$KEYWARD_CUSTODIANS_FILE" ]]; then
-  custodians="$(grep -vE '^\s*(#|$)' "$KEYWARD_CUSTODIANS_FILE" | tr -d ' \t' | tr '[:upper:]' '[:lower:]' || true)"
+  custodians="$(cat -- "$KEYWARD_CUSTODIANS_FILE")" || die "cannot read $KEYWARD_CUSTODIANS_FILE"
 fi
 
 # Fetch every page of an account collection into one JSON array.
+#   fetch_all <api path under /accounts/{id}/> <fixture name>
 fetch_all() {
-  local what="$1"
+  local what="$1" fixture="$2" out
   if [[ -n "${KEYWARD_AUDIT_FIXTURE_DIR:-}" ]]; then
-    jq -e '.result' "$KEYWARD_AUDIT_FIXTURE_DIR/$what.json" || die "fixture $what.json has no .result"
+    out="$(jq -ec '.result | arrays' "$KEYWARD_AUDIT_FIXTURE_DIR/$fixture.json")" || die "fixture $fixture.json has no .result array"
+    printf '%s\n' "$out"
     return
   fi
   : "${CF_AUDIT_TOKEN:?CF_AUDIT_TOKEN is required}"
@@ -47,8 +58,9 @@ fetch_all() {
       "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/${what}?per_page=50&page=${page}")" \
       || die "GET ${what} page ${page} failed: $(printf '%s' "${body:-}" | jq -c '.errors? // .' 2>/dev/null | head -c 300)"
     jq -e '.success == true and (.result | type == "array")' >/dev/null <<<"$body" || die "GET ${what}: unexpected response"
-    acc="$(jq -c --argjson acc "$acc" '$acc + .result' <<<"$body")"
-    pages="$(jq -r '.result_info.total_pages // 1' <<<"$body")"
+    acc="$(printf '%s\n%s\n' "$acc" "$body" | jq -ecs '.[0] + .[1].result')" || die "GET ${what}: could not merge page ${page}"
+    pages="$(jq -er '.result_info.total_pages // 1 | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
+      || die "GET ${what}: unreadable result_info.total_pages"
     page=$((page + 1))
   done
   printf '%s\n' "$acc"
@@ -57,37 +69,59 @@ fetch_all() {
 # Permission-group names that confer custody. Cloudflare names them
 # "<Thing> Write" (dashboard: Edit).
 DANGER='^(Workers Scripts|Account API Tokens|API Tokens|User API Tokens|Pages|Workers Routes|DNS|Zone|Workers Custom Domains|Account Settings|Workers Builds Configuration|Workers Tail) (Write|Edit)$'
-# Account roles that confer custody (legacy roles carry no permission groups).
+# Role names that confer custody: legacy roles, and the same names used as
+# permission groups in a member's or a user group's policies.
 DANGER_ROLE='^(Super Administrator - All Privileges|Administrator|Workers Admin|Workers Platform Admin|Cloudflare Workers Admin|Cloudflare Pages|Pages Admin|DNS|Zone Admin|Domain Administrator|Domain DNS)$'
 
-tokens="$(fetch_all tokens)"
-members="$(fetch_all members)"
-n_tokens="$(jq 'length' <<<"$tokens")"
-n_members="$(jq 'length' <<<"$members")"
+tokens="$(fetch_all tokens tokens)"
+members="$(fetch_all members members)"
+groups="$(fetch_all iam/user_groups user_groups)"
+n_members="$(jq -e 'length' <<<"$members")" || die "members: not a list"
 (( n_members > 0 )) || die "members list is empty: an account always has at least one member (wrong account or token?)"
 
-flags=0
-flag() { flags=$((flags + 1)); printf 'FLAG %s\n' "$*"; }
+# Every decision is made in jq and only finished lines come out, so no field
+# (empty, or carrying a tab) can shift a column. jq errors exit 2.
+# shellcheck disable=SC2016  # jq program, not shell expansions
+report="$(printf '%s\n%s\n%s\n' "$tokens" "$members" "$groups" | jq -ecs \
+  --arg re "$DANGER" --arg rre "$DANGER_ROLE" --arg allow "${KEYWARD_ALLOW_TOKEN_IDS:-}" --arg cust "$custodians" '
+  def low: tostring | ascii_downcase;
+  ($re | ascii_downcase) as $dre | ($rre | ascii_downcase) as $drre
+  | def dangerous: low | (test($dre) or test($drre));
+    def named($where): if (.name | type) == "string" and (.name | length) > 0 then .name
+      else error("could not measure: a permission group or role without a name (\($where))") end;
+    # Names of every permission group a policy list confers, deny excluded.
+    # Every name is checked, deny policies included, before any filtering.
+    def grants($where): [ (.policies // [])[]
+      | [ (.permission_groups // [])[] | named($where) ] as $n
+      | select(((.access // .effect // "allow") | low) != "deny")
+      | $n[] | select(dangerous) ] | unique;
+  .[0] as $tokens | .[1] as $members | .[2] as $groups
+  | ($allow | split(" ") | map(select(length > 0))) as $allowed
+  | ($cust | split("\n") | map(gsub("\\s"; "") | ascii_downcase) | map(select(length > 0 and (startswith("#") | not)))) as $C
+  | [ $tokens[] | {id: ((.id // "") | tostring), name: ((.name // "") | tostring), st: ((.status // "") | low)} as $t
+      | $t + {g: grants("token \($t.id)")} ] as $T
+  | (reduce $allowed[] as $a (0;
+      if any($T[]; .id == $a and (.g | length) > 0) then .
+      else error("could not measure: allowed token \($a) is not in the token list or carries no custody permission group (names not parsed?)") end)) as $_
+  | [ $T[] | select(.st != "disabled" and .st != "expired")
+      | .id as $tid | if $tid != "" and any($allowed[]; . == $tid) then "ok   token \(.id) (\(.name)): allowed holder"
+        elif (.g | length) > 0 then "FLAG token \(.id) (\(.name)): \(.g | join(", "))"
+        else empty end ] as $tl
+  | [ $members[] | ((.id // "") | tostring) as $id | ((.user.email // .email // "") | tostring) as $em
+      | select(((.status // "") | low) as $s | $s != "rejected" and $s != "removed")
+      | ([ (.roles // [])[] | named("member \($id) role") | select(dangerous) ] + grants("member \($id)") | unique) as $why
+      | if ($id != "" and any($C[]; . == ($id | ascii_downcase))) or ($em != "" and any($C[]; . == ($em | ascii_downcase)))
+        then "ok   member \($id): named custodian"
+        elif ($why | length) > 0 then "FLAG member \($id) (\($em)): \($why | join(", "))"
+        else empty end ] as $ml
+  | [ $groups[] | ((.id // "") | tostring) as $gid | grants("user group \($gid)") as $g
+      | select(($g | length) > 0) | "FLAG group \($gid) (\((.name // "") | tostring)): \($g | join(", "))" ] as $gl
+  | ($tl + $ml + $gl) as $lines
+  | {lines: $lines, flags: ([$lines[] | select(startswith("FLAG "))] | length),
+     n_tokens: ($tokens | length), n_members: ($members | length), n_groups: ($groups | length)}
+')" || die "could not evaluate the holders (see the jq error above)"
 
-while IFS=$'\t' read -r id name status groups; do
-  if [[ "$status" != "active" ]]; then continue; fi
-  if [[ "$allow_tokens" == *" $id "* ]]; then
-    printf 'ok   token %s (%s): allowed holder\n' "$id" "$name"
-    continue
-  fi
-  if [[ -n "$groups" ]]; then flag "token $id ($name): $groups"; fi
-done < <(jq -r --arg re "$DANGER" '.[] | [.id, (.name // ""), (.status // "active"),
-  ([.policies[]? | select((.effect // "allow") == "allow") | .permission_groups[]?.name | select(test($re))] | unique | join(", "))] | @tsv' <<<"$tokens")
-
-while IFS=$'\t' read -r id email status why; do
-  if [[ -n "$status" && "$status" != "accepted" && "$status" != "active" ]]; then continue; fi
-  if grep -qixF -- "$id" <<<"$custodians" || grep -qixF -- "$email" <<<"$custodians"; then
-    printf 'ok   member %s: named custodian\n' "$id"
-    continue
-  fi
-  if [[ -n "$why" ]]; then flag "member $id ($email): $why"; fi
-done < <(jq -r --arg re "$DANGER" --arg rre "$DANGER_ROLE" '.[] | [.id, (.user.email // .email // ""), (.status // ""),
-  (([.roles[]?.name | select(test($rre))] + [.policies[]? | select((.access // .effect // "allow") == "allow") | .permission_groups[]?.name | select(test($re))]) | unique | join(", "))] | @tsv' <<<"$members")
-
-printf 'scanned tokens=%s members=%s flags=%s\n' "$n_tokens" "$n_members" "$flags"
+out="$(jq -er '.lines[], "scanned tokens=\(.n_tokens) members=\(.n_members) user_groups=\(.n_groups) flags=\(.flags)"' <<<"$report")" || die "could not render the report"
+flags="$(jq -e '.flags' <<<"$report")" || die "could not read the flag count"
+printf '%s\n' "$out"
 (( flags == 0 )) || exit 1

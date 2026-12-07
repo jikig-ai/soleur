@@ -61,9 +61,9 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 
 ## Phase 5: CI, ledger, docs
 
-- [x] 5.1 `scripts/test-all.sh` and `.github/workflows/ci.yml`: register the keyward bun suite and `infra/main.test.sh`. Check the lockfile gate.
-- [x] 5.2 `scripts/encryption-posture-ledger.json`: 1 store and 5 connections. `lint-encryption-posture.py` must be green.
-- [x] 5.3 ADR-341 and the C4 edits to `model.c4` and `views.c4`.
+- [x] 5.1 `scripts/test-all.sh`: register the keyward bun suite and the custody-audit suite (ci.yml runs test-all; no ci.yml edit was needed). `infra/main.test.sh` runs from `infra-validation.yml`, whose paths include `apps/keyward/worker/**`. Check the lockfile gate.
+- [x] 5.2 `scripts/encryption-posture-ledger.json`: 1 store and 4 connections (the git-data host → keyward connection lands with slice B). `lint-encryption-posture.py` must be green.
+- [x] 5.3 ADR-341 and the C4 edits to `model.c4` (the existing views already include the new elements; `views.c4` needed no edit).
 - [x] 5.4 `knowledge-base/operations/expenses.md`: Workers Free and Durable Objects at $0 (Paid $5/month pre-approved).
 - [x] 5.5 Comment on #13350: git-data LUKS header backup belongs to the backup work (CTO C3).
 - [x] 5.6 Re-check the ADR ordinal against a freshly fetched `origin/main` before merge.  Re-checked 2026-12-06: origin/main tops out at ADR-340. Ship re-checks again.
@@ -74,4 +74,7 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 - [ ] 6.2 Run `keyward-admin keygen` for the full key, the lock-only key and the age identity, and confirm the backups (age identity offline, kept separate).
 - [ ] 6.3 Mint a short-lived minter token, run `keyward-admin deploy`, then revoke the minter token.
 - [ ] 6.4 Smoke test: `/health` returns ok, including from a Hetzner IP; an unsigned admin call returns 401; `status` returns empty; `lock --lock-key` then `arm` round-trips.
-- [ ] 6.5 The watcher's next run is green. If any of 6.1–6.5 cannot run (headless session), file an `action-required` issue with a `Gate:` line instead.
+- [ ] 6.4b Trigger a web-platform deploy so the container reads the new `KEYWARD_WATCH_CF_*` Doppler values (they are read only at deploy time).
+- [ ] 6.4c First deploy shows whether cloudflare 5.30 plans a `migrations` diff on every apply; if it does, `deploy` refuses every run (fail closed) and the migration check needs adjusting.
+- [ ] 6.4d After the first apply of `apps/web-platform/infra/sentry`, a follow-up PR moves `cron_keyward_deploy_watch` from the unrouted map into `cron_monitor_failure`'s `monitor_ids` and regenerates `alert-reference.json`.
+- [ ] 6.5 The watcher's next run is green (fire it with `soleur:trigger-cron --event cron/keyward-deploy-watch.manual-trigger`). If any of 6.1–6.5 cannot run (headless session), file an `action-required` issue with a `Gate:` line instead.

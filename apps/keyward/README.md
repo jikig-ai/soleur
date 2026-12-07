@@ -16,7 +16,7 @@ Whoever can deploy the Worker can read every KEK, so **deploy custody is KEK cus
 
 - no CI workflow applies `infra/`, and the deploy token is never stored in Doppler or GitHub;
 - the KEK is never a Terraform input, output or state attribute;
-- every deploy starts with `keyward-custody-audit.sh`. It flags every account token or member that can edit Workers scripts, mint tokens, edit Pages (a Pages Function can bind `KeywardDO`) or edit zone Workers routes and DNS, other than the deploy token, the short-lived minter and the named custodians. Exit 1 means a flagged holder; exit 2 means it could not measure. Either one stops the deploy.
+- every deploy starts with `keyward-custody-audit.sh`. It flags every account token, member (pending invitations included) or account user group that can edit Workers scripts, mint tokens, edit Pages (a Pages Function can bind `KeywardDO`) or edit zone Workers routes and DNS, other than the deploy token, the short-lived minter and the named custodians. Names match case-insensitively. Exit 1 means a flagged holder; exit 2 means it could not measure (a failed or unparseable listing, a nameless permission group or role, or an allowed token that is missing or carries no custody permission). Either one stops the deploy. It cannot list a custodian's own user API tokens: custodians are trusted not to mint user tokens with Workers or token permissions, and never to store one in Doppler or GitHub.
 - the hourly `cron-keyward-deploy-watch` compares the deployed modules with `main`'s `worker/src/` and pages on any difference.
 
 Custodians are listed one per line (member id or email) in `~/.config/keyward/custodians`. A flagged holder is narrowed before the deploy. If that is impossible, keyward moves to a dedicated account, which is an operator decision.
@@ -35,8 +35,8 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 
 ## Deploy token lifecycle
 
-1. In the Cloudflare dashboard (Soleur account), create a token named `keyward-deploy` with exactly:
-   - Account: Workers Scripts Edit, Account API Tokens Read, Account Settings Read (for the custody audit);
+1. In the Cloudflare dashboard (Soleur account), create an **account** API token (Manage Account → Account API Tokens, not My Profile → API Tokens: `deploy` verifies it through the account-token endpoint and the custody audit lists only account tokens) named `keyward-deploy` with exactly:
+   - Account: Workers Scripts Edit, Account API Tokens Read, Account Settings Read (for the custody audit, which also lists account user groups; if Cloudflare refuses that listing the audit exits 2 and the deploy stops);
    - Zone `soleur.ai`: Workers Routes Edit.
    - Expiry: 90 days.
 2. Save it with `umask 077; $EDITOR ~/.config/keyward/deploy-token`. Never paste it into a `!` command or a chat, and never put it in Doppler.
@@ -53,14 +53,14 @@ One operator applies at a time: the R2 backend has no lock file.
    bun apps/keyward/bin/keyward-admin.ts deploy
    ```
 
-   `deploy` checks that HEAD is `origin/main` and that the admin keys are committed. It verifies the deploy token, runs the custody audit, builds a **minimal** environment for Terraform (backend credentials, `doppler_token_tf`, the account and zone ids, the deploy token, and nothing else from Doppler), plans, shows the plan, asks you to type `deploy keyward`, applies, deletes the plan file and runs `smoke`.
+   `deploy` checks that HEAD is `origin/main` (after a fetch whose exit status is checked) and that the admin keys are committed. It refuses any changed or ignored file under `apps/keyward` and any `*.tfvars` file, deletes `infra/.terraform` so `init` starts clean, and sets `TF_CLI_CONFIG_FILE=/dev/null`. It verifies the deploy token, runs the custody audit, builds a **minimal** environment for Terraform (backend credentials, `doppler_token_tf`, the account and zone ids, the deploy token, and nothing else from Doppler), and plans into a private 0700 directory outside the repo (removed on exit, Ctrl-C included). It refuses a plan that deletes, replaces or forgets the keyward script or changes its DO migrations; the script also carries `prevent_destroy`. Then it shows the plan, asks you to type `deploy keyward`, applies and runs `smoke`. `smoke` sends one unsigned status call, which pages one `refusal` by design, checks that `telemetry_failures` did not rise, and prints a JSON summary.
 
    The plan text proposed `doppler run --preserve-env`. `deploy` reads the five values it needs with `doppler secrets get` instead, so a value planted in a Doppler config cannot reach this apply.
-3. The watcher's next hourly run must be green.
+3. The web container reads `KEYWARD_WATCH_CF_*` from Doppler only when web-platform deploys, so after the first deploy (or a watcher-token rotation) the watcher stays `watch_blind cause=config` until the next web-platform deploy. Then fire it instead of waiting for the hour: `soleur:trigger-cron --event cron/keyward-deploy-watch.manual-trigger`. A clean run returns `{ok: true, failures: []}` and opens no `component=keyward` issue.
 
 ### Creating or rotating the watcher token (first deploy; then yearly)
 
-`keyward_watch` (Workers Scripts Read, written to Doppler `prd` as `KEYWARD_WATCH_CF_TOKEN`) expires on `watch_token_expires_on`. Creating or rotating it needs a token that can mint tokens. The deploy token cannot, by design. So:
+`keyward_watch` (read-only: account Workers Scripts Read and Pages Read, zone `soleur.ai` Workers Routes Read; written to Doppler `prd` as `KEYWARD_WATCH_CF_TOKEN`, alongside `KEYWARD_WATCH_CF_ACCOUNT_ID` and `KEYWARD_WATCH_CF_ZONE_ID`) expires on `watch_token_expires_on`. Creating or rotating it needs a token that can mint tokens. The deploy token cannot, by design. So:
 
 1. Create a short-lived token (1 day) with Account API Tokens Edit, and save it with mode 0600.
 2. `bun apps/keyward/bin/keyward-admin.ts deploy --minter-token-file <path>`. The custody audit allows it for this run only.
@@ -73,16 +73,26 @@ To rotate, raise `watch_token_expires_on` in a PR, merge it, and repeat steps 1 
 ```bash
 A=apps/keyward/bin/keyward-admin.ts
 bun $A status                                   # labels, counters, last releases, lock state
-bun $A window --label prd --minutes 20 --pin-ipv4 <git-data IPv4>   # before a git-data replace
+bun $A window --label prd --minutes 20 --pin-ipv4 <git-data IPv4>   # attended: type the label
 bun $A lock --lock-key --reason "suspected clone"  # stops every release
-bun $A arm                                      # full key only
+bun $A arm                                      # full key only; attended: type arm
 pass show keyward/age-identity | bun $A ack-recovery --label prd
 ```
 
-- **Steady-state replace.** Open a `prd` window (`--expect-kek` when the label already has a KEK, which is the normal case after the first enrollment), then run the git-data replace. The replace job refuses unless `/v1/window-open?label=prd` is `true`. The new host enrolls inside the window; enrolling consumes the window and pages. Then run `ack-recovery`: it decrypts the new R with the age identity, checks it against the enrolled hash, shows R once and acknowledges after you type `saved`.
+`status` and `lock --lock-key` run without a terminal, so an agent can run them. `window`, `arm`, `ack-recovery` and `deploy` ask for typed input; that only guards against accidents, because the real custody controls are the `admin-full.key`, `deploy-token` and age-identity files, which must stay out of any agent's reach. Exit codes: 0 done, 1 error, 3 keyward refused (one JSON line `{"error":"refused","status":N,"reason":"..."}` on stderr), 64 bad command line. Only the labels `prd` and `rehearsal` exist; every label but `rehearsal` needs `--pin-ipv4`.
+
+- **Steady-state replace.** Open a `prd` window (`--expect-kek` when the label already has a KEK, which is the normal case after the first enrollment), then run the git-data replace. In slice B the replace job will refuse unless `/v1/window-open?label=prd` is `true`; in slice A nothing consumes that endpoint yet. The new host enrolls inside the window; enrolling consumes the window and pages. Then run `ack-recovery`: it decrypts the new R with the age identity, checks it against the enrolled hash, shows R once as one line of base64 (32 raw bytes, 44 characters), and acknowledges only after you paste it back and its hash matches. Save that base64 line in the password manager. If the label still holds an unacknowledged R, a new enrollment is refused (409 `recovery_unacked`) unless the window was opened with `--discard-unacked-recovery`; `/health` degrades when an R stays unacknowledged for 24 hours.
 - **Clone or refusal page.** `lock --lock-key` first, then investigate with `status`. `arm` only when the cause is understood.
-- **Break-glass (keyward or KEK lost).** Take R from the password manager, run a rung-2 replace with R in `user_data` tagged `break-glass`, then open an `expect_kek:false` window (after a fresh deploy if the Cloudflare account was lost) so the host binds new key material. Acknowledge the new R.
+- **Break-glass (keyward or KEK lost).** Take R from the password manager (base64: decode it to the 32-byte key file), run a rung-2 replace with R in `user_data` tagged `break-glass`, then open an `expect_kek:false` window (after a fresh deploy if the Cloudflare account was lost) so the host binds new key material. Acknowledge the new R.
 
 ## Telemetry
 
 The DO sends Sentry events itself (plain fetch, allowlisted fields only). `release`, `enroll` and `admin` events are warnings; `refusal`, `clone_evidence` and `control_unreachable` are errors. A failed send marks `/health` degraded for an hour, and Better Stack pages on that. Invocation logs are off, so request bodies are never logged.
+
+### Triage
+
+- **Never archive a keyward issue; resolve it.** Every boot pages a `release` issue for `prd`. Archiving that issue silences the clone detector for the Hetzner-alone case.
+- **`watch_blind`**: the watcher could not measure, which is never a match. Fix the cause it names, then re-run it with the manual trigger above.
+- **`deploy_mismatch`**: what Cloudflare runs is not what `main` says. Lock first (`lock --lock-key`), then compare `status` and the issue's `cause` and `detail`.
+- **`/health` degraded**: read `status.telemetry_failures`. A recent `last_at` means a Sentry send failed; otherwise `_control` was unreachable.
+- Until slice C removes the Doppler path, `terraform apply -replace=random_password.git_data_luks` in the web-platform root still destroys access to the git-data volume (ADR-198). keyward does not change that.

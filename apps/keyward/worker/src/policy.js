@@ -1,15 +1,24 @@
 // keyward policy: pure decisions, no storage and no I/O (ADR-341, Guard 1).
 //
 // decideRelease() is the release chokepoint. Its order is the protocol:
-// enrolled -> signature -> IPv4 pin -> counter -> _control lock. A request that
-// fails any check is refused, and the caller mutates nothing on a refusal.
+// enrolled -> signature -> IPv4 pin -> counter class -> _control reachable ->
+// _control lock. A replay of the last accepted request passes every check a
+// fresh request does, lock included. A request that fails any check is
+// refused, and the caller mutates nothing on a refusal or a replay.
+
+import { LIMITS } from "./config.js";
 
 export const LABEL_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const SHA_RE = /^[0-9a-f]{64}$/;
 
+// Admin ops that run inside a label instance and sign over the label. The
+// Worker derives its admin label routes from this, and keyward-admin imports it.
+export const LABEL_SCOPED_ADMIN_OPS = ["window", "ack-recovery"];
+
 const refuse = (status, reason, event = "refusal") => ({ decision: "refuse", status, reason, event });
 const ALLOW = Object.freeze({ decision: "allow" });
+const REPLAY = Object.freeze({ decision: "replay" });
 
 export function isIPv4(s) {
   if (typeof s !== "string") return false;
@@ -17,33 +26,55 @@ export function isIPv4(s) {
   return parts.length === 4 && parts.every((p) => /^(0|[1-9][0-9]{0,2})$/.test(p) && Number(p) <= 255);
 }
 
+function controlRefusal(control) {
+  if (!control || control.error) return refuse(503, "control_unreachable", "control_unreachable");
+  if (control.global_lock) return refuse(423, "locked");
+  return null;
+}
+
 export function decideRelease({ meta, sigOk, sourceIp, counter, bodySha, control }) {
   if (!meta || !meta.host_pub || !meta.has_kek) return refuse(401, "not_enrolled");
   if (sigOk !== true) return refuse(401, "signature");
   if (meta.pinned_ipv4 && sourceIp !== meta.pinned_ipv4) return refuse(403, "ip", "clone_evidence");
-  if (counter === meta.last_counter) {
-    if (bodySha === meta.last_body_sha && meta.has_last_response === true) return { decision: "replay" };
-    return refuse(409, "counter", "clone_evidence");
-  }
-  if (!(counter > meta.last_counter)) return refuse(409, "counter", "clone_evidence");
-  if (!control || control.error) return refuse(503, "control_unreachable", "control_unreachable");
-  if (control.global_lock) return refuse(423, "locked");
-  return ALLOW;
+  const replay = counter === meta.last_counter && typeof bodySha === "string" && bodySha === meta.last_body_sha;
+  if (!replay && !(counter > meta.last_counter)) return refuse(409, "counter", "clone_evidence");
+  return controlRefusal(control) ?? (replay ? REPLAY : ALLOW);
 }
 
-export function decideEnroll({ window, now, sourceIp, sigOk, counter, hasKek }) {
+// A lost enroll response is retried with the same signed body. When that body
+// matches what is stored and no release has happened since, the retry is
+// answered without a window and without a write.
+function isEnrollRetry({ sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery }) {
+  return (
+    sigOk === true &&
+    counter === 0 &&
+    Boolean(meta?.has_kek) &&
+    meta.host_pub === hostPub &&
+    meta.last_counter === 0 &&
+    (!meta.pinned_ipv4 || sourceIp === meta.pinned_ipv4) &&
+    typeof rSha256 === "string" &&
+    recovery?.r_sha256 === rSha256
+  );
+}
+
+export function decideEnroll({ window, now, sourceIp, sigOk, counter, hostPub, rSha256, meta, recovery, control }) {
+  if (isEnrollRetry({ sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery })) return { decision: "already_enrolled" };
+  const hasKek = Boolean(meta?.has_kek);
   if (!window || !(window.not_after > now)) return refuse(409, "no_window");
   if (sigOk !== true) return refuse(401, "signature");
   if (window.pinned_ipv4 && sourceIp !== window.pinned_ipv4) return refuse(403, "ip");
   if (counter !== 0) return refuse(400, "counter");
   if (window.expect_kek === true && !hasKek) return refuse(409, "expect_kek");
   if (window.expect_kek !== true && hasKek) return refuse(409, "kek_exists");
-  return ALLOW;
+  // An unacknowledged age_r is the only escrow of the current R: overwriting
+  // it needs an explicit operator decision recorded in the window.
+  if (recovery && !recovery.acked_at && window.discard_unacked_recovery !== true) return refuse(409, "recovery_unacked");
+  return controlRefusal(control) ?? ALLOW;
 }
 
 // D3 + C5: every admin op needs the full key, except lock, which also takes
 // the lock-only key.
-export function decideAdmin({ op, role, notAfter, now, nonceSeen, maxAheadS = 600 }) {
+export function decideAdmin({ op, role, notAfter, now, nonceSeen, maxAheadS = LIMITS.adminNotAfterMaxS }) {
   if (role !== "full" && role !== "lock") return refuse(401, "signature");
   if (op !== "lock" && role !== "full") return refuse(403, "key_role");
   if (!Number.isSafeInteger(notAfter) || notAfter <= now) return refuse(401, "expired");
@@ -52,11 +83,18 @@ export function decideAdmin({ op, role, notAfter, now, nonceSeen, maxAheadS = 60
   return ALLOW;
 }
 
-// Returns null when valid, else a reason string.
-export function validateWindow({ label, expect_kek, pinned_ipv4, window_not_after, now, maxS = 1800 }) {
+// A window may itself be refused by the lock or an unreachable _control.
+export function decideWindow({ control }) {
+  return controlRefusal(control) ?? ALLOW;
+}
+
+// Returns null when valid, else a reason string. Every label except
+// "rehearsal" must pin the enrolling host's IPv4.
+export function validateWindow({ label, expect_kek, pinned_ipv4, discard_unacked_recovery, window_not_after, now, maxS = LIMITS.windowMaxS }) {
   if (typeof expect_kek !== "boolean") return "expect_kek";
+  if (discard_unacked_recovery !== undefined && typeof discard_unacked_recovery !== "boolean") return "discard_unacked_recovery";
   if (pinned_ipv4 !== null && !isIPv4(pinned_ipv4)) return "pinned_ipv4";
-  if (label === "prd" && pinned_ipv4 === null) return "prd_requires_pinned_ipv4";
+  if (label !== "rehearsal" && pinned_ipv4 === null) return "pinned_ipv4_required";
   if (!Number.isSafeInteger(window_not_after) || window_not_after <= now) return "window_expired";
   if (window_not_after > now + maxS) return "window_too_long";
   return null;

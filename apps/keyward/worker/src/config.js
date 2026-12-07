@@ -16,6 +16,11 @@ export const ADMIN_KEYS = {
   lock: null,
 };
 
+// The only labels keyward serves. The Worker answers 404 for any other label
+// before touching a Durable Object, and every label but "rehearsal" must be
+// pinned to one IPv4 when its enroll window opens.
+export const LABELS = ["prd", "rehearsal"];
+
 export const LIMITS = {
   maxBodyBytes: 4096,
   maxAgeRBytes: 1024,
@@ -24,4 +29,8 @@ export const LIMITS = {
   releaseLogSize: 64,
   statusReleases: 10,
   telemetryDegradedS: 3600,
+  // /health degrades when a label's recovery escrow (age_r) stays unacknowledged this long.
+  recoveryPendingMaxS: 86400,
+  // At most one unauthenticated-refusal event per (label, reason) per window.
+  refusalThrottleS: 60,
 };

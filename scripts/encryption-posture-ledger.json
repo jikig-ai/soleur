@@ -498,7 +498,7 @@
     "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
     "retrieved_on": "2026-12-06",
     "defends_against": "a seized or retired Cloudflare disk holding Durable Object storage; a reader of DO storage alone learns R only with the operator's offline age identity",
-    "does_not_defend": "anyone who can deploy code to the keyward script (deploy custody is KEK custody: ADR-341, apps/keyward/bin/keyward-custody-audit.sh, cron-keyward-deploy-watch); Cloudflare itself, which runs the code and holds the disk keys; a stolen full admin key, which can open windows and arm but cannot read the KEK",
+    "does_not_defend": "anyone who can deploy code to the keyward script (deploy custody is KEK custody: ADR-341, apps/keyward/bin/keyward-custody-audit.sh, cron-keyward-deploy-watch); Cloudflare itself, which runs the code and holds the disk keys; a stolen full admin key, which cannot read the KEK but can open an expect_kek window pinned to an IPv4 it controls, enroll its own host key and then receive the passphrase (the window, the enrollment and the release each page)",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage, and the Trust Hub names no certification scoped to Durable Objects"
    }
@@ -723,7 +723,7 @@
    "in_transit": {
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
-    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read on the account, so its holder can read script code, which holds no secret; no certificate pin",
+    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read and Pages Read on the account and Workers Routes Read on the soleur.ai zone, so its holder can read script code, Pages project configuration and route patterns, none of which holds a secret; no certificate pin",
     "disclosed_as": "not-publicly-claimed"
    }
   },

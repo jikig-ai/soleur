@@ -1,6 +1,6 @@
 // Telemetry: redaction (Guard 1 mutation 5), envelope shape, failure counting.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { buildEvent, parseDsn } from "../src/telemetry.js";
+import { buildEvent, parseDsn, throttle, resetThrottle } from "../src/telemetry.js";
 import { enrolledEnv, release, adminPost, captureFetch } from "./helpers.js";
 
 let cap;
@@ -48,6 +48,36 @@ describe("buildEvent allowlist", () => {
     });
     expect(parseDsn(null)).toBeNull();
     expect(parseDsn("http://abc@o1.ingest.sentry.io/1")).toBeNull();
+  });
+});
+
+describe("refusal throttle", () => {
+  const T = 1_000_000_000;
+  test("one unauthenticated refusal per (label, reason) per 60 s; the next carries the suppressed count", () => {
+    resetThrottle();
+    const f = { event: "refusal", reason: "signature", label: "prd" };
+    expect(throttle(f, T)).toEqual(f);
+    expect(throttle(f, T + 1000)).toBeNull();
+    expect(throttle(f, T + 59_999)).toBeNull();
+    expect(throttle({ ...f, label: "rehearsal" }, T + 1000)).toEqual({ ...f, label: "rehearsal" });
+    expect(throttle({ ...f, label: undefined }, T + 1000)).toEqual({ ...f, label: undefined });
+    expect(throttle({ ...f, reason: "no_window" }, T + 1000)).toEqual({ ...f, reason: "no_window" });
+    expect(throttle(f, T + 60_000)).toEqual({ ...f, count: 2 });
+    expect(throttle(f, T + 120_001)).toEqual(f);
+  });
+  test("authenticated reasons and paging events are never throttled", () => {
+    resetThrottle();
+    for (const fields of [
+      { event: "refusal", reason: "expired", label: "prd" },
+      { event: "refusal", reason: "key_role" },
+      { event: "refusal", reason: "nonce_replay" },
+      { event: "refusal", reason: "internal", label: "prd" },
+      { event: "clone_evidence", reason: "signature", label: "prd" },
+      { event: "release", reason: "replay", label: "prd" },
+      { event: "enroll", label: "prd" },
+      { event: "admin", op: "lock" },
+    ])
+      for (let i = 0; i < 3; i++) expect(throttle(fields, T)).toEqual(fields);
   });
 });
 

@@ -3,11 +3,50 @@
 // buildEvent() is an allowlist. Fields outside TAGS and EXTRA are dropped, so a
 // caller cannot leak the passphrase, KEK, R or age ciphertext even by mistake.
 
-import { SENTRY_DSN } from "./config.js";
+import { SENTRY_DSN, LIMITS } from "./config.js";
 
 const TAGS = ["event", "reason", "label"];
-const EXTRA = ["boot_id", "source_ip", "counter", "kek_version", "status", "op", "key_role", "host_key_fp", "count"];
+const EXTRA = ["boot_id", "source_ip", "counter", "kek_version", "op", "key_role", "host_key_fp", "count"];
 const WARN = new Set(["release", "enroll", "admin"]);
+
+// Refusal reasons anyone on the internet can trigger without a key keyward
+// trusts: a bad or absent signature, a closed window, an unknown label state,
+// a malformed body, and every enroll refusal (an enroll is signed by a key the
+// caller chooses). These are throttled so a flood cannot exhaust the Sentry
+// project's quota. Reasons that need a trusted key (expired, key_role,
+// nonce_replay, ...) and every clone_evidence, release, enroll and admin event
+// are never throttled.
+const UNAUTHENTICATED = new Set([
+  "signature",
+  "no_window",
+  "not_enrolled",
+  "body",
+  "ip",
+  "counter",
+  "expect_kek",
+  "kek_exists",
+  "recovery_unacked",
+]);
+const throttleState = new Map();
+
+// Per isolate: at most one event per (label or _control, reason) per
+// LIMITS.refusalThrottleS. Returns null to suppress, else the fields to send;
+// the first event after a suppressed run carries `count` = suppressed events.
+export function throttle(fields, nowMs = Date.now()) {
+  if (fields.event !== "refusal" || !UNAUTHENTICATED.has(fields.reason)) return fields;
+  const key = `${fields.label || "_control"}|${fields.reason}`;
+  const t = throttleState.get(key);
+  if (t && nowMs < t.until) {
+    t.suppressed++;
+    return null;
+  }
+  throttleState.set(key, { until: nowMs + LIMITS.refusalThrottleS * 1000, suppressed: 0 });
+  return t?.suppressed ? { ...fields, count: t.suppressed } : fields;
+}
+
+export function resetThrottle() {
+  throttleState.clear();
+}
 
 const scalar = (v) => (typeof v === "number" && Number.isFinite(v) ? v : String(v).slice(0, 200));
 

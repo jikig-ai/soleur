@@ -3,9 +3,9 @@
 // of derivePassphrase (Guard 1). Every write happens only after the request is
 // authenticated; a refused request mutates nothing.
 
-import { LIMITS } from "./config.js";
-import { canonical, sha256Hex, verifySignature, derivePassphrase, newKeyMaterial, fingerprint, equalHex } from "./crypto.js";
-import { decideRelease, decideEnroll, validateWindow, LABEL_RE, SHA_RE } from "./policy.js";
+import { LABELS, LIMITS } from "./config.js";
+import { canonical, sha256Hex, verifySignature, derivePassphrase, newKeyMaterial, fingerprint } from "./crypto.js";
+import { decideRelease, decideEnroll, decideWindow, validateWindow, LABEL_RE, SHA_RE } from "./policy.js";
 import { json, refused, nowS, emit, readControl, registerLabel, authorizeAdmin, parseJson } from "./control-do.js";
 
 const str = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max;
@@ -14,47 +14,64 @@ function releaseShape(b, label) {
   return b && b.label === label && Number.isSafeInteger(b.counter) && b.counter >= 1 && str(b.boot_id, 64);
 }
 
+// The fields a release decision rests on. A transaction that finds any of
+// them changed since the decision aborts instead of writing over the change.
+const sameMeta = (a, b) =>
+  Boolean(a && b) && a.host_pub === b.host_pub && a.kek_version === b.kek_version && a.last_counter === b.last_counter;
+
+class Conflict extends Error {}
+
 async function handleRelease(state, env, label, ip, sig, bodyText) {
   const s = state.storage;
   const body = parseJson(bodyText);
   if (!releaseShape(body, label)) return refused(400, "body");
+  // _control first: awaiting a subrequest lets other requests to this
+  // instance run, so meta is read only after the last subrequest.
+  const control = await readControl(env);
   const bodySha = await sha256Hex(bodyText);
   const meta = await s.get("meta");
   const msg = canonical({ method: "POST", path: "/v1/release", label, counterOrNonce: String(body.counter), bodySha256: bodySha });
   const sigOk = meta?.host_pub ? await verifySignature(meta.host_pub, sig, msg) : false;
-  const control = await readControl(env);
   const d = decideRelease({ meta, sigOk, sourceIp: ip, counter: body.counter, bodySha, control });
   const ctx = { label, source_ip: ip, counter: body.counter, boot_id: body.boot_id };
 
-  if (d.decision === "replay") {
-    const cached = await s.get("last_response");
-    if (cached) return json(200, cached);
-    emit(state, env, { event: "clone_evidence", reason: "counter", ...ctx });
-    return refused(409, "counter");
-  }
-  if (d.decision !== "allow") {
+  if (d.decision === "refuse") {
     if (d.reason !== "not_enrolled") emit(state, env, { event: d.event, reason: d.reason, ...ctx });
     return refused(d.status, d.reason);
   }
+  const conflict = () => {
+    emit(state, env, { event: "refusal", reason: "conflict", ...ctx });
+    return refused(503, "conflict");
+  };
 
   const kek = await s.get("kek");
   if (!(kek instanceof Uint8Array) || kek.length !== 32) {
     emit(state, env, { event: "refusal", reason: "kek_missing", ...ctx });
     return refused(500, "kek_missing");
   }
+  // Fixed per KEK, label and kek_version, so a replay re-derives the same bytes.
   const response = { passphrase: await derivePassphrase(kek, label, meta.kek_version), kek_version: meta.kek_version };
-  // D9: the audit row, the new counter and the cached response commit together,
-  // or nothing is returned.
+
+  if (d.decision === "replay") {
+    // A replay writes nothing, but it is still a release and it pages.
+    if (!sameMeta(await s.get("meta"), meta)) return conflict();
+    emit(state, env, { event: "release", reason: "replay", kek_version: meta.kek_version, ...ctx });
+    return json(200, response);
+  }
+
+  // D9: the audit row and the new counter commit together, or nothing is returned.
   try {
     await s.transaction(async (txn) => {
+      const current = await txn.get("meta");
+      if (!sameMeta(current, meta)) throw new Conflict();
       const log = (await txn.get("release_log")) ?? [];
       log.push({ at: nowS(), counter: body.counter, boot_id: body.boot_id, source_ip: ip });
       while (log.length > LIMITS.releaseLogSize) log.shift();
       await txn.put("release_log", log);
-      await txn.put("meta", { ...meta, last_counter: body.counter, last_body_sha: bodySha, has_last_response: true });
-      await txn.put("last_response", response);
+      await txn.put("meta", { ...current, last_counter: body.counter, last_body_sha: bodySha });
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof Conflict) return conflict();
     emit(state, env, { event: "refusal", reason: "audit_write", ...ctx });
     return refused(500, "audit_write");
   }
@@ -77,21 +94,27 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
     !str(b.boot_id, 64)
   )
     return refused(400, "body");
+  const control = await readControl(env);
   const now = nowS();
   const msg = canonical({ method: "POST", path: "/v1/enroll", label, counterOrNonce: String(b.counter), bodySha256: await sha256Hex(bodyText) });
   const sigOk = await verifySignature(b.host_pub, sig, msg);
   const window = await s.get("window");
   const meta = await s.get("meta");
-  const hasKek = Boolean(meta?.has_kek);
-  const d = decideEnroll({ window, now, sourceIp: ip, sigOk, counter: b.counter, hasKek });
+  const recovery = await s.get("recovery");
+  const d = decideEnroll({ window, now, sourceIp: ip, sigOk, counter: b.counter, hostPub: b.host_pub, rSha256: b.r_sha256, meta, recovery, control });
   const ctx = { label, source_ip: ip, boot_id: b.boot_id };
+  if (d.decision === "already_enrolled") return json(200, { enrolled: true, kek_version: meta.kek_version });
   if (d.decision !== "allow") {
     emit(state, env, { event: d.event, reason: d.reason, ...ctx });
     return refused(d.status, d.reason);
   }
+  const hasKek = Boolean(meta?.has_kek);
   const kekVersion = hasKek ? meta.kek_version : 1;
   try {
     await s.transaction(async (txn) => {
+      const w = await txn.get("window");
+      const m = await txn.get("meta");
+      if (!w || w.not_after !== window.not_after || Boolean(m?.has_kek) !== hasKek || (hasKek && !sameMeta(m, meta))) throw new Conflict();
       if (!hasKek) await txn.put("kek", newKeyMaterial());
       await txn.put("meta", {
         host_pub: b.host_pub,
@@ -100,17 +123,16 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
         pinned_ipv4: window.pinned_ipv4 ?? null,
         last_counter: 0,
         last_body_sha: null,
-        has_last_response: false,
       });
-      await txn.delete("last_response");
       await txn.put("recovery", { age_ciphertext: b.age_r, r_sha256: b.r_sha256, acked_at: null, enrolled_at: now });
       await txn.delete("window");
     });
-  } catch {
-    emit(state, env, { event: "refusal", reason: "enroll_write", ...ctx });
-    return refused(500, "enroll_write");
+  } catch (e) {
+    const reason = e instanceof Conflict ? "conflict" : "enroll_write";
+    emit(state, env, { event: "refusal", reason, ...ctx });
+    return refused(e instanceof Conflict ? 503 : 500, reason);
   }
-  await registerLabel(env, label);
+  await registerLabel(state, env, label);
   emit(state, env, { event: "enroll", kek_version: kekVersion, host_key_fp: await fingerprint(b.host_pub), ...ctx });
   return json(200, { enrolled: true, kek_version: kekVersion });
 }
@@ -122,19 +144,38 @@ async function adminRefusal(state, env, label, op, a) {
 
 async function handleWindow(state, env, label, sig, bodyText) {
   const s = state.storage;
+  // Before authorizeAdmin: no subrequest may sit between reading the nonce
+  // map and writing it back.
+  const control = await readControl(env);
   const a = await authorizeAdmin(s, { op: "window", label, sig, bodyText });
   if (a.refusal) return adminRefusal(state, env, label, "window", a);
-  const w = { label: a.body.label, expect_kek: a.body.expect_kek, pinned_ipv4: a.body.pinned_ipv4 ?? null, window_not_after: a.body.window_not_after };
+  const w = {
+    label: a.body.label,
+    expect_kek: a.body.expect_kek,
+    pinned_ipv4: a.body.pinned_ipv4 ?? null,
+    discard_unacked_recovery: a.body.discard_unacked_recovery,
+    window_not_after: a.body.window_not_after,
+  };
   const bad = w.label !== label ? "label" : validateWindow({ ...w, now: a.now, maxS: LIMITS.windowMaxS });
   if (bad) {
     emit(state, env, { event: "refusal", reason: bad, label, op: "window" });
     return refused(400, bad);
   }
+  const d = decideWindow({ control });
+  if (d.decision !== "allow") {
+    emit(state, env, { event: d.event, reason: d.reason, label, op: "window", key_role: a.role });
+    return refused(d.status, d.reason);
+  }
   await s.transaction(async (txn) => {
-    await txn.put("window", { not_after: w.window_not_after, expect_kek: w.expect_kek, pinned_ipv4: w.pinned_ipv4, nonce: a.body.nonce });
+    await txn.put("window", {
+      not_after: w.window_not_after,
+      expect_kek: w.expect_kek,
+      pinned_ipv4: w.pinned_ipv4,
+      discard_unacked_recovery: w.discard_unacked_recovery === true,
+    });
     await txn.put("nonces", a.nonces);
   });
-  await registerLabel(env, label);
+  await registerLabel(state, env, label);
   emit(state, env, { event: "admin", op: "window", label, key_role: a.role });
   return json(200, { window: true, not_after: w.window_not_after });
 }
@@ -146,7 +187,7 @@ async function handleAckRecovery(state, env, label, sig, bodyText) {
   const rec = await s.get("recovery");
   if (!rec) return refused(404, "no_recovery");
   if (rec.acked_at) return refused(409, "already_acked");
-  if (typeof a.body.r_sha256 !== "string" || !equalHex(a.body.r_sha256, rec.r_sha256)) {
+  if (typeof a.body.r_sha256 !== "string" || a.body.r_sha256.toLowerCase() !== rec.r_sha256) {
     emit(state, env, { event: "refusal", reason: "hash_mismatch", label, op: "ack-recovery" });
     return refused(409, "hash_mismatch");
   }
@@ -154,6 +195,8 @@ async function handleAckRecovery(state, env, label, sig, bodyText) {
     await txn.put("recovery", { r_sha256: rec.r_sha256, acked_at: a.now, enrolled_at: rec.enrolled_at });
     await txn.put("nonces", a.nonces);
   });
+  // Clears this label's /health escrow alarm.
+  await registerLabel(state, env, label);
   emit(state, env, { event: "admin", op: "ack-recovery", label, key_role: a.role });
   return json(200, { acked: true });
 }
@@ -185,7 +228,7 @@ async function handleStatus(state, label, sig, bodyText) {
 
 export async function handleLabel(state, env, op, req) {
   const label = req.headers.get("x-kw-label") ?? "";
-  if (!LABEL_RE.test(label)) return refused(400, "label");
+  if (!LABEL_RE.test(label) || !LABELS.includes(label)) return refused(400, "label");
   const ip = req.headers.get("x-kw-ip") ?? "";
   const sig = req.headers.get("sig") ?? "";
   const bodyText = await req.text();
@@ -200,6 +243,11 @@ export async function handleLabel(state, env, op, req) {
       return handleAckRecovery(state, env, label, sig, bodyText);
     case "status":
       return handleStatus(state, label, sig, bodyText);
+    case "recovery-pending": {
+      // Read by _control for the /health escrow alarm: a timestamp, nothing else.
+      const rec = await state.storage.get("recovery");
+      return json(200, { since: rec && !rec.acked_at ? rec.enrolled_at : null });
+    }
     case "window-open": {
       const w = await state.storage.get("window");
       return json(200, { open: Boolean(w && w.not_after > nowS()) });

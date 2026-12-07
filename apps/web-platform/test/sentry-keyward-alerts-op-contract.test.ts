@@ -6,8 +6,8 @@ import { describe, it, expect } from "vitest";
 // Cross-artifact contract for keyward paging (#13620, ADR-341).
 //
 // keyward's Worker and Durable Object send their own Sentry events (apps/keyward/worker/src), and
-// cron-keyward-deploy-watch raises deploy_mismatch / watch_blind. Two rules in infra/sentry/issue-alerts.tf route them by
-// `component=keyward` plus an `event in (...)` list, with an EMPTY trigger group so every event re-pages (#13559).
+// cron-keyward-deploy-watch raises deploy_mismatch / watch_blind / deploy_seen. Two rules in
+// infra/sentry/issue-alerts.tf route them by `component=keyward` plus an `event in (...)` list, with an EMPTY trigger group so every event re-pages (#13559).
 // The event vocabulary is DERIVED from the emitters, never restated: an event the code can send that neither rule
 // routes is a silent page, and that is what this test refuses. alert-reference.json must mirror both rules.
 
@@ -77,7 +77,7 @@ describe("keyward paging contract", () => {
 
   it("derives a non-trivial event vocabulary from both emitters", () => {
     expect([...worker].sort()).toEqual(["admin", "clone_evidence", "control_unreachable", "enroll", "refusal", "release"]);
-    expect([...watch].sort()).toEqual(["deploy_mismatch", "watch_blind"]);
+    expect([...watch].sort()).toEqual(["deploy_mismatch", "deploy_seen", "watch_blind"]);
   });
 
   it("every emitted event is routed by exactly one keyward rule", () => {
@@ -125,8 +125,11 @@ describe("keyward paging contract", () => {
   it("negative controls", () => {
     expect(workerEvents('emit({ event: "new_thing" })').has("new_thing")).toBe(true);
     expect(watcherEvents('type Event = "a" | "b";\n')).toEqual(new Set(["a", "b"]));
-    const mutated = tf.replace("refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind", "refusal,clone_evidence,deploy_mismatch,watch_blind");
+    const full = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen";
+    expect(tf).toContain(full);
+    const mutated = tf.replace(full, "refusal,clone_evidence,deploy_mismatch,watch_blind");
     expect(routed(ruleBlock(mutated, "keyward_refusal_or_watch")).events).not.toContain("control_unreachable");
+    expect(routed(ruleBlock(mutated, "keyward_refusal_or_watch")).events).not.toContain("deploy_seen");
     expect(ruleBlock(tf, "keyward_nope")).toBe("");
   });
 });

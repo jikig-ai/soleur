@@ -1,10 +1,3 @@
-# No output carries a secret, the KEK or a passphrase (Guard 3).
-output "keyward_url" {
-  description = "Public base URL of keyward."
-  value       = "https://${cloudflare_workers_custom_domain.keyward.hostname}"
-}
-
-output "keyward_script_name" {
-  description = "Worker script name, read by the deploy watcher."
-  value       = cloudflare_workers_script.keyward.script_name
-}
+# No outputs. Nothing reads this root's state (the deploy watcher hard-codes
+# the script name "keyward"), and Guard 3 (main.test.sh) refuses any output so
+# no KEK, passphrase or token can ever be emitted from here.

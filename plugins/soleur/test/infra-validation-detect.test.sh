@@ -173,7 +173,10 @@ echo "TS13b: sentinel census — the on-disk set is exactly the reviewed grant"
 # extended to name the new root.
 SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/dev/null \
   | sed "s|^$REPO_ROOT/||" | sort)
-assert_eq "apps/cla-evidence/infra/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
+# apps/keyward/infra: granted by ADR-341 (CTO D2) — applied only from the operator's
+# machine with an attended deploy token that no CI credential holds (#13620).
+assert_eq "apps/cla-evidence/infra/.pr-plan-skip
+apps/keyward/infra/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
 echo ""
 
 echo "TS14: plan job consumes plan_directories, never outputs.directories (consumer pinning)"

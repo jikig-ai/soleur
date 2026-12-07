@@ -14,8 +14,11 @@ import {
   call,
   signedPost,
   now,
+  holdControl,
 } from "./helpers.js";
-import { sha256Hex } from "../src/crypto.js";
+
+const ack = (env, admin, label = "prd", r_sha256 = "a".repeat(64)) =>
+  adminPost(env, "ack-recovery", { label, r_sha256 }, admin.full, { label });
 
 let cap;
 beforeEach(() => {
@@ -61,15 +64,16 @@ describe("enroll", () => {
   test("expect_kek:true re-enroll keeps the KEK, resets host key and counter (enroll reset)", async () => {
     const { env, admin, host } = await enrolledEnv();
     expect((await release(env, host, { counter: 3 })).status).toBe(200);
+    expect((await ack(env, admin)).status).toBe(200);
     const s = env.__storage("prd");
     const kekBefore = [...(await s.get("kek"))];
     expect((await openWindow(env, admin, { expect_kek: true })).status).toBe(200);
     const host2 = await genKey();
-    expect((await enroll(env, host2)).status).toBe(200);
+    expect((await enroll(env, host2, { r_sha256: "c".repeat(64) })).status).toBe(200);
     expect([...(await s.get("kek"))]).toEqual(kekBefore);
     const meta = await s.get("meta");
     expect(meta.last_counter).toBe(0);
-    expect(await s.get("last_response")).toBeUndefined();
+    expect(meta.last_body_sha).toBeNull();
     // The replaced key is refused, the new one works from counter 1.
     expect((await release(env, host, { counter: 4 })).status).toBe(401);
     expect((await release(env, host2, { counter: 1 })).status).toBe(200);
@@ -88,6 +92,65 @@ describe("enroll", () => {
     await openWindow(env, admin);
     const r = await enroll(env, await genKey(), { ip: "198.51.100.9" });
     expect([r.status, r.json.reason]).toEqual([403, "ip"]);
+  });
+
+  test("re-enroll over an unacknowledged recovery is refused unless the window discards it", async () => {
+    const { env, admin } = await enrolledEnv();
+    const s = env.__storage("prd");
+    expect((await openWindow(env, admin, { expect_kek: true })).status).toBe(200);
+    const host2 = await genKey();
+    const r = await enroll(env, host2, { age_r: "age-ciphertext-BBBB", r_sha256: "b".repeat(64) });
+    expect([r.status, r.json.reason]).toEqual([409, "recovery_unacked"]);
+    expect((await s.get("recovery")).age_ciphertext).toBe("age-ciphertext-AAAA");
+    expect(cap.events().some((e) => e.tags.event === "refusal" && e.tags.reason === "recovery_unacked")).toBe(true);
+    expect((await openWindow(env, admin, { expect_kek: true, discard_unacked_recovery: true })).status).toBe(200);
+    expect((await enroll(env, host2, { age_r: "age-ciphertext-BBBB", r_sha256: "b".repeat(64) })).status).toBe(200);
+    expect((await s.get("recovery")).age_ciphertext).toBe("age-ciphertext-BBBB");
+  });
+
+  test("a window with a non-boolean discard_unacked_recovery is refused", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    const r = await openWindow(env, admin, { discard_unacked_recovery: "yes" });
+    expect([r.status, r.json.reason]).toEqual([400, "discard_unacked_recovery"]);
+  });
+
+  test("a retry of a committed enroll (lost response) is 200 without a window and writes nothing", async () => {
+    const { env, host } = await enrolledEnv();
+    const s = env.__storage("prd");
+    const before = s.snapshot();
+    const writes = s.writes;
+    const again = await enroll(env, host);
+    expect(again.status).toBe(200);
+    expect(again.json).toEqual({ enrolled: true, kek_version: 1 });
+    expect(s.snapshot()).toBe(before);
+    expect(s.writes).toBe(writes);
+    // Once a release has happened, the same body is no longer a retry.
+    expect((await release(env, host, { counter: 1 })).status).toBe(200);
+    expect((await enroll(env, host)).json.reason).toBe("no_window");
+  });
+
+  test("a retry with another R is not a retry", async () => {
+    const { env, host } = await enrolledEnv();
+    const r = await enroll(env, host, { r_sha256: "d".repeat(64) });
+    expect([r.status, r.json.reason]).toEqual([409, "no_window"]);
+  });
+
+  test("enroll is refused while locked and with _control unreachable", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await openWindow(env, admin)).status).toBe(200);
+    expect((await adminPost(env, "lock", {}, admin.lock)).status).toBe(200);
+    const host = await genKey();
+    const r = await enroll(env, host);
+    expect([r.status, r.json.reason]).toEqual([423, "locked"]);
+    expect(await env.__storage("prd").get("meta")).toBeUndefined();
+    expect((await adminPost(env, "arm", {}, admin.full)).status).toBe(200);
+    env.__controlDown = true;
+    const d = await enroll(env, host);
+    expect([d.status, d.json.reason]).toEqual([503, "control_unreachable"]);
+    env.__controlDown = false;
+    expect((await enroll(env, host)).status).toBe(200);
   });
 
   test("an age_r larger than 1 KiB is 413", async () => {
@@ -114,15 +177,38 @@ describe("release", () => {
     expect(ev.extra.source_ip).toBe("203.0.113.7");
   });
 
-  test("idempotent replay of the last accepted request returns the cached response, audit unchanged", async () => {
+  test("an exact replay re-derives the same passphrase, writes nothing and pages", async () => {
     const { env, host } = await enrolledEnv();
     const first = await release(env, host, { counter: 5 });
     const s = env.__storage("prd");
-    const ringBefore = JSON.stringify(await s.get("release_log"));
+    const before = s.snapshot();
+    const writes = s.writes;
     const again = await release(env, host, { counter: 5 });
     expect(again.status).toBe(200);
     expect(again.json.passphrase).toBe(first.json.passphrase);
-    expect(JSON.stringify(await s.get("release_log"))).toBe(ringBefore);
+    expect(s.snapshot()).toBe(before);
+    expect(s.writes).toBe(writes);
+    const ev = cap.events().filter((e) => e.tags.event === "release");
+    expect(ev.length).toBe(2);
+    expect(ev[1].tags.reason).toBe("replay");
+    expect(ev[1].level).toBe("warning");
+  });
+
+  test("a replay is refused after a lock (no cached bypass)", async () => {
+    const { env, admin, host } = await enrolledEnv();
+    expect((await release(env, host, { counter: 7 })).status).toBe(200);
+    expect((await adminPost(env, "lock", { reason: "drill" }, admin.lock)).status).toBe(200);
+    const r = await release(env, host, { counter: 7 });
+    expect([r.status, r.json.reason]).toEqual([423, "locked"]);
+    expect(r.json.passphrase).toBeUndefined();
+  });
+
+  test("a replay is refused with _control unreachable", async () => {
+    const { env, host } = await enrolledEnv();
+    expect((await release(env, host, { counter: 7 })).status).toBe(200);
+    env.__controlDown = true;
+    const r = await release(env, host, { counter: 7 });
+    expect([r.status, r.json.reason]).toEqual([503, "control_unreachable"]);
   });
 
   test("equal counter with a different body is clone evidence (mutation 1)", async () => {
@@ -159,10 +245,11 @@ describe("release", () => {
     const s = env.__storage("prd");
     const before = s.snapshot();
     const writesBefore = s.writes;
+    // No sig header at all, a garbage signature, an empty sig header.
     for (const sig of [undefined, "AAAA", ""]) {
       const r = await call(
         env,
-        await signedPost({ path: "/v1/release", label: "prd", counterOrNonce: 99, body: { label: "prd", counter: 99, boot_id: "x" }, sig: sig ?? "" }),
+        await signedPost({ path: "/v1/release", label: "prd", counterOrNonce: 99, body: { label: "prd", counter: 99, boot_id: "x" }, sig }),
       );
       expect(r.status).toBe(401);
     }
@@ -216,6 +303,55 @@ describe("release", () => {
     expect(env.__storage("rehearsal").writes).toBe(0);
   });
 
+  test("unknown labels are 404 before any DO is touched, and are not emitted", async () => {
+    const env = makeEnv();
+    const host = await genKey();
+    const r = await release(env, host, { label: "staging", counter: 1 });
+    expect([r.status, r.json]).toEqual([404, { error: "not_found" }]);
+    expect(env.__calls.jurisdiction.length).toBe(0);
+    expect(cap.sent.length).toBe(0);
+  });
+
+  test("concurrent counters 6 and 5 after 4: last_counter never decreases, one of the pair succeeds", async () => {
+    const { env, host } = await enrolledEnv();
+    expect((await release(env, host, { counter: 4 })).status).toBe(200);
+    // Hold the first get-lock so both requests pass readControl together.
+    const h = holdControl(env, "/control/get-lock");
+    const p6 = release(env, host, { counter: 6 });
+    await h.arrived;
+    const p5 = release(env, host, { counter: 5 });
+    h.release();
+    const [r6, r5] = await Promise.all([p6, p5]);
+    const ok = [r6, r5].filter((r) => r.status === 200);
+    expect(ok.length).toBe(1);
+    const meta = await env.__storage("prd").get("meta");
+    expect(meta.last_counter).toBeGreaterThanOrEqual(5);
+    expect(meta.last_counter).toBe(ok[0] === r6 ? 6 : 5);
+    const loser = ok[0] === r6 ? r5 : r6;
+    expect([409, 503]).toContain(loser.status);
+    expect(loser.json.passphrase).toBeUndefined();
+  });
+
+  test("an enroll during a held readControl cannot be reverted by the in-flight release", async () => {
+    const { env, admin, host } = await enrolledEnv();
+    expect((await release(env, host, { counter: 4 })).status).toBe(200);
+    expect((await ack(env, admin)).status).toBe(200);
+    expect((await openWindow(env, admin, { expect_kek: true })).status).toBe(200);
+    const h = holdControl(env, "/control/get-lock");
+    const inflight = release(env, host, { counter: 5 });
+    await h.arrived;
+    const host2 = await genKey();
+    expect((await enroll(env, host2, { r_sha256: "c".repeat(64) })).status).toBe(200);
+    h.release();
+    const r = await inflight;
+    expect(r.status).not.toBe(200);
+    expect(r.json.passphrase).toBeUndefined();
+    const meta = await env.__storage("prd").get("meta");
+    expect(meta.host_pub).toBe(host2.pub);
+    expect(meta.last_counter).toBe(0);
+    expect((await release(env, host2, { counter: 1 })).status).toBe(200);
+  });
+
   test("the release ring keeps at most 64 entries", async () => {
     const { env, host } = await enrolledEnv();
     for (let c = 1; c <= 70; c++) await release(env, host, { counter: c });
@@ -232,7 +368,7 @@ describe("ack-recovery", () => {
     const bad = await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "b".repeat(64) }, admin.full, { label: "prd" });
     expect([bad.status, bad.json.reason]).toEqual([409, "hash_mismatch"]);
     expect((await s.get("recovery")).age_ciphertext).toBe("age-ciphertext-AAAA");
-    const good = await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64) }, admin.full, { label: "prd" });
+    const good = await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "A".repeat(64) }, admin.full, { label: "prd" });
     expect(good.status).toBe(200);
     const rec = await s.get("recovery");
     expect(rec.acked_at).toBeGreaterThan(0);
@@ -268,7 +404,21 @@ describe("window", () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
     const r = await openWindow(env, admin, { pinned_ipv4: null });
-    expect([r.status, r.json.reason]).toEqual([400, "prd_requires_pinned_ipv4"]);
+    expect([r.status, r.json.reason]).toEqual([400, "pinned_ipv4_required"]);
+  });
+
+  test("a window is refused while locked and with _control unreachable; its nonce is not consumed", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await adminPost(env, "lock", {}, admin.lock)).status).toBe(200);
+    const r = await openWindow(env, admin);
+    expect([r.status, r.json.reason]).toEqual([423, "locked"]);
+    expect(await env.__storage("prd").get("window")).toBeUndefined();
+    expect(await env.__storage("prd").get("nonces")).toBeUndefined();
+    env.__controlDown = true;
+    const d = await openWindow(env, admin);
+    expect([d.status, d.json.reason]).toEqual([503, "control_unreachable"]);
+    expect(await env.__storage("prd").get("window")).toBeUndefined();
   });
 
   test("window-open returns a boolean only, for prd only", async () => {
@@ -310,9 +460,5 @@ describe("status", () => {
     await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64) }, admin.full, { label: "prd" });
     const after = await adminPost(env, "status", {}, admin.full);
     expect(after.json.labels.find((l) => l.label === "prd").recovery.age_r).toBeUndefined();
-  });
-
-  test("status hash binds the body (sha256 helper sanity)", async () => {
-    expect(await sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   });
 });

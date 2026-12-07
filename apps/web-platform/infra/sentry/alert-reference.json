@@ -2021,7 +2021,7 @@
             "comparison": {
               "key": "event",
               "match": "in",
-              "value": "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind"
+              "value": "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen"
             },
             "type": "tagged_event"
           }

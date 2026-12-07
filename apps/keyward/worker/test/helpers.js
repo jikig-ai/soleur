@@ -1,8 +1,14 @@
 // Test harness for keyward: an in-memory Durable Object runtime, key helpers
 // and a Sentry capture. Nothing here ships; src/ never imports it.
+import { installNetworkGuard } from "./no-network.js";
 import worker, { KeywardDO } from "../src/index.js";
 import { ADMIN_KEYS } from "../src/config.js";
 import { canonical, sha256Hex, b64 } from "../src/crypto.js";
+import { resetThrottle } from "../src/telemetry.js";
+
+// The bunfig preload covers runs from this directory; this covers runs from
+// the repo root, whose bunfig does not load it.
+installNetworkGuard();
 
 const enc = new TextEncoder();
 
@@ -11,6 +17,7 @@ export class MemStorage {
     this.map = new Map();
     this.failTx = false;
     this.writes = 0;
+    this.txQueue = Promise.resolve();
   }
   async get(k) {
     return structuredClone(this.map.get(k));
@@ -23,7 +30,13 @@ export class MemStorage {
     this.writes++;
     return this.map.delete(k);
   }
-  async transaction(fn) {
+  // Transactions are serialized, as a Durable Object's are.
+  transaction(fn) {
+    const run = this.txQueue.then(() => this.runTransaction(fn));
+    this.txQueue = run.catch(() => {});
+    return run;
+  }
+  async runTransaction(fn) {
     const buf = new Map();
     const dels = new Set();
     const txn = {
@@ -65,6 +78,9 @@ export function makeEnv({ controlDown = false } = {}) {
   const get = (id) => ({
     fetch: async (req) => {
       if (env.__controlDown && id.name === "_control") throw new Error("control unreachable (injected)");
+      if (env.__down.has(id.name)) throw new Error(`${id.name} unreachable (injected)`);
+      // Lets a test hold a _control call to force an interleaving.
+      if (id.name === "_control" && env.__beforeControl) await env.__beforeControl(new URL(req.url).pathname);
       if (!instances.has(id.name))
         instances.set(id.name, new KeywardDO({ storage: storageFor(id.name), waitUntil: (p) => env.__pending.push(p) }, env));
       return instances.get(id.name).fetch(req);
@@ -85,6 +101,7 @@ export function makeEnv({ controlDown = false } = {}) {
     get,
   };
   env.__controlDown = controlDown;
+  env.__down = new Set();
   env.__pending = [];
   env.__storage = storageFor;
   env.__calls = calls;
@@ -141,7 +158,9 @@ export async function call(env, req) {
 }
 
 // Capture every outbound fetch (Sentry envelopes) made by the worker.
+// Also resets the per-isolate refusal throttle, so each test sees its first event.
 export function captureFetch({ fail = false } = {}) {
+  resetThrottle();
   const sent = [];
   const orig = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -169,8 +188,24 @@ export async function adminPost(env, op, body, key, { label = "", ip } = {}) {
   return call(env, await signedPost({ path: `/v1/admin/${op}`, label, counterOrNonce: nonce, body: full, key, ip }));
 }
 
-export async function openWindow(env, admin, { label = "prd", expect_kek = false, pinned_ipv4 = "203.0.113.7", ttl = 900 } = {}) {
-  return adminPost(env, "window", { label, expect_kek, pinned_ipv4, window_not_after: now() + ttl }, admin.full, { label });
+export async function openWindow(env, admin, { label = "prd", expect_kek = false, pinned_ipv4 = "203.0.113.7", ttl = 900, ...extra } = {}) {
+  return adminPost(env, "window", { label, expect_kek, pinned_ipv4, window_not_after: now() + ttl, ...extra }, admin.full, { label });
+}
+
+// Hold the next _control call to `path` until the returned release() runs.
+export function holdControl(env, path) {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let reached;
+  const arrived = new Promise((r) => (reached = r));
+  let armed = true;
+  env.__beforeControl = async (p) => {
+    if (!armed || p !== path) return;
+    armed = false;
+    reached();
+    await gate;
+  };
+  return { arrived, release: () => release() };
 }
 
 export async function enroll(env, host, { label = "prd", ip = "203.0.113.7", age_r = "age-ciphertext-AAAA", r_sha256 = "a".repeat(64) } = {}) {

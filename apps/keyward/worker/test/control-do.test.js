@@ -1,12 +1,22 @@
 // _control DO: global lock, registry, nonces, telemetry_failures, /health.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { makeEnv, installAdminKeys, adminPost, enrolledEnv, captureFetch, call, genKey } from "./helpers.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeEnv, installAdminKeys, adminPost, enrolledEnv, captureFetch, call, genKey, release, enroll, openWindow, now } from "./helpers.js";
+import { ADMIN_KEYS } from "../src/config.js";
 
 let cap;
+let savedKeys;
 beforeEach(() => {
   cap = captureFetch();
+  savedKeys = { ...ADMIN_KEYS };
 });
-afterEach(() => cap.restore());
+afterEach(() => {
+  cap.restore();
+  Object.assign(ADMIN_KEYS, savedKeys);
+});
+
+const health = (env) => call(env, new Request("https://keyward.soleur.ai/health"));
 
 describe("lock / arm", () => {
   test("lock-only key locks; lock-only key cannot arm; full key arms", async () => {
@@ -55,7 +65,6 @@ describe("lock / arm", () => {
   test("with no admin keys compiled in, every admin call fails closed", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
-    const { ADMIN_KEYS } = await import("../src/config.js");
     ADMIN_KEYS.full = null;
     ADMIN_KEYS.lock = null;
     const r = await adminPost(env, "lock", {}, admin.full);
@@ -89,6 +98,20 @@ describe("/health", () => {
     expect(r.json).toEqual({ status: "ok" });
   });
 
+  test("the healthy body is byte-exact and carries the Better Stack monitor's required_keyword", async () => {
+    const tf = readFileSync(join(import.meta.dir, "../../../web-platform/infra/uptime-alerts.tf"), "utf8");
+    const block = tf.slice(tf.indexOf('resource "betteruptime_monitor" "keyward_health"'));
+    const m = /required_keyword\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(block.slice(0, block.indexOf("\n}")));
+    expect(m).not.toBeNull();
+    const keyword = m[1].replace(/\\(.)/g, "$1");
+    expect(keyword.length).toBeGreaterThan(0);
+    const r = await health(makeEnv());
+    expect(r.text).toBe('{"status":"ok"}');
+    expect(r.text).toContain(keyword);
+    const bad = await health(makeEnv({ controlDown: true }));
+    expect(bad.text).not.toContain(keyword);
+  });
+
   test("degraded when _control is unreachable", async () => {
     const env = makeEnv({ controlDown: true });
     const r = await call(env, new Request("https://keyward.soleur.ai/health"));
@@ -105,6 +128,87 @@ describe("/health", () => {
     expect(tf.count).toBeGreaterThanOrEqual(1);
     const r = await call(env, new Request("https://keyward.soleur.ai/health"));
     expect(r.json).toEqual({ status: "degraded" });
+  });
+});
+
+describe("recovery escrow alarm", () => {
+  test("enroll marks the label pending in _control; ack clears it", async () => {
+    const { env, admin } = await enrolledEnv();
+    const c = env.__storage("_control");
+    const since = (await env.__storage("prd").get("recovery")).enrolled_at;
+    expect((await c.get("recovery_pending")).prd).toBe(since);
+    expect((await health(env)).json).toEqual({ status: "ok" });
+    expect((await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64) }, admin.full, { label: "prd" })).status).toBe(200);
+    expect(await c.get("recovery_pending")).toEqual({});
+  });
+
+  test("/health degrades when a recovery stays unacknowledged for more than 24 h", async () => {
+    const { env } = await enrolledEnv();
+    const c = env.__storage("_control");
+    await c.put("recovery_pending", { prd: now() - 86_401 });
+    expect((await health(env)).json).toEqual({ status: "degraded" });
+    await c.put("recovery_pending", { prd: now() - 86_000 });
+    expect((await health(env)).json).toEqual({ status: "ok" });
+  });
+
+  test("_control reads the escrow state from the label, not from the caller", async () => {
+    const { env } = await enrolledEnv();
+    const c = env.__storage("_control");
+    await c.put("recovery_pending", {});
+    const { internalRequest, doStub } = await import("../src/control-do.js");
+    const r = await doStub(env, "_control").fetch(internalRequest("control", "register", { label: "prd" }));
+    expect(r.status).toBe(200);
+    expect(Number.isSafeInteger((await c.get("recovery_pending")).prd)).toBe(true);
+  });
+
+  test("a failed register pages register_failed; the enroll still succeeds", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    env.__beforeControl = async (p) => {
+      if (p === "/control/register") throw new Error("register down (injected)");
+    };
+    expect((await openWindow(env, admin)).status).toBe(200);
+    expect((await enroll(env, await genKey())).status).toBe(200);
+    expect(cap.events().filter((e) => e.tags.event === "refusal" && e.tags.reason === "register_failed").length).toBe(2);
+  });
+});
+
+describe("silent 5xx are emitted", () => {
+  test("an exception inside a DO is 500 and emits refusal/internal", async () => {
+    const { env, host } = await enrolledEnv();
+    env.__storage("prd").get = async () => {
+      throw new Error("storage exploded (injected)");
+    };
+    const r = await release(env, host, { counter: 1 });
+    expect([r.status, r.json]).toEqual([500, { error: "internal" }]);
+    const ev = cap.events().find((e) => e.tags.reason === "internal");
+    expect(ev.tags).toMatchObject({ event: "refusal", label: "prd" });
+  });
+
+  test("an unreachable label DO is 503 and the Worker emits refusal/do_unavailable", async () => {
+    const { env, host } = await enrolledEnv();
+    env.__down.add("prd");
+    const r = await release(env, host, { counter: 1 });
+    expect(r.status).toBe(503);
+    const ev = cap.events().find((e) => e.tags.reason === "do_unavailable");
+    expect(ev.tags).toMatchObject({ event: "refusal", label: "prd" });
+  });
+});
+
+describe("unauthenticated refusal throttle", () => {
+  test("a flood of bad signatures emits one event per minute, then one carrying the suppressed count", async () => {
+    const { env, admin } = await enrolledEnv();
+    const rogue = await genKey();
+    const before = cap.sent.length;
+    for (let i = 0; i < 5; i++) expect((await adminPost(env, "lock", {}, rogue)).status).toBe(401);
+    const sig = cap.events().slice(before).filter((e) => e.tags.reason === "signature");
+    expect(sig.length).toBe(1);
+    expect(sig[0].extra.count).toBeUndefined();
+    // Suppressed events are not telemetry failures.
+    expect(await env.__storage("_control").get("telemetry_failures")).toBeUndefined();
+    // Authenticated events are never throttled.
+    for (let i = 0; i < 3; i++) await adminPost(env, "lock", {}, admin.lock);
+    expect(cap.events().filter((e) => e.tags.event === "admin" && e.extra.op === "lock").length).toBe(3);
   });
 });
 

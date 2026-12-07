@@ -53,6 +53,9 @@ locals {
     # heartbeats (soleur-luks-monitor-host-timer-prd, soleur-claude-cost-capture-prd) are the paging surface and
     # time out when the feeder goes dark; route this after three measured check-ins (tracked on #11672).
     scheduled_deadman_heartbeat_feeder = "the Better Stack heartbeats are the paging surface; route after three measured check-ins (tracked on #11672)"
+    # #13620 — the keyward deploy watcher's liveness monitor, added under the two-PR rule: its findings page through
+    # sentry_alert.keyward_refusal_or_watch; route this after its first apply.
+    cron_keyward_deploy_watch = "route after first apply (#13620)"
   }
 }
 

@@ -1,7 +1,9 @@
-// One hash for both sides of the keyward deploy watcher (ADR-341, Guard 2):
-// the modules Cloudflare serves for the deployed script, and the files in
-// apps/keyward/worker/src/*.js at main HEAD. Every module counts, sorted by
-// name, so altering any one of them, or adding or dropping one, changes it.
+// The module hash of the keyward deploy watcher (ADR-341, Guard 2). Its only
+// importer is functions/cron-keyward-deploy-watch.ts, which runs both of its
+// inputs through this one function: the modules Cloudflare serves for the
+// deployed script, and the files in apps/keyward/worker/src/*.js at main HEAD.
+// Every module counts, sorted by name, so altering any one of them, or adding
+// or dropping one, changes it.
 import { createHash } from "node:crypto";
 
 export interface KeywardModule {

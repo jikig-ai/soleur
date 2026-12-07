@@ -2,44 +2,67 @@
  * cron-keyward-deploy-watch — hourly drift watcher for the keyward Worker
  * (ADR-341, Guard 2).
  *
- * keyward holds the git-data LUKS KEKs, and whoever can deploy its code can
- * read them. It is deployed only by the operator, attended. This cron checks
- * every hour that what Cloudflare runs is what `main` says:
+ * keyward holds the git-data LUKS KEKs, and whoever can deploy its code, or
+ * bind its Durable Object, can read them. It is deployed only by the
+ * operator, attended. This cron checks every hour that what Cloudflare runs
+ * is what `main` and apps/keyward/infra/worker.tf say:
  *   - module hash: the deployed modules (content/v2) against
- *     apps/keyward/worker/src/*.js at main HEAD, through one shared
+ *     apps/keyward/worker/src/*.js at main HEAD, both through
  *     keywardModuleHash();
- *   - the binding set is exactly { KEYWARD: durable_object_namespace };
+ *   - the binding set is exactly one { name KEYWARD, type
+ *     durable_object_namespace, class_name KeywardDO } with no script_name or
+ *     other foreign reference, and the account's KeywardDO namespace is owned
+ *     by script keyward;
+ *   - no other Worker script and no Pages project binds KeywardDO, its
+ *     namespace, or the keyward script;
+ *   - the active deployment is one version at 100% (no gradual split), and
+ *     every deployment in the last 65 minutes raises deploy_seen;
+ *   - no zone route on soleur.ai covers keyward.soleur.ai or runs keyward;
  *   - workers.dev and preview URLs are off;
  *   - the only custom domain is keyward.soleur.ai;
  *   - invocation logs are off (request bodies are never logged).
  *
- * Each failure raises one Sentry error tagged component=keyward,
- * event=deploy_mismatch|watch_blind, cause=<check>, grouped per cause by its
- * message. sentry_alert.keyward_refusal_or_watch pages on them. A read that
- * fails or returns nothing is watch_blind, never a match. There is no
- * cross-run state: between a merge that changes keyward and the attended
- * apply, the expected module_hash mismatch stays one open issue.
+ * Each finding raises one Sentry error tagged component=keyward,
+ * event=deploy_mismatch|watch_blind|deploy_seen, cause=<check>, grouped per
+ * cause by its message. sentry_alert.keyward_refusal_or_watch pages on them.
+ * A read that fails, returns nothing, or returns an unknown shape is
+ * watch_blind, never a match. Every run ends with a Sentry cron check-in
+ * (sentry_cron_monitor.cron_keyward_deploy_watch), so a watcher that stops
+ * running is visible too. There is no cross-run state.
  *
- * Credentials: KEYWARD_WATCH_CF_TOKEN (Workers Scripts Read, minted by
- * apps/keyward/infra) and a contents:read GitHub App installation token.
- * Neither can change keyward. Zone-level Workers routes are not read: the
- * read token is account-scoped, and a route would run the same hashed code.
+ * Credentials: KEYWARD_WATCH_CF_TOKEN (account Workers Scripts Read and
+ * Pages Read, zone Workers Routes Read on soleur.ai; minted by
+ * apps/keyward/infra/tokens.tf) and a contents:read GitHub App installation
+ * token. Neither can change keyward.
  */
 import { inngest } from "@/server/inngest/client";
 import { keywardModuleHash, type KeywardModule } from "@/server/inngest/_keyward-module-hash";
 import { reportSilentFallback } from "@/server/observability";
-import { type HandlerArgs, mintInstallationToken, REPO_NAME, REPO_OWNER } from "./_cron-shared";
+import { type HandlerArgs, mintInstallationToken, postSentryHeartbeat, REPO_NAME, REPO_OWNER } from "./_cron-shared";
 
 const FUNCTION_NAME = "cron-keyward-deploy-watch";
-const SCRIPT = "keyward";
-const HOSTNAME = "keyward.soleur.ai";
+const SENTRY_MONITOR_SLUG = "cron-keyward-deploy-watch";
+
+/** What apps/keyward/infra/worker.tf declares. Pinned to that file by the watcher's parity test. */
+export const KEYWARD_EXPECTED = {
+  script: "keyward",
+  hostname: "keyward.soleur.ai",
+  binding: { name: "KEYWARD", type: "durable_object_namespace", class_name: "KeywardDO" },
+} as const;
+const SCRIPT = KEYWARD_EXPECTED.script;
+const HOSTNAME = KEYWARD_EXPECTED.hostname;
+const DO_CLASS = KEYWARD_EXPECTED.binding.class_name;
+
 const SRC_DIR = "apps/keyward/worker/src";
 const CF_API = "https://api.cloudflare.com/client/v4";
 const TOKEN_MIN_LIFETIME_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
+const RECENT_DEPLOY_MS = 65 * 60 * 1000;
+const MAX_PAGES = 100;
+const HEX32 = /^[0-9a-f]{32}$/;
 
-type Event = "deploy_mismatch" | "watch_blind";
-interface Failure {
+type Event = "deploy_mismatch" | "watch_blind" | "deploy_seen";
+export interface Failure {
   event: Event;
   cause: string;
   detail?: string;
@@ -53,14 +76,18 @@ interface Expected {
   sha: string;
 }
 
+type Binding = Record<string, unknown>;
+
 interface Deployed {
   hash: string;
   names: string[];
-  bindings: string[];
+  bindings: Binding[];
   subdomainEnabled: boolean;
   previewsEnabled: boolean;
   domains: string[];
   invocationLogs: unknown;
+  activeVersions: Array<{ version_id: unknown; percentage: unknown }>;
+  recentDeploys: string[];
 }
 
 class Blind extends Error {
@@ -73,6 +100,24 @@ class Blind extends Error {
 }
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const absent = (v: unknown) => v === undefined || v === null || v === "";
+
+/** True when any string anywhere inside `v` equals one of `needles`. */
+function references(v: unknown, needles: ReadonlySet<string>): boolean {
+  if (typeof v === "string") return needles.has(v);
+  if (Array.isArray(v)) return v.some((x) => references(x, needles));
+  if (isObj(v)) return Object.values(v).some((x) => references(x, needles));
+  return false;
+}
+
+/** Does a Workers route pattern's host cover `host`? `*` is a wildcard, as in Cloudflare route patterns. */
+export function routeCoversHost(pattern: string, host: string): boolean {
+  const h = pattern.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0].toLowerCase();
+  if (!h) return false;
+  const re = new RegExp(`^${h.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return re.test(host.toLowerCase());
+}
 
 async function readExpected(token: string): Promise<Side<Expected>> {
   try {
@@ -109,13 +154,39 @@ async function cf(path: string, token: string, cause: string): Promise<Response>
   return res;
 }
 
-async function cfResult<T>(path: string, token: string, cause: string): Promise<T> {
-  const j = (await (await cf(path, token, cause)).json().catch(() => null)) as { success?: boolean; result?: T } | null;
+async function cfEnvelope(path: string, token: string, cause: string): Promise<{ result: unknown; result_info?: unknown }> {
+  const j = (await (await cf(path, token, cause)).json().catch(() => null)) as { success?: boolean; result?: unknown; result_info?: unknown } | null;
   if (!j?.success || j.result === undefined || j.result === null) throw new Blind(cause, "unexpected response shape");
-  return j.result;
+  return { result: j.result, result_info: j.result_info };
 }
 
-async function readDeployed(token: string, account: string): Promise<Side<Deployed>> {
+async function cfObject(path: string, token: string, cause: string): Promise<Record<string, unknown>> {
+  const { result } = await cfEnvelope(path, token, cause);
+  if (!isObj(result)) throw new Blind(cause, "result is not an object");
+  return result;
+}
+
+async function cfList(path: string, token: string, cause: string): Promise<Record<string, unknown>[]> {
+  const { result } = await cfEnvelope(path, token, cause);
+  if (!Array.isArray(result) || !result.every(isObj)) throw new Blind(cause, "result is not a list of objects");
+  return result;
+}
+
+/** Every page of a paginated list. A missing page or an endless list is blind. */
+async function cfPaged(path: string, perPage: number, token: string, cause: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const sep = path.includes("?") ? "&" : "?";
+    const { result, result_info } = await cfEnvelope(`${path}${sep}page=${page}&per_page=${perPage}`, token, cause);
+    if (!Array.isArray(result) || !result.every(isObj)) throw new Blind(cause, "result is not a list of objects");
+    out.push(...result);
+    const totalPages = isObj(result_info) && typeof result_info.total_pages === "number" ? result_info.total_pages : undefined;
+    if (totalPages !== undefined ? page >= totalPages : result.length < perPage) return out;
+  }
+  throw new Blind(cause, `more than ${MAX_PAGES} pages`);
+}
+
+async function readDeployed(token: string, account: string, now: number): Promise<Side<Deployed>> {
   const base = `/accounts/${account}/workers`;
   try {
     const content = await cf(`${base}/scripts/${SCRIPT}/content/v2`, token, "cf_content");
@@ -134,23 +205,40 @@ async function readDeployed(token: string, account: string): Promise<Side<Deploy
       }
     }
     if (modules.length === 0) throw new Blind("deployed_empty", "content/v2 returned zero modules");
-    const settings = await cfResult<{ bindings?: Array<{ type?: string; name?: string }>; observability?: { logs?: { invocation_logs?: unknown } } }>(
-      `${base}/scripts/${SCRIPT}/settings`,
-      token,
-      "cf_settings",
-    );
-    const sub = await cfResult<{ enabled?: unknown; previews_enabled?: unknown }>(`${base}/scripts/${SCRIPT}/subdomain`, token, "cf_subdomain");
-    const domains = await cfResult<Array<{ hostname?: string }>>(`${base}/domains?service=${SCRIPT}`, token, "cf_domains");
+    const settings = await cfObject(`${base}/scripts/${SCRIPT}/settings`, token, "cf_settings");
+    if (!Array.isArray(settings.bindings) || !settings.bindings.every(isObj)) throw new Blind("cf_settings", "bindings is not a list");
+    const obs = isObj(settings.observability) ? settings.observability : undefined;
+    const sub = await cfObject(`${base}/scripts/${SCRIPT}/subdomain`, token, "cf_subdomain");
+    const domains = await cfList(`${base}/domains?service=${SCRIPT}`, token, "cf_domains");
+    const dep = await cfObject(`${base}/scripts/${SCRIPT}/deployments`, token, "cf_deployments");
+    const deployments = dep.deployments;
+    if (!Array.isArray(deployments) || deployments.length === 0 || !deployments.every(isObj)) {
+      throw new Blind("cf_deployments", "no deployments list");
+    }
+    // Cloudflare: "The first deployment in the list is the latest deployment actively serving traffic."
+    const active = deployments[0].versions;
+    if (!Array.isArray(active) || !active.every(isObj)) throw new Blind("cf_deployments", "active deployment has no versions list");
+    const recentDeploys: string[] = [];
+    for (const d of deployments) {
+      const t = typeof d.created_on === "string" ? Date.parse(d.created_on) : NaN;
+      if (Number.isNaN(t)) throw new Blind("cf_deployments", "deployment without created_on");
+      if (now - t <= RECENT_DEPLOY_MS) {
+        const by = typeof d.author_email === "string" ? d.author_email : "?";
+        recentDeploys.push(`${String(d.id)} at ${d.created_on} by ${by} via ${String(d.source)}`);
+      }
+    }
     return {
       ok: true,
       hash: keywardModuleHash(modules),
       names: modules.map((m) => m.name).sort(),
-      bindings: (settings.bindings ?? []).map((b) => `${b.name}:${b.type}`).sort(),
+      bindings: settings.bindings,
       // Anything other than an explicit false counts as exposed.
       subdomainEnabled: sub.enabled !== false,
       previewsEnabled: sub.previews_enabled !== false,
-      domains: (Array.isArray(domains) ? domains : []).map((d) => String(d.hostname)).sort(),
-      invocationLogs: settings.observability?.logs?.invocation_logs,
+      domains: domains.map((d) => String(d.hostname)).sort(),
+      invocationLogs: isObj(obs?.logs) ? obs.logs.invocation_logs : undefined,
+      activeVersions: active.map((v) => ({ version_id: v.version_id, percentage: v.percentage })),
+      recentDeploys,
     };
   } catch (e) {
     if (e instanceof Blind) return { ok: false, cause: e.cause, detail: e.message };
@@ -158,19 +246,112 @@ async function readDeployed(token: string, account: string): Promise<Side<Deploy
   }
 }
 
+/**
+ * Account-wide reads: who owns the KeywardDO namespace, and whether any other
+ * Worker script or Pages project binds it, its namespace, or keyward itself.
+ */
+async function readAccount(token: string, account: string): Promise<Failure[]> {
+  const out: Failure[] = [];
+  try {
+    const namespaces = await cfPaged(`/accounts/${account}/workers/durable_objects/namespaces`, 1000, token, "cf_namespaces");
+    const ours = namespaces.filter((n) => n.class === DO_CLASS || n.script === SCRIPT);
+    const owned = ours.length === 1 && ours[0].class === DO_CLASS && ours[0].script === SCRIPT && typeof ours[0].id === "string";
+    if (!owned) {
+      out.push({
+        event: "deploy_mismatch",
+        cause: "namespace_owner",
+        detail: ours.map((n) => `${String(n.class)}@${String(n.script)}`).join(",") || "no KeywardDO namespace",
+      });
+    }
+    const needles = new Set<string>([SCRIPT, DO_CLASS, ...ours.map((n) => n.id).filter((id): id is string => typeof id === "string")]);
+
+    const scripts = await cfList(`/accounts/${account}/workers/scripts`, token, "cf_scripts");
+    const names = scripts.map((s) => s.id);
+    if (!names.every((n) => typeof n === "string" && n !== "")) throw new Blind("cf_scripts", "script without id");
+    // Anti-vacuity: a token scoped to the wrong account would list no keyward.
+    if (!names.includes(SCRIPT)) throw new Blind("cf_scripts", "keyward is not in the script list");
+    for (const name of names as string[]) {
+      if (name === SCRIPT) continue;
+      const s = await cfObject(`/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`, token, "cf_script_settings");
+      if (!Array.isArray(s.bindings)) throw new Blind("cf_script_settings", `${name}: bindings is not a list`);
+      for (const b of s.bindings) {
+        if (references(b, needles)) {
+          out.push({ event: "deploy_mismatch", cause: "foreign_binding", detail: `worker ${name}: ${String(isObj(b) ? b.name : b)}` });
+        }
+      }
+    }
+
+    const projects = await cfPaged(`/accounts/${account}/pages/projects`, 10, token, "cf_pages");
+    for (const p of projects) {
+      const configs = p.deployment_configs;
+      if (!isObj(configs)) throw new Blind("cf_pages", `${String(p.name)}: no deployment_configs`);
+      for (const env of ["production", "preview"] as const) {
+        const c = configs[env];
+        if (c === undefined || c === null) continue;
+        if (!isObj(c)) throw new Blind("cf_pages", `${String(p.name)}: ${env} config is not an object`);
+        for (const kind of ["durable_object_namespaces", "services"] as const) {
+          const m = c[kind];
+          if (m === undefined || m === null) continue;
+          if (!isObj(m)) throw new Blind("cf_pages", `${String(p.name)}: ${env}.${kind} is not a map`);
+          for (const [binding, v] of Object.entries(m)) {
+            if (references(v, needles)) {
+              out.push({ event: "deploy_mismatch", cause: "foreign_binding", detail: `pages ${String(p.name)} ${env}: ${binding}` });
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {
+    out.push(e instanceof Blind ? { event: "watch_blind", cause: e.cause, detail: e.message } : { event: "watch_blind", cause: "cf", detail: short(e) });
+  }
+  return out;
+}
+
+/** Zone routes on soleur.ai: none may cover keyward.soleur.ai, and none may run keyward. */
+async function readZone(token: string, zone: string): Promise<Failure[]> {
+  try {
+    const routes = await cfList(`/zones/${zone}/workers/routes`, token, "cf_routes");
+    const out: Failure[] = [];
+    for (const r of routes) {
+      if (typeof r.pattern !== "string") throw new Blind("cf_routes", "route without pattern");
+      if (r.script === SCRIPT || routeCoversHost(r.pattern, HOSTNAME)) {
+        out.push({ event: "deploy_mismatch", cause: "zone_route", detail: `${r.pattern} -> ${String(r.script ?? "(none)")}` });
+      }
+    }
+    return out;
+  } catch (e) {
+    return [e instanceof Blind ? { event: "watch_blind", cause: e.cause, detail: e.message } : { event: "watch_blind", cause: "cf", detail: short(e) }];
+  }
+}
+
+/** The one binding keyward may have: exactly KEYWARD -> KeywardDO in its own script, nothing foreign. */
+function bindingIsExpected(b: Binding): boolean {
+  const { name, type, class_name } = KEYWARD_EXPECTED.binding;
+  if (b.name !== name || b.type !== type || b.class_name !== class_name) return false;
+  // namespace_id is Cloudflare's own echo of the bound namespace; every other key (script_name,
+  // environment, dispatch_namespace, ...) would point the binding somewhere else.
+  return Object.entries(b).every(([k, v]) => ["name", "type", "class_name", "namespace_id"].includes(k) || absent(v));
+}
+
 export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Failure[] {
   const out: Failure[] = [];
   if (!expected.ok) out.push({ event: "watch_blind", cause: expected.cause, detail: expected.detail });
   if (!deployed.ok) out.push({ event: "watch_blind", cause: deployed.cause, detail: deployed.detail });
   if (deployed.ok) {
-    if (deployed.bindings.join(",") !== "KEYWARD:durable_object_namespace") {
-      out.push({ event: "deploy_mismatch", cause: "bindings", detail: deployed.bindings.join(",") });
+    if (deployed.bindings.length !== 1 || !bindingIsExpected(deployed.bindings[0])) {
+      out.push({ event: "deploy_mismatch", cause: "bindings", detail: JSON.stringify(deployed.bindings).slice(0, 500) });
     }
     if (deployed.subdomainEnabled || deployed.previewsEnabled) {
       out.push({ event: "deploy_mismatch", cause: "workers_dev", detail: `enabled=${deployed.subdomainEnabled} previews=${deployed.previewsEnabled}` });
     }
     if (deployed.domains.join(",") !== HOSTNAME) out.push({ event: "deploy_mismatch", cause: "domains", detail: deployed.domains.join(",") });
     if (deployed.invocationLogs !== false) out.push({ event: "deploy_mismatch", cause: "invocation_logs", detail: String(deployed.invocationLogs) });
+    if (deployed.activeVersions.length !== 1 || deployed.activeVersions[0].percentage !== 100) {
+      out.push({ event: "deploy_mismatch", cause: "version_split", detail: JSON.stringify(deployed.activeVersions).slice(0, 500) });
+    }
+    // Every deploy pages, attended or not: a deploy that reads a KEK and is redeployed back to main within the
+    // hour would otherwise leave no mismatch for the next run to see.
+    if (deployed.recentDeploys.length > 0) out.push({ event: "deploy_seen", cause: "recent_deploy", detail: deployed.recentDeploys.join("; ") });
   }
   if (expected.ok && deployed.ok && expected.hash !== deployed.hash) {
     out.push({
@@ -182,33 +363,53 @@ export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Fai
   return out;
 }
 
-export async function cronKeywardDeployWatchHandler({ step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
+async function watch({ step }: Pick<HandlerArgs, "step">): Promise<Failure[]> {
   const cfToken = process.env.KEYWARD_WATCH_CF_TOKEN ?? "";
   const account = process.env.KEYWARD_WATCH_CF_ACCOUNT_ID ?? "";
-  let failures: Failure[];
-
-  if (!cfToken || !/^[0-9a-f]{32}$/.test(account)) {
-    failures = [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN or KEYWARD_WATCH_CF_ACCOUNT_ID missing" }];
-  } else {
-    const ghToken = await step.run("mint-installation-token", async () =>
-      mintInstallationToken({ tokenMinLifetimeMs: TOKEN_MIN_LIFETIME_MS, permissions: { contents: "read" }, repositories: [REPO_NAME] }),
-    );
-    const expected = await step.run("read-main", async () => readExpected(ghToken));
-    const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, account));
-    failures = compare(expected, deployed);
+  const zone = process.env.KEYWARD_WATCH_CF_ZONE_ID ?? "";
+  if (!cfToken || !HEX32.test(account) || !HEX32.test(zone)) {
+    return [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN, KEYWARD_WATCH_CF_ACCOUNT_ID or KEYWARD_WATCH_CF_ZONE_ID missing" }];
   }
+  // A mint that throws is a blind read like any other, tagged component=keyward so it pages.
+  const gh = await step.run("mint-installation-token", async (): Promise<Side<{ token: string }>> => {
+    try {
+      return { ok: true, token: await mintInstallationToken({ tokenMinLifetimeMs: TOKEN_MIN_LIFETIME_MS, permissions: { contents: "read" }, repositories: [REPO_NAME] }) };
+    } catch (e) {
+      return { ok: false, cause: "github_mint", detail: short(e) };
+    }
+  });
+  const expected: Side<Expected> = gh.ok ? await step.run("read-main", async () => readExpected(gh.token)) : gh;
+  const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, account, Date.now()));
+  const accountFindings = await step.run("read-account", async () => readAccount(cfToken, account));
+  const zoneFindings = await step.run("read-zone", async () => readZone(cfToken, zone));
+  return [...compare(expected, deployed), ...accountFindings, ...zoneFindings];
+}
 
-  for (const f of failures) {
-    reportSilentFallback(null, {
-      feature: FUNCTION_NAME,
-      op: f.event,
-      message: `keyward ${f.event}: ${f.cause}`,
-      tags: { component: "keyward", event: f.event, cause: f.cause },
-      extra: { detail: f.detail ?? "" },
-    });
-  }
-  if (failures.length === 0) logger.info({ fn: FUNCTION_NAME }, "keyward deploy matches main");
-  return { ok: failures.length === 0, failures };
+export async function cronKeywardDeployWatchHandler({ step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
+  const failures = await watch({ step });
+
+  // Inside a step so a replay does not raise twice.
+  await step.run("report", async () => {
+    for (const f of failures) {
+      reportSilentFallback(null, {
+        feature: FUNCTION_NAME,
+        op: f.event,
+        message: `keyward ${f.event}: ${f.cause}`,
+        tags: { component: "keyward", event: f.event, cause: f.cause },
+        extra: { detail: f.detail ?? "" },
+      });
+    }
+    if (failures.length === 0) logger.info({ fn: FUNCTION_NAME }, "keyward deploy matches main");
+  });
+
+  // Liveness: the check-in is ok when the watcher could see everything. A blind read
+  // checks in as error; drift and deploys page through keyward_refusal_or_watch.
+  const sighted = !failures.some((f) => f.event === "watch_blind");
+  await step.run("sentry-heartbeat", async () => {
+    await postSentryHeartbeat({ ok: sighted, sentryMonitorSlug: SENTRY_MONITOR_SLUG, cronName: FUNCTION_NAME, logger });
+  });
+
+  return { ok: failures.every((f) => f.event === "deploy_seen"), failures };
 }
 
 export const cronKeywardDeployWatch = inngest.createFunction(

@@ -60,6 +60,9 @@ describe("Ed25519 verify", () => {
     expect(await verifySignature(null, null, "x")).toBe(false);
     expect(await verifySignature(k.pub, "", "x")).toBe(false);
   });
+  test("sha256Hex of the empty string is the known digest", async () => {
+    expect(await sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  });
   test("base64 round-trips and fingerprint is stable", async () => {
     const bytes = new Uint8Array([0, 1, 254, 255]);
     expect([...unb64(b64(bytes))]).toEqual([0, 1, 254, 255]);

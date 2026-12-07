@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for keyward-custody-audit.sh against synthesized API fixtures.
+# Tests for keyward-custody-audit.sh against synthesized API fixtures, plus one
+# live-path run through a fake `curl` on PATH (pagination and argv shape).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUDIT="$HERE/keyward-custody-audit.sh"
@@ -18,23 +19,41 @@ fail=0
 T="$(mktemp -d -t soleur-run.custody.XXXXXXXX)"
 trap 'rm -rf "$T"' EXIT
 
-# tok <id> <status> <group-name>...
+# tok <id> <status> <group-name>...   (status "-" omits the field)
 tok() {
   local id="$1" st="$2"; shift 2
-  jq -nc --arg id "$id" --arg st "$st" --args '{id:$id, name:("tok-"+$id), status:$st,
-    policies:[{effect:"allow", permission_groups:[$ARGS.positional[] | {id:"g", name:.}]}]}' "$@"
+  jq -nc --arg id "$id" --arg st "$st" --args '{id:$id, name:("tok-"+$id),
+    policies:[{effect:"allow", permission_groups:[$ARGS.positional[] | {id:"g", name:.}]}]}
+    + (if $st == "-" then {} else {status:$st} end)' "$@"
 }
-mem() { jq -nc --arg id "$1" --arg em "$2" --arg role "$3" '{id:$id, status:"accepted", user:{email:$em}, roles:[{name:$role}]}'; }
+# mem <id> <email> <role> [status]     (status "-" omits the field)
+mem() {
+  jq -nc --arg id "$1" --arg em "$2" --arg role "$3" --arg st "${4:-accepted}" \
+    '{id:$id, user:{email:$em}, roles:[{name:$role}]} + (if $st == "-" then {} else {status:$st} end)'
+}
+# pmem <id> <email> <access> <permission-group-name>   (role-less member granted by a policy)
+pmem() {
+  jq -nc --arg id "$1" --arg em "$2" --arg acc "$3" --arg pg "$4" \
+    '{id:$id, status:"accepted", user:{email:$em}, roles:[{name:"Analytics"}],
+      policies:[{access:$acc, permission_groups:[{id:"pg", name:$pg}], resource_groups:[]}]}'
+}
+# ugroup <id> <access> <permission-group-name>
+ugroup() {
+  jq -nc --arg id "$1" --arg acc "$2" --arg pg "$3" \
+    '{id:$id, name:("group-"+$id), status:"V", policies:[{access:$acc, permission_groups:[{id:"pg", name:$pg}]}]}'
+}
 
-# case <name> <want-rc> <want-substring> <tokens-json-array> <members-json-array> [custodians]
+# case_ <name> <want-rc> <want-substring> <tokens-json-array> <members-json-array> [custodians]
+# Env per call: UGROUPS (user groups array, default []), ALLOW (default "deploy1").
 case_() {
   local name="$1" want="$2" sub="$3" toks="$4" mems="$5" cust="${6:-}" d="$T/$1"
   mkdir -p "$d"
   printf '{"result":%s}' "$toks" >"$d/tokens.json"
   printf '{"result":%s}' "$mems" >"$d/members.json"
+  printf '{"result":%s}' "${UGROUPS:-[]}" >"$d/user_groups.json"
   printf '%s\n' "$cust" >"$d/custodians"
   local out rc=0
-  out="$(CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS="deploy1 minter1" KEYWARD_CUSTODIANS_FILE="$d/custodians" \
+  out="$(CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS="${ALLOW:-deploy1}" KEYWARD_CUSTODIANS_FILE="$d/custodians" \
     KEYWARD_AUDIT_FIXTURE_DIR="$d" bash "$AUDIT" 2>&1)" || rc=$?
   if [[ "$rc" -eq "$want" && "$out" == *"$sub"* ]]; then ok "$name (rc=$rc)"; else bad "$name: rc=$rc want=$want out=$out"; fi
 }
@@ -47,22 +66,116 @@ WATCH="$(tok watch1 active 'Workers Scripts Read')"
 case_ clean 0 "flags=0" "[$DEPLOY,$WATCH]" "[$OWNER,$READER]" "m-owner"
 case_ custodian-by-email 0 "named custodian" "[$DEPLOY]" "[$OWNER]" "OP@example.test"
 case_ ci-token-workers-edit 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
-case_ token-minter 1 "Account API Tokens Write" "[$(tok mint9 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
-case_ pages-edit 1 "Pages Write" "[$(tok pg1 active 'Pages Write')]" "[$OWNER]" "m-owner"
-case_ dns-edit 1 "DNS Write" "[$(tok dns1 active 'DNS Write')]" "[$OWNER]" "m-owner"
-case_ disabled-token-ignored 0 "flags=0" "[$(tok old1 disabled 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
-case_ allowed-minter 0 "allowed holder" "[$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
+case_ token-minter 1 "Account API Tokens Write" "[$DEPLOY,$(tok mint9 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
+case_ pages-edit 1 "Pages Write" "[$DEPLOY,$(tok pg1 active 'Pages Write')]" "[$OWNER]" "m-owner"
+case_ dns-edit 1 "DNS Write" "[$DEPLOY,$(tok dns1 active 'DNS Write')]" "[$OWNER]" "m-owner"
+case_ disabled-token-ignored 0 "flags=0" "[$DEPLOY,$(tok old1 disabled 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+ALLOW="deploy1 minter1" case_ allowed-minter 0 "allowed holder" "[$DEPLOY,$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ uncustodied-admin 1 "FLAG member m-owner" "[$DEPLOY]" "[$OWNER]" ""
 case_ second-admin 1 "FLAG member m-2" "[$DEPLOY]" "[$OWNER,$(mem m-2 two@example.test 'Administrator')]" "m-owner"
 case_ empty-members-is-blind 2 "members list is empty" "[$DEPLOY]" "[]" "m-owner"
-case_ readonly-member 0 "flags=0" "[]" "[$OWNER,$READER]" "m-owner"
+case_ readonly-member 0 "flags=0" "[$DEPLOY]" "[$OWNER,$READER]" "m-owner"
+
+# --- names must parse, or the audit cannot measure (exit 2, never 0) ---------------
+NAMELESS_PG='{"id":"odd1","name":"odd","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g"}]}]}'
+case_ nameless-permission-group-blind 2 "without a name" "[$DEPLOY,$NAMELESS_PG,$(tok ci9 active 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+case_ nameless-role-blind 2 "without a name" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-n\",\"status\":\"accepted\",\"user\":{\"email\":\"n@example.test\"},\"roles\":[{\"id\":\"r\"}]}]" "m-owner"
+NAMELESS_TOK='{"id":"ci9","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"Workers Scripts Write"}]}]}'
+case_ nameless-token-flagged 1 "FLAG token ci9" "[$DEPLOY,$NAMELESS_TOK]" "[$OWNER]" "m-owner"
+TAB_TOK='{"id":"ci8","name":"a\tb","status":"active","policies":[{"effect":"allow","permission_groups":[{"id":"g","name":"Workers Scripts Write"}]}]}'
+case_ tab-in-token-name-flagged 1 "FLAG token ci8" "[$DEPLOY,$TAB_TOK]" "[$OWNER]" "m-owner"
+
+# --- the allowed token ids prove the names were parsed -------------------------------
+ALLOW="deploy1 ghost1" case_ allowed-token-absent-blind 2 "ghost1" "[$DEPLOY]" "[$OWNER]" "m-owner"
+ALLOW="deploy1 watch1" case_ allowed-token-without-custody-blind 2 "watch1" "[$DEPLOY,$WATCH]" "[$OWNER]" "m-owner"
+
+# --- statuses: only explicit inactive states are skipped -----------------------------
+case_ empty-status-token-flagged 1 "FLAG token ci7" "[$DEPLOY,$(tok ci7 - 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
+case_ empty-status-member-flagged 1 "FLAG member m-3" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test 'Administrator' -)]" "m-owner"
+case_ pending-admin-flagged 1 "FLAG member m-4" "[$DEPLOY]" "[$OWNER,$(mem m-4 four@example.test 'Administrator' pending)]" "m-owner"
+case_ rejected-admin-skipped 0 "flags=0" "[$DEPLOY]" "[$OWNER,$(mem m-5 five@example.test 'Administrator' rejected)]" "m-owner"
+
+# --- custodian matching ---------------------------------------------------------------
+case_ empty-email-empty-custodians-flagged 1 "FLAG member m-6" "[$DEPLOY]" "[$(mem m-6 '' 'Administrator')]" $'\n   \n'
+case_ empty-email-with-custodians-flagged 1 "FLAG member m-6" "[$DEPLOY]" "[$OWNER,$(mem m-6 '' 'Administrator')]" $'m-owner\n\n'
+
+# --- case-insensitive names ------------------------------------------------------------
+case_ case-variant-role-flagged 1 "FLAG member m-7" "[$DEPLOY]" "[$OWNER,$(mem m-7 seven@example.test 'Super Administrator - all privileges')]" "m-owner"
+case_ case-variant-group-flagged 1 "FLAG token ci6" "[$DEPLOY,$(tok ci6 active 'workers scripts write')]" "[$OWNER]" "m-owner"
+
+# --- member policies (current RBAC) ----------------------------------------------------
+case_ policy-member-administrator 1 "FLAG member m-8" "[$DEPLOY]" "[$OWNER,$(pmem m-8 eight@example.test allow 'Administrator')]" "m-owner"
+case_ policy-member-domain-admin 1 "FLAG member m-9" "[$DEPLOY]" "[$OWNER,$(pmem m-9 nine@example.test allow 'Domain Administrator')]" "m-owner"
+case_ policy-member-workers-write 1 "FLAG member m-10" "[$DEPLOY]" "[$OWNER,$(pmem m-10 ten@example.test allow 'Workers Scripts Write')]" "m-owner"
+case_ policy-member-deny-not-flagged 0 "flags=0" "[$DEPLOY]" "[$OWNER,$(pmem m-11 eleven@example.test deny 'Administrator')]" "m-owner"
+DENY_TOK="$(jq -nc '{id:"ci5", name:"deny", status:"active", policies:[{effect:"deny", permission_groups:[{id:"g", name:"Workers Scripts Write"}]}]}')"
+case_ deny-effect-token-not-flagged 0 "flags=0" "[$DEPLOY,$DENY_TOK]" "[$OWNER]" "m-owner"
+
+# --- account user groups ---------------------------------------------------------------
+UGROUPS="[$(ugroup ug1 allow 'Administrator')]" case_ user-group-admin-flagged 1 "FLAG group ug1" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug2 allow 'Workers Scripts Write')]" case_ user-group-workers-flagged 1 "FLAG group ug2" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" case_ user-group-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_groups":[{"id":"pg"}]}]}]' \
+  case_ user-group-nameless-permission-group-blind 2 "without a name" "[$DEPLOY]" "[$OWNER]" "m-owner"
 
 # Could-not-measure: a fixture without .result must exit 2, never 0.
-mkdir -p "$T/broken" && echo '{}' >"$T/broken/tokens.json" && echo '{"result":[]}' >"$T/broken/members.json"
+mkdir -p "$T/broken" && echo '{}' >"$T/broken/tokens.json" && echo '{"result":[]}' >"$T/broken/members.json" && echo '{"result":[]}' >"$T/broken/user_groups.json"
 rc=0; CF_ACCOUNT_ID=$ACCT KEYWARD_AUDIT_FIXTURE_DIR="$T/broken" bash "$AUDIT" >/dev/null 2>&1 || rc=$?
 if [[ "$rc" -eq 2 ]]; then ok "missing .result exits 2"; else bad "missing .result exited $rc"; fi
+# A missing user-groups listing is could-not-measure, never skipped.
+mkdir -p "$T/nogroups"
+printf '{"result":[%s]}' "$DEPLOY" >"$T/nogroups/tokens.json"
+printf '{"result":[%s]}' "$OWNER" >"$T/nogroups/members.json"
+printf 'm-owner\n' >"$T/nogroups/custodians"
+rc=0; CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/nogroups/custodians" KEYWARD_AUDIT_FIXTURE_DIR="$T/nogroups" bash "$AUDIT" >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -eq 2 ]]; then ok "missing user_groups exits 2"; else bad "missing user_groups exited $rc"; fi
 
-EXPECTED=13
+# --- live path: a fake curl that serves a 2-page token listing ------------------------
+# It accepts exactly the argv the audit sends and refuses anything else, so a
+# changed flag, URL or auth header fails this row rather than passing silently.
+FX="$T/live"
+mkdir -p "$FX/bin"
+cat >"$FX/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -u
+if [[ $# -ne 7 || $1 != -sS || $2 != --fail-with-body || $3 != --max-time || $4 != 30 || $5 != -H || $6 != @* ]]; then
+  echo "fake curl: unexpected args: $*" >&2; exit 99
+fi
+[[ "$(cat "${6#@}")" == "Authorization: Bearer $FAKE_CURL_TOKEN" ]] || { echo "fake curl: bad auth header" >&2; exit 98; }
+re="^https://api\.cloudflare\.com/client/v4/accounts/${FAKE_CURL_ACCT}/(tokens|members|iam/user_groups)\?per_page=50&page=([0-9]+)$"
+[[ $7 =~ $re ]] || { echo "fake curl: unexpected url $7" >&2; exit 97; }
+f="$FAKE_CURL_DIR/${BASH_REMATCH[1]//\//_}.${BASH_REMATCH[2]}.json"
+[[ -f $f ]] || { echo "fake curl: no fixture $f" >&2; exit 22; }
+printf '%s\n' "$7" >>"$FAKE_CURL_LOG"
+cat "$f"
+EOF
+chmod +x "$FX/bin/curl"
+page() { jq -nc --argjson r "$1" --argjson p "$2" --argjson n "$3" '{success:true, errors:[], result:$r, result_info:{page:$p, total_pages:$n}}'; }
+page "[$DEPLOY,$WATCH]" 1 2 >"$FX/tokens.1.json"
+page "[$(tok late1 active 'Workers Scripts Write')]" 2 2 >"$FX/tokens.2.json"
+page "[$OWNER]" 1 1 >"$FX/members.1.json"
+page "[]" 1 1 >"$FX/iam_user_groups.1.json"
+printf 'm-owner\n' >"$FX/custodians"
+live() {
+  : >"$FX/log"
+  PATH="$FX/bin:$PATH" FAKE_CURL_DIR="$FX" FAKE_CURL_LOG="$FX/log" FAKE_CURL_ACCT=$ACCT FAKE_CURL_TOKEN=tok-secret \
+    CF_ACCOUNT_ID=$ACCT CF_AUDIT_TOKEN="${1:-tok-secret}" KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$FX/custodians" \
+    bash "$AUDIT" 2>&1
+}
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* && "$(grep -c 'tokens?per_page=50&page=2$' "$FX/log")" -eq 1 ]]; then
+  ok "live path reads page 2 of tokens (rc=$rc)"
+else
+  bad "live path page 2: rc=$rc out=$out log=$(cat "$FX/log")"
+fi
+rc=0; out="$(live wrong-token)" || rc=$?
+if [[ "$rc" -eq 2 ]]; then ok "live path: curl failure exits 2"; else bad "live path curl failure exited $rc: $out"; fi
+mv "$FX/tokens.2.json" "$FX/tokens.2.held"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 2 ]]; then ok "live path: missing page 2 exits 2"; else bad "live path missing page 2 exited $rc: $out"; fi
+mv "$FX/tokens.2.held" "$FX/tokens.2.json"
+
+EXPECTED=40
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 if [[ "$pass" -lt "$EXPECTED" ]]; then printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED"; exit 1; fi
 printf '%s passed, 0 failed\n' "$pass"

@@ -43,12 +43,6 @@ variable "doppler_token_tf" {
   sensitive   = true
 }
 
-variable "keyward_hostname" {
-  description = "Public hostname of keyward."
-  type        = string
-  default     = "keyward.soleur.ai"
-}
-
 variable "watch_token_expires_on" {
   description = "RFC 3339 expiry of the watcher's read-only token (about 365 days out). Rotate before it: README, Rotation."
   type        = string
