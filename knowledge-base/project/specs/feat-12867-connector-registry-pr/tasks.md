@@ -6,8 +6,20 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 ## Phase 0 (read-only, after J-a merges)
 
 - [ ] 0.1 Read J-a on `main`: gate-library function names, the map, DR-1, `jump-dial-probe.yml`; adjust plan names.
-- [ ] 0.2 Read the pinned cloudflared tag's `/diag/tunnel` id field and the connections API `.id` docs (F5).
-- [ ] 0.3 Confirm `SENTRY_ACTIONS_RO_TOKEN` reaches both replace routes (control read).
+  Open as of 2026-12-07: J-a is draft #13684 (J-log is draft #13671); neither is on `main`, and
+  `jump-dial-probe.yml` is absent there.
+- [x] 0.2 Read the pinned cloudflared tag's `/diag/tunnel` id field and the connections API `.id` docs (F5).
+  Done 2026-12-07. At tag 2026.10.4, `diagnostic/consts.go` maps `/diag/tunnel` to `TunnelState`, whose
+  `connectorID` field is `ClientConfig.ConnectorID` (`client/config.go`: `uuid.NewRandom()` on each start, sent to the
+  edge as `ConnectionOptions.ClientID`). The API docs call `conns[].client_id` the "UUID of the Cloudflare Tunnel
+  connector" and label `result[].id` only as a connection UUID (their example shows the two equal). Ruling: C-a
+  matches the sent id against `conns[].client_id`, the documented connector key and the one the census remediation
+  already DELETEs by. The after-read row "bastion id live" stays the proof.
+- [x] 0.3 Confirm `SENTRY_ACTIONS_RO_TOKEN` reaches both replace routes (control read).
+  Done 2026-12-07. Both routes bind the repo secret (`bastion-host-replace.yml` readiness and boot-verify steps, passed
+  from `apply-web-platform-infra.yml` `bastion_host_replace`; the `web_host_replace` breadcrumb step). Control reads:
+  bastion run 47843776211 (2026-12-07) read the boot trail through `fresh_boot_ready`; web run 46203954064
+  (2026-11-29, the latest web-host replace) did the same for web-2.
 
 ## C-a (no-op PR)
 
