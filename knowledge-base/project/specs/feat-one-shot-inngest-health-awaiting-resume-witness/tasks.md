@@ -46,28 +46,28 @@ Closes #13534, #13660. Ref #10390.
 
 ## Phase 3: Witness arm (#13660)
 
-- [ ] 3.1 Build the T-W2 `if:` matrix harness (`yaml.safe_load` plus `gha-expr.py`, `__job_status`, anti-vacuity, canary).
-- [ ] 3.2 Add T-W3 scenarios RED: W-S1..S3, W-R1..R2, W-D1..D2, W-H1..H2, W-C1..C2, W-X1.
-- [ ] 3.3 Implement B3:
-  - [ ] 3.3.1 `FILE_REFUSAL=... || FILE_REFUSAL=false`, capturing the rc.
-  - [ ] 3.3.2 Write every output.
-  - [ ] 3.3.3 On a failed or non-boolean helper result, emit `::error::#13660 file-refusal helper failed` and exit 1 as the last statement.
-- [ ] 3.4 Implement B4:
-  - [ ] 3.4.1 Producer conjuncts and an invariant comment.
-  - [ ] 3.4.2 The refusal filer `if:`.
-  - [ ] 3.4.3 The storage filer (requires witness success).
-  - [ ] 3.4.4 The refusal, storage and crash closes. The storage close also fires on `suppressed && flag == 'done'`.
-- [ ] 3.5 Implement B5 bodies:
-  - [ ] 3.5.1 Refusal body without the storage clause.
-  - [ ] 3.5.2 Storage body naming the failed steps, with "no action unless still open after 1 hour".
-  - [ ] 3.5.3 Close comments.
-- [ ] 3.6 Add T-W4..T-W8:
-  - [ ] 3.6.1 The executed storage body: failed ids present, the other ids absent, and a create despite an open refusal issue.
-  - [ ] 3.6.2 T-W4b: the helper-failure witness body.
-  - [ ] 3.6.3 The count-based negative assert.
-  - [ ] 3.6.4 The text pins and shape checks.
-  - [ ] 3.6.5 The call-shape pin.
-  - [ ] 3.6.6 Selftest.
+- [x] 3.1 Build the T-W2 `if:` matrix harness (`yaml.safe_load` plus `gha-expr.py`, `__job_status`, anti-vacuity, canary).
+- [x] 3.2 Add T-W3 scenarios RED: W-S1..S3, W-R1..R2, W-D1..D2, W-H1..H2, W-C1..C2, W-X1.
+- [x] 3.3 Implement B3:
+  - [x] 3.3.1 `FILE_REFUSAL=... || FILE_REFUSAL=false`, capturing the rc.
+  - [x] 3.3.2 Write every output.
+  - [x] 3.3.3 On a failed or non-boolean helper result, emit `::error::#13660 file-refusal helper failed` and exit 1 as the last statement.
+- [x] 3.4 Implement B4:
+  - [x] 3.4.1 Producer conjuncts and an invariant comment.
+  - [x] 3.4.2 The refusal filer `if:`.
+  - [x] 3.4.3 The storage filer (requires witness success).
+  - [x] 3.4.4 The refusal, storage and crash closes. The storage close also fires on `suppressed && flag == 'done'`.
+- [x] 3.5 Implement B5 bodies:
+  - [x] 3.5.1 Refusal body without the storage clause.
+  - [x] 3.5.2 Storage body naming the failed steps, with "no action unless still open after 1 hour".
+  - [x] 3.5.3 Close comments.
+- [x] 3.6 Add T-W4..T-W8:
+  - [x] 3.6.1 The executed storage body: failed ids present, the other ids absent, and a create despite an open refusal issue.
+  - [x] 3.6.2 T-W4b: the helper-failure witness body.
+  - [x] 3.6.3 The count-based negative assert.
+  - [x] 3.6.4 The text pins and shape checks.
+  - [x] 3.6.5 The call-shape pin.
+  - [x] 3.6.6 Selftest.
 
 ## Phase 4: Cross-suite fallout
 

@@ -1381,9 +1381,21 @@ jobs:
       # `dark` resets; an armed-class cutover flag or `flag_armed` verdict
       # SUPPRESSES (held, not reset — a cutover in flight or done makes refusal
       # expected; `done` self-retires the witness until a rollback re-arms).
+      #
+      # #13660: the five producers (fetch, witness, seal, assert, upload) carry the checkout
+      # conjunct (see the PRODUCER GATE note above the dedicated step). Their consumers stay
+      # skip-safe: three issue classes, each filed ONLY for the condition its title names and
+      # closed by the first run that measures it cleared —
+      #   refusal streak  files on file_refusal == 'true' (threshold in
+      #                   scripts/inngest-gate-witness-classify.sh --file-refusal); closes on
+      #                   satisfy, or on suppressed + flag done (the witness is then retired, so
+      #                   satisfy can never come);
+      #   streak storage  files when the witness RAN and a streak step failed, flag not done;
+      #                   closes when all four streak steps succeed, or on suppressed + flag done;
+      #   witness crash   files when the witness step failed; closes when it succeeds.
       - name: Fetch gate-witness streak state (#8080)
         id: witness-fetch
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
@@ -1395,7 +1407,7 @@ jobs:
 
       - name: Execute-gate satisfiability witness (#8080)
         id: witness
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         env:
           BETTERSTACK_QUERY_HOST: ${{ secrets.BETTERSTACK_QUERY_HOST }}
           BETTERSTACK_QUERY_USERNAME: ${{ secrets.BETTERSTACK_QUERY_USERNAME }}
@@ -1520,7 +1532,17 @@ jobs:
             refusal) printf '%s' "$NEW_STREAK" > "$STREAK_FILE" 2>/dev/null || true ;;
             satisfy) printf '%s' "0" > "$STREAK_FILE" 2>/dev/null || true ;;
           esac
-          echo "#8080 gate-witness token=$TOKEN flag=$WFLAG streak=$NEW_STREAK action=$ACTION"
+          # #13660 (CTO rulings F6/R3): whether this run FILES the refusal issue is decided by the
+          # classifier's --file-refusal (streak >= IGW_REFUSAL_FILE_STREAK), not by a relational
+          # test in the filer's if:. The `||` sits on the assignment itself, so the step's `bash -e`
+          # cannot abort the witness before its outputs are written; the rc is kept.
+          FILE_REFUSAL_RC=0
+          FILE_REFUSAL="$(bash "$GITHUB_WORKSPACE/scripts/inngest-gate-witness-classify.sh" --file-refusal "$ACTION" "$NEW_STREAK")" || { FILE_REFUSAL_RC=$?; FILE_REFUSAL=false; }
+          FILE_REFUSAL_OK=true
+          if [[ "$FILE_REFUSAL_RC" -ne 0 || ! "$FILE_REFUSAL" =~ ^(true|false)$ ]]; then
+            FILE_REFUSAL_OK=false; FILE_REFUSAL=false
+          fi
+          echo "#8080 gate-witness token=$TOKEN flag=$WFLAG streak=$NEW_STREAK action=$ACTION file_refusal=$FILE_REFUSAL"
           {
             echo "token=$TOKEN"
             echo "flag=$WFLAG"
@@ -1528,12 +1550,23 @@ jobs:
             echo "streak=$NEW_STREAK"
             echo "seal_verdict=$SEAL_VERDICT"
             echo "gate_rc=$W_GATE_RC"
+            echo "file_refusal=$FILE_REFUSAL"
           } >> "$GITHUB_OUTPUT"
+          # A helper that failed or printed anything but true|false (e.g. a token, from a
+          # misdispatch into the classifier's `*)` arm) would otherwise switch refusal filing off
+          # for good, silently. Every output above is already written (seal still gets its
+          # verdict); now fail the step LOUDLY so "Gate-witness consumer crashed" files it with
+          # this cause, and the crash close clears it on the next good run.
+          if [[ "$FILE_REFUSAL_OK" != "true" ]]; then
+            echo "crash_reason=file_refusal_helper_failed rc=${FILE_REFUSAL_RC}" >> "$GITHUB_OUTPUT"
+            echo "::error::#13660 file-refusal helper failed rc=${FILE_REFUSAL_RC} output_ok=false — refusal-issue filing could not be decided this run (written file_refusal=false)."
+            exit 1
+          fi
           exit 0
 
       - name: Seal gate-witness streak state (#8080)
         id: witness-seal
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           STREAK_FILE: ${{ runner.temp }}/witness-state/streak
           VERDICT: ${{ steps.witness.outputs.seal_verdict }}
@@ -1542,7 +1575,7 @@ jobs:
 
       - name: Assert the gate-witness streak round-trips (#8080)
         id: witness-assert
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           MATCHED: ${{ steps.witness-fetch.outputs.matched }}
           STREAK_FILE: ${{ runner.temp }}/witness-state/streak
@@ -1551,7 +1584,7 @@ jobs:
 
       - name: Upload gate-witness streak state (#8080)
         id: witness-upload
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.witness-fetch.outcome == 'success' && steps.witness-seal.outcome == 'success' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.witness-fetch.outcome == 'success' && steps.witness-seal.outcome == 'success' && steps.checkout.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inngest-gate-witness-streak
@@ -1560,8 +1593,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: File or comment gate-witness issue (#8080, streak >= 8 or state failure)
-        if: always() && github.ref == 'refs/heads/main' && (steps.witness-fetch.outcome == 'failure' || steps.witness-seal.outcome == 'failure' || steps.witness-assert.outcome == 'failure' || steps.witness-upload.outcome == 'failure' || (steps.witness.outputs.action == 'refusal' && steps.witness.outputs.streak >= 8))
+      - name: File or comment gate-witness refusal issue (#8080, streak >= 8)
+        if: always() && github.ref == 'refs/heads/main' && steps.witness.outputs.file_refusal == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1575,7 +1608,7 @@ jobs:
             --color BFD4F2 --description "Execute-gate satisfiability witness: N consecutive cron refusals" 2>/dev/null || true
           gh label create "action-required" --repo "$GH_REPO" --color D93F0B 2>/dev/null || true
           gh label create "priority/p2-medium" --repo "$GH_REPO" --color FBCA04 2>/dev/null || true
-          echo "::error::#8080 gate-witness: execute-gate refused by cron (token=${TOKEN}, streak=${STREAK}) or the streak store failed — Run: ${RUN_URL}"
+          echo "::error::#8080 gate-witness: execute-gate refused by cron (token=${TOKEN}, streak=${STREAK}) — Run: ${RUN_URL}"
           TITLE="[ci/inngest-gate-witness] execute-gate unsatisfiable by cron"
           EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title | jq -r --arg t "unsatisfiable by cron" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::gate-witness: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           BODY="$(printf '%s\n' \
@@ -1591,17 +1624,90 @@ jobs:
               --body "$BODY" || echo "::warning::#8080 could not file the gate-witness issue"
           fi
 
-      - name: Auto-close gate-witness issue (gate satisfies again, #8080)
-        if: always() && github.ref == 'refs/heads/main' && steps.witness.outputs.action == 'satisfy'
+      # #13660: a streak-STORAGE failure is not a refusal. It used to file under the refusal title
+      # ("refused 0 consecutive runs"). `steps.witness.outcome == 'success'` is required: a crashed
+      # witness leaves `flag` null (null != 'done' is true) and makes seal die on an empty verdict
+      # (monitor-streak-state.sh), so without it one crash would file the crash issue AND a false
+      # storage issue. With flag `done` the streak this store carries is retired: a failing streak
+      # step stays visible as a failed step and a red run, and files nothing (CTO ruling F4 iii).
+      - name: File or comment gate-witness storage-failure issue (#13660)
+        if: always() && github.ref == 'refs/heads/main' && steps.witness.outcome == 'success' && steps.witness.outputs.flag != 'done' && (steps.witness-fetch.outcome == 'failure' || steps.witness-seal.outcome == 'failure' || steps.witness-assert.outcome == 'failure' || steps.witness-upload.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TOKEN: ${{ steps.witness.outputs.token }}
+          FLAG: ${{ steps.witness.outputs.flag }}
+          FETCH_OUTCOME: ${{ steps.witness-fetch.outcome }}
+          SEAL_OUTCOME: ${{ steps.witness-seal.outcome }}
+          ASSERT_OUTCOME: ${{ steps.witness-assert.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.witness-upload.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
+          gh label create "ci/inngest-gate-witness" --repo "$GH_REPO" \
+            --color BFD4F2 --description "Execute-gate satisfiability witness: N consecutive cron refusals" 2>/dev/null || true
+          gh label create "action-required" --repo "$GH_REPO" --color D93F0B 2>/dev/null || true
+          gh label create "priority/p2-medium" --repo "$GH_REPO" --color FBCA04 2>/dev/null || true
+          # The failed step ids, in step order, from their outcomes (never a fixed list).
+          FAILED=""
+          for pair in "witness-fetch=${FETCH_OUTCOME:-}" "witness-seal=${SEAL_OUTCOME:-}" "witness-assert=${ASSERT_OUTCOME:-}" "witness-upload=${UPLOAD_OUTCOME:-}"; do
+            if [[ "${pair#*=}" == "failure" ]]; then FAILED="${FAILED:+${FAILED}, }${pair%%=*}"; fi
+          done
+          [[ -n "$FAILED" ]] || FAILED="unknown"
+          echo "::error::#13660 gate-witness streak storage failed (steps: ${FAILED}) — the refusal streak was not measured or persisted this run. Run: ${RUN_URL}"
+          TITLE="[ci/inngest-gate-witness] streak storage failed"
+          EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::gate-witness storage: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          BODY="$(printf '%s\n' \
+            "**No action unless this issue is still open after 1 hour (4 runs).** It auto-closes on the next watchdog run whose four streak steps succeed. If it is still open after 1 hour, reseed the streak store: \`gh workflow run scheduled-inngest-health.yml --ref main -f bootstrap=true\`." "" \
+            "failed step(s): \`${FAILED}\`" "" \
+            "This is **not** an execute-gate refusal. The gate-witness streak store (the ADR-296 artifact carrier, \`scripts/monitor-streak-state.sh\`) could not fetch, seal, assert or upload the streak this run, so the refusal streak was not measured or persisted." "" \
+            "context: gate token \`${TOKEN:-<none>}\`, cutover flag \`${FLAG:-<none>}\`" "" \
+            "Run: ${RUN_URL}")"
+          if [[ -n "$EXISTING" ]]; then
+            gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
+              echo "::warning::#13660 could not comment on issue #${EXISTING}"
+          else
+            gh issue create --repo "$GH_REPO" --title "$TITLE" \
+              --label ci/inngest-gate-witness --label action-required --label priority/p2-medium \
+              --body "$BODY" || echo "::warning::#13660 could not file the gate-witness storage-failure issue"
+          fi
+
+      # #13660: the refusal issue also closes once the flag is terminal `done` — the witness is then
+      # permanently `suppressed`, so `satisfy` can never come and the issue would stay open forever.
+      - name: Auto-close gate-witness refusal issue (satisfied, or retired at flag done, #8080)
+        if: always() && github.ref == 'refs/heads/main' && (steps.witness.outputs.action == 'satisfy' || (steps.witness.outputs.action == 'suppressed' && steps.witness.outputs.flag == 'done'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ACTION: ${{ steps.witness.outputs.action }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [[ "${ACTION:-}" == "satisfy" ]]; then
+            MSG="The execute-gate satisfied on a cron witness run (token=dark). Auto-closed by ${RUN_URL}."
+          else
+            MSG="The cutover flag is terminal \`done\`, so the witness is retired (suppressed) and this refusal can no longer be measured; a rollback re-arms it. Auto-closed by ${RUN_URL}."
+          fi
           for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("unsatisfiable by cron")) | .number' 2>/dev/null || true); do
-            gh issue close "$n" --repo "$GH_REPO" \
-              --comment "The execute-gate satisfied on a cron witness run (token=dark). Auto-closed by ${RUN_URL}." || true
+            gh issue close "$n" --repo "$GH_REPO" --comment "$MSG" || true
+          done
+
+      - name: Auto-close gate-witness storage-failure issue (streak store healthy, or retired at flag done, #13660)
+        if: always() && github.ref == 'refs/heads/main' && ((steps.witness-fetch.outcome == 'success' && steps.witness-seal.outcome == 'success' && steps.witness-assert.outcome == 'success' && steps.witness-upload.outcome == 'success') || (steps.witness.outputs.action == 'suppressed' && steps.witness.outputs.flag == 'done'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          UPLOAD_OUTCOME: ${{ steps.witness-upload.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [[ "${UPLOAD_OUTCOME:-}" == "success" ]]; then
+            MSG="The gate-witness streak store is healthy again: fetch, seal, assert and upload all succeeded. Auto-closed by ${RUN_URL}."
+          else
+            MSG="The cutover flag is terminal \`done\`, so the refusal streak this store carries is retired; a still-failing streak step stays visible as a failed step on the run, and files nothing. Auto-closed by ${RUN_URL}."
+          fi
+          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("streak storage failed")) | .number' 2>/dev/null || true); do
+            gh issue close "$n" --repo "$GH_REPO" --comment "$MSG" || true
           done
 
       # The witness's own death: every branch above keys on an OUTPUT of
@@ -1641,6 +1747,21 @@ jobs:
               --label ci/inngest-gate-witness --label action-required --label priority/p2-medium \
               --body "$BODY" || true
           fi
+
+      # #13660 (CTO ruling R6): the crash issue had no close at all, so a false — or a real one-time —
+      # crash filing stayed open forever. Keyed on the step OUTCOME, which exists even when outputs do not.
+      - name: Auto-close gate-witness crash issue (witness ran, #13660)
+        if: always() && github.ref == 'refs/heads/main' && steps.witness.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("witness consumer is broken")) | .number' 2>/dev/null || true); do
+            gh issue close "$n" --repo "$GH_REPO" \
+              --comment "The gate-witness step completed on a later run (outcome=success), so the witness consumer works again. Auto-closed by ${RUN_URL}." || true
+          done
 
       - name: Sentry check-in (final)
         if: always()
