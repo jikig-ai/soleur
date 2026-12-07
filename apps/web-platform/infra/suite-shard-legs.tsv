@@ -212,6 +212,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-verify.test.sh	4
 apps/web-platform/infra/workspaces-luks.test.sh	1
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	1
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	4
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	3
 apps/web-platform/infra/zot-config-deadlines.test.sh	1

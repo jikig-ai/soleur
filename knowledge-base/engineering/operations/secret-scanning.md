@@ -493,7 +493,7 @@ apps/web-platform/test/__synthesized__/now-allowed.ts` followed by
 Mitigations in place:
 
 1. **`rename-guard` CI job** (added 2026-05-15, [#3160](https://github.com/jikig-ai/soleur/issues/3160))
-   — fails the PR check on any `git mv` whose destination matches a regex
+   — fails the PR check on any rename or copy git detects (status `R` or `C`) whose destination matches a regex
    in `.gitleaks.toml`'s allowlist surface **and whose source does not**.
    Override paths:
    - Apply the `secret-scan-allow-rename` label to the PR, OR
@@ -525,6 +525,18 @@ Mitigations in place:
    `scripts/rename-guard.test.sh` carries the exemption's fixtures plus a
    two-row mutation battery (deleting the source check reverts the archival case
    to a violation; widening the source set fails the guard open).
+
+   A red right after syncing `main` into a PR by merge can be the merge commit
+   carrying `main`'s changes that git's 5% detection reports as `R` or `C` (a
+   file `main` only added can read as a copy), because the guard scans each
+   commit's first-parent diff. Do not apply the override for that case: follow
+   `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which proves each hit is `main`'s own and rebases.
+
+   **Accepted residual (2026-12-07, #13657):** an overwriting `git mv -f` onto an
+   existing allowlisted file is recorded as `M` + `D`, not as a rename, so the
+   guard does not see it. gitleaks treats it exactly like pasting into an
+   allowlisted file, which this guard has never covered; GitHub push protection
+   is the backstop for token-shaped secrets.
 2. **GitHub push protection** independently scans every committed line for
    well-known token shapes (Doppler, AWS, Stripe, etc.) and blocks the push
    regardless of allowlist scope. We confirmed this empirically when
