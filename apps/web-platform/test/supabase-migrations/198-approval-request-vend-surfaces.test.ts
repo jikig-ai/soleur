@@ -25,7 +25,8 @@ const flat = (sql: string): string =>
     .join("")
     .trim();
 
-/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK). Quoted literals and
+/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, PREPARE
+ *  TRANSACTION), with any options (AND CHAIN, TO SAVEPOINT, ISOLATION LEVEL). Quoted literals and
  *  dollar-quoted bodies are blanked first: lexSql keeps `$$`/`$fn$` bodies as code, and their PL/pgSQL `END;` is a
  *  block keyword, not a COMMIT. */
 const topLevelTxControl = (sql: string): string[] =>
@@ -33,7 +34,7 @@ const topLevelTxControl = (sql: string): string[] =>
     .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
     .join("")
     .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
-    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK)\b(?: (?:WORK|TRANSACTION))?\s*;/gi)
+    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK|ABORT|PREPARE TRANSACTION)\b[^;]*;/gi)
     ?.map((s) => s.trim()) ?? [];
 
 /** The raw text from `start` through the first `end` after it ("" when absent). */
@@ -132,6 +133,11 @@ describe("198: Guard 1 CHECK, columns, grants (AC-A1, AC-A4, AC-A17, AC-L2)", ()
     expect(midCommit).not.toBe(up);
     expect(topLevelTxControl(midCommit)).toEqual(["COMMIT;"]);
     expect(topLevelTxControl(`${up}\nbegin transaction;`)).toEqual(["begin transaction;"]);
+    expect(topLevelTxControl(`ROLLBACK;\n${up}`)).toEqual(["ROLLBACK;"]);
+    expect(topLevelTxControl(midCommit.replace("COMMIT;", "COMMIT AND CHAIN;"))).toEqual(["COMMIT AND CHAIN;"]);
+    expect(topLevelTxControl(midCommit.replace("COMMIT;", "abort;"))).toEqual(["abort;"]);
+    // The down file is applied by hand and wraps itself (as 195-197 do): exactly its own BEGIN; and COMMIT;, nothing between.
+    expect(topLevelTxControl(down)).toEqual(["BEGIN;", "COMMIT;"]);
   });
 
   it("each new column carries a LAWFUL_BASIS annotation directly above it (AC-A17, AC-L2)", () => {
