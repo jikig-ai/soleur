@@ -389,6 +389,41 @@ expect "a newest sample dated 60 min ahead is TRANSIENT future_dated_newest_samp
 run "$GOOD,48,0,6,8,144" 0 "$(forged_rows 1 6 2 "$GOOD")"
 expect "a newest sample 2 min ahead (clock skew) is tolerated" 0 "PASS"
 
+# ── LEVEL BEFORE SPAN (#10464) ───────────────────────────────────────────────────────────────
+# The level FAIL needs only the trailing hour, not a 24h baseline. When it sat AFTER the span gate,
+# a store that refilled past 85% within a day of a reclaim or reboot read TRANSIENT span=... for up
+# to 25h: the leg was blind exactly when a fast refill is live. Only the SLOPE needs the baseline.
+# 32. Boundary: flat at exactly 85 on a 2h-old boot. At exactly 85 so `>=` -> `>` reds.
+run "$GOOD,2,0,85,85,24"
+expect "a young boot at exactly 85 fails on level, not TRANSIENT span" 1 "pcent=85_at_or_over_85"
+
+# 33. Post-reclaim. The one-sample 10 segment is load-bearing: a single 10->90 ramp has a trailing-12
+#     median of 73 and stays TRANSIENT since_reclaim.
+run "$GOOD,30,2.2,100,100,60;$GOOD,2.1,2.1,10,10,1;$GOOD,2,0,90,90,24"
+expect "a store back over 85 two hours after a reclaim fails on level" 1 "_fit_from_reclaim"
+
+# 34. Control: just under the threshold on a young boot is still TRANSIENT span.
+run "$GOOD,2,0,84,84,24"
+expect "a young boot at 84 is still TRANSIENT span" 2 "TRANSIENT span="
+
+# 35. Control: two post-drop beats. The cut needs 12 following samples, so the trailing-12 median is
+#     still 95; the trailing-3 median (10) is what keeps a real reclaim from FAILing.
+run "$GOOD,2,0.2,95,95,12;$GOOD,0.1,0,10,10,2"
+expect "a reclaim with two post-drop beats is TRANSIENT, not an early FAIL" 2 "TRANSIENT span=2.0h_of_history"
+
+# 36. One low NEWEST outlier on a full young store still FAILs (built from SPEC, not GLITCH: the stub
+#     stamps GLITCH at the same second as a 0-hours-ago row, so it can sort second-newest).
+run "$GOOD,2,0.1,95,95,12;$GOOD,0,0,10,10,1"
+expect "one low newest reading does not clear a full young store" 1 "last=10"
+
+# 37. Control: staleness still precedes the hoisted level check.
+run "$GOOD,3,1,95,95,24"
+expect "a stale 95% history stays TRANSIENT stale, not FAIL" 2 "TRANSIENT newest_sample_60min_old"
+
+# 38. Control: the newest two at 99 over ten 40s is not a level breach (trailing-12 median 40).
+run "$GOOD,2,0.2,40,40,10;$GOOD,0.1,0,99,99,2"
+expect "two high newest readings over a 40% hour do not FAIL on level" 2 "TRANSIENT span="
+
 # --- Anti-vacuity floor -----------------------------------------------------------------------
 # This harness's own dispatch. A stub that stops emitting, a `run()` that stops invoking the
 # probe, an early `return` — any of these leaves the suite asserting nothing about a probe whose
@@ -399,9 +434,9 @@ expect "a newest sample 2 min ahead (clock skew) is tolerated" 0 "PASS"
 # neutering the verdict machinery silenced the rows AND the floor that exists to notice the
 # silence. A floor enforced through the suspect cannot witness the suspect.
 #
-# Measured from a green run with ZERO slack: 35 assertions (26 expect() rows + 9 inline
-# if/else rows). Ratchet upward only.
-MIN_CHECKS=35
+# Measured from a green run with ZERO slack: 42 assertions (33 expect() rows + 9 inline
+# if/else rows; #10464 added the seven level-before-span rows). Ratchet upward only.
+MIN_CHECKS=42
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2

@@ -64,6 +64,8 @@
 # Exit semantics (per sweep-followthroughs.sh contract):
 #   0 = PASS       pcent under threshold AND the trailing segment not projecting a breach
 #   1 = FAIL       breach, or projected breach — the refill is live; #7341 stays open
+#                  (a level breach FAILs from the trailing hour alone, ahead of the 24h span gate
+#                  that only the slope needs — #10464)
 #   * = TRANSIENT  the store's state could not be established. Each cause prints a DISTINCT
 #                  message: "cannot measure" must never read as "fine", and an operator reading
 #                  only the sweeper's issue comment has no other instrument.
@@ -250,10 +252,6 @@ if len(seg) < 12:
 t0=seg[0][0]
 xs=[(t-t0)/86400.0 for t,_ in seg]; ys=[float(p) for _,p in seg]
 span=xs[-1]
-if span < min_span:
-    tag = "since_reclaim" if segmented else "of_history"
-    print(f"TRANSIENT span={span*24:.1f}h_{tag}_under_{min_span*24:.0f}h_pcent={ys[-1]:.0f}")
-    raise SystemExit(0)
 
 # GUARD 5 -- cur is the MEDIAN of the trailing hour (12 five-minute beats), so one df-resolved-to-
 # root reading cannot flip the verdict. The max over that window is reported too: if they diverge
@@ -268,6 +266,22 @@ slope=(sum((x-mx)*(y-my) for x,y in zip(xs,ys))/den) if den else 0.0
 proj=cur+slope*horizon
 ends=f"first={ys[0]:.0f}_last={ys[-1]:.0f}_median12={cur:.0f}_max12={mx_tail:.0f}_span={span*24:.0f}h"
 if segmented: ends += f"_fit_from_reclaim@{cut}"
+
+# LEVEL BEFORE SPAN (#10464). A level reading needs only the trailing hour; only the SLOPE needs a
+# 24h baseline. Behind the span gate, a store back over the threshold within a day of a reclaim or
+# reboot read TRANSIENT for up to 25h. The trailing-3 median must agree: a reclaim registers as a
+# cut only after 12 following samples, so for its first few beats the trailing-12 median still
+# reads the pre-reclaim level and would FAIL a store that was just emptied.
+last3=sorted(ys[-3:])
+if cur >= pmax and last3[len(last3)//2] >= pmax:
+    print(f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}")
+    raise SystemExit(0)
+
+if span < min_span:
+    tag = "since_reclaim" if segmented else "of_history"
+    print(f"TRANSIENT span={span*24:.1f}h_{tag}_under_{min_span*24:.0f}h_pcent={ys[-1]:.0f}")
+    raise SystemExit(0)
+
 if cur >= pmax:
     print(f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}")
 elif slope > 0 and proj >= pmax:
@@ -420,7 +434,7 @@ else:
 echo "zot-fill-rate[#7341]: ${verdict} ${detail} samples=${n} boot=${boot:0:8} window=${WINDOW}"
 case "$verdict" in
   PASS) exit 0 ;;
-  FAIL) echo "The store is refilling toward the threshold. The zot#4235 fix (#4236) ships in v2.1.21+ and is in the v2.1.22 pin (staged; the live host may still run the older one), so if this host is on that pin weigh other causes, including the orphaned .uploads/ lead (i/o timeout during PatchBlobUpload cleanup, observed 2026-08-10)."
+  FAIL) echo "The store is at or refilling toward the threshold (a level FAIL can arrive on a young boot, within an hour of a reclaim). The zot#4235 fix (#4236) ships in v2.1.21+ and is in the v2.1.22 pin (staged; the live host may still run the older one), so if this host is on that pin weigh other causes, including the orphaned .uploads/ lead (i/o timeout during PatchBlobUpload cleanup, observed 2026-08-10)."
         attribution_lead || true
         exit 1 ;;
   TRANSIENT) echo "TRANSIENT: the store's state could not be established. NOT a pass."; exit 2 ;;
