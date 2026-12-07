@@ -2970,17 +2970,6 @@
 "id": "3czdvmt9evxi3",
 "title": "Supplies the immutable run binding"
 },
-"3dnb19q4n6brh": {
-"technology": "HTTPS (cosign)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "sigstore"
-},
-"id": "3dnb19q4n6brh",
-"title": "Keyless-signs the released app image digest (cosign, OIDC→Fulcio→Rekor) (#5933 Item 4), and the mirrored egress-injector image index at GHCR from the mirror workflow's id-token job, once per digest (#11637 PR-3a0, ADR-325)"
-},
 "3dygujozzss1t": {
 "source": {
 "model": "platform.engine.claude.factory"
@@ -3712,6 +3701,17 @@
 },
 "id": "sbmmme41eylm",
 "title": "Reads active non-archive Markdown (ADR-174/300 + INDEX.md exclusions)"
+},
+"sy070a0xzkr6": {
+"technology": "HTTPS (cosign)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "sigstore"
+},
+"id": "sy070a0xzkr6",
+"title": "Keyless-signs the released app image digest (cosign, OIDC→Fulcio→Rekor) (#5933 Item 4), and the mirrored egress-injector image index at GHCR from the mirror workflow's id-token job, only while no signature verifies (#11637 PR-3a0, ADR-325)"
 },
 "t0fnv29j13ql": {
 "source": {
@@ -10181,8 +10181,8 @@
 },
 "parent": null,
 "relations": [
-"3dnb19q4n6brh",
-"3oox3icg3ye4g"
+"3oox3icg3ye4g",
+"sy070a0xzkr6"
 ],
 "color": "gray",
 "line": "dashed",
@@ -16847,8 +16847,8 @@
 },
 "parent": null,
 "relations": [
-"3dnb19q4n6brh",
-"3oox3icg3ye4g"
+"3oox3icg3ye4g",
+"sy070a0xzkr6"
 ],
 "color": "gray",
 "line": "dashed",
