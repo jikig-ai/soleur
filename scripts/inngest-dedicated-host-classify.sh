@@ -84,8 +84,14 @@ classify_dedicated_host() {
 # seen` prints the verdict (the plan's pipe-free discoverability test). It MUST stay an `if … fi`
 # block: the heartbeat feeder SOURCES this file and fails closed on a non-zero `source`, and a
 # `[[ … ]] && { … }` tail would return 1 when sourced, stopping the heartbeat. Sourced, this block is
-# skipped and the file's status is 0.
+# skipped and the file's status is 0. Executed with fewer than the four required operands it prints a
+# usage line and exits 2: with no arguments the classifier would otherwise answer `probe-unavailable`,
+# a verdict, for a call that measured nothing.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  if [[ $# -lt 4 ]]; then
+    echo "usage: $0 rows server_active http_code cutover_flag [owner_evidence seen|none|unread]" >&2
+    exit 2
+  fi
   classify_dedicated_host "$@"
   exit 0
 fi

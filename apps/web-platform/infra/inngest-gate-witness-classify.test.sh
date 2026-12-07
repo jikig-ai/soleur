@@ -115,7 +115,27 @@ fr_case suppressed 12  false
 fr_case satisfy    9   false
 fr_case refusal    ""  false
 fr_case refusal    1x  false
-assert "--file-refusal rows dispatched (got $FV)" "[[ '$FV' -eq 7 ]]"
+# 10# pins a leading zero as decimal (08 is not octal), and {1,9} bounds the digits (a 10-digit streak
+# is not a number this helper grades).
+fr_case refusal    08  true
+fr_case refusal    1234567890 false
+assert "--file-refusal rows dispatched (got $FV)" "[[ '$FV' -eq 9 ]]"
+# HARNESS CANARY: fr_case must be able to FAIL (a helper comparing against its own expectation would not).
+_F_P=$PASS; _F_F=$FAIL
+fr_case refusal 8 false
+if [[ "$FAIL" -ne $((_F_F + 1)) || "$PASS" -ne "$_F_P" ]]; then
+  echo "  FATAL: fr_case does not compare against the SUT — every --file-refusal row is void."
+  exit 2
+fi
+FAIL=$((FAIL - 1))
+echo "  (fr_case harness canary OK — deliberate FAIL above is expected and subtracted)"
+# The dispatcher requires exactly two operands (action, streak): fewer is a usage error, never `false`.
+FR0_OUT="$(bash "$SUT" --file-refusal 2>/dev/null)"; FR0_RC=$?
+assert "--file-refusal with no operands is a usage error: rc 2, no stdout (got rc $FR0_RC, '$FR0_OUT')" \
+  "[[ '$FR0_RC' -eq 2 && -z \"\$FR0_OUT\" ]]"
+FR1_OUT="$(bash "$SUT" --file-refusal refusal 2>/dev/null)"; FR1_RC=$?
+assert "--file-refusal with one operand is a usage error: rc 2, no stdout (got rc $FR1_RC, '$FR1_OUT')" \
+  "[[ '$FR1_RC' -eq 2 && -z \"\$FR1_OUT\" ]]"
 FR_ALL=""
 for a in refusal suppressed satisfy bogus ""; do
   for s in 0 7 8 9 100 "" x -1 08; do FR_ALL+="$(bash "$SUT" --file-refusal "$a" "$s" 2>/dev/null)"$'\n'; done
@@ -656,7 +676,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # storage remedy pin (1; the 1-hour pin re-worded in place); the executed witness at flag done/armed
 # with the real seal (2) and seal pass with no restored value (1); the three close bodies executed
 # (extraction + 5 close rows, 6).
-EXPECTED_ASSERTIONS=151
+# 151 -> 155 (#13660 review C1, +4): fr_case `refusal 08 true` and `refusal 1234567890 false` (2;
+# FV re-pinned 7 -> 9 in place); --file-refusal with zero and one operand exits 2 (2). The fr_case
+# canary's deliberate FAIL is subtracted.
+EXPECTED_ASSERTIONS=155
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

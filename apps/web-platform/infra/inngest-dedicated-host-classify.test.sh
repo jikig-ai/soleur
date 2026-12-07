@@ -106,6 +106,13 @@ assert "#13534 direct execution prints awaiting-resume and exits 0 (got '$DIRECT
 DIRECT4_OUT="$(bash "$SUT" 1 activating 000 done 2>&1)"
 assert "#13534 direct execution with 4 arguments prints not-serving (got '$DIRECT4_OUT')" \
   "[[ '$DIRECT4_OUT' == 'not-serving' ]]"
+# Fewer than four operands is a usage error (rc 2, usage on stderr, nothing on stdout) — never the
+# `probe-unavailable` verdict an empty call would otherwise print.
+DIRECT0_OUT="$(bash "$SUT" 2>/dev/null)"; DIRECT0_RC=$?
+DIRECT0_ERR="$(bash "$SUT" 2>&1 >/dev/null)"
+DIRECT3_OUT="$(bash "$SUT" 1 activating 000 2>/dev/null)"; DIRECT3_RC=$?
+assert "#13534 direct execution with 0 or 3 operands exits 2 with usage on stderr and no verdict (got rc $DIRECT0_RC/'$DIRECT0_OUT', rc $DIRECT3_RC/'$DIRECT3_OUT')" \
+  "[[ '$DIRECT0_RC' -eq 2 && -z '$DIRECT0_OUT' && '$DIRECT3_RC' -eq 2 && -z '$DIRECT3_OUT' ]] && grep -qF 'usage: ' <<<\"\$DIRECT0_ERR\" && grep -qF 'rows server_active http_code cutover_flag [owner_evidence seen|none|unread]' <<<\"\$DIRECT0_ERR\""
 # SOURCING IS INERT. The heartbeat feeder sources this file and fails closed on a non-zero `source`
 # (`if ! source "$_ic_lib" || …`). A `[[ … ]] && { … }` tail would return 1 when sourced and stop the
 # heartbeat. Sourced from a `set -e` script whose OWN "$@" is non-empty, it must return 0, print
@@ -127,6 +134,16 @@ if [[ "$FAIL" -ne $((_C_F + 1)) || "$PASS" -ne "$_C_P" ]]; then
 fi
 FAIL=$((FAIL - 1))
 echo "  (c_case harness canary OK — deliberate FAIL above is expected and subtracted)"
+# c5_case gets its own canary: it is a separate helper and could stop comparing on its own.
+_C5_P=$PASS; _C5_F=$FAIL
+c5_case "harness canary: a deliberately wrong expectation MUST fail (expected FAIL below)" \
+  "1" "activating" "000" "done" "seen" "not-serving"
+if [[ "$FAIL" -ne $((_C5_F + 1)) || "$PASS" -ne "$_C5_P" ]]; then
+  echo "  FATAL: c5_case does not compare against classify_dedicated_host — every 5-argument row is void."
+  exit 2
+fi
+FAIL=$((FAIL - 1))
+echo "  (c5_case harness canary OK — deliberate FAIL above is expected and subtracted)"
 
 # --- (b) THE NO-RESTART CONTRACT, STRUCTURALLY ------------------------------------------------
 # The workflow auto-dispatches restart-inngest-server.yml, which is LB-routed to the WEB host.
@@ -1142,7 +1159,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 224 -> 227 (#13534 review W11, +3): nolive with the dedicated step skipped says "not measured
 # (repository checkout failed)" (1); nolive on awaiting-resume offers op=resume, never op=rollback (1);
 # the executed no-live-scheduler filer quotes that remedy (1).
-EXPECTED_ASSERTIONS=227
+# 227 -> 228 (#13534 review C3, +1): direct execution with 0 or 3 operands is a usage error (rc 2).
+# The c5_case canary's deliberate FAIL is subtracted.
+EXPECTED_ASSERTIONS=228
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

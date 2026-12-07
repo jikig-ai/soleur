@@ -99,16 +99,9 @@ case "${1:-}" in
     [[ "$(inngest_gate_witness_classify stale_row armed)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify flag_armed rolled-back)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify not_a_token aborted)" == "refusal" ]] || ok=0
-    [[ "$(inngest_gate_witness_file_refusal refusal 8)" == "true" ]] || ok=0
-    [[ "$(inngest_gate_witness_file_refusal refusal 7)" == "false" ]] || ok=0
-    [[ "$(inngest_gate_witness_file_refusal suppressed 12)" == "false" ]] || ok=0
-    [[ "$(inngest_gate_witness_file_refusal refusal '')" == "false" ]] || ok=0
-    # The output is a boolean, never a token (a token would silence the `== 'true'` filer).
-    for _a in refusal suppressed satisfy x; do
-      for _s in 0 8 9 '' x; do
-        [[ "$(inngest_gate_witness_file_refusal "$_a" "$_s")" =~ ^(true|false)$ ]] || ok=0
-      done
-    done
+    # --file-refusal is covered through the DISPATCHER by the classifier suite (fr_case and the
+    # 45-input sweep), never by calling the function here: a direct call bypasses the `case` below and
+    # cannot catch the misdispatch into the `*)` token arm that the dispatcher order guards against.
     if [[ "$ok" -eq 1 ]]; then
       echo "inngest-gate-witness-classify selftest: ok"
       exit 0
@@ -119,7 +112,12 @@ case "${1:-}" in
   # Dispatched BEFORE the `*)` token arm: there, `--file-refusal` would be classified as an
   # unknown token and print `refusal`, and the `== 'true'` filer would never fire.
   --file-refusal)
-    inngest_gate_witness_file_refusal "${2:-}" "${3:-}"
+    # Exactly two operands: a dropped streak would otherwise read as `false` (nothing to file), silently.
+    if [[ $# -ne 3 ]]; then
+      echo "usage: $0 --file-refusal <action> <streak>" >&2
+      exit 2
+    fi
+    inngest_gate_witness_file_refusal "$2" "$3"
     ;;
   "")
     echo "usage: $0 <token> [cutover_flag] | --file-refusal <action> <streak> | --selftest" >&2
