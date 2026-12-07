@@ -924,21 +924,20 @@ NL_OUT="$(mktemp)"; SCRATCH+=("$NL_OUT")
 NL_DETAIL="$(grep -E '^detail=' "$NL_OUT" 2>/dev/null | tail -1 | cut -d= -f2-)"
 assert "#8846 nolive EXECUTED: empty verdict -> detail says 'dedicated host NOT MEASURED' (got '${NL_DETAIL:0:60}…')" \
   "grep -qF 'dedicated host NOT MEASURED — the dedicated-host consumer failed' <<<\"\$NL_DETAIL\""
-# #13534 review W11: a SKIPPED dedicated step (checkout failed) filed no consumer-broken issue, so the
-# detail must say why it was not measured and never point at that issue.
-NL_SKIP="$(mktemp)"; SCRATCH+=("$NL_SKIP")
-( export GITHUB_OUTPUT="$NL_SKIP" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT="" DEDICATED_OUTCOME=skipped INNGEST_QUIESCE_GRACE_MIN="$GRACE"
-  bash --noprofile --norc -eo pipefail "$NOLIVE_BODY" ) >/dev/null 2>&1
-# shellcheck disable=SC2034  # read inside the assert eval string below
-NL_SKIP_DETAIL="$(grep -E '^detail=' "$NL_SKIP" 2>/dev/null | tail -1 | cut -d= -f2-)"
-assert "#13534 nolive EXECUTED: dedicated step skipped -> 'not measured (repository checkout failed)', no consumer-broken pointer, alarm still true" \
-  "grep -qF 'the dedicated host was not measured (repository checkout failed)' <<<\"\$NL_SKIP_DETAIL\" && [[ \$(grep -c 'consumer-broken' <<<\"\$NL_SKIP_DETAIL\") -eq 0 ]] && grep -qx 'alarm=true' '$NL_SKIP'"
 # #13534 review W11: awaiting-resume's remedy is op=resume, never op=rollback (log and the remedy output).
 NL_AR="$(mktemp)"; SCRATCH+=("$NL_AR"); NL_AR_LOG="$(mktemp)"; SCRATCH+=("$NL_AR_LOG")
-( export GITHUB_OUTPUT="$NL_AR" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT=awaiting-resume DEDICATED_OUTCOME=success INNGEST_QUIESCE_GRACE_MIN="$GRACE"
+( export GITHUB_OUTPUT="$NL_AR" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT=awaiting-resume INNGEST_QUIESCE_GRACE_MIN="$GRACE"
   bash --noprofile --norc -eo pipefail "$NOLIVE_BODY" ) >"$NL_AR_LOG" 2>&1
-assert "#13534 nolive EXECUTED: awaiting-resume -> remedy 'approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)', no op=rollback" \
-  "grep -qxF 'remedy=approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)' '$NL_AR' && grep -qF 'Remedy: approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue).' '$NL_AR_LOG' && [[ \$(grep -c 'op=rollback' '$NL_AR_LOG') -eq 0 ]]"
+NL_AR_REMEDY='approve or dispatch op=resume, named in the [ci/inngest-dedicated-host] issue (the environment approval is owner-only)'
+assert "#13534 nolive EXECUTED: awaiting-resume -> remedy '$NL_AR_REMEDY', no op=rollback" \
+  "grep -qxF 'remedy=$NL_AR_REMEDY' '$NL_AR' && grep -qF 'Remedy: $NL_AR_REMEDY.' '$NL_AR_LOG' && [[ \$(grep -c 'op=rollback' '$NL_AR_LOG') -eq 0 ]]"
+# #7674 review R3: a standing brake files no [ci/inngest-dedicated-host] issue, so its remedy names #7674
+# and the cutover window instead of pointing at an issue that does not exist.
+NL_BR="$(mktemp)"; SCRATCH+=("$NL_BR")
+( export GITHUB_OUTPUT="$NL_BR" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT=stopped-by-brake INNGEST_QUIESCE_GRACE_MIN="$GRACE"
+  bash --noprofile --norc -eo pipefail "$NOLIVE_BODY" ) >/dev/null 2>&1
+assert "#7674 nolive EXECUTED: stopped-by-brake -> remedy names #7674 and the cutover window, never the [ci/inngest-dedicated-host] issue" \
+  "grep -qxF 'remedy=the dedicated host is held by a standing brake tracked by #7674, which only a cutover window releases; dispatch op=rollback to re-arm the web scheduler' '$NL_BR' && [[ \$(grep -c 'ci/inngest-dedicated-host' '$NL_BR') -eq 0 ]]"
 _N_P=$PASS; _N_F=$FAIL
 nolive_case "harness canary: a wrong expectation MUST fail (expected FAIL below)" "$OLD" "healthy" true
 if [[ "$FAIL" -ne $((_N_F + 1)) || "$PASS" -ne "$_N_P" ]]; then
@@ -1187,9 +1186,16 @@ assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc
 # host must not be answered with op=rollback in the issue body either).
 NLF_BODY="$(mktemp)"; SCRATCH+=("$NLF_BODY")
 extract_run '^      - name: File or comment no-live-scheduler issue' > "$NLF_BODY"
-run_gh_step "$NLF_BODY" "$GH_ISSUES_NONE" DETAIL="web scheduler QUIESCED" REMEDY="approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)"
+run_gh_step "$NLF_BODY" "$GH_ISSUES_NONE" DETAIL="web scheduler QUIESCED" REMEDY="$NL_AR_REMEDY"
 assert "#13534 no-live-scheduler filer EXECUTED: the created body quotes the op=resume remedy and never op=rollback (rc $STEP_RC)" \
-  "[[ \$(grep -c '^=== issue create' '$STEP_BODIES') -eq 1 && \$(grep -c 'op=rollback' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue).' '$STEP_BODIES'"
+  "[[ \$(grep -c '^=== issue create' '$STEP_BODIES') -eq 1 && \$(grep -c 'op=rollback' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: $NL_AR_REMEDY.' '$STEP_BODIES'"
+# #7674 review R3: facing an OPEN no-live-scheduler issue it comments AND refreshes that issue's body,
+# so a remedy that changed (brake -> awaiting-resume) does not stay stale in the headline.
+ISSUES_NOLIVE="$(mktemp)"; SCRATCH+=("$ISSUES_NOLIVE")
+printf '[{"number":31,"title":"[ci/inngest-no-live-scheduler] No live inngest scheduler (web quiesced, dedicated host not serving)","labels":["ci/inngest-no-live-scheduler","action-required"]}]\n' > "$ISSUES_NOLIVE"
+run_gh_step "$NLF_BODY" "$ISSUES_NOLIVE" DETAIL="web scheduler QUIESCED" REMEDY="$NL_AR_REMEDY"
+assert "#7674 no-live-scheduler filer EXECUTED facing open #31: one comment and one edit of #31, no create (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue comment num=31 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=31 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$STEP_BODIES') -eq 2 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: $NL_AR_REMEDY.' '$STEP_BODIES'"
 assert "#13534 the strict gh stub refused no argv from the executed filer and close steps" "[[ ! -s '$REFUSALS' ]]"
 
 echo
@@ -1249,7 +1255,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 234 -> 238 (#7674 review R2, +4): the brake close ends with the run URL (1) and skips an issue
 # reporting probe-unavailable (1; the main brake row moved to a three-issue fixture in place); the filer
 # reopens a not-serving issue closed within 24h (1) and files anew past it (1).
-EXPECTED_ASSERTIONS=238
+# 238 -> 239 (#7674 review R3, +1): the unreachable skipped-step nolive row is deleted (-1); nolive on
+# stopped-by-brake names #7674 and the cutover window (+1); the no-live-scheduler filer comments and
+# edits an open issue (+1). The awaiting-resume remedy rows were re-worded in place (owner-only).
+EXPECTED_ASSERTIONS=239
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

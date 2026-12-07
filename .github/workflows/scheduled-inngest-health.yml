@@ -1363,7 +1363,7 @@ jobs:
       # dedicated host that is not `healthy` (a standing brake, not-serving, unreadable, or a crashed
       # consumer) means nothing fires crons or reminders. Grace INNGEST_QUIESCE_GRACE_MIN minutes after
       # the quiesce epoch covers the cutover's own stop→start window; an unparseable epoch (`unknown`)
-      # alarms at once. Pure: reads two step OUTPUTS and the dedicated step's outcome via env, no gh,
+      # alarms at once. Pure: reads two step OUTPUTS via env, no gh,
       # ALWAYS writes alarm=true|false and the remedy the filer quotes (the executed rows in
       # inngest-dedicated-host-classify.test.sh drive this run block).
       - name: No live scheduler check (web quiesced x dedicated host, #8077)
@@ -1372,7 +1372,6 @@ jobs:
         env:
           WEB_QUIESCED_SINCE: ${{ steps.probe.outputs.web_quiesced_since }}
           DEDICATED_VERDICT: ${{ steps.dedicated.outputs.verdict }}
-          DEDICATED_OUTCOME: ${{ steps.dedicated.outcome }}
           INNGEST_QUIESCE_GRACE_MIN: 60
         run: |
           set -uo pipefail
@@ -1387,19 +1386,18 @@ jobs:
           # writing verdict=), so the host was NOT MEASURED. Say so — "verdict='<none>'" read as a
           # host that is not serving and sent the operator after the wrong machine. The alarm
           # itself is unchanged: an unmeasured host still cannot confirm a live scheduler.
-          # A SKIPPED dedicated step (the repository checkout did not succeed) files no consumer-broken
-          # issue, so the detail must not point at one.
-          if [[ -z "$verdict" && "${DEDICATED_OUTCOME:-}" == "skipped" ]]; then
-            ded="the dedicated host was not measured (repository checkout failed)"
-          elif [[ -z "$verdict" ]]; then
+          if [[ -z "$verdict" ]]; then
             ded="dedicated host NOT MEASURED — the dedicated-host consumer failed; see the [ci/inngest-dedicated-host] consumer-broken issue"
           else
             ded="dedicated host verdict='${verdict}'"
           fi
           # awaiting-resume has ONE recovery (op=resume, named in the dedicated-host issue); op=rollback
-          # is offered only for the other not-healthy states.
+          # is offered only for the other not-healthy states. A standing brake files NO dedicated-host
+          # issue (it is tracked by #7674), so its remedy must not send the reader to one.
           if [[ "$verdict" == "awaiting-resume" ]]; then
-            remedy="approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)"
+            remedy="approve or dispatch op=resume, named in the [ci/inngest-dedicated-host] issue (the environment approval is owner-only)"
+          elif [[ "$verdict" == "stopped-by-brake" ]]; then
+            remedy="the dedicated host is held by a standing brake tracked by #7674, which only a cutover window releases; dispatch op=rollback to re-arm the web scheduler"
           else
             remedy="restore the dedicated host (see the [ci/inngest-dedicated-host] issue), or dispatch op=rollback to re-arm the web scheduler"
           fi
@@ -1444,10 +1442,15 @@ jobs:
           BODY="$(printf '%s\n' \
             "${DETAIL}" "" \
             "Run: ${RUN_URL}" "" \
-            "The web scheduler was stopped deliberately by op=quiesce-web, so this watchdog files nothing for it — but the dedicated host that should have taken over is not serving. Remedy: ${REMEDY:-restore the dedicated host (see the [ci/inngest-dedicated-host] issue), or dispatch op=rollback to re-arm the web scheduler}.")"
+            "The web scheduler was stopped deliberately by op=quiesce-web, so this watchdog files nothing for it — but the dedicated host that should have taken over is not serving. Remedy: ${REMEDY}.")"
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
               echo "::warning::#8077 could not comment on issue #${EXISTING}"
+            # The body is the issue's headline: keep its remedy current (a brake can become awaiting-resume
+            # under one open issue). Always edited — the detail carries a minutes-ago age, so it differs
+            # on every alarming run anyway; an edit notifies nobody.
+            gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
+              echo "::warning::#8077 could not refresh issue #${EXISTING} body"
           else
             gh issue create --repo "$GH_REPO" --title "$TITLE" \
               --label ci/inngest-no-live-scheduler --label action-required --label priority/p1-high \

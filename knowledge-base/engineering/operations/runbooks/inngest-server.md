@@ -1492,9 +1492,10 @@ the alarm. Nothing is scheduling crons or reminders for any user while it is ope
 window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retired since #9927 item 8, so on a host that is not already `done` this needs the reviewed re-introduction in [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8)) if the dedicated host is coming up;
 otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
 `awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
-`[ci/inngest-dedicated-host]` issue names which), and the alarm and the issue body say so rather than
-offering `op=rollback`. A dedicated step that was skipped (the checkout failed) reads "the dedicated
-host was not measured (repository checkout failed)".
+`[ci/inngest-dedicated-host]` issue names which, and the environment approval is owner-only), and the
+alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, no
+`[ci/inngest-dedicated-host]` issue exists, so the remedy names #7674 and the cutover window instead.
+An open issue's body is refreshed on every alarming run, so its remedy stays current.
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
 `TimeoutStopSec=180`. A tick that lands inside it reads the unit mid-stop, before the shape
