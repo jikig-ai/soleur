@@ -23,6 +23,7 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Git push, field label + helper: Host | Host. The GitHub address your access is used at. |
 | Card | Git push, field label + helper: Branch changes (was "Ref updates") | Branch changes ({n}). A branch is a named line of work. Each change moves a branch from one saved version (old) to another (new). The long codes are version IDs, shown in full because your approval covers exactly these. |
 | Card | Git push, verb chips | UPDATES BRANCH / CREATES BRANCH / DELETES BRANCH |
+| Card | Git push, force-push chip (beside UPDATES BRANCH on a non-fast-forward change; red) | FORCE-PUSH |
 | Card | Git push, new-branch old value | (none) |
 | Card | Git push, field label + helper: Capabilities | Capabilities. Technical settings git attaches to every push. Your approval covers them too. |
 | Card | Git push, field label + helper: Push options | Push options. Extra instructions attached to this push, shown in full. |
