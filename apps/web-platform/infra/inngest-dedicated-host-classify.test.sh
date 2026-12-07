@@ -1040,10 +1040,11 @@ consumer-broken close is false with dedicated skipped (job failure)	$S_CBCLOSE	f
 consumer-broken close is false with dedicated skipped (job cancelled)	$S_CBCLOSE	false	$C_SKIP_CANCEL
 consumer-broken close fires when the dedicated step succeeded (any verdict)	$S_CBCLOSE	true	$C_AR
 consumer-broken close is false when the dedicated step failed	$S_CBCLOSE	false	{"__job_status":"failure","steps.checkout.outcome":"success","steps.dedicated.outcome":"failure"}
+healthy close fires on verdict=healthy	$S_CLOSE	true	{"steps.checkout.outcome":"success","steps.dedicated.outcome":"success","steps.dedicated.outputs.verdict":"healthy"}
 no-live close fires: alarm false, probe success, no failure mode	$S_NLCLOSE	true	$C_NL_OK
 no-live close is false when the probe recorded failure_mode=probe_unavailable	$S_NLCLOSE	false	$C_NL_UNMEASURED
 EOF
-assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 21 ]]"
+assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 22 ]]"
 # HARNESS CANARY: a wrong expectation must FAIL, then subtract.
 _I_P=$PASS; _I_F=$FAIL
 if_rows <<EOF
@@ -1226,6 +1227,12 @@ assert "#13534 …and its ::notice:: carries the flag passed via env" \
 run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
 assert "#7674 brake note EXECUTED facing a probe-unavailable not-serving issue: closes #12 with the probe-recovered comment, never the stale-advice one (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && \$(grep -c 'earlier recovery advice' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qxF 'Probe rows read again, and the host is stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674. Auto-closed by https://example.invalid/run/2.' '$STEP_BODIES'"
+# E14: the healthy close, EXECUTED — the open not-serving issue #12 is closed with the serving-again comment.
+HCLOSE_BODY="$(mktemp)"; SCRATCH+=("$HCLOSE_BODY")
+extract_run '^      - name: Auto-close dedicated-host issue .serving again' > "$HCLOSE_BODY"
+run_gh_step "$HCLOSE_BODY" "$ISSUES_NOTSERVING"
+assert "#7674 healthy close EXECUTED: closes the open not-serving issue #12 with the serving-again comment and run URL (rc $STEP_RC)" \
+  "[[ \$(grep -c . '$HCLOSE_BODY') -ge 4 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qxF 'Dedicated inngest host is serving again (server_active=active, http_code=200). Auto-closed by https://example.invalid/run/2.' < <(grep -A1 '^=== issue close num=12 ' '$STEP_BODIES')"
 run_gh_step "$CBCLOSE_BODY" "$ISSUES_NOTSERVING"
 assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=11 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF 'probe consumer completed on a later run' '$STEP_BODIES'"
@@ -1323,7 +1330,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 248 (#7674 review E3, +0): the filer edits the body on every run — the identical-body row now
 # expects one edit and no comment (re-worded in place).
 # 248 -> 249 (#7674 review E12, +1): the reopen accepts the `github-actions[bot]` author spelling.
-EXPECTED_ASSERTIONS=249
+# 249 -> 251 (#7674 review E14, +2): the healthy close's if: is true on verdict=healthy (1; IFV
+# re-pinned 21 -> 22 in place) and its executed close of the open not-serving issue (1).
+EXPECTED_ASSERTIONS=251
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
