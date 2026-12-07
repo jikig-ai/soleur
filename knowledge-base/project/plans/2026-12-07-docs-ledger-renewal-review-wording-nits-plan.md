@@ -144,11 +144,11 @@ discoverability_test:
 
 ## Acceptance Criteria
 
-- [ ] AC1: `grep -c 'on the T1, T2, T3, T4, T5, T2 follow-up and L5 follow-up rows' <archived decision-challenges.md>` = 1, and `git diff --stat origin/main...HEAD -- <archived decision-challenges.md>` reports `1 file changed, 1 insertion(+), 1 deletion(-)`.
-- [ ] AC2: in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -c 'renamed or copied'` = 0 (the baseline is 1, so this check can fail) and `grep -c 'only added shows as a copy'` = 1.
-- [ ] AC3: the same file has a count of 1 for each of `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <merge>^2` and `git diff --quiet ORIG_HEAD HEAD`. Its count for `git diff --quiet <merge> HEAD` is 0. The guard-flags command `--find-renames=5% --find-copies=5% --name-status --pretty=format: <merge>` is unchanged.
-- [ ] AC4: `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` prints `[PASS]` for this branch's `decision-challenges.md`.
-- [ ] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`.
+- [x] AC1: `grep -c 'on the T1, T2, T3, T4, T5, T2 follow-up and L5 follow-up rows' <archived decision-challenges.md>` = 1, and `git diff --stat origin/main...HEAD -- <archived decision-challenges.md>` reports `1 file changed, 1 insertion(+), 1 deletion(-)`.
+- [x] AC2: in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -c 'renamed or copied'` = 0 (the baseline is 1, so this check can fail) and `grep -c 'only added shows as a copy'` = 1.
+- [x] AC3: the same file has a count of 1 for each of `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <merge>^2` and `git diff --quiet ORIG_HEAD HEAD`. Its count for `git diff --quiet <merge> HEAD` is 0. The guard-flags command `--find-renames=5% --find-copies=5% --name-status --pretty=format: <merge>` is unchanged.
+- [x] AC4: `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` prints `[PASS]` for this branch's `decision-challenges.md`.
+- [x] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`.
 
 ## Domain Review
 
