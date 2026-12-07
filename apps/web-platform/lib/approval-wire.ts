@@ -6,6 +6,12 @@
  * those and fails when either side drifts.
  */
 
+/**
+ * The credential broker's vend name, client-safe (#11637). Equal to `CREDENTIAL_VEND_TOOL` in server/approval/tools.ts
+ * (wire-parity test). An `approval_request` frame carries `actionSha256` exactly when its `toolName` is this name.
+ */
+export const APPROVAL_WIRE_VEND_TOOL = "mcp__soleur_platform__credential_vend" as const;
+
 export const APPROVAL_WIRE_STATUSES = ["pending", "approved", "rejected", "expired", "consumed"] as const;
 export type ApprovalWireStatus = (typeof APPROVAL_WIRE_STATUSES)[number];
 

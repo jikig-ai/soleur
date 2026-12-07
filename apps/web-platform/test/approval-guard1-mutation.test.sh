@@ -713,8 +713,8 @@ K_PAY_SUBMIT = ["gate-flow payload wiring the submitted request carries the REQU
 M("G1-PL1-requester-is-the-conversation", GF, E("requestedByUserId: a.userId,", "requestedByUserId: a.conversationId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL2-submit-binds-the-user-as-the-conversation", GF, E("        conversationId: a.conversationId,\n        requestedByUserId: a.userId,", "        conversationId: a.userId,\n        requestedByUserId: a.userId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL3-submit-carries-an-empty-canonical-action", GF, E("        canonicalAction: action,\n", "        canonicalAction: { ...action, fields: {} },\n"), T_PAY, K_PAY_SUBMIT)
-M("G1-PL4-card-expiry-is-blank", GF, E("          expiresAt: submitted.approval.expires_at,\n          requestCount", '          expiresAt: "",\n          requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
-M("G1-PL5-card-request-count-is-constant", GF, E("          requestCount: submitted.requestCount,\n          viewerRole,", "          requestCount: 1,\n          viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
+M("G1-PL4-card-expiry-is-blank", GF, E("            expiresAt: submitted.approval.expires_at,\n            requestCount", '            expiresAt: "",\n            requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
+M("G1-PL5-card-request-count-is-constant", GF, E("            requestCount: submitted.requestCount,\n            viewerRole,", "            requestCount: 1,\n            viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
 M("G1-PL6-dispatch-gets-the-cards-expiry", GF, E("                expiresAt: submitted.expiresAt,\n", "                expiresAt: submitted.approval.expires_at,\n"), T_PAY, ["the onRequested dispatch gets the approval id, the created and notify verdicts and the DATABASE's expiresAt (not the card's)"])
 
 # ---- 14. Art. 17 erasure emitters: a literal null first argument (round-2 Q2) ---------------------------------------------------

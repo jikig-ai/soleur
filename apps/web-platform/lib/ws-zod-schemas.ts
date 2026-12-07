@@ -20,7 +20,7 @@
 import { z, type ZodError } from "zod";
 import { CREDENTIAL_SCHEMES } from "@/lib/auth-scheme";
 import { reportSilentFallback } from "@/lib/client-observability";
-import { APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES } from "@/lib/approval-wire";
+import { APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
 import { REQUESTER_LABEL_MAX_LENGTH } from "@/lib/approval-copy";
 import {
   type WSMessage,
@@ -432,6 +432,13 @@ const approvalRequestSchema = z.strictObject({
   agentWaiting: z.boolean().optional(),
   // The longest label the server sends: 320 = 64 (local part) + "@" + 255 (domain). Shared with the labeler.
   requester: z.string().min(1).max(REQUESTER_LABEL_MAX_LENGTH).optional(),
+  // #11637 PR-3a (CTO F15): the credential vend row's action_sha256, which the vend card echoes on approve.
+  actionSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+}).superRefine((f, ctx) => {
+  // Present exactly for the vend name: a vend card without it could not approve, a tool-call card never sends one.
+  if ((f.toolName === APPROVAL_WIRE_VEND_TOOL) !== (f.actionSha256 !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["actionSha256"], message: "actionSha256 is carried exactly by a credential vend card" });
+  }
 });
 const approvalStatusSchema = z.strictObject({
   type: z.literal("approval_status"),

@@ -513,6 +513,11 @@ export type WSMessage =
        * never part of the hashed view.
        */
       requester?: string;
+      /**
+       * #11637 PR-3a: the credential vend row's `action_sha256`, present exactly when `toolName` is the vend name. The vend
+       * card sends it back unchanged as `shownActionSha256` on approve (echoed, never recomputed; CTO F15).
+       */
+      actionSha256?: string;
     }
   // #4672 — a status change of an approval request (server→client). `outcome` is set only on the reply to the socket
   // that sent `approval_decide`.

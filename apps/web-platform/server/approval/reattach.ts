@@ -25,6 +25,7 @@ import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type Cano
 import { isApprovalQueueEnabled } from "./flag";
 import { reportApprovalOp } from "./ops";
 import { renderApprovalView } from "./render";
+import { approvalRequestFrame } from "./card-frame";
 import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card-visibility";
 import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
@@ -167,20 +168,23 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
       } catch {
         requester = undefined; // a lookup never costs the card
       }
-      a.send(a.userId, {
-        type: "approval_request",
-        approvalId: approval.id,
-        conversationId: approval.conversation_id,
-        toolName: mayView ? approval.tool_name : "redacted",
-        view: mayView ? renderApprovalView(action) : null,
-        status: approval.status,
-        expiresAt: approval.expires_at,
-        requestCount,
-        viewerRole,
-        // True only when this process still holds the agent's live wait for the request (the session is on this host).
-        agentWaiting: hasWaiter(approval.id),
-        ...(requester !== undefined ? { requester } : {}),
-      });
+      a.send(
+        a.userId,
+        approvalRequestFrame({
+          approvalId: approval.id,
+          conversationId: approval.conversation_id,
+          toolName: mayView ? approval.tool_name : "redacted",
+          actionSha256: approval.action_sha256,
+          view: mayView ? renderApprovalView(action) : null,
+          status: approval.status,
+          expiresAt: approval.expires_at,
+          requestCount,
+          viewerRole,
+          // True only when this process still holds the agent's live wait for the request (the session is on this host).
+          agentWaiting: hasWaiter(approval.id),
+          ...(requester !== undefined ? { requester } : {}),
+        }),
+      );
       sent += 1;
     }
   } catch (err) {
