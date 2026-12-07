@@ -17,6 +17,8 @@ export const APPROVAL_WIRE_DECIDE_OUTCOMES = [
   "revoked",
   "expired",
   "closed",
+  // #11637 PR-3a: a credential vend approve refused because the card did not show the current request (AP409).
+  "stale",
 ] as const;
 export type ApprovalDecideOutcomeWire = (typeof APPROVAL_WIRE_DECIDE_OUTCOMES)[number];
 

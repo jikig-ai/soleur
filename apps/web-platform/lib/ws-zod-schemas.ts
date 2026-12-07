@@ -267,6 +267,8 @@ const approvalDecideSchema = z.strictObject({
   type: z.literal("approval_decide"),
   approvalId: z.uuid(),
   decision: z.enum(["approve", "deny"]),
+  // #11637 PR-3a: the vend card echoes the row's action_sha256 on approve (mig 198 refuses a vend approve without it).
+  shownActionSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 // `abort_turn` (feat-abort-conversation-web PR1, plan §1.2): user-initiated
 // Stop. `userId` is intentionally NOT a wire field — strictObject + the

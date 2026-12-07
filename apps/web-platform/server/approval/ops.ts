@@ -83,6 +83,16 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the decision could not be recorded",
     level: "error",
   },
+  /**
+   * #11637 PR-3a (mig 198): a credential vend approve was refused (AP409) because the card or landing page that sent it
+   * did not show the current request (a stale tab, or an old client that sends no hash). Nothing was recorded. Carries
+   * the approval id, so PR-3b's per-row issue alert counts one stale tab's repeated taps as one row.
+   */
+  vendUnshown: {
+    op: "approval-vend-unshown",
+    message: "Approval gate: a credential vend approve was refused because the approver was not shown the current request",
+    level: "warn",
+  },
   /** Re-sending live approval cards on session attach failed. */
   reattachFailed: {
     op: "approval-reattach-failed",

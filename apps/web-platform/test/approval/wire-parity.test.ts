@@ -20,8 +20,10 @@ describe("approval wire vocabularies equal the server's", () => {
     expect(sorted(APPROVAL_WIRE_STATUSES)).toEqual(sorted(APPROVAL_STATUSES));
   });
 
-  test("decide outcomes (7 values, including revoked and already_decided)", () => {
+  test("decide outcomes (8 values, including revoked, already_decided and stale)", () => {
     expect(sorted(APPROVAL_WIRE_DECIDE_OUTCOMES)).toEqual(sorted(DECIDE_OUTCOMES));
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toHaveLength(8);
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("stale");
     expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("revoked");
     expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("already_decided");
   });

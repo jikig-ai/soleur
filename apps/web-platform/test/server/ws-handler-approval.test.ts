@@ -265,6 +265,37 @@ describe("approval_decide", () => {
     expect(out).toContainEqual({ type: "error", message: "Could not record your decision. Please try again." });
   });
 
+  // #11637 PR-3a (AC-A2, AC-A24): the vend card sends the row's action hash on approve.
+  it("passes the shown action hash to the RPC when the frame carries one", async () => {
+    const shown = "b".repeat(64);
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame({ shownActionSha256: shown }));
+    expect(h.tenantRpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: shown });
+  });
+
+  it("the wire schema admits a lower-case 64-hex shown hash and nothing else", () => {
+    expect(parseWSMessage(decideFrame({ shownActionSha256: "b".repeat(64) })).ok).toBe(true);
+    for (const bad of ["B".repeat(64), "b".repeat(63), "b".repeat(65), "", 7, null]) {
+      expect(parseWSMessage(decideFrame({ shownActionSha256: bad })).ok).toBe(false);
+    }
+  });
+
+  it("AP409 answers the deciding socket with the pending card and outcome 'stale', reports approval-vend-unshown with the id, wakes nothing", async () => {
+    const reg = registerWaiter(APPROVAL_ID);
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "approval: approve the request that was shown", code: "AP409" } }));
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: "b".repeat(64) }));
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "stale" });
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+    const ops = h.report.mock.calls.map((c) => (c[1] as { op?: string }).op);
+    expect(ops).toContain("approval-vend-unshown");
+    expect(ops).not.toContain("approval-decide-failed");
+    expect(JSON.stringify(h.report.mock.calls.find((c) => (c[1] as { op?: string }).op === "approval-vend-unshown"))).toContain(APPROVAL_ID);
+  });
+
   it("the loser of a two-Owner race gets the final row (conflict) and the waiter is woken with the final status", async () => {
     const reg = registerWaiter(APPROVAL_ID);
     h.tenantRpc.mockImplementation(async () => ({ data: { outcome: "conflict", approval: row({ status: "rejected" }) }, error: null }));

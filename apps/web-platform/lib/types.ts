@@ -351,7 +351,7 @@ export type WSMessage =
   // string, so "approve all" cannot be expressed. `userId` is NOT a wire field: the decider is the authenticated socket
   // (strictObject rejects forgery) and the RPC re-derives the actor from `auth.uid()`. This frame can only ever reach
   // the approval decide path; `review_gate_response` can never resolve an approval and vice versa.
-  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire }
+  | { type: "approval_decide"; approvalId: string; decision: ApprovalDecisionWire; shownActionSha256?: string }
   // Client → server: user-initiated Stop. The server resolves `userId`
   // from the authenticated socket session — `userId` is intentionally
   // NOT part of the wire shape (TR4 cross-user invariant; see
