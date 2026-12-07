@@ -281,7 +281,7 @@ _pf_abort() {  # $1=reason $2=pages $3=pages_timed_out $4=last_curl_exit
   # (Phrased WITHOUT the imperative+token literal on purpose: the AC3 guard greps this file's
   # body, comments included, so quoting the dead advice here would keep the guard red forever —
   # the comment-vs-assertion collision in cq-assert-anchor-not-bare-token.)
-  echo "inngest-doublefire-probe: FATAL preflight scan aborted reason=$1 pages_scanned=$2 (deadline_s=$PREFLIGHT_DEADLINE_S page_ceiling=$MAX_PAGES from=$FROM_TS total_count=$_pf_total_count) — narrow the window (set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL preflight scan aborted reason=$1 pages_scanned=$2 (deadline_s=$PREFLIGHT_DEADLINE_S page_ceiling=$MAX_PAGES from=$FROM_TS total_count=$_pf_total_count) — narrow the window (op=verify only: set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor; op=doublefire-probe ignores it) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
   echo "ERROR: preflight scan aborted reason=$1 pages_scanned=$2" >&2
   exit 1
 }
@@ -292,7 +292,7 @@ _pf_abort() {  # $1=reason $2=pages $3=pages_timed_out $4=last_curl_exit
 #   $1=total_count $2=affordable_runs $3=latest_viable_from(ISO) $4=sec_per_page(as applied)
 _pf_abort_window_too_wide() {
   _pf_timeout_marker window_too_wide 1 0 "$_last_curl_exit"
-  echo "inngest-doublefire-probe: FATAL window too wide to exhaust — the server reports total_count=$1 run(s) matching from=$FROM_TS, but this budget can scan at most ~$2 (deadline_s=$PREFLIGHT_DEADLINE_S / ~$4s per page x page_size=$PAGE_SIZE). Scanning would burn the full deadline and emit NOTHING. Remediation: set the CUTOVER_ANCHOR_FROM repo variable to $3 or later (computed from the observed density; it OVERRIDES the flip-FSM anchor, unlike CUTOVER_WINDOW_FROM which is consulted only when no anchor is derivable). NOTE: narrowing yields a WINDOW-LIMITED verdict, not a full exactly-once proof — to keep the full window instead, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS, or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL window too wide to exhaust — the server reports total_count=$1 run(s) matching from=$FROM_TS, but this budget can scan at most ~$2 (deadline_s=$PREFLIGHT_DEADLINE_S / ~$4s per page x page_size=$PAGE_SIZE). Scanning would burn the full deadline and emit NOTHING. Remediation: for op=verify, set the CUTOVER_ANCHOR_FROM repo variable to $3 or later (computed from the observed density; it OVERRIDES the flip-FSM anchor, unlike CUTOVER_WINDOW_FROM which is consulted only when no anchor is derivable). op=doublefire-probe IGNORES CUTOVER_ANCHOR_FROM (it always scans its fixed wide window), so there, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS instead. NOTE: narrowing yields a WINDOW-LIMITED verdict, not a full exactly-once proof — to keep the full window instead, scope the population via CUTOVER_DOUBLEFIRE_FUNCTION_IDS, or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS; refusing to emit a truncated (false-clean) run set"
   echo "ERROR: window too wide: total_count=$1 affordable=$2 latest_viable_from=$3" >&2
   exit 1
 }
@@ -303,7 +303,7 @@ _pf_abort_window_too_wide() {
 _pf_abort_transport() {  # $1=page $2=pages_timed_out $3=last_curl_exit
   _pf_timeout_marker transport "$1" "$2" "$3"
   logger -t "$LOG_TAG" "ERROR: transport exhaustion on page $1 after retry: empty/failed body (last_curl_exit=$3)" 2>/dev/null || true
-  echo "inngest-doublefire-probe: FATAL empty/truncated runs response on page $1 after 1 retry (last_curl_exit=$3, from=$FROM_TS, total_count=$_pf_total_count) — transient transport failure or preflight budget exhaustion, NOT a malformed GraphQL response; narrow the window (set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS — refusing to emit a truncated (false-clean) run set"
+  echo "inngest-doublefire-probe: FATAL empty/truncated runs response on page $1 after 1 retry (last_curl_exit=$3, from=$FROM_TS, total_count=$_pf_total_count) — transient transport failure or preflight budget exhaustion, NOT a malformed GraphQL response; narrow the window (op=verify only: set the CUTOVER_ANCHOR_FROM repo variable, which overrides the flip-FSM anchor; op=doublefire-probe ignores it) or scope the population or scope INNGEST_DOUBLEFIRE_FUNCTION_IDS — refusing to emit a truncated (false-clean) run set"
   echo "ERROR: transport/budget exhaustion on page $1 after retry (last_curl_exit=$3)" >&2
   exit 1
 }
