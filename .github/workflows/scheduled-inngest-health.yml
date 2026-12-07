@@ -1114,18 +1114,25 @@ jobs:
           NEXT_STEP=""
           if [[ "$VERDICT" == "awaiting-resume" ]]; then
             RUNS_PAGE="${GITHUB_SERVER_URL:-https://github.com}/${GH_REPO}/actions/workflows/cutover-inngest.yml"
-            WAIT_RC=0; WAIT_URLS=""; WAIT_FAIL=""
+            # Only main-branch workflow_dispatch runs: the op=resume this detail recommends is dispatched
+            # from main, and a run from another ref or event must never be offered for approval.
+            WAIT_RC=0; WAIT_JQ_RC=0; WAIT_URLS=""; WAIT_FAIL=""
             WAIT_ERR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-wait-err.$$"
-            WAIT_JSON="$(gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --status waiting \
-              --limit 10 --json databaseId,url,displayTitle,createdAt 2>"$WAIT_ERR")" || WAIT_RC=$?
+            WAIT_JSON="$(gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --branch main --event workflow_dispatch \
+              --status waiting --limit 10 --json url,displayTitle 2>"$WAIT_ERR")" || WAIT_RC=$?
             if [[ "$WAIT_RC" -eq 0 ]]; then
-              WAIT_URLS="$(printf '%s' "$WAIT_JSON" | jq -r '.[] | select(.displayTitle == "cutover-inngest resume") | .url' 2>/dev/null)" || WAIT_RC=$?
+              WAIT_URLS="$(printf '%s' "$WAIT_JSON" | jq -r '.[] | select(.displayTitle == "cutover-inngest resume") | .url' 2>/dev/null)" || WAIT_JQ_RC=$?
             fi
-            if [[ "$WAIT_RC" -ne 0 ]]; then
+            # The failing stage is named: a gh failure (API, token) and a jq failure (a body that is not
+            # the expected array) have different causes.
+            WAIT_STAGE=""; WAIT_STAGE_RC=0
+            if [[ "$WAIT_RC" -ne 0 ]]; then WAIT_STAGE=gh; WAIT_STAGE_RC="$WAIT_RC"
+            elif [[ "$WAIT_JQ_RC" -ne 0 ]]; then WAIT_STAGE=jq; WAIT_STAGE_RC="$WAIT_JQ_RC"; fi
+            if [[ -n "$WAIT_STAGE" ]]; then
               WAIT_ERR_BYTES=0
               if [[ -f "$WAIT_ERR" ]]; then WAIT_ERR_BYTES="$(wc -c < "$WAIT_ERR" | tr -d '[:space:]')"; fi
-              echo "::warning::#13534 waiting-run lookup failed rc=${WAIT_RC} stderr_bytes=${WAIT_ERR_BYTES}"
-              WAIT_URLS=""; WAIT_FAIL=" (waiting runs could not be listed, gh rc=${WAIT_RC})"
+              echo "::warning::#13534 dedicated-host arm: waiting-run lookup failed stage=${WAIT_STAGE} rc=${WAIT_STAGE_RC} stderr_bytes=${WAIT_ERR_BYTES}"
+              WAIT_URLS=""; WAIT_FAIL=" (waiting runs could not be listed, stage=${WAIT_STAGE} rc=${WAIT_STAGE_RC})"
             fi
             rm -f "$WAIT_ERR"
             WAIT_URLS="$(strip_log_injection "$(printf '%s' "$WAIT_URLS" | tr '\n' ' ' | sed -E 's/ +$//')")"

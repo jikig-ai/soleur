@@ -265,7 +265,7 @@ GH_REPO_FX="example-org/example-repo"
 
 # STRICT STUBS (#13534 T-D2). Both refuse argv they do not model (exit 64 + a line in REFUSALS), and
 # the suite asserts REFUSALS is empty: a step that drops a modeled flag (`--status waiting`,
-# `--workflow cutover-inngest.yml`, `--since "$OWNER_WINDOW"`, `--limit "$OWNER_LIMIT"`) reddens.
+# `--workflow cutover-inngest.yml`, `--branch main`, `--event workflow_dispatch`, `--since "$OWNER_WINDOW"`, `--limit "$OWNER_LIMIT"`) reddens.
 REFUSALS="$(mktemp)"; SCRATCH+=("$REFUSALS")
 STUB_DIR="$(mktemp -d)"; SCRATCH+=("$STUB_DIR")
 # The reader stub ROUTES on --grep: the probe read gets $STUB_PROBE_ROWS, the flip-guard read gets
@@ -289,7 +289,7 @@ case "$4" in
 esac
 STUB
 # The gh stub models exactly the waiting-run lookup (live-captured 2026-12-07: a JSON array, newest
-# first, exactly the four requested keys, `[]` when nothing waits) and the issue-filer shapes the
+# first, exactly the requested keys — url and displayTitle — `[]` when nothing waits) and the issue-filer shapes the
 # executed filer bodies use (issue edit included: the filer refreshes an open issue's body). `issue list` serves the open issues of $STUB_GH_ISSUES under the asked
 # label and applies --jq the way gh does, so a label-only dedupe really does see a sibling issue.
 mkdir -p "$STUB_DIR/bin"
@@ -297,7 +297,7 @@ cat > "$STUB_DIR/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
 refuse() { printf 'gh: unmodeled argv: %s\n' "$*" >> "$STUB_REFUSALS"; exit 64; }
-if [[ "$*" == "run list --repo $STUB_GH_REPO --workflow cutover-inngest.yml --status waiting --limit 10 --json databaseId,url,displayTitle,createdAt" ]]; then
+if [[ "$*" == "run list --repo $STUB_GH_REPO --workflow cutover-inngest.yml --branch main --event workflow_dispatch --status waiting --limit 10 --json url,displayTitle" ]]; then
   if [[ "${STUB_GH_RUNS_RC:-0}" != 0 ]]; then echo "HTTP 502: stubbed failure" >&2; exit "$STUB_GH_RUNS_RC"; fi
   cat "$STUB_GH_RUNS"; exit 0
 fi
@@ -550,9 +550,15 @@ G_EVLOG="$(evlog_row "flip guard said: BLOCK: cutover flag='done' but this host 
 G_FORGED="$(row_json soleur-inngest soleur-inngest-prd 'dop''pler' "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
 RUN_URL_RESUME='https://github.com/example-org/example-repo/actions/runs/4242'
 GH_RUNS_RESUME="$(mktemp)"; SCRATCH+=("$GH_RUNS_RESUME")
-printf '[{"createdAt":"2026-12-04T04:35:00Z","databaseId":4242,"displayTitle":"cutover-inngest resume","url":"%s"}]\n' "$RUN_URL_RESUME" > "$GH_RUNS_RESUME"
+printf '[{"displayTitle":"cutover-inngest resume","url":"%s"}]\n' "$RUN_URL_RESUME" > "$GH_RUNS_RESUME"
 GH_RUNS_ROLLBACK="$(mktemp)"; SCRATCH+=("$GH_RUNS_ROLLBACK")
-printf '[{"createdAt":"2026-12-04T04:35:00Z","databaseId":4343,"displayTitle":"cutover-inngest rollback","url":"https://github.com/example-org/example-repo/actions/runs/4343"}]\n' > "$GH_RUNS_ROLLBACK"
+RUN_URL_ROLLBACK='https://github.com/example-org/example-repo/actions/runs/4343'
+printf '[{"displayTitle":"cutover-inngest rollback","url":"%s"}]\n' "$RUN_URL_ROLLBACK" > "$GH_RUNS_ROLLBACK"
+# TWO waiting runs, the rollback FIRST (newest): the filter must walk every row, not take `.[0]`.
+GH_RUNS_BOTH="$(mktemp)"; SCRATCH+=("$GH_RUNS_BOTH")
+printf '[{"displayTitle":"cutover-inngest rollback","url":"%s"},{"displayTitle":"cutover-inngest resume","url":"%s"}]\n' "$RUN_URL_ROLLBACK" "$RUN_URL_RESUME" > "$GH_RUNS_BOTH"
+# A body gh returned with rc 0 that is not JSON: the jq stage fails, not the gh stage.
+GH_RUNS_GARBLED="$(mktemp)"; SCRATCH+=("$GH_RUNS_GARBLED"); printf 'not json\n' > "$GH_RUNS_GARBLED"
 reader_calls() { grep -c . "$ARM_ARGV" 2>/dev/null || true; }
 gh_calls() { grep -c . "$ARM_GH_ARGV" 2>/dev/null || true; }
 
@@ -592,10 +598,18 @@ assert "#13534 both NEXT_STEP arms say the approval is the owner's and an agent 
   "grep -qF \"Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b).\" <<<\"\$AR_DETAIL\" && grep -qF 'an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation (runbook A1b).' <<<\"\$ARM_DETAIL\""
 ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_RESUME"; ARM_GH_RUNS_RC=1
 arm_case "#13534 awaiting-resume when the waiting-run lookup fails" "$(fx "$R_ACT_DONE")" "awaiting-resume"
-assert "#13534 …the detail says Dispatch and that the waiting runs could not be listed (gh rc=1), rc 0" \
-  "grep -qF 'Dispatch: gh workflow run' <<<\"\$ARM_DETAIL\" && grep -qF '(waiting runs could not be listed, gh rc=1)' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]]"
-assert "#13534 …and a ::warning::#13534 waiting-run lookup failed rc=1 is logged" \
-  "grep -qF '::warning::#13534 waiting-run lookup failed rc=1' '$ARM_LOG'"
+assert "#13534 …the detail says Dispatch and that the waiting runs could not be listed (stage=gh rc=1), rc 0" \
+  "grep -qF 'Dispatch: gh workflow run' <<<\"\$ARM_DETAIL\" && grep -qF '(waiting runs could not be listed, stage=gh rc=1)' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]]"
+assert "#13534 …and a ::warning::#13534 dedicated-host arm: waiting-run lookup failed stage=gh rc=1 is logged" \
+  "grep -qE '::warning::#13534 dedicated-host arm: waiting-run lookup failed stage=gh rc=1 stderr_bytes=[1-9]' '$ARM_LOG'"
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_GARBLED"
+arm_case "#13534 awaiting-resume when gh succeeds but its body is not JSON" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+assert "#13534 …the jq stage is named in the detail and the warning, never stage=gh" \
+  "grep -qF '(waiting runs could not be listed, stage=jq rc=' <<<\"\$ARM_DETAIL\" && grep -qF '::warning::#13534 dedicated-host arm: waiting-run lookup failed stage=jq rc=' '$ARM_LOG' && [[ \$(grep -c 'stage=gh' '$ARM_LOG') -eq 0 ]]"
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_BOTH"
+arm_case "#13534 awaiting-resume with a waiting rollback (newest) and a waiting resume" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+assert "#13534 …the detail says Approve with ONLY the resume run's url (never the rollback's)" \
+  "grep -qF \"Approve \$RUN_URL_RESUME (the op=resume run\" <<<\"\$ARM_DETAIL\" && [[ \$(grep -cF \"\$RUN_URL_ROLLBACK\" <<<\"\$ARM_DETAIL\") -eq 0 ]]"
 # T-D13 newest-row rule (CTO R5): a newer ALLOW means the resume was approved — never re-recommend.
 ARM_GUARD_FX="$(fx "$G_BLOCK" "$G_ALLOW")"
 arm_case "#13534 BLOCK then a NEWER ALLOW is not-serving (resume already approved)" "$(fx "$R_ACT_DONE")" "not-serving"
@@ -1060,7 +1074,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 208 -> 212 (#13534 review W1-W3, +4): both NEXT_STEP arms carry the owner-only approval sentence
 # (1); the filer refreshes the open issue's body with exactly one issue edit (1); the verdict-aware
 # footer, awaiting-resume and not-serving (2).
-EXPECTED_ASSERTIONS=212
+# 212 -> 216 (#13534 review W4, +4): the garbled-body run names stage=jq (arm_case + detail/warning
+# row, 2); the rollback-then-resume run approves only the resume url (arm_case + url row, 2). The gh
+# failure rows were re-worded to stage=gh in place (count unchanged).
+EXPECTED_ASSERTIONS=216
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
