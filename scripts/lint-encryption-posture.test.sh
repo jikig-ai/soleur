@@ -19,17 +19,6 @@
 
 set -euo pipefail
 
-# Host politeness (Ref #13637). Off CI this suite shares a developer box with other sessions'
-# builds and suites, and it spawns ~280 short Python processes back to back. Drop this shell
-# (and so every child it spawns) to the lowest CPU and idle I/O class, the same priority that
-# plugins/soleur/scripts/lib/shellcheck-polite.sh uses. Priority only: no assertion, exit code or
-# output changes, and CI (a dedicated runner) is left untouched so its suite-duration
-# measurements stay comparable.
-if [[ -z "${CI:-}" ]]; then
-  renice -n 19 -p "$$" >/dev/null 2>&1 || true
-  ionice -c3 -p "$$" >/dev/null 2>&1 || true
-fi
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$SCRIPT_DIR/lint-encryption-posture.py"
 
@@ -50,16 +39,19 @@ trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
 # SUT_EXEC — what the fixture cases RUN; $SUT stays what the battery READS (sed mutants, cmp,
 # hermeticity grep, HCL views). Python never caches bytecode for a script run as __main__, so
-# each `python3 "$SUT"` recompiled the ~2k-line source: about a quarter of every call's cost,
-# times ~200 calls (Ref #13637). Compile it ONCE per run, fresh into this run's own tmpdir (no
-# stale cache can exist), and run the bytecode. The SUT imports only the stdlib, so the moved
-# sys.path[0] changes nothing. If compiling fails, fall back to the source so the cases fail
-# with the SUT's own error instead of the suite aborting here.
+# each `python3 "$SUT"` recompiled the ~2k-line source: about a quarter of every call's CPU
+# (Ref #13637). Compile it ONCE per run, fresh into this run's own tmpdir (no stale cache can
+# exist), and run the bytecode. The SUT imports only the stdlib and reads no __file__/argv[0], so
+# the moved sys.path[0] changes nothing; argparse's usage line names the .pyc, so no case may
+# match on the script's file name. Both steps fail LOUD rather than falling back to the source: a
+# SUT that does not compile stops the suite here with its own SyntaxError, and bytecode this
+# interpreter cannot load (bad magic number) would otherwise exit 1 — the lint's own FAIL code —
+# on every case.
 SUT_EXEC="$TMPDIR_TEST/sut-bytecode/lint-encryption-posture.pyc"
-if ! python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
-  "$SUT" "$SUT_EXEC" >/dev/null 2>&1; then
-  SUT_EXEC="$SUT"
-fi
+python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
+  "$SUT" "$SUT_EXEC" || { echo "FATAL: could not byte-compile $SUT (error above)" >&2; exit 1; }
+python3 "$SUT_EXEC" --help >/dev/null \
+  || { echo "FATAL: compiled $SUT_EXEC does not load under $(command -v python3)" >&2; exit 1; }
 
 TODAY="2026-07-24"
 
@@ -723,12 +715,12 @@ run_mutation() {
 # run_mutation_sed. The mutant must compile and must exit 0 on a fixture the baseline FAILs.
 score_mutant() {
   local mb="$1" marker="$2" how="$3" mutated="$4" repo="$5" ledger="$6"
-  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)" "$mutated" >/dev/null 2>&1; then
+  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
     fail "$mb mutated script must still compile" "syntax error after ${how} ($marker)"
     return
   fi
   local mut_rc=0
-  python3 "$mutated" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
+  python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
   if [[ "$mut_rc" == "0" ]]; then
     pass "$mb ($marker): ${how} flips FAIL->PASS (branch is load-bearing)"
   else
@@ -1925,12 +1917,12 @@ run_mutation_inverse() {
     fail "$mb mutation must land" "marker ${marker} not found in the SUT"
     return
   fi
-  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)" "$mutated" >/dev/null 2>&1; then
+  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
     fail "$mb mutated script must still compile" "syntax error after deleting $marker"
     return
   fi
   local mut_rc=0 out
-  out="$(python3 "$mutated" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" 2>&1)" || mut_rc=$?
+  out="$(python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" 2>&1)" || mut_rc=$?
   if [[ "$mut_rc" == "1" ]] && ! grep -q Traceback <<<"$out"; then
     pass "$mb ($marker): deleting the permissive arm flips PASS->FAIL (arm is load-bearing)"
   else
