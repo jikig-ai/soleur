@@ -26,28 +26,36 @@ expected self-test negative controls.
 
 ## Solution
 
-Recorded the replacement in the branch's `session-state.md`, emitted the fix-round trailer, and let CI's full
-battery at ready carry the test evidence. `soleur:ship` Phase 4 already owns this case: launch detached
-(`setsid nohup … ; echo $? > "$RCF"`), wait on the rc FILE, and let `battery-refusal-wait.sh` decide; its
-exit 42 means "CI is the gate: record the PR Test plan line, continue".
+Recorded the owner's ruling as a `- ci-is-the-gate: <words>` token under `## Operator Constraints` in the
+branch's `session-state.md`, emitted the fix-round trailer, and let CI's full battery at ready carry the test
+evidence. The token is what turns contention into a recorded decision: `battery-owed.sh --token-only` reads it
+and exits 42, and `plugins/soleur/scripts/gate-or-skip.sh` (the token-aware front door review's lead gate
+already calls) then prints `AFFECTED_GATE_SKIPPED reason=operator-ci-is-the-gate` instead of running the gate.
+
+`battery-refusal-wait.sh` was the wrong mechanism for this case. It runs only after an rc=4 sibling refusal,
+and a plain `--affected` run is never refused: it queues on the lock and either finishes or ends at rc 6
+(`AFFECTED_GATE_BUDGET_DEFERRED`, "CI authoritative"). Its own exit 42 means "budget elapsed, sibling still
+running", a separate contract from the token reader's 42.
 
 ## Key Insight
 
 Running the affected gate outside `soleur:ship` (a resume brief that says "run test-all --affected next")
-loses ship's contention handling: the foreground call is bound by the tool timeout and the reaper, and no
-step turns `CAPACITY_CONTENDED` into a recorded decision. Use ship's detached rc-file recipe and its
-`battery-refusal-wait.sh` verdict wherever the gate runs, not only inside ship.
+loses ship's detached handling: the foreground call is bound by the tool timeout and the reaper. Wherever the
+gate runs, launch `gate-or-skip.sh` detached with an rc file (`setsid nohup … ; echo $? > "$RCF"`) so it
+honours a `ci-is-the-gate` token and a reap or an rc 6 deferral lands in the rc file, not in a lost tool call.
 
 ## Session Errors
 
 1. **Markdownlint code-span trailing space in plan/tasks.md (planning phase).** Recovery: fixed before commit. **Prevention:** run markdownlint on plan artifacts before committing them (the pre-commit hook already does).
 2. **Affected gate killed by the low-memory reaper (prior session).** Recovery: deferred, then replaced by CI. **Prevention:** launch the gate detached per ship Phase 4's rc-file recipe so a reap is read from the rc file, not lost with the tool call.
-3. **Affected gate re-run hit the 600 s Bash timeout under `CAPACITY_CONTENDED`.** Recovery: owner ruled to rely on CI's full battery at ready; recorded in session-state.md. **Prevention:** under contention, follow ship's `battery-refusal-wait.sh` recipe; exit 42 is the recorded "CI is the gate" outcome.
+3. **Affected gate re-run hit the 600 s Bash timeout under `CAPACITY_CONTENDED`.** Recovery: owner ruled to rely on CI's full battery at ready; recorded in session-state.md. **Prevention:** run the gate through `gate-or-skip.sh` detached; when the owner rules CI the gate, record the `ci-is-the-gate` token so the wrapper skips the run on the record.
 4. **Redirect into the session scratchpad failed: the directory did not exist yet.** Recovery: `mkdir -p` first. **Prevention:** create the scratchpad path in the same call that first writes to it.
 5. **Monitor hook blocked a self-matching `pgrep -f` watcher.** Recovery: dropped the watcher; already hook-enforced. **Prevention:** wait on an rc file or `plugins/soleur/scripts/lib/proc.sh`, never `pgrep -f`.
 6. **Stop hook flagged a closing promise with no stated pause.** Recovery: waited in-turn and ended with a `Paused:` line; already hook-enforced. **Prevention:** end a wait with `Paused: <what>`, never "I'll pick up".
 
 ## See also
 
-- `plugins/soleur/skills/ship/references/battery-refusal-wait.md`
+- `plugins/soleur/scripts/gate-or-skip.sh`
+- `plugins/soleur/skills/ship/references/affected-gate-contract.md`
+- `plugins/soleur/skills/ship/references/battery-refusal-wait.md` (rc=4 refusals only)
 - `plugins/soleur/skills/ship/references/detached-battery-verdict.md`
