@@ -248,7 +248,7 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }), "invalid_input");
   });
 
-  it.each(["/repos/example-org/example-repo/pulls", "/repos/example-org/example-repo/contents/caf%C3%A9.md", "/repos/example-org/example-repo/contents/..a/.b", "/repos/example-org/example-repo/contents/a;b", "/repos/example-org/example-repo/git/refs/heads/a@b", "/repos/example-org/example-repo/contents/a%7Eb", "/repos/example-org/example-repo/contents/a%5Bb%5D"])(
+  it.each(["/repos/example-org/example-repo/pulls", "/repos/example-org/example-repo/contents/caf%C3%A9.txt","/repos/example-org/example-repo/contents/..a/.b", "/repos/example-org/example-repo/contents/a;b", "/repos/example-org/example-repo/git/refs/heads/a@b", "/repos/example-org/example-repo/contents/a%7Eb", "/repos/example-org/example-repo/contents/a%5Bb%5D"])(
     "rest: must-pass path %s",
     (path) => {
       expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);

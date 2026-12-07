@@ -1208,12 +1208,14 @@ while IFS=$'\t' read -r rid rtf rkill; do
   if [ "$rtf" = "static:probe" ]; then names="$SB/names.probe"; else names="$SB/names.$(basename "$rtf")"; fi
   CHECKED=$((CHECKED + 1))
   if python3 - "$names" "$rkill" <<'PYK'
-import json, sys
+import base64, json, sys
 names = open(sys.argv[1], encoding="utf-8").read().split("\n")
-sys.exit(0 if all(any(k in n for n in names) for k in json.loads(sys.argv[2])) else 1)
+sys.exit(0 if all(any(k in n for n in names) for k in json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))) else 1)
 PYK
   then ok "control: $rid: every named detector test exists and is green"; else bad "control: $rid: a named detector test is not among the passed tests of $rtf (renamed or deleted?)"; fi
-done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson)] | @tsv' "$MUTANTS")
+# The kill list travels base64-encoded: `@tsv` doubles every backslash, so a test name holding a `"` (JSON `\"`) would reach
+# json.loads as `\\"` and end the string early. base64 has no character @tsv rewrites.
+done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson | @base64)] | @tsv' "$MUTANTS")
 
 # Presence of the plan's must-PASS case (harness row b): the control is only meaningful if it is there.
 CHECKED=$((CHECKED + 1))
