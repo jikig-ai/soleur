@@ -49,3 +49,4 @@ Ref #12867 (never Closes). Draft PR #13684 stays draft; no merge, no dispatch.
 
 - [ ] 6.1 If J-log #13671 merged first: rebase and re-run the Phase 6 list in the plan
 - [ ] 6.2 Update draft PR #13684 body (merge effects incl. registry-host-replace-dispatch, R11 red as capture hold, T7, R2, token-skip note, `Ref #12867`); stays draft
+- [ ] 6.3 At ship: file the cross-workflow issue "bridge callers lack a protected `environment:`" (deepen finding); comment on #13116 (DR-1 sweep, R10); note on #12880 that its allowlist must admit the jump holder

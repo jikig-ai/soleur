@@ -18,6 +18,35 @@ governing_plan: "feat-feat-12867-jump-pr:knowledge-base/project/plans/2026-12-07
 Ref #12867 (never Closes; #12867 stays open until the connector and registry PR lands). Ref #9421.
 Draft PR #13684. Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-07
+**Sections enhanced:** 8 (F1, F3/F4, F5, F6, Hypotheses, Guard 1, Guard 2, Guard 3, Guard 6)
+**Research agents used:** terraform-architect (local runs on Terraform 1.10.5, 1.9.0 and 1.11.0), security-sentinel (local OpenSSH 10.6 runs), a verify-the-negative and self-audit pass, an in-session network-outage check. A network-outage subagent stalled and its checks were run inline.
+
+### Key Improvements
+1. **R12 regex replaced with a measured form.** The single-brace pattern never matched past the `validation` block, which would have failed every plan. The new three-local form returns `web-1` on a realistic fixture and refuses duplicates and comment-only defaults.
+2. **Pin local fixed.** `one([])` returns null, not an error, so the old `try(one(...), "")` would have redded every existing tftest run on the header-only draft. `bastion_pin_path` gets a default that parses and a validation that actually confines it.
+3. **Guard 3 made runnable on 1.10.5.** It uses `command = apply`, targeted at `hcloud_server.bastion`, with id mocks and the mismatch run first. `override_during` does not exist before 1.11.0.
+4. **Pin overrides closed off.**
+   - Guard 2 now also reds on command-line `-o` overrides of the pin (`StrictHostKeyChecking=no`, `UserKnownHostsFile=`, `-J`, and others).
+   - `Host *` carries no identity.
+   - Every block sets `CheckHostIP no`.
+5. **Probe and capture narrowed.**
+   - The probe takes only the git-data pin and never fetches the git-data root key; that block sets `PreferredAuthentications none`.
+   - The capture reads one `terraform console` expression, not `terraform state show`.
+6. **Teardown hardened.**
+   - Teardown sets its own PATH.
+   - Values are regex-checked before they reach `$GITHUB_ENV`.
+   - It kills only `ssh` or `cloudflared` PIDs.
+   - Remote stderr is filtered to a safe character set before it is echoed.
+7. **Jump listener stays on `127.0.0.1:2222`**, today's port. The earlier move to 2221 was this plan's own choice, not a ruling, and keeping 2222 leaves the tests and comments that pin it true.
+
+### New Considerations Discovered
+- The `if: github.ref == 'refs/heads/main'` check is advisory, and none of the eight bridge callers has a protected `environment:`. This cross-workflow gap gets its own issue at ship.
+- #12880 (a git-data nftables SSH source allowlist on the next git-data replace) must admit the jump holder's address: `10.0.1.10` today, and `10.0.1.70` after J-b.
+- R6's group is declared at workflow level in `apply-web-platform-infra.yml`, not per job, so the test row asserts that.
+
 ## Overview
 
 J-a is the third of the four PRs that the jump move of the web-1 retirement (#12867, step 3, ADR-327) was split into: J-log #13671, J-a, J-b, J-c. It ships the following, with the holder value still `"web-1"`:
@@ -288,12 +317,30 @@ Every disposition is carried from the governing plan (Ruled by CTO agent, 2026-1
 
 The network-outage trigger (`SSH`) fires. J-a changes no network path while the holder is web-1. The facts below are what the new transport depends on, L3 first (checklist `plan-network-outage-checklist.md`).
 
-1. **L3 runner side.** cloudflared's listener moves from `127.0.0.1:2222` to `127.0.0.1:2221`. In Terraform mode, web-1's public IPv4 `:22` is NATed to `2221` (the jump listener, R1), and web-2's to `127.0.0.1:2232` (the forward). GitHub-hosted runners allow `iptables -t nat` with sudo, which is in use today. [verified by reading; executed in the bridge run-body test with a stub iptables, and in the container rehearsal]
+1. **L3 runner side.** cloudflared's listener stays `127.0.0.1:2222`, now named the jump listener. In Terraform mode, web-1's public IPv4 `:22` is NATed to `2222` as today (the jump listener, R1), and web-2's to `127.0.0.1:2232` (the forward). GitHub-hosted runners allow `iptables -t nat` with sudo, which is in use today. [verified by reading; executed in the bridge run-body test with a stub iptables, and in the container rehearsal]
 2. **L3 private net, holder web-1.** web-1 reaches `10.0.1.11:22` and `10.0.1.20:22`. Both are in use today, by the web-2 forward and by ADR-220's jump. [verified by today's runs] No self-hop (R1).
 3. **L7 sshd.**
    - web-1: `AllowUsers root`, no `PermitOpen`, so `direct-tcpip` to web-2 and git-data is allowed, as today. [verified by reading `cloud-init.yml`'s `01-hardening.conf`]
    - The bastion half (`soleur-jump`, `restrict,port-forwarding`, `PermitOpen`) is exercised only by the container rehearsal in J-a; its live hypothesis is J-b's (R2).
 4. **L7 key.** The CI key authenticates root on web-1 and web-2, and `soleur-jump` on the bastion (same public half, `bastion.tf` `jump_authorized_key`). [verified by reading]
+
+### Network-Outage Deep-Dive (deepen-plan Phase 4.5)
+
+| Layer | Status | Artifact | Gap |
+| --- | --- | --- | --- |
+| L3 firewall (runner side) | verified | `action.yml` cloudflared listener `127.0.0.1:2222` and its NAT step (today's precedent, unchanged port) | none |
+| L3 private net, web-1 to web-2:22 and git-data:22 | verified by today's runs | push-apply's "SSH forward to web-2 through the web-1 bastion"; `git-data-cutover.yml` ProxyCommand through 10.0.1.10 | #12880's future git-data allowlist must admit the holder |
+| L3 DNS/routing | not applicable | the jump is reached through the CF Access hostname by cloudflared; targets are private IPs | none |
+| L7 TLS/proxy | verified (existing) | CF Access service token through cloudflared; the liveness gate (`check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN`) stays last | none |
+| L7 sshd, web-1 | verified by reading | `cloud-init.yml` `01-hardening.conf`: `AllowUsers root`, no `PermitOpen`, so direct-tcpip is allowed as today | none |
+| L7 sshd, bastion | container rehearsal only (R2) | B's template `bastion-cloud-init.yml` | live check is J-b's |
+
+Tests and steps that pin port 2222 (each changes only if its step is replaced by `teardown.sh`):
+- `git-data-cutover-access.test.sh`, the NAT `-D` row
+- `workspaces-luks-{cutover,verify}` teardown blocks
+- `apply-web-platform-infra.yml` teardown blocks
+- `apply-deploy-pipeline-fix.yml` teardown block
+- the web-2 forward steps (`root@127.0.0.1 -p 2222`, deleted)
 
 ## Technical Approach
 
@@ -307,7 +354,15 @@ The network-outage trigger (`SSH`) fires. J-a changes no network path while the 
 - **`local.bastion_private_ip` stays a literal**, so the per-merge `-target` set gains no bastion resource (ADR-327 "Roles"). A suite row in `web-hosts-generic.test.sh` asserts that `bastion.tf` assigns it a quoted string literal and that it matches `10.0.1.70`.
 - **The `ssh.` ingress.** `service = "ssh://${local.jump_holder_private_ip}:22"`, which renders `ssh://10.0.1.10:22`, byte-identical to today.
 - **R12 precondition.** On `cloudflare_zero_trust_tunnel_cloudflared_config.web`:
-  - `local.jump_holder_committed = one(regex("(?m)^variable \"jump_holder\" \\{[^}]*?^\\s*default\\s*=\\s*\"([a-z0-9-]+)\"", file("${path.module}/variables.tf")))`
+  - Three locals (measured on Terraform 1.10.5 and 1.9.0 against fixtures with a description, a `# default = "bastion"` line, a `// default` line, a `validation` block, then `default`; a single-brace `[^}]*?` form stops at the validation block's `}` and never matches):
+
+    ```hcl
+    jump_holder_var_blocks = regexall("(?ms)^variable \"jump_holder\" \\{$(.*?)^\\}$", file("${path.module}/variables.tf"))
+    jump_holder_defaults   = length(local.jump_holder_var_blocks) == 1 ? regexall("(?m)^  default[ \\t]*=[ \\t]*\"(bastion|web-[0-9]+)\"[ \\t]*$", local.jump_holder_var_blocks[0][0]) : []
+    jump_holder_committed  = length(local.jump_holder_defaults) == 1 ? local.jump_holder_defaults[0][0] : ""
+    ```
+
+    It returns `""` (so the precondition fails) for two `jump_holder` blocks or a commented-only default, and ignores a nested `default`. The two-space indent anchor is the house `terraform fmt` shape; `terraform fmt -check` in CI keeps it.
   - condition `var.jump_holder == local.jump_holder_committed`
   - message: "jump_holder differs from the committed default; a TF_VAR_jump_holder override is refused (R12)". It never prints the value source.
   - A planted `TF_VAR_jump_holder`, from Doppler `prd_terraform` or the environment, fails every plan that includes the tunnel config, which is every per-merge plan.
@@ -325,7 +380,7 @@ The network-outage trigger (`SSH`) fires. J-a changes no network path while the 
 - **The non-Terraform reader.** `scripts/lib/jump-holder.sh` provides `jump_holder_committed <repo-root>`.
   - It parses `default = "<v>"` inside `variable "jump_holder"` and validates `^(bastion|web-[0-9]+)$`.
   - It is a lexer, not a line grep: it skips `#` and `//` comment lines, refuses on two `jump_holder` blocks, and reads only the top-level `default` of that block.
-  - A suite row feeds the same fixture files to this function and to the tftest's regex (through `terraform console` with `-var jump_holder_committed_file=<fixture>`) and requires the same answer or the same refusal (R12).
+  - A suite row feeds the same fixture files to this function and to the tftest's regex (the test extracts the pattern string from `tunnel.tf` and evaluates `regexall(<pattern>, file("<fixture>"))` with `terraform console` in a scratch module, so no production variable points the regex at another file) and requires the same answer or the same refusal (R12).
 
 ### F3/F4 — the generator and the bridge
 
@@ -334,9 +389,10 @@ The network-outage trigger (`SSH`) fires. J-a changes no network path while the 
 ```text
 write-ssh-config.sh --holder <web-1|bastion> --ci-key <file> --out <file>
                     [--git-data-key <file> --git-data-pin <file>]
+write-ssh-config.sh --print-jump-port
 ```
 
-The jump port is the constant `2221`, defined once in the generator and read by the bridge from `write-ssh-config.sh --print-jump-port`.
+The jump port is the constant `2222` (today's cloudflared port, kept so the luks/git-data tests and comments that pin it stay true), defined once in the generator and read by the bridge from `write-ssh-config.sh --print-jump-port`.
 
 - **One holder table**, the only place in the repo that maps a holder to its jump login:
 
@@ -351,22 +407,22 @@ The jump port is the constant `2221`, defined once in the generator and read by 
 | --- | --- | --- | --- | --- | --- |
 | web-1 | 10.0.1.10 | root | web-1 / ECDSA | web-1 pin | CI key |
 | web-2 | 10.0.1.11 | root | web-2 / ECDSA | web-2 pin | CI key |
-| git-data | 10.0.1.20 | root | git-data / ED25519 | `--git-data-pin` | `--git-data-key` (emitted only when both are given) |
+| git-data | 10.0.1.20 | root | git-data / ED25519 | `--git-data-pin` | `--git-data-key`; with a pin and no key (the probe), the block sets `PreferredAuthentications none` and no `IdentityFile`, so no key is ever offered to git-data |
 
   A suite row cross-checks:
   - every address against `variables.tf` defaults, `git-data.tf` `local.git_data_private_ip` and `bastion.tf` `local.bastion_private_ip`
   - every alias and algorithm against the pin files' own algorithms
   - `root`/`soleur-jump` against `cloud-init.yml`'s `AllowUsers` and `bastion-cloud-init.yml`'s user
 - **Emitted blocks, in this order:**
-  1. **`Host jump <holder> <holder-ip>`** (R1 alias): `HostName 127.0.0.1`, `Port 2221`, the holder's `User`, alias, algorithm and pin. With holder web-1, `web-1` and `10.0.1.10` resolve here.
+  1. **`Host jump <holder> <holder-ip>`** (R1 alias): `HostName 127.0.0.1`, `Port 2222`, the holder's `User`, alias, algorithm and pin. With holder web-1, `web-1` and `10.0.1.10` resolve here.
   2. **One `Host <t> <t-ip>` block per non-holder target**: `HostName <ip>`, `Port 22`, `User <user>`, `ProxyJump jump`.
-  3. **A final `Host *` block** (so no unknown host falls through to defaults): `ProxyCommand none`, `KnownHostsCommand none`, `RemoteCommand none`, `LocalCommand none`.
+  3. **A final `Host *` block** (so no unknown host falls through to defaults): `ProxyCommand none`, `KnownHostsCommand none`, `RemoteCommand none`, `LocalCommand none`, `StrictHostKeyChecking yes`, `BatchMode yes`. It sets no `IdentityFile`, `CertificateFile` or `HostKeyAlias`: identity files accumulate across matching blocks, so an identity in `Host *` would be offered to every host.
 
-  Every block also sets:
+  Every `Host jump` and target block also sets:
   - `IdentityFile`, `IdentitiesOnly yes`, `BatchMode yes`
   - `StrictHostKeyChecking yes`, `UserKnownHostsFile <out>.known_hosts`, `GlobalKnownHostsFile /dev/null`, `UpdateHostKeys no`, `KnownHostsCommand none`
   - `HostKeyAlias`, `HostKeyAlgorithms`
-  - `ForwardAgent no`, `PermitLocalCommand no`, `ControlPath none`
+  - `ForwardAgent no`, `PermitLocalCommand no`, `ControlPath none`, `CheckHostIP no`
   - `ServerAliveInterval 15`, `ServerAliveCountMax 4`, `ConnectTimeout 15`
 
   `ClearAllForwardings yes` goes on target blocks only. On `Host jump` it would also clear the Terraform-mode `-L` forwards (`ssh_config(5)`: "specified in the configuration files or on the command line").
@@ -386,7 +442,7 @@ The jump port is the constant `2221`, defined once in the generator and read by 
    - Keys must equal the target table's web keys, and each value is validated as IPv4.
    - stderr is not printed.
    - This replaces `terraform output -raw server_ip` and the callers' web-2 reads.
-5. **cloudflared** on `127.0.0.1:2221`. `CLOUDFLARED_PID` is appended to `$GITHUB_ENV` on the line after `&`.
+5. **cloudflared** on `127.0.0.1:2222`. `CLOUDFLARED_PID` is appended to `$GITHUB_ENV` on the line after `&`.
 6. **Generate** the config into `$RUNNER_TEMP/jump-ssh-config`, passing the git-data inputs when they are given.
 7. **Jump up-check, bounded retry (R, R1, R7).**
    - Each attempt runs `ssh -F <cfg> -v -o PreferredAuthentications=none jump true </dev/null` and classifies it.
@@ -394,7 +450,7 @@ The jump port is the constant `2221`, defined once in the generator and read by 
    - **`hostkey_mismatch`:** `Host key verification failed` or `REMOTE HOST IDENTIFICATION HAS CHANGED`.
    - **`kex_closed`:** `Connection closed by` or `kex_exchange_identification` before a host key.
    - **`unreachable`:** `Connection refused`, a timeout, or no listener.
-   - **Retry:** up to 6 attempts, 10 s apart. Each is logged as `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`, plus the last stderr line, redacted (addresses and fingerprints only; no key text).
+   - **Retry:** up to 6 attempts, 10 s apart. Each is logged as `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`, plus the last stderr line, reduced to the characters `[A-Za-z0-9 .:@'()=/_+-]` and printed after the fixed prefix `jump_up_stderr=` on the same line, so remote text (a server version string, a holder's login banner) cannot inject a `::` workflow command. The raw `-v` output goes to a 0600 file that teardown shreds and that is never echoed.
    - **On the final failure,** the step runs the liveness gate's check (`scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN`) before failing, so a dead CF Access token reads `jump_unreachable cause=cf_access_token_<verdict>` instead of a bare `jump_unreachable`.
    - **Named errors:**
      - `jump_hostkey_mismatch`: "ssh. lands on a host other than <holder>".
@@ -405,7 +461,7 @@ The jump port is the constant `2221`, defined once in the generator and read by 
      - `JUMP_FORWARD_PID` is appended to `$GITHUB_ENV` on the line after `&`.
      - A forward that fails to authenticate exits with `auth_denied`, logged.
    - **Per-forward check.** A bash `/dev/tcp/127.0.0.1/<port>` read must return a first line starting `SSH-2.0-` within 15 s. Otherwise `::error::forward_down target=<t> port=<p>`.
-   - **NAT.** The holder's public IP `:22` goes to `2221`, and each non-holder web host's public IP `:22` goes to its forward port.
+   - **NAT.** The holder's public IP `:22` goes to `2222`, and each non-holder web host's public IP `:22` goes to its forward port.
      - Each rule's `ip:port` is appended to `BRIDGE_NAT_RULES` in `$GITHUB_ENV` **before** its `iptables -A`, so a failure between them still tears it down.
 
    **Bash mode:** export `WEB_HOST_SSH=ssh -F <cfg>`, and `GIT_DATA_SSH=ssh -F <cfg>` when the git-data inputs are given. No NAT (T8).
@@ -416,12 +472,13 @@ The jump port is the constant `2221`, defined once in the generator and read by 
   - Terraform mode adds `CI_SSH_KEYFILE`, `JUMP_FORWARD_PID` and `BRIDGE_NAT_RULES`.
   - The header's OUTPUTS and HOST-KEY PIN CONTRACT sections are rewritten to match (learning 2026-07-18: a documented export the action never writes).
 - **`teardown.sh` (T9).**
-  - **Inputs.** It reads only `BRIDGE_NAT_RULES`, `JUMP_FORWARD_PID`, `CLOUDFLARED_PID`, `CI_SSH_KEYFILE` and `BRIDGE_SSH_CONFIG`, each one `-n` guarded.
+  - **Inputs.** It reads only `BRIDGE_NAT_RULES`, `JUMP_FORWARD_PID`, `CLOUDFLARED_PID`, `CI_SSH_KEYFILE` and `BRIDGE_SSH_CONFIG` (the bridge appends this one to `$GITHUB_ENV` in step 6), each one `-n` guarded. It sets `PATH=/usr/sbin:/usr/bin:/sbin:/bin` itself.
+  - **Value checks.** Every value is checked against a full-string regex before the bridge writes it to `$GITHUB_ENV`, and again in teardown: NAT rules match `^([0-9]{1,3}\.){3}[0-9]{1,3}:22[0-9]{2}$` with each octet <= 255; PIDs match `^[0-9]+$`; paths match `^/[A-Za-z0-9/_.-]+$`. teardown kills a PID only if `/proc/<pid>/comm` is `ssh` or `cloudflared`, never uses sudo for kill, and logs `nat_rule_left=<rule>` on any failed `-D`.
   - **NAT rules.** For each listed rule it runs `iptables -C` and then `-D` only if the rule is present.
   - **Processes.** It kills the forward and logs its exit status (`forward_exit=<rc>`, and `forward_dropped_during_run` if it had already exited), then kills cloudflared.
   - **Files.** It shreds the keyfile, the generated config and the generated known_hosts, and tails `/tmp/cloudflared.log`.
   - **Exit.** Always 0; it is safe to run twice.
-  - **Under `env -i`.** The git-data W13 teardown runs it under `env -i`, so that step passes these five variables explicitly. The old known_hosts shred name, `git-data-known-hosts`, is replaced by `${BRIDGE_SSH_CONFIG}.known_hosts`.
+  - **Under `env -i`.** The git-data W13 teardown runs it under `env -i`, so that step passes these five variables, `PATH` and `HOME` explicitly. The old known_hosts shred name, `git-data-known-hosts`, is replaced by `${BRIDGE_SSH_CONFIG}.known_hosts`.
 
 **Callers** (anchored on step `name:`):
 
@@ -447,8 +504,8 @@ The jump port is the constant `2221`, defined once in the generator and read by 
 
 - **The pin file** `apps/web-platform/infra/bastion-ssh-host-key.pub` has a `#` header (purpose, ADR-327, capture method, UTC date, source #12867 comment 7485856633), then one `ssh-ed25519` key line written by the capture. The draft carries the header only (T2). The header holds no fingerprint; the test computes it.
 - **The pinned-key local in `bastion.tf`:**
-  - `bastion_pinned_host_key = try(one(regexall("(?m)^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$", file(var.bastion_pin_path))), "")`
-  - `var.bastion_pin_path` defaults to `${path.module}/bastion-ssh-host-key.pub` and is validated to sit under `path.module` and end in `.pub`, so tftests can point it at synthesized pins. A planted `TF_VAR_bastion_pin_path` gains nothing: the precondition still requires the file to equal the Terraform key, and the generator reads the committed path, not the variable.
+  - `bastion_pinned_host_key = length(regexall("(?m)^ssh-ed25519 ", file(var.bastion_pin_path))) == 1 ? try(regexall("(?m)^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$", file(var.bastion_pin_path))[0], "") : ""`. Not `try(one(regexall(...)), "")`: `one([])` returns null, not an error, so `try` never falls back, and null against an unknown key reds every existing tftest run at plan (measured on 1.10.5 with the header-only draft pin). With `""`, a plan whose key is unknown defers, and a real plan (key in state) still fails until capture.
+  - `var.bastion_pin_path` defaults to `"bastion-ssh-host-key.pub"` (a default cannot reference `path.module`; same pattern as `ssh_key_path`) with validation `can(regex("^(tests/fixtures/)?[a-z0-9-]+\\.pub$", var.bastion_pin_path))`, so tftests can point it at synthesized pins under `tests/fixtures/` and nothing can point it outside the module. A planted `TF_VAR_bastion_pin_path` gains nothing: the precondition still requires the file to equal the Terraform key, and the generator reads the committed path, not the variable.
 - **The precondition on `hcloud_server.bastion`:**
   - condition `local.bastion_pinned_host_key == trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)`
   - message: "bastion-ssh-host-key.pub does not equal the Terraform host key: run `bash scripts/capture-bastion-host-key.sh --expect-fingerprint <published fingerprint>` (T2 hold)". It never prints a key.
@@ -457,8 +514,8 @@ The jump port is the constant `2221`, defined once in the generator and read by 
 - **R10: the replace route refuses key replacement.** `bastion_host_replace_gate` and its TOCTOU re-check refuse any plan JSON with `delete` or `create` on `tls_private_key.bastion_host_ssh`, recovery (`none`) included: "a replace never mints a host key; rotation is #13116's pin-first sequence". This runs before the destroy, so the precondition never has to fire after the old server is gone.
 - **Birth.** A fresh birth mints a new key, which is unknown at plan. The precondition then defers to apply and fails there, after the key is created and before the server is. `bastion-host.md` gets the sequence: capture, pin PR, re-dispatch the birth. The birth gate allows the key as a no-op on the re-run (`bastion-host-birth-gate.sh` `key_touched`).
 - **`scripts/capture-bastion-host-key.sh`** (+ `.test.sh`, synthesized keys):
-  1. **Refusals.** It refuses under `CI`, and refuses when `terraform init`'s backend is not configured, with the message "no state backend: run from a session with prd_terraform access".
-  2. **Read.** It reads `terraform state show -no-color tls_private_key.bastion_host_ssh` through `scripts/lib/doppler-read.sh tf`, and refuses if the output holds `PRIVATE KEY`.
+  1. **Refusals.** It refuses when `CI` or `GITHUB_ACTIONS` is set, and refuses when `terraform init`'s backend is not configured, with the message "no state backend: run from a session with prd_terraform access".
+  2. **Read.** It reads one `terraform console` expression, `tls_private_key.bastion_host_ssh.public_key_openssh`, through `scripts/lib/doppler-read.sh tf` (the R3 pattern: never `terraform state show`, which prints the whole resource), and refuses if the output holds `PRIVATE KEY` or is not exactly one `ssh-ed25519` line.
   3. **Extract and compare.** It extracts `public_key_openssh` and prints the three-way result: the `ssh-keygen -lf` fingerprint, `terraform output -raw bastion_ssh_host_key_fingerprint`, and `--expect-fingerprint`. It refuses unless all three are equal.
   4. **Write.** It runs the key through `write-known-hosts.sh` and writes the pin.
   5. **Next commands.** It prints: `bash apps/web-platform/infra/bastion-ssh-host-key.test.sh`, then `git add apps/web-platform/infra/bastion-ssh-host-key.pub && git commit`.
@@ -482,7 +539,7 @@ The jump port is the constant `2221`, defined once in the generator and read by 
   - Otherwise it refuses unless the verdict is `clear`, with `bastion_replace_jump_refusal: ABORT — <verdict> … NOTHING HAS BEEN DESTROYED.`
   - It is called in `bastion-host-replace.yml`'s plan step after `bastion_host_replace_gate`, and again in its TOCTOU step.
 - **R10:** `bastion_host_replace_gate` gains the host-key refusal above. Its row lives in `test-bastion-host-replace-gate.sh`.
-- **R6:** `test-bastion-host-replace-workflow.sh` gains one row: the file stays `on: workflow_call` only, and every caller job declares `group: terraform-apply-web-platform-host`.
+- **R6:** `test-bastion-host-replace-workflow.sh` gains one row: the file stays `on: workflow_call` only, its only caller is `apply-web-platform-infra.yml`'s `bastion_host_replace` job, and that workflow declares `group: terraform-apply-web-platform-host` at workflow level (every job inherits it; the replace file itself declares no concurrency).
 - **C2 (R4):** `ci_key_rotation_gate <plan.json>`.
   - If the plan has no `delete`/`create` on any instance of `tls_private_key.ci_ssh`, it returns 0 **without** a live read, so ordinary merges gain no Cloudflare dependency.
   - Otherwise it refuses unless the verdict is `clear`.
@@ -498,9 +555,9 @@ The jump port is the constant `2221`, defined once in the generator and read by 
 ### F6 — `jump-dial-probe.yml` and `apps/web-platform/infra/scripts/jump-dial-probe.sh`
 
 - **Workflow shape.**
-  - `on: workflow_dispatch` only, with no inputs; job `if: github.ref == 'refs/heads/main'`.
+  - `on: workflow_dispatch` only, with no inputs; job `if: github.ref == 'refs/heads/main'`. That `if` is advisory: a dispatch with `--ref <branch>` runs that branch's copy of the file. The probe's secret reach (CI key, CF Access token, a public pin) is the same as every existing bridge caller, none of which has a protected `environment:`; that cross-workflow gap is filed as its own issue at ship, not widened here.
   - `permissions: contents: read`; `concurrency: jump-dial-probe` (no cancel); pinned checkout.
-  - The bridge runs in bash mode (`server-ip: 10.0.1.10`, with git-data inputs from the `GIT_DATA_SSH_HOST_KEY` pin and the git-data key fetched as `git-data-cutover.yml` does), then the probe script, then an `if: always()` teardown.sh.
+  - The bridge runs in bash mode (`server-ip: 10.0.1.10`, with only the `git-data-pin` input from `GIT_DATA_SSH_HOST_KEY`; the probe never fetches the git-data root key, because it logs in to no target), then the probe script, then an `if: always()` teardown.sh.
   - The security shape (environment, secrets, runner) mirrors `workspaces-luks-verify.yml`'s read-only job.
 - **Order.** `jump` first; then each non-holder target from the generated config (holder web-1: web-2, git-data). If the jump does not pass, the targets are not tried, and each prints `hostkey=skipped`.
 - **Per host.**
@@ -540,7 +597,7 @@ The jump port is the constant `2221`, defined once in the generator and read by 
 ## Implementation Phases
 
 1. **Measure first.** Record in `knowledge-base/project/specs/feat-one-shot-12867-jump-a/ja-evidence.md` a local container rehearsal:
-   - **Setup:** `ubuntu:24.04` with `openssh-server`, three containers on one docker network standing in for web-1, web-2 and git-data, plus a `soleur-jump`-shaped container (`restrict,port-forwarding`, `PermitOpen`). Host and client keys are synthesized. A local `socat` plays cloudflared on `127.0.0.1:2221`.
+   - **Setup:** `ubuntu:24.04` with `openssh-server`, three containers on one docker network standing in for web-1, web-2 and git-data, plus a `soleur-jump`-shaped container (`restrict,port-forwarding`, `PermitOpen`). Host and client keys are synthesized. A local `socat` plays cloudflared on `127.0.0.1:2222`.
    - **Run:** the action's real `run:` bodies (steps 4 to 8, with `terraform console` stubbed to return the containers' addresses, and iptables in a network namespace), then teardown.sh twice, for holder web-1 and for holder bastion.
    - **Record:**
      - `ssh -G` per host
@@ -811,7 +868,7 @@ tasks:
 **Deny list:** `proxycommand`, `localcommand`, `remotecommand` and `knownhostscommand` resolve to `none` or are absent.
 
 **By host class:**
-- `jump` and its holder aliases: no `proxyjump`, `port 2221`, `hostname 127.0.0.1`, `clearallforwardings no`.
+- `jump` and its holder aliases: no `proxyjump`, `port 2222`, `hostname 127.0.0.1`, `clearallforwardings no`.
 - Each non-holder target: `proxyjump jump`, `port 22`, `clearallforwardings yes`.
 
 **The known_hosts** holds exactly one line per alias, and that line's key equals the committed pin.
@@ -837,6 +894,7 @@ The expected rows are:
 | 6 | `ClearAllForwardings yes` on `Host jump` | jump-class `clearallforwardings no` row |
 | 7 | `User root` missing from target blocks (falls back to the runner user) | per-host user row |
 | 8 | the known_hosts gets web-2's key under alias web-1 | per-alias key-equals-pin compare |
+| 9 | pin-only git-data (no key) emits `IdentityFile` from `Host *` or drops `PreferredAuthentications none` | pin-only row: `preferredauthentications none` and no configured identity |
 
 **Harness rows.**
 - Replace `ssh` on PATH with a stub that prints nothing for `-G`: the suite must fail, not pass with zero rows.
@@ -853,6 +911,7 @@ The expected rows are:
 - `ProxyJump` or `ProxyCommand`
 - `root@127.0.0.1`
 - a `--to-ports 22NN` NAT
+- a command-line override of the pin: `StrictHostKeyChecking=(no|accept-new|off)`, `UserKnownHostsFile=`, `GlobalKnownHostsFile=`, `HostKeyAlgorithms=`, `KnownHostsCommand=`, or `-J ` (zero allowed hits; a `-o` beats every config block)
 
 A census arm with zero allowed hits finds no `jump *= *(true|false)` or `h.jump` in any `*.tf`, `*.tftest.hcl` or `*.test.sh`. The census's own fixtures are built by concatenation, and the named refusal rows in `web-hosts-generic.test.sh` are excluded by name.
 
@@ -886,8 +945,8 @@ A census arm with zero allowed hits finds no `jump *= *(true|false)` or `h.jump`
 - One precondition on `hcloud_server.bastion`.
 - The pin-shape test.
 - The regex twin of `write-known-hosts.sh`'s ED25519 arm.
-- The tftest pin runs use `command = apply`, with mock providers and `override_resource` on `tls_private_key.bastion_host_ssh` giving a synthesized public key. Mocked values are known at apply but read `(known after apply)` at plan on CI's 1.10.5, where `override_during` is not relied on. `ja-evidence.md` records the first run that shows the precondition firing on 1.10.5.
-- `var.bastion_pin_path` points at synthesized pin fixtures written by the test harness under the test directory.
+- The tftest pin runs use `command = apply` with `plan_options { target = [hcloud_server.bastion] }`, mock providers, `override_resource` on `tls_private_key.bastion_host_ssh` giving a synthesized public key, and `mock_resource` id defaults (`"1"`) for the hcloud network, server, firewall, ssh_key, placement_group and volume (a random mocked `hcloud_network.private.id` is not a number, and a whole-root apply hits remote-exec provisioners). On 1.10.5 an override is unknown at plan and `override_during` does not exist (it arrives in 1.11.0), so `command = plan` cannot fire the precondition. **Run order:** the mismatch `apply` (expecting failure) runs first; once a matching apply has written the key to state, later runs can be `command = plan`. Measured 3/3 passing on 1.10.5 in a scratch copy of the root.
+- `var.bastion_pin_path` points at synthesized pin fixtures the harness writes under `apps/web-platform/infra/tests/fixtures/` (git-ignored, generated at test time).
 
 **Mutation matrix.**
 
@@ -968,8 +1027,10 @@ Recovery (`none`) is exempt from those three conditions. No run passes, recovery
 - every target in its list shows an `SSH-2.0-` banner and `hostkey=ok`, with at least one target
 
 `hostkey=ok` for a host means exit 255, plus both of these for that host's own alias, user and HostName:
-- the `-v` line `Host '<alias>' is known and matches the <ALG> host key`
-- the exact `<user>@<hostname>: Permission denied (` line
+- the whole-line `-v` match `^debug1: Host '<alias>' is known and matches the <ALG> host key\.$`
+- the whole-line match `^<user>@<hostname>: Permission denied \(`
+
+Any host-key failure text outranks `ok`. Remote-controlled text (server version string, login banner) cannot satisfy an anchored `debug1:` line for the wrong alias.
 
 The bridge's up-check uses the same function.
 
@@ -1067,7 +1128,7 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
 
 ## Class R Checks
 
-- Unverified: `terraform state show` redacting `private_key_openssh` in this provider version - the capture script refuses if the output holds `PRIVATE KEY`, measured at capture.
+- Unverified: the capture's `terraform console` read of `public_key_openssh` through `doppler-read.sh tf` on the operator's session - the script refuses on anything but one `ssh-ed25519` line, measured at capture.
 - Unverified: the Cloudflare tunnel-config read inside `bastion-host-replace.yml` (credentials present in that job) - the verifier's use of the helper is the precedent; the DR-1 test stubs it; first live use is the next `plan_only` replace dispatch, whose log must show `jump_holder_verdict clear`.
 - Unverified: the tftest bastion pin precondition firing under `command = apply` with mocks on Terraform 1.10.5 - the first local run in Phase 2, recorded in `ja-evidence.md`.
 - Unverified: whether each `git-data-cutover.yml` job installs the doppler CLI before the bridge - read in the work phase; the moved "Fetch git-data root key" step installs it with the pinned action if not.
@@ -1154,11 +1215,11 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
 ## Test Scenarios
 
 - Holder web-1:
-  - `ssh -G jump`, `ssh -G web-1` and `ssh -G 10.0.1.10` each resolve `user root`, `hostkeyalias web-1`, `port 2221`, `hostname 127.0.0.1` and no proxyjump.
+  - `ssh -G jump`, `ssh -G web-1` and `ssh -G 10.0.1.10` each resolve `user root`, `hostkeyalias web-1`, `port 2222`, `hostname 127.0.0.1` and no proxyjump.
   - `ssh -G web-2` resolves `user root`, `proxyjump jump` and `hostname 10.0.1.11`.
 - Holder bastion: `ssh -G jump` resolves `user soleur-jump`, `hostkeyalias bastion` and `hostkeyalgorithms ssh-ed25519`, and `ssh -G web-1` resolves `proxyjump jump`.
 - Holder web-1 never opens the bastion pin, so the draft's header-only pin breaks neither bash nor Terraform mode.
-- Bash mode installs no NAT rule (the iptables stub logs no `-A`). Terraform mode with holder web-1 installs exactly two rules: web-1 public to `2221`, and web-2 public to `2232`.
+- Bash mode installs no NAT rule (the iptables stub logs no `-A`). Terraform mode with holder web-1 installs exactly two rules: web-1 public to `2222`, and web-2 public to `2232`.
 - teardown.sh with no bridge env set exits 0 and calls nothing. Run twice after a full bridge, the second run deletes nothing and exits 0.
 - The jump up-check sees `Host key verification failed` twice, then an ok: three logged attempts, then a pass.
 - The bridge with `git-data-key`/`git-data-pin` exports `GIT_DATA_SSH=ssh -F <cfg>`, and `ssh -G git-data` resolves `proxyjump jump`, `hostkeyalias git-data` and identity the git-data key.
@@ -1181,7 +1242,8 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
 - When ProxyJump is set, a later ProxyCommand is ignored, so a ProxyCommand mutation cannot go red on a target block. Use an accumulating option.
 - ProxyJump's child ssh does not inherit command-line `-o` options, so `PreferredAuthentications=none` applies to the target only. Stderr from the jump hop is mixed in, which is why Guard 6 matches on alias, user and HostName.
 - `terraform console` prints only the last result when piped (#13149); keep one expression per call.
-- Mocked tftest values read `(known after apply)` at plan on 1.10.5, so the pin runs use `command = apply`.
+- On 1.10.5 an `override_resource` value is unknown at plan and `override_during` is unsupported, so the pin runs use `command = apply`, targeted at `hcloud_server.bastion`, mismatch run first.
 - The precondition fires on every plan that includes `hcloud_server.bastion`, including a full operator plan and this draft's `infra-validation` plan. The pin must be captured before J-a merges (T2, R11).
 - The pin-shape test is RED on the draft by design. Do not "fix" it with a synthesized key line.
+- #12880 (git-data nftables SSH source allowlist) must admit the jump holder's private address; J-b's flip moves it to `10.0.1.70`.
 - Edit instructions are anchored on step `name:` values. The line numbers in `### Relevant files` move once the PR edits earlier lines.
