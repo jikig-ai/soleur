@@ -23,7 +23,7 @@ PR #13621 renews the encryption-posture ledger exceptions. Two things went wrong
 - The defect is already tracked on #8348 (duplicates #8575 and #9028). I added this occurrence there and put the diagnosis in ship's `references/ci-run-diagnosis.md`.
 - I amended the plan: AC11 now carries a note naming the comment-only `.github/` edit, and the case count reads 196.
 
-> **Superseded 2026-12-07 (#13657):** a byte-identical tree alone does not prove the rebase is right: rebasing onto an older sync merge's `main` side also leaves the tree unchanged while replaying `main`'s later commits into the PR. Follow `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which also checks that the newest merge's `main` side is an ancestor of the result.
+> **Superseded 2026-12-07 (#13657):** a byte-identical tree alone does not prove the rebase is right: rebasing onto an older sync merge's `main` side also leaves the tree unchanged while replaying `main`'s later commits into the PR. Follow `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which rebases onto the newest sync merge's `main` side rather than `origin/main`, and also requires `git cherry origin/main HEAD` to show no replayed `main` commit.
 
 ## Key Insight
 
