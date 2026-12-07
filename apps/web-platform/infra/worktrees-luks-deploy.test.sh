@@ -403,12 +403,12 @@ assert_ok "11b. ci-deploy.sh binds disjoint sibling mounts (<gen>/worktrees + <g
 echo ""
 echo "=== worktrees-luks-deploy: ${PASS} passed, ${FAIL} failed (${TOTAL} total) ==="
 if (( PASS + FAIL != TOTAL )); then
-  printf 'FATAL: accounting identity violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
+  printf '[FATAL] accounting identity violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
   exit 1
 fi
 MIN_PASS=26
 if (( PASS < MIN_PASS )); then
-  printf 'FATAL: pass floor violated: PASS(%d) < MIN_PASS(%d)\n' "$PASS" "$MIN_PASS" >&2
+  printf '[FATAL] anti-vacuity assertion floor violated: PASS(%d) < MIN_PASS(%d)\n' "$PASS" "$MIN_PASS" >&2
   exit 1
 fi
 if (( FAIL > 0 )); then
