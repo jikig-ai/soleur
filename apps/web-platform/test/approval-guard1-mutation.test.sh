@@ -299,6 +299,55 @@ M("G1-RV1-sql-trigger-drops-the-revoke-edge", SQL, E("       ('approved', 'expir
 M("G1-RV2-sql-decide-deny-no-longer-revokes", SQL, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_MIG, [K_REVOKE])
 M("G1-RV3-ts-machine-drops-the-revoke-edge", SVC, E('  ["approved", "rejected"],\n', ""), T_SVC, ["allows exactly pending->approved|rejected|expired, approved->consumed|expired and the Owner revoke approved->rejected"])
 M("G1-RV4-decide-outcome-revoked-unknown", DECIDE, E('"conflict", "revoked", "expired"', '"conflict", "expired"'), T_SVC, ["maps every outcome and keeps the not-authorised error distinct"])
+# #11637 PR-3a: migration 198 replaced decide_approval, create_approval_request and the guard, and added
+# create_vend_approval_request; the live functions are 198's. Each row mutates 198 and is killed by the 198 shape test,
+# which holds 198's bodies equal to 180's plus the reviewed edits (198-body-edits.ts) and pins the CHECK and grants.
+# Guards 1-2 of the PR-3a plan (CTO F27). The SQL behaviour itself is proven live in
+# test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts (rls-authz-fuzz.yml), which no battery can run.
+M198 = "supabase/migrations/198_approval_request_vend_surfaces.sql"
+T_198 = "test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"
+K198_DECIDE = "body: decide_approval"
+K198_CREATE = "body: create_approval_request"
+K198_VEND = "body: create_vend_approval_request"
+K198_GUARD = "body: approval_request_guard"
+K198_CHECK = "exactly one vend shown-hash CHECK, with the IS NOT NULL conjunct"
+M("G198-4-decide-without-owner-check", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND;"), T_198, [K198_DECIDE])
+M("G198-4b-decide-owner-polarity-inverted", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND AND NOT COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);"), T_198, [K198_DECIDE])
+M("G198-2b-decide-accepts-overdue", M198, E("  IF v_row.status IN ('pending', 'approved') AND v_row.expires_at <= now() THEN", "  IF FALSE THEN"), T_198, [K198_DECIDE])
+M("G198-9b-decide-closed-flag-never-refuses", M198, E("  IF NOT FOUND OR v_closed THEN", "  IF NOT FOUND THEN"), T_198, [K198_DECIDE])
+M("G198-RV2-decide-deny-no-longer-revokes", M198, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_198, [K198_DECIDE])
+M("G198-CAP1-tool-call-conversation-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_CREATE])
+M("G198-CAP2-tool-call-workspace-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 20 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 2000 THEN"), T_198, [K198_CREATE])
+M("G198-CAP3-vend-conversation-cap-dropped", M198, E("AND tool_name = 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name = 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_VEND])
+M("G198-CAP4-caps-not-per-class", M198, E("           AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "           AND true) >= 5 THEN"), T_198, [K198_CREATE])
+M("G198-N1-notify-window-slides-again", M198, E("       AND x.notify_sent_at > now() - interval '10 minutes'", "       AND x.created_at > now() - interval '10 minutes'", count=2, nth=1), T_198, [K198_CREATE])
+M("G198-N2-notify-sent-at-not-write-once", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     THEN"), T_198, [K198_GUARD])
+M("G198-ST1-deny-window-from-decided-at", M198, E("         AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds'", "         AND COALESCE(decided_at, revoked_at) > now() - interval '3600 seconds'"), T_198, [K198_VEND])
+M("G198-ST2-deny-stickiness-dropped", M198, E("      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431';\n", ""), T_198, [K198_VEND])
+M("G198-TTL-vend-ttl-widened", M198, E("     'pending', now() + interval '3600 seconds'", "     'pending', now() + interval '86400 seconds'"), T_198, [K198_VEND])
+# Guard 1 (vend approve requires the shown hash)
+M("G198-G1-1-vend-check-dropped", M198, E("""ALTER TABLE public.approval_request
+  ADD CONSTRAINT approval_request_vend_shown_hash_check
+  CHECK (tool_name <> 'mcp__soleur_platform__credential_vend'
+         OR status NOT IN ('approved', 'consumed')
+         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))
+  NOT VALID;
+""", ""), T_198, [K198_CHECK])
+M("G198-G1-6-vend-check-not-null-conjunct-dropped", M198, E("         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))\n  NOT VALID;", "         OR (shown_action_sha256 = action_sha256))\n  NOT VALID;"), T_198, [K198_CHECK])
+M("G198-G1-2-decide-skips-hash-comparison", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND false THEN"), T_198, [K198_DECIDE])
+M("G198-G1-2b-decide-accepts-missing-hash", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND (p_shown_action_sha256 <> v_row.action_sha256) THEN"), T_198, [K198_DECIDE])
+M("G198-G1-4c-shown-hash-in-identity-list", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at\n     OR NEW.shown_action_sha256 IS DISTINCT FROM OLD.shown_action_sha256 THEN"), T_198, [K198_GUARD])
+M("G198-G1-7-guard-lets-non-vend-set-shown-hash", M198, E("          OR NEW.tool_name <> 'mcp__soleur_platform__credential_vend') THEN", "          ) THEN"), T_198, [K198_GUARD])
+# Guard 2 (vend rows are created only by the vend RPC)
+M("G198-G2-1-create-accepts-vend", M198, E("""  IF p_tool_name = 'mcp__soleur_platform__credential_vend' THEN
+    RAISE EXCEPTION 'approval: credential vend requests are created by create_vend_approval_request' USING ERRCODE = '22023';
+  END IF;
+""", ""), T_198, [K198_CREATE])
+M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to pg_catalog, public, pg_temp, service_role only"])
+M("G198-G2-3-vend-rpc-accepts-tool-call-names", M198, E("""  IF p_tool_name IS DISTINCT FROM 'mcp__soleur_platform__credential_vend' THEN
+    RAISE EXCEPTION 'approval: create_vend_approval_request creates credential vend requests only' USING ERRCODE = '22023';
+  END IF;
+""", ""), T_198, [K198_VEND])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -1047,8 +1096,8 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 374 rows today (#11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=374
+# 397 rows today (#11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
+MIN_MUTANTS=397
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1223,7 +1272,7 @@ fi
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
 EXPECT_EQUIV=4
 EXPECT_RESID=2
-MIN_KILLED=368
+MIN_KILLED=391
 if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
   printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
   exit 1

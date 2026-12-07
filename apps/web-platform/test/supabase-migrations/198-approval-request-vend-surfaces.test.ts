@@ -63,9 +63,9 @@ function vendShownChecks(sql: string): string[] {
 
 describe("198: the replaced bodies are 180's plus exactly the reviewed edits", () => {
   it.each([
-    ["approval_request_guard", m180, GUARD, up, GUARD, GUARD_EDITS],
-    ["create_approval_request", m180, CREATE, up, CREATE, CREATE_EDITS],
-    ["decide_approval", m180, DECIDE180, up, DECIDE198, DECIDE_EDITS],
+    ["body: approval_request_guard", m180, GUARD, up, GUARD, GUARD_EDITS],
+    ["body: create_approval_request", m180, CREATE, up, CREATE, CREATE_EDITS],
+    ["body: decide_approval", m180, DECIDE180, up, DECIDE198, DECIDE_EDITS],
   ] as const)("%s", (_n, from, [s0, e0], to, [s1, e1], edits) => {
     const before = seg(from, s0, e0);
     const after = seg(to, s1, e1);
@@ -74,7 +74,7 @@ describe("198: the replaced bodies are 180's plus exactly the reviewed edits", (
     expect(applyEdits(before, edits)).toBe(after);
   });
 
-  it("create_vend_approval_request is 198's create_approval_request plus exactly the reviewed edits", () => {
+  it("body: create_vend_approval_request is 198's create_approval_request plus exactly the reviewed edits", () => {
     const base = applyEdits(seg(m180, CREATE[0], CREATE[1]), CREATE_EDITS);
     expect(applyEdits(base, VEND_EDITS)).toBe(seg(up, VENDFN[0], VENDFN[1]));
   });
