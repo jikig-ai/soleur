@@ -44,7 +44,7 @@ Script: in-place, sequential; the unmutated control first. Logs were kept under 
 | # | Mutation | Rows that went red | Verdict |
 |---|---|---|---|
 | control | unmutated hook and suite, union of every selection below (62 rows, 134 checks) | none | green |
-| M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows (lexer-empty decides through `LE_CLOCK` and stays green, as designed), `slow-none`, `slow-rec-empty`; the census too (a listed line changed) | KILLED |
+| M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows, and the `deadline_row lexer-empty` row goes red too: its condition also reads BOUND_CLOCK, which M-a stops setting; `slow-none`, `slow-rec-empty`; the census too (a listed line changed) | KILLED |
 | M-a2 | `decide_walk` reads `(( SECONDS >= DEADLINE_S ))` directly instead of `clock_tripped` | census; the 7 `deadline_row` landing checks whose anchor moved | KILLED |
 | M-a3 | `record_trip` no longer sets `BOUND_CLOCK` | R2-reorder, the 6 TRIP-forced R4 rows | KILLED |
 | M-b | the decision drops `&& BOUND_CAP == 0` | R3 | KILLED |
@@ -65,3 +65,17 @@ Script: in-place, sequential; the unmutated control first. Logs were kept under 
 No survivor. Each mutant was applied in place to the worktree file from a pristine copy, landing-checked (the file differs from
 the pristine copy, the anchor occurred exactly once, `bash -n` passes), run in reduced `DCG_ROWS` mode on its designed rows, then
 restored from the pristine copy and compared byte for byte (`filecmp`, all restored); `git diff HEAD -- plugins/` was empty after.
+
+## Fix-round-1 re-run (2026-12-07, CTO ruling "Fix round 1 F7")
+
+This run used a scratch copy of the hook selected with `GUARD_HOOK`; the live hook was never mutated. Each run was narrowed with `DCG_ROWS`, run under `nice -n 19` with a 900 s timeout, at host load 38 at the start and 81-86 at the end.
+
+| Run | Mutation | Result |
+|---|---|---|
+| control | none | green: 135 of 135 checks, including the six R8 path-walk rows |
+| M-a | `clock_tripped` stops setting BOUND_CLOCK | KILLED, 25 checks red. The `deadline_row lexer-empty` row now goes red as well, because its condition also reads BOUND_CLOCK. |
+| M-b | `cap_bound` stops setting BOUND_CAP | KILLED: R3 and the census went red. The run then hit the 900 s timeout under load. |
+| M-h | the bound-deadline emit becomes `ask` | **OWED**: no row completed within 900 s at load 80+, so the result is inconclusive, not a survival |
+| M-o (the F4 mutant, called M-n in the ruling; M-n was already taken) | `phys_walk` drops the literal fallback for a failed walk | **OWED**: killed at 913 s with no rows complete, inconclusive |
+
+M-h and M-o remain a blocker for marking the PR ready until they are re-run on a quieter host.

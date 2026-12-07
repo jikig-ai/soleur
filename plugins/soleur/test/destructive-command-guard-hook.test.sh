@@ -100,6 +100,7 @@ README_SENT_HOSTED=$'Not active in Soleur-hosted sessions: hosted Bash runs in t
 README_SENT_UNREADABLE='The guard also asks, rather than allows, when it cannot read a command it was given: an oversized or unparsable command, a path, command name or option longer than 4096 bytes, `env -S`, or wrappers nested more than eight deep (the last two only on a command the guard parses in full, which any command that spells `rm`, `destroy` or `push`, or uses a quote or `$`, is). You may meet such an ask on a command that is not destructive.'
 README_SENT_KILL='`SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` turns it off.'
 README_KILL_REST=' Set it in your own shell before you start the session; the'
+README_SENT_DEADLINE_PREFER='For a refusal like this, prefer running the command yourself in your own terminal over turning the guard off.'
 README_SENT_DEADLINE='On a busy machine it can also refuse a command because it ran out of time checking it (rule id `bound-deadline`), even when nothing in the part it read was destructive: the command was not run and the rest of it was not checked, and the agent is told to send it again once, then split it, then stop and report the task as blocked.'
 # Loud first line for any run that is not the full gate. NOTFULL is repeated before the summary.
 NOTFULL=""
@@ -830,7 +831,7 @@ LH() {
 ASK_LEAD='The guard paused this command and is asking you. It has not run yet and runs only if you approve.'
 ASK_LEAD_RX='The guard paused this command and is asking you\. It has not run yet and runs only if you approve\. '
 # bound_row <label> <want> <cwd-template> <command> [reason ERE] [ENV=VAL ...]: a literal row that ALSO asserts the answer arrived in
-# under 5 s. The hook's own deadline is 6 s of the harness's 10 s timeout. Times are whole-second deltas of `date +%s`,
+# under 5 s. The hook's own deadline is 6 s of the harness's 30 s timeout. Times are whole-second deltas of `date +%s`,
 # so a delta below 5 proves the real elapsed time was below 5 s. Contention caveat: a machine under heavy load can make
 # a correct hook read as slow here; that is the signal the row exists to give, not a flake to widen away.
 bound_row() {
@@ -889,7 +890,7 @@ _R2=("bound-deadline R2: a record trip after rm -rf / was read keeps the recursi
 _R2C=("bound-deadline R2-control: echo; rm -rf /; echo with no seam denies recursive-delete-home" deny - 'echo "a"; rm -rf /; echo "b"' "${DENY_RX}recursive-delete-home: ")
 _R2R=("bound-deadline R2-reorder: a record trip BEFORE rm -rf / was read denies bound-deadline (the delete was not in the part read)" deny - 'echo "a"; rm -rf /; echo "b"' "$_BD_RX" "$_TR1")
 _R2Z=("bound-deadline R2-zero: a deadline trip before the first record is read (rm -rf / never read) denies bound-deadline" deny - 'rm -rf /; echo "a"' "$_BD_RX" "$_DL0")
-_R2A=("bound-deadline R2-ask: a record trip after terraform destroy keeps the infra-destroy ask and appends the bound sentence" ask - 'terraform destroy; echo "a"' "^${ASK_LEAD_RX}infra-destroy: .*too large to check in full" "$_TR1")
+_R2A=("bound-deadline R2-ask: a record trip after terraform destroy keeps the infra-destroy ask and appends the bound sentence" ask - 'terraform destroy; echo "a"' "^${ASK_LEAD_RX}infra-destroy: .*stopped checking the rest of this command because it ran out of time" "$_TR1")
 _R3=("bound-deadline R3: a word cap then a record trip keeps the bare bound ask and names the cap, not the clock" ask - "rm -rf ${_W4097}; echo \"a\"" "^${ASK_LEAD_RX}bound: .*word longer than 4096" "$_TR1")
 
 # Instrument self-test, part 2: the helpers that OWN the verdict (verdict_of, chk, jqchk and env_row's comparison) are driven with a
@@ -996,8 +997,9 @@ ASKEOF
     # a stub that answers right after 6 s fails only the 5 s limit
     _st_call slow.sh bad bound_row "self-test: bound_row" ask - 'ls' || _st_fatal "bound_row passed a hook that answers correctly after 6 s (the 5 s limit)"
     # The bound-deadline rows (P7, ADR-277 addendum 2026-12-06): each is driven with the stub that gives its right answer (ok) and with the
-    # likely wrong ones (bad): the other decision, the other rule id, the unchanged hook's answer (ask-destroy-nonote for R2-ask) and the
-    # answer of M-m (ask-bound-clock for R3: the clock named instead of the cap). A row that passes a wrong stub is vacuous.
+    # likely wrong ones (bad): the other decision, the other rule id, the unchanged hook's answer (ask-destroy-nonote for R2-ask), a clock-only
+    # trip called too large (ask-destroy-large for R2-ask) and the answer of M-m (ask-bound-clock for R3: the clock named instead of the cap).
+    # A row that passes a wrong stub is vacuous.
     _st_stub() { # <stub name> <ask|deny> <reason>: a hook that prints this one answer
       assert_fixture_dir "$WORK"
       "$JQ_BIN" -nc --arg d "$2" --arg r "$3" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}} + (if $d == "deny" then {systemMessage: $r} else {} end)' > "$WORK/selftest/$1.json" || harness_die "selftest stub $1"
@@ -1005,7 +1007,8 @@ ASKEOF
     }
     _st_stub ask-bound.sh ask "$ASK_LEAD bound: the destructive-command guard stopped checking this command because it is too large to check in full (a word longer than 4096 bytes); it was not recognised as destructive."
     _st_stub ask-bound-clock.sh ask "$ASK_LEAD bound: the destructive-command guard stopped checking this command because it is too large to check in full (the 6 s time limit was reached while reading the lexer output); it was not recognised as destructive."
-    _st_stub ask-destroy.sh ask "$ASK_LEAD infra-destroy: this command runs terraform or tofu destroy. Matched command: [terraform destroy]. The guard also stopped checking the rest of this command because it is too large to check in full (the 6 s time limit was reached while reading the lexer output), so other parts of it were not checked."
+    _st_stub ask-destroy.sh ask "$ASK_LEAD infra-destroy: this command runs terraform or tofu destroy. Matched command: [terraform destroy]. The guard also stopped checking the rest of this command because it ran out of time (the 6 s time limit was reached while reading the lexer output), so other parts of it were not checked."
+    _st_stub ask-destroy-large.sh ask "$ASK_LEAD infra-destroy: this command runs terraform or tofu destroy. Matched command: [terraform destroy]. The guard also stopped checking the rest of this command because it is too large to check in full (the 6 s time limit was reached while reading the lexer output), so other parts of it were not checked."
     _st_stub ask-destroy-nonote.sh ask "$ASK_LEAD infra-destroy: this command runs terraform or tofu destroy. Matched command: [terraform destroy]."
     _st_stub deny-deadline.sh deny "This command was NOT run. bound-deadline: the destructive-command guard ran out of time while checking this command (the 0 s time limit was reached while reading the lexer output)."
     _st_stub deny-home.sh deny "This command was NOT run. recursive-delete-home: this command recursively deletes the filesystem root. Matched command: [rm -rf /]."
@@ -1013,8 +1016,7 @@ ASKEOF
       local right="$1" wrongs="$2" w; shift 2
       _st_call "$right" ok bound_row "$@" || _st_fatal "the row '$1' did not pass a hook that gives its right answer ($right)"
       for w in $wrongs; do
-        # a wrong stub that is missing or broken fails the row for the wrong reason (rc 127, no output): it must exist and answer ask or deny
-        [[ -f "$WORK/selftest/$w" && -x "$WORK/selftest/$w" ]] || _st_fatal "the wrong-answer stub $w is missing or not executable"
+        # a wrong stub that is missing or broken fails the row for the wrong reason (rc 127, no output): the answer check below catches it
         _st_call "$w" bad bound_row "$@" || _st_fatal "the row '$1' passed a hook that gives a wrong answer ($w)"
         [[ "$GOT" == ask || "$GOT" == deny ]] || _st_fatal "the wrong-answer stub $w answered '$GOT', not ask or deny"
       done
@@ -1025,7 +1027,7 @@ ASKEOF
     _st_drive deny-home.sh "deny-deadline.sh" "${_R2C[@]}"
     _st_drive deny-deadline.sh "deny-home.sh" "${_R2R[@]}"
     _st_drive deny-deadline.sh "deny-home.sh" "${_R2Z[@]}"
-    _st_drive ask-destroy.sh "ask-destroy-nonote.sh deny-deadline.sh ask-bound.sh" "${_R2A[@]}"
+    _st_drive ask-destroy.sh "ask-destroy-nonote.sh ask-destroy-large.sh deny-deadline.sh ask-bound.sh" "${_R2A[@]}"
     _st_drive ask-bound.sh "ask-bound-clock.sh deny-deadline.sh ask-destroy.sh" "${_R3[@]}"
   fi
 fi
@@ -1069,14 +1071,23 @@ chk "constants: no bare 8 or 200 stands in for MAX_WRAP / QUOTE_MAX in a compari
 chk "constants: the size texts are built from MAX_ENVELOPE / SCAN_MAX_SEG / SCAN_MAX_TOTAL, not typed (no literal '64 KiB' or '256 KiB' in the code)" "$([[ "$_hcode" != *'64 KiB'* && "$_hcode" != *'256 KiB'* && "$_hcode" == *'MAX_ENVELOPE / 1024'* && "$_hcode" == *'SCAN_MAX_SEG / 1024'* && "$_hcode" == *'SCAN_MAX_TOTAL / 1024'* ]] && echo ok)"
 chk "constants: the read-time judge extension is capped (DEADLINE_S never above 9 s, well inside the harness's 30 s kill)" "$([[ "$_hcode" == *'DEADLINE_S=$((SECONDS + 2))'* && "$_hcode" == *'(( DEADLINE_S > 9 )) && DEADLINE_S=9'* ]] && echo ok)"
 chk "constants: no message names DEADLINE_S as the limit (the read-time extension moves it); the messages name LIMIT_S" "$([[ "$_hcode" != *'${DEADLINE_S} s time limit'* && "$_hcode" == *'${LIMIT_S} s time limit'* ]] && echo ok)"
+# The bound-deadline tail also goes out through emit_fixed on the jq-fallback path, printed into JSON as it is: the text between ${AMARK} and
+# ${PERSON_TAIL} on the hook's one DEADLINE_TAIL= line must be plain printable ASCII with no backtick, $, double quote or backslash.
+_dt_n="$(grep -cE '^DEADLINE_TAIL=' "$GUARD_HOOK" 2>/dev/null)"; _dt_line="$(grep -E '^DEADLINE_TAIL=' "$GUARD_HOOK" 2>/dev/null)"
+_dt=""; _dt_rx='^[ -~]*$'
+if [[ "$_dt_line" == 'DEADLINE_TAIL="${AMARK}'*'${PERSON_TAIL}"' ]]; then _dt="${_dt_line#'DEADLINE_TAIL="${AMARK}'}"; _dt="${_dt%'${PERSON_TAIL}"'}"; fi
+if [[ "$_dt_n" == 1 && -n "$_dt" && "$_dt" =~ $_dt_rx && "$_dt" != *'`'* && "$_dt" != *'$'* && "$_dt" != *'"'* && "$_dt" != *'\'* ]]; then _x=ok; else _x=bad; fi
+chk "constants: the DEADLINE_TAIL text (between \${AMARK} and \${PERSON_TAIL}) is plain printable ASCII with no backtick, \$, double quote or backslash" "$_x" "lines=$_dt_n text: ${_dt:0:120}"
 # Census (Guard 1 assembly, ADR-277 addendum 2026-12-06): the decision denies `bound-deadline` only when a clock tripped and no cap did, so the
 # hook must read its clock ONLY through clock_tripped (and the test seam record_trip), and send every lexer-path size cap through cap_bound.
 # Four CLOSED lists of reviewed code lines (comment-stripped as _hcode is, whitespace-trimmed, matched whole): every code line that reads a
-# clock (SECONDS, EPOCHSECONDS, EPOCHREALTIME, date +%s, a printf %(...)T), every code line that assigns BOUND_SOFT (=, +=, printf -v), every
-# code line that assigns one of the trip flags BOUND_CLOCK, BOUND_CAP, CAP_WHY (=, +=, printf -v; a comparison such as BOUND_CAP == 0 is not
-# one), and every call of deny_deadline must be one of them. Any other spelling of a clock read, a cap that sets BOUND_SOFT itself, a new
-# write of a trip flag or a new deny site is a new line and reds; a change to a listed line forces a fresh review here. Floors: each helper
-# is called at least once. (catches M-a2 and M-c; it also reds on any edit to a listed line: M-a, M-g and the equivalent M-c2)
+# clock (SECONDS, EPOCHSECONDS, EPOCHREALTIME, a `date` word followed by +%s, +"%s" or +'%s', a printf %(...)T), every code line that assigns
+# BOUND_SOFT (=, +=, printf -v), every code line that writes one of the trip flags BOUND_CLOCK, BOUND_CAP, CAP_WHY (an assignment with or
+# without spaces or a subscript, a compound assignment such as += or |=, unset, read, ++ or --, ${X:=...}, printf -v with the name quoted or
+# not; a comparison such as BOUND_CAP==0 is not one), and every code line that can emit bound-deadline (a line naming the rule id, or a
+# deny_deadline call) must be one of them. Any other spelling of a clock read, a cap that sets BOUND_SOFT itself, a new write of a trip flag
+# or a new line emitting bound-deadline anywhere is a new line and reds; a change to a listed line forces a fresh review here. Floors: each
+# helper is called at least once. (catches M-a2 and M-c; it also reds on any edit to a listed line: M-a, M-g and the equivalent M-c2)
 _CEN_SECONDS=(
   'SECONDS=0'
   'clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }'
@@ -1090,22 +1101,34 @@ _CEN_SOFT=(
   'BOUND_SOFT="the ${LIMIT_S} s time limit was reached while reading the lexer output"; BOUND_READ=1'
   "$_DL_READ"
 )
+# the record seam's trip helper: one definition, used by the flag list and by the census self-test's compliant fixture
+_CEN_REC_TRIP='record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }'
 _CEN_FLAG=(
   'BOUND_CLOCK=0; BOUND_CAP=0; CAP_WHY=""'
   "${_CEN_SECONDS[1]}"
-  'record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }'
+  "$_CEN_REC_TRIP"
   "${_CEN_SOFT[1]}"
 )
+# every code line that can emit bound-deadline: the emit_fallback branch (its test and its fixed text), the deny_deadline body, and each
+# deny_deadline call (the lexer alarm, lexer-empty, the decision's clock-only trip, a failed path walk)
 _CEN_DENY=(
+  'if [[ "$1" == deny && "$fid" == bound-deadline ]]; then'
+  'emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${SEAM_NOTE}${DEADLINE_TAIL}"'
+  'checked_emit deny "bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"'
   "\"lexer alarm\") deny_deadline \"the parser's 2 s time limit was reached\" \"this machine is busy or the command is hard to parse\" ;;"
   '(( LE_CLOCK == 1 && BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"'
+  '(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "a path could not be resolved because a check process failed" "this machine is short of memory or processes"'
   '(( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"'
 )
-_CEN_FIX='read the clock only through clock_tripped (or record_trip); send every size cap through cap_bound; set BOUND_CLOCK, BOUND_CAP and CAP_WHY only in those helpers; review a new deny_deadline call here; see the CLOCK AND CAPS comment above clock_tripped'
-_CEN_RX_SEC='(^|[^A-Za-z0-9_])(SECONDS|EPOCHSECONDS|EPOCHREALTIME)([^A-Za-z0-9_]|$)|date[[:space:]]+[^|;&]*\+%s|%\([^)]*\)T'
+_CEN_FIX='read the clock only through clock_tripped (or record_trip); send every size cap through cap_bound; set BOUND_CLOCK, BOUND_CAP and CAP_WHY only in those helpers; review a new line that emits bound-deadline here; see the CLOCK AND CAPS comment above clock_tripped'
+_CEN_RX_SEC="(^|[^A-Za-z0-9_])(SECONDS|EPOCHSECONDS|EPOCHREALTIME)([^A-Za-z0-9_]|\$)|(^|[^A-Za-z0-9_])date[[:space:]]+[^|;&]*\\+[\"']?%s|%\\([^)]*\\)T"
 _CEN_RX_SOFT='(^|[^A-Za-z0-9_])BOUND_SOFT\+?=|printf[[:space:]]+-v[[:space:]]*BOUND_SOFT'
-_CEN_RX_FLAG='(^|[^A-Za-z0-9_])(BOUND_CLOCK|BOUND_CAP|CAP_WHY)\+?=|printf[[:space:]]+-v[[:space:]]*(BOUND_CLOCK|BOUND_CAP|CAP_WHY)'
-_CEN_RX_DENY='(^|[^A-Za-z0-9_])deny_deadline([^A-Za-z0-9_(]|$)'
+_CEN_N='(BOUND_CLOCK|BOUND_CAP|CAP_WHY)'
+_CEN_RX_FLAG="(^|[^A-Za-z0-9_])${_CEN_N}(\\[[^]]*\\])?[[:space:]]*[-+*/%&|^]?=([^=]|\$)"            # X=, X =, X[0]=, X+=, X|= (not X==)
+_CEN_RX_FLAG+="|(^|[^A-Za-z0-9_])(unset|read)[[:space:]]([^;&|]*[^A-Za-z0-9_])?${_CEN_N}([^A-Za-z0-9_]|\$)" # unset X, read -r X
+_CEN_RX_FLAG+="|(\\+\\+|--)[[:space:]]*${_CEN_N}([^A-Za-z0-9_]|\$)|(^|[^A-Za-z0-9_])${_CEN_N}[[:space:]]*(\\+\\+|--)"   # ++X, X++, --X, X--
+_CEN_RX_FLAG+="|\\\$\\{${_CEN_N}:?=|printf[[:space:]]+-v[[:space:]]*[\"']?${_CEN_N}"                     # ${X:=...}, printf -v X / "X"
+_CEN_RX_DENY='bound-deadline|(^|[^A-Za-z0-9_])deny_deadline([^A-Za-z0-9_(]|$)'
 census_verdict() { # <hook file> -> CV (ok|bad) and CV_WHY (the offending lines and the fix); no subshell for the verdict: both are globals
   local code ln t k hit bad="" h n
   code="$(grep -v '^[[:space:]]*#' "$1" 2>/dev/null | sed -E 's/[[:space:]]#([[:space:]].*)?$//')"
@@ -1125,7 +1148,7 @@ census_verdict() { # <hook file> -> CV (ok|bad) and CV_WHY (the offending lines 
     fi
     if [[ "$t" =~ $_CEN_RX_DENY ]]; then
       hit=0; for k in "${_CEN_DENY[@]}"; do [[ "$t" == "$k" ]] && hit=1; done
-      (( hit )) || bad+=" [a deny_deadline call that is not on the reviewed list: $t]"
+      (( hit )) || bad+=" [a line that can emit bound-deadline (the rule id or a deny_deadline call) that is not on the reviewed list: $t]"
     fi
   done <<<"$code"
   for h in clock_tripped record_trip cap_bound; do   # a call is the name not followed by ( (the definition is name() {)
@@ -1139,7 +1162,7 @@ census_verdict() { # <hook file> -> CV (ok|bad) and CV_WHY (the offending lines 
 # moved to another function (with clock_tripped reduced to `return 1`) and an empty file each fail (reported by _st_fatal, not through chk)
 assert_fixture_dir "$WORK"
 mkdir -p "$WORK/selftest" || harness_die "selftest mkdir"
-_cen_base() { printf '%s\n' 'SECONDS=0' 'DEADLINE_S=6' "${_CEN_SECONDS[1]}" 'record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }' \
+_cen_base() { printf '%s\n' 'SECONDS=0' 'DEADLINE_S=6' "${_CEN_SECONDS[1]}" "$_CEN_REC_TRIP" \
   "${_CEN_SOFT[1]}" 'BOUND_SOFT=""' '  if (( (FRN & 1023) == 0 )) && clock_tripped; then' "    ${_CEN_SOFT[2]}" "         ${_CEN_SOFT[3]}" \
   '           long_word_judged "$F" && cap_bound "a word longer"   # a trailing comment with SECONDS >= DEADLINE_S and BOUND_SOFT="x"' '  DEADLINE_S=$((SECONDS + 2))' \
   'if (( BOUND_CLOCK == 1 && BOUND_CAP == 0 )); then x=${CAP_WHY:-y}; fi'; }
@@ -1151,7 +1174,7 @@ _cen_base > "$WORK/selftest/census-ok.sh"
 _st_census ok census-ok.sh "a compliant hook"
 _ci=0
 for _s in 'if (( SECONDS>=DEADLINE_S )); then BOUND_WHY=x; fi' 'if [ "$SECONDS" -ge 6 ]; then BOUND_WHY=x; fi' '(( DEADLINE_S <= SECONDS )) && BOUND_WHY=x' '(( SECONDS > LIMIT_S )) && BOUND_WHY=x' \
-  'x=$EPOCHSECONDS' 't=$(date +%s)' 'printf -v t %(%s)T -1'; do
+  'x=$EPOCHSECONDS' 'x=$EPOCHREALTIME' 't=$(date +%s)' 't=$(date +"%s")' "t=\$(date +'%s')" 'printf -v t %(%s)T -1'; do
   _ci=$((_ci + 1)); { _cen_base; printf '%s\n' "$_s"; } > "$WORK/selftest/census-clock-$_ci.sh"
   _st_census bad "census-clock-$_ci.sh" "a hook with another clock spelling ($_s)"
 done
@@ -1162,10 +1185,22 @@ for _s in 'BOUND_SOFT+="x"' 'printf -v BOUND_SOFT %s x'; do
   _ci=$((_ci + 1)); { _cen_base; printf '%s\n' "$_s"; } > "$WORK/selftest/census-soft-$_ci.sh"
   _st_census bad "census-soft-$_ci.sh" "a hook that sets BOUND_SOFT another way ($_s)"
 done
-{ _cen_base; printf '%s\n' 'BOUND_CAP=1'; } > "$WORK/selftest/census-flag.sh"
-_st_census bad census-flag.sh "a hook that writes a trip flag outside the helpers (BOUND_CAP=1)"
+_ci=0
+for _s in 'BOUND_CAP=1' '(( BOUND_CAP = 1 ))' 'unset BOUND_CAP' 'read -r BOUND_CAP' '(( BOUND_CLOCK++ ))' '(( --BOUND_CLOCK ))' 'BOUND_CAP[0]=0' 'BOUND_CAP|=1' \
+  ': "${CAP_WHY:=x}"' 'printf -v "BOUND_CAP" %s 1' "printf -v 'CAP_WHY' %s x"; do
+  _ci=$((_ci + 1)); { _cen_base; printf '%s\n' "$_s"; } > "$WORK/selftest/census-flag-$_ci.sh"
+  _st_census bad "census-flag-$_ci.sh" "a hook that writes a trip flag outside the helpers ($_s)"
+done
+# reads and look-alikes are not writes: a comparison without spaces, a default expansion, and a word that merely ends in date before +%s
+_ci=0
+for _s in '((BOUND_CAP==0)) && x=1' 'x="${CAP_WHY:-y}"' 'x=$(update +%s)'; do
+  _ci=$((_ci + 1)); { _cen_base; printf '%s\n' "$_s"; } > "$WORK/selftest/census-read-$_ci.sh"
+  _st_census ok "census-read-$_ci.sh" "a hook with a read or a look-alike that is not a clock read or a flag write ($_s)"
+done
 { _cen_base; printf '%s\n' '  deny_deadline "x"'; } > "$WORK/selftest/census-deny.sh"
 _st_census bad census-deny.sh "a hook with a deny_deadline call that is not on the reviewed list"
+{ _cen_base; printf '%s\n' '  checked_emit deny "bound-deadline: x"'; } > "$WORK/selftest/census-deny-id.sh"
+_st_census bad census-deny-id.sh "a hook with a new line that emits bound-deadline without deny_deadline"
 printf '%s\n' 'SECONDS=0' "${_CEN_SECONDS[1]}" "${_CEN_SOFT[1]}" 'BOUND_SOFT=""' '# if clock_tripped || record_trip; then x; fi' 'x=1   # cap_bound "y"' > "$WORK/selftest/census-comments.sh"
 _st_census bad census-comments.sh "a hook whose helper calls appear only in comments (the comment strip)"
 { _cen_base | grep -vF "${_CEN_SECONDS[1]}"; printf '%s\n' 'clock_tripped() { return 1; }' 'raw_clock() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }'; } > "$WORK/selftest/census-moved.sh"
@@ -1174,15 +1209,18 @@ _st_census bad census-moved.sh "a hook whose raw clock read moved to another fun
 _st_census bad census-empty.sh "an empty file"
 census_verdict "$GUARD_HOOK"
 chk "census: every clock read goes through clock_tripped (or record_trip) and every lexer-path size cap through cap_bound (closed lists of reviewed lines)" "$CV" "$CV_WHY"
-# The alarm reason's "2 s" is a literal in the hook: it must be the lexer's ALARM_S, and the lexer must cancel its alarm before it prints the
-# records (an alarm after the print could cut a complete output, which the hook would read as a clock trip on a judged command).
+# The alarm reason's "2 s" is a literal in the hook: it must be the lexer's ALARM_S, the lexer must arm its alarm with ALARM_S (and make no
+# other alarm call), and it must cancel the alarm before it prints the records (an alarm after the print could cut a complete output, which the
+# hook would read as a clock trip on a judged command).
 _alarm_x=bad
 if [[ "$_hcode" == *"the parser's 2 s time limit"* && -f "$LEXER" ]] && grep -qE 'my \$ALARM_S[[:space:]]*=[[:space:]]*2;' "$LEXER"; then
-  _a0="$(grep -nE '^alarm 0;' "$LEXER" | cut -d: -f1)"; _pr="$(grep -nE '^print \$out' "$LEXER" | cut -d: -f1)"
-  # each must be a single line number (one match): a second print or a second alarm 0 is a change to review here
-  [[ "$_a0" =~ ^[0-9]+$ && "$_pr" =~ ^[0-9]+$ ]] && (( _a0 < _pr )) && _alarm_x=ok
+  _aa="$(grep -nE '^[[:space:]]*alarm \$ALARM_S;' "$LEXER" | cut -d: -f1)"; _an="$(grep -cE '^[[:space:]]*alarm[[:space:]]' "$LEXER")"
+  _a0="$(grep -nE '^[[:space:]]*alarm 0;' "$LEXER" | cut -d: -f1)"; _pr="$(grep -nE '^[[:space:]]*print \$out' "$LEXER" | cut -d: -f1)"
+  # each must be a single line number (one match, indented lines included): a second print, a second arming or a second alarm 0 is a change
+  # to review here, and the only alarm calls are the arming with ALARM_S and alarm 0
+  [[ "$_aa" =~ ^[0-9]+$ && "$_a0" =~ ^[0-9]+$ && "$_pr" =~ ^[0-9]+$ && "$_an" == 2 ]] && (( _aa < _a0 && _a0 < _pr )) && _alarm_x=ok
 fi
-chk "constants: the alarm reason's 2 s is the lexer's ALARM_S, and alarm 0 runs before the records are printed" "$_alarm_x" "alarm 0 at line ${_a0:-?}, print \$out at line ${_pr:-?} of $LEXER"
+chk "constants: the alarm reason's 2 s is the lexer's ALARM_S, the lexer arms its alarm with ALARM_S, and alarm 0 runs before the records are printed" "$_alarm_x" "alarm \$ALARM_S at line ${_aa:-?}, alarm calls ${_an:-?}, alarm 0 at line ${_a0:-?}, print \$out at line ${_pr:-?} of $LEXER"
 _hdr=""; [[ -f "$GUARD_HOOK" ]] && _hdr="$(head -n 200 "$GUARD_HOOK")"
 if grep -qF 'SOLEUR_DISABLE_DESTRUCTIVE_GUARD' <<<"$_hdr" && grep -qi 'restart' <<<"$_hdr"; then _x=ok; else _x=bad; fi
 chk "the header documents the kill switch and that it needs a session restart" "$_x"
@@ -1267,10 +1305,10 @@ chk "hooks.json carries a PreToolUse entry that runs the hook" "$(_reg '[.hooks.
 chk "that entry's matcher matches Bash" "$(_reg '[.hooks.PreToolUse[] | select(.hooks | map(.command) | any(contains($h))) | select(.matcher as $m | "Bash" | test($m))] | length == 1')"
 chk "that entry's matcher does not match Edit or exec (D9: ^Bash$ only)" "$(_reg '([.hooks.PreToolUse[] | select(.hooks | map(.command) | any(contains($h)))] | length == 1) and ([.hooks.PreToolUse[] | select(.hooks | map(.command) | any(contains($h))) | select(.matcher as $m | ("Edit" | test($m)) or ("exec" | test($m)))] | length == 0)')"
 chk "the hook entry carries an explicit numeric timeout" "$(_reg '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains($h)) | .timeout | select(type == "number" and . > 0)] | length == 1')"
-chk "that timeout is exactly 30 s (the hook's own 9 s cap stays well inside it, so a starved hook still reaches its own decision)" "$(_reg '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains($h)) | .timeout | select(. == 30)] | length == 1')"
+chk "that timeout is exactly 30 s (the hook's own 9 s cap inside it makes it much more likely that a starved hook still reaches its own decision)" "$(_reg '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains($h)) | .timeout | select(. == 30)] | length == 1')"
 # the Antigravity registration carries the same entry and the same timeout (only this guard's entry: the other hooks keep theirs)
 AG_HOOKS_JSON="$REPO_ROOT/plugins/soleur/hooks/antigravity-hooks.json"
-chk "antigravity-hooks.json: that timeout is exactly 30 s too (the hook's own 9 s cap stays well inside it, so a starved hook still reaches its own decision)" "$("$JQ_BIN" -e --arg h destructive-command-guard.sh '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains($h)) | .timeout | select(. == 30)] | length == 1' "$AG_HOOKS_JSON" >/dev/null 2>&1 && printf ok || printf bad)"
+chk "antigravity-hooks.json: that timeout is exactly 30 s too (the hook's own 9 s cap inside it makes it much more likely that a starved hook still reaches its own decision)" "$("$JQ_BIN" -e --arg h destructive-command-guard.sh '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains($h)) | .timeout | select(. == 30)] | length == 1' "$AG_HOOKS_JSON" >/dev/null 2>&1 && printf ok || printf bad)"
 chk "the hook is registered after the snapshot guard" "$(_reg '[.hooks.PreToolUse | to_entries[] | select(.value.hooks | map(.command) | any(contains($h))) | .key][0] > ([.hooks.PreToolUse | to_entries[] | select(.value.hooks | map(.command) | any(contains("browser-snapshot-credential-guard.sh"))) | .key][0])')"
 chk "the hook's registered command is the shell-quoted form (bash \"\${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"), as the plugin's session-start hooks are" "$(_reg --arg c 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh"' '[.hooks.PreToolUse[].hooks[] | select(.command | contains($h)) | .command] == [$c]')"
 # The registered command string, run the way the harness runs it (a shell, CLAUDE_PLUGIN_ROOT in the environment), with a plugin root
@@ -1360,6 +1398,22 @@ _readme_row "README: the hosted-gap line appears exactly once" "$README_SENT_HOS
 _readme_row "README: the sentence that the guard also asks when it cannot read a command appears exactly once (and says env -S and deep wrappers are conditional)" "$README_SENT_UNREADABLE"
 _readme_row "README: the kill switch is documented exactly once as an assignment" "$README_SENT_KILL" "$README_KILL_REST"
 _readme_row "README: the bound-deadline sentence (a busy machine can refuse a command it ran out of time checking) appears exactly once" "$README_SENT_DEADLINE"
+_readme_row "README: the line after it (prefer running the refused command yourself over turning the guard off) appears exactly once" "$README_SENT_DEADLINE_PREFER"
+
+# The hooks roster row and ADR-277 each quote the bound-deadline tail: each must carry its current split instruction (read from the real tree;
+# the ADR is flattened first, so a re-wrapped paragraph still passes)
+_TAILDOC_LABEL="README roster and ADR-277: each copy of the bound-deadline tail carries the absolute-cd split instruction"
+if want_row "$_TAILDOC_LABEL"; then
+  _adr277="$(ls "$REPO_ROOT"/knowledge-base/engineering/architecture/decisions/ADR-277-*.md 2>/dev/null | head -n 1)"
+  _td_why=""
+  for _f in "$REPO_ROOT/.claude/hooks/README.md" "$_adr277"; do
+    _flat=""; [[ -n "$_f" && -f "$_f" ]] && _flat="$(tr '\n' ' ' < "$_f" | tr -s ' ')"
+    for _p in 'never a relative cd' 'Start every part with cd to the literal absolute path'; do
+      [[ "$_flat" == *"$_p"* ]] || _td_why+=" [${_f:-the ADR-277 file}: missing '$_p']"
+    done
+  done
+  chk "$_TAILDOC_LABEL" "$([[ -z "$_td_why" ]] && echo ok)" "$_td_why"
+fi
 
 echo "== the lexer contract the hook relies on (records, once each) =="
 lex_dump() { printf '%s' "$1" | "$PERL_BIN" "$LEXER" 2>/dev/null | "$PY_BIN" -I -S "$WORK/oracle.py" lex 2>/dev/null; }
@@ -2235,7 +2289,7 @@ rule_row "rule id: an unbalanced quote asks with the command-not-parsed rule id"
 rule_env "rule id: garbage stdin asks with the envelope-unreadable rule id" envelope-unreadable 'not json at all {'
 
 # =====================================================================================================
-echo "== the bash phase is bounded (the harness kills the hook at 10 s and a killed hook is not a decision) =="
+echo "== the bash phase is bounded (the harness kills the hook at 30 s and a killed hook is not a decision) =="
 rep 'echo x; ' 1500; _cmd1500="${REP_OUT}rm -rf /"
 rep 'echo x; ' 2600; _cmd2600="${REP_OUT}rm -rf /"
 rep 'echo x; ' 2600; _cmd2600_late="rm -rf /; ${REP_OUT}"
@@ -2300,7 +2354,7 @@ _t=""; for _i in $(seq 1 2400); do _t+=" /nonexist/f$_i"; done; _cmd2400same="rm
 bound_row "bound: 2400 nonexistent rm targets under one parent are judged within the deadline (the parent is resolved once), in under 5 s" none - "$_cmd2400same"
 # A word over MAX_WORD_BYTES (4096) asks `bound` at the frame reader: bash's own expansions on one word (${p##*/}, a per-character loop over a
 # dash word) are quadratic in its length and nothing else bounds them, so a 40000-component target ahead of a destructive command used to
-# run the hook into the harness's 10 s kill. A deny elsewhere in the command still wins; an ask-class match keeps its own reason.
+# run the hook into the harness's 30 s kill. A deny elsewhere in the command still wins; an ask-class match keeps its own reason.
 rep '/a' 40000; _PAD40K="$REP_OUT"
 rep a 3000; _W3000="$REP_OUT"
 rep a 4090; _W4090="$REP_OUT"
@@ -2362,7 +2416,7 @@ _DL_DECIDE='if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was re
 _DL_RM='if clock_tripped; then BOUND_WHY="the ${LIMIT_S} s time limit was reached while checking the targets of rm"; return 0; fi'
 # A clock-only trip with nothing matched denies `bound-deadline` (ADR-277 addendum 2026-12-06). Each row asserts the deny prefix AND its own
 # site phrase, so a neutering edit that silently fails and lets an earlier site trip cannot pass (with HE_OK, the landing check).
-# catches M-a (all but lexer-empty, which decides through LE_CLOCK) and M-h (all)
+# catches M-a (all of them: the `deadline_row lexer-empty` row goes red too: its condition also reads BOUND_CLOCK, which M-a stops setting) and M-h (all)
 deadline_row() { # deadline_row <phase> <site phrase> <command> <anchor to neuter>...
   local phase="$1" site="$2" cmd="$3"; shift 3
   mk_hook_tree "deadline-$phase"; HE_OK=ok
@@ -2395,7 +2449,7 @@ echo "== a clock-only trip denies bound-deadline; every other bound shape keeps 
 # catches M-a, M-h
 bound_row "${_R1[@]}"
 # catches M-h
-jqchk "bound-deadline R1-text: the deny reads as a timeout and tells the agent to resend once, then split, then report blocked (and systemMessage carries it)" '.hookSpecificOutput.permissionDecisionReason as $r | ($r | contains("ran out of time")) and ($r | contains("nothing in the part it read was recognised as destructive")) and ($r | contains("Send the same command again once, unchanged")) and ($r | contains("split it into smaller commands")) and ($r | contains("stop and report the task as blocked")) and ($r | contains("stopping at the first one that fails")) and ($r | contains("keep each cd or variable assignment in the same command")) and ($r | contains("which parts already ran")) and (($r | contains("too large")) | not) and (($r | contains("script")) | not) and (.systemMessage == $r)'
+jqchk "bound-deadline R1-text: the deny reads as a timeout and tells the agent to resend once, then split, then report blocked (and systemMessage carries it)" '.hookSpecificOutput.permissionDecisionReason as $r | ($r | contains("ran out of time")) and ($r | contains("nothing in the part it read was recognised as destructive")) and ($r | contains("Send the same command again once, unchanged")) and ($r | contains("split it into smaller commands")) and ($r | contains("stop and report the task as blocked")) and ($r | contains("in their original order, stopping at the first one that fails")) and ($r | contains("never inside quotes, brackets, a pipe, an || list")) and ($r | contains("Start every part with cd to the literal absolute path")) and ($r | contains("never a relative cd")) and ($r | contains("do not copy or move such a line into another part")) and (($r | contains("keep each cd or variable assignment")) | not) and ($r | contains("which parts already ran")) and (($r | contains("too large")) | not) and (($r | contains("script")) | not) and (.systemMessage == $r)'
 jqchk "bound-deadline R1-seam-named: the deny names the active test seam and its fix" '.hookSpecificOutput.permissionDecisionReason | contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S is set") and contains("unset it and restart the session")'
 bound_row "bound-deadline R1-control: the same poll loop with no seam is not decided (the trip came from the seam)" none - "$_POLL"
 bound_row "bound-deadline R1-misspelled: SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE=0 (not the exact name) is not read" none - "$_POLL" '' 'SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE=0'
@@ -2411,6 +2465,7 @@ bound_row "${_R2Z[@]}"
 # catches M-d
 bound_row "${_R2A[@]}"
 jqchk "bound-deadline R2-ask: the bound sentence names the active record seam (SEAM_NOTE on the BOUND_NOTE path)" '.hookSpecificOutput.permissionDecisionReason | contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set")'
+jqchk "bound-deadline R2-ask: a time-only trip after a match says the guard ran out of time, never that the command is too large" '.hookSpecificOutput.permissionDecisionReason | contains("because it ran out of time") and (contains("too large") | not)'
 # R2-cap-note: a word cap inside the matched record, then a record trip: the ask keeps infra-destroy and its bound sentence names the cap (the
 # thing the person must split), not the clock that tripped after it (BOUND_NOTE reads CAP_WHY first, as ask_bound does)
 bound_row "bound-deadline R2-cap-note: a word cap in the terraform destroy record, then a record trip, keeps the infra-destroy ask and names the cap" ask - "terraform destroy -target=${_W4097}; echo x" "^${ASK_LEAD_RX}infra-destroy: .*too large to check in full \\(a word longer than 4096" "$_TR1"
@@ -2462,6 +2517,16 @@ hook_edit "$HT_HOOK" 'DEADLINE_S=$((SECONDS + 2))' 'DEADLINE_S=$((SECONDS - 1))'
 chk "bound-deadline R7: the extension edit landed in the private copy" "$HE_OK"
 tree_row "bound-deadline R7: a record trip keeps the judging deadline (the extension never shortens it): rm -rf / is judged and denied" deny "$HT_HOOK" "$(mkjson 'rm -rf /; echo "a"' "$TREE")" "$_TR1"
 jqchk "bound-deadline R7: the deny is recursive-delete-home, not bound-deadline" '.hookSpecificOutput.permissionDecisionReason | test($rx)' --arg rx "${DENY_RX}recursive-delete-home: "
+# R8: a path walk whose check process fails (here `pwd` fails in it, as when the machine is out of memory or processes) resolves the path
+# literally, never to a shorter one under /, and the decision denies bound-deadline unless a deny was found. The fixture HOME is HOME_W.
+# catches M-o (phys_walk keeps the WK=0/WP='' fallback): the home's parent was allowed and the non-home rm was allowed
+_PWD_FAIL='BASH_FUNC_pwd%%=() { return 1; }'
+env_row "bound-deadline R8-walk-home: with the path walk failing, rm -rf ~ still denies recursive-delete-home" deny "$(mkjson 'rm -rf ~' "$TREE")" "$_PWD_FAIL"
+reason_has "bound-deadline R8-walk-home: the deny is recursive-delete-home" "This command was NOT run. recursive-delete-home: "
+env_row "bound-deadline R8-walk-home-parent: with the path walk failing, rm -rf of the home's parent denies recursive-delete-home (not resolved to a path under /)" deny "$(mkjson "rm -rf $HOMEPARENT" "$TREE")" "$_PWD_FAIL"
+reason_has "bound-deadline R8-walk-home-parent: the deny is recursive-delete-home" "This command was NOT run. recursive-delete-home: "
+env_row "bound-deadline R8-walk-other: with the path walk failing, a recursive rm of a non-home path denies bound-deadline (never an allow)" deny "$(mkjson "rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
+jqchk "bound-deadline R8-walk-other: the deny is bound-deadline and names the failed check process" '.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path could not be resolved because a check process failed") and contains("short of memory or processes")' --arg rx "$_BD_RX"
 # R6: a deny body that holds a double quote, a backslash or a control character (the three classes checked_emit guards against) goes through
 # jq (the run-time body check), so the output stays valid JSON and a deny. The control character is a second AMARK: compose splits at the
 # first, and the one left in the text must reach the output escaped. catches M-n
@@ -2476,6 +2541,12 @@ _r6_row() { # <label suffix> <what the edit puts in the read-site text> <the edi
 _r6_row "" "a double quote" "${_DL_READ/the lexer output/the \\\"lexer\\\" output}" 'contains("\"lexer\"")'
 _r6_row -backslash "a backslash" "${_DL_READ/the lexer output/the lexer\\\\output}" 'contains("lexer\\output")'
 _r6_row -control "a control character" "${_DL_READ/the lexer output/the lexer$'\001'output}" 'contains("\u0001")'
+# the same output read as bytes, not through a JSON parser (an older jq may accept a raw control character): the byte must leave escaped
+_R6C_LABEL="bound-deadline R6-control: the raw output carries the control character escaped (\\u0001), never as a raw 0x01 byte"
+if want_row "$_R6C_LABEL"; then
+  if [[ -n "$FAST" ]]; then _x=bad; elif [[ "$HOOK_OUT" != *$'\001'* && "$HOOK_OUT" == *'\u0001'* ]]; then _x=ok; else _x=bad; fi
+  chk "$_R6C_LABEL" "$_x" "raw output: ${HOOK_OUT:0:160}"
+fi
 # and a wide push is decided in time (the real clock): 5000 refs (about 1.3 s; 15000 cost ~4 s of the hook's own CPU against a 5 s row cap and
 # turned the no-force row into a bound ask under load), a force push to main last, and the same without force
 _t=""; for _i in $(seq 1 5000); do _t+=" r$_i"; done; _cmdgit15k="git push -f origin${_t} main"; _cmdgit15kp="git push origin${_t}"
@@ -2978,6 +3049,11 @@ jqchk "output fallback: that ask has no doubled space (the agent label follows t
 jqchk "output fallback: that ask names guard-output-fallback and the rule id and says it is asking instead of allowing" '.hookSpecificOutput.permissionDecisionReason | (contains("guard-output-fallback") and contains("infra-destroy") and contains("asking instead of allowing") and startswith($lead + " "))' --arg lead "$ASK_LEAD"
 env_row "output fallback: a deny whose quoted command holds a backslash stays a deny" deny "$(mkjson "rm -rf ~ 'x\\y'" "$TREE")" "$JS"
 env_row "output fallback: a deny whose quoted command holds a tab stays a deny with valid JSON" deny "$(mkjson "rm -rf ~ 'x"$'\t'"y'" "$TREE")" "$JS"
+# the bound-deadline branch of emit_fallback: R6's double-quote copy (its read-site text holds a quote, so the body goes through jq) under the
+# -nc-failing shim, with the record seam set so SEAM_NOTE is present. The deny keeps the rule id and the resend-once-then-split tail.
+_FB_BD_HOOK="$WORK/trees/deadline-body-check/destructive-command-guard.sh"
+tree_row "output fallback: a bound-deadline deny whose body holds a double quote stays a bound-deadline deny when jq cannot build the output" deny "$_FB_BD_HOOK" "$(mkjson 'ls "x"' "$TREE")" "$JS" "$_TR1"
+jqchk "output fallback: that deny names rule bound-deadline, tells the agent to resend once and to split with absolute cds, names the seam, and never says do not retry" '.hookSpecificOutput.permissionDecisionReason | startswith("This command was NOT run. guard-output-fallback: ") and contains("under rule bound-deadline") and contains("Send the same command again once") and contains("never a relative cd") and contains("SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set") and (contains("Do not retry") | not)'
 # A jq built without regex support: the envelope fields are read without a regex function, so every lexer-path call still decides.
 JR="PATH=$WORK/shim-jqre:$PATH"
 if [[ -n "$FAST" ]]; then _a=5; _b=0; _c=0; else
@@ -3166,7 +3242,7 @@ if [[ -n "$ROWSEL" ]]; then
   [[ "$FAIL_COUNT" -eq 0 ]]
   exit
 fi
-MIN_CASES=1339
+MIN_CASES=1352
 if [[ "$CHECKED" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity: only %s assertions ran, floor is %s\n' "$CHECKED" "$MIN_CASES" >&2
   exit 1

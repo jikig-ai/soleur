@@ -37,7 +37,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }

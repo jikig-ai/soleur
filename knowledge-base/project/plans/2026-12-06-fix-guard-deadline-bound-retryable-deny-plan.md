@@ -232,13 +232,13 @@ nothing is read).
 | R1-control | `$_POLL` | none | none | proves the trip came from the seam |
 | R1-misspelled | `$_POLL` | `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE=0` | none | only the exact name is read |
 | R1b (must-PASS, non-canonical) | `ls "x"` | DL0 | deny | as R1 |
-| R1-text | jqchk on R1 | — | — | contains `ran out of time`, `nothing in the part it read was recognised as destructive`, `Send the same command again once, unchanged`, `split it into smaller commands`, `stop and report the task as blocked`; contains neither `too large` nor `script`; `.systemMessage == .hookSpecificOutput.permissionDecisionReason` |
+| R1-text | jqchk on R1 | — | — | contains `ran out of time`, `nothing in the part it read was recognised as destructive`, `Send the same command again once, unchanged`, `split it into smaller commands`, `in their original order, stopping at the first one that fails`, `never inside quotes, brackets, a pipe, an \|\| list`, `Start every part with cd to the literal absolute path`, `never a relative cd`, `do not copy or move such a line into another part`, `stop and report the task as blocked`, `which parts already ran`; contains none of `keep each cd or variable assignment`, `too large`, `script`; `.systemMessage == .hookSpecificOutput.permissionDecisionReason` |
 | R1-seam-named | jqchk on R1 | — | — | contains `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S is set` and `unset it and restart the session` |
 | R2 (proposal row 2) | `rm -rf /; echo "a"; echo "b"` | TR1 | deny | `${DENY_RX}recursive-delete-home: ` |
 | R2-reorder | `echo "a"; rm -rf /; echo "b"` | TR1 | deny | `${DENY_RX}bound-deadline: ` and (jqchk) names `SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set` |
 | R2-control | `echo "a"; rm -rf /; echo "b"` | none | deny | `${DENY_RX}recursive-delete-home: ` |
 | R2-zero | `rm -rf /; echo "a"` | DL0 | deny | `${DENY_RX}bound-deadline: ` (nothing read) |
-| R2-ask | `terraform destroy; echo "a"` | TR1 | ask | `^${ASK_LEAD_RX}infra-destroy: .*too large to check in full` |
+| R2-ask | `terraform destroy; echo "a"` | TR1 | ask | `^${ASK_LEAD_RX}infra-destroy: .*stopped checking the rest of this command because it ran out of time` (fix round, CTO ruling F5: a clock-only trip says "ran out of time"; a jqchk also requires no "too large") |
 | R3 (proposal row 3) | `rm -rf <4097-byte word>; echo "a"` | TR1 | ask | `^${ASK_LEAD_RX}bound: .*word longer than 4096` (the cap, not the clock, is named) |
 | R4 (loop, rejected values) | `$_POLL` | a bad `…DEADLINE_S=` value (`6`, `abc`, `-1`, `0x0`, ` 0`, `05`) paired with TR1; a bad `…TRIP_AT_RECORD=` value (`0`, `abc`, `10`) paired with DL0 | deny | `${DENY_RX}bound-deadline: `, and (jqchk) the reason does NOT contain `<bad variable's name> is set`: rejection is read from `SEAM_NOTE`, because a fast 4-record command cannot show it through the decision (test-design review P1). One helper over one value list (CTO devex review) |
 | R4-five (must-PASS, accepted value) | `$_POLL` | `…DEADLINE_S=5` + TR1 | deny | `${DENY_RX}bound-deadline: ` and (jqchk) names `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S is set`: proves 5 is accepted without waiting 4 s for a real trip (a DL5-alone row would flake under load) |
@@ -298,7 +298,7 @@ nothing is read).
     - R1, R1b: `deny-deadline` ok; `ask-bound` bad; `deny-home` bad.
     - R2, R2-control: `deny-home` ok; `deny-deadline` bad.
     - R2-reorder, R2-zero: `deny-deadline` ok; `deny-home` bad.
-    - R2-ask: `ask-destroy` ok; `ask-destroy-nonote` bad; `deny-deadline` bad; `ask-bound` bad.
+    - R2-ask: `ask-destroy` ok; `ask-destroy-nonote` bad; `ask-destroy-large` (the pre-F5 "too large" text) bad; `deny-deadline` bad; `ask-bound` bad.
     - R3: `ask-bound` ok; `ask-bound-clock` bad; `deny-deadline` bad; `ask-destroy` bad.
 
 1.6 `MIN_CASES`: raise by the exact number of new `chk` calls counted from the run (the floor stays a literal
@@ -367,7 +367,7 @@ literals stay.
 
 ```bash
 # a wall clock ran out on a command where nothing matched: deny (never run), and the AGENT can act on it without a person
-DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in order, stopping at the first one that fails, and keep each cd or variable assignment in the same command as the commands it applies to; if you cannot split it, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
+DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by && or ; or a line break, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
 ```
 
 ```bash
@@ -481,7 +481,7 @@ variable and never reaches `BOUND_SOFT` is outside the census; it would also be 
 
 | # | Mutation | Must red |
 |---|---|---|
-| M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows (lexer-empty decides through `LE_CLOCK`), `slow-none`, `slow-rec-empty` |
+| M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows, and the `deadline_row lexer-empty` row goes red too: its condition also reads BOUND_CLOCK, which M-a stops setting; `slow-none`, `slow-rec-empty` |
 | M-a2 | `decide_walk` reads `(( SECONDS >= DEADLINE_S ))` directly instead of `clock_tripped` | census |
 | M-a3 | `record_trip` no longer sets `BOUND_CLOCK` | R2-reorder, R4 loop (TRIP-paired rows) |
 | M-b | the decision drops `&& BOUND_CAP == 0` | R3 |
@@ -576,8 +576,9 @@ that should ask is refused, or a clock trip after a real match is refused instea
   instead of stalling until someone approves. That replaces the 24.7 h stall with a stop the person must
   notice and restart; the Phase 0 / 2.11 load and wall-time figures go in the PR body so the frequency is
   stated, not guessed.
+- A run that is relaunched fresh (/loop, a --bg task, a scheduled cron run) does not see the earlier refusal or the blocked report: it starts over, may resend and split again, and can repeat parts that already ran; the report of which parts ran reaches only the run that wrote it. This stays a deny, never an allow, and is tracked with the unattended-run gap in #13233.
 - A person at the keyboard can no longer approve a clock-only trip. What they do instead is in the tail they
-  see (`PERSON_TAIL`): run the command in their own terminal, split it, or report it at the issues URL. ADR-277
+  see (`PERSON_TAIL`): run the command in their own terminal, start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1, or report it at the issues URL. ADR-277
   records this as an amended decision (D3, D6).
 - The parser's 2 s alarm can also fire on an idle machine for a hard-to-parse command. Its deny names the
   parser's limit and says "most likely because this machine is busy or the command is hard to parse" (2.6);
@@ -594,9 +595,7 @@ seam note naming the variable). This is the same trust boundary as ADR-277 D5: w
 environment can already set `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` and turn the guard off entirely, which is
 strictly worse; the seam adds no new vector, only a weaker form of an existing one.
 
-**If this leaks, the user's workflow is exposed via:** no data path. A seam variable left set in a person's
-shell refuses every Bash call that reaches the parser (fail-closed; the reason names the variable and the
-fix). The resend the tail asks for is one more call that the harness could kill at 30 s under the same load,
+**If this leaks, the user's workflow is exposed via:** no data path. A leftover SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S=0 refuses nearly every Bash call; a value of 1 to 5, or SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD, refuses only commands that run that long or hold that many simple commands; every such refusal names the variable and says to unset it and restart the session. The resend the tail asks for is one more call that the harness could kill at 30 s under the same load,
 and a killed hook is not a decision (the pre-existing ADR-277 residual).
 
 **Brand-survival threshold:** single-user incident

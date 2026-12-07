@@ -117,7 +117,12 @@ export const BASH_GUARDS: readonly { id: string; script: string }[] = [
   { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
 ];
 
-/** Wall-clock bound for one guard spawn. `hooks.json` registers the same guards at 10 s, except the destructive-command guard at 30 s (#13614). */
+/**
+ * Wall-clock bound for one guard spawn. In `hooks.json` the browser credential guard has no timeout field (the harness default
+ * applies) and the destructive-command guard is registered at 30 s (#13614). 12 s is safe here because a timeout on this
+ * adapter is not an allow: it denies with installer advice (`GUARD_RUN_FAILURE`), and the destructive-command guard stops
+ * itself by 9 s. Its resend-once `bound-deadline` deny therefore does not apply to an OpenCode timeout (#13668).
+ */
 const GUARD_TIMEOUT_MS = 12_000;
 
 export interface ScriptRun {

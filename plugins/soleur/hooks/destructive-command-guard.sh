@@ -80,7 +80,9 @@
 #   deny  a check on the lexer path that stopped ONLY because a wall clock ran out (DEADLINE_S, or the lexer's own
 #         2 s alarm), with nothing matched in what was read (rule id `bound-deadline`): a busy machine, not the
 #         command, is the likely cause, so the agent is told to send it again once unchanged, then split it, then
-#         report the task as blocked, without waiting for a person. The degraded scans keep their `bound` ask.
+#         report the task as blocked, without waiting for a person. The degraded scans keep their `bound` ask. A path
+#         walk whose check process failed (killed, or the machine short of memory or processes) denies `bound-deadline`
+#         too, unless a deny was found: the path is resolved literally, never to a shorter one under /.
 #   ask   the lexer returned no command for text that names something the guard decides on (rule id `lexer-empty`:
 #         a lexer that silently dropped a command it should have judged). Judged on the text, full-line comments
 #         (first non-blank character #) skipped and a later # not treated as a comment: (1) a whole-word token,
@@ -242,7 +244,7 @@ LIMIT_S="$DEADLINE_S"   # the limit the messages name: DEADLINE_S itself moves (
 # once N (1-9) records have been read. Validated by case patterns: no arithmetic reads a raw value (ADR-156). SEAM_NOTE is set
 # when a valid seam value is present, and every bound reason carries it, so a value left in a shell is traceable.
 SEAM_NOTE=""
-SEAM_FIX="; the person must unset it and restart the session, until then the guard stops early on commands that reach that point"
+SEAM_FIX="; the person must unset it and restart the session, until then the guard stops checking early on any command that takes that many seconds to check or holds that many simple commands"
 case "${SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S-}" in
   [0-5]) SEAM_DL="$SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S"   # copied after the match: arithmetic never reads the variable by name
          if (( SEAM_DL < DEADLINE_S )); then
@@ -259,7 +261,7 @@ esac
 # reading the clock), and each sets the trip flag where it is decided; the one other SECONDS read is the read-time extension
 # below (DEADLINE_S=SECONDS+2), which only moves the deadline; every lexer-path size cap goes through cap_bound. The decision denies `bound-deadline` only when a clock tripped
 # and no cap did. A new clock read or cap that bypasses these helpers, a new write of BOUND_CLOCK, BOUND_CAP or CAP_WHY, or a new
-# deny_deadline call reds the suite's census.
+# line that emits bound-deadline anywhere (a deny_deadline call or any other line naming the rule id) reds the suite's census.
 BOUND_CLOCK=0; BOUND_CAP=0; CAP_WHY=""
 clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }
 record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }
@@ -284,7 +286,7 @@ AMARK=$'\001'
 ASK_LEAD="The guard paused this command and is asking you. It has not run yet and runs only if you approve."
 PERSON_TAIL=" The person can run the command themselves in their own terminal, outside the agent, or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1 set in their own shell. If this was flagged wrongly, report it at ${ISSUES_URL}"
 # a wall clock ran out on a command where nothing matched: deny (never run), and the AGENT can act on it without a person
-DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in order, stopping at the first one that fails, and keep each cd or variable assignment in the same command as the commands it applies to; if you cannot split it, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
+DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by && or ; or a line break, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
 # a matched destructive command: stop, do not retry, do not rephrase
 REASON_TAIL="${AMARK} Stop and tell the person what you were about to run and why. Do not retry this command and do not rephrase it to get around the guard. If no person is available to answer, end the task and report it as blocked.${PERSON_TAIL}"
 # a command too large to check, or a lexer that gave out (depth, budget, crash): simplify or split
@@ -348,7 +350,7 @@ emit_fallback() {
     *[![:print:]]*|*[\"\\]*)
       if [[ "$1" == deny && "$fid" == bound-deadline ]]; then
         # a timeout deny is not a match: keep its resend-once-then-split instruction, never "do not retry"
-        emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${DEADLINE_TAIL}"
+        emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${SEAM_NOTE}${DEADLINE_TAIL}"
       elif [[ "$1" == deny ]]; then
         emit_fixed deny "guard-output-fallback: the destructive-command guard matched rule ${fid} and blocked this command, but jq could not build the full message that quotes it.${AMARK} Stop and tell the person. Do not retry this command. If no person is available, end the task and report it as blocked. The person can run it in their own terminal or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1. Report a wrong flag at ${ISSUES_URL}"
       else
@@ -715,6 +717,7 @@ lexer_empty_hit() { # <command text>: 0 when the text mentions what the guard de
 if [[ "${#REC_N[@]}" -eq 0 && -z "$BOUND_SOFT" ]]; then
   LX_CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command' 2>/dev/null)" || ask_lexer_empty
   if lexer_empty_hit "$LX_CMD"; then
+    # LE_CLOCK alone implies the other two here (clock_tripped sets BOUND_CLOCK; cap_bound sets BOUND_SOFT, which this branch excludes); they are kept so the pair matches the decision site and a future earlier trip cannot be reported as a lexer-empty timeout
     (( LE_CLOCK == 1 && BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"
     ask_lexer_empty
   fi
@@ -761,14 +764,21 @@ lex_norm() {
 # only this final per-directory answer is cached, never a probe of a prefix.
 PW_K=(); PW_V=()
 PW_MAX=256
+WALK_FAIL=0   # set by phys_walk when its walk process failed (the path was resolved literally)
 phys_walk() {
-  local k n=${#PW_K[@]} out
+  local k n=${#PW_K[@]} out s
   for ((k = 0; k < n; k++)); do
     if [[ "${PW_K[$k]}" == "$1" ]]; then out="${PW_V[$k]}"; WK="${out%%$'\n'*}"; WP="${out#*$'\n'}"; return 0; fi
   done
   out="$( cd / && q="$1" && c=0 && while ! cd -P -- "$q" 2>/dev/null; do c=$((c + 1)); q="${q%/*}"; [[ -z "$q" ]] && q=/; (( c > MAX_PATH_COMPONENTS + 2 )) && break; done; printf '%s\n' "$c"; pwd -P )" || out=""
   WK="${out%%$'\n'*}"; WP="${out#*$'\n'}"
-  [[ "$WK" =~ ^[0-9]+$ ]] || { WK=0; WP=""; }
+  if ! [[ "$WK" =~ ^[0-9]+$ && "$WP" == /* ]]; then
+    # the walk process failed (killed, or short of memory or processes): no existing prefix is known, so resolve_phys re-appends EVERY
+    # component literally under / (a failed walk must never resolve a path to a shorter one under /); not cached, and the decision denies
+    # bound-deadline unless a deny was found (WALK_FAIL)
+    WP=/; s="${1//[!\/]/}"; WK=${#s}; [[ "$1" == / ]] && WK=0
+    WALK_FAIL=1; return 0
+  fi
   if (( n < PW_MAX )); then PW_K[n]="$1"; PW_V[n]="$WK"$'\n'"$WP"; fi
 }
 
@@ -1422,20 +1432,28 @@ for ((r = 0; r < NREC; r++)); do
 done
 
 # ---- 6. the decision -------------------------------------------------------------------------------
+# a failed path walk (phys_walk could not run its check process) left a path resolved literally: unless a deny was found, deny bound-deadline
+# (resend once, then split), never an ask or an allow, since nothing about that path is known to be outside the decision set
+(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "a path could not be resolved because a check process failed" "this machine is short of memory or processes"
 # a bound trip (a cap, or the deadline) is an ask unless a deny was already found, except a clock-only trip with nothing matched
 [[ -z "$BOUND_WHY" ]] && BOUND_WHY="$BOUND_SOFT"
 # A bound with nothing matched is a bare `bound` ask, except a trip that ONLY a wall clock caused (BOUND_CLOCK set, no cap): that
 # denies `bound-deadline`, which the agent can act on without a person. A cap that tripped, before or after a clock trip, asks
 # and names the cap (the thing the person must split). A bound AFTER an ask-class match keeps that rule's reason (the command WAS
 # recognised) with the bound sentence appended, which also names a cap that tripped (CAP_WHY) before the clock: the person sees what
-# matched and that the rest was not checked.
+# matched and that the rest was not checked. That sentence says "too large to check in full" only when a cap tripped (BOUND_CAP); a
+# clock-only trip says the guard ran out of time, so the person is not told to shrink a command that was only slow to check.
 BOUND_NOTE=""
 if [[ -n "$BOUND_WHY" && "$BEST_RANK" -lt 2 ]]; then
   if (( BEST_RANK == 0 )); then
     (( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"
     ask_bound "${CAP_WHY:-$BOUND_WHY}"
   fi
-  BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${CAP_WHY:-$BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
+  if (( BOUND_CAP == 1 )); then
+    BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${CAP_WHY:-$BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
+  else
+    BOUND_NOTE=" The guard also stopped checking the rest of this command because it ran out of time (${BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
+  fi
 fi
 (( BEST_RANK == 0 )) && exit 0
 lead_for "$BEST_RULE"

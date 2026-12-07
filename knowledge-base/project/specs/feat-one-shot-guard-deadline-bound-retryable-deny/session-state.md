@@ -107,3 +107,23 @@ run_health_dir: .soleur/runs/feat-one-shot-guard-deadline-bound-retryable-deny-2
 - C3 dropped: a resend that is wasted on input-caused slowness is limited to one retry by the tail; it is a latency cost only.
 - C4 verified (P3, pr-introduced): the lexer-alarm deny says "the part it read", but no record was read → CTO D13 / D4.
 - C5 verified (P3, pr-introduced): the standing mutation suite has no bound-deadline mutants → CTO D12.
+
+### Fix round 1 (30d51b511b..0233fabcce)
+- 15 seats resolved by fix-round-seats.sh plus security-sentinel (the diff adds deny-shaped lines).
+- Operator direction (2026-12-07): "rely on CI instead if possible". The local scan gate was NOT run for the fix diff. CI runs no shellcheck on hook scripts (ci.yml uses shellcheck only through actionlint, on workflows), so the fix diff's shell changes have no SAST receipt. The semgrep-sast and shellcheck seats were recorded as skipped. The review evidence must not claim SAST-clean for the fix diff.
+- CI on 0233fabcce: the only failure is the expected "draft: full battery owed at ready".
+- Fix-round 1 result: 14 seats, no P1. The deciding items F1-F8 (cto-fr1-batch.md) went to the CTO.
+- Mechanical P3s to fix inline after the ruling:
+  - Census: widen the flag regex to `(...)[[:space:]]*\+?=([^=]|$)` plus unset/read/`(( ++ ))`/`${X:=}`; key the deny census on `bound-deadline` lines; `date +"%s"`; the alarm `$ALARM_S` arm line; `_CEN_FLAG[2]` duplicate literal.
+  - emit_fallback: add SEAM_NOTE, and a test row through the `$JS` jq -nc shim.
+  - R6-control: also check raw bytes.
+  - `_st_drive`: remove the redundant existence lines.
+  - ADR: fix the :283 garble; soften "bounds" (:277, test :1270); narrow the census sentence (:649); clarify the sign-off scope (:111, :670).
+  - Test comments that still say "10 s" (:833, :2238, :2303).
+  - SEAM_FIX "that point".
+  - slice1 comment: ls probe.
+  - plugin.ts:120 comment: browser guard has no timeout; 12 s rationale.
+  - Pin the README/ADR/plan copies of the tail, or replace the copies with a pointer.
+  - plan:235 R1-text row.
+  - M-a "stays green" records, in 4 places.
+  - README: kill-switch adjacency to the new sentence.
