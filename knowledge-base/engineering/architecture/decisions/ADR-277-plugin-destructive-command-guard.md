@@ -692,7 +692,7 @@ then report blocked; (2) an active test seam is named in the reason; (3) the den
 command. CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied: A, the tail's split instruction
 keeps each part with the directory and the variables it depends on; B, the plugin README's `bound-deadline` sentence); a further
 narrow re-check of A and 1 on the fix-round tail is pending. The CTO ruled the forks on
-2026-12-05 and 2026-12-06 (`knowledge-base/project/specs/feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`).
+2026-12-05 and 2026-12-06 (`knowledge-base/project/specs/archive/20261207-160441-feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`).
 #13233 (unattended asks on every other class) stays open; the shapes that still stall a run are under Residuals.
 
 **Rejected alternatives.**
