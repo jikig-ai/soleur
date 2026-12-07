@@ -63,10 +63,10 @@ lines. Routed to `plugins/soleur/skills/review/references/risk-tier-and-fix-roun
    nearly authorised an early run of a token-holding job. Recovery: the item was replaced with "No early dispatch".
    **Prevention:** before ready, diff every test-plan item against the latest ruling in `decision-challenges.md`. A
    checkbox is an instruction to the shipper.
-6. **A workflow comment named the fixture file `pr-plan-inert.tfvars`.** That tripped check 6a in
+6. **A workflow comment spelled the inert PR-plan fixture file by its full name.** That tripped check 6a in
    `apps/web-platform/infra/pr-plan-inert-tfvars.test.sh`, a closed-set guard in a suite this PR did not touch.
    Recovery: the comment was reworded. **Prevention:** before writing comments in shared workflow files, run
-   `git grep -l '<fixture or stem name>' -- '*.test.sh'` and avoid names a closed-set guard counts.
+   `git grep -l '<fixture or stem name>' -- '*.test.sh'` and avoid names a closed-set guard counts. It recurred in the first draft of this learning, which spelled the name too: a learning is a repo file like any other.
 7. **Ruling F4 (no email on `present`) was amended after the user-impact seat dissented.** Recovery: the CTO's
    Q1/Q2 amendments send email on `present` and once when a could-not-read issue is created. **Prevention:** a
    dissenting seat on a ruling is routed back to the ruler, never overruled by the orchestrator.
