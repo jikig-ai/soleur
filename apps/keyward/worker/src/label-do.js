@@ -69,7 +69,7 @@ async function handleRelease(state, env, label, ip, sig, bodyText) {
   if (d.decision === "replay") {
     // A replay writes nothing, but it is still a release and it pages.
     if (!same(await s.get("meta"), meta)) return conflict();
-    emit(state, env, { event: "release", reason: "replay", kek_version: meta.kek_version, ...ctx });
+    emit(state, env, { event: "release", reason: "replay", replayable: true, kek_version: meta.kek_version, ...ctx });
     return json(200, response);
   }
 
@@ -121,8 +121,9 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
   };
   const answer = async ({ meta, d }) => {
     if (d.decision === "already_enrolled") {
-      // Signed by the enrolled host key: it pages, unthrottled, but writes nothing.
-      emit(state, env, { event: "enroll", reason: "retry", kek_version: meta.kek_version, host_key_fp: await fingerprint(b.host_pub), ...ctx });
+      // Signed by the enrolled host key: it writes nothing and pages, throttled
+      // per label because a captured body can be replayed inside the window.
+      emit(state, env, { event: "enroll", reason: "retry", replayable: true, kek_version: meta.kek_version, host_key_fp: await fingerprint(b.host_pub), ...ctx });
       return json(200, { enrolled: true, kek_version: meta.kek_version });
     }
     // An enroll is signed by a key the caller chooses: every refusal is

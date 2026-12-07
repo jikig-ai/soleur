@@ -155,7 +155,28 @@ describe("recovery escrow alarm", () => {
     await age(env, "prd", 86_401);
     expect((await health(env)).json).toEqual({ status: "degraded" });
     await age(env, "prd", 86_000);
+    const { resetHealthCache } = await import("../src/control-do.js");
+    resetHealthCache(env);
     expect((await health(env)).json).toEqual({ status: "ok" });
+  });
+
+  test("/health reuses a complete escrow read for 30 s, and never reuses one with an unreachable label", async () => {
+    const { env } = await enrolledEnv();
+    const { resetHealthCache, HEALTH_CACHE_MS } = await import("../src/control-do.js");
+    expect(HEALTH_CACHE_MS).toBe(30_000);
+    expect((await health(env)).json).toEqual({ status: "ok" });
+    // Inside the window the labels are not asked again.
+    env.__down.add("rehearsal");
+    expect((await health(env)).json).toEqual({ status: "ok" });
+    // A fresh read sees the down label and is not cached: recovery shows at once.
+    resetHealthCache(env);
+    expect((await health(env)).json).toEqual({ status: "degraded" });
+    env.__down.delete("rehearsal");
+    expect((await health(env)).json).toEqual({ status: "ok" });
+    // An aged recovery is read by the next uncached call.
+    await age(env, "prd", 86_401);
+    resetHealthCache(env);
+    expect((await health(env)).json).toEqual({ status: "degraded" });
   });
 
   test("a register that failed at window and enroll cannot hide the alarm", async () => {

@@ -615,6 +615,9 @@ LABEL_ONLY_KEYS = {"kek", "meta", "window", "recovery", "release_log"}
 assert not KEY_ALLOW & LABEL_ONLY_KEYS
 NONLITERAL_CALLS = {
     ("telemetry.js", "throttleState", "get", "key"),
+    # /health's in-memory escrow cache: a WeakMap keyed by the env bindings, not storage.
+    ("control-do.js", "healthCache", "get", "env"),
+    ("control-do.js", "healthCache", "delete", "env"),
     ("control-do.js", "env.KEYWARD", "get", 'env.KEYWARD.jurisdiction("eu").idFromName(name)'),
 }
 LABEL_DO_EXPORTS = {"handleLabel"}

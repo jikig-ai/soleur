@@ -144,13 +144,11 @@ describe("enroll", () => {
     expect(again.json).toEqual({ enrolled: true, kek_version: 1 });
     expect(s.snapshot()).toBe(before);
     expect(s.writes).toBe(writes);
-    // It pages as a signed enroll, unthrottled: a second retry pages too.
+    // It pages, but a captured body can be replayed: a second retry inside
+    // the throttle window is answered and held, not paged again.
     expect((await enroll(env, host)).status).toBe(200);
     const ev = cap.events().slice(sent);
-    expect(ev.map((e) => [e.tags.event, e.tags.reason, e.level])).toEqual([
-      ["enroll", "retry", "warning"],
-      ["enroll", "retry", "warning"],
-    ]);
+    expect(ev.map((e) => [e.tags.event, e.tags.reason, e.level])).toEqual([["enroll", "retry", "warning"]]);
     // Once a release has happened, the same body is no longer a retry.
     expect((await release(env, host, { counter: 1 })).status).toBe(200);
     expect((await enroll(env, host)).json.reason).toBe("no_window");

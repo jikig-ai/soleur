@@ -74,14 +74,28 @@ describe("refusal throttle", () => {
       { event: "refusal", reason: "locked", label: "prd" },
       { event: "control_unreachable", reason: "control_unreachable", label: "prd" },
       { event: "clone_evidence", reason: "signature", label: "prd" },
-      { event: "release", reason: "replay", label: "prd" },
       { event: "enroll", label: "prd" },
       { event: "admin", op: "lock" },
       // The unauthenticated flag never throttles a paging event.
-      { event: "enroll", reason: "retry", label: "prd", unauthenticated: true },
       { event: "clone_evidence", reason: "counter", label: "prd", unauthenticated: true },
     ])
       for (let i = 0; i < 3; i++) expect(throttle(fields, T)).toEqual(fields);
+  });
+  test("a replayable paging event pages once per window per label, then carries the repeat count", () => {
+    resetThrottle();
+    for (const f of [
+      { event: "release", reason: "replay", replayable: true, label: "prd" },
+      { event: "enroll", reason: "retry", replayable: true, label: "rehearsal" },
+    ]) {
+      expect(throttle(f, T)).toEqual(f);
+      expect(throttle(f, T + 1)).toBeNull();
+      expect(throttle({ ...f, label: f.label === "prd" ? "rehearsal" : "prd" }, T + 1)).not.toBeNull();
+      expect(throttle(f, T + 60_000)).toEqual({ ...f, count: 1 });
+    }
+    // Its key is its own: a refusal with the same reason does not share it.
+    resetThrottle();
+    expect(throttle({ event: "release", reason: "replay", replayable: true, label: "prd" }, T)).not.toBeNull();
+    expect(throttle({ event: "refusal", reason: "replay", unauthenticated: true, label: "prd" }, T)).not.toBeNull();
   });
   test("the 5xx reasons and any refusal flagged unauthenticated are throttled", () => {
     resetThrottle();

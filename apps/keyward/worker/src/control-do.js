@@ -135,6 +135,26 @@ async function register(s, label) {
 // from a cache a lost register could leave stale. _control pulls it from the
 // label instance itself, so no in-account caller can clear the alarm.
 // `unreachable` lists the labels that did not answer; /health fails closed on it.
+// /health reuses a complete read for HEALTH_CACHE_MS so an anonymous GET does
+// not wake every label; a read with an unreachable label is never reused.
+// Keyed by env, so it lives as long as the isolate's bindings. `status` always
+// reads live.
+export const HEALTH_CACHE_MS = 30_000;
+const healthCache = new WeakMap();
+
+async function recoveryPendingCached(env, nowMs = Date.now()) {
+  const c = healthCache.get(env);
+  if (c && nowMs - c.at < HEALTH_CACHE_MS) return c.value;
+  const value = await recoveryPending(env);
+  if (value.unreachable.length === 0) healthCache.set(env, { at: nowMs, value });
+  else healthCache.delete(env);
+  return value;
+}
+
+export function resetHealthCache(env) {
+  healthCache.delete(env);
+}
+
 async function recoveryPending(env) {
   const pending = {};
   const unreachable = [];
@@ -157,7 +177,7 @@ async function degraded(s, env) {
   const now = nowS();
   const tf = await s.get("telemetry_failures");
   if (tf?.last_at && tf.last_at > now - LIMITS.telemetryDegradedS) return true;
-  const { pending, unreachable } = await recoveryPending(env);
+  const { pending, unreachable } = await recoveryPendingCached(env);
   return unreachable.length > 0 || Object.values(pending).some((since) => since < now - LIMITS.recoveryPendingMaxS);
 }
 

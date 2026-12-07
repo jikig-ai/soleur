@@ -561,12 +561,13 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
       ["no ts", undefined],
       ["a ts in the future", START + 3600_000],
       ["a ts days old", START - 3 * 86400_000],
-    ])("a cron event with %s falls back to the :23 tick at or before now", async (_n, ts) => {
+    ])("a cron event with %s reaches back to the tick before the :23 tick at or before now", async (_n, ts) => {
       installWorld(lateWorld());
       await run({ name: "inngest/scheduled.timer", ...(ts === undefined ? {} : { ts }), data: { cron: "23 * * * *" } });
       expect(raised()).toEqual([{ event: "deploy_seen", cause: "recent_deploy", component: "keyward" }]);
+      // 10:23 - 1 h - 65 min = 08:18: both deploys page (twice at worst, never missed).
       expect(detail()).toContain("2026-12-07T09:53:00Z");
-      expect(detail()).not.toContain("2026-12-07T09:10:00Z");
+      expect(detail()).toContain("2026-12-07T09:10:00Z");
     });
 
     it("a cron run more than an hour late still reaches back to its own tick via ts", async () => {

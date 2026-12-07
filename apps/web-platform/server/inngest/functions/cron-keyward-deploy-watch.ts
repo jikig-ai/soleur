@@ -142,14 +142,16 @@ function floorTick(now: number): number {
  * The tick is the earlier of the scheduler event's `ts` (when Inngest emitted
  * the cron event; the SDK documents it only as "when this event occurred", so
  * it is used only when it is within the last day and not in the future) and
- * the :23 tick at or before now. A manual trigger has no tick: now - 65 min.
+ * the :23 tick at or before now. Without a usable `ts` the run cannot tell a
+ * late start from an on-time one, so it reaches back one extra hour: a deploy
+ * may then page twice, never zero times. A manual trigger: now - 65 min.
  */
 export function deploySince(event: { name?: string; ts?: unknown } | undefined, now: number): number {
   if (event?.name !== CRON_EVENT) return now - RECENT_DEPLOY_MS;
   const tick = floorTick(now);
   const ts = event.ts;
   const sane = typeof ts === "number" && Number.isFinite(ts) && ts <= now && now - ts <= 24 * HOUR_MS;
-  return (sane ? Math.min(ts, tick) : tick) - RECENT_DEPLOY_MS;
+  return (sane ? Math.min(ts, tick) : tick - HOUR_MS) - RECENT_DEPLOY_MS;
 }
 
 /** `fn` over `items`, at most `limit` at a time, results in input order. The first failure stops new work and rejects. */

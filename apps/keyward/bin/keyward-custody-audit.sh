@@ -54,17 +54,17 @@ fetch_all() {
     return
   fi
   : "${CF_AUDIT_TOKEN:?CF_AUDIT_TOKEN is required}"
-  local page=1 pages=1 acc='[]' body
+  local page=1 pages=1 acc='[]' body per_page=50
   while (( page <= pages )); do
     body="$(curl -sS --fail-with-body --max-time 30 \
       -H @<(printf 'Authorization: Bearer %s\n' "$CF_AUDIT_TOKEN") \
-      "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/${what}?per_page=50&page=${page}")" \
+      "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/${what}?per_page=${per_page}&page=${page}")" \
       || die "GET ${what} page ${page} failed: $(printf '%s' "${body:-}" | jq -c '.errors? // .' 2>/dev/null | head -c 300)"
     jq -e '.success == true and (.result | type == "array")' >/dev/null <<<"$body" || die "GET ${what}: unexpected response"
     acc="$(printf '%s\n%s\n' "$acc" "$body" | jq -ecs '.[0] + .[1].result')" || die "GET ${what}: could not merge page ${page}"
     # No total_pages is one page only when that page is not full; a full page
     # without it may hide more holders.
-    pages="$(jq -er '.result_info.total_pages // (if (.result | length) < 50 then 1 else "missing" end)
+    pages="$(jq -er --argjson pp "$per_page" '.result_info.total_pages // (if (.result | length) < $pp then 1 else "missing" end)
       | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
       || die "GET ${what}: unreadable result_info.total_pages"
     page=$((page + 1))

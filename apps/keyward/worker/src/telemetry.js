@@ -39,7 +39,11 @@ let failures = { held: 0, until: 0 };
 
 // True when the event belongs to the throttled class: emit() then also holds
 // its send failures locally instead of reporting each one to _control.
+// `replayable` marks a paging event that a captured signed body can repeat
+// (a release replay, an enroll retry): it still pages, but at most once per
+// window per label, with `count` carrying the repeats.
 export function isThrottled(fields) {
+  if (fields.replayable === true) return true;
   if (PAGING.has(fields.event)) return false;
   return fields.unauthenticated === true || (fields.event === "refusal" && UNAUTHENTICATED.has(fields.reason));
 }
@@ -51,7 +55,7 @@ export function isThrottled(fields) {
 // label header cannot grow the map.
 export function throttle(fields, nowMs = Date.now()) {
   if (!isThrottled(fields)) return fields;
-  const key = `${LABELS.includes(fields.label) ? fields.label : "_control"}|${fields.reason}`;
+  const key = `${LABELS.includes(fields.label) ? fields.label : "_control"}|${fields.replayable === true ? `${fields.event}/` : ""}${fields.reason}`;
   const t = throttleState.get(key);
   if (t && nowMs < t.until) {
     t.suppressed++;
