@@ -1182,6 +1182,10 @@ ISSUES_CLOSED_HUMAN="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_HUMAN"); closed_fx '-
 run_filer "$ISSUES_CLOSED_HUMAN"
 assert "#7674 filer EXECUTED, #14 closed 2h ago but filed by a human: not reopened, a new issue is filed (rc $FILER_RC)" \
   "grep -qF 'some-operator' '$ISSUES_CLOSED_HUMAN' && [[ \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]]"
+ISSUES_CLOSED_BOTSPELL="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_BOTSPELL"); closed_fx '-2 hours' '.author = {is_bot: true, login: "github-actions[bot]"}' > "$ISSUES_CLOSED_BOTSPELL"
+run_filer "$ISSUES_CLOSED_BOTSPELL"
+assert "#7674 filer EXECUTED, #14 closed 2h ago and authored as 'github-actions[bot]' (the repo idiom's third spelling): reopened (rc $FILER_RC)" \
+  "grep -qF 'github-actions[bot]' '$ISSUES_CLOSED_BOTSPELL' && [[ \$(grep -c '^=== issue reopen num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue create' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
 run_filer "$ISSUES_CLOSED_RECENT" awaiting-resume 0 1
 assert "#7674 filer EXECUTED, the reopen of #14 fails: warns and files a new issue, no comment or edit (rc $FILER_RC)" \
   "[[ \$(grep -c '^=== issue reopen num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 2 && '$FILER_RC' -eq 0 ]] && grep -qF '::warning::#7674 could not reopen issue #14 — filing a new one' '$FILER_LOG'"
@@ -1318,7 +1322,8 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # and not when the probe recorded one (1); IFV re-pinned 19 -> 21 in place.
 # 248 (#7674 review E3, +0): the filer edits the body on every run — the identical-body row now
 # expects one edit and no comment (re-worded in place).
-EXPECTED_ASSERTIONS=248
+# 248 -> 249 (#7674 review E12, +1): the reopen accepts the `github-actions[bot]` author spelling.
+EXPECTED_ASSERTIONS=249
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

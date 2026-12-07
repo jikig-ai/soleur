@@ -1236,13 +1236,14 @@ jobs:
           EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           # A not-serving issue CLOSED as completed in the last 24h (by the brake note above, a `healthy`
           # close, or a manual "completed" close) is the same outage flapping: reopen it, keeping its
-          # history, instead of filing a fresh one. Only this workflow's own filing (author
-          # app/github-actions, the shape gh returns for it) with this exact title, and never a "not
-          # planned" close — that is an operator's deliberate decision. A failed lookup or reopen files a
-          # new issue — the fail-open trade of the dedupe above.
+          # history, instead of filing a fresh one. Only this workflow's own filing (the github-actions
+          # author, in any of the three spellings gh uses for it) with this exact title.
+          # A "not planned" close is NEVER reopened: the next non-healthy run files a NEW issue, which
+          # is intended — a new outage gets a new thread. A failed lookup or reopen also files a new
+          # issue — the fail-open trade of the dedupe above.
           REOPENED=""
           if [[ -z "$EXISTING" ]]; then
-            RECENT=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state closed --limit 100 --json number,title,closedAt,stateReason,author 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title == $t and .stateReason == "COMPLETED" and .author.login == "app/github-actions") | select(((.closedAt // "") | try fromdateiso8601 catch 0) > (now - 86400))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: closed-issue query failed — filing without reopen; a duplicate is the deliberate trade against filing nothing."; RECENT=""; }
+            RECENT=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state closed --limit 100 --json number,title,closedAt,stateReason,author 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title == $t and .stateReason == "COMPLETED" and (.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | select(((.closedAt // "") | try fromdateiso8601 catch 0) > (now - 86400))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: closed-issue query failed — filing without reopen; a duplicate is the deliberate trade against filing nothing."; RECENT=""; }
             if [[ -n "$RECENT" ]]; then
               if gh issue reopen "$RECENT" --repo "$GH_REPO"; then
                 echo "::notice::#7674 reopened dedicated-host issue #${RECENT} (closed within the last 24h)"
