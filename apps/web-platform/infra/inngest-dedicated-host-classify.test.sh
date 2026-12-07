@@ -109,6 +109,7 @@ assert "#13534 direct execution with 4 arguments prints not-serving (got '$DIREC
 # Fewer than four operands is a usage error (rc 2, usage on stderr, nothing on stdout) — never the
 # `probe-unavailable` verdict an empty call would otherwise print.
 DIRECT0_OUT="$(bash "$SUT" 2>/dev/null)"; DIRECT0_RC=$?
+# shellcheck disable=SC2034  # read inside the assert eval string below
 DIRECT0_ERR="$(bash "$SUT" 2>&1 >/dev/null)"
 DIRECT3_OUT="$(bash "$SUT" 1 activating 000 2>/dev/null)"; DIRECT3_RC=$?
 assert "#13534 direct execution with 0 or 3 operands exits 2 with usage on stderr and no verdict (got rc $DIRECT0_RC/'$DIRECT0_OUT', rc $DIRECT3_RC/'$DIRECT3_OUT')" \
@@ -603,6 +604,7 @@ gh_calls() { grep -c . "$ARM_GH_ARGV" 2>/dev/null || true; }
 # T-D3: the canonical state, with a waiting op=resume run -> Approve <url>.
 ARM_GUARD_FX="$(fx "$G_ALLOW" "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_RESUME"
 arm_case "#13534 activating+done, newest guard row is the done-owner BLOCK -> awaiting-resume" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+# shellcheck disable=SC2034  # read inside the assert eval string below
 AR_DETAIL="$ARM_DETAIL"; AR_RC="$ARM_RC"
 assert "#13534 awaiting-resume: the step exits 0 (got $AR_RC)" "[[ '$AR_RC' -eq 0 ]]"
 assert "#13534 awaiting-resume + waiting resume run: detail says Approve <that run's url>" \
@@ -1072,6 +1074,7 @@ assert "#13534 the dedicated arm keeps only waiting runs titled exactly 'cutover
 # R8(a): the waiting-run lookup is bounded — an unbounded stall inside the producer would replace
 # awaiting-resume with a false consumer-broken filing. Comment-stripped, anchored on the call form,
 # and the arm's ONLY `gh run list`.
+# shellcheck disable=SC2034  # read inside the assert eval string below
 WAIT_CODE="$(grep -vE '^[[:space:]]*#' "$ARM_BODY")"
 assert "#13534 the waiting-run call is exactly once 'WAIT_JSON=\"\$(timeout 20 gh run list ', the arm's only gh run list" \
   "[[ \$(grep -cF 'WAIT_JSON=\"\$(timeout 20 gh run list --repo ' <<<\"\$WAIT_CODE\") -eq 1 && \$(grep -c 'gh run list' <<<\"\$WAIT_CODE\") -eq 1 ]]"

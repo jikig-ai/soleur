@@ -585,6 +585,7 @@ SB="$(cat "$SF_BODIES")"
 assert "#13660 storage filer EXECUTED, a different failed set (witness-fetch, witness-seal): one comment and one edit of #22, the new set first (rc $SF_RC)" \
   "[[ \$(grep -c '^=== issue comment num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qxF 'failed step(s): \`witness-fetch, witness-seal\`' < <(grep -A1 -F '=== issue edit num=22 ' <<<\"\$SB\")"
 run_storage "$ISSUES_STORAGE_SEAL" SEAL_OUTCOME=failure STUB_GH_VIEW_RC=1
+# shellcheck disable=SC2034  # read inside the assert eval string below
 SB="$(cat "$SF_BODIES")"
 assert "#13660 storage filer EXECUTED, the body read fails: comments and edits #22 anyway, and warns (rc $SF_RC)" \
   "[[ \$(grep -c '^=== issue comment num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qF '::warning::#13660 could not read issue #22 body (rc=1); commenting anyway' '$SF_OUT'"
