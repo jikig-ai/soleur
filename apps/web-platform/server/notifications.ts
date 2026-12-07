@@ -1323,7 +1323,18 @@ export async function sendDsarExportReadyEmail(
   expiresAt: Date,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (cq-silent-fallback-must-mirror-to-sentry): mirror skipped ready-email
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-missing-address",
+      message: "DSAR ready email skipped: user email address missing",
+      extra: { userId, jobId },
+    });
+    return false;
+  }
 
   const downloadUrl = `${appUrl()}/api/account/export/${jobId}/download`;
   // Format expiry as a human-friendly UTC date — "the link expires in
@@ -1347,7 +1358,16 @@ export async function sendDsarExportReadyEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, err: error }, "Failed to send DSAR ready email");
+    // #13366 / #8629 (cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already
+    // logs at error level with pseudonymized userIdHash and scrubbed err) and
+    // without interpolating any email address.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-ready-email-send-error",
+      message: "Failed to send DSAR ready email",
+      extra: { userId, jobId },
+    });
     return false;
   }
   log.info({ userId, jobId }, "DSAR ready email sent");
@@ -1365,7 +1385,18 @@ export async function sendDsarExportFailedEmail(
   reason: string,
 ): Promise<boolean> {
   const email = await lookupUserEmail(userId);
-  if (!email) return false;
+  if (!email) {
+    // #13366 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror failed
+    // dispatch to Sentry without any email address (userId is HMAC-pseudonymized
+    // at the observability.ts emit boundary).
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-missing-address",
+      message: "Failed to send DSAR failed email: user email missing or lookup failed",
+      extra: { userId, jobId, reason },
+    });
+    return false;
+  }
 
   const settingsUrl = `${appUrl()}/dashboard/settings/privacy`;
   const userCopy = dsarFailureCopy(reason);
@@ -1386,7 +1417,17 @@ export async function sendDsarExportFailedEmail(
   });
 
   if (error) {
-    log.error({ userId, jobId, reason, err: error }, "Failed to send DSAR failed email");
+    // #13366 / #8629 (CTO note, cq-silent-fallback-must-mirror-to-sentry): mirror Resend
+    // errors to Sentry without a preceding log.error (reportSilentFallback already logs
+    // at error level with pseudonymized userIdHash and scrubbed err) and without
+    // interpolating any email address; redactErrorForEmit also scrubs any address
+    // echoed inside the Resend error object.
+    reportSilentFallback(error, {
+      feature: "dsar-export",
+      op: "dsar-export-failed-email-send-error",
+      message: "Failed to send DSAR failed email",
+      extra: { userId, jobId, reason },
+    });
     return false;
   }
   log.info({ userId, jobId, reason }, "DSAR failed email sent");
