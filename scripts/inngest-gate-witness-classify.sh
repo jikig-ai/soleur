@@ -23,8 +23,9 @@
 #   armed-class flag ({armed,flipping,flushed,done} via the lib's own
 #     `_erg_flag_class` partition) OR token `flag_armed` → `suppressed`
 #     (a cutover is in flight or done — the refusal is expected; the streak
-#     is HELD, not incremented and not reset. `done` suppresses permanently:
-#     self-retirement; a rollback re-arms the witness automatically).
+#     is HELD for armed/flipping/flushed; RESET to 0 at `done` (#13660, CTO
+#     ruling 2026-12-07). `done` suppresses permanently: self-retirement; a
+#     rollback re-arms the witness automatically, counting from zero).
 #   `dark`                                             → `satisfy`  (streak := 0)
 #   any refusal token, `host_serving` included         → `refusal`  (streak += 1)
 #   ANY UNKNOWN TOKEN                                  → `refusal`  (fail-closed:
