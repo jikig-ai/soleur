@@ -40,17 +40,17 @@ run() { # [extra args]: OUT, RC, VERDICT
   OUT="$(env -i PATH=/usr/bin:/bin BJR_TEST=1 BJR_QUERY="$WORK/q.sh" BJR_FX="$WORK" BJR_NOW="$((T0 + 10800))" \
     "$BASH" "$SUT" --since '2026-12-16 02:00:00' "$@" 2> "$WORK/err")"; RC=$?
   VERDICT="$(tail -n 1 <<< "$OUT" | sed -n 's/^SOLEUR_JUMP_LOG_VERDICT outcome=\([a-z-]*\) .*/\1/p')"
-  REASON="$(tail -n 1 <<< "$OUT" | sed -n 's/^SOLEUR_JUMP_LOG_VERDICT outcome=[a-z-]* reason=\([a-z-]*\) .*/\1/p')"
+  REASON="$(tail -n 1 <<< "$OUT" | sed -n 's/^SOLEUR_JUMP_LOG_VERDICT outcome=[a-z-]* reason=\([a-z-]*\).*/\1/p')"
 }
 
 echo "=== outcomes (window 02:00 to now = 05:00) ==="
 reset; row $((T0 - 600)) 'start cursor=fresh'; row $((T0 + 3000)) 'alive'; row $((T0 + 6600)) 'alive'; row $((T0 + 10000)) 'alive'; run
 eq "no-jump-use: hourly lines, no hole" "$RC/$VERDICT" "0/no-jump-use"
 reset; row $((T0 - 600)) 'start cursor=fresh'; row $((T0 + 1200)) 'accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7'; row $((T0 + 5000)) 'alive'; row $((T0 + 9000)) 'alive'; run
-eq "jump-use: an accept in the window" "$RC/$VERDICT" "0/jump-use"
-ok "jump-use: the accept line is printed" "$([[ "$OUT" == *"event=accept src=10.0.1.11"* ]]; echo $?)"
+eq "jump-use: an accept in the window" "$RC/$VERDICT" "4/jump-use"
+ok "jump-use: the accept line is printed, tagged EVENT" "$(grep -q "^EVENT .* event=accept src=10.0.1.11" <<< "$OUT"; echo $?)"
 reset; row $((T0 - 600)) 'start cursor=fresh'; run
-eq "not-flowing: nothing after the start (a 3 h tail hole)" "$RC/$VERDICT" "2/not-flowing"
+eq "not-flowing: nothing after the start (no tail proof)" "$RC/$VERDICT" "2/not-flowing"
 reset; run
 eq "not-flowing: no rows at all" "$RC/$VERDICT" "2/not-flowing"
 reset; row $((T0 - 600)) 'start cursor=fresh'; row $((T0 + 3000)) 'alive'; row $((T0 + 6000)) 'gap since=1'; row $((T0 + 9000)) 'alive'; run
@@ -71,14 +71,18 @@ echo "=== placement by the line's own ts, not by when it arrived (design review 
 reset; row $((T0 - 300)) 'alive'; run
 eq "S1: the log stopped before --since; a read at now is tail-unproven, not clean" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 1800)) "accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7" $((T0 + 4200)); row $((T0 + 4300)) 'alive'; run --until '2026-12-16 03:00:00'
-eq "S2: an accept that arrived after --until is placed by its ts (jump-use)" "$RC/$VERDICT" "0/jump-use"
+eq "S2: an accept that arrived after --until is placed by its ts (jump-use)" "$RC/$VERDICT" "4/jump-use"
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 3580)) "open dst=10.0.1.20:22" $((T0 + 3630)); row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
-eq "S3: a line posted a minute late, just inside --until (jump-use)" "$RC/$VERDICT" "0/jump-use"
+eq "S3: a line posted a minute late, just inside --until (jump-use)" "$RC/$VERDICT" "4/jump-use"
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 2400)) 'start cursor=fresh'; row $((T0 + 4000)) 'alive'; run --until '2026-12-16 03:00:00'
-eq "S4: a new host's start cursor=fresh inside the window breaks coverage" "$RC/$VERDICT/$REASON" "2/not-flowing/fresh-start"
+eq "S4: a new host's start cursor=fresh inside the window breaks coverage" "$RC/$VERDICT/$REASON" "2/not-flowing/start"
 reset; row $((T0 - 600)) 'start cursor=resumed'; row $((T0 + 300)) 'alive'; row $((T0 + 3900)) 'alive'; run --until '2026-12-16 03:00:00'
-eq "a start cursor=resumed (a reboot, the cursor kept) does not break coverage" "$RC/$VERDICT" "0/no-jump-use"
-reset; row $((T0 - 600)) 'alive'; row $((T0 + 6900)) "gap since=$((T0 + 600))000000"; row $((T0 + 6950)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a start cursor=resumed before --since does not touch the window" "$RC/$VERDICT" "0/no-jump-use"
+reset; row $((T0 - 1800)) 'alive'; row $((T0 + 900)) 'start cursor=resumed'; row $((T0 + 4500)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a start cursor=resumed inside the window (an in-place reboot may lose the journal tail) breaks coverage" "$RC/$VERDICT/$REASON" "2/not-flowing/start"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) "accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7"; row $((T0 + 600)) "accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7" $((T0 + 700)); row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "an exact re-post of a line counts once" "$RC/$VERDICT/$(tail -n 1 <<< "$OUT" | sed -n 's/.* events=\([0-9]*\) .*/\1/p')" "4/jump-use/1"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 6000)) 'alive'; row $((T0 + 6900)) "gap since=$((T0 + 600))000000"; row $((T0 + 6950)) 'alive'; run --until '2026-12-16 03:00:00'
 eq "S5: a gap posted after --until whose since is inside the window" "$RC/$VERDICT/$REASON" "2/not-flowing/gap"
 reset; for k in 0 1 2 3 4 5 6; do row $((T0 - 600 + k * 3500)) 'alive'; done; row $((T0 + 20000)) 'gap since=unknown'; run --until '2026-12-16 03:00:00'
 eq "a gap since=unknown long after the window (ts - 2 h past --until) does not touch it" "$RC/$VERDICT" "0/no-jump-use"
@@ -89,6 +93,64 @@ eq "an old accept re-posted inside the window's arrival times stays at its own t
 reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; run --until '2026-12-16 03:00:00'
 eq "an explicit --until with no line after it is tail-unproven" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
 
+echo "=== coverage still applies when jump lines exist; the default --until must be fresh ==="
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) "accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7"; row $((T0 + 5000)) "gap since=$((T0 + 1200))000000"; row $((T0 + 5100)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "jump-use with a gap in the window: exit 2 (not covered), reason=gap" "$RC/$VERDICT/$REASON" "2/jump-use/gap"
+ok "jump-use with a gap: the gap line is printed, tagged WARN" "$(grep -q '^WARN .* event=gap since=' <<< "$OUT"; echo $?)"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) 'alive'; run
+eq "the log stopped: the newest line is over 2 h old, so the default --until is stale" "$RC/$VERDICT/$REASON" "2/not-flowing/stale"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) 'alive'; row $((T0 + 4200)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "an explicit --until is not judged stale (the tail proof is what counts)" "$RC/$VERDICT/$REASON" "0/no-jump-use/none"
+
+echo "=== every use kind counts; the boundaries ==="
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) 'failed reason=publickey src=10.0.1.11'; row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a failed line in the window is jump-use" "$RC/$VERDICT" "4/jump-use"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) 'denied src=unparsed'; row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a denied line in the window is jump-use" "$RC/$VERDICT" "4/jump-use"
+reset; row $((T0 - 600)) 'alive'; row $((T0 - 100)) "gap since=$((T0 - 300))000000"; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a gap wholly before --since does not touch the window" "$RC/$VERDICT" "0/no-jump-use"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) 'refused unit=ssh'; run --until '2026-12-16 03:00:00'
+eq "a refused line after --until is a tail proof (posted after the read)" "$RC/$VERDICT" "0/no-jump-use"
+reset; row $((T0)) 'alive'; run
+eq "a default --until equal to --since is no window (tail-unproven)" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
+reset; row $((T0)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a line exactly at --since proves the head" "$RC/$VERDICT" "0/no-jump-use"
+reset; for k in 0 1 2 3; do row $((T0 - 600 + k * 1800)) 'alive'; done; row $((T0 + 9000)) "gap since=$((T0 + 9500))000000"; row $((T0 + 9100)) 'alive'; run --until '2026-12-16 02:30:00'
+eq "a gap whose since is after its own ts (a clock step) reaches back, not forward" "$RC/$VERDICT/$REASON" "2/not-flowing/gap"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 900)) 'alive'; row $((T0 + 10000)) 'gap since=unknown'; row $((T0 + 10100)) 'alive'; run --until '2026-12-16 02:30:00'
+eq "a gap since=unknown reaches back to the line before it, even past 2 h" "$RC/$VERDICT/$REASON" "2/not-flowing/gap"
+
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) 'start cursor=resumed'; run --until '2026-12-16 03:00:00'
+eq "a start line after --until is not a tail proof" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3700)) "gap since=$((T0 + 3650))000000"; run --until '2026-12-16 03:00:00'
+eq "a gap line after --until is not a tail proof" "$RC/$VERDICT/$REASON" "2/not-flowing/tail-unproven"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 3000)) 'alive'; row $((T0 + 3650)) 'start cursor=fresh'; row $((T0 + 4000)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a start between --until and the tail proof breaks coverage (the proof is what is bounded)" "$RC/$VERDICT/$REASON" "2/not-flowing/start"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 1800)) 'alive'; row $((T0 + 3500)) 'alive'; row $((T0 + 4000)) 'gap since=unknown'; row $((T0 + 4100)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a gap since=unknown posted after --until reaches back into the window" "$RC/$VERDICT/$REASON" "2/not-flowing/gap"
+reset; row $((T0 - 600)) 'alive'; row $((T0 + 1800)) 'alive'; row $((T0 + 3500)) 'alive'; row $((T0 + 3700)) "gap since=$((T0 + 3650))000000"; row $((T0 + 3800)) 'alive'; run --until '2026-12-16 03:00:00'
+eq "a known since after --until is honoured (the gap misses the window)" "$RC/$VERDICT/$REASON" "0/no-jump-use/none"
+
+echo "=== the grammar: per event, the emitter's ==="
+gram_row() { # <label> <event and fields> <want rc>
+  reset; row $((T0 - 600)) 'alive'; row $((T0 + 600)) "$2"; row $((T0 + 3700)) 'alive'; run --until '2026-12-16 03:00:00'
+  eq "grammar: $1" "$RC" "$3"
+}
+gram_row "alive with a field" 'alive x=1' 3
+gram_row "accept with no fields" 'accept' 3
+gram_row "denied with a dst" 'denied src=10.0.1.11 dst=10.0.1.20' 3
+gram_row "open with a name" 'open dst=evil:22' 3
+gram_row "an unknown reason" 'failed reason=password src=10.0.1.11' 3
+gram_row "open to an address" 'open dst=10.0.1.20:22' 4
+reset; row $((T0 - 600)) 'alive'; jq -nc --arg m "SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=$((T0 + 600))000000 event=alive"$'\n' '{dt: "2026-12-16 02:10:00.000000", raw: ({message: $m} | tojson)}' >> "$WORK/rows"; run
+eq "grammar: a trailing newline is refused" "$RC/$REASON" "3/grammar"
+EMIT="$HERE/../apps/web-platform/infra/bastion-jump-log.sh"
+kinds_e="$(sed -n 's/^GRAMMAR_[A-Z]*="${HEAD}\([a-z]*\).*/\1/p' "$EMIT" | sort | tr '\n' ' ')"
+kinds_r="$(grep -oE '(^EV\+?="|\|)[a-z]+ ' "$SUT" | grep -oE '[a-z]+ $' | tr -d ' ' ; grep -oE '\|alive"' "$SUT" | tr -d '|"')"
+kinds_r="$(sort <<< "$kinds_r" | tr '\n' ' ')"
+eq "the reader's event list is the emitter's" "$kinds_r" "$kinds_e"
+ok "the event lists are not empty" "$([[ "$(wc -w <<< "$kinds_e")" -ge 8 ]]; echo $?)"
+
 echo "=== the hole limit and the emitter's alive interval ==="
 HOLE="$(sed -n 's/^MAX_HOLE_S=\([0-9]*\)$/\1/p' "$SUT")"
 ALIVE="$(sed -n 's/.*(( EPOCHSECONDS - last >= \([0-9]*\) )).*/\1/p' "$HERE/../apps/web-platform/infra/bastion-jump-log.sh")"
@@ -96,13 +158,13 @@ ok "the reader's hole limit ($HOLE) is at least twice the emitter's alive interv
 
 echo "=== refusals ==="
 reset; printf '{"dt":"2026-12-16 02:10:00.000000","raw":"{\\"message\\":\\"SOLEUR_BASTION_JUMP v=1 role=bastion forged\\"}"}\n' >> "$WORK/rows"; run
-eq "a row outside the grammar: exit 3, no verdict" "$RC/$VERDICT" "3/"
+eq "a row outside the grammar: exit 3, outcome=no-verdict reason=grammar" "$RC/$VERDICT/$REASON" "3/no-verdict/grammar"
 reset; printf '1\n' > "$WORK/rc"; run
-eq "a failed query: exit 3, no verdict" "$RC/$VERDICT" "3/"
+eq "a failed query: exit 3, outcome=no-verdict reason=query-failed" "$RC/$VERDICT/$REASON" "3/no-verdict/query-failed"
 reset; awk -v b="$BOOT" -v t="$T0" 'BEGIN { for (i = 0; i < 20000; i++) printf "{\"dt\":\"2026-12-16 02:10:00.000000\",\"raw\":\"{\\\"message\\\":\\\"SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=%s ts=%d000000 event=alive\\\"}\"}\n", b, t + i }' > "$WORK/rows"
 ok "the cap fixture's rows are valid (one decodes to the grammar)" "$(head -n 1 "$WORK/rows" | jq -e '.raw | fromjson | .message | test("^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]+ event=alive$")' > /dev/null; echo $?)"
 run
-eq "a read that hit the row cap: exit 3, no verdict" "$RC/$VERDICT" "3/"
+eq "a read that hit the row cap: exit 3, outcome=no-verdict reason=row-cap" "$RC/$VERDICT/$REASON" "3/no-verdict/row-cap"
 OUT="$(env -i PATH=/usr/bin:/bin BJR_TEST=1 BJR_QUERY="$WORK/q.sh" BJR_FX="$WORK" "$BASH" "$SUT" 2>/dev/null)"
 eq "no --since: usage (64)" "$?" "64"
 reset
@@ -118,10 +180,12 @@ ok "both the hot and the archive tables are read" "$([[ "$ARGV" == *'remote($BS_
 OUT="$(env -i PATH=/usr/bin:/bin BJR_QUERY="$WORK/q.sh" BJR_FX="$WORK" "$BASH" -c 'grep -c "BJR_TEST:-" "$1"' _ "$SUT")"
 eq "the seams sit behind BJR_TEST=1" "$OUT" "1"
 no_hi="$([[ "$ARGV" != *'dt <='* ]]; echo $?)"
-ok "the fetch has no upper dt bound (late rows are read)" "$no_hi"
+ok "without --until the fetch has no upper dt bound (late rows are read)" "$no_hi"
+reset; run --until '2026-12-16 03:00:00'
+ok "with --until the fetch is bounded a day past it" "$([[ "$(cat "$WORK/argv")" == *"dt <= toDateTime('2026-12-17 03:00:00')"* ]]; echo $?)"
 
 echo
-MIN_CASES=33
+MIN_CASES=62
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'bastion-jump-log-read: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'bastion-jump-log-read: FAIL (accounting)\n' >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'bastion-jump-log-read: FAIL (%d of %d failed)\n' "$fails" "$cases" >&2; exit 1; fi

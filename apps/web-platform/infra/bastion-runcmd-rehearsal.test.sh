@@ -567,7 +567,7 @@ def main(a):
         if not mine:
             die("no Logs post from %s (%d lines in all)" % (a[2], len(recs)))
         rx = re.compile(r"^SOLEUR_HOST_KERNEL v=1 role=bastion kernel=(unreadable|[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+) uptime_s=(unknown|[0-9]+) reboot_required=(0|1|unknown) sec_updates=(unknown|[0-9]+)$")
-        jx = re.compile(r"^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]{1,20} event=(start|accept|failed|open|denied|refused|gap)( [a-z_]+=[A-Za-z0-9.:+/=_-]+)+$")
+        jx = re.compile(r"^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]{1,20} event=(start|accept|failed|open|denied|refused|gap|alive)( [a-z_]+=[A-Za-z0-9.:+/=_-]+)*$")
         km, jl = [], []
         for r in mine:
             b = r.get("body")

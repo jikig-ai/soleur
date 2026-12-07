@@ -202,9 +202,33 @@ stand except where amended here).
 - **D6, the optional Logs row.** ADR-327 addendum bullet: the single optional Logs egress row now carries J-log too;
   a skipped lookup delays J-log without losing it (cursor held, exit 75) and the reader reads the delay as
   not-flowing. J-log's dependency on `bastion-kernel-marker.env` is named.
-- **D7, journald rate limiting.** journald's `Suppressed N messages from ssh.service` notice is selected
-  (`MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef`) and posted as `gap since=unknown`. Which `_TRANSPORT` journald
-  stamps on it is unverified; measured on the J-log boot rehearsal.
+- **D7, journald rate limiting.** journald's `Suppressed N messages from <ssh.service|session-N.scope>` notice
+  (`MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e`, `SD_MESSAGE_JOURNAL_DROPPED`; the first cut used `fe6faa94…`,
+  which is the OOM-killer message) and the `Missed N kernel messages` notice (`e9bf28e6e834481bb6f48f548ad13606`)
+  are selected and posted as `gap since=unknown`. Which `_TRANSPORT` journald stamps on them is unverified;
+  measured on the J-log boot rehearsal.
+
+### Amendments from the second review round of #13671
+
+- **Exit codes and verdict line.** The reader always prints `SOLEUR_JUMP_LOG_VERDICT`. Exit 0 no-jump-use
+  (covered), 4 jump-use (covered), 2 any uncovered window (jump-use with a reason other than `none` included),
+  3 no verdict (`reason=query-failed|row-cap|grammar|decode`).
+- **Stale default.** With `--until` omitted, a newest tail proof more than 2 h old reads `reason=stale`. With
+  `--until`, the fetch is bounded at `--until` plus one day.
+- **Every `start` in the window breaks coverage.** `cursor=resumed` is an in-place reboot, whose unsynced
+  journal tail may be lost (`reason=start`).
+- **Exact copies count once.** A line re-posted after an interruption between its 2xx and the cursor write is
+  the same event.
+- **Grammar per event.** The reader admits each event's own fields only (the emitter's `GRAMMAR_*` lines; a
+  suite test holds the two event lists equal), and refuses a message with a newline.
+- **sshd by `_EXE`.** After login, logind moves sshd into `session-N.scope`, so `_SYSTEMD_UNIT=ssh.service`
+  misses the `denied` line. The read selects `_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session`, a
+  trusted field no sender can set.
+- **SIGPIPE.** Services start with SIGPIPE ignored, so a journalctl cut by the byte cap exited 0 and the cut
+  read could read as complete. Both journalctl calls run under `env --default-signal=PIPE`.
+- **`alive` is stamped before the read**, so it never claims an entry journalled during the walk.
+- **`dst` is a lower bound.** The nft log row's 30/min bucket is shared across destinations, so in a flood the
+  `open` lines undercount; the runbook says so.
 
 ## Measurement
 
@@ -294,12 +318,12 @@ anchored grammar per kind, token classes that admit no `"`, `\` or control chara
 | Event | Journal source | Extra fields |
 | --- | --- | --- |
 | start | first run per `_BOOT_ID` (recorded in the state dir after its 2xx) | `cursor=<fresh\|resumed>` |
-| accept | `_SYSTEMD_UNIT=ssh.service`: `Accepted publickey for soleur-jump from <ip> port <n> ssh2: ED25519 SHA256:<fp>` | `src=<ipv4> key_fp=SHA256:<b64> pid=<uint>` |
+| accept | sshd (`_EXE`, second review round): `Accepted publickey for soleur-jump from <ip> port <n> ssh2: ED25519 SHA256:<fp>` | `src=<ipv4> key_fp=SHA256:<b64> pid=<uint>` |
 | failed | sshd: `Failed publickey for …`, `Invalid user … from …`, `Connection closed by … [preauth]` | `reason=<publickey\|invalid_user\|preauth> src=<ipv4\|unparsed>` |
 | open | kernel (`_TRANSPORT=kernel`), prefix `soleur-jump-open ` on the new log-only row (it matches jump-set members only) | `dst=<ipv4>:22` (amended, review D2) |
 | denied | sshd's refusal of a forward outside PermitOpen | `src=<ipv4\|unparsed>`, no dst (amended, review D2) |
 | refused | a selected jump line the grammar cannot admit; its text never leaves the host | `unit=<ssh\|kernel>` |
-| gap | the stored cursor no longer exists in the journal (rotated away), or journald's `Suppressed N messages from ssh.service` notice (review D7) | `since=<ts of the stored cursor\|unknown>` |
+| gap | the stored cursor no longer exists in the journal (rotated away), or journald's `Suppressed N messages from …` / `Missed N kernel messages` notice (review D7) | `since=<ts of the stored cursor\|unknown>` |
 | alive | no post for an hour, after a complete read (review D1) | none |
 
 Every sshd string is captured from a real `ubuntu:24.04` openssh-server (accept, each failure, the
@@ -310,7 +334,7 @@ Non-jump lines from the two sources are skipped and the cursor advances past the
 ### Emitter (`bastion-jump-log.sh`)
 
 - Root, `bastion-jump-log.timer` (`OnBootSec=1min`, `OnUnitActiveSec=60`, `AccuracySec=10s`).
-- Read: `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=<journald dropped> --after-cursor="$(cat cursor)" -o export`
+- Read: `journalctl _EXE=<sshd> + _TRANSPORT=kernel + MESSAGE_ID=<journald suppressed|kernel missed> --after-cursor="$(cat cursor)" -o export`
   (no `-n`), the loop stopping at 50 posted lines or 30 s elapsed. The script writes each delivered
   entry's `__CURSOR` with tmp+`mv` after its 2xx; a non-2xx stops the run (exit 75) with the cursor at the
   last delivered line. A missing stored cursor posts `gap` once and restarts from the journal head; a cursor
@@ -664,7 +688,10 @@ compromise; the runbook text follows the CLO answer cited on #13598 (on #13428's
 
 ### After the replace that boots J-log (owner-gated)
 
-- [ ] `bash scripts/bastion-jump-log-read.sh --since <ready time>` shows `event=start` with the live `boot_id`.
+- [ ] `bash scripts/bastion-jump-log-read.sh --since <the replace run's start>` prints a `WARN … event=start cursor=fresh`
+  line (the new host's first run, before ready); about an hour later, the read from that line's time plus one second
+  returns `outcome=no-jump-use reason=none` (an `alive` line proves the tail). No off-host source carries the live
+  boot id, so the check is the start line's time, not its `boot_id`.
 
 ## Test Scenarios
 

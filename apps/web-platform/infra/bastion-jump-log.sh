@@ -142,8 +142,8 @@ after=""
 if [[ -n "$stored" ]]; then
   found=""
   if [[ "$stored" =~ $CURSOR_RE ]]; then
-    found="$(timeout 5 journalctl --cursor="$stored" -o export --no-pager --output-fields=__CURSOR 2>/dev/null | sed -n '1{s/^__CURSOR=//p;q}')"
-    prc="${PIPESTATUS[0]}"
+    found="$(timeout -k 2 5 env --default-signal=PIPE journalctl --cursor="$stored" -o export --no-pager --output-fields=__CURSOR 2>/dev/null | sed -n '1{s/^__CURSOR=//p;q}')"
+    prc=$?
     if [[ -z "$found" && "$prc" -ne 0 ]]; then
       printf 'bastion-jump-log: the cursor lookup exited %s\n' "$prc" >&2
       exit 75
@@ -162,10 +162,11 @@ fi
 
 JOURNAL="$(mktemp "${TMPDIR:-/tmp}/bastion-jump-log.XXXXXXXX")" || { printf 'bastion-jump-log: mktemp failed\n' >&2; exit 78; }
 trap 'rm -f "$JOURNAL"' EXIT
-FIELDS='__CURSOR,__REALTIME_TIMESTAMP,_TRANSPORT,_SYSTEMD_UNIT,_PID,MESSAGE'
-args=(_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef -o export --no-pager "--output-fields=$FIELDS")
+FIELDS='__CURSOR,__REALTIME_TIMESTAMP,_TRANSPORT,_EXE,_PID,MESSAGE'
+args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "--output-fields=$FIELDS")
 [[ -n "$after" ]] && args+=(--after-cursor="$after")
-timeout 5 journalctl "${args[@]}" 2>/dev/null | head -c 8388608 > "$JOURNAL"
+read_us="$(now_us)"
+timeout -k 2 5 env --default-signal=PIPE journalctl "${args[@]}" 2>/dev/null | head -c 8388608 > "$JOURNAL"
 jrc=("${PIPESTATUS[@]}")
 case "${jrc[0]}" in
   0|124|141) : ;;
@@ -185,10 +186,10 @@ map_entry() {
     return
   fi
   if [[ "$E_TRANSPORT" == driver ]]; then
-    [[ "$m" =~ ^Suppressed\ [0-9]+\ messages\ from\ (/system\.slice/)?ssh\.service$ ]] && printf '%sgap since=unknown' "$h" || printf skip
+    [[ "$m" =~ ^(Suppressed\ [0-9]+\ messages\ from\ ((/system\.slice/)?ssh\.service|session-[0-9]+\.scope)|Missed\ [0-9]+\ kernel\ messages)$ ]] && printf '%sgap since=unknown' "$h" || printf skip
     return
   fi
-  [[ "$E_UNIT" == ssh.service ]] || { printf skip; return; }
+  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }
   case "$m" in
     "Accepted "*)
       if [[ "$m" =~ ^Accepted\ publickey\ for\ soleur-jump\ from\ $ip\ port\ [0-9]{1,5}\ ssh2:\ ED25519\ (SHA256:[A-Za-z0-9+/]{43})$ ]]; then
@@ -229,7 +230,7 @@ failed_line() {
 
 refused_seen=0
 last_ok=""
-reset_entry() { E_CURSOR=""; E_TS=""; E_TRANSPORT=""; E_UNIT=""; E_PID=""; E_MSG=""; E_BINARY=0; }
+reset_entry() { E_CURSOR=""; E_TS=""; E_TRANSPORT=""; E_EXE=""; E_PID=""; E_MSG=""; E_BINARY=0; }
 reset_entry
 handle_entry() { # 0 continue, 1 stop at the budget (pass the skipped entries), 2 stop after a binary entry
   [[ -n "$E_CURSOR" ]] || return 0
@@ -239,7 +240,7 @@ handle_entry() { # 0 continue, 1 stop at the budget (pass the skipped entries), 
   local line unit=unknown
   if [[ "$E_BINARY" -eq 1 ]]; then
     [[ "$E_TRANSPORT" == kernel ]] && unit=kernel
-    [[ "$E_TRANSPORT" != kernel && "$E_UNIT" == ssh.service ]] && unit=ssh
+    [[ "$E_TRANSPORT" != kernel && "$E_EXE" == /usr/* ]] && unit=ssh
     post_or_die "$(head_of "$E_TS")refused unit=$unit" "$E_CURSOR"
     refused_seen=1
     return 2
@@ -266,7 +267,7 @@ while IFS= read -r l; do
     __CURSOR=*) E_CURSOR="${l#__CURSOR=}" ;;
     __REALTIME_TIMESTAMP=*) E_TS="${l#__REALTIME_TIMESTAMP=}" ;;
     _TRANSPORT=*) E_TRANSPORT="${l#_TRANSPORT=}" ;;
-    _SYSTEMD_UNIT=*) E_UNIT="${l#_SYSTEMD_UNIT=}" ;;
+    _EXE=*) E_EXE="${l#_EXE=}" ;;
     _PID=*) E_PID="${l#_PID=}" ;;
     MESSAGE=*) E_MSG="${l#MESSAGE=}" ;;
     *=*) : ;;
@@ -286,7 +287,7 @@ if [[ "$walk" -ne 2 && -n "$last_ok" ]]; then
 fi
 last="$(read_state last_post)"
 [[ "$last" =~ ^[0-9]{1,12}$ ]] || last=0
-if [[ "${jrc[*]}" == "0 0" && "$walk" -eq 0 ]] && (( EPOCHSECONDS - last >= 3600 )); then post_or_die "$(head_of "$(now_us)")alive" ""; fi
+if [[ "${jrc[*]}" == "0 0" && "$walk" -eq 0 ]] && (( EPOCHSECONDS - last >= 3600 )); then post_or_die "$(head_of "$read_us")alive" ""; fi
 if [[ "$refused_seen" -eq 1 ]]; then
   printf 'bastion-jump-log: refused a line it could not admit (posted as event=refused)\n' >&2
   exit 65

@@ -560,10 +560,16 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   reads the log as INCONCLUSIVE after the earliest possible compromise time). journald's per-unit rate limit can drop
   sshd lines; its `Suppressed N messages` notice is posted as `gap since=unknown` (which transport journald stamps on
   it is measured on the J-log boot rehearsal). Above 30 new connections a minute the nft log row drops lines, but
-  every session also writes an unthrottled `accept`.
+  every session also writes an unthrottled `accept`. A 2xx from the ingest is taken as delivered (the kernel
+  marker's rule), though a 2xx has been seen with nothing stored (#7811): lines lost that way inside a window under
+  two hours long are not detected by the reader. An in-place reboot can lose journald's unsynced tail; the reader
+  treats every `start` in the window as a break. A line's `boot_id` is the boot that posted it. A line can be posted
+  twice after an interruption between its 2xx and the cursor write; the reader counts exact copies once. A session
+  opened before `--since` shows only its later `open` lines. Clock steps move `ts`; the reader places lines by `ts`.
 - **Breach trigger.** The breach access-log runbook gained the jump-path / CI-key trigger and its three-outcome read
   (#13598).
 - **The stored budget.** `bastion.test.sh` BUDGET, fixture inputs, 2026-12-07: raw 78,471 B, stored 31,528 B against
   the 32,768 B cap, 1,240 B of headroom (26,132 B before J-log); after the review fixes of #13671, stored 31,268 B,
-  1,500 B of headroom. The emitter ships without comments to fit; its
+  1,500 B of headroom; after the second review round (sshd by `_EXE`, SIGPIPE restored, the kernel-missed notice),
+  stored 31,412 B, 1,356 B of headroom. The emitter ships without comments to fit; its
   contract lives in `bastion-jump-log.test.sh`'s header. The next bastion script must find bytes first.

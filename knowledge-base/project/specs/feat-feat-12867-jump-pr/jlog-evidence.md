@@ -6,7 +6,7 @@ Measured 2026-12-07 in a throwaway `ubuntu:24.04` container booted with systemd 
 cursors and boot ids below are **synthesized**; only the message SHAPES are the captured ones. No SSH to any
 real host was used.
 
-## sshd message shapes (INFO, `_SYSTEMD_UNIT=ssh.service`, `_TRANSPORT=syslog`)
+## sshd message shapes (INFO, `_SYSTEMD_UNIT=ssh.service`, `_TRANSPORT=syslog`; the emitter selects by `_EXE`, see below)
 
 | Event | Captured shape | Emitter maps to |
 |---|---|---|
@@ -66,11 +66,22 @@ render, which carries the log-only row directly above the jump accept row: nft 1
 
 ## UNKNOWN: journald's suppression notice (review D7)
 
-`MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef` (journald's "Suppressed N messages from <unit>") is selected, and the
+`MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e` (journald's "Suppressed N messages from <unit>"; the systemd catalog
+names it "Messages from a service have been suppressed". The first cut of this row used `fe6faa94…`, which is the
+OOM-killer message: caught by review) is selected, and the
 emitter maps it only when `_TRANSPORT=driver` and the text names `ssh.service` (bare or under `/system.slice/`). The
 transport journald stamps on its own notice, and the exact unit spelling in the text, were not measured in the
 container; the J-log boot rehearsal measures them. If either differs, the notice is skipped (no false gap), and
 the residual is the one ADR-327's 2026-12-07 addendum names.
+
+Also unmeasured in the container (no logind there): on a real host logind moves an authenticated sshd session into
+`session-N.scope`, so the forward-refusal line (`denied`) may carry that unit and not `ssh.service`, and then is
+not selected. Not a false CLEAN (the `accept` is logged under `ssh.service` before the session starts), but the
+probe evidence is lost. Measured on the J-log boot rehearsal.
+
+Under systemd a service starts with SIGPIPE ignored, so `sed …;q` does not end the cursor lookup's journalctl: it
+reads to the end of the journal (measured by review on systemd 262: about 1 s for 122k entries). Both journalctl
+calls run under `env --default-signal=PIPE`; a suite row runs the emitter with SIGPIPE ignored and pins it.
 
 ## Live read (task 3.4), read-only, 2026-12-07
 
@@ -87,3 +98,6 @@ comments and its contract is in `bastion-jump-log.test.sh`'s header.
 
 After the review fixes of #13671 (jump-set parse removed, D7 notice added, reader unchanged in user_data),
 2026-12-07: raw 77,795 B, stored 31,268 B, headroom 1,500 B (`bastion.test.sh`, 429 assertions, PASS).
+After the second review round (sshd by `_EXE`, `env --default-signal=PIPE`, the kernel-missed notice, `alive`
+stamped before the read), 2026-12-07: raw 77,994 B, stored 31,412 B, headroom 1,356 B (`bastion.test.sh`, 429
+assertions, PASS).
