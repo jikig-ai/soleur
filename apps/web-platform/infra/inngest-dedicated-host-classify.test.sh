@@ -1011,6 +1011,9 @@ if_rows() { # stdin: if_eval rows; asserts each
 S_BRAKE='Note the known brake'; S_FILER='File or comment dedicated-host issue'
 S_CRASH='Dedicated-host consumer crashed'; S_CLOSE='Auto-close dedicated-host issue'
 S_CBCLOSE='Auto-close dedicated-host consumer-broken issue'
+S_NLCLOSE='Auto-close no-live-scheduler issue'
+C_NL_OK='{"steps.nolive.outputs.alarm":"false","steps.probe.outcome":"success","steps.probe.outputs.failure_mode":""}'
+C_NL_UNMEASURED='{"steps.nolive.outputs.alarm":"false","steps.probe.outcome":"success","steps.probe.outputs.failure_mode":"probe_unavailable"}'
 C_CANCEL='{"__job_status":"cancelled","steps.checkout.outcome":"cancelled"}'
 C_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure"}'
 C_SKIP_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure","steps.dedicated.outcome":"skipped"}'
@@ -1037,8 +1040,10 @@ consumer-broken close is false with dedicated skipped (job failure)	$S_CBCLOSE	f
 consumer-broken close is false with dedicated skipped (job cancelled)	$S_CBCLOSE	false	$C_SKIP_CANCEL
 consumer-broken close fires when the dedicated step succeeded (any verdict)	$S_CBCLOSE	true	$C_AR
 consumer-broken close is false when the dedicated step failed	$S_CBCLOSE	false	{"__job_status":"failure","steps.checkout.outcome":"success","steps.dedicated.outcome":"failure"}
+no-live close fires: alarm false, probe success, no failure mode	$S_NLCLOSE	true	$C_NL_OK
+no-live close is false when the probe recorded failure_mode=probe_unavailable	$S_NLCLOSE	false	$C_NL_UNMEASURED
 EOF
-assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 19 ]]"
+assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 21 ]]"
 # HARNESS CANARY: a wrong expectation must FAIL, then subtract.
 _I_P=$PASS; _I_F=$FAIL
 if_rows <<EOF
@@ -1308,7 +1313,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 245 -> 246 (#7674 review Q3, +1): the no-live-scheduler lookup is title-filtered — a newer unrelated
 # issue under its label is never commented on or edited (1; #31's row now runs against both issues).
 # 246 (#13534 review E1, +0): the waiting-run pin now reads `timeout 20 gh run list` (in place).
-EXPECTED_ASSERTIONS=246
+# 246 -> 248 (#8077 review E2, +2): the no-live-scheduler close fires with no probe failure mode (1)
+# and not when the probe recorded one (1); IFV re-pinned 19 -> 21 in place.
+EXPECTED_ASSERTIONS=248
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

@@ -1475,9 +1475,12 @@ jobs:
           fi
 
       # `steps.probe.outcome == 'success'` for the same reason as the healthy auto-close (#7242): a
-      # crashed probe writes no web_quiesced_since, which reads as "not quiesced" → alarm=false.
+      # crashed probe writes no web_quiesced_since, which reads as "not quiesced" → alarm=false. And
+      # `failure_mode == ''`: a probe that SUCCEEDS but records a failure mode (probe_unavailable,
+      # secret_unset, inngest_disabled_unattributed) also never reads the quiesce state, so its empty
+      # web_quiesced_since is "not measured", not "not quiesced" — closing on it would be a false recovery.
       - name: Auto-close no-live-scheduler issue (#8077)
-        if: always() && steps.nolive.outputs.alarm == 'false' && steps.probe.outcome == 'success'
+        if: always() && steps.nolive.outputs.alarm == 'false' && steps.probe.outcome == 'success' && steps.probe.outputs.failure_mode == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
