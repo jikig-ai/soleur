@@ -1200,7 +1200,7 @@ fi
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every legitimate
 # new assertion into a spurious failure. Bump it deliberately when adding assertions; NEVER lower
 # it to make a run pass — a drop means assertions stopped executing.
-MIN_ASSERTIONS=42
+MIN_ASSERTIONS=43
 [[ "$PASS" -ge "$MIN_ASSERTIONS" ]] || \
   fail "assertion count $PASS < floor $MIN_ASSERTIONS — the battery silently stopped running" \
     "an assertion was deleted or an early return skipped a block; this is not a count to lower"

@@ -552,7 +552,7 @@ eq "no real-emitter run was refused by the modelled-argv stubs" "$(cat "$WORK/re
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=149
+MIN_CASES=159
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
