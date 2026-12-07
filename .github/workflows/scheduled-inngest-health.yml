@@ -1082,7 +1082,14 @@ jobs:
                   printf '%s' "$OWNER_ROWS" > "$OWNER_ERR.rows"
                   OWNER_CLASS=", class=$(bs_read_classify "$OWNER_RC" "$OWNER_ERR.rows")"
                 fi
-                echo "::warning::#13534 dedicated-host arm: the flip-guard read failed (rc=${OWNER_RC}${OWNER_CLASS}) — inherited-done evidence not read; grading not-serving"
+                # The reader's first stderr line, as the probe read reports it (scrubbed by the shared
+                # helper when the classify lib loaded, else log-injection-stripped and capped here).
+                if declare -F bs_read_scrub_err1 >/dev/null 2>&1; then
+                  OWNER_ERR1="$(bs_read_scrub_err1 "$OWNER_ERR")"
+                else
+                  OWNER_ERR1="$(strip_log_injection "$(sed -n '1{p;q}' "$OWNER_ERR" 2>/dev/null)")"; OWNER_ERR1="${OWNER_ERR1:0:200}"
+                fi
+                echo "::warning::#13534 dedicated-host arm: the flip-guard read failed (rc=${OWNER_RC}${OWNER_CLASS}, first stderr line: ${OWNER_ERR1:-<empty>}) — inherited-done evidence not read; grading not-serving"
               else
                 # Rows arrive oldest-first (the same assumption as the probe read's tail -1), so the
                 # newest selected row is the LAST line. The emitter + marker predicate is type-safe

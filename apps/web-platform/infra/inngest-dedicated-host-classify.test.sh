@@ -302,6 +302,7 @@ case "$4" in
   inngest-server-flip-guard)
     [[ "$2" == "$STUB_OWNER_WINDOW" && "$6" == "$STUB_OWNER_LIMIT" ]] || refuse "$@"
     cat "$STUB_GUARD_ROWS"
+    if [[ "${STUB_GUARD_RC:-0}" != 0 ]]; then echo "HTTP 503: stubbed guard read failure" >&2; fi
     exit "${STUB_GUARD_RC:-0}" ;;
   *) refuse "$@" ;;
 esac
@@ -681,6 +682,8 @@ ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GUARD_RC=1
 arm_case "#13534 a guard read that prints a BLOCK then exits 1 is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
 assert "#13534 …with owner_evidence=unread, step rc 0, and a ::warning::#13534 naming rc=1" \
   "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]] && grep -qF 'rc=1' '$ARM_LOG' && grep -qF '::warning::#13534' '$ARM_LOG'"
+assert "#13534 …and the warning carries the reader's first stderr line (E19)" \
+  "grep -qF 'first stderr line: HTTP 503: stubbed guard read failure) — inherited-done evidence not read' '$ARM_LOG'"
 # F6: the guard SELECTOR (jq) prints the done-owner BLOCK message, then exits 5 -> unread, never seen.
 # The shim fails ONLY the guard selector (recognised by its flip-guard BLOCK predicate); the probe-row
 # selector and the lib selftest run the real jq. Its stdout is teed, so the row also proves the BLOCK
@@ -1335,7 +1338,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 248 -> 249 (#7674 review E12, +1): the reopen accepts the `github-actions[bot]` author spelling.
 # 249 -> 251 (#7674 review E14, +2): the healthy close's if: is true on verdict=healthy (1; IFV
 # re-pinned 21 -> 22 in place) and its executed close of the open not-serving issue (1).
-EXPECTED_ASSERTIONS=251
+# 251 -> 252 (#13534 review E19, +1): the failed flip-guard read's warning carries the reader's first
+# stderr line (the stub reader now prints one when it fails).
+EXPECTED_ASSERTIONS=252
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
