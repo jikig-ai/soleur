@@ -26,6 +26,17 @@
 
 # The canonical bearer shape guard (byte-equal to the copies tests/scripts/argv-bearer-sweep/05 pins).
 _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+# Canonical copy of plugins/soleur/test/test-helpers.sh assert_fixture_dir (byte-identical, #7652).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 tunnel_config_read() {
   case "$-" in
@@ -33,6 +44,7 @@ tunnel_config_read() {
   esac
   local out="${1:-}" rc=0
   [[ -n "$out" ]] || return 121
+  assert_fixture_dir "$out"   # the output path must be absolute; a relative one is refused (exit 2)
   _bearer_ok "${CF_API_TOKEN:-}" || return 121
   [[ "${TUNNEL_ACCOUNT_ID:-}" =~ ^[0-9a-f]{32}$ && "${TUNNEL_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 121
   curl --disable --noproxy '*' -sS --max-time 20 --config - \

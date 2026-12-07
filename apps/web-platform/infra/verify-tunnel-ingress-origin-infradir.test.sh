@@ -18,6 +18,17 @@
 # on a path that does not exist. Hermetic: no network, no doppler, no prod.
 
 set -euo pipefail
+# Canonical copy of plugins/soleur/test/test-helpers.sh assert_fixture_dir (byte-identical, #7652).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 echo "verify-tunnel-ingress-origin-infradir.test.sh"
 
@@ -369,10 +380,12 @@ cfg "tcp://10.0.1.30:5000"
 
 # Mutation proof: each Guard 3 row reds when its guard is removed. The mutant runs from a mirror of the repo layout
 # (the script resolves its infra dir from its own location and sources ../../../scripts/ on the failure path).
+assert_fixture_dir "$G3"
 mkdir -p "$G3/tree/apps/web-platform/infra/scripts" "$G3/tree/scripts/lib"
 cp "$REPO_ROOT/scripts/tunnel-connector-census.sh" "$G3/tree/scripts/"
 cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/tree/scripts/lib/"
-cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/tree/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$G3/tree/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/tree/scripts/lib/"
 cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/tree/scripts/"
 cp "$INFRA_ABS/variables.tf" "$G3/tree/apps/web-platform/infra/"
 g3mut() { # <name> <python-snippet editing s> -> $G3/tree/apps/web-platform/infra/scripts/<name>.sh
@@ -404,10 +417,12 @@ conns 0; G3_DEPLOY_CODE=530 g3run "$MUT/m_oldconn.sh"
 g3row "MG3-T1c: a census read pointed at the old account fails T1's predicate (the stub refuses it)" '! p_t1 && grep -qF "$OLD_ACCT" "$G3/refused.log"'
 conns 1
 # An unknown census verdict must read as unmeasured. A census lib whose classifier answers a verdict the script does not know:
+assert_fixture_dir "$G3"
 mkdir -p "$G3/fv/apps/web-platform/infra/scripts" "$G3/fv/scripts/lib"
 printf 'classify_connector_census() { echo "future_verdict 2"; }\n' >"$G3/fv/scripts/tunnel-connector-census.sh"
 cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/fv/scripts/lib/"
-cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/fv/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$G3/fv/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/fv/scripts/lib/"
 cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/fv/scripts/"
 cp "$INFRA_ABS/variables.tf" "$G3/fv/apps/web-platform/infra/"
 cp "$TARGET" "$G3/fv/apps/web-platform/infra/scripts/v.sh"

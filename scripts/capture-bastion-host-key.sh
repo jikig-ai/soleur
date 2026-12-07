@@ -118,6 +118,8 @@ NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 assert_fixture_dir "$OUT"
 mkdir -p "$(dirname "$OUT")"
 OUT_TMP="$(mktemp "$(dirname "$OUT")/.pin.XXXXXX")"   # no predictable $$-suffixed write target
+assert_fixture_dir "$WORK"
+assert_fixture_dir "$OUT_TMP"
 cp "$WORK/pin" "$OUT_TMP" && mv -f "$OUT_TMP" "$OUT"
 
 # ── 5. next commands ─────────────────────────────────────────────────────────────────────────────────────────────

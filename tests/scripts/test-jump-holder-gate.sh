@@ -32,6 +32,17 @@
 # SC2016: jq, python and workflow text are passed literally; SC2030/SC2031: row counters run in subshells on purpose
 # (controls and replays unwind with them); SC2329: stubs and helpers reached through "$@" or by name.
 set -uo pipefail
+# Canonical copy of plugins/soleur/test/test-helpers.sh assert_fixture_dir (byte-identical, #7652).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -642,8 +653,10 @@ LMUT=0
 lm_build() { # <from> <to> -> LM_LIB (the mutated copy, in a scratch tree beside copies of its two scripts/lib sources)
   LMUT=$((LMUT + 1))
   local d="$WORK/lm$LMUT"
+  assert_fixture_dir "$d"
   mkdir -p "$d/tests/scripts/lib" "$d/scripts/lib" || return 1
-  cp "$ROOT/scripts/lib/jump-holder.sh" "$ROOT/scripts/lib/tunnel-config-read.sh" "$d/scripts/lib/" || return 1
+  cp "$ROOT/scripts/lib/jump-holder.sh" "$d/scripts/lib/" || return 1
+  cp "$ROOT/scripts/lib/tunnel-config-read.sh" "$d/scripts/lib/" || return 1
   [[ "$LIB_PRESENT" == 1 ]] || return 1
   python3 -I - "$JLIB" "$d/tests/scripts/lib/jump-holder-gate.sh" "$1" "$2" <<'PY' || return 1
 import sys
@@ -728,6 +741,7 @@ YML
 }
 fx() { # <python edit of s, or ""> -> a workflows dir holding the canonical job, edited exactly once
   local d; d="$(fxdir)"
+  assert_fixture_dir "$d"
   canon_job > "$d/synth.yml"
   if [[ -n "$1" ]]; then
     python3 -I - "$d/synth.yml" "$1" <<'PY' || harness "fixture edit did not land: $1"
