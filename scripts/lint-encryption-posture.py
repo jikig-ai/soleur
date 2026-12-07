@@ -93,6 +93,7 @@ CERT_VERIFICATION_VALUES = {"on", "off"}
 
 TRACKING_ISSUE_RE = re.compile(r"^#[0-9]+$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+LIVE_VERIFICATION_RE = re.compile(r"^(available|unavailable:.+)$")
 
 
 def iso_date(value) -> date | None:
@@ -105,7 +106,7 @@ def iso_date(value) -> date | None:
         return date.fromisoformat(value)
     except ValueError:
         return None
-LIVE_VERIFICATION_RE = re.compile(r"^(available|unavailable:.+)$")
+
 
 # Bare "the provider handles it" boilerplate — never a valid attestation, no
 # matter how it's worded. Substring match on the lower-cased attestation name
@@ -1331,7 +1332,7 @@ def check_exception_block(
         return
     # MUTATION-TARGET: MB-4 start (tracking_issue requirement — never silence)
     ti = exc.get("tracking_issue", "")
-    if not TRACKING_ISSUE_RE.match(ti or ""):
+    if not TRACKING_ISSUE_RE.fullmatch(ti or ""):
         fails.append(
             f"FAIL: {label} exception.tracking_issue is missing or invalid "
             "(must match ^#[0-9]+$) -> add a tracking_issue like #1234"
@@ -1400,7 +1401,8 @@ EXPIRY_WARN_DAYS = 14
 EXCEPTION_MAX_DAYS = 90
 
 # Canonical legal docs and their published mirror (#8620, CLO 2026-12-06): readers see
-# the mirror, so a docs/legal/<file> citation must resolve in both when the mirror exists.
+# the mirror, so a docs/legal/<file> citation must resolve in both; a missing mirror file
+# FAILs whenever the mirror directory exists.
 LEGAL_CANONICAL_PREFIX = "docs/legal/"
 LEGAL_MIRROR_PREFIX = "plugins/soleur/docs/pages/legal/"
 # An anchor shorter than this matches almost anywhere ("" matches at offset 0), so it
@@ -1683,7 +1685,7 @@ def _validate_store(s: dict, i: int) -> list[str]:
         for f in ("mechanism", "defends_against", "does_not_defend", "disclosed_as", "live_verification"):
             if f not in ar:
                 errs.append(f"{prefix}.at_rest missing '{f}'")
-        if "live_verification" in ar and not LIVE_VERIFICATION_RE.match(
+        if "live_verification" in ar and not LIVE_VERIFICATION_RE.fullmatch(
             ar.get("live_verification") or ""
         ):
             errs.append(

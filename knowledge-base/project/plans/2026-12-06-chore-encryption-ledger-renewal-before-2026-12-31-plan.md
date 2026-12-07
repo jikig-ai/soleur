@@ -842,3 +842,4 @@ The sections above record the design as planned. The 12-seat review changed it a
 - **Dates:** an impossible date is a FAIL line, not a traceback.
 - **WC-30:** the date is now derived as the latest expiry minus 90 days.
 - **Test suite:** 185 cases, up from 169.
+- Test ids: G1-H2 was dropped as a duplicate of G1-H1b; the second G1-H2b is now G1-H2d; new controls are named G1-H<n> after the case they control; G1-18 is unused; the reorder probe is G1-7a.

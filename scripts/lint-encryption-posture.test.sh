@@ -2263,7 +2263,7 @@ calls = [i for i, l in enumerate(lines) if "check_disclosed_as_resolves(" in l]
 ret = [i for i, l in enumerate(lines) if "return  # resolved separately by check_luks_row()" in l]
 sys.exit(0 if len(calls) == 1 and len(ret) == 1 and calls[0] > ret[0] else 1)
 PY
-then pass "G1-7 the reorder mutation lands both halves (call moved below the luks return)"; else fail "G1-7 the reorder mutation lands both halves (call moved below the luks return)" "probe: $TMPDIR_TEST/g17-probe.py"; fi
+then pass "G1-7a the reorder mutation lands both halves (call moved below the luks return)"; else fail "G1-7a the reorder mutation lands both halves (call moved below the luks return)" "probe: $TMPDIR_TEST/g17-probe.py"; fi
 run_mutation_sed "G1-7 reorder" "$G17_PROG" "$G_ROOT/luks" "$G_ROOT/g1-1.json"
 run_mutation_sed "G2-6 ceiling 90->91" 's/^EXCEPTION_MAX_DAYS = 90$/EXCEPTION_MAX_DAYS = 91/' "$REPO_EXC" "$LEDGER_G2_1"
 
