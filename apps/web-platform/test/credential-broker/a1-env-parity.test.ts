@@ -266,6 +266,7 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/notifications", () => ({ notifyOfflineUser: vi.fn() }));
 
+import { readFileSync } from "node:fs";
 import { realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { AGENT_ENV_ALLOWLIST } from "@/server/agent-env";
 import { WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
@@ -362,7 +363,9 @@ const SESSION_KEYS = [
   "LAUNCH_CHECK_HEADLESS", "SOLEUR_DISABLE_DESTRUCTIVE_GUARD", "SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK",
   "SOLEUR_DISABLE_REVIEW_SEAT_GUARD", "SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK",
 ];
-const ambient = new Set<string>(AGENT_ENV_ALLOWLIST);
+/** The ambient allowlist, spelled out (plan Guard 4 row 4): never imported, so a name added to production is an edit here too. */
+const AMBIENT = ["HOME", "PATH", "NODE_ENV", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR", "SOLEUR_BWRAP_SECCOMP_BPF"] as const;
+const ambient = new Set<string>(AMBIENT);
 /** The exact key set, and the one git-config override (whose name could otherwise be swapped for an `http.ssl*` one). */
 function expectSessionKeys(env: Record<string, string>, entitled: boolean) {
   expect(Object.keys(env).filter((k) => !ambient.has(k)).sort()).toEqual([...SESSION_KEYS, ...(entitled ? SIX : [])].sort());
@@ -429,6 +432,11 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expectSessionKeys(env, false);
     expect(h.spawnForwarder).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(0);
+  });
+
+  it("the literal ambient list is the production allowlist, and the key check is built from the literal, never the import", () => {
+    expect([...AGENT_ENV_ALLOWLIST].sort()).toEqual([...AMBIENT].sort());
+    expect(readFileSync(__filename, "utf8")).toMatch(/^const ambient = new Set<string>\(AMBIENT\);$/m);
   });
 
   it("the golden's NO_PROXY is the production list, GitHub hosts included", () => {

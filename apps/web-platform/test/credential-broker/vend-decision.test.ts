@@ -14,13 +14,15 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
+import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const BINDING: VendBinding = { sessionId: id(1), workspaceId: id(2), conversationId: id(3), requesterUserId: id(4) };
 const SHA = (c: string) => c.repeat(40);
 const PUSH = {
   repository: "acme/widgets",
-  updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b") }],
+  updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }],
   capabilities: ["report-status"],
   push_options: [] as string[],
 };
@@ -167,18 +169,19 @@ describe("the one allow", () => {
 describe("a row that is not this action's does not allow", () => {
   const mutations: [string, Partial<typeof PUSH>][] = [
     ["repository", { repository: "acme/other" }],
-    ["ref", { updates: [{ ref: "refs/heads/main", old: SHA("a"), new: SHA("b") }] }],
-    ["old", { updates: [{ ref: "refs/heads/feat", old: SHA("d"), new: SHA("b") }] }],
-    ["new", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("d") }] }],
-    ["an added ref", { updates: [...PUSH.updates, { ref: "refs/heads/x", old: SHA("a"), new: SHA("b") }] }],
+    ["ref", { updates: [{ ref: "refs/heads/main", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }] }],
+    ["old", { updates: [{ ref: "refs/heads/feat", old: SHA("d"), new: SHA("b"), fast_forward: "yes" }] }],
+    ["new", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("d"), fast_forward: "yes" }] }],
+    ["an added ref", { updates: [...PUSH.updates, { ref: "refs/heads/x", old: SHA("a"), new: SHA("b"), fast_forward: "yes" }] }],
     ["capabilities", { capabilities: [] }],
     ["push_options", { push_options: ["ci.skip"] }],
+    ["fast_forward (CTO F51)", { updates: [{ ref: "refs/heads/feat", old: SHA("a"), new: SHA("b"), fast_forward: "no" }] }],
   ];
   it.each(mutations)("%s changed after approval: no-approval", async (_n, over) => {
     await expectRefused(harness([row()]), BINDING, { ...REQUEST, fields: { ...PUSH, ...over } }, { reason: "no-approval" }, { rpcs: true });
   });
-  it("another host with the same fields: rest no-approval; a push host GitHub never takes a push on, invalid-action", async () => {
-    await expectRefused(harness([row({ action_sha256: hashOf(REST) })]), BINDING, { ...REST, host: "uploads.github.com" }, { reason: "no-approval" }, { rpcs: true });
+  it("another host with the same fields is invalid-action: REST is api.github.com only (CTO F52), and no push on a host GitHub never takes one", async () => {
+    await expectRefused(harness([row({ action_sha256: hashOf(REST) })]), BINDING, { ...REST, host: "uploads.github.com" }, { reason: "invalid-action" });
     await expectRefused(harness([row()]), BINDING, { ...REQUEST, host: "codeload.github.com" }, { reason: "invalid-action" });
   });
   it.each([
@@ -350,11 +353,21 @@ describe("the arguments are read once, at entry", () => {
 });
 
 describe("shape", () => {
-  it("the reason, consume-subreason and RPC-code sets are closed, and `expired` is a consume-failed subreason only", () => {
-    expect(VEND_REASONS).toHaveLength(13);
+  it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
+    expect(VEND_REASONS).toHaveLength(16);
+    // CTO F57: `expired` and `denied` are no reason (no producer answers them); `expired` stays a consume-failed subreason
+    // (the approval expired before use), and AP431 is denied-recently, not a fault code.
     expect(VEND_REASONS).not.toContain("expired");
+    expect(VEND_REASONS).not.toContain("denied");
+    expect(VEND_CONSUME_SUBREASONS).toContain("expired");
     expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
     expect(VEND_RPC_CODES).toHaveLength(18);
+    expect(VEND_RPC_CODES).not.toContain("AP431");
+    // The literal 18 (plan item 9): a code swapped for another keeps the length, so the list itself is pinned.
+    expect([...VEND_RPC_CODES]).toEqual([
+      "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
+      "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+    ]);
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {
     const d = harness([]);
@@ -362,5 +375,57 @@ describe("shape", () => {
     expect(Object.keys(d.audit.refused.mock.calls[0]?.[0] ?? {}).sort()).toEqual(["class", "host", "method", "reason", "request_id", "session", "source"]);
     await decideVend(d, BINDING, { ...REST, method: "/secret/path", kind: "canary" as never });
     expect(JSON.stringify(d.audit.refused.mock.calls)).not.toMatch(/acme|pulls|secret|canary/);
+  });
+});
+
+// #11637 PR-3a task 5.1 (AC-A9, P7): a hung approval RPC never holds the hook open. Each RPC has its own deadline; past it the
+// decision refuses `approval-unavailable` (the agent retries once), with a subreason that says which RPC hung.
+describe("RPC deadlines (AC-A9)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = <T,>() => new Promise<T>(() => {});
+
+  it("a list RPC that never answers refuses approval-unavailable/list-timeout at the deadline, and never consumes", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.listLive.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_LIST_DEADLINE_MS - 1);
+    expect(d.audit.refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "list-timeout" });
+    expect(d.consume).not.toHaveBeenCalled();
+    expect(safeVendFields(d.audit.refused.mock.calls[0]?.[0]).subreason).toBe("list-timeout");
+  });
+
+  it("a consume RPC that never answers refuses approval-unavailable/consume-timeout at its deadline, naming the row", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.consume.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_CONSUME_DEADLINE_MS);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+    expect(d.audit.vended).not.toHaveBeenCalled();
+    expect(safeVendFields(d.audit.refused.mock.calls[0]?.[0]).subreason).toBe("consume-timeout");
+  });
+
+  it("must-pass: an RPC that answers just inside its deadline still decides normally", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), VEND_LIST_DEADLINE_MS - 5)));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_LIST_DEADLINE_MS);
+    await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
+  });
+
+  it("the deadlines are positive and bounded, and the body cap is the 3 MiB the agent text names", () => {
+    for (const ms of [VEND_LIST_DEADLINE_MS, VEND_CONSUME_DEADLINE_MS]) {
+      expect(ms).toBeGreaterThan(0);
+      expect(ms).toBeLessThanOrEqual(5_000);
+    }
+    expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
+    expect(vendAgentText("body-too-large", {})).toContain("3 MiB");
   });
 });

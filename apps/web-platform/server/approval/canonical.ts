@@ -55,8 +55,8 @@ export interface CanonicalAction {
 export type VendKind = "git-push" | "rest";
 
 /**
- * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`. Never rendered as a card in
- * PR-1 and never produced by the tool-call entry points.
+ * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`, never produced by the
+ * tool-call entry points. Rendered by its own vend card since PR-3a (render.ts `renderVendView`).
  */
 export interface VendCanonicalAction {
   v: typeof CANONICAL_VERSION;
@@ -257,47 +257,77 @@ const vendSha = z.string().regex(COMMIT_SHA_RE);
 /** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
-const PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
-/** An empty segment, `.` or `..`, also with a matrix parameter (`;x`, `..;x`): a server that strips it would see another path. */
-const DOT_SEGMENT = /^\.{0,2}(?:;|$)/;
-/** A malformed escape, or one that decodes to a control byte, `%`, `.`, `/` or `\`. */
-const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|7[Ff])/;
+/**
+ * The git capability list is a SET (CTO F8, AC-A7): the same capabilities in another order are the same action, so they are
+ * stored sorted by UTF-16 code unit (`Array.prototype.sort` with no comparator, never a locale sort) and a duplicate is
+ * refused, never collapsed. Re-parsing a stored action keeps it unchanged only when it is already in set order, so
+ * `isHashableAction` refuses an unsorted or duplicated list. `push_options` stays an ordered list: the server sees its order.
+ */
+const capabilitySet = z
+  .array(printable(256))
+  .max(64)
+  .refine((caps) => new Set(caps).size === caps.length)
+  .transform((caps) => [...caps].sort());
 
-/** The path names something under the repository the card shows: never another repository, the bare repository, or `/graphql`. */
-function pathInRepository(path: string, repository: string): boolean {
-  const prefix = `/repos/${repository}/`;
-  if (!path.startsWith(prefix) || BANNED_ESCAPE.test(path)) return false;
-  const rest = path.slice(prefix.length);
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(rest); // Throws on every overlong or otherwise invalid UTF-8 escape.
-  } catch {
-    return false;
-  }
-  return rest.split("/").every((s) => PATH_SEGMENT.test(s)) && !decoded.split("/").some((s) => DOT_SEGMENT.test(s));
+/**
+ * The vend REST write set (CTO F52): deny-by-default, so a request is one of these templates exactly or it is refused.
+ * `{repo}` is the action's own `repository`; `{n}` is an issue or pull number, `[1-9][0-9]{0,9}`. Host `api.github.com`
+ * only, query empty. PR-3b AC-B17: the policy's REST write rules equal this table.
+ * An endpoint that admits a free path or query is added only after (CTO F53): the path refuses `%3F`, `%23`, `%3B` and a raw
+ * `;`; the query refuses `%25`; and a query key that, NFKC-normalised, matches `/^[^a-z0-9]+method(?![a-z0-9_])/i` is refused.
+ */
+export const VEND_REST_ENDPOINTS = [
+  { method: "POST", path: "/repos/{repo}/pulls" },
+  { method: "POST", path: "/repos/{repo}/issues/{n}/comments" },
+] as const;
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether `method path` is one template of VEND_REST_ENDPOINTS, instantiated with this repository exactly (CTO F52). */
+function isVendRestEndpoint(method: string, path: string, repository: string): boolean {
+  return VEND_REST_ENDPOINTS.some((e) => {
+    const parts = e.path.split(/(\{repo\}|\{n\})/).map((p) => (p === "{repo}" ? escapeRegExp(repository) : p === "{n}" ? "[1-9][0-9]{0,9}" : escapeRegExp(p)));
+    return e.method === method && new RegExp(`^${parts.join("")}$`).test(path);
+  });
 }
+
+/** The all-zero sha: as `old` the update creates the ref, as `new` it deletes it. */
+export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
+
+/**
+ * Whether an update of an existing ref keeps its history (CTO F51): `yes` (old is an ancestor of new), `no` (a force-push) or
+ * `unknown` (the server could not tell; the card shows it as a force-push). Computed by the server, never taken from the agent
+ * (PR-3b). Required when old and new are both non-zero; forbidden on a create or a delete, which have no history to keep.
+ */
+export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
+const vendUpdate = z
+  .strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
+  // An explicit `fast_forward: undefined` is refused here as `invalid_input`, never left for `sortValue` to throw on.
+  .refine((u) => (Object.hasOwn(u, "fast_forward") ? u.fast_forward !== undefined : true))
+  .refine((u) => (u.fast_forward !== undefined) === (!isZeroCommitSha(u.old) && !isZeroCommitSha(u.new)));
 
 const VEND_SCHEMA = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("git-push"),
     host: z.literal("github.com"),
     repository: vendRepository,
-    updates: z.array(z.strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha })).min(1).max(100),
-    capabilities: z.array(printable(256)).max(64),
+    updates: z.array(vendUpdate).min(1).max(100),
+    capabilities: capabilitySet,
     push_options: z.array(printable(256)).max(16),
   }),
   z
     .strictObject({
       kind: z.literal("rest"),
-      method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
-      host: z.enum(["api.github.com", "uploads.github.com"]),
+      // The method is checked once, against VEND_REST_ENDPOINTS (CTO F52), below.
+      method: z.string(),
+      host: z.literal("api.github.com"),
       repository: vendRepository,
-      path: z.string().max(2048),
-      // No fragment, and no Rack-style method override: the approved method is the method.
-      query: printable(2048).refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
+      path: z.string(),
+      // Kept (always "") so the hashed shape is unchanged (CTO F52): no endpoint of the table takes a query.
+      query: z.literal(""),
       body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
-    .refine((f) => pathInRepository(f.path, f.repository)),
+    .refine((f) => isVendRestEndpoint(f.method, f.path, f.repository)),
 ]);
 
 const VEND_ACTION = z.strictObject({ v: z.literal(CANONICAL_VERSION), tool: z.literal(CREDENTIAL_VEND_TOOL), fields: VEND_SCHEMA });

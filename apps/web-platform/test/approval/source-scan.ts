@@ -312,10 +312,21 @@ function spreadCannotCarryType(e: ts.Expression): boolean {
   });
 }
 
-/** The `type` literal of an object-literal frame, or `"?"` when the argument is not an object literal or `type` is not a literal. */
+/**
+ * The frame builders whose result type is fixed by construction (#11637 PR-3a, CTO F16: `server/approval/card-frame.ts` is the
+ * one builder of the `approval_request` frame). Only a call through the BARE identifier with exactly one object-literal
+ * argument counts; any other callee shape (a member access, an alias, a spread argument) stays `"?"`.
+ */
+export const FRAME_BUILDERS: Readonly<Record<string, string>> = { approvalRequestFrame: "approval_request" };
+
+/** The `type` literal of an object-literal frame (or a FRAME_BUILDERS call), or `"?"` when it cannot be read statically. */
 function frameType(e: ts.Expression | undefined): string {
   if (!e) return "?";
   const u = unwrapExpr(e);
+  if (ts.isCallExpression(u)) {
+    const built = ts.isIdentifier(u.expression) && Object.prototype.hasOwnProperty.call(FRAME_BUILDERS, u.expression.text) ? FRAME_BUILDERS[u.expression.text] : undefined;
+    return built !== undefined && u.arguments.length === 1 && ts.isObjectLiteralExpression(unwrapExpr(u.arguments[0])) ? built : "?";
+  }
   if (!ts.isObjectLiteralExpression(u)) return "?";
   let type: string | null = null;
   for (const p of u.properties) {

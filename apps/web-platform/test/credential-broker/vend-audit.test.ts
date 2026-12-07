@@ -27,7 +27,7 @@ import {
   reportVendRefusal,
   resetVendRefusalReports,
 } from "@/server/credential-broker/vend-audit";
-import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "../approval/source-scan";
 
 const HASH = "ab".repeat(32);
@@ -136,6 +136,30 @@ describe("the allowlist", () => {
   });
 });
 
+// #11637 PR-3a task 5.3 (plan item 9, AC-A13): the validator's outcome rule and the hash pattern's two anchors, each proven RED
+// against its mutant in test/approval-guard1-mutation.test.sh (rows G1-CV*).
+describe("safeVendFields: the outcome rule and the hash anchors", () => {
+  it("outcome keeps only vended and refused; any other value is dropped", () => {
+    expect(safeVendFields({ outcome: "vended" })).toEqual({ outcome: "vended" });
+    expect(safeVendFields({ outcome: "refused" })).toEqual({ outcome: "refused" });
+    for (const v of ["allowed", "denied", "pending", "Vended", "refused ", "", "canary"]) expect(safeVendFields({ outcome: v })).toEqual({});
+  });
+
+  it.each([
+    ["a prefix character", `x${HASH}`],
+    ["a suffix character", `${HASH}x`],
+    ["13 hex", "a".repeat(13)],
+    ["65 hex", "a".repeat(65)],
+  ])("action_sha256 with %s is dropped", (_n, value) => {
+    expect(safeVendFields({ action_sha256: value })).toEqual({});
+  });
+
+  it("must-pass: a 64-hex and a 12-hex action_sha256 are kept as their 12-hex prefix", () => {
+    expect(safeVendFields({ action_sha256: HASH })).toEqual({ action_sha256: HASH.slice(0, 12) });
+    expect(safeVendFields({ action_sha256: HASH.slice(0, 12) })).toEqual({ action_sha256: HASH.slice(0, 12) });
+  });
+});
+
 describe("the Sentry capture", () => {
   it("runs in its own scope, cleared before the capture", () => {
     reportVendRefusal({ ...FULL, reason: "pending" });
@@ -176,7 +200,17 @@ describe("one emitter", () => {
   const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
   it("no other file in server/credential-broker/ logs or captures", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
-    expect(files.sort()).toEqual(["flag.ts", "inject-hosts.ts", "vend-audit-keys.ts", "vend-audit.ts", "vend-decision.ts"]);
+    expect(files.sort()).toEqual([
+      "flag.ts",
+      "inject-hosts.ts",
+      "vend-agent-text.ts",
+      "vend-audit-keys.ts",
+      "vend-audit.ts",
+      "vend-create.ts",
+      "vend-decision.ts",
+      "vend-limits.ts",
+      "vend-rpc.ts",
+    ]);
     expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);

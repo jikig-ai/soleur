@@ -175,6 +175,11 @@ const ARGV_ALLOWED: Record<string, string> = {
 /** (file verb context) for every push-verb token. */
 const PUSH_TOKEN_SITES = [
   "server/approval/render.ts push ReturnStatement", // the approval card's human text (`push commit <sha> to branch ...`)
+  // #11637 PR-3a: the credential vend card's copy selector (`VendWhat` = "push" | "request"), human text, no git argv.
+  "server/approval/render.ts push ConditionalExpression",
+  "server/approval/render.ts push cmp",
+  "server/approval/render.ts push cmp",
+  "server/credential-broker/vend-agent-text.ts push ConditionalExpression", // the vend agent text's copy selector
   "server/destroy-ask-classifier.ts push arg:includes",
   "server/destroy-ask-classifier.ts push arg:indexOf",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_LONG",
