@@ -252,8 +252,6 @@ export const VEND_CARD_COPY = {
     expiredAfterApproval: (what: string, kind: VendWhat) =>
       `You approved this, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
   },
-  /** The thread line the expiry sweep posts for a vend row. */
-  expiryNudge: (what: VendWhat) => `This request expired. Your GitHub access was not used for this ${what}.`,
 } as const;
 
 /**
