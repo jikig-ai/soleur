@@ -90,3 +90,14 @@ Seats: git-history-analyzer, pattern-recognition-specialist, security-sentinel, 
 | three 2026-10-11/2026-12-06 learnings record "rebase onto origin/main" | rebase-record-survivor (pre-existing) | pattern-recognition-specialist, security-sentinel | wontfix |
 
 Wontfix: the 2026-10-11 and 2026-12-06 learnings record a rebase onto `origin/main`; they prescribe no override, their prevention agrees with the bullet, and the guard rescans every rebased commit (same reasoning as the 2026-09-27 item 5 wontfix).
+
+## Verification pass (2026-12-07, HEAD b295f1317e)
+
+- Verifier seat (code-quality-analyst): VERIFIED, no P1/P2; all 12 full-panel rows closed. Three P3s deferred to #13673 (a fix after the verification pass would escalate to another full panel).
+- `gh pr checks 13657 --required`: 13 pass, 1 fail = `test`, the draft-light red by design (5 `SKIPPED — the leg did not run` lines + `draft: full battery owed at ready`), not a diagnosis target.
+- Lead's affected gate (`scripts/test-all.sh --affected`): NOT RUN TO COMPLETION — killed by Claude Code's low-memory reaper during `scripts/lint-orphan-test-suites`; not restarted (owner asked to restart only on request). Owed before the fix-round trailer.
+- Next: affected gate → `emit-review-trailer.sh --fix-round --since 6398c37eb2` → Review-Evidence comment → `## Review Phase Complete` → qa → compound → ship → postmerge.
+
+## Affected gate replaced by CI (2026-12-07)
+
+- `scripts/test-all.sh --affected` re-run stopped by the owner's call ("rely on CI instead"): memory contended (3 sibling runs, ~5 GB available). Partial log: 1699 passing lines, no failure except the expected self-test negative controls. The diff is markdown only; CI's full battery at ready is the test evidence.
