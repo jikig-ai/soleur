@@ -82,9 +82,13 @@ gh workflow run cutover-inngest.yml -f op=resume
 > recovery that is already in flight.
 >
 > **Until that approval, nothing deploys.** Every web-platform release is refused at the
-> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04), and the dedicated-host
-> watchdog reports this state as `not-serving` "UNEXPLAINED" (#13534). So approve the waiting
-> `op=resume` promptly after a replace. Once the host serves, re-run the newest refused release's
+> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04). The
+> dedicated-host watchdog names this state `awaiting-resume` (#13534), in the
+> `[ci/inngest-dedicated-host] Dedicated inngest host is not serving` issue. Its detail names the
+> recovery: `Approve <url>` when a run titled exactly `cutover-inngest resume` is already
+> waiting (the workflow's `run-name` carries the op, so a waiting `rollback` is never offered),
+> otherwise the `op=resume` dispatch command. So approve the waiting `op=resume` promptly after a
+> replace. Once the host serves, re-run the newest refused release's
 > deploy (`gh run rerun <run-id> --failed`); older refused releases are superseded. Recorded because
 > on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
 > 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
@@ -1149,6 +1153,25 @@ green and nothing read the half that was not.
 The `*/15` dedicated-host arm on `scheduled-inngest-health.yml` now surfaces the host state
 (`[ci/inngest-dedicated-host]`, verdict `stopped-by-brake`, no restart dispatched). It reports the
 HOST, not the dispatch failure; the dispatch failure is tracked separately.
+
+The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart:
+
+- `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
+- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. Run log only,
+  no issue.
+- `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
+  `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
+  matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
+  ([§ Inherited `done`](#inherited-done-after-a-host-replace-7228)). It files the same p1 issue as
+  `not-serving`, with the recovery in its detail. The evidence must be the **newest** guard row: a
+  newer `ALLOW` means a resume was already approved, and `op=resume` writes `flushed`, so it is
+  never recommended without that proof.
+- `not-serving`: not serving, and neither the flag nor the guard evidence explains it. The detail
+  still says UNEXPLAINED; on an `activating` + `done` row it adds
+  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and its
+  newest row was not the done-owner `BLOCK`, `unread` means the read or its selector failed (a
+  `::warning::#13534` in the run log names why).
+- `probe-unavailable`: no probe row in the window, or the read failed. Never read as healthy.
 
 ## Heartbeat-miss triage
 

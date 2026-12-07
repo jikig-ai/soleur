@@ -71,27 +71,27 @@ Closes #13534, #13660. Ref #10390.
 
 ## Phase 4: Cross-suite fallout
 
-- [ ] 4.1 `watchdog-workflow-idempotence.test.ts`: change the title-filtered count from 20 to 22 and update the label-only comment.
-- [ ] 4.2 Update the dependency wiring:
-  - [ ] 4.2.1 The `gha-expr.py` docstring.
-  - [ ] 4.2.2 `scripts/lib/test-affected-paths.sh` declarations for `gha-expr.py`, `bs-emitter-row.sh` and `cutover-inngest.yml`.
-  - [ ] 4.2.3 `infra-validation.yml` `paths:` entries for `gha-expr.py`, `bs-emitter-row.sh` and both classifier scripts.
-- [ ] 4.3 Run:
-  - [ ] 4.3.1 `alarm-issue-filing-guard.test.sh`
-  - [ ] 4.3.2 `lint-gh-dedupe-shape.py`
-  - [ ] 4.3.3 `lint-betterstack-emitter-read.sh`
-  - [ ] 4.3.4 `lint-workflow-errexit-capture.py`
-  - [ ] 4.3.5 The feeder suite
-  - [ ] 4.3.6 `cutover-inngest-workflow.test.sh`
-  - [ ] 4.3.7 `grep-q-pipe-guard.test.sh`
-  - [ ] 4.3.8 `guard-vacuity-floor.test.sh`
-  - [ ] 4.3.9 `actionlint`, run the way `ci.yml` runs it
-- [ ] 4.4 Re-derive both `EXPECTED_ASSERTIONS` from green runs. Update `alarm-issue-filing-guard.highwater` only if the guard reports a moved count.
+- [x] 4.1 `watchdog-workflow-idempotence.test.ts`: change the title-filtered count from 20 to 22 and update the label-only comment.
+- [x] 4.2 Update the dependency wiring:
+  - [x] 4.2.1 The `gha-expr.py` docstring.
+  - [x] 4.2.2 `scripts/lib/test-affected-paths.sh` declarations for `gha-expr.py`, `bs-emitter-row.sh` and `cutover-inngest.yml`. Not added: infra suites are not individual registrations (see the implementation deviation in decision-challenges.md); CI coverage rides 4.2.3.
+  - [x] 4.2.3 `infra-validation.yml` `paths:` entries for `gha-expr.py`, `bs-emitter-row.sh` and both classifier scripts.
+- [x] 4.3 Run:
+  - [x] 4.3.1 `alarm-issue-filing-guard.test.sh`
+  - [x] 4.3.2 `lint-gh-dedupe-shape.py`
+  - [x] 4.3.3 `lint-betterstack-emitter-read.sh`
+  - [x] 4.3.4 `lint-workflow-errexit-capture.py`
+  - [x] 4.3.5 The feeder suite
+  - [x] 4.3.6 `cutover-inngest-workflow.test.sh`
+  - [x] 4.3.7 `grep-q-pipe-guard.test.sh`
+  - [x] 4.3.8 `guard-vacuity-floor.test.sh`
+  - [x] 4.3.9 `actionlint`, run the way `ci.yml` runs it
+- [x] 4.4 Re-derive both `EXPECTED_ASSERTIONS` from green runs. Update `alarm-issue-filing-guard.highwater` only if the guard reports a moved count.
 
 ## Phase 5: Docs and ship
 
-- [ ] 5.1 Runbook `inngest-server.md`:
-  - [ ] 5.1.1 `:82-85`: awaiting-resume replaces the "UNEXPLAINED" note.
-  - [ ] 5.1.2 `:1148-1150`: the verdict list and the evidence rule.
+- [x] 5.1 Runbook `inngest-server.md`:
+  - [x] 5.1.1 `:82-85`: awaiting-resume replaces the "UNEXPLAINED" note.
+  - [x] 5.1.2 `:1148-1150`: the verdict list and the evidence rule.
 - [ ] 5.2 PR body: `Closes #13534`, `Closes #13660`, `Ref #10390`, a `## Changelog` section, and the `semver:patch` label.
 - [ ] 5.3 Post-merge: run the AC12 smoke check on the first scheduled run.

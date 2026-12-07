@@ -753,7 +753,7 @@ re-derived number against a green run's dispatched count.
 
 ### Pre-merge (PR)
 
-- [ ] AC1: `classify_dedicated_host 1 activating 000 done seen` prints `awaiting-resume`. With the
+- [x] AC1: `classify_dedicated_host 1 activating 000 done seen` prints `awaiting-resume`. With the
       5th argument absent, `none` or `unread` it prints `not-serving`.
       `classify_dedicated_host 1 activating 000 rolled-back seen` prints `stopped-by-brake`.
       `classify_dedicated_host 1 active 200 done seen` prints `healthy`.
@@ -761,7 +761,7 @@ re-derived number against a green run's dispatched count.
       `not-serving`. `bash scripts/inngest-dedicated-host-classify.sh 1 activating 000 done seen`
       prints `awaiting-resume`. Sourcing the file from a `set -e` script whose own `"$@"` is
       non-empty returns 0 and prints nothing.
-- [ ] AC2: The executed dedicated arm (stub reader routed on `--grep`) writes:
+- [x] AC2: The executed dedicated arm (stub reader routed on `--grep`) writes:
   - `verdict=awaiting-resume` for an `activating`/`done` probe row whose newest flip-guard row is
     a valid done-owner BLOCK.
   - `verdict=not-serving` for each of:
@@ -780,14 +780,14 @@ re-derived number against a green run's dispatched count.
   `Approve` check is a case-sensitive grep, because the Dispatch text contains a lowercase
   "approve the `inngest-cutover` environment". Neither detail contains `UNEXPLAINED`. Both stubs'
   refusal logs are empty (no unmodeled argv).
-- [ ] AC3: The reader stub is invoked exactly once for a `healthy` row and exactly twice for an
+- [x] AC3: The reader stub is invoked exactly once for a `healthy` row and exactly twice for an
       `activating`/`done` row.
-- [ ] AC4: The not-serving filer's `if:` is byte-identical to `d1f7389320`, evaluates true under
+- [x] AC4: The not-serving filer's `if:` is byte-identical to `d1f7389320`, evaluates true under
       `gha-expr.py` for `verdict=awaiting-resume`, and its dedupe pairs with the literal
       `TITLE="[ci/inngest-dedicated-host] Dedicated inngest host is not serving"`.
       `.github/workflows/cutover-inngest.yml` carries exactly
       `run-name: cutover-inngest ${{ inputs.op }}`.
-- [ ] AC5: Under `gha-expr.py`:
+- [x] AC5: Under `gha-expr.py`:
   - The six producers' `if:`s are false with `steps.checkout.outcome` set to `cancelled` (job
     status `cancelled`) and to `failure` (job status `failure`), and each carries the literal
     conjunct `steps.checkout.outcome == 'success'`.
@@ -799,7 +799,7 @@ re-derived number against a green run's dispatched count.
   - Every `steps.<id>` referenced in a job `probe` `if:` names a step declared in that job, and
     `checkout` is the probe job's checkout (not the `connector_census` job's).
   - No named consumer uses `failure()`, or `!= 'success'` without `!= 'skipped'`.
-- [ ] AC6: Under `gha-expr.py` the witness matrix holds:
+- [x] AC6: Under `gha-expr.py` the witness matrix holds:
   - storage failure with witness success: the storage filer is true and the refusal filer false.
   - storage failure with `flag=done`: the storage filer is false.
   - witness failure plus seal failure: the storage filer is false and the crash filer true.
@@ -808,10 +808,10 @@ re-derived number against a green run's dispatched count.
   - suppressed + armed: the refusal close is false.
   - all four storage outcomes success: the storage close is true.
   - witness success: the crash close is true.
-- [ ] AC7: `bash scripts/inngest-gate-witness-classify.sh --file-refusal refusal 8` prints `true`.
+- [x] AC7: `bash scripts/inngest-gate-witness-classify.sh --file-refusal refusal 8` prints `true`.
       With streak `7` it prints `false`, and `--file-refusal suppressed 12` prints `false`.
       `--selftest` prints `inngest-gate-witness-classify selftest: ok`.
-- [ ] AC8: The storage filer body, executed with `FETCH_OUTCOME=failure ASSERT_OUTCOME=failure`
+- [x] AC8: The storage filer body, executed with `FETCH_OUTCOME=failure ASSERT_OUTCOME=failure`
       under a `gh` stub with no open issues, calls `gh issue create` with the title
       `[ci/inngest-gate-witness] streak storage failed`. The body contains `witness-fetch`,
       `witness-assert` and `still open after 1 hour`. It contains neither `witness-seal` nor
@@ -822,7 +822,7 @@ re-derived number against a green run's dispatched count.
       - exits 1;
       - emits `::error::#13660 file-refusal helper failed`;
       - still writes `file_refusal=false` and `action=`.
-- [ ] AC9: These all pass:
+- [x] AC9: These all pass:
   - `bash apps/web-platform/infra/inngest-dedicated-host-classify.test.sh` and
     `bash apps/web-platform/infra/inngest-gate-witness-classify.test.sh`, each at its re-derived
     exact `EXPECTED_ASSERTIONS`.
@@ -841,7 +841,7 @@ re-derived number against a green run's dispatched count.
   - The vitest file `apps/web-platform/test/server/watchdog-workflow-idempotence.test.ts`.
   - `actionlint` on both edited workflows, as a hard gate (run it the way `ci.yml` does; a bare
     local run on `scheduled-inngest-health.yml` hung past 60 s at plan time, see Sharp Edges).
-- [ ] AC10: `grep -c 'UNEXPLAINED' .github/workflows/scheduled-inngest-health.yml` is unchanged,
+- [x] AC10: `grep -c 'UNEXPLAINED' .github/workflows/scheduled-inngest-health.yml` is unchanged,
       because the not-serving arm keeps it. Runbook `:82-86` (anchor: the sentence containing "UNEXPLAINED") no longer says the watchdog reports
       the inherited-done state as `not-serving`.
 - [ ] AC11: The PR body carries `Closes #13534`, `Closes #13660` and `Ref #10390`, with a
