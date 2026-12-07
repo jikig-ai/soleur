@@ -1131,7 +1131,7 @@ jobs:
             # stall past the job timeout would replace awaiting-resume with a false "consumer is
             # broken" filing. A timeout (rc 124) takes the stage=gh fallback like any other failure.
             # 20 s, not 60: with the probe and guard reads ahead of it, 60 s put the job's worst case
-            # (~611 s) past its 8-minute timeout-minutes.
+            # at ~611 s. 20 s cuts that to ~571 s, still past the 480 s timeout-minutes (#13697).
             WAIT_JSON="$(timeout 20 gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --branch main --event workflow_dispatch \
               --status waiting --limit 10 --json url,displayTitle 2>"$WAIT_ERR")" || WAIT_RC=$?
             if [[ "$WAIT_RC" -eq 0 ]]; then

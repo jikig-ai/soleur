@@ -72,11 +72,11 @@ system — a provider API error (the GitHub artifacts API) and a state (`cutover
 
 ## Resolution
 
-PR #13665 gives storage failures their own issue and title, and closes the refusal issue on `suppressed` with `flag=done`. It resets the streak at `done` and gates the six producer steps on `steps.checkout.outcome == 'success'`. It adds an `awaiting-resume` verdict that names the recovery and requires host-isolated flip-guard evidence. Dedupe lookups are now title-filtered and bot-authored.
+PR #13665 gives storage failures their own issue and title, and closes the refusal issue on `suppressed` with `flag=done`. It resets the streak at `done` and gates the six producer steps on `steps.checkout.outcome == 'success'`. It adds an `awaiting-resume` verdict that names the recovery and requires host-isolated flip-guard evidence. Open-issue dedupe lookups are title-filtered; the 24-hour reopen also requires the exact title, a `COMPLETED` close and the bot as author.
 
 ## Recovery verification
 
-The classifier and workflow suites pass at the PR head: dedicated-host 252/252, gate-witness 163/163, heartbeat feeder 177/177, cutover workflow 1053/1053. The gate-witness suite evaluates each step `if:` through `plugins/soleur/test/lib/gha-expr.py`. Watchdog runs on `main` after the merge are the live check.
+The classifier and workflow suites pass at the PR head: dedicated-host 252/252, gate-witness 163/163, heartbeat feeder 177/177, cutover workflow 1053/1053. The gate-witness suite evaluates each step `if:` through `plugins/soleur/test/lib/gha-expr.py`. `recovery_at` marks the manual close of #11821 and #12890; the fix itself takes effect when #13665 merges, and until then the old workflow on `main` can file the same false alarms. The live check after the merge: `gh run list --workflow scheduled-inngest-health.yml --branch main --limit 5` shows completed runs, and `gh issue list --label ci/inngest-gate-witness --state open --json number,title` and `gh issue list --label ci/inngest-dedicated-host --state open --json number,title` show no new storage-failure, refusal or consumer-broken issue.
 
 ---
 
@@ -136,6 +136,6 @@ Detection relied on a manual backlog sweep. Each review round added one lifecycl
 
 | Issue | Action | Status |
 |---|---|---|
-| #13697 | Damp issue flapping and unify the five filers into one shared filer. | open |
+| #13697 | Damp issue flapping and unify the five filers into one shared filer. The job's worst case is still about 571 s against its 480 s `timeout-minutes`. | open |
 | #13698 | A resume in progress reads as not-serving for up to an hour after approval. | open |
-| #13699 | The witness streak artifact listing paginates; read every page. | open |
+| #13699 | The witness streak listing pages through every retained artifact on every run (3,701 on 2026-12-07, kept 90 days); stop at the newest eligible one or cut retention. | open |
