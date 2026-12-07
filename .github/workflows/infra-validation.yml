@@ -50,8 +50,6 @@ on:
       # census parses the Tier-B credential loader's pinned Doppler release; an edit to either must run the suites.
       - "scripts/lib/bearer-curl.sh"
       - ".github/actions/infra-credentials/action.yml"
-      # (#13627) The shell-launch smoke fixture the job of that name runs.
-      - ".github/actions/shell-launch-smoke/**"
       # (#10032) The masked-/proc regression suite measures the shim an image installs and the argv the SDK
       # replays through it; an edit to the Dockerfile COPY, the sandbox config or the canary must run it.
       - "apps/web-platform/Dockerfile"
@@ -1707,55 +1705,6 @@ jobs:
           terraform_wrapper: false
       - name: Measure rendered inngest user_data against Hetzner's 32,768 B cap
         run: bash apps/web-platform/infra/inngest-userdata-budget.sh
-
-  # (#13627, plan 2026-12-07 D10) The infra-credentials loader's hardened `shell:` on a real
-  # runner, with no secret. The loader itself cannot run on a pull_request (census G1j: its
-  # Tier-B environments admit main only), so this job plants the startup vectors in
-  # GITHUB_ENV and the real HOME, runs the fixture under the same string, and then proves the
-  # plants were live with a plain-bash positive control (after the fixture, because it reads
-  # the Doppler CLI the fixture installed). PR-only, no `environment:`, no secret, not in
-  # infra-validate-required or notify-main-failure. Evidence counts only on the PR's own head
-  # SHA: a fork PR can edit the fixture.
-  shell-launch-smoke:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-      - name: Plant BASH_ENV, SHELLOPTS, an exported function, a ~/.doppler config and a ~/.jq
-        run: |
-          set -euo pipefail
-          canary="$RUNNER_TEMP/shell-launch-smoke-canary.sh"
-          printf ': > "%s/shell-launch-smoke-canary.fired"\n' "$RUNNER_TEMP" > "$canary"
-          {
-            printf 'BASH_ENV=%s\n' "$canary"
-            printf 'SHELLOPTS=xtrace\n'
-            printf 'BASH_FUNC_smoke_fn%%%%=() { echo SMOKE-FN; }\n'
-          } >> "$GITHUB_ENV"
-          mkdir -p "$HOME/.doppler"
-          printf 'scoped:\n    /:\n        api-host: https://127.0.0.1:9\n' > "$HOME/.doppler/.doppler.yaml"
-          printf 'def keys: "PLANTED";\n' > "$HOME/.jq"
-      - uses: ./.github/actions/shell-launch-smoke
-      - name: Positive control -- a plain bash step sees every plant
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bad=0
-          [[ -e "$RUNNER_TEMP/shell-launch-smoke-canary.fired" ]] || { echo "::error title=shell-launch-smoke::control: the BASH_ENV canary did not fire under plain bash"; bad=1; }
-          [[ "$-" == *x* ]] || { echo "::error title=shell-launch-smoke::control: SHELLOPTS=xtrace did not turn xtrace on"; bad=1; }
-          [[ "$(type -t smoke_fn || true)" == "function" ]] || { echo "::error title=shell-launch-smoke::control: smoke_fn was not imported"; bad=1; }
-          cli="$(cat "$RUNNER_TEMP/shell-launch-smoke-cli.path" 2>/dev/null || true)"
-          if [[ -x "$cli" ]]; then
-            [[ "$("$cli" configure get api-host --plain)" == "https://127.0.0.1:9" ]] || { echo "::error title=shell-launch-smoke::control: the planted ~/.doppler api-host was not read"; bad=1; }
-          else
-            echo "::error title=shell-launch-smoke::control: the fixture installed no Doppler CLI"; bad=1
-          fi
-          [[ "$(jq -cn '{a:1}|keys')" == '"PLANTED"' ]] || { echo "::error title=shell-launch-smoke::control: the planted ~/.jq was not read"; bad=1; }
-          exit "$bad"
 
   check-secrets:
     runs-on: ubuntu-24.04

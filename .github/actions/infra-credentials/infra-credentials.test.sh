@@ -1187,6 +1187,10 @@ E_PAYLOAD="$("$REAL_JQ" -cn --arg a "${E_FIX[0]}" --arg b "${E_FIX[1]}" --arg c 
   '{HCLOUD_TOKEN: $a, TF_STATE_AWS_ACCESS_KEY_ID: $b, TF_STATE_AWS_SECRET_ACCESS_KEY: $c}')"
 F1_FIX="dp.st"".STDERR-PREFIX-FIXTURE"
 SMOKE_YML="$HERE/../shell-launch-smoke/action.yml"
+# The workflow that runs the fixture: its own file, because infra-validation.yml's guard seam
+# (the apps/web-platform/test/infra suites) bans the env names the plant step must write
+# (CTO ruling, #13627). Row S.4 pins its shape.
+SMOKE_WF="$HERE/../../workflows/shell-launch-smoke.yml"
 
 # The canaries. Each prints its marker on stdout AND stderr and touches a file under
 # RUNNER_TEMP (the case directory), so a canary that runs is visible even if its output is lost.
@@ -1451,6 +1455,43 @@ else:
     print("OK")
 PY
 }
+p_s4() { # <shell-launch-smoke.yml> — PR-only, secretless, plant -> one fixture -> plain-bash control
+  python3 -I - "$1" <<'PY'
+import json, re, sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+bad = []
+# PyYAML reads the bare key `on` as boolean True.
+on = doc.get("on", doc.get(True))
+keys = sorted(on) if isinstance(on, dict) else ([on] if isinstance(on, str) else list(on or []))
+if keys != ["pull_request"]:
+    bad.append("on: %r (want pull_request only: the job runs a fork-editable fixture)" % (keys,))
+if doc.get("permissions", None) != {}:
+    bad.append("workflow permissions: %r (want {})" % (doc.get("permissions", "<absent>"),))
+jobs = doc.get("jobs") or {}
+if not jobs:
+    bad.append("no jobs")
+for name, job in jobs.items():
+    if "environment" in job:
+        bad.append("job %s declares environment: %r (secretless by design)" % (name, job["environment"]))
+    if re.search(r"\bsecrets\s*\.", json.dumps(job)):
+        bad.append("job %s references secrets. (secretless by design)" % name)
+    steps = job.get("steps") or []
+    co = [st for st in steps if str(st.get("uses", "")).startswith("actions/checkout@")]
+    if not co or any((st.get("with") or {}).get("persist-credentials") is not False for st in co):
+        bad.append("job %s: checkout without persist-credentials: false" % name)
+    sm = [i for i, st in enumerate(steps) if st.get("uses") == "./.github/actions/shell-launch-smoke"]
+    if len(sm) != 1:
+        bad.append("job %s: %d steps use ./.github/actions/shell-launch-smoke (want exactly 1)" % (name, len(sm)))
+        continue
+    pl = [i for i, st in enumerate(steps) if "BASH_ENV=" in str(st.get("run", "")) and "GITHUB_ENV" in str(st.get("run", ""))]
+    if not pl or min(pl) > sm[0]:
+        bad.append("job %s: no plant step (BASH_ENV into GITHUB_ENV) before the fixture (plant=%r, fixture=%d)" % (name, pl, sm[0]))
+    ctl = [st for st in steps[sm[0] + 1:] if st.get("shell") == "bash" and str(st.get("if", "")).strip() == "${{ !cancelled() }}"]
+    if not ctl:
+        bad.append("job %s: no step after the fixture with shell: bash and if: ${{ !cancelled() }} (the positive control)" % name)
+print("; ".join(bad) if bad else "OK")
+PY
+}
 p_i1() { # <action.yml> — in the install body, `unset TAR_OPTIONS` is the line right before `tar xzf`
   python3 -I - "$1" <<'PY'
 import re, sys, yaml
@@ -1480,6 +1521,12 @@ else
   _s="the smoke fixture $SMOKE_YML is missing"
 fi
 [[ "$_s" == OK ]] && pass "S.3: the shell-launch smoke fixture's shell: equals the loader's, byte for byte" || fail_id S.3 "S.3: $_s"
+if [[ -f "$SMOKE_WF" ]]; then
+  _s="$(p_s4 "$SMOKE_WF")"
+else
+  _s="the smoke workflow $SMOKE_WF is missing"
+fi
+[[ "$_s" == OK ]] && pass "S.4: shell-launch-smoke.yml is PR-only, secretless, plant -> one fixture -> plain-bash control" || fail_id S.4 "S.4: $_s"
 
 e_row() { # <id> <predicate> <title> — two assertions: the run was live, and the vector stayed out
   local id="$1" pred="$2" title="$3"
@@ -1683,6 +1730,24 @@ _ruled_head="${RULED_SHELL%???}"   # the ruled string minus its trailing {0}
 static_mutant G1.6-quote "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}'{0}'" 2 parse_refuses
 static_mutant G1.6-last "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}{0} -x" 2 parse_refuses
 static_mutant G1.7 "$SMOKE_YML" "      shell: $RULED_SHELL" "      shell: ${RULED_SHELL/ -u PS4 bash/ -u PS4  bash}" 1 p_s3_smoke
+# S.4 mutants: one per clause of the smoke workflow's shape, each against the real file.
+_sf_uses="      - uses: ./.github/actions/shell-launch-smoke"
+static_mutant S4.on "$SMOKE_WF" $'on:\n  pull_request:\n' $'on:\n  push:\n  pull_request:\n' 1 p_s4
+static_mutant S4.permissions "$SMOKE_WF" $'\npermissions: {}\n' $'\npermissions:\n  contents: read\n' 1 p_s4
+static_mutant S4.environment "$SMOKE_WF" $'    runs-on: ubuntu-24.04\n' $'    runs-on: ubuntu-24.04\n    environment: infra-privileged\n' 1 p_s4
+static_mutant S4.secrets "$SMOKE_WF" $'    runs-on: ubuntu-24.04\n' $'    runs-on: ubuntu-24.04\n    env:\n      T: ${{ secrets.X }}\n' 1 p_s4
+static_mutant S4.persist "$SMOKE_WF" 'persist-credentials: false' 'persist-credentials: true' 1 p_s4
+static_mutant S4.fixture-twice "$SMOKE_WF" "$_sf_uses"$'\n' "$_sf_uses"$'\n'"$_sf_uses"$'\n' 1 p_s4
+_sf_plant="$(python3 -I -c 'import sys
+s = open(sys.argv[1]).read(); a = s.find("      - name: Plant BASH_ENV"); b = s.find(sys.argv[2] + "\n")
+print(s[a:b] if 0 <= a < b else "", end="")' "$SMOKE_WF" "$_sf_uses")"
+if [[ -z "$_sf_plant" ]]; then
+  fail_id S.4 "HARNESS-BLIND: S4.order: the plant block was not found before the fixture step"
+else
+  static_mutant S4.order "$SMOKE_WF" "$_sf_plant"$'\n'"$_sf_uses" "$_sf_uses"$'\n'"$_sf_plant" 1 p_s4
+fi
+static_mutant S4.shell "$SMOKE_WF" $'        if: ${{ !cancelled() }}\n        shell: bash\n' $'        if: ${{ !cancelled() }}\n' 1 p_s4
+static_mutant S4.if "$SMOKE_WF" $'        if: ${{ !cancelled() }}\n' '' 1 p_s4
 _emit_line="        emit() { printf '%s=%s\\n' \"\$1\" \"\$2\" >> \"\$GITHUB_OUTPUT\"; }"
 static_mutant G1.8-xargs "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        printf \'%s\\0\' a | xargs -0 printf \'%s\\n\'' 1 p_s2
 static_mutant G1.8-bash "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$BASH" -c true' 1 p_s2
@@ -2445,8 +2510,11 @@ fi
 # 221 -> 308 (2026-12-07, #13627): S.1-S.3 (3), E1-E6 and H1 (liveness + vector, 14), E7, E9, H2, H3,
 # H3b, F1, F2, I1 (8), H2b (8 names), the HX harness rows (5), the shell mutant battery M1 (6), M2, M3,
 # M5 (6), and the fix-commit mutants G1 (19), G2 (13), G3 (3). Measured: 308 ran, rows 8.8 and 9 skipped.
+# 308 -> 318 (2026-12-07, #13627 CTO ruling: the smoke job moved to shell-launch-smoke.yml): S.4 (1) and its
+# clause mutants S4.on, .permissions, .environment, .secrets, .persist, .fixture-twice, .order, .shell, .if (9).
+# Measured: 318 ran.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=308
+MIN_ASSERTIONS=318
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

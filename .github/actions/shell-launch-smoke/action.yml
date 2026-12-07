@@ -3,7 +3,7 @@ description: >-
   A secretless fixture that launches one step under the infra-credentials loader's
   hardened shell on a real runner, after the calling job has planted BASH_ENV,
   SHELLOPTS, an exported function, a ~/.doppler config and a ~/.jq library. It has
-  no inputs and reads no secret. infra-validation.yml runs it on pull_request only.
+  no inputs and reads no secret. shell-launch-smoke.yml runs it on pull_request only.
 
 # WHY THIS EXISTS (#13627, plan 2026-12-07 D10). The loader itself cannot run on a
 # pull_request: census G1j binds it to a Tier-B `environment:`, and those environments

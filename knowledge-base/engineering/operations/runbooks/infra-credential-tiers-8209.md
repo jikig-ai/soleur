@@ -793,8 +793,9 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   --norc -p -eo pipefail {0}`, the load step refuses `DOPPLER_CONFIG_DIR` and the proxy and
   `SSL_CERT_*` names and moves `HOME` to a fresh directory, the install step unsets `TAR_OPTIONS`,
   and the Tier-B download's stderr goes to `$RUNNER_TEMP/infra-privileged-download.err`. Pinned by
-  `infra-credentials.test.sh` (rows S.1-S.3, E1-E9, H1-H3b, I1, F1 and their mutants) and proven on
-  a real runner by the `shell-launch-smoke` job in `infra-validation.yml`.
+  `infra-credentials.test.sh` (rows S.1-S.4, E1-E9, H1-H3b, I1, F1 and their mutants) and proven on
+  a real runner by `shell-launch-smoke.yml` (its own advisory, secretless workflow: `infra-validation.yml`'s
+  guard seam bans the env names it must plant).
 - #13696 — the #13627 residuals, still open: `LD_PRELOAD`, `PATH`/`GITHUB_PATH` and `BASH_FUNC_*`
   inherited by child processes, the env-only inputs (`OPENSSL_CONF`, `GCONV_PATH`, `LD_*`), a
   planted `~/.doppler` config that steers LATER `doppler run` steps of the same job (the loader moves
