@@ -57,10 +57,11 @@ BS_GIT_DATA_TABLE_S3="t520508_soleur_git_data_prd_s3"
 BS_GIT_DATA_INGEST_URL="https://s${BS_GIT_DATA_SOURCE_ID}.eu-central-1a.betterstackdata.com/"
 
 # ── The BASTION source (#13157) ──────────────────────────────────────────────────────────────
-# Single-tenant: soleur-bastion-logs-prd (team 520508, platform http, eu-central-1a, 90 d). Its one
-# writer is the bastion's kernel-marker emitter (apps/web-platform/infra/bastion-kernel-marker.sh,
-# a direct POST: the bastion ships no Vector), and its one reader is
-# plugins/soleur/skills/cve-exposure/scripts/host-state.sh's isolated bastion read. The ingest URL
+# Single-tenant: soleur-bastion-logs-prd (team 520508, platform http, eu-central-1a, 90 d). Its two
+# writers are on the bastion, direct POSTs (it ships no Vector): the kernel-marker emitter
+# (apps/web-platform/infra/bastion-kernel-marker.sh) and (#12867) the jump login log
+# (apps/web-platform/infra/bastion-jump-log.sh). Its readers: host-state.sh's isolated bastion read
+# (SOLEUR_HOST_KERNEL rows only) and scripts/bastion-jump-log-read.sh (SOLEUR_BASTION_JUMP rows only). The ingest URL
 # lives only as the bastion.tf local (no script reads it); the ingest-parity host scan ties that
 # literal to this id. Minted 2026-12-03 by the #13157 bootstrap.sh mint stage (source 2868384); the values
 # are its SOLEUR_BKM_PINS line, and scripts/betterstack-ingest-parity.test.sh's sentinel row keeps a placeholder out.

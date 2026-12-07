@@ -12,6 +12,9 @@ triggers:
   - was the leaked key actually used
   - reachability confirmed but access unknown
   - access log investigation
+  - jump path compromise
+  - CI SSH key compromise
+  - bastion compromise
 ---
 
 # Runbook — breach access-log investigation (was the exposure actually used?)
@@ -147,3 +150,39 @@ path. In a §Recording-the-outcome block, write the branch first and the qualifi
 sub-state — `INCONCLUSIVE (sub-state BY-DECISION, #7945)` — so the enum stays greppable.
 First use: `knowledge-base/legal/audits/2026-09-07-clo-determination-7797-credential-exposure-art-4-12.md`,
 2026-09-14 addendum.
+
+## Addendum — 2026-12-07 (#13598, #12867 J-log): the jump path and a CI-key compromise
+
+Append-only. A new trigger, and where its clock starts. Basis: the CLO's C4 answer for PR #13428
+(`knowledge-base/project/specs/archive/20261206-103103-feat-one-shot-12867-host-edit-pr-b/c4-clo-answer.md`).
+
+**Triggers.** Any of: the CI SSH key (the key `soleur-jump` accepts) may be exposed; the bastion may be
+compromised; or a `soleur-jump` login nobody can tie to a workflow run.
+
+**When the clock starts.** Reaching a web host or the git-data host through the jump path is a personal
+data breach (Art. 4(12)): those hosts hold users' data and repositories, and the CI key is root on the web
+hosts. Root on a data-holding host can erase what would show access, so once an onward intrusion is
+confirmed, count the 72 hours (Art. 33) from becoming aware of the intrusion, not from finding evidence of
+data access. A compromise of the bastion alone, with no onward access, is a security incident, not by
+itself a breach: it holds no user data and relays SSH it cannot decrypt.
+
+**The read.** The bastion posts every `soleur-jump` login, failed login and new jump connection to its own
+Better Stack source within about a minute (ADR-327, 2026-12-07 addendum). Read the window, read-only:
+
+```bash
+doppler run -p soleur -c prd_terraform -- bash scripts/bastion-jump-log-read.sh --since '<UTC start>' [--until '<UTC end>']
+```
+
+Its last line is `SOLEUR_JUMP_LOG_VERDICT outcome=<...>`. Map it onto Step 4:
+
+| Reader outcome | Step 4 verdict for the jump path |
+|---|---|
+| `jump-use`, and an `accept` or `open` line matches no workflow run that uses the jump (`gh run list` around its time) | **BREACH** path: route to the CLO now. Record each line (time, `src`, `key_fp`, `dst`). |
+| `jump-use`, every line matched to a run | **CLEAN** for the jump path, with the matched runs recorded. |
+| `no-jump-use` | **CLEAN** for the jump path: the log was flowing across the window (a line at least every hour, no `gap` or `refused`). |
+| `not-flowing`, or exit 3 (read failed, or a row outside the grammar) | **INCONCLUSIVE**: the window is not covered. Record the holes the reader names. |
+
+Scope: this reads the bastion only. While the jump is still held by web-1 (until #12867's flip), web-1's
+sshd is not in this source, and the read says nothing about that path. A CLEAN here never clears another
+path to the same hosts.
+

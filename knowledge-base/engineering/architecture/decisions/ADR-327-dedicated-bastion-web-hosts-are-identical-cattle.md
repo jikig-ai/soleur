@@ -528,3 +528,28 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 - **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
   `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
   "user_data headroom" section); that row and the plan-time precondition hold the cap.
+
+## Addendum — 2026-12-07 (#12867 J-log, the jump login log)
+
+**Status: adopting until the replace that boots it.** Plan:
+`knowledge-base/project/plans/2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
+`knowledge-base/project/specs/feat-feat-12867-jump-pr/jlog-evidence.md`.
+
+- **Supersedes two statements, which stay as written above.** The 2026-12-02 addendum's "has one writer, the emitter,
+  so the source is the identity": `soleur-bastion-logs-prd` now has two writers on the same host, the kernel marker and
+  the jump login log. The source still identifies the bastion; each reader selects its writer by message prefix
+  (`SOLEUR_HOST_KERNEL` for `host-state.sh`, `SOLEUR_BASTION_JUMP` for `scripts/bastion-jump-log-read.sh`). The
+  2026-12-05 addendum's "Until the jump PR, a `soleur-jump` login is not logged off the host": the log now exists,
+  from the boot that runs it.
+- **What is logged.** `bastion-jump-log.sh`, run as root every minute by a timer, reads sshd and the kernel from the
+  journal after a stored cursor and posts one `SOLEUR_BASTION_JUMP v=1 role=bastion` line per event: `accept`,
+  `failed` (publickey, invalid_user, not_allowed, preauth), `open` (a kernel log of a new soleur-jump connection,
+  from a log-only nft row directly above the jump accept row), `denied` (a forward outside PermitOpen), plus `start`
+  per boot, `alive` after an idle hour, `gap` when the cursor rotated away, and `refused` for a line no grammar
+  admits. Client text (user names, forward host names) is never posted. The post, token handling and egress are the
+  kernel marker's; no egress row is added.
+- **Breach trigger.** The breach access-log runbook gained the jump-path / CI-key trigger and its three-outcome read
+  (#13598).
+- **The stored budget.** `bastion.test.sh` BUDGET, fixture inputs, 2026-12-07: raw 78,471 B, stored 31,528 B against
+  the 32,768 B cap, 1,240 B of headroom (26,132 B before J-log). The emitter ships without comments to fit; its
+  contract lives in `bastion-jump-log.test.sh`'s header. The next bastion script must find bytes first.
