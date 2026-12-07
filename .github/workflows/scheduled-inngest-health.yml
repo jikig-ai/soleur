@@ -1178,10 +1178,10 @@ jobs:
       # It does CLOSE an open not-serving issue (title-filtered, so the consumer-broken issue is left
       # to its own close): the brake now explains the stop, and that issue's recovery advice (an
       # awaiting-resume op=resume, an UNEXPLAINED diagnosis) no longer applies. Without this, only a
-      # `healthy` verdict closed it, which a standing brake never gives. EXCEPT an issue whose body
-      # reports `probe-unavailable`: that fault is the probe's, which the brake does not explain, so it
-      # still closes only on `healthy`. A brake-closed issue that flaps back within 24h is reopened by
-      # the filer below rather than filed again.
+      # `healthy` verdict closed it, which a standing brake never gives. That includes an issue whose
+      # body reports `probe-unavailable`: a `stopped-by-brake` verdict needs rows>0 and parsed fields,
+      # so this run proves the probe reads again — its close comment says so instead. A brake-closed
+      # issue that flaps back within 24h is reopened by the filer below rather than filed again.
       - name: Note the known brake and close a stale not-serving issue (#7674)
         if: always() && steps.dedicated.outputs.verdict == 'stopped-by-brake'
         env:
@@ -1192,9 +1192,15 @@ jobs:
         run: |
           set -uo pipefail
           echo "::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=${FLAG}) — known state, tracked by #7674, no issue filed and no restart dispatched."
-          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title,body | jq -r '.[] | select(.title | contains("Dedicated inngest host is not serving")) | select(((.body // "") | split("\n")[0]) != "verdict: `probe-unavailable`") | .number' 2>/dev/null || true); do
-            gh issue close "$n" --repo "$GH_REPO" \
-              --comment "Now stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674 — this issue's earlier recovery advice no longer applies. Auto-closed by ${RUN_URL}." || true
+          # Each row is `<number>:probe` (the issue last reported probe-unavailable) or `<number>:other`.
+          for row in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title,body | jq -r '.[] | select(.title | contains("Dedicated inngest host is not serving")) | "\(.number):\(if ((.body // "") | split("\n")[0]) == "verdict: `probe-unavailable`" then "probe" else "other" end)"' 2>/dev/null || true); do
+            n="${row%%:*}"
+            if [[ "${row#*:}" == probe ]]; then
+              CLOSE_COMMENT="Probe rows read again, and the host is stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674. Auto-closed by ${RUN_URL}."
+            else
+              CLOSE_COMMENT="Now stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674 — this issue's earlier recovery advice no longer applies. Auto-closed by ${RUN_URL}."
+            fi
+            gh issue close "$n" --repo "$GH_REPO" --comment "$CLOSE_COMMENT" || true
           done
 
       - name: File or comment dedicated-host issue (#7674)

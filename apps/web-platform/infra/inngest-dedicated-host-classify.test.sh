@@ -1184,21 +1184,21 @@ run_gh_step() { # $1 = extracted run body, $2 = open-issues JSON file, then KEY=
     bash --noprofile --norc -eo pipefail "$body" ) >"$log" 2>&1 || STEP_RC=$?
   STEP_BODIES="$bodies"; STEP_LOG="$log"
 }
-# #12 last reported awaiting-resume (the brake explains it); #13 shares the title but reports
-# probe-unavailable (a probe fault the brake does not explain: it closes on `healthy` only).
+# #12 last reported awaiting-resume; #13 shares the title but reports probe-unavailable. A brake
+# verdict needs readable probe rows, so BOTH close — #13 with the probe-recovered wording.
 ISSUES_BRAKE="$(mktemp)"; SCRATCH+=("$ISSUES_BRAKE")
 printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `awaiting-resume`\\n\\nolder detail"},{"number":13,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `probe-unavailable`\\n\\nolder detail"}]\n' > "$ISSUES_BRAKE"
 run_gh_step "$BRAKE_BODY" "$ISSUES_BRAKE"
-assert "#13534 brake note EXECUTED: closes exactly #12 (not-serving), never #11 (consumer-broken) nor #13 (probe-unavailable), with the brake comment (rc $STEP_RC)" \
-  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\" '$STEP_BODIES'"
-assert "#7674 …and its close comment ends with 'Auto-closed by <run url>.' (RUN_URL via env)" \
-  "grep -qE '^Now stopped by a standing brake .* no longer applies\\. Auto-closed by https://example\\.invalid/run/2\\.\$' '$STEP_BODIES'"
+assert "#13534 brake note EXECUTED: closes #12 and #13 (both not-serving titled), never #11 (consumer-broken); #12 gets the brake comment (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 2 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=13 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -A1 '^=== issue close num=12 ' '$STEP_BODIES' | grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\""
+assert "#7674 …#12's close comment ends with 'Auto-closed by <run url>.' (RUN_URL via env)" \
+  "grep -A1 '^=== issue close num=12 ' '$STEP_BODIES' | grep -qE '^Now stopped by a standing brake .* no longer applies\\. Auto-closed by https://example\\.invalid/run/2\\.\$'"
 # FLAG reaches the step through env: an inline ${{ }} left in run: would not expand under bash.
 assert "#13534 …and its ::notice:: carries the flag passed via env" \
   "grep -qF '::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=rolled-back)' '$STEP_LOG'"
 run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
-assert "#7674 brake note EXECUTED facing only a probe-unavailable not-serving issue: closes nothing (rc $STEP_RC)" \
-  "[[ \$(grep -c '^=== issue ' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]]"
+assert "#7674 brake note EXECUTED facing a probe-unavailable not-serving issue: closes #12 with the probe-recovered comment, never the stale-advice one (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && \$(grep -c 'earlier recovery advice' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qxF 'Probe rows read again, and the host is stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674. Auto-closed by https://example.invalid/run/2.' '$STEP_BODIES'"
 run_gh_step "$CBCLOSE_BODY" "$ISSUES_NOTSERVING"
 assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=11 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF 'probe consumer completed on a later run' '$STEP_BODIES'"
@@ -1280,6 +1280,8 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # edits an open issue (+1). The awaiting-resume remedy rows were re-worded in place (owner-only).
 # 239 -> 242 (#13534 review R8, +3): the waiting-run call is pinned as `timeout 60 gh run list` (1);
 # F6, the guard selector prints the BLOCK line then exits 5 -> not-serving with owner_evidence=unread (2).
+# 242 (#7674 review Q1, +0): the brake closes a probe-unavailable issue too, with the probe-recovered
+# comment — the two brake rows were flipped in place (count unchanged).
 EXPECTED_ASSERTIONS=242
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2

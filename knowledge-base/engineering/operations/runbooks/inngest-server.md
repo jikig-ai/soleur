@@ -1168,7 +1168,8 @@ To grade one row by hand, run the classifier directly:
 - `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
   filed — but it closes an open "Dedicated inngest host is not serving" issue, because the brake now
   explains the stop and that issue's recovery advice no longer applies. An issue that reports
-  `probe-unavailable` stays open (the brake does not explain a probe fault) and closes on `healthy`.
+  `probe-unavailable` closes too, with a comment saying the probe reads again: a brake verdict needs
+  readable probe rows.
   If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
   closed issue instead of filing a new one.
 - `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
@@ -1493,8 +1494,8 @@ window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retire
 otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
 `awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
 `[ci/inngest-dedicated-host]` issue names which, and the environment approval is owner-only), and the
-alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, no
-`[ci/inngest-dedicated-host]` issue exists, so the remedy names #7674 and the cutover window instead.
+alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, the brake
+files no not-serving issue and closes any open one, so the remedy names #7674 and the cutover window instead.
 An open issue's body is refreshed on every alarming run, so its remedy stays current.
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
