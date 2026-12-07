@@ -1147,6 +1147,7 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
+  ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=17  # #11637 PR-3a: 3 replaced-body rows + 14 shape tests
 )
 for tf in $(jq -r '.[].test' "$MUTANTS" | sort -u); do
   if [ "$tf" = "static:probe" ]; then
