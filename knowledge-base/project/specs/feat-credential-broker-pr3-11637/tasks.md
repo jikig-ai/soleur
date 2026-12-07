@@ -57,7 +57,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 
 ### Ship
 
-- [ ] 7.1 Review, QA, compound; gdpr-gate on the diff; user-impact-reviewer. Review DONE 2026-12-07 (15/15 seats incl. user-impact-reviewer and a re-run test-design seat; forks ruled F52-F65; fixes 91d0fa248f, 3b8bd5813c, d8abaede25, dde731f2ec; CI run 47858827674 green, flake #13380 re-run; #13683 filed). gdpr-gate on the diff: 0 findings. QA and compound pending.
+- [x] 7.1 Review, QA, compound; gdpr-gate on the diff; user-impact-reviewer. Review DONE 2026-12-07 (15/15 seats incl. user-impact-reviewer and a re-run test-design seat; forks ruled F52-F65; fixes 91d0fa248f, 3b8bd5813c, d8abaede25, dde731f2ec; CI run 47858827674 green, flake #13380 re-run; #13683 filed). gdpr-gate on the diff: 0 findings. QA skipped (prose-only Test Scenarios; CI e2e green). Compound done (dc5b3908a1). PR #13692 opened as draft.
 - [ ] 7.2 Hold: operator authorizes merging PR-3a (merge applies mig 198 to prd). PR body's first line says so; `Ref #11637`.
 
 ## Follow-up PR (before any flip; F25)

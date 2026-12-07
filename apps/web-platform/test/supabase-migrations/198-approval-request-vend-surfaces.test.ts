@@ -113,7 +113,8 @@ describe("198: Guard 1 CHECK, columns, grants (AC-A1, AC-A4, AC-A17, AC-L2)", ()
 
   it("the first statement sets the 5 s lock_timeout; no top-level BEGIN/COMMIT", () => {
     expect(f.startsWith("SET LOCAL lock_timeout = '5s';")).toBe(true);
-    expect(f).not.toMatch(/^BEGIN;|COMMIT;\s*$/);
+    expect(f).not.toMatch(/^BEGIN;/);
+    expect(f).not.toMatch(/COMMIT;\s*$/);
   });
 
   it("each new column carries a LAWFUL_BASIS annotation directly above it (AC-A17, AC-L2)", () => {

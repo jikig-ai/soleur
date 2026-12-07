@@ -360,7 +360,9 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       if (!/^[a-z_]+$/.test(fn) || !keys.every((k) => /^p_[a-z0-9_]+$/.test(k))) throw new Error("unsafe identifier");
       const cast = (k: string) => (k === "p_canonical_action" ? "jsonb" : k.endsWith("_id") || k === "p_requested_by" ? "uuid" : "text");
       const list = keys.map((k, i) => `${k} => $${i + 1}::${cast(k)}`).join(", ");
-      const vals = keys.map((k) => (k === "p_canonical_action" ? JSON.stringify(args[k]) : args[k]));
+      // jsonb rides t.json like every other binding in this file: postgres.js serializes a jsonb-typed parameter itself,
+      // so a pre-stringified value arrives as a json STRING and the RPC refuses it (22023, not an object).
+      const vals = keys.map((k) => (k === "p_canonical_action" ? t.json(args[k] as never) : args[k]));
       try {
         return await as(t, "service_role", null, () =>
           t.savepoint(async (sp) => {
