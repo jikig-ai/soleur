@@ -148,7 +148,8 @@ describe("198: Guard 1 CHECK, columns, grants (AC-A1, AC-A4, AC-A17, AC-L2)", ()
   it("create_vend_approval_request re-checks the deny block AFTER its INSERT, and returns previous_status (CTO F55, F57)", () => {
     const body = flat(seg(up, VENDFN[0], VENDFN[1]));
     const insert = body.indexOf("INSERT INTO public.approval_request");
-    const raises = [...body.matchAll(/USING ERRCODE = 'AP431', HINT = to_char\(\(v_denied_at \+ interval '3600 seconds'\) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'\);/g)].map((m) => m.index ?? -1);
+    // Anchored on the guarding IF, so a check that can no longer fire (`IF false THEN`) reds here, not only the raise.
+    const raises = [...body.matchAll(/IF v_denied_at IS NOT NULL THEN RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431', HINT = to_char\(\(v_denied_at \+ interval '3600 seconds'\) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'\);/g)].map((m) => m.index ?? -1);
     expect(insert).toBeGreaterThan(0);
     expect(raises).toHaveLength(2);
     expect(raises[0]).toBeLessThan(insert);
