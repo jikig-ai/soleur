@@ -44,15 +44,15 @@ Legend: [x] done · [~] partial · [ ] todo.
 
 ### Phase A3 — vend core and test preconditions
 
-- [ ] 5.1 RPC deadlines on `listLive` and `consume` → `approval-unavailable` (AC-A9); body-cap constant.
-- [ ] 5.2 Vend RPC contract test with exactly the fields PR-3b's dispatcher will send.
+- [x] 5.1 DONE 2026-12-07 (vend-limits.ts: 3 MiB body cap, 3 s list and consume deadlines; list-timeout / consume-timeout subreasons) — RPC deadlines on `listLive` and `consume` → `approval-unavailable` (AC-A9); body-cap constant.
+- [x] 5.2 DONE 2026-12-07 (server/credential-broker/vend-create.ts, dark; unit contract against the migration's parameter list and a live rls-fuzz case in named notation) — Vend RPC contract test with exactly the fields PR-3b's dispatcher will send.
 - [ ] 5.3 F31/F33/P3 test rows, each seen RED against its mutant (AC-A13).
 
 ### Phase A4 — 409 op, DSAR, ADR-309
 
 - [x] 6.1 DONE 2026-12-07 (op approval-vend-unshown, reported by the route and the WS handler with the approval id) — 409 mapping's `reportSilentFallback` op (no Sentry rule in PR-3a, F23).
-- [ ] 6.2 DSAR exclusion reason names the flag and the vend `canonical_action` contents (AC-A11).
-- [ ] 6.3 ADR-309 addendum (vend create RPC, per-class caps, shown-hash CHECK, adapter trigger moved to the follow-up PR).
+- [x] 6.2 DONE 2026-12-07 (pinned in dsar-allowlist-completeness.test.ts) — DSAR exclusion reason names the flag and the vend `canonical_action` contents (AC-A11).
+- [x] 6.3 DONE 2026-12-07 (also records F51 fast_forward) — ADR-309 addendum (vend create RPC, per-class caps, shown-hash CHECK, adapter trigger moved to the follow-up PR).
 - [ ] 6.4 Image-pin Guard 3 CI job green; no new file names the registry proxy image (AC-A14).
 
 ### Ship

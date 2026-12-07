@@ -589,7 +589,12 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
     "(nulls the user columns and the action text and, when the user's personal " +
     "workspace has no member left, deletes that workspace's approval rows), " +
     "called from account-delete.ts (step 5.16). Holds user ids and the Owner-only action text (scrubbed 30 " +
-    "days after the terminal state). Excluded from the self-serve export " +
+    "days after the terminal state). Since migration 198 (#11637) it also holds credential vend rows " +
+    "(the credential vend tool), dark behind the credential-broker flag: their " +
+    "canonical_action names the GitHub host and repository and either the pushed refs with their old and " +
+    "new commit shas, fast-forward state, capabilities and push options, or the REST method, path, query " +
+    "and the SHA-256 of the body (never the body or any token); same erasure and 30-day scrub. " +
+    "Excluded from the self-serve export " +
     "because service_role has no table privilege on it (RPC-only), so a " +
     "worker read would fail every export; manual Art. 15 route at " +
     "legal@jikigai.com is disclosed in the Privacy Policy, GDPR Policy and " +
