@@ -902,7 +902,9 @@ jobs:
       # run, and run anyway (always()) they crash and file a false "consumer is broken" issue (run
       # 44143377825). Every CONSUMER keys on a producer's outcome (`success`/`failure`, or
       # `!= 'success' && != 'skipped'`) or on a non-empty output value, so a SKIPPED producer makes
-      # every consumer false. inngest-dedicated-host-classify.test.sh and
+      # every consumer false. The one exception is `nolive` (if: always()): it still runs, and its
+      # alarm stays false because `steps.probe` (no checkout, no probe) is skipped too, leaving
+      # web_quiesced_since empty. inngest-dedicated-host-classify.test.sh and
       # inngest-gate-witness-classify.test.sh evaluate those `if:`s and pin the consumer shapes.
       - name: Dedicated inngest host probe consumer (#7674)
         id: dedicated
@@ -1499,11 +1501,14 @@ jobs:
       # the gate REPORT-ONLY every 15 min (its exit code never fails the step and
       # never dispatches an op), counts consecutive `refusal` verdicts in a
       # streak artifact (ADR-296 carrier, same as the rehearsal monitor), and
-      # files an action-required issue at N=8 (~2h — the gate's own 5400s
-      # row-age bound, so a single missed hourly emit cannot false-file).
-      # `dark` resets; an armed-class cutover flag or `flag_armed` verdict
-      # SUPPRESSES (held, not reset — a cutover in flight or done makes refusal
-      # expected; `done` self-retires the witness until a rollback re-arms).
+      # files an action-required issue once the streak reaches
+      # IGW_REFUSAL_FILE_STREAK (scripts/inngest-gate-witness-classify.sh, sized
+      # past the gate's own 5400s row-age bound so one missed hourly emit cannot
+      # false-file). `dark` resets; an armed-class cutover flag or `flag_armed`
+      # verdict SUPPRESSES (a cutover in flight makes refusal expected): armed,
+      # flipping and flushed HOLD the streak, and suppressed at `done` RESETS it
+      # to 0 — the witness is retired there until a rollback re-arms it, which
+      # then counts from zero.
       #
       # #13660: the five producers (fetch, witness, seal, assert, upload) carry the checkout
       # conjunct (see the PRODUCER GATE note above the dedicated step). Their consumers stay
