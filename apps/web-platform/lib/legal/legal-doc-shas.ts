@@ -27,5 +27,5 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "f9daac58c514bf0ed66f4fe0fdb3867715c792eeb89085568dfb9bc7d74aaa81",
+    "7fd4728d03f122dce4e11a98cc7f79be79356b70513eee126ea85815a327e444",
 };

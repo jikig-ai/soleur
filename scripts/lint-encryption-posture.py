@@ -722,23 +722,77 @@ def _scan_js_template(text: str, i: int, out: list[str]) -> int:
     return n
 
 
+_JS_REGEX_PREFIX_PUNCT = frozenset("=(,[!&|?:;{}\n~^+-*%<>")
+_JS_REGEX_PREFIX_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "in",
+        "of",
+        "typeof",
+        "void",
+        "delete",
+        "new",
+        "yield",
+        "await",
+        "else",
+        "do",
+    }
+)
+
+
+def _skip_js_regex(text: str, i: int) -> int:
+    """text[i] is `/` starting a JS/TS regex literal; return the index just past
+    its closing `/` and optional flags (or at an unescaped newline, preserving
+    line structure), respecting `\\` escapes and `[...]` character classes."""
+    n = len(text)
+    j = i + 1
+    in_class = False
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            if j + 1 < n and text[j + 1] != "\n":
+                j += 2
+                continue
+            return j
+        if c == "\n":
+            return j
+        if in_class:
+            if c == "]":
+                in_class = False
+        else:
+            if c == "[":
+                in_class = True
+            elif c == "/":
+                j += 1
+                while j < n and text[j].isalpha():
+                    j += 1
+                return j
+        j += 1
+    return n
+
+
 def _scan_js_code(
     text: str, start: int, out: list[str], stop_on_rbrace: bool = False
 ) -> int:
     n = len(text)
     i = start
     depth = 0
+    regex_allowed = True
     while i < n:
         c = text[i]
         if stop_on_rbrace:
             if c == "{":
                 depth += 1
+                regex_allowed = True
                 i += 1
                 continue
             if c == "}":
                 if depth == 0:
                     return i + 1
                 depth -= 1
+                regex_allowed = True
                 i += 1
                 continue
         if text.startswith("//", i):
@@ -754,23 +808,51 @@ def _scan_js_code(
             for k in range(i, j):
                 if text[k] != "\n":
                     out[k] = " "
+            if "\n" in text[i:j]:
+                regex_allowed = True
             i = j
             continue
         if c in ('"', "'"):
             i = _skip_js_quoted(text, i, c)
+            regex_allowed = False
             continue
         if c == "`":
             i = _scan_js_template(text, i, out)
+            regex_allowed = False
             continue
+        if c == "/":
+            if regex_allowed:
+                i = _skip_js_regex(text, i)
+                regex_allowed = False
+            else:
+                regex_allowed = True
+                i += 1
+            continue
+        if c.isalpha() or c in ("_", "$"):
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
+                j += 1
+            regex_allowed = text[i:j] in _JS_REGEX_PREFIX_KEYWORDS
+            i = j
+            continue
+        if c.isdigit():
+            regex_allowed = False
+            i += 1
+            continue
+        if c in (" ", "\t", "\r"):
+            i += 1
+            continue
+        regex_allowed = c in _JS_REGEX_PREFIX_PUNCT
         i += 1
     return n
 
 
 def js_comment_view(text: str) -> str:
     """JS/TS code view for POSITIVE-evidence scans (.ts/.tsx/.js/.mjs/.cjs):
-    blanks `//` and `/* */` comments outside string and template literals
-    (including comments inside `${...}` template interpolations), while
-    preserving string literals so URLs like `"https://..."` are not corrupted."""
+    blanks `//` and `/* */` comments outside string, template, and regex
+    literals (including comments inside `${...}` template interpolations),
+    while preserving string literals so URLs like `"https://..."` are not
+    corrupted."""
     out = list(text)
     _scan_js_code(text, 0, out, stop_on_rbrace=False)
     return "".join(out)
@@ -801,6 +883,8 @@ def _resolve_confined_path(
     `.`, `..`, or `//`, regular file under `repo_root`, no symlink at any
     depth. Optionally requires membership in `infra_file_set` (`apps/*/infra/`)
     or placement under `apps/<app>/<file>` (`len(parts) >= 3`)."""
+    if "\x00" in path:
+        return None
     pp = PurePosixPath(path)
     if pp.as_posix() != path or pp.is_absolute() or ".." in pp.parts or not pp.parts:
         return None
@@ -809,9 +893,9 @@ def _resolve_confined_path(
     target = repo_root / path
     try:
         resolved = target.resolve()
-    except OSError:
-        return None
-    if resolved != target or not target.is_file():
+        if resolved != target or not target.is_file():
+            return None
+    except (OSError, ValueError):
         return None
     if infra_file_set is not None and target not in infra_file_set:
         return None
@@ -901,7 +985,7 @@ def check_bind_mounted_luks_row(
         # MUTATION-TARGET: MB-B3 start (comment-stripped -v bind-mount verification)
         for cpath in mp["container_paths"]:
             pat = re.compile(
-                rf"(?:^|\s)-v\s+[\"']?[^\s\"']+:{re.escape(cpath)}(?::[^\s\"']+)?[\"']?(?=\s|\\|$)",
+                rf"(?:^|[ \t])-v[ \t]+[\"']?(?=[/$])(?!(?:/|\$)[\"']?:)(?:\$\{{[^}}\s\"']+\}}|[^\s\"':$]|\$(?!\{{))+[\"']?:{re.escape(cpath)}(?::[^\s\"']+)?[\"']?(?=[ \t]|\\|$)",
                 re.MULTILINE,
             )
             count = len(pat.findall(view))
@@ -914,7 +998,7 @@ def check_bind_mounted_luks_row(
         # MUTATION-TARGET: MB-B3 end
         # MUTATION-TARGET: MB-B4 start (host-side LUKS mapper pin in every mount_points file)
         mapper_dev = f"/dev/mapper/{mapper}"
-        if mapper_dev not in view:
+        if not re.search(rf"/dev/mapper/{re.escape(mapper)}(?![\w.-])", view):
             fails.append(
                 f"FAIL: {store_addr} bind_mounted_onto mount_points {mp_path} does not "
                 f"reference '{mapper_dev}' (comment-stripped) -> verify the host-side "

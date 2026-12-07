@@ -2295,8 +2295,8 @@ mkdir -p "$BM_ROOT"
 
 mk_bm_repo() {
   local dst="$1"
-  cp -r "$WC" "$dst"
   assert_fixture_dir "$dst"
+  cp -r "$WC" "$dst"
   cat >> "$dst/$INFRA/cloud-init.yml" <<'EOF'
   - mountpoint -q /mnt/data && [ "$(findmnt -no SOURCE /mnt/data)" = /dev/mapper/workspaces ] || poweroff -f
   - |
@@ -2343,12 +2343,13 @@ EOF
 BM_REPO="$BM_ROOT/canonical"
 mk_bm_repo "$BM_REPO"
 
-python3 - "$BM_ROOT" "$WC_LEDGER" <<'PY'
-import copy, json, os, shutil, sys
+python3 - "$BM_ROOT" "$WC_LEDGER" "$INFRA" <<'PY'
+import copy, json, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
 wc_base = json.loads(Path(sys.argv[2]).read_text())
+infra = sys.argv[3]
 
 def write_json(name, obj):
     (root / f"{name}.json").write_text(json.dumps(obj, indent=2))
@@ -2365,7 +2366,7 @@ def bm_row(store="web_host.container_writable_layer", mapper="workspaces", store
             ],
             "mount_points": mount_points if mount_points is not None else [
                 {
-                    "file": "apps/web-platform/infra/ci-deploy.sh",
+                    "file": f"{infra}/ci-deploy.sh",
                     "container_paths": [
                         "/var/lib/soleur/worktrees",
                         "/home/soleur/.claude",
@@ -2373,7 +2374,7 @@ def bm_row(store="web_host.container_writable_layer", mapper="workspaces", store
                     "min_occurrences": 2,
                 },
                 {
-                    "file": "apps/web-platform/infra/cloud-init.yml",
+                    "file": f"{infra}/cloud-init.yml",
                     "container_paths": [
                         "/var/lib/soleur/worktrees",
                         "/home/soleur/.claude",
@@ -2383,7 +2384,7 @@ def bm_row(store="web_host.container_writable_layer", mapper="workspaces", store
             ],
             "enforced_by": enforced_by if enforced_by is not None else [
                 {
-                    "file": "apps/web-platform/infra/ci-deploy.sh",
+                    "file": f"{infra}/ci-deploy.sh",
                     "anchors": [
                         "verify_worktrees_luks_mount",
                         "WORKTREES_LUKS_EXPECTED_SOURCE",
@@ -2432,6 +2433,10 @@ write_json("bm2", led2)
 led2b = mk_bm_ledger(bm_row(store="hcloud_server.web"))
 write_json("bm2b", led2b)
 
+# BM-2c: undeclared store_classes address (not in .tf) attempting bind_mounted_onto
+led2c = mk_bm_ledger(bm_row(store="hcloud_volume.phantom_unbuilt"))
+write_json("bm2c", led2c)
+
 # BM-3: row carrying BOTH device_binding and bind_mounted_onto -> FAIL schema
 led3 = copy.deepcopy(wc_base)
 led3["stores"][0]["bind_mounted_onto"] = bm_row()["bind_mounted_onto"]
@@ -2467,6 +2472,24 @@ ws_row["at_rest"]["exception"] = {
 }
 write_json("bm5", led5)
 
+# BM-5b: backing plaintext-exception row retaining bare device_binding (no apparatus/key_chain) -> FAIL
+led5b = mk_bm_ledger()
+led5b["store_classes"]["hcloud_volume"]["mechanisms"] = ["luks", "plaintext-exception"]
+ws_row5b = led5b["stores"][1]
+ws_row5b["device_binding"] = {
+    "volume": ws_row5b["device_binding"]["volume"],
+    "attachment": ws_row5b["device_binding"]["attachment"],
+    "mapper": ws_row5b["device_binding"]["mapper"],
+}
+ws_row5b["at_rest"]["mechanism"] = "plaintext-exception"
+ws_row5b["at_rest"]["exception"] = {
+    "justification": "fixture plaintext backing store with bare device_binding for bm5b",
+    "tracking_issue": "#13365",
+    "reevaluate_when": "never -- fixture row",
+    "expires_on": "2026-09-01",
+}
+write_json("bm5b", led5b)
+
 # BM-6: backing store is itself bind_mounted_onto (transitive chain) -> FAIL (MB-B2)
 led6 = mk_bm_ledger()
 chain_row = bm_row(
@@ -2489,6 +2512,11 @@ write_json("bm7b", led7b)
 led7c = mk_bm_ledger(bm_row(stores=["hcloud_volume.does_not_exist"]))
 write_json("bm7c", led7c)
 
+# BM-7d: duplicate backing-store rows (len(matches) > 1) -> FAIL (MB-B2)
+led7d = mk_bm_ledger()
+led7d["stores"].insert(1, copy.deepcopy(led7d["stores"][0]))
+write_json("bm7d", led7d)
+
 # BM-10e: URL inside JS string literal as enforcement anchor -> PASS (proves // inside string preserved)
 led10e = mk_bm_ledger()
 led10e["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["anchors"].append(
@@ -2499,17 +2527,17 @@ write_json("bm10e", led10e)
 # BM-11 path confinement cases
 # BM-11a: non-canonical path (./) in mount_points
 led11a = mk_bm_ledger()
-led11a["stores"][-1]["bind_mounted_onto"]["mount_points"][0]["file"] = "./apps/web-platform/infra/ci-deploy.sh"
+led11a["stores"][-1]["bind_mounted_onto"]["mount_points"][0]["file"] = f"./{infra}/ci-deploy.sh"
 write_json("bm11a", led11a)
 
 # BM-11b: .. traversal in enforced_by
 led11b = mk_bm_ledger()
-led11b["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["file"] = "apps/web-platform/infra/../server/readiness.ts"
+led11b["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["file"] = f"{infra}/../server/readiness.ts"
 write_json("bm11b", led11b)
 
 # BM-11c: symlink in mount_points
 led11c = mk_bm_ledger()
-led11c["stores"][-1]["bind_mounted_onto"]["mount_points"][0]["file"] = "apps/web-platform/infra/ci-deploy-link.sh"
+led11c["stores"][-1]["bind_mounted_onto"]["mount_points"][0]["file"] = f"{infra}/ci-deploy-link.sh"
 write_json("bm11c", led11c)
 
 # BM-11d: symlink in enforced_by
@@ -2531,6 +2559,16 @@ write_json("bm11f", led11f)
 led11g = mk_bm_ledger()
 led11g["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["file"] = "apps/top.ts"
 write_json("bm11g", led11g)
+
+# BM-11h: missing/non-existent enforced_by file -> clean FAIL (no traceback)
+led11h = mk_bm_ledger()
+led11h["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["file"] = "apps/web-platform/server/does-not-exist.ts"
+write_json("bm11h", led11h)
+
+# BM-11i: absolute path /etc/passwd in enforced_by -> FAIL
+led11i = mk_bm_ledger()
+led11i["stores"][-1]["bind_mounted_onto"]["enforced_by"][1]["file"] = "/etc/passwd"
+write_json("bm11i", led11i)
 
 # BM-12 malformed shapes -> FAIL schema (no traceback)
 led12a = mk_bm_ledger()
@@ -2568,8 +2606,8 @@ PY
 
 bm_variant() {
   local dst="$BM_ROOT/repo-$1"
-  cp -r "$BM_REPO" "$dst"
   assert_fixture_dir "$dst"
+  cp -r "$BM_REPO" "$dst"
   printf '%s' "$dst"
 }
 
@@ -2580,6 +2618,8 @@ run_case_counted "BM-2 IaC hcloud_volume attempting bind_mounted_onto -> FAIL ha
   "cannot use bind_mounted_onto" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm2.json" --today "$TODAY"
 run_case_counted "BM-2b Terraform-inventoried non-store resource attempting bind_mounted_onto -> FAIL hard IaC partition" 1 \
   "cannot use bind_mounted_onto" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm2b.json" --today "$TODAY"
+run_case_counted "BM-2c undeclared store_classes address attempting bind_mounted_onto -> FAIL hard IaC partition" 1 \
+  "cannot use bind_mounted_onto" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm2c.json" --today "$TODAY"
 
 run_case_reports "BM-3 row carrying both device_binding and bind_mounted_onto -> FAIL schema" 1 \
   "ledger schema" --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm3.json" --today "$TODAY"
@@ -2590,6 +2630,8 @@ run_case_counted "BM-4b mechanism:luks with neither device_binding nor bind_moun
 
 run_case_counted "BM-5 backing store is plaintext-exception -> FAIL direct device_binding luks" 1 \
   "not a direct device_binding luks row" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm5.json" --today "$TODAY"
+run_case_counted "BM-5b backing plaintext-exception row retaining bare device_binding -> FAIL direct device_binding luks" 1 \
+  "not a direct device_binding luks row" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm5b.json" --today "$TODAY"
 run_case_counted "BM-6 backing store is itself bind_mounted_onto (transitive chain) -> FAIL" 1 \
   "not a direct device_binding luks row" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm6.json" --today "$TODAY"
 run_case_counted "BM-7 backing store device_binding.mapper != bind_mounted_onto.mapper -> FAIL" 1 \
@@ -2598,8 +2640,10 @@ run_case_counted "BM-7b bind_mounted_onto.stores self-reference -> FAIL" 1 \
   "cannot reference itself" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm7b.json" --today "$TODAY"
 run_case_counted "BM-7c bind_mounted_onto.stores missing target -> FAIL" 1 \
   "resolved to 0 ledger row" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm7c.json" --today "$TODAY"
+run_case_counted "BM-7d duplicate backing-store rows -> FAIL" 1 \
+  "resolved to 2 ledger row" 1 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm7d.json" --today "$TODAY"
 
-# BM-8 / BM-8b: -v bind-mount removed or #-commented below min_occurrences
+# BM-8 / BM-8b / BM-8c / BM-8d / BM-8e: -v bind-mount hardening
 BM_V8="$(bm_variant bm8-removed)"
 sed -i '/PROD_WORKTREE_DIR.*\/home\/soleur\/.claude/d' "$BM_V8/$INFRA/ci-deploy.sh"
 run_case_counted "BM-8 one -v ...:/home/soleur/.claude mount removed below min_occurrences -> FAIL" 1 \
@@ -2611,7 +2655,25 @@ sed -i 's|^\( *-v "\${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude"\)|# \1|' "
 run_case_counted "BM-8b one -v ...:/home/soleur/.claude mount #-commented below min_occurrences -> FAIL" 1 \
   "bind-mount(s) (expected >= 2)" 1 --repo-sweep --repo-root "$BM_V8B" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
 
-# BM-9 / BM-9b: /dev/mapper/workspaces removed or #-commented in cloud-init.yml
+BM_V8C="$(bm_variant bm8-prefix-decoy)"
+# shellcheck disable=SC2016  # literal ${PROD_WORKTREE_DIR} text in fixture sed pattern
+sed -i 's|-v "\${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees"|-v /mnt/data/x:/var/lib/soleur/worktrees-other|' "$BM_V8C/$INFRA/ci-deploy.sh"
+run_case_counted "BM-8c -v prefix decoy :/var/lib/soleur/worktrees-other rejected -> FAIL" 1 \
+  "bind-mount(s) (expected >= 2)" 1 --repo-sweep --repo-root "$BM_V8C" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+BM_V8D="$(bm_variant bm8-named-volume)"
+# shellcheck disable=SC2016  # literal ${PROD_WORKTREE_DIR} text in fixture sed pattern
+sed -i 's|-v "\${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees"|-v worktrees_vol:/var/lib/soleur/worktrees|' "$BM_V8D/$INFRA/ci-deploy.sh"
+run_case_counted "BM-8d bare Docker named volume worktrees_vol rejected -> FAIL" 1 \
+  "bind-mount(s) (expected >= 2)" 1 --repo-sweep --repo-root "$BM_V8D" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+BM_V8E="$(bm_variant bm8-partial-quote)"
+# shellcheck disable=SC2016  # literal ${PROD_WORKTREE_DIR} and $HOST_DIR text in fixture sed pattern
+sed -i 's|-v "\${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees"|-v "$HOST_DIR":/var/lib/soleur/worktrees|' "$BM_V8E/$INFRA/ci-deploy.sh"
+run_case_counted "BM-8e partially quoted host path -v \"\$HOST_DIR\":/var/lib/soleur/worktrees accepted -> PASS" 0 \
+  "encryption-posture:" 0 --repo-sweep --repo-root "$BM_V8E" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+# BM-9 / BM-9b / BM-9c: /dev/mapper/workspaces removed, #-commented, or suffixed in cloud-init.yml
 BM_V9="$(bm_variant bm9-removed)"
 sed -i '/\/dev\/mapper\/workspaces/d' "$BM_V9/$INFRA/cloud-init.yml"
 run_case_counted "BM-9 /dev/mapper/workspaces removed in cloud-init.yml -> FAIL" 1 \
@@ -2622,7 +2684,12 @@ sed -i 's|^\( *- mountpoint -q /mnt/data.*\)$|  # \1|' "$BM_V9B/$INFRA/cloud-ini
 run_case_counted "BM-9b /dev/mapper/workspaces #-commented in cloud-init.yml -> FAIL" 1 \
   "does not reference '/dev/mapper/workspaces'" 1 --repo-sweep --repo-root "$BM_V9B" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
 
-# BM-10 / BM-10b / BM-10c / BM-10d / BM-10e: enforcement anchors + comment stripping
+BM_V9C="$(bm_variant bm9-suffixed)"
+sed -i 's|/dev/mapper/workspaces|/dev/mapper/workspaces-old|g' "$BM_V9C/$INFRA/cloud-init.yml"
+run_case_counted "BM-9c suffixed mapper /dev/mapper/workspaces-old rejected by token boundary -> FAIL" 1 \
+  "does not reference '/dev/mapper/workspaces'" 1 --repo-sweep --repo-root "$BM_V9C" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+# BM-10 / BM-10b..BM-10h: enforcement anchors + JS/TS comment, regex, and template scanning
 BM_V10="$(bm_variant bm10-removed)"
 sed -i '/transcripts_on_luks/d' "$BM_V10/apps/web-platform/server/readiness.ts"
 run_case_counted "BM-10 transcripts_on_luks removed from readiness.ts -> FAIL" 1 \
@@ -2645,6 +2712,58 @@ run_case_counted "BM-10d verify_worktrees_luks_mount only inside # comment in ci
 
 run_case_counted "BM-10e URL containing // inside JS string literal preserved as anchor -> PASS" 0 \
   "encryption-posture:" 0 --repo-sweep --repo-root "$BM_REPO" --ledger "$BM_ROOT/bm10e.json" --today "$TODAY"
+
+BM_V10F="$(bm_variant bm10-regex-quote-comment)"
+write_file "$BM_V10F/apps/web-platform/server/readiness.ts" <<'EOF'
+const READY_URL = "https://example.invalid/internal/readyz";
+const QUOTE_RE = /[`'"]/; // transcripts_on_luks
+export function buildReadiness() {
+  return {
+    url: READY_URL,
+    re: QUOTE_RE,
+    worktrees_on_luks: true,
+    worktrees_writable: true,
+    transcripts_writable: true,
+  };
+}
+EOF
+run_case_counted "BM-10f JS regex literal containing backtick/quote before // comment still strips comment -> FAIL" 1 \
+  "missing anchor 'transcripts_on_luks'" 1 --repo-sweep --repo-root "$BM_V10F" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+BM_V10G="$(bm_variant bm10-regex-slash-star)"
+write_file "$BM_V10G/apps/web-platform/server/readiness.ts" <<'EOF'
+const READY_URL = "https://example.invalid/internal/readyz";
+export function buildReadiness(p = "/mnt/data/") {
+  const clean = p.replace(/\/*$/, "");
+  return {
+    url: READY_URL,
+    clean,
+    worktrees_on_luks: true,
+    worktrees_writable: true,
+    transcripts_on_luks: true,
+    transcripts_writable: true,
+  };
+}
+EOF
+run_case_counted "BM-10g JS regex literal containing /* does not blank subsequent real anchor -> PASS" 0 \
+  "encryption-posture:" 0 --repo-sweep --repo-root "$BM_V10G" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
+
+BM_V10H="$(bm_variant bm10-template-interp-comment)"
+write_file "$BM_V10H/apps/web-platform/server/readiness.ts" <<'EOF'
+const READY_URL = "https://example.invalid/internal/readyz";
+export function buildReadiness() {
+  const tag = `${ /* transcripts_on_luks */ "ok" }`;
+  return {
+    url: READY_URL,
+    tag,
+    worktrees_on_luks: true,
+    worktrees_writable: true,
+    transcripts_writable: true,
+  };
+}
+EOF
+run_case_counted "BM-10h JS template literal interpolation /* */ comment stripped -> FAIL" 1 \
+  "missing anchor 'transcripts_on_luks'" 1 --repo-sweep --repo-root "$BM_V10H" --ledger "$BM_ROOT/bm1.json" --today "$TODAY"
 
 # BM-11: canonical hermetic path confinement
 BM_V11="$(bm_variant bm11-paths)"
@@ -2676,6 +2795,10 @@ run_case_counted "BM-11f enforced_by outside apps/ -> FAIL" 1 \
   "canonical relative path" 1 --repo-sweep --repo-root "$BM_V11" --ledger "$BM_ROOT/bm11f.json" --today "$TODAY"
 run_case_counted "BM-11g enforced_by directly under apps/ (<3 parts) -> FAIL" 1 \
   "canonical relative path" 1 --repo-sweep --repo-root "$BM_V11" --ledger "$BM_ROOT/bm11g.json" --today "$TODAY"
+run_case_counted "BM-11h missing/non-existent enforced_by file -> clean FAIL (no traceback)" 1 \
+  "canonical relative path" 1 --repo-sweep --repo-root "$BM_V11" --ledger "$BM_ROOT/bm11h.json" --today "$TODAY"
+run_case_counted "BM-11i absolute path /etc/passwd in enforced_by -> FAIL" 1 \
+  "canonical relative path" 1 --repo-sweep --repo-root "$BM_V11" --ledger "$BM_ROOT/bm11i.json" --today "$TODAY"
 
 # BM-12: malformed shapes -> FAIL schema (no traceback)
 for bm12_pair in \
@@ -2703,7 +2826,7 @@ run_mutation "MB-B5" "MB-B5" "$BM_V10" "$BM_ROOT/bm1.json"
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=236  # measured TOTAL (196 before #13365 + 40 for R-PR3C-LEDGER-LUKS bind_mounted_onto cases & MB-B1..MB-B5); raise with every added case (slack is attack budget)
+MIN_CASES=248  # measured TOTAL (196 before #13365 + 52 for R-PR3C-LEDGER-LUKS bind_mounted_onto cases & MB-B1..MB-B5); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

@@ -48,6 +48,7 @@
       "type": "object",
       "required": ["store", "kind", "at_rest"],
       "additionalProperties": false,
+      "not": { "required": ["device_binding", "bind_mounted_onto"] },
       "properties": {
         "store": {
           "type": "string",
