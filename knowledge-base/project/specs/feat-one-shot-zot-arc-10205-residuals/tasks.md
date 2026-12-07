@@ -10,31 +10,31 @@ Legend: [x] done · [ ] todo.
 
 ## Phase 1 - PR-A commit 1: #10464 level FAIL before the span gate
 
-- [ ] 1.1 RED: add cases A-G with the exact SPECs in plan Phase 1.1 (A 85% boundary FAIL; B three-segment reclaim FAIL `_fit_from_reclaim`; C 84% TRANSIENT `span=`; D 2-post-drop TRANSIENT `span=2.0h_of_history`; E SPEC-built newest-outlier FAIL `last=10`, not GLITCH; F stale TRANSIENT `newest_sample_60min_old`; G 40s/99s TRANSIENT `span=`); record A, B, E failing on the unmodified probe
-- [ ] 1.2 GREEN: hoist the whole `tail=`..`ends` block above the span gate; early FAIL needs trailing-12 median AND trailing-3 median >= `PCENT_MAX`
-- [ ] 1.3 Update the breach issue wording in `scheduled-zot-restart-loop.yml`
-- [ ] 1.4 Ratchet `MIN_CHECKS` from 35 (A-G now, H-I in commit 2); keep the conservation check exact
-- [ ] 1.5 Update the probe header comment
+- [x] 1.1 RED: add cases A-G with the exact SPECs in plan Phase 1.1 (A 85% boundary FAIL; B three-segment reclaim FAIL `_fit_from_reclaim`; C 84% TRANSIENT `span=`; D 2-post-drop TRANSIENT `span=2.0h_of_history`; E SPEC-built newest-outlier FAIL `last=10`, not GLITCH; F stale TRANSIENT `newest_sample_60min_old`; G 40s/99s TRANSIENT `span=`); record A, B, E failing on the unmodified probe
+- [x] 1.2 GREEN: hoist the whole `tail=`..`ends` block above the span gate; early FAIL needs trailing-12 median AND trailing-3 median >= `PCENT_MAX`
+- [x] 1.3 Update the breach issue wording in `scheduled-zot-restart-loop.yml`
+- [x] 1.4 Ratchet `MIN_CHECKS` from 35 (A-G now, H-I in commit 2); keep the conservation check exact (done: 35 -> 42 in commit 1, 42 -> 46 in commit 2)
+- [x] 1.5 Update the probe header comment
 
 ## Phase 2 - PR-A commit 2: #10463 one shared parse
 
-- [ ] 2.1 RED: create `scripts/lib/zot-telemetry-parse.test.sh` (well-formed; sentinel-plus-tail spoofs `pcent=-1`/tail `pcent=99` and `boot_id=unknown`/tail `boot_id=deadbeef`; oversize pcent; naive dt; two boots; empty input; `zot_trusted_region` pin); add probe cases H (spoof row dropped) and I (AC3 grep as counted case)
-- [ ] 2.2 GREEN: append the function to `scripts/lib/zot-telemetry-parse.sh`; probe sources it via `PARSE_LIB` with the `declare -F` load check and a call-site rc check, both headerless exits (RED case: stub function exits 1); delete private copy, "MIRRORS" and "NOT sourced" comments
-- [ ] 2.3 Existing probe harness green with no case edited
-- [ ] 2.4 Consumer suites green (`scripts/zot-restart-loop-alarm.test.sh`, `scripts/zot-restart-loop-alarm-scrub.test.sh`, htpasswd-stdin-10119, last-err-redact-7500, registry-luks-live-8386, registry-boot-guard)
+- [x] 2.1 RED: create `scripts/lib/zot-telemetry-parse.test.sh` (well-formed; sentinel-plus-tail spoofs `pcent=-1`/tail `pcent=99` and `boot_id=unknown`/tail `boot_id=deadbeef`; oversize pcent; naive dt; two boots; empty input; `zot_trusted_region` pin); add probe cases H (spoof row dropped) and I (AC3 grep as counted case)
+- [x] 2.2 GREEN: append the function to `scripts/lib/zot-telemetry-parse.sh`; probe sources it via `PARSE_LIB` with the `declare -F` load check and a call-site rc check, both headerless exits (RED case: stub function exits 1); delete private copy, "MIRRORS" and "NOT sourced" comments
+- [x] 2.3 Existing probe harness green with no case edited
+- [x] 2.4 Consumer suites green (`scripts/zot-restart-loop-alarm.test.sh`, `scripts/zot-restart-loop-alarm-scrub.test.sh`, htpasswd-stdin-10119, last-err-redact-7500, registry-luks-live-8386, registry-boot-guard)
 
 ## Phase 3 - PR-A commits 3a/3b: #10462 standing name
 
-- [ ] 3.1 (3a) `git mv` probe and test to `zot-fill-rate-probe{,.test}.sh`
-- [ ] 3.2 (3a) Sweep the 17 non-KB citation files; content anchor in `lint-betterstack-emitter-read.sh`
-- [ ] 3.3 (3a) Suite id `scripts/zot-fill-rate-probe` in `test-all.sh`, `suite-durations.tsv`, `suite-shard-legs.tsv`
-- [ ] 3.4 (3a) Live KB: ADR-096 amendment paths, ADR-184 citation
-- [ ] 3.5 (3b) Header token `zot-fill-rate[#7341]:` -> `zot-fill-rate:` in probe, four workflow sites, standing-wiring test (real-probe-through-real-regex case)
+- [x] 3.1 (3a) `git mv` probe and test to `zot-fill-rate-probe{,.test}.sh`
+- [x] 3.2 (3a) Sweep the 17 non-KB citation files; content anchor in `lint-betterstack-emitter-read.sh`
+- [x] 3.3 (3a) Suite id `scripts/zot-fill-rate-probe` in `test-all.sh`, `suite-durations.tsv`, `suite-shard-legs.tsv`
+- [x] 3.4 (3a) Live KB: ADR-096 amendment paths, ADR-184 citation
+- [x] 3.5 (3b) Header token `zot-fill-rate[#7341]:` -> `zot-fill-rate:` in probe, four workflow sites, standing-wiring test (real-probe-through-real-regex case)
 - [ ] 3.6 Run the Phase 3.6 suites and `bash scripts/test-all.sh --affected`; bump `BASELINE_DECLARED_PROBES` if needed
 
 ## Phase 4 - PR-A docs
 
-- [ ] 4.1 Amend ADR-096 fill-rate amendment in place (seam resolved, rename superseded, pins)
+- [x] 4.1 Amend ADR-096 fill-rate amendment in place (seam resolved, rename superseded, pins) (done as an appended Superseded block: the dated amendment is append-only)
 
 ## Phase 5 - After PR-A merges
 
