@@ -346,6 +346,14 @@ case "$verb" in
     done
     printf '=== %s num=%s title=%s\n%s\n' "$verb" "$num" "$title" "$body" >> "$STUB_GH_BODIES"
     exit 0 ;;
+  "issue view")
+    # Exactly the filer's body read; serves the numbered issue's body from $STUB_GH_ISSUES, or fails
+    # with $STUB_GH_VIEW_RC like an API error.
+    num="${3:-}"; [[ "$num" =~ ^[0-9]+$ ]] || refuse "$@"
+    [[ "$*" == "issue view $num --repo $STUB_GH_REPO --json body --jq .body" ]] || refuse "$@"
+    if [[ "${STUB_GH_VIEW_RC:-0}" != 0 ]]; then echo "HTTP 502: stubbed failure" >&2; exit "$STUB_GH_VIEW_RC"; fi
+    jq -r --argjson n "$num" '[.[] | select(.number == $n)][0].body // ""' "$STUB_GH_ISSUES"
+    exit 0 ;;
 esac
 refuse "$@"
 STUB
@@ -1059,20 +1067,27 @@ FILER_BODY="$(mktemp)"; SCRATCH+=("$FILER_BODY")
 extract_run '^      - name: File or comment dedicated-host issue' > "$FILER_BODY"
 FILER_N=$(wc -l < "$FILER_BODY" | tr -d '[:space:]')
 assert "#13534 the not-serving filer's run body extracted non-vacuously (>15 lines, got $FILER_N)" "[[ '$FILER_N' -gt 15 ]]"
-FILER_RC=0; FILER_BODIES=""
-run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resume)
-  local ghargv bodies; ghargv="$(mktemp)"; bodies="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies")
+FILER_RC=0; FILER_BODIES=""; FILER_LOG=""
+run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resume); $3 = issue-view rc (default 0)
+  local ghargv bodies log; ghargv="$(mktemp)"; bodies="$(mktemp)"; log="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies" "$log")
   FILER_RC=0
   ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" VERDICT="${2:-awaiting-resume}" DETAIL="NOT serving, and the cause is known" RUN_URL=https://example.invalid/run/1
     export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$1" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
-    export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
-    bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >/dev/null 2>&1 || FILER_RC=$?
-  FILER_BODIES="$bodies"
+    export STUB_GH_RUNS="$GH_RUNS_NONE" STUB_GH_VIEW_RC="${3:-0}" PATH="$STUB_DIR/bin:$PATH"
+    bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >"$log" 2>&1 || FILER_RC=$?
+  FILER_BODIES="$bodies"; FILER_LOG="$log"
 }
 ISSUES_BROKEN="$(mktemp)"; SCRATCH+=("$ISSUES_BROKEN")
 printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host","action-required"]}]\n' > "$ISSUES_BROKEN"
 ISSUES_NOTSERVING="$(mktemp)"; SCRATCH+=("$ISSUES_NOTSERVING")
-printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host","action-required"]}]\n' > "$ISSUES_NOTSERVING"
+# #12's body last reported a THIRD verdict, so both the awaiting-resume and not-serving runs below are a change.
+printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host","action-required"],"body":"verdict: `probe-unavailable`\\n\\nolder detail"}]\n' > "$ISSUES_NOTSERVING"
+# X2 fixtures: #12 already reports awaiting-resume (SAME), or reports not-serving on its FIRST line with an
+# exact `verdict: \`awaiting-resume\`` line further down (DIFF: only the first line counts).
+ISSUES_SAME="$(mktemp)"; SCRATCH+=("$ISSUES_SAME")
+printf '[{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `awaiting-resume`\\n\\nolder detail"}]\n' > "$ISSUES_SAME"
+ISSUES_DIFF="$(mktemp)"; SCRATCH+=("$ISSUES_DIFF")
+printf '[{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `not-serving`\\n\\nverdict: `awaiting-resume`\\nolder detail"}]\n' > "$ISSUES_DIFF"
 run_filer "$ISSUES_BROKEN"
 assert "#13534 filer EXECUTED facing an open consumer-broken issue: gh issue create, no comment (rc $FILER_RC)" \
   "[[ \$(grep -c '^=== issue create num= title=\[ci/inngest-dedicated-host\] Dedicated inngest host is not serving\$' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue comment' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
@@ -1085,6 +1100,16 @@ assert "#13534 …and refreshes that issue's body: exactly one gh issue edit, of
 # The footer follows the verdict: awaiting-resume names op=resume, never the brake/cutover-window text.
 assert "#13534 awaiting-resume footer: 'The recovery is op=resume, named above.' and no standing-rollback-flag sentence" \
   "grep -qF 'cannot reach 10.0.1.40. The recovery is op=resume, named above.' '$FILER_BODIES' && [[ \$(grep -c 'standing rollback flag' '$FILER_BODIES') -eq 0 ]]"
+# X2: act on a verdict CHANGE only (a standing outage used to comment every 15 minutes).
+run_filer "$ISSUES_SAME"
+assert "#7674 filer EXECUTED, issue already reports the same verdict: no comment, no edit, no create, the ::notice:: (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
+run_filer "$ISSUES_DIFF"
+assert "#7674 filer EXECUTED, issue's FIRST line reports another verdict: exactly one comment and one edit of #12" \
+  "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 2 && '$FILER_RC' -eq 0 ]]"
+run_filer "$ISSUES_SAME" awaiting-resume 1
+assert "#7674 filer EXECUTED, the body read fails: it still comments on #12 (fail toward visibility) and warns" \
+  "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::warning::#7674 could not read issue #12 body (rc=1); commenting anyway' '$FILER_LOG'"
 run_filer "$ISSUES_NOTSERVING" not-serving
 assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, never 'The recovery is op=resume'" \
   "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
@@ -1177,7 +1202,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 228 -> 229 (#13534 review T1, +1): the flip-guard logger line and the arm's match share the exact
 # `no done-owner marker` substring (T6 removed an unread variable; no assertion change).
 # 229 -> 230 (#13534 review X1, +1): the awaiting-resume detail names the expected heartbeat incident.
-EXPECTED_ASSERTIONS=230
+# 230 -> 233 (#7674 review X2, +3): the filer acts only on a verdict change — same verdict (no comment
+# or edit), first-line-only different verdict (one comment, one edit), body read fails (still comments).
+EXPECTED_ASSERTIONS=233
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
