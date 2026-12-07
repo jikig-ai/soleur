@@ -732,7 +732,7 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
 - **Ceiling vs sweep date.** Guard 2 measures from the sweep's date, not from an acceptance date
   (the schema deliberately has no `accepted_by`/acceptance field, R3). A renewal PR that sits open
   for weeks is judged again on each CI run, which is stricter, never laxer.
-- **WC-30's date is derived from the ledger** (its earliest `expires_on`), so the suite never reads
+- **WC-30's date is derived from the ledger** (its earliest `expires_on`; superseded 2026-12-07: the LATEST `expires_on` minus 90 days, see the AC6 amendment), so the suite never reads
   the wall clock. A ledger in which the gap between the earliest and latest expiry exceeds 90 days
   cannot pass the real sweep either.
 - **Runs 40954446982 and 38140050880 answer HTTP 404.** The first citation leans on #11194 comment

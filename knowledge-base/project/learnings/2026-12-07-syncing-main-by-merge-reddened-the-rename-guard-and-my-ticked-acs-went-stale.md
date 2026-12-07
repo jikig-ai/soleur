@@ -14,7 +14,7 @@ issues: [8620, 6897, 8348]
 
 PR #13621 renews the encryption-posture ledger exceptions. Two things went wrong late in the PR.
 
-1. **A merge commit turned a required check red.** After fix round 1, I synced the branch with `git merge origin/main`. The required `secret-guards` check then failed at `rename-guard.sh`. The guard scans every commit with `--diff-merges=first-parent`, so the merge commit's diff carried two copies that main had made into allowlisted `references/` paths since the branch point (`one-shot/SKILL.md` → `references/collision-gate.md`, `postmerge/SKILL.md` → `references/deploy-watch-and-feature-tweet.md`). The PR itself renames nothing. The verification seat found this by reading `gh pr checks`; my local runs had all passed.
+1. **A merge commit turned a required check red.** After fix round 1, I synced the branch with `git merge origin/main`. The required `secret-guards` check then failed at `rename-guard.sh`. The guard scans every commit with `--diff-merges=first-parent`, so the merge commit's diff carried two files main had added under allowlisted `references/` paths since the branch point, which the guard's 5% copy detection reads as copies (`one-shot/SKILL.md` → `references/collision-gate.md`, `postmerge/SKILL.md` → `references/deploy-watch-and-feature-tweet.md`). The PR itself renamed nothing at that point (its only renames came later, in the archive commit, and the guard exempts them). The verification seat found this by reading `gh pr checks`; my local runs had all passed.
 2. **Two plan items went stale.** Plan AC11 ("no `.github/` path in the diff") was ticked during work. The review later added a comment-only edit under `.github/actions/`, and nobody re-ran AC11. The plan's Review Revisions section also still said "185 cases" after fix round 1 had raised the count to 196.
 
 ## Solution
@@ -39,7 +39,7 @@ Syncing a PR branch is not neutral under a per-commit guard: a merge commit make
 8. **G1-13 and G2-8 needles went stale when messages began using repr and echoing the bad value.** Recovery: updated the needles. **Prevention:** one-off.
 9. **Three fix-round seats stalled on the watchdog.** Recovery: resumed each with SendMessage. **Prevention:** one-off.
 10. **The PR-body draft claimed `registry-luks-live-8386.test.sh` reads the real ledger through its sibling script.** A grep before posting showed it writes its own synthetic fixtures. Recovery: corrected before posting. **Prevention:** existing rule; run the falsifying grep for every causal claim the prose adds.
-11. **The main panel's deduped finding count was never written to the findings ledger,** so the trailer count (18) was rebuilt from per-seat notes. **Prevention:** write `TOTAL_DEDUPED=<n>` into the seat-findings file at synthesis.
+11. **The main panel's deduped finding count was never written to the findings ledger,** so the trailer count (18) was rebuilt from per-seat notes. **Prevention:** emit the dedup ledger at synthesis, as review/SKILL.md Step 1 already requires, and take the trailer's `--findings` count from it.
 12. **Forwarded from session-state.md (plan phase):** whole-repo `git grep` timed out twice (switched to path-scoped `rg`); runs 40954446982 and 38140050880 returned 404 (cited through #11194 comment 6508446609); the ruling gate failed twice on row format; plan review removed a false claim that sibling LUKS rows record the baked-token residual. **Prevention:** recorded in the plan-phase session state; one-off.
 
 ## Tags
