@@ -34,6 +34,14 @@
 #
 # Exit: 0 no flags; 1 at least one flag; 2 could not measure (never read as 0).
 set -euo pipefail
+case "$-" in
+  *x*)
+    if [ -n "${CF_AUDIT_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 
 die() { printf 'custody-audit: %s\n' "$*" >&2; exit 2; }
 
@@ -56,7 +64,7 @@ fetch_all() {
   : "${CF_AUDIT_TOKEN:?CF_AUDIT_TOKEN is required}"
   local page=1 pages=1 acc='[]' body per_page=50
   while (( page <= pages )); do
-    body="$(curl -sS --fail-with-body --max-time 30 \
+    body="$(curl --disable --noproxy '*' --proto '=https' -sS --fail-with-body --max-time 30 \
       -H @<(printf 'Authorization: Bearer %s\n' "$CF_AUDIT_TOKEN") \
       "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/${what}?per_page=${per_page}&page=${page}")" \
       || die "GET ${what} page ${page} failed: $(printf '%s' "${body:-}" | jq -c '.errors? // .' 2>/dev/null | head -c 300)"

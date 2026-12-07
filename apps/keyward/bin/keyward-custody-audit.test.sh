@@ -149,15 +149,18 @@ mkdir -p "$FX/bin"
 cat >"$FX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -u
-if [[ $# -ne 7 || $1 != -sS || $2 != --fail-with-body || $3 != --max-time || $4 != 30 || $5 != -H || $6 != @* ]]; then
+# --disable must be first (it stops ~/.curlrc parsing) and --noproxy '*' keeps
+# a proxy variable from redirecting the bearer (#7797).
+if [[ $# -ne 12 || $1 != --disable || $2 != --noproxy || $3 != '*' || $4 != --proto || $5 != '=https' \
+  || $6 != -sS || $7 != --fail-with-body || $8 != --max-time || $9 != 30 || ${10} != -H || ${11} != @* ]]; then
   echo "fake curl: unexpected args: $*" >&2; exit 99
 fi
-[[ "$(cat "${6#@}")" == "Authorization: Bearer $FAKE_CURL_TOKEN" ]] || { echo "fake curl: bad auth header" >&2; exit 98; }
+[[ "$(cat "${11#@}")" == "Authorization: Bearer $FAKE_CURL_TOKEN" ]] || { echo "fake curl: bad auth header" >&2; exit 98; }
 re="^https://api\.cloudflare\.com/client/v4/accounts/${FAKE_CURL_ACCT}/(tokens|members|iam/user_groups)\?per_page=50&page=([0-9]+)$"
-[[ $7 =~ $re ]] || { echo "fake curl: unexpected url $7" >&2; exit 97; }
+[[ ${12} =~ $re ]] || { echo "fake curl: unexpected url ${12}" >&2; exit 97; }
 f="$FAKE_CURL_DIR/${BASH_REMATCH[1]//\//_}.${BASH_REMATCH[2]}.json"
 [[ -f $f ]] || { echo "fake curl: no fixture $f" >&2; exit 22; }
-printf '%s\n' "$7" >>"$FAKE_CURL_LOG"
+printf '%s\n' "${12}" >>"$FAKE_CURL_LOG"
 cat "$f"
 EOF
 chmod +x "$FX/bin/curl"
@@ -206,7 +209,17 @@ rc=0; out="$(live)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"flags=0"* ]]; then ok "live path: a short page without total_pages is one page"; else bad "live path short page: rc=$rc out=$out"; fi
 mv "$FX/tokens.1.held" "$FX/tokens.1.json"
 
-EXPECTED=58
+# --- xtrace refusal (#7797): a traced run with a live token exits 78 and never
+# reaches curl, so the bearer cannot land in the trace.
+: >"$FX/log"
+rc=0; out="$(PATH="$FX/bin:$PATH" FAKE_CURL_DIR="$FX" FAKE_CURL_LOG="$FX/log" FAKE_CURL_ACCT=$ACCT FAKE_CURL_TOKEN=tok-secret \
+  CF_ACCOUNT_ID=$ACCT CF_AUDIT_TOKEN=tok-secret KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$FX/custodians" \
+  bash -x "$AUDIT" 2>&1)" || rc=$?
+if [[ "$rc" -eq 78 && "$out" == *"refusing to trace"* && "$out" != *"tok-secret"* && ! -s "$FX/log" ]]; then
+  ok "xtrace with a live token is refused before any request"
+else bad "xtrace refusal: rc=$rc"; fi
+
+EXPECTED=59
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 if [[ "$pass" -lt "$EXPECTED" ]]; then printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED"; exit 1; fi
 printf '%s passed, 0 failed\n' "$pass"
