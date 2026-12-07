@@ -46,7 +46,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 
 - [x] 5.1 DONE 2026-12-07 (vend-limits.ts: 3 MiB body cap, 3 s list and consume deadlines; list-timeout / consume-timeout subreasons) — RPC deadlines on `listLive` and `consume` → `approval-unavailable` (AC-A9); body-cap constant.
 - [x] 5.2 DONE 2026-12-07 (server/credential-broker/vend-create.ts, dark; unit contract against the migration's parameter list and a live rls-fuzz case in named notation) — Vend RPC contract test with exactly the fields PR-3b's dispatcher will send.
-- [ ] 5.3 F31/F33/P3 test rows, each seen RED against its mutant (AC-A13).
+- [x] 5.3 DONE 2026-12-07 (Guard 1 rows G1-CV1..CV15, each seen RED on its mutant by a single-file run; the sweep found the REST query accepted bracketed, uppercase and trailing-byte `_method` keys, closed in canonical.ts by isMethodOverrideKey with refusal rows and G1-CV15) — F31/F33/P3 test rows, each seen RED against its mutant (AC-A13).
 
 ### Phase A4 — 409 op, DSAR, ADR-309
 

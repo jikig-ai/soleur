@@ -18,7 +18,11 @@ const up = read(MIG, "189_approval_request_credential_vend.sql");
 const down = read(MIG, "189_approval_request_credential_vend.down.sql");
 const verify = read(path.join(__dirname, "../../supabase/verify"), "189_approval_request_credential_vend.sql");
 
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte). */
+/**
+ * Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte).
+ * Trade-off: because comments are stripped before matching, a statement that survives only inside a comment cannot satisfy
+ * the frozen text; the cost is that comment content itself is never checked (a stale or misleading comment passes).
+ */
 const flat = (sql: string): string =>
   lexSql(sql)
     .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))

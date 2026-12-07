@@ -254,6 +254,9 @@ export function handlerArgsKey(tool: string, input: unknown): string {
 /** A ref update sha: a full commit sha (COMMIT_SHA_RE), which includes the all-zero sha of a create or a delete. */
 const vendSha = z.string().regex(COMMIT_SHA_RE);
 
+/** A query key Rack (and Rails' params parser) could read as the method override: `_method`, any case, bracketed or not. */
+const isMethodOverrideKey = (k: string): boolean => /^_method(?![a-z0-9_])/i.test(k.replace(/^[\s\0]+/, ""));
+
 /** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
@@ -321,12 +324,14 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
       // `abort` (AC-A7): an over-cap path or query stops here, so no later check (the in-repository decode, the method-override
       // parse) ever runs on an unbounded string.
       path: z.string().max(2048, { abort: true }),
-      // No fragment, and no Rack-style method override: the approved method is the method.
+      // No fragment, and no Rack-style method override: the approved method is the method. Any key that decodes to `_method`
+      // in any case, bracketed (`_method[]`, `_method[x]`) or followed by any other non-word character (`_method+` decodes to
+      // a trailing space) is an override; `_methods` and `x_method` are ordinary keys.
       query: z
         .string()
         .max(2048, { abort: true })
         .regex(/^[\x21-\x7e]*$/)
-        .refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
+        .refine((q) => !q.includes("#") && ![...new URLSearchParams(q.replaceAll(";", "&")).keys()].some(isMethodOverrideKey)),
       body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .refine((f) => pathInRepository(f.path, f.repository)),

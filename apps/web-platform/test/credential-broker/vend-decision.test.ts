@@ -361,6 +361,12 @@ describe("shape", () => {
     expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
     expect(VEND_RPC_CODES).toHaveLength(19);
     expect(VEND_RPC_CODES).toContain("AP431");
+    // The literal 19 (plan item 9): a code swapped for another keeps the length, so the list itself is pinned.
+    expect([...VEND_RPC_CODES]).toEqual([
+      "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
+      "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+      "AP431",
+    ]);
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {
     const d = harness([]);
