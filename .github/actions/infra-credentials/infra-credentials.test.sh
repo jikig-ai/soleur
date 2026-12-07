@@ -160,6 +160,7 @@ print(v)
 PY
 }
 rc=0
+assert_fixture_dir "$WORK"
 parse_loader_shell "$ACTION_YML" > "$WORK/loader-shell" || rc=$?
 if [[ "$rc" -ne 0 ]]; then
   printf 'CANNOT PARSE THE LOADER SHELL (rc=%s) — every behavioural row below would run under a guess.\n' "$rc" >&2
@@ -1599,6 +1600,93 @@ for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
   fi
 done
 
+# ---- (#13627, commit 2b) mutants of the REAL files. Each lands exactly once (anchor count),
+# changes what it claims to change (cmp -s against the pristine copy), and must turn its NAMED
+# row red. These need the fixed action to mutate, so they arrive with the fix.
+mut_file() { # <src> <old> <new> <dst> [count] — replace <old> (exactly [count] times, default 1)
+  python3 -I -c 'import sys
+s = open(sys.argv[1]).read(); o, n, k = sys.argv[2], sys.argv[3], int(sys.argv[5])
+if s.count(o) != k: sys.exit("anchor found %d times, want %d" % (s.count(o), k))
+open(sys.argv[4], "w").write(s.replace(o, n))' "$1" "$2" "$3" "$4" "${5:-1}"
+}
+M_YML="$WORK/action.m13627.yml"
+M_SH="$WORK/loader.m13627.sh"
+body_mutant() { # <id> <old> <new> <predicate> [arg] — the predicate must see the mutant LOADER body
+  local id="$1" old="$2" new="$3" pred="$4"; shift 4
+  assert_fixture_dir "$WORK"
+  if ! mut_file "$ACTION_YML" "$old" "$new" "$M_YML" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found"; return 0; fi
+  if ! extract_loader "$M_YML" "$M_SH" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: the mutant could not be extracted"; return 0; fi
+  if cmp -s "$M_SH" "$WORK/loader.sh"; then fail_id "$id" "HARNESS-BLIND: $id: the mutation did not reach the loader body"; return 0; fi
+  if LOADER_SH="$M_SH" "$pred" "$@"; then fail_id "$id" "HARNESS-BLIND: $id: $pred stayed GREEN on the mutant"
+  elif [[ -n "$P_DEAD" ]]; then fail_id "$id" "HARNESS-BLIND: $id: the mutant run was not live ($P_DEAD)"
+  else pass "$id: caught by $pred ($P_WHY)"; fi
+}
+static_mutant() { # <id> <src> <old> <new> <count> <checker> [extra checker arg] — <checker> must not print OK
+  local id="$1" src="$2" old="$3" new="$4" k="$5" chk="$6" out; shift 6
+  assert_fixture_dir "$WORK"
+  if ! mut_file "$src" "$old" "$new" "$M_YML" "$k" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found"; return 0; fi
+  if cmp -s "$src" "$M_YML"; then fail_id "$id" "HARNESS-BLIND: $id: the mutation did not land"; return 0; fi
+  if [[ "$chk" == p_s3_smoke ]]; then out="$(p_s3 "$ACTION_YML" "$M_YML")"; else out="$("$chk" "$M_YML" "$@")"; fi
+  if [[ "$out" == OK ]]; then fail_id "$id" "HARNESS-BLIND: $id: $chk stayed OK on the mutant"
+  else pass "$id: caught by $chk"; fi
+}
+parse_refuses() { # <action.yml> — prints OK when parse_loader_shell ACCEPTS (so a refusal reads as caught)
+  if parse_loader_shell "$1" >/dev/null 2>&1; then echo OK; else echo refused; fi
+}
+install_refuses() { # <action.yml> — prints OK when extract_install ACCEPTS (or is not defined yet: fail closed)
+  declare -F extract_install >/dev/null || { echo OK; return 0; }
+  if extract_install "$1" "$WORK/install.m13627.sh" 2>/dev/null; then echo OK; else echo refused; fi
+}
+_ld_shell="      shell: $RULED_SHELL"
+
+# Guard 2 body mutants.
+# 2c. The plan's mutant deletes `export HOME`; that alone is NOT a mutant: HOME arrives in the
+# environment, so the assignment is already exported (measured: H1 stays green). The HOME move
+# itself is what H1 must see, so the mutant turns the assignment into a no-op.
+body_mutant G2.2c 'HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \' ': \' p_h1
+body_mutant G2.2d '-n "${DOPPLER_CONFIG_DIR:-}"' '-n ""' p_h2
+for _n in "${H_S1_NAMES[@]}"; do
+  body_mutant "G2.2e.$_n" "-n \"\${$_n:-}\"" '-n ""' p_h2b "$_n"
+done
+# 2g. A bare assignment: under -e a failed mktemp exits before any verdict can print.
+body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.XXXXXX")"
+        : \' p_h3
+# 2f. TAR_OPTIONS (static, install body): the unset deleted, or moved after tar xzf.
+static_mutant G2.2f.deleted "$ACTION_YML" $'        unset TAR_OPTIONS\n' '' 1 p_i1
+static_mutant G2.2f.moved "$ACTION_YML" $'        unset TAR_OPTIONS\n        tar xzf "$d/doppler.tar.gz" -C "$d" doppler\n' \
+  $'        tar xzf "$d/doppler.tar.gz" -C "$d" doppler\n        unset TAR_OPTIONS\n' 1 p_i1
+
+# Guard 3 mutants (F1).
+body_mutant G3.1 $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?' '-c prd)" || rc=$?' p_f1
+body_mutant G3.2 $'          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' \
+  $'          cat "${RUNNER_TEMP:-/tmp}/infra-privileged-download.err" >&2\n          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' p_f1
+body_mutant G3.3 '2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' '2>/dev/null)"' p_f1
+
+# Guard 1 structural mutants.
+static_mutant G1.1 "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 p_s1
+static_mutant G1.1-parse "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 parse_refuses
+static_mutant G1.2 "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n'"$_ld_shell" $'    - name: Install Doppler CLI (pinned)\n      shell: bash' 1 p_s1
+static_mutant G1.3 "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n' \
+  $'    - name: extra\n      shell: bash\n      run: "true"\n    - name: Install Doppler CLI (pinned)\n' 1 p_s1
+static_mutant G1.3-ruled "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n' \
+  $'    - name: extra\n'"$_ld_shell"$'\n      run: "true"\n    - name: Install Doppler CLI (pinned)\n' 1 p_s1
+static_mutant G1.4 "$ACTION_YML" "$_ld_shell" "      shell: ${RULED_SHELL/ -p / }" 2 p_s1
+for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
+  static_mutant "G1.5.$_nm" "$ACTION_YML" "$_ld_shell" "      shell: ${RULED_SHELL/ -u $_nm / }" 2 p_s1
+done
+# 6. Own dispatch: the steps are matched by `run` key presence, so a step that loses it is
+# counted out -- and fewer than 2 is a refusal, not a smaller check.
+static_mutant G1.6 "$ACTION_YML" $'      run: |\n        set -euo pipefail\n        d="${RUNNER_TEMP}/doppler-cli"' \
+  $'      runx: |\n        set -euo pipefail\n        d="${RUNNER_TEMP}/doppler-cli"' 1 parse_refuses
+_ruled_head="${RULED_SHELL%???}"   # the ruled string minus its trailing {0}
+[[ "$_ruled_head{0}" == "$RULED_SHELL" ]] || fail_id G1.6 "HARNESS-BLIND: G1.6: the ruled string does not end in {0}"
+static_mutant G1.6-quote "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}'{0}'" 2 parse_refuses
+static_mutant G1.6-last "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}{0} -x" 2 parse_refuses
+static_mutant G1.7 "$SMOKE_YML" "      shell: $RULED_SHELL" "      shell: ${RULED_SHELL/ -u PS4 bash/ -u PS4  bash}" 1 p_s3_smoke
+_emit_line="        emit() { printf '%s=%s\\n' \"\$1\" \"\$2\" >> \"\$GITHUB_OUTPUT\"; }"
+static_mutant G1.8-xargs "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        printf \'%s\\0\' a | xargs -0 printf \'%s\\n\'' 1 p_s2
+static_mutant G1.8-bash "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$BASH" -c true' 1 p_s2
+
 # ROWS D1-D5 (Ref #12742, Ref #12440) — the Doppler CLI download survives one HTTP 618 and installs
 # only bytes that match the pin. The step body is extracted from the real action and EXECUTED with
 # the real curl and the step's own flags; the `curl` stub only swaps the one GitHub URL for a local
@@ -1748,6 +1836,9 @@ if [[ "$(cat "$WORK/dl/argv")" == "$DL_ARGV_WANT" ]]; then pass "D5: exactly one
 else fail "D5: recorded argv [$(cat "$WORK/dl/argv")] expected [$DL_ARGV_WANT]"; fi
 
 fi # extract_install
+# Guard 1 mutation 2's second half: the install step left on the builtin shell is refused by
+# extract_install too (here, below its definition).
+static_mutant G1.2-install "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n'"$_ld_shell" $'    - name: Install Doppler CLI (pinned)\n      shell: bash' 1 install_refuses
 
 # ROW 8.8 — VENDOR MEASUREMENT of the claim Guard 8 rests on: an EMPTY exported name wins under
 # `doppler run --preserve-env --name-transformer tf-var`, while an ABSENT one loses to the config.
@@ -2351,8 +2442,11 @@ fi
 # 176 -> 206 (2026-12-06, #13199 P3): Guard R2 rows, mutants and dc4's R2 arm. Measured: 206 ran.
 # 206 -> 221 (2026-12-06, #13199 P3 review): gar.1, r2.10, r2.11, r2.12 (+3 wiring mutants), r2.8 (+2),
 # r2.6c differential (-1 net 0), mutants (h)-(m) (6). Measured: 221 ran.
+# 221 -> 308 (2026-12-07, #13627): S.1-S.3 (3), E1-E6 and H1 (liveness + vector, 14), E7, E9, H2, H3,
+# H3b, F1, F2, I1 (8), H2b (8 names), the HX harness rows (5), the shell mutant battery M1 (6), M2, M3,
+# M5 (6), and the fix-commit mutants G1 (19), G2 (13), G3 (3). Measured: 308 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=221
+MIN_ASSERTIONS=308
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

@@ -138,9 +138,32 @@ runs:
     # Every Tier-B guarantee rests on `doppler run --preserve-env` semantics (ADR-241 D6, and
     # #8609's always-exported token name), so the CLI that evaluates it must not move under
     # us. Same release and sha256 as the web host's own install (cloud-init.yml doppler_dl);
-    # bump both together.
+    # bump both together (and .github/actions/shell-launch-smoke, which installs the same pin).
+    #
+    # THE SHELL STRING (#13627; plan 2026-12-07 D1). Both run steps launch under
+    #   env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4
+    #   bash --noprofile --norc -p -eo pipefail {0}
+    # rather than the builtin `bash`, which reads a job's environment at startup. Each part
+    # closes one launch vector a job-level `env:` or an earlier GITHUB_ENV write could plant:
+    #   BASH_ENV        a file the shell sources before line 1 of the body
+    #   SHELLOPTS       xtrace on, so every payload value is traced into the log
+    #   BASH_XTRACEFD   the same trace, sent to a descriptor the step does not watch
+    #   PS4             a command substitution run on every traced line
+    #   BASHOPTS        shell options (xpg_echo and others) the body never asked for
+    #   BASH_FUNC_*     an exported function shadowing jq, openssl or doppler (-p ignores it)
+    #   ENV             the posix-mode startup file (regression only: bash does not read it here)
+    # `-p` stops the shell itself honouring them; `env -u` keeps the six named ones from every
+    # CHILD process too. The bodies start no child shell (suite row S.2). Long options must
+    # precede `-p`, `{0}` stays last, and the string holds no quote: the suite splits it on
+    # whitespace exactly as the runner does. infra-credentials.test.sh S.1 pins this string,
+    # S.3 pins the smoke fixture to it, and rows E1-E9 run the bodies under it.
+    #
+    # This closes one route. Still open, and tracked in #13696 (which gates the #13199
+    # cutover): LD_PRELOAD, PATH and GITHUB_PATH, BASH_FUNC_* inherited by children, the
+    # env-only input files (OPENSSL_CONF, GCONV_PATH, LD_*), and a planted ~/.doppler config
+    # that steers LATER steps of the same job (the load step moves HOME for itself only).
     - name: Install Doppler CLI (pinned)
-      shell: bash
+      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
       env:
         DOPPLER_CLI_VERSION: "3.75.3"
         DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
@@ -152,13 +175,16 @@ runs:
           --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+        # GNU tar reads TAR_OPTIONS; `--to-command=` there would run code AFTER the sha256
+        # check and could replace the binary the load step runs with the token (#13627, D11b).
+        unset TAR_OPTIONS
         tar xzf "$d/doppler.tar.gz" -C "$d" doppler
         rm -f "$d/doppler.tar.gz"
         echo "$d" >> "$GITHUB_PATH"
 
     - name: Load tiered infra credentials
       id: load
-      shell: bash
+      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
       env:
         DP_INFRA: ${{ inputs.doppler-token-infra-privileged }}
         DP_LEGACY: ${{ inputs.doppler-token-legacy }}
@@ -184,10 +210,29 @@ runs:
         # A caller-side DOPPLER_API_HOST or DOPPLER_VERIFY_TLS would steer EVERY authenticated
         # Doppler call this step makes — a token-exfil channel, not configuration. The job may
         # set neither; presence is a named refusal, never a warning.
-        if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" ]]; then
-          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused — DOPPLER_API_HOST/DOPPLER_VERIFY_TLS set by the job would steer every authenticated call. Refused."
+        # (#13627, D11 + D11b S1) The same class, by other routes: DOPPLER_CONFIG_DIR points the
+        # CLI at a config file that can carry an api-host, and a proxy plus a planted CA steers
+        # the Go CLI's TLS the way the API host does. Refused, never unset: a job that sets one
+        # has a wiring to fix, and nothing under .github sets any of them today.
+        if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" \
+              || -n "${DOPPLER_CONFIG_DIR:-}" \
+              || -n "${HTTPS_PROXY:-}" || -n "${https_proxy:-}" \
+              || -n "${HTTP_PROXY:-}" || -n "${http_proxy:-}" \
+              || -n "${ALL_PROXY:-}" || -n "${all_proxy:-}" \
+              || -n "${SSL_CERT_FILE:-}" || -n "${SSL_CERT_DIR:-}" ]]; then
+          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused — a Doppler CLI steering variable (DOPPLER_API_HOST, DOPPLER_VERIFY_TLS, DOPPLER_CONFIG_DIR, an HTTP(S)/ALL proxy or an SSL_CERT_* override) set by the job would steer every authenticated call. Refused."
           exit 1
         fi
+
+        # (#13627, D11) A FRESH HOME, before the first doppler or jq call. The inherited HOME can
+        # hold a ~/.doppler config (an api-host the token is then sent to) or a ~/.jq library
+        # (jq sources it into every program; `-L` does not stop it), so neither is read here.
+        # Two statements on purpose: `export HOME="$(…)"` returns 0 even when mktemp fails. An
+        # unset RUNNER_TEMP is a fatal expansion error that names it. This moves HOME for THIS
+        # step only; later steps of the job still read the inherited one (#13696).
+        HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+          || { echo "::error title=infra-privileged::verdict=loader_home_unavailable — could not create a fresh HOME under RUNNER_TEMP, so the Doppler CLI and jq would read the inherited one. Refused."; exit 1; }
+        export HOME
 
         # ---- #9294 / ADR-241: the project allowlist ----------------------------
         #
@@ -500,8 +545,11 @@ runs:
         # Download the WHOLE project. One call, no name list to drift (see header).
         # `--no-file --format json` writes to stdout; the value never touches disk.
         rc=0
+        # stderr goes to a file, never the log (#13627, D8): a Doppler auth error can quote the
+        # token prefix. Never read or echoed; the narrow arm's deploy-channel-download.err twin.
         payload="$(DOPPLER_TOKEN="$DP_INFRA" doppler secrets download \
-          --no-file --format json -p soleur-infra-privileged -c prd)" || rc=$?
+          --no-file --format json -p soleur-infra-privileged -c prd \
+          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?
         if [[ "$rc" -ne 0 || -z "$payload" ]]; then
           # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an
           # explicit -p/-c is what turns a mis-bound token into this message instead of

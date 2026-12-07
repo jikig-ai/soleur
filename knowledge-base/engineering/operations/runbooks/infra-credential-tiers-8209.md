@@ -788,8 +788,17 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   loop over the payload).
 - #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
   read every Doppler project, the R2 tokens' included.
-- #13627 — the loader's shell launch honours `BASH_ENV`/`SHELLOPTS` a job could set, and the Tier-B
-  download's stderr is not redirected.
+- #13627 — closed for the loader step by PR-A (one route, not every route). Both loader steps launch
+  under `env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile
+  --norc -p -eo pipefail {0}`, the load step refuses `DOPPLER_CONFIG_DIR` and the proxy and
+  `SSL_CERT_*` names and moves `HOME` to a fresh directory, the install step unsets `TAR_OPTIONS`,
+  and the Tier-B download's stderr goes to `$RUNNER_TEMP/infra-privileged-download.err`. Pinned by
+  `infra-credentials.test.sh` (rows S.1-S.3, E1-E9, H1-H3b, I1, F1 and their mutants) and proven on
+  a real runner by the `shell-launch-smoke` job in `infra-validation.yml`.
+- #13696 — the #13627 residuals, still open: `LD_PRELOAD`, `PATH`/`GITHUB_PATH` and `BASH_FUNC_*`
+  inherited by child processes, the env-only inputs (`OPENSSL_CONF`, `GCONV_PATH`, `LD_*`), a
+  planted `~/.doppler` config that steers LATER `doppler run` steps of the same job (the loader moves
+  `HOME` for its own step only), and the deny-by-default allow-list for `DOPPLER_*` names.
 
 ## Release-job App source (#9321)
 
