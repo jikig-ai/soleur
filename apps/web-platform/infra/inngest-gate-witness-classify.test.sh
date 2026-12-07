@@ -136,6 +136,9 @@ assert "--file-refusal with no operands is a usage error: rc 2, no stdout (got r
 FR1_OUT="$(bash "$SUT" --file-refusal refusal 2>/dev/null)"; FR1_RC=$?
 assert "--file-refusal with one operand is a usage error: rc 2, no stdout (got rc $FR1_RC, '$FR1_OUT')" \
   "[[ '$FR1_RC' -eq 2 && -z \"\$FR1_OUT\" ]]"
+FR3_OUT="$(bash "$SUT" --file-refusal refusal 8 extra 2>/dev/null)"; FR3_RC=$?
+assert "--file-refusal with three operands is a usage error: rc 2, no stdout (got rc $FR3_RC, '$FR3_OUT')" \
+  "[[ '$FR3_RC' -eq 2 && -z \"\$FR3_OUT\" ]]"
 FR_ALL=""
 for a in refusal suppressed satisfy bogus ""; do
   for s in 0 7 8 9 100 "" x -1 08; do FR_ALL+="$(bash "$SUT" --file-refusal "$a" "$s" 2>/dev/null)"$'\n'; done
@@ -695,7 +698,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 155 -> 157 (#13660 review R5, +2): the upload's fetch-failed exception keys on seal_verdict == 'pass'
 # — W-UP3 suppressed at done uploads, W-UP4 a held suppression does not (IFV re-pinned 52 -> 54 in
 # place; W-UP1/W-UP2 now carry their seal verdicts).
-EXPECTED_ASSERTIONS=157
+# 157 -> 158 (#13660 review R8(b), +1): --file-refusal with three operands (a streak above the
+# threshold plus an extra operand) exits 2 with no stdout.
+EXPECTED_ASSERTIONS=158
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

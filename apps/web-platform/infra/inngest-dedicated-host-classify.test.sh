@@ -677,6 +677,20 @@ ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GUARD_RC=1
 arm_case "#13534 a guard read that prints a BLOCK then exits 1 is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
 assert "#13534 …with owner_evidence=unread, step rc 0, and a ::warning::#13534 naming rc=1" \
   "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]] && grep -qF 'rc=1' '$ARM_LOG' && grep -qF '::warning::#13534' '$ARM_LOG'"
+# F6: the guard SELECTOR (jq) prints the done-owner BLOCK message, then exits 5 -> unread, never seen.
+# The shim fails ONLY the guard selector (recognised by its flip-guard BLOCK predicate); the probe-row
+# selector and the lib selftest run the real jq. Its stdout is teed, so the row also proves the BLOCK
+# line really was emitted before the failure.
+F6_SHIM="$(mktemp -d)"; SCRATCH+=("$F6_SHIM"); F6_TEE="$(mktemp)"; SCRATCH+=("$F6_TEE")
+printf '#!/usr/bin/env bash\nfor a in "$@"; do if [[ "$a" == *%q* ]]; then %q "$@" | tee -a %q; exit 5; fi; done\nexec %q "$@"\n' \
+  'bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:")' "$REAL_JQ" "$F6_TEE" "$REAL_JQ" > "$F6_SHIM/jq"
+chmod +x "$F6_SHIM/jq"
+ARM_GUARD_FX="$(fx "$G_BLOCK")"
+run_arm "$(fx "$R_ACT_DONE")" lib "$F6_SHIM"
+assert "#13534 F6 the guard selector prints the done-owner BLOCK then exits 5: not-serving, step rc 0 (got '${ARM_VERDICT:-<none>}', rc $ARM_RC)" \
+  "[[ '$ARM_VERDICT' == not-serving && '$ARM_RC' -eq 0 ]] && grep -qF 'no done-owner marker' '$F6_TEE'"
+assert "#13534 F6 …owner_evidence=unread and the selector warning names exit 5" \
+  "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && grep -qF '::warning::#13534 dedicated-host arm: the flip-guard selector (jq) exited 5' '$ARM_LOG'"
 # T-D8: the emitter lib is absent -> unread + selector_unavailable warning, NOT a crash.
 ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_BER=nolib
 arm_case "#13534 bs-emitter-row lib absent is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
@@ -1047,6 +1061,12 @@ assert "#13534 cutover-inngest.yml carries exactly 'run-name: cutover-inngest \$
   "grep -qxF 'run-name: cutover-inngest \${{ inputs.op }}' '$CUTOVER_WF'"
 assert "#13534 the dedicated arm keeps only waiting runs titled exactly 'cutover-inngest resume'" \
   "grep -qF 'select(.displayTitle == \"cutover-inngest resume\")' '$ARM_BODY'"
+# R8(a): the waiting-run lookup is bounded — an unbounded stall inside the producer would replace
+# awaiting-resume with a false consumer-broken filing. Comment-stripped, anchored on the call form,
+# and the arm's ONLY `gh run list`.
+WAIT_CODE="$(grep -vE '^[[:space:]]*#' "$ARM_BODY")"
+assert "#13534 the waiting-run call is exactly once 'WAIT_JSON=\"\$(timeout 60 gh run list ', the arm's only gh run list" \
+  "[[ \$(grep -cF 'WAIT_JSON=\"\$(timeout 60 gh run list --repo ' <<<\"\$WAIT_CODE\") -eq 1 && \$(grep -c 'gh run list' <<<\"\$WAIT_CODE\") -eq 1 ]]"
 
 # T-D12 CENSUS (Guard 1 row 6): exactly ONE non-test caller passes a 5th argument (the evidence) to
 # classify_dedicated_host — the workflow arm. A second caller passing a literal `seen` would grade
@@ -1258,7 +1278,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 238 -> 239 (#7674 review R3, +1): the unreachable skipped-step nolive row is deleted (-1); nolive on
 # stopped-by-brake names #7674 and the cutover window (+1); the no-live-scheduler filer comments and
 # edits an open issue (+1). The awaiting-resume remedy rows were re-worded in place (owner-only).
-EXPECTED_ASSERTIONS=239
+# 239 -> 242 (#13534 review R8, +3): the waiting-run call is pinned as `timeout 60 gh run list` (1);
+# F6, the guard selector prints the BLOCK line then exits 5 -> not-serving with owner_evidence=unread (2).
+EXPECTED_ASSERTIONS=242
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
