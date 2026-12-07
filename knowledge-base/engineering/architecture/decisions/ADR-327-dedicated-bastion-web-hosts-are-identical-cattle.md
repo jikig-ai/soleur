@@ -352,6 +352,37 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   estimate under 10% gate-red, and no episode over 4 h. The 14-day span moves to B's first real `bastion-host-replace`
   dispatch (`plan_only=false`), which waits until the window holds 14 days and 50 executions. The jump and connector
   PRs keep this rule unchanged.
+  Amended 2026-12-07 (Ruled by CTO agent; supersedes the 14-day span of both rules above): the span is replaced by
+  a coverage condition and kept only where the bastion would be a caller's only path. Re-read at the ruling, window
+  2026-12-02T01:41:49Z to 2026-12-07 about 08Z, verdict lines, jobs deduplicated: 387 executions (380 pull_request or
+  push, 7 `bastion_host_replace` dispatches, all 7 green), 8 gate-red (2.1%, Wilson 1.0 to 4.0%, 0.6 to 7.1% at an
+  effective n of about 100). The longest episode is 7 reds on 2026-12-06, 00:21:53Z to 03:44:34Z (3 h 23 min); every
+  red in it is the fixture apt install timing out, and it cleared without a change. Executions fall on 6 UTC days and 6
+  weekdays; the first Tuesday is 2026-12-08.
+  - **Replace.** B's first real `bastion-host-replace` dispatch (`plan_only=false`) may run before 2026-12-16. Just before
+    it, the verdict-line re-read shows at least 50 executions, under 10% gate-red, no episode over 4 h and none open (the
+    latest execution is green), and a live read shows neither `jump` nor any tunnel connector names the bastion. Nothing
+    dials the bastion, so a blocked recovery leaves an unused host. The heartbeat page that follows is expected.
+  - **Jump PR and connector and registry PR.** Each may merge before 2026-12-16 when the re-read at that merge shows at
+    least 50 executions, under 10% gate-red, no episode over 4 h and none open, executions on at least 7 distinct UTC
+    days covering all seven weekdays, and at least one archive-outage episode in the window that cleared within 4 h (the
+    2026-12-06 episode meets this). Reopen criterion 3 holds at each merge. Before the jump PR merges, its drain PR
+    (`jump_holder` back to web-1) is open with green checks. At the connector PR's merge, a live read names two healthy
+    connectors, and the one that is not the bastion carries `registry.`.
+  - **Last fallback.** 14 days and 50 executions stay for any merge that makes the bastion the only holder of `jump` or of
+    the tunnel connector, step 7 (#12871) included.
+  - **PRs that move no caller.** A #12867 PR that moves no caller and applies nothing to the bastion, such as
+    `tunnel_connector` code or CI key-target code, needs no re-read, as B did. A change to what CI dials is a caller move
+    and takes the jump PR's conditions.
+  - **Why.** The span guards against time-correlated reds blocking a needed recovery while callers depend on the
+    bastion. For the replace that risk has no victim; for the two dialer PRs the criterion-3 fallbacks and the ready
+    drain PR bound it to the owner's go plus one apply. What the span bought is calendar coverage: every weekday, and an
+    archive outage seen to clear inside 4 h. The second is observed and the first is met on 2026-12-08.
+  - **Dissent, recorded.** Six days cannot show a two-weekly or monthly cause. Weekend sampling is thin (23 executions on
+    Saturday). The 2026-12-06 episode ended 37 min under the 4 h line. Sensitivity is still unmeasured. The real replace is
+    the first dispatch whose rehearsal can block a real destroy.
+  - **No act authorized.** This changes a gate only. The replace dispatch, each dialer merge, each drain merge and each
+    change to `jump_holder` or `tunnel_connector_holders` still need the owner's typed go naming the exact command.
 
 ### Constraints on the later PRs
 
