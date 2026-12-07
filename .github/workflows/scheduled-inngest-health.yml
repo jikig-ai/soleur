@@ -921,7 +921,7 @@ jobs:
           DEDICATED_HOST_NAME: soleur-inngest-prd
           PROBE_WINDOW: 3h
           # #13534 inherited-done evidence (the flip-guard rows) and the waiting op=resume lookup.
-          # With RestartSec=300 the guard logs at least six rows per OWNER_WINDOW; a guard that logs
+          # With RestartSec=300 the guard logs about five or six rows per OWNER_WINDOW; a guard that logs
           # less often fails safe to not-serving. OWNER_LIMIT matches PROBE_LIMIT's reasoning: the
           # --grep is a substring match, so rows quoting the tag share the window.
           GH_TOKEN: ${{ github.token }}
@@ -1658,7 +1658,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: File or comment gate-witness refusal issue (#8080, streak >= 8)
+      - name: File or comment gate-witness refusal issue (#8080, at the classifier's refusal-streak threshold)
         if: always() && github.ref == 'refs/heads/main' && steps.witness.outputs.file_refusal == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
