@@ -13,6 +13,8 @@
 -- TEAM workspace (every member erased, accepted residual) is indistinguishable from an erased personal workspace by
 -- catalog query and would fail verify-migrations on every later release. The falsifier lives in
 -- test/server/approval-request.tenant-isolation.test.ts (solo case deleted; sole-member team case retained).
+-- Migration 198 replaced decide_approval(uuid, text) with decide_approval(uuid, text, text) (the shown action hash of a
+-- credential vend approve); the decide rows below name the live signature. verify/198 pins the rest of 198.
 
 SELECT 'approval_request_rls_enabled' AS check_name,
        CASE WHEN (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.approval_request'::regclass) THEN 0 ELSE 1 END::int AS bad
@@ -95,22 +97,22 @@ SELECT 'create_approval_request_service_role_granted',
        CASE WHEN has_function_privilege('service_role', 'public.create_approval_request(uuid, uuid, uuid, text, text, jsonb, integer)'::regprocedure, 'EXECUTE') THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_is_definer',
-       CASE WHEN (SELECT prosecdef FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text)'::regprocedure) THEN 0 ELSE 1 END::int
+       CASE WHEN (SELECT prosecdef FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text, text)'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_search_path_pinned',
-       CASE WHEN (SELECT proconfig IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(proconfig) c WHERE c LIKE 'search_path=%pg_temp%') FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text)'::regprocedure) THEN 0 ELSE 1 END::int
+       CASE WHEN (SELECT proconfig IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(proconfig) c WHERE c LIKE 'search_path=%pg_temp%') FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text, text)'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_public_revoked',
-       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.decide_approval(uuid, text)'::regprocedure AND a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN 1 ELSE 0 END::int
+       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.decide_approval(uuid, text, text)'::regprocedure AND a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN 1 ELSE 0 END::int
 UNION ALL
 SELECT 'decide_approval_anon_revoked',
-       CASE WHEN has_function_privilege('anon', 'public.decide_approval(uuid, text)'::regprocedure, 'EXECUTE') THEN 1 ELSE 0 END::int
+       CASE WHEN has_function_privilege('anon', 'public.decide_approval(uuid, text, text)'::regprocedure, 'EXECUTE') THEN 1 ELSE 0 END::int
 UNION ALL
 SELECT 'decide_approval_authenticated_granted',
-       CASE WHEN has_function_privilege('authenticated', 'public.decide_approval(uuid, text)'::regprocedure, 'EXECUTE') THEN 0 ELSE 1 END::int
+       CASE WHEN has_function_privilege('authenticated', 'public.decide_approval(uuid, text, text)'::regprocedure, 'EXECUTE') THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_service_role_revoked',
-       CASE WHEN has_function_privilege('service_role', 'public.decide_approval(uuid, text)'::regprocedure, 'EXECUTE') THEN 1 ELSE 0 END::int
+       CASE WHEN has_function_privilege('service_role', 'public.decide_approval(uuid, text, text)'::regprocedure, 'EXECUTE') THEN 1 ELSE 0 END::int
 UNION ALL
 SELECT 'consume_approval_is_definer',
        CASE WHEN (SELECT prosecdef FROM pg_proc WHERE oid = 'public.consume_approval(uuid, text, uuid)'::regprocedure) THEN 0 ELSE 1 END::int
@@ -254,13 +256,13 @@ SELECT 'sweep_approvals_refuses_user_identity',
        CASE WHEN (SELECT prosrc LIKE '%auth.uid() IS NOT NULL%' FROM pg_proc WHERE oid = 'public.sweep_approvals()'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_checks_owner_and_jti',
-       CASE WHEN (SELECT prosrc LIKE '%is_workspace_owner(v_ws, auth.uid())%' AND prosrc LIKE '%is_jti_denied_from_jwt()%' FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text)'::regprocedure) THEN 0 ELSE 1 END::int
+       CASE WHEN (SELECT prosrc LIKE '%is_workspace_owner(v_ws, auth.uid())%' AND prosrc LIKE '%is_jti_denied_from_jwt()%' FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text, text)'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_owner_check_before_row_lock',
-       CASE WHEN (SELECT position('is_workspace_owner(v_ws' IN prosrc) > 0 AND position('is_workspace_owner(v_ws' IN prosrc) < position('FOR UPDATE' IN prosrc) FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text)'::regprocedure) THEN 0 ELSE 1 END::int
+       CASE WHEN (SELECT position('is_workspace_owner(v_ws' IN prosrc) > 0 AND position('is_workspace_owner(v_ws' IN prosrc) < position('FOR UPDATE' IN prosrc) FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text, text)'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'decide_approval_has_revoke_path',
-       CASE WHEN (SELECT prosrc LIKE '%revoked_by = auth.uid()%' AND prosrc LIKE '%''revoked''%' FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text)'::regprocedure) THEN 0 ELSE 1 END::int
+       CASE WHEN (SELECT prosrc LIKE '%revoked_by = auth.uid()%' AND prosrc LIKE '%''revoked''%' FROM pg_proc WHERE oid = 'public.decide_approval(uuid, text, text)'::regprocedure) THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'consume_approval_predicate_complete',
        CASE WHEN (SELECT prosrc LIKE '%status = ''approved''%' AND prosrc LIKE '%expires_at > now()%' AND prosrc LIKE '%action_sha256 = p_hash%' AND prosrc LIKE '%conversation_id = p_conversation%' FROM pg_proc WHERE oid = 'public.consume_approval(uuid, text, uuid)'::regprocedure) THEN 0 ELSE 1 END::int

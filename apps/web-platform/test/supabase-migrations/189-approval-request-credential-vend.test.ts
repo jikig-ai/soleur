@@ -99,7 +99,7 @@ const DOWN = [
 
 const VERIFY = [
   String.raw`SELECT 'approval_request_exactly_one_tool_name_check' AS check_name, CASE WHEN (SELECT count(*) FROM pg_constraint`,
-  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
+  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname <> 'approval_request_vend_shown_hash_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
   String.raw`UNION ALL`,
   String.raw`SELECT 'approval_request_tool_name_check_named', CASE WHEN EXISTS (SELECT 1 FROM pg_constraint`,
   String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname = 'approval_request_tool_name_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') THEN 0 ELSE 1 END::int`,
