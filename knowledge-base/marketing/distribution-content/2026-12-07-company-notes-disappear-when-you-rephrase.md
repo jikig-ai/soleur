@@ -1,9 +1,9 @@
 ---
 title: "Your Company's Notes Disappear the Moment You Ask in Different Words"
 type: pillar
-publish_date: ""
+publish_date: 2026-12-10
 channels: discord, x, bluesky, linkedin-personal
-status: draft
+status: scheduled
 issue_reference: "#4199"
 ---
 
