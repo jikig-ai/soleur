@@ -252,24 +252,114 @@ ARM_N=$(wc -l < "$ARM_BODY" | tr -d '[:space:]')
 assert "#7674 the arm's run body extracted non-vacuously (>20 lines, got $ARM_N)" "[[ '$ARM_N' -gt 20 ]]"
 
 PROBE_ROW_LIB_SRC="$REPO_ROOT/scripts/lib/inngest-probe-row.sh"
+BS_EMITTER_LIB_SRC="$REPO_ROOT/scripts/lib/bs-emitter-row.sh"
+# #13534: the step's own env pins, re-exported by hand below (the arm body runs `set -u`). Read
+# from the workflow so a changed pin cannot drift from what the stubs accept.
+step_env() { # $1 = env key inside the dedicated step
+  awk -v k="$1" '/^        id: dedicated$/{f=1; next} f && /^      - /{exit} f && $1 == k":" {print $2; exit}' "$WF" | tr -d "'\""
+}
+OWNER_WINDOW_PIN="$(step_env OWNER_WINDOW)"; OWNER_LIMIT_PIN="$(step_env OWNER_LIMIT)"
+assert "#13534 the dedicated step pins OWNER_WINDOW: 30m and OWNER_LIMIT: 500 (got '${OWNER_WINDOW_PIN:-<none>}'/'${OWNER_LIMIT_PIN:-<none>}')" \
+  "[[ '$OWNER_WINDOW_PIN' == '30m' && '$OWNER_LIMIT_PIN' == '500' ]]"
+GH_REPO_FX="example-org/example-repo"
+
+# STRICT STUBS (#13534 T-D2). Both refuse argv they do not model (exit 64 + a line in REFUSALS), and
+# the suite asserts REFUSALS is empty: a step that drops a modeled flag (`--status waiting`,
+# `--workflow cutover-inngest.yml`, `--since "$OWNER_WINDOW"`, `--limit "$OWNER_LIMIT"`) reddens.
+REFUSALS="$(mktemp)"; SCRATCH+=("$REFUSALS")
+STUB_DIR="$(mktemp -d)"; SCRATCH+=("$STUB_DIR")
+# The reader stub ROUTES on --grep: the probe read gets $STUB_PROBE_ROWS, the flip-guard read gets
+# $STUB_GUARD_ROWS and then exits $STUB_GUARD_RC (a BLOCK-then-exit-1 fixture gives the rc check
+# weight: a mutant that ignores the rc would read `seen`). Rows are served oldest-first, as the real
+# reader returns them.
+cat > "$STUB_DIR/betterstack-query.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_ARGV"
+refuse() { printf 'reader: unmodeled argv: %s\n' "$*" >> "$STUB_REFUSALS"; exit 64; }
+[[ $# -eq 6 && "$1" == --since && "$3" == --grep && "$5" == --limit ]] || refuse "$@"
+case "$4" in
+  SOLEUR_INNGEST_SERVER_PROBE)
+    [[ "$2" == 3h && "$6" == 500 ]] || refuse "$@"
+    cat "$STUB_PROBE_ROWS" ;;
+  inngest-server-flip-guard)
+    [[ "$2" == "$STUB_OWNER_WINDOW" && "$6" == "$STUB_OWNER_LIMIT" ]] || refuse "$@"
+    cat "$STUB_GUARD_ROWS"
+    exit "${STUB_GUARD_RC:-0}" ;;
+  *) refuse "$@" ;;
+esac
+STUB
+# The gh stub models exactly the waiting-run lookup (live-captured 2026-12-07: a JSON array, newest
+# first, exactly the four requested keys, `[]` when nothing waits) and the issue-filer shapes the
+# executed filer bodies use. `issue list` serves the open issues of $STUB_GH_ISSUES under the asked
+# label and applies --jq the way gh does, so a label-only dedupe really does see a sibling issue.
+mkdir -p "$STUB_DIR/bin"
+cat > "$STUB_DIR/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_GH_ARGV"
+refuse() { printf 'gh: unmodeled argv: %s\n' "$*" >> "$STUB_REFUSALS"; exit 64; }
+if [[ "$*" == "run list --repo $STUB_GH_REPO --workflow cutover-inngest.yml --status waiting --limit 10 --json databaseId,url,displayTitle,createdAt" ]]; then
+  if [[ "${STUB_GH_RUNS_RC:-0}" != 0 ]]; then echo "HTTP 502: stubbed failure" >&2; exit "$STUB_GH_RUNS_RC"; fi
+  cat "$STUB_GH_RUNS"; exit 0
+fi
+verb="${1:-} ${2:-}"
+case "$verb" in
+  "label create") exit 0 ;;
+  "issue list")
+    shift 2; repo=""; label=""; state=""; json=""; q=""
+    while [[ $# -gt 0 ]]; do
+      [[ $# -ge 2 ]] || refuse "issue list ... $*"
+      case "$1" in
+        --repo) repo="$2" ;; --label) label="$2" ;; --state) state="$2" ;; --limit) : ;;
+        --json) json="$2" ;; --jq) q="$2" ;; *) refuse "issue list ... $*" ;;
+      esac
+      shift 2
+    done
+    [[ "$repo" == "$STUB_GH_REPO" && -n "$label" && "$state" == open && -n "$json" ]] || refuse "issue list repo=$repo label=$label state=$state json=$json"
+    out="$(jq -c --arg l "$label" '[.[] | select(.labels | index($l)) | {number, title}]' "$STUB_GH_ISSUES")"
+    if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
+    exit 0 ;;
+  "issue create"|"issue comment"|"issue close")
+    title=""; body=""; num=""; a=("$@")
+    for ((i = 2; i < ${#a[@]}; i++)); do
+      case "${a[i]}" in
+        --title) title="${a[i+1]}" ;; --body|--comment) body="${a[i+1]}" ;;
+        --repo|--label) : ;;
+        *) [[ "${a[i]}" =~ ^[0-9]+$ && "${a[i-1]}" != --* ]] && num="${a[i]}" ;;
+      esac
+    done
+    printf '=== %s num=%s title=%s\n%s\n' "$verb" "$num" "$title" "$body" >> "$STUB_GH_BODIES"
+    exit 0 ;;
+esac
+refuse "$@"
+STUB
+chmod +x "$STUB_DIR/betterstack-query.sh" "$STUB_DIR/bin/gh"
+GH_RUNS_NONE="$(mktemp)"; SCRATCH+=("$GH_RUNS_NONE"); printf '[]\n' > "$GH_RUNS_NONE"
+GH_ISSUES_NONE="$(mktemp)"; SCRATCH+=("$GH_ISSUES_NONE"); printf '[]\n' > "$GH_ISSUES_NONE"
+EMPTY_FX="$(mktemp)"; SCRATCH+=("$EMPTY_FX")
+
 # run_arm reports through GLOBALS, not stdout, so one execution yields the verdict, the step's exit
 # code, its detail= and the stub reader's argv together (#8846: a selector that cannot run must
 # fail the STEP, and that is only observable as an exit code plus a verdict= that is absent).
-ARM_RC=0; ARM_VERDICT=""; ARM_DETAIL=""; ARM_OUT=""; ARM_ARGV=""; ARM_LIB_COPY=""
+# #13534 per-call knobs, also GLOBALS, reset to their defaults after every run_arm so a row cannot
+# leak its setting into the next: ARM_GUARD_FX (flip-guard rows), ARM_GUARD_RC (the guard read's
+# rc), ARM_GH_RUNS (waiting-run JSON), ARM_GH_RUNS_RC, ARM_BER (lib | nolib for bs-emitter-row.sh).
+ARM_RC=0; ARM_VERDICT=""; ARM_DETAIL=""; ARM_OUT=""; ARM_ARGV=""; ARM_LIB_COPY=""; ARM_LOG=""; ARM_GH_ARGV=""
+arm_knobs_reset() { ARM_GUARD_FX="$EMPTY_FX"; ARM_GUARD_RC=0; ARM_GH_RUNS="$GH_RUNS_NONE"; ARM_GH_RUNS_RC=0; ARM_BER=lib; }
+arm_knobs_reset
 # $2 lib modes: lib = the real shared lib; nolib = absent; emptylib = a file that sources cleanly and
 # defines NOTHING; permissivelib = the real lib with its def rewritten to `true` (selftest intact).
 # $4 = an INHERITED INNGEST_PROBE_ROW_JQ exported into the step's env (Doppler keys reach a job's
 # env through $GITHUB_ENV), or empty for none.
 run_arm() { # $1 = file of stub rows; $2 = lib mode (above); $3 = optional PATH prefix dir; $4 = inherited JQ
-  local rows="$1" lib="${2:-lib}" pathpre="${3:-}" inherit="${4:-}" out ws argv
-  out="$(mktemp)"; ws="$(mktemp -d)"; argv="$(mktemp)"; SCRATCH+=("$out" "$ws" "$argv")
+  local rows="$1" lib="${2:-lib}" pathpre="${3:-}" inherit="${4:-}" out ws argv log ghargv
+  out="$(mktemp)"; ws="$(mktemp -d)"; argv="$(mktemp)"; log="$(mktemp)"; ghargv="$(mktemp)"
+  SCRATCH+=("$out" "$ws" "$argv" "$log" "$ghargv")
   mkdir -p "$ws/scripts/lib"
-  # Stub ONLY the external reader (it records its argv, so the query's --limit is observable). The
-  # REAL classifier and the REAL probe-row lib are placed at the paths the arm sources, so the
-  # `source` lines, the shared def and the classify call are all exercised — severing any of them
-  # must be detectable.
-  printf '#!/usr/bin/env bash\necho "$*" >> %q\ncat %q\n' "$argv" "$rows" > "$ws/scripts/betterstack-query.sh"
-  chmod +x "$ws/scripts/betterstack-query.sh"
+  # Stub ONLY the external reader and gh (they record their argv, so the query's flags are
+  # observable). The REAL classifier and the REAL libs are placed at the paths the arm sources, so
+  # the `source` lines, the shared defs and the classify call are all exercised — severing any of
+  # them must be detectable.
+  cp "$STUB_DIR/betterstack-query.sh" "$ws/scripts/betterstack-query.sh"
   cp "$SUT" "$ws/scripts/inngest-dedicated-host-classify.sh"
   case "$lib" in
     nolib) ;;
@@ -279,22 +369,30 @@ run_arm() { # $1 = file of stub rows; $2 = lib mode (above); $3 = optional PATH 
                    ARM_LIB_COPY="$ws/scripts/lib/inngest-probe-row.sh" ;;
     *) cp "$PROBE_ROW_LIB_SRC" "$ws/scripts/lib/inngest-probe-row.sh" ;;
   esac
+  [[ "$ARM_BER" == nolib ]] || cp "$BS_EMITTER_LIB_SRC" "$ws/scripts/lib/bs-emitter-row.sh"
   ARM_RC=0
   (
-    # The override must not leak in from a caller's environment: with it set, the nolib case
+    # The overrides must not leak in from a caller's environment: with one set, a nolib case
     # would load the lib from elsewhere and never reach the selector-unavailable arm.
-    unset INNGEST_PROBE_ROW_LIB INNGEST_PROBE_ROW_JQ
+    unset INNGEST_PROBE_ROW_LIB INNGEST_PROBE_ROW_JQ BS_EMITTER_ROW_LIB BS_EMITTER_ROW_JQ BS_EMITTER_MARKER_ROW_JQ
     if [[ -n "$inherit" ]]; then export INNGEST_PROBE_ROW_JQ="$inherit"; fi
-    export GITHUB_OUTPUT="$out" GITHUB_WORKSPACE="$ws"
+    export GITHUB_OUTPUT="$out" GITHUB_WORKSPACE="$ws" RUNNER_TEMP="$ws"
     export BETTERSTACK_QUERY_HOST=x BETTERSTACK_QUERY_USERNAME=x BETTERSTACK_QUERY_PASSWORD=x
     export DEDICATED_HOST=soleur-inngest DEDICATED_HOST_NAME=soleur-inngest-prd PROBE_WINDOW=3h
+    export OWNER_WINDOW="$OWNER_WINDOW_PIN" OWNER_LIMIT="$OWNER_LIMIT_PIN" GH_REPO="$GH_REPO_FX" GH_TOKEN=x
+    export STUB_ARGV="$argv" STUB_REFUSALS="$REFUSALS" STUB_PROBE_ROWS="$rows" STUB_GUARD_ROWS="$ARM_GUARD_FX"
+    export STUB_GUARD_RC="$ARM_GUARD_RC" STUB_OWNER_WINDOW="$OWNER_WINDOW_PIN" STUB_OWNER_LIMIT="$OWNER_LIMIT_PIN"
+    export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_RUNS="$ARM_GH_RUNS" STUB_GH_RUNS_RC="$ARM_GH_RUNS_RC"
+    export STUB_GH_ISSUES="$GH_ISSUES_NONE" STUB_GH_BODIES=/dev/null
+    export PATH="$STUB_DIR/bin:$PATH"
     if [[ -n "$pathpre" ]]; then export PATH="$pathpre:$PATH"; fi
     # Executed the way Actions runs a `run:` block with no `shell:` key (errexit already on).
     bash --noprofile --norc -eo pipefail "$ARM_BODY"
-  ) >/dev/null 2>&1 || ARM_RC=$?
-  ARM_OUT="$out"; ARM_ARGV="$argv"
+  ) >"$log" 2>&1 || ARM_RC=$?
+  ARM_OUT="$out"; ARM_ARGV="$argv"; ARM_LOG="$log"; ARM_GH_ARGV="$ghargv"
   ARM_VERDICT="$(grep -oE '^verdict=.*' "$out" 2>/dev/null | sed -n '1p' | cut -d= -f2-)" || true
   ARM_DETAIL="$(grep -oE '^detail=.*' "$out" 2>/dev/null | sed -n '1p' | cut -d= -f2-)" || true
+  arm_knobs_reset
 }
 
 fx() { local f; f="$(mktemp)"; SCRATCH+=("$f"); printf '%s\n' "$@" > "$f"; printf '%s' "$f"; }
@@ -432,7 +530,109 @@ run_arm "$(fx "$R_OK")" lib "$JQ_SHIM"
 assert "#8846 jq exit 3: the step exits non-zero (got $ARM_RC)" "[[ '$ARM_RC' -ne 0 ]]"
 assert "#8846 jq exit 3: crash_reason=selector_failed jq_rc=3 is written to GITHUB_OUTPUT" "grep -qxF 'crash_reason=selector_failed jq_rc=3' '$ARM_OUT'"
 assert "#8846 jq exit 3: NO verdict= is written (got '${ARM_VERDICT:-<none>}')" "! grep -qE '^verdict=' '$ARM_OUT'"
-assert "#7674 arm-executed scenarios actually dispatched (>=11)" "[[ '$AEV' -ge 11 ]]"
+# --- #13534: AWAITING-RESUME, EXECUTED ----------------------------------------------------------
+# The verdict is evidence-gated: `seen` only when the NEWEST flip-guard row in the window that is
+# host-isolated (host + host_name) and emitter-anchored (SYSLOG_IDENTIFIER=inngest-server-flip-guard,
+# message beginning `BLOCK: `/`ALLOW: `) is the done-owner BLOCK. Fixtures are SYNTHESIZED to the
+# guard's logger lines (inngest-server-flip-guard.sh), served oldest-first like the real reader.
+R_ACT_DONE='{"dt":"2026-12-04 05:00:00.000000","raw":"{\"host\":\"soleur-inngest\",\"host_name\":\"soleur-inngest-prd\",\"SYSLOG_IDENTIFIER\":\"inngest-server-probe\",\"message\":\"SOLEUR_INNGEST_SERVER_PROBE http_code=000 server_active=activating cutover_flag=done\"}"}'
+GTAG='inngest-server-flip-guard'
+G_BLOCK="$(row_json soleur-inngest soleur-inngest-prd "$GTAG" "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
+G_BLOCK_B="$(row_json soleur-inngest soleur-inngest-prd "$GTAG" "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner.v2 — refusing a prod start on an INHERITED done (#7228)")"
+G_ALLOW="$(row_json soleur-inngest soleur-inngest-prd "$GTAG" "ALLOW: is_prod=1 flag='flushed'")"
+G_PGBLOCK="$(row_json soleur-inngest soleur-inngest-prd "$GTAG" "BLOCK: prod Postgres URI with cutover flag='unset' not in {armed,flipping,flushed,done} — refusing inngest-server start (P1-5)")"
+G_BLOCK_WEB="$(row_json soleur-web-platform soleur-web-platform "$GTAG" "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
+G_BLOCK_SPOOF="$(row_json soleur-web-platform soleur-inngest-prd "$GTAG" "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
+G_BLOCK_FOREIGN_HN="$(row_json soleur-inngest soleur-inngest-stg "$GTAG" "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
+# The emitter clause: a doppler event-log row QUOTING the BLOCK text, and a FORGED doppler row whose
+# message BEGINS with it (only the emitter clause rejects the latter).
+G_EVLOG="$(evlog_row "flip guard said: BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner")"
+G_FORGED="$(row_json soleur-inngest soleur-inngest-prd 'dop''pler' "BLOCK: cutover flag='done' but this host carries no done-owner marker at /var/lib/inngest-cutover/done-owner — refusing a prod start on an INHERITED done (#7228)")"
+RUN_URL_RESUME='https://github.com/example-org/example-repo/actions/runs/4242'
+GH_RUNS_RESUME="$(mktemp)"; SCRATCH+=("$GH_RUNS_RESUME")
+printf '[{"createdAt":"2026-12-04T04:35:00Z","databaseId":4242,"displayTitle":"cutover-inngest resume","url":"%s"}]\n' "$RUN_URL_RESUME" > "$GH_RUNS_RESUME"
+GH_RUNS_ROLLBACK="$(mktemp)"; SCRATCH+=("$GH_RUNS_ROLLBACK")
+printf '[{"createdAt":"2026-12-04T04:35:00Z","databaseId":4343,"displayTitle":"cutover-inngest rollback","url":"https://github.com/example-org/example-repo/actions/runs/4343"}]\n' > "$GH_RUNS_ROLLBACK"
+reader_calls() { grep -c . "$ARM_ARGV" 2>/dev/null || true; }
+gh_calls() { grep -c . "$ARM_GH_ARGV" 2>/dev/null || true; }
+
+# T-D3: the canonical state, with a waiting op=resume run -> Approve <url>.
+ARM_GUARD_FX="$(fx "$G_ALLOW" "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_RESUME"
+arm_case "#13534 activating+done, newest guard row is the done-owner BLOCK -> awaiting-resume" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+AR_DETAIL="$ARM_DETAIL"; AR_RC="$ARM_RC"
+assert "#13534 awaiting-resume: the step exits 0 (got $AR_RC)" "[[ '$AR_RC' -eq 0 ]]"
+assert "#13534 awaiting-resume + waiting resume run: detail says Approve <that run's url>" \
+  "grep -qF \"Approve \$RUN_URL_RESUME\" <<<\"\$AR_DETAIL\""
+assert "#13534 awaiting-resume detail names the known cause and the runbook section, never UNEXPLAINED" \
+  "grep -qF 'the cause is known' <<<\"\$AR_DETAIL\" && grep -qF 'Inherited done after a host replace' <<<\"\$AR_DETAIL\" && [[ \$(grep -c 'UNEXPLAINED' <<<\"\$AR_DETAIL\") -eq 0 ]]"
+assert "#13534 awaiting-resume detail carries returned=<n>/500 for the guard read" \
+  "grep -qF 'returned=2/500' <<<\"\$AR_DETAIL\""
+# T-D9: the evidence read is conditional. Exactly 2 reader calls here, and exactly 1 gh call.
+assert "#13534 activating+done makes exactly 2 reader calls (got $(reader_calls))" "[[ \"\$(reader_calls)\" -eq 2 ]]"
+assert "#13534 awaiting-resume makes exactly 1 gh call (the waiting-run lookup; got $(gh_calls))" "[[ \"\$(gh_calls)\" -eq 1 ]]"
+run_arm "$(fx "$R_OK")"
+assert "#13534 a healthy row makes exactly 1 reader call and no gh call (got $(reader_calls)/$(gh_calls))" \
+  "[[ '$ARM_VERDICT' == 'healthy' && \"\$(reader_calls)\" -eq 1 && \"\$(gh_calls)\" -eq 0 ]]"
+run_arm "$(fx "$R_DEAD")"
+assert "#13534 inactive+done (not activating) makes exactly 1 reader call (got $(reader_calls))" \
+  "[[ '$ARM_VERDICT' == 'not-serving' && \"\$(reader_calls)\" -eq 1 ]]"
+
+# T-D13: only a waiting ROLLBACK -> Dispatch, never Approve (case-sensitive: the Dispatch text says
+# "approve the inngest-cutover environment" in lower case).
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_ROLLBACK"
+arm_case "#13534 awaiting-resume with only a waiting rollback run" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+assert "#13534 …the detail says Dispatch: gh workflow run cutover-inngest.yml -f op=resume and NOT Approve" \
+  "grep -qF 'Dispatch: gh workflow run cutover-inngest.yml -f op=resume' <<<\"\$ARM_DETAIL\" && [[ \$(grep -c 'Approve' <<<\"\$ARM_DETAIL\") -eq 0 ]]"
+ARM_GUARD_FX="$(fx "$G_BLOCK")"
+arm_case "#13534 awaiting-resume with no waiting run" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+assert "#13534 …the detail says Dispatch and NOT Approve, and links the runs page" \
+  "grep -qF 'Dispatch: gh workflow run cutover-inngest.yml -f op=resume' <<<\"\$ARM_DETAIL\" && [[ \$(grep -c 'Approve' <<<\"\$ARM_DETAIL\") -eq 0 ]] && grep -qF 'actions/workflows/cutover-inngest.yml' <<<\"\$ARM_DETAIL\""
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GH_RUNS="$GH_RUNS_RESUME"; ARM_GH_RUNS_RC=1
+arm_case "#13534 awaiting-resume when the waiting-run lookup fails" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+assert "#13534 …the detail says Dispatch and that the waiting runs could not be listed (gh rc=1), rc 0" \
+  "grep -qF 'Dispatch: gh workflow run' <<<\"\$ARM_DETAIL\" && grep -qF '(waiting runs could not be listed, gh rc=1)' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]]"
+assert "#13534 …and a ::warning::#13534 waiting-run lookup failed rc=1 is logged" \
+  "grep -qF '::warning::#13534 waiting-run lookup failed rc=1' '$ARM_LOG'"
+# T-D13 newest-row rule (CTO R5): a newer ALLOW means the resume was approved — never re-recommend.
+ARM_GUARD_FX="$(fx "$G_BLOCK" "$G_ALLOW")"
+arm_case "#13534 BLOCK then a NEWER ALLOW is not-serving (resume already approved)" "$(fx "$R_ACT_DONE")" "not-serving"
+assert "#13534 …and the detail says owner_evidence=none" "grep -qF 'owner_evidence=none' <<<\"\$ARM_DETAIL\""
+ARM_GUARD_FX="$(fx "$G_BLOCK" "$G_PGBLOCK")"
+arm_case "#13534 a newest prod-Postgres BLOCK (another BLOCK kind) is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+# T-D4: no guard rows at all.
+arm_case "#13534 activating+done with an EMPTY guard read is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+assert "#13534 …the detail says owner_evidence=none and keeps UNEXPLAINED" \
+  "grep -qF '(inherited-done check: owner_evidence=none)' <<<\"\$ARM_DETAIL\" && grep -qF 'UNEXPLAINED' <<<\"\$ARM_DETAIL\""
+# T-D5: host isolation.
+ARM_GUARD_FX="$(fx "$G_BLOCK_WEB")"
+arm_case "#13534 a BLOCK row from host soleur-web-platform is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+ARM_GUARD_FX="$(fx "$G_BLOCK_SPOOF")"
+arm_case "#13534 a BLOCK row spoofing host_name with a foreign host is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+ARM_GUARD_FX="$(fx "$G_BLOCK_FOREIGN_HN")"
+arm_case "#13534 a BLOCK row with the right host and a foreign host_name is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+# T-D6: the emitter clause.
+ARM_GUARD_FX="$(fx "$G_EVLOG" "$G_FORGED")"
+arm_case "#13534 doppler rows quoting / beginning with the BLOCK text are not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+ARM_GUARD_FX="$(fx "$G_BLOCK" "$G_FORGED")"
+arm_case "#13534 a real BLOCK then a newer forged doppler BLOCK row stays awaiting-resume (the guard row is still the newest selected)" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+# T-D7: the guard read prints a valid newest BLOCK, then exits 1 -> unread, never seen.
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_GUARD_RC=1
+arm_case "#13534 a guard read that prints a BLOCK then exits 1 is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+assert "#13534 …with owner_evidence=unread, step rc 0, and a ::warning::#13534 naming rc=1" \
+  "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]] && grep -qF 'rc=1' '$ARM_LOG' && grep -qF '::warning::#13534' '$ARM_LOG'"
+# T-D8: the emitter lib is absent -> unread + selector_unavailable warning, NOT a crash.
+ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_BER=nolib
+arm_case "#13534 bs-emitter-row lib absent is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
+assert "#13534 …owner_evidence=unread, rc 0, selector_unavailable warning, no crash_reason" \
+  "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && [[ '$ARM_RC' -eq 0 ]] && grep -qF '::warning::#13534 dedicated-host arm: selector_unavailable lib=' '$ARM_LOG' && ! grep -qE '^crash_reason=' '$ARM_OUT'"
+# Guard 1 row 9 MUST-PASS (non-canonical): older ALLOW, two BLOCKs whose trailing path text differs,
+# and a quoting doppler row last.
+ARM_GUARD_FX="$(fx "$G_ALLOW" "$G_BLOCK" "$G_BLOCK_B" "$G_EVLOG")"
+arm_case "#13534 must-PASS: older ALLOW, two differing BLOCKs, doppler row -> awaiting-resume" "$(fx "$R_ACT_DONE")" "awaiting-resume"
+# The strict stubs refused nothing across every row above (Guard 1 row 4b).
+assert "#13534 the strict reader/gh stubs refused no argv (refusals: $(grep -c . "$REFUSALS" || true))" \
+  "[[ ! -s '$REFUSALS' ]]"
+assert "#7674 arm-executed scenarios actually dispatched (>=27)" "[[ '$AEV' -ge 27 ]]"
 # HARNESS CANARY: prove arm_case can FAIL, then subtract.
 _A_P=$PASS; _A_F=$FAIL
 arm_case "harness canary: a deliberately wrong expectation MUST fail (expected FAIL below)" "$(fx "$R_OK")" "not-serving"
@@ -656,6 +856,8 @@ nolive_case "quiesced 10m ago (within grace) + brake"        "$FRESH" "stopped-b
 nolive_case "quiesced 2h ago + dedicated healthy"            "$OLD"   "healthy"           false
 nolive_case "quiesce epoch unknown + brake"                  "unknown" "stopped-by-brake" true
 nolive_case "web not quiesced (since '') + brake"            ""       "stopped-by-brake"  false
+# #13534: awaiting-resume is NOT healthy — a host refusing every start runs no crons.
+nolive_case "quiesced 2h ago + dedicated awaiting-resume"    "$OLD"   "awaiting-resume"   true
 # #8846: an EMPTY verdict is a consumer that failed, not a host that is down — the detail (which
 # becomes the no-live-scheduler issue body) must say NOT MEASURED, while the alarm still fires.
 NL_OUT="$(mktemp)"; SCRATCH+=("$NL_OUT")
@@ -677,6 +879,140 @@ assert "#8077 the no-live-scheduler issue step keys on steps.nolive.outputs.alar
   "awk '/^      - name: File or comment no-live-scheduler issue/{f=1} f&&/^      - name: /&&!/no-live-scheduler issue/{exit} f' '$WF_NC' | grep -cF >/dev/null \"if: always() && steps.nolive.outputs.alarm == 'true'\" && grep -qF '[ci/inngest-no-live-scheduler]' '$WF_NC'"
 assert "#8077 a close step closes [ci/inngest-no-live-scheduler] on alarm == 'false'" \
   "grep -qF \"steps.nolive.outputs.alarm == 'false'\" '$WF_NC'"
+
+# --- (h) #13534/#13660: THE DEDICATED FAMILY'S `if:`s, EVALUATED ---------------------------------
+# The producer gate is `steps.checkout.outcome == 'success'` on the dedicated step only (CTO ruling
+# R2); its four consumers stay unchanged and must read FALSE when it is skipped. Evaluated with the
+# repo's Actions-expression interpreter (plugins/soleur/test/lib/gha-expr.py) over the steps as YAML
+# parses them — not over grep'd text — so a consumer rewritten into a skip-unsafe shape reddens.
+EXPRLIB="$REPO_ROOT/plugins/soleur/test/lib/gha-expr.py"
+# if_eval reads "label<TAB>step<TAB>expected<TAB>ctx-json" rows on stdin and prints
+# "label<TAB>got<TAB>expected". A step is found by its `id`, else by a `name` prefix, and must resolve
+# to exactly one step of job `probe` (anything else prints __unresolved:<n>, which fails the row).
+if_eval() {
+  python3 -I -c '
+import sys, json, importlib.util, yaml
+wf, lib = sys.argv[1], sys.argv[2]
+sp = importlib.util.spec_from_file_location("gha_expr", lib); ge = importlib.util.module_from_spec(sp); sp.loader.exec_module(ge)
+steps = yaml.safe_load(open(wf))["jobs"]["probe"]["steps"]
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    label, key, want, ctx = line.split("\t", 3)
+    hits = [st for st in steps if st.get("id") == key or str(st.get("name", "")).startswith(key)]
+    if len(hits) != 1:
+        got = "__unresolved:%d" % len(hits)
+    elif "if" not in hits[0]:
+        got = "__noif"
+    else:
+        try:
+            got = ge.evaluate("if", str(hits[0]["if"]), json.loads(ctx))
+        except Exception as e:
+            got = "__error:" + str(e).replace("\t", " ")
+    print("%s\t%s\t%s" % (label, got, want))
+' "$WF" "$EXPRLIB"
+}
+IFV=0
+if_rows() { # stdin: if_eval rows; asserts each
+  local label got want
+  while IFS=$'\t' read -r label got want; do
+    IFV=$((IFV + 1))
+    assert "#13660 if: $label -> $want (got '$got')" "[[ '$got' == '$want' ]]"
+  done < <(if_eval)
+}
+S_BRAKE='Note the known brake'; S_FILER='File or comment dedicated-host issue'
+S_CRASH='Dedicated-host consumer crashed'; S_CLOSE='Auto-close dedicated-host issue'
+C_CANCEL='{"__job_status":"cancelled","steps.checkout.outcome":"cancelled"}'
+C_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure"}'
+C_SKIP_FAIL='{"__job_status":"failure","steps.checkout.outcome":"failure","steps.dedicated.outcome":"skipped"}'
+C_SKIP_CANCEL='{"__job_status":"cancelled","steps.checkout.outcome":"cancelled","steps.dedicated.outcome":"skipped"}'
+C_AR='{"steps.checkout.outcome":"success","steps.dedicated.outcome":"success","steps.dedicated.outputs.verdict":"awaiting-resume"}'
+C_OK='{"steps.checkout.outcome":"success"}'
+if_rows <<EOF
+dedicated is false with checkout cancelled (job cancelled)	dedicated	false	$C_CANCEL
+dedicated is false with checkout failure (job failure)	dedicated	false	$C_FAIL
+dedicated runs with checkout success	dedicated	true	$C_OK
+brake note is false with dedicated skipped (job failure)	$S_BRAKE	false	$C_SKIP_FAIL
+filer is false with dedicated skipped (job failure)	$S_FILER	false	$C_SKIP_FAIL
+crash is false with dedicated skipped (job failure)	$S_CRASH	false	$C_SKIP_FAIL
+healthy close is false with dedicated skipped (job failure)	$S_CLOSE	false	$C_SKIP_FAIL
+brake note is false with dedicated skipped (job cancelled)	$S_BRAKE	false	$C_SKIP_CANCEL
+filer is false with dedicated skipped (job cancelled)	$S_FILER	false	$C_SKIP_CANCEL
+crash is false with dedicated skipped (job cancelled)	$S_CRASH	false	$C_SKIP_CANCEL
+healthy close is false with dedicated skipped (job cancelled)	$S_CLOSE	false	$C_SKIP_CANCEL
+filer files verdict=awaiting-resume	$S_FILER	true	$C_AR
+brake note is false for awaiting-resume	$S_BRAKE	false	$C_AR
+healthy close is false for awaiting-resume	$S_CLOSE	false	$C_AR
+crash fires when the dedicated step failed after a good checkout	$S_CRASH	true	{"__job_status":"failure","steps.checkout.outcome":"success","steps.dedicated.outcome":"failure"}
+EOF
+assert "#13660 dedicated-family if: rows dispatched (got $IFV)" "[[ '$IFV' -eq 15 ]]"
+# HARNESS CANARY: a wrong expectation must FAIL, then subtract.
+_I_P=$PASS; _I_F=$FAIL
+if_rows <<EOF
+harness canary: a wrong expectation MUST fail (expected FAIL below)	$S_FILER	false	$C_AR
+EOF
+if [[ "$FAIL" -ne $((_I_F + 1)) || "$PASS" -ne "$_I_P" ]]; then
+  echo "  FATAL: if_rows does not compare against the evaluated if: — every if: row is void."
+  exit 2
+fi
+FAIL=$((FAIL - 1))
+echo "  (if_rows harness canary OK — deliberate FAIL above is expected and subtracted)"
+# AC4: the not-serving filer's `if:` is byte-identical to its pre-#13534 text (it already admits any
+# verdict other than '', healthy and stopped-by-brake, so awaiting-resume files through it).
+assert "#13534 the not-serving filer's if: is byte-identical (awaiting-resume needs no if: change)" \
+  "grep -qxF \"        if: always() && steps.dedicated.outputs.verdict != '' && steps.dedicated.outputs.verdict != 'healthy' && steps.dedicated.outputs.verdict != 'stopped-by-brake'\" '$WF'"
+assert "#13660 the dedicated producer carries the literal checkout conjunct" \
+  "awk '/^        id: dedicated\$/{f=1; next} f && /^ *if: /{print; exit}' '$WF' | grep -cxF \"        if: always() && steps.checkout.outcome == 'success'\" >/dev/null"
+
+# T-D14: the cutover run-name the waiting-run filter depends on (CTO ruling R4).
+CUTOVER_WF="$REPO_ROOT/.github/workflows/cutover-inngest.yml"
+assert "#13534 cutover-inngest.yml carries exactly 'run-name: cutover-inngest \${{ inputs.op }}'" \
+  "grep -qxF 'run-name: cutover-inngest \${{ inputs.op }}' '$CUTOVER_WF'"
+assert "#13534 the dedicated arm keeps only waiting runs titled exactly 'cutover-inngest resume'" \
+  "grep -qF 'select(.displayTitle == \"cutover-inngest resume\")' '$ARM_BODY'"
+
+# T-D12 CENSUS (Guard 1 row 6): exactly ONE non-test caller passes a 5th argument (the evidence) to
+# classify_dedicated_host — the workflow arm. A second caller passing a literal `seen` would grade
+# awaiting-resume without evidence. The feeder keeps its 4-argument call.
+# Code lines only (`^[^#]*`): prose such as "the classify_dedicated_host def (scripts/…) grades them"
+# would otherwise read as five arguments.
+FIVE_ARG_RE='^[^#]*classify_dedicated_host +[^ |;)]+ +[^ |;)]+ +[^ |;)]+ +[^ |;)]+ +[^ |;)]+'
+FIVE_ARG_FILES="$(git -C "$REPO_ROOT" grep -lE "$FIVE_ARG_RE" -- '*.sh' '*.yml' '*.yaml' ':!*.test.sh' ':!scripts/inngest-dedicated-host-classify.sh' ':!knowledge-base/' 2>/dev/null || true)"
+assert "#13534 census: exactly one non-test file passes a 5th argument to classify_dedicated_host, the workflow (got '$(tr '\n' ' ' <<<"$FIVE_ARG_FILES")')" \
+  "[[ \"\$FIVE_ARG_FILES\" == '.github/workflows/scheduled-inngest-health.yml' ]]"
+FIVE_ARG_N="$(grep -cE "$FIVE_ARG_RE" "$WF" || true)"
+assert "#13534 census: the workflow has exactly one 5-argument call (got $FIVE_ARG_N)" "[[ '$FIVE_ARG_N' -eq 1 ]]"
+assert "#13534 census: the heartbeat feeder's grading call keeps exactly 4 arguments" \
+  "grep -qF 'SERVING=\"\$(classify_dedicated_host 1 \"\$sa\" \"\$hc\" \"\$cf\")\"' '$REPO_ROOT/scripts/inngest-probe-heartbeat-feeder.sh'"
+
+# T-D15: the not-serving filer, EXECUTED under the strict gh stub. Its dedupe is title-filtered, so an
+# open "consumer is broken" issue under the same label is NOT commented on (CTO ruling R1).
+FILER_BODY="$(mktemp)"; SCRATCH+=("$FILER_BODY")
+extract_run '^      - name: File or comment dedicated-host issue' > "$FILER_BODY"
+FILER_N=$(wc -l < "$FILER_BODY" | tr -d '[:space:]')
+assert "#13534 the not-serving filer's run body extracted non-vacuously (>15 lines, got $FILER_N)" "[[ '$FILER_N' -gt 15 ]]"
+FILER_RC=0; FILER_GH=""; FILER_BODIES=""
+run_filer() { # $1 = open-issues JSON file
+  local ghargv bodies; ghargv="$(mktemp)"; bodies="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies")
+  FILER_RC=0
+  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" VERDICT=awaiting-resume DETAIL="NOT serving, and the cause is known" RUN_URL=https://example.invalid/run/1
+    export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$1" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
+    export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
+    bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >/dev/null 2>&1 || FILER_RC=$?
+  FILER_GH="$ghargv"; FILER_BODIES="$bodies"
+}
+ISSUES_BROKEN="$(mktemp)"; SCRATCH+=("$ISSUES_BROKEN")
+printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host","action-required"]}]\n' > "$ISSUES_BROKEN"
+ISSUES_NOTSERVING="$(mktemp)"; SCRATCH+=("$ISSUES_NOTSERVING")
+printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host","action-required"]}]\n' > "$ISSUES_NOTSERVING"
+run_filer "$ISSUES_BROKEN"
+assert "#13534 filer EXECUTED facing an open consumer-broken issue: gh issue create, no comment (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue create num= title=\[ci/inngest-dedicated-host\] Dedicated inngest host is not serving\$' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue comment' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
+run_filer "$ISSUES_NOTSERVING"
+assert "#13534 filer EXECUTED facing an open not-serving issue: gh issue comment on #12, no create (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue create' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
+assert "#13534 the strict gh stub refused no argv from the executed filer" "[[ ! -s '$REFUSALS' ]]"
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
@@ -702,7 +1038,14 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # row (1) + the raised dispatched-scenarios floor (re-thresholded in place, count unchanged); the
 # awaiting-resume token in the no-restart loop (1); direct execution 5-arg + 4-arg (2); sourcing
 # under set -e is inert (1).
-EXPECTED_ASSERTIONS=147
+# 147 -> 208 (#13534/#13660 phase 2, +61, re-derived from a green run's dispatched count): the
+# OWNER_WINDOW/OWNER_LIMIT env pin; the executed awaiting-resume rows (newest-row rule, host isolation,
+# emitter anchor, rc/lib failures, Approve vs Dispatch, reader/gh call counts, strict-stub refusal
+# log; the arm_case floor re-thresholded in place); nolive awaiting-resume; the dedicated-family if:
+# matrix and its dispatch count (canary subtracted); the byte-identical filer if: and the producer
+# conjunct; the run-name pin and the resume-only filter; the 5-argument census; the executed
+# not-serving filer (extraction, two dedupe rows, refusal log).
+EXPECTED_ASSERTIONS=208
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

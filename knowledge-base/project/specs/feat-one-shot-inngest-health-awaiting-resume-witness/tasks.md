@@ -20,29 +20,29 @@ Closes #13534, #13660. Ref #10390.
 
 ## Phase 2: Dedicated arm (#13534)
 
-- [ ] 2.1 Extend `run_arm` (T-D2):
-  - [ ] 2.1.1 A strict stub reader routed on `--grep`. It refuses unmodeled argv with exit 64 and a log line, and the suite asserts that log is empty.
-  - [ ] 2.1.2 A strict `gh` stub, placed via the PATH-prefix argument, with the live-captured shape.
-  - [ ] 2.1.3 A copy of `bs-emitter-row.sh` in the sandbox.
-  - [ ] 2.1.4 Exports of `OWNER_WINDOW`, `OWNER_LIMIT`, `GH_REPO` and `GH_TOKEN`.
-- [ ] 2.2 Add T-D3..T-D9 and T-D13 RED, covering the newest-row rule, host isolation, the emitter anchor, rc and lib failures, and Approve vs Dispatch.
-- [ ] 2.3 Implement A2:
-  - [ ] 2.3.1 Producer gate on `dedicated`.
-  - [ ] 2.3.2 The guard-row read (`--grep inngest-server-flip-guard --limit 500`) and the newest-row jq.
-  - [ ] 2.3.3 `seen`/`none`/`unread`.
-  - [ ] 2.3.4 The waiting-run lookup filtered to `cutover-inngest resume`.
-  - [ ] 2.3.5 The DETAIL arms.
-- [ ] 2.4 Implement A4:
-  - [ ] 2.4.1 Add `run-name: cutover-inngest ${{ inputs.op }}` to `cutover-inngest.yml`.
-  - [ ] 2.4.2 In the same commit, update `cutover-inngest-workflow.test.sh` L2 to allow the `OP:` line plus the exact `run-name:` line.
-- [ ] 2.5 Implement A3: title-filter the not-serving dedupe. Its `if:` stays byte-identical.
-- [ ] 2.6 Add the remaining dedicated-arm tests:
-  - [ ] 2.6.1 T-D10: `gha-expr.py` over the dedicated family.
-  - [ ] 2.6.2 T-D11: nolive.
-  - [ ] 2.6.3 T-D12: the census plus the verdict loop.
-  - [ ] 2.6.4 T-D14: the text pins and sourcing.
-  - [ ] 2.6.5 T-D15: the executed not-serving filer under title collisions.
-  - [ ] 2.6.6 The feeder-suite row `activating 000 done` → `serving=not-serving`.
+- [x] 2.1 Extend `run_arm` (T-D2):
+  - [x] 2.1.1 A strict stub reader routed on `--grep`. It refuses unmodeled argv with exit 64 and a log line, and the suite asserts that log is empty.
+  - [x] 2.1.2 A strict `gh` stub, placed via the PATH-prefix argument, with the live-captured shape.
+  - [x] 2.1.3 A copy of `bs-emitter-row.sh` in the sandbox.
+  - [x] 2.1.4 Exports of `OWNER_WINDOW`, `OWNER_LIMIT`, `GH_REPO` and `GH_TOKEN`.
+- [x] 2.2 Add T-D3..T-D9 and T-D13 RED, covering the newest-row rule, host isolation, the emitter anchor, rc and lib failures, and Approve vs Dispatch.
+- [x] 2.3 Implement A2:
+  - [x] 2.3.1 Producer gate on `dedicated`.
+  - [x] 2.3.2 The guard-row read (`--grep inngest-server-flip-guard --limit 500`) and the newest-row jq.
+  - [x] 2.3.3 `seen`/`none`/`unread`.
+  - [x] 2.3.4 The waiting-run lookup filtered to `cutover-inngest resume`.
+  - [x] 2.3.5 The DETAIL arms.
+- [x] 2.4 Implement A4:
+  - [x] 2.4.1 Add `run-name: cutover-inngest ${{ inputs.op }}` to `cutover-inngest.yml`.
+  - [x] 2.4.2 In the same commit, update `cutover-inngest-workflow.test.sh` L2 to allow the `OP:` line plus the exact `run-name:` line.
+- [x] 2.5 Implement A3: title-filter the not-serving dedupe. Its `if:` stays byte-identical.
+- [x] 2.6 Add the remaining dedicated-arm tests:
+  - [x] 2.6.1 T-D10: `gha-expr.py` over the dedicated family.
+  - [x] 2.6.2 T-D11: nolive.
+  - [x] 2.6.3 T-D12: the census plus the verdict loop.
+  - [x] 2.6.4 T-D14: the text pins and sourcing.
+  - [x] 2.6.5 T-D15: the executed not-serving filer under title collisions.
+  - [x] 2.6.6 The feeder-suite row `activating 000 done` → `serving=not-serving`.
 
 ## Phase 3: Witness arm (#13660)
 

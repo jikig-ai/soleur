@@ -897,9 +897,16 @@ jobs:
       # A restart would be actively wrong here regardless: restart-inngest-server.yml is
       # LB-routed to the WEB host, so it cannot touch 10.0.1.40, and nothing but a cutover
       # releases a standing rollback flag.
+      # PRODUCER GATE (#13660, CTO ruling R2). The six producers — this step and the five witness
+      # steps below — carry `steps.checkout.outcome == 'success'`: without the repository they cannot
+      # run, and run anyway (always()) they crash and file a false "consumer is broken" issue (run
+      # 44143377825). Every CONSUMER keys on a producer's outcome (`success`/`failure`, or
+      # `!= 'success' && != 'skipped'`) or on a non-empty output value, so a SKIPPED producer makes
+      # every consumer false. inngest-dedicated-host-classify.test.sh and
+      # inngest-gate-witness-classify.test.sh evaluate those `if:`s and pin the consumer shapes.
       - name: Dedicated inngest host probe consumer (#7674)
         id: dedicated
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         env:
           BETTERSTACK_QUERY_HOST: ${{ secrets.BETTERSTACK_QUERY_HOST }}
           BETTERSTACK_QUERY_USERNAME: ${{ secrets.BETTERSTACK_QUERY_USERNAME }}
@@ -913,6 +920,14 @@ jobs:
           DEDICATED_HOST: soleur-inngest
           DEDICATED_HOST_NAME: soleur-inngest-prd
           PROBE_WINDOW: 3h
+          # #13534 inherited-done evidence (the flip-guard rows) and the waiting op=resume lookup.
+          # With RestartSec=300 the guard logs at least six rows per OWNER_WINDOW; a guard that logs
+          # less often fails safe to not-serving. OWNER_LIMIT matches PROBE_LIMIT's reasoning: the
+          # --grep is a substring match, so rows quoting the tag share the window.
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER_WINDOW: 30m
+          OWNER_LIMIT: 500
         run: |
           set -uo pipefail
           source "$GITHUB_WORKSPACE/scripts/inngest-dedicated-host-classify.sh"
@@ -1028,16 +1043,110 @@ jobs:
             FLAG="$(strip_log_injection "$(printf '%s' "$LAST" | grep -oE 'cutover_flag=[^ ]+' | head -1 | cut -d= -f2 || true)")"
           fi
 
-          VERDICT="$(classify_dedicated_host "$N" "$ACTIVE" "$CODE" "$FLAG")"
-          echo "#7674 dedicated host: rows=$N server_active='${ACTIVE:-<none>}' http_code='${CODE:-<none>}' cutover_flag='${FLAG:-<none>}' -> $VERDICT"
+          # #13534 INHERITED-DONE EVIDENCE. After a host replace the new generation inherits
+          # INNGEST_CUTOVER_FLIP=done from Doppler but has no root-disk done-owner marker, so
+          # inngest-server-flip-guard (inngest-server.service's ExecStartPre, shipped by Vector's
+          # include_units) refuses every start and the unit sits in `activating`. Read ONLY on an
+          # activating + done row (the one extra Better Stack read per run is conditional). The
+          # classifier grades awaiting-resume only on OWNER=seen, so every failure below degrades to
+          # the pre-#13534 verdict instead of crashing the arm (the primary measurement succeeded):
+          #   seen   — the NEWEST host-isolated, emitter-anchored flip-guard row (BLOCK or ALLOW) is
+          #            the done-owner BLOCK. Newest, not "any": a newer ALLOW means a resume was
+          #            already approved, and op=resume writes `flushed` (CTO ruling R5).
+          #   none   — the read worked and the newest guard row is anything else, or there is none.
+          #   unread — the emitter lib, the read or its selector could not run (a ::warning:: names it).
+          OWNER=""; OWNER_NOTE=""
+          if [[ "$ACTIVE" == "activating" && "$FLAG" == "done" ]]; then
+            OWNER="unread"
+            # The bs-emitter-row.sh load contract: unset first (an inherited def must not survive a
+            # lib that defines nothing), stderr visible, the selftest proves the loaded defs.
+            unset BS_EMITTER_ROW_JQ BS_EMITTER_MARKER_ROW_JQ
+            BER_LIB="${BS_EMITTER_ROW_LIB:-$GITHUB_WORKSPACE/scripts/lib/bs-emitter-row.sh}"
+            # shellcheck source=scripts/lib/bs-emitter-row.sh
+            if ! source "$BER_LIB" || ! declare -F bs_emitter_row_selftest >/dev/null || ! bs_emitter_row_selftest; then
+              echo "::warning::#13534 dedicated-host arm: selector_unavailable lib=$(strip_log_injection "$BER_LIB") — inherited-done evidence not read; grading not-serving"
+            else
+              OWNER_RC=0
+              OWNER_ERR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bs-owner-err.$$"
+              OWNER_ROWS="$(bash "$GITHUB_WORKSPACE/scripts/betterstack-query.sh" \
+                --since "$OWNER_WINDOW" --grep 'inngest-server-flip-guard' --limit "$OWNER_LIMIT" 2>"$OWNER_ERR")" || OWNER_RC=$?
+              OWNER_LINES="$(printf '%s\n' "$OWNER_ROWS" | grep -c . || true)"
+              OWNER_NOTE="returned=${OWNER_LINES}/${OWNER_LIMIT}"
+              if [[ "$OWNER_RC" -ne 0 ]]; then
+                OWNER_CLASS=""
+                # shellcheck source=/dev/null
+                source "$GITHUB_WORKSPACE/scripts/lib/betterstack-read-classify.sh" 2>/dev/null || true
+                if declare -F bs_read_classify >/dev/null 2>&1; then
+                  printf '%s' "$OWNER_ROWS" > "$OWNER_ERR.rows"
+                  OWNER_CLASS=", class=$(bs_read_classify "$OWNER_RC" "$OWNER_ERR.rows")"
+                fi
+                echo "::warning::#13534 dedicated-host arm: the flip-guard read failed (rc=${OWNER_RC}${OWNER_CLASS}) — inherited-done evidence not read; grading not-serving"
+              else
+                # Rows arrive oldest-first (the same assumption as the probe read's tail -1), so the
+                # newest selected row is the LAST line. The emitter + marker predicate is type-safe
+                # and runs before the host clause, as in the probe read.
+                OWNER_JQ_RC=0
+                OWNER_MSGS="$(printf '%s\n' "$OWNER_ROWS" | jq -R -r "$BS_EMITTER_MARKER_ROW_JQ"' fromjson? | .raw? | fromjson?
+                          | select(bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:") or bs_emitter_marker_row("inngest-server-flip-guard"; "ALLOW:"))
+                          | select(.host == env.DEDICATED_HOST and .host_name == env.DEDICATED_HOST_NAME)
+                          | .message')" || OWNER_JQ_RC=$?
+                OWNER_LAST="$(printf '%s\n' "$OWNER_MSGS" | tail -1)"
+                if [[ "$OWNER_JQ_RC" -ne 0 ]]; then
+                  echo "::warning::#13534 dedicated-host arm: the flip-guard selector (jq) exited ${OWNER_JQ_RC} — inherited-done evidence not read; grading not-serving"
+                elif [[ "$OWNER_LAST" == "BLOCK: "* && "$OWNER_LAST" == *"no done-owner marker"* ]]; then
+                  OWNER="seen"
+                else
+                  OWNER="none"
+                fi
+              fi
+              rm -f "$OWNER_ERR" "$OWNER_ERR.rows"
+            fi
+          fi
+
+          VERDICT="$(classify_dedicated_host "$N" "$ACTIVE" "$CODE" "$FLAG" "$OWNER")"
+          echo "#7674 dedicated host: rows=$N server_active='${ACTIVE:-<none>}' http_code='${CODE:-<none>}' cutover_flag='${FLAG:-<none>}' owner_evidence=${OWNER:-<not-read>}${OWNER_NOTE:+ (${OWNER_NOTE})} -> $VERDICT"
+
+          # #13534 the one recovery, and the run already waiting for it. Only runs titled exactly
+          # `cutover-inngest resume` are offered for approval (cutover-inngest.yml's run-name; CTO
+          # ruling R4): a waiting rollback sits behind the same inngest-cutover gate and must never
+          # be offered. in_progress runs are already approved and are not listed. The raw stderr is
+          # never echoed; only its size.
+          NEXT_STEP=""
+          if [[ "$VERDICT" == "awaiting-resume" ]]; then
+            RUNS_PAGE="${GITHUB_SERVER_URL:-https://github.com}/${GH_REPO}/actions/workflows/cutover-inngest.yml"
+            WAIT_RC=0; WAIT_URLS=""; WAIT_FAIL=""
+            WAIT_ERR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-wait-err.$$"
+            WAIT_JSON="$(gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --status waiting \
+              --limit 10 --json databaseId,url,displayTitle,createdAt 2>"$WAIT_ERR")" || WAIT_RC=$?
+            if [[ "$WAIT_RC" -eq 0 ]]; then
+              WAIT_URLS="$(printf '%s' "$WAIT_JSON" | jq -r '.[] | select(.displayTitle == "cutover-inngest resume") | .url' 2>/dev/null)" || WAIT_RC=$?
+            fi
+            if [[ "$WAIT_RC" -ne 0 ]]; then
+              WAIT_ERR_BYTES=0
+              if [[ -f "$WAIT_ERR" ]]; then WAIT_ERR_BYTES="$(wc -c < "$WAIT_ERR" | tr -d '[:space:]')"; fi
+              echo "::warning::#13534 waiting-run lookup failed rc=${WAIT_RC} stderr_bytes=${WAIT_ERR_BYTES}"
+              WAIT_URLS=""; WAIT_FAIL=" (waiting runs could not be listed, gh rc=${WAIT_RC})"
+            fi
+            rm -f "$WAIT_ERR"
+            WAIT_URLS="$(strip_log_injection "$(printf '%s' "$WAIT_URLS" | tr '\n' ' ' | sed -E 's/ +$//')")"
+            if [[ -n "$WAIT_URLS" ]]; then
+              NEXT_STEP="Approve ${WAIT_URLS} (the op=resume run already waiting on the inngest-cutover environment)."
+            else
+              NEXT_STEP="Dispatch: gh workflow run cutover-inngest.yml -f op=resume, then approve the inngest-cutover environment (runs: ${RUNS_PAGE})${WAIT_FAIL}."
+            fi
+          fi
 
           case "$VERDICT" in
             healthy)
               DETAIL="serving: server_active=active http_code=200 (cutover_flag=${FLAG:-<none>})" ;;
             stopped-by-brake)
               DETAIL="NOT serving, and the flag explains it: cutover_flag=${FLAG} stopped inngest-server via the flip FSM's rollback arm. No restart can fix this and none is dispatched — only a cutover window releases the brake. Tracked by #7674." ;;
+            awaiting-resume)
+              DETAIL="NOT serving, and the cause is known: this host generation inherited INNGEST_CUTOVER_FLIP=done without its done-owner marker, so inngest-server-flip-guard refuses every start (newest guard row within ${OWNER_WINDOW} is the done-owner BLOCK, ${OWNER_NOTE}; server_active=${ACTIVE}). This is the documented post-replace state, not a fault. Next step: ${NEXT_STEP} Releases are refused at the inngest_link self-gate until the host serves; after it serves, re-run the newest refused release's deploy (gh run rerun <run-id> --failed). Runbook: inngest-server.md § Inherited done after a host replace (#7228, #13534)." ;;
             not-serving)
-              DETAIL="NOT serving and UNEXPLAINED: server_active='${ACTIVE}' http_code='${CODE}' with cutover_flag='${FLAG:-<none>}', which does not account for the stop. This is a genuine diagnosis, not a known brake." ;;
+              OWNER_SUFFIX=""
+              if [[ -n "$OWNER" ]]; then OWNER_SUFFIX=" (inherited-done check: owner_evidence=${OWNER})"; fi
+              DETAIL="NOT serving and UNEXPLAINED: server_active='${ACTIVE}' http_code='${CODE}' with cutover_flag='${FLAG:-<none>}', which does not account for the stop. This is a genuine diagnosis, not a known brake.${OWNER_SUFFIX}" ;;
             *)
               DETAIL="no SOLEUR_INNGEST_SERVER_PROBE row from ${DEDICATED_HOST_NAME} within ${PROBE_WINDOW}, or the read failed (rows='${N}', returned=${LINES}/${PROBE_LIMIT}). Absence is reported as unavailable, never as healthy." ;;
           esac
@@ -1083,7 +1192,10 @@ jobs:
           # An ::error:: annotation makes the run itself legible (observability layer 6) — the plan
           # named this destination, and without it a not-serving run is green with an empty summary.
           echo "::error::#7674 dedicated inngest host verdict=${VERDICT} — ${DETAIL}"
-          EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --json number --jq '.[0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          # #13534: title-filtered, like the crash step. A label-only lookup comments on whatever issue
+          # is newest under the label — including the crash step's "consumer is broken" issue. One
+          # issue per host outage: awaiting-resume and not-serving both land here (CTO ruling R1).
+          EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           # Built with printf rather than a multi-line assignment: continuation lines at column 0
           # inside a `run: |` block scalar terminate the block and break the workflow YAML.
           BODY="$(printf '%s\n' \
