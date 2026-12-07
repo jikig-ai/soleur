@@ -697,7 +697,7 @@ scripts/web-host-escrow-preflight	3
 scripts/web2-luks-live-6931	2
 scripts/web2-plugin-seed-8743	9
 scripts/workspaces-plaintext-hold-9348	2
-scripts/zot-fill-rate-7341	6
+scripts/zot-fill-rate-probe	6
 scripts/zot-fill-rate-standing-wiring	11
 scripts/zot-last-err-redact-7500	7
 scripts/zot-mirror-diagnosis	2

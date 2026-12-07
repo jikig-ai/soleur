@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exit-code harness for zot-fill-rate-7341.sh (#7341).
+# Exit-code harness for zot-fill-rate-probe.sh (#7341).
 #
 # The probe's exit code auto-closes a P1 disk-exhaustion tracker, so every case below is a way the
 # verdict can be wrong in the PASS direction. The first live run returned
@@ -26,7 +26,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROBE="$HERE/zot-fill-rate-7341.sh"
+PROBE="$HERE/zot-fill-rate-probe.sh"
 fails=0
 passes=0
 # `cases` is incremented at the CALL SITE — at the top of expect(), and immediately before each
@@ -125,7 +125,7 @@ expect() { local l="$1" wrc="$2" wsub="$3"
 GOOD=48f1c2ae-0000-4000-8000-000000000001
 OLD=48f1c2ae-0000-4000-8000-0000000000ff
 
-echo "zot-fill-rate-7341 harness"
+echo "zot-fill-rate-probe harness"
 
 # ── SCOPING ──────────────────────────────────────────────────────────────────────────────────
 # 1. THE ORIGINAL DEFECT. Old boot pinned at 100 for two days, recut, fresh boot at 5.
@@ -483,7 +483,7 @@ MIN_CHECKS=46
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2
-  echo "zot-fill-rate-7341: $passes/$cases passed"
+  echo "zot-fill-rate-probe: $passes/$cases passed"
   exit 1
 fi
 
@@ -499,9 +499,9 @@ if (( passes + fails != cases )); then
   else
     printf '  A verdict was recorded at a call site with no `cases=$((cases + 1))` before it. This is a harness bug, not a probe failure: add the increment at that call site.\n' >&2
   fi
-  echo "zot-fill-rate-7341: $passes/$cases passed"
+  echo "zot-fill-rate-probe: $passes/$cases passed"
   exit 1
 fi
 
-echo "zot-fill-rate-7341: $passes/$cases passed"
+echo "zot-fill-rate-probe: $passes/$cases passed"
 (( fails == 0 )) || exit 1

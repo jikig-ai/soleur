@@ -112,7 +112,7 @@ fi
 # applied as an
 # inner `ORDER BY dt DESC LIMIT n`. The registry heartbeat is */5, i.e. 288 rows/24h, so the
 # default silently reads the newest ~8h20m while every message below says "$WINDOW". Every
-# sibling on this stream passes it explicitly (zot-fill-rate-7341.sh, zot-restart-loop-alarm.sh
+# sibling on this stream passes it explicitly (zot-fill-rate-probe.sh, zot-restart-loop-alarm.sh
 # both use 5000). An unreported truncation on a probe that CLOSES a leak tracker is a window
 # that excludes the rows it claims to have graded.
 LIMIT="${SOLEUR_FT_LIMIT:-5000}"
@@ -128,7 +128,7 @@ if [[ -z "$RAWOUT" ]]; then
 fi
 
 # MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced, for the same
-# mechanical reason zot-fill-rate-7341.sh records: the library's `zot_trusted_region` cuts to
+# mechanical reason zot-fill-rate-probe.sh records: the library's `zot_trusted_region` cuts to
 # END OF LINE, which on a JSONEachRow row also removes the closing `"}` so the row no longer
 # decodes. The three invariants are therefore mirrored post-decode below, each labelled with the
 # library function it mirrors, and the divergence is filed for reconciliation — a JSON-aware

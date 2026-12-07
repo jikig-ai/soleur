@@ -297,7 +297,7 @@ if [[ -z "$RAWOUT" ]]; then
 fi
 
 # MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced, for the
-# mechanical reason zot-fill-rate-7341.sh and zot-last-err-redact-7500.sh both record: the
+# mechanical reason zot-fill-rate-probe.sh and zot-last-err-redact-7500.sh both record: the
 # library's `zot_trusted_region` cuts to END OF LINE, which on a JSONEachRow row also removes the
 # closing `"}` so the row no longer decodes. The invariants are mirrored post-decode below, each
 # labelled with the library function it mirrors.

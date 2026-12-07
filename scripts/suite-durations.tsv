@@ -695,7 +695,7 @@ scripts/web-host-escrow-preflight	815	measured
 scripts/web2-luks-live-6931	22966	measured
 scripts/web2-plugin-seed-8743	223	measured
 scripts/workspaces-plaintext-hold-9348	2046	measured
-scripts/zot-fill-rate-7341	3686	measured
+scripts/zot-fill-rate-probe	3686	measured
 scripts/zot-fill-rate-standing-wiring	105367	measured
 scripts/zot-last-err-redact-7500	1234	measured
 scripts/zot-mirror-diagnosis	323	measured

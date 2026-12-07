@@ -3,7 +3,7 @@
 #
 # This suite is the ONLY owner of the fill-leg contract. The leg lives in
 # .github/workflows/scheduled-zot-restart-loop.yml as four steps appended AFTER the
-# `Sentry check-in (final)` step: a probe (runs scripts/followthroughs/zot-fill-rate-7341.sh in
+# `Sentry check-in (final)` step: a probe (runs scripts/followthroughs/zot-fill-rate-probe.sh in
 # place), a FAIL filing step, a probe-defect filing step and a PASS close step. Every pass
 # condition lives inside workflow YAML, which no unit test reaches by itself, so this suite parses
 # the workflow with python3 + yaml (never grep over YAML), finds the steps by what they DO (the
@@ -93,7 +93,7 @@ mkdir -p "$HELPERS" "$SHIM"
 cat > "$HELPERS/wf.py" <<'PY'
 import json, os, re, sys, yaml
 
-PROBE_CALL = re.compile(r"\$\(bash scripts/followthroughs/zot-fill-rate-7341\.sh")
+PROBE_CALL = re.compile(r"\$\(bash scripts/followthroughs/zot-fill-rate-probe\.sh")
 ALARM_CALL = re.compile(r"\$\(bash scripts/zot-restart-loop-alarm\.sh")
 WRITE_VERB = re.compile(r"gh issue (create|comment|close)\b")
 TITLE = re.compile(r'^\s*ISSUE_TITLE="([^"]*)"\s*$', re.M)
@@ -462,7 +462,7 @@ probe_case() {
   : > "$w/summary.txt"
   if [[ "$frc" != "absent" ]]; then
     printf '%b' "$body" > "$w/body.txt"
-    printf '#!/usr/bin/env bash\ncat "%s"\nexit %s\n' "$w/body.txt" "$frc" > "$w/scripts/followthroughs/zot-fill-rate-7341.sh"
+    printf '#!/usr/bin/env bash\ncat "%s"\nexit %s\n' "$w/body.txt" "$frc" > "$w/scripts/followthroughs/zot-fill-rate-probe.sh"
   fi
   run_step "$LIVE/probe.sh" "$w" "$w/log.txt" \
     "GITHUB_OUTPUT=$w/gho.txt" "GITHUB_STEP_SUMMARY=$w/summary.txt" \
@@ -482,7 +482,7 @@ H_RECL='zot-fill-rate[#7341]: TRANSIENT reclaim_at_sample_30_left_5_samples_unde
 H_STALE='zot-fill-rate[#7341]: TRANSIENT newest_sample_95min_old_over_30min_pcent=16 samples=349 boot=46f08985 window=72h'
 H_FEW_LOW='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=3 rows_scoped=3 boot=46f08985 window=72h'
 # H_FEW_HIGH and H_FEW_12 are headers the script CANNOT emit: it prints too_few_samples only when
-# rows_scoped == n and n < 12 (scripts/followthroughs/zot-fill-rate-7341.sh, the emit site), so a
+# rows_scoped == n and n < 12 (scripts/followthroughs/zot-fill-rate-probe.sh, the emit site), so a
 # rows_scoped of 12 or more never appears. They are tripwires against a future script change, kept
 # so the 12 boundary of the benign test stays pinned if that invariant ever breaks.
 H_FEW_HIGH='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=40 rows_scoped=40 boot=46f08985 window=72h'
@@ -624,7 +624,7 @@ assert_fixture_dir "$TW"
 mkdir -p "$TW/scripts/followthroughs"
 : > "$TW/gho.txt"
 : > "$TW/summary.txt"
-printf '#!/usr/bin/env bash\nsleep 3\n' > "$TW/scripts/followthroughs/zot-fill-rate-7341.sh"
+printf '#!/usr/bin/env bash\nsleep 3\n' > "$TW/scripts/followthroughs/zot-fill-rate-probe.sh"
 ZOT_FILL_WIRING_RUN_WRAP="timeout -k 2 1"
 run_step "$LIVE/probe.sh" "$TW" "$TW/log.txt" \
   "GITHUB_OUTPUT=$TW/gho.txt" "GITHUB_STEP_SUMMARY=$TW/summary.txt" \
@@ -690,7 +690,7 @@ ck; eq "T4 FAIL: both lookups (tracker, stale defect) list open issues by label 
 ck; eq "T4 FAIL: both lookups request exactly --json number,title" "number,title;number,title" "$(lookup_json)"
 BODY="$(sed -n '/^BODY<<</,/^>>>BODY/p' "$GH_LOG")" || BODY=""
 ck; eq "T4 the body holds the verdict line" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- "$FILL_LINE_OK")"
-ck; eq "T4 the body holds the reproduce command" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh')"
+ck; eq "T4 the body holds the reproduce command" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh')"
 ck; eq "T4 the body holds the run link" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'https://github.com/o/r/actions/runs/1')"
 ck; eq "T4 the body names #7521 and not a closing keyword for it" "0" "$(printf '%s\n' "$BODY" | grep -ci -E '(close[sd]?|fix(es|ed)?|resolve[sd]?) #7521')"
 
@@ -743,7 +743,7 @@ ck; eq "T4 defect, no tracker: label then one create under the defect title with
   "$(count_in_log '^label create ci/zot-fill-rate')|$(count_fixed "--title $DEFECT_TITLE")|$(grep '^issue create' "$GH_LOG" | grep -o -- '--label \(ci/zot-fill-rate\|action-required\|observability\|domain/engineering\)' | wc -l | tr -d ' ')"
 BODY="$(sed -n '/^BODY<<</,/^>>>BODY/p' "$GH_LOG")" || BODY=""
 ck; eq "T4 the defect body holds the cause line, the reproduce command and the run link" "1|1|1" \
-  "$(printf '%s\n' "$BODY" | grep -c -F 'UNEVALUATED rc=0')|$(printf '%s\n' "$BODY" | grep -c -F 'bash scripts/followthroughs/zot-fill-rate-7341.sh')|$(printf '%s\n' "$BODY" | grep -c -F 'actions/runs/1')"
+  "$(printf '%s\n' "$BODY" | grep -c -F 'UNEVALUATED rc=0')|$(printf '%s\n' "$BODY" | grep -c -F 'bash scripts/followthroughs/zot-fill-rate-probe.sh')|$(printf '%s\n' "$BODY" | grep -c -F 'actions/runs/1')"
 ck; eq "T4 defect, no tracker: its one lookup lists open issues by label with --limit 100 and no --search" "1|0|0|0|0" "$(lookup_flags)"
 ck; eq "T4 defect: its one lookup requests exactly --json number,title" "number,title" "$(lookup_json)"
 filing_case defold "$LIVE/defect.sh" "[{\"number\":90,\"title\":\"${FAIL_TITLE}\"},{\"number\":91,\"title\":\"${DEFECT_TITLE}\"}]" "FILL_LINE=UNEVALUATED rc=0 headers=0"
