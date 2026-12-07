@@ -311,14 +311,19 @@ const REGISTRY_GZIP_BUDGET = 21_600;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
-// (#13157) The bastion's whole render is now stored base64gzip'd (bastion.tf). The byte authority is
-// terraform's own base64gzip. bastion.test.sh's BUDGET row renders a FIXTURE ingest host and measures 26,508 B
-// stored; the real render with the minted ingest URL measured 26,512 B on 2026-12-03 (task 5.2 of #13157;
-// 24,912 B before the #13376 review round); this node-zlib model is the terraform-free arm the
-// #7695 walker below requires. ~1.5 KB of slack under the budget; the cap itself is enforced by bastion.tf's
-// precondition.
-const BASTION_GZIP_BUDGET = 28_000;
-const BASTION_GZIP_FLOOR = 15_000;
+// (#13157) The bastion's whole render is stored base64gzip'd (bastion.tf). The byte authority is
+// terraform's own base64gzip; this node-zlib model is the terraform-free arm the #7695 walker below
+// requires, and the cap itself is enforced by bastion.tf's precondition (ADR-327 keeps the #13157 figures).
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,208 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-04; was 26,508 B in the same fixture shape, and the minted-URL
+// render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
+// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
+// 15,716 B (under).
+// (#12867 PR B) The proof script (raw), the gate drop-in, 02-jump.conf, the jump key, pin and gate env files and the
+// ssh_hostkey/ssh_listen stages: bastion.test.sh's BUDGET line measured 25,648 B stored (terraform 1.17.2, fixture
+// inputs, 2026-12-05; 7,120 B under the cap), and this model reads 24,604 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+const BASTION_GZIP_BUDGET = 26_100;
+const BASTION_GZIP_FLOOR = 22_600;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -1463,8 +1468,10 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
   test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
     const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
     expect(size).toBeLessThan(HETZNER_CAP);
-    expect(size).toBeLessThan(BASTION_GZIP_BUDGET);
-    expect(size).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+    const rebase =
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
+    expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
   });
 
   // ---------------------------------------------------------------------------------------
@@ -1571,8 +1578,9 @@ describe("server.tf keep/remove contract (AC3/AC5/AC6)", () => {
   test("journald b64 arg is removed (now baked, #5921)", () => {
     expect(webMap).not.toContain("journald_soleur_conf_b64");
   });
-  test("webhook_deploy_secret is retained (injected into hooks at boot)", () => {
+  test("only the primary webhook_deploy_secret is retained for birth (rotation freeze)", () => {
     expect(webMap).toContain("webhook_deploy_secret");
+    expect(webMap).not.toContain("webhook_deploy_secret_next");
   });
   test("hooks_json_b64 is removed from the web templatefile map (AC6)", () => {
     expect(webMap).not.toContain("hooks_json_b64");
@@ -1752,7 +1760,9 @@ describe("baked bootstrap installer contract (AC4/AC5/AC6/AC8/AC9)", () => {
   });
   test("hooks.json secret is injected via literal jsonencode-equivalent (AC6)", () => {
     expect(bootstrap).toContain("${jsonencode(webhook_deploy_secret)}");
+    expect(bootstrap).not.toContain("${jsonencode(webhook_deploy_secret_next)}");
     expect(bootstrap).toMatch(/json\.dumps\(secret\)/);
+    expect(bootstrap).toContain("active = False");
     expect(bootstrap).toMatch(/grep -q infra-config-status/);
   });
   test("sentinel is written LAST (AC8)", () => {

@@ -263,6 +263,10 @@ Session Summary — degrading to the pre-#7418 behaviour rather than aborting a 
 paying for. Do not reach for the guard's acknowledgement opt-out to force the write: it asserts a
 real infrastructure step was reviewed, which would be false here.
 
+### 0.8. Research Briefs: Coverage Questions, Not Word Counts
+
+Every research brief this skill writes (§1, §1.6b, and research tasks written into tasks.md) follows [research-brief-coverage.md](./references/research-brief-coverage.md): numbered coverage questions, no length target; check each Coverage list before the §1.7 write.
+
 ## Main Tasks
 
 ### 1. Local Research (Always Runs - Parallel)
@@ -299,9 +303,9 @@ echo 'SOLEUR_RULE_APPLIED rule=hr-ssh-diagnosis-verify-firewall note=When a plan
 
 This step is a single file read, not a subagent spawn. If the feature description does not match any trigger pattern, skip this step silently.
 
-### 1.5. Community Discovery Check (Conditional)
+### 1.5. Stack Skills and Community Discovery
 
-**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure (stack detection, coverage gap check, soleur:engineering:discovery:agent-finder). Skip if no uncovered stacks detected.
+**Read `${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 
@@ -318,11 +322,6 @@ Based on signals from Step 0 and findings from Step 1, decide on external resear
 **Uncertainty or unfamiliar territory → research.** User is exploring, codebase has no examples, new technology. External perspective is valuable.
 
 **Announce the decision and proceed.** Brief explanation, then continue. User can redirect if needed.
-
-Examples:
-
-- "Your codebase has solid patterns for this. Proceeding without external research."
-- "This involves payment processing, so I'll research current best practices first."
 
 ### 1.6b. External Research (Conditional)
 
@@ -852,31 +851,6 @@ Apply the returned guidance before Step 5. Advisory only — do not block, loop,
 - [ ] Mention relevant team members with @username if needed
 - [ ] Add links to external resources with descriptive text
 
-**Code & Examples:**
-
-````markdown
-# Good example with syntax highlighting and line references
-
-
-```ruby
-# app/services/user_service.rb:42
-def process_user(user)
-
-# Implementation here
-
-end
-```
-
-# Collapsible error logs
-
-<details>
-<summary>Full error stacktrace</summary>
-
-`Error details here...`
-
-</details>
-````
-
 **AI-Era Considerations:**
 
 - [ ] Account for accelerated development with AI pair programming
@@ -941,7 +915,7 @@ has already paid for once.
 
 After writing the plan file, automatically run `/plan_review <plan_file_path>` to get feedback from the reviewer panel in parallel:
 
-- **Eng panel (always):** DHH Rails Reviewer (challenges overengineering), Kieran Rails Reviewer (correctness, convention), Code Simplicity Reviewer (YAGNI) — escalating to +soleur:engineering:review:architecture-strategist +soleur:product:spec-flow-analyzer at the single-user-incident threshold.
+- **Eng panel (stack-gated, see `plan-review/SKILL.md`):** Code Simplicity Reviewer always; DHH + Kieran for Rails; soleur:engineering:review:typescript-reviewer for TypeScript; else soleur:engineering:review:architecture-strategist. The single-user-incident threshold adds the architecture seat (once) and spec-flow.
 - **Named CEO/design/devex panel (relevance-gated):** `soleur:product:cpo`/`soleur:marketing:cmo` (business), `soleur:product:design:ux-design-lead` (design), `soleur:engineering:cto` (devex) — spawned only when the plan is relevant to the lens, by an independent content scan (see `plan-review/SKILL.md`). Their findings are frequently **taste**, so `plan-review` tags each consolidated decision `decisionClass ∈ {mechanical, taste, user-challenge}` per [decision-principles.md](../brainstorm-techniques/references/decision-principles.md) (ADR-084).
 
 **After review completes**, present the consolidated feedback (agreements first, then disagreements), then apply by class:

@@ -34,10 +34,17 @@ from its root, which is how these became branch-reachable in the first place; le
 GitHub **environment secrets**, on environments whose deployment-branch policy admits `main` only:
 `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`.
 
-The Tier-B names are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN` (read/write), `CF_API_TOKEN_R2`, the
+The Tier-B names in the Doppler project (the census's `TIER_B_NAMES`,
+`tests/scripts/test-infra-privileged-tier-census.sh`) are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN`
+(read/write), `CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` (Soleur-account R2, #13199), the
 Terraform GitHub App identity (`GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_INSTALLATION_ID` /
-`GITHUB_INFRA_APP_PRIVATE_KEY`), `DOPPLER_TOKEN_WRITE`, `DOPPLER_TOKEN_GIT_DATA_ROOT` and the
-read/write R2 state pair `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY`.
+`GITHUB_INFRA_APP_PRIVATE_KEY`), the read/write R2 state pairs `TF_STATE_AWS_ACCESS_KEY_ID` /
+`TF_STATE_AWS_SECRET_ACCESS_KEY` and `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` /
+`GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY`, and the deploy-channel trio `WEBHOOK_DEPLOY_SECRET` /
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (copied one-way into `soleur-deploy-channel`, which
+is what the loader's deploy-channel arm reads; ADR-241). `DOPPLER_TOKEN_WRITE` and
+`DOPPLER_TOKEN_GIT_DATA_ROOT` are GitHub secrets read directly by their jobs (the census still
+classes both as repo-scoped), not keys of the Doppler project.
 
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
@@ -173,7 +180,7 @@ operator authorizes the change in the App or installation settings
 | `key-rotate.yml::guard` (PR opened 2026-11-02, #11294) | workflow_dispatch; job-gated on the event; writes nothing (a redaction sanity step, then the refusal ladder) | (none) | none: no Doppler credential and no Hetzner or Better Stack credential; the job's own `github.token` (`contents`, `actions`, `issues` read) for run lists, labels and open owner-step issues | **read** — GitHub API reads only | **A** — read-only; no Terraform, no secret |
 | `key-rotate.yml::apply` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: guard`, run only when the guard's `go`, `run_apply` and `redaction_ok` outputs are true | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` for `mode=rotate` only; never names the deploy trio | **write** — the chosen key's `random_id` (and, for the four `inngest_*` secrets, its `doppler_secret`); `mode=plan` applies nothing | **B** — apply on the web-platform root, already on a Tier-B environment (ADR-317) |
 | `key-rotate.yml::redeploy` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: [guard, apply]`, run only when the guard's `run_redeploy` output is true and the apply succeeded | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets in the `track.sh` step's env only (no `GH_TOKEN`, no Doppler token in that step); the job's own `github.token` (`contents`, `actions` read) for the re-checks | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294). *Superseded 2026-12-01 (`383dc19865`, #13006):* the environment is **`deploy-channel`** (Tier B, main-only), the credentials come from the narrow loader and not from repo secrets, and no baseline row exists for this workflow; they are ambient in every step after the loader, not in the `track.sh` step alone |
-| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending` | **A** — issues only; no credential |
+| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending`, or `rotate_ok_no_redeploy` for a soleur/dev key whose redeploy was skipped (#11927) | **A** — issues only; no credential |
 | `inngest-config-drift.yml::compare` | workflow_dispatch | (none) | `DOPPLER_TOKEN` → ClickHouse / Better Stack read credentials from `prd_terraform` | **read** | **A** |
 | `scheduled-inngest-health.yml::connector_census` | schedule, workflow_dispatch | (none) | `DOPPLER_TOKEN` — already the read-only token for this config | **read** | **A** |
 | `build-inngest-config-bundle.yml::build-sign-publish` | workflow_dispatch | **`inngest-config-signing`** | `DOPPLER_TOKEN_PRD` | **read** | **A** — `prd`, not `prd_terraform` |

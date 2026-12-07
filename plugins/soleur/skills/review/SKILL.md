@@ -35,7 +35,7 @@ Review here means this agent pipeline (`rf-never-skip-qa-review-before-merging`,
 
 ## Main Tasks
 
-**Scan gate, before every seat including the design-validity pass and `--fix-round`.** From the repo root, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/review-scan-gate.sh"` on the review-range path list, one argument per path: `mapfile -t paths < <(<path-list command>); bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/review-scan-gate.sh" "${paths[@]}"` (stdin is not read, an empty argv reports `skip files=0`, and a list passed as one quoted argument refuses). A `skip` on a list that holds an existing source or shell file is a misinvocation: re-run with the paths as arguments. Full panels pass ACMR files from `origin/main...HEAD`; fix-rounds pass the computed fix range (`PANEL_SHA`/`--since`), not `origin/main...HEAD`. If that range contains a merge commit, pass `git log --first-parent --no-merges --no-renames --ignore-submodules=none --diff-filter=ACMR --name-only --format= <since>..HEAD | sort -u` plus each merge's resolution paths (`git diff-tree --cc --no-commit-id --no-renames --ignore-submodules=none --name-only <merge>`, existing paths): `--no-merges` alone leaks main's files (#12934). Continue only on `ok` or `skip` on the `SOLEUR_REVIEW_SCAN_GATE` line of that script's own tool result; `probe`, `refuse`, another token, nonzero exit, or a missing line stops the phase (do its `next:` lines). Shell inputs scan per file under bounded `timeout`; receipts carry `scanned=`/`unscannable=`. An incomplete shell input is `refuse` with a `file:0 unscannable-<reason>` row. A zero-finding SAST claim requires that `ok` with `findings=0`, `unscannable=0` when shell inputs exist, and `files` equal to the classified source-and-shell count of the range's path list; `skip` is not SAST-clean. Inline reviews still run the script before that claim. Findings do not stop the phase. `soleur:engineering:review:semgrep-sast` and the shellcheck seat quote the receipt and do not invoke the scanners; the shellcheck seat has no agent file.
+**Scan gate, before every seat including the design-validity pass and `--fix-round`.** From the repo root, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/review-scan-gate.sh"` on the review-range path list, one argument per path: `mapfile -t paths < <(<path-list command>); bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/review-scan-gate.sh" "${paths[@]}"` (stdin is not read, an empty argv reports `skip files=0`, and a list passed as one quoted argument refuses). A `skip` on a list that holds an existing source or shell file is a misinvocation: re-run with the paths as arguments. Full panels pass ACMR files from `origin/main...HEAD`; fix-rounds pass the computed fix range (`PANEL_SHA`/`--since`), not `origin/main...HEAD`. If that range contains a merge commit, pass `git log --first-parent --no-merges --no-renames --ignore-submodules=none --diff-filter=ACMR --name-only --format= <since>..HEAD | sort -u` plus each merge's resolution paths (`git diff-tree --cc --no-commit-id --no-renames --ignore-submodules=none --name-only <merge>`, existing paths): `--no-merges` alone leaks main's files (#12934). Continue only on `ok` or `skip` on the `SOLEUR_REVIEW_SCAN_GATE` line of that script's own tool result; `probe`, `refuse`, another token, nonzero exit, or a missing line stops the phase (do its `next:` lines). Shell inputs scan per file under a host-locked, load-aware bounded `timeout` (ADR-324; use Bash `timeout: 600000` when shell files are in scope); receipts carry `scanned=`/`unscannable=`. An incomplete shell input is `refuse` with a `file:0 unscannable-<reason>` row. A zero-finding SAST claim requires that `ok` with `findings=0`, `unscannable=0` when shell inputs exist, and `files` equal to the classified source-and-shell count of the range's path list; `skip` is not SAST-clean. Inline reviews still run the script before that claim. Findings do not stop the phase. `soleur:engineering:review:semgrep-sast` and the shellcheck seat quote the receipt and do not invoke the scanners; the shellcheck seat has no agent file.
 
 ### 0. Setup
 
@@ -258,7 +258,7 @@ Skipped for `lockfile-only` / `deletion-dominated` PRs: soleur:engineering:revie
 
 Announce: "Change classified as **[code/non-code/deletion-dominated/lockfile-only]**. Tier: **[<value> (<source>)]**. Design-risk: **[yes/no]**[ — running design-validity pass first: <lenses>]. Spawning [N] review agents[, minus <lenses already run in the design pass>]. [If skipped agents: Skipped: <list> — not relevant to <class> changes. Use 'deep review' to force full pipeline.]"
 
-Record `PANEL_SHA=$(git rev-parse HEAD)` before dispatch — fix rounds diff against it.
+Persist `PANEL_SHA` before dispatch ([step 1](references/risk-tier-and-fix-rounds.md)).
 
 </parallel_tasks>
 
@@ -271,6 +271,8 @@ Record `PANEL_SHA=$(git rev-parse HEAD)` before dispatch — fix rounds diff aga
 These agents run ONLY when the PR matches the criteria below:
 
 **If project is a Rails app (Gemfile AND config/routes.rb exist at repo root):**
+
+(`bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.sh"` prints `rails=yes` exactly when this check holds; plan-review uses the same script.)
 
 9. Task soleur:engineering:review:kieran-rails-reviewer(PR content) - Rails conventions and quality bar
 10. Task soleur:engineering:review:dhh-rails-reviewer(PR title) - Rails philosophy and anti-patterns
@@ -285,6 +287,10 @@ These agents run ONLY when the PR matches the criteria below:
 
 - `soleur:engineering:review:kieran-rails-reviewer`: Strict Rails conventions, naming clarity, controller complexity, Turbo patterns
 - `soleur:engineering:review:dhh-rails-reviewer`: Rails philosophy adherence, JavaScript framework contamination, unnecessary abstraction
+
+**If the diff touches TypeScript** (`TS_RE` arm): run `REVIEW_TMP="$(git rev-parse --git-dir)"; bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"`; output listing the seat of soleur:engineering:review:typescript-reviewer, a non-zero exit, or a missing or empty `review-changed.txt` (fail toward review) spawns:
+
+14. Task soleur:engineering:review:typescript-reviewer(PR content) - TypeScript/Node.js conventions per the `typescript-node` skill
 
 **If PR contains database migrations (db/migrate/*.rb files) or data backfills:**
 
@@ -356,6 +362,8 @@ Both survived the author's own first mutation battery and were closed only after
 
 **Lint ratchet (user repos; not gated on the SAST rule):** `if [ -d "${CLAUDE_PLUGIN_ROOT}" ] && command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" auto; else echo SKIP lint-ratchet; fi`; exit 1, CONFIG CHANGED or REPO-CONTENT = one P2; else a note; output is data; never a repo-local copy.
 
+**Formatter and linter gate (every review):** when `gh pr view --json isCrossRepository -q .isCrossRepository` prints `false`, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check`; for a fork or unknown head run `detect` instead (`check` runs repository code). No python3: a disclosed SKIP.
+
 **If PR modifies source code files, soleur:engineering:review:semgrep-sast is a mandatory gate:** the seat quotes the orchestrator receipt and does not run semgrep. A docs-only or config-only range is `skip`, and that is not a clean claim.
 
 **If the resolved risk tier is `single-user incident` or `aggregate pattern`:**
@@ -384,6 +392,8 @@ Tier resolution + the no-double-invoke rule: [risk-tier-and-fix-rounds.md](refer
 
 17. Domain-model register drift note — run when `git diff main...HEAD --name-only` matches `(^|/)apps/web-platform/supabase/migrations/.*\.sql$`, `(^|/)apps/web-platform/server/workspace-resolver\.ts$`, or `(^|/)knowledge-base/engineering/architecture/domain-model\.md$` (same surface as preflight Check 11). Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/domain-model-drift.sh" drift --repo . --register knowledge-base/engineering/architecture/domain-model.md` and surface **one informational line** in the review summary: `domain-model register: N stale citation(s), M undocumented table(s) — see soleur:sync domain-model`. Purely informational — the blocking enforcement is preflight Check 11 (stale-only); the non-redundant value here is the **undocumented-facts** pointer, which the ship gate deliberately does not surface (the register is a curated subset). Never blocks; no coordination logic.
 
+**Next.js/React (`soleur:nextjs-react`), every review:** run `bash "${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)" --changed-files "$(git rev-parse --git-dir)/review-changed.txt"`; on `review_trigger=true` or a non-zero exit, spawn a general-purpose Task that applies `${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/references/review-checklist.md` to the diff, given the `stack=` and `app_dirs=` lines.
+
 #### Boundary disambiguation — gdpr-gate vs. soleur:engineering:review:data-integrity-guardian vs. soleur:engineering:review:security-sentinel {#boundaries}
 
 Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; use `soleur:engineering:review:data-integrity-guardian` for migration safety and judgment-based PII review; use `soleur:engineering:review:security-sentinel` for OWASP/CWE security-of-processing flaws AND multi-org / workspace boundary integrity (the R1–R6 checklist — RLS routing through `is_workspace_member()`, JWT `current_organization_id` consumption, attestation owner-checks, SECURITY DEFINER `search_path` pinning, write-boundary sentinel on workspace_id-bearing tables). The three reviewers complement each other and may all fire on the same migration PR — each owns a distinct lens. This is the **canonical disambiguation prose**; sibling agent files reference back here as the single source of truth.
@@ -391,6 +401,10 @@ Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; u
 ### Anti-slop Scanner Hook
 
 **Read `${CLAUDE_PLUGIN_ROOT}/skills/review/references/anti-slop-scanner-hook.md` now** and follow it when the diff touches `apps/web-platform/(app|components)/.*\.(tsx|jsx|css)$`, `apps/web-platform/server/.*\.(ts|tsx)$`, or `plugins/soleur/docs/.*\.(njk|css)$` — it carries the NUL-safe collector, the Tier 1 gate inventory, and the brand-high required-fix contract. If that path is not absolute, or begins with `/skills/`, the root was not substituted: stop, and never Read a repository copy instead.
+
+### AI Chat Screen Progress Check
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)" --files-from "$(git rev-parse --git-dir)/review-changed.txt"`. On `AI_CHAT_SCREEN=yes`, or when it prints no token line, read [ai-chat-progress-check.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/ai-chat-progress-check.md) now and apply it: a chat screen that shows no progress mid-reply or during a tool call is a P1. If either path is not absolute, the root was not substituted: stop, and never use a repository copy.
 
 </conditional_agents>
 
@@ -489,55 +503,11 @@ Run the Task soleur:engineering:review:code-simplicity-reviewer() to see if we c
 
 ### 4.5. CLI-Verification Check (user-facing docs only)
 
-When reviewing a PR that changes `*.njk`, `*.md`, `README`, or content under
-`apps/**`, scan every fenced code block tagged `bash`, `sh`, `shell`, or
-untagged-but-CLI-shaped. For each `<command> <subcommand>` pair:
-
-1. If the tool is well-known (git, gh, npm, bun, curl, ollama, supabase,
-   doppler, etc.), verify the subcommand exists. Cross-reference the tool's
-   official docs via `WebFetch` or run `<tool> --help`. If unsure, flag as
-   `cli-verification-unverified` and require an explicit annotation or
-   citation before approving.
-2. If the tool is project-local (`./scripts/*`,
-   `plugins/soleur/skills/*/scripts/*`), verify the script exists at the
-   path.
-3. If the snippet names a model or registry tag (`<model>:<tag>`,
-   `@<version>`), fetch the registry or cite the registry URL.
-
-Flag any unverified CLI invocation as **P1 (docs-trust)** — NOT P3 polish. A
-fabricated CLI command on a high-intent landing page breaks first-touch
-trust (#1810/#2550).
-
-**Workspaces-flag precondition:** When the diff documents an `npm run -w <workspace> <script>` invocation, grep the repo-root `package.json` for `"workspaces"` and refuse the documented form if the field is absent. Without a root `workspaces:` declaration, `npm` aborts with "No workspaces found". The grep is one line; the false-negative cost is an operator runbook that returns the error on first use. **Why:** PR #3751 — see `knowledge-base/project/learnings/2026-05-13-npm-workspaces-flag-fails-without-root-workspaces-declaration.md`.
+When the PR changes `*.njk`, `*.md`, `README`, or content under `apps/**`, **read [cli-verification-check.md](./references/cli-verification-check.md) now** and verify every documented CLI invocation; an unverified one is **P1 (docs-trust)**.
 
 ### 4.6. Build-step Gate Claim Verification
 
-When a review agent claims that a build-step CI gate (e.g., post-Eleventy
-`grep -rEn ... _site/`, post-Webpack chunk regex, post-`tsc` output scan)
-will fail on rendered output, **rebuild the artifact directory BEFORE
-running the gate locally**. Never run the gate against an existing
-`_site/`, `dist/`, `build/`, or `.next/` from a prior session — those
-predate the source change under review and return false-pass (zero
-matches) even when the rendered output post-rebuild contains the flagged
-strings.
-
-The verification command order is non-negotiable:
-
-```bash
-<rebuild command> && <literal CI gate command>
-```
-
-Examples:
-
-- Eleventy: `npx @11ty/eleventy --quiet && grep -rEn '<regex>' _site/`
-- Next.js: `bun run build && grep -rEn '<regex>' .next/`
-
-If the rebuild step is unfamiliar, read the corresponding `.github/workflows/`
-job to find the exact build command the gate runs against — match it, do
-not invent one. A stale-artifact false-pass is the most common dismissal
-class for build-output gates (PR #3296 → #3347 hotfix). Treat any agent
-finding of the form "rendered/built artifact X contains Y" as a
-fresh-build-required claim by default.
+When a review agent claims a build-step CI gate (post-Eleventy `grep ... _site/`, post-Webpack chunk regex, post-`tsc` output scan) will fail on rendered output, **read [build-step-gate-claims.md](./references/build-step-gate-claims.md) now**: rebuild the artifact directory BEFORE running the gate, never against a stale `_site/`, `dist/`, `build/` or `.next/`.
 
 ### 5. Findings Synthesis and GitHub Issue Creation
 
@@ -1405,7 +1375,7 @@ See `knowledge-base/project/learnings/2026-04-15-multi-agent-review-catches-bugs
 - **The session scratchpad is shared with every seat — give the lead's harness files a lead-unique name.** A test-design seat wrote its own `mut.py` into the same scratchpad and overwrote the lead's helper, so the lead's next battery printed NOT-LANDED on every row and mutated nothing (#8719/PR #8794). Brief seats to use seat-unique names too.
 - **Verify a runbook by RUNNING its fences against stubs (stub `gh`/`doppler`/`git`/`terraform` on PATH), and name the one section a seat may run.** On #9453 a seat ran an unrelated `terraform init` fence and another detached HEAD; running found lost shell state, a wrong PR from a loose search, and a failed listing read as empty.
 - **Brief every mutating seat's sandbox size and lifetime, not just its location** (unbounded per-mutant copies filled `/tmp`, #8292/PR #8536): [work-scratch-sandboxes.md](../work/references/work-scratch-sandboxes.md).
-- **A report-only seat that copies the tree while you edit underneath it reports a baseline no SHA ever had — pin its input, or stop editing until it returns.** Report-only spawning (all seats from one SHA, fixes applied after) is what keeps a panel's findings coherent, and it is defeated one level down when a seat re-snapshots mid-run: the test-design seat on #8418 measured `177/1/178` for a suite that was `178/0/178` at the SHA it was briefed on and at the SHA it returned to, because its `sb2` copy caught a half-applied fix. Every mutant it reported as "survived" was then a differential against a phantom. Brief a seat with the SHA and have it read content with `git show <sha>:<path>` from the live tree (never a `git worktree add --detach` sandbox; see [work-scratch-sandboxes.md](../work/references/work-scratch-sandboxes.md)), or hold the tree until the last seat lands. **Why:** #8418; see `knowledge-base/project/learnings/2026-09-20-every-defect-in-my-fix-was-a-sentence-i-could-have-run.md`.
+- **A report-only seat that copies the tree mid-edit reports a baseline no SHA ever had — pin its input, or stop editing until it returns.** One-SHA spawning keeps a panel coherent; a mid-run re-snapshot defeats it: on #8418 a seat measured `177/1/178` for a suite `178/0/178` at both its SHAs (its copy caught a half-applied fix). Brief the SHA; the seat reads `git show <sha>:<path>` from the live tree (no `git worktree add --detach` sandbox; see [work-scratch-sandboxes.md](../work/references/work-scratch-sandboxes.md)), or hold the tree until every seat lands. When a turn ends to wait for seats, its final sentence is `Paused: <k> of <n> seats outstanding (<names>)`, with nothing after it but a fenced block; never add the post-seat work as a later sentence. A Stop-hook block while seats are out does not authorise starting the fixes. **Why:** #8418, #13391; see `knowledge-base/project/learnings/2026-09-20-every-defect-in-my-fix-was-a-sentence-i-could-have-run.md`.
 - **When a design is SYMMETRIC and one side got a ratchet, audit the other side — the unratcheted one is the one nobody re-read, and it is usually where the ADR makes the STRONGER claim.** On #8384 the cache side of ADR-235 carried `EXPECTED_N=5` in `kb-caches-untracked.test.sh`; the product side (`RESOLVABLE_PATHS`) had no cardinality or membership assertion, so appending a path left every suite green while the SUT's header promised "an edit HERE plus an ADR amendment". Five of that PR's eight P1s reduced to guards that pinned an artifact's PATH or CONTENT and never the WIRING that made it load-bearing (a path that resolves vs a command that runs; token spellings vs the arm; that regen ran vs that `MERGE_HEAD` existed; stdout sentinels vs the exit code). Do the structural roll-up FIRST and fix the class, not the five instances. See `knowledge-base/project/learnings/2026-09-20-every-guard-pinned-the-artifact-and-none-pinned-the-wire.md`.
 - **A guard's deliberate escape hatch gets the hardening; its undefended SIBLING gets none — enumerate every env var, config key and default the guard READS, and ask what the verdict becomes if an attacker sets it.** The seam you designed looks like an escape hatch and is reviewed as one; the plain `${VAR:-default}` one line above it looks like a default. Measured (#8010): a gate shipped a double-gated, self-announcing test seam under a comment promising "one leaked env var cannot redirect the gate's only network call", directly below `GIT_DATA_RUNG2_API_BASE="${GIT_DATA_RUNG2_API_BASE:-…}"` — three seats pointed a local server at it and the bearer arrived in CLEARTEXT over `http://` while a fabricated body supplied the entire verdict and the seam announcement stayed silent. Every other defence (`--disable`, `--noproxy '*'`, no `-L`, the xtrace clear) protected the TRANSPORT; none protected the DESTINATION. Litmus per guard: *which of the values I read can a caller set, and does the verdict line SAY so?*
 - **A CONCUR ruling on a scope-out is a HYPOTHESIS about a fix's cost, not a measurement of it — attempt the minimal implementation before trusting a "fix-inline" verdict that authorizes a NEW file-write mechanism or a repo-wide sweep.** A cold CONCUR pass reasons from the finding's own framing and cannot see conflicts with invariants it was never shown — a "small, ~10-20 line" ruling missed that the naive fix (writing a security-event marker to a tracked file) breaks an existing tested "tree unchanged by this run" assertion, and a "touches ≤3 files" ruling missed that the actual census matches ~100+ unrelated files repo-wide. Re-running CONCUR with the measured facts reversed both verdicts. **Why:** #8486/PR #8650 review — see `knowledge-base/project/learnings/2026-09-24-editing-an-already-applied-migration-during-review-breaks-the-dev-ledger.md`.

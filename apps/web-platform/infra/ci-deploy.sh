@@ -3510,9 +3510,13 @@ sdk_bash_smoke_stale_event() {
   return 0
 }
 
-# run_kb_semantic_canary_probe: NON-BLOCKING dark-launch (#13311, ADR-337; wg-dark-launch-deploy-gates).
-# Runs weight-free integrity, module-resolve, and node:sqlite verification inside the canary container
-# without loading ONNX weights (<15 MiB RSS within 1536m canary cap). Never gates or rolls back deploys.
+# run_kb_semantic_canary_probe: BLOCKING canary gate (#13311, ADR-337; promoted per CTO Ruling T2, 2026-12-06
+# after #13455 72h OOM soak passed). Runs weight-free integrity, module-resolve, and node:sqlite FTS5
+# verification inside the canary container without loading ONNX weights (<15 MiB RSS within 1536m cap).
+# Pre-check absence (`pre_rc != 0`, verdict=probe_absent) and #4941 infra exit codes
+# (124/125/126/127/137/143, verdict=infra_error) stay non-blocking (return 0) so rollbacks to
+# pre-Stage-3 images and transient daemon/timeout/OOM-killer hiccups never falsely roll back deploys.
+# Any other non-zero exit blocks promotion (sets canary_kb_semantic_probe_failed and returns 1).
 KB_SEMANTIC_CANARY_PROBE="${KB_SEMANTIC_CANARY_PROBE:-/app/scripts/kb-semantic-canary-probe.mjs}"
 KB_SEMANTIC_CANARY_PROBE_TIMEOUT="${KB_SEMANTIC_CANARY_PROBE_TIMEOUT:-15}"
 run_kb_semantic_canary_probe() {
@@ -3532,13 +3536,20 @@ run_kb_semantic_canary_probe() {
   else
     probe_rc=$?
   fi
-  out="$(printf '%s' "$out" | tr '\r\n' '  ' | tr -cd '\040-\176' | cut -c1-240)"
+  out="$(printf '%s' "$out" | LC_ALL=C tr '\r\n' '  ' | LC_ALL=C tr -cd '\040-\176' | LC_ALL=C cut -c1-480)" || out=""
   if [[ "$probe_rc" -eq 0 ]]; then
-    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 non_blocking=true detail=${out}" || true
-  else
-    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${probe_rc} non_blocking=true detail=${out}" || true
+    logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=ok rc=0 blocking=true detail=${out}" || true
+    return 0
   fi
-  return 0
+  case "$probe_rc" in
+    124|125|126|127|137|143)
+      logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=infra_error rc=${probe_rc} non_blocking=true detail=${out}" || true
+      return 0
+      ;;
+  esac
+  logger -t "$LOG_TAG" "KB_SEMANTIC_CANARY_PROBE verdict=fail rc=${probe_rc} blocking=true detail=${out}" || true
+  CANARY_FAIL_REASON="canary_kb_semantic_probe_failed"
+  return 1
 }
 
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
@@ -5983,15 +5994,22 @@ case "$COMPONENT" in
       CANARY_HEALTHY=false
     fi
 
+    # #13311 (ADR-337; canary-probe-set.md layer 6; promoted per CTO Ruling T2, 2026-12-06 after #13455 72h OOM soak passed):
+    # weight-free KB semantic canary gate (baked model SHA256 integrity, @huggingface/transformers resolution, node:sqlite FTS5).
+    # Runs after inngest_link_canary_check and before non-blocking run_sdk_bash_smoke || true.
+    # probe_absent (pre_rc != 0) and #4941 infra exit codes (124/125/126/127/137/143) remain non-blocking (return 0).
+    if [[ "$CANARY_HEALTHY" == "true" ]] && ! run_kb_semantic_canary_probe; then
+      CANARY_HEALTHY=false
+    fi
+
     # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). One real wrapped Bash call
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
     # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
-    # It runs AFTER the last promotion gates (the key and Inngest link checks above) so that a probe OOM in the memory-capped canary, or a probe
+    # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe
     # still running after a host-cap 124, cannot fail that gate and roll back a healthy deploy, even indirectly (2026-10-19 review ruling; rationale: ADR-079 addendum).
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
-      run_kb_semantic_canary_probe || true
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then

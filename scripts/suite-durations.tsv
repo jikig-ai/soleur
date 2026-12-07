@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1535
-# generated-at=2026-12-04T08:19:51Z
+# default-weight-ms=1532
+# generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -105,6 +105,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	472	measured
 plugins/soleur/scripts/completion-floor.test.sh	7	measured
 plugins/soleur/scripts/delegation-verify.test.sh	192834	measured
 plugins/soleur/scripts/emit-decision.test.sh	299	measured
+plugins/soleur/scripts/format-lint-gate.test.sh	1539	floor
 plugins/soleur/scripts/merge-effect-class.test.sh	8027	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	11460	measured
 plugins/soleur/scripts/precommit-guard.test.sh	586	measured
@@ -163,6 +164,10 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	76	me
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	14	measured
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	45	measured
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	240	measured
+plugins/soleur/skills/mastra/test/detect-mastra.test.sh	1539	floor
+plugins/soleur/skills/mastra/test/no-egress.test.sh	1539	floor
+plugins/soleur/skills/mastra/test/privacy-check.test.sh	1539	floor
+plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1539	floor
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	83	measured
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	298	measured
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
@@ -229,6 +234,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	181	measured
 plugins/soleur/test/drain-prs.test.sh	550	measured
 plugins/soleur/test/ext-filter-detect-hook.test.sh	120	measured
 plugins/soleur/test/fanout-suite-scope.test.sh	23760	measured
+plugins/soleur/test/feature-orchestrator-graph.test.sh	1539	floor
 plugins/soleur/test/fixture-cd-containment.test.sh	1535	measured
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	11146	measured
 plugins/soleur/test/fixture-env-adoption.test.sh	11601	measured
@@ -301,6 +307,7 @@ plugins/soleur/test/pencil-adapter-auth-hard-fail.test.sh	138	measured
 plugins/soleur/test/pencil-post-save-gate.test.sh	652	measured
 plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	20	measured
 plugins/soleur/test/plugin-version.test.sh	10126	measured
+plugins/soleur/test/postmerge-inngest-family.test.sh	1535	floor
 plugins/soleur/test/pr-fanout-ledger.test.sh	37879	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	87696	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	35140	measured
@@ -334,9 +341,11 @@ plugins/soleur/test/scripts-shard-totality.test.sh	16980	measured
 plugins/soleur/test/seat-liveness.test.sh	1539	floor
 plugins/soleur/test/session-state.test.sh	40179	measured
 plugins/soleur/test/shell-argv-parity.test.sh	1106	measured
+plugins/soleur/test/shellcheck-polite.test.sh	4539	estimate
 plugins/soleur/test/ship-battery-owed.test.sh	34783	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	44522	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	1355	measured
+plugins/soleur/test/ship-local-merge-no-remote.test.sh	1539	floor
 plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh	146915	measured
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	2051	measured
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	34730	measured
@@ -420,6 +429,7 @@ scripts/ci-oracle-lane	28977	measured
 scripts/ci-oracle-review	806	measured
 scripts/ci-parked-hold	5676	measured
 scripts/ci-push-dedupe	161777	measured
+scripts/cla-startup-failure-check	1535	floor
 scripts/classify-workflow-transitions	1834	measured
 scripts/compound-promote	1146	measured
 scripts/compound-promote-draft-edit-10552	5465	measured
@@ -479,7 +489,6 @@ scripts/git-data-reboot-evidence-landed-8210	1407	measured
 scripts/git-data-rehearsal-evidence-8211	14070	measured
 scripts/git-data-replication-signal-11704	2158	measured
 scripts/guard-vacuity-floor	56001	measured
-scripts/health-colo-capture-12846	2147	measured
 scripts/host-kernel-cadence-12008	7436	measured
 scripts/host-tcp-exposure	9807	measured
 scripts/hosted-destroy-ask-window-9776	11174	measured
@@ -616,6 +625,7 @@ scripts/pre-push-ratchet-lane	10803	measured
 scripts/probe-github-app-mint	673	measured
 scripts/probe-legal-corpus-truth-live	116	measured
 scripts/prod-version-drift-check	15137	measured
+scripts/r2-soleur-token-expiry-13505	1535	floor
 scripts/raise-tmp-tmpfs-ceiling	1279	measured
 scripts/registry-htpasswd-stdin-10119	1201	measured
 scripts/registry-luks-live-8386	2737	measured

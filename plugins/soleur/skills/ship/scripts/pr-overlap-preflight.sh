@@ -45,7 +45,8 @@
 # on the last line. Without `timeout`/`gtimeout` the clock is checked before every call.
 #
 # Output: a plain-language human block, then ONE last line for the calling agent:
-#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
+# `skipped=no-remote`: the repository has no git remote at all, so nothing can overlap; no gh call.
 # A change from outside the team is shown as a link only: its title is never printed.
 # Titles are attacker-controllable text on a public repository: they are printed as data (control,
 # format, bidirectional and line-separator characters stripped, change number and conventional-commit
@@ -157,6 +158,16 @@ while [ $# -gt 0 ]; do
     *) usage_error "the request to this check had an option I do not recognise" ;;
   esac
 done
+
+# No git remote at all: no other open change can exist, so "nothing overlaps" is the true answer,
+# not "could not check". One plain line plus the machine line, before any gh/jq probe. Its own
+# printf, not finish(): finish() can add a second plain line and echoes --vehicle. Any git failure
+# falls through to the normal path. Ship's no-remote path: ../references/no-remote-local-merge.md.
+if command -v git >/dev/null 2>&1 && NR_REMOTES="$(git remote 2>/dev/null)" && [ -z "$NR_REMOTES" ]; then # mut:noremote
+  say "There is no remote here, so no other open work can overlap with this change."
+  printf 'SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote\n'
+  exit 0
+fi
 
 command -v gh >/dev/null 2>&1 || cannot_check "the GitHub tool is not available here" noretry
 command -v jq >/dev/null 2>&1 || cannot_check "a required reading tool is not available here" noretry

@@ -91,14 +91,15 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 | `compound` | Capture learnings for future work |
 | `ship` | Prepare the feature for production deployment |
 | `one-shot` | Full autonomous workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 
 ## Components
 
 | Component | Count |
 |-----------|-------|
-| Agents | 69 |
+| Agents | 70 |
 | Commands | 4 |
-| Skills | 108 |
+| Skills | 113 |
 | MCP Servers | 5 |
 
 ## Agents
@@ -138,14 +139,14 @@ Agents are organized by domain, then by function.
 | `legal-document-generator` | Generate draft legal documents (Terms, Privacy Policy, Cookie Policy, GDPR, AUP, DPA, Disclaimer) |
 | `legal-compliance-auditor` | Audit legal documents for compliance gaps, outdated clauses, and cross-document consistency |
 
-### Engineering (33)
+### Engineering (34)
 
 | Agent | Description |
 |-------|-------------|
 | `cto` | Engineering domain leader -- assesses technical implications and flags architecture risks during brainstorm and planning |
 | `prompt-engineer` | Author, optimize, and test prompts and agent/skill definitions; ship happy/edge/failure prompt test cases |
 
-#### Review (17)
+#### Review (18)
 
 | Agent | Description |
 |-------|-------------|
@@ -165,6 +166,7 @@ Agents are organized by domain, then by function.
 | `security-sentinel` | Security audits, vulnerability assessments, and multi-org / workspace boundary integrity (R1-R6 checklist) |
 | `semgrep-sast` | Deterministic SAST scanning using semgrep CLI for known vulnerability patterns |
 | `test-design-reviewer` | Score test quality using Farley's 8 properties with weighted rubric |
+| `typescript-reviewer` | Review TypeScript/Node.js changes against the `typescript-node` skill (type safety, promises, ESM layout, strictness, TSDoc) |
 | `user-impact-reviewer` | Enumerate user-facing failure modes when a plan declares Brand-survival threshold = single-user incident |
 
 #### Discovery (2)
@@ -288,15 +290,19 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 |-------|-------------|
 | `agent-native-architecture` | Build AI agents using prompt-native architecture |
 | `agent-native-audit` | Run comprehensive agent-native architecture review |
+| `ai-elements` | Build AI chat and agent screens in React/Next.js with AI Elements, the project's brand, and visible progress |
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `atdd-developer` | Acceptance Test Driven Development with RED/GREEN/REFACTOR permission gates |
 | `code-to-prd` | Reverse-engineer a Next.js codebase into a redacted PRD for buyer/investor handoff |
 | `dhh-rails-style` | Write Ruby/Rails code in DHH's 37signals style |
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
+| `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no session content sent off-machine |
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
+| `nextjs-react` | Next.js and React guidance for plan, work and review, deferring to the project's own Next.js docs |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
+| `typescript-node` | TypeScript/Node.js style, ESM package layout, strict tsconfig, TSDoc, and Biome formatter/linter defaults |
 | `user-story-writer` | Decompose features into INVEST-compliant stories using Elephant Carpaccio |
 
 ### Review & Planning
@@ -329,6 +335,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `invoice` | Get paid via your own Stripe account: list who owes you, create/send behind an approval preview, chase overdue (test mode only in v1) |
 | `merge-pr` | Autonomous single-PR merge with conflict resolution and cleanup |
 | `one-shot` | Full autonomous engineering workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 | `pencil-setup` | Auto-detect, install, and register Pencil MCP server with Claude Code CLI |
 | `rclone` | Upload files to S3, Cloudflare R2, Backblaze B2, and cloud storage |
 | `reproduce-bug` | Reproduce bugs using logs, console, and browser screenshots |

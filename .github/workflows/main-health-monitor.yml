@@ -120,9 +120,10 @@ concurrency:
   # is what makes a missed run legible either way.
   cancel-in-progress: false
 
+# Read-only by default: the six legs run third-party code (the kb-semantic tree loads onnxruntime and
+# sharp) and never touch issues. Only `report` (the filer and closer) gets issues: write (#12990 review).
 permissions:
   contents: read
-  issues: write
 
 # TOOLCHAIN PINS — the legs run the suites of EVERY ci.yml shard, so between
 # them their environments are the UNION of those shards' toolchains.
@@ -206,8 +207,7 @@ jobs:
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -326,8 +326,7 @@ jobs:
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -393,7 +392,11 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------
-  # LEG: bun-side suites — mirrors ci.yml's test-bun toolchain.
+  # LEG: bun-side suites — mirrors ci.yml's test-bun toolchain. The install set is
+  # pinned by the (PAR) row of plugins/soleur/test/main-health-monitor-workflow.test.sh:
+  # every `npm ci` directory and cache-dependency-path entry of ci.yml's same-named job
+  # must also appear here (#12990 — the kb-semantic install was missing, so the AT4
+  # probe, forced on by CI=true, failed with ERR_MODULE_NOT_FOUND).
   # ---------------------------------------------------------------------------
   test-bun:
     runs-on: ubuntu-24.04
@@ -413,9 +416,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            plugins/soleur/lib/kb-semantic/package-lock.json
 
       - name: Install root dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install kb-semantic dependencies
+        working-directory: plugins/soleur/lib/kb-semantic
         run: npm ci --ignore-scripts
 
       # 10-min floor; ci.yml's test-bun p90 is under 2 min.
@@ -785,6 +794,9 @@ jobs:
     needs: [test-webplat, test-webplat-mutations, test-bun, test-scripts, test-scripts-heavy, test-infra]
     if: always()
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 15
     env:
       # The leg ids the reporter expects artifacts for — one per matrix leg plus

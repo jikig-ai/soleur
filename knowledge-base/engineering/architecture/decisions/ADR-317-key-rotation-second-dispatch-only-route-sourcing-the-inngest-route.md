@@ -104,7 +104,7 @@ Build ONE dispatch-only workflow, `.github/workflows/key-rotate.yml`, with body 
   still does not trust the dispatch. The dev keys follow parity with ADR-307.
 - **F3, the `_dev` keys redeploy too (see Amendment 2026-12-01).** A dev rotation is the shakedown of the whole route and does not count unless `track.sh`
   reports success; a dev rotation that skips the redeploy would not exercise the route's last leg. The production redeploy gives a
-  dev key no pickup (no production container reads `soleur/dev`); making it skippable once the route has run is #11927.
+  dev key no pickup (no production container reads `soleur/dev`); making it skippable once the route has run is #11927 (see Amendment 2026-12-05).
 - **Trio isolation (F7; see Amendment 2026-12-01).** The deploy trio (`WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) is named in
   exactly one step's `env:` (the `track.sh` step of the redeploy job, no `GH_TOKEN`, no Doppler token); the apply job holds the
   Tier-B credentials and never names the trio. The separation is text-level only until #9294 closes: the Terraform job can read the
@@ -179,9 +179,45 @@ Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and
   stands at the text level only, as F7 says, until #9294 closes (whether `prd_terraform` still holds the trio was not read here). "Exactly one step" was already untrue since the vector leg (#11920).
 - **F3 and #11927.** Skipping the redeploy for dev keys is ruled "yes in principle, later". Trigger: the first dev-key `rotate_ok` at a
   head containing the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy` from a committed per-key column in
-  `scripts/key-rotate.sh`, never a dispatch input. Not built; today every rotate redeploys.
+  `scripts/key-rotate.sh`, never a dispatch input. Not built at the time; superseded by Amendment 2026-12-05.
 - **Hold.** A CTO ruling held rotations on 2026-12-01 and the hold closed the same day; the dated note at the top of the runbook
   ([key-rotation.md](../../operations/runbooks/key-rotation.md)) owns the cause and the run that ended it.
+
+Amendment (2026-12-05, Closes #11927): the three `soleur/dev` keys skip the fleet redeploy. Ruled by CTO agent, 2026-12-05. This
+builds the F3 skip that the 2026-12-01 amendment ruled "yes in principle, later".
+
+- **Trigger met.** Run 47554189774 is a dev-key rotate that ended `rotate_ok` (post-state `dev: present-changed`, redeploy
+  canary-then-prod green). It ran at head 65abb56c22, which contains the PR #13239 fix f060db92d4.
+- **The column and its invariant (F1).** `scripts/key-rotate.sh` carries a committed array `KK_NO_REDEPLOY_KEYS` next to `KK_KEYS`:
+  `inngest_manual_trigger_secret_dev`, `inngest_signing_key_dev`, `inngest_event_key_dev`. It is never a dispatch input. The helper
+  `kk_no_redeploy` checks at runtime that the key is listed, has at least one `KK_COPIES` row, and that every such row is project
+  `soleur`, config `dev`. Otherwise the key redeploys, so a prd key listed by mistake fails safe. Any unlisted key redeploys.
+- **The token.** `rotate_ok_no_redeploy` joins the verdict contract (37 to 38 tokens). It is not a pre-write token. It proves what
+  `rotate_ok` proves, minus the fleet pickup a dev key never had.
+- **Guard.** Under `mode=rotate` the guard sets `run_redeploy` to false when `kk_no_redeploy` holds, and to true otherwise. When the
+  dispatched key is listed but fails the check, the guard refuses `internal_error` before any write. It checks the dispatched key
+  only, never the whole column, so a bad edit to the dev list cannot block an unrelated prd rotation. In both plan and rotate mode it
+  prints one summary line saying the fleet redeploy is (or will be) skipped by the committed column (F10). The guard ladder is
+  otherwise unchanged for dev keys.
+- **Apply.** For a key that passes the check, the apply ends `rotate_ok_no_redeploy` (exit 0) as its last act, after every post-state
+  check. On the all-absent recovery path it prints "recovery path - no production container reads soleur/dev; developer shells and
+  dev servers pick up the new value at their next start; no redeploy runs" (1e). Every other key keeps the "mandatory and urgent"
+  line. The unreachable `kk_degrade` arm for `rotated_redeploy_failed` on a dev key is deleted. The redeploy job is unchanged; its
+  `if:` on `run_redeploy` is the gate.
+- **Notify.** A new arm after the key-agnostic `rotate_ok` arm closes the key's earlier issues when the apply succeeded with
+  `rotate_ok_no_redeploy`, the redeploy was skipped, and the key passes `kk_no_redeploy`. A prd key carrying the token files
+  `job_cancelled`. F2: the apply-failure branch excludes the green token, so that case files `job_cancelled` and no issue title holds
+  the green token. F3: notify prints `::error::` and returns 1 after filing `job_cancelled` when no upstream job failed or was
+  cancelled, so such a run ends red instead of green with an issue (`owner_step_pending` excluded). F4: a dev key whose apply carries
+  the green token but was cancelled or failed still files `job_cancelled`, with the sentence "the apply's own post-state checks
+  passed and the new value landed in soleur/dev; no redeploy is needed for this key; read the run, then close this issue".
+- **Residual (1f).** No dev rotation exercises the redeploy leg any more. A redeploy regression surfaces first on a prd-class rotate as
+  `rotated_redeploy_failed` (new value landed, old containers running). The two queueing unknowns of the 2026-12-01 amendment now
+  settle only on prd-class redeploy overlaps. The runbook's dispatch order carries a conditional override (F12): after any change to
+  `scripts/key-rotate.sh` or the redeploy job, `inngest_manual_trigger_secret_prd` rotates before `kb_drift_ingest_signing_key` and
+  `egress_audit_ingest_token`, as the leg's first live run at that head.
+- **Unchanged.** The sibling Inngest route, `track.sh`, the sha256 pin over the sourced bodies and the census rows are untouched.
+  No C4 view changes.
 
 ## Consequences
 

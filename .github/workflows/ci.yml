@@ -940,9 +940,9 @@ jobs:
       # sole control: the set of workflows declaring pull_request_target must
       # equal the canonical's exact include paths, and each file's full event set
       # must equal its policy's allowed_events
-      # (scripts/actions-event-policy-canonical.json). The live side is the
-      # twice-daily `--check` on the infra/github leg of
-      # scheduled-terraform-drift.yml. `-I` as for cve-safe-status. ──
+      # (scripts/actions-event-policy-canonical.json). No automation reads the
+      # live policies (#13457); the drift leg watches CLA run outcomes, and
+      # `--check` is a local maintainer tool. `-I` as for cve-safe-status. ──
       - id: actions-event-policy
         if: ${{ !cancelled() }}
         name: Lint pull_request_target workflows against the Actions event policy canonical
@@ -1623,7 +1623,9 @@ jobs:
     # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
     # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
-    # stays a real bound on a hang with deliberate slack for runner starvation. (Interim
+    # stays a real bound on a hang with deliberate slack for runner starvation. The apt step's
+    # 690 s worst case (#13512) fits: ~2 + 11.5 + 15 = ~29 (pinned by W5 in test-apt-install-retry.sh,
+    # which carries the 15-min shard budget in its UNTIMED_BUDGET table). (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
     # batteries still ran duplicated inside the shards; #12646's own comment names this
     # diff as the tighter-bound restore.)
@@ -1701,17 +1703,17 @@ jobs:
       # (test/c4-render-tenant-config.test.ts) also renders THROUGH real bwrap
       # and measures what a sandboxed
       # payload can reach (H4). Ephemeral GH-hosted runner only: relaxing the
-      # userns sysctl mirrors scripts/sandbox-canary-regression.test.sh, and like
+      # userns sysctl mirrors apps/web-platform/scripts/sandbox-canary-regression.test.sh, and like
       # it is best-effort: the suite's own bwrap probe plus C4_BWRAP_REQUIRED
       # decide whether the sandbox works here.
       # ubuntu-latest ships a newer bwrap than prod's 0.8.0; every option the
       # argv uses exists in 0.8.0 (measured, ADR-050 amendment).
       # C4_BWRAP_REQUIRED on the run step makes an unusable bwrap FAIL.
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -1742,10 +1744,15 @@ jobs:
       fail-fast: false
       matrix:
         battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]
-    # Job-level only, no step ceiling — the shard-totality-mutations shape this job copies.
+    # Job-level only for the battery step — the shard-totality-mutations shape this job copies; the
+    # apt step carries its own 14-min cap (#13512).
     # Derived: the worst battery (approval-guard1-mutation) is ~25 min nominal (its own
     # WALL_BUDGET_S=3000 advisory bounds at 50) and was censored at ~20.7 min still running
     # on the starved leg that triggered #12626 — measured_max ~30; roundup5(30 x 1.5) = 45.
+    # With the apt step's 690 s worst case (#13512) and ~1.5 min setup the measured-max path is
+    # ~43 of 45; W5 in .github/scripts/test/test-apt-install-retry.sh pins job >= the battery's
+    # 30-min budget (its UNTIMED_BUDGET table) + other step ceilings + 690 s + 180 s, so a lower
+    # ceiling here reds there.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -1835,10 +1842,10 @@ jobs:
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 

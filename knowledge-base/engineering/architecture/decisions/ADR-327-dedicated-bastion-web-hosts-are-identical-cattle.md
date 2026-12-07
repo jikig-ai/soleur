@@ -212,8 +212,8 @@ armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx1
   refused by both bastion gates. So the per-merge apply runs first, and the bastion plan second.
 - **What a beat means.** A 60 s timer beats only while the egress allowlist was loaded within the last 2700 s of uptime.
   An older stamp sends `/fail` with `reason=egress_refresh_stale`. A missing stamp in the first 2700 s sends nothing.
-  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat. The stamp is in
-  `/proc/uptime` seconds, so a clock step cannot fake it.
+  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat (480 s from #13540, about 9
+  minutes; see the 2026-12-01 "Grace" bullet). The stamp is in `/proc/uptime` seconds, so a clock step cannot fake it.
 - **What it cannot tell apart.** `/fail` uses the path it reports on. If DNS is gone, or the frozen address set no longer
   holds the vendor's address, the beat stops and the page reads the same as a dead host.
 - **The vendor's name is a mandatory allowlist row.** A lookup that fails keeps the previous set, as for every other row.
@@ -234,7 +234,8 @@ armed on 2026-12-02 (runbook D4, after the D3 replace run 46976006201 put a cpx1
   which must land before step 3 (#12867) gives the bastion a consumer.
 - **Step 3 starts from a live monitor, not from this merge.** #12867 must require the status read to say `paused=false
   status=up` (D4) and `arming_pending` gone from the manifest (D5).
-- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion.
+- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion (480 s from
+  #13540, about 9 minutes; see the 2026-12-01 "Grace" bullet).
 
 ## Addendum — 2026-11-30 (#12942, the dispatch tie)
 
@@ -336,15 +337,21 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
   resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
 - **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
-  grace from 1200 s (set by #13154, on `main` since 2026-12-02) to 480 s by the per-merge apply, read back live: the reverse order
+  grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
   would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
   target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
   expected, the monitor is not paused for it, boot-verify stays the verdict, and the grace PR changes the runbook's
-  21-minute lines.
+  21-minute lines. #13154 reached `main` on 2026-12-02. #13540 (2026-12-04) moves grace to 480 s, live once its
+  per-merge apply reads back `grace=480`.
 - **Re-read.** The rate is read again when PR B's plan is written, refreshed if more than 7 days old at B's merge, and
   again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
   the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
   dispatch runs of `apply-web-platform-infra.yml`. It needs 14 days and 50 executions; if unmet, the PR waits.
+  Amended 2026-12-06 (Ruled by CTO agent): for host-edit PR B only, which moves no caller and whose merge applies
+  nothing to the bastion, the merge needs the verdict-line re-read at merge to show at least 50 executions, a point
+  estimate under 10% gate-red, and no episode over 4 h. The 14-day span moves to B's first real `bastion-host-replace`
+  dispatch (`plan_only=false`), which waits until the window holds 14 days and 50 executions. The jump and connector
+  PRs keep this rule unchanged.
 
 ### Constraints on the later PRs
 
@@ -402,3 +409,75 @@ marker is live only once the owner-approved bastion replace boots from this temp
   precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 49.3 KB raw, 26.5 KB stored
   (after the #13376 review round; 45.9 KB / 24.9 KB before it).
   `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.
+  Since #13414 the three repo scripts (egress, heartbeat, kernel marker) are embedded as raw `content: |` text, not
+  base64 (the credential env files, heartbeat and kernel-marker, stay base64; bastion-egress.env is raw by design), because base64 inside the gzip hid their repetition: measured 2026-12-04
+  (terraform 1.10.5, fixture inputs) at 46.0 KB raw and 20.2 KB stored, from 49.3 KB and 26.5 KB, leaving
+  12.6 KB under the cap.
+
+## Addendum — 2026-12-05 (#12867 PR B, sshd behind the closed ruleset and the host-key proof)
+
+**Status: adopting until the post-merge replace.** The repository carries the target state from B's merge; the bastion
+listens only once the owner-approved replace boots from this template and boot-verify reads `fresh_boot_ready` with the
+`ssh_hostkey` and `ssh_listen` breadcrumbs before it. Plan:
+`knowledge-base/project/plans/archive/20261206-103103-2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md` (rulings on #12880,
+comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges file).
+
+- **Invariants.** P1: sshd never accepts a connection while the closed input chain (policy drop) is not loaded. P2: sshd
+  returns after a plain reboot without a replace. P3: sshd serves exactly the Terraform-minted host key, proved before it
+  serves anything. P4: the only login (`soleur-jump`) reaches only tcp/22 on the web hosts and git-data. P5: inbound
+  tcp/22 only from the connector holder's private address. P6: a bad first boot is a not-ready verdict the replace reads;
+  a bad later boot pages.
+- **How each is bought.** bootcmd unmasks, disables and masks `ssh.socket` on every boot (a mask alone leaves the
+  `ssh.service.requires/ssh.socket` link its `RequiredBy=` installs, and every `ssh.service` start then fails; measured
+  2026-12-05 on openssh-server 1:9.6p1-3ubuntu13.20), and masks `ssh.service` while the armed marker
+  (`/var/lib/soleur/ssh-armed`, written at `ssh_listen` after the proof) is absent. The gate
+  (`bastion-hostkey-proof.sh gate`, ssh.service's `ExecStartPre` and `ExecReload`) refuses unless the marker exists, the
+  printed input chain equals the closed chain line for line (policy-drop header first, then the loopback, established,
+  DHCP and connector rows, nothing else: an appended accept row or a header smuggled in a multi-line comment refuses as
+  `chain_not_closed`), and the proof passes; a refusal writes a one-word verdict to `/run/soleur/ssh-gate.verdict`. The
+  drop-in adds `Requires=`/`After=nftables.service` and `Wants=`/`After=bastion-egress.service`, resets `ExecStart` to
+  `/usr/sbin/sshd -D` (no `$SSHD_OPTS` from `/etc/default/ssh`, so the daemon started is the daemon proved), and sets
+  `StartLimitIntervalSec=0` with `RestartSec=10s` (a refusal that clears recovers by itself while the verdict pages;
+  F4's principle). bootcmd records both units' active/enabled state once per disk. `on_err` disarms, masks and kills `soleur-jump` sessions before anything else.
+  `02-jump.conf` allows only `soleur-jump`, by a root-owned key file holding the CI public key with
+  `from="<source>",restrict,port-forwarding`, with `AllowTcpForwarding local`, `PermitOpen` to the rendered set, no tty and
+  `ForceCommand /usr/sbin/nologin`; the nft output row for that set is bound to `meta skuid soleur-jump`.
+- **Rulings F1-F4.** F1: a later boot's failure reaches Better Stack through the heartbeat (`/fail
+  reason=ssh_gate_<verdict>` whether or not the marker exists, the verdict outranking the unit's state, or, once armed,
+  `ssh_down_<Result>`, which includes `activating` in `auto-restart` (a non-gate start failure retried with no start
+  limit); any other `activating`, `reloading` and `deactivating` send nothing);
+  no second emitter. F2: no `ListenAddress` (it would break P2 when the private NIC attaches late); P5 is the exact input
+  row. F3: the gate refuses without the armed marker, so P1 does not depend on unit ordering against bootcmd (the
+  rehearsal prints that ordering as a fact, ORD). F4: `Requires=nftables.service` but only `Wants=bastion-egress.service`:
+  a DNS blip that fails the egress refresh must not keep sshd down, because the gate reads the closed chain itself.
+- **Amendment of "Egress rows land with the consumer they serve" (2026-11-18).** The jump output row lands with the
+  account that will carry the jump PR's callers, before those callers: the replace that delivers it must be ready before
+  the jump PR merges. The row is bound to the account's uid and to the derived set, so it carries nothing until then.
+- **AB-1, the exfiltration assumption.** Root on the bastion can already send data anywhere behind Cloudflare and the
+  other tcp/443 rows; B widens no row for root and gives `soleur-jump` only private tcp/22.
+- **Derived inputs and their owner.** `bastion.tf` derives the jump set (every `var.web_hosts` private address plus
+  git-data's) and the source (the one `tunnel_connector` holder). `bastion-jump-inputs.lock` records them and
+  `bastion.test.sh` JUMP holds it equal to the derivation, so the PR that edits `var.web_hosts`, git-data's address or the
+  connector flag also edits the lock and owns a "bastion replace follows" hold: the running bastion keeps the old
+  `PermitOpen`, set and source until replaced. The connector PR that allows more than one connector turns the single
+  source into a set (input row, gate env, key `from=`).
+- **The CI key reaches the jump account.** `jump_authorized_key` is the public half of `tls_private_key.ci_ssh`, already
+  root on the web hosts, so a separate jump key would separate no holder. A rotation of that key needs a bastion replace
+  after it (`ci-ssh-key.tf`, `tests/scripts/lib/bastion-resources.txt`).
+- **Parity coupling.** `bastion_hostkey_proof` is a byte copy of git-data's `git_data_hostkey_proof`, held equal by
+  `bastion-hostkey-proof-parity.test.sh`; a git-data proof fix now edits the bastion copy too and is followed by a
+  bastion replace.
+- **Residuals.** Root on the bastion can delete the marker (the next boot masks ssh and the heartbeat then says nothing
+  about ssh), rewrite the loaded input chain between egress refreshes (each refresh re-loads the whole baseline), or edit
+  the gate; each already defeats every on-host check. Before `write_files` on the first boot only bootcmd's mask protects
+  the host; if the image ever enabled `ssh.socket`, sshd could listen from `sockets.target` with the image's
+  configuration. The ready event's detail records `ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>` (written once
+  per disk, so the settle boot cannot overwrite it), read on the replace. If boot-verify powers a host off between the
+  marker and `fresh_boot_ready`, a later manual power-on starts sshd through the same gate checks, with no off-host ready
+  report. Until the jump PR, a `soleur-jump` login is not logged off the host; accepted because the connector holder
+  already reaches git-data:22 and the web hosts over the private network with the same key, equally unlogged off-host
+  (the jump PR ships the log, with its runbook trigger, #13598). `ExecStopPost`'s `pkill` runs on every restart
+  (an openssh upgrade, an nftables restart), so the jump PR's callers must retry a dropped forward.
+- **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
+  `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
+  "user_data headroom" section); that row and the plan-time precondition hold the cap.

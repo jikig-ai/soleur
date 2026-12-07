@@ -560,11 +560,14 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion.tf"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"  # km_census reads its BKM= line and bastion_parity call
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/server.tf"
   "apps/web-platform/infra/variables.tf"
+  "glob:apps/web-platform/infra/*.tf"  # km_census reads every hcloud_server block in infra/*.tf
   "plugins/soleur/skills/cve-exposure/SKILL.md"
   "plugins/soleur/skills/cve-exposure/references/component-map.md"
   "plugins/soleur/skills/cve-exposure/references/disclosure-and-verdicts.md"
@@ -738,6 +741,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TECHNICAL_RULING_GATE_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_IMAGE_MIRROR_PUBLISH_TEST_SH_PATHS=(
   ".github/workflows/zot-image-mirror.yml"  # plugins/soleur/test/zot-image-mirror-publish.test.sh:3
   "plugins/soleur/test/zot-image-mirror-publish.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_SCRIPTS_CLA_STARTUP_FAILURE_CHECK_PATHS=(
+  "scripts/actions-event-policy-canonical.json"  # scripts/cla-startup-failure-check.test.sh canonical pin (#13457; #13480 edits only this file)
+  "scripts/cla-startup-failure-check.sh"
+  "scripts/cla-startup-failure-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_SCRIPTS_COMPOUND_PROMOTE_PATHS=(
@@ -2741,6 +2750,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CLAUDE_CODE_ACTION_AUTH_TEST_SH_PATHS=(
 # plugins/soleur/test/main-health-monitor-workflow.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_MAIN_HEALTH_MONITOR_WORKFLOW_TEST_SH_PATHS=(
+  ".github/workflows/ci.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:50
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
   ".github/workflows/main-health-monitor.yml"
   "apps/web-platform/infra/"
@@ -3789,6 +3799,7 @@ AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS=(
   ".markdownlintignore"
   ".mcp.json"
   ".nvmrc"
+  ".soleur-format-lint.json"
   ".soleur-test-gate.json"
   "AGENTS.md"
   "AGENTS.rules.md"
@@ -5422,17 +5433,26 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
-
-
-# scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
-# re-runs the suite; the suite also drives the real trusted-verdict lib.
-AFFECTED_SCRIPTS_HEALTH_COLO_CAPTURE_12846_PATHS=(
-  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # the probe cites its Deadline paragraph
-  "scripts/followthroughs/health-colo-capture-12846.sh"  # SUT
-  "scripts/followthroughs/health-colo-capture-12846.test.sh"
+# apps/web-platform/infra/bastion-hostkey-proof-parity (#12867, PR B, Guard 2) — the suite reads git-data's
+# cloud-init template and the bastion proof script through $DIR variables, which neither argv nor the name
+# stem reaches: a git-data proof edit must re-run the parity rows (the two bodies are held byte-equal).
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PARITY_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/cloud-init-git-data.yml"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
-  "scripts/lib/trusted-verdict.sh"  # the suite drives the REAL lib through a gh shim
 )
+
+# apps/web-platform/infra/bastion-hostkey-proof (#12867, PR B, Guard 1) — the name stem reaches the SUT; the
+# committed `nft list` capture the good-path rows read is reached by nothing else.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.test.sh"
+  "apps/web-platform/infra/fixtures/bastion-hostkey-proof/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+
 
 # scripts/host-tcp-exposure (#12008): reads every Terraform file in the infra directory as TEXT (no host, no
 # network); a change to any of them can move the declared-design verdict, which the argv self-edge and the
@@ -5553,5 +5573,21 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
   "plugins/soleur/test/test-helpers.sh"
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/shellcheck-polite.test.sh (#13636) — T14/T15 exercise scripts/lint-workflows.sh
+# and verify call-site wiring across all 7 routed callers (5 outside plugins/soleur/), which 3-level
+# $REPO_ROOT derivation cannot resolve automatically.
+AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/lib/shellcheck-polite.sh"
+  "plugins/soleur/test/shellcheck-polite.test.sh"
+  "scripts/lint-workflows.sh"
+  "plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
+  "apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
+  "apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
+  "apps/web-platform/infra/inngest-nic-wait.test.sh"
+  "apps/web-platform/infra/key-rotate-workflow.test.sh"
+  "plugins/soleur/test/pr-overlap-preflight.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )

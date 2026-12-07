@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-12-04T06:21:47Z
+# generated-at=2026-12-05T20:08:01Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -12,6 +12,8 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	2
 apps/web-platform/infra/apt-bounded.test.sh	1
 apps/web-platform/infra/arm-heartbeats.test.sh	3
 apps/web-platform/infra/audit-bwrap-uid.test.sh	3
+apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	1
+apps/web-platform/infra/bastion-hostkey-proof.test.sh	1
 apps/web-platform/infra/bastion-kernel-marker.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2
@@ -144,8 +146,10 @@ apps/web-platform/infra/nonlocal-bind-sysctl.test.sh	1
 apps/web-platform/infra/origin-tls-probe.test.sh	1
 apps/web-platform/infra/orphan-reaper.test.sh	2
 apps/web-platform/infra/pages-build-identity-probe.test.sh	3
+apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	1
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	3
 apps/web-platform/infra/private-nic-guard.test.sh	3
+apps/web-platform/infra/r2-soleur-account.test.sh	1
 apps/web-platform/infra/registry-boot-guard.test.sh	4
 apps/web-platform/infra/registry-insecure-config.test.sh	1
 apps/web-platform/infra/registry-luks-escrow.test.sh	2
@@ -191,6 +195,7 @@ apps/web-platform/infra/web-private-nic-guard.test.sh	3
 apps/web-platform/infra/web-probes-token-rotation.test.sh	1
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	4
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	4
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	2
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	4
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	4

@@ -393,6 +393,15 @@ exit code differs from the sentinel, so a forgotten or typo'd row id counts as
 - **`-eq` counters, never `-ge` floors.** Assertion floors, mutant counts, and
   harness-row counts pinned at the actual number force a deliberate bump on
   every row addition; a slack floor silently re-drifts.
+- **Grade the grader (#13579).** Helper self-tests and an exact count do not
+  prove `mutate()` can report a failure: in a subshell, run one mutant killed
+  for the wrong reason and one survivor, and require each exact `[FAIL] ...`
+  line. Output-filter mutants print the minimal string each clause must catch
+  and sit on the length threshold (counted in bytes). Measured: this catches a
+  `[ -n "$got" ]`, `[ -z "$got" ] || ...` or `[[ "$3" == *"$got"* ]]` grader and a
+  narrowed `^::` regex; a grader matching only the first word of the expected
+  reason still passes, so keep the comparison exact. Reference:
+  `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`.
 
 Reference: `scripts/followthroughs/main-health-monitor-mutations-12626.test.sh`;
 learning `knowledge-base/project/learnings/workflow-issues/generated-tsv-conflicts-resolve-semantically-20261116.md`.

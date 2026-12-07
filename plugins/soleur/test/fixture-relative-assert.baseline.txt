@@ -254,7 +254,7 @@
 1	apps/web-platform/infra/inngest-userdata-budget.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.test.sh
-112	apps/web-platform/infra/key-rotate-workflow.test.sh
+119	apps/web-platform/infra/key-rotate-workflow.test.sh
 3	apps/web-platform/infra/lb-weight-gate.test.sh
 26	apps/web-platform/infra/lb-weight-gate-with-marker.test.sh
 5	apps/web-platform/infra/luks-monitor.test.sh
@@ -342,6 +342,7 @@
 3	.claude/hooks/ship-kb-archive-gate.test.sh
 1	.claude/hooks/ship-soak-followthrough-gate.test.sh
 2	.claude/hooks/ship-unpushed-commits-gate.sh
+4	.claude/hooks/ship-unpushed-commits-gate.test.sh
 1	.claude/hooks/skill-invocation-logger.sh
 4	.claude/hooks/skill-invocation-logger.test.sh
 2	.github/scripts/ghcr-pull-with-retry.sh
@@ -432,6 +433,7 @@
 4	plugins/soleur/skills/registry-breakglass-mirror/scripts/mirror-ghcr-to-zot.sh
 1	plugins/soleur/skills/review/test/ensure-semgrep.test.sh
 2	plugins/soleur/skills/ship/scripts/hold-gate-eval.sh
+2	plugins/soleur/skills/ship/scripts/local-merge-no-remote.sh
 4	plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh
 2	plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh
 3	plugins/soleur/skills/skill-security-scan/scripts/run-scan.sh
@@ -441,7 +443,7 @@
 1	plugins/soleur/test/boundary-prefix.test.sh
 1	plugins/soleur/test/c4-from-components.test.sh
 1	plugins/soleur/test/c4-model-freshness.test.sh
-2	plugins/soleur/test/check-deps-adapter-drift.test.sh
+3	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
 1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
@@ -452,6 +454,7 @@
 1	plugins/soleur/test/drain-prs.test.sh
 1	plugins/soleur/test/ext-filter-detect-hook.test.sh
 6	plugins/soleur/test/fanout-suite-scope.test.sh
+4	plugins/soleur/test/feature-orchestrator-graph.test.sh
 1	plugins/soleur/test/fixture-dir-operand-assert.test.sh
 2	plugins/soleur/test/fixture-env-adoption.test.sh
 1	plugins/soleur/test/fixture-relative-assert.test.sh

@@ -170,7 +170,7 @@ _excluded() {
 # Each entry MUST cite an OPEN tracking issue or a stated re-review trigger — `#7917` is closed
 # by the PR that adds this file, so citing it would leave every entry pointing at a dead ref.
 # CEILING: raising it is an ADR-207 edit, not a local decision.
-LEDGER_CEILING=14
+LEDGER_CEILING=16
 LEDGER=(
   # scripts/lib/repo-write-boundary.test.sh — 11 deliberate probe-tag creations. This is the
   # suite that TESTS the refs/tags boundary, so it is the one place a real tag author belongs;
@@ -203,6 +203,12 @@ LEDGER=(
   # a scratch store the suite destroys. Re-review trigger: void if the site
   # stops writing into a fixture root the caller created.
   'plugins/soleur/test/lib/git-corrupt-graph.sh|git -C "$repo" update-ref "refs/tags/$tag" "$tagobj" || return'
+  # plugins/soleur/test/ship-local-merge-no-remote.test.sh — two tags named like a branch
+  # (`main`, `feat`) inside the mktemp fixture repos this suite builds: the subject is that the
+  # no-remote merge resolves a branch name, never a same-named tag. Re-review trigger: void if
+  # either site stops tagging inside a fixture root the suite itself created.
+  'plugins/soleur/test/ship-local-merge-no-remote.test.sh|git -C "$BD/b.git" tag main'
+  'plugins/soleur/test/ship-local-merge-no-remote.test.sh|git -C "$TG/wt" tag feat'
 )
 
 # --- out-of-class registration ledger (Stage A, AC6) ----------------------------------------
