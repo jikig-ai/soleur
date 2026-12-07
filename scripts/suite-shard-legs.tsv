@@ -227,6 +227,7 @@ plugins/soleur/test/concurrent-ship.test.sh	3
 plugins/soleur/test/cto-interface-selector.test.sh	1
 plugins/soleur/test/debug-probe-residue.test.sh	6
 plugins/soleur/test/deploy-arm.test.sh	11
+plugins/soleur/test/deploy-channel-absent-check.test.sh	2
 plugins/soleur/test/deploy-script-tests-aggregator-diagnosis.test.sh	5
 plugins/soleur/test/destructive-command-guard-hook.test.sh	9
 plugins/soleur/test/destructive-command-guard-mutation.test.sh	12
@@ -418,6 +419,7 @@ scripts/cf-lb-predispatch-audit-check	2
 scripts/cf-tunnel-liveness-gate-mutations	4
 scripts/check-backstop-revision	10
 scripts/check-cloudflare-token-drift	8
+scripts/check-deploy-channel-absent-prd-terraform	2
 scripts/check-deploy-script-parity	1
 scripts/check-pa-22-live	8
 scripts/check-pa-22-unit	3
@@ -445,6 +447,7 @@ scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
 scripts/cwv-field-rum-9178	5
+scripts/deploy-channel-first-run-log-13587	2
 scripts/deploy-script-tests-legs-8736	5
 scripts/derive-app-domain-base	3
 scripts/devin-docs-drift-check	3

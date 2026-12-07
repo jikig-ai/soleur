@@ -2712,6 +2712,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SOLE_COPY_DRIFT_CHECK_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# plugins/soleur/test/deploy-channel-absent-check.test.sh (#13587, Guard 3) — parses the drift workflow's
+# deploy-channel-absent-check job (and its Doppler pin against the sole-copy job) plus the check script's text.
+AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_CHANNEL_ABSENT_CHECK_TEST_SH_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "plugins/soleur/test/deploy-channel-absent-check.test.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/hosted-ship-shallow-merge-base.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
@@ -4232,6 +4241,28 @@ AFFECTED_SCRIPTS_CHECK_CLOUDFLARE_TOKEN_DRIFT_PATHS=(
   "scripts/check-cloudflare-token-drift.sh"
   "scripts/check-cloudflare-token-drift.test.sh"
   "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/check-deploy-channel-absent-prd-terraform (#13587, Guard 2) — row 10 parses the committed @stems record, and
+# the script runs as the drift workflow's deploy-channel-absent-check probe.
+AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/deploy-channel-first-run-log-13587 (#13587, Guard 4) — the probe suite reads the drift workflow's probe step
+# (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
+AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"  # the exit-5 pointer names its #leak-response-follow-through-exit-5 anchor (R10)
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
 )
 
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's

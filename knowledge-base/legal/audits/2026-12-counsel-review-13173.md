@@ -47,6 +47,7 @@ re_evaluation_triggers:
   - "Any request-driven row on web-2 while its pool weight is 0. A row on account delete, repo disconnect, sign-in callback or /api/workspace: disable the load balancer, then CLO and CTO rulings. Any other row: CLO re-evaluation, plus the D28 redeploy cure if that workspace is later deleted. Bound as an alert on #13352; until then a scheduled automated query (ruling D32)."
   - "Any account deletion while a web host other than the one that runs it holds, or may hold, a working copy of that workspace. Interim cure: redeploy that host; no SSH (ruling D28, #13364)."
   - "Any prd account not classified owner, alias or team member (#12983 re-ruling, comment 7342716040)."
+addendum_2026_12_07: "PR #13664 (docs PR-A; conditioned on merge): Finding B (D28) / #13364 discharged; DPD §10.3(b) L2 + #13311 7-location claim sweep; CPO C3 dialog & T&C §14.1b confirmed; #13350, #13351, #13352, #13365, #13366, #13388, #13389, #13390, #13418, #13419, #13453 stay open."
 ---
 
 # Counsel review audit — #13173 / PR #13348 (web-2's November 2026 serving and the live git-data store)
@@ -532,3 +533,53 @@ with ref #13365, #13366 or #13387, and each `**Last Updated:**` date. `legal-doc
 one line left at December 3 in each copy is the `**Amended:** December 3, 2026` notice for hosted semantic
 search (#13311), which `main` published that day; this PR does not change it. Condition (2), a same-day
 deploy, now means December 4, 2026 UTC. If the merge slips again, apply condition (1) again before merging.
+
+---
+
+## Addendum — 2026-12-07 (PR #13664; docs PR-A — Finding B / #13364 discharge)
+
+**Conditioned on the merge of PR #13664.** Every discharge, status change, and publication record in this addendum fires on the merge of PR #13664 (closing #13364). If PR #13664 closes unmerged, this addendum is void. Existing frontmatter keys and all sections above remain verbatim as the signed historical record.
+
+### 1. Preconditions verified for Finding B (D28) / #13364 discharge
+
+1. **PR #13387 merged and deployed:** `8301f2a57f364ca0f2d6193f0532bffe673a146c` merged `2026-12-04T14:57:05Z` and deployed to both `soleur-web-1` and `soleur-web-2` on **December 4, 2026** (release run `47359980662`; migrations 195, 196, 197 applied; `/health` serving `8301f2a57f`).
+2. **Live reconciler healthy on both hosts:** `workspace-tree-erasure-status.sh --since 20m --build 8301f2a57f364ca0f2d6193f0532bffe673a146c` returned `RECONCILER_OK open=0 failed=0 oldest_open_age_s=0` on both `soleur-web-1` and `soleur-web-2` (`#13364` `issuecomment-7415848146`, 2026-12-04).
+3. **Reconciler cadence & reap scope verified in code:** `startWorkspaceTreeErasureReconciler` (`apps/web-platform/server/workspace-tree-erasure-reconciler.ts`) runs an immediate tick at startup and every `RECONCILER_INTERVAL_MS` (5 minutes), calling `reapIfOwnerGone` → `reapWorkspaceTenantArtifacts` (`apps/web-platform/server/workspace.ts`), removing `WORKSPACES_ROOT` and `WORKTREE_ROOT` working copies (evicting any in-memory semantic index via `abortAndEvictWorkspaceSemanticIndex`), tenant-scoped `<id>.orphaned-<digits>` siblings (matched strictly via `isOrphanOf`), CLI session transcripts (`transcriptTargets` / `sessionTranscriptDirs` / `claudeProjectSlug`, including `<slug>-*` and `<slug>.orphaned-<digits>` siblings via `isOrphanOf`), and `.dsar-export-<id>-<uuid>` temp directories.
+4. **D39 read recorded:** `#13364` `issuecomment-7385909007` — first completed production swap on `soleur-web-2` at `2026-11-18T16:07:28Z`, closing the `2026-11-18T12:44:04Z`–`14:08:06Z` window.
+5. **Report-only orphan-sweep count recorded (`owner_gone=0`):** `#13364` `issuecomment-7415848146` (December 4, 2026) — `owner_gone=0, errors=0` across all four roots (`web-1 workspaces: scanned=10`, `web-1 worktree: 0`, `web-2 workspaces: 0`, `web-2 worktree: 0`). Because `owner_gone=0`, `#13364` does not wait on `#13388`.
+6. **AC-P5 Sentry rule closed:** `#13559` (`dsar_workspace_source_unavailable`) closed via PR `#13561` (merged 2026-12-06).
+
+### 2. Scope discharged on merge of PR #13664
+
+- **Finding B (D28) and `#13364`:** discharged and closed (`Closes #13364` in PR `#13664` body). Also satisfies the `#13364` limb of `FINDING_ISSUES` in `scripts/cf-lb-predispatch-audit-check.sh` (conjunctive with `#13365`; see §3 under `#13351`).
+- **D39 window (`2026-11-18T12:44:04Z`–`14:08:06Z`):** closed by the recorded `2026-11-18T16:07:28Z` swap.
+- **Published legal disclosures & register (canonical + Eleventy mirrors + `LEGAL_DOC_SHAS` re-pin):**
+  - DPD §10.3(b) L2 replacement (cross-host deletion since December 4, 2026, 5-minute + startup cadence, CTO B-3 pending/confirmation wording matching §10.3(k), co-member cross-reference, non-overwrite reality while `#13365` is open, anchored November 5–December 4 working-copy window and March 18–December 4 conversation-resume-record window, December 4 count=0 directory check).
+  - Claim sweep across all 7 sibling December 3, 2026 `#13311` / `#13364` hosted KB semantic search single-host clauses (DPD §10.3(b) & §2.3(ak), Privacy Policy §4.7 & §7, GDPR Policy §3.7 & §8.4, canonical + mirrors, plus append-only `Superseded` marker under Art. 30 PA-2), distinguishing cross-host account deletion from host-local whole-workspace deletion outside account deletion (`deleteWorkspace`). Discharges trigger 4 of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` without modifying that signed record.
+- **Delete Account dialog (CPO C3 / CLO re-confirmation (4)) and T&C §14.1b:** re-read and confirmed accurate with no edit required (`TC_VERSION` remains `2.6.1`, `TC_DOCUMENT_SHA` untouched; co-member dialog/tool/login copy stays tracked on `#13419`).
+
+### 3. Scope that stays OPEN (NOT discharged by PR #13664)
+
+- `#13350` (PA-36 `(f)` retention, class (ii) LIA, `(g)`/`(h)` re-run, Q1–Q4)
+- `#13351` (web-2 pool / weight-gate / operational follow-up — operational note: `scripts/cf-lb-predispatch-audit-check.sh` evaluates `FINDING_ISSUES=(13364 13365)` conjunctively, so while `#13365` stays OPEN, any `cf-lb-overlay.yml mode=serve` pre-dispatch audit must still carry `finding_b: "accepted-for-dispatch; interim_cure: D28"` and a non-empty `d39_read:` as a mechanical form requirement to avoid refusing and spending the single-use audit path, even though Finding B itself is discharged on merge of PR `#13664`)
+- `#13352` (web-2 weight-0 request-driven row alert instrument and D32 triggers — `#13364` limb superseded in `compliance-posture.md`, row remains OPEN)
+- `#13365` (working copies and agent conversation-resume records on each web server's unencrypted system disk; non-overwrite on delete)
+- `#13366` (DSAR export working-copy/completeness follow-up and docs PR-B when preconditions are met)
+- `#13388` (orphan-sweep live reap arm, once enabled/needed)
+- `#13389` (follow-up from PR `#13387`)
+- `#13390` (follow-up from PR `#13387`)
+- `#13418` (erasure when the last remaining member of a shared workspace leaves)
+- `#13419` (shared-workspace / co-member copy in Delete Account dialog, `account_delete_initiate`, and login notice — invitations OFF in production)
+- `#13453` (`accept_workspace_invitation` RPC intended-invitee check when invitee email is NULL + revocation at anonymisation)
+- **Permanent CLO condition (unchanged):** removing a serving web host from `SOLEUR_HOST_ROSTER` / the serving fleet requires an Art. 5(2) destruction/decommission record before retirement.
+
+### 4. Ship-time attestation
+
+**Verdict: DISCHARGED, conditioned on the merge of PR `#13664` and Merge-Date Condition (1) below.** On `2026-12-07` UTC, the `soleur:legal:clo` agent audited the full `origin/main...HEAD` diff on PR `#13664` (`ae2e8a357b`, docs PR-A, closing `#13364`; `brand_survival_threshold: single-user incident`) across all 10 changed legal, SHA-pin, register, posture, and audit files: `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md`, their Eleventy mirrors in `plugins/soleur/docs/pages/legal/`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md`, and this file.
+
+- **Code and disclosure accuracy verified:** Every statement across DPD §10.3(b) and §2.3(ak), Privacy Policy §4.7 and §7, GDPR Policy §3.7 and §8.4 (canonical and mirror), Art. 30 PA-2, `compliance-posture.md`, and Addendum §§1–3 above checks accurately against the implementing code in the worktree: `RECONCILER_INTERVAL_MS` (5 minutes), `startWorkspaceTreeErasureReconciler` (immediate startup tick plus interval), `reapIfOwnerGone`, and `finalizeWorkspaceTreeErasure` in `apps/web-platform/server/workspace-tree-erasure-reconciler.ts`; `reapWorkspaceTenantArtifacts`, `deleteWorkspace` (`reapWorkspace` with `tenantArtifacts: false`), `isOrphanOf`, `isDsarExportTempOf`, `transcriptTargets`, `sessionTranscriptDirs`, `claudeProjectSlug`, and `abortAndEvictWorkspaceSemanticIndex` in `apps/web-platform/server/workspace.ts`; `deleteAccount` (`recordWorkspaceTreeErasureRequestWithRetry` and `reapWorkspaceTenantArtifacts`) in `apps/web-platform/server/account-delete.ts`; `runOrphanSweep`, `ORPHAN_MIN_AGE_MS` (1 hour), and `UUID_RE` in `apps/web-platform/server/workspace-tree-orphan-sweep.ts`; `loadHostRoster` (`SOLEUR_HOST_ROSTER`) in `apps/web-platform/server/host-roster.ts`; and `FINDING_ISSUES=(13364 13365)` in `scripts/cf-lb-predispatch-audit-check.sh`.
+- **Preconditions and rulings satisfied verbatim:** All five CLO L2 preconditions on `#13364`, AC-P5 (`#13559`, closed via PR `#13561`), and the review-round rulings (`R-L2-DPD-r1` Dec 4 directory-check exclusions, `R-L2-SEMANTIC-r1` distinction between cross-host account deletion and host-local whole-workspace deletion outside account deletion, and `R-L2-AUDIT-CODE-SYMBOLS` for `SOLEUR_HOST_ROSTER` and `isOrphanOf`-scoped orphan patterns) are satisfied verbatim. Zero `[DRAFT — pending CLO/counsel review` markers are added in the diff.
+- **Lockstep, SHA pins, untouched invariants, and append-only record verified:** Every changed body line is byte-identical between canonical and Eleventy mirrors; all three mirror hero dates read `Effective February 20, 2026 | Last Updated December 7, 2026`; `LEGAL_DOC_SHAS` match the raw bytes of all eight canonical legal docs; `TC_VERSION` stays `2.6.1` with `TC_DOCUMENT_SHA`, `docs/legal/terms-and-conditions.md` §14.1b, `apps/web-platform/components/settings/delete-account-dialog.tsx`, `apps/web-platform/lib/legal/account-deletion-copy.ts`, and `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` untouched (CPO C3 / `R-L2-DIALOG-TC` discharged; co-member UI copy stays on `#13419`). This audit file is strictly append-only (0 lines modified or deleted in the signed frontmatter or signed body above this addendum). All read-only legal CI gates (`check-tc-document-sha.sh`, `lint-legal-scope-block-placement.sh`, `lint-legal-mirror-drift-baseline.sh`, `lint-legal-registers.sh`, and `probe-legal-corpus-truth.sh`) pass with 0 violations and 0 new drift (non-blocking pre-existing `#7465` 67-line drift advisory unchanged).
+- **In-PR condition — Merge-Date Condition (1):** PR `#13664` merges on `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date only the newly added publication and amendment dates (`December 7, 2026`, `2026-12-07`, `addendum_2026_12_07`, and PA-2's `Authority:` heading reference) across canonical docs, Eleventy mirrors, mirror hero lines, Art. 30 PA-2, `compliance-posture.md`, and this addendum, re-pin `LEGAL_DOC_SHAS`, and re-run all legal CI gates before merge; fixed historical dates (`March 18, 2026`, `November 5, 2026`, `December 4, 2026`, and historical `**Amended:** December 3, 2026` notices) never move.
+
+*Recorded 2026-12-07 by `soleur:legal:clo` as the Phase 5.5 internal counsel-review attestation for PR `#13664` (Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). External counsel re-review follows the frontmatter re-evaluation triggers of this audit and of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`. Draft material for counsel review, not legal advice.*

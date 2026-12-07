@@ -225,6 +225,7 @@ plugins/soleur/test/concurrent-ship.test.sh	2486	measured
 plugins/soleur/test/cto-interface-selector.test.sh	20739	measured
 plugins/soleur/test/debug-probe-residue.test.sh	8541	measured
 plugins/soleur/test/deploy-arm.test.sh	8029	measured
+plugins/soleur/test/deploy-channel-absent-check.test.sh	1532	floor
 plugins/soleur/test/deploy-script-tests-aggregator-diagnosis.test.sh	298	measured
 plugins/soleur/test/destructive-command-guard-hook.test.sh	101692	measured
 plugins/soleur/test/destructive-command-guard-mutation.test.sh	144586	measured
@@ -416,6 +417,7 @@ scripts/cf-lb-predispatch-audit-check	1535	floor
 scripts/cf-tunnel-liveness-gate-mutations	122907	measured
 scripts/check-backstop-revision	1506	measured
 scripts/check-cloudflare-token-drift	17574	measured
+scripts/check-deploy-channel-absent-prd-terraform	1532	floor
 scripts/check-deploy-script-parity	573	measured
 scripts/check-pa-22-live	12	measured
 scripts/check-pa-22-unit	895	measured
@@ -443,6 +445,7 @@ scripts/cosign-verify-live-8037	981	measured
 scripts/cpx22-invoice-reconcile-7431	649	measured
 scripts/cron-artifact-age	101	measured
 scripts/cwv-field-rum-9178	289	measured
+scripts/deploy-channel-first-run-log-13587	1532	floor
 scripts/deploy-script-tests-legs-8736	1260	measured
 scripts/derive-app-domain-base	319	measured
 scripts/devin-docs-drift-check	8506	measured
