@@ -1165,9 +1165,12 @@ To grade one row by hand, run the classifier directly:
 (the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
 
 - `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
-- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. Run log only,
-  no issue filed — but it closes an open "Dedicated inngest host is not serving" issue, because the
-  brake now explains the stop and that issue's recovery advice no longer applies.
+- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
+  filed — but it closes an open "Dedicated inngest host is not serving" issue, because the brake now
+  explains the stop and that issue's recovery advice no longer applies. An issue that reports
+  `probe-unavailable` stays open (the brake does not explain a probe fault) and closes on `healthy`.
+  If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
+  closed issue instead of filing a new one.
 - `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
   `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
   matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state

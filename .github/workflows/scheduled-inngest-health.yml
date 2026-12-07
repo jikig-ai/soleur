@@ -1174,23 +1174,27 @@ jobs:
       # comments/day for ~3 months (~9,300), and — worse — if the operator closes that issue the
       # `EXISTING` lookup returns empty and the next tick FILES A NEW ONE, every 15 minutes. A real
       # `not-serving` would then arrive as comment N+1 on a channel trained to be ignored. So the
-      # brake gets the run log only; the issue channel is reserved for verdicts that need a human.
-      # It FILES nothing, but it does CLOSE an open not-serving issue (title-filtered, so the
-      # consumer-broken issue is left to its own close): the brake now explains the stop, and that
-      # issue's recovery advice (an awaiting-resume op=resume, an UNEXPLAINED diagnosis) no longer
-      # applies. Without this, only a `healthy` verdict closed it, which a standing brake never gives.
-      - name: Note the known brake (run log only, no issue)
+      # brake FILES nothing; the issue channel is reserved for verdicts that need a human.
+      # It does CLOSE an open not-serving issue (title-filtered, so the consumer-broken issue is left
+      # to its own close): the brake now explains the stop, and that issue's recovery advice (an
+      # awaiting-resume op=resume, an UNEXPLAINED diagnosis) no longer applies. Without this, only a
+      # `healthy` verdict closed it, which a standing brake never gives. EXCEPT an issue whose body
+      # reports `probe-unavailable`: that fault is the probe's, which the brake does not explain, so it
+      # still closes only on `healthy`. A brake-closed issue that flaps back within 24h is reopened by
+      # the filer below rather than filed again.
+      - name: Note the known brake and close a stale not-serving issue (#7674)
         if: always() && steps.dedicated.outputs.verdict == 'stopped-by-brake'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FLAG: ${{ steps.dedicated.outputs.flag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
           echo "::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=${FLAG}) — known state, tracked by #7674, no issue filed and no restart dispatched."
-          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("Dedicated inngest host is not serving")) | .number' 2>/dev/null || true); do
+          for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title,body | jq -r '.[] | select(.title | contains("Dedicated inngest host is not serving")) | select(((.body // "") | split("\n")[0]) != "verdict: `probe-unavailable`") | .number' 2>/dev/null || true); do
             gh issue close "$n" --repo "$GH_REPO" \
-              --comment "Now stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674 — this issue's earlier recovery advice no longer applies." || true
+              --comment "Now stopped by a standing brake (cutover_flag=${FLAG}), tracked by #7674 — this issue's earlier recovery advice no longer applies. Auto-closed by ${RUN_URL}." || true
           done
 
       - name: File or comment dedicated-host issue (#7674)
@@ -1222,6 +1226,17 @@ jobs:
           # is newest under the label — including the crash step's "consumer is broken" issue. One
           # issue per host outage: awaiting-resume and not-serving both land here (CTO ruling R1).
           EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          # A not-serving issue CLOSED in the last 24h (by the brake note above or a `healthy` close) is
+          # the same outage flapping: reopen it, keeping its history, instead of filing a fresh one. A
+          # failed lookup or reopen files a new issue — the fail-open trade of the dedupe above.
+          REOPENED=""
+          if [[ -z "$EXISTING" ]]; then
+            RECENT=$(gh issue list --repo "$GH_REPO" --label ci/inngest-dedicated-host --state closed --limit 20 --json number,title,closedAt 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t)) | select(((.closedAt // "") | try fromdateiso8601 catch 0) > (now - 86400))][0].number // empty' 2>/dev/null) || { echo "::error::inngest-dedicated-host: closed-issue query failed — filing without reopen; a duplicate is the deliberate trade against filing nothing."; RECENT=""; }
+            if [[ -n "$RECENT" ]] && gh issue reopen "$RECENT" --repo "$GH_REPO"; then
+              echo "::notice::#7674 reopened dedicated-host issue #${RECENT} (closed within the last 24h)"
+              EXISTING="$RECENT"; REOPENED=true
+            fi
+          fi
           # The footer follows the verdict: awaiting-resume has a named recovery (op=resume, in DETAIL),
           # so the brake/cutover-window sentence would point the reader at the wrong remedy.
           if [[ "$VERDICT" == "awaiting-resume" ]]; then
@@ -1244,7 +1259,7 @@ jobs:
             CUR_RC=0
             CUR_BODY="$(gh issue view "$EXISTING" --repo "$GH_REPO" --json body --jq .body 2>/dev/null)" || CUR_RC=$?
             CUR_FIRST="${CUR_BODY%%$'\n'*}"
-            if [[ "$CUR_RC" -eq 0 && "$CUR_FIRST" == "verdict: \`${VERDICT}\`" ]]; then
+            if [[ -z "$REOPENED" && "$CUR_RC" -eq 0 && "$CUR_FIRST" == "verdict: \`${VERDICT}\`" ]]; then
               echo "::notice::#7674 dedicated-host issue #${EXISTING} already reports verdict=${VERDICT}; no comment"
             else
               if [[ "$CUR_RC" -ne 0 ]]; then
@@ -1256,7 +1271,7 @@ jobs:
             # #13534: the body is the issue's headline, so it always carries the CURRENT state — the same
             # verdict can move from "Dispatch op=resume" to "Approve" without a comment. EDIT whenever the
             # body differs, ignoring its per-run `Run:` line (an edit notifies nobody; a comment would).
-            if [[ "$CUR_RC" -ne 0 || "$(sed '/^Run: /d' <<<"$CUR_BODY")" != "$(sed '/^Run: /d' <<<"$BODY")" ]]; then
+            if [[ -n "$REOPENED" || "$CUR_RC" -ne 0 || "$(sed '/^Run: /d' <<<"$CUR_BODY")" != "$(sed '/^Run: /d' <<<"$BODY")" ]]; then
               gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
                 echo "::warning::#13534 could not refresh issue #${EXISTING} body"
             fi

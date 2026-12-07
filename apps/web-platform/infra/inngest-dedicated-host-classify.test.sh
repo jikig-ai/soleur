@@ -307,7 +307,8 @@ esac
 STUB
 # The gh stub models exactly the waiting-run lookup (live-captured 2026-12-07: a JSON array, newest
 # first, exactly the requested keys — url and displayTitle — `[]` when nothing waits) and the issue-filer shapes the
-# executed filer bodies use (issue edit included: the filer refreshes an open issue's body). `issue list` serves the open issues of $STUB_GH_ISSUES under the asked
+# executed filer bodies use (issue edit included: the filer refreshes an open issue's body; issue reopen: it reopens a
+# recently closed one). `issue list` serves the open OR closed issues of $STUB_GH_ISSUES under the asked
 # label and applies --jq the way gh does, so a label-only dedupe really does see a sibling issue.
 mkdir -p "$STUB_DIR/bin"
 cat > "$STUB_DIR/bin/gh" <<'STUB'
@@ -331,11 +332,12 @@ case "$verb" in
       esac
       shift 2
     done
-    [[ "$repo" == "$STUB_GH_REPO" && -n "$label" && "$state" == open && -n "$json" ]] || refuse "issue list repo=$repo label=$label state=$state json=$json"
-    out="$(jq -c --arg l "$label" '[.[] | select(.labels | index($l)) | {number, title}]' "$STUB_GH_ISSUES")"
+    [[ "$repo" == "$STUB_GH_REPO" && -n "$label" && "$state" =~ ^(open|closed)$ && -n "$json" ]] || refuse "issue list repo=$repo label=$label state=$state json=$json"
+    # A fixture issue is open unless it says "state":"closed"; only the --json keys asked for are served.
+    out="$(jq -c --arg l "$label" --arg s "$state" --arg j "$json" '($j | split(",")) as $k | [.[] | select(.labels | index($l)) | select((.state // "open") == $s) | with_entries(select(.key as $x | $k | index($x)))]' "$STUB_GH_ISSUES")"
     if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
     exit 0 ;;
-  "issue create"|"issue comment"|"issue close"|"issue edit")
+  "issue create"|"issue comment"|"issue close"|"issue edit"|"issue reopen")
     title=""; body=""; num=""; a=("$@")
     for ((i = 2; i < ${#a[@]}; i++)); do
       case "${a[i]}" in
@@ -1124,6 +1126,23 @@ assert "#7674 filer EXECUTED, the body read fails: it still comments on and edit
 run_filer "$ISSUES_NOTSERVING" not-serving
 assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, never 'The recovery is op=resume'" \
   "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
+# #7674 review R2: no OPEN not-serving issue, but one CLOSED within 24h (#14, e.g. by the brake note) is
+# reopened and commented on instead of filing a fresh issue. #16, a consumer-broken issue closed as
+# recently, must never be reopened (title filter); #15, closed 48h ago, is outside the window.
+closed_fx() { # $1 = #14's closedAt offset (a `date -d` phrase)
+  jq -n --arg r "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)" --arg o "$(date -u -d '-48 hours' +%Y-%m-%dT%H:%M:%SZ)" '[
+    {number: 16, title: "[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r},
+    {number: 14, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r, body: "verdict: `awaiting-resume`\n\nolder detail"},
+    {number: 15, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $o, body: "verdict: `not-serving`"}]'
+}
+ISSUES_CLOSED_RECENT="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_RECENT"); closed_fx '-2 hours' > "$ISSUES_CLOSED_RECENT"
+ISSUES_CLOSED_OLD="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_OLD"); closed_fx '-30 hours' > "$ISSUES_CLOSED_OLD"
+run_filer "$ISSUES_CLOSED_RECENT"
+assert "#7674 filer EXECUTED, the not-serving issue closed 2h ago: reopens #14, then one comment and one edit of it, no create (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue reopen num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue comment num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 3 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 reopened dedicated-host issue #14 (closed within the last 24h)' '$FILER_LOG'"
+run_filer "$ISSUES_CLOSED_OLD"
+assert "#7674 filer EXECUTED, every not-serving issue closed over 24h ago: files a new issue, reopens nothing (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]]"
 
 # #13534 review W5/W6: the brake note's not-serving close and the consumer-broken close, EXECUTED under
 # the strict gh stub against ONE fixture holding both titles (#11 consumer-broken, #12 not-serving):
@@ -1146,12 +1165,21 @@ run_gh_step() { # $1 = extracted run body, $2 = open-issues JSON file, then KEY=
     bash --noprofile --norc -eo pipefail "$body" ) >"$log" 2>&1 || STEP_RC=$?
   STEP_BODIES="$bodies"; STEP_LOG="$log"
 }
-run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
-assert "#13534 brake note EXECUTED: closes exactly #12 (not-serving), never #11 (consumer-broken), with the brake comment (rc $STEP_RC)" \
+# #12 last reported awaiting-resume (the brake explains it); #13 shares the title but reports
+# probe-unavailable (a probe fault the brake does not explain: it closes on `healthy` only).
+ISSUES_BRAKE="$(mktemp)"; SCRATCH+=("$ISSUES_BRAKE")
+printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `awaiting-resume`\\n\\nolder detail"},{"number":13,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `probe-unavailable`\\n\\nolder detail"}]\n' > "$ISSUES_BRAKE"
+run_gh_step "$BRAKE_BODY" "$ISSUES_BRAKE"
+assert "#13534 brake note EXECUTED: closes exactly #12 (not-serving), never #11 (consumer-broken) nor #13 (probe-unavailable), with the brake comment (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\" '$STEP_BODIES'"
+assert "#7674 …and its close comment ends with 'Auto-closed by <run url>.' (RUN_URL via env)" \
+  "grep -qE '^Now stopped by a standing brake .* no longer applies\\. Auto-closed by https://example\\.invalid/run/2\\.\$' '$STEP_BODIES'"
 # FLAG reaches the step through env: an inline ${{ }} left in run: would not expand under bash.
 assert "#13534 …and its ::notice:: carries the flag passed via env" \
   "grep -qF '::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=rolled-back)' '$STEP_LOG'"
+run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
+assert "#7674 brake note EXECUTED facing only a probe-unavailable not-serving issue: closes nothing (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue ' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]]"
 run_gh_step "$CBCLOSE_BODY" "$ISSUES_NOTSERVING"
 assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=11 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF 'probe consumer completed on a later run' '$STEP_BODIES'"
@@ -1218,7 +1246,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 233 -> 234 (#7674 review R1, +1): the filer EDITS whenever the body differs bar its Run: line — the
 # same-verdict row now expects one edit and no comment (re-worded in place), a new row with an identical
 # body expects neither (1); the body-read-failure row also requires the edit (in place).
-EXPECTED_ASSERTIONS=234
+# 234 -> 238 (#7674 review R2, +4): the brake close ends with the run URL (1) and skips an issue
+# reporting probe-unavailable (1; the main brake row moved to a three-issue fixture in place); the filer
+# reopens a not-serving issue closed within 24h (1) and files anew past it (1).
+EXPECTED_ASSERTIONS=238
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
