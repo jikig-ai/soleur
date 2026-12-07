@@ -5,6 +5,7 @@ import type { VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
 import { APPROVAL_DECISIONS, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
 import { ApprovalServiceError, type ApprovalRpcClient } from "@/server/approval/service";
+import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 
 /**
@@ -30,7 +31,6 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 export const dynamic = "force-dynamic";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 async function decideHandler(req: Request, user: VerifiedUser): Promise<Response> {
   // Path shape: /api/approvals/<id>/decide (withUserRateLimit does not thread Next's dynamic params).
@@ -43,7 +43,7 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
     return NextResponse.json({ error: "Invalid decision" }, { status: 400 });
   }
   const shown = body?.shownActionSha256;
-  if (shown !== undefined && (typeof shown !== "string" || !SHA256_HEX.test(shown))) {
+  if (shown !== undefined && (typeof shown !== "string" || !APPROVAL_SHA256_HEX_RE.test(shown))) {
     return NextResponse.json({ error: "Invalid shown hash" }, { status: 400 });
   }
 

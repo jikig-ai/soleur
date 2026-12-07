@@ -86,7 +86,8 @@ export const APPROVAL_OPS = {
   /**
    * #11637 PR-3a (mig 198): a credential vend approve was refused (AP409) because the card or landing page that sent it
    * did not show the current request (a stale tab, or an old client that sends no hash). Nothing was recorded. Carries
-   * the approval id, so PR-3b's per-row issue alert counts one stale tab's repeated taps as one row.
+   * the approval id so PR-3b can count per row; every event has this one static message (one Sentry issue, level warning),
+   * so that rule must fingerprint or count on the approval_id tag, not on events.
    */
   vendUnshown: {
     op: "approval-vend-unshown",

@@ -12,6 +12,12 @@
  */
 export const APPROVAL_WIRE_VEND_TOOL = "mcp__soleur_platform__credential_vend" as const;
 
+/**
+ * An approval row's `action_sha256` (and the shown hash echoed for it): 64 LOWER-case hex characters, the exact form the
+ * database CHECK and `decide_approval` accept. One definition for every TypeScript check, client and server.
+ */
+export const APPROVAL_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
 export const APPROVAL_WIRE_STATUSES = ["pending", "approved", "rejected", "expired", "consumed"] as const;
 export type ApprovalWireStatus = (typeof APPROVAL_WIRE_STATUSES)[number];
 

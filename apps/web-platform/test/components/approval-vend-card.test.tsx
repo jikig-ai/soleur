@@ -231,6 +231,20 @@ describe("decided states say what happened to the GitHub access (AC-A6)", () => 
     expect(screen.getByTestId("approval-badge").textContent).toBe(VEND_CARD_COPY.badge.approved);
     expect(screen.getByTestId("approval-revoke").textContent).toContain(VEND_CARD_COPY.revokeHint("push"));
   });
+
+  it("an approved row whose agent is still waiting (state `released`) is NOT 'used': approved title, line and badge", () => {
+    render(<ApprovalRequestCard {...props({ status: "approved", agentWaiting: true })} />);
+    expect(text()).not.toContain(VEND_CARD_COPY.usedLine("push"));
+    expect(text()).toContain(VEND_CARD_COPY.approvedTitle("push"));
+    expect(text()).toContain(VEND_CARD_COPY.approvedLine("push"));
+    expect(screen.getByTestId("approval-badge").textContent).toBe(VEND_CARD_COPY.badge.approved);
+  });
+
+  it("a consumed vend card says 'Used once', never the tool-call 'Released to your agent'", () => {
+    render(<ApprovalRequestCard {...props({ status: "consumed" })} />);
+    expect(screen.getByTestId("approval-badge").textContent).toBe(VEND_CARD_COPY.badge.used);
+    expect(text()).not.toMatch(/released to your agent/i);
+  });
 });
 
 describe("member views (AC-A21)", () => {

@@ -61,10 +61,12 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Approved, not yet used, revoke hint | Changed your mind? Revoking stops your GitHub access from being used for this push, if it has not been used yet. |
 | Card | Approved, revoke button / pending label | Revoke approval / Revoking |
 | Card | Approved, used | Your GitHub access was used once for this {push / request}. This card does not report whether GitHub accepted it. |
+| Card | Approved, used, badge | Used once |
+| Card | Approved, agent still waiting (not yet used) | The Approved title and line above. "Used" appears only once the row is consumed. |
 | Card | Approved, agent stopped waiting (vend `approvedLate`) | Approved. Your GitHub access can be used once for this {push / request}. Your agent stopped waiting, so ask it to try the same {push / request} again in this conversation. |
 | Card + landing | Approved, landing page (vend `approvedLateNeutral`) | Approved. If your agent is still waiting it will continue; if not, ask it to try the same {push / request} again in this conversation. |
-| Card | Approved but unusable, badge | Approved · can't be used |
-| Card | Approved but unusable, line (vend `approvedUnusable`) | Your GitHub access can't be used for this {push / request}: workspace membership or roles changed after it was approved. Revoke it or let it expire, then ask your agent again. |
+| Card | Approved but unusable, badge | Superseded by CTO F32: no vend `unusable` state (was "Approved · can't be used"). |
+| Card | Approved but unusable, line | Superseded by CTO F32: no vend `unusable` line. |
 | Card | Revoke came too late (vend `revokeTooLate`) | Your revoke came too late: your GitHub access was already used once for this {push / request}. |
 | Card | Denied, badge | Denied |
 | Card | Denied, title | You denied this {push / request} |

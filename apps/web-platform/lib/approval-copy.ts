@@ -224,7 +224,7 @@ export const VEND_CARD_COPY = {
     reload: "Reload request",
     footer: "Approve returns after a reload",
   },
-  badge: { approved: "Approved · one use" },
+  badge: { approved: "Approved · one use", used: "Used once" },
   approvedTitle: (what: VendWhat) => `Approved. This ${what} can use your GitHub access once.`,
   approvedLine: (what: VendWhat) =>
     `Your GitHub access can be used once, for this exact ${what}, when your agent retries it. This card does not report whether GitHub accepted it.`,

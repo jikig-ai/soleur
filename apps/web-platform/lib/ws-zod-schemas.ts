@@ -20,7 +20,7 @@
 import { z, type ZodError } from "zod";
 import { CREDENTIAL_SCHEMES } from "@/lib/auth-scheme";
 import { reportSilentFallback } from "@/lib/client-observability";
-import { APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
+import { APPROVAL_SHA256_HEX_RE, APPROVAL_WIRE_DECIDE_OUTCOMES, APPROVAL_WIRE_STATUSES, APPROVAL_WIRE_VEND_TOOL } from "@/lib/approval-wire";
 import { REQUESTER_LABEL_MAX_LENGTH } from "@/lib/approval-copy";
 import {
   type WSMessage,
@@ -268,7 +268,7 @@ const approvalDecideSchema = z.strictObject({
   approvalId: z.uuid(),
   decision: z.enum(["approve", "deny"]),
   // #11637 PR-3a: the vend card echoes the row's action_sha256 on approve (mig 198 refuses a vend approve without it).
-  shownActionSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  shownActionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
 });
 // `abort_turn` (feat-abort-conversation-web PR1, plan §1.2): user-initiated
 // Stop. `userId` is intentionally NOT a wire field — strictObject + the
@@ -475,7 +475,7 @@ const approvalRequestSchema = z.strictObject({
   // The longest label the server sends: 320 = 64 (local part) + "@" + 255 (domain). Shared with the labeler.
   requester: z.string().min(1).max(REQUESTER_LABEL_MAX_LENGTH).optional(),
   // #11637 PR-3a (CTO F15): the credential vend row's action_sha256, which the vend card echoes on approve.
-  actionSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  actionSha256: z.string().regex(APPROVAL_SHA256_HEX_RE).optional(),
 }).superRefine((f, ctx) => {
   // Present exactly for the vend name: a vend card without it could not approve, a tool-call card never sends one.
   if ((f.toolName === APPROVAL_WIRE_VEND_TOOL) !== (f.actionSha256 !== undefined)) {

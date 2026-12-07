@@ -12,6 +12,7 @@
  * requests.
  */
 
+import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { ApprovalServiceError, parseApprovalRow, type ApprovalRow, type ApprovalRpcClient } from "./service";
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -47,8 +48,6 @@ export class ApprovalVendUnshownError extends ApprovalServiceError {
   }
 }
 
-const SHA256_HEX = /^[0-9a-f]{64}$/;
-
 export interface DecideResult {
   outcome: DecideOutcome;
   approval: ApprovalRow;
@@ -68,7 +67,7 @@ export async function decideApproval(
     throw new ApprovalServiceError("decide_approval", "bad_decision");
   }
   const shown = p.shownActionSha256 ?? null;
-  if (shown !== null && !SHA256_HEX.test(shown)) throw new ApprovalServiceError("decide_approval", "bad_shown_hash");
+  if (shown !== null && !APPROVAL_SHA256_HEX_RE.test(shown)) throw new ApprovalServiceError("decide_approval", "bad_shown_hash");
   // The hash is sent only when there is one, so a tool-call decision calls exactly (p_id, p_decision): an app rolled
   // back ahead of a 198 down keeps working against the two-argument function.
   const args: Record<string, unknown> = { p_id: p.id, p_decision: p.decision };

@@ -242,7 +242,7 @@ PR-3a's merge applies mig 198 only; no Sentry write (CTO F23). Both vend issue a
 
 ```yaml
 liveness_signal:
-  what: reportSilentFallback events with op approval-vend-unshown (approval id attached) in the Sentry web-platform project; the existing approval alerts (e.g. approval-key-unavailable) unchanged
+  what: warnSilentFallback events (Sentry level warning) with op approval-vend-unshown (approval id attached) in the Sentry web-platform project; the existing approval alerts (e.g. approval-key-unavailable) unchanged
   cadence: per refused vend approve; none expected in PR-3a, because no proposer creates vend rows until PR-3b
   alert_target: Sentry event search in the web-platform project; the approval-vend-unshown issue alert is created in PR-3b beside its emitter (CTO F23), before any vend row can exist
   configured_in: apps/web-platform/server/approval (409 mapping and reportSilentFallback op)
@@ -251,14 +251,14 @@ error_reporting:
   fail_loud: decide_approval raises a distinct SQLSTATE for vend-approve-without-shown-hash, mapped to a 409 with a reportSilentFallback op; mig 198's lock_timeout fails the migrate job instead of queueing readers
 failure_modes:
   - mode: vend approve attempted without the shown hash (old client, generic card, direct RPC)
-    detection: RPC refusal mapped to op approval-vend-unshown, reported via reportSilentFallback
-    alert_route: Sentry event (no issue alert in PR-3a; PR-3b adds approval-vend-unshown, counted per row)
+    detection: RPC refusal mapped to op approval-vend-unshown through warnSilentFallback (Sentry message event, level warning, tagged feature=approval-queue, op, approval_id) plus a pino warn mirrored as a breadcrumb (layer 2, Pino to Sentry breadcrumb mirror) and shipped by Vector to Better Stack; every event carries the release tag (layer 5)
+    alert_route: Sentry event (no issue alert in PR-3a; PR-3b adds approval-vend-unshown, which must group or count per approval_id, since one static message lands in one issue)
   - mode: mig 198 changes a tool-call outcome (caps, decide, notify coalescing)
-    detection: AC-A28 parity rows in CI before merge; after merge, the existing approval Sentry alerts and reportSilentFallback ops on the decide and create paths
+    detection: AC-A28 parity rows in CI before merge (layer 6, workflow-run log); after merge, the existing approval ops on the decide and create paths through reportSilentFallback / warnSilentFallback (layer 2, Pino to Sentry breadcrumb mirror and captureException), release-tagged for the regression window (layer 5)
     alert_route: CI failure on the PR; existing approval issue alerts in production
   - mode: mig 198 blocked on a lock at deploy
-    detection: lock_timeout 5 s raises and the web-platform-release migrate job fails
-    alert_route: the release workflow's existing failure notification
+    detection: lock_timeout 5 s raises and the web-platform-release migrate job fails with the psql error in its log (layer 6, workflow-run log)
+    alert_route: the web-platform-release workflow run's failure status and its migrate-job log
 logs:
   where: app container stdout to journald, Vector to Better Stack (unchanged)
   retention: Better Stack retention of the web-platform source (existing); approval_request rows per ADR-309 (PA-38 30-day action-text removal)
@@ -460,7 +460,7 @@ AC-A15 is in the PR-3a0 section; AC-A12 and AC-A16 are in the follow-up PR secti
 - [ ] AC-A14 The CI job that runs `test/infra/<proxy>-image-pin.test.ts` (its Guard 3) is green on the PR head; any new file naming the registry proxy image is in its `ALLOWED_FILES`.
 - [ ] AC-A17 Mig 198 annotates `shown_action_sha256` with `-- LAWFUL_BASIS:` (GDPR gate finding 1).
 - [ ] AC-A18 A vend row created through the new RPC is anonymised by the existing `approval_request` anonymise path (test row).
-- [ ] AC-A19 The landing page sends the shown hash; the 409 has dedicated copy on card and landing page; its `reportSilentFallback` op carries the approval id, so PR-3b's per-row rule pages a stale tab's repeated taps once.
+- [ ] AC-A19 The landing page sends the shown hash; the 409 has dedicated copy on card and landing page; its `warnSilentFallback` op (Sentry level warning) carries the approval id, so PR-3b can count per row (its rule must fingerprint or count on approval_id: one static message is one Sentry issue).
 - [ ] AC-A20 `VEND_REASONS` gains `denied`, `expired`, `cap`, each with agent text (exhaustiveness test); a cap hit maps to `cap`, not `internal`.
 - [ ] AC-A21 QA row: one Owner approves on the card while another denies on the landing page; the loser sees "Already decided".
 - [ ] AC-A22 Mig 198 rows: `AP431` (identical retry within 3600 s of a deny), vend `expires_at = now()+3600 s` and not settable.

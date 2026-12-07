@@ -607,8 +607,16 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     const what = vend.what;
     switch (state) {
       case "released":
-        title = isRevokeTooLate(status, decideOutcome, choice) ? VEND_CARD_COPY.revokeTooLate(what) : VEND_CARD_COPY.usedLine(what);
-        infoLine = null;
+        // `released` is also an approved row whose agent is still waiting (deriveApprovalCardState): only a consumed row
+        // was used, so only it says so.
+        if (status === "consumed") {
+          title = isRevokeTooLate(status, decideOutcome, choice) ? VEND_CARD_COPY.revokeTooLate(what) : VEND_CARD_COPY.usedLine(what);
+          infoLine = null;
+        } else {
+          title = VEND_CARD_COPY.approvedTitle(what);
+          infoLine = VEND_CARD_COPY.approvedLine(what);
+          infoIcon = "check";
+        }
         break;
       case "approved_late":
         if (!approvalUnusable) {
@@ -677,9 +685,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             ? APPROVAL_STATE_COPY.badge.withheldSettled
             : state === "approved_late" && approvalUnusable
               ? APPROVAL_STATE_COPY.badge.approvedUnusable
-              : vend && state === "approved_late"
-                ? VEND_CARD_COPY.badge.approved
-                : BADGE_TEXT[state]}
+              : vend && state === "released" && status === "consumed"
+                ? VEND_CARD_COPY.badge.used
+                : vend && (state === "approved_late" || state === "released")
+                  ? VEND_CARD_COPY.badge.approved
+                  : BADGE_TEXT[state]}
         </span>
         {pendingState && expiry.text ? (
           <span
