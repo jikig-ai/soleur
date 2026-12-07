@@ -1,0 +1,80 @@
+name: "Shell launch smoke (#13627)"
+description: >-
+  A secretless fixture that launches one step under the infra-credentials loader's
+  hardened shell on a real runner, after the calling job has planted BASH_ENV,
+  SHELLOPTS, an exported function, a ~/.doppler config and a ~/.jq library. It has
+  no inputs and reads no secret. infra-validation.yml runs it on pull_request only.
+
+# WHY THIS EXISTS (#13627, plan 2026-12-07 D10). The loader itself cannot run on a
+# pull_request: census G1j binds it to a Tier-B `environment:`, and those environments
+# admit `main` only. So the shell string is proven here, on the same runner image, with
+# no credential. infra-credentials.test.sh row S.3 requires this step's `shell:` to be
+# byte-identical to the loader's two `shell:` values; change all three together.
+#
+# The Doppler CLI pin is the loader's (same release and sha256 as the install step in
+# .github/actions/infra-credentials/action.yml); bump them together.
+runs:
+  using: composite
+  steps:
+    - name: Launch under the loader's hardened shell
+      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
+      env:
+        DOPPLER_CLI_VERSION: "3.75.3"
+        DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+      run: |
+        set -euo pipefail
+        bash --version | sed -n 1p
+
+        # The three startup plants the calling job wrote to GITHUB_ENV. Each must be inert here.
+        if [[ -e "${RUNNER_TEMP:?}/shell-launch-smoke-canary.fired" ]]; then
+          echo "::error title=shell-launch-smoke::the planted BASH_ENV canary ran under the hardened shell"
+          exit 1
+        fi
+        if [[ "$-" == *x* ]]; then
+          echo "::error title=shell-launch-smoke::xtrace is on: the planted SHELLOPTS reached the hardened shell"
+          exit 1
+        fi
+        if [[ "$(type -t smoke_fn || true)" == "function" ]]; then
+          echo "::error title=shell-launch-smoke::the exported function smoke_fn was imported by the hardened shell"
+          exit 1
+        fi
+
+        # The loader's pinned Doppler CLI, installed the loader's way.
+        d="$(mktemp -d "${RUNNER_TEMP:?}/shell-launch-smoke-cli.XXXXXX")"
+        curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+          --retry-max-time 180 -o "$d/doppler.tar.gz" \
+          "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+        echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+        unset TAR_OPTIONS
+        tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+        printf '%s\n' "$d/doppler" > "${RUNNER_TEMP:?}/shell-launch-smoke-cli.path"
+
+        # D11's HOME move, in the loader's form, against the real CLI. The job planted a
+        # ~/.doppler/.doppler.yaml (a loopback api-host) and a ~/.jq under the real HOME.
+        HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+          || { echo "::error title=shell-launch-smoke::verdict=loader_home_unavailable"; exit 1; }
+        export HOME
+
+        # A token-less download must fail on AUTH (the CLI's named error), not on a config
+        # directory or HOME error.
+        rc=0
+        err="$(env -u DOPPLER_TOKEN "$d/doppler" secrets download --no-file 2>&1 >/dev/null)" || rc=$?
+        if [[ "$rc" -eq 0 || "$err" != *"you must provide a token"* ]]; then
+          echo "::error title=shell-launch-smoke::a token-less download under the moved HOME did not fail on auth (rc=${rc}): ${err}"
+          exit 1
+        fi
+        # The CLI reads its config from the moved HOME: not the planted loopback host.
+        host="$("$d/doppler" configure get api-host --plain)"
+        if [[ -n "$host" && "$host" != "https://api.doppler.com" ]]; then
+          echo "::error title=shell-launch-smoke::the CLI api-host under the moved HOME is ${host}, not the default"
+          exit 1
+        fi
+        # jq reads ~/.jq from the moved HOME: the planted `keys` must not answer.
+        keys="$(jq -cn '{a:1}|keys')"
+        if [[ "$keys" != '["a"]' ]]; then
+          echo "::error title=shell-launch-smoke::jq under the moved HOME answered ${keys}, not [\"a\"]"
+          exit 1
+        fi
+
+        # Printed from parts, so the echoed run: source in the log never matches the sentinel.
+        printf 'SHELL_LAUNCH_%s_OK\n' SMOKE

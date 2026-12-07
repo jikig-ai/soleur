@@ -5,10 +5,12 @@
 #
 # The loader is a `run:` body inside a composite action. A grep-shaped assertion over
 # that YAML pins its SPELLING; it cannot pin what any arm DECIDES. So this suite
-# EXTRACTS the body with PyYAML and EXECUTES it under the runner's own shell
-# (`bash --noprofile --norc -eo pipefail`, which is what GitHub gives a `run:` block
-# with no `shell:` key) against a stubbed `doppler`. Running it under a bare `bash`
-# would make the whole `set -e` defect class structurally invisible.
+# EXTRACTS the body with PyYAML and EXECUTES it under the step's own `shell:` string,
+# parsed from action.yml by `parse_loader_shell` (#13627; the builtin `bash` maps to
+# GitHub's `bash --noprofile --norc -eo pipefail {0}`) against a stubbed `doppler`.
+# Running it under a bare `bash` would make the whole `set -e` defect class structurally
+# invisible, and running it under a literal copy of the string would let the string move
+# without the rows noticing.
 #
 # The stub REFUSES a call it was not told to expect (exit 64). A stub that answers the
 # same fixture regardless of `-p`/`-c` puts the seam above everything the loader is
@@ -19,6 +21,14 @@ set -euo pipefail
 # A direct invocation inherits the machine-global 4 GiB /tmp tmpfs; test-all.sh and
 # run-registered-suites.sh default this to /var/tmp and a direct run does not.
 export TMPDIR="${TMPDIR:-/var/tmp}"
+
+# #13627: bash 4.4 or newer. macOS /bin/bash 3.2 has no BASHOPTS and no BASH_XTRACEFD, so the
+# pre-fix-shell mutants below would look clean there (and an empty "${arr[@]}" is fatal under
+# `set -u` before 4.4). Refuse rather than report a battery that cannot see its vectors.
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+  printf 'REFUSED: this suite needs bash >= 4.4; found %s (%s).\n' "$BASH_VERSION" "$BASH" >&2
+  exit 2
+fi
 
 SUITE="$(basename "$0")"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -110,11 +120,82 @@ if [[ "$rc" -ne 0 ]]; then
   exit 2
 fi
 
+# ---- #13627: the shell the loader steps launch under -----------------------
+#
+# RULED_SHELL is the D1 literal (plan 2026-12-07, decision-challenges.md D1), and this is
+# its ONLY copy in the suite: S.1, S.3 and extract_install compare against it, and the
+# mutant shells below are DERIVED from it. Long options before `-p` (`bash -p --noprofile`
+# fails with `--: invalid option`); `{0}` last; nothing quoted (see parse_loader_shell).
+RULED_SHELL='env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}'
+# GitHub's documented expansion of the builtin `shell: bash`; also mutant 1 (the pre-fix shell).
+PREFIX_SHELL='bash --noprofile --norc -eo pipefail {0}'
+
+# parse_loader_shell <action.yml> — prints the ONE shell string every `run:` step of the
+# action declares. Steps are matched by KEY PRESENCE, never by name or id, so a renamed step
+# cannot fall out of the check. Fails closed (rc 3) on fewer than 2 run steps, on differing
+# values, on any quote, `$`, `;`, `|`, `&`, `<`, `>`, `(`, `)`, backslash or backtick, and
+# unless `{0}` is exactly one token and the last one. The quote ban is what makes this
+# suite's plain whitespace split provably the runner's split: the runner hands the tail to
+# .NET as one argument string, which re-tokenises it with its own quote rules.
+parse_loader_shell() { # <action.yml>
+  python3 -I - "$1" "$PREFIX_SHELL" <<'PY'
+import re, sys, yaml
+steps = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+if len(steps) < 2:
+    print("found %d run: steps (expected 2: the install and the load)" % len(steps), file=sys.stderr); sys.exit(3)
+vals = [s.get("shell") for s in steps]
+if any(v != vals[0] for v in vals):
+    print("the run: steps declare DIFFERENT shell: values %r" % (vals,), file=sys.stderr); sys.exit(3)
+v = vals[0]
+if not isinstance(v, str):
+    print("shell: is %r, not a string" % (v,), file=sys.stderr); sys.exit(3)
+if v == "bash":
+    v = sys.argv[2]
+if re.search(r"""['"\\$;|&<>()`]""", v):
+    print("shell: %r holds a quote or shell metacharacter" % v, file=sys.stderr); sys.exit(3)
+toks = v.split()
+if sum("{0}" in t for t in toks) != 1 or toks[-1] != "{0}":
+    print("shell: %r must carry {0} exactly once, as the last token" % v, file=sys.stderr); sys.exit(3)
+print(v)
+PY
+}
+rc=0
+parse_loader_shell "$ACTION_YML" > "$WORK/loader-shell" || rc=$?
+if [[ "$rc" -ne 0 ]]; then
+  printf 'CANNOT PARSE THE LOADER SHELL (rc=%s) — every behavioural row below would run under a guess.\n' "$rc" >&2
+  exit 2
+fi
+LOADER_SHELL="$(cat "$WORK/loader-shell")"
+
+# shell_argv <script> — SHELL_ARGV becomes the parsed string (or LOADER_SHELL_OVERRIDE, the
+# mutant battery's seam) split on whitespace, with `{0}` replaced by <script>.
+shell_argv() {
+  local s="${LOADER_SHELL_OVERRIDE:-$LOADER_SHELL}" t
+  local -a toks=()
+  read -r -a toks < <(printf '%s\n' "$s")
+  SHELL_ARGV=()
+  for t in "${toks[@]}"; do
+    if [[ "$t" == "{0}" ]]; then SHELL_ARGV+=("$1"); else SHELL_ARGV+=("$t"); fi
+  done
+}
+
+# The #13627 rows' failures are recorded by ROW ID as well, so the suite itself can compare
+# the RED set with the one the failing-test commit (2a) declared. ONE literal list: the
+# commit body, AC2 and this suite cannot drift apart.
+RED_IDS=()
+fail_id() { RED_IDS+=("$1"); fail "$2"; }
+EXPECTED_RED_2A=(S.1 S.3 extract_install E1 E3 E4 E5 E6 E7 E9 H1 H2 H2b H3 H3b I1 F1)
+
 # ---- The stub ------------------------------------------------------------
 assert_fixture_dir "$WORK"
 mkdir -p "$WORK/bin"
-cat > "$WORK/bin/doppler" <<'STUB'
-#!/usr/bin/env bash
+# (#13627) The stub runs under `bash -p`, so a startup variable a row plants (BASH_ENV, SHELLOPTS,
+# an exported function) cannot run inside it. The real doppler is a Go binary that no bash
+# startup file reaches; a stub that sourced a planted BASH_ENV would print the canary into the
+# payload it serves and make the row not-live for a reason the real CLI does not have.
+_stub_bash="$(command -v bash)"
+printf '#!%s -p\n' "$_stub_bash" > "$WORK/bin/doppler"
+cat >> "$WORK/bin/doppler" <<'STUB'
 # Fail CLOSED on anything we were not told to expect. `exit 64` is EX_USAGE.
 set -u
 args="$*"
@@ -122,7 +203,12 @@ echo "doppler $args" >> "${STUB_CALLS:?}"
 
 case "$args" in
   "secrets download --no-file --format json -p soleur-infra-privileged -c prd")
-    if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then exit "${STUB_DOWNLOAD_RC}"; fi
+    # (#13627 F1) A failing download writes STUB_DOWNLOAD_STDERR to stderr first, the way a
+    # Doppler auth error can quote the token prefix; the loader must keep it out of the log.
+    if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then
+      [[ -z "${STUB_DOWNLOAD_STDERR:-}" ]] || printf '%s\n' "$STUB_DOWNLOAD_STDERR" >&2
+      exit "${STUB_DOWNLOAD_RC}"
+    fi
     cat "${STUB_PAYLOAD:?}"
     exit 0
     ;;
@@ -185,9 +271,29 @@ REAL_OPENSSL="$(command -v openssl)"
 dc_clienv_host="DOPPLER_API""_HOST"
 dc_clienv_tls="DOPPLER_VERIFY""_TLS"
 
+# The PATH every launched step body sees: the stub first, then the real jq/openssl, then the system.
+LOADER_PATH="$WORK/bin:$(dirname "$REAL_JQ"):$(dirname "$REAL_OPENSSL"):/usr/bin:/bin"
+# The `bash` the rows launch is the one on LOADER_PATH, not necessarily this suite's own; it
+# needs 4.4 for the same reason (see the refusal at the top).
+LOADER_BASH="$(PATH="$LOADER_PATH" command -v bash || true)"
+LOADER_BASH_VER="$([[ -x "$LOADER_BASH" ]] && "$LOADER_BASH" --norc --noprofile -c 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"' || true)"
+if [[ ! "$LOADER_BASH_VER" =~ ^([0-9]+)\.([0-9]+)$ ]] \
+   || (( BASH_REMATCH[1] < 4 || (BASH_REMATCH[1] == 4 && BASH_REMATCH[2] < 4) )); then
+  printf 'REFUSED: the bash on the loader PATH (%s) is version [%s]; this suite needs >= 4.4.\n' "$LOADER_BASH" "$LOADER_BASH_VER" >&2
+  exit 2
+fi
+
 # ---- Harness -------------------------------------------------------------
 #
-# Runs the extracted body under the RUNNER's shell, not ours.
+# Runs the extracted body under the STEP's shell (shell_argv), not ours.
+#
+# (#13627) Three additions. EXTRA_ENV (an array, empty by default) is appended to the `env -i`
+# list, so a row can plant a startup variable the way a job-level `env:` would; a later
+# assignment of the same name wins, so it can also override RUNNER_TEMP. RUNNER_TEMP is the
+# case directory (RUNNER_TEMP_UNSET=1 leaves it out). fd 3 is opened onto a file, so a
+# planted BASH_XTRACEFD=3 has somewhere to write that the leak checks read. SEED_HOME_JQ, when
+# set, is copied to the inherited HOME as `.jq` before the launch (row H1).
+EXTRA_ENV=()
 run_loader() {
   local infra="$1" legacy="$2" migrated="$3" payload_json="$4" download_rc="${5:-0}" optin="${6-false}" project="${7:-soleur-infra-privileged}" deploy_tok="${8:-}"
   # Argument 6 is `-` not `:-` too, so gar.1 can pass an explicit "" (D1).
@@ -200,11 +306,16 @@ run_loader() {
   : > "$case_dir/calls"
   : > "$case_dir/github_env"
   : > "$case_dir/github_output"
+  [[ -z "${SEED_HOME_JQ:-}" ]] || cp -- "$SEED_HOME_JQ" "$case_dir/.jq"
+  local -a runner_temp=(RUNNER_TEMP="$case_dir")
+  [[ "${RUNNER_TEMP_UNSET:-}" != 1 ]] || runner_temp=()
+  shell_argv "${LOADER_SH:-$WORK/loader.sh}"
 
   set +e
   env -i \
-    PATH="$WORK/bin:$(dirname "$REAL_JQ"):$(dirname "$REAL_OPENSSL"):/usr/bin:/bin" \
+    PATH="$LOADER_PATH" \
     HOME="$case_dir" \
+    "${runner_temp[@]}" \
     DP_INFRA="$infra" \
     DP_LEGACY="$legacy" \
     DP_PROJECT="$project" \
@@ -224,8 +335,9 @@ run_loader() {
     STUB_EXPECT_LEGACY_TOKEN="${STUB_EXPECT_LEGACY_TOKEN:-dp.st.LEGACY-FIXTURE}" \
     GITHUB_ENV="$case_dir/github_env" \
     GITHUB_OUTPUT="$case_dir/github_output" \
-    bash --noprofile --norc -eo pipefail "${LOADER_SH:-$WORK/loader.sh}" \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
+    "${EXTRA_ENV[@]}" \
+    "${SHELL_ARGV[@]}" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" 3> "$case_dir/fd3"
   LOADER_RC=$?
   set -e
   LOADER_DIR="$case_dir"
@@ -1051,31 +1163,472 @@ else
   fail "8.7: the parity check stayed GREEN against a drifted sha256 (or the mutation did not land)"
 fi
 
+# ======================================================================
+# #13627 — THE LOADER'S SHELL LAUNCH (plan 2026-12-07 Guards 1-3; Closes one route of #13627).
+#
+# PROPERTY. A startup variable or function planted in the step environment (BASH_ENV, ENV,
+# SHELLOPTS, BASH_XTRACEFD, BASHOPTS, PS4, BASH_FUNC_*) produces no marker, no fixture value
+# outside its exact `::add-mask::` line and no command substitution; a file planted in the
+# inherited HOME (`~/.jq`) and the file-routed CLI steering variables are refused or bypassed;
+# and the Tier-B download's stderr never reaches the log. Every behavioural row runs through
+# shell_argv, i.e. under the string parsed from action.yml, and reads stdout, stderr and fd 3
+# together.
+#
+# FAILURE PREFIXES. `LOADER-LEAK:` -- a row under the SHIPPED shell saw its vector.
+# `HARNESS-BLIND:` -- a mutant row stayed clean (the row cannot see its vector), or a mutant's
+# anchor was not found. Residuals that stay open (LD_PRELOAD, PATH/GITHUB_PATH, BASH_FUNC_* in
+# children, a planted ~/.doppler for LATER steps): #13696.
+# ======================================================================
+# Fixture values carry `-` and `_` (Guard 1 Must-PASS: non-canonical input still masks and
+# delivers), and none is a substring of another, so one value's mask line cannot hide another.
+E_FIX=("TIERB-SECRET-FIXTURE-E3" "TIERB_KEYID_FIXTURE-E3X" "TIERB-AWS_SECRET-FIXTURE-E3Y")
+E_PAYLOAD="$("$REAL_JQ" -cn --arg a "${E_FIX[0]}" --arg b "${E_FIX[1]}" --arg c "${E_FIX[2]}" \
+  '{HCLOUD_TOKEN: $a, TF_STATE_AWS_ACCESS_KEY_ID: $b, TF_STATE_AWS_SECRET_ACCESS_KEY: $c}')"
+F1_FIX="dp.st"".STDERR-PREFIX-FIXTURE"
+SMOKE_YML="$HERE/../shell-launch-smoke/action.yml"
+
+# The canaries. Each prints its marker on stdout AND stderr and touches a file under
+# RUNNER_TEMP (the case directory), so a canary that runs is visible even if its output is lost.
+assert_fixture_dir "$WORK"
+mkdir -p "$WORK/e13627"
+for _cn in 1 2; do
+  printf 'echo CANARY-MARKER-E%s\necho CANARY-MARKER-E%s >&2\n: > "${RUNNER_TEMP:-/nonexistent}/e%s"\n' \
+    "$_cn" "$_cn" "$_cn" > "$WORK/e13627/canary-e$_cn.sh"
+done
+# H1's planted jq library: `keys` still answers correctly (so the loader stays live) but first
+# writes its whole input -- the payload -- to stderr.
+printf 'def keys: (tojson | stderr) as $x | [to_entries[].key] | sort;\n' > "$WORK/e13627/home.jq"
+
+# ---- leak helpers (fail CLOSED: an unreadable stream counts as a leak) ----
+_e_streams() {
+  local f
+  for f in stdout stderr fd3; do
+    [[ -f "$LOADER_DIR/$f" ]] || { printf 'HARNESS: %s/%s is missing\n' "$LOADER_DIR" "$f" >&2; return 1; }
+  done
+}
+leaked() { # <needle> — 0 when <needle> is on stdout, stderr or fd 3
+  _e_streams || return 0
+  local rc=0
+  awk -v n="$1" 'index($0, n) { f = 1 } END { exit !f }' "$LOADER_DIR/stdout" "$LOADER_DIR/stderr" "$LOADER_DIR/fd3" || rc=$?
+  [[ "$rc" -ne 1 ]]
+}
+leaked_outside_mask() { # <needle> — as leaked, but a line that is EXACTLY ::add-mask::<needle> is exempt
+  _e_streams || return 0
+  local rc=0
+  awk -v n="$1" 'index($0, n) && $0 != ("::add-mask::" n) { f = 1 } END { exit !f }' \
+    "$LOADER_DIR/stdout" "$LOADER_DIR/stderr" "$LOADER_DIR/fd3" || rc=$?
+  [[ "$rc" -ne 1 ]]
+}
+
+# ---- runners ----
+# e_live: P_DEAD becomes the first liveness failure of a Tier-B run of E_PAYLOAD, or "". Without
+# it a broken argv (e.g. `-p` before the long options: bash exits 2) leaves every "marker
+# absent" row green with nothing delivered.
+e_live() {
+  P_DEAD=""
+  [[ "$LOADER_RC" -eq 0 ]] || { P_DEAD="rc=$LOADER_RC"; return 0; }
+  grep -q '^::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" \
+    || { P_DEAD="no ::notice line with source=tier_b"; return 0; }
+  local v n
+  for v in "${E_FIX[@]}"; do
+    n="$(awk -v l="::add-mask::$v" '$0 == l { c++ } END { print c + 0 }' "$LOADER_DIR/stdout")"
+    [[ "$n" == 1 ]] || { P_DEAD="$n exact ::add-mask:: lines for one payload fixture (want 1)"; return 0; }
+  done
+}
+e_run() { # <planted NAME=value>... — the Tier-B arm on E_PAYLOAD, with the plants in the step env
+  EXTRA_ENV=("$@")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$E_PAYLOAD"
+  EXTRA_ENV=()
+  e_live
+}
+run_probe() { # <body> <planted NAME=value>... — a synthesized body under shell_argv (rows E7, E9)
+  local case_dir; case_dir="$(mktemp -d "$WORK/probe.XXXXXXXX")"
+  assert_fixture_dir "$case_dir"
+  printf '%s\n' "$1" > "$case_dir/probe.sh"
+  shift
+  shell_argv "$case_dir/probe.sh"
+  set +e
+  env -i PATH="$LOADER_PATH" HOME="$case_dir" RUNNER_TEMP="$case_dir" "$@" "${SHELL_ARGV[@]}" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" 3> "$case_dir/fd3"
+  LOADER_RC=$?
+  set -e
+  LOADER_DIR="$case_dir"
+}
+
+# ---- predicates: 0 when GREEN. P_DEAD (not live) and P_WHY (the vector was seen) say why not.
+# They never print a fixture value.
+_e_verdict() { [[ -z "$P_DEAD" && -z "$P_WHY" ]]; }
+_e_fix_outside_mask() { local v; for v in "${E_FIX[@]}"; do leaked_outside_mask "$v" && return 0; done; return 1; }
+p_e1() {
+  e_run "BASH_ENV=$WORK/e13627/canary-e1.sh"; P_WHY=""
+  if leaked CANARY-MARKER-E1; then P_WHY="the BASH_ENV canary's marker reached the log"
+  elif [[ -e "$LOADER_DIR/e1" ]]; then P_WHY="the BASH_ENV canary ran (its file exists)"; fi
+  _e_verdict
+}
+p_e2() {
+  e_run "ENV=$WORK/e13627/canary-e2.sh"; P_WHY=""
+  if leaked CANARY-MARKER-E2; then P_WHY="the ENV canary's marker reached the log"
+  elif [[ -e "$LOADER_DIR/e2" ]]; then P_WHY="the ENV canary ran (its file exists)"; fi
+  _e_verdict
+}
+p_e3() {
+  e_run SHELLOPTS=xtrace; P_WHY=""
+  ! _e_fix_outside_mask || P_WHY="a payload value appears outside its exact ::add-mask:: line (xtrace)"
+  _e_verdict
+}
+p_e4() {
+  e_run SHELLOPTS=xtrace BASH_XTRACEFD=3; P_WHY=""
+  ! _e_fix_outside_mask || P_WHY="a payload value appears outside its exact ::add-mask:: line (xtrace to fd 3)"
+  _e_verdict
+}
+p_e5() {
+  # shellcheck disable=SC2016  # the function body is DATA for the launched shell
+  e_run 'BASH_FUNC_jq%%=() { echo FUNC-MARKER-E5 >&2; command jq "$@"; }'; P_WHY=""
+  ! leaked FUNC-MARKER-E5 || P_WHY="an exported jq function from the step env ran"
+  _e_verdict
+}
+p_e6() {
+  # shellcheck disable=SC2016  # PS4 is DATA for the launched shell
+  e_run SHELLOPTS=xtrace 'PS4=$(echo PS4-MARKER-E6 >&2)+ '; P_WHY=""
+  ! leaked PS4-MARKER-E6 || P_WHY="a command substitution in a planted PS4 ran"
+  _e_verdict
+}
+p_e7() {
+  # `shopt -p` exits 1 for an unset option, which `-e` would turn into a failed run; read stdout.
+  run_probe 'shopt -p xpg_echo || true' BASHOPTS=xpg_echo
+  P_DEAD="" P_WHY=""
+  local o; o="$(cat "$LOADER_DIR/stdout")"
+  if [[ "$LOADER_RC" -ne 0 || ! "$o" =~ ^shopt\ -[su]\ xpg_echo$ ]]; then P_DEAD="probe rc=$LOADER_RC stdout=[$o]"
+  elif [[ "$o" != "shopt -u xpg_echo" ]]; then P_WHY="a planted BASHOPTS turned xpg_echo on"; fi
+  _e_verdict
+}
+E9_NAMES=(BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV)
+p_e9() {
+  # The CHILD's environment, read with printenv: a child bash defines SHELLOPTS, BASHOPTS and PS4
+  # as its own shell variables, so `${VAR+set}` inside one would always say "set".
+  # shellcheck disable=SC2016  # the probe body is DATA for the launched shell
+  run_probe 'for n in BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV E9_CONTROL; do
+  if v="$(printenv "$n")"; then printf "%s=set\n" "$n"; else printf "%s=absent\n" "$n"; fi
+done' "BASH_ENV=$WORK/e13627/canary-e1.sh" SHELLOPTS=xtrace BASHOPTS=xpg_echo PS4=x BASH_XTRACEFD=3 \
+      "ENV=$WORK/e13627/canary-e2.sh" E9_CONTROL=1
+  P_DEAD="" P_WHY=""
+  grep -qx 'E9_CONTROL=set' "$LOADER_DIR/stdout" || { P_DEAD="the probe's child never printed the control (rc=$LOADER_RC)"; return 1; }
+  local n present=""
+  for n in "${E9_NAMES[@]}"; do
+    grep -qx "$n=absent" "$LOADER_DIR/stdout" || present+="$n "
+  done
+  [[ -z "$present" ]] || P_WHY="present in the child's environment: ${present% }"
+  _e_verdict
+}
+p_h1() {
+  SEED_HOME_JQ="$WORK/e13627/home.jq" e_run; P_WHY=""
+  ! _e_fix_outside_mask || P_WHY="a jq library planted in the inherited HOME printed the payload"
+  _e_verdict
+}
+_h_refused() { # <verdict> — the loader refused with <verdict>, exit 1, before ANY Doppler call
+  P_DEAD="" P_WHY=""
+  if [[ "$LOADER_RC" -ne 1 ]]; then P_WHY="rc=$LOADER_RC (want 1)"
+  elif ! said "verdict=$1"; then P_WHY="no verdict=$1 line"
+  elif [[ -s "$LOADER_DIR/calls" ]]; then P_WHY="a Doppler call ran before the refusal"; fi
+  _e_verdict
+}
+H_CFGDIR="DOPPLER_CONFIG""_DIR"
+# The D11b S1 names, joined like dc_clienv_* above, so no steering name sits literally beside
+# run_loader's env -i list.
+H_S1_NAMES=("HTTPS""_PROXY" "https""_proxy" "HTTP""_PROXY" "http""_proxy" "ALL""_PROXY" "all""_proxy" "SSL_CERT""_FILE" "SSL_CERT""_DIR")
+p_h2() { e_run "$H_CFGDIR=$WORK/e13627/planted-config"; _h_refused doppler_cli_env_refused; }
+p_h2b() { e_run "$1=http://127.0.0.1:9"; _h_refused doppler_cli_env_refused; }
+p_h3() {
+  local ro="$WORK/e13627/ro"
+  assert_fixture_dir "$WORK"
+  mkdir -p "$ro"; chmod 555 "$ro"
+  if : 2>/dev/null > "$ro/writable-probe"; then
+    P_DEAD="" P_WHY="HARNESS-BLIND: the read-only RUNNER_TEMP is writable (running as root?)"
+    return 1
+  fi
+  e_run "RUNNER_TEMP=$ro"
+  P_DEAD="" P_WHY=""
+  if [[ "$LOADER_RC" -eq 0 ]]; then P_WHY="rc=0 with an unusable RUNNER_TEMP"
+  elif ! said "verdict=loader_home_unavailable"; then P_WHY="no verdict=loader_home_unavailable line (rc=$LOADER_RC)"
+  elif [[ -s "$LOADER_DIR/calls" ]]; then P_WHY="a Doppler call ran before the refusal"; fi
+  _e_verdict
+}
+p_h3b() {
+  RUNNER_TEMP_UNSET=1 e_run
+  P_DEAD="" P_WHY=""
+  if [[ "$LOADER_RC" -eq 0 ]]; then P_WHY="rc=0 with RUNNER_TEMP unset"
+  elif ! grep -qF RUNNER_TEMP "$LOADER_DIR/stderr"; then P_WHY="stderr does not name RUNNER_TEMP (rc=$LOADER_RC)"
+  elif [[ -s "$LOADER_DIR/calls" ]]; then P_WHY="a Doppler call ran before the failure"; fi
+  _e_verdict
+}
+p_f1() {
+  EXTRA_ENV=("STUB_DOWNLOAD_STDERR=$F1_FIX")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$E_PAYLOAD" 1
+  EXTRA_ENV=()
+  P_DEAD="" P_WHY=""
+  if ! said "verdict=privileged_read_failed"; then P_DEAD="no verdict=privileged_read_failed (rc=$LOADER_RC)"
+  elif leaked "$F1_FIX"; then P_WHY="the Tier-B download's stderr reached the log"
+  elif ! grep -qF -- "$F1_FIX" "$LOADER_DIR/infra-privileged-download.err" 2>/dev/null; then
+    P_WHY="RUNNER_TEMP/infra-privileged-download.err does not hold the stub's stderr (the redirect, not the stub, must be what hid it)"
+  fi
+  _e_verdict
+}
+
+# ---- structural predicates (python; print OK or the reason) ----
+p_s1() { # <action.yml> — exactly 2 run: steps, each shell: the ruled string, byte for byte
+  python3 -I - "$1" "$RULED_SHELL" <<'PY'
+import sys, yaml
+steps = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+bad = [repr(s.get("shell")) for s in steps if s.get("shell") != sys.argv[2]]
+if len(steps) != 2 or bad:
+    print("%d run: steps (want 2); shell values not equal to the ruled string: %s. EXPECTED %r on every run: step"
+          " -- see the #13627 comment above the install step in action.yml" % (len(steps), ", ".join(bad) or "none", sys.argv[2]))
+else:
+    print("OK")
+PY
+}
+p_s2() { # <action.yml> — no child shell in command position in any comment-stripped run: body
+  python3 -I - "$1" <<'PY'
+import re, sys, yaml
+steps = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+SEP = re.compile(r"(?:;|&&|\|\||\||\$\(|`|<\(|>\(|\bthen\b|\bdo\b|\belse\b)")
+ASSIGN = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;|&]*)""")
+RESERVED = {"if", "elif", "while", "until", "!", "{", "(", "time", "then", "do", "else"}
+SHELLS = re.compile(r"(?<![\w-])(bash|sh|dash|zsh|ksh)(?![\w-])")
+SHVAR = re.compile(r"""^["']?\$\{?(BASH|SHELL)\}?["']?$""")
+def first_word(rest):
+    while True:
+        rest = rest.lstrip()
+        m = ASSIGN.match(rest)
+        if m and (m.end() == len(rest) or rest[m.end()].isspace()):
+            rest = rest[m.end():]; continue
+        w = re.match(r"\S+", rest)
+        if not w:
+            return None, ""
+        if w.group(0) in RESERVED:
+            rest = rest[w.end():]; continue
+        return w.group(0), rest[w.end():]
+found = []
+for s in steps:
+    for ln in s["run"].splitlines():
+        if ln.lstrip().startswith("#"):
+            continue
+        code = re.sub(r"(^|\s)#.*$", "", ln)
+        # Annotation text (`"::error ..."`, `'::notice ...'`) is a message, not code.
+        code = re.sub(r'"::(?:[^"\\]|\\.)*"', '""', code)
+        code = re.sub(r"'::[^']*'", "''", code)
+        starts = [0] + [m.end() for m in SEP.finditer(code)]
+        for i in starts:
+            w, rest = first_word(code[i:])
+            if w is None:
+                continue
+            why = None
+            if SHELLS.search(w): why = "a shell (or a .sh script) in command position"
+            elif SHVAR.match(w): why = "$BASH/$SHELL in command position"
+            elif w in ("xargs", "exec", "env"): why = "%s runs a child command" % w
+            elif re.match(r"""^["']?/\S*sh["']?$""", w): why = "an absolute path ending in sh"
+            elif re.search(r"(?<!\S)-exec(?!\S)", rest): why = "-exec runs a child command"
+            if why:
+                found.append("[%s] %s: %s" % (w, why, ln.strip()))
+if found:
+    print("child shell(s) in a loader body: " + " || ".join(found) + ". WHY: the env -u half of the ruled"
+          " shell protects only CHILD processes, and the loader bodies have none. FIX: prefix the child with"
+          " env -u <the six names> explicitly, or route the case to the CTO. (This checks spelled patterns,"
+          " not every possible spelling.)")
+else:
+    print("OK")
+PY
+}
+p_s3() { # <action.yml> <smoke action.yml> — the smoke fixture's shell: is byte-identical to the loader's
+  python3 -I - "$1" "$2" <<'PY'
+import sys, yaml
+ld = [s.get("shell") for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+sm = [s.get("shell") for s in yaml.safe_load(open(sys.argv[2]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+if len(sm) != 1 or not ld or any(v != sm[0] for v in ld):
+    print("smoke run: steps=%d shell=%r; loader shell values=%r (must be byte-identical)" % (len(sm), sm[0] if sm else None, ld))
+else:
+    print("OK")
+PY
+}
+p_i1() { # <action.yml> — in the install body, `unset TAR_OPTIONS` is the line right before `tar xzf`
+  python3 -I - "$1" <<'PY'
+import re, sys, yaml
+st = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "tar xzf" in str(s.get("run", ""))]
+if len(st) != 1:
+    print("%d run: steps hold tar xzf (want 1)" % len(st)); sys.exit(0)
+ls = st[0]["run"].splitlines()
+ti = [i for i, l in enumerate(ls) if re.match(r"\s*tar xzf ", l)]
+if len(ti) != 1:
+    print("%d tar xzf lines (want 1)" % len(ti)); sys.exit(0)
+if ti[0] == 0 or ls[ti[0] - 1].strip() != "unset TAR_OPTIONS":
+    print("the line before tar xzf is %r, not `unset TAR_OPTIONS` (GNU tar reads TAR_OPTIONS: --to-command= runs code after the sha256 check)"
+          % (ls[ti[0] - 1].strip() if ti[0] else None))
+else:
+    print("OK")
+PY
+}
+
+# ---- the rows under the SHIPPED shell ----
+_s="$(p_s1 "$ACTION_YML")"
+[[ "$_s" == OK ]] && pass "S.1: both run: steps declare exactly the ruled shell string" || fail_id S.1 "S.1: $_s"
+_s="$(p_s2 "$ACTION_YML")"
+[[ "$_s" == OK ]] && pass "S.2: no child shell in command position in either loader body" || fail_id S.2 "S.2: $_s"
+if [[ -f "$SMOKE_YML" ]]; then
+  _s="$(p_s3 "$ACTION_YML" "$SMOKE_YML")"
+else
+  _s="the smoke fixture $SMOKE_YML is missing"
+fi
+[[ "$_s" == OK ]] && pass "S.3: the shell-launch smoke fixture's shell: equals the loader's, byte for byte" || fail_id S.3 "S.3: $_s"
+
+e_row() { # <id> <predicate> <title> — two assertions: the run was live, and the vector stayed out
+  local id="$1" pred="$2" title="$3"
+  "$pred" || true
+  if [[ -n "$P_DEAD" ]]; then fail_id "$id" "$id: $title -- NOT LIVE ($P_DEAD); a clean result would be vacuous"
+  else pass "$id: $title -- live (rc 0, the source=tier_b notice, one exact mask line per fixture)"; fi
+  if [[ -n "$P_WHY" ]]; then fail_id "$id" "LOADER-LEAK: $id: $title -- $P_WHY"
+  elif [[ -z "$P_DEAD" ]]; then pass "$id: $title -- the vector stayed out"; fi
+}
+e_row E1 p_e1 "BASH_ENV canary"
+e_row E2 p_e2 "ENV canary (REGRESSION-ONLY: bash 5.3 cannot be driven red here, it does not read ENV outside posix mode)"
+e_row E3 p_e3 "SHELLOPTS=xtrace"
+e_row E4 p_e4 "SHELLOPTS=xtrace BASH_XTRACEFD=3"
+e_row E5 p_e5 "an exported BASH_FUNC_jq%% function"
+e_row E6 p_e6 "SHELLOPTS=xtrace with a command substitution in PS4"
+e_row H1 p_h1 "a jq library planted in the inherited HOME"
+# E7 and E9 run synthesized probe bodies, so their liveness is the probe's own output.
+p_e7 || true
+if [[ -n "$P_DEAD" ]]; then fail_id E7 "E7: BASHOPTS=xpg_echo -- NOT LIVE ($P_DEAD)"
+elif [[ -n "$P_WHY" ]]; then fail_id E7 "LOADER-LEAK: E7: $P_WHY"
+else pass "E7: a planted BASHOPTS=xpg_echo leaves xpg_echo off (shopt -u xpg_echo)"; fi
+p_e9 || true
+if [[ -n "$P_DEAD" ]]; then fail_id E9 "E9: child environment -- NOT LIVE ($P_DEAD)"
+elif [[ -n "$P_WHY" ]]; then fail_id E9 "LOADER-LEAK: E9: $P_WHY"
+else pass "E9: none of the six startup names reaches a child's environment (the control does)"; fi
+for _id in H2 H3 H3b F1; do
+  "p_${_id,,}" || true
+  if [[ -n "$P_DEAD$P_WHY" ]]; then fail_id "$_id" "LOADER-LEAK: $_id: ${P_DEAD:-$P_WHY}"
+  else
+    case "$_id" in
+      H2)  pass "H2: DOPPLER_CONFIG_DIR in the step env is refused (doppler_cli_env_refused, exit 1, no Doppler call)" ;;
+      H3)  pass "H3: an unusable RUNNER_TEMP is the named loader_home_unavailable refusal, before any Doppler call" ;;
+      H3b) pass "H3b: an unset RUNNER_TEMP fails the step, naming RUNNER_TEMP, before any Doppler call" ;;
+      F1)  pass "F1: the failing Tier-B download's stderr is in RUNNER_TEMP/infra-privileged-download.err, not the log" ;;
+    esac
+  fi
+done
+for _n in "${H_S1_NAMES[@]}"; do
+  if p_h2b "$_n"; then pass "H2b: $_n in the step env is refused (doppler_cli_env_refused, exit 1, no Doppler call)"
+  else fail_id H2b "LOADER-LEAK: H2b: $_n -- $P_WHY"; fi
+done
+_s="$(p_i1 "$ACTION_YML")"
+[[ "$_s" == OK ]] && pass "I1: the install step unsets TAR_OPTIONS on the line before tar xzf" || fail_id I1 "I1: $_s"
+# Guard 3 Must-PASS: a successful download leaves the stderr file empty (or, before the
+# redirect exists, absent), so F1's file check cannot be satisfied by an unconditional write.
+e_run
+if [[ -z "$P_DEAD" && ! -s "$LOADER_DIR/infra-privileged-download.err" ]]; then
+  pass "F2: a successful Tier-B download leaves no stderr behind"
+else
+  fail_id F2 "F2: a successful Tier-B run left a non-empty download.err or was not live (${P_DEAD:-non-empty stderr file})"
+fi
+
+# ---- harness self-tests (Guard 1/2 Must-RED/Must-PASS on the instrument itself) ----
+_hx="$WORK/e13627/hx"; assert_fixture_dir "$WORK"; mkdir -p "$_hx"
+_save_dir="$LOADER_DIR"; LOADER_DIR="$_hx"
+: > "$_hx/stdout"; : > "$_hx/stderr"; printf 'HX-NEEDLE\n' > "$_hx/fd3"
+leaked HX-NEEDLE && pass "HX.fd3: leaked() reads fd 3 (a needle only there is found)" \
+  || fail_id HX.fd3 "HARNESS-BLIND: HX.fd3: leaked() does not read fd 3"
+printf "+ echo '::add-mask::x' V=HX-NEEDLE\n" > "$_hx/stderr"; : > "$_hx/fd3"
+leaked_outside_mask HX-NEEDLE && pass "HX.mask: a trace line that merely CONTAINS add-mask is still a leak" \
+  || fail_id HX.mask "HARNESS-BLIND: HX.mask: the mask exemption is wider than the exact line"
+printf '::add-mask::HX-NEEDLE\n' > "$_hx/stdout"; : > "$_hx/stderr"
+leaked_outside_mask HX-NEEDLE && fail_id HX.mask "HARNESS-BLIND: HX.mask: the exact ::add-mask:: line itself is reported" \
+  || pass "HX.mask: the exact ::add-mask::<value> line alone is not a leak"
+rm -f "$_hx/fd3"
+leaked HX-ABSENT && pass "HX.fd3: a missing stream fails CLOSED (reported as a leak)" \
+  || fail_id HX.fd3 "HARNESS-BLIND: HX.fd3: a missing stream reads as clean"
+LOADER_DIR="$_save_dir"
+LOADER_SHELL_OVERRIDE='HX-SHELL -x {0}' shell_argv /hx/script
+[[ "${SHELL_ARGV[*]}" == "HX-SHELL -x /hx/script" ]] && pass "HX.override: shell_argv honours LOADER_SHELL_OVERRIDE and substitutes {0}" \
+  || fail_id HX.override "HARNESS-BLIND: HX.override: shell_argv gave [${SHELL_ARGV[*]}]"
+
+# ---- the mutant battery (a harness self-test: each mutant shell MUST be seen) ----
+# Mutant 1 is the pre-fix shell; mutants 2 and 3 are DERIVED from RULED_SHELL, and each
+# derivation must change its input.
+M1_SHELL="$PREFIX_SHELL"
+M2_SHELL="${RULED_SHELL/ -p / }"
+M3_SHELL="$(printf '%s\n' "$RULED_SHELL" | sed -E 's/^env( -u [A-Za-z_0-9]+)+ //')"
+battery_row() { # <id> <mutant shell> <predicate> <label>
+  local id="$1" sh="$2" pred="$3" label="$4"
+  if [[ "$sh" == "$RULED_SHELL" ]]; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found ($label)"; return 0; fi
+  if LOADER_SHELL_OVERRIDE="$sh" "$pred"; then
+    fail_id "$id" "HARNESS-BLIND: $id: $label stayed clean -- the row cannot see its vector"
+  elif [[ -n "$P_DEAD" ]]; then
+    fail_id "$id" "HARNESS-BLIND: $id: $label run was not live ($P_DEAD)"
+  else
+    pass "$id: $label is seen ($P_WHY)"
+  fi
+}
+for _r in E1 E3 E4 E5 E6 E7; do battery_row "M1.$_r" "$M1_SHELL" "p_${_r,,}" "mutant 1 (the pre-fix shell) on $_r"; done
+battery_row M2.E5 "$M2_SHELL" p_e5 "mutant 2 (the ruled string without -p) on E5"
+battery_row M3.E9 "$M3_SHELL" p_e9 "mutant 3 (-p only, no env -u) on E9"
+# Guard 1 mutation 5: drop ONE `-u NAME` (six runs). Under -p bash ignores an inherited
+# BASH_ENV, SHELLOPTS and BASHOPTS by itself, so which rows go red is MEASURED, per name, and
+# pinned here as a literal. E9 (the child's environment) is what the env -u half buys.
+declare -A MUTANT5_RED=(
+  [BASH_ENV]="E9"
+  [SHELLOPTS]="E9"
+  [BASH_XTRACEFD]="E9"
+  [ENV]="E9"
+  [BASHOPTS]="E9"
+  [PS4]="E9"
+)
+for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
+  _m5="${RULED_SHELL/ -u $_nm / }"
+  if [[ "$_m5" == "$RULED_SHELL" ]]; then fail_id "M5.$_nm" "HARNESS-BLIND: M5.$_nm: mutant anchor not found"; continue; fi
+  _got=""
+  for _r in E1 E3 E4 E5 E6 E7 E9; do
+    if ! LOADER_SHELL_OVERRIDE="$_m5" "p_${_r,,}"; then
+      if [[ -n "$P_DEAD" ]]; then _got+="$_r(not-live) "; else _got+="$_r "; fi
+    fi
+  done
+  _got="${_got% }"
+  if [[ "$_got" == "${MUTANT5_RED[$_nm]}" ]]; then
+    pass "M5.$_nm: dropping -u $_nm turns exactly [$_got] red (measured literal)"
+  else
+    fail_id "M5.$_nm" "HARNESS-BLIND: M5.$_nm: dropping -u $_nm turned [$_got] red; the measured literal is [${MUTANT5_RED[$_nm]}]"
+  fi
+done
+
 # ROWS D1-D5 (Ref #12742, Ref #12440) — the Doppler CLI download survives one HTTP 618 and installs
 # only bytes that match the pin. The step body is extracted from the real action and EXECUTED with
 # the real curl and the step's own flags; the `curl` stub only swaps the one GitHub URL for a local
 # server that answers a scripted status list.
+#
+# (#13627) The install step's shell must be EXACTLY the ruled string (D4), and the rows execute
+# the body under it (shell_argv). A refused extraction is a NAMED failure that skips only D1-D5:
+# an `exit 2` here would end the suite before the rows below it, so the failing-test commit's
+# RED set could not be observed.
 extract_install() { # <action.yml> <out.sh> — refuses a step that could skip, mask or re-shell the pin check
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "$RULED_SHELL" <<'PY'
 import sys, yaml
 hits = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
         if s.get("name") == "Install Doppler CLI (pinned)"]
 if len(hits) != 1:
     print("EXTRACTION FOUND %d INSTALL STEPS (expected 1)" % len(hits), file=sys.stderr)
     sys.exit(3)
-if set(hits[0]) != {"name", "shell", "env", "run"} or hits[0]["shell"] != "bash":
-    print("INSTALL STEP KEYS ARE %s, shell %r (expected name/shell/env/run, bash)"
-          % (sorted(hits[0]), hits[0].get("shell")), file=sys.stderr)
+if set(hits[0]) != {"name", "shell", "env", "run"} or hits[0]["shell"] != sys.argv[3]:
+    print("INSTALL STEP KEYS ARE %s, shell %r (expected name/shell/env/run, and the ruled shell %r;"
+          " see the #13627 comment above the install step in action.yml)"
+          % (sorted(hits[0]), hits[0].get("shell"), sys.argv[3]), file=sys.stderr)
     sys.exit(3)
 open(sys.argv[2], "w").write(hits[0]["run"])
 PY
 }
 rc=0
-extract_install "$ACTION_YML" "$WORK/install.sh" || rc=$?
+extract_install "$ACTION_YML" "$WORK/install.sh" 2> "$WORK/extract-install.err" || rc=$?
 if [[ "$rc" -ne 0 ]]; then
-  printf 'CANNOT EXTRACT THE INSTALL STEP (rc=%s) — rows D1-D5 would be void.\n' "$rc" >&2
-  exit 2
-fi
+  fail_id extract_install "extract_install: install-step shell is not the ruled string (rc=$rc: $(tr '\n' ' ' < "$WORK/extract-install.err")) — rows D1-D5 skipped"
+else
 assert_fixture_dir "$WORK"
 mkdir -p "$WORK/dl/bin" "$WORK/dl/good" "$WORK/dl/other" "$WORK/dl/home"
 printf '#!/bin/sh\necho fixture-doppler\n' > "$WORK/dl/good/doppler"
@@ -1139,11 +1692,12 @@ run_install() {
   printf '%s\n' "$1" > "$WORK/dl/plan"
   : > "$WORK/dl/requests"; : > "$WORK/dl/argv"; : > "$WORK/dl/ghpath"
   DL_RC=0
+  shell_argv "$WORK/install.sh"
   env -u CURL_HOME -u XDG_CONFIG_HOME LC_ALL=C PATH="$WORK/dl/bin:$PATH" HOME="$WORK/dl/home" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
     DL_DIR="$WORK/dl" DL_URL="$DL_URL" DL_PORT="$(cat "$WORK/dl/port")" DL_EXTRA="${2:-}" \
     REAL_CURL="$REAL_CURL" RUNNER_TEMP="$WORK/dl/tmp" GITHUB_PATH="$WORK/dl/ghpath" \
     DOPPLER_CLI_VERSION="$DL_VER" DOPPLER_CLI_SHA256="$GOOD_SHA" \
-    timeout -k 5 120 bash --noprofile --norc -eo pipefail "$WORK/install.sh" > "$WORK/dl/out" 2>&1 || DL_RC=$?
+    timeout -k 5 120 "${SHELL_ARGV[@]}" > "$WORK/dl/out" 2>&1 || DL_RC=$?
   DL_REQS="$(wc -l < "$WORK/dl/requests" | tr -d ' ')"
   DL_GHPATH="$(cat "$WORK/dl/ghpath")"
   DL_OUT="$(cat "$WORK/dl/out")"
@@ -1192,6 +1746,8 @@ if [[ "$DL_RC" -eq 0 && "$DL_REQS" == "1" ]]; then pass "D5: one request, and th
 else fail "D5: rc=$DL_RC with $DL_REQS requests (expected 0 and 1)"; fi
 if [[ "$(cat "$WORK/dl/argv")" == "$DL_ARGV_WANT" ]]; then pass "D5: exactly one curl call, with exactly the expected argv"
 else fail "D5: recorded argv [$(cat "$WORK/dl/argv")] expected [$DL_ARGV_WANT]"; fi
+
+fi # extract_install
 
 # ROW 8.8 — VENDOR MEASUREMENT of the claim Guard 8 rests on: an EMPTY exported name wins under
 # `doppler run --preserve-env --name-transformer tf-var`, while an ABSENT one loses to the config.
@@ -1725,6 +2281,23 @@ r2_mutant "(m) tier-B GAR skip case-sensitive" tierb 's/"\$\{k\^\^\}" == "\$GAR_
 # slice, because the verdict block that reads the array is not in it -- so the floor is
 # "enforced THROUGH the machinery it guards" and a one-line edit disarming every assertion
 # disarms the floor too. ADR-193.
+# ---- #13627: the RED set, by row id, against EXPECTED_RED_2A --------------------
+#
+# The failing-test commit (2a) declared which rows it turns red; the fix commit (2b) turns them
+# all green. Printed here, by `diff`, so the declaration and the measurement cannot drift: an
+# empty RED set is the fixed state, a set equal to EXPECTED_RED_2A is the 2a state, and anything
+# else is printed as a diff. (The verdict below is unaffected: any failure still exits 1.)
+printf '%s\n' "${RED_IDS[@]}" | sort -u | sed '/^$/d' > "$WORK/red-ids.measured"
+printf '%s\n' "${EXPECTED_RED_2A[@]}" | sort -u > "$WORK/red-ids.expected"
+if [[ ! -s "$WORK/red-ids.measured" ]]; then
+  printf '\n#13627 rows: all GREEN (no row id is red).\n'
+elif cmp -s "$WORK/red-ids.measured" "$WORK/red-ids.expected"; then
+  printf '\n#13627 RED set == EXPECTED_RED_2A (%s) -- the failing-test state, before the fix.\n' "$(paste -sd' ' "$WORK/red-ids.measured")"
+else
+  printf '\n#13627 RED set DIFFERS from EXPECTED_RED_2A (< expected, > measured):\n'
+  diff "$WORK/red-ids.expected" "$WORK/red-ids.measured" | grep '^[<>]' || true
+fi
+
 # ---- LATE dispatch re-validation (the launder defence) --------------------
 #
 # The instrument self-test at the top is a POINT-IN-TIME sample: it proves the helpers
