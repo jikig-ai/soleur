@@ -6926,6 +6926,8 @@ if want_scripts; then
   run_suite "scripts/capture-web-1-host-key" bash scripts/capture-web-1-host-key.test.sh
   # #9151: the web-2 twin (same hermetic stub harness; cattle-host re-key semantics).
   run_suite "scripts/capture-web-2-host-key" bash scripts/capture-web-2-host-key.test.sh
+  # #12867 J-a: the bastion pin capture (refuses under CI; console read stubbed; synthesized keys).
+  run_suite "scripts/capture-bastion-host-key" bash scripts/capture-bastion-host-key.test.sh
   # #9151: the no-SSH ci-deploy.sh parity read (fixture-driven; no network).
   run_suite "scripts/check-deploy-script-parity" bash scripts/check-deploy-script-parity.test.sh
   # #9239 Guard 1: the revision-bump gate's own fixture matrix (synthetic
