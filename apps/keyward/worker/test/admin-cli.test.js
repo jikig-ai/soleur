@@ -77,7 +77,12 @@ describe("keyward-admin envelopes", () => {
     expect(st.json.labels.map((l) => l.label)).toEqual(["prd"]);
     expect(st.json.global_lock).toBeNull();
     expect(cap.sent.length).toBeGreaterThan(0);
-    expect(cap.sent.every((s) => new URL(s.url).hostname.endsWith(".sentry.io"))).toBe(true);
+    // Exact literals, not SENTRY_DSN: comparing the code's value to itself proves nothing. A DSN moved to
+    // another org, project or region (keyward telemetry is EU-resident) reds here.
+    expect(cap.sent.every((s) => {
+      const u = new URL(s.url);
+      return u.host === "o4511404939345920.ingest.de.sentry.io" && u.pathname === "/api/4511404943671376/envelope/";
+    })).toBe(true);
   });
 
   test("the lock-only key cannot arm or open a window", async () => {

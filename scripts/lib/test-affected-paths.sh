@@ -526,6 +526,8 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
   "glob:scripts/*-image-mirror.sh"
   "glob:.github/workflows/*-image-mirror.yml"
+  "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
+  "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -5629,8 +5631,9 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
 )
 
 # apps/keyward/infra/main.test.sh --guard3-only (#13620, ADR-341) — its `find .` runs inside
-# `cd "$1"` on a sandbox copy, so the scan is scoped to the keyward root it copies: the infra
-# root's .tf files and the worker sources the root uploads.
+# `cd "$1"` on a sandbox copy, so the scan is scoped to the keyward root it copies: every file
+# under infra/ (except .terraform) and every file under worker/src/, uploaded or not (Guard 3
+# rejects what the root would not upload, so a non-.js file there must select this suite).
 AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
   "apps/keyward/infra/"
   "apps/keyward/worker/src/"

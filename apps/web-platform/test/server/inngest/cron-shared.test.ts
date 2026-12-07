@@ -86,6 +86,7 @@ import {
   TIER2_DEFERRED_CRONS,
   verifyScheduledIssueCreated,
 } from "@/server/inngest/functions/_cron-shared";
+import { EXPECTED_CRON_FUNCTIONS } from "@/server/inngest/cron-manifest";
 import type { Octokit } from "@octokit/core";
 import {
   ANTHROPIC_CREDIT_EXHAUSTED_FEATURE,
@@ -193,6 +194,8 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
   // GETs, no git, no PR). Never Tier-2 deferred: a deferred tick is an unwatched hour on the service holding the KEKs.
   // Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
   it("keyward-deploy-watch (#13620, drift watcher) is NOT in the deferred set", () => {
+    // The membership check is what this row adds over the size-0 pin below: a renamed or misspelt id reds here.
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-keyward-deploy-watch");
     expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
   });
 

@@ -6,7 +6,8 @@
 // JSON, YAML, jq or JS backend object or member path; a partial backend file; a -backend-config
 // flag) and names the legacy R2 endpoint is in LIVE, every LIVE entry is such a file, and LIVE is
 // a subset of the frozen P1_BASELINE, whose distinct counts equal CAPS (nine roots and three
-// generators at P1; ten roots since the 2026-12-07 keyward ruling). Every s3 backend or s3 remote-state block in a Terraform file sets a literal
+// generators at P1; ten roots since the 2026-12-07 keyward ruling, #13199 issue comment
+// 7484920717). Every s3 backend or s3 remote-state block in a Terraform file sets a literal
 // https endpoint on its own line inside the block. No Terraform or backend-file path is a symlink,
 // no symlink points into the knowledge base or out of the repository, and no path is a submodule.
 //
@@ -68,7 +69,7 @@ type Caps = { roots: number; generators: number };
 const P1_BASELINE: Lists = Object.freeze({
   roots: Object.freeze([
     "apps/cla-evidence/infra/main.tf",
-    // CTO ruling 2026-12-07 (PR #13622): attended keyward root, no KEK in state; moves with #13199 P4
+    // CTO ruling 2026-12-07 (#13199 issue comment 7484920717): attended keyward root, no KEK in state; moves with #13199 P4
     "apps/keyward/infra/main.tf",
     "apps/web-platform/infra/git-data-root-key/main.tf",
     "apps/web-platform/infra/inngest-provision-rehearsal/main.tf",
@@ -90,7 +91,7 @@ const P1_BASELINE: Lists = Object.freeze({
 const LIVE: Lists = {
   roots: [
     "apps/cla-evidence/infra/main.tf",
-    // CTO ruling 2026-12-07 (PR #13622): attended keyward root, no KEK in state; moves with #13199 P4
+    // CTO ruling 2026-12-07 (#13199 issue comment 7484920717): attended keyward root, no KEK in state; moves with #13199 P4
     "apps/keyward/infra/main.tf",
     "apps/web-platform/infra/git-data-root-key/main.tf",
     "apps/web-platform/infra/inngest-provision-rehearsal/main.tf",
@@ -109,7 +110,7 @@ const LIVE: Lists = {
 };
 
 // The distinct size of each baseline list. Raised only with a CTO-ruled addition.
-const CAPS: Caps = { roots: 10, generators: 3 }; // roots 9 -> 10: keyward, CTO ruling 2026-12-07 (PR #13622)
+const CAPS: Caps = { roots: 10, generators: 3 }; // roots 9 -> 10: keyward, CTO ruling 2026-12-07 (#13199 issue comment 7484920717)
 
 type Census = { matches: string[]; noEndpoint: string[]; links: string[]; scanned: string[] };
 type Reader = (path: string) => string;
