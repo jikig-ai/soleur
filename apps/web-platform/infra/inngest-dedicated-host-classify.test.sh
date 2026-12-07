@@ -884,6 +884,21 @@ NL_OUT="$(mktemp)"; SCRATCH+=("$NL_OUT")
 NL_DETAIL="$(grep -E '^detail=' "$NL_OUT" 2>/dev/null | tail -1 | cut -d= -f2-)"
 assert "#8846 nolive EXECUTED: empty verdict -> detail says 'dedicated host NOT MEASURED' (got '${NL_DETAIL:0:60}…')" \
   "grep -qF 'dedicated host NOT MEASURED — the dedicated-host consumer failed' <<<\"\$NL_DETAIL\""
+# #13534 review W11: a SKIPPED dedicated step (checkout failed) filed no consumer-broken issue, so the
+# detail must say why it was not measured and never point at that issue.
+NL_SKIP="$(mktemp)"; SCRATCH+=("$NL_SKIP")
+( export GITHUB_OUTPUT="$NL_SKIP" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT="" DEDICATED_OUTCOME=skipped INNGEST_QUIESCE_GRACE_MIN="$GRACE"
+  bash --noprofile --norc -eo pipefail "$NOLIVE_BODY" ) >/dev/null 2>&1
+# shellcheck disable=SC2034  # read inside the assert eval string below
+NL_SKIP_DETAIL="$(grep -E '^detail=' "$NL_SKIP" 2>/dev/null | tail -1 | cut -d= -f2-)"
+assert "#13534 nolive EXECUTED: dedicated step skipped -> 'not measured (repository checkout failed)', no consumer-broken pointer, alarm still true" \
+  "grep -qF 'the dedicated host was not measured (repository checkout failed)' <<<\"\$NL_SKIP_DETAIL\" && [[ \$(grep -c 'consumer-broken' <<<\"\$NL_SKIP_DETAIL\") -eq 0 ]] && grep -qx 'alarm=true' '$NL_SKIP'"
+# #13534 review W11: awaiting-resume's remedy is op=resume, never op=rollback (log and the remedy output).
+NL_AR="$(mktemp)"; SCRATCH+=("$NL_AR"); NL_AR_LOG="$(mktemp)"; SCRATCH+=("$NL_AR_LOG")
+( export GITHUB_OUTPUT="$NL_AR" WEB_QUIESCED_SINCE="$OLD" DEDICATED_VERDICT=awaiting-resume DEDICATED_OUTCOME=success INNGEST_QUIESCE_GRACE_MIN="$GRACE"
+  bash --noprofile --norc -eo pipefail "$NOLIVE_BODY" ) >"$NL_AR_LOG" 2>&1
+assert "#13534 nolive EXECUTED: awaiting-resume -> remedy 'approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)', no op=rollback" \
+  "grep -qxF 'remedy=approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)' '$NL_AR' && grep -qF 'Remedy: approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue).' '$NL_AR_LOG' && [[ \$(grep -c 'op=rollback' '$NL_AR_LOG') -eq 0 ]]"
 _N_P=$PASS; _N_F=$FAIL
 nolive_case "harness canary: a wrong expectation MUST fail (expected FAIL below)" "$OLD" "healthy" true
 if [[ "$FAIL" -ne $((_N_F + 1)) || "$PASS" -ne "$_N_P" ]]; then
@@ -1054,13 +1069,15 @@ extract_run '^      - name: Auto-close dedicated-host consumer-broken issue' > "
 assert "#13534 the brake note and consumer-broken close run bodies extracted (each >=4 lines; got $(grep -c . "$BRAKE_BODY")/$(grep -c . "$CBCLOSE_BODY"))" \
   "[[ \$(grep -c . '$BRAKE_BODY') -ge 4 && \$(grep -c . '$CBCLOSE_BODY') -ge 4 ]]"
 STEP_RC=0; STEP_BODIES=""; STEP_LOG=""
-run_gh_step() { # $1 = extracted run body, $2 = open-issues JSON file
-  local ghargv bodies log; ghargv="$(mktemp)"; bodies="$(mktemp)"; log="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies" "$log")
+run_gh_step() { # $1 = extracted run body, $2 = open-issues JSON file, then KEY=VAL env overrides
+  local body="$1" issues="$2" ghargv bodies log; shift 2
+  ghargv="$(mktemp)"; bodies="$(mktemp)"; log="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies" "$log")
   STEP_RC=0
   ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" FLAG=rolled-back RUN_URL=https://example.invalid/run/2
-    export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$2" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
+    for kv in "$@"; do export "${kv?}"; done
+    export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$issues" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
     export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
-    bash --noprofile --norc -eo pipefail "$1" ) >"$log" 2>&1 || STEP_RC=$?
+    bash --noprofile --norc -eo pipefail "$body" ) >"$log" 2>&1 || STEP_RC=$?
   STEP_BODIES="$bodies"; STEP_LOG="$log"
 }
 run_gh_step "$BRAKE_BODY" "$ISSUES_NOTSERVING"
@@ -1072,6 +1089,13 @@ assert "#13534 …and its ::notice:: carries the flag passed via env" \
 run_gh_step "$CBCLOSE_BODY" "$ISSUES_NOTSERVING"
 assert "#13534 consumer-broken close EXECUTED: closes exactly #11, never #12 (rc $STEP_RC)" \
   "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=11 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF 'probe consumer completed on a later run' '$STEP_BODIES'"
+# #13534 review W11: the no-live-scheduler filer quotes the nolive step's remedy (an awaiting-resume
+# host must not be answered with op=rollback in the issue body either).
+NLF_BODY="$(mktemp)"; SCRATCH+=("$NLF_BODY")
+extract_run '^      - name: File or comment no-live-scheduler issue' > "$NLF_BODY"
+run_gh_step "$NLF_BODY" "$GH_ISSUES_NONE" DETAIL="web scheduler QUIESCED" REMEDY="approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)"
+assert "#13534 no-live-scheduler filer EXECUTED: the created body quotes the op=resume remedy and never op=rollback (rc $STEP_RC)" \
+  "[[ \$(grep -c '^=== issue create' '$STEP_BODIES') -eq 1 && \$(grep -c 'op=rollback' '$STEP_BODIES') -eq 0 && '$STEP_RC' -eq 0 ]] && grep -qF 'Remedy: approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue).' '$STEP_BODIES'"
 assert "#13534 the strict gh stub refused no argv from the executed filer and close steps" "[[ ! -s '$REFUSALS' ]]"
 
 echo
@@ -1115,7 +1139,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # in place); the brake note and close-step extraction (1); the brake note's executed close of #12 only
 # and its env-carried flag (2); the consumer-broken close's executed close of #11 only (1). The
 # refusal-log row was re-worded in place and moved after them (count unchanged).
-EXPECTED_ASSERTIONS=224
+# 224 -> 227 (#13534 review W11, +3): nolive with the dedicated step skipped says "not measured
+# (repository checkout failed)" (1); nolive on awaiting-resume offers op=resume, never op=rollback (1);
+# the executed no-live-scheduler filer quotes that remedy (1).
+EXPECTED_ASSERTIONS=227
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

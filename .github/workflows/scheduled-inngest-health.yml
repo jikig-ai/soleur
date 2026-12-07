@@ -1328,14 +1328,16 @@ jobs:
       # dedicated host that is not `healthy` (a standing brake, not-serving, unreadable, or a crashed
       # consumer) means nothing fires crons or reminders. Grace INNGEST_QUIESCE_GRACE_MIN minutes after
       # the quiesce epoch covers the cutover's own stop→start window; an unparseable epoch (`unknown`)
-      # alarms at once. Pure: reads two step OUTPUTS via env, no gh, ALWAYS writes alarm=true|false
-      # (the executed rows in inngest-dedicated-host-classify.test.sh drive this run block).
+      # alarms at once. Pure: reads two step OUTPUTS and the dedicated step's outcome via env, no gh,
+      # ALWAYS writes alarm=true|false and the remedy the filer quotes (the executed rows in
+      # inngest-dedicated-host-classify.test.sh drive this run block).
       - name: No live scheduler check (web quiesced x dedicated host, #8077)
         id: nolive
         if: always()
         env:
           WEB_QUIESCED_SINCE: ${{ steps.probe.outputs.web_quiesced_since }}
           DEDICATED_VERDICT: ${{ steps.dedicated.outputs.verdict }}
+          DEDICATED_OUTCOME: ${{ steps.dedicated.outcome }}
           INNGEST_QUIESCE_GRACE_MIN: 60
         run: |
           set -uo pipefail
@@ -1350,10 +1352,21 @@ jobs:
           # writing verdict=), so the host was NOT MEASURED. Say so — "verdict='<none>'" read as a
           # host that is not serving and sent the operator after the wrong machine. The alarm
           # itself is unchanged: an unmeasured host still cannot confirm a live scheduler.
-          if [[ -z "$verdict" ]]; then
+          # A SKIPPED dedicated step (the repository checkout did not succeed) files no consumer-broken
+          # issue, so the detail must not point at one.
+          if [[ -z "$verdict" && "${DEDICATED_OUTCOME:-}" == "skipped" ]]; then
+            ded="the dedicated host was not measured (repository checkout failed)"
+          elif [[ -z "$verdict" ]]; then
             ded="dedicated host NOT MEASURED — the dedicated-host consumer failed; see the [ci/inngest-dedicated-host] consumer-broken issue"
           else
             ded="dedicated host verdict='${verdict}'"
+          fi
+          # awaiting-resume has ONE recovery (op=resume, named in the dedicated-host issue); op=rollback
+          # is offered only for the other not-healthy states.
+          if [[ "$verdict" == "awaiting-resume" ]]; then
+            remedy="approve or dispatch op=resume (see the [ci/inngest-dedicated-host] issue)"
+          else
+            remedy="restore the dedicated host (see the [ci/inngest-dedicated-host] issue), or dispatch op=rollback to re-arm the web scheduler"
           fi
           if [[ -n "$since" && "$verdict" != "healthy" ]]; then
             if [[ ! "$since" =~ ^[0-9]{9,11}$ ]]; then
@@ -1370,9 +1383,9 @@ jobs:
               fi
             fi
           fi
-          { echo "alarm=${alarm}"; echo "detail=${detail}"; } >> "$GITHUB_OUTPUT"
+          { echo "alarm=${alarm}"; echo "detail=${detail}"; echo "remedy=${remedy}"; } >> "$GITHUB_OUTPUT"
           if [[ "$alarm" == "true" ]]; then
-            echo "::error::#8077 no live inngest scheduler: ${detail}. Remedy: restore the dedicated host, or dispatch op=rollback to re-arm the web scheduler."
+            echo "::error::#8077 no live inngest scheduler: ${detail}. Remedy: ${remedy}."
           elif [[ -n "$detail" ]]; then
             echo "::notice::#8077 ${detail}"
           fi
@@ -1383,6 +1396,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DETAIL: ${{ steps.nolive.outputs.detail }}
+          REMEDY: ${{ steps.nolive.outputs.remedy }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
@@ -1395,7 +1409,7 @@ jobs:
           BODY="$(printf '%s\n' \
             "${DETAIL}" "" \
             "Run: ${RUN_URL}" "" \
-            "The web scheduler was stopped deliberately by op=quiesce-web, so this watchdog files nothing for it — but the dedicated host that should have taken over is not serving. Restore the dedicated host (see the [ci/inngest-dedicated-host] issue), or dispatch op=rollback to re-arm the web scheduler.")"
+            "The web scheduler was stopped deliberately by op=quiesce-web, so this watchdog files nothing for it — but the dedicated host that should have taken over is not serving. Remedy: ${REMEDY:-restore the dedicated host (see the [ci/inngest-dedicated-host] issue), or dispatch op=rollback to re-arm the web scheduler}.")"
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
               echo "::warning::#8077 could not comment on issue #${EXISTING}"
