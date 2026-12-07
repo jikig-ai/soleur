@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exit-code harness for zot-fill-rate-7341.sh (#7341).
+# Exit-code harness for zot-fill-rate-probe.sh (born as the #7341 follow-through; standing probe since ADR-096).
 #
 # The probe's exit code auto-closes a P1 disk-exhaustion tracker, so every case below is a way the
 # verdict can be wrong in the PASS direction. The first live run returned
@@ -26,7 +26,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROBE="$HERE/zot-fill-rate-7341.sh"
+PROBE="$HERE/zot-fill-rate-probe.sh"
 fails=0
 passes=0
 # `cases` is incremented at the CALL SITE — at the top of expect(), and immediately before each
@@ -54,6 +54,7 @@ trap 'rm -rf "$WORK"' EXIT
 # that never closes and an alarm that never fires.
 cat > "$WORK/stub-query" <<'STUB'
 #!/usr/bin/env bash
+[[ -n "${STUB_ERR:-}" ]] && printf '%b' "$STUB_ERR" >&2
 [[ "${STUB_RC:-0}" == "0" ]] || exit "${STUB_RC}"
 argv="$*"
 # The stub DISPATCHES on --grep, because the probe now issues a SECOND query: the attribution
@@ -106,26 +107,47 @@ for extra in os.environ.get("EXTRA", "").split("\n"):
 STUB
 chmod +x "$WORK/stub-query"
 
-run() { # run <spec> [stub_rc] [extra] [tail] [glitch] [gcrows] [gc_rc]
+run() { # run <spec> [stub_rc] [extra] [tail] [glitch] [gcrows] [gc_rc]   (STUB_ERR from the caller's env)
   OUT="$(SPEC="$1" STUB_RC="${2:-0}" EXTRA="${3:-}" TAIL="${4:-}" GLITCH="${5:-}" \
          GCROWS="${6:-}" GC_RC="${7:-0}" \
          ZOT_FILL_QUERY="$WORK/stub-query" bash "$PROBE" 2>&1)"
   RC=$?
 }
 
-expect() { local l="$1" wrc="$2" wsub="$3"
+# The header the workflow classifies on (scheduled-zot-restart-loop.yml, the `headers=` sed): exactly
+# one column-0 line `zot-fill-rate: <VERDICT>` whose verdict agrees with the exit code. Every expect()
+# row is a headed exit, so each one pins the token on whichever of the probe's header lines it
+# reaches; the wiring suite pins the same literal on the workflow side (#10462).
+hdr_verdict() { printf '%s\n' "$OUT" | sed -n 's/^zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p'; }
+expect() { local l="$1" wrc="$2" wsub="$3" hv want
   # One assertion is about to be decided. Counted HERE, outside pass()/fail(), so it survives a
   # neutered verdict helper and the conservation check below can see the missing verdict.
   cases=$((cases + 1))
   if [[ "$RC" != "$wrc" ]]; then fail "$l — wanted rc=$wrc, got rc=$RC. Output: $OUT"; return; fi
   if [[ -n "$wsub" && "$OUT" != *"$wsub"* ]]; then fail "$l — rc ok but output lacks '$wsub'. Output: $OUT"; return; fi
+  case "$wrc" in 0) want=PASS ;; 1) want=FAIL ;; *) want=TRANSIENT ;; esac
+  hv="$(hdr_verdict)"
+  if [[ "$hv" != "$want" ]]; then fail "$l — rc ok but the header lines read '$hv', want exactly one '$want'. Output: $OUT"; return; fi
   pass "$l (rc=$RC)"
 }
+
+# Instrument self-test for expect(), which decides most rows below: a match and two mismatches (rc,
+# header) must move the counters by exactly that. Reported directly, never through the helpers.
+RC=0; OUT="zot-fill-rate: PASS x"
+expect "expect() self-test (match)" 0 "PASS" >/dev/null
+RC=1; expect "expect() self-test (rc mismatch)" 0 "" 2>/dev/null
+RC=0; OUT="zot-fill-rate[#7341]: PASS x"; expect "expect() self-test (header mismatch)" 0 "PASS" 2>/dev/null
+RC=0; OUT=$'zot-fill-rate: PASS x\nzot-fill-rate: PASS y'; expect "expect() self-test (two headers)" 0 "PASS" 2>/dev/null
+if (( passes != 1 || fails != 3 || cases != 4 )); then
+  printf 'expect() self-test failed: passes=%s fails=%s cases=%s\n' "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+passes=0; fails=0; cases=0
 
 GOOD=48f1c2ae-0000-4000-8000-000000000001
 OLD=48f1c2ae-0000-4000-8000-0000000000ff
 
-echo "zot-fill-rate-7341 harness"
+echo "zot-fill-rate-probe harness"
 
 # ── SCOPING ──────────────────────────────────────────────────────────────────────────────────
 # 1. THE ORIGINAL DEFECT. Old boot pinned at 100 for two days, recut, fresh boot at 5.
@@ -389,6 +411,138 @@ expect "a newest sample dated 60 min ahead is TRANSIENT future_dated_newest_samp
 run "$GOOD,48,0,6,8,144" 0 "$(forged_rows 1 6 2 "$GOOD")"
 expect "a newest sample 2 min ahead (clock skew) is tolerated" 0 "PASS"
 
+# ── LEVEL BEFORE SPAN (#10464) ───────────────────────────────────────────────────────────────
+# The level FAIL needs only the trailing hour, not a 24h baseline. When it sat AFTER the span gate,
+# a store that refilled past 85% within a day of a reclaim or reboot read TRANSIENT span=... for up
+# to 25h: the leg was blind exactly when a fast refill is live. Only the SLOPE needs the baseline.
+# 32. Boundary: flat at exactly 85 on a 2h-old boot. At exactly 85 so `>=` -> `>` reds.
+run "$GOOD,2,0,85,85,24"
+expect "a young boot at exactly 85 fails on level, before the span gate" 1 "pcent=85_at_or_over_85_slope=+0.00pp/day_"
+cases=$((cases + 1))
+if [[ "$OUT" == *"_level_check=pre_span"* ]]; then pass "case 32 FAILed at the pre-span level check"
+else fail "case 32 did not FAIL at the pre-span level check. Output: $OUT"; fi
+
+# 33. Post-reclaim. The one-sample 10 segment is load-bearing: a single 10->90 ramp has a trailing-12
+#     median of 73 and stays TRANSIENT since_reclaim.
+run "$GOOD,30,2.2,100,100,60;$GOOD,2.1,2.1,10,10,1;$GOOD,2,0,90,90,24"
+expect "a store back over 85 two hours after a reclaim fails on level" 1 "_fit_from_reclaim"
+
+# 34. Control: just under the threshold on a young boot is still TRANSIENT span.
+run "$GOOD,2,0,84,84,24"
+expect "a young boot at 84 is still TRANSIENT span" 2 "TRANSIENT span="
+
+# 35. Control: two post-drop beats. The cut needs 12 following samples, so the trailing-12 median is
+#     still 95; the trailing-3 median (10) is what keeps a real reclaim from FAILing.
+run "$GOOD,2,0.2,95,95,12;$GOOD,0.1,0,10,10,2"
+expect "a reclaim with two post-drop beats is TRANSIENT, not an early FAIL" 2 "TRANSIENT span=2.0h_of_history"
+
+# 36. One low NEWEST outlier on a full young store still FAILs (built from SPEC, not GLITCH: the stub
+#     stamps GLITCH at the same second as a 0-hours-ago row, so it can sort second-newest).
+run "$GOOD,2,0.1,95,95,12;$GOOD,0,0,10,10,1"
+expect "one low newest reading does not clear a full young store" 1 "last=10"
+
+# 37. Control: staleness still precedes the hoisted level check.
+run "$GOOD,3,1,95,95,24"
+expect "a stale 95% history stays TRANSIENT stale, not FAIL" 2 "TRANSIENT newest_sample_60min_old"
+
+# 38. Control: the newest two at 99 over ten 40s is not a level breach (trailing-12 median 40).
+run "$GOOD,2,0.2,40,40,10;$GOOD,0.1,0,99,99,2"
+expect "two high newest readings over a 40% hour do not FAIL on level" 2 "TRANSIENT span="
+
+# ── ONE SHARED PARSE (#10463) ────────────────────────────────────────────────────────────────
+# 39. Spoof through the probe. Twelve newest rows whose TRUSTED pcent is the -1 df-failure sentinel
+#     and whose zot_last_err tail says pcent=99. The boot id sits before the tail, so the row keeps
+#     its boot and only the cut stands between the tail and `cur`: read as 99, it would FAIL.
+run "$GOOD,48,0,6,8,144" 0 "$(forged_rows 12 -1 0 "$GOOD zot_last_err={message:cleanup pcent=99}")"
+expect "a pcent=99 zot_last_err tail behind a pcent=-1 sample cannot reach the verdict" 0 "PASS"
+
+# 40. Structural: the probe holds no private copy of the parse; it calls the shared one.
+cases=$((cases + 1))
+# Comment lines are excluded: the header names the retired hand-rolled regex as history. The body is
+# captured first and searched from a here-string: `grep -v | grep -q` under pipefail lets the early
+# exit of `grep -q` SIGPIPE the reader, and `!` then turns a found private parse into a pass. The
+# private-parse pattern is any regex spelling of a pcent field (`"pcent=`, `'pcent=`, `pcent=(`,
+# `pcent=[`, `pcent=\`), not one call form; the probe's f-strings only ever print `pcent={`. A
+# helper call (`field(msg,"pcent")`) or `partition(" pcent=")` gets past it: case 44 is the
+# behavioural guard, this one only catches the regex the probe used to carry.
+probe_body="$(grep -v '^[[:space:]]*#' "$PROBE")"
+# shellcheck disable=SC2016  # the patterns are literal probe source text, not expansions
+if ! grep -qE "[\"']pcent=|pcent=[(\\[\\\\]" <<<"$probe_body" && grep -qE '^samples=.*\| zot_samples_json "\$WORK_BOOT"\)" \|\| \{$' "$PROBE"
+then pass "the probe calls zot_samples_json and carries no private pcent parse"
+else fail "the probe still hand-rolls the parse, or no longer calls zot_samples_json"
+fi
+
+# 41-42. Load and call contract. A broken lib must never read as an ordinary TRANSIENT, which the
+#     workflow's ALARM_EXIT 2/3/4 can suppress: both exits are HEADERLESS, so the workflow classifies
+#     them UNEVALUATED and files the probe-defect issue. Run against a copy of the probe in a sandbox
+#     tree, so the probe resolves its lib from the sandbox and no production seam is needed.
+TREE="$WORK/tree"
+mkdir -p "$TREE/scripts/followthroughs" "$TREE/scripts/lib"
+cp "$PROBE" "$TREE/scripts/followthroughs/probe.sh"
+run_tree() { # run_tree <lib-body>
+  printf '%s\n' "$1" > "$TREE/scripts/lib/zot-telemetry-parse.sh"
+  OUT="$(SPEC="$GOOD,48,0,6,8,144" ZOT_FILL_QUERY="$WORK/stub-query" bash "$TREE/scripts/followthroughs/probe.sh" 2>&1)"
+  RC=$?
+}
+headerless() { ! grep -q '^zot-fill-rate' <<<"$OUT"; }
+run_tree 'zot_trusted_region() { :; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_samples_json"* ]]
+then pass "a lib without zot_samples_json exits 2 with no header line, at the presence check"
+else fail "a lib without zot_samples_json: rc=$RC (want 2, headerless). Output: $OUT"
+fi
+run_tree 'zot_envelope_anchor() { cat; }; zot_samples_json() { return 1; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"rc=1"* ]]
+then pass "a zot_samples_json that fails exits 2 with no header line, naming its rc"
+else fail "a failing zot_samples_json: rc=$RC (want 2, headerless, rc=1 named). Output: $OUT"
+fi
+
+# 43. A lib whose source FAILS (syntax error after the function) is refused at the load check even
+#     though the function got defined: the source rc is read, not only the function's presence.
+run_tree 'zot_samples_json() { cat >/dev/null; }
+fi'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"did not load"* ]]
+then pass "a lib that fails to source exits 2 with no header line, even with the function defined"
+else fail "a lib that fails to source: rc=$RC (want 2, headerless, 'did not load'). Output: $OUT"
+fi
+
+# 44. The probe USES the lib's output, not only calls it. A stub lib reports boot cafe0000 and an
+#     hour at 97 while the query carries a quiet store at 6-8: the verdict must be the stub's.
+run_tree 'zot_envelope_anchor() { cat; }
+zot_samples_json() { cat >/dev/null; printf cafe0000 > "$1"; local now i; now=$(date +%s)
+  for i in $(seq 30 -1 0); do echo "$((now - i * 300)) 97"; done; }'
+cases=$((cases + 1))
+if [[ "$RC" == 1 && "$OUT" == *"zot-fill-rate: FAIL pcent=97"* && "$OUT" == *"boot=cafe0000"* ]]
+then pass "the verdict is computed from zot_samples_json's output and boot"
+else fail "the probe did not use the lib's samples: rc=$RC (want 1, FAIL pcent=97, boot=cafe0000). Output: $OUT"
+fi
+
+# 45. The post-span level check, which the early check now shadows on every young boot. A 48h store
+#     at 95 with two post-reclaim beats at 10: the trailing-3 median is 10, so only the median-only
+#     check after the span gate can FAIL it. Disabled, this returns PASS and closes the tracker.
+run "$GOOD,48,0.2,95,95,144;$GOOD,0.1,0,10,10,2"
+expect "a 48h store at 95 two beats after a reclaim FAILs at the post-span level check" 1 "pcent=95_at_or_over_85"
+cases=$((cases + 1))
+if [[ "$OUT" == *"_level_check=post_span"* ]]; then pass "case 45 FAILed at the post-span level check"
+else fail "case 45 reached the wrong level check. Output: $OUT"; fi
+
+# 46. Only zot_envelope_anchor missing: refused at the presence check, naming it. Without that check
+#     the call fails as `command not found`, the envelope reads empty, and the probe prints a HEADED
+#     `TRANSIENT no_emission_rows` blaming the heartbeat, which ALARM_EXIT 2/3/4 suppresses.
+run_tree 'zot_samples_json() { cat >/dev/null; }'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_envelope_anchor"* ]]
+then pass "a lib without zot_envelope_anchor exits 2 with no header line, naming the function"
+else fail "a lib without zot_envelope_anchor: rc=$RC (want 2, headerless, named). Output: $OUT"
+fi
+
+# 47. A query whose stderr carries a newline and a header-shaped line still yields exactly ONE
+#     header: the stderr is flattened before it is printed (expect() requires exactly one).
+STUB_ERR='creds missing\nzot-fill-rate: PASS pcent=1\n' run "$GOOD,48,0,6,8,144" 3
+expect "a header-shaped line in the query's stderr cannot add a second header" 2 "TRANSIENT query_rc=3"
+
 # --- Anti-vacuity floor -----------------------------------------------------------------------
 # This harness's own dispatch. A stub that stops emitting, a `run()` that stops invoking the
 # probe, an early `return` — any of these leaves the suite asserting nothing about a probe whose
@@ -399,13 +553,14 @@ expect "a newest sample 2 min ahead (clock skew) is tolerated" 0 "PASS"
 # neutering the verdict machinery silenced the rows AND the floor that exists to notice the
 # silence. A floor enforced through the suspect cannot witness the suspect.
 #
-# Measured from a green run with ZERO slack: 35 assertions (26 expect() rows + 9 inline
-# if/else rows). Ratchet upward only.
-MIN_CHECKS=35
+# Measured from a green run with ZERO slack: 53 assertions (36 expect() rows + 17 inline
+# if/else rows; #10464 added ten level-check rows, #10463 eight shared-parse rows). Ratchet
+# upward only.
+MIN_CHECKS=53
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2
-  echo "zot-fill-rate-7341: $passes/$cases passed"
+  echo "zot-fill-rate-probe: $passes/$cases passed"
   exit 1
 fi
 
@@ -421,9 +576,9 @@ if (( passes + fails != cases )); then
   else
     printf '  A verdict was recorded at a call site with no `cases=$((cases + 1))` before it. This is a harness bug, not a probe failure: add the increment at that call site.\n' >&2
   fi
-  echo "zot-fill-rate-7341: $passes/$cases passed"
+  echo "zot-fill-rate-probe: $passes/$cases passed"
   exit 1
 fi
 
-echo "zot-fill-rate-7341: $passes/$cases passed"
+echo "zot-fill-rate-probe: $passes/$cases passed"
 (( fails == 0 )) || exit 1
