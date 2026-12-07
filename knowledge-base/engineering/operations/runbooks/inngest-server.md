@@ -87,8 +87,8 @@ gh workflow run cutover-inngest.yml -f op=resume
 > `[ci/inngest-dedicated-host] Dedicated inngest host is not serving` issue. Its detail names the
 > recovery: `Approve <url>` when a run titled exactly `cutover-inngest resume` is already
 > waiting (the workflow's `run-name` carries the op, so a waiting `rollback` is never offered),
-> otherwise the `op=resume` dispatch command. So approve the waiting `op=resume` promptly after a
-> replace. Once the host serves, re-run the newest refused release's
+> otherwise the `op=resume` dispatch command. So the owner approves the waiting `op=resume` promptly
+> after a replace (the `inngest-cutover` environment approval is the owner's; an agent never gives it). Once the host serves, re-run the newest refused release's
 > deploy (`gh run rerun <run-id> --failed`); older refused releases are superseded. Recorded because
 > on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
 > 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
@@ -1163,6 +1163,13 @@ The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which
 To grade one row by hand, run the classifier directly:
 `bash scripts/inngest-dedicated-host-classify.sh <rows> <server_active> <http_code> <cutover_flag> [seen|none|unread]`
 (the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
+The workflow derives that evidence only on an `activating` + `done` row, from one read:
+`bash scripts/betterstack-query.sh --since 30m --grep inngest-server-flip-guard --limit 500`, keeping
+the rows that `bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:")` or `…; "ALLOW:")`
+selects (`scripts/lib/bs-emitter-row.sh`) whose `host` is `soleur-inngest` and `host_name` is
+`soleur-inngest-prd`. `seen` means the newest such row is the `BLOCK:` carrying `no done-owner marker`;
+`none` means the read worked and it is not (or there is no such row); `unread` means the lib, the read
+or the selector failed.
 
 - `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
 - `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
