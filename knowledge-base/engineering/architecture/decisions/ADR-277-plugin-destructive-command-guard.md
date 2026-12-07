@@ -108,10 +108,12 @@ reference for the rule table; this section records the decisions and why.
   repository's own sessions already defer a plain `terraform apply` through `prod-write-defer-gate.sh`, so the drop costs nothing here.
 - **D3 — Ask versus deny.** `deny` only where no legitimate use exists (delete of `/`, home or an ancestor); everything else `ask`.
   `ask` is never an implicit allow in any measured mode (Measurements).
-  **Amended 2026-12-06** (see "Addendum 2026-12-06" below; CPO sign-off 2026-12-06 on the plan's three conditions (decision-challenges, Product sign-off); CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied); a further narrow re-check of A and 1 on the fix-round tail is pending): a second, different `deny`. A lexer-path check
+  **Amended 2026-12-06** (see "Addendum 2026-12-06" below; CPO sign-off 2026-12-06 on the plan's three conditions (decision-challenges, Product sign-off); CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied); a further narrow re-check of A and 1 on the fix-round tail, 2026-12-07, approved with conditions, applied): a second, different `deny`. A lexer-path check
   that stopped ONLY because a wall clock ran out (`DEADLINE_S`, or the lexer's own 2 s alarm), with nothing matched in what was read,
   denies under the new rule id `bound-deadline`: the command was not judged, and the agent is told to send it again once, then split
-  it, then report the task as blocked. A person at the prompt can no longer approve that case.
+  it, then report the task as blocked. A person at the prompt can no longer approve that case. A check process that failed while
+  resolving a path (the path walk, or the home lookup when HOME is unset) also denies `bound-deadline`, with its own sentence, unless a
+  deny was found; it overrides an ask-rule match, since the command was not fully checked.
 - **D4 — What the person and the agent see.** The reason names the rule id, quotes the matched simple command (truncated at 200
   characters) and tells the agent to stop and tell the person, to end and report blocked when no person is available rather than
   retry or rephrase, and names the two human routes (run it in their own terminal, or start the session with the kill switch) plus an
@@ -629,7 +631,7 @@ machine is busy; nothing in the part it read was recognised as destructive, and 
 says "busy or the command is hard to parse", because the alarm also fires on an idle machine for a command that is hard to parse.
 The agent's tail: "Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands
 and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by
-&& or ; or a line break, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part
+&& or ; or a line break that does not end in a backslash, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part
 with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a
 relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do
 not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the
@@ -691,7 +693,7 @@ threshold) on the plan's three conditions (decision-challenges, Product sign-off
 then report blocked; (2) an active test seam is named in the reason; (3) the deny reads as a timeout, not as a blocked dangerous
 command. CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied: A, the tail's split instruction
 keeps each part with the directory and the variables it depends on; B, the plugin README's `bound-deadline` sentence); a further
-narrow re-check of A and 1 on the fix-round tail is pending. The CTO ruled the forks on
+narrow re-check of A and 1 on the fix-round tail on 2026-12-07 was approved with conditions, applied. The CTO ruled the forks on
 2026-12-05 and 2026-12-06 (`knowledge-base/project/specs/archive/20261207-160441-feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`).
 #13233 (unattended asks on every other class) stays open; the shapes that still stall a run are under Residuals.
 

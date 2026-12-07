@@ -286,7 +286,7 @@ AMARK=$'\001'
 ASK_LEAD="The guard paused this command and is asking you. It has not run yet and runs only if you approve."
 PERSON_TAIL=" The person can run the command themselves in their own terminal, outside the agent, or start the session with SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1 set in their own shell. If this was flagged wrongly, report it at ${ISSUES_URL}"
 # a wall clock ran out on a command where nothing matched: deny (never run), and the AGENT can act on it without a person
-DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by && or ; or a line break, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
+DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by && or ; or a line break that does not end in a backslash, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
 # a matched destructive command: stop, do not retry, do not rephrase
 REASON_TAIL="${AMARK} Stop and tell the person what you were about to run and why. Do not retry this command and do not rephrase it to get around the guard. If no person is available to answer, end the task and report it as blocked.${PERSON_TAIL}"
 # a command too large to check, or a lexer that gave out (depth, budget, crash): simplify or split
@@ -764,7 +764,7 @@ lex_norm() {
 # only this final per-directory answer is cached, never a probe of a prefix.
 PW_K=(); PW_V=()
 PW_MAX=256
-WALK_FAIL=0   # set by phys_walk when its walk process failed (the path was resolved literally)
+WALK_FAIL=0   # set when a check process failed: phys_walk's walk (the path was resolved literally) or eff_home's lookup
 phys_walk() {
   local k n=${#PW_K[@]} out s
   for ((k = 0; k < n; k++)); do
@@ -831,11 +831,14 @@ cwd_ready() {
 }
 
 # eff_home -> EH: HOME when it is set, else the directory bash itself would use for ~ (the passwd entry), else
-# empty. The lookup is one subshell, and only when HOME is empty or unset.
+# empty. The lookup is one subshell, and only when HOME is empty or unset. Its trailing x tells a lookup that ran and found no home
+# (x alone: EH stays empty, and no decision is changed) from a lookup process that never ran or was killed (no x: WALK_FAIL).
 eff_home() {
   [[ "$EH_READY" -eq 1 ]] && return 0
   EH_READY=1
-  if [[ -n "${HOME:-}" ]]; then EH="$HOME"; else EH="$( ( unset HOME; cd ~ 2>/dev/null && pwd -P ) 2>/dev/null )"; [[ -z "$EH" ]] && WALK_FAIL=1; fi
+  if [[ -n "${HOME:-}" ]]; then EH="$HOME"; return 0; fi
+  EH="$( { unset HOME; cd ~ && pwd -P; printf x; } 2>/dev/null )" || EH=""
+  if [[ "$EH" == *x ]]; then EH="${EH%x}"; EH="${EH%$'\n'}"; else EH=""; WALK_FAIL=1; fi
 }
 
 home_ready() {

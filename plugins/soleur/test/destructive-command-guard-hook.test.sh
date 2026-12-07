@@ -1082,7 +1082,7 @@ chk "constants: the DEADLINE_TAIL text (between \${AMARK} and \${PERSON_TAIL}) i
 # hook must read its clock ONLY through clock_tripped (and the test seam record_trip), and send every lexer-path size cap through cap_bound.
 # Four CLOSED lists of reviewed code lines (comment-stripped as _hcode is, whitespace-trimmed, matched whole): every code line that reads a
 # clock (SECONDS, EPOCHSECONDS, EPOCHREALTIME, a `date` word followed by +%s, +"%s" or +'%s', a printf %(...)T), every code line that assigns
-# BOUND_SOFT (=, +=, printf -v), every code line that writes one of the trip flags BOUND_CLOCK, BOUND_CAP, CAP_WHY (an assignment with or
+# BOUND_SOFT (=, +=, printf -v), every code line that writes one of the trip flags BOUND_CLOCK, BOUND_CAP, CAP_WHY, WALK_FAIL (an assignment with or
 # without spaces or a subscript, a compound assignment such as += or |=, unset, read, ++ or --, ${X:=...}, printf -v with the name quoted or
 # not; a comparison such as BOUND_CAP==0 is not one), and every code line that can emit bound-deadline (a line naming the rule id, or a
 # deny_deadline call) must be one of them. Any other spelling of a clock read, a cap that sets BOUND_SOFT itself, a new write of a trip flag
@@ -1108,6 +1108,9 @@ _CEN_FLAG=(
   "${_CEN_SECONDS[1]}"
   "$_CEN_REC_TRIP"
   "${_CEN_SOFT[1]}"
+  'WALK_FAIL=0'
+  'WALK_FAIL=1; return 0'
+  'if [[ "$EH" == *x ]]; then EH="${EH%x}"; EH="${EH%$'"'"'\n'"'"'}"; else EH=""; WALK_FAIL=1; fi'
 )
 # every code line that can emit bound-deadline: the emit_fallback branch (its test and its fixed text), the deny_deadline body, and each
 # deny_deadline call (the lexer alarm, lexer-empty, the decision's clock-only trip, a failed path walk)
@@ -1120,10 +1123,10 @@ _CEN_DENY=(
   '(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "" "" "could not finish checking this command because a path in it could not be resolved: a check process failed, most likely because this machine is short of memory or processes; the command was not run unchecked, and any rule it matched was not applied"'
   '(( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"'
 )
-_CEN_FIX='read the clock only through clock_tripped (or record_trip); send every size cap through cap_bound; set BOUND_CLOCK, BOUND_CAP and CAP_WHY only in those helpers; review a new line that emits bound-deadline here; see the CLOCK AND CAPS comment above clock_tripped'
+_CEN_FIX='read the clock only through clock_tripped (or record_trip); send every size cap through cap_bound; set BOUND_CLOCK, BOUND_CAP and CAP_WHY only in those helpers and WALK_FAIL only where a check process is known to have failed; review a new line that emits bound-deadline here; see the CLOCK AND CAPS comment above clock_tripped'
 _CEN_RX_SEC="(^|[^A-Za-z0-9_])(SECONDS|EPOCHSECONDS|EPOCHREALTIME)([^A-Za-z0-9_]|\$)|(^|[^A-Za-z0-9_])date[[:space:]]+[^|;&]*\\+[\"']?%s|%\\([^)]*\\)T"
 _CEN_RX_SOFT='(^|[^A-Za-z0-9_])BOUND_SOFT\+?=|printf[[:space:]]+-v[[:space:]]*BOUND_SOFT'
-_CEN_N='(BOUND_CLOCK|BOUND_CAP|CAP_WHY)'
+_CEN_N='(BOUND_CLOCK|BOUND_CAP|CAP_WHY|WALK_FAIL)'
 _CEN_RX_FLAG="(^|[^A-Za-z0-9_])${_CEN_N}(\\[[^]]*\\])?[[:space:]]*[-+*/%&|^]?=([^=]|\$)"            # X=, X =, X[0]=, X+=, X|= (not X==)
 _CEN_RX_FLAG+="|(^|[^A-Za-z0-9_])(unset|read)[[:space:]]([^;&|]*[^A-Za-z0-9_])?${_CEN_N}([^A-Za-z0-9_]|\$)" # unset X, read -r X
 _CEN_RX_FLAG+="|(\\+\\+|--)[[:space:]]*${_CEN_N}([^A-Za-z0-9_]|\$)|(^|[^A-Za-z0-9_])${_CEN_N}[[:space:]]*(\\+\\+|--)"   # ++X, X++, --X, X--
@@ -1187,7 +1190,7 @@ for _s in 'BOUND_SOFT+="x"' 'printf -v BOUND_SOFT %s x'; do
   _st_census bad "census-soft-$_ci.sh" "a hook that sets BOUND_SOFT another way ($_s)"
 done
 _ci=0
-for _s in 'BOUND_CAP=1' '(( BOUND_CAP = 1 ))' 'unset BOUND_CAP' 'read -r BOUND_CAP' '(( BOUND_CLOCK++ ))' '(( --BOUND_CLOCK ))' 'BOUND_CAP[0]=0' 'BOUND_CAP|=1' \
+for _s in 'BOUND_CAP=1' 'WALK_FAIL=1' '[[ -z "$EH" ]] && WALK_FAIL=1' '(( BOUND_CAP = 1 ))' 'unset BOUND_CAP' 'read -r BOUND_CAP' '(( BOUND_CLOCK++ ))' '(( --BOUND_CLOCK ))' 'BOUND_CAP[0]=0' 'BOUND_CAP|=1' \
   ': "${CAP_WHY:=x}"' 'printf -v "BOUND_CAP" %s 1' "printf -v 'CAP_WHY' %s x"; do
   _ci=$((_ci + 1)); { _cen_base; printf '%s\n' "$_s"; } > "$WORK/selftest/census-flag-$_ci.sh"
   _st_census bad "census-flag-$_ci.sh" "a hook that writes a trip flag outside the helpers ($_s)"
@@ -1401,18 +1404,18 @@ _readme_row "README: the kill switch is documented exactly once as an assignment
 _readme_row "README: the bound-deadline sentence (a busy machine can refuse a command it ran out of time checking) appears exactly once" "$README_SENT_DEADLINE"
 _readme_row "README: the line after it (prefer running the refused command yourself over turning the guard off) appears exactly once" "$README_SENT_DEADLINE_PREFER"
 
-# The hooks roster row and ADR-277 each quote the bound-deadline tail: each must carry its current split instruction (read from the real tree;
-# the ADR is flattened first, so a re-wrapped paragraph still passes)
-_TAILDOC_LABEL="README roster and ADR-277: each copy of the bound-deadline tail carries the absolute-cd split instruction"
+# The hooks roster row and ADR-277 each quote the bound-deadline tail: each must carry the hook's whole current tail text (_dt, read from the
+# hook above; the README table escapes || as \|\|), read from the real tree and flattened first, so a re-wrapped paragraph still passes
+_TAILDOC_LABEL="README roster and ADR-277: each copy of the bound-deadline tail carries the hook's whole current tail text"
 if want_row "$_TAILDOC_LABEL"; then
   # Named literally, so the affected-tests edge on this exact file covers the read (test-affected-kb-consumers).
   _adr277="$REPO_ROOT/knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"
-  _td_why=""
-  for _f in "$REPO_ROOT/.claude/hooks/README.md" "$_adr277"; do
-    _flat=""; [[ -n "$_f" && -f "$_f" ]] && _flat="$(tr '\n' ' ' < "$_f" | tr -s ' ')"
-    for _p in 'never a relative cd' 'Start every part with cd to the literal absolute path'; do
-      [[ "$_flat" == *"$_p"* ]] || _td_why+=" [${_f:-the ADR-277 file}: missing '$_p']"
-    done
+  _td_why=""; _dt_doc="${_dt# }"
+  [[ -n "$_dt_doc" ]] || _td_why=" [the hook's DEADLINE_TAIL text could not be read]"
+  for _f in "$HOOKS_README" "$_adr277"; do
+    _flat=""; [[ -f "$_f" ]] && _flat="$(tr '\n' ' ' < "$_f" | tr -s ' ')"
+    _want="$_dt_doc"; [[ "$_f" == "$HOOKS_README" ]] && _want="${_dt_doc//||/\\|\\|}"
+    [[ -n "$_want" && "$_flat" == *"$_want"* ]] || _td_why+=" [$_f: does not carry the hook's current tail text]"
   done
   chk "$_TAILDOC_LABEL" "$([[ -z "$_td_why" ]] && echo ok)" "$_td_why"
 fi
@@ -2213,6 +2216,13 @@ _RMRF="rm -rf"  # held in a variable so the fixture scanner does not read the co
 env_row "unset HOME: a quoted HOME-slash target is / and is denied" deny "$(mkjson "$_RMRF"' "$HOME/"' "$TREE")" HOME=
 env_row "unset HOME: rm -rf \$HOME/* is rm -rf /* and is denied" deny "$(mkjson 'rm -rf $HOME/*' "$TREE")" HOME=
 env_row "unset HOME: rm -rf \$HOME alone is rm -rf with no operand: no decision" none "$(mkjson 'rm -rf $HOME' "$TREE")" HOME=
+# an account with no usable home (HOME empty and the passwd home cannot be entered; here cd fails for any directory but / and a cd -P, so the
+# path walk still works): the lookup RAN and found nothing, which is not a failed check process, so decisions are unchanged and there is no
+# bound-deadline deny. catches the eff_home line that set WALK_FAIL on any empty lookup (every recursive rm was denied as a busy machine)
+_NOHOME_CD='BASH_FUNC_cd%%=() { case "$1" in -P|/) builtin cd "$@" ;; *) return 1 ;; esac; }'
+env_row "no usable home: rm -rf build is not denied (an empty home lookup is not a failed check process)" none "$(mkjson 'rm -rf build' "$TREE")" HOME= "$_NOHOME_CD"
+env_row "no usable home: rm -rf \$HOME/* is still rm -rf /* and is denied" deny "$(mkjson 'rm -rf $HOME/*' "$TREE")" HOME= "$_NOHOME_CD"
+reason_has "no usable home: the deny is recursive-delete-home, not bound-deadline" "This command was NOT run. recursive-delete-home: "
 
 # =====================================================================================================
 echo "== the quoted command in the reason is the whole matched simple command (state is not clobbered) =="

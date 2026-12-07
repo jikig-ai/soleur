@@ -56,7 +56,7 @@ user-impact-reviewer; live probes of the unchanged hook on `origin/main`.
 
 Two approved retrospective proposals, shipped as one PR with the CTO amendments of 2026-12-05, the CTO
 rulings of 2026-12-06 (Forks 1-10) and the CPO sign-off of 2026-12-06. Every ruling is a row of
-`knowledge-base/project/specs/feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261207-160441-feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`.
 
 The destructive-command guard (`plugins/soleur/hooks/destructive-command-guard.sh`, ADR-277) asks a person,
 under rule id `bound`, whenever its 6 s wall clock runs out. Under host load (load average 44) that turned a
