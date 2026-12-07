@@ -69,6 +69,12 @@ not change the attribute it measures.
 4. **The panel range was not SAST-clean: `scripts/test-all.sh` scanner timeout** (forwarded, pre-existing).
    **Prevention:** tracked in #13681.
 
+5. **CI went red at `6692dbcfd2`: `web-hosts-generic.test.sh` counted 319 web-1 private-IP literals against a
+   ceiling of 318.** The review round's new `denied` fixture named `10.0.1.10` (web-1). Recovery: the fixture now
+   names `10.0.1.12`, the web-3 literal that the ratchet's own comment sets as the fixture convention (measured 318).
+   **Prevention:** already covered. The ratchet caught it on CI, and the miss was not re-running the infra
+   registered-suite battery after the fix round. Repo fixtures use `10.0.1.12` for any host address.
+
 ## Tags
 category: test-failures
 module: bastion-jump-log
