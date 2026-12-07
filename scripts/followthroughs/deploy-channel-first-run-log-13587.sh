@@ -269,6 +269,8 @@ if [[ -s "$LOCS" ]]; then
   n_locs="$(wc -l <"$LOCS")"
   head -n 20 "$LOCS"
   if (( n_locs > 20 )); then printf 'and %s more\n' "$((n_locs - 20))"; fi
+  # Every affected run id, so one noisy run cannot push another out of the capped list (at most LIMIT-1 ids, ~11 digits each).
+  printf 'runs: %s\n' "$(awk '{ print $2 }' "$LOCS" | awk '!seen[$0]++' | paste -sd ' ' -)"
   printf 'ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5\n'
   exit 5
 fi

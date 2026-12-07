@@ -25,8 +25,8 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=57
-ASSERT_FLOOR=166
+ROW_FLOOR=58
+ASSERT_FLOOR=169
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
@@ -191,7 +191,9 @@ PASS_LINE="PASS: 2 completed run(s) since ${EARLIEST} carry only the closed voca
 NOTYET0="NOT YET: 0 qualifying run(s) since ${EARLIEST}; PASS needs 2"
 NOTYET1="NOT YET: 1 qualifying run(s) since ${EARLIEST}; PASS needs 2"
 AR="ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5"
-ar() { printf '%s\n%s' "$1" "$AR"; } # ar <location lines>: the exit-5 stdout, the pointer LAST
+ar() { # ar <location lines>: the exit-5 stdout = locations, the distinct run ids, then the pointer LAST
+  printf '%s\nruns: %s\n%s' "$1" "$(printf '%s\n' "$1" | awk '/^run /{ print $2 }' | awk '!seen[$0]++' | paste -sd ' ' -)" "$AR"
+}
 
 two_clean() { # two clean runs 1001 (job 777) and 1002 (job 778)
   add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; clean_log "$FX/log-777-3.txt"
@@ -417,6 +419,13 @@ if [[ "$(grep -c '^run 1001 line [0-9]*$' "$CASE/out")" == 20 ]] && grep -qx 'an
 else
   fail "R10: location lines $(grep -c '^run ' "$CASE/out"), count line [$(grep '^and ' "$CASE/out")]"
 fi
+row "R10b one noisy run does not hide another leaking run's id"
+new_case r10b; two_clean
+for ((i = 0; i < 30; i++)); do printf '%s %s%s\n' "$TS" "$LEAK" "$i"; done >>"$FX/log-777-3.txt"
+printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-778-3.txt"
+run_probe
+want_rc 5 R10b; want_err_empty R10b
+if grep -qx 'runs: 1001 1002' "$CASE/out"; then pass "R10b: both leaking run ids are named"; else fail "R10b: runs line [$(grep '^runs: ' "$CASE/out")]"; fi
 
 # ── Row 9: `earliest` derived from git history (no override) ─────────────────────────────────────────────────
 GITENV=(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$WORK" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
