@@ -410,17 +410,17 @@ REPO_B="$(mkrepo b "$(holder_tf bastion)")"
 REPO_BAD="$(mkrepo bad "$(holder_tf web-1; holder_tf bastion)")"
 REPO_NONE="$WORK/repo-none"; mkdir -p "$REPO_NONE"
 mkcfg() { # <name> <ssh-service...> -> a tunnel configurations body with one ssh. rule per service
-  local f="$WORK/cfg-$1.json" s rules='[{"hostname":"deploy.example.test","service":"http://10.0.1.10:9000"}'
+  local f="$WORK/cfg-$1.json" s rules='[{"hostname":"deploy.example.test","service":"http://10.0.1.12:9000"}'
   shift
   for s in "$@"; do rules+=",{\"hostname\":\"ssh.example.test\",\"service\":\"$s\"}"; done
   rules+=',{"service":"http_status:404"}]'
   jq -n --argjson r "$rules" '{success: true, errors: [], result: {config: {ingress: $r}}}' > "$f" || harness "cfg $1"
   printf '%s' "$f"
 }
-CFG_W1="$(mkcfg w1 'ssh://10.0.1.10:22')"
+CFG_W1="$(mkcfg w1 'ssh://10.0.1.12:22')"
 CFG_W2="$(mkcfg w2 'ssh://10.0.1.11:22')"
 CFG_B="$(mkcfg b 'ssh://10.0.1.70:22')"
-CFG_W1B="$(mkcfg w1b 'ssh://10.0.1.10:22' 'ssh://10.0.1.70:22')"
+CFG_W1B="$(mkcfg w1b 'ssh://10.0.1.12:22' 'ssh://10.0.1.70:22')"
 CFG_NOSSH="$(mkcfg nossh)"
 CFG_B71="$(mkcfg b71 'ssh://10.0.1.71:22')"
 CFG_BPORT="$(mkcfg bport 'ssh://10.0.1.70:2222')"
@@ -482,7 +482,7 @@ grow() {
 with() { STUB_CFG="$1"; STUB_READ_RC="$2"; }
 
 echo "Guard 4: jump_holder_verdict"
-vrow "V-clear: committed web-1, live ssh://10.0.1.10:22 is clear after ONE read" "$REPO_W1" "$CFG_W1" 0 clear 1
+vrow "V-clear: committed web-1, live ssh://10.0.1.12:22 (a non-bastion holder address; fixtures use web-3 per the #12910 convention) is clear after ONE read" "$REPO_W1" "$CFG_W1" 0 clear 1
 vrow "V-pass (must-PASS): committed web-2, live ssh://10.0.1.11:22 is clear" "$REPO_W2" "$CFG_W2" 0 clear 1
 vrow "G4-1: committed web-1, live ssh://10.0.1.70:22 is bastion-live" "$REPO_W1" "$CFG_B" 0 bastion-live 1
 vrow "G4-1b: a second ssh. rule naming the bastion after a compliant first is bastion-live" "$REPO_W1" "$CFG_W1B" 0 bastion-live 1
