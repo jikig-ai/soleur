@@ -351,7 +351,7 @@ function VendRow({ row }: { row: ApprovalCardVendView["rows"][number] }) {
       <dt className="pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted">{row.label}</dt>
       <dd className="m-0 min-w-0">
         <div className="flex min-w-0 items-start gap-2">
-          {row.methodChip && <VendChip text={row.methodChip} red={row.methodChip === "DELETE"} />}
+          {row.methodChip && <VendChip text={row.methodChip} red={false} />}
           <VendLines lines={row.lines} inline={row.inline} />
         </div>
         {row.helper && <p className="mt-1 text-xs text-soleur-text-muted">{row.helper}</p>}

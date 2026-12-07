@@ -274,8 +274,12 @@ describe("credential vend card copy (VEND_CARD_COPY)", () => {
     for (const what of ["push", "request"] as const) {
       expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/was not used/);
       expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/for 1 hour/);
+      // CTO F58: the card does not claim the agent was told (it may never retry), and a revoke names the same block.
+      expect(VEND_CARD_COPY.deniedLine(what)).not.toMatch(/agent was told/i);
       expect(VEND_CARD_COPY.expiredLine(what)).toMatch(/was not used/);
       expect(VEND_CARD_COPY.revokedLine(what)).toMatch(/can't be used/);
+      expect(VEND_CARD_COPY.revokedLine(what)).toMatch(/refused in this conversation for 1 hour/);
+      expect(VEND_CARD_COPY.revokeHint(what)).toMatch(/refused in this conversation for 1 hour/);
       expect(VEND_CARD_COPY.usedLine(what)).toMatch(/was used once/);
       expect(VEND_CARD_COPY.usedLine(what)).toMatch(/does not report whether GitHub accepted it/);
     }

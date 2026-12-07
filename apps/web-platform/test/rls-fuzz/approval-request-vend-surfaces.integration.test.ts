@@ -67,18 +67,19 @@ async function as<T>(t: Txn, role: "service_role" | "authenticated" | "anon", su
   }
 }
 
-/** fn must fail with exactly this SQLSTATE; the failing statement is isolated in a savepoint. */
-async function failsWithCode(t: Txn, code: string, fn: () => Promise<unknown>): Promise<void> {
-  let err: { code?: string; message?: string } | null = null;
+/** fn must fail with exactly this SQLSTATE; the failing statement is isolated in a savepoint. Returns the error. */
+async function failsWithCode(t: Txn, code: string, fn: () => Promise<unknown>): Promise<{ code?: string; message?: string; hint?: string }> {
+  let err: { code?: string; message?: string; hint?: string } | null = null;
   try {
     await t.savepoint(async () => {
       await fn();
     });
   } catch (e) {
-    err = e as { code?: string; message?: string };
+    err = e as { code?: string; message?: string; hint?: string };
   }
   expect(err, `expected SQLSTATE ${code}`).not.toBeNull();
   expect(`${err?.code}`, err?.message).toBe(code);
+  return err ?? {};
 }
 
 const createTool = (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) =>
@@ -88,10 +89,10 @@ const createTool = (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) =>
     return r.r;
   });
 
-const createVend = (t: Txn, c: Ctx, o: { hash?: string; conv?: string; tool?: string; user?: string } = {}) =>
+const createVend = (t: Txn, c: Ctx, o: { hash?: string; conv?: string; user?: string } = {}) =>
   as(t, "service_role", null, async () => {
     const [r] = await t<{ r: any }[]>`select public.create_vend_approval_request(${c.ws}::uuid, ${o.conv ?? c.convs[0]}::uuid,
-      ${o.user ?? c.owner}::uuid, ${o.tool ?? VEND}::text, ${o.hash ?? H1}::text, ${t.json(VEND_CANON as never)}::jsonb) as r`;
+      ${o.user ?? c.owner}::uuid, ${o.hash ?? H1}::text, ${t.json(VEND_CANON as never)}::jsonb) as r`;
     return r.r;
   });
 
@@ -135,19 +136,19 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     );
     // Plain arrays: a postgres.js row list carries own properties (count, command, ...) that toEqual would compare.
     expect(Array.from(fns, (f) => ({ ...f }))).toEqual([
-      { proname: "create_vend_approval_request", args: "p_workspace_id uuid, p_conversation_id uuid, p_requested_by uuid, p_tool_name text, p_action_sha256 text, p_canonical_action jsonb" },
+      { proname: "create_vend_approval_request", args: "p_workspace_id uuid, p_conversation_id uuid, p_requested_by uuid, p_action_sha256 text, p_canonical_action jsonb" },
       { proname: "decide_approval", args: "p_id uuid, p_decision text, p_shown_action_sha256 text" },
     ]);
     const grants = await rolledBackRaw(sql, (t) =>
       t<{ fn: string; role: string; ok: boolean }[]>`select f.fn, r.role, has_function_privilege(r.role, f.fn, 'EXECUTE') as ok
-        from (values ('public.decide_approval(uuid, text, text)'), ('public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)')) f(fn)
+        from (values ('public.decide_approval(uuid, text, text)'), ('public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)')) f(fn)
         cross join (values ('anon'), ('authenticated'), ('service_role')) r(role) order by 1, 2`,
     );
     const granted = Array.from(grants).filter((g) => g.ok).map((g) => `${g.fn} -> ${g.role}`);
     // Floor on the census's own dispatch (Guard 2 row 4): six (function, role) pairs were read.
     expect(grants).toHaveLength(6);
     expect(granted).toEqual([
-      "public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb) -> service_role",
+      "public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb) -> service_role",
       "public.decide_approval(uuid, text, text) -> authenticated",
     ]);
   });
@@ -311,19 +312,22 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     });
   });
 
-  test("G2-3: after a compliant vend create, the vend RPC refuses a tool-call name (22023)", async () => {
+  test("G2-3: the vend RPC takes no tool name (a six-argument call does not resolve, 42883) and writes the vend name", async () => {
     await scenario(async (t, c) => {
       const ok = await createVend(t, c);
       expect(ok.created).toBe(true);
       expect(ok.approval.tool_name).toBe(VEND);
-      await failsWithCode(t, "22023", () => createVend(t, c, { tool: TOOL, hash: H2 }));
+      await failsWithCode(t, "42883", () =>
+        as(t, "service_role", null, () => t`select public.create_vend_approval_request(${c.ws}::uuid, ${c.convs[0]}::uuid,
+          ${c.owner}::uuid, ${TOOL}::text, ${H2}::text, ${t.json(TOOL_CANON as never)}::jsonb)`),
+      );
     });
   });
 
   test("G2-2: anon and authenticated cannot execute the vend RPC (42501); service_role can", async () => {
     await scenario(async (t, c) => {
       const call = () => t`select public.create_vend_approval_request(${c.ws}::uuid, ${c.convs[0]}::uuid, ${c.owner}::uuid,
-        ${VEND}::text, ${H1}::text, ${t.json(VEND_CANON as never)}::jsonb)`;
+        ${H1}::text, ${t.json(VEND_CANON as never)}::jsonb)`;
       await failsWithCode(t, "42501", () => as(t, "anon", null, call));
       await failsWithCode(t, "42501", () => as(t, "authenticated", c.owner, call));
       expect((await createVend(t, c)).created).toBe(true);
@@ -337,7 +341,7 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       expect(new Date(r.expires_at).getTime() - new Date(r.created_at).getTime()).toBe(3_600_000);
       await failsWithCode(t, "42883", () =>
         as(t, "service_role", null, () => t`select public.create_vend_approval_request(${c.ws}::uuid, ${c.convs[0]}::uuid,
-          ${c.owner}::uuid, ${VEND}::text, ${H2}::text, ${t.json(VEND_CANON as never)}::jsonb, 60)`),
+          ${c.owner}::uuid, ${H2}::text, ${t.json(VEND_CANON as never)}::jsonb, 60)`),
       );
     });
   });
@@ -365,8 +369,8 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
           }),
         );
       } catch (e) {
-        const err = e as { code?: string; message?: string };
-        return { data: null, error: { message: err.message ?? "", code: err.code } };
+        const err = e as { code?: string; message?: string; hint?: string };
+        return { data: null, error: { message: err.message ?? "", code: err.code, hint: err.hint } };
       }
     },
   });
@@ -396,7 +400,10 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
         const again = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
         expect(again).toMatchObject({ ok: true, created: false, approvalId: first.approvalId });
         await decide(t, c.owner, first.approvalId, "deny");
-        await expect(createVendApprovalRequest(txClient(t), b, PUSH_REQ)).resolves.toEqual({ ok: false, reason: "denied-recently" });
+        const denied = await createVendApprovalRequest(txClient(t), b, PUSH_REQ);
+        expect(denied).toMatchObject({ ok: false, reason: "denied-recently" });
+        // The live HINT parses (CTO F57): a strict UTC instant became "HH:MM UTC".
+        expect((denied as { liftsAt?: string }).liftsAt).toMatch(/^\d{2}:\d{2} UTC$/);
       });
     } finally {
       if (pepper === undefined) Reflect.deleteProperty(process.env, "SENTRY_USERID_PEPPER");
@@ -415,6 +422,29 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       await failsWithCode(t, "AP431", () => createVend(t, c, { hash: H1 }));
       expect((await createVend(t, c, { hash: H2 })).created).toBe(true);
       expect((await createVend(t, c, { hash: H1, conv: c.convs[1] })).created).toBe(true);
+    });
+  });
+
+  test("AP431's HINT is the instant the block lifts (decided_at + 3600 s, ISO-8601 UTC) (CTO F57)", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createVend(t, c, { hash: H1 })).approval;
+      await decide(t, c.owner, a.id, "deny");
+      const err = await failsWithCode(t, "AP431", () => createVend(t, c, { hash: H1 }));
+      expect(err.hint ?? "").toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      const r = await row(t, a.id);
+      expect(Math.abs(Date.parse(err.hint ?? "") - (new Date(r.decided_at).getTime() + 3_600_000))).toBeLessThan(1000);
+    });
+  });
+
+  test("previous_status is the newest settled row for the action: null first, then the settled row's status (CTO F57)", async () => {
+    await scenario(async (t, c) => {
+      const first = await createVend(t, c, { hash: H1 });
+      expect(first.previous_status).toBeNull();
+      await decide(t, c.owner, first.approval.id, "deny");
+      await forge(t, first.approval.id, "decided_at = now() - interval '3601 seconds', created_at = now() - interval '2 hours'");
+      const second = await createVend(t, c, { hash: H1 });
+      expect(second.created).toBe(true);
+      expect(second.previous_status).toBe("rejected");
     });
   });
 

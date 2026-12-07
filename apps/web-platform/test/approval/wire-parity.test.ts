@@ -199,7 +199,7 @@ describe("approval_request wire: the credential vend view", () => {
     }),
   );
   const rest = renderApprovalView(
-    canonicalizeVendAction("rest", "api.github.com", { method: "DELETE", repository: "o/r", path: "/repos/o/r/contents/a", query: "", body_sha256: "c".repeat(64) }),
+    canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository: "o/r", path: "/repos/o/r/issues/1/comments", query: "", body_sha256: "c".repeat(64) }),
   );
 
   test("a git-push and a REST vend view parse", () => {

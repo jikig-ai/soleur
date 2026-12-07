@@ -28,12 +28,12 @@ const push = (over: Record<string, unknown> = {}) =>
       ...over,
     }),
   );
-const rest = (over: Record<string, unknown> = {}, host = "api.github.com") =>
+const rest = (over: Record<string, unknown> = {}) =>
   renderApprovalView(
-    canonicalizeVendAction("rest", host, {
+    canonicalizeVendAction("rest", "api.github.com", {
       method: "POST",
       repository: "example-org/site",
-      path: "/repos/example-org/site/issues",
+      path: "/repos/example-org/site/pulls",
       query: "",
       body_sha256: "9c".repeat(32),
       ...over,
@@ -93,12 +93,12 @@ describe("pending vend card: outcome-first title, every bound value in full (AC-
     expect(screen.getByRole("heading").textContent).toBe("Push changes to 2 branches in example-org/site");
   });
 
-  it("REST titles take the verb from the method, and the upload host says Upload", () => {
-    const { unmount } = render(<ApprovalRequestCard {...props({ view: rest({ method: "PATCH" }) })} />);
-    expect(screen.getByRole("heading").textContent).toBe("Edit /repos/example-org/site/issues in example-org/site");
+  it("a REST title takes its verb from the method (POST is the only one, CTO F52)", () => {
+    const { unmount } = render(<ApprovalRequestCard {...props({ view: rest() })} />);
+    expect(screen.getByRole("heading").textContent).toBe("Create /repos/example-org/site/pulls in example-org/site");
     unmount();
-    render(<ApprovalRequestCard {...props({ view: rest({}, "uploads.github.com") })} />);
-    expect(screen.getByRole("heading").textContent).toBe("Upload a file to /repos/example-org/site/issues in example-org/site");
+    render(<ApprovalRequestCard {...props({ view: rest({ path: "/repos/example-org/site/issues/42/comments" }) })} />);
+    expect(screen.getByRole("heading").textContent).toBe("Create /repos/example-org/site/issues/42/comments in example-org/site");
     expect(text()).toContain("9c".repeat(32));
     expect(text()).toContain(VEND_CARD_COPY.helper.bodyFootnote);
   });
@@ -146,11 +146,10 @@ describe("destructive warnings: one block per risk (AC-A6, CTO F51)", () => {
     expect(text()).toContain(VEND_CARD_COPY.zeroSha);
   });
 
-  it("a REST DELETE gets its own warning, naming the full path", () => {
-    const path = "/repos/example-org/site/contents/content/pricing/faq-2026-q3.md";
-    render(<ApprovalRequestCard {...props({ view: rest({ method: "DELETE", path }) })} />);
-    expect(warnings()).toEqual(["rest-delete"]);
-    expect(screen.getByTestId("vend-warning").textContent).toContain(path);
+  it("a REST request has no warning and the card is not danger-tinted (no destructive method is accepted, CTO F52)", () => {
+    render(<ApprovalRequestCard {...props({ view: rest() })} />);
+    expect(warnings()).toEqual([]);
+    expect(screen.getByTestId("approval-request-card").className).not.toMatch(/border-red/);
   });
 });
 
@@ -167,9 +166,10 @@ describe("never cut without an expand control (AC-A6)", () => {
     expect(screen.queryByTestId("vend-show-more")).toBeNull();
   });
 
-  it("a long path is shown in full", () => {
-    const path = `/repos/example-org/site/contents/${"segment/".repeat(60)}end.md`;
-    render(<ApprovalRequestCard {...props({ view: rest({ method: "PUT", path }) })} />);
+  it("the longest accepted path is shown in full", () => {
+    const repository = `${"o".repeat(39)}/${"r".repeat(100)}`;
+    const path = `/repos/${repository}/issues/9999999999/comments`;
+    render(<ApprovalRequestCard {...props({ view: rest({ repository, path }) })} />);
     expect(text()).toContain(path);
   });
 });
@@ -252,5 +252,17 @@ describe("member views (AC-A21)", () => {
     render(<ApprovalRequestCard {...props({ view: null, viewerRole: "member", actionSha256: undefined })} />);
     expect(text()).not.toMatch(/example-org|main|github\.com/);
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+});
+
+describe("newer-request targets (CTO F59)", () => {
+  it("a push's targets are the repository, then its refs as a set: update order does not change them", () => {
+    const one = { ref: "refs/heads/b", old: Z, new: B };
+    const two = { ref: "refs/heads/a", old: A, new: B, fast_forward: "yes" };
+    expect(push({ updates: [one, two] }).vend?.targets).toEqual(["example-org/site", "refs/heads/a", "refs/heads/b"]);
+    expect(push({ updates: [two, one] }).vend?.targets).toEqual(push({ updates: [one, two] }).vend?.targets);
+  });
+  it("a request's targets are the repository, the method and the path", () => {
+    expect(rest().vend?.targets).toEqual(["example-org/site", "POST", "/repos/example-org/site/pulls"]);
   });
 });

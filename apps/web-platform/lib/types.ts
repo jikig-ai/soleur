@@ -331,7 +331,7 @@ export interface ApprovalCardVendView {
   title: ApprovalCardViewSpan[];
   subLine: string;
   warnings: Array<{
-    kind: "force-push" | "branch-delete" | "rest-delete";
+    kind: "force-push" | "branch-delete";
     title: ApprovalCardViewSpan[];
     body: ApprovalCardViewSpan[];
     note: string | null;

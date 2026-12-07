@@ -114,13 +114,18 @@ type BannerMessage = {
 /**
  * A credential vend card is compared on what it changes (repository and refs, or repository, method and path), not on the
  * tool name alone: every vend card shares one name, and an unrelated push must not mark this one as superseded (plan item 3).
+ * CTO F59: the first target (the repository) is compared as is, the rest as a SET (refs in another update order, or listed
+ * twice, are the same target), never as ordered arrays.
  */
 function sameRequestTarget(a: BannerMessage, b: BannerMessage): boolean {
   const ta = a.view?.vend?.targets;
   const tb = b.view?.vend?.targets;
   if (!ta && !tb) return true;
   if (!ta || !tb) return false;
-  return ta.length === tb.length && ta.every((t, i) => t === tb[i]);
+  const setOf = (t: string[]) => [...new Set(t.slice(1))].sort();
+  const sa = setOf(ta);
+  const sb = setOf(tb);
+  return ta[0] === tb[0] && sa.length === sb.length && sa.every((t, i) => t === sb[i]);
 }
 
 export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, index: number): boolean {

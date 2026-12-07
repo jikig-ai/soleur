@@ -6,8 +6,11 @@
 -- while any approval_request row carries the vend name: its shown_action_sha256 is the proof the Owner saw the action,
 -- and 180's create path would again admit vend rows without the shown-hash CHECK. It never deletes rows.
 --
--- Order: the app rollback FIRST (an app that sends p_shown_action_sha256 fails against the two-argument function), then
--- this file, then (only if wanted) 189's down. The migration runner never runs down files; it is applied by hand as ONE
+-- Order (CTO F61): ONE rollback PR reverts the app (an app that sends p_shown_action_sha256 fails against the
+-- two-argument function), DELETES supabase/verify/198_approval_request_vend_surfaces.sql and KEEPS verify/180 (its
+-- decide_approval rows find the one function by name, whatever its arguments). Merge it; once its release has run
+-- migrate, run this file (verify passes before and after it), then (only if wanted) 189's down. After a hand-run down,
+-- reload the PostgREST schema cache (NOTIFY pgrst, 'reload schema'). The migration runner never runs down files; it is applied by hand as ONE
 -- transaction (BEGIN ... COMMIT): the ACCESS EXCLUSIVE lock is taken before the vend-row count and held through the
 -- swap, so a vend row cannot appear between the check and the drop. After a production down keep 198_*.sql and its
 -- _schema_migrations row (precedent: 189 down header).
@@ -30,7 +33,7 @@ BEGIN
   END IF;
 END $$;
 
-DROP FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb);
+DROP FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb);
 DROP FUNCTION public.decide_approval(uuid, text, text);
 
 -- 180 bodies, verbatim.

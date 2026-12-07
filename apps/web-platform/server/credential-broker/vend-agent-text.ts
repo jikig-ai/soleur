@@ -4,10 +4,10 @@
  * knowledge-base/product/design/approvals/credential-vend-copy-deck.md; the reasons the deck does not list follow its
  * register. Every "was not used" line is scoped to this push or request (CLO AC-L11): reads use the access without approval.
  *
- * A leaf: no import beyond the reason type. Nothing here is interpolated from the request: the only variable parts are the
+ * A leaf: no import beyond the reason set. Nothing here is interpolated from the request: the only variable parts are the
  * kind (push or request), the cap that was hit and the time a deny block lifts.
  */
-import type { VendReason } from "./vend-audit-keys";
+import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
 
 export interface VendAgentTextContext {
   /** The vend kind. Anything but a git push reads as a request. */
@@ -45,22 +45,18 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`,
   "no-approval": (c) =>
     c.afterUsedApproval
-      ? "The Owner's approval for this push was already released and used once. It does not cover a second attempt. A new approval card is now in this conversation; wait for the Owner, then retry the same command unchanged."
-      : "This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Wait for the Owner to decide, then retry the exact same command. Do not amend, rebase or add commits: any change makes it a new request.",
+      ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt. If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop. Retry the same command unchanged only after the Owner decides."
+      : "This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. Do not amend, rebase or add commits: any change makes it a new request.",
   "ambiguous-approval": (_c, what) =>
     `More than one approval in this conversation matches this exact request, so none of them was used. ${NOT_USED(what)} Tell the user; they can revoke the extra approvals in this conversation.`,
   pending: (c) =>
     c.requesterIsMember
-      ? "This is waiting for a workspace Owner. Only an Owner can approve it. Retry the same command unchanged after they decide."
-      : "An approval for this exact request is still waiting for the workspace Owner. Retry the same command unchanged after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
+      ? "This is waiting for a workspace Owner. Only an Owner can approve it. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide."
+      : "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
   "consume-failed": (_c, what) =>
-    `The approval for this exact request could not be used: it expired, was revoked, was already used, or no longer matches. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card if one is needed.`,
+    `The approval for this exact request could not be used: it expired, was revoked, was already used, or no longer matches. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card if one is needed. If it fails again for the same command, stop and tell the user.`,
   internal: (_c, what) =>
     `Something went wrong on Soleur's side while checking this request. ${NOT_USED(what)} Retry once; if it fails again, tell the user.`,
-  denied: (_c, what) =>
-    `The workspace Owner denied this exact request. Their GitHub access was not used for this ${what}. Do not retry it unchanged: the same request is refused in this conversation for 1 hour. Ask the user what they want instead.`,
-  expired: (_c, what) =>
-    `Nobody decided within 1 hour, so this request expired. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card.`,
   cap: (c, what) =>
     c.capScope === "conversation"
       ? `This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} Ask the user to decide the waiting requests in their inbox, then retry.`
@@ -80,13 +76,20 @@ export function vendAgentText(reason: VendReason, c: VendAgentTextContext): stri
 
 /**
  * The refusal of `create_vend_approval_request` (mig 198), by SQLSTATE (AC-A28): a cap is `cap`, a recent deny is
- * `denied-recently`, never a paging reason; anything else means the approval store did not answer as expected.
+ * `denied-recently`, never a paging reason. A refusal of the call itself (a bad argument 22023, a user identity 42501, a
+ * plain RAISE P0001) is `binding-invalid` (CTO F58): retrying cannot help. Anything else means the approval store did not
+ * answer as expected.
  */
 export function vendCreateRefusalReason(
   code: string,
-): { reason: "cap"; capScope: "conversation" | "workspace" } | { reason: "denied-recently" } | { reason: "approval-unavailable" } {
+):
+  | { reason: "cap"; capScope: "conversation" | "workspace" }
+  | { reason: "denied-recently" }
+  | { reason: "binding-invalid" }
+  | { reason: "approval-unavailable" } {
   if (code === "AP429") return { reason: "cap", capScope: "conversation" };
   if (code === "AP430") return { reason: "cap", capScope: "workspace" };
   if (code === "AP431") return { reason: "denied-recently" };
+  if ((VEND_CREATE_REFUSED_CODES as readonly string[]).includes(code)) return { reason: "binding-invalid" };
   return { reason: "approval-unavailable" };
 }

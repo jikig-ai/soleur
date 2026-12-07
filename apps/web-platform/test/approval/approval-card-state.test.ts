@@ -199,6 +199,14 @@ describe("hasNewerPendingRequest, credential vend cards", () => {
     expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/r", "refs/heads/feat"])], 0)).toBe(false);
     expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/other", "refs/heads/main"])], 0)).toBe(false);
   });
+  it("the same refs in a different update order (or one listed twice) are the same target (CTO F59)", () => {
+    const ab = ["o/r", "refs/heads/a", "refs/heads/b"];
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a"])], 0)).toBe(true);
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a", "refs/heads/b"])], 0)).toBe(true);
+    // Control: a set that differs by one ref, and a repository swapped with a ref, are other targets.
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/a", "refs/heads/c"])], 0)).toBe(false);
+    expect(hasNewerPendingRequest([msg("a", ["refs/aa", "refs/bb"]), msg("b", ["refs/bb", "refs/aa"])], 0)).toBe(false);
+  });
   it("a vend card and a card without a vend view never mark each other", () => {
     expect(hasNewerPendingRequest([msg("a", ["o/r"]), { ...msg("b", ["o/r"]), view: null }], 0)).toBe(false);
   });

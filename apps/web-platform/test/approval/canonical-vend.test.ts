@@ -16,6 +16,7 @@ import {
   canonicalizeVendAction,
   computeActionHash,
   handlerArgsKey,
+  VEND_REST_ENDPOINTS,
   type VendCanonicalAction,
 } from "@/server/approval/canonical";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
@@ -34,10 +35,11 @@ const gitPush = () => ({
 const rest = () => ({
   method: "POST",
   repository: "example-org/example-repo",
-  path: "/repos/example-org/example-repo/issues",
+  path: "/repos/example-org/example-repo/pulls",
   query: "",
   body_sha256: BODY_SHA,
 });
+const P = "/repos/example-org/example-repo";
 
 const hashOf = (action: VendCanonicalAction) =>
   computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action });
@@ -76,7 +78,7 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
   it.each([
     ["github.com", true, false],
     ["api.github.com", false, true],
-    ["uploads.github.com", false, true],
+    ["uploads.github.com", false, false],
     ["codeload.github.com", false, false],
   ])("%s: git-push %s, rest %s (each kind only on the hosts it writes to)", (host, push, restOk) => {
     for (const [kind, fields, ok] of [["git-push", gitPush(), push], ["rest", rest(), restOk]] as const) {
@@ -89,9 +91,9 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     const u = { ref: `refs/${"r".repeat(250)}`, old: ZERO40, new: SHA40 };
     const f = { ...gitPush(), updates: Array(100).fill(u), capabilities: Array.from({ length: 64 }, (_, i) => `c${String(i).padStart(2, "0")}`.padEnd(256, "c")), push_options: Array(16).fill("p".repeat(256)) };
     expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(100);
-    const prefix = "/repos/example-org/example-repo/";
-    const path = prefix + "p".repeat(2048 - prefix.length);
-    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path, query: "q".repeat(2048) }).fields.path).toBe(path);
+    const repository = `${"o".repeat(39)}/${"r".repeat(100)}`;
+    const path = `/repos/${repository}/issues/9999999999/comments`;
+    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository, path }).fields.path).toBe(path);
   });
 
   it("an all-zero old or new sha (create / delete) and a 64-hex sha are accepted", () => {
@@ -113,10 +115,11 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     );
   });
 
-  it("each method of the write set is accepted", () => {
-    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), method }).fields.method).toBe(method);
-    }
+  it("VEND_REST_ENDPOINTS is exactly the two POST templates (CTO F52; PR-3b AC-B17 compares the policy to it)", () => {
+    expect(VEND_REST_ENDPOINTS).toEqual([
+      { method: "POST", path: "/repos/{repo}/pulls" },
+      { method: "POST", path: "/repos/{repo}/issues/{n}/comments" },
+    ]);
   });
 });
 
@@ -137,12 +140,11 @@ describe("canonicalizeVendAction: every field mutation flips the hash", () => {
     expect(hashOf(build())).not.toBe(base);
   });
 
+  // method, host and query each have one accepted value (CTO F52), so they have no mutation.
   const restMutations: Array<[string, () => VendCanonicalAction]> = [
-    ["method", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), method: "PUT" })],
-    ["host", () => canonicalizeVendAction("rest", "uploads.github.com", rest())],
-    ["repository", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository: "example-org/other-repo", path: "/repos/example-org/other-repo/issues" })],
-    ["path", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: "/repos/example-org/example-repo/pulls" })],
-    ["query", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "per_page=1" })],
+    ["repository", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository: "example-org/other-repo", path: "/repos/example-org/other-repo/pulls" })],
+    ["path", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: `${P}/issues/1/comments` })],
+    ["path: the issue number", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: `${P}/issues/2/comments` })],
     ["body_sha256", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: "4a".repeat(32) })],
   ];
   it.each(restMutations)("rest: %s", (_name, build) => {
@@ -184,6 +186,17 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     }
   });
 
+  // CTO F52: POST is the only method, on both endpoints.
+  it.each(["PUT", "PATCH", "DELETE"])("rest: the method %s throws", (method) => {
+    for (const path of [`${P}/pulls`, `${P}/issues/1/comments`]) {
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), method, path }), "invalid_input");
+    }
+  });
+
+  it("rest: the uploads host throws (api.github.com only, CTO F52)", () => {
+    expectCode(() => canonicalizeVendAction("rest", "uploads.github.com", rest()), "invalid_input");
+  });
+
   it("the graphql kind, a read kind and an unknown kind throw unsupported_tool (no schema exists for them)", () => {
     for (const kind of ["graphql", "read", "unknown", "", "GIT-PUSH", "__proto__"]) {
       expectCode(() => canonicalizeVendAction(kind, "api.github.com", rest()), "unsupported_tool");
@@ -208,52 +221,55 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     }
   });
 
+  // CTO F52: the path is one VEND_REST_ENDPOINTS template, instantiated with the action's own repository, exactly.
   it.each([
     ["another repository", "/repos/evil/other/pulls"],
     ["a repository that starts the same", "/repos/example-org/example-repo-evil/pulls"],
-    ["the bare repository (a repository delete)", "/repos/example-org/example-repo"],
-    ["the bare repository with a slash", "/repos/example-org/example-repo/"],
+    ["the pulls of a sibling repository", "/repos/example-org/other-repo/pulls"],
+    ["the bare repository", P],
+    ["the bare repository with a slash", `${P}/`],
     ["graphql", "/graphql"],
     ["another case", "/repos/Example-Org/example-repo/pulls"],
-    ["a dot-dot segment", "/repos/example-org/example-repo/../other/pulls"],
-    ["a dot segment", "/repos/example-org/example-repo/./pulls"],
-    ["a dot-dot segment after another segment", `/repos/example-org/example-repo/contents/${"../".repeat(3)}evil/other/pulls`],
-    // Every segment is checked, not only the first two: the rows above put `..` at index 0 and 1 of the path below the repository.
-    ["a dot-dot segment at index 2 after the repository", "/repos/example-org/example-repo/contents/a/../pulls"],
-    ["a dot-dot segment in place of the repository name", "/repos/example-org/../x"],
-    ["a dot-dot segment with a matrix parameter", "/repos/example-org/example-repo/..;x=1/other"],
-    ["a dot segment with a matrix parameter", "/repos/example-org/example-repo/.;/pulls"],
-    ["a dot-dot segment with an encoded matrix parameter", "/repos/example-org/example-repo/..%3Bx/other"],
-    ["an overlong dot (invalid UTF-8)", "/repos/example-org/example-repo/%C0%AE%C0%AE/other"],
-    ["a lone continuation byte", "/repos/example-org/example-repo/a%80b"],
-    ["an empty segment with a matrix parameter", "/repos/example-org/example-repo/;x"],
-    ["an empty segment with an encoded matrix parameter", "/repos/example-org/example-repo/%3Bx"],
-    ["an encoded dot-dot", "/repos/example-org/example-repo/%2e%2e/other"],
-    ["an encoded slash", "/repos/example-org/example-repo/a%2Fb"],
-    ["a doubly encoded slash", "/repos/example-org/example-repo/a%252Fb"],
-    ["an encoded backslash", "/repos/example-org/example-repo/a%5cb"],
-    ["an encoded uppercase backslash", "/repos/example-org/example-repo/a%5Cb"],
-    ["an encoded DEL", "/repos/example-org/example-repo/a%7Fb"],
-    ["an encoded lowercase DEL", "/repos/example-org/example-repo/a%7fb"],
-    ["an encoded control byte", "/repos/example-org/example-repo/a%0d%0ab"],
-    ["a malformed escape", "/repos/example-org/example-repo/a%zz"],
-    ["an empty segment", "/repos/example-org/example-repo//pulls"],
-    ["a control byte", "/repos/example-org/example-repo/pulls\r\nx: y"],
-    ["a query in the path", "/repos/example-org/example-repo/pulls?x=1"],
-    ["a fragment in the path", "/repos/example-org/example-repo/pulls#x"],
+    ["the issues collection", `${P}/issues`],
+    ["an issue", `${P}/issues/1`],
+    ["the comments of no issue", `${P}/issues/comments`],
+    ["issue 0", `${P}/issues/0/comments`],
+    ["an issue number with a leading zero", `${P}/issues/01/comments`],
+    ["an 11-digit issue number", `${P}/issues/12345678901/comments`],
+    ["a negative issue number", `${P}/issues/-1/comments`],
+    ["an issue number that is not a number", `${P}/issues/one/comments`],
+    ["a pull merge", `${P}/pulls/1/merge`],
+    ["a pull review", `${P}/pulls/1/reviews`],
+    ["a pull's review comments", `${P}/pulls/1/comments`],
+    ["a contents write", `${P}/contents/a.txt`],
+    ["a git ref write", `${P}/git/refs`],
+    ["a trailing slash", `${P}/pulls/`],
+    ["a trailing slash after comments", `${P}/issues/1/comments/`],
+    ["a trailing newline", `${P}/pulls\n`],
+    ["a matrix parameter", `${P}/pulls;x=1`],
+    ["an encoded question mark", `${P}/pulls%3Fx=1`],
+    ["an encoded hash", `${P}/pulls%23x`],
+    ["an encoded semicolon", `${P}/pulls%3Bx`],
+    ["an encoded letter", `${P}/pull%73`],
+    ["an encoded slash in the repository", "/repos/example-org%2Fexample-repo/pulls"],
+    ["a dot-dot segment", `${P}/../other/pulls`],
+    ["a dot segment", `${P}/./pulls`],
+    ["an empty segment", `${P}//pulls`],
+    ["uppercase", `${P}/PULLS`],
+    ["a control byte", `${P}/pulls\r\nx: y`],
+    ["a query in the path", `${P}/pulls?x=1`],
+    ["a fragment in the path", `${P}/pulls#x`],
     ["no leading slash", "repos/example-org/example-repo/pulls"],
-    ["over 2048", `/repos/example-org/example-repo/${"p".repeat(2048)}`],
+    ["a doubled leading slash", `/${P}/pulls`],
+    ["an absolute URL", `https://api.github.com${P}/pulls`],
     ["empty", ""],
   ])("rest: a path that is %s throws", (_n, path) => {
     expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }), "invalid_input");
   });
 
-  it.each(["/repos/example-org/example-repo/pulls", "/repos/example-org/example-repo/contents/caf%C3%A9.txt","/repos/example-org/example-repo/contents/..a/.b", "/repos/example-org/example-repo/contents/a;b", "/repos/example-org/example-repo/git/refs/heads/a@b", "/repos/example-org/example-repo/contents/a%7Eb", "/repos/example-org/example-repo/contents/a%5Bb%5D"])(
-    "rest: must-pass path %s",
-    (path) => {
-      expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);
-    },
-  );
+  it.each([`${P}/pulls`, `${P}/issues/1/comments`, `${P}/issues/42/comments`, `${P}/issues/9999999999/comments`])("rest: must-pass endpoint %s", (path) => {
+    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);
+  });
 
   it.each(["Example-Org/example-repo", "example-org", "example-org/", "/example-repo", "example-org/..", "example-org/.", "example-org/a/b", "-org/repo", "example-org/a b", `example-org/${"r".repeat(101)}`])(
     "a repository %j throws in both kinds",
@@ -264,21 +280,6 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
   );
 
   it.each([
-    ["a query with a fragment", "rest", { query: "a=1#x" }],
-    ["a query with a space", "rest", { query: "a b" }],
-    ["a query with a control byte", "rest", { query: "a\nb" }],
-    ["a query over 2048", "rest", { query: "q".repeat(2049) }],
-    ["a query with a method override", "rest", { query: "_method=DELETE" }],
-    ["a query with a method override after a semicolon", "rest", { query: "a=1;_method=DELETE" }],
-    ["a query with a percent-encoded method override", "rest", { query: "%5Fmethod=DELETE" }],
-    // The bracketed and case forms Rack and Rails also read as the override (found by the 5.3 sweep, 2026-12-07).
-    ["a query with a bracketed method override", "rest", { query: "_method[]=DELETE" }],
-    ["a query with a keyed bracketed method override", "rest", { query: "_method[x]=DELETE" }],
-    ["a query with an encoded bracketed method override", "rest", { query: "_method%5B%5D=DELETE" }],
-    ["a query with an uppercase method override", "rest", { query: "_METHOD=DELETE" }],
-    ["a query with a method override and a trailing plus", "rest", { query: "_method+=DELETE" }],
-    ["a query with a method override and an encoded NUL", "rest", { query: "_method%00=DELETE" }],
-    ["a query with a method override after an encoded space", "rest", { query: "%20_method=DELETE" }],
     ["a ref outside refs/", "git-push", { updates: [{ ref: "heads/x", old: ZERO40, new: SHA40 }] }],
     ["a ref with a space", "git-push", { updates: [{ ref: "refs/heads/a b", old: ZERO40, new: SHA40 }] }],
     ["a ref with an invisible character", "git-push", { updates: [{ ref: "refs/heads/a\u202eb", old: ZERO40, new: SHA40 }] }],
@@ -295,8 +296,17 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     expectCode(() => canonicalizeVendAction(kind, host, { ...base, ...over }), "invalid_input");
   });
 
-  it.each(["per_page=10&page=2", "_methods=x", "x_method=DELETE", "a=_method", "_method_id=1", "method=DELETE"])("rest: must-pass query %s", (query) => {
-    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), query }).fields.query).toBe(query);
+  // CTO F52: no endpoint takes a query, so the query is the literal "" (the method-override forms included, CTO F53).
+  it.each(["a=1", "per_page=1", "_method=DELETE", "a=1;_method=DELETE", "%5Fmethod=DELETE", "_method[]=DELETE", "?", "#", "&", "=", " ", "q".repeat(2049)])(
+    "rest: the non-empty query %j throws",
+    (query) => {
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), query }), "invalid_input");
+    },
+  );
+
+  it("rest: a missing query throws (the empty query is bound, never implied)", () => {
+    const { query: _q, ...noQuery } = rest();
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", noQuery), "invalid_input");
   });
 
   it("the thrown message is static: it never echoes a path, a query or a field value", () => {
@@ -369,7 +379,7 @@ describe("computeActionHash over a vend action", () => {
     const restAt = (path: string) => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path });
     for (const [a, b] of [
       [push("refs/heads/feature-x"), push("refs/heads/feature-y")],
-      [restAt("/repos/example-org/example-repo/issues"), restAt("/repos/example-org/example-repo/labels")],
+      [restAt(`${P}/issues/1/comments`), restAt(`${P}/issues/2/comments`)],
     ]) {
       expect(canonicalJson(a).length).toBe(canonicalJson(b).length);
       expect(hashOf(a)).not.toBe(hashOf(b));
@@ -466,8 +476,8 @@ describe("canonicalizeVendAction: fast_forward (CTO F51)", () => {
 
 // #11637 PR-3a Phase A0 (CTO F8, AC-A7): `capabilities` is a set (sorted by UTF-16 code unit, duplicates refused) so a client
 // that sends the same capabilities in another order asks for the same action; `push_options` is a list whose order the server
-// sees, so it stays as sent. `path` and `query` stop at their length cap before any further check runs on them.
-describe("canonicalizeVendAction: capabilities set, push_options list, abort caps (AC-A7)", () => {
+// sees, so it stays as sent.
+describe("canonicalizeVendAction: capabilities set, push_options list (AC-A7)", () => {
   it("capabilities are stored sorted by code unit, whatever order they arrive in", () => {
     const a = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["b", "B", "a"] });
     // Code-unit order puts "B" (0x42) before "a" (0x61); a locale sort would not.
@@ -495,37 +505,6 @@ describe("canonicalizeVendAction: capabilities set, push_options list, abort cap
     expectCode(() => hashOf(unsorted), "bad_hash_input");
     expectCode(() => hashOf(duplicated), "bad_hash_input");
     expect(hashOf(good)).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it("an over-long query is refused before the method-override check parses it", () => {
-    // The prototype, not the constructor: a spied constructor does not construct under `new`.
-    const parse = vi.spyOn(URLSearchParams.prototype, "keys");
-    try {
-      canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "q".repeat(2048) });
-      expect(parse).toHaveBeenCalledTimes(1); // control: an in-cap query is parsed once
-      parse.mockClear();
-      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "q".repeat(2049) }), "invalid_input");
-      expect(parse).not.toHaveBeenCalled();
-    } finally {
-      parse.mockRestore();
-    }
-  });
-
-  it("an over-long path is refused before the in-repository check decodes it", () => {
-    const decode = vi.spyOn(globalThis, "decodeURIComponent");
-    const prefix = "/repos/example-org/example-repo/";
-    try {
-      canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: prefix + "p".repeat(2048 - prefix.length) });
-      expect(decode).toHaveBeenCalledTimes(1); // control: an in-cap path is decoded once
-      decode.mockClear();
-      expectCode(
-        () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: prefix + "p".repeat(2049 - prefix.length) }),
-        "invalid_input",
-      );
-      expect(decode).not.toHaveBeenCalled();
-    } finally {
-      decode.mockRestore();
-    }
   });
 });
 

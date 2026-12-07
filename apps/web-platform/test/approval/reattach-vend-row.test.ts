@@ -149,10 +149,22 @@ describe("readStoredApproval reads a verified vend row and renders its vend view
 
   it("a vend row whose hash does not match, or whose action names another tool, is unverifiable and never rendered", () => {
     const base = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction());
-    expect(readStoredApproval({ ...base, action_sha256: "0".repeat(64) } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
-    expect(readStoredApproval({ ...base, canonical_action: pushAction() } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
-    expect(readStoredApproval({ ...base, tool_name: TOOLS.pushBranch } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
+    // CTO F62: each refusal names its cause.
+    expect(readStoredApproval({ ...base, action_sha256: "0".repeat(64) } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "hash-mismatch" });
+    expect(readStoredApproval({ ...base, canonical_action: pushAction() } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "tool-mismatch" });
+    expect(readStoredApproval({ ...base, tool_name: TOOLS.pushBranch } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "tool-mismatch" });
+    expect(readStoredApproval({ ...base, canonical_action: { v: 1, tool: CREDENTIAL_VEND_TOOL } } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "shape" });
     expect(h.render).not.toHaveBeenCalled();
+  });
+
+  it("an unset hash key is key-unavailable, not a shape fault (CTO F62)", () => {
+    const r = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()) as unknown as StoredApprovalRow;
+    vi.stubEnv("SENTRY_USERID_PEPPER", "");
+    try {
+      expect(readStoredApproval(r)).toEqual({ kind: "unverifiable", cause: "key-unavailable" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("must-pass: a push row with a matching hash still reads ok and renders", () => {

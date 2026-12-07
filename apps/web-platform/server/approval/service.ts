@@ -35,7 +35,8 @@ export const APPROVAL_TRANSITIONS: ReadonlyArray<readonly [ApprovalStatus, Appro
 
 export interface RpcResult {
   data: unknown;
-  error: { message: string; code?: string } | null;
+  /** `hint` is PostgREST's copy of the RAISE's HINT: the vend create's AP431 carries the lift instant there (CTO F57). */
+  error: { message: string; code?: string; hint?: string | null } | null;
 }
 
 /** The slice of a Supabase client these wrappers use. */
@@ -125,6 +126,11 @@ export interface CreateApprovalResult {
   notify: boolean;
   /** ISO timestamp the request expires at (so notifications need no table read). */
   expiresAt: string;
+  /**
+   * The vend create only (mig 198, CTO F57): the status of the newest settled request for this exact action, or null.
+   * `consumed` means an earlier approval for this action was already used once. Undefined for the tool-call create.
+   */
+  previousStatus?: string | null;
 }
 
 /**
@@ -178,7 +184,8 @@ export function parseCreateApprovalResult(fn: string, data: unknown): CreateAppr
     typeof data.created !== "boolean" ||
     typeof data.request_count !== "number" ||
     (data.notify !== undefined && typeof data.notify !== "boolean") ||
-    (data.expires_at !== undefined && typeof data.expires_at !== "string")
+    (data.expires_at !== undefined && typeof data.expires_at !== "string") ||
+    (data.previous_status !== undefined && data.previous_status !== null && typeof data.previous_status !== "string")
   ) {
     throw new ApprovalServiceError(fn, "bad_payload");
   }
@@ -189,6 +196,7 @@ export function parseCreateApprovalResult(fn: string, data: unknown): CreateAppr
     requestCount: data.request_count,
     notify: data.notify ?? true,
     expiresAt: data.expires_at ?? approval.expires_at,
+    ...(data.previous_status !== undefined ? { previousStatus: data.previous_status as string | null } : {}),
   };
 }
 

@@ -95,7 +95,7 @@ Every PR says `Ref #11637`; PR-4 closes it.
 - Copy: `lib/approval-copy.ts:98-100, 169-180`; `server/approval/notify.ts:41-44`; `server/cron-approval-expiry.ts:80-109`.
 - DSAR: `approval_request` in `DSAR_TABLE_EXCLUSIONS` (`server/dsar-export-allowlist.ts:585-600`); the reason does not name the broker flag.
 - Vend core: `vend-decision.ts:70-168` (awaits `listLive` :127 and `consume` :149 with no deadline); reasons `VEND_REASONS` (`vend-audit-keys.ts:14-29`); `reportVendRefusal` (`vend-audit.ts:34-50`, no caller).
-- Canonical: `server/approval/canonical.ts` (`sortValue` keeps array order :101; `printable` :259; capabilities :286; push options :287; `_method` refusal :297).
+- Canonical: `server/approval/canonical.ts` (`sortValue` keeps array order :101; `printable` :259; capabilities :286; push options :287; `_method` refusal :297, deleted by CTO F53: the REST endpoint allowlist `VEND_REST_ENDPOINTS` of F52 admits no query at all).
 - Migrations: latest is `197_*`; the next is `198`. Mig 189's up file is frozen (dev applied it). Mig 198 sets `SET LOCAL lock_timeout = '5s'` as the existing migrations that take it do.
 - PR-3b's code map (Sentry rules, env and arm, lifecycle, the spike to port, the image-pin test's Guard 3) is in the PR-3b plan.
 
@@ -152,7 +152,7 @@ First PR, on its own branch off main, merged before PR-3a (CTO F22). Its merge w
 6. **409 mapping and its `reportSilentFallback` op only**; both Sentry rules (`credential-vend-refused`, `approval-vend-unshown`), the runbook and Guard 3 move to PR-3b (F23). The op is `approval-vend-unshown` and carries the approval id, so PR-3b's per-row rule can count it.
 7. **DSAR reason** names the `credential-broker` flag and the vend `canonical_action` contents.
 8. **Mutation battery retarget.** `test/approval-guard1-mutation.test.sh` (374 content-anchored mutants, 28 on `180_approval_request.sql` including the `decide_approval` owner check G1-2b/G1-4/G1-4b and the caps; 19 on `canonical.ts`, 12 on `service.ts`, 2 on `decide.ts`, 7 on `ws-handler.ts`, 28 on `gate.ts`) is retargeted to mig 198's functions and the edited TS anchors; `--check-anchors` reports zero mismatches. G1-GD26's anchor is unchanged: the cast consolidation is the follow-up PR's. Guards 1-2 rows added as content-anchored mutants under --check-anchors (F27).
-9. **Test preconditions and P3s** (CTO F31, F33, 2026-11-29 P3 list): literal A-1 ambient list; RED rows for push-option `printable`, 40-char owner, uppercase repository half, `%5C`/`%5c`, `%7F`/`%7f`; validator `outcome` rule and HASH anchors; inherited `v`/`tool` hash rows and equal-length text; a literal list of the 19 RPC codes; bracketed `_method` rows plus a must-pass query row; a depth-2 traversal row (`..` at index 2); the 189 shape test's comment-stripping trade-off documented.
+9. **Test preconditions and P3s** (CTO F31, F33, 2026-11-29 P3 list): literal A-1 ambient list; RED rows for push-option `printable`, 40-char owner, uppercase repository half, `%5C`/`%5c`, `%7F`/`%7f`; validator `outcome` rule and HASH anchors; inherited `v`/`tool` hash rows and equal-length text; a literal list of the 19 RPC codes (18 after CTO F57 removed AP431); bracketed `_method` rows plus a must-pass query row (after CTO F52/F53: any non-empty query is refused); a depth-2 traversal row (`..` at index 2); the 189 shape test's comment-stripping trade-off documented.
 
 ### Follow-up PR (before any flip) — #11534 housekeeping (CTO F25)
 
@@ -450,9 +450,9 @@ AC-A15 is in the PR-3a0 section; AC-A12 and AC-A16 are in the follow-up PR secti
 - [ ] AC-A3 The generic card never sends a hash; the vend card sends exactly the row's `action_sha256` (Guard 1 row 4).
 - [ ] AC-A4 `create_approval_request` refuses the vend name; `create_vend_approval_request` is service-role only and refuses non-vend names (Guard 2).
 - [ ] AC-A5 Caps and notify coalescing are per class; a vend burst does not return AP429 to a tool-call create, and the reverse.
-- [ ] AC-A6 Vend inbox row, card, expiry nudge, cron-sweep ops, deny and revoke copy exist, plus vend versions of the late and expired lines (no vend `unusable` line, CTO F32); every `VEND_REASONS` value has agent-facing text (exhaustiveness test). The card leads with the outcome ("Push to `main` in owner/repo"; the bound action carries no commit count) and shows force-push, ref deletion and branch creation as separate warnings; push options and paths are never truncated without an expand control (test rows for force-push, ref deletion, long push options, a cut-off path and a REST `DELETE`). Copy states nothing the A-4-frozen legal text does not already say.
+- [ ] AC-A6 Vend inbox row, card, expiry nudge, cron-sweep ops, deny and revoke copy exist, plus vend versions of the late and expired lines (no vend `unusable` line, CTO F32); every `VEND_REASONS` value has agent-facing text (exhaustiveness test). The card leads with the outcome ("Push to `main` in owner/repo"; the bound action carries no commit count) and shows force-push, ref deletion and branch creation as separate warnings; push options and paths are never truncated without an expand control (test rows for force-push, ref deletion, long push options, a cut-off path and a REST `DELETE`; CTO F52 superseded the `DELETE` row: only `POST` to the pulls and issue-comments endpoints is admitted). Copy states nothing the A-4-frozen legal text does not already say.
 - [ ] AC-A7 `capabilities` hashes as a sorted, duplicate-free set; `push_options` order is preserved (rows for both).
-- [ ] AC-A9 `listLive` and `consume` have deadlines; a hung RPC yields `approval-unavailable` within the deadline (fake timers).
+- [ ] AC-A9 `listLive`, `consume` and the vend create have deadlines (CTO F60: `VEND_CREATE_DEADLINE_MS`, one shared `within`); a hung RPC yields `approval-unavailable` within the deadline (fake timers), the create's as `create-timeout`.
 - [ ] AC-A11 DSAR exclusion reason names `credential-broker` and the vend `canonical_action` fields.
 - [ ] AC-A28 With no vend rows, tool-call create, decide, caps and notify outcomes are unchanged on mig 198 (parity rows); AP429/AP430/AP431 map to `cap` or `denied-recently`, never to a paging reason.
 - [ ] AC-A27 Revoke 50 min after approve, identical retry 20 min later → `AP431` (window starts at `revoked_at`); a non-vend approve carrying a hash → 22023.
@@ -461,13 +461,13 @@ AC-A15 is in the PR-3a0 section; AC-A12 and AC-A16 are in the follow-up PR secti
 - [ ] AC-A17 Mig 198 annotates `shown_action_sha256` with `-- LAWFUL_BASIS:` (GDPR gate finding 1).
 - [ ] AC-A18 A vend row created through the new RPC is anonymised by the existing `approval_request` anonymise path (test row).
 - [ ] AC-A19 The landing page sends the shown hash; the 409 has dedicated copy on card and landing page; its `warnSilentFallback` op (Sentry level warning) carries the approval id, so PR-3b can count per row (its rule must fingerprint or count on approval_id: one static message is one Sentry issue).
-- [ ] AC-A20 `VEND_REASONS` gains `denied`, `expired`, `cap`, each with agent text (exhaustiveness test); a cap hit maps to `cap`, not `internal`.
+- [ ] AC-A20 `VEND_REASONS` gains `cap`, `denied-recently` and `body-too-large`, each with agent text (exhaustiveness test; 16 reasons); a cap hit maps to `cap`, not `internal`. CTO F57 dropped `denied` and `expired`: no producer answers them (the retry reads `no-approval`, or `denied-recently` with the lift time from the create).
 - [ ] AC-A21 QA row: one Owner approves on the card while another denies on the landing page; the loser sees "Already decided".
 - [ ] AC-A22 Mig 198 rows: `AP431` (identical retry within 3600 s of a deny), vend `expires_at = now()+3600 s` and not settable.
 - [ ] AC-A23 Mig 198 row: a steady drip of pending rows still notifies at least once per 60 minutes per class (`notify_sent_at`), and the suppression window does not slide with each new row.
 - [ ] AC-A24 WS rows: `approval_request` without `actionSha256` for the vend name is refused by the schema, and with it for a non-vend name too; view-completeness test green.
 - [ ] AC-A25 `test/approval-guard1-mutation.test.sh --check-anchors` reports zero mismatches after the retarget, including the Guards 1-2 rows.
-- [ ] AC-A26 `vend-decision.test.ts` closed-set pins (`VEND_RPC_CODES` 19) and the agent-text map agree on the widened sets.
+- [ ] AC-A26 `vend-decision.test.ts` closed-set pins (`VEND_RPC_CODES` 18: AP431 is `denied-recently`, never a fault code, CTO F57) and the agent-text map agree on the widened sets.
 
 ### Legal conditions (CLO re-screen 2026-12-05)
 

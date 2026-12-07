@@ -23,18 +23,6 @@ import { isUuid } from "@/lib/is-uuid";
 
 export const dynamic = "force-dynamic";
 
-/** The part of a stored vend action the request count compares on (jsonb containment). */
-function vendCountKey(fields: { [k: string]: unknown }): Record<string, unknown> {
-  if (fields.kind === "git-push") {
-    const updates = Array.isArray(fields.updates) ? fields.updates : [];
-    return {
-      repository: fields.repository,
-      updates: updates.map((u) => ({ ref: (u as { ref?: unknown }).ref })),
-    };
-  }
-  return { repository: fields.repository, method: fields.method, path: fields.path };
-}
-
 const ROW_COLUMNS =
   "id, workspace_id, conversation_id, tool_name, action_sha256, status, expires_at, created_at, decided_at, decided_by, consumed_at, revoked_at, requested_by_user_id, canonical_action";
 
@@ -58,6 +46,15 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
   const row = data as unknown as StoredApprovalRowWithRequester;
 
   const read = readStoredApproval(row);
+  if (read.kind === "unverifiable") {
+    // Fail closed (no Approve/Deny below), and never silently (CTO F62): a key fault is the gate's own alert; any other cause
+    // means the stored action no longer re-hashes to the bound one. Ids and the cause token only.
+    if (read.cause === "key-unavailable") {
+      reportApprovalOp("keyUnavailable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { code: "key_unavailable", stage: "landing" } });
+    } else {
+      reportApprovalOp("landingUnverifiable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { cause: read.cause } });
+    }
+  }
 
   // Request count (header from request 2): every status for the same conversation and action, read under the same RLS.
   // A failed read is reported and the count line is omitted (the card shows it from 2 up): never a silent "1".
@@ -72,15 +69,15 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
     if (isVerifiedRequester(user.id, row.requested_by_user_id)) return REQUESTER_SELF;
     return createRequesterLabeler()(row.workspace_id, user.id, row.requested_by_user_id);
   };
-  // A credential vend row counts on what it changes, not on the hash (#11637 PR-3a, plan item 3): an amended commit is a new
-  // hash for the same branch, so "the agent asked again" counts requests of this conversation for the same repository and
-  // refs (push) or repository, method and path (request). Containment, so every ref of this push must be in the other.
+  // One count for every row, vend included (CTO F59): the exact action (this conversation and action hash, every status), the
+  // same number the create RPCs return as request_count, so the card and this page never disagree.
   const vend = read.kind === "ok" && row.tool_name === CREDENTIAL_VEND_TOOL ? read.view.vend : undefined;
-  const countQuery = supabase.from("approval_request").select("id", { count: "exact", head: true }).eq("conversation_id", row.conversation_id);
   const [counted, requester] = await Promise.all([
-    vend && read.kind === "ok"
-      ? countQuery.eq("tool_name", CREDENTIAL_VEND_TOOL).contains("canonical_action", { fields: vendCountKey(read.action.fields) })
-      : countQuery.eq("action_sha256", row.action_sha256),
+    supabase
+      .from("approval_request")
+      .select("id", { count: "exact", head: true })
+      .eq("conversation_id", row.conversation_id)
+      .eq("action_sha256", row.action_sha256),
     labelRequester(),
   ]);
   let requestCount = 1;

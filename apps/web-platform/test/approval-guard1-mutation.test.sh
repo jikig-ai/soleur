@@ -326,8 +326,13 @@ M("G198-CAP3-vend-conversation-cap-dropped", M198, E("AND tool_name = 'mcp__sole
 M("G198-CAP4-caps-not-per-class", M198, E("           AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "           AND true) >= 5 THEN"), T_198, [K198_CREATE])
 M("G198-N1-notify-window-slides-again", M198, E("       AND x.notify_sent_at > now() - interval '10 minutes'", "       AND x.created_at > now() - interval '10 minutes'", count=2, nth=1), T_198, [K198_CREATE])
 M("G198-N2-notify-sent-at-not-write-once", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     THEN"), T_198, [K198_GUARD])
-M("G198-ST1-deny-window-from-decided-at", M198, E("         AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds'", "         AND COALESCE(decided_at, revoked_at) > now() - interval '3600 seconds'"), T_198, [K198_VEND])
-M("G198-ST2-deny-stickiness-dropped", M198, E("      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431';\n", ""), T_198, [K198_VEND])
+M("G198-ST1-deny-window-from-decided-at", M198, E("       AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds';", "       AND COALESCE(decided_at, revoked_at) > now() - interval '3600 seconds';", count=2, nth=1), T_198, [K198_VEND])
+M("G198-ST2-deny-stickiness-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=1), T_198, [K198_VEND])
+# CTO F55: the re-check after the INSERT (a deny that committed while the INSERT waited); CTO F57: the lift instant and the
+# previous status the caller reads.
+M("G198-ST3-deny-recheck-after-insert-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=2), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT"])
+M("G198-ST4-lift-hint-not-utc", M198, E("HINT = to_char((v_denied_at + interval '3600 seconds') AT TIME ZONE 'UTC',", "HINT = to_char((v_denied_at + interval '3600 seconds'),", count=2, nth=1), T_198, [K198_VEND])
+M("G198-PS1-previous-status-dropped", M198, E("'previous_status', v_prev);", "'previous_status', NULL);"), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT, and returns previous_status"])
 M("G198-TTL-vend-ttl-widened", M198, E("     'pending', now() + interval '3600 seconds'", "     'pending', now() + interval '86400 seconds'"), T_198, [K198_VEND])
 # Guard 1 (vend approve requires the shown hash)
 M("G198-G1-1-vend-check-dropped", M198, E("""ALTER TABLE public.approval_request
@@ -347,11 +352,9 @@ M("G198-G2-1-create-accepts-vend", M198, E("""  IF p_tool_name = 'mcp__soleur_pl
     RAISE EXCEPTION 'approval: credential vend requests are created by create_vend_approval_request' USING ERRCODE = '22023';
   END IF;
 """, ""), T_198, [K198_CREATE])
-M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to pg_catalog, public, pg_temp, service_role only"])
-M("G198-G2-3-vend-rpc-accepts-tool-call-names", M198, E("""  IF p_tool_name IS DISTINCT FROM 'mcp__soleur_platform__credential_vend' THEN
-    RAISE EXCEPTION 'approval: create_vend_approval_request creates credential vend requests only' USING ERRCODE = '22023';
-  END IF;
-""", ""), T_198, [K198_VEND])
+M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to public, pg_temp, service_role only, no tool-name argument (CTO F56)"])
+# CTO F56: the vend RPC takes no tool name and writes the vend name itself; the mutant writes another class's name.
+M("G198-G2-3-vend-rpc-inserts-another-name", M198, E("(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__credential_vend', p_action_sha256, p_canonical_action,", "(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__send_email', p_action_sha256, p_canonical_action,"), T_198, [K198_VEND, "no tool-name argument (CTO F56)"])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -398,25 +401,35 @@ M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", CANON, E('if (!pepper) throw n
 M("G1-K8-key-unavailable-reported-under-the-shared-gate-failure-op", GF, E('reportApprovalOp("keyUnavailable", null, { ...op, extra: { code } });', 'reportApprovalOp("gateFailed", null, { ...op, extra: { code } });'), T_GF, KEYUNAV)
 # #11637 PR-3a task 5.3 (plan item 9, AC-A13): the vend builder's refusals (canonical-vend.test.ts), the audit validator's
 # outcome rule and hash anchors (vend-audit.test.ts) and the closed RPC-code list (vend-decision.test.ts). Each refusal row in
-# those files sits beside a must-pass control. The bracketed / case / trailing-byte `_method` forms the sweep found accepted
-# were closed in canonical.ts (isMethodOverrideKey) and get their own row, G1-CV15.
+# those files sits beside a must-pass control. CTO F52 replaced the generic REST path and query validators with the
+# VEND_REST_ENDPOINTS allowlist: their rows (G1-CV5..CV9, G1-CV15) are retired with the code, and G1-CV16..CV22 guard the table.
 K_PUSHOPT = ["a push option with a space throws", "a push option with a non-ASCII letter throws", "a push option with a DEL byte throws"]
-K_OVERRIDE = ["a query with a method override throws", "a query with a method override after a semicolon throws", "a query with a percent-encoded method override throws"]
 M("G1-CV1-push-option-not-printable", CANON, E("push_options: z.array(printable(256)).max(16),", "push_options: z.array(z.string().max(256)).max(16),"), T_CANV, K_PUSHOPT)
 M("G1-CV2-owner-cap-raised-to-40", CANON, E("(?:[a-z0-9-]{0,38})", "(?:[a-z0-9-]{0,39})"), T_CANV, ["an owner of 40 characters throws in both kinds (GitHub's maximum is 39)"])
 M("G1-CV3-owner-half-accepts-uppercase", CANON, E("/^[a-z0-9](?:[a-z0-9-]{0,38})\\/", "/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})\\/"), T_CANV, ["an uppercase letter in the owner half throws in both kinds", 'a repository "Example-Org/example-repo" throws in both kinds'])
 M("G1-CV4-name-half-accepts-uppercase", CANON, E("[a-z0-9._-]{1,100}$/", "[a-zA-Z0-9._-]{1,100}$/"), T_CANV, ["an uppercase letter in the name half throws in both kinds"])
-M("G1-CV5-encoded-backslash-lowercase-only", CANON, E("|5[Cc]|", "|5c|"), T_CANV, ["rest: a path that is an encoded uppercase backslash throws"])
-M("G1-CV6-encoded-del-uppercase-only", CANON, E("|7[Ff])/;", "|7F)/;"), T_CANV, ["rest: a path that is an encoded lowercase DEL throws"])
-M("G1-CV7-method-override-unchecked", CANON, E(' && ![...new URLSearchParams(q.replaceAll(";", "&")).keys()].some(isMethodOverrideKey)', ""), T_CANV, K_OVERRIDE)
-M("G1-CV8-method-override-semicolon-not-split", CANON, E('new URLSearchParams(q.replaceAll(";", "&"))', "new URLSearchParams(q)"), T_CANV, ["a query with a method override after a semicolon throws"])
-M("G1-CV15-method-override-exact-key-only", CANON, E("/^_method(?![a-z0-9_])/i", "/^_method$/"), T_CANV, ["a query with a bracketed method override throws", "a query with a keyed bracketed method override throws", "a query with an encoded bracketed method override throws", "a query with an uppercase method override throws", "a query with a method override and a trailing plus throws", "a query with a method override and an encoded NUL throws"])
-M("G1-CV9-dot-segments-checked-in-the-first-two-only", CANON, E('!decoded.split("/").some((s) => DOT_SEGMENT.test(s))', '!decoded.split("/").slice(0, 2).some((s) => DOT_SEGMENT.test(s))'), T_CANV, ["rest: a path that is a dot-dot segment at index 2 after the repository throws"])
+# CTO F52: the vend REST allowlist (canonical.ts VEND_REST_ENDPOINTS). Each widening is killed by a must-refuse row of
+# canonical-vend.test.ts that sits beside the "rest: must-pass endpoint" rows.
+M("G1-CV16-rest-endpoint-table-widened", CANON, E('  { method: "POST", path: "/repos/{repo}/pulls" },', '  { method: "POST", path: "/repos/{repo}/pulls" },\n  { method: "POST", path: "/repos/{repo}/issues" },'), T_CANV, ["rest: a path that is the issues collection throws"])
+M("G1-CV17-rest-path-prefix-match", CANON, E('new RegExp(`^${parts.join("")}$`)', 'new RegExp(`^${parts.join("")}`)'), T_CANV, ["rest: a path that is a trailing slash throws", "rest: a path that is a trailing slash after comments throws"])
+M("G1-CV18-rest-accepts-put", CANON, E("e.method === method", '(e.method === method || method === "PUT")'), T_CANV, ["rest: the method PUT throws"])
+M("G1-CV19-rest-accepts-a-non-empty-query", CANON, E('query: z.literal(""),', "query: z.string(),"), T_CANV, ["rest: the non-empty query "])
+M("G1-CV20-rest-accepts-the-uploads-host", CANON, E('host: z.literal("api.github.com"),', 'host: z.enum(["api.github.com", "uploads.github.com"]),'), T_CANV, ["rest: the uploads host throws", "uploads.github.com: git-push false, rest false"])
+M("G1-CV21-rest-issue-number-accepts-zero", CANON, E('"[1-9][0-9]{0,9}"', '"[0-9]{1,10}"'), T_CANV, ["rest: a path that is issue 0 throws", "rest: a path that is an issue number with a leading zero throws"])
+M("G1-CV22-rest-path-not-bound-to-the-repository", CANON, E("escapeRegExp(repository)", '"[a-z0-9-]+/[a-z0-9._-]+"'), T_CANV, ["rest: a path that is another repository throws", "rest: a path that is a repository that starts the same throws", "rest: a path that is the pulls of a sibling repository throws"])
 M("G1-CV10-hashable-skips-the-own-text-comparison", CANON, E("return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);", "return parsed.success;"), T_CANV, ["an action the builder would refuse is not hashable (Q2)", "an action whose v or tool is inherited, not its own, is not hashable"])
 M("G1-CV11-audit-outcome-rule-open", VAK, E('outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),', "outcome: (v) => v,"), T_VAUD, ["outcome keeps only vended and refused; any other value is dropped"])
 M("G1-CV12-audit-hash-start-unanchored", VAK, E("const HASH = /^(?:", "const HASH = /(?:"), T_VAUD, ["action_sha256 with a prefix character is dropped", "action_sha256 with 13 hex is dropped"])
 M("G1-CV13-audit-hash-end-unanchored", VAK, E("{12})$/;", "{12})/;"), T_VAUD, ["action_sha256 with a suffix character is dropped", "action_sha256 with 13 hex is dropped"])
 M("G1-CV14-rpc-code-swapped-same-length", VAK, E('"57014", "57P01", "57P03",', '"57014", "57P01", "57P04",'), T_VDEC, ["the reason, consume-subreason and RPC-code sets are closed"])
+# #11637 PR-3a review (CTO F54, F57, F60): the vend create's read-back, its REST body size and its deadline.
+VCR = "server/credential-broker/vend-create.ts"
+T_VCR = "test/credential-broker/vend-create.test.ts"
+K_VCR_BACK = "a returned row of another class is bad_payload; one filed for another requester is binding-invalid (CTO F54)"
+M("G1-VC1-create-readback-skips-class", VCR, E(" || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {", ") {"), T_VCR, [K_VCR_BACK])
+M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.requested_by_user_id !== b.requesterUserId) {", "    if (false) {"), T_VCR, [K_VCR_BACK])
+M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
+M("G1-VC4-create-deadline-unbounded", VCR, E("      VEND_CREATE_DEADLINE_MS,\n", "      VEND_CREATE_DEADLINE_MS * 1000,\n"), T_VCR, ["is approval-unavailable/create-timeout (CTO F60)"])
 
 # ---- 3. The gated flow: allow() input, snapshot, card source, binding ------------------------------------------------------
 GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });"
@@ -1121,8 +1134,10 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 412 rows today (#11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=412
+# 420 rows today (the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
+# any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
+# G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
+MIN_MUTANTS=420
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1172,10 +1187,11 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
-  ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=17  # #11637 PR-3a: 3 replaced-body rows + 14 shape tests
-  ["test/approval/canonical-vend.test.ts"]=145  # #11637 PR-3a task 5.3: rows G1-CV1..CV10 and CV15 (136 + 7 override refusals + 2 must-pass queries)
+  ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
+  ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
   ["test/credential-broker/vend-audit.test.ts"]=42  # #11637 PR-3a task 5.3: rows G1-CV11..CV13
   ["test/credential-broker/vend-decision.test.ts"]=105  # #11637 PR-3a task 5.3: row G1-CV14
+  ["test/credential-broker/vend-create.test.ts"]=22  # #11637 PR-3a review: rows G1-VC1..VC4 (24 tests by hand count; floor below it)
 )
 for tf in $(jq -r '.[].test' "$MUTANTS" | sort -u); do
   if [ "$tf" = "static:probe" ]; then
@@ -1303,7 +1319,7 @@ fi
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
 EXPECT_EQUIV=4
 EXPECT_RESID=2
-MIN_KILLED=406
+MIN_KILLED=414
 if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
   printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
   exit 1
@@ -1314,8 +1330,10 @@ fi
 # #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
 # #11637 PR-3a added 47 (G198-*: 1 control, 23 named-detector checks, 23 mutants) and task 5.3 added 31 (G1-CV*: 3 controls,
 # 14 named-detector checks, 14 mutants), then G1-CV15 added 2 (1 named-detector check, 1 mutant). By the formula above the full
-# count is 881: G1-ISO78/ISO79's 4 were never added here.
-MIN_CHECKS=877
+# count is 881: G1-ISO78/ISO79's 4 were never added here. CTO F52 retired 6 rows and added 7 (+2: 1 named-detector check and
+# 1 mutant net), so 883 by the formula. The review's F54-F60 rows added 15 (1 control, 7 named-detector checks, 7 mutants),
+# so 898 by the formula.
+MIN_CHECKS=894
 if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
   printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
   exit 1

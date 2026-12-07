@@ -167,8 +167,8 @@ export const VEND_CARD_COPY = {
     deleteBranch: "Delete branch",
     pushSeveral: (n: number) => `Push changes to ${n} branches`,
     in: "in",
-    restVerb: { POST: "Create", PATCH: "Edit", PUT: "Replace", DELETE: "Delete" },
-    upload: "Upload a file to",
+    /** POST only: the REST allowlist (CTO F52) admits no other method. */
+    restVerb: { POST: "Create" },
   },
   label: {
     repository: "Repository",
@@ -188,7 +188,7 @@ export const VEND_CARD_COPY = {
     capabilities: "Technical settings git attaches to every push. Your approval covers them too.",
     pushOptions: "Extra instructions attached to this push, shown in full.",
     request: "The action (method chip) and the GitHub address it changes, exactly as your agent will send them.",
-    method: "POST creates, PATCH edits, PUT replaces, DELETE removes.",
+    method: "POST creates something new: a pull request or a comment.",
     query: "Extra details added to the address.",
     body: "Not shown. Your approval covers only a body with this fingerprint:",
     bodyFootnote: "A different body needs a new approval.",
@@ -208,9 +208,6 @@ export const VEND_CARD_COPY = {
     branchDeleteTitle: "Deletes the branch",
     branchDeleteBody: (repository: string) =>
       `This removes the branch from ${repository}. Work that exists only on this branch will no longer appear in the repository.`,
-    restDeleteTitle: "Deletes",
-    restDeleteBodyBefore: "This request removes what lives at",
-    restDeleteBodyAfter: (repository: string) => `in ${repository}. Check the address before you approve.`,
   },
   info: {
     push: "If you approve, your GitHub access can be used once, for these exact branch changes, in this conversation only.",
@@ -231,12 +228,13 @@ export const VEND_CARD_COPY = {
   approvedLateNeutral: (what: VendWhat) =>
     `Approved. If your agent is still waiting it will continue; if not, ask it to try the same ${what} again in this conversation.`,
   revokeHint: (what: VendWhat) =>
-    `Changed your mind? Revoking stops your GitHub access from being used for this ${what}, if it has not been used yet.`,
+    `Changed your mind? Revoking stops your GitHub access from being used for this ${what}, if it has not been used yet. The same ${what} is then refused in this conversation for 1 hour.`,
   usedLine: (what: VendWhat) => `Your GitHub access was used once for this ${what}. This card does not report whether GitHub accepted it.`,
   revokeTooLate: (what: VendWhat) => `Your revoke came too late: your GitHub access was already used once for this ${what}.`,
   deniedLine: (what: VendWhat) =>
-    `Your GitHub access was not used for this ${what}. Your agent was told. The same ${what} is refused in this conversation for 1 hour; after that your agent can ask again.`,
-  revokedLine: (what: VendWhat) => `Your GitHub access can't be used for this ${what}.`,
+    `Your GitHub access was not used for this ${what}. The same ${what} is refused in this conversation for 1 hour; after that your agent can ask again.`,
+  revokedLine: (what: VendWhat) =>
+    `Your GitHub access can't be used for this ${what}. The same ${what} is refused in this conversation for 1 hour; after that your agent can ask again.`,
   expiredLine: (what: VendWhat) =>
     `This request expired. Your GitHub access was not used for this ${what}. Ask your agent again if you still want this ${what}.`,
   /** Inbox row titles (copy deck "Inbox" rows). Plain text: the inbox renders a text node, so no code font. */

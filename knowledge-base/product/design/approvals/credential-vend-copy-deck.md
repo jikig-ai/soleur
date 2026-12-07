@@ -29,10 +29,10 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Git push, field label + helper: Push options | Push options. Extra instructions attached to this push, shown in full. |
 | Card | Git push, empty capabilities or push options | none |
 | Card | Git push, long list expand control | Show {n} more lines |
-| Card | Pending, REST write title (verb from method: POST Create, PATCH Edit, PUT Replace, DELETE Delete) | {Verb} `{path}` in {owner/repo} |
-| Card | Pending, REST write title, upload host | Upload a file to `{path}` in {owner/repo} |
+| Card | Pending, REST write title (verb from method: POST Create, PATCH Edit, PUT Replace, DELETE Delete) | {Verb} `{path}` in {owner/repo}. Superseded in part by CTO F52: POST is the only method the allowlist admits, so the verb is always Create. |
+| Card | Pending, REST write title, upload host | Superseded by CTO F52: the uploads host is not on the allowlist (was "Upload a file to `{path}` in {owner/repo}"). |
 | Card | REST, field label + helper: Request | Request. The action (method chip) and the GitHub address it changes, exactly as your agent will send them. |
-| Card | REST, method chip helper | POST creates, PATCH edits, PUT replaces, DELETE removes. |
+| Card | REST, method chip helper | POST creates something new: a pull request or a comment. |
 | Card | REST, field label + helper: Query | Query. Extra details added to the address. |
 | Card | REST, Body | Not shown. Your approval covers only a body with this fingerprint: |
 | Card | REST, Body footnote | A different body needs a new approval. |
@@ -45,8 +45,8 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Warning: force-push, history not confirmed (extra line in the force-push warning when `fast_forward` is `unknown`, CTO F51; copywriter sign-off owed, C4) | Soleur could not confirm this keeps the branch history, so it is shown as a force-push. |
 | Card | Warning: branch deletion (title) | Deletes the branch `{branch}` |
 | Card | Warning: branch deletion (body) | This removes the branch from {owner/repo}. Work that exists only on this branch will no longer appear in the repository. |
-| Card | Warning: DELETE request (title) | Deletes `{path}` in {owner/repo} |
-| Card | Warning: DELETE request (body) | This request removes what lives at `{path}` in {owner/repo}. Check the address before you approve. |
+| Card | Warning: DELETE request (title) | Superseded by CTO F52: no DELETE request is admitted (was "Deletes `{path}` in {owner/repo}"). |
+| Card | Warning: DELETE request (body) | Superseded by CTO F52: no DELETE request is admitted. |
 | Card | Pending, member who requested it | You requested this. Waiting for an Owner's approval. |
 | Card | Pending, member who did not request it | An action in this conversation is waiting for an Owner's approval. |
 | Card + landing | Out of date (409), alert title | Your approval was not recorded |
@@ -58,7 +58,7 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Approved, decider label | {Today 10:42} · by {you / name} |
 | Card | Approved, title (git push / REST) | Approved. This push can use your GitHub access once. / Approved. This request can use your GitHub access once. |
 | Card | Approved, line | Approved at {time}. Your GitHub access can be used once, for this exact {push / request}, when your agent retries it. This card does not report whether GitHub accepted it. |
-| Card | Approved, not yet used, revoke hint | Changed your mind? Revoking stops your GitHub access from being used for this push, if it has not been used yet. |
+| Card | Approved, not yet used, revoke hint | Changed your mind? Revoking stops your GitHub access from being used for this push, if it has not been used yet. The same push is then refused in this conversation for 1 hour. |
 | Card | Approved, revoke button / pending label | Revoke approval / Revoking |
 | Card | Approved, used | Your GitHub access was used once for this {push / request}. This card does not report whether GitHub accepted it. |
 | Card | Approved, used, badge | Used once |
@@ -70,9 +70,9 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Card | Revoke came too late (vend `revokeTooLate`) | Your revoke came too late: your GitHub access was already used once for this {push / request}. |
 | Card | Denied, badge | Denied |
 | Card | Denied, title | You denied this {push / request} |
-| Card | Denied, line | Your GitHub access was not used for this {push / request}. Your agent was told. The same {push / request} is refused in this conversation for 1 hour; after that your agent can ask again. |
+| Card | Denied, line | Your GitHub access was not used for this {push / request}. The same {push / request} is refused in this conversation for 1 hour; after that your agent can ask again. |
 | Card | Revoked, badge / title | Revoked / Approval revoked |
-| Card | Revoked, line | Revoked at {time}. Your GitHub access can't be used for this {push / request}. |
+| Card | Revoked, line | Revoked at {time}. Your GitHub access can't be used for this {push / request}. The same {push / request} is refused in this conversation for 1 hour; after that your agent can ask again. |
 | Card | Expired, badge / time label | Expired / Expired {day time} after 1 hour |
 | Card | Expired, title | Nobody decided in time |
 | Card | Expired, line | This request expired. Your GitHub access was not used for this {push / request}. Ask your agent again if you still want this {push / request}. |
@@ -93,13 +93,13 @@ Placeholders are in `{braces}`. Text in backticks renders in a code font. Rules 
 | Email | Request (existing, unchanged) | Subject: Soleur: a request needs your decision. Body: A request from one of your agents in {workspace} needs your decision. Open Soleur to see exactly what it would do, then approve or deny. If you do nothing, it expires on {date time UTC} and the request runs nothing. CTA: Open request |
 | Email | Expiry (existing, unchanged) | Subject: Soleur: a request expired without being run. Body: A request from one of your agents in {workspace} expired before it was decided. This request ran nothing. If you still want it done, ask your agent again in Soleur. CTA: Open Soleur |
 | Email | Footnote (existing, unchanged) | You are receiving this because you are the Owner of {workspace}. Request details are left out of this email on purpose. |
-| Agent | no-approval | This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Wait for the Owner to decide, then retry the exact same command. Do not amend, rebase or add commits: any change makes it a new request. |
-| Agent | no-approval, after a used approval | The Owner's approval for this push was already released and used once. It does not cover a second attempt. A new approval card is now in this conversation; wait for the Owner, then retry the same command unchanged. |
-| Agent | pending | An approval for this exact request is still waiting for the workspace Owner. Retry the same command unchanged after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval. |
-| Agent | pending, requester is a member | This is waiting for a workspace Owner. Only an Owner can approve it. Retry the same command unchanged after they decide. |
-| Agent | denied | The workspace Owner denied this exact request. Their GitHub access was not used for this {push / request}. Do not retry it unchanged: the same request is refused in this conversation for 1 hour. Ask the user what they want instead. |
+| Agent | no-approval | This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. Do not amend, rebase or add commits: any change makes it a new request. |
+| Agent | no-approval, after a used approval | The Owner's approval for this exact request was already used once. It does not cover a second attempt. If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop. Retry the same command unchanged only after the Owner decides. |
+| Agent | pending | An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval. |
+| Agent | pending, requester is a member | This is waiting for a workspace Owner. Only an Owner can approve it. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. |
+| Agent | denied | Superseded by CTO F57: no producer answers `denied` (the retry reads `no-approval`, or `denied-recently` from the create). |
 | Agent | denied-recently | The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this {push / request}. You can ask again after {time}. Ask the user what they want instead. |
-| Agent | expired | Nobody decided within 1 hour, so this request expired. The Owner's GitHub access was not used for this {push / request}. Retrying the same command shows the Owner a new approval card. |
+| Agent | expired | Superseded by CTO F57: no producer answers `expired` (the retry reads `no-approval` and a new card is shown). |
 | Agent | cap | This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox, then retry. |
 | Agent | cap, conversation limit (AP429) | This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. The Owner's GitHub access was not used for this {push / request}. Ask the user to decide the waiting requests in their inbox, then retry. |
 | Agent | approval-unavailable | The approval check did not answer in time. The Owner's GitHub access was not used for this {push / request}. Retry the same command once in a minute; if it fails again, tell the user. |

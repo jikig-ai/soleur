@@ -414,7 +414,7 @@ const approvalCardVendViewSchema = z.strictObject({
   subLine: z.string(),
   warnings: z.array(
     z.strictObject({
-      kind: z.enum(["force-push", "branch-delete", "rest-delete"]),
+      kind: z.enum(["force-push", "branch-delete"]),
       title: approvalViewSpansSchema,
       body: approvalViewSpansSchema,
       note: z.string().nullable(),

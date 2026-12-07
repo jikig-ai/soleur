@@ -29,8 +29,12 @@
 -- deploy instead of queueing readers, and the deploy is retried (precedent: 189).
 --
 -- Rollback: the broker's rollback is the credential-broker flag off. 198_approval_request_vend_surfaces.down.sql
--- restores 180's functions and drops the columns; it refuses while any vend row exists. Order for a down: the app
--- rollback first (an app that sends p_shown_action_sha256 fails against the two-argument function), then the down.
+-- restores 180's functions and drops the columns; it refuses while any vend row exists. Its header gives the order
+-- (CTO F61): one rollback PR reverts the app and deletes verify/198, then the down.
+--
+-- Notifications at deploy (CTO F65): rows pending before this migration have no notify_sent_at, so the first request
+-- per workspace and class after it may notify even if one went out under 10 minutes earlier: at most one extra
+-- notification per workspace, once. No backfill (the write-once guard forbids it, for that cost).
 --
 -- Transaction wrapping: NO top-level BEGIN/COMMIT (run-migrations.sh wraps body + the _schema_migrations INSERT).
 
@@ -390,20 +394,21 @@ GRANT EXECUTE ON FUNCTION public.create_approval_request(uuid, uuid, uuid, text,
 -- =====================================================================
 -- 4. create_vend_approval_request (service_role): the only creator of credential vend rows
 -- =====================================================================
--- Same shape and return value as create_approval_request; no TTL argument (3600 s); deny stickiness (AP431).
+-- Same shape and return value as create_approval_request, plus `previous_status`; no tool-name argument (it inserts the
+-- vend name, CTO F56) and no TTL argument (3600 s); deny stickiness (AP431, its HINT the lift instant, re-checked after
+-- the INSERT: CTO F55, F57).
 
 CREATE FUNCTION public.create_vend_approval_request(
   p_workspace_id uuid,
   p_conversation_id uuid,
   p_requested_by uuid,
-  p_tool_name text,
   p_action_sha256 text,
   p_canonical_action jsonb
 )
   RETURNS jsonb
   LANGUAGE plpgsql
   SECURITY DEFINER
-  SET search_path = pg_catalog, public, pg_temp
+  SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_conv    record;
@@ -412,16 +417,16 @@ DECLARE
   v_notify  boolean := false;
   v_count   bigint;
   v_stale   record;
+  v_denied_at timestamptz;
+  v_prev    text;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'approval: service role only' USING ERRCODE = '42501';
   END IF;
   PERFORM set_config('app.approval_rpc', 'on', true);
 
-  -- This RPC creates credential vend rows and nothing else (Guard 2).
-  IF p_tool_name IS DISTINCT FROM 'mcp__soleur_platform__credential_vend' THEN
-    RAISE EXCEPTION 'approval: create_vend_approval_request creates credential vend requests only' USING ERRCODE = '22023';
-  END IF;
+  -- This RPC creates credential vend rows and nothing else (Guard 2): it takes no tool name and inserts the vend name
+  -- (CTO F56).
 
   IF p_action_sha256 IS NULL OR p_action_sha256 !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'approval: invalid action hash' USING ERRCODE = '22023';
@@ -465,15 +470,17 @@ BEGIN
   ) THEN
     -- Deny stickiness: a denied or revoked request for this exact action blocks a new one in this conversation for
     -- 3600 s from the decision (revoked_at for a revoke). No Owner override (CTO F33). approval_request_conv_hash_idx.
-    IF EXISTS (
-      SELECT 1 FROM public.approval_request
-       WHERE conversation_id = p_conversation_id
-         AND action_sha256 = p_action_sha256
-         AND tool_name = 'mcp__soleur_platform__credential_vend'
-         AND status = 'rejected'
-         AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds'
-    ) THEN
-      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431';
+    -- HINT carries the instant the block lifts, ISO-8601 UTC (CTO F57).
+    SELECT max(COALESCE(revoked_at, decided_at)) INTO v_denied_at
+      FROM public.approval_request
+     WHERE conversation_id = p_conversation_id
+       AND action_sha256 = p_action_sha256
+       AND tool_name = 'mcp__soleur_platform__credential_vend'
+       AND status = 'rejected'
+       AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds';
+    IF v_denied_at IS NOT NULL THEN
+      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',
+        HINT = to_char((v_denied_at + interval '3600 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
     END IF;
     IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()
@@ -501,13 +508,27 @@ BEGIN
     (workspace_id, requested_by_user_id, conversation_id, tool_name, action_sha256, canonical_action, status, expires_at,
      notify_sent_at)
   VALUES
-    (p_workspace_id, p_requested_by, p_conversation_id, p_tool_name, p_action_sha256, p_canonical_action,
+    (p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__credential_vend', p_action_sha256, p_canonical_action,
      'pending', now() + interval '3600 seconds', CASE WHEN v_notify THEN now() END)
   ON CONFLICT (conversation_id, action_sha256) WHERE status IN ('pending', 'approved') DO NOTHING
   RETURNING * INTO v_row;
 
   IF FOUND THEN
     v_created := true;
+    -- The deny check above ran before the INSERT. A deny of the live row that committed while this INSERT waited on it
+    -- freed the unique index and let this row through: re-check in a new statement, which sees that commit, and roll
+    -- the insert back (CTO F55).
+    SELECT max(COALESCE(revoked_at, decided_at)) INTO v_denied_at
+      FROM public.approval_request
+     WHERE conversation_id = p_conversation_id
+       AND action_sha256 = p_action_sha256
+       AND tool_name = 'mcp__soleur_platform__credential_vend'
+       AND status = 'rejected'
+       AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds';
+    IF v_denied_at IS NOT NULL THEN
+      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',
+        HINT = to_char((v_denied_at + interval '3600 seconds') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
+    END IF;
     -- Content-free by design (ADR-085): a static title and ids only. The deep link is built at render.
     INSERT INTO public.inbox_item (workspace_id, user_id, severity, source, title, source_ref, dedup_key)
     VALUES (p_workspace_id, NULL, 'action_required', 'approval_required', 'An action needs your approval',
@@ -531,14 +552,24 @@ BEGIN
    WHERE conversation_id = p_conversation_id
      AND action_sha256 = p_action_sha256;
 
+  -- The newest settled request for this exact action, so the caller can tell the agent an approval was already used
+  -- (CTO F57). Rows of every status are settled except the live ones.
+  SELECT status INTO v_prev
+    FROM public.approval_request
+   WHERE conversation_id = p_conversation_id
+     AND action_sha256 = p_action_sha256
+     AND status NOT IN ('pending', 'approved')
+   ORDER BY created_at DESC, id DESC
+   LIMIT 1;
+
   RETURN jsonb_build_object('approval', to_jsonb(v_row), 'created', v_created, 'request_count', v_count,
-                            'notify', v_notify, 'expires_at', v_row.expires_at);
+                            'notify', v_notify, 'expires_at', v_row.expires_at, 'previous_status', v_prev);
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)
+REVOKE ALL ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)
+GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)
   TO service_role;
 
 -- =====================================================================

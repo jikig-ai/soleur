@@ -180,8 +180,8 @@ describe("a row that is not this action's does not allow", () => {
   it.each(mutations)("%s changed after approval: no-approval", async (_n, over) => {
     await expectRefused(harness([row()]), BINDING, { ...REQUEST, fields: { ...PUSH, ...over } }, { reason: "no-approval" }, { rpcs: true });
   });
-  it("another host with the same fields: rest no-approval; a push host GitHub never takes a push on, invalid-action", async () => {
-    await expectRefused(harness([row({ action_sha256: hashOf(REST) })]), BINDING, { ...REST, host: "uploads.github.com" }, { reason: "no-approval" }, { rpcs: true });
+  it("another host with the same fields is invalid-action: REST is api.github.com only (CTO F52), and no push on a host GitHub never takes one", async () => {
+    await expectRefused(harness([row({ action_sha256: hashOf(REST) })]), BINDING, { ...REST, host: "uploads.github.com" }, { reason: "invalid-action" });
     await expectRefused(harness([row()]), BINDING, { ...REQUEST, host: "codeload.github.com" }, { reason: "invalid-action" });
   });
   it.each([
@@ -354,18 +354,19 @@ describe("the arguments are read once, at entry", () => {
 
 describe("shape", () => {
   it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
-    expect(VEND_REASONS).toHaveLength(18);
-    // `expired` is a reason (the request expired undecided) AND a consume-failed subreason (the approval expired before use).
-    expect(VEND_REASONS).toContain("expired");
+    expect(VEND_REASONS).toHaveLength(16);
+    // CTO F57: `expired` and `denied` are no reason (no producer answers them); `expired` stays a consume-failed subreason
+    // (the approval expired before use), and AP431 is denied-recently, not a fault code.
+    expect(VEND_REASONS).not.toContain("expired");
+    expect(VEND_REASONS).not.toContain("denied");
     expect(VEND_CONSUME_SUBREASONS).toContain("expired");
     expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
-    expect(VEND_RPC_CODES).toHaveLength(19);
-    expect(VEND_RPC_CODES).toContain("AP431");
-    // The literal 19 (plan item 9): a code swapped for another keeps the length, so the list itself is pinned.
+    expect(VEND_RPC_CODES).toHaveLength(18);
+    expect(VEND_RPC_CODES).not.toContain("AP431");
+    // The literal 18 (plan item 9): a code swapped for another keeps the length, so the list itself is pinned.
     expect([...VEND_RPC_CODES]).toEqual([
       "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
       "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
-      "AP431",
     ]);
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {

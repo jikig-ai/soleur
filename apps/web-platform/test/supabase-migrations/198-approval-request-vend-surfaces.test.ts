@@ -49,7 +49,7 @@ const CREATE = [
 ] as const;
 const VENDFN = [
   "CREATE FUNCTION public.create_vend_approval_request(",
-  "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)\n  TO service_role;",
+  "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role;",
 ] as const;
 const DECIDE180 = ["CREATE OR REPLACE FUNCTION public.decide_approval(", "GRANT EXECUTE ON FUNCTION public.decide_approval(uuid, text)\n  TO authenticated;"] as const;
 const DECIDE198 = ["CREATE FUNCTION public.decide_approval(", "GRANT EXECUTE ON FUNCTION public.decide_approval(uuid, text, text)\n  TO authenticated;"] as const;
@@ -135,12 +135,26 @@ describe("198: Guard 1 CHECK, columns, grants (AC-A1, AC-A4, AC-A17, AC-L2)", ()
     expect(f.split("GRANT EXECUTE ON FUNCTION public.decide_approval").length - 1).toBe(1);
   });
 
-  it("create_vend_approval_request: definer, search_path pinned to pg_catalog, public, pg_temp, service_role only", () => {
+  it("create_vend_approval_request: definer, search_path pinned to public, pg_temp, service_role only, no tool-name argument (CTO F56)", () => {
     const body = flat(seg(up, VENDFN[0], VENDFN[1]));
-    expect(body).toContain("SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$");
-    expect(body).toContain("REVOKE ALL ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb) FROM PUBLIC, anon, authenticated, service_role;");
-    expect(body).toContain("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb) TO service_role;");
+    expect(body).toContain("SECURITY DEFINER SET search_path = public, pg_temp AS $$");
+    expect(body).toContain("REVOKE ALL ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated, service_role;");
+    expect(body).toContain("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb) TO service_role;");
     expect(f.split("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request").length - 1).toBe(1);
+    expect(body).not.toContain("p_tool_name");
+    expect(body).toContain(`(p_workspace_id, p_requested_by, p_conversation_id, ${VEND}, p_action_sha256, p_canonical_action,`);
+  });
+
+  it("create_vend_approval_request re-checks the deny block AFTER its INSERT, and returns previous_status (CTO F55, F57)", () => {
+    const body = flat(seg(up, VENDFN[0], VENDFN[1]));
+    const insert = body.indexOf("INSERT INTO public.approval_request");
+    const raises = [...body.matchAll(/USING ERRCODE = 'AP431', HINT = to_char\(\(v_denied_at \+ interval '3600 seconds'\) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'\);/g)].map((m) => m.index ?? -1);
+    expect(insert).toBeGreaterThan(0);
+    expect(raises).toHaveLength(2);
+    expect(raises[0]).toBeLessThan(insert);
+    expect(raises[1]).toBeGreaterThan(insert);
+    expect(body.indexOf("IF FOUND THEN v_created := true;")).toBeLessThan(raises[1]);
+    expect(body).toContain("'notify', v_notify, 'expires_at', v_row.expires_at, 'previous_status', v_prev);");
   });
 
   it("no file carries a carriage return", () => {
@@ -174,7 +188,7 @@ describe("198 down: restores 180 verbatim, refuses while a vend row exists, one 
   it("drops what 198 added and nothing else", () => {
     const drops = [...f.matchAll(/DROP (FUNCTION|CONSTRAINT|COLUMN) ([\w.]+(?:\([^)]*\))?)/g)].map((m) => `${m[1]} ${m[2]}`);
     expect(drops).toEqual([
-      "FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, text, jsonb)",
+      "FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)",
       "FUNCTION public.decide_approval(uuid, text, text)",
       "CONSTRAINT approval_request_vend_shown_hash_check",
       "CONSTRAINT approval_request_shown_action_sha256_format",

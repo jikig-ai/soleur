@@ -239,6 +239,21 @@ describe("rendering", () => {
     expect(screen.queryByTestId("approval-request-card")).toBeNull();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(document.body.textContent).not.toContain("something else entirely");
+    // CTO F62: fail closed, never silently: the cause token and ids only, never the stored text.
+    expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ approvalId: APPROVAL_ID, extra: { cause: "hash-mismatch" } }));
+    expect(JSON.stringify(h.report.mock.calls)).not.toContain("something else entirely");
+  });
+
+  it("an unset hash key on the landing page is the gate's keyUnavailable fault, not landingUnverifiable (CTO F62)", async () => {
+    vi.stubEnv("SENTRY_USERID_PEPPER", "");
+    try {
+      render(await run());
+      expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+      expect(h.report).toHaveBeenCalledWith("keyUnavailable", null, expect.objectContaining({ approvalId: APPROVAL_ID, extra: { code: "key_unavailable", stage: "landing" } }));
+      expect(h.report.mock.calls.map((c) => c[0])).not.toContain("landingUnverifiable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("a row for a different conversation than the one it was hashed for does not verify either", async () => {

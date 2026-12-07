@@ -4,7 +4,8 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
 import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
-import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_RPC_CODES, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { VendDeadlineError, within, withCode } from "./vend-rpc";
 import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
 
 /**
@@ -57,33 +58,6 @@ const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBRE
 void _consumeReasons;
 
 const CONSUME = new Set<string>(VEND_CONSUME_SUBREASONS);
-const RPC_CODES = new Set<string>(VEND_RPC_CODES);
-/** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). */
-const withCode = (token: string, code: unknown) => (typeof code === "string" && RPC_CODES.has(code) ? `${token}:${code}` : token);
-
-/** An approval RPC that did not answer within its deadline (AC-A9). */
-class VendDeadlineError extends Error {
-  constructor() {
-    super("vend rpc deadline");
-    this.name = "VendDeadlineError";
-  }
-}
-
-/** `p`, or a VendDeadlineError after `ms`. The timer is always cleared; a late answer or rejection of `p` is ignored. */
-async function within<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new VendDeadlineError()), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 const bindingValid = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
 
 /** The request line must be the approved action's: the REST method it names, and POST for a push. */

@@ -4,7 +4,8 @@
  * and the card's visible text must differ from the base card's. A field the card did not show would let two different
  * actions look identical while the Owner approves one hash. Synthesized data only.
  *
- * `host` of a git push has exactly one accepted value (`github.com`), so it has no mutation; it is still shown (asserted).
+ * `host` of a git push has exactly one accepted value (`github.com`), so it has no mutation; it is still shown (asserted). So do
+ * `method`, `host` and `query` of a REST request (CTO F52: `POST`, `api.github.com` and the empty query).
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
@@ -29,8 +30,8 @@ const pushFields = () => ({
 const restFields = () => ({
   method: "POST",
   repository: "example-org/site",
-  path: "/repos/example-org/site/issues",
-  query: "per_page=1",
+  path: "/repos/example-org/site/pulls",
+  query: "",
   body_sha256: "9c".repeat(32),
 });
 
@@ -86,12 +87,8 @@ const PUSH_MUTATIONS: Array<[string, () => Record<string, unknown>]> = [
 ];
 
 const REST_MUTATIONS: Array<[string, () => [string, Record<string, unknown>]]> = [
-  ["method", () => ["api.github.com", { ...restFields(), method: "PUT" }]],
-  ["host", () => ["uploads.github.com", restFields()]],
-  ["repository (and its path)", () => ["api.github.com", { ...restFields(), repository: "example-org/other", path: "/repos/example-org/other/issues" }]],
-  ["path", () => ["api.github.com", { ...restFields(), path: "/repos/example-org/site/pulls" }]],
-  ["query", () => ["api.github.com", { ...restFields(), query: "per_page=2" }]],
-  ["query emptied", () => ["api.github.com", { ...restFields(), query: "" }]],
+  ["repository (and its path)", () => ["api.github.com", { ...restFields(), repository: "example-org/other", path: "/repos/example-org/other/pulls" }]],
+  ["path: the other endpoint", () => ["api.github.com", { ...restFields(), path: "/repos/example-org/site/issues/7/comments" }]],
   ["body_sha256", () => ["api.github.com", { ...restFields(), body_sha256: "4a".repeat(32) }]],
 ];
 
@@ -122,8 +119,8 @@ describe("rest: each hashed field changes the card (AC-A24)", () => {
     base = cardText(canonicalizeVendAction("rest", "api.github.com", restFields()));
   });
 
-  it("the base card shows every bound value", () => {
-    for (const v of ["POST", "api.github.com", "example-org/site", "/repos/example-org/site/issues", "per_page=1", "9c".repeat(32)]) expect(base, v).toContain(v);
+  it("the base card shows every bound value, the single-value method and host included", () => {
+    for (const v of ["POST", "api.github.com", "example-org/site", "/repos/example-org/site/pulls", "9c".repeat(32)]) expect(base, v).toContain(v);
   });
 
   it.each(REST_MUTATIONS)("%s", (_name, build) => {

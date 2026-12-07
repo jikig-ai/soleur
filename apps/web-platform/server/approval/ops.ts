@@ -106,6 +106,16 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the landing page could not read the approval request",
     level: "error",
   },
+  /**
+   * #11637 PR-3a (CTO F62): the landing page read a row whose stored action does not verify against its bound hash
+   * (`extra.cause`: shape, tool-mismatch or hash-mismatch); the page shows no Approve/Deny. A key fault reports
+   * `keyUnavailable` instead. Warn level: one row, fail closed, but it means a stored action changed or a builder drifted.
+   */
+  landingUnverifiable: {
+    op: "approval-landing-unverifiable",
+    message: "Approval gate: the landing page could not verify the stored request against its bound hash",
+    level: "warn",
+  },
   /** GET /api/inbox could not read the approval requests behind the inbox rows; the rows keep their static title. */
   inboxEnrichFailed: {
     op: "approval-inbox-enrich-failed",

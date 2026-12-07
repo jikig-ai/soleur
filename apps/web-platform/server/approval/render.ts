@@ -28,7 +28,7 @@ export interface ApprovalViewSpan {
 
 /** One destructive-action warning (frame 06): one block per risk, in the order the changes appear. */
 export interface VendViewWarning {
-  kind: "force-push" | "branch-delete" | "rest-delete";
+  kind: "force-push" | "branch-delete";
   title: ApprovalViewSpan[];
   body: ApprovalViewSpan[];
   /** The force-push warning of an update whose history could not be confirmed (`fast_forward: "unknown"`, CTO F51). */
@@ -73,8 +73,8 @@ export interface VendView {
   changesHelper: string | null;
   rows: VendViewRow[];
   /**
-   * What a newer request is compared on (plan item 3): the repository and each ref of a push, or the repository, method and
-   * path of a request. Never the hash: an amended commit is a new hash for the same branch.
+   * What a newer request is compared on (plan item 3): the repository, then the set of refs of a push (sorted, no duplicate,
+   * CTO F59), or the repository, method and path of a request. Never the hash: an amended commit is a new hash for the same branch.
    */
   targets: string[];
 }
@@ -251,6 +251,8 @@ const span = (text: string, code = false): ApprovalViewSpan => ({ text, code });
 const plain = (spans: ApprovalViewSpan[]): string => spans.map((x) => x.text).join(" ");
 const branchOf = (ref: string): string => (ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref);
 const strList = (v: CanonicalValue | undefined): string[] => (Array.isArray(v) ? v.map((x) => str(x)) : []);
+/** The REST title verb, shared by the card and the inbox row (CTO F52: POST is the only vend REST method). */
+const restVerb = (method: string): string => (VEND.title.restVerb as Record<string, string>)[method] ?? method;
 
 interface VendUpdate {
   ref: string;
@@ -344,19 +346,7 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
     const method = str(f.method);
     const path = str(f.path);
     const query = str(f.query);
-    const verb = (VEND.title.restVerb as Record<string, string>)[method] ?? method;
-    title =
-      host === "uploads.github.com"
-        ? [span(VEND.title.upload), span(path, true), span(`${VEND.title.in} ${repository}`)]
-        : [span(verb), span(path, true), span(`${VEND.title.in} ${repository}`)];
-    if (method === "DELETE") {
-      warnings.push({
-        kind: "rest-delete",
-        title: [span(VEND.warning.restDeleteTitle), span(path, true), span(`${VEND.title.in} ${repository}`)],
-        body: [span(VEND.warning.restDeleteBodyBefore), span(path, true), span(VEND.warning.restDeleteBodyAfter(repository))],
-        note: null,
-      });
-    }
+    title = [span(restVerb(method)), span(path, true), span(`${VEND.title.in} ${repository}`)];
     rows.push(
       { label: VEND.label.request, helper: VEND.helper.request, lines: [path], inline: false, methodChip: method, notes: [VEND.helper.method] },
       { label: VEND.label.host, helper: null, lines: [host], inline: false, methodChip: null, notes: [] },
@@ -395,9 +385,10 @@ function renderVendView(action: VendCanonicalAction): ApprovalView {
       changesLabel: f.kind === "git-push" ? VEND.label.branchChanges(changes.length) : null,
       changesHelper: f.kind === "git-push" ? VEND.helper.branchChanges : null,
       rows,
+      // CTO F59: the refs are a set (sorted by code unit, de-duplicated); the repository stays first.
       targets:
         f.kind === "git-push"
-          ? [repository, ...changes.map((c) => c.ref)]
+          ? [repository, ...[...new Set(changes.map((c) => c.ref))].sort()]
           : [repository, str(f.method), str(f.path)],
     },
   };
@@ -470,11 +461,8 @@ function vendInboxTitle(action: VendCanonicalAction, state: ApprovalInboxState):
   const f = action.fields;
   const repository = str(f.repository);
   const kind: VendWhat = f.kind === "git-push" ? "push" : "request";
-  const method = str(f.method);
-  const verb =
-    str(f.host) === "uploads.github.com" ? VEND.title.upload : ((VEND.title.restVerb as Record<string, string>)[method] ?? method);
   const what = revealInvisible(
-    kind === "push" ? VEND.inbox.pushWhat(vendUpdates(f).length, repository) : VEND.inbox.restWhat(verb, str(f.path), repository),
+    kind === "push" ? VEND.inbox.pushWhat(vendUpdates(f).length, repository) : VEND.inbox.restWhat(restVerb(str(f.method)), str(f.path), repository),
   );
   switch (state) {
     case "pending":
