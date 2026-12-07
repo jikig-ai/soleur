@@ -784,7 +784,7 @@ None. Checked 2026-12-06 against open `code-review` issues for `scripts/encrypti
   exits 0 or reports only a trigger event the PR body records.
 - [x] AC13 — decision-challenges.md has one row per ruling, with the owner acceptance as
   `operator (legal-risk)` linking comment 7455216936.
-- [ ] AC14 — the PR body cites #8620 comments 7455177067 and 7455216936 and #6897. It uses `Ref #8620`
+- [x] AC14 — the PR body cites #8620 comments 7455177067 and 7455216936 and #6897. It uses `Ref #8620`
   and `Ref #6897` (neither issue closes here). It notes #8626 and #13428 as possible rebase conflicts.
   It records that the DPD anchor `writes a temporary copy of your workspace files to that same system disk`
   occurs twice in each copy (the first match resolves; not unique; left unfixed per the CTO, 2026-12-06),
@@ -841,5 +841,6 @@ The sections above record the design as planned. The 12-seat review changed it a
 - **Guard 1 encryption check:** it now reads every occurrence of the anchor, in both the canonical file and the mirror.
 - **Dates:** an impossible date is a FAIL line, not a traceback.
 - **WC-30:** the date is now derived as the latest expiry minus 90 days.
-- **Test suite:** 185 cases, up from 169.
+- **Test suite:** 196 cases, up from 169 (185 after the panel fixes; 196 after fix round 1).
 - Test ids: G1-H2 was dropped as a duplicate of G1-H1b; the second G1-H2b is now G1-H2d; new controls are named G1-H<n> after the case they control; G1-18 is unused; the reorder probe is G1-7a.
+- **AC11, amended 2026-12-07:** the review added comment-only edits to `.github/actions/bot-pr-with-synthetic-checks/action.yml` and `scripts/required-checks.txt` (the sweep-surface comments now name the published mirrors). AC11's "no `.github/` path" no longer holds for that one comment-only file; no behaviour changes. The PR body records it.
