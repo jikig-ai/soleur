@@ -285,6 +285,14 @@ readonly CANARY_NODE_MAX_OLD_SPACE_MB="${CANARY_NODE_MAX_OLD_SPACE_MB:-1152}"
 # mount shape guard that runs before the seed's container-side `find -delete`.
 PLUGIN_MOUNT_DIR="${PLUGIN_MOUNT_DIR:-/mnt/data/plugins/soleur}"
 
+# Host-side LUKS root for per-container-generation worktrees & session transcripts (#13365).
+# Test harnesses override WORKTREE_HOST_ROOT under a tmpdir paired with WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
+# and a findmnt mock via FINDMNT_BIN or PATH.
+WORKTREE_HOST_ROOT="${WORKTREE_HOST_ROOT:-/mnt/data/worktrees}"
+WORKTREES_LUKS_EXPECTED_SOURCE="${WORKTREES_LUKS_EXPECTED_SOURCE:-/dev/mapper/workspaces}"
+FINDMNT_BIN="${FINDMNT_BIN:-findmnt}"
+WORKTREE_HOST_ROOT_ALLOW_UNSAFE="${WORKTREE_HOST_ROOT_ALLOW_UNSAFE:-0}"
+
 # -----------------------------------------------------------------------------
 # Host identity (#5274 Phase 3, ADR-068)
 # -----------------------------------------------------------------------------
@@ -3952,6 +3960,188 @@ github_app_key_emit() {
   return 0
 }
 
+# -----------------------------------------------------------------------------
+# Per-generation LUKS worktrees & session transcripts (#13365, ADR-068 addendum)
+# -----------------------------------------------------------------------------
+
+# worktrees_luks_emit <reason> <level> [detail]: journald always (Vector Source 4 -> Better Stack);
+# best-effort Sentry POST (feature=workspaces-luks, op=workspaces-luks-drift) on non-info levels,
+# routing through existing sentry_alert.workspaces_luks_drift without new Terraform alert resources.
+worktrees_luks_emit() {
+  local reason="$1" level="$2" detail="${3:-}" payload host_tag
+  logger -t "$LOG_TAG" "WORKTREES_LUKS: reason=${reason} level=${level}${detail:+ ${detail}}" || true
+  [[ "$level" == info ]] && return 0
+  if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
+    host_tag="${HOST_ID:-$(hostname 2>/dev/null || echo unknown)}"
+    payload="$(jq -nc --arg r "$reason" --arg l "$level" --arg d "$detail" --arg t "${TAG:-}" --arg h "$host_tag" \
+      '{message: ("worktrees LUKS " + $r), level: $l, platform: "other", logger: "ci-deploy",
+        tags: {feature: "workspaces-luks", op: "workspaces-luks-drift", reason: $r, host: $h},
+        extra: {detail: $d, tag: $t}}' 2>/dev/null)" || return 0
+    curl --disable --noproxy '*' -s -o /dev/null --max-time 10 -X POST \
+      "https://${SENTRY_INGEST_DOMAIN}/api/${SENTRY_PROJECT_ID}/store/" \
+      -H "Content-Type: application/json" \
+      -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${SENTRY_PUBLIC_KEY}" \
+      -d "$payload" 2>/dev/null \
+      || logger -t "$LOG_TAG" "WORKTREES_LUKS: Sentry POST failed" || true
+  fi
+  return 0
+}
+
+# Shape guard matching PLUGIN_MOUNT_DIR: root helper containers (soleur-worktrees-prep /
+# soleur-worktrees-reap) mutate/delete children under WORKTREE_HOST_ROOT as uid 0, so refuse
+# any path outside /mnt/data/.../worktrees unless the harness-only ALLOW_UNSAFE opt-out is 1.
+validate_worktree_host_root() {
+  local _wtr="${WORKTREE_HOST_ROOT%/}"
+  if [[ "${WORKTREE_HOST_ROOT_ALLOW_UNSAFE:-0}" != "1" ]] && \
+     [[ -z "$_wtr" || "$_wtr" != /mnt/data/* || "$_wtr" != */worktrees || "$_wtr" == *..* ]]; then
+    echo "WORKTREES_MOUNT_UNSAFE: refusing worktrees operation — WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' is not under /mnt/data/ ending /worktrees" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: WORKTREES_MOUNT_UNSAFE WORKTREE_HOST_ROOT='$WORKTREE_HOST_ROOT' refused by shape guard" || true
+    final_write_state 1 "worktrees_mount_unsafe"
+    exit 1
+  fi
+}
+
+# verify_worktrees_luks_mount <phase> <target> [gen]: fail-closed host-side LUKS source verification.
+# Refuses unless findmnt confirms the mount backing <target> is /dev/mapper/workspaces.
+verify_worktrees_luks_mount() {
+  local phase="$1" target="$2" gen="${3:-}" src
+  src="$("$FINDMNT_BIN" -no SOURCE --target "$target" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ "$src" != "$WORKTREES_LUKS_EXPECTED_SOURCE" ]]; then
+    echo "DEPLOY_ABORT: worktrees_luks_not_mounted phase=${phase} target=${target} source=${src:-<empty>} expected=${WORKTREES_LUKS_EXPECTED_SOURCE}" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_luks_not_mounted phase=${phase} target=${target} source=${src:-<empty>} expected=${WORKTREES_LUKS_EXPECTED_SOURCE}${gen:+ gen=${gen}}" || true
+    worktrees_luks_emit "worktrees_luks_not_mounted" "error" "phase=${phase} target=${target} source=${src:-<empty>}${gen:+ gen=${gen}}"
+    final_write_state 1 "worktrees_luks_not_mounted"
+    return 1
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_LUKS_CHECK: ok phase=${phase} target=${target} source=${src}${gen:+ gen=${gen}}" || true
+  return 0
+}
+
+# prepare_worktrees_gen_dir <phase> <gen>: validates root shape + parent LUKS mount (preventing
+# first-deploy ENOENT on /mnt/data/worktrees), creates + chowns 1001:1001 <gen>/claude-projects
+# via one-shot single-line root helper container (zero sudoers expansion), and re-verifies LUKS.
+prepare_worktrees_gen_dir() {
+  local phase="$1" gen="$2" parent_dir
+  if [[ ! "$gen" =~ ^(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+    echo "DEPLOY_ABORT: worktrees_prep_failed invalid gen=${gen}" >&2
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_prep_failed phase=${phase} gen=${gen} reason=invalid_gen" || true
+    final_write_state 1 "worktrees_prep_failed"
+    exit 1
+  fi
+  validate_worktree_host_root
+  parent_dir="$(dirname "${WORKTREE_HOST_ROOT%/}")"
+  verify_worktrees_luks_mount "${phase}_parent" "$parent_dir" "$gen" || exit 1
+  mkdir -p "$WORKTREE_HOST_ROOT"
+  verify_worktrees_luks_mount "${phase}_root" "$WORKTREE_HOST_ROOT" "$gen" || exit 1
+  docker rm -f soleur-worktrees-prep >/dev/null 2>&1 || true
+  # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
+  if ! docker run --rm --name soleur-worktrees-prep -u 0 --entrypoint /bin/sh \
+       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
+       -e "WORKTREE_GEN=$gen" \
+       "$VERIFIED_REF" -c 'set -eu; case "$WORKTREE_GEN" in canary-*|prod-*) ;; *) exit 2;; esac; mkdir -p "/worktrees-root/$WORKTREE_GEN/claude-projects"; chown -R 1001:1001 "/worktrees-root/$WORKTREE_GEN"; chmod 0700 "/worktrees-root/$WORKTREE_GEN" "/worktrees-root/$WORKTREE_GEN/claude-projects"'; then
+    logger -t "$LOG_TAG" "DEPLOY_ABORT: worktrees_prep_failed phase=${phase} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_prep_failed" "error" "phase=${phase} gen=${gen}"
+    final_write_state 1 "worktrees_prep_failed"
+    exit 1
+  fi
+  verify_worktrees_luks_mount "$phase" "${WORKTREE_HOST_ROOT%/}/${gen}" "$gen" || exit 1
+}
+
+# worktrees_luks_canary_check <gen>: probes loopback /internal/readyz inside the canary container.
+# Evaluates the 4 worktree/transcript booleans directly so web-2 (HTTP 503 with workspaces_populated=false)
+# passes when all 4 LUKS checks are true, while any false/unreachable/malformed check aborts promotion.
+# Pre-PR-3 images (valid readyz JSON lacking worktrees_on_luks) pass as probe_absent for rollback safety.
+worktrees_luks_canary_check() {
+  local gen="$1" raw="" rc=0 body="" http_code="" has_check="" wt_luks="" wt_wr="" tr_luks="" tr_wr=""
+  raw="$(docker exec soleur-web-platform-canary curl -sS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:3000/internal/readyz 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || [[ -z "$raw" ]]; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_unreachable rc=${rc} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_unreachable rc=${rc} gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  http_code="${raw##*$'\n'}"
+  body="${raw%$'\n'*}"
+  if ! printf '%s' "$body" | jq -e '(.checks | type) == "object"' >/dev/null 2>&1; then
+    logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=readyz_malformed http=${http_code} gen=${gen}" || true
+    worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=readyz_malformed http=${http_code} gen=${gen}"
+    CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+    return 1
+  fi
+  has_check="$(printf '%s' "$body" | jq -r '.checks | has("worktrees_on_luks")' 2>/dev/null || echo "false")"
+  if [[ "$has_check" != "true" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_LUKS_CANARY: probe_absent http=${http_code} gen=${gen}" || true
+    return 0
+  fi
+  wt_luks="$(printf '%s' "$body" | jq -r '.checks.worktrees_on_luks // false' 2>/dev/null || echo "false")"
+  wt_wr="$(printf '%s' "$body" | jq -r '.checks.worktrees_writable // false' 2>/dev/null || echo "false")"
+  tr_luks="$(printf '%s' "$body" | jq -r '.checks.transcripts_on_luks // false' 2>/dev/null || echo "false")"
+  tr_wr="$(printf '%s' "$body" | jq -r '.checks.transcripts_writable // false' 2>/dev/null || echo "false")"
+  if [[ "$wt_luks" == "true" && "$wt_wr" == "true" && "$tr_luks" == "true" && "$tr_wr" == "true" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_LUKS_CANARY: ok http=${http_code} worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=${gen}" || true
+    return 0
+  fi
+  logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed http=${http_code} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}" || true
+  worktrees_luks_emit "worktrees_luks_canary_failed" "error" "http=${http_code} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}"
+  CANARY_FAIL_REASON="canary_worktrees_luks_failed"
+  return 1
+}
+
+# reap_worktrees_generations <mode> <target_gen>: idempotent cleanup of generation dirs under
+# WORKTREE_HOST_ROOT via one-shot single-line root helper container.
+#   single <gen>: deletes ONLY <gen> (canary rollback / production_start_failed).
+#   except <prod_gen>: deletes every child except <prod_gen> (post-swap cleanup after prod confirmed running).
+reap_worktrees_generations() {
+  local mode="$1" target_gen="$2" out="" rc=0 reaped_count="0" freed_bytes="0" reap_out=""
+  if [[ "$mode" != "single" && "$mode" != "except" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: invalid mode=${mode}" || true
+    return 1
+  fi
+  if [[ "$mode" == "except" ]]; then
+    if [[ ! "$target_gen" =~ ^prod-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing except-mode reap for invalid target_gen=${target_gen}" || true
+      return 1
+    fi
+    if [[ ! -d "${WORKTREE_HOST_ROOT%/}/${target_gen}" ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing except-mode reap — active prod dir missing (${target_gen})" || true
+      return 1
+    fi
+  else
+    if [[ ! "$target_gen" =~ ^(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]; then
+      logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: refusing single-mode reap for invalid target_gen=${target_gen}" || true
+      return 1
+    fi
+  fi
+  validate_worktree_host_root
+  docker rm -f soleur-worktrees-reap >/dev/null 2>&1 || true
+  reap_out="$(mktemp -t soleur-worktrees-reap.XXXXXX 2>/dev/null || true)"
+  if [[ -z "$reap_out" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: mktemp failed mode=${mode} target=${target_gen}" || true
+    return 1
+  fi
+  # Single physical line -c script + stdout redirect (no command-sub quoting) for docker-run-tuple.py.
+  if docker run --rm --name soleur-worktrees-reap -u 0 --entrypoint /bin/sh \
+       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
+       -e "REAP_MODE=$mode" \
+       -e "TARGET_GEN=$target_gen" \
+       "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; c=0; b=0; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then sz=$(du -sb "$p" 2>/dev/null | awk "{print \$1}" || echo 0); case "$sz" in ""|*[!0-9]*) sz=0;; esac; rm -rf -- "$p"; c=1; b=$sz; fi; elif [ "$REAP_MODE" = except ]; then for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; sz=$(du -sb "$d" 2>/dev/null | awk "{print \$1}" || echo 0); case "$sz" in ""|*[!0-9]*) sz=0;; esac; rm -rf -- "$d"; c=$((c + 1)); b=$((b + sz)); done; else exit 3; fi; printf "reaped_count=%s freed_bytes=%s\n" "$c" "$b"' >"$reap_out"; then
+    out="$(cat "$reap_out" 2>/dev/null || true)"
+  else
+    rc=$?
+  fi
+  rm -f "$reap_out"
+  if (( rc != 0 )); then
+    logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
+    return 1
+  fi
+  if [[ "$out" =~ reaped_count=([0-9]+)[[:space:]]+freed_bytes=([0-9]+) ]]; then
+    reaped_count="${BASH_REMATCH[1]}"
+    freed_bytes="${BASH_REMATCH[2]}"
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes}" || true
+  return 0
+}
+
 # record_github_app_key_verified_ref <digest-ref>: (#8609 c) persist the digest verify_image_signature
 # just verified under the main-pinned identity, for the fresh-boot overlay's equality check (see
 # GITHUB_APP_KEY_VERIFIED_REF_FILE). Atomic (mktemp 0600 beside the target, then mv). Best-effort:
@@ -5662,6 +5852,17 @@ case "$COMPONENT" in
       exit 1
     fi
 
+    # #13365 (ADR-068 addendum): bind per-container-generation LUKS directories onto
+    # /var/lib/soleur/worktrees and /home/soleur/.claude/projects. Distinct canary and
+    # prod generation IDs ensure canary rollback or prod-start failure never touches
+    # the running production container's generation directory.
+    _wt_ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    CANARY_WORKTREE_GEN="canary-${_wt_ts}-$$"
+    PROD_WORKTREE_GEN="prod-${_wt_ts}-$$"
+    CANARY_WORKTREE_DIR="${WORKTREE_HOST_ROOT%/}/${CANARY_WORKTREE_GEN}"
+    PROD_WORKTREE_DIR="${WORKTREE_HOST_ROOT%/}/${PROD_WORKTREE_GEN}"
+    prepare_worktrees_gen_dir canary "$CANARY_WORKTREE_GEN"
+
     # The container's NODE_OPTIONS is ours alone: the heap cap via `-e NODE_OPTIONS=` below. The
     # #5417 lever (append the cap to an operator-set NODE_OPTIONS from the Doppler env-file) is
     # retired under #8609: the overlay above refuses any prd env carrying a NODE_* name other than
@@ -5705,6 +5906,8 @@ case "$COMPONENT" in
       -e SOLEUR_HOST_PRIVATE_IP= \
       -e NODE_OPTIONS="$CANARY_NODE_OPTIONS" \
       -v /mnt/data/workspaces:/workspaces \
+      -v "$CANARY_WORKTREE_DIR:/var/lib/soleur/worktrees" \
+      -v "$CANARY_WORKTREE_DIR/claude-projects:/home/soleur/.claude/projects" \
       -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
       -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
       -p 0.0.0.0:3001:3000 \
@@ -5930,6 +6133,7 @@ case "$COMPONENT" in
         emit_canary_sandbox_diag legacy || true
         { docker stop soleur-web-platform-canary 2>/dev/null || true; }
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
         # ENV_FILE trap still runs to clean up the secrets file.
         final_write_state 1 "canary_sandbox_failed"
         exit 1
@@ -5982,6 +6186,12 @@ case "$COMPONENT" in
       fi
     fi
 
+    # #13365: verify in-container LUKS device equality + O_EXCL writability for both
+    # WORKTREE_ROOT and $HOME/.claude/projects via loopback /internal/readyz.
+    if [[ "$CANARY_HEALTHY" == "true" ]] && ! worktrees_luks_canary_check "$CANARY_WORKTREE_GEN"; then
+      CANARY_HEALTHY=false
+    fi
+
     # #8609 (plan §3.3): the GitHub App key check is the last gate before promotion.
     if [[ "$CANARY_HEALTHY" == "true" ]] && ! github_app_key_canary_check; then
       CANARY_HEALTHY=false
@@ -6024,6 +6234,14 @@ case "$COMPONENT" in
       # crons, so removing it now is safe.
       { docker stop soleur-web-platform-canary 2>/dev/null || true; }
       { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+
+      # #13365: prepare the prod generation directory on LUKS BEFORE stopping old prod.
+      # If findmnt refuses or prep fails, old prod keeps serving untouched; reap the
+      # unused canary generation best-effort on abort.
+      if ! ( prepare_worktrees_gen_dir prod "$PROD_WORKTREE_GEN" ); then
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        exit 1
+      fi
 
       # Write the deploy lease so NEW cron runs defer (the substrate reads
       # /workspaces/.deploy-lease == this host-mounted path) — closes the
@@ -6078,6 +6296,12 @@ case "$COMPONENT" in
         exit 1
       fi
 
+      # #13365: re-verify LUKS mount immediately before starting prod (closes mount TOCTOU window).
+      if ! verify_worktrees_luks_mount prod_pre_run "$PROD_WORKTREE_DIR" "$PROD_WORKTREE_GEN"; then
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        exit 1
+      fi
+
       # Relay publish address (#12167 PR-E): read the nonlocal-bind sysctl NOW, just before the prod start (see resolve_publish_ip).
       RELAY_PUBLISH_BIND="$(resolve_publish_ip)"
 
@@ -6123,6 +6347,8 @@ case "$COMPONENT" in
         -e NODE_OPTIONS="$PROD_NODE_OPTIONS" \
         -e SOLEUR_EGRESS_REAPER=1 \
         -v /mnt/data/workspaces:/workspaces \
+        -v "$PROD_WORKTREE_DIR:/var/lib/soleur/worktrees" \
+        -v "$PROD_WORKTREE_DIR/claude-projects:/home/soleur/.claude/projects" \
         -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
         -v /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens \
         -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
@@ -6150,6 +6376,14 @@ case "$COMPONENT" in
         # real backstop if a crash skips this clear, but clearing now avoids
         # deferring the next cron fire.
         rm -f "$CRON_DEPLOY_LEASE_FILE" 2>/dev/null || true
+
+        # #13365: reap earlier generations (prior prod-*, canary-*, first-boot) ONLY after
+        # confirming the new prod container is running. Best-effort: never fail a live deploy.
+        if [[ "$(docker inspect -f '{{.State.Running}}' soleur-web-platform 2>/dev/null || true)" == "true" ]]; then
+          reap_worktrees_generations except "$PROD_WORKTREE_GEN" || true
+        else
+          logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: skipping except-mode reap — soleur-web-platform not confirmed running" || true
+        fi
 
         # Inngest health sanity check (informational, #4538).
         # Non-blocking: does NOT gate deploy success.
@@ -6213,6 +6447,8 @@ case "$COMPONENT" in
         logger -t "$LOG_TAG" "DEPLOY_ERROR: production container failed to start after canary passed"
         { docker stop soleur-web-platform-canary 2>/dev/null || true; }
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+        reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
+        reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
         final_write_state 1 "production_start_failed"
         exit 1
       fi
@@ -6222,6 +6458,7 @@ case "$COMPONENT" in
       { docker logs soleur-web-platform-canary --tail 30 2>&1 || true; } | logger -t "$LOG_TAG"
       { docker stop soleur-web-platform-canary 2>/dev/null || true; }
       { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+      reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
       logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: canary failed for $IMAGE:$TAG (reason=$CANARY_FAIL_REASON), keeping previous version"
       final_write_state 1 "$CANARY_FAIL_REASON"
       exit 1

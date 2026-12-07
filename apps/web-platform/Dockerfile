@@ -468,14 +468,19 @@ RUN set -e; \
 
 # Non-root user (UID 1001 avoids collision with node:22-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). The image must own that directory for
-# uid 1001: nothing is mounted there (the tree sits in the container's writable layer and is discarded at
-# redeploy), so without it every session fails EACCES at mkdir. Only the leaf is chowned: /var/lib/soleur stays
-# root-owned, because the egress-token mount lands under it. git-data-flag-precheck.sh gates the flip on this line.
+# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365),
+# both /var/lib/soleur/worktrees and /home/soleur/.claude/projects are bind-mounted from a per-container-generation
+# directory on the host LUKS volume (/mnt/data/worktrees/<gen>). Pre-creating and chowning both paths to 1001:1001
+# ensures /var/lib/soleur/worktrees stays writable in local/dev runs and prevents Docker from auto-creating
+# /home/soleur/.claude as root:root 0755 when mounting /home/soleur/.claude/projects. Only the leaf is chowned
+# under /var/lib/soleur so /var/lib/soleur stays root-owned (egress-token mount). git-data-flag-precheck.sh gates
+# the flip on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
 RUN useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
-    && chown 1001:1001 /var/lib/soleur/worktrees
+    && chown 1001:1001 /var/lib/soleur/worktrees \
+    && mkdir -p /home/soleur/.claude/projects \
+    && chown -R 1001:1001 /home/soleur/.claude
 USER soleur
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global

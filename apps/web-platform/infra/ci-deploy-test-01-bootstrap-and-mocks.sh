@@ -32,6 +32,7 @@ export DEPLOY_DOCKER_CONFIG_DIR
 # `bash "$DEPLOY_SCRIPT"` subshells inherit it. The pin test near the #8743
 # seed block re-arms the guard explicitly to prove the refusal fires.
 export PLUGIN_MOUNT_DIR_ALLOW_UNSAFE=1
+export WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
 
 # #10136: resolve_inngest_link writes /mnt/data/inngest-link/inngest-ca.pem and inngest-link.env (mkdir -p first). /mnt/data is
 # absent on the runner, so every deploy subshell (they inherit this export) writes under a scratch dir instead, in a
@@ -260,6 +261,20 @@ create_mock_chown() {
 exit 0
 MOCK
   chmod +x "$1/chown"
+}
+
+create_mock_findmnt() {
+  cat > "$1/findmnt" << 'MOCK'
+#!/bin/bash
+if [[ -n "${MOCK_FINDMNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_FINDMNT_LOG"; fi
+if [[ -n "${MOCK_FINDMNT_FAIL_ON_MATCH:-}" && "$*" == *"$MOCK_FINDMNT_FAIL_ON_MATCH"* ]]; then
+  printf '%s\n' "${MOCK_FINDMNT_FAIL_SOURCE-}"
+  exit "${MOCK_FINDMNT_FAIL_RC:-0}"
+fi
+printf '%s\n' "${MOCK_FINDMNT_SOURCE-/dev/mapper/workspaces}"
+exit "${MOCK_FINDMNT_RC:-0}"
+MOCK
+  chmod +x "$1/findmnt"
 }
 
 create_mock_seq() {
@@ -587,6 +602,73 @@ mode="${MOCK_DOCKER_MODE:-default}"
 # trace rows are unchanged. Default rc 1 = the running prod container does not publish 3443, i.e. it does not own host :443.
 if [[ "${1:-}" == "port" ]]; then exit "${MOCK_DOCKER_PORT_RC:-1}"; fi
 
+# #13365: per-generation LUKS worktrees root helpers (soleur-worktrees-prep / soleur-worktrees-reap) and
+# post-swap `docker inspect -f '{{.State.Running}}' soleur-web-platform`. Answered BEFORE MOCK_RELAY_SEQ_LOG /
+# MOCK_GAK_LOG / MOCK_DOCKER_STOPRM_LOG / mode case so existing exact-order trace rows stay untouched while
+# faithfully executing the directory prep/reap against the temp WORKTREE_HOST_ROOT.
+if [[ "${1:-}" == "rm" && ( "$*" == *"soleur-worktrees-prep"* || "$*" == *"soleur-worktrees-reap"* ) ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-prep"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_PREP_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_PREP_LOG"; fi
+  if [[ "${MOCK_WORKTREES_PREP_FAIL:-}" == "1" ]]; then
+    echo "docker: soleur-worktrees-prep failed (mock)" >&2
+    exit 1
+  fi
+  _wtp_root=""; _wtp_gen=""; _wtp_prev=""
+  for _wtp_a in "$@"; do
+    [[ "$_wtp_prev" == "-v" && "$_wtp_a" == *":/worktrees-root" ]] && _wtp_root="${_wtp_a%:/worktrees-root}"
+    [[ "$_wtp_prev" == "-e" && "$_wtp_a" == WORKTREE_GEN=* ]] && _wtp_gen="${_wtp_a#WORKTREE_GEN=}"
+    _wtp_prev="$_wtp_a"
+  done
+  if [[ -n "$_wtp_root" && -n "$_wtp_gen" && "$_wtp_gen" != */* && "$_wtp_gen" != *..* ]]; then
+    mkdir -p "${_wtp_root}/${_wtp_gen}/claude-projects"
+  fi
+  exit 0
+fi
+if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_REAP_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_REAP_LOG"; fi
+  if [[ "${MOCK_WORKTREES_REAP_FAIL:-}" == "1" ]]; then
+    echo "docker: soleur-worktrees-reap failed (mock)" >&2
+    exit 1
+  fi
+  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_prev=""
+  for _wtr_a in "$@"; do
+    [[ "$_wtr_prev" == "-v" && "$_wtr_a" == *":/worktrees-root" ]] && _wtr_root="${_wtr_a%:/worktrees-root}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == REAP_MODE=* ]] && _wtr_mode="${_wtr_a#REAP_MODE=}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == TARGET_GEN=* ]] && _wtr_gen="${_wtr_a#TARGET_GEN=}"
+    _wtr_prev="$_wtr_a"
+  done
+  _wtr_c=0; _wtr_b=0
+  if [[ -n "$_wtr_root" && -d "$_wtr_root" && -n "$_wtr_gen" && "$_wtr_gen" != */* && "$_wtr_gen" != *..* ]]; then
+    if [[ "$_wtr_mode" == "single" ]]; then
+      _wtr_p="${_wtr_root}/${_wtr_gen}"
+      if [[ -e "$_wtr_p" || -L "$_wtr_p" ]]; then
+        _wtr_sz=$(du -sb "$_wtr_p" 2>/dev/null | awk '{print $1}' || echo 0)
+        [[ "$_wtr_sz" =~ ^[0-9]+$ ]] || _wtr_sz=0
+        rm -rf -- "$_wtr_p"
+        _wtr_c=1; _wtr_b=$_wtr_sz
+      fi
+    elif [[ "$_wtr_mode" == "except" ]]; then
+      for _wtr_d in "$_wtr_root"/*; do
+        [[ -e "$_wtr_d" || -L "$_wtr_d" ]] || continue
+        _wtr_base="$(basename "$_wtr_d")"
+        [[ "$_wtr_base" == "$_wtr_gen" ]] && continue
+        _wtr_sz=$(du -sb "$_wtr_d" 2>/dev/null | awk '{print $1}' || echo 0)
+        [[ "$_wtr_sz" =~ ^[0-9]+$ ]] || _wtr_sz=0
+        rm -rf -- "$_wtr_d"
+        _wtr_c=$((_wtr_c + 1)); _wtr_b=$((_wtr_b + _wtr_sz))
+      done
+    fi
+  fi
+  printf 'reaped_count=%s freed_bytes=%s\n' "$_wtr_c" "$_wtr_b"
+  exit 0
+fi
+if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "$*" == *"soleur-web-platform"* ]]; then
+  printf '%s\n' "${MOCK_PROD_RUNNING-true}"
+  exit 0
+fi
+
 # #12167 PR-E. MOCK_RELAY_SEQ_LOG records `run <--name>`, `stop|rm <name>` and `probe <peer>` in order (the canary-gone-before-prod and
 # probe-after-swap rows). The relay peer probe is the one `docker exec` carrying RELAY_PROBE_PEER=: it is answered here, in EVERY mode and
 # without a DOCKER_TRACE line (so no exact-order trace row changes), with MOCK_RELAY_PROBE_OUT on stdout (printf, no newline: the real script
@@ -862,6 +944,18 @@ if [[ "${1:-}" == "exec" && "$*" == *kb-semantic-canary-probe.mjs* ]]; then
     printf '{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}\n'
   fi
   exit "${MOCK_KB_SEMANTIC_PROBE_RC:-0}"
+fi
+
+# #13365 worktrees/transcripts LUKS canary readyz probe (`docker exec soleur-web-platform-canary curl ... /internal/readyz`),
+# BEFORE the trace recorder so existing exact-order DOCKER_TRACE rows stay untouched.
+if [[ "${1:-}" == "exec" && "$*" == *"/internal/readyz"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_READYZ_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_READYZ_LOG"; fi
+  if [[ -n "${MOCK_WORKTREES_READYZ_OUT+x}" ]]; then
+    printf '%s\n' "$MOCK_WORKTREES_READYZ_OUT"
+  else
+    printf '{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n200\n'
+  fi
+  exit "${MOCK_WORKTREES_READYZ_RC:-0}"
 fi
 
 # #5933 Item 4 image-verify handlers, BEFORE the mode case so they work in every
@@ -1779,7 +1873,9 @@ create_base_mocks() {
   create_curl_mock "$mock_dir"
   create_mock_sudo "$mock_dir"
   create_mock_chown "$mock_dir"
+  create_mock_findmnt "$mock_dir"
   create_mock_seq "$mock_dir"
+  if [[ -z "${WORKTREE_HOST_ROOT:-}" ]]; then export WORKTREE_HOST_ROOT="$mock_dir/worktrees"; fi
   # #10479: `ss -ltnH 'sport = :443'` (the host :443 pre-swap check). The default reports nothing listening, so a runner that
   # really has something on :443 cannot redden every deploy row. MOCK_SS_443=1 reports a listener; MOCK_SS_FAIL=1 fails the call.
   cat > "$mock_dir/ss" << 'MOCK'
