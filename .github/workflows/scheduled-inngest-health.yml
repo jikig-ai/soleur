@@ -1237,10 +1237,10 @@ jobs:
             "Run: ${RUN_URL}" "" \
             "${FOOTER}")"
           if [[ -n "$EXISTING" ]]; then
-            # Act on a verdict CHANGE only: a standing outage commented on every 15-minute run (one past
-            # issue under this label reached 66 comments). The body's first line is the verdict this
-            # issue last reported (the edit below keeps it current). A body that cannot be read falls
-            # back to commenting — fail toward visibility. The ::error:: above still marks every run.
+            # COMMENT on a verdict CHANGE only: a standing outage commented on every 15-minute run (one
+            # past issue under this label reached 66 comments). The body's first line is the verdict
+            # this issue last reported. A body that cannot be read falls back to commenting AND
+            # editing — fail toward visibility. The ::error:: above still marks every run.
             CUR_RC=0
             CUR_BODY="$(gh issue view "$EXISTING" --repo "$GH_REPO" --json body --jq .body 2>/dev/null)" || CUR_RC=$?
             CUR_FIRST="${CUR_BODY%%$'\n'*}"
@@ -1252,8 +1252,11 @@ jobs:
               fi
               gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
                 echo "::warning::#7674 could not comment on issue #${EXISTING}"
-              # #13534: the body is the issue's headline, so it always carries the CURRENT verdict — a
-              # later not-serving must not leave an "Approve/Dispatch op=resume" body above it.
+            fi
+            # #13534: the body is the issue's headline, so it always carries the CURRENT state — the same
+            # verdict can move from "Dispatch op=resume" to "Approve" without a comment. EDIT whenever the
+            # body differs, ignoring its per-run `Run:` line (an edit notifies nobody; a comment would).
+            if [[ "$CUR_RC" -ne 0 || "$(sed '/^Run: /d' <<<"$CUR_BODY")" != "$(sed '/^Run: /d' <<<"$BODY")" ]]; then
               gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
                 echo "::warning::#13534 could not refresh issue #${EXISTING} body"
             fi

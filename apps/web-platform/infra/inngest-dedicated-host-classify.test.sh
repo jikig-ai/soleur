@@ -1101,15 +1101,26 @@ assert "#13534 …and refreshes that issue's body: exactly one gh issue edit, of
 assert "#13534 awaiting-resume footer: 'The recovery is op=resume, named above.' and no standing-rollback-flag sentence" \
   "grep -qF 'cannot reach 10.0.1.40. The recovery is op=resume, named above.' '$FILER_BODIES' && [[ \$(grep -c 'standing rollback flag' '$FILER_BODIES') -eq 0 ]]"
 # X2: act on a verdict CHANGE only (a standing outage used to comment every 15 minutes).
+# Same verdict, changed detail (#12's body still carries the older detail): the body is refreshed
+# with an edit — which notifies nobody — and no comment is posted.
 run_filer "$ISSUES_SAME"
-assert "#7674 filer EXECUTED, issue already reports the same verdict: no comment, no edit, no create, the ::notice:: (rc $FILER_RC)" \
-  "[[ \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
+assert "#7674 filer EXECUTED, same verdict but a changed detail: exactly one edit of #12, no comment, no create, the ::notice:: (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
+# Same verdict AND same body: #12 carries exactly the body this run would write, except its `Run:`
+# line names an older run. Built from the filer's own created body, so it tracks any footer change.
+run_filer "$GH_ISSUES_NONE"
+IDENT_BODY="$(sed '1d' "$FILER_BODIES" | sed 's|^Run: .*|Run: https://example.invalid/run/0|')"
+ISSUES_IDENT="$(mktemp)"; SCRATCH+=("$ISSUES_IDENT")
+jq -n --arg b "$IDENT_BODY" '[{number: 12, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], body: $b}]' > "$ISSUES_IDENT"
+run_filer "$ISSUES_IDENT"
+assert "#7674 filer EXECUTED, same verdict and the same body but for its Run: line: no comment, no edit, no create (rc $FILER_RC)" \
+  "grep -qF 'verdict: \`awaiting-resume\`' '$ISSUES_IDENT' && [[ \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]] && grep -qF '::notice::#7674 dedicated-host issue #12 already reports verdict=awaiting-resume; no comment' '$FILER_LOG'"
 run_filer "$ISSUES_DIFF"
 assert "#7674 filer EXECUTED, issue's FIRST line reports another verdict: exactly one comment and one edit of #12" \
   "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 2 && '$FILER_RC' -eq 0 ]]"
 run_filer "$ISSUES_SAME" awaiting-resume 1
-assert "#7674 filer EXECUTED, the body read fails: it still comments on #12 (fail toward visibility) and warns" \
-  "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::warning::#7674 could not read issue #12 body (rc=1); commenting anyway' '$FILER_LOG'"
+assert "#7674 filer EXECUTED, the body read fails: it still comments on and edits #12 (fail toward visibility) and warns" \
+  "[[ \$(grep -c '^=== issue comment num=12 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue edit num=12 ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]] && grep -qF '::warning::#7674 could not read issue #12 body (rc=1); commenting anyway' '$FILER_LOG'"
 run_filer "$ISSUES_NOTSERVING" not-serving
 assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, never 'The recovery is op=resume'" \
   "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
@@ -1204,7 +1215,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 229 -> 230 (#13534 review X1, +1): the awaiting-resume detail names the expected heartbeat incident.
 # 230 -> 233 (#7674 review X2, +3): the filer acts only on a verdict change — same verdict (no comment
 # or edit), first-line-only different verdict (one comment, one edit), body read fails (still comments).
-EXPECTED_ASSERTIONS=233
+# 233 -> 234 (#7674 review R1, +1): the filer EDITS whenever the body differs bar its Run: line — the
+# same-verdict row now expects one edit and no comment (re-worded in place), a new row with an identical
+# body expects neither (1); the body-read-failure row also requires the edit (in place).
+EXPECTED_ASSERTIONS=234
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
