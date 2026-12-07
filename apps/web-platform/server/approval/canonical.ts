@@ -55,8 +55,8 @@ export interface CanonicalAction {
 export type VendKind = "git-push" | "rest";
 
 /**
- * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`. Never rendered as a card in
- * PR-1 and never produced by the tool-call entry points.
+ * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`, never produced by the
+ * tool-call entry points. Rendered by its own vend card since PR-3a (render.ts `renderVendView`).
  */
 export interface VendCanonicalAction {
   v: typeof CANONICAL_VERSION;

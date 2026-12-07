@@ -1,9 +1,7 @@
 /**
- * #11637 PR-1 (CTO Q3): a live credential-vend row in a conversation never costs the later approval cards. There is no vend
- * card in PR-1 (`renderApprovalView` throws for it), so `reemitLiveApprovals` skips a vend row with an explicit `continue`
- * before it reads the stored action: no render, no `reattachFailed` op, and the next row's card is still re-sent. The
- * Owner-facing read model (`readStoredApproval`) reads a vend row as `unverifiable` without calling render, even when its
- * hash matches.
+ * #11637: a live credential-vend row in a conversation never costs the later approval cards (PR-1, CTO Q3). Since PR-3a the
+ * vend row has a card: `reemitLiveApprovals` re-sends it with its bound hash, `readStoredApproval` reads a verified vend row
+ * as `ok` with a vend view, and a vend row that does not verify is a `reattachFailed` / `unverifiable`, never a card.
  *
  * Drives the REAL `reemitLiveApprovals`, `readStoredApproval` and canonical/hash code; only the DB client, the role read,
  * the flag and `send` are injected. Synthesized data only.
@@ -102,39 +100,58 @@ beforeEach(() => {
   process.env.SENTRY_USERID_PEPPER = "reattach-vend-row-test-pepper";
 });
 
-describe("reemitLiveApprovals with a live vend row ahead of a live push row", () => {
-  it("the push card is still re-sent; the vend row sends nothing, renders nothing and reports no op", async () => {
+describe("reemitLiveApprovals re-sends a live vend card (PR-3a) and never costs the later cards", () => {
+  it("both cards are re-sent; the vend frame carries its bound hash and a vend view, the push frame carries neither", async () => {
     const { sent, cards } = await reemit([row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())]);
-    expect(sent).toBe(1);
-    expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
-    expect(cards[0].toolName).toBe(TOOLS.pushBranch);
-    expect(cards[0].view).not.toBeNull();
-    expect(h.render).toHaveBeenCalledTimes(1);
-    expect((h.render.mock.calls[0][0] as { tool: string }).tool).toBe(TOOLS.pushBranch);
+    expect(sent).toBe(2);
+    expect(cards.map((c) => c.approvalId)).toEqual([VEND_ROW_ID, PUSH_ROW_ID]);
+    const [vend, push] = cards;
+    expect(vend.toolName).toBe(CREDENTIAL_VEND_TOOL);
+    expect(vend.actionSha256).toBe(row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()).action_sha256);
+    expect(vend.view?.vend?.kind).toBe("git-push");
+    expect(push.actionSha256).toBeUndefined();
+    expect(push.view?.vend).toBeUndefined();
     expect(h.report).not.toHaveBeenCalled();
   });
 
-  it("an approved vend row, and a vend row whose stored action is not a vend action, are skipped the same way", async () => {
+  it("a vend row whose stored action is not a vend action is a reattachFailed, and the next card is still re-sent", async () => {
     const { cards } = await reemit([
-      row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction(), "approved"),
       { ...row("9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a", CREDENTIAL_VEND_TOOL, vendAction()), canonical_action: pushAction() },
       row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction(), "approved"),
     ]);
     expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
-    expect(h.report).not.toHaveBeenCalled();
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
   });
 
-  it("control: a push row whose stored action is a vend action is still a reattachFailed (the skip keys on the row's tool name only)", async () => {
+  it("a vend row whose stored action was changed after hashing is a reattachFailed, never a card", async () => {
+    const tampered = { ...vendAction(), fields: { ...vendAction().fields, repository: "example-org/other-repo" } };
+    const { cards } = await reemit([{ ...row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), canonical_action: tampered }]);
+    expect(cards).toHaveLength(0);
+    expect(h.render).not.toHaveBeenCalled();
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+  });
+
+  it("control: a push row whose stored action is a vend action is still a reattachFailed", async () => {
     const { cards } = await reemit([{ ...row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()), canonical_action: vendAction() }]);
     expect(cards).toHaveLength(0);
     expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
   });
 });
 
-describe("readStoredApproval reads a vend row as unverifiable without calling render", () => {
-  it("a vend row with a MATCHING hash is unverifiable, and render is never called", () => {
+describe("readStoredApproval reads a verified vend row and renders its vend view", () => {
+  it("a vend row with a matching hash reads ok, with a vend view", () => {
     const r = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()) as unknown as StoredApprovalRow;
-    expect(readStoredApproval(r)).toEqual({ kind: "unverifiable" });
+    const read = readStoredApproval(r);
+    expect(read.kind).toBe("ok");
+    expect(read.kind === "ok" && read.view.vend?.kind).toBe("git-push");
+    expect(h.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("a vend row whose hash does not match, or whose action names another tool, is unverifiable and never rendered", () => {
+    const base = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction());
+    expect(readStoredApproval({ ...base, action_sha256: "0".repeat(64) } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
+    expect(readStoredApproval({ ...base, canonical_action: pushAction() } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
+    expect(readStoredApproval({ ...base, tool_name: TOOLS.pushBranch } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable" });
     expect(h.render).not.toHaveBeenCalled();
   });
 
@@ -145,31 +162,29 @@ describe("readStoredApproval reads a vend row as unverifiable without calling re
   });
 });
 
-describe("renderApprovalView has no vend card in PR-1", () => {
-  it("rendering a vend action throws a static error that names no field value", () => {
-    const action = vendAction();
-    let thrown: unknown;
-    try {
-      renderApprovalView(action as never);
-    } catch (err) {
-      thrown = err;
-    }
-    expect((thrown as Error).message).toBe("approval card: no card exists for this action");
+describe("renderApprovalView builds the vend card (PR-3a)", () => {
+  it("a vend action renders the vend view, never the tool-call phrases", () => {
+    const v = renderApprovalView(vendAction());
+    expect(v.tool).toBe(CREDENTIAL_VEND_TOOL);
+    expect(v.vend?.title.map((x) => x.text)).toEqual(["Create branch", "feature-x", "in example-org/example-repo"]);
+    expect(v.title).not.toMatch(/^Your agent wants to/);
   });
 });
 
-describe("no founder-facing reader shows a vend row's action text (CPO, W2)", () => {
+describe("founder-facing readers of a vend row (CPO, W2)", () => {
   const item = (approvalId: string, title: string) => ({ id: `item-${approvalId}`, source: "approval_required", source_ref: { approvalId }, title }) as never;
   const clientOf = (rows: unknown[]) => ({ from: () => ({ select: () => ({ in: async () => ({ data: rows, error: null }) }) }) });
 
-  it("the inbox leaves a vend row on its static title; a push row is named", async () => {
-    const out = (await enrichApprovalInboxRows(
-      clientOf([row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())]) as never,
-      [item(VEND_ROW_ID, "static-vend"), item(PUSH_ROW_ID, "static-push")],
-    )) as unknown as { title: string }[];
-    expect(out[0].title).toBe("static-vend");
-    expect(out[1].title).not.toBe("static-push");
-    expect(JSON.stringify(out[0])).not.toMatch(/example-org|feature-x/);
+  it("the inbox names a verified vend row with the copy deck's row; an unverifiable one keeps its static title", async () => {
+    const good = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction());
+    const bad = { ...row(PUSH_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), action_sha256: "0".repeat(64) };
+    const out = (await enrichApprovalInboxRows(clientOf([good, bad]) as never, [item(VEND_ROW_ID, "static-vend"), item(PUSH_ROW_ID, "static-bad")])) as unknown as {
+      title: string;
+    }[];
+    expect(out[0].title).toBe(
+      "Approval needed: push to 1 branch in example-org/example-repo with the GitHub access you connected to Soleur",
+    );
+    expect(out[1].title).toBe("static-bad");
   });
 
   const READER = /\breadStoredApproval\(|\blistLiveApprovals\(|\bfrom\(\s*["'`]approval_request["'`]|["'`]list_live_approvals["'`]/;

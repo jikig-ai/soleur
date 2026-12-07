@@ -13,6 +13,9 @@
 //     optimistic approved state; the card changes state only when the server reports it (props).
 //   - A non-owner never gets Approve or Deny (they are absent, not disabled); the server refuses a non-owner decide too.
 //   - No state claims an outcome. Approval releases the request to the agent; what the agent does next is not reported.
+//   - Credential vend card (#11637 PR-3a, CTO F15): Approve echoes the `actionSha256` the server sent with THIS view,
+//     unchanged and never recomputed, so the database records an approval only for the action that was on screen (AP409
+//     otherwise, the "stale" outcome). A tool-call card never sends a hash.
 
 import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +26,7 @@ import {
   APPROVAL_RETENTION_DAYS,
   APPROVAL_STATE_COPY,
   REQUESTER_SELF,
+  VEND_CARD_COPY,
   formatExpiry,
 } from "@/lib/approval-copy";
 import {
@@ -32,10 +36,13 @@ import {
   isRevocable,
   isRevokeTooLate,
   revealInvisible,
+  VEND_FOLD_LINES,
   type ApprovalCardState,
 } from "@/lib/approval-card-state";
 import type {
+  ApprovalCardVendView,
   ApprovalCardView,
+  ApprovalCardViewSpan,
   ApprovalDecideOutcomeWire,
   ApprovalDecisionWire,
   ApprovalWireStatus,
@@ -87,7 +94,12 @@ export interface ApprovalRequestCardProps {
    * Sends the decision. Return false (or throw) when it could not be sent at all. A true result means "accepted, the
    * outcome will arrive as a prop change" (status / decideOutcome): the buttons stay locked until then.
    */
-  onDecide: (decision: ApprovalDecisionWire) => boolean | Promise<boolean>;
+  onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => boolean | Promise<boolean>;
+  /**
+   * The vend row's bound `action_sha256`, as the server sent it with this view. Echoed as `onDecide`'s second argument on
+   * Approve only, and only when the view is a vend view; the caller passes it for vend rows only.
+   */
+  actionSha256?: string;
   layout?: "chat" | "landing";
   /** Test seam for the countdown. */
   now?: () => number;
@@ -258,6 +270,144 @@ function BoundValue({ label, value, kind }: { label: string; value: string; kind
   );
 }
 
+function Spans({ spans }: { spans: ApprovalCardViewSpan[] }) {
+  return (
+    <>
+      {spans.map((x, i) => (
+        <span key={i}>
+          {i > 0 ? " " : ""}
+          {x.code ? (
+            <code className="rounded bg-soleur-bg-surface-2/80 px-1 font-mono text-[0.95em] [overflow-wrap:anywhere]">{revealInvisible(x.text)}</code>
+          ) : (
+            revealInvisible(x.text)
+          )}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** Every line in full; a list longer than VEND_FOLD_LINES folds behind an expand control, never cut without one. */
+function VendLines({ lines, inline }: { lines: string[]; inline: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (inline) {
+    return <p className="min-w-0 font-mono text-sm text-soleur-text-primary [overflow-wrap:anywhere]">{lines.map(revealInvisible).join(" · ")}</p>;
+  }
+  const folds = lines.length > VEND_FOLD_LINES;
+  const shown = folds && !open ? lines.slice(0, VEND_FOLD_LINES) : lines;
+  return (
+    <div className="min-w-0">
+      {shown.map((l, i) => (
+        <p key={i} className="font-mono text-sm text-soleur-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {revealInvisible(l)}
+        </p>
+      ))}
+      {folds && !open && (
+        <Button variant="ghost" type="button" onClick={() => setOpen(true)} data-testid="vend-show-more" className="mt-1 px-0 py-0.5 text-sm text-soleur-accent-gold-text">
+          {VEND_CARD_COPY.showMore(lines.length - VEND_FOLD_LINES)}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function VendChip({ text, red }: { text: string; red: boolean }) {
+  return (
+    <span
+      className={`inline-flex rounded border px-1.5 py-0.5 text-[11px] font-semibold tracking-[0.12em] ${
+        red ? "border-red-500/60 text-red-400" : "border-soleur-border-emphasized text-soleur-accent-gold-text"
+      }`}
+    >
+      {text}
+    </span>
+  );
+}
+
+function VendWarnings({ vend }: { vend: ApprovalCardVendView }) {
+  if (vend.warnings.length === 0) return null;
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      {vend.warnings.map((w, i) => (
+        <div key={i} role="note" data-testid="vend-warning" data-warning-kind={w.kind} className="rounded-lg border border-red-500/60 bg-red-950/30 px-3 py-2.5">
+          <p className="flex items-start gap-2 text-sm font-medium text-red-400">
+            <Icon name="warn" className="mt-0.5 h-4 w-4" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              <Spans spans={w.title} />
+            </span>
+          </p>
+          <p className="mt-1 pl-6 text-sm text-soleur-text-primary [overflow-wrap:anywhere]">
+            <Spans spans={w.body} />
+          </p>
+          {w.note && <p className="mt-1 pl-6 text-sm text-soleur-text-secondary">{w.note}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function VendRow({ row }: { row: ApprovalCardVendView["rows"][number] }) {
+  return (
+    <div className="contents">
+      <dt className="pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted">{row.label}</dt>
+      <dd className="m-0 min-w-0">
+        <div className="flex min-w-0 items-start gap-2">
+          {row.methodChip && <VendChip text={row.methodChip} red={row.methodChip === "DELETE"} />}
+          <VendLines lines={row.lines} inline={row.inline} />
+        </div>
+        {row.helper && <p className="mt-1 text-xs text-soleur-text-muted">{row.helper}</p>}
+        {row.notes.map((n, i) => (
+          <p key={i} className="mt-1 text-xs text-soleur-text-muted">
+            {n}
+          </p>
+        ))}
+      </dd>
+    </div>
+  );
+}
+
+function VendBoundBlock({ vend }: { vend: ApprovalCardVendView }) {
+  // Frame 06 order: a push shows Repository and Host, then the branch changes, then the rest; a request has no changes.
+  return (
+    <dl
+      data-testid="approval-bound-block"
+      className="mt-3 grid grid-cols-1 gap-x-4 gap-y-3 rounded-lg border border-soleur-border-default bg-soleur-bg-base/60 p-3 sm:grid-cols-[8rem_1fr] md:p-4"
+    >
+      {vend.rows.slice(0, 2).map((r, i) => (
+        <VendRow key={`a${i}`} row={r} />
+      ))}
+      {vend.changesLabel && (
+        <div className="contents">
+          <dt className="pt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-soleur-text-muted">{vend.changesLabel}</dt>
+          <dd className="m-0 flex min-w-0 flex-col gap-3">
+            {vend.changes.map((c, i) => (
+              <div key={i} data-testid="vend-change" className="min-w-0">
+                <p className="flex flex-wrap items-center gap-2">
+                  <VendChip text={c.chip} red={c.newNone} />
+                  {c.forcePush && <VendChip text={VEND_CARD_COPY.chip.forcePush} red />}
+                  <span className="font-mono text-sm text-soleur-text-primary [overflow-wrap:anywhere]">{revealInvisible(c.branch)}</span>
+                </p>
+                <p className="mt-1 font-mono text-xs text-soleur-text-muted [overflow-wrap:anywhere]">{revealInvisible(c.ref)}</p>
+                <p className="font-mono text-xs text-soleur-text-secondary [overflow-wrap:anywhere]">
+                  {VEND_CARD_COPY.old} {c.old}
+                  {c.oldNone ? ` ${VEND_CARD_COPY.zeroSha}` : ""}
+                </p>
+                <p className="font-mono text-xs text-soleur-text-secondary [overflow-wrap:anywhere]">
+                  {VEND_CARD_COPY.new} {c.new}
+                  {c.newNone ? ` ${VEND_CARD_COPY.zeroSha}` : ""}
+                </p>
+              </div>
+            ))}
+            {vend.changesHelper && <p className="text-xs text-soleur-text-muted">{vend.changesHelper}</p>}
+          </dd>
+        </div>
+      )}
+      {vend.rows.slice(2).map((r, i) => (
+        <VendRow key={`b${i}`} row={r} />
+      ))}
+    </dl>
+  );
+}
+
 function BoundBlock({ view }: { view: ApprovalCardView }) {
   return (
     <dl
@@ -295,6 +445,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     decidedLabel,
     alreadyDecidedBy,
     onDecide,
+    actionSha256,
     layout = "chat",
     now = Date.now,
   } = props;
@@ -313,6 +464,9 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   });
   const style = STATE_STYLE[state];
   const noun = view ? view.noun : "request";
+  const vend = view?.vend;
+  // A vend approve the database refused because this card did not show the current request (AP409, "stale").
+  const stale = vend !== undefined && decideOutcome === "stale" && state === "pending_owner";
   const decidable = isDecidable(state, viewerRole) && view !== null;
   const revocable = isRevocable(state, status, viewerRole) && view !== null;
   const pendingState = state === "pending_owner" || state === "pending_member";
@@ -350,7 +504,9 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   }, [awaitingReply]);
 
   const { run, pending, error } = usePendingAction(async (decision: ApprovalDecisionWire) => {
-    const sent = await onDecide(decision);
+    // The hash goes with a vend Approve only, exactly as received; every other decide is the one-argument call.
+    const shown = decision === "approve" && vend !== undefined ? actionSha256 : undefined;
+    const sent = await (shown !== undefined ? onDecide(decision, shown) : onDecide(decision));
     if (!sent) throw new Error("approval decide was not sent");
     setSentAt({ status, decideOutcome });
   });
@@ -446,6 +602,36 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       break;
   }
 
+  // The credential vend card's own lines (copy deck): every decided state says what happened to the GitHub access.
+  if (vend) {
+    const what = vend.what;
+    switch (state) {
+      case "released":
+        title = isRevokeTooLate(status, decideOutcome, choice) ? VEND_CARD_COPY.revokeTooLate(what) : VEND_CARD_COPY.usedLine(what);
+        infoLine = null;
+        break;
+      case "approved_late":
+        if (!approvalUnusable) {
+          title = layout === "landing" ? VEND_CARD_COPY.approvedLateNeutral(what) : VEND_CARD_COPY.approvedTitle(what);
+          infoLine = VEND_CARD_COPY.approvedLine(what);
+          infoIcon = "check";
+        }
+        break;
+      case "denied":
+        infoLine = VEND_CARD_COPY.deniedLine(what);
+        break;
+      case "revoked":
+        infoLine = VEND_CARD_COPY.revokedLine(what);
+        break;
+      case "expired":
+      case "expired_after_approval":
+        infoLine = VEND_CARD_COPY.expiredLine(what);
+        break;
+      default:
+        break;
+    }
+  }
+
   // A withheld card can still be handed a non-pending status: reattach skips approved rows for such a viewer, but the gate
   // also emits `approval_status` to the proposing user (gate-flow `emitStatus`) after a reattach redacted that user's card. Say nothing about the agent,
   // the action or an outcome.
@@ -457,9 +643,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   }
 
   const danger = view?.danger === true && state === "pending_owner";
+  const vendTitle = vend !== undefined && state === "pending_owner";
   const boxClass = danger ? `${BOX_BASE} border-red-500/70 bg-red-950/20` : style.box;
   const badgeClass = danger ? "bg-red-500 text-soleur-text-on-accent" : style.badge;
-  const showSubline = state === "pending_owner" && !agentWaiting;
+  // A vend agent never waits in-session (it retries), so its card shows the deck's sub-line, not "stopped waiting".
+  const showSubline = state === "pending_owner" && !agentWaiting && !vend;
   const landing = layout === "landing";
 
   return (
@@ -489,7 +677,9 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             ? APPROVAL_STATE_COPY.badge.withheldSettled
             : state === "approved_late" && approvalUnusable
               ? APPROVAL_STATE_COPY.badge.approvedUnusable
-              : BADGE_TEXT[state]}
+              : vend && state === "approved_late"
+                ? VEND_CARD_COPY.badge.approved
+                : BADGE_TEXT[state]}
         </span>
         {pendingState && expiry.text ? (
           <span
@@ -532,9 +722,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       )}
 
       <div aria-live="polite">
-        <h3 id={titleId} className="mt-3 text-lg font-medium text-soleur-text-primary">
-          {title}
+        <h3 id={titleId} className="mt-3 text-lg font-medium text-soleur-text-primary [overflow-wrap:anywhere]">
+          {vendTitle && vend ? <Spans spans={vend.title} /> : title}
         </h3>
+        {vendTitle && vend && (
+          <p data-testid="approval-subline" className="mt-1 text-sm text-soleur-text-secondary">
+            {vend.subLine}
+          </p>
+        )}
         {showSubline && (
           <p data-testid="approval-subline" className="mt-1 text-sm text-soleur-text-secondary">
             {landing ? APPROVAL_STATE_COPY.pendingSublineNeutral : APPROVAL_COPY.pendingSubline(AGENT_WAIT_MINUTES)}
@@ -542,7 +737,16 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         )}
       </div>
 
-      {view && <BoundBlock view={view} />}
+      {stale && vend && (
+        <div role="alert" data-testid="vend-stale" className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2.5">
+          <p className="text-sm font-medium text-amber-300">{VEND_CARD_COPY.stale.title}</p>
+          <p className="mt-1 text-sm text-soleur-text-primary">{VEND_CARD_COPY.stale.body(vend.what)}</p>
+        </div>
+      )}
+
+      {vend && state === "pending_owner" && <VendWarnings vend={vend} />}
+
+      {view && (vend ? <VendBoundBlock vend={vend} /> : <BoundBlock view={view} />)}
 
       {infoLine && (
         <p data-testid="approval-info" className="mt-3 flex items-start gap-2 text-sm text-soleur-text-primary">
@@ -582,27 +786,41 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             >
               {view.denyLabel}
             </Button>
-            <Button
-              variant="gold"
-              type="button"
-              disabled={locked}
-              loading={locked && choice === "approve"}
-              loadingLabel={APPROVAL_STATE_COPY.approving}
-              onClick={() => decide("approve")}
-              className={`${landing ? "order-1 min-h-12 w-full" : "min-h-10 px-5 py-2"}`}
-            >
-              {view.approveLabel}
-            </Button>
+            {stale ? (
+              // Approve returns only after a reload shows the current request (copy deck, 409 row).
+              <Button
+                variant="gold"
+                type="button"
+                disabled={locked}
+                onClick={() => window.location.reload()}
+                data-testid="vend-reload"
+                className={`${landing ? "order-1 min-h-12 w-full" : "min-h-10 px-5 py-2"}`}
+              >
+                {VEND_CARD_COPY.stale.reload}
+              </Button>
+            ) : (
+              <Button
+                variant="gold"
+                type="button"
+                disabled={locked}
+                loading={locked && choice === "approve"}
+                loadingLabel={APPROVAL_STATE_COPY.approving}
+                onClick={() => decide("approve")}
+                className={`${landing ? "order-1 min-h-12 w-full" : "min-h-10 px-5 py-2"}`}
+              >
+                {view.approveLabel}
+              </Button>
+            )}
           </div>
           <p className={`text-xs text-soleur-text-muted ${landing ? "text-center" : "ml-auto"}`}>
-            {locked ? APPROVAL_STATE_COPY.recordingDecision : view.singleUse}
+            {locked ? APPROVAL_STATE_COPY.recordingDecision : stale ? VEND_CARD_COPY.stale.footer : view.singleUse}
           </p>
         </div>
       )}
 
       {revocable && view && (
         <div className="mt-4" data-testid="approval-revoke">
-          <p className="mb-2 text-xs text-soleur-text-muted">{APPROVAL_STATE_COPY.revokeHint}</p>
+          <p className="mb-2 text-xs text-soleur-text-muted">{vend ? VEND_CARD_COPY.revokeHint(vend.what) : APPROVAL_STATE_COPY.revokeHint}</p>
           <Button
             variant="outlined"
             type="button"

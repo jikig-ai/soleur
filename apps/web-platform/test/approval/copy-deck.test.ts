@@ -15,6 +15,7 @@ import {
   APPROVAL_RETENTION_DAYS,
   APPROVAL_STATE_COPY,
   AUTONOMOUS_CARD_COPY_PROVISIONAL,
+  VEND_CARD_COPY,
   approvalEmailFootnote,
   approvalEmailLines,
   formatExpiry,
@@ -227,5 +228,56 @@ describe("shared timing and countdown", () => {
     expect(formatExpiry("2026-10-28T10:38:00Z", now)).toEqual({ text: "Expires in 38m", urgent: true, past: false });
     expect(formatExpiry("2026-10-28T09:59:00Z", now)).toEqual({ text: "Expired", urgent: true, past: true });
     expect(formatExpiry("bad", now).text).toBe("");
+  });
+});
+
+// #11637 PR-3a (AC-A6, AC-A19): the credential vend card copy follows the same rules, and says what happened to the GitHub
+// access in every decided state without claiming an outcome ("pushed", "succeeded" included).
+describe("credential vend card copy (VEND_CARD_COPY)", () => {
+  const VEND_OUTCOME = /\b(sent|executed|delivered|pushed|succeeded|done)\b|\bran\b(?! nothing\b)/i;
+  const vendStrings = (): string[] => {
+    const out: string[] = [];
+    const walk = (v: unknown) => {
+      if (typeof v === "string") out.push(v);
+      else if (typeof v === "function") {
+        for (const args of [["push"], ["request"], [3], ["example-org/site"], ["Create", "/repos/x/y/z", "x/y"], ["push to x", "push"]] as unknown[][]) {
+          try {
+            const r = (v as (...a: unknown[]) => unknown)(...args);
+            if (typeof r === "string") out.push(r);
+          } catch {
+            /* wrong arity or type for this probe */
+          }
+        }
+      } else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    };
+    walk(VEND_CARD_COPY);
+    return out;
+  };
+
+  it("walks a non-trivial set of strings", () => {
+    expect(vendStrings().length).toBeGreaterThan(80);
+  });
+
+  it("claims no outcome and never says the agent never receives the token", () => {
+    for (const s of vendStrings()) {
+      expect(s, s).not.toMatch(VEND_OUTCOME);
+      expect(s, s).not.toMatch(/never receives your token/i);
+    }
+  });
+
+  it("the 409 copy tells the Owner to reload and decide again, and that the access was not used", () => {
+    expect(VEND_CARD_COPY.stale.body("push")).toContain("Reload to see the current request, then decide again");
+    expect(VEND_CARD_COPY.stale.body("request")).toContain("Your GitHub access was not used for this request");
+  });
+
+  it("every decided line names the state of the GitHub access", () => {
+    for (const what of ["push", "request"] as const) {
+      expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/was not used/);
+      expect(VEND_CARD_COPY.deniedLine(what)).toMatch(/for 1 hour/);
+      expect(VEND_CARD_COPY.expiredLine(what)).toMatch(/was not used/);
+      expect(VEND_CARD_COPY.revokedLine(what)).toMatch(/can't be used/);
+      expect(VEND_CARD_COPY.usedLine(what)).toMatch(/was used once/);
+      expect(VEND_CARD_COPY.usedLine(what)).toMatch(/does not report whether GitHub accepted it/);
+    }
   });
 });

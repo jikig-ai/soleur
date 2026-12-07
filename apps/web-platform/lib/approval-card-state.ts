@@ -102,10 +102,28 @@ export function isRevocable(state: ApprovalCardState, status: ApprovalWireStatus
  * (wireframe 04L): parallel same-tool calls are legitimate, so nothing is superseded, the older card stays decidable and
  * always shows its own exact action.
  */
-export function hasNewerPendingRequest(
-  messages: ReadonlyArray<{ type?: string; approvalId?: string; toolName?: string; conversationId?: string; status?: string }>,
-  index: number,
-): boolean {
+type BannerMessage = {
+  type?: string;
+  approvalId?: string;
+  toolName?: string;
+  conversationId?: string;
+  status?: string;
+  view?: { vend?: { targets: string[] } } | null;
+};
+
+/**
+ * A credential vend card is compared on what it changes (repository and refs, or repository, method and path), not on the
+ * tool name alone: every vend card shares one name, and an unrelated push must not mark this one as superseded (plan item 3).
+ */
+function sameRequestTarget(a: BannerMessage, b: BannerMessage): boolean {
+  const ta = a.view?.vend?.targets;
+  const tb = b.view?.vend?.targets;
+  if (!ta && !tb) return true;
+  if (!ta || !tb) return false;
+  return ta.length === tb.length && ta.every((t, i) => t === tb[i]);
+}
+
+export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, index: number): boolean {
   const me = messages[index];
   if (!me || me.type !== "approval_request" || me.status !== "pending") return false;
   for (let j = index + 1; j < messages.length; j++) {
@@ -115,7 +133,8 @@ export function hasNewerPendingRequest(
       m.status === "pending" &&
       m.toolName === me.toolName &&
       m.conversationId === me.conversationId &&
-      m.approvalId !== me.approvalId
+      m.approvalId !== me.approvalId &&
+      sameRequestTarget(me, m)
     ) {
       return true;
     }
@@ -155,6 +174,9 @@ export function revealInvisible(text: string): string {
 
 /** Past this many lines a long block scrolls inside the card with a visible "N more lines" marker (wireframe note 2). */
 export const BLOCK_VISIBLE_LINES = 14;
+
+/** A vend card list (push options) longer than this folds behind "Show {n} more lines" (frame 06, AC-A6): never cut without it. */
+export const VEND_FOLD_LINES = 12;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Founder legal-acceptance card (#12011 PR-C, ADR-319, wireframe 16). A separate, smaller state machine: the card is

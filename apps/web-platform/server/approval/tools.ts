@@ -33,8 +33,9 @@ export type ApprovalToolName = (typeof APPROVAL_TOOL_CALL_TOOLS)[number];
 /**
  * The credential broker's vend name (#11637, ADR-311 D4). It is the one `blocked`-tier member of
  * `APPROVAL_REQUIRED_TOOLS`: never registered as a tool, so a model call naming it is denied before any approval
- * or card code on both runners, and `readCcMcpAllowlist` throws on it. It is a non-tool name consumed only by
- * `server/credential-broker/vend-decision.ts` (list + atomic consume). See the ADR-309 addendum of 2026-11-19.
+ * or card code on both runners, and `readCcMcpAllowlist` throws on it. It is a non-tool name: the broker's
+ * `server/credential-broker/vend-decision.ts` lists and consumes its rows, and since PR-3a the card surfaces (render,
+ * view-model, reattach) show its rows with their own vend card. See the ADR-309 addendum of 2026-11-19.
  */
 export const CREDENTIAL_VEND_TOOL = `${P}credential_vend` as const;
 
@@ -57,7 +58,7 @@ export function isApprovalRequiredTool(toolName: string): toolName is ApprovalRe
   return REQUIRED.has(toolName);
 }
 
-/** True for the eight tool-call names only: the canonicalizer, card render and re-attach entry points read this. */
+/** True for the eight tool-call names only: the tool-call canonicalizer, the PHRASES card and re-attach read this (the vend has its own card). */
 export function isToolCallApprovalTool(toolName: string): toolName is ApprovalToolName {
   return TOOL_CALL.has(toolName);
 }

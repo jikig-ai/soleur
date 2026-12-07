@@ -30,7 +30,7 @@ describe("slice-1 tool set", () => {
     expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
     expect([...APPROVAL_REQUIRED_TOOLS].sort()).toEqual([...Object.values(TOOLS), CREDENTIAL_VEND_TOOL].sort());
     expect(isApprovalRequiredTool(CREDENTIAL_VEND_TOOL)).toBe(true);
-    // The vend is not a tool call: the canonicalizer, card render and re-attach entry points never treat it as one.
+    // The vend is not a tool call: the tool-call canonicalizer and the PHRASES card never treat it as one (it has its own card).
     expect(isToolCallApprovalTool(CREDENTIAL_VEND_TOOL)).toBe(false);
     expect([...APPROVAL_TOOL_CALL_TOOLS]).not.toContain(CREDENTIAL_VEND_TOOL);
   });

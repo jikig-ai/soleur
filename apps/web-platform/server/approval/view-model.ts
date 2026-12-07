@@ -9,9 +9,9 @@
  */
 
 import type { ApprovalWireStatus } from "@/lib/approval-wire";
-import { CANONICAL_VERSION, computeActionHash, type CanonicalAction } from "./canonical";
+import { CANONICAL_VERSION, computeActionHash, type CanonicalAction, type VendCanonicalAction } from "./canonical";
 import { renderApprovalView, type ApprovalView } from "./render";
-import { isToolCallApprovalTool } from "./tools";
+import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
 
 export interface StoredApprovalRow {
   id: string;
@@ -41,20 +41,25 @@ export interface StoredApprovalRowWithRequester extends StoredApprovalRow {
 }
 
 export type ApprovalRead =
-  | { kind: "ok"; action: CanonicalAction; view: ApprovalView }
+  | { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView }
   | { kind: "removed" }
   | { kind: "unverifiable" };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** A name with a card: the eight tool-call names and the credential vend. */
+const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);
+
 export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
   if (row.canonical_action === null || row.canonical_action === undefined) return { kind: "removed" };
   const c = row.canonical_action;
-  if (!isObj(c) || c.v !== CANONICAL_VERSION || typeof c.tool !== "string" || !isToolCallApprovalTool(c.tool) || !isObj(c.fields)) {
-    // A credential-vend row (#11637) has no card in PR-1: it reads `unverifiable` here and never reaches render.
+  // #11637 PR-3a: a credential-vend row is read like a tool-call row. `computeActionHash` refuses any vend action that is not
+  // in exactly the shape `canonicalizeVendAction` builds (Q2), so render only ever sees a builder-shaped action. The stored
+  // action's tool must be the row's own tool name (a vend action on a tool-call row, or the reverse, is unverifiable).
+  if (!isObj(c) || c.v !== CANONICAL_VERSION || !hasCard(c.tool) || c.tool !== row.tool_name || !isObj(c.fields)) {
     return { kind: "unverifiable" };
   }
-  const action = c as unknown as CanonicalAction;
+  const action = c as unknown as CanonicalAction | VendCanonicalAction;
   try {
     const hash = computeActionHash({
       toolName: row.tool_name,

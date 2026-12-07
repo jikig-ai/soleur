@@ -405,6 +405,47 @@ const autonomousPostureSchema = z.strictObject({
   autonomous: z.boolean(),
 });
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
+const approvalViewSpansSchema = z.array(z.strictObject({ text: z.string(), code: z.boolean() }));
+// #11637 PR-3a: the credential vend card's structured view (mirror of `VendView`, server/approval/render.ts).
+const approvalCardVendViewSchema = z.strictObject({
+  kind: z.enum(["git-push", "rest"]),
+  what: z.enum(["push", "request"]),
+  title: approvalViewSpansSchema,
+  subLine: z.string(),
+  warnings: z.array(
+    z.strictObject({
+      kind: z.enum(["force-push", "branch-delete", "rest-delete"]),
+      title: approvalViewSpansSchema,
+      body: approvalViewSpansSchema,
+      note: z.string().nullable(),
+    }),
+  ),
+  changes: z.array(
+    z.strictObject({
+      chip: z.string(),
+      forcePush: z.boolean(),
+      branch: z.string(),
+      ref: z.string(),
+      old: z.string(),
+      new: z.string(),
+      oldNone: z.boolean(),
+      newNone: z.boolean(),
+    }),
+  ),
+  changesLabel: z.string().nullable(),
+  changesHelper: z.string().nullable(),
+  rows: z.array(
+    z.strictObject({
+      label: z.string(),
+      helper: z.string().nullable(),
+      lines: z.array(z.string()),
+      inline: z.boolean(),
+      methodChip: z.string().nullable(),
+      notes: z.array(z.string()),
+    }),
+  ),
+  targets: z.array(z.string()),
+});
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),
   title: z.string(),
@@ -418,6 +459,7 @@ const approvalCardViewSchema = z.strictObject({
   approveLabel: z.literal("Approve"),
   denyLabel: z.literal("Deny"),
   danger: z.boolean(),
+  vend: approvalCardVendViewSchema.optional(),
 });
 const approvalRequestSchema = z.strictObject({
   type: z.literal("approval_request"),

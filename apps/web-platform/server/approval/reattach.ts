@@ -21,7 +21,7 @@
 
 import { REQUESTER_SELF } from "@/lib/approval-copy";
 import type { WSMessage } from "@/lib/types";
-import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction } from "./canonical";
+import { ApprovalCanonicalError, CANONICAL_VERSION, computeActionHash, type CanonicalAction, type VendCanonicalAction } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { reportApprovalOp } from "./ops";
 import { renderApprovalView } from "./render";
@@ -56,9 +56,11 @@ export interface ReemitArgs {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function asCanonical(v: unknown): CanonicalAction | null {
-  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isToolCallApprovalTool(v.tool) || !isObj(v.fields)) return null;
-  return v as unknown as CanonicalAction;
+/** The stored action when it names a tool with a card (the eight tool-call names, or the credential vend since PR-3a). */
+function asCanonical(v: unknown): CanonicalAction | VendCanonicalAction | null {
+  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isObj(v.fields)) return null;
+  if (!isToolCallApprovalTool(v.tool) && v.tool !== CREDENTIAL_VEND_TOOL) return null;
+  return v as unknown as CanonicalAction | VendCanonicalAction;
 }
 
 /** Returns the number of cards re-sent. Never throws: a failure is one op and the inbox row remains the fallback. */
@@ -108,9 +110,8 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
     const live = await listLiveApprovals(a.client(), a.conversationId);
     for (const { approval, requestCount } of live) {
       if (approval.status !== "pending" && approval.status !== "approved") continue;
-      // A credential-vend row (#11637) has no card in PR-1: skip it before reading its action, so it fires no
-      // `reattachFailed` op and never stops the later cards of the conversation.
-      if (approval.tool_name === CREDENTIAL_VEND_TOOL) continue;
+      // #11637 PR-3a: a credential-vend row is re-sent like a tool-call row (its card echoes `action_sha256` on approve). A
+      // vend action that is not builder-shaped fails `computeActionHash` below and is a `reattachFailed`, never a card.
       // The row's own workspace decides whether the flow is on for it (a conversation's rows can sit in another workspace
       // than the one the attaching session is bound to).
       if (!(await enabledFor(approval.workspace_id))) continue;

@@ -16,7 +16,7 @@ import { approvalRequestFrame } from "@/server/approval/card-frame";
 import { APPROVAL_STATUSES } from "@/server/approval/service";
 import { DECIDE_OUTCOMES } from "@/server/approval/decide";
 import { parseWSMessage } from "@/lib/ws-zod-schemas";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES } from "./fixtures";
 
@@ -169,5 +169,45 @@ describe("approval_request wire: actionSha256 exactly for the vend name", () => 
       expect("actionSha256" in f).toBe(false);
       expect(parseWSMessage(f).ok).toBe(true);
     }
+  });
+});
+
+// #11637 PR-3a: the vend card's view is a server render; the client schema accepts exactly that shape.
+describe("approval_request wire: the credential vend view", () => {
+  const vendFrame = (view: unknown) =>
+    approvalRequestFrame({
+      approvalId: ID,
+      conversationId: "c",
+      toolName: CREDENTIAL_VEND_TOOL,
+      actionSha256: "ab".repeat(32),
+      view: view as never,
+      status: "pending",
+      expiresAt: "2030-01-01T00:00:00.000Z",
+      requestCount: 1,
+      viewerRole: "owner",
+      agentWaiting: false,
+    });
+  const push = renderApprovalView(
+    canonicalizeVendAction("git-push", "github.com", {
+      repository: "o/r",
+      updates: [
+        { ref: "refs/heads/main", old: "a".repeat(40), new: "b".repeat(40), fast_forward: "unknown" },
+        { ref: "refs/heads/old", old: "a".repeat(40), new: "0".repeat(40) },
+      ],
+      capabilities: ["report-status"],
+      push_options: ["ci.skip"],
+    }),
+  );
+  const rest = renderApprovalView(
+    canonicalizeVendAction("rest", "api.github.com", { method: "DELETE", repository: "o/r", path: "/repos/o/r/contents/a", query: "", body_sha256: "c".repeat(64) }),
+  );
+
+  test("a git-push and a REST vend view parse", () => {
+    expect(parseWSMessage(vendFrame(push)).ok).toBe(true);
+    expect(parseWSMessage(vendFrame(rest)).ok).toBe(true);
+  });
+
+  test("the vend view stays strict: an unknown key inside it is rejected", () => {
+    expect(parseWSMessage(vendFrame({ ...push, vend: { ...push.vend, extra: 1 } })).ok).toBe(false);
   });
 });

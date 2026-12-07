@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
 
@@ -192,5 +192,69 @@ describe("ApprovalLanding", () => {
   it("an expired-after-approval row renders the calm 04H state", () => {
     render(<ApprovalLanding approvalId={ID} view={view} initial={{ ...initial, status: "expired", decidedAt: "2026-10-28T10:01:00Z" }} requestCount={1} />);
     expect(state()).toBe("expired_after_approval");
+  });
+});
+
+// #11637 PR-3a (AC-A3, AC-A19, AC-L1): a credential vend row on the landing page renders the full vend view, sends the
+// hash it was given on Approve only, and turns a 409 into the out-of-date alert without changing the row.
+describe("ApprovalLanding, credential vend row", () => {
+  const HASH = "cd".repeat(32);
+  const vendView = renderApprovalView(
+    canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/site",
+      updates: [{ ref: "refs/heads/main", old: "a".repeat(40), new: "b".repeat(40), fast_forward: "no" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    }),
+  );
+
+  it("renders the vend view, its warning and the deck sub-line before any decision", () => {
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    expect(screen.getByRole("heading").textContent).toBe("Push to main in example-org/site");
+    expect(screen.getAllByTestId("vend-warning")).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("Approve POSTs { decision, shownActionSha256 } with exactly the hash it was given", async () => {
+    fetchMock.mockResolvedValue(json({ outcome: "decided", approval: { status: "approved", decided_at: "2026-10-28T12:00:00Z" } }));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ decision: "approve", shownActionSha256: HASH });
+  });
+
+  it("Deny POSTs { decision } only", async () => {
+    fetchMock.mockResolvedValue(json({ outcome: "decided", approval: { status: "rejected", decided_at: "2026-10-28T12:00:00Z" } }));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ decision: "deny" });
+  });
+
+  it("a 409 { outcome: stale } shows the out-of-date alert, keeps the row pending and offers a reload, not Approve", async () => {
+    fetchMock.mockResolvedValue(json({ outcome: "stale" }, false, 409));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    await waitFor(() => expect(screen.getByTestId("vend-stale")).toBeTruthy());
+    expect(state()).toBe("pending_owner");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByTestId("vend-reload")).toBeTruthy();
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+  });
+
+  it("a 409 without the stale outcome is the static decide error (fail closed)", async () => {
+    fetchMock.mockResolvedValue(json({ error: "x" }, false, 409));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-decide-error")).toBeTruthy());
+    expect(screen.queryByTestId("vend-stale")).toBeNull();
   });
 });
