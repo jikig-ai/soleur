@@ -19,6 +19,17 @@
 
 set -euo pipefail
 
+# Host politeness (Ref #13637). Off CI this suite shares a developer box with other sessions'
+# builds and suites, and it spawns ~280 short Python processes back to back. Drop this shell
+# (and so every child it spawns) to the lowest CPU and idle I/O class, the same priority that
+# plugins/soleur/scripts/lib/shellcheck-polite.sh uses. Priority only: no assertion, exit code or
+# output changes, and CI (a dedicated runner) is left untouched so its suite-duration
+# measurements stay comparable.
+if [[ -z "${CI:-}" ]]; then
+  renice -n 19 -p "$$" >/dev/null 2>&1 || true
+  ionice -c3 -p "$$" >/dev/null 2>&1 || true
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$SCRIPT_DIR/lint-encryption-posture.py"
 
@@ -36,6 +47,19 @@ fail() {
 
 TMPDIR_TEST="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
+
+# SUT_EXEC — what the fixture cases RUN; $SUT stays what the battery READS (sed mutants, cmp,
+# hermeticity grep, HCL views). Python never caches bytecode for a script run as __main__, so
+# each `python3 "$SUT"` recompiled the ~2k-line source: about a quarter of every call's cost,
+# times ~200 calls (Ref #13637). Compile it ONCE per run, fresh into this run's own tmpdir (no
+# stale cache can exist), and run the bytecode. The SUT imports only the stdlib, so the moved
+# sys.path[0] changes nothing. If compiling fails, fall back to the source so the cases fail
+# with the SUT's own error instead of the suite aborting here.
+SUT_EXEC="$TMPDIR_TEST/sut-bytecode/lint-encryption-posture.pyc"
+if ! python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
+  "$SUT" "$SUT_EXEC" >/dev/null 2>&1; then
+  SUT_EXEC="$SUT"
+fi
 
 TODAY="2026-07-24"
 
@@ -228,14 +252,14 @@ mk_git_data_ledger "$LEDGER_TS1"
 run_case() {
   local name="$1" expected="$2"; shift 2
   local actual=0
-  python3 "$SUT" "$@" >/dev/null 2>&1 || actual=$?
+  python3 "$SUT_EXEC" "$@" >/dev/null 2>&1 || actual=$?
   if [[ "$actual" == "$expected" ]]; then pass "$name"; else fail "$name" "expected exit=$expected actual=$actual"; fi
 }
 
 run_case_reports() {
   local name="$1" expected="$2" needle="$3"; shift 3
   local actual=0 out
-  out="$(python3 "$SUT" "$@" 2>&1)" || actual=$?
+  out="$(python3 "$SUT_EXEC" "$@" 2>&1)" || actual=$?
   if [[ "$actual" != "$expected" ]]; then
     fail "$name" "expected exit=$expected actual=$actual; output: $out"
     return
@@ -417,7 +441,7 @@ run_case_reports "TS-7 plaintext-exception all fields + future expires_on -> PAS
 # the warning is date-driven rather than always printed.
 run_case_reports "TS-7b exception expiring in 7 days -> PASS with an advance warning" 0 "expires in 7 day(s)" \
   --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "2026-08-25"
-TS7C_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "$TODAY" 2>&1)" || true
+TS7C_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$REPO_EXC" --ledger "$LEDGER_TS7" --today "$TODAY" 2>&1)" || true
 if grep -qF "expires in" <<<"$TS7C_OUT"; then fail "TS-7c exception beyond the warning window prints no expiry warning" "output: $TS7C_OUT"; else pass "TS-7c exception beyond the warning window prints no expiry warning"; fi
 
 # ---------------------------------------------------------------------------
@@ -590,7 +614,7 @@ run_case_reports "TS-15 plaintext workspaces citing workspaces_luks apparatus ->
 # PASSes (proves the false-PASS blocker doesn't also false-FAIL the legitimate
 # row) — exit is still 1 overall (the sibling row fails), but the failing-line
 # set must NOT include a message naming workspaces_luks.
-out_ts15="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_TS15" --ledger "$LEDGER_TS15" --today "$TODAY" 2>&1 || true)"
+out_ts15="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$REPO_TS15" --ledger "$LEDGER_TS15" --today "$TODAY" 2>&1 || true)"
 if grep -q 'FAIL:.*hcloud_volume\.workspaces_luks ' <<<"$out_ts15"; then
   fail "TS-15 companion: workspaces_luks row must not independently FAIL" "found a FAIL line naming workspaces_luks: $out_ts15"
 else
@@ -684,7 +708,7 @@ run_case_reports "TS-18 disclosed_as anchor does not resolve for a plaintext-exc
 run_mutation() {
   local mb="$1" marker="$2" repo="$3" ledger="$4"
   local base_rc=0
-  python3 "$SUT" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
+  python3 "$SUT_EXEC" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
   if [[ "$base_rc" != "1" ]]; then
     fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
     return
@@ -719,7 +743,7 @@ score_mutant() {
 run_mutation_sed() {
   local mb="$1" program="$2" repo="$3" ledger="$4"
   local base_rc=0
-  python3 "$SUT" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
+  python3 "$SUT_EXEC" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
   if [[ "$base_rc" != "1" ]]; then
     fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
     return
@@ -1890,7 +1914,7 @@ run_case_reports "WC-66 the invocation line under a quoted top-level key after r
 run_mutation_inverse() {
   local mb="$1" marker="$2" repo="$3" ledger="$4"
   local base_rc=0
-  python3 "$SUT" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
+  python3 "$SUT_EXEC" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || base_rc=$?
   if [[ "$base_rc" != "0" ]]; then
     fail "$mb instrument control: baseline must PASS before mutation" "baseline exit=$base_rc (expected 0)"
     return
@@ -2145,7 +2169,7 @@ PY
 run_case_counted() {
   local name="$1" expected="$2" needle="$3" nfail="$4"; shift 4
   local actual=0 out
-  out="$(python3 "$SUT" "$@" 2>&1)" || actual=$?
+  out="$(python3 "$SUT_EXEC" "$@" 2>&1)" || actual=$?
   if [[ "$actual" != "$expected" ]]; then fail "$name" "expected exit=$expected actual=$actual; output: $out"; return; fi
   if ! grep -qF -- "$needle" <<<"$out"; then fail "$name" "report did not mention '$needle'. output: $out"; return; fi
   if grep -qF -- " ${nfail} failing checks" <<<"$out"; then pass "$name"; else fail "$name" "expected ${nfail} failing checks. output: $out"; fi
@@ -2175,10 +2199,10 @@ run_case_counted "G1-8b a non-normalised docs/legal// spelling -> FAIL" 1 "must 
   --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-8b.json" --today "$TODAY"
 run_case_counted "G1-H2b anchor in both the canonical file and its mirror -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/mirror-ok" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
 run_case_counted "G1-H2d no published mirror tree at all -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-8.json" --today "$TODAY"
-G1_10_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$REPO_TS17" --ledger "$LEDGER_TS18" --today "$TODAY" 2>&1)" || true
+G1_10_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$REPO_TS17" --ledger "$LEDGER_TS18" --today "$TODAY" 2>&1)" || true
 G1_10_N="$(grep -c 'does not resolve' <<<"$G1_10_OUT" || true)"
 if [[ "$G1_10_N" == "1" ]]; then pass "G1-10 TS-18 reports 'does not resolve' exactly once"; else fail "G1-10 TS-18 reports 'does not resolve' exactly once" "count=$G1_10_N output: $G1_10_OUT"; fi
-G1_11_OUT="$(python3 "$SUT" --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11a.json" --today "$TODAY" 2>&1)" || true
+G1_11_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11a.json" --today "$TODAY" 2>&1)" || true
 G1_11_N="$(grep -c 'does not resolve' <<<"$G1_11_OUT" || true)"
 if [[ "$G1_11_N" == "1" ]]; then pass "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once"; else fail "G1-11a cert-off connection, unresolvable anchor: 'does not resolve' exactly once" "count=$G1_11_N output: $G1_11_OUT"; fi
 run_case_counted "G1-11b cert-off connection whose resolvable anchor asserts TLS -> FAIL" 1 "asserts secure transport" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-11b.json" --today "$TODAY"
