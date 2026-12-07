@@ -659,7 +659,7 @@ An unauthenticated request mutates no state.
   2. **Crash tests:** Guard 1, plus the slice B client tests.
   3. **14-day observation period before slice C:** a slice C gate.
   4. **Self-clearing refusals retried:** the client retries non-terminal failures without limit.
-  5. **Rate-limit unavailability:** no longer applies, because there is no rate limit.
+  5. **Rate-limit lockout:** no longer applies, because there is no rate limit.
   6. **Replace refuses without a window:** C7.
   7. **App unavailability message and tester template:** slice B.
 - **Legal (CLO):**

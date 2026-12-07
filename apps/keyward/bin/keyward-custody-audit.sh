@@ -27,12 +27,15 @@
 # nor `policies` (either one, when present, must be an array).
 #
 # Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
-#      read access to account members and user groups), CF_ACCOUNT_ID,
+#      read access to account members and user groups; keyward-admin passes the
+#      deploy token, which can edit the Worker, so the request is confined
+#      below), CF_ACCOUNT_ID,
 #      KEYWARD_ALLOW_TOKEN_IDS, KEYWARD_CUSTODIANS_FILE.
 #      KEYWARD_AUDIT_FIXTURE_DIR replaces the API with <dir>/tokens.json,
 #      <dir>/members.json and <dir>/user_groups.json (tests only).
 #
-# Exit: 0 no flags; 1 at least one flag; 2 could not measure (never read as 0).
+# Exit: 0 no flags; 1 at least one flag; 2 could not measure (never read as 0);
+#       78 refused: shell tracing was on with CF_AUDIT_TOKEN set (#7797).
 set -euo pipefail
 case "$-" in
   *x*)
@@ -62,6 +65,9 @@ fetch_all() {
     return
   fi
   : "${CF_AUDIT_TOKEN:?CF_AUDIT_TOKEN is required}"
+  # --disable does not cover these: a CA override could accept a forged
+  # api.cloudflare.com certificate and a key log would record the session keys.
+  unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE
   local page=1 pages=1 acc='[]' body per_page=50
   while (( page <= pages )); do
     body="$(curl --disable --noproxy '*' --proto '=https' -sS --fail-with-body --max-time 30 \

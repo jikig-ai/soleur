@@ -149,6 +149,8 @@ mkdir -p "$FX/bin"
 cat >"$FX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -u
+# Every call is logged before any check, so an empty log means no request at all.
+printf '%s\n' "${@: -1}" >>"$FAKE_CURL_LOG"
 # --disable must be first (it stops ~/.curlrc parsing) and --noproxy '*' keeps
 # a proxy variable from redirecting the bearer (#7797).
 if [[ $# -ne 12 || $1 != --disable || $2 != --noproxy || $3 != '*' || $4 != --proto || $5 != '=https' \
@@ -160,7 +162,6 @@ re="^https://api\.cloudflare\.com/client/v4/accounts/${FAKE_CURL_ACCT}/(tokens|m
 [[ ${12} =~ $re ]] || { echo "fake curl: unexpected url ${12}" >&2; exit 97; }
 f="$FAKE_CURL_DIR/${BASH_REMATCH[1]//\//_}.${BASH_REMATCH[2]}.json"
 [[ -f $f ]] || { echo "fake curl: no fixture $f" >&2; exit 22; }
-printf '%s\n' "${12}" >>"$FAKE_CURL_LOG"
 cat "$f"
 EOF
 chmod +x "$FX/bin/curl"
@@ -183,10 +184,13 @@ else
   bad "live path page 2: rc=$rc out=$out log=$(cat "$FX/log")"
 fi
 rc=0; out="$(live wrong-token)" || rc=$?
-if [[ "$rc" -eq 2 ]]; then ok "live path: curl failure exits 2"; else bad "live path curl failure exited $rc: $out"; fi
+# The fake's own refusal names the check that fired: only the auth header may.
+if [[ "$rc" -eq 2 && "$out" == *"fake curl: bad auth header"* && "$out" != *"unexpected args"* && "$out" != *"unexpected url"* ]]; then
+  ok "live path: a wrong token is refused by the auth check and exits 2"
+else bad "live path wrong token: rc=$rc out=$out"; fi
 mv "$FX/tokens.2.json" "$FX/tokens.2.held"
 rc=0; out="$(live)" || rc=$?
-if [[ "$rc" -eq 2 ]]; then ok "live path: missing page 2 exits 2"; else bad "live path missing page 2 exited $rc: $out"; fi
+if [[ "$rc" -eq 2 && "$out" == *"no fixture"*"tokens.2.json"* ]]; then ok "live path: missing page 2 exits 2"; else bad "live path missing page 2 exited $rc: $out"; fi
 mv "$FX/tokens.2.held" "$FX/tokens.2.json"
 # A 200 from curl is not an answer: success:false, or a page count the loop
 # cannot trust, exits 2.
@@ -218,8 +222,14 @@ rc=0; out="$(PATH="$FX/bin:$PATH" FAKE_CURL_DIR="$FX" FAKE_CURL_LOG="$FX/log" FA
 if [[ "$rc" -eq 78 && "$out" == *"refusing to trace"* && "$out" != *"tok-secret"* && ! -s "$FX/log" ]]; then
   ok "xtrace with a live token is refused before any request"
 else bad "xtrace refusal: rc=$rc"; fi
+# The refusal keys on the token: a traced fixture run without one still audits.
+rc=0; out="$(env -u CF_AUDIT_TOKEN CF_ACCOUNT_ID=$ACCT KEYWARD_ALLOW_TOKEN_IDS=deploy1 KEYWARD_CUSTODIANS_FILE="$T/clean/custodians" \
+  KEYWARD_AUDIT_FIXTURE_DIR="$T/clean" bash -x "$AUDIT" 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && "$out" != *"refusing to trace"* && "$out" == *"flags=0"* ]]; then
+  ok "xtrace without a token runs the audit"
+else bad "xtrace without a token: rc=$rc"; fi
 
-EXPECTED=59
+EXPECTED=60
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 if [[ "$pass" -lt "$EXPECTED" ]]; then printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED"; exit 1; fi
 printf '%s passed, 0 failed\n' "$pass"
