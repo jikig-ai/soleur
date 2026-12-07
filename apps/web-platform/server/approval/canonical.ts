@@ -257,6 +257,17 @@ const vendSha = z.string().regex(COMMIT_SHA_RE);
 /** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
+/**
+ * The git capability list is a SET (CTO F8, AC-A7): the same capabilities in another order are the same action, so they are
+ * stored sorted by UTF-16 code unit (`Array.prototype.sort` with no comparator, never a locale sort) and a duplicate is
+ * refused, never collapsed. Re-parsing a stored action keeps it unchanged only when it is already in set order, so
+ * `isHashableAction` refuses an unsorted or duplicated list. `push_options` stays an ordered list: the server sees its order.
+ */
+const capabilitySet = z
+  .array(printable(256))
+  .max(64)
+  .refine((caps) => new Set(caps).size === caps.length)
+  .transform((caps) => [...caps].sort());
 const PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
 /** An empty segment, `.` or `..`, also with a matrix parameter (`;x`, `..;x`): a server that strips it would see another path. */
 const DOT_SEGMENT = /^\.{0,2}(?:;|$)/;
@@ -283,7 +294,7 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
     host: z.literal("github.com"),
     repository: vendRepository,
     updates: z.array(z.strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha })).min(1).max(100),
-    capabilities: z.array(printable(256)).max(64),
+    capabilities: capabilitySet,
     push_options: z.array(printable(256)).max(16),
   }),
   z
@@ -292,9 +303,15 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
       method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
       host: z.enum(["api.github.com", "uploads.github.com"]),
       repository: vendRepository,
-      path: z.string().max(2048),
+      // `abort` (AC-A7): an over-cap path or query stops here, so no later check (the in-repository decode, the method-override
+      // parse) ever runs on an unbounded string.
+      path: z.string().max(2048, { abort: true }),
       // No fragment, and no Rack-style method override: the approved method is the method.
-      query: printable(2048).refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
+      query: z
+        .string()
+        .max(2048, { abort: true })
+        .regex(/^[\x21-\x7e]*$/)
+        .refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
       body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .refine((f) => pathInRepository(f.path, f.repository)),

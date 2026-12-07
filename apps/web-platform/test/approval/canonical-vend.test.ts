@@ -87,7 +87,7 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
 
   it("the largest accepted sizes are accepted", () => {
     const u = { ref: `refs/${"r".repeat(250)}`, old: ZERO40, new: SHA40 };
-    const f = { ...gitPush(), updates: Array(100).fill(u), capabilities: Array(64).fill("c".repeat(256)), push_options: Array(16).fill("p".repeat(256)) };
+    const f = { ...gitPush(), updates: Array(100).fill(u), capabilities: Array.from({ length: 64 }, (_, i) => `c${String(i).padStart(2, "0")}`.padEnd(256, "c")), push_options: Array(16).fill("p".repeat(256)) };
     expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(100);
     const prefix = "/repos/example-org/example-repo/";
     const path = prefix + "p".repeat(2048 - prefix.length);
@@ -265,7 +265,8 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     ["a ref with an invisible character", "git-push", { updates: [{ ref: "refs/heads/a\u202eb", old: ZERO40, new: SHA40 }] }],
     ["a ref over 255", "git-push", { updates: [{ ref: `refs/${"r".repeat(251)}`, old: ZERO40, new: SHA40 }] }],
     ["101 updates", "git-push", { updates: Array(101).fill({ ref: "refs/heads/x", old: ZERO40, new: SHA40 }) }],
-    ["65 capabilities", "git-push", { capabilities: Array(65).fill("c") }],
+    ["65 capabilities", "git-push", { capabilities: Array.from({ length: 65 }, (_, i) => `c${i}`) }],
+    ["a duplicated capability", "git-push", { capabilities: ["report-status", "report-status"] }],
     ["a capability over 256", "git-push", { capabilities: ["c".repeat(257)] }],
     ["a capability with a control byte", "git-push", { capabilities: ["a\nb"] }],
     ["17 push options", "git-push", { push_options: Array(17).fill("p") }],
@@ -371,5 +372,69 @@ describe("computeActionHash over a vend action", () => {
     const action = canonicalizeVendAction("git-push", "github.com", gitPush());
     expect(canonicalJson({ tool_name: CREDENTIAL_VEND_TOOL, workspace_id: WORKSPACE_ID, conversation_id: CONVERSATION_ID, action })).toBe(KAT_TEXT);
     expect(hashOf(action)).toBe(KAT_HASH);
+  });
+});
+
+// #11637 PR-3a Phase A0 (CTO F8, AC-A7): `capabilities` is a set (sorted by UTF-16 code unit, duplicates refused) so a client
+// that sends the same capabilities in another order asks for the same action; `push_options` is a list whose order the server
+// sees, so it stays as sent. `path` and `query` stop at their length cap before any further check runs on them.
+describe("canonicalizeVendAction: capabilities set, push_options list, abort caps (AC-A7)", () => {
+  it("capabilities are stored sorted by code unit, whatever order they arrive in", () => {
+    const a = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["b", "B", "a"] });
+    // Code-unit order puts "B" (0x42) before "a" (0x61); a locale sort would not.
+    expect(a.fields.capabilities).toEqual(["B", "a", "b"]);
+    const b = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["a", "b", "B"] });
+    expect(canonicalJson(b)).toBe(canonicalJson(a));
+    expect(hashOf(b)).toBe(hashOf(a));
+  });
+
+  it("a duplicated capability is refused, never collapsed", () => {
+    expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["atomic", "atomic"] }), "invalid_input");
+  });
+
+  it("push_options keep their order, and the order changes the hash", () => {
+    const ab = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), push_options: ["b", "a"] });
+    expect(ab.fields.push_options).toEqual(["b", "a"]);
+    const ba = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), push_options: ["a", "b"] });
+    expect(hashOf(ab)).not.toBe(hashOf(ba));
+  });
+
+  it("an action whose capabilities are not in set order is not hashable", () => {
+    const good = canonicalizeVendAction("git-push", "github.com", { ...gitPush(), capabilities: ["a", "b"] });
+    const unsorted = { ...good, fields: { ...good.fields, capabilities: ["b", "a"] } } as VendCanonicalAction;
+    const duplicated = { ...good, fields: { ...good.fields, capabilities: ["a", "a"] } } as VendCanonicalAction;
+    expectCode(() => hashOf(unsorted), "bad_hash_input");
+    expectCode(() => hashOf(duplicated), "bad_hash_input");
+    expect(hashOf(good)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("an over-long query is refused before the method-override check parses it", () => {
+    const parse = vi.spyOn(globalThis, "URLSearchParams");
+    try {
+      canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "q".repeat(2048) });
+      expect(parse).toHaveBeenCalledTimes(1); // control: an in-cap query is parsed once
+      parse.mockClear();
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "q".repeat(2049) }), "invalid_input");
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("an over-long path is refused before the in-repository check decodes it", () => {
+    const decode = vi.spyOn(globalThis, "decodeURIComponent");
+    const prefix = "/repos/example-org/example-repo/";
+    try {
+      canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: prefix + "p".repeat(2048 - prefix.length) });
+      expect(decode).toHaveBeenCalledTimes(1); // control: an in-cap path is decoded once
+      decode.mockClear();
+      expectCode(
+        () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: prefix + "p".repeat(2049 - prefix.length) }),
+        "invalid_input",
+      );
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
   });
 });
