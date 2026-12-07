@@ -2534,15 +2534,32 @@ async function bundlePathHeldElsewhere(
  */
 async function sendJobEmailBounded(jobId: string, kind: "ready" | "failed", send: () => Promise<boolean>): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
+  let didTimeout = false;
   try {
     const timedOut = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), JOB_ROW_CALL_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        didTimeout = true;
+        resolve("timeout");
+      }, JOB_ROW_CALL_TIMEOUT_MS);
       timer.unref?.();
     });
-    const sent = send().catch((err: unknown) => {
-      log.error({ jobId, kind, err }, "DSAR job email threw");
-      return false;
-    });
+    const sent = Promise.resolve()
+      .then(send)
+      .catch((err: unknown) => {
+        // #8629: reportSilentFallback calls logger.error({ err }) before Sentry.captureException.
+        // Passing an Error instance lets pino-mirror mark it captured first so @sentry/core drops
+        // `op: "dsar-export-email-throw"`. Convert Error instances to a plain { name, message }
+        // object so reportSilentFallback takes the captureMessage path while redactErrorForEmit
+        // still scrubs any email substrings in message.
+        const plainErr = err instanceof Error ? { name: err.name, message: err.message } : err;
+        reportSilentFallback(plainErr, {
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: `DSAR ${kind} email threw`,
+          extra: { jobId, kind, afterTimeout: didTimeout },
+        });
+        return false;
+      });
     if ((await Promise.race([sent, timedOut])) === "timeout") {
       warnSilentFallback(new Error(`DSAR ${kind} email timed out`), {
         feature: "dsar-export",

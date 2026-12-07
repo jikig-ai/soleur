@@ -583,17 +583,11 @@ runcmd:
   - /usr/local/bin/workspaces-luks-provision.sh
   - mountpoint -q /mnt/data && [ "$(findmnt -no SOURCE /mnt/data)" = /dev/mapper/workspaces ] || { soleur-boot-emit workspaces_luks_not_mounted fatal; poweroff -f; }
 
-  # Create workspace and plugin directories
-  - mkdir -p /mnt/data/workspaces
-  - mkdir -p /mnt/data/plugins/soleur
-
-  # Grant deploy user ownership of /mnt/data
-  # (deploy user manages containers via webhook/ci-deploy.sh)
+  # /mnt/data dirs: deploy owns root, UID 1001 owns workspaces + first-boot worktrees/claude (#13365)
+  - mkdir -p /mnt/data/workspaces /mnt/data/plugins/soleur
   - chown -R deploy:deploy /mnt/data
-
-  # Workspace dir must be owned by soleur UID 1001 (must match apps/web-platform/Dockerfile)
-  # Set after recursive chown so it isn't overridden
   - chown 1001:1001 /mnt/data/workspaces
+  - sh -eu -c 'b=/mnt/data/worktrees/first-boot; for p in /mnt/data/worktrees "$b" "$b/worktrees" "$b/claude" "$b/claude/projects"; do [ ! -L "$p" ]; done; mkdir -p "$b/worktrees" "$b/claude/projects"; chown -R 1001:1001 "$b"; chmod 0700 "$b" "$b/worktrees" "$b/claude" "$b/claude/projects"' || exit 1
 
   # Install cloudflared as a pinned .deb + sha256 — NOT the rotating apt repo (eMudhra floor
   # 2026.10.2; unpinned apt can resurrect a below-floor binary). Ungated like webhook: only
@@ -835,6 +829,8 @@ runcmd:
       -e SOLEUR_HOST_PRIVATE_IP=${private_ip} \
       -e SOLEUR_HOST_KEY= \
       -v /mnt/data/workspaces:/workspaces \
+      -v /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees \
+      -v /mnt/data/worktrees/first-boot/claude:/home/soleur/.claude \
       -v /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro \
       -v /mnt/data/inngest-link/inngest-ca.pem:/etc/soleur/inngest-ca.pem:ro \
       -e SOLEUR_EGRESS_REAPER=1 \

@@ -210,6 +210,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3000	measured
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	81000	measured
 apps/web-platform/infra/workspaces-luks-verify.test.sh	0	measured
 apps/web-platform/infra/workspaces-luks.test.sh	5000	measured
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	4000	floor
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	9000	measured
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	0	measured
 apps/web-platform/infra/zot-config-deadlines.test.sh	7000	measured
