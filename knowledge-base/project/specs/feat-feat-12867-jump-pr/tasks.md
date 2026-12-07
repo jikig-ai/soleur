@@ -47,7 +47,7 @@ lane: cross-domain
 
 - [x] 7.1 Design-validity pass (simplicity, architecture); CTO rulings D1-D7 recorded in the plan's "Amendments from the review of #13671".
 - [x] 7.2 Reader places lines by `ts`, tail proof, fresh-start, row cap (D3); emitter: cut read, cursor-lookup failure exits 75 (D4), jump-set parse removed (D2), journald suppression notice as gap (D7), alive only after a complete read.
-- [ ] 7.3 Full panel on the fixed code; fixes; Review-Evidence comment.
+- [x] 7.3 Full panel on the fixed code (13 seats); fixes in e0e78a9ef5; Review-Evidence comment.
 
 ## Later PRs (own branches)
 
