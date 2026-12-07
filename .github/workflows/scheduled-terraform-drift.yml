@@ -3190,6 +3190,360 @@ jobs:
               exit 1 ;;
           esac
 
+  # ── (#13587, epic #10390) DEPLOY-CHANNEL NAMES STAY OUT OF THE TERRAFORM CREDENTIAL CONFIG (NAMES ONLY) ──────────
+  #
+  # WHAT IT PROVES. No name of the deploy-channel credential family is present in soleur/prd_terraform, the Terraform
+  # credential config every branch can reach. #9294 moved those credentials out of it; until #13461 a re-planted name
+  # also broke the PR plan ("No value for required variable"), and PR #13586 removed that signal by giving the PR plan
+  # inert inputs.
+  # This job is its replacement (CTO ruling F6 of the archived #13461 spec, specs/archive/20261205-233844-feat-one-shot-
+  # 11927-13461-dev-key-skip-redeploy-plan-placeholders/; rulings F2-F8 and D1-D6 of the #13587 spec). The family is
+  # derived at run time from the `@stems` record of tests/scripts/trio-baseline.tsv by
+  # scripts/check-deploy-channel-absent-prd-terraform.sh, so neither this job nor that script spells a stem.
+  #
+  # THE TOKEN CAN READ EVERY VALUE OF THAT CONFIG; THE CHECK READS NAMES ONLY. The repository secret DOPPLER_TOKEN is
+  # bound in the probe step's env and nowhere else (a suite pins exactly one binding). The script lists names only,
+  # requires every listed value to be exactly {} (else could-not-read, printing nothing), discards the CLI's stderr,
+  # unsets the token after the listing and prints only its closed vocabulary through one printer. The job-level
+  # `if:` below is hygiene, not a boundary: a write-access branch dispatch of an edited copy of this file runs no PR
+  # guard. That is the existing exposure of the repository-level DOPPLER_TOKEN, already bound by other steps of this
+  # workflow and described by ADR-241; it is not new to this job. plugins/soleur/test/deploy-channel-absent-check.test.sh
+  # protects MERGED code (a leaking edit reds its PR). The first completed runs after merge are read line by line by
+  # the follow-through probe scripts/followthroughs/deploy-channel-first-run-log-13587.sh.
+  #
+  # VERDICTS. clean (green), present (p1 issue, red), could-not-read (p2 issue with a distinct title, red). The
+  # could-not-perform filer is the COMPLEMENT of clean and present, so an empty verdict (a crashed or skipped probe)
+  # files too. A clean run closes only the could-not-read issue; it COMMENTS on an open finding issue and leaves it
+  # open, because a re-planted name's value sat in a branch-reachable config and absence alone is not resolution: the
+  # owner closes it after rotating that credential (cloudflare-service-token-rotation.md, "Names-only absence check").
+  #
+  # NOTHING CONSUMES THIS JOB'S CONCLUSION. cron-terraform-drift.ts only dispatches the workflow, and no Sentry check-in
+  # covers this job (tracked: #10430), so a red run alone reaches nobody: the issue filers, the email step (on a present
+  # verdict, when the could-not-perform filer CREATES its issue -- once per could-not-read episode -- and when a filer
+  # or the clear step fails) and the gate below are the channel. A skipped job inside an otherwise healthy run is not
+  # seen by anything yet; #10430 is asked to read `needs.deploy-channel-absent-check.result`.
+  #
+  # BOUNDED WAITS. The job has a 20-minute ceiling, above the sum of the step bounds (2 + 3 + 2 + 1 + 2 + 2 + 2 = 14; a
+  # suite pins it above that sum). Inside the probe, the listing runs under `timeout -k 5 60`. The Doppler CLI install
+  # is bounded by its step's timeout-minutes (3), not by curl's `--max-time 120`, which bounds a single attempt of a
+  # `--retry 3` download. The notify step is bounded inside its own action and the gate is a case statement.
+  #
+  # RETIREMENT. When the `@stems` record is retired (the list mirrors the header of the check script): delete
+  # scripts/check-deploy-channel-absent-prd-terraform.sh and its suite scripts/check-deploy-channel-absent-prd-terraform.test.sh,
+  # this job, the wiring suite plugins/soleur/test/deploy-channel-absent-check.test.sh, the probe
+  # scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite; the scripts/test-all.sh run_suite lines of
+  # the two scripts/ suites (the wiring suite has none); the scripts/lib/test-affected-paths.sh arrays and the
+  # scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv rows of all three suites; the section "Names-only absence
+  # check" of knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
+  # (#names-only-absence-check-13587); and the row in infra-credential-tiers-8209.md. Re-census with
+  # `git grep deploy-channel-absent`.
+  deploy-channel-absent-check:
+    runs-on: ubuntu-24.04
+    # Above the sum of the step bounds (2 + 3 + 2 + 1 + 2 + 2 + 2 = 14): the job cap must never fire before a step's own.
+    timeout-minutes: 20
+    # Hygiene only, NOT a security boundary (see the header above).
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      # Byte-identical to the sole-copy-protection-check job's step (a suite pins the two equal); a shared step is #10431.
+      - name: Install Doppler CLI (pinned)
+        id: doppler_cli
+        timeout-minutes: 3
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP}/doppler-cli"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
+
+      # The ONLY step that binds the token. The run line, the step name and the absence of a `shell:` key are read by
+      # the first-run log probe (its allowlist pins the echoed source), so change them together with that probe.
+      # The exit status is kept (no `|| true`): present (1) and could-not-read (2) end this step red, and every later
+      # step keys on the verdict output, never on this step's outcome.
+      - name: Check the deploy-channel names stay out of prd_terraform
+        id: probe
+        if: ${{ !cancelled() && steps.doppler_cli.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: bash scripts/check-deploy-channel-absent-prd-terraform.sh
+
+      # The filers file under these labels; create any that is missing (the sibling jobs' create-if-missing pattern,
+      # same descriptions and colours). `gh label create` on an existing label fails, hence `|| true`.
+      - name: Ensure the deploy-channel check's issue labels exist
+        id: labels
+        if: always() && steps.probe.outputs.verdict != 'clean'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create "infra-drift" --description "Terraform detected infrastructure drift" --color "D93F0B" 2>/dev/null || true
+          gh label create "action-required" --description "Needs a human action" --color "B60205" 2>/dev/null || true
+          gh label create "priority/p1-high" --description "High priority" --color "D93F0B" 2>/dev/null || true
+          gh label create "priority/p2-medium" --description "Medium priority" --color "FBCA04" 2>/dev/null || true
+
+      # ── Finding filer: a family name is present. Exact-title dedupe among open infra-drift issues (the search flag
+      # matches fuzzily, so it is not used). While the condition holds each run adds ONE comment. A list failure creates
+      # nothing and fails the step (fail-closed). The body is public-safe: the matched NAMES only (no value, length or
+      # hash, no full key list), the run link and the runbook.
+      - name: File an issue when a deploy-channel name is in prd_terraform
+        id: file_finding
+        timeout-minutes: 2
+        if: always() && steps.probe.outputs.verdict == 'present'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERDICT: ${{ steps.probe.outputs.verdict }}
+          MATCHED: ${{ steps.probe.outputs.matched }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          RUNBOOK="${SERVER_URL}/${REPOSITORY}/blob/main/knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"
+          if ! [[ "${MATCHED:-}" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]]; then MATCHED="(unreadable)"; fi
+          TITLE="infra: a deploy-channel credential name is back in the Terraform credential config"
+          list_status=0
+          OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::deploy_channel_finding_list_failed — could not query open infra-drift issues (gh exit ${list_status}); declining to create a possible duplicate. The finding reached no issue this run."
+            exit 1
+          fi
+          EXISTING="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t) | .number] | .[0] // empty' <<<"$OPEN")" \
+            || { echo "::error::deploy_channel_finding_list_unreadable — the issue list was not valid JSON."; exit 1; }
+          COMMENT="Run ${RUN_URL}: verdict ${VERDICT:-none}; matched names: ${MATCHED}."
+          if [[ -n "$EXISTING" ]]; then
+            if gh issue comment "$EXISTING" --body "$COMMENT"; then
+              echo "Commented on #${EXISTING}."
+              exit 0
+            fi
+            echo "::error::deploy_channel_finding_comment_failed — could not comment on #${EXISTING}; this run's finding reached no issue update."
+            exit 1
+          fi
+          BODY="${RUNNER_TEMP:?}/deploy-channel-finding.md"
+          {
+            echo "A name from the deploy-channel credential family is present in the Terraform credential config (soleur/prd_terraform). That config is readable from any branch, and these credentials were moved out of it on purpose (#9294): a value stored there can be used to forge production deploys."
+            echo ""
+            echo "- Matched names: ${MATCHED}"
+            echo "- Run: ${RUN_URL}"
+            echo "- Runbook: ${RUNBOOK} (section \"Names-only absence check\")"
+            echo ""
+            echo "Removing the name from soleur/prd_terraform is a production write: the owner authorizes and performs it. Because its value sat in a branch-reachable config, the planted credential must also be ROTATED with the runbook's own rotation steps. A later clean run comments here but does not close this issue; the owner closes it after the rotation."
+            echo ""
+            echo "This workflow only reads names. It printed no value and changes nothing."
+            echo ""
+            echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
+          } > "$BODY"
+          create_status=0
+          CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p1-high \
+            --milestone "Post-MVP / Later" --body-file "$BODY" 2>&1)" || create_status=$?
+          if (( create_status != 0 )) && grep -qi 'milestone' <<<"$CREATED"; then
+            echo "::warning::the milestone was rejected; filing without it so the finding still files."
+            create_status=0
+            CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p1-high \
+              --body-file "$BODY" 2>&1)" || create_status=$?
+          fi
+          echo "$CREATED"
+          rm -f "$BODY"
+          if (( create_status != 0 )); then
+            echo "::error::deploy_channel_finding_create_failed — gh issue create did not succeed; this finding may have reached no issue."
+            exit 1
+          fi
+
+      # ── Could-not-perform filer: the COMPLEMENT of clean and present, so an empty verdict (a probe that crashed, timed
+      # out or never ran) files too. One comment per run while it holds. The probe's `reason` output (a slug from the
+      # check script's closed set) is printed as `Cause:`. Output `created=true` is written ONLY on the successful
+      # create path (never on a comment), so the email below fires once per could-not-read episode.
+      - name: File an issue when the deploy-channel names check could not read prd_terraform
+        id: file_cnp
+        timeout-minutes: 2
+        if: >-
+          always()
+          && steps.probe.outputs.verdict != 'clean'
+          && steps.probe.outputs.verdict != 'present'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERDICT: ${{ steps.probe.outputs.verdict }}
+          REASON: ${{ steps.probe.outputs.reason }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          # The same closed set as the gate: anything else (empty included) is printed as none.
+          case "${VERDICT:-}" in
+            clean|present|could-not-read) ;;
+            *) VERDICT="none" ;;
+          esac
+          if ! [[ "${REASON:-}" =~ ^deploy_channel_[a-z_]+$ ]]; then REASON="none"; fi
+          TITLE="infra: the deploy-channel names-only check could not read the Terraform credential config"
+          list_status=0
+          OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::deploy_channel_cnp_list_failed — could not query open infra-drift issues (gh exit ${list_status}); declining to create a possible duplicate. The unperformed check reached no issue this run."
+            exit 1
+          fi
+          EXISTING="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t) | .number] | .[0] // empty' <<<"$OPEN")" \
+            || { echo "::error::deploy_channel_cnp_list_unreadable — the issue list was not valid JSON."; exit 1; }
+          COMMENT="Run ${RUN_URL}: verdict ${VERDICT:-none}. Cause: ${REASON}. The names-only check is still not able to run."
+          if [[ -n "$EXISTING" ]]; then
+            if gh issue comment "$EXISTING" --body "$COMMENT"; then
+              echo "Commented on #${EXISTING}."
+              exit 0
+            fi
+            echo "::error::deploy_channel_cnp_comment_failed — could not comment on #${EXISTING}."
+            exit 1
+          fi
+          BODY="${RUNNER_TEMP:?}/deploy-channel-cnp.md"
+          {
+            echo "The check that keeps deploy-channel credential names out of the Terraform credential config (soleur/prd_terraform) could not complete, so this run made no statement about that config."
+            echo ""
+            echo "- Check verdict: ${VERDICT:-none}"
+            echo "- Cause: ${REASON}"
+            echo "- Run: ${RUN_URL}"
+            echo ""
+            echo "Open the linked run and read the probe step (or the first failed step before it): its one error slug names the cause. deploy_channel_listing_failed: the names listing failed or timed out (check that the DOPPLER_TOKEN repository secret can still read soleur/prd_terraform). deploy_channel_listing_unparseable or deploy_channel_listing_not_names_only: the CLI answered in an unexpected shape, so the check refused to read it. deploy_channel_stems_unparseable: the @stems record of tests/scripts/trio-baseline.tsv is missing or malformed. deploy_channel_check_incomplete or an empty verdict: the probe ended without a verdict."
+            echo ""
+            echo "Cause: none means the check step did not run or did not finish; read the first failed step of the run (for example the Doppler CLI install)."
+            echo ""
+            echo "This workflow only reads names. A clean run closes this issue."
+            echo ""
+            echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
+          } > "$BODY"
+          create_status=0
+          CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p2-medium \
+            --milestone "Post-MVP / Later" --body-file "$BODY" 2>&1)" || create_status=$?
+          if (( create_status != 0 )) && grep -qi 'milestone' <<<"$CREATED"; then
+            echo "::warning::the milestone was rejected; filing without it so the issue still files."
+            create_status=0
+            CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p2-medium \
+              --body-file "$BODY" 2>&1)" || create_status=$?
+          fi
+          echo "$CREATED"
+          rm -f "$BODY"
+          if (( create_status != 0 )); then
+            echo "::error::deploy_channel_cnp_create_failed — gh issue create did not succeed; the unperformed check may have reached no issue."
+            exit 1
+          fi
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+      # ── Clear step: a clean run CLOSES the could-not-read issue (bot-authored only) and only COMMENTS on an open
+      # finding issue (the owner closes that one after rotating the planted credential), once: when the finding issue's
+      # last comment BY THIS WORKFLOW already carries the "name no longer present" note, it is not commented again. A human-opened issue
+      # is left alone (a ::notice:: only). A list, author or comment lookup failure reds the step.
+      - name: Clear the deploy-channel check issues on a clean run
+        id: clear
+        timeout-minutes: 2
+        if: always() && steps.probe.outputs.verdict == 'clean'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERDICT: ${{ steps.probe.outputs.verdict }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          FINDING="infra: a deploy-channel credential name is back in the Terraform credential config"
+          CNP="infra: the deploy-channel names-only check could not read the Terraform credential config"
+          list_status=0
+          OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::deploy_channel_clear_list_failed — could not query open infra-drift issues (gh exit ${list_status}); nothing was cleared this run."
+            exit 1
+          fi
+          failed=0
+          for T in "$CNP" "$FINDING"; do
+            for N in $(jq -r --arg t "$T" '.[] | select(.title == $t) | .number' <<<"$OPEN"); do
+              AUTHOR="$(gh issue view "$N" --json author --jq '.author.login')" || AUTHOR=""
+              if [[ -z "$AUTHOR" ]]; then
+                echo "::error::deploy_channel_clear_author_lookup_failed — could not read the author of #${N}; it was left open and not commented."
+                failed=1; continue
+              fi
+              case "$AUTHOR" in
+                github-actions|app/github-actions|github-actions\[bot\]) ;;
+                *) echo "::notice::#${N} was not opened by this workflow; left open and not commented."; continue ;;
+              esac
+              if [[ "$T" == "$CNP" ]]; then
+                if ! gh issue comment "$N" --body "cleared in run ${RUN_URL}: verdict ${VERDICT}, the names-only check read the config"; then failed=1; continue; fi
+                if ! gh issue close "$N"; then failed=1; fi
+              else
+                # Only this workflow's own comments count (the same logins as the author check above), so a human
+                # comment after the note does not re-arm it.
+                LAST="$(gh issue view "$N" --json comments --jq '.comments | map(select(.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | last | .body // ""')" || {
+                  echo "::error::deploy_channel_clear_comment_lookup_failed — could not read the bot comments of #${N}; it was not commented."
+                  failed=1; continue
+                }
+                if [[ "$LAST" == *"name no longer present"* ]]; then
+                  echo "#${N} already carries the clean-run note; not commented again."
+                  continue
+                fi
+                if ! gh issue comment "$N" --body "name no longer present in run ${RUN_URL}; close this issue once the planted credential is rotated"; then failed=1; fi
+              fi
+            done
+          done
+          if (( failed == 1 )); then
+            echo "::error::deploy_channel_clear_incomplete — at least one open deploy-channel check issue could not be updated."
+            exit 1
+          fi
+
+      # A failed filer or clear step is the one case where nothing else reaches the owner (CTO deepen ruling D1); a
+      # present verdict (CTO ruling R-Q1) and a NEWLY created could-not-read issue (R-Q2: once per episode, then the p2
+      # issue carries it) also email. Fixed text plus the run link; no names. It must never fail the job itself.
+      - name: Email notification (deploy-channel names check)
+        id: notify
+        if: >-
+          always()
+          && (steps.probe.outputs.verdict == 'present'
+              || steps.file_cnp.outputs.created == 'true'
+              || steps.file_finding.outcome == 'failure'
+              || steps.file_finding.outcome == 'cancelled'
+              || steps.file_cnp.outcome == 'failure'
+              || steps.file_cnp.outcome == 'cancelled'
+              || steps.clear.outcome == 'failure'
+              || steps.clear.outcome == 'cancelled')
+        continue-on-error: true
+        uses: ./.github/actions/notify-ops-email
+        with:
+          subject: '[INFRA DRIFT] The deploy-channel names check needs attention'
+          body: '<p><strong>The twice-daily deploy-channel names-only check needs attention:</strong> it found a deploy-channel credential name in the Terraform credential config, opened a could-not-read issue, or could not file, comment on or clear its issue. Verdict: <code>${{ steps.probe.outputs.verdict }}</code>.</p><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> and read the probe step and any failed step: its error slug names the cause.</p><p>Issue filers: finding filer <code>${{ steps.file_finding.outcome }}</code>, could-not-perform filer <code>${{ steps.file_cnp.outcome }}</code>, clear step <code>${{ steps.clear.outcome }}</code>. A verdict of <code>present</code> means a deploy-channel credential name is in the Terraform credential config: removing it is an owner-authorized production write, and the planted credential must be rotated (cloudflare-service-token-rotation.md).</p>'
+          resend-api-key: ${{ secrets.RESEND_API_KEY }}
+
+      # LAST, after the filers: red on every verdict that is not clean, an empty verdict included. Not continue-on-error.
+      - name: Fail the run on any verdict that is not clean
+        id: gate
+        if: always()
+        env:
+          VERDICT: ${{ steps.probe.outputs.verdict }}
+        run: |
+          set -uo pipefail
+          case "${VERDICT:-}" in
+            clean) echo "deploy-channel-absent-check gate verdict=clean" ;;
+            *)
+              echo "::error::deploy-channel-absent-check gate verdict=${VERDICT:-none}"
+              exit 1 ;;
+          esac
+
   # ── (#7025, R9) RUNG-2 REHEARSAL ORPHAN SWEEP ──────────────────────────────────────
   #
   # WHY THIS IS A SEPARATE JOB AND NOT A CLAIM ABOUT THE DRIFT CHECK ABOVE. An earlier draft

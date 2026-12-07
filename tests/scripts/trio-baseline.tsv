@@ -22,11 +22,15 @@
 # 'Ruled by' lines are self-attested text in this repository: the ratchet defends against accident and drift, not
 # against a PR author (the platform does not require a second reviewer).
 #
-# PRODUCTION CONSUMER OF @stems (Ruled by CTO agent, 2026-11-20, D-1): scripts/sweep-followthroughs.sh parses the
-# @stems record below AT RUNTIME on every cron invocation, fail-closed — exactly one ^@stems record of
-# comma-separated ^[A-Z][A-Z0-9_]*$ names, else non-zero exit on both sweep arms. Any edit that adds, drops,
-# duplicates, re-formats or re-cases a stem reds the production sweeper at its next tick. Keep the record exactly
-# in step with the scanner constant.
+# PRODUCTION CONSUMERS OF @stems (two). (1) Ruled by CTO agent, 2026-11-20, D-1: scripts/sweep-followthroughs.sh
+# parses the @stems record below AT RUNTIME on every cron invocation, fail-closed — exactly one ^@stems record of
+# comma-separated ^[A-Z][A-Z0-9_]*$ names, else non-zero exit on both sweep arms. (2) #13587 (CTO ruling F2,
+# 2026-12-06): scripts/check-deploy-channel-absent-prd-terraform.sh, run twice daily by the deploy-channel-absent-check
+# job of scheduled-terraform-drift.yml, derives the name family it looks for in soleur/prd_terraform from the same
+# record with the same parse (and also requires >= 3 stems), else verdict could-not-read. Any edit that adds, drops,
+# duplicates, re-formats or re-cases a stem reds the production sweeper at its next tick and moves that check (its
+# suite's row 10 parses this committed file, so a reshaped record reds on the PR). Keep the record exactly in step
+# with the scanner constant.
 #
 # Records (tab-separated; '#' lines and blank lines are ignored):
 #   @stems / @exempt / @binary / @kbcode   the pinned guard constants (stems of the name family; the structural
