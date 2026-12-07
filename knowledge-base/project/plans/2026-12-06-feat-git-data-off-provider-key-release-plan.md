@@ -57,9 +57,11 @@ Phase 3 (online re-encrypt) is deferred to #13633.
 
 ### Property List
 
+<!-- lint-infra-ignore start: keyward custody design (ADR-341, CTO D2): these are threat-model properties and the attended-by-design deploy/unlock path, not operator runbook steps -->
 - **P1:** Without the host's live cooperation, the volume can be unlocked only by (a) Hetzner and Cloudflare together, (b) Hetzner alone **once, detected and paged**, because `host.key` is on the root disk and Hetzner routes the pinned IP, or (c) the operator's offline recovery material. No secret store or state reader is enough.
 - **P2:** The host unlocks unattended on every reboot, and a harmless event never needs the operator.
 - **P3:** Every release pages the operator. Replays are refused, and clone evidence (a lower counter, or a valid signature from the wrong IP) is paged.
+<!-- lint-infra-ignore end -->
 - **P4:** One signed operator command, from a laptop or a phone key, stops all releases. Re-enabling them needs the laptop key.
 - **P5:** Losing keyward, the Cloudflare account or the KEK does not lose the data, once the operator has acknowledged the recovery copy.
 - **P6:** A change to keyward's deployed code, bindings or exposure is detected within about an hour.
@@ -74,7 +76,9 @@ Phase 3 (online re-encrypt) is deferred to #13633.
 - `@sentry/cloudflare` and a bundler. **Cut**: a raw envelope `fetch` covers P7.
 - **v2 cuts** (C1–C3; both review panels fired, so delete was preferred over fix):
   - Rotating credential, epoch and `/v1/confirm`; heartbeat endpoint and `keyward-heartbeat` timer; the concurrent-boot refusal; the host-request timestamp; the rate limit; **every automatic self-lock**. Each one only stops a second release of a static passphrase, and each produced false locks of the real host (a lost response, a crash between counter persist and send, a curl retry, a fast reboot, boot before NTP, a reboot loop). P3 detection is kept through per-release paging.
+<!-- lint-infra-ignore start: keyward custody design (ADR-341, CTO D2): these are threat-model properties and the attended-by-design deploy/unlock path, not operator runbook steps -->
   - The R2 escrow bucket, `/v1/escrow`, `escrow-get` and `recovery-import`. An escrow on Cloudflare cannot satisfy P5 if the Cloudflare account is lost. age(R) is about 250 bytes and lives in the DO until the operator acknowledges an offline copy. Header backup belongs with git-data backup (#13350).
+<!-- lint-infra-ignore end -->
   - The Better Stack sink and its provider. Sentry pages, and a silent Sentry is caught by `telemetry_failures` → `/health` degraded.
   - The committed `DEPLOYED_SHA256`. The watcher computes the expected hash from `main` at runtime.
 - Phase 3 online re-encrypt → **deferred** to #13633, blocked on #13350.
@@ -413,7 +417,9 @@ As in Proposed Solution.
 
 ## User-Brand Impact
 
+<!-- lint-infra-ignore start: keyward custody design (ADR-341, CTO D2): these are threat-model properties and the attended-by-design deploy/unlock path, not operator runbook steps -->
 - **If this lands broken, the user experiences:** git-data fails to unlock after a reboot or replace. Every session, clone and push fails closed, and the app shows a "temporarily unavailable, operator alerted" message (slice B). This lasts until keyward recovers, since non-terminal failures are retried indefinitely, or until the operator acts: an arm, a window, or break-glass. In slice B the Doppler fallback bounds the outage; after slice C, R is the bound.
+<!-- lint-infra-ignore end -->
 - **If this leaks, the user's data is exposed via:**
   - a keyward deploy (any credential that can edit the Worker or mint a token that can, or a Pages Function binding the DO, which still needs the host signature) reading the KEK, combined with a Hetzner-side copy of the volume;
   - Hetzner alone, once, paged;

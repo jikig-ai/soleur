@@ -60,5 +60,7 @@ So Hetzner, or a legal order served on it, or a reader of the state, or a Dopple
 1. Deploy the keyward Worker and Durable Object.
 2. Replace the git-data host through rung-2.
 3. Reboot to verify, then confirm `unlock_path=keyward` in telemetry.
+<!-- lint-infra-ignore start: keyward custody design (ADR-341, CTO D2): these are threat-model properties and the attended-by-design deploy/unlock path, not operator runbook steps -->
 4. Phase 2 key destruction (`Operator-authorizes:`).
+<!-- lint-infra-ignore end -->
 5. Phase 3 re-encrypt.
