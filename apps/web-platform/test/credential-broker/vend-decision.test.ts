@@ -350,11 +350,14 @@ describe("the arguments are read once, at entry", () => {
 });
 
 describe("shape", () => {
-  it("the reason, consume-subreason and RPC-code sets are closed, and `expired` is a consume-failed subreason only", () => {
-    expect(VEND_REASONS).toHaveLength(13);
-    expect(VEND_REASONS).not.toContain("expired");
+  it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
+    expect(VEND_REASONS).toHaveLength(18);
+    // `expired` is a reason (the request expired undecided) AND a consume-failed subreason (the approval expired before use).
+    expect(VEND_REASONS).toContain("expired");
+    expect(VEND_CONSUME_SUBREASONS).toContain("expired");
     expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
-    expect(VEND_RPC_CODES).toHaveLength(18);
+    expect(VEND_RPC_CODES).toHaveLength(19);
+    expect(VEND_RPC_CODES).toContain("AP431");
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {
     const d = harness([]);

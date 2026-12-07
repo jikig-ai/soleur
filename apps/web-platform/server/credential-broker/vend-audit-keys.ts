@@ -25,6 +25,13 @@ export const VEND_REASONS = [
   "pending",
   "consume-failed",
   "internal",
+  // #11637 PR-3a (CTO F34): the decided and capped outcomes, each with agent text (vend-agent-text.ts). A cap or a recent
+  // deny is never a paging reason (AC-A28). PR-3b adds chain-dead, session-restart-required and push-not-vended.
+  "denied",
+  "expired",
+  "cap",
+  "denied-recently",
+  "body-too-large",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 
@@ -48,6 +55,8 @@ export const VEND_CONSUME_SUBREASONS = [
 export const VEND_RPC_CODES = [
   "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+  // #11637 PR-3a: the vend create RPC's deny block (mig 198).
+  "AP431",
 ] as const;
 
 /** The only keys a vend line or event may carry. Never workspace_id, a user id, a path, a query, a header or a body. */

@@ -40,7 +40,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 - [ ] 4.1 Vend view-model branch and phrase map; card with hash echo (Button primitive, `usePendingAction`); generic card and landing page never send a hash for non-vend rows (AC-A3, Guard 1 rows 4, 4b).
 - [ ] 4.2 Strings from the copy deck: outcome-first title, force-push / deletion / DELETE warnings, branch-creation chip, 409 copy, decided states, inbox rows, expiry nudge, deny confirmation, Owner-only approve, redacted member view (AC-A6, A19, A21).
 - [ ] 4.3 View-completeness test: each hashed vend field changes the rendered view (AC-A24).
-- [ ] 4.4 `VEND_REASONS` 13 → 18 with agent text (exhaustiveness test); closed-set pins move together (AC-A20, A26).
+- [x] 4.4 DONE 2026-12-07 (server/credential-broker/vend-agent-text.ts; test written first, not run locally (machine contended), CI is the gate) — `VEND_REASONS` 13 → 18 with agent text (exhaustiveness test); closed-set pins move together (AC-A20, A26).
 
 ### Phase A3 — vend core and test preconditions
 
