@@ -2249,6 +2249,25 @@ ADR-218 (see the rejected alternatives below).
   filing bodies; `scripts/alarm-issue-filing-guard.test.sh` and `watchdog-workflow-idempotence.test.ts` are the
   independent witnesses for the filing steps' conditions and lookup lines.
 
+> **Superseded 2026-12-07 (#10464, #10462, #10463), in part.** Three bullets above no longer describe the leg; the
+> text above is kept as the 2026-10-16 record.
+>
+> - **Known seam: resolved (#10464).** The level FAIL now precedes the span gate: when both the trailing-12 and the
+>   trailing-3 medians are at or over 85 percent, the probe FAILs from the trailing hour alone. Only the slope verdict
+>   still needs 24 hours of history. After a reclaim or a host replace, a store back over the line FAILs again within
+>   about an hour (12 samples), so this leg, not only the heartbeat, covers the refill. A store below the line still
+>   reads `TRANSIENT` until the baseline rebuilds, so the breach close still lands about 25 hours after recovery.
+> - **Moving the script: superseded (#10462).** The probe is renamed in place to
+>   `scripts/followthroughs/zot-fill-rate-probe.sh` (test: `zot-fill-rate-probe.test.sh`, suite id
+>   `scripts/zot-fill-rate-probe`) and stays under `scripts/followthroughs/`, where the exec-bit and sweep suites glob
+>   it. The two path references under `apps/web-platform/infra/**` are a `.md` and a `.test.sh` that no user_data
+>   renders; the push-apply they fire is routine and plans no diff. The header token is now `zot-fill-rate:`
+>   (was `zot-fill-rate[#7341]:`), changed in the probe and the workflow's header reads in one commit.
+> - **What pins it: plus one suite (#10463).** The probe no longer carries a private copy of the trusted-region parse.
+>   It sources `zot_samples_json` from `scripts/lib/zot-telemetry-parse.sh`, pinned by
+>   `scripts/lib/zot-telemetry-parse.test.sh`. A lib that fails to load or a call that fails exits with no header
+>   line, so the workflow files the probe-defect issue rather than a suppressible `TRANSIENT`.
+
 ## Amendment 2026-10-28 (#11424) — the ghcr hosts-file deny gains a documented, name-scoped break-glass exception; the datacenter-first doctrine is recorded
 
 *No new ordinal is claimed; this amends ADR-096 in place. Status stays **Accepted** — this is an
