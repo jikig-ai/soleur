@@ -7,8 +7,9 @@
  *   - shows the EXACT canonical text re-verified against the bound hash; a row that does not verify gets no buttons.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { canonicalizeAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -242,6 +243,30 @@ describe("rendering", () => {
     // CTO F62: fail closed, never silently: the cause token and ids only, never the stored text.
     expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ approvalId: APPROVAL_ID, extra: { cause: "hash-mismatch" } }));
     expect(JSON.stringify(h.report.mock.calls)).not.toContain("something else entirely");
+  });
+
+  it("a verified vend row: Approve sends the row's own bound hash as the shown hash (the wire from row to decide)", async () => {
+    const vendAction = canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      // A plain fast-forward update: no warning, so Approve sends at once.
+      updates: [{ ref: "refs/heads/feature-x", old: "b".repeat(40), new: "a".repeat(40), fast_forward: "yes" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+    const vendHash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: vendAction });
+    h.row.value = stored({ tool_name: CREDENTIAL_VEND_TOOL, canonical_action: vendAction, action_sha256: vendHash });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ outcome: "decided", approval: { status: "approved", decided_at: "2026-10-28T12:00:00Z" } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(await run());
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      });
+      const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(JSON.parse(init.body as string)).toEqual({ decision: "approve", shownActionSha256: vendHash });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("an unset hash key on the landing page is the gate's keyUnavailable fault, not landingUnverifiable (CTO F62)", async () => {

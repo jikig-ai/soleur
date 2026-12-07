@@ -209,6 +209,7 @@ describe("one emitter", () => {
       "vend-create.ts",
       "vend-decision.ts",
       "vend-limits.ts",
+      "vend-rpc.ts",
     ]);
     expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
     expect(emits('import logger from "@/server/logger";')).toBe(true);

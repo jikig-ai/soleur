@@ -267,6 +267,12 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }), "invalid_input");
   });
 
+  it("rest: a path that is a dotted repository with the dot swapped throws (the repository is matched literally)", () => {
+    const dotted = { ...rest(), repository: "example-org/web.app", path: "/repos/example-org/web.app/pulls" };
+    expect(canonicalizeVendAction("rest", "api.github.com", dotted).fields.path).toBe("/repos/example-org/web.app/pulls");
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...dotted, path: "/repos/example-org/webxapp/pulls" }), "invalid_input");
+  });
+
   it.each([`${P}/pulls`, `${P}/issues/1/comments`, `${P}/issues/42/comments`, `${P}/issues/9999999999/comments`])("rest: must-pass endpoint %s", (path) => {
     expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);
   });

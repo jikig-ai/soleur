@@ -147,6 +147,9 @@ describe("refusals before any RPC", () => {
 
   it("a body over the cap is body-too-large; the cap itself is accepted", async () => {
     const { c, calls } = client(okAnswer);
+    for (const bad of [-1, 1.5, Number.NaN]) {
+      await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: bad })).resolves.toEqual({ ok: false, reason: "body-too-large" });
+    }
     await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES + 1 })).resolves.toEqual({ ok: false, reason: "body-too-large" });
     expect(calls).toHaveLength(0);
     await expect(createVendApprovalRequest(c, B, { ...REST, bodyBytes: VEND_BODY_CAP_BYTES })).resolves.toMatchObject({ ok: true });
@@ -193,8 +196,18 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
     try {
       const hung: ApprovalRpcClient = { rpc: () => new Promise<RpcResult>(() => undefined) };
       const p = createVendApprovalRequest(hung, B, PUSH);
-      await vi.advanceTimersByTimeAsync(VEND_CREATE_DEADLINE_MS);
+      let settled = false;
+      void p.then(() => (settled = true));
+      // Not a moment early: still pending just before the deadline, settled at it.
+      await vi.advanceTimersByTimeAsync(VEND_CREATE_DEADLINE_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       await expect(p).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "create-timeout" });
+      // An answer just inside the deadline is used.
+      const late: ApprovalRpcClient = { rpc: (_fn, a = {}) => new Promise<RpcResult>((res) => setTimeout(() => res(okAnswer(a)), VEND_CREATE_DEADLINE_MS - 1)) };
+      const q = createVendApprovalRequest(late, B, PUSH);
+      await vi.advanceTimersByTimeAsync(VEND_CREATE_DEADLINE_MS - 1);
+      await expect(q).resolves.toMatchObject({ ok: true });
     } finally {
       vi.useRealTimers();
     }
@@ -207,6 +220,11 @@ describe("database refusals (AC-A28: a cap or a recent deny never pages)", () =>
         const d = r.data as { approval: object };
         return { ...r, data: { ...d, approval: { ...d.approval, ...patch } } };
       }).c;
+    await expect(createVendApprovalRequest(swap({ conversation_id: id(8) }), B, PUSH)).resolves.toEqual({
+      ok: false,
+      reason: "approval-unavailable",
+      subreason: "bad_payload",
+    });
     await expect(createVendApprovalRequest(swap({ tool_name: "mcp__soleur_platform__send_email" }), B, PUSH)).resolves.toEqual({
       ok: false,
       reason: "approval-unavailable",

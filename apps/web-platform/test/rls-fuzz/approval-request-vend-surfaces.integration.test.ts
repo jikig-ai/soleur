@@ -429,6 +429,8 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     await scenario(async (t, c) => {
       const a = (await createVend(t, c, { hash: H1 })).approval;
       await decide(t, c.owner, a.id, "deny");
+      // A session that is not on UTC: the HINT must still be UTC (a to_char without AT TIME ZONE 'UTC' reds here).
+      await t.unsafe("set local timezone = 'America/New_York'");
       const err = await failsWithCode(t, "AP431", () => createVend(t, c, { hash: H1 }));
       expect(err.hint ?? "").toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
       const r = await row(t, a.id);
@@ -445,6 +447,16 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       const second = await createVend(t, c, { hash: H1 });
       expect(second.created).toBe(true);
       expect(second.previous_status).toBe("rejected");
+    });
+  });
+
+  test("the deny block is checked before the caps: a denied action with 5 pending vend rows is AP431, not AP429", async () => {
+    await scenario(async (t, c) => {
+      const a = (await createVend(t, c, { hash: H1 })).approval;
+      await decide(t, c.owner, a.id, "deny");
+      for (let i = 1; i <= 5; i++) await createVend(t, c, { hash: hashN(300 + i) });
+      await failsWithCode(t, "AP431", () => createVend(t, c, { hash: H1 }));
+      await failsWithCode(t, "AP429", () => createVend(t, c, { hash: hashN(306) }));
     });
   });
 
