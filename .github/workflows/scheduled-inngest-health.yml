@@ -1637,11 +1637,8 @@ jobs:
               else NEW_STREAK=$PRIOR_N; SEAL_VERDICT="broken"; fi ;;
           esac
           mkdir -p "$(dirname "$STREAK_FILE")"
-          case "$ACTION" in
-            refusal) printf '%s' "$NEW_STREAK" > "$STREAK_FILE" 2>/dev/null || true ;;
-            satisfy) printf '%s' "0" > "$STREAK_FILE" 2>/dev/null || true ;;
-            suppressed) if [[ "$SEAL_VERDICT" == "pass" ]]; then printf '%s' "0" > "$STREAK_FILE" 2>/dev/null || true; fi ;;
-          esac
+          # Every verdict but the held `broken` writes NEW_STREAK (refusal: RESTORED+1; pass: 0).
+          if [[ "$SEAL_VERDICT" != broken ]]; then printf '%s' "$NEW_STREAK" > "$STREAK_FILE" 2>/dev/null || true; fi
           # #13660 (CTO rulings F6/R3): whether this run FILES the refusal issue is decided by the
           # classifier's --file-refusal (streak >= IGW_REFUSAL_FILE_STREAK), not by a relational
           # test in the filer's if:. The `||` sits on the assignment itself, so the step's `bash -e`
@@ -1693,11 +1690,12 @@ jobs:
         run: bash scripts/monitor-streak-state.sh assert
 
       # A failed fetch normally blocks the upload (an unread store must not be overwritten with a guess).
-      # `satisfy` is the exception: seal (VERDICT=pass) forces 0 whatever was restored, so the value is
-      # known, and publishing it is what lets the next run read a store again.
+      # A `pass` seal verdict is the exception (`satisfy`, and `suppressed` at flag done): seal forces 0
+      # whatever was restored, so the value is known, and publishing it is what lets the next run read a
+      # store again. Keyed on the seal verdict itself, not on the action that usually implies it.
       - name: Upload gate-witness streak state (#8080)
         id: witness-upload
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.witness-fetch.outcome == 'success' || steps.witness.outputs.action == 'satisfy') && steps.witness-seal.outcome == 'success' && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.witness-fetch.outcome == 'success' || steps.witness.outputs.seal_verdict == 'pass') && steps.witness-seal.outcome == 'success' && steps.checkout.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inngest-gate-witness-streak

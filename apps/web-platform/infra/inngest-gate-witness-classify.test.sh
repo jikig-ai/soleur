@@ -305,9 +305,13 @@ C_SF_UPLOAD="$(ctx steps.witness-fetch.outcome=success steps.witness-seal.outcom
 # action=refusal at flag done (unreachable from the classifier, which suppresses at done — but the
 # close keys on action AND flag, so a refusal must never close the refusal issue).
 C_RD="$(ctx "${OKSTORE[@]}" steps.witness.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.flag=done steps.witness.outputs.file_refusal=false)"
-# #13660 review W12(b): a failed fetch still uploads on `satisfy` (seal forces 0), never otherwise.
-C_UP_SAT="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=satisfy steps.witness.outputs.flag=rolled-back __job_status=failure)"
-C_UP_REF="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.flag=rolled-back __job_status=failure)"
+# #13660 review W12(b): a failed fetch still uploads when the seal verdict is `pass` (seal forces 0),
+# never otherwise. Keyed on seal_verdict (R5): suppressed at done (pass) uploads; a held suppression
+# (broken) does not.
+C_UP_SAT="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=satisfy steps.witness.outputs.seal_verdict=pass steps.witness.outputs.flag=rolled-back __job_status=failure)"
+C_UP_REF="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.seal_verdict=transient steps.witness.outputs.flag=rolled-back __job_status=failure)"
+C_UP_DONE="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=suppressed steps.witness.outputs.seal_verdict=pass steps.witness.outputs.flag=done __job_status=failure)"
+C_UP_HELD="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=suppressed steps.witness.outputs.seal_verdict=broken steps.witness.outputs.flag=armed __job_status=failure)"
 
 if_rows <<EOF
 W-S1 storage failure + witness ok: storage filer	$F_STORAGE	true	$C_WS1
@@ -360,10 +364,12 @@ W-SF3 only assert failed: storage close	$X_STORAGE	false	$C_SF_ASSERT
 W-SF4 only upload failed: storage filer	$F_STORAGE	true	$C_SF_UPLOAD
 W-SF4 only upload failed: storage close	$X_STORAGE	false	$C_SF_UPLOAD
 W-RD action refusal + flag done: refusal close	$X_REFUSAL	false	$C_RD
-W-UP1 fetch failed + satisfy + seal ok: upload	$P_UPLOAD	true	$C_UP_SAT
-W-UP2 fetch failed + refusal + seal ok: upload	$P_UPLOAD	false	$C_UP_REF
+W-UP1 fetch failed + satisfy (seal pass) + seal ok: upload	$P_UPLOAD	true	$C_UP_SAT
+W-UP2 fetch failed + refusal (seal transient) + seal ok: upload	$P_UPLOAD	false	$C_UP_REF
+W-UP3 fetch failed + suppressed at done (seal pass) + seal ok: upload	$P_UPLOAD	true	$C_UP_DONE
+W-UP4 fetch failed + suppressed held (seal broken) + seal ok: upload	$P_UPLOAD	false	$C_UP_HELD
 EOF
-assert "#13660 witness if: matrix rows dispatched (got $IFV)" "[[ '$IFV' -eq 52 ]]"
+assert "#13660 witness if: matrix rows dispatched (got $IFV)" "[[ '$IFV' -eq 54 ]]"
 assert "#13660 the must-PASS row's file_refusal came from the real helper (got '$FR12')" "[[ '$FR12' == 'true' ]]"
 # HARNESS CANARY (Guard 2 row 11): a wrong expectation must FAIL, then subtract.
 _I_P=$PASS; _I_F=$FAIL
@@ -686,7 +692,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 151 -> 155 (#13660 review C1, +4): fr_case `refusal 08 true` and `refusal 1234567890 false` (2;
 # FV re-pinned 7 -> 9 in place); --file-refusal with zero and one operand exits 2 (2). The fr_case
 # canary's deliberate FAIL is subtracted.
-EXPECTED_ASSERTIONS=155
+# 155 -> 157 (#13660 review R5, +2): the upload's fetch-failed exception keys on seal_verdict == 'pass'
+# — W-UP3 suppressed at done uploads, W-UP4 a held suppression does not (IFV re-pinned 52 -> 54 in
+# place; W-UP1/W-UP2 now carry their seal verdicts).
+EXPECTED_ASSERTIONS=157
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
