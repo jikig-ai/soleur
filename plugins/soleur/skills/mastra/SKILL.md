@@ -138,6 +138,8 @@ scorers, datasets and experiments, and evals for agents with memory:
 
 ## Formatter and linter defaults
 
+Machine-readable form, read by the formatter and linter gate (ADR-336): [format-lint-defaults.md](./references/format-lint-defaults.md). Change both together.
+
 Mastra projects are TypeScript projects. **Use the defaults in the `soleur:typescript-node`
 skill's `## Formatter and linter defaults` section** (tools, reason, install command, config files,
 format-check, format-write and lint commands). If the project already has a formatter and a

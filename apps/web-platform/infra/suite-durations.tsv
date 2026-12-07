@@ -2,7 +2,7 @@
 # group=infra
 # generated-from-runs=durations:suite-durations.tsv
 # default-weight-ms=4000
-# generated-at=2026-12-04T12:21:11Z
+# generated-at=2026-12-05T20:08:01Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=a9e728441a89f73acb96597548e71659f68fa791c144a812f3902f15fc40a68e
 apps/web-platform/infra/apex-single-node-replace-mutation.test.sh	15000	measured
@@ -10,6 +10,8 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	500	measured
 apps/web-platform/infra/apt-bounded.test.sh	38500	measured
 apps/web-platform/infra/arm-heartbeats.test.sh	127000	measured
 apps/web-platform/infra/audit-bwrap-uid.test.sh	500	measured
+apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	4000	floor
+apps/web-platform/infra/bastion-hostkey-proof.test.sh	4000	floor
 apps/web-platform/infra/bastion-kernel-marker.test.sh	4000	floor
 apps/web-platform/infra/bastion.test.sh	77000	estimate
 apps/web-platform/infra/betterstack-alert-structure.test.sh	350000	measured
@@ -208,6 +210,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3000	measured
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	81000	measured
 apps/web-platform/infra/workspaces-luks-verify.test.sh	0	measured
 apps/web-platform/infra/workspaces-luks.test.sh	5000	measured
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	4000	floor
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	9000	measured
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	0	measured
 apps/web-platform/infra/zot-config-deadlines.test.sh	7000	measured

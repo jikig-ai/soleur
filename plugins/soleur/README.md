@@ -91,6 +91,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 | `compound` | Capture learnings for future work |
 | `ship` | Prepare the feature for production deployment |
 | `one-shot` | Full autonomous workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 
 ## Components
 
@@ -98,7 +99,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 |-----------|-------|
 | Agents | 70 |
 | Commands | 4 |
-| Skills | 111 |
+| Skills | 113 |
 | MCP Servers | 5 |
 
 ## Agents
@@ -289,6 +290,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 |-------|-------------|
 | `agent-native-architecture` | Build AI agents using prompt-native architecture |
 | `agent-native-audit` | Run comprehensive agent-native architecture review |
+| `ai-elements` | Build AI chat and agent screens in React/Next.js with AI Elements, the project's brand, and visible progress |
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `atdd-developer` | Acceptance Test Driven Development with RED/GREEN/REFACTOR permission gates |
 | `code-to-prd` | Reverse-engineer a Next.js codebase into a redacted PRD for buyer/investor handoff |
@@ -333,6 +335,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `invoice` | Get paid via your own Stripe account: list who owes you, create/send behind an approval preview, chase overdue (test mode only in v1) |
 | `merge-pr` | Autonomous single-PR merge with conflict resolution and cleanup |
 | `one-shot` | Full autonomous engineering workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 | `pencil-setup` | Auto-detect, install, and register Pencil MCP server with Claude Code CLI |
 | `rclone` | Upload files to S3, Cloudflare R2, Backblaze B2, and cloud storage |
 | `reproduce-bug` | Reproduce bugs using logs, console, and browser screenshots |

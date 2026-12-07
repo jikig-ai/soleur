@@ -375,7 +375,7 @@ check "A42 the workflow header states: dispatch-only, a production act, the type
 # ---------------------------------------------------------------------------------------------------------------------------
 printf '\n=== B. static: the script ===\n'
 check "B1 the script parses clean (bash -n)" bash -n "$BODY"
-if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" shellcheck "$BODY"
+if command -v shellcheck >/dev/null 2>&1; then check "B2 shellcheck is clean" "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" "$BODY"
 elif [[ -n "${CI:-}" ]]; then bad "B2 shellcheck is absent under CI (an absent linter must FAIL there, not pass)"
 else ok "B2 shellcheck not installed (local run); skipped"; fi
 code_only() { grep -v '^ *#' "$1" | sed -E 's/^([^"'"'"']*[^"'"'"' ]) +#[^"'"'"']*$/\1/'; }

@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-12-04T12:21:11Z
+# generated-at=2026-12-05T20:08:01Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -12,6 +12,8 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	2
 apps/web-platform/infra/apt-bounded.test.sh	1
 apps/web-platform/infra/arm-heartbeats.test.sh	3
 apps/web-platform/infra/audit-bwrap-uid.test.sh	3
+apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	1
+apps/web-platform/infra/bastion-hostkey-proof.test.sh	1
 apps/web-platform/infra/bastion-kernel-marker.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2
@@ -210,6 +212,7 @@ apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh	3
 apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-verify.test.sh	4
 apps/web-platform/infra/workspaces-luks.test.sh	1
+apps/web-platform/infra/worktrees-luks-deploy.test.sh	1
 apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh	4
 apps/web-platform/infra/www-apex-canonicalizer.test.sh	3
 apps/web-platform/infra/zot-config-deadlines.test.sh	1

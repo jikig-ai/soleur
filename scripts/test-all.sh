@@ -5973,6 +5973,9 @@ if want_scripts; then
   # that reported a clean bill of health for a family it never enumerated, and an
   # unregistered suite is the same failure one level up.
   run_suite "scripts/check-cloudflare-token-drift" bash scripts/check-cloudflare-token-drift.test.sh
+  # #13587: the names-only absence check of the deploy-channel names in soleur/prd_terraform (stub doppler; Guard 2).
+  # Registered explicitly (scripts/*.test.sh is NOT auto-globbed).
+  run_suite "scripts/check-deploy-channel-absent-prd-terraform" bash scripts/check-deploy-channel-absent-prd-terraform.test.sh
   # #12666: the post-merge required-check bypass detector (merge-queue / direct-push
   # escape that merged past a red required `test` check). Registered explicitly —
   # scripts/*.test.sh is NOT auto-globbed (the #5417 orphan class), so this line is
@@ -6298,6 +6301,9 @@ if want_scripts; then
   # #12911: exit-code harness for the Sentry uptime billing re-read (its exit 0 closes #12911, so every failed
   # read must stay non-zero). Registered explicitly (orphan-suite class above).
   run_suite "scripts/sentry-uptime-billing-12911" bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh
+  # #13587: exit-code harness for the deploy-channel first-run log probe (0/2/3/5, 78 under xtrace; a fetch failure
+  # is 3, never 5; location-only output, no stderr). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/deploy-channel-first-run-log-13587" bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -6525,7 +6531,7 @@ if want_scripts; then
   # Registration is explicit in this file, so an unregistered harness runs only when someone
   # invokes it by hand — which for a probe that auto-closes a tracker means the anti-vacuity floor
   # is decoration.
-  run_suite "scripts/zot-fill-rate-7341" bash scripts/followthroughs/zot-fill-rate-7341.test.sh
+  run_suite "scripts/zot-fill-rate-probe" bash scripts/followthroughs/zot-fill-rate-probe.test.sh
   # #7556 upload-ceiling probe (tracker #7556). Explicit registration, because
   # scripts/followthroughs/*.test.sh is not in SUITE_GLOBS: an unregistered harness runs only when
   # someone invokes it by hand, and this probe's exit code auto-closes a P1 tracker. Its sample floor

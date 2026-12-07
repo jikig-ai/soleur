@@ -319,8 +319,11 @@ const GROK_DOGFOOD_GZIP_FLOOR = 500;
 // render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
 // +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
 // 15,716 B (under).
-const BASTION_GZIP_BUDGET = 20_800;
-const BASTION_GZIP_FLOOR = 17_300;
+// (#12867 PR B) The proof script (raw), the gate drop-in, 02-jump.conf, the jump key, pin and gate env files and the
+// ssh_hostkey/ssh_listen stages: bastion.test.sh's BUDGET line measured 25,648 B stored (terraform 1.17.2, fixture
+// inputs, 2026-12-05; 7,120 B under the cap), and this model reads 24,604 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+const BASTION_GZIP_BUDGET = 26_100;
+const BASTION_GZIP_FLOOR = 22_600;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -1466,7 +1469,7 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
     expect(size).toBeLessThan(HETZNER_CAP);
     const rebase =
-      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~0.8 KB higher, and checks the cap)";
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
     expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
     expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
   });

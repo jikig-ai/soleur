@@ -383,6 +383,27 @@ mastra-ai/skills (skills/mastra)
   See the License for the specific language governing permissions and
   limitations under the License.
 
+vercel/ai-elements
+  License: Apache-2.0
+  Copyright: Copyright 2023 Vercel, Inc.
+  URL: https://github.com/vercel/ai-elements
+    (new home: https://ui.shadcn.com/docs/ai-elements)
+  Description: React components for AI chat and agent interfaces built on
+    shadcn/ui and the AI SDK, with an agent skill (skills/ai-elements).
+  Used in: skills/ai-elements/
+  Portions adopted: Component names, props and install paths read from the
+    project's documentation and skill. No text or code copied; the Soleur
+    skill is written in its own words and drops the upstream gateway and
+    API-key recommendation.
+
+vercel-labs/ui (UI SDK)
+  License: Apache-2.0
+  Copyright: Copyright 2026 Vercel, Inc.
+  URL: https://github.com/vercel-labs/ui
+  Used in: skills/ai-elements/ (recommended, not required)
+  Portions adopted: Package names and the location of its shipped docs.
+    No text or code copied.
+
 vercel/next.js (docs: eslint.config.mjs example)
   License: MIT
   Copyright (c) 2025 Vercel, Inc.

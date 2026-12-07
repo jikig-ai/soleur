@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1535
+# default-weight-ms=1532
 # generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
@@ -105,6 +105,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	472	measured
 plugins/soleur/scripts/completion-floor.test.sh	7	measured
 plugins/soleur/scripts/delegation-verify.test.sh	192834	measured
 plugins/soleur/scripts/emit-decision.test.sh	299	measured
+plugins/soleur/scripts/format-lint-gate.test.sh	1539	floor
 plugins/soleur/scripts/merge-effect-class.test.sh	8027	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	11460	measured
 plugins/soleur/scripts/precommit-guard.test.sh	586	measured
@@ -222,6 +223,7 @@ plugins/soleur/test/concurrent-ship.test.sh	2486	measured
 plugins/soleur/test/cto-interface-selector.test.sh	20739	measured
 plugins/soleur/test/debug-probe-residue.test.sh	8541	measured
 plugins/soleur/test/deploy-arm.test.sh	8029	measured
+plugins/soleur/test/deploy-channel-absent-check.test.sh	1532	floor
 plugins/soleur/test/deploy-script-tests-aggregator-diagnosis.test.sh	298	measured
 plugins/soleur/test/destructive-command-guard-hook.test.sh	101692	measured
 plugins/soleur/test/destructive-command-guard-mutation.test.sh	144586	measured
@@ -233,6 +235,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	181	measured
 plugins/soleur/test/drain-prs.test.sh	550	measured
 plugins/soleur/test/ext-filter-detect-hook.test.sh	120	measured
 plugins/soleur/test/fanout-suite-scope.test.sh	23760	measured
+plugins/soleur/test/feature-orchestrator-graph.test.sh	1539	floor
 plugins/soleur/test/fixture-cd-containment.test.sh	1535	measured
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	11146	measured
 plugins/soleur/test/fixture-env-adoption.test.sh	11601	measured
@@ -339,6 +342,7 @@ plugins/soleur/test/scripts-shard-totality.test.sh	16980	measured
 plugins/soleur/test/seat-liveness.test.sh	1539	floor
 plugins/soleur/test/session-state.test.sh	40179	measured
 plugins/soleur/test/shell-argv-parity.test.sh	1106	measured
+plugins/soleur/test/shellcheck-polite.test.sh	4539	estimate
 plugins/soleur/test/ship-battery-owed.test.sh	34783	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	44522	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	1355	measured
@@ -411,6 +415,7 @@ scripts/cf-lb-predispatch-audit-check	1535	floor
 scripts/cf-tunnel-liveness-gate-mutations	122907	measured
 scripts/check-backstop-revision	1506	measured
 scripts/check-cloudflare-token-drift	17574	measured
+scripts/check-deploy-channel-absent-prd-terraform	1532	floor
 scripts/check-deploy-script-parity	573	measured
 scripts/check-pa-22-live	12	measured
 scripts/check-pa-22-unit	895	measured
@@ -438,6 +443,7 @@ scripts/cosign-verify-live-8037	981	measured
 scripts/cpx22-invoice-reconcile-7431	649	measured
 scripts/cron-artifact-age	101	measured
 scripts/cwv-field-rum-9178	289	measured
+scripts/deploy-channel-first-run-log-13587	1532	floor
 scripts/deploy-script-tests-legs-8736	1260	measured
 scripts/derive-app-domain-base	319	measured
 scripts/devin-docs-drift-check	8506	measured
@@ -540,6 +546,7 @@ scripts/lib/trusted-verdict.test.sh	56762	measured
 scripts/lib/tweet-eligibility.test.sh	807	measured
 scripts/lib/validate-tweet-draft.test.sh	222	measured
 scripts/lib/web2-relay-rows.test.sh	1609	measured
+scripts/lib/zot-telemetry-parse.test.sh	1532	floor
 scripts/lint-agents-compound-sync-live	72	measured
 scripts/lint-agents-compound-sync-unit	1437	measured
 scripts/lint-agents-enforcement-tags-live	38	measured
@@ -692,7 +699,7 @@ scripts/web-host-escrow-preflight	815	measured
 scripts/web2-luks-live-6931	22966	measured
 scripts/web2-plugin-seed-8743	223	measured
 scripts/workspaces-plaintext-hold-9348	2046	measured
-scripts/zot-fill-rate-7341	3686	measured
+scripts/zot-fill-rate-probe	3686	measured
 scripts/zot-fill-rate-standing-wiring	105367	measured
 scripts/zot-last-err-redact-7500	1234	measured
 scripts/zot-mirror-diagnosis	323	measured

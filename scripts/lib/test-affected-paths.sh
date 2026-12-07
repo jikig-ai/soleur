@@ -2712,6 +2712,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SOLE_COPY_DRIFT_CHECK_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# plugins/soleur/test/deploy-channel-absent-check.test.sh (#13587, Guard 3) — parses the drift workflow's
+# deploy-channel-absent-check job (and its Doppler pin against the sole-copy job) plus the check script's text.
+AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_CHANNEL_ABSENT_CHECK_TEST_SH_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "plugins/soleur/test/deploy-channel-absent-check.test.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/hosted-ship-shallow-merge-base.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
@@ -2750,6 +2759,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CLAUDE_CODE_ACTION_AUTH_TEST_SH_PATHS=(
 # plugins/soleur/test/main-health-monitor-workflow.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_MAIN_HEALTH_MONITOR_WORKFLOW_TEST_SH_PATHS=(
+  ".github/workflows/ci.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:50
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
   ".github/workflows/main-health-monitor.yml"
   "apps/web-platform/infra/"
@@ -3805,6 +3815,7 @@ AFFECTED_TESTS_SCRIPTS_TRIO_BASELINE_CENSUS_PATHS=(
   ".markdownlintignore"
   ".mcp.json"
   ".nvmrc"
+  ".soleur-format-lint.json"
   ".soleur-test-gate.json"
   "AGENTS.md"
   "AGENTS.rules.md"
@@ -4239,6 +4250,28 @@ AFFECTED_SCRIPTS_CHECK_CLOUDFLARE_TOKEN_DRIFT_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/check-deploy-channel-absent-prd-terraform (#13587, Guard 2) — row 10 parses the committed @stems record, and
+# the script runs as the drift workflow's deploy-channel-absent-check probe.
+AFFECTED_SCRIPTS_CHECK_DEPLOY_CHANNEL_ABSENT_PRD_TERRAFORM_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/check-deploy-channel-absent-prd-terraform.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
+# scripts/deploy-channel-first-run-log-13587 (#13587, Guard 4) — the probe suite reads the drift workflow's probe step
+# (name, run source, env pins), the check script's --vocabulary and the committed @stems record at run time.
+AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"  # the exit-5 pointer names its #leak-response-follow-through-exit-5 anchor (R10)
+  "scripts/check-deploy-channel-absent-prd-terraform.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+  "scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/trio-baseline.tsv"
+)
+
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's
 # registration corpus; subject is the runner itself.
 AFFECTED_PLUGINS_SOLEUR_TEST_FANOUT_SUITE_SCOPE_TEST_SH_PATHS=(
@@ -4518,7 +4551,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/ship-merge-mergebase-verdict-8151.sh"
   "scripts/followthroughs/web2-standby-soak-6459.sh"
   "scripts/followthroughs/workspaces-luks-soak-6604.sh"  # ./scripts/sweep-followthroughs.test.sh:489:# (see workspaces-luks-soak-6604.sh
-  "scripts/followthroughs/zot-fill-rate-7341.sh"
+  "scripts/followthroughs/zot-fill-rate-probe.sh"
   "scripts/followthroughs/zot-last-err-redact-7500.sh"
   "scripts/followthroughs/zot-log-channel-7440.sh"  # plugins/soleur/test/preflight-discoverability-test.test.ts:2371
   "scripts/followthroughs/zot-login-gate-names-failure-6497.sh"
@@ -5281,8 +5314,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # it skips node_modules/.git/.next/.worktrees/.claude/.terraform/dist/build by name,
 # so every top-level dir except .claude gets a dir-anchored glob:<dir>/**package.json
 # row and the root file an exact entry). The ledger's disclosed_as citations are
-# resolved against the real tree too — currently docs/legal/privacy-policy.md
-# (resolve_disclosed_as). Fixture trees are writes.
+# resolved against the real tree too, on every row since #8620 — currently
+# docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
+# their published mirrors under plugins/soleur/docs/pages/legal/
+# (check_disclosed_as_resolves). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
@@ -5295,6 +5330,9 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "glob:apps/*/infra/**"
   "plugins/soleur/skills/plan/references/plan-issue-templates.md"
   "docs/legal/privacy-policy.md"
+  "docs/legal/data-protection-disclosure.md"
+  "plugins/soleur/docs/pages/legal/privacy-policy.md"
+  "plugins/soleur/docs/pages/legal/data-protection-disclosure.md"
   "package.json"
   "glob:.agents/**package.json"
   "glob:.claude-plugin/**package.json"
@@ -5438,6 +5476,25 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
+# apps/web-platform/infra/bastion-hostkey-proof-parity (#12867, PR B, Guard 2) — the suite reads git-data's
+# cloud-init template and the bastion proof script through $DIR variables, which neither argv nor the name
+# stem reaches: a git-data proof edit must re-run the parity rows (the two bodies are held byte-equal).
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PARITY_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/cloud-init-git-data.yml"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# apps/web-platform/infra/bastion-hostkey-proof (#12867, PR B, Guard 1) — the name stem reaches the SUT; the
+# committed `nft list` capture the good-path rows read is reached by nothing else.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
+  "apps/web-platform/infra/bastion-hostkey-proof.sh"
+  "apps/web-platform/infra/bastion-hostkey-proof.test.sh"
+  "apps/web-platform/infra/fixtures/bastion-hostkey-proof/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/host-tcp-exposure (#12008): reads every Terraform file in the infra directory as TEXT (no host, no
@@ -5559,5 +5616,21 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
   "plugins/soleur/test/test-helpers.sh"
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/shellcheck-polite.test.sh (#13636) — T14/T15 exercise scripts/lint-workflows.sh
+# and verify call-site wiring across all 7 routed callers (5 outside plugins/soleur/), which 3-level
+# $REPO_ROOT derivation cannot resolve automatically.
+AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/lib/shellcheck-polite.sh"
+  "plugins/soleur/test/shellcheck-polite.test.sh"
+  "scripts/lint-workflows.sh"
+  "plugins/soleur/skills/verification-scaffold/test/manifest.test.sh"
+  "apps/web-platform/infra/inngest-key-rotate-workflow.test.sh"
+  "apps/web-platform/infra/inngest-link-flip-workflow.test.sh"
+  "apps/web-platform/infra/inngest-nic-wait.test.sh"
+  "apps/web-platform/infra/key-rotate-workflow.test.sh"
+  "plugins/soleur/test/pr-overlap-preflight.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )

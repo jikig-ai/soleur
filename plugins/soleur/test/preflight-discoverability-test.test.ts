@@ -2964,7 +2964,7 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // not the stored stream or the engine. Genuine.
   // #7521 (2026-10-16): +1 (68 -> 69) for `2026-10-16-feat-standing-registry-fill-rate-alarm-plan.md`.
   // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
-  // TRUTH: the command (`doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh`)
+  // TRUTH: the command (`doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh`)
   // reads Better Stack through the ClickHouse HTTP connection credential (BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD},
   // Doppler soleur/prd_terraform) and grades the stored SOLEUR_ZOT_DISK fill series. NO SUBSTITUTE: the warehouse has no
   // unauthenticated read path and the registry host is no-SSH; the offline suites verify the code and the verdict
@@ -3194,7 +3194,22 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
   // soleur-bastion-prd`) reads the live grace through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
   // NO SUBSTITUTE: a heartbeat's live grace has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 108;
+  // 108 -> 109 on 2026-12-05 (#12867, host-edit PR B; merged with main at 5caba973cf, where #13364 took 107 and PR #13540 took 108): the new entry is
+  // `2026-12-02-feat-bastion-host-edit-pr-b-hostkey-proof-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
+  // 109 -> 110 on 2026-12-06 (#12990/#13587, PR #13619; rebased onto main after #13428 took 109): measured by the main-health-monitor
+  // dry run 47674232826 before the bump (Expected 108, received 109 at that base; the new entry is `2026-12-06-fix-health-bun-kb-semantic-parity-and-deploy-channel-names-only-check-plan.md`).
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/check-deploy-channel-absent-prd-terraform.sh`) lists the soleur/prd_terraform config's secret NAMES with a
+  // Doppler read token (DOPPLER_TOKEN). NO SUBSTITUTE: a Doppler config's name set has no unauthenticated read. Genuine.
+  // 110 -> 111 on 2026-12-07 (#10462/#10463/#10464, PR #13658): the new entry is
+  // `2026-12-07-chore-zot-registry-arc-10205-residuals-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/zot-fill-rate-probe.sh`)
+  // reads the SOLEUR_ZOT_DISK stream through Better Stack's authenticated query API. NO SUBSTITUTE: the store's fill
+  // level is emitted only into that telemetry, which has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 111;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

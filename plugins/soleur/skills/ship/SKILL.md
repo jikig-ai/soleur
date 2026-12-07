@@ -1603,11 +1603,15 @@ Run `echo 'SOLEUR_RULE_APPLIED rule=hr-technical-fork-is-not-an-operator-questio
 
 ### Merge-Base-Relative Lints (mandatory)
 
-**Run every merge-base-relative lint the way its CI job does, and `rule-body-lint` is the one to get wrong.** [scripts/lint-rule-bodies.py](../../../../scripts/lint-rule-bodies.py) with `--check --base HEAD` compares the tree to itself, so its merge-base ack arm is vacuous — only the manifest-hash arm can still fire, which is why a `lint-rule-bodies-live` PASS in the [scripts/test-all.sh](../../../../scripts/test-all.sh) battery is calibration, not the gate. CI passes `--base "$(git merge-base origin/main HEAD)"` (`ci.yml` `guards-ruleset` member); run that form, and [scripts/lint-skill-body-budget.py](../../../../scripts/lint-skill-body-budget.py) `--base <merge-base>` from the same member block. A base that cannot see the change is not a check of the change. **Why:** PR #8297 — the local run said OK, CI named two un-acked rule-body amendments, one cycle lost.
+Run `rule-body-lint` and `lint-skill-body-budget` against the merge base, the forms CI's `guards-ruleset` uses (`--base HEAD` compares the tree to itself). Commands and why: [merge-base-relative-lints.md](./references/merge-base-relative-lints.md).
 
 ### ADR-Ordinal Collision Gate (mandatory)
 
 **Trigger:** the branch adds a NEW `ADR-NNN-*.md`. Run `git fetch origin main -q && bash scripts/check-adr-ordinals.sh`; exit 0 passes silently. On exit 1 for an ADR this branch introduced (a sibling PR claimed the ordinal mid-pipeline), read [adr-ordinal-collision.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/adr-ordinal-collision.md) and follow it: renumber to `max + 1` after a fresh fetch, sweep every reference (code and deny strings included), re-run the check, push. Re-run the check after any Phase 6.5 / Phase 7 sync whose merge output lists `knowledge-base/engineering/architecture/decisions/`.
+
+### Formatter and Linter Gate (mandatory)
+
+Run `if command -v python3 >/dev/null; then python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check; else echo "SKIP format-lint-gate: python3 unavailable"; fi`; a non-zero exit blocks the PR, and a SKIP line goes into the PR body. Copy each `GATE-COMMAND-CHANGED` line into a `## Gate command changes` PR-body section. Contract: [format-lint-gate.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/format-lint-gate.md).
 
 ## Phase 6.4: Unpushed-Commits Gate
 

@@ -280,6 +280,9 @@ jobs:
           # #8609: this push delivers the web host's soleur-github-app read token to web-1
           # (one line of /etc/default/soleur-doppler-token); every other Tier-B job gets "".
           github-app-runtime-token: true
+          # #13199 P3: the post-apply full-root drift plan refreshes the R2 buckets, so this job
+          # gets the real account-wide R2 tokens (runbook 8209, "R2 account tokens").
+          r2-account-tokens: true
 
       - name: Verify DOPPLER_TOKEN
         env:

@@ -1398,3 +1398,69 @@ No status change. Three review-governed refinements are recorded before the rota
   spend. This is a class-rule refinement only, not permission to redate a `tier-a` row.
 
 Ruled by deruelle.
+
+### 2026-12-06 (#13199 P3): the two account-wide R2 tokens are withheld by default
+
+No status change. The infra-credentials loader stops handing `CF_API_TOKEN_R2_SOLEUR` and
+`CF_API_TOKEN_R2` (plain and `TF_VAR_`) to every Tier-B job. A job gets the real values only when its
+loader step sets `r2-account-tokens: true`, on the Tier-B arm, with both tokens present; every other
+job gets an inert stand-in that passes the variable validation and the provider's token-length check
+and authenticates as nobody. Three jobs opt in: `apply-web-platform-infra.yml::apply`,
+`apply-deploy-pipeline-fix.yml::apply`, and the `apps/web-platform/infra` leg of
+`scheduled-terraform-drift.yml::drift-check`. Census rows G8a and G8b pin that set and the one-loader-step
+rule. Operating detail (input, notice states, refusals, symptom map): runbook
+`infra-credential-tiers-8209.md` §R2 account tokens: withheld by default (#13199 P3).
+
+- **Reach, stated exactly.** This removes the R2 tokens' plaintext from the environment of every Tier-B
+  job except three. It narrows who *sees* them, not who can *read* them: `DOPPLER_TOKEN_INFRA_PRIVILEGED`
+  still reads the whole project, and any job holding `DOPPLER_TOKEN_TF` (every Tier-B job; a personal
+  token that reads every Doppler project) can still fetch them. This PR is therefore one part of the
+  #13199 P3 precondition, not all of it. The remaining parts block #13199: #13623 (move both tokens into
+  their own Doppler project, read only by the three jobs, after the D10/D11 precedent — necessary, not
+  sufficient), #13626 (`DOPPLER_TOKEN_TF` reach) and #13627 (startup variables `BASH_ENV`/`SHELLOPTS` at
+  the loader's shell launch).
+- **The 2026-10-23 accepted residual, superseded in part.** The #9294 PR-2 entry above lists
+  `CF_API_TOKEN_R2` among the names the loader exports into `git-data-cutover.yml::cutover`. From this
+  entry on, that job (not opted in) receives the stand-in for both R2 tokens; the rest of that residual
+  stands as written.
+- **Residual inside an opted-in job (accepted).** An opted-in job exposes both tokens to every later
+  step, every third-party action and every Terraform provider or plugin run under
+  `doppler run --preserve-env` through `$GITHUB_ENV` — the same residual as the App-runtime token (D10).
+- **The one quiet failure (CTO dissent, recorded).** A non-opted job whose plan refreshes an R2 bucket
+  fails with a 401 rather than a named refusal. The provider fails such a Read loudly, so every case is
+  an error, not a silent change; the quiet case is an *advisory* untargeted plan, and today both advisory
+  full-root plans of the web root (`apply-deploy-pipeline-fix`'s post-apply plan and the drift job's web
+  leg) are opted in. A census row for it was rejected as false-red-prone.
+- **Review hardening (CTO rulings D1-D5, 2026-12-06).** Both opt-in inputs are exactly `true` or `false`,
+  refused before any `$GITHUB_ENV` write; any other Tier-B key holding an R2 value is refused
+  (`r2_account_tokens_aliased`); key names are compared upper-cased, so a lower-case R2 or App-runtime
+  key never reaches the generic export.
+- **No revert after the cutover.** Once any object sits in a `*_soleur` bucket, a revert of this change
+  puts `CF_API_TOKEN_R2_SOLEUR` back into every Tier-B job; fix forward.
+- **Provider-version note.** The stand-in's safety rests on two facts measured on cloudflare provider
+  4.52.7: the R2 bucket Read turns any error into a diagnostic and never removes the resource from state,
+  and the provider's `api_token` check is `^[0-9A-Za-z_-]{40,80}$`. A provider bump must re-check both
+  (the loader suite's row r2.0 pins the second against the stand-in).
+
+Ruled by the CTO agent, 2026-12-06; rulings in
+`knowledge-base/project/specs/archive/20261206-183523-feat-one-shot-13199-p3-r2-token-withhold/decision-challenges.md`.
+
+### 2026-12-07 (#9294, #13587): the D1 absence check becomes a continuous control
+
+No status change. The one-time D1 absence check (no deploy-channel name left in `soleur/prd_terraform`) is now a
+continuous twice-daily control: the job `deploy-channel-absent-check` of `.github/workflows/scheduled-terraform-drift.yml`
+(#13587) lists that config's names only and files an `infra-drift` issue when a family name is present. It replaces
+the PR-plan signal that #13586 removed. Its input is the `@stems` record of `tests/scripts/trio-baseline.tsv`, read at
+run time, so neither the job nor its script spells a stem. Procedure: `cloudflare-service-token-rotation.md`, section
+"Names-only absence check".
+
+- **A new scheduled reader of the repository-level token.** The job is a new consumer of the repository-level
+  `DOPPLER_TOKEN`, run twice daily, and it reads names only. Its main-only job gate is hygiene, not a boundary: the
+  token's branch reachability is unchanged (any write-access branch can already reach it through the other steps of this
+  workflow that bind it), and this job neither widens nor narrows that reach.
+- **Reconciliation with the deferred scheduled check.** The 2026-10-04 (#9377) entry above deferred a scheduled or
+  Inngest-dispatched check ("Deferred, by decision, with its trigger"). That deferral concerned the escrow check and a
+  narrower names-read credential (#9461), which stay deferred. This job builds neither: it reads `soleur/prd_terraform`
+  with the same token the drift plan step of this workflow already uses, inside a workflow Inngest already dispatches.
+- **Expected first-run verdict: `clean`.** The #13587 plan measured zero family names in `soleur/prd_terraform` on
+  2026-12-06 (a names-only listing of 196 names). A first run that reports `present` is a re-plant, not a baseline.

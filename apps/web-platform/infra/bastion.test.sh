@@ -27,7 +27,7 @@
 #           keys, and the runcmd/bootcmd lines that name nft, /etc/soleur or an installed script.
 #
 # THE RAW-SCRIPT CONTRACT (#13414), by layer:
-#   (1) terraform-target-parity.test.ts: bastion.tf's map keys and the three script values, as text;
+#   (1) terraform-target-parity.test.ts: bastion.tf's map keys and the four script values, as text;
 #       required at merge.
 #   (2) bastion.tf's raw-script precondition on hcloud_server.bastion: the REAL render on prod inputs, at
 #       every plan that reaches the bastion (deferred to the create when the render is unknown). Authoritative.
@@ -70,6 +70,8 @@ BKM_SH="$DIR/bastion-kernel-marker.sh"
 TF="$DIR/bastion.tf"
 WEB_TPL="$DIR/cloud-init.yml"
 LINT="$DIR/lib/bastion-lint.py"
+PROOF_SH="$DIR/bastion-hostkey-proof.sh"
+JUMP_LOCK="$DIR/bastion-jump-inputs.lock"
 
 cases=0
 passes=0
@@ -86,7 +88,7 @@ passes=0
 fails=0
 
 harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
-for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$TF" "$WEB_TPL" "$LINT"; do [[ -s "$f" ]] || harness "missing $f"; done
+for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$TF" "$WEB_TPL" "$LINT" "$PROOF_SH" "$JUMP_LOCK"; do [[ -s "$f" ]] || harness "missing $f"; done
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 python3 -c 'import yaml' 2>/dev/null || harness "PyYAML is required"
 WORK="$(mktemp -d "${TMPDIR}/bastion.XXXXXXXX")" || harness "mktemp failed"
@@ -223,7 +225,7 @@ if [[ "${#SET_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "settle H1: all 5 R
 # (#13414) The repo scripts the render installs raw, one list for every site here: the SCRIPT BYTES loop,
 # hb_render_ok (HB_SCRIPTS) and tfpin's precondition path map. bastion-cloud-init.yml names the other
 # change-together sites.
-SCRIPTS=(bastion-egress.sh bastion-heartbeat.sh bastion-kernel-marker.sh)
+SCRIPTS=(bastion-egress.sh bastion-heartbeat.sh bastion-kernel-marker.sh bastion-hostkey-proof.sh)
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
 BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
 # (#13157) The kernel marker's env file: a synthesized token and a fixture Logs ingest host in the Better Stack
@@ -231,11 +233,20 @@ BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
 # ingest-parity scan skips *.test.sh).
 LOGS_HOST="s0000001.fixture-region.betterstackdata.com"
 LOGS_TOKEN="FixtureLogsTok3n0000"
+# (#12867 PR B) The jump inputs are the committed lock's values (JUMP below holds the lock equal to the values
+# derived from variables.tf and git-data.tf), so the render is the production shape. The jump key is a per-run
+# fixture key, as the host key is (ADR-322).
+JUMP_TARGETS="$(sed -n 's/^jump_targets //p' "$JUMP_LOCK")"
+SSH_SOURCE_IP="$(sed -n 's/^ssh_source_ip //p' "$JUMP_LOCK")"
+[[ "$JUMP_TARGETS" =~ ^[0-9.\ ]+$ && "$SSH_SOURCE_IP" =~ ^[0-9.]+$ ]] || harness "bastion-jump-inputs.lock is unreadable"
+JUMP_PUB="$WORK/k/jump.pub"
+JUMP_PERMITOPEN="$(for t in $JUMP_TARGETS; do printf '%s:22 ' "$t"; done)"; JUMP_PERMITOPEN="${JUMP_PERMITOPEN% }"
+JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 # The template inputs, in bastion.tf's order. render() and render_stored() share them, so the BUDGET row
-# measures the same render the other rows check.
+# measures the same render the other rows check. PROOF_SH may be overridden per row, as EGRESS_SH is.
 tpl_inputs() { # <egress-script> <private-key> <public-key>
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
-    "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST"
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
+    "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB"
 }
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
@@ -282,7 +293,11 @@ if c: sys.exit("template expression on a comment line: %r" % c)
 WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_public_key", "sentry_ingest_host",
                "bastion_betterstack_ingest_host", "indent(6, bastion_egress_sh)", "bastion_heartbeat_env_b64",
                "indent(6, bastion_heartbeat_sh)", "bastion_kernel_marker_env_b64", "indent(6, bastion_kernel_marker_sh)",
-               "sentry_dsn", "host_name", "private_ip"])
+               "sentry_dsn", "host_name", "private_ip",
+               # (#12867 PR B) the proof script raw, the pin and the gate env's two addresses, the jump inputs.
+               "indent(6, bastion_hostkey_proof_sh)", "host_ssh_ed25519_public_key", "private_ip", "private_ip",
+               "bastion_permitopen", "bastion_jump_set", "ssh_source_ip", "ssh_source_ip", "ssh_source_ip",
+               "jump_authorized_key"])
 got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
 if got != WANT: sys.exit("template expressions: extra %r, missing %r" % ([e for e in got if e not in WANT or got.count(e) > WANT.count(e)], [e for e in WANT if e not in got]))
 keys = sorted(k for k in re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]) if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
@@ -291,7 +306,7 @@ if used != keys: sys.exit("template expressions name %r, tpl_inputs has %r" % (u
 PY
 }
 check "script bytes: the template's expressions are exactly the pinned ones over tpl_inputs" PASS tpl_exprs_ok "$TPL"
-if mutate "$TPL" "$WORK/sb/cexpr.yml" '# sshd does not run at all in step 2;' '# sshd (${host_name}) does not run at all in step 2;' > "$WORK/sb/cexpr.out"; then
+if mutate "$TPL" "$WORK/sb/cexpr.yml" '# (#12867 PR B) Every boot, before the network' '# (#12867 PR B, ${host_name}) Every boot, before the network' > "$WORK/sb/cexpr.out"; then
   EXPECT="template expression on a comment line" check "script bytes mutant: an expression on a comment line" RED tpl_exprs_ok "$WORK/sb/cexpr.yml"
 else cases=$((cases + 1)); fail "script bytes mutant: an expression on a comment line (did not land)" "$(cat "$WORK/sb/cexpr.out")"; fi
 if mutate "$TPL" "$WORK/sb/wexpr.yml" '${indent(6, bastion_egress_sh)}' '${indent(6, base64encode(bastion_egress_sh))}' > "$WORK/sb/wexpr.out"; then
@@ -309,6 +324,7 @@ command -v ssh-keygen >/dev/null 2>&1 || harness "ssh-keygen is required for the
 mkdir -p "$WORK/tf" "$WORK/k"
 ssh-keygen -q -t ed25519 -N '' -C 'fixture' -f "$WORK/k/key" || harness "ssh-keygen failed"
 ssh-keygen -q -t ed25519 -N '' -C 'other' -f "$WORK/k/other" || harness "ssh-keygen failed"
+ssh-keygen -q -t ed25519 -N '' -C 'jump' -f "$WORK/k/jump" || harness "ssh-keygen failed"
 # render <template> <egress-script> <out> [private-key] [public-key]
 render() {
   local priv="${4:-$WORK/k/key}" pub="${5:-$WORK/k/key.pub}"
@@ -366,7 +382,6 @@ egress_row "10: the input chain is absent" RED tpl '      add chain inet soleur_
 ' '' "declared 0 times"
 egress_row "11: the table family is ip, not inet" RED tpl '      add table inet soleur_bastion' '      add table ip soleur_bastion' "not inet"
 egress_row "11: hcloud_server.bastion has ipv6_enabled = true" RED tf 'ipv6_enabled = false' 'ipv6_enabled = true' "ipv6_enabled = false"
-egress_row "12: ssh.service is not masked" RED tpl '  - systemctl mask --now ssh.service ssh.socket' '  - systemctl mask --now ssh.socket' "not masked"
 # Closed shape (#12866 review): every output accept names its destination, or is one of the two
 # user-pinned daemon rows; nothing reaches the private network, the metadata endpoint or IPv6.
 egress_row "14: a cited row to git-data:22" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 10.0.1.20 tcp dport 22 accept comment "soleur-egress: cloud-init"')" "private, loopback or link-local destination 10.0.1.20"
@@ -414,10 +429,32 @@ egress_row "25: the optional flag moved to the heartbeat row" RED sh 'uptime.bet
 @BASTION_LOGS_INGEST_HOST@  soleur-egress: bastion-kernel-marker.service' "only bastion-kernel-marker.service's Logs row may be optional"
 egress_row "25: an unknown fourth field" RED sh 'soleur-egress: bastion-kernel-marker.service  optional' 'soleur-egress: bastion-kernel-marker.service  maybe' "the only fourth field is 'optional'"
 egress_row "25: the kernel-marker unit removed while the Logs row remains" RED tpl '  - path: /etc/systemd/system/bastion-kernel-marker.service' '  - path: /etc/systemd/system/bastion-kernel-marker.service.off' "does not install"
+# (#12867 PR B, Guards 3-4) The jump row and the connector row: exactly the derived set and source, one of each.
+# "Another address" is the web-3 fixture literal 10.0.1.12 (web-hosts-generic.test.sh's #12910 convention).
+JUMP_TPL='add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"'
+CONN_TPL='add rule inet soleur_bastion input ip saddr ${ssh_source_ip} ip daddr ${private_ip} tcp dport 22 accept comment "soleur-egress: ssh.service"'
+egress_row "G4-1: the jump row loses its skuid" RED tpl 'meta skuid soleur-jump ip daddr { ${bastion_jump_set} }' 'ip daddr { ${bastion_jump_set} }' "private, loopback or link-local destination"
+egress_row "G4-2: the jump set gains the registry address" RED tpl '{ ${bastion_jump_set} }' '{ ${bastion_jump_set}, 10.0.1.30 }' "is not exactly"
+egress_row "G4-4: a second private-destination row after the compliant jump row" RED tpl "$JUMP_TPL" "$JUMP_TPL
+      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr 10.0.1.30 tcp dport 5000 accept comment \"soleur-egress: ssh.service\"" "a second private-destination row"
+egress_row "G4-5: a private row for another user" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output meta skuid _apt ip daddr 10.0.1.20 tcp dport 22 accept comment "soleur-egress: cloud-init"')" "private, loopback or link-local destination 10.0.1.20"
+egress_row "G4-6: the input row takes a source set" RED tpl 'ip saddr ${ssh_source_ip} ip daddr' 'ip saddr { ${ssh_source_ip}, 10.0.1.12 } ip daddr' "outside the closed set"
+egress_row "G3-5: the connector row's source is another web host" RED tpl 'ip saddr ${ssh_source_ip} ip daddr' 'ip saddr 10.0.1.12 ip daddr' "outside the closed set"
+egress_row "G3-7: a second, wider tcp/22 input row after the exact connector row" RED tpl "$CONN_TPL" "$CONN_TPL
+      add rule inet soleur_bastion input tcp dport 22 accept comment \"soleur-egress: ssh.service\"" "2 tcp/22 input rows"
+egress_row "G4: the jump row removed" RED tpl "
+      $JUMP_TPL" '' "no jump row"
+egress_row "G3: the connector row removed" RED tpl "
+      $CONN_TPL" '' "no connector row"
+egress_row "G4: the jump account is not created by the render (system: false)" RED tpl '    system: true
+' '    system: false
+' "names user soleur-jump, which is not in IMAGE_ASSUMED_USERS"
+egress_row "G4-H: the jump set in another order" PASS tpl '{ ${bastion_jump_set} }' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') }"
+EG_RED_N=57
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#EG_RED[@]}" -eq 48 && "$h1" == "0 48" ]]; then pass "egress H1: all 48 RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
+if [[ "${#EG_RED[@]}" -eq "$EG_RED_N" && "$h1" == "0 $EG_RED_N" ]]; then pass "egress H1: all $EG_RED_N RED rows fail against a lint replaced by true"; else fail "egress H1: rows=${#EG_RED[@]} neutered=$h1"; fi
 # Zero-item floors: a check that examined nothing must fail, never pass vacuously.
 python3 - "$WORK/real.yml" "$WORK/zero.yml" <<'PY' || harness "could not build the zero-rule render"
 import sys, yaml
@@ -451,7 +488,7 @@ def known(u):
         pwd.getpwnam(u); return u
     except KeyError:
         return "root"
-fix = lambda t: re.sub(r"(?<![\w-])(_apt|systemd-timesync|systemd-network)(?![\w-])", lambda m: known(m.group(1)), t)
+fix = lambda t: re.sub(r"(?<![\w-])(_apt|systemd-timesync|systemd-network|soleur-jump)(?![\w-])", lambda m: known(m.group(1)), t)
 base, rows = fix(base), [fix(r) for r in rows]
 open(sys.argv[2] + "/base.nft", "w").write(base)
 open(sys.argv[2] + "/full.nft", "w").write('include "%s/base.nft"\n' % sys.argv[2] + "\n".join(rows) + "\n")
@@ -726,7 +763,7 @@ tail=(-o /dev/null -w '%{http_code}' --config -)
 kind=beat; body=()
 if [[ "$#" -eq $(( ${#head[@]} + ${#tail[@]} + 2 )) ]]; then
   kind=fail; body=(-d "${@:$(( ${#head[@]} + 2 )):1}")
-  [[ "${body[1]}" =~ ^reason=egress_refresh_stale\ age_s=([0-9]+|unknown)$ ]] || refuse "body" "$@"
+  [[ "${body[1]}" =~ ^reason=(egress_refresh_stale\ age_s=([0-9]+|unknown)|ssh_gate_[a-z_]{1,32}|ssh_down_[a-z_-]{1,32})$ ]] || refuse "body" "$@"
 fi
 want=("${head[@]}" "${body[@]}" "${tail[@]}")
 [[ "$#" -eq "${#want[@]}" ]] || refuse "argc" "$@"
@@ -739,6 +776,19 @@ exit "${HB_CURL_RC:-0}"
 STUB
 chmod +x "$WORK/hbbin/curl"
 HB_FAKE="$WORK/hbbin/curl"
+# (#12867 PR B) The ssh arms read ssh.service through exactly these three systemctl calls; anything else is refused.
+# HB_SSH_STATE is <ActiveState>[:<SubState>]; the SubState defaults to start.
+cat > "$WORK/hbbin/systemctl" <<'STUB'
+#!/bin/bash
+st="${HB_SSH_STATE:-active}"; sub=start; [[ "$st" == *:* ]] && { sub="${st#*:}"; st="${st%%:*}"; }
+case "$*" in
+  "is-active ssh.service") printf '%s\n' "$st"; [[ "$st" == active ]] ;;
+  "show -p SubState --value ssh.service") printf '%s\n' "$sub" ;;
+  "show -p Result --value ssh.service") printf '%s\n' "${HB_SSH_RESULT:-success}" ;;
+  *) printf 'REFUSED systemctl: %s\n' "$*" >> "$HB_REFUSED"; exit 64 ;;
+esac
+STUB
+chmod +x "$WORK/hbbin/systemctl"
 # The caller's PATH holds decoys of the tools the script runs: a script that searches the caller's PATH logs here.
 mkdir -p "$WORK/hbdecoy"
 for d in sed head cat curl; do printf '#!/bin/sh\necho %s >> "$HB_DECOY_LOG"\nexec /usr/bin/%s "$@"\n' "$d" "$d" > "$WORK/hbdecoy/$d"; chmod +x "$WORK/hbdecoy/$d"; done
@@ -756,7 +806,8 @@ beat() {
   env -i PATH="$WORK/hbdecoy:/usr/bin:/bin" BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${HB_PATH_EXTRA:+$HB_PATH_EXTRA:}$WORK/hbbin" \
     HB_URL="$BEAT_URL" HB_LOG="$WORK/hb/log" HB_REFUSED="$WORK/hb/refused" HB_DECOY_LOG="$WORK/hb/decoy" HB_ENV_LOG="$WORK/hb/curlenv" \
     HB_CODE="${5:-200}" HB_CURL_RC="${6:-0}" BASTION_HEARTBEAT_ENV="$2" BASTION_EGRESS_STAMP="$stamp" \
-    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" ${HB_EXTRA_ENV:-} bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" BASTION_SSH_ARMED="$WORK/hb/armed" BASTION_SSH_VERDICT="$WORK/hb/vd/ssh-gate.verdict" \
+    HB_SSH_STATE="${HB_SSH_STATE:-active}" HB_SSH_RESULT="${HB_SSH_RESULT:-success}" ${HB_EXTRA_ENV:-} bash "$1" > "$WORK/hb/out" 2>&1 || HB_RC=$?
   HB_OUT="$(cat "$WORK/hb/out")"; HB_SENT="$(cat "$WORK/hb/log")"
 }
 # hb_ok <want-rc> <want-sent>: the last beat matches, nothing was refused and the URL is in no output.
@@ -835,6 +886,54 @@ HB_X=0; env -i PATH="$WORK/hbbin:/usr/bin:/bin" HB_URL="$BEAT_URL" HB_LOG="$WORK
 if [[ "$HB_X" -eq 78 && ! -e "$WORK/hb/xlog" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat: xtrace is refused with 78 before the URL is read"
 else fail "heartbeat: xtrace (rc=$HB_X)" "$(cat "$WORK/hb/out")"; fi
 
+# (#12867 PR B, F1) The ssh arms: only after the egress verdict is a beat, and only once sshd was armed.
+# ssh_row <label> <want-rc> <want-sent> <armed 0|1> <verdict: -|text|SYMLINK:<text>|DIR> <state> [result] [stamp] [uptime]
+ssh_set() { # <armed> <verdict>
+  rm -rf "$WORK/hb/armed" "$WORK/hb/vd" "$WORK/hb/vtarget"; mkdir -p "$WORK/hb/vd"
+  [[ "$1" == 1 ]] && : > "$WORK/hb/armed"
+  case "$2" in
+    -) ;;
+    DIR) mkdir "$WORK/hb/vd/ssh-gate.verdict" ;;
+    SYMLINK:*) printf '%b' "${2#SYMLINK:}" > "$WORK/hb/vtarget"; ln -s "$WORK/hb/vtarget" "$WORK/hb/vd/ssh-gate.verdict" ;;
+    *) printf '%b' "$2" > "$WORK/hb/vd/ssh-gate.verdict" ;;
+  esac
+}
+ssh_row() {
+  ssh_set "$4" "$5"
+  HB_SSH_STATE="$6" HB_SSH_RESULT="${7:-success}" hb_row "ssh: $1" "$2" "$3" - "${8:-10}" "${9:-20.00}"
+}
+ssh_row "not armed, no verdict: a failed unit reports nothing (first boot, not-ready boot)" 0 "beat " 0 - failed exit-code
+ssh_row "not armed, a gate verdict still pages (F1: whether or not the marker exists)" 0 "fail reason=ssh_gate_hostkey_mismatch" 0 'hostkey_mismatch\n' failed exit-code
+ssh_row "not armed, the gate's own not_armed refusal pages" 0 "fail reason=ssh_gate_not_armed" 0 'not_armed\n' failed exit-code
+ssh_row "armed, no verdict, active: beat" 0 "beat " 1 - active
+ssh_row "armed, a gate verdict word: /fail ssh_gate_<word>" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active
+ssh_row "armed, the verdict outranks the unit (failed after a refusal)" 0 "fail reason=ssh_gate_chain_not_closed" 1 'chain_not_closed\n' failed exit-code
+ssh_row "armed, only the verdict's first line is read" 0 "fail reason=ssh_gate_chain_absent" 1 'chain_absent\nRM -RF\n' active
+ssh_row "armed, a 33-byte word is invalid" 0 "fail reason=ssh_gate_invalid" 1 'abcdefghijklmnopqrstuvwxyzabcdefg\n' active
+ssh_row "armed, a 32-byte word is valid" 0 "fail reason=ssh_gate_abcdefghijklmnopqrstuvwxyzabcdef" 1 'abcdefghijklmnopqrstuvwxyzabcdef\n' active
+ssh_row "armed, an upper-case word is invalid" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active
+ssh_row "armed, an empty verdict file is invalid" 0 "fail reason=ssh_gate_invalid" 1 '' active
+ssh_row "armed, a symlinked verdict is invalid whatever it points at" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active
+ssh_row "armed, a directory at the verdict path is invalid" 0 "fail reason=ssh_gate_invalid" 1 DIR active
+ssh_row "armed, activating: no request, 108" 108 "" 1 - activating
+ssh_row "armed, reloading: no request, 108" 108 "" 1 - reloading
+ssh_row "armed, deactivating (a restart): no request, 108" 108 "" 1 - deactivating
+ssh_row "armed, activating in auto-restart with no verdict (sshd -t failing, retried forever): ssh_down_<Result>" 0 "fail reason=ssh_down_exit-code" 1 - activating:auto-restart exit-code
+ssh_row "armed, a verdict outranks auto-restart (the gate's refusal retried)" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' activating:auto-restart exit-code
+ssh_row "armed, failed at its start limit: /fail ssh_down_<Result>" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit
+ssh_row "armed, inactive after a crash: ssh_down_signal" 0 "fail reason=ssh_down_signal" 1 - inactive signal
+ssh_row "armed, an unexpected Result is ssh_down_unknown" 0 "fail reason=ssh_down_unknown" 1 - failed 'Bad Result!'
+ssh_row "armed, a stale stamp keeps precedence over the verdict" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 1000 1901.00
+ssh_row "armed, no stamp on a fresh boot: no request, 106" 106 "" 1 'hostkey_mismatch\n' failed exit-code - 100.00
+ssh_set 0 -
+d_a="$(sed -n 's/^SSH_ARMED="\${BASTION_SSH_ARMED:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+d_v="$(sed -n 's/^SSH_VERDICT="\${BASTION_SSH_VERDICT:-\(.*\)}"$/\1/p' "$BEAT_SH")"
+cases=$((cases + 1))
+if [[ "$d_a" == /var/lib/soleur/ssh-armed && "$d_v" == /run/soleur/ssh-gate.verdict ]] \
+   && grep -qF "/var/lib/soleur/ssh-armed /etc/soleur/bastion-ssh-pin" "$PROOF_SH" && grep -qF "/etc/soleur/bastion-ssh-gate.env /run/soleur/ssh-gate.verdict" "$PROOF_SH"; then
+  pass "heartbeat: the default marker and verdict paths are the gate's own (bastion-hostkey-proof.sh gate)"
+else fail "heartbeat: marker/verdict default paths" "armed=$d_a verdict=$d_v"; fi
+
 # Mutants (plan Guard 5): each must break the row that names its property.
 hb_mut() { # <label> <want-rc> <want-sent> <stamp> <uptime> <from> <to> [env]
   local m="$WORK/hb/mut.sh"
@@ -860,6 +959,24 @@ hb_mut "the missing-stamp silence is dropped" 106 "" - 100.00 'no beat sent"
 hb_mut "a zero-byte stamp counts as missing" 0 "${STALE}unknown" ZERO 100.00 'if [[ -e "$STAMP" ]]' 'if [[ -s "$STAMP" ]]'
 hb_mut "an unreadable uptime counts as a fresh boot" 0 "${STALE}unknown" - "not-a-number" 'elif [[ -n "$now" && ' 'elif [[ '
 hb_mut "the URL line loses its start anchor" 102 "" 10 20.00 's/^HEARTBEAT_URL=//p' 's/.*HEARTBEAT_URL=//p' "$WORK/hb/commented.env"
+# (#12867 PR B) The ssh arms' mutants, each against the row naming its property.
+ssh_mut() { # <label> <want-rc> <want-sent> <armed> <verdict> <state> <result> <from> <to> [stamp] [uptime]
+  ssh_set "$4" "$5"; HB_SSH_STATE="$6" HB_SSH_RESULT="$7" hb_mut "ssh: $1" "$2" "$3" "${10:-10}" "${11:-20.00}" "$8" "$9"; ssh_set 0 -
+}
+ssh_mut "the marker gate dropped" 0 "beat " 0 - failed exit-code 'elif [[ -e "$SSH_ARMED" ]]; then' 'elif true; then'
+ssh_mut "the verdict read dropped" 0 "fail reason=ssh_gate_hostkey_mismatch" 1 'hostkey_mismatch\n' active success 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'elif false; then'
+ssh_mut "the verdict read gated on the marker again (F1)" 0 "fail reason=ssh_gate_not_armed" 0 'not_armed\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'elif [[ -e "$SSH_ARMED" ]] && [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then'
+ssh_mut "the symlink refusal dropped" 0 "fail reason=ssh_gate_invalid" 1 'SYMLINK:not_armed\n' active success '&& ! -L "$SSH_VERDICT" ]]; then word=' ' ]]; then word='
+ssh_mut "the word pattern widened" 0 "fail reason=ssh_gate_invalid" 1 'Hostkey_mismatch\n' active success '"$word" =~ ^[a-z_]{1,32}$' '"$word" =~ ^[A-Za-z_]{1,32}$'
+ssh_mut "the activating silence dropped" 108 "" 1 - activating success 'then log "ssh.service ${state}; no beat sent"; exit 108; fi' 'then :; fi'
+ssh_mut "auto-restart read as starting (silent forever)" 0 "fail reason=ssh_down_exit-code" 1 - activating:auto-restart exit-code '[[ "$state" != activating || "$sub" != auto-restart ]]' 'true'
+ssh_mut "the down arm beats instead" 0 "fail reason=ssh_down_start-limit-hit" 1 - failed start-limit-hit '      reason="ssh_down_${result}"
+      ;;
+  esac' '      :
+      ;;
+  esac'
+ssh_mut "the ssh arms outrank a stale stamp" 0 "${STALE}901" 1 'hostkey_mismatch\n' failed exit-code 'elif [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 'fi
+if [[ -e "$SSH_VERDICT" || -L "$SSH_VERDICT" ]]; then' 1000 1901.00
 HB_PATH_EXTRA="$WORK/hbrace"
 hb_mut "the uptime is read before the stamp" 0 "beat " 100 1000.99 'have_stamp=1; at=' 'have_stamp=1; now="$(head -n 1 "$UPTIME_FILE")"; at='
 HB_PATH_EXTRA=""
@@ -889,7 +1006,7 @@ cases=$((cases + 1))
 if hb_ok 0 "beat "; then fail "heartbeat H2: a script replaced by exit 0 passes a beat row"; else pass "heartbeat H2: a script replaced by exit 0 fails a beat row"; fi
 
 # The render of this suite's own input map (tpl_inputs), as the host would receive it: the URL base64 in one
-# 0600 file and nowhere else, the three scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
+# 0600 file and nowhere else, the four scripts as raw text byte-identical to their repo files (#13414; bastion.tf's
 # values for those keys are held by terraform-target-parity.test.ts), both heartbeat units and the refresh
 # timer whole, the two boot commands, the order of the intervals. Every assert message is one line:
 # hbr_mut reads only the last line of the output.
@@ -901,11 +1018,12 @@ hb_scripts() {
       bastion-egress.sh) printf '%s=%s\n' "$s" "$EGRESS_SH" ;;
       bastion-heartbeat.sh) printf '%s=%s\n' "$s" "$BEAT_SH" ;;
       bastion-kernel-marker.sh) printf '%s=%s\n' "$s" "$BKM_SH" ;;
+      bastion-hostkey-proof.sh) printf '%s=%s\n' "$s" "$PROOF_SH" ;;
       *) printf '%s=%s\n' "$s" "$DIR/$s" ;;
     esac
   done
 }
-hb_render_ok() { HB_SCRIPTS="$(hb_scripts)" LINT="$LINT" LOGS_TOKEN="$LOGS_TOKEN" LOGS_HOST="$LOGS_HOST" python3 - "$1" "$BEAT_URL" "$BEAT_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
+hb_render_ok() { HB_SCRIPTS="$(hb_scripts)" SSH_SOURCE_IP="$SSH_SOURCE_IP" JUMP_SET="$JUMP_SET" LINT="$LINT" LOGS_TOKEN="$LOGS_TOKEN" LOGS_HOST="$LOGS_HOST" python3 - "$1" "$BEAT_URL" "$BEAT_SH" "${HBR_TF:-$DIR/uptime-alerts.tf}" <<'PY'
 import base64, os, re, subprocess, sys, yaml
 raw = open(sys.argv[1]).read(); url = sys.argv[2]
 try:
@@ -913,17 +1031,19 @@ try:
 except yaml.YAMLError:
     sys.exit("render unparseable")
 # (#13414) The top-level keys exactly: a snap:, power_state: or second command list runs outside every pin below.
-TOP = ["ssh_deletekeys", "ssh_keys", "bootcmd", "apt", "write_files", "runcmd"]
+TOP = ["ssh_deletekeys", "ssh_keys", "bootcmd", "users", "apt", "write_files", "runcmd"]
 assert sorted(doc) == sorted(TOP), "top-level keys: extra %s, missing %s" % (sorted(set(doc) - set(TOP)), sorted(set(TOP) - set(doc)))
 f = {w["path"]: w for w in doc["write_files"]}
 SCRIPTS = [tuple(l.split("=", 1)) for l in os.environ["HB_SCRIPTS"].splitlines() if l]
-# (#13414) The installed scripts are exactly the three this suite compares; a fourth (or a renamed one) names itself.
+# (#13414) The installed scripts are exactly the four this suite compares; a fifth (or a renamed one) names itself.
 want = {"/usr/local/sbin/" + p for p, _ in SCRIPTS}
 got = {p for p in f if re.fullmatch(r"/usr/local/sbin/bastion-.*\.sh", p)}
 assert got == want, "script paths: extra %s, missing %s: update every site in the #13414 change-together list in bastion-cloud-init.yml" % (sorted(got - want), sorted(want - got))
 # The exact path list, so no unpinned file (a unit drop-in, a second copy of the URL) joins the render.
 assert [w["path"] for w in doc["write_files"]] == """
 /etc/ssh/sshd_config.d/01-hardening.conf
+/etc/ssh/sshd_config.d/02-jump.conf
+/etc/ssh/authorized_keys.d/soleur-jump
 /etc/systemd/network/99-soleur-private-fallback.network
 /etc/apt/sources.list.d/ubuntu.sources
 /etc/soleur/bastion-nftables.conf
@@ -936,6 +1056,10 @@ assert [w["path"] for w in doc["write_files"]] == """
 /usr/local/sbin/bastion-heartbeat.sh
 /etc/systemd/system/bastion-heartbeat.service
 /etc/systemd/system/bastion-heartbeat.timer
+/usr/local/sbin/bastion-hostkey-proof.sh
+/etc/soleur/bastion-ssh-pin
+/etc/soleur/bastion-ssh-gate.env
+/etc/systemd/system/ssh.service.d/10-soleur-gate.conf
 /etc/soleur/bastion-kernel-marker.env
 /usr/local/sbin/bastion-kernel-marker.sh
 /etc/systemd/system/bastion-kernel-marker.service
@@ -966,7 +1090,8 @@ for path, src in SCRIPTS:
     assert "encoding" not in w, path + " encoding %r (the scripts are raw text; only the env files are base64)" % w.get("encoding")
     want_b = open(src, "rb").read()
     assert str(w.get("content", "")).encode() == want_b, path + " bytes: " + chomp_fact(src)
-    assert (w["permissions"], w["owner"]) == ("0755", "root:root"), path + " mode"
+    # (#12867 PR B) The proof script holds the gate and is root-only; the others are 0755.
+    assert (w["permissions"], w["owner"]) == ("0700" if path == "bastion-hostkey-proof.sh" else "0755", "root:root"), path + " mode"
 # (#13414) Every entry's keys are within {path, content, owner, permissions}: no source:, append: or defer:
 # anywhere (a source: would replace the bytes compared above), and encoding only on the two credential env
 # files (their mode asserts above pin it to b64). Each script and env entry then carries exactly its keys.
@@ -1103,7 +1228,9 @@ add rule inet soleur_bastion output meta skuid systemd-network udp sport 68 udp 
 add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } udp dport 53 accept comment "soleur-egress: systemd-resolved"
 add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } tcp dport 53 accept comment "soleur-egress: systemd-resolved"
 add rule inet soleur_bastion output meta skuid systemd-timesync udp dport 123 accept comment "soleur-egress: systemd-timesyncd"
-""", "the nftables baseline"
+add rule inet soleur_bastion input ip saddr %s ip daddr 10.0.1.70 tcp dport 22 accept comment "soleur-egress: ssh.service"
+add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { %s } tcp dport 22 accept comment "soleur-egress: ssh.service"
+""" % (os.environ["SSH_SOURCE_IP"], os.environ["JUMP_SET"]), "the nftables baseline"
 for name, want in UNITS.items():
     w = f["/etc/systemd/system/" + name]
     assert (w["permissions"], w["owner"]) == ("0644", "root:root"), name + " mode"
@@ -1143,7 +1270,9 @@ items = lambda k: "\n".join(" ".join(map(str, i)) if isinstance(i, list) else st
 cmds = [l for l in (items("bootcmd") + "\n" + live).splitlines() if not l.lstrip().startswith("#")]
 CMDS = ['if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
         "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
-        "nft list set inet soleur_bastion soleur_egress_allow >/dev/null"]
+        "nft list set inet soleur_bastion soleur_egress_allow >/dev/null",
+        # (#12867 PR B) the ssh_hostkey stage's one call of the proof script.
+        """_hk=$(/usr/local/sbin/bastion-hostkey-proof.sh proof) || { _hk_rc=$?; if [ "$_hk_rc" -eq 1 ]; then printf '%s' "$_hk" > $D; else printf 'why=%s' "$_hk" > $D; fi; exit 1; }"""]
 seen = [l.strip() for l in cmds if re.search(r"\bnft\s+[a-z-]|/etc/soleur|/usr/local/sbin|bastion-[\w*?\[\]-]*\.sh\b", l)]
 assert seen == CMDS, "a runcmd line touches nft or /etc/soleur, or a runcmd/bootcmd line names an installed script: unexpected %r, missing %r" % ([l for l in seen if l not in CMDS], [l for l in CMDS if l not in seen])
 # One missed refresh never sends /fail (2 x refresh <= max age), one refresh that lands keeps the beat inside
@@ -1400,8 +1529,8 @@ hbr_mut "a runcmd item edits an installed script" '
 " "a runcmd line touches nft or /etc/soleur"
 # (CTO ruling C, 2026-12-04) One row per command-filter alternative a row above does not already prove alone:
 # `nft <verb>` is "a runcmd line adds a rule", /etc/soleur is "a runcmd line opens the env file".
-hbr_mut "a bootcmd item names a soleur file" '  - systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
-' '  - systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || true
+hbr_mut "a bootcmd item names a soleur file" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
   - rm -f /etc/soleur/bastion-nftables.conf
 ' "unexpected ['rm -f /etc/soleur/bastion-nftables.conf']"
 hbr_mut "a runcmd item names /usr/local/sbin only" '
@@ -1492,7 +1621,7 @@ real_row() { # <label> <mode> <want-rc> <stamp> <uptime> <want-seen> [curl dir]
   local rc=0
   echo "$2" > "$T/mode"; : > "$T/seen"; printf '%s\n' "$4" > "$WORK/hb/stamp"; printf '%s 1.0\n' "$5" > "$WORK/hb/uptime"
   env -i PATH=/usr/bin:/bin BASTION_HEARTBEAT_TEST=1 BASTION_HEARTBEAT_BIN_DIR="${7:-$WORK/hbreal}" BASTION_HEARTBEAT_ENV="$WORK/hb/env" BASTION_EGRESS_STAMP="$WORK/hb/stamp" \
-    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
+    BASTION_HEARTBEAT_UPTIME="$WORK/hb/uptime" BASTION_SSH_ARMED="$WORK/hb/armed-never" bash "$BEAT_SH" > "$WORK/hb/out" 2>&1 || rc=$?
   cases=$((cases + 1))
   if [[ "$rc" -eq "$3" && "$(cat "$T/seen")" == "$6" ]] && ! grep -q Fixture_Token "$WORK/hb/out"; then pass "heartbeat (real curl): $1"
   else fail "heartbeat (real curl): $1 (want rc=$3, got $rc; seen='$(cat "$T/seen")')" "$(cat "$WORK/hb/out")"; fi
@@ -1514,13 +1643,16 @@ READY_EMIT='    _emit "soleur-cloud-init boot stage" fresh_boot_ready info
 mutate "$TPL" "$WORK/em1.yml" "$READY_EMIT" '    # _emit "soleur-cloud-init boot stage" fresh_boot_ready info (word kept in a comment)
 ' > /dev/null && render "$WORK/em1.yml" "$EGRESS_SH" "$WORK/em1.raw"
 EXPECT="0 live fresh_boot_ready" check "emitter: the ready call deleted, the word left in a comment" RED python3 "$LINT" emitter "$WORK/em1.raw"
-mutate "$TPL" "$WORK/em2.yml" "    STAGE=ssh_masked
-" "$READY_EMIT    STAGE=ssh_masked
+mutate "$TPL" "$WORK/em2.yml" "    STAGE=ssh_listen
+" "$READY_EMIT    STAGE=ssh_listen
 " > /dev/null
+SOCK_DETAIL='    # (#12867 PR B) The ready event records both units'\'' state as the first bootcmd saw it (first-boot window residual).
+    printf '\''ssh_at_first_bootcmd=%s'\'' "$(head -c 96 /var/lib/soleur/ssh-at-first-bootcmd 2>/dev/null | tr -cd '\''a-z/= -'\'')" > $D
+'
 mutate "$WORK/em2.yml" "$WORK/em2b.yml" "    _emit \"soleur-cloud-init boot stage\" cloud_init_complete info
-$READY_EMIT" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+$SOCK_DETAIL$READY_EMIT" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
 ' > /dev/null && render "$WORK/em2b.yml" "$EGRESS_SH" "$WORK/em2.raw"
-EXPECT="before the last STAGE=" check "emitter: the ready call moved above the ssh_masked check" RED python3 "$LINT" emitter "$WORK/em2.raw"
+EXPECT="before the last STAGE=" check "emitter: the ready call moved above the ssh_listen check" RED python3 "$LINT" emitter "$WORK/em2.raw"
 
 # ── EGRESS-WHY: both egress_load failure sites capture the reason (FAULT-B, #12941) ─────────────
 echo "EGRESS-WHY"
@@ -1651,6 +1783,173 @@ km_reads_mut "the emitter read loses its fail-open" ' || _km_l=unread' ''
 km_reads_mut "the SKIP read is uncapped" "| head -c 60) || _km_s=unread" ") || _km_s=unread"
 km_reads_mut "the reads never reach \$D" "printf ' last=%s skip=%s' \"\$_km_l\" \"\$_km_s\" >> \$D || :" ": no detail"
 
+# ── SSHD (#12867 PR B, Guards 1, 3, 4): sshd starts only through the gate; the jump account's reach ─────
+echo "SSHD"
+check "sshd: the real render passes" PASS python3 "$LINT" sshd "$WORK/real.raw" "$TF"
+SS_RED=()
+sshd_row() { # <label> <from> <to> <expected-message> [second-from second-to]
+  local n t; n=$((cases + 1)); t="$WORK/ss$n.yml"
+  if ! mutate "$TPL" "$t" "$2" "$3" > "$WORK/ss$n.out" || { [[ -n "${5:-}" ]] && ! mutate "$t" "$t" "$5" "$6" >> "$WORK/ss$n.out"; }; then
+    cases=$((cases + 1)); fail "sshd: $1 (mutation did not land)" "$(cat "$WORK/ss$n.out")"; return; fi
+  render "$t" "$EGRESS_SH" "$WORK/ss$n.raw"
+  SS_RED+=("$WORK/ss$n.raw")
+  EXPECT="$4" check "sshd: $1" RED python3 "$LINT" sshd "$WORK/ss$n.raw" "$TF"
+}
+BOOT_SVC='  - test -e /var/lib/soleur/ssh-armed || systemctl mask --now ssh.service >/dev/null 2>&1 || true
+'
+sshd_row "G3-1: the bootcmd ssh.service mask removed" "$BOOT_SVC" '' "not masked in bootcmd while the armed marker is absent"
+sshd_row "G3-1b: ssh.service masked on every boot (a plain reboot never listens)" "$BOOT_SVC" '  - systemctl mask --now ssh.service >/dev/null 2>&1 || true
+' "not masked in bootcmd while the armed marker is absent"
+sshd_row "G1-8: ssh.socket no longer masked in bootcmd" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '' "ssh.socket is not unmasked, disabled and masked"
+# Measured 2026-12-05 in the rehearsal fixture (openssh-server 1:9.6p1-3ubuntu13.20): a mask alone leaves
+# ssh.service.requires/ssh.socket, and every ssh.service start then fails 'Unit ssh.socket is masked'.
+sshd_row "G1-8b: ssh.socket masked without being disabled first" '  - systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --now ssh.socket >/dev/null 2>&1; systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' '  - systemctl mask --now ssh.socket >/dev/null 2>&1 || true
+' "ssh.socket is not unmasked, disabled and masked"
+sshd_row "bootcmd: a start appended to the first-bootcmd record (no prefix exemption)" '/var/lib/soleur/ssh-at-first-bootcmd; } || true
+' '/var/lib/soleur/ssh-at-first-bootcmd; } || true; systemctl unmask ssh.service; systemctl start ssh.service
+' "bootcmd is not exactly"
+sshd_row "bootcmd: the record rewritten every boot (the settle boot overwrites the first reading)" '  - test -e /var/lib/soleur/ssh-at-first-bootcmd || {' '  - false || {' "bootcmd is not exactly"
+sshd_row "D3: the drop-in no longer pins ExecStart (SSHD_OPTS reaches the daemon)" '      ExecStart=/usr/sbin/sshd -D
+' '' "is not exactly the gate drop-in"
+sshd_row "D8: the drop-in loses RestartSec (a refusal exhausts the start limit in a second)" '      RestartSec=10s
+' '' "is not exactly the gate drop-in"
+sshd_row "G1-7: the drop-in loses ExecStartPre" '      ExecStartPre=/usr/local/sbin/bastion-hostkey-proof.sh gate
+' '' "is not exactly the gate drop-in"
+sshd_row "G1-7b: the drop-in loses the ExecReload= reset" '      ExecReload=
+' '' "is not exactly the gate drop-in"
+sshd_row "G3-4: Requires=nftables.service becomes Wants=" '      Requires=nftables.service
+      After=nftables.service bastion-egress.service
+      Wants=bastion-egress.service' '      Wants=nftables.service
+      After=nftables.service bastion-egress.service
+      Wants=bastion-egress.service' "is not exactly the gate drop-in"
+sshd_row "G3-4c: the drop-in loses its ExecStopPost pkill" '      ExecStopPost=-/usr/bin/pkill -KILL -u soleur-jump
+' '' "is not exactly the gate drop-in"
+sshd_row "G3-4c: on_err loses its pkill" '      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
+' '' "on_err does not open"
+sshd_row "G3-3: on_err flushes before it masks" '      rm -f /var/lib/soleur/ssh-armed || :
+      systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :
+      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
+' '' "on_err does not open" '      if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi
+' '      if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi
+      rm -f /var/lib/soleur/ssh-armed || :
+      systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :
+      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
+'
+sshd_row "G3-3b: a new on_err command without || :" '      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
+' '      pkill -KILL -u soleur-jump >/dev/null 2>&1 || :
+      logger soleur-on-err
+' "does not end || :"
+HK_STAGE="$(sed -n '/^    # (#12867 PR B) The host-key proof before anything listens/,/^    _hk=/p' "$TPL")
+"
+sshd_row "G1-9: the ssh_hostkey stage moved after ssh_listen" "$HK_STAGE" '' "stage order" '    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+' "$HK_STAGE"'    _emit "soleur-cloud-init boot stage" cloud_init_complete info
+'
+sshd_row "G3-6: the marker written before ssh_hostkey" '    STAGE=ssh_hostkey
+' '    mkdir -p /var/lib/soleur; : > /var/lib/soleur/ssh-armed
+    STAGE=ssh_hostkey
+' "armed marker is not written exactly once"
+sshd_row "G1: the proof call removed from ssh_hostkey" '    _hk=$(/usr/local/sbin/bastion-hostkey-proof.sh proof) ||' '    _hk=$(true) ||' "the proof is not called"
+sshd_row "G1: a runcmd line starts ssh before ssh_listen" '    STAGE=heartbeat_timer
+' '    systemctl start ssh.service
+    STAGE=heartbeat_timer
+' "starts, unmasks or enables ssh outside"
+sshd_row "G4-3: PermitOpen gains a port other than 22" '        PermitOpen ${bastion_permitopen}' '        PermitOpen ${bastion_permitopen} 10.0.1.20:2222' "PermitOpen is not exactly"
+sshd_row "G4-7: the key line without from=" 'from="${ssh_source_ip}",restrict' 'restrict' "is not one root:root 0644 line"
+sshd_row "G4-7: the key line from another source" 'from="${ssh_source_ip}",restrict' 'from="10.0.1.12",restrict' "is not one root:root 0644 line"
+sshd_row "the gate env names another source" 'SSH_SOURCE_IP=${ssh_source_ip}' 'SSH_SOURCE_IP=10.0.1.12' "the gate env file"
+sshd_row "the jump account gets a shell" '    shell: /usr/sbin/nologin
+' '    shell: /bin/bash
+' "users:"
+sshd_row "the proof script installed 0755" "      \${indent(6, bastion_hostkey_proof_sh)}
+    owner: root:root
+    permissions: '0700'" "      \${indent(6, bastion_hostkey_proof_sh)}
+    owner: root:root
+    permissions: '0755'" "is not one raw root:root 0700"
+sshd_row "PermitRootLogin yes" '      PermitRootLogin no
+' '      PermitRootLogin yes
+' "01-hardening.conf is not the pinned text"
+sshd_row "01-hardening.conf gains TrustedUserCAKeys (a second way to log in as soleur-jump)" '      PermitUserEnvironment no
+' '      PermitUserEnvironment no
+      TrustedUserCAKeys /etc/ssh/ssh_host_ed25519_key.pub
+' "01-hardening.conf is not the pinned text"
+sshd_row "runcmd runs sshd directly (no gate)" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    /usr/sbin/sshd -p 2222
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "runcmd writes an ssh.service drop-in (resets the gate)" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    printf "[Service]\\nExecStartPre=\\n" > /etc/systemd/system/ssh.service.d/20-x.conf
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "runcmd touches the armed marker in an early stage" '    STAGE=egress_load; D=/run/soleur-stage-detail
+' '    STAGE=egress_load; D=/run/soleur-stage-detail
+    touch /var/lib/soleur/ssh-armed
+' "the armed marker is not written exactly once"
+sshd_row "runcmd reverts ssh.service (drops the mask and the gate drop-in)" '    STAGE=egress_load; D=/run/soleur-stage-detail
+' '    STAGE=egress_load; D=/run/soleur-stage-detail
+    systemctl revert ssh.service
+' "starts, unmasks or enables ssh outside the ssh_listen stage"
+sshd_row "runcmd runs /sbin/sshd -D" '    STAGE=ssh_listen
+' '    STAGE=ssh_listen
+    /sbin/sshd -D &
+' "runs sshd or writes an ssh unit outside write_files"
+sshd_row "write_files: a drop-in under the sshd.service alias" '  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' '  - path: /etc/systemd/system/sshd.service.d/20-x.conf
+    content: |
+      [Service]
+      ExecStartPre=
+    owner: root:root
+    permissions: '"'"'0644'"'"'
+  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' "outside the pinned ssh paths"
+sshd_row "write_files: a sibling sshd_config.d file (a second auth path)" '  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' '  - path: /etc/ssh/sshd_config.d/03-x.conf
+    content: |
+      AuthorizedKeysCommand /bin/true
+    owner: root:root
+    permissions: '"'"'0644'"'"'
+  - path: /etc/systemd/system/ssh.service.d/10-soleur-gate.conf
+' "outside the pinned ssh paths"
+sshd_row "02-jump.conf loses ForceCommand" '        ForceCommand /usr/sbin/nologin
+' '' "02-jump.conf is not the pinned text"
+SS_RED_N=35
+h1="$(passes=0; fails=0; for r in "${SS_RED[@]}"; do check x RED true "$r" "$TF" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
+cases=$((cases + 1))
+if [[ "${#SS_RED[@]}" -eq "$SS_RED_N" && "$h1" == "0 $SS_RED_N" ]]; then pass "sshd H1: all $SS_RED_N RED rows fail against a lint replaced by true"; else fail "sshd H1: rows=${#SS_RED[@]} neutered=$h1"; fi
+# Guard 1 anchor: the gate's pin is the Terraform key read from the render inputs.
+python3 - "$WORK/real.yml" "$WORK/k/other.pub" "$WORK/pinother.yml" <<'PY2' || harness "could not build the wrong-pin render"
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+for w in doc["write_files"]:
+    if w["path"] == "/etc/soleur/bastion-ssh-pin":
+        w["content"] = open(sys.argv[2]).read()
+open(sys.argv[3], "w").write(yaml.safe_dump(doc))
+PY2
+EXPECT="pin file" check "sshd: the pin file carries another key" RED python3 "$LINT" hostkey "$WORK/pinother.yml" "$WORK/k/key.pub" "$WORK/k/key"
+
+# ── JUMP (#12867 PR B): the lock equals the values derived from variables.tf and git-data.tf ──────────
+echo "JUMP"
+check "jump: the committed lock equals the derived jump set and source" PASS python3 "$LINT" jump "$DIR" "$JUMP_LOCK"
+JI="$WORK/jinfra"
+jump_infra() { # <variables.tf from> <to>: a copy of the two derivation sources with one edit
+  rm -rf "$JI"; mkdir -p "$JI"; cp "$DIR/git-data.tf" "$JI/"; cp "$DIR"/bastion-hostkey-proof.sh "$JI/"
+  mutate "$DIR/variables.tf" "$JI/variables.tf" "$1" "$2"
+}
+WEB2_LINE="$(grep -E '^    "web-2" = \{' "$DIR/variables.tf")"
+if jump_infra "$WEB2_LINE" "$WEB2_LINE
+    \"web-3\" = { location = \"hel1\", private_ip = \"10.0.1.12\", lb_weight = 1 }" > "$WORK/ji.out"; then
+  EXPECT="jump_targets" check "jump: a web host added without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
+  BASTION_LINT_INFRA="$JI" EXPECT="is not exactly" check "jump: the real render against a widened web_hosts (the egress lint derives the set)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
+  BASTION_LINT_INFRA="$JI" EXPECT="PermitOpen is not exactly" check "jump: the real render against a widened web_hosts (the sshd lint derives PermitOpen)" RED python3 "$LINT" sshd "$WORK/real.raw" "$TF"
+else cases=$((cases + 1)); fail "jump: a web host added (did not land)" "$(cat "$WORK/ji.out")"; fi
+if jump_infra ', tunnel_connector = true }' ' }' > "$WORK/ji.out"; then
+  EXPECT="ssh_source_ip" check "jump: the connector flag removed without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
+  BASTION_LINT_INFRA="$JI" EXPECT="no single connector row" check "jump: zero connector holders (egress)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
+else cases=$((cases + 1)); fail "jump: the connector flag removed (did not land)" "$(cat "$WORK/ji.out")"; fi
+sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
+EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
+
 # ── BUDGET (Guard 5) ────────────────────────────────────────────────────────────────────────
 echo "BUDGET"
 CAP=32768
@@ -1706,6 +2005,14 @@ assert tf_keys == test_keys, "template inputs differ: tf=%s test=%s" % (tf_keys,
 one(r'^\s*bastion_kernel_marker_sh\s*=\s*file\("\$\{path\.module\}/bastion-kernel-marker\.sh"\)\s*$', "the kernel-marker script value (raw, #13414)")
 one(r'^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$', "the kernel-marker env value")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$', "the egress Logs host value")
+# (#12867 PR B) The proof script raw, and the jump inputs derived only from var.web_hosts, git-data and the CI key.
+one(r'^\s*bastion_hostkey_proof_sh\s*=\s*file\("\$\{path\.module\}/bastion-hostkey-proof\.sh"\)\s*$', "the proof script value (raw)")
+one(r'^\s*bastion_permitopen\s*=\s*join\(" ", \[for ip in local\.bastion_jump_targets : "\$\{ip\}:22"\]\)\s*$', "the PermitOpen value")
+one(r'^\s*bastion_jump_set\s*=\s*join\(", ", local\.bastion_jump_targets\)\s*$', "the jump set value")
+one(r'^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip\s*$', "the ssh source value")
+one(r'^\s*jump_authorized_key\s*=\s*local\.ci_ssh_pubkey\s*$', "the jump key value")
+one(r'^\s*bastion_jump_targets\s*=\s*sort\(concat\(\[for h in values\(var\.web_hosts\) : h\.private_ip\], \[local\.git_data_private_ip\]\)\)\s*$', "the jump targets local")
+one(r'^\s*bastion_ssh_source_ip\s*=\s*one\(\[for h in values\(var\.web_hosts\) : h\.private_ip if h\.tunnel_connector\]\)\s*$', "the ssh source local")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
 # (#13414, CTO ruling A) The raw-script precondition: its whole condition text exactly once, and its path map is
 # exactly SCRIPTS under /usr/local/sbin (whitespace-collapsed, so terraform fmt's alignment does not matter).
@@ -1828,7 +2135,8 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 317 unconditional rows (309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
+# 406 unconditional rows (399 before review round 2: 4 lint rows, 2 auto-restart rows and a mutant; 387 before round 1: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
 # first: two script-byte mutants, the template-directive pair, the key and installed-script runcmd mutants; 270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
@@ -1837,7 +2145,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((317 + 2 * NFT_RAN))
+MIN_CASES=$((406 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

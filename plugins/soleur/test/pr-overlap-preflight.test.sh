@@ -50,7 +50,7 @@ REPO_ROOT="$(cd -P "$SUITE_DIR/../../.." && pwd -P)"
 SCRIPT="$REPO_ROOT/plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh"
 FIXTURES="$SUITE_DIR/fixtures/pr-overlap-preflight"
 REFERENCE="$REPO_ROOT/plugins/soleur/skills/ship/references/pr-overlap.md"
-ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/SKILL.md"
+ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/references/collision-gate.md"
 SHIP_SKILL="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md"
 
 TMP="$(mktemp -d -t pr-overlap-suite.XXXXXXXX)"
@@ -1189,7 +1189,7 @@ done
 assert_eq "0" "$(grep -cF -- '--issue' "$SCRIPT" || true)" "the --issue option is gone from the script, header included"
 assert_eq "1" "$(grep -cF -- 'diff -z --no-renames --ignore-submodules=none --name-only' "$CODE" || true)" "our file list is read NUL-separated, without rename detection or submodule hiding"
 if command -v shellcheck >/dev/null 2>&1; then
-  set +e; shellcheck -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
+  set +e; "$REPO_ROOT/plugins/soleur/scripts/lib/shellcheck-polite.sh" -S warning "$SCRIPT" >"$TMP/shellcheck.out" 2>&1; rc=$?; set -e
   assert_eq "0" "$rc" "shellcheck -S warning is clean on the script"
 else
   echo "  SKIP: shellcheck not installed"; SKIPPED=$((SKIPPED + 1))
@@ -1246,7 +1246,7 @@ else
 fi
 # The blocks are in the call sites, verbatim.
 if [[ -f "$ONESHOT_SKILL" ]]; then
-  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot/SKILL.md carries the one-shot wiring block verbatim"
+  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot collision reference carries the one-shot wiring block verbatim"
 else
   echo "  FAIL: one-shot SKILL.md missing"; FAIL=$((FAIL + 1))
 fi

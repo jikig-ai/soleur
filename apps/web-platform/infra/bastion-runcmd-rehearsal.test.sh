@@ -2,7 +2,7 @@
 # bastion-runcmd-rehearsal.test.sh — soleur-bastion's first boot, rehearsed under REAL cloud-init (#12941).
 #
 # PROPERTY. The rendered bastion user-data (bastion-cloud-init.yml through terraform's own
-# templatefile, the three scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
+# templatefile, the four scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
 # with systemd as PID 1 in the pinned ubuntu:24.04 image, reaches `fresh_boot_ready` with no fatal;
 # and each named boot fault class makes it report `fresh_boot_not_ready_<stage>` (or the named
 # missing evidence) for the stage that owns the fault. A stub Sentry on its own container records the
@@ -105,6 +105,13 @@ TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
 BEAT_SH="$DIR/bastion-heartbeat.sh"
 BKM_SH="$DIR/bastion-kernel-marker.sh"
+PROOF_SH="$DIR/bastion-hostkey-proof.sh"
+# (#12867 PR B) The jump inputs the render takes, read from the lock bastion.test.sh JUMP holds equal to bastion.tf's derivation.
+JUMP_LOCK="$DIR/bastion-jump-inputs.lock"
+read -r -a JUMP_TARGETS <<<"$(sed -n 's/^jump_targets //p' "$JUMP_LOCK")"
+SSH_SOURCE_IP="$(sed -n 's/^ssh_source_ip //p' "$JUMP_LOCK")"
+JF_TARGET="${JUMP_TARGETS[${#JUMP_TARGETS[@]}-1]}"   # JF forwards to the last permitted target (git-data's)
+JF_DENIED=10.0.1.30                                    # a private address outside the jump set
 GD_SUITE="$DIR/git-data-runcmd-rehearsal.test.sh"
 CREATE_WF="$ROOT/.github/workflows/bastion-host-create.yml"
 # The birth-readiness interlock both routes call (F1, #12879): its `for lit in` list is the anchor.
@@ -120,14 +127,17 @@ BOOT_CAP_S=150      # per boot: about 2x the slowest single boot measured (73 s)
 BUILD_CAP_S=300     # both fixture images, cold
 APT_BUDGET_S=270    # apt seconds shared by the two image builds: three 90 s attempts (lib/apt-bounded.sh)
 CLOUD_INIT_RECORDED=26.2
-ROWS=(B1 B2 M1 M2 F1 F1-M FA B1-C HB404)
-WAVES=("B1 B2 M1" "M2 F1 F1-M" "FA B1-C HB404")
-declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=1 [HB404]=1)
-declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled)
-declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min)
+ROWS=(B1 B2 M1 M2 F1 F1-M FA B1-C HB404 HK SL SL-G)
+# (#12867 PR B) Waves of up to four: three more boots in the same three waves, so the deadline (and the CI job's
+# 18-minute ceiling, checked below) is unchanged. B2's container also carries RL, RB, RB-G and RB-M, which are
+# restarts of an already-booted host, not cloud-init boots.
+WAVES=("B1 B2 M1 HK" "M2 F1 F1-M SL" "FA B1-C HB404 SL-G")
+declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=1 [HB404]=1 [HK]=1 [SL]=1 [SL-G]=1)
+declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled)
+declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=26 [B2]=7 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=12 [HB404]=5)
-STATIC_CASES=106
+declare -A ROW_CASES=([B1]=43 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=18 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4)
+STATIC_CASES=116
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -146,14 +156,15 @@ CLOUD_IMAGE_PKGS=(apt ca-certificates cloud-init curl iproute2 nftables openssh-
 ST_READY=fresh_boot_ready
 ST_FATAL=fresh_boot_not_ready_
 ST_COMPLETE=cloud_init_complete
-HEALTHY_TRAIL=(runcmd_start egress_load "$ST_COMPLETE" "$ST_READY")
-REBOOT_TRAIL=(runcmd_start kernel_reboot runcmd_start egress_load "$ST_COMPLETE" "$ST_READY")
+# (#12867 PR B) ssh_hostkey and ssh_listen each send an info breadcrumb once passed.
+HEALTHY_TRAIL=(runcmd_start egress_load ssh_hostkey ssh_listen "$ST_COMPLETE" "$ST_READY")
+REBOOT_TRAIL=(runcmd_start kernel_reboot runcmd_start egress_load ssh_hostkey ssh_listen "$ST_COMPLETE" "$ST_READY")
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"   # bastion.test.sh's fixture DSN
 INGEST=o1.ingest.de.sentry.io
 HB_HOST=uptime.betterstack.com
 HB_PATH=/api/v1/heartbeat/brh-beat       # the stub answers 200
 HB_PATH_404=/api/v1/heartbeat/brh-404    # the stub answers 404
-HB_ROWS=" B1 B2 B1-C HB404 "             # rows that reach the first beat (and the first marker post, #13157)
+HB_ROWS=" B1 B2 B1-C HB404 SL SL-G "     # rows that reach the first beat (and the first marker post, #13157)
 LOGS_HOST=s0000001.fixture-region.betterstackdata.com  # the kernel marker's Logs ingest stub (#13157): the ingest shape the emitter requires, pinned to the stub by --add-host; id 0000001 is no source
 LOGS_TOKEN=BrhLogsTok3n0000              # synthesized; the stub answers 202 only to this bearer
 # The second beat: OnBootSec=60 can fire soon after the explicit first beat, so a pair 45 s apart can
@@ -181,6 +192,26 @@ A_KM_FIRST_POST='      _emit "soleur-cloud-init boot stage" kernel_marker_first_
     }
 '
 A_FA_TO='curl linux-image-generic nftables;'
+# (#12867 PR B) HK: the pin rendered with another key's public half (the TO is built from the fixture in do_renders).
+A_HK_FROM='  - path: /etc/soleur/bastion-ssh-pin
+    content: |
+      ${host_ssh_ed25519_public_key}
+'
+# SL: a fatal right after ssh_listen's positive check, with sshd up and a soleur-jump process running (its pid kept).
+A_SL_FROM='[ "$i" -lt 15 ] || { _sl_why; exit 1; }; sleep 1; done
+    _emit "soleur-cloud-init boot stage" ssh_listen info
+'
+A_SL_TO='[ "$i" -lt 15 ] || { _sl_why; exit 1; }; sleep 1; done
+    setpriv --reuid=soleur-jump --regid=nogroup --clear-groups sleep 600 >/dev/null 2>&1 &
+    echo $! > /var/lib/brh/sl-jump.pid
+    _sl_why; exit 1
+    _emit "soleur-cloud-init boot stage" ssh_listen info
+'
+# SL-G: the gate's env names another source, so the proof passes and the gate refuses at ssh_listen.
+A_SLG_FROM='      SSH_SOURCE_IP=${ssh_source_ip}
+'
+A_SLG_TO='      SSH_SOURCE_IP=10.0.1.99
+'
 
 # ── Instrument (ADR-193) ───────────────────────────────────────────────────────────────────────
 cases=0; passes=0; fails=0; SKIPPED_ASSERTIONS=0
@@ -412,6 +443,10 @@ mkfixtures() {
   assert_fixture_dir "$WORK"
   mkdir -p "$WORK/k" "$WORK/pki" "$WORK/pki-srv" "$WORK/pki-hb" "$WORK/pki-logs" "$WORK/tf" "$WORK/rows" "$WORK/static" "$WORK/recipe" "$WORK/fake"
   ssh-keygen -q -t ed25519 -N '' -C fixture -f "$WORK/k/hk" || return 1
+  # (#12867 PR B) The key rendered as the jump account's (JF's client holds its private half), and a second host
+  # key whose public half is the wrong pin (HK, RL, RB-G).
+  ssh-keygen -q -t ed25519 -N '' -C fixture-jump -f "$WORK/k/jf" || return 1
+  ssh-keygen -q -t ed25519 -N '' -C fixture-other -f "$WORK/k/other" || return 1
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -keyout "$WORK/pki/ca.key" -out "$WORK/pki/ca.crt" -subj '/CN=brh fixture CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
@@ -445,7 +480,7 @@ write_helpers() {
   cat > "$WORK/pred.py" <<'PY'
 import difflib, json, re, sys, yaml
 MSG = "soleur-cloud-init boot stage"
-REASON = re.compile(r"\[bastion-egress\] FAIL:|: Error: ")
+REASON = re.compile(r"\[bastion-egress\] FAIL:|: Error: |^hostkey_[a-z_]+$|^result=[a-z-]+ verdict=[a-z_]*$")
 
 def load(path):
     try:
@@ -551,7 +586,7 @@ def main(a):
             die("%d beat(s) spanning %.1f s, wanted %s spanning %s s" % (len(mine), span, a[4], a[5]))
         print("%d beats spanning %.1f s" % (len(mine), span))
         return
-    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat"):
+    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat", "before_fatal"):
         port = None
         rest = a[1:]
         if rest and rest[0] == "--port":
@@ -617,6 +652,18 @@ def main(a):
             if "fresh_boot_ready" not in stages[hb[0][0]:]:
                 die("no fresh_boot_ready after it (trail %s)" % stages)
             print("one first-beat warning: %r" % hb[0][1][2])
+            return
+        if cmd == "before_fatal":  # (#12867 PR B) the wanted stages, in order, before the first fatal
+            if not fatals:
+                die("no fatal event (trail %s)" % stages)
+            head = stages[:[e[1] for e in ev].index("fatal")]
+            i = 0
+            for s in head:
+                if i < len(rest[3:]) and s == rest[3 + i]:
+                    i += 1
+            if i < len(rest[3:]):
+                die("lacks %s before the fatal (trail %s)" % (rest[3 + i], stages))
+            print("before the fatal: %s" % rest[3:])
             return
         if cmd == "absent":
             hit = [s for s in rest[3:] if s in stages]
@@ -788,12 +835,13 @@ import http.server, json, ssl, sys, time
 OUT, OK, GONE = sys.argv[1], sys.argv[2], sys.argv[3]
 class H(http.server.BaseHTTPRequestHandler):
     def _go(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
         code = 400
         if self.command == "GET" and self.path == OK: code = 200
         elif self.command == "GET" and self.path == GONE: code = 404
+        elif self.command == "POST" and self.path == OK + "/fail": code = 200   # (#12867 PR B) the heartbeat's /fail, body kept
         with open(OUT + "/capture.log", "a") as f:
-            f.write(json.dumps({"t": time.time(), "port": 443, "src": self.client_address[0], "method": self.command, "path": self.path, "code": code}) + "\n")
+            f.write(json.dumps({"t": time.time(), "port": 443, "src": self.client_address[0], "method": self.command, "path": self.path, "code": code, "body": body}) + "\n")
         self.send_response(code); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"OK")
     do_GET = do_POST = _go
     def log_message(self, *a): pass
@@ -846,6 +894,68 @@ if [ -n "${BRH_HB:-}" ]; then
   echo "hbbad $(c "https://uptime.betterstack.com$BRH_HB/fail")"
 fi
 SH
+  # (#12867 PR B) JF: run as root inside the booted bastion. Two network namespaces stand for the connector holder
+  # (js, at the rendered ssh source) and the jump targets (jt, at one permitted target and one address outside the
+  # set), each joined to the host namespace by a veth, so the client's packets arrive on a non-loopback interface
+  # (the connector input row) and sshd's forwards leave by one (the uid-bound jump output row). One line per probe.
+  cat > "$WORK/jf.sh" <<'SH'
+S=$1 T=$2 N=$3 B=10.0.1.70 D=/var/lib/brh/jf
+K=$D/k
+ip netns add js && ip netns add jt || { echo "setup netns"; exit 0; }
+# B is on lo here; the real host carries it on its NIC. The container runs arp_ignore=1 (answer only for an address
+# on the receiving link), so B goes on each host-side veth too, or neither namespace resolves it (measured 2026-12-05).
+ip link add vs0 type veth peer name vs1 && ip link set vs1 netns js && ip link set vs0 up && ip addr add "$B/32" dev vs0 || { echo "setup js"; exit 0; }
+ip link add vt0 type veth peer name vt1 && ip link set vt1 netns jt && ip link set vt0 up && ip addr add "$B/32" dev vt0 || { echo "setup jt"; exit 0; }
+ip route add "$S/32" dev vs0 src "$B"; ip route add "$T/32" dev vt0 src "$B"; ip route add "$N/32" dev vt0 src "$B"
+ip -n js link set lo up; ip -n js link set vs1 up; ip -n js addr add "$S/32" dev vs1; ip -n js route add "$B/32" dev vs1 src "$S"
+ip -n jt link set lo up; ip -n jt link set vt1 up; ip -n jt addr add "$T/32" dev vt1; ip -n jt addr add "$N/32" dev vt1; ip -n jt route add default dev vt1
+ip netns exec jt python3 "$D/tgt.py" "$D" > "$D/tgt.err" 2>&1 &
+i=0; until [ -e "$D/tgt.ready" ]; do i=$((i+1)); [ "$i" -lt 40 ] || { echo "setup target"; exit 0; }; sleep 0.25; done
+# The client pins the key sshd serves, never trust-on-first-use (test-no-tofu-ssh): the on-host ed25519 public key,
+# which the host-key proof has already matched to the Terraform pin. A mismatch fails every probe, fwd included.
+printf '%s %s\n' "$B" "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" > "$D/kh" \
+  && grep -cE '^[0-9.]+ ssh-ed25519 [A-Za-z0-9+/=]+$' "$D/kh" >/dev/null || { echo "setup kh"; exit 0; }
+c() { # <probe> <ssh args...>
+  n=$1; shift
+  timeout 20 ip netns exec js ssh -F /dev/null -i "$K" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$D/kh" -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -o LogLevel=ERROR "$@" < /dev/null > "$D/$n.out" 2> "$D/$n.err"
+  r=$?
+  printf '%s rc=%s tgt=%s out=[%s] err=[%s]\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "$(tr -cd '[:print:]' < "$D/$n.out" | head -c 80)" "$(tr '\n' ' ' < "$D/$n.err" | tr -cd '[:print:]' | head -c 200)"
+}
+c fwd -W "$T:22" "soleur-jump@$B"
+c denied -W "$N:22" "soleur-jump@$B"
+c port -W "$T:2222" "soleur-jump@$B"
+c exec "soleur-jump@$B" echo BRH-EXEC
+c shell -T "soleur-jump@$B"
+c remote -N -o ExitOnForwardFailure=yes -R "$B:2299:$T:22" "soleur-jump@$B"
+c tun -N -o ExitOnForwardFailure=yes -w 0:0 "soleur-jump@$B"
+c unix -W /run/brh-jf.sock "soleur-jump@$B"
+c user -W "$T:22" "ubuntu@$B"
+printf 'listen2299 [%s]\n' "$(ss -Htln 'sport = :2299' | tr '\n' ' ')"
+printf 'tgtlog [%s]\n' "$(tr '\n' ',' < "$D/tgt.log")"
+SH
+  cat > "$WORK/jf-tgt.py" <<'PY'
+import os, socket, sys, threading
+D = sys.argv[1]
+def serve(s, name):
+    while True:
+        c, _ = s.accept()
+        with open(D + "/tgt.log", "a") as f:
+            f.write("%s\n" % (name if s.family == socket.AF_UNIX else "%s:%s" % c.getsockname()[:2]))
+        try:
+            c.sendall(b"BRH-JF-TARGET\n")
+        finally:
+            c.close()
+socks = []
+for port in (22, 2222):
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", port)); s.listen(8); socks.append((s, "tcp"))
+u = socket.socket(socket.AF_UNIX); u.bind("/run/brh-jf.sock"); os.chmod("/run/brh-jf.sock", 0o666); u.listen(8); socks.append((u, "unix"))
+open(D + "/tgt.log", "a").close()
+for s, n in socks:
+    threading.Thread(target=serve, args=(s, n), daemon=True).start()
+open(D + "/tgt.ready", "w").write("1")
+threading.Event().wait()
+PY
   cat > "$WORK/recipe/debs.sh" <<'SH'
 set -e
 mkdir -p /tmp/brh-debs
@@ -1102,24 +1212,26 @@ selftest_preds() {
   assert_fixture_dir "$WORK"
   local d="$WORK/pt" out rc
   mkdir -p "$d"
-  { ev runcmd_start info; ev egress_load info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/healthy"
-  { ev runcmd_start info; ev egress_load info; ev egress_load info; ev apt_path info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/extra"
-  { ev runcmd_start info; ev kernel_reboot info; ev runcmd_start info; ev egress_load info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/b2"
-  { cat "$d/healthy"; ev fresh_boot_not_ready_ssh_masked fatal; } > "$d/latefatal"
-  { ev runcmd_start info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/noegress"
-  { ev runcmd_start info; ev fresh_boot_ready info; ev egress_load info; ev cloud_init_complete info; } > "$d/order"
-  { ev runcmd_start info; ev egress_load info soleur-web-1; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hostname"
+  { ev runcmd_start info; ev egress_load info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/healthy"
+  { ev runcmd_start info; ev egress_load info; ev egress_load info; ev apt_path info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/extra"
+  { ev runcmd_start info; ev kernel_reboot info; ev runcmd_start info; ev egress_load info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/b2"
+  { cat "$d/healthy"; ev fresh_boot_not_ready_ssh_listen fatal; } > "$d/latefatal"
+  { ev runcmd_start info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/noegress"
+  { ev runcmd_start info; ev fresh_boot_ready info; ev egress_load info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; } > "$d/order"
+  { ev runcmd_start info; ev egress_load info soleur-web-1; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hostname"
+  { ev runcmd_start info; ev egress_load info; ev ssh_hostkey info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/nolisten"
   : > "$d/empty"
-  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-T /api/9999/store/; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/path"
-  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-T /api/4242/store/ ""; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/nokey"
+  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-T /api/9999/store/; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/path"
+  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-T /api/4242/store/ ""; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/nokey"
   local T=(198.18.0.10 i-brh-T "${HEALTHY_TRAIL[@]}") B=(198.18.0.10 i-brh-T "${REBOOT_TRAIL[@]}" count:runcmd_start=2 count:kernel_reboot=1)
   out="$(pred trail "$d/healthy" "${T[@]}")"; chk "predicate must-PASS: the canonical healthy trail" $? "$out"
   out="$(pred trail "$d/extra" "${T[@]}")"; chk "predicate must-PASS: a healthy trail with extra info events between stages" $? "$out"
   out="$(pred trail "$d/b2" "${B[@]}")"; chk "predicate must-PASS: the B2 trail (kernel_reboot, two runcmd_start)" $? "$out"
   # Each must-RED row names the reason it must red for: pred.py exits 1 on an uncaught exception too,
   # so a bare rc 1 would pass a broken call.
-  for c in "latefatal|fatal event(s): fresh_boot_not_ready_ssh_masked|fresh_boot_ready then a later fatal" \
+  for c in "latefatal|fatal event(s): fresh_boot_not_ready_ssh_listen|fresh_boot_ready then a later fatal" \
            "noegress|lacks egress_load in order|a trail missing egress_load" \
+           "nolisten|lacks ssh_listen in order|a trail missing ssh_listen (#12867 PR B)" \
            "order|lacks fresh_boot_ready in order|fresh_boot_ready before egress_load" \
            "hostname|host_name 'soleur-web-1'|a wrong host_name" \
            "empty|no request from 198.18.0.10 in the capture (0 lines in all)|an empty capture" \
@@ -1136,18 +1248,23 @@ selftest_preds() {
   { ev runcmd_start info; ev egress_load info; ev fresh_boot_not_ready_egress_load fatal "" "" "" pubkey123 "$FD"; } > "$d/f1"
   { cat "$d/f1"; ev fresh_boot_ready info; } > "$d/fready"
   { ev runcmd_start info; ev egress_load info; } > "$d/endeg"
-  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 80; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/port80"
-  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-X; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hostid"
-  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 rejected; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/rejected"
+  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 80; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/port80"
+  { ev runcmd_start info; ev egress_load info soleur-bastion i-brh-X; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hostid"
+  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 rejected; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/rejected"
   { cat "$d/healthy"; ev egress_load info; } > "$d/infotail"
-  { ev runcmd_start info; ev kernel_reboot info; ev runcmd_start info; ev runcmd_start info; ev egress_load info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/b2three"
-  { ev runcmd_start info; ev egress_load warning; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/level"
-  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 accepted "another message"; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/message"
-  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 accepted "" GET; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/method"
+  { ev runcmd_start info; ev kernel_reboot info; ev runcmd_start info; ev runcmd_start info; ev egress_load info; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/b2three"
+  { ev runcmd_start info; ev egress_load warning; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/level"
+  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 accepted "another message"; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/message"
+  { ev runcmd_start info; ev egress_load info "" "" "" pubkey123 "" 443 accepted "" GET; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/method"
   out="$(pred fatal "$d/f1" "${H[@]}" egress_load 'lookup failed for nx-ingest.invalid')"; chk "predicate must-PASS: fatal at the wanted stage, detail naming the wanted reason" $? "$out"
   out="$(pred absent "$d/noegress" "${H[@]}" egress_load)"; chk "predicate must-PASS: absent on a trail without the stage" $? "$out"
+  { ev runcmd_start info; ev egress_load info; ev fresh_boot_not_ready_ssh_listen fatal; ev ssh_hostkey info; } > "$d/fafter"
+  out="$(pred before_fatal "$d/f1" "${H[@]}" runcmd_start egress_load)"; chk "predicate must-PASS: before_fatal on stages sent before the fatal (#12867 PR B)" $? "$out"
   out="$(pred nofatal_last "$d/endeg" "${H[@]}" egress_load)"; chk "predicate must-PASS: nofatal_last on a fatal-free trail ending at egress_load" $? "$out"
   out="$(pred detail '/etc/nftables.conf:16:48-60: Error: User does not exist' 'User does not exist')"; chk "predicate must-PASS: detail on nft's real FAULT-A refusal" $? "$out"
+  # (#12867 PR B) The two ssh-stage detail forms (ssh_hostkey's word, ssh_listen's Result and gate verdict) are reasons.
+  out="$(pred detail 'hostkey_mismatch' 'hostkey_mismatch')"; chk "predicate must-PASS: detail on ssh_hostkey's hostkey_mismatch" $? "$out"
+  out="$(pred detail 'result=exit-code verdict=connector_row_absent' 'verdict=connector_row_absent')"; chk "predicate must-PASS: detail on ssh_listen's result and verdict" $? "$out"
   # Each must-RED row also names the reason it must red for, so a row that reds for another reason
   # (a malformed call, a missing file) is a FAIL, not a pass.
   for c in "fatal|healthy|egress_load|-|no fatal event|fatal: a trail with no fatal" \
@@ -1155,6 +1272,8 @@ selftest_preds() {
            "fatal|fready|egress_load|-|fresh_boot_ready also sent|fatal: a fatal followed by fresh_boot_ready" \
            "fatal|f1|egress_load|User does not exist|detail lacks|fatal: a detail naming a reason but not the wanted one" \
            "absent|healthy|egress_load|-|present:|absent: the stage is present" \
+           "before_fatal|fafter|ssh_hostkey|-|lacks ssh_hostkey before the fatal|before_fatal: the stage arrives only after the fatal" \
+           "before_fatal|healthy|egress_load|-|no fatal event|before_fatal: a trail with no fatal" \
            "nofatal_last|f1|egress_load|-|a fatal reached the stub|nofatal_last: a fatal reached the stub"; do
     IFS='|' read -r _p _f _s _h _w _l <<<"$c"
     if [ "$_h" = - ]; then out="$(pred "$_p" "$d/$_f" "${H[@]}" "$_s")"; else out="$(pred "$_p" "$d/$_f" "${H[@]}" "$_s" "$_h")"; fi; rc=$?
@@ -1181,8 +1300,8 @@ selftest_preds() {
   # The beat (#13113): the warning level belongs to heartbeat_first_beat alone, one warning names its
   # code, and the heartbeat stub's capture holds nothing but beats.
   local WD='Result=exit-code ExecMainStatus=104 '
-  { ev runcmd_start info; ev egress_load info; ev heartbeat_first_beat warning "" "" "" pubkey123 "$WD"; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hb404"
-  { ev runcmd_start info; ev egress_load info; ev heartbeat_first_beat info "" "" "" pubkey123 "$WD"; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hbinfo"
+  { ev runcmd_start info; ev egress_load info; ev heartbeat_first_beat warning "" "" "" pubkey123 "$WD"; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hb404"
+  { ev runcmd_start info; ev egress_load info; ev heartbeat_first_beat info "" "" "" pubkey123 "$WD"; ev ssh_hostkey info; ev ssh_listen info; ev cloud_init_complete info; ev fresh_boot_ready info; } > "$d/hbinfo"
   { ev runcmd_start info; ev heartbeat_first_beat warning "" "" "" pubkey123 "$WD"; ev heartbeat_first_beat warning "" "" "" pubkey123 "$WD"; ev fresh_boot_ready info; } > "$d/hbtwo"
   { ev runcmd_start info; ev heartbeat_first_beat warning "" "" "" pubkey123 'Result=exit-code ExecMainStatus=28 '; ev fresh_boot_ready info; } > "$d/hb28"
   { ev runcmd_start info; ev heartbeat_first_beat warning "" "" "" pubkey123 "$WD"; } > "$d/hbend"
@@ -1239,8 +1358,9 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
-    "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST")"
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
+    "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" \
+    "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub")"
   # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
   [ -z "${RENDER_MAP_EDIT:-}" ] || inputs="$(sed "$RENDER_MAP_EDIT" <<<"$inputs")"
   printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
@@ -1271,7 +1391,7 @@ do_renders() {
   # (#13414, CTO R8) This suite's own render() map, before any boot: each installed script is raw text (no
   # encoding key) byte-identical to its repo file, and no other /usr/local/sbin/bastion-*.sh is written, so a
   # base64 value left in a raw slot here fails without a boot.
-  scripts_raw() { python3 - "$1" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" 2>&1 <<'PY'
+  scripts_raw() { python3 - "$1" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$PROOF_SH" 2>&1 <<'PY'
 import re, sys, yaml
 f = {w["path"]: w for w in yaml.safe_load(open(sys.argv[1]))["write_files"]}
 want = {"/usr/local/sbin/" + s.rsplit("/", 1)[-1]: s for s in sys.argv[2:]}
@@ -1283,7 +1403,7 @@ for p, src in sorted(want.items()):
 PY
   }
   out="$(scripts_raw "$R/real.yml")"
-  chk "render: the three scripts are raw text byte-identical to their repo files, and no other bastion script is written" "$?" "$out"
+  chk "render: the four scripts are raw text byte-identical to their repo files, and no other bastion script is written" "$?" "$out"
   # Its RED control: this suite's map with the egress value base64encode(file(...)) installs base64 text,
   # which the check must name (a map edit that misses leaves the render real, and this row reds).
   if RENDER_MAP_EDIT='s|bastion_egress_sh=file(\("[^"]*"\))|bastion_egress_sh=base64encode(file(\1))|' render "$TPL" "$EGRESS_SH" "$R/b64.yml"; then
@@ -1320,6 +1440,13 @@ PY
   chk "render: the deleted predicate passes exactly the named deletions (not one fewer, one more, or an added line)" \
     "$([ "$_p" = "ok=0 one=1 extra=1 added=1" ]; echo $?)" "$_p"
   mrow FA "systemd-timesyncd dropped from the apt_install list" "$A_FA_FROM" "$A_FA_TO" fa
+  # (#12867 PR B) HK, SL and SL-G.
+  mrow HK "the pin rendered with another key's public half" "$A_HK_FROM" "  - path: /etc/soleur/bastion-ssh-pin
+    content: |
+      $(cat "$WORK/k/other.pub")
+" hk
+  mrow SL "a fatal right after ssh_listen's positive check, with a soleur-jump process running" "$A_SL_FROM" "$A_SL_TO" sl
+  mrow SL-G "the gate env's SSH_SOURCE_IP made another address" "$A_SLG_FROM" "$A_SLG_TO" slg
   if render "$TPL" "$EGRESS_SH" "$R/f1.yml" nx-ingest.invalid && out="$(python3 -c '
 import sys
 a = open(sys.argv[1]).read().splitlines(); b = open(sys.argv[2]).read().splitlines()
@@ -1838,6 +1965,13 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     boot_once boot1 || return 1
     if [ "$(cat "$RD/f/boot1.end")" = exited ]; then
       docker cp "$C:/var/log/cloud-init-output.log" "$RD/cloud-init-output.boot1.log" >/dev/null 2>&1
+      # (#12867 PR B) The settle boot ended before ssh_listen: read from the stopped container (it shares the host's
+      # boot_id, so `journalctl -b -1` cannot separate the boots): the marker absent and ssh.service masked.
+      mkdir -p "$RD/settle"
+      docker cp "$C:/var/lib/soleur" "$RD/settle/" >/dev/null 2>&1
+      docker cp "$C:/etc/systemd/system/ssh.service" "$RD/settle/ssh.service" >/dev/null 2>&1
+      printf 'marker=%s mask=%s settle=%s\n' "$([ -e "$RD/settle/soleur/ssh-armed" ] && echo present || echo absent)" \
+        "$(readlink "$RD/settle/ssh.service" 2>/dev/null || echo none)" "$([ -e "$RD/settle/soleur/kernel-settle" ] && echo present || echo absent)" > "$RD/f/settle1.out"
       boot_once boot2 || return 1
     fi
     st=boot2; [ -f "$RD/f/boot2.end" ] || st=boot1
@@ -1854,7 +1988,18 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     fact pkgs 'dpkg-query -W -f="\${Package} \${Status}\n" curl nftables systemd-timesyncd'
     fact conf 'cmp /etc/nftables.conf /etc/soleur/bastion-nftables.conf'
     fact units 'for u in nftables.service bastion-egress.service bastion-egress.timer bastion-heartbeat.timer bastion-kernel-marker.timer; do printf "%s %s %s\n" "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u")"; done'
-    fact ssh 'systemctl is-enabled ssh.service ssh.socket'
+    fact ssh 'printf "service %s %s\nsocket %s\n" "$(systemctl is-enabled ssh.service)" "$(systemctl is-active ssh.service)" "$(systemctl is-enabled ssh.socket)"'
+    # (#12867 PR B) What listens on :22, the armed marker, any soleur-jump process (pgrep rc 1 = none), sshd's
+    # effective configuration for the jump account and for root, the account itself and the gate's ExecStartPre record.
+    fact listen "ss -Htln 'sport = :22'"
+    fact marker 'test -e /var/lib/soleur/ssh-armed'
+    fact jumpps 'pgrep -u soleur-jump'
+    fact sshdT '/usr/sbin/sshd -T'
+    fact sshdJ "/usr/sbin/sshd -T -C user=soleur-jump,host=x,addr=$SSH_SOURCE_IP"
+    fact sshdR "/usr/sbin/sshd -T -C user=root,host=x,addr=$SSH_SOURCE_IP"
+    fact jumpuser 'getent passwd soleur-jump'
+    fact gatepre 'systemctl show -p ExecStartPre ssh.service'
+    fact slpid 'p=$(cat /var/lib/brh/sl-jump.pid) && printf "pid=%s " "$p" && if kill -0 "$p" 2>/dev/null; then echo alive; else echo gone; fi'
     fact users 'for u in '"${IMAGE_ASSUMED_USERS[*]}"' $(sed -n "s/.*meta skuid \([a-z_][a-z0-9_-]*\) .*/\1/p" /etc/nftables.conf 2>/dev/null | sort -u); do if getent passwd "$u" >/dev/null; then echo "$u ok"; else echo "$u MISSING"; fi; done'
     fact ruleset 'nft list ruleset'
     fact settle 'test -e /var/lib/soleur/kernel-settle'
@@ -1897,6 +2042,15 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     probe root80 root "http://$INGEST:80/brh-probe/root80"
     probe decoy443 root "https://decoy.example/brh-probe/decoy443"
     probe apthb443 _apt "https://$HB_HOST/brh-probe/apthb443"
+    # (#12867 PR B) ORD: is ssh.service ordered after the unit that runs bootcmd? A fact, not a verdict (F3 makes
+    # safety independent of it); the unit is the first of the two names this cloud-init may use that is loaded.
+    fact ord 'u=none; for c in cloud-init-network.service cloud-init.service; do [ "$(systemctl show -p LoadState --value "$c")" = loaded ] && { u=$c; break; }; done; a=$(systemctl show -p After --value ssh.service); if [ "$u" = none ] || [ -z "$a" ]; then w=unknown; else case " $a " in *" $u "*) w=yes ;; *) w=no ;; esac; fi; echo "ssh_after_bootcmd=$w unit=$u"'
+    # JF: the jump forward end to end (the script's header says how).
+    X mkdir -p /var/lib/brh/jf
+    docker cp "$WORK/k/jf" "$C:/var/lib/brh/jf/k" >/dev/null 2>&1; X chmod 0600 /var/lib/brh/jf/k
+    docker cp "$WORK/jf-tgt.py" "$C:/var/lib/brh/jf/tgt.py" >/dev/null 2>&1
+    docker cp "$WORK/jf.sh" "$C:/var/lib/brh/jf/jf.sh" >/dev/null 2>&1
+    X timeout 240 sh /var/lib/brh/jf/jf.sh "$SSH_SOURCE_IP" "$JF_TARGET" "$JF_DENIED" > "$RD/f/jf.out" 2>&1; echo "$?" > "$RD/f/jf.rc"
     # B1-P: a restart of nftables.service re-runs bastion-egress (PartOf=) and the set comes back.
     local inv0 inv1="" i got=0
     inv0="$(X systemctl show -p InvocationID --value bastion-egress.service 2>/dev/null)"
@@ -1907,7 +2061,116 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
       sleep 1
     done
     printf 'inv0=%s inv1=%s set_back=%s\n' "$inv0" "$inv1" "$got" > "$RD/f/partof.out"
+    # (#12867 PR B) Requires=nftables.service restarts ssh.service with it, through the gate: it must come back.
+    for i in $(seq 1 20); do
+      [ "$(X systemctl is-active ssh.service 2>/dev/null)" = active ] && [ -n "$(X ss -Htln 'sport = :22' 2>/dev/null)" ] && break
+      sleep 0.5
+    done
+    printf 'active=%s listen=[%s] gate=[%s]\n' "$(X systemctl is-active ssh.service 2>/dev/null)" "$(X ss -Htln 'sport = :22' 2>/dev/null | tr '\n' ' ')" \
+      "$(X systemctl show -p ExecStartPre ssh.service 2>/dev/null | grep -o 'bastion-hostkey-proof.sh gate .*' | head -c 300)" > "$RD/f/sshback.out"
     X systemctl start bastion-egress-refresh.service > "$RD/f/refresh.out" 2>&1; echo "$?" > "$RD/f/refresh.rc"
+  fi
+  if [ "$row" = B2 ] && [ "$(cat "$RD/f/end")" = terminal ]; then
+    # (#12867 PR B) RL, RB, RB-G, RB-M: successive restarts of this ONE ready host (plan Phase 3). Each step first
+    # records the state it starts from, so one failure is not blamed on the next. A restart is `systemctl poweroff`
+    # (the reboot shim's own path) and `docker start`: /run is a fresh tmpfs, /var/lib and /etc persist, cloud-init
+    # runs bootcmd again and skips the per-instance runcmd. The heartbeat is started directly (its run counted by
+    # InvocationID) and the stub lines it added are read; the timer's own runs see the same state.
+    hbn() { wc -l < "$RD/hb/capture.log" 2>/dev/null || echo 0; }
+    hbrun() { # <tag>: one heartbeat run; its InvocationID change, exit status and the stub lines added meanwhile
+      local n0 i0 i1
+      n0="$(hbn)"; i0="$(X systemctl show -p InvocationID --value bastion-heartbeat.service 2>/dev/null)"
+      X timeout 45 systemctl start bastion-heartbeat.service > /dev/null 2>&1
+      i1="$(X systemctl show -p InvocationID --value bastion-heartbeat.service 2>/dev/null)"
+      printf 'ran=%s status=%s\n' "$([ -n "$i1" ] && [ "$i1" != "$i0" ] && echo yes || echo no)" \
+        "$(X systemctl show -p ExecMainStatus --value bastion-heartbeat.service 2>/dev/null)" > "$RD/f/$1.hb"
+      tail -n +"$((n0 + 1))" "$RD/hb/capture.log" > "$RD/f/$1.stub" 2>/dev/null
+    }
+    restart_once() { # <tag>: power off from inside, start again, wait for the boot to settle (bounded)
+      local i st=unread
+      X systemctl poweroff > /dev/null 2>&1 || :
+      for i in $(seq 1 60); do [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" = true ] || break; sleep 1; done
+      [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ] || docker stop -t 5 "$C" > /dev/null 2>&1
+      date +%s > "$RD/f/$1.t0"
+      docker start "$C" > /dev/null 2> "$RD/f/$1.start.err" || { echo "start=failed" > "$RD/f/$1.sysrun"; return 1; }
+      for i in $(seq 1 60); do X true 2>/dev/null && break; sleep 0.25; done
+      X ip addr add 10.0.1.70/32 dev lo 2>/dev/null
+      for i in $(seq 1 120); do
+        st="$(X systemctl is-system-running 2>/dev/null)"
+        case "$st" in running|degraded) break ;; esac
+        sleep 1
+      done
+      echo "$st" > "$RD/f/$1.sysrun"
+    }
+    sshstate() { # <tag>: the unit, the listener, the marker, the verdict file and any soleur-jump process
+      printf 'active=%s result=%s enabled=%s listen=[%s] marker=%s verdict=[%s] jump=[%s]\n' \
+        "$(X systemctl is-active ssh.service 2>/dev/null)" "$(X systemctl show -p Result --value ssh.service 2>/dev/null)" \
+        "$(X systemctl is-enabled ssh.service 2>/dev/null)" "$(X ss -Htln 'sport = :22' 2>/dev/null | tr '\n' ' ')" \
+        "$(X test -e /var/lib/soleur/ssh-armed && echo present || echo absent)" "$(X cat /run/soleur/ssh-gate.verdict 2>/dev/null | head -c 40)" \
+        "$(X pgrep -u soleur-jump 2>/dev/null | tr '\n' ' ')" > "$RD/f/$1.ssh"
+    }
+    X cp -p /etc/soleur/bastion-ssh-pin /var/lib/brh/pin.orig
+    X cp -p /usr/local/sbin/bastion-egress.sh /var/lib/brh/egress.orig
+    X cp -p /etc/nftables.conf /var/lib/brh/nft.orig
+    # RL: a reload with a wrong pin is refused while sshd keeps serving; the heartbeat names the gate's word.
+    sshstate rl-pre
+    docker exec -i "$C" sh -c 'cat > /etc/soleur/bastion-ssh-pin' < "$WORK/k/other.pub"
+    X systemctl reload ssh.service > "$RD/f/rl-reload.out" 2>&1; echo "$?" > "$RD/f/rl-reload.rc"
+    sshstate rl-bad
+    hbrun rl-bad
+    X cp -p /var/lib/brh/pin.orig /etc/soleur/bastion-ssh-pin
+    X systemctl reload ssh.service > "$RD/f/rl-restore.out" 2>&1; echo "$?" > "$RD/f/rl-restore.rc"
+    sshstate rl-ok
+    hbrun rl-ok
+    # RB: a plain reboot with bastion-egress failing (F4): sshd comes back through the gate on the closed chain;
+    # the heartbeat, uptime pinned at 100 s through its BASTION_HEARTBEAT_UPTIME seam, sees no stamp and sends nothing.
+    X sh -c 'printf "#!/bin/sh\necho brh-rb-egress-fail >&2\nexit 1\n" > /usr/local/sbin/bastion-egress.sh'
+    X sh -c 'mkdir -p /etc/systemd/system/bastion-heartbeat.service.d && printf "[Service]\nEnvironment=BASTION_HEARTBEAT_UPTIME=/etc/brh/uptime\n" > /etc/systemd/system/bastion-heartbeat.service.d/brh.conf && printf "100.00 1.00\n" > /etc/brh/uptime'
+    printf 'pin=%s egress=%s\n' "$(X cmp -s /etc/soleur/bastion-ssh-pin /var/lib/brh/pin.orig && echo orig || echo changed)" \
+      "$(X cmp -s /usr/local/sbin/bastion-egress.sh /var/lib/brh/egress.orig && echo orig || echo failing)" > "$RD/f/rb-pre.out"
+    restart_once rb
+    sshstate rb
+    printf 'egress=%s stamp=%s chain=[%s]\n' "$(X systemctl show -p Result --value bastion-egress.service 2>/dev/null)" \
+      "$(X test -e /run/bastion-egress.ok && echo present || echo absent)" \
+      "$(X nft list chain inet soleur_bastion input 2>/dev/null | grep -c 'tcp dport 22 accept')" > "$RD/f/rb.out"
+    X systemctl show -p ExecStartPre ssh.service > "$RD/f/rb.gate" 2>&1
+    hbrun rb
+    # RB-G: egress restored and the uptime seam removed, the pin wrong, then a reboot: the gate refuses and the unit
+    # retries (D8: no start limit, RestartSec=10s); the verdict outranks the unit's state in the heartbeat. Then the
+    # pin is restored with no manual start: the next retry passes the gate and sshd listens (recovery).
+    X cp -p /var/lib/brh/egress.orig /usr/local/sbin/bastion-egress.sh
+    X rm -f /etc/systemd/system/bastion-heartbeat.service.d/brh.conf
+    docker exec -i "$C" sh -c 'cat > /etc/soleur/bastion-ssh-pin' < "$WORK/k/other.pub"
+    printf 'egress=%s seam=%s\n' "$(X cmp -s /usr/local/sbin/bastion-egress.sh /var/lib/brh/egress.orig && echo orig || echo changed)" \
+      "$(X test -e /etc/systemd/system/bastion-heartbeat.service.d/brh.conf && echo present || echo absent)" > "$RD/f/rbg-pre.out"
+    restart_once rbg
+    for i in $(seq 1 45); do
+      X journalctl -u ssh.service --since "@$(cat "$RD/f/rbg.t0")" --no-pager -o cat > "$RD/f/rbg.journal" 2>&1
+      [ "$(grep -c 'bastion-ssh-gate: refused: hostkey_mismatch' "$RD/f/rbg.journal")" -ge 2 ] && break
+      sleep 1
+    done
+    sshstate rbg
+    printf 'stamp=%s refused=%s limit=%s\n' "$(X test -e /run/bastion-egress.ok && echo present || echo absent)" \
+      "$(grep -c 'bastion-ssh-gate: refused: hostkey_mismatch' "$RD/f/rbg.journal")" "$(grep -c 'Start request repeated too quickly' "$RD/f/rbg.journal")" > "$RD/f/rbg.out"
+    hbrun rbg
+    X cp -p /var/lib/brh/pin.orig /etc/soleur/bastion-ssh-pin
+    for i in $(seq 1 30); do
+      [ "$(X systemctl is-active ssh.service 2>/dev/null)" = active ] && [ -n "$(X ss -Htln 'sport = :22' 2>/dev/null)" ] && break
+      sleep 1
+    done
+    sshstate rbgr
+    # RB-M: pin restored, the closed baseline made unloadable, uptime pinned at 5000 s: nftables.service fails,
+    # ssh.service (Requires=) never starts, and the heartbeat reports the missing stamp.
+    X cp -p /var/lib/brh/pin.orig /etc/soleur/bastion-ssh-pin
+    X sh -c 'printf "brh-rb-m: not an nft statement\n" >> /etc/nftables.conf'
+    X sh -c 'printf "[Service]\nEnvironment=BASTION_HEARTBEAT_UPTIME=/etc/brh/uptime\n" > /etc/systemd/system/bastion-heartbeat.service.d/brh.conf && printf "5000.00 1.00\n" > /etc/brh/uptime'
+    printf 'pin=%s nftcheck=%s\n' "$(X cmp -s /etc/soleur/bastion-ssh-pin /var/lib/brh/pin.orig && echo orig || echo changed)" \
+      "$(X nft -c -f /etc/nftables.conf > /dev/null 2>&1 && echo loads || echo refused)" > "$RD/f/rbm-pre.out"
+    restart_once rbm
+    sshstate rbm
+    printf 'nft=%s/%s ruleset=%s\n' "$(X systemctl is-active nftables.service 2>/dev/null)" "$(X systemctl show -p Result --value nftables.service 2>/dev/null)" \
+      "$(X nft list tables 2>/dev/null | grep -c soleur_bastion)" > "$RD/f/rbm.out"
+    hbrun rbm
   fi
   if [ "$row" = F1-M ]; then fact emit "curl -sS -o /dev/null --connect-timeout 3 -m 5 https://$INGEST/brh-probe/f1m"; fi
   docker rm -f "$C" "$C-stub" "$C-decoy" "$C-hb" >/dev/null 2>&1
@@ -1971,7 +2234,21 @@ first_beat_rk() { # the bastion's beats at the end of boot are GETs of exactly H
   out="$(pred beats "$RD/hb-boot.log" "$SRC" "$HB_PATH" 1 0 && pred absent "$RD/capture-boot.log" "$SRC" "$HID" heartbeat_first_beat)"
   rk "the first beat reached the heartbeat stub: only GET $HB_PATH, no /fail, no heartbeat_first_beat warning" $? "$out"
 }
-healthy_rk() { # the B1 check set, shared with B1-C (12 assertions)
+# (#12867 PR B) gate_ok <ExecStartPre record>: the gate's entry exited 0 with a pid (it ran under this systemd).
+gate_ok() { grep -E 'path=/usr/local/sbin/bastion-hostkey-proof\.sh ; argv\[\]=/usr/local/sbin/bastion-hostkey-proof\.sh gate ; .* pid=[1-9][0-9]* ; code=exited ; status=0 ' "$1" > /dev/null 2>&1; }
+sshd_jump_ok() { # <sshd -T -C user=soleur-jump dump>
+  local f="$1" l
+  for l in 'allowtcpforwarding local' "permitopen $(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" 'permittty no' \
+           'forcecommand /usr/sbin/nologin' 'authorizedkeysfile /etc/ssh/authorized_keys.d/soleur-jump' 'allowagentforwarding no' \
+           'allowstreamlocalforwarding no' 'x11forwarding no' 'permittunnel no' 'gatewayports no'; do
+    grep -qxF "$l" "$f" 2>/dev/null || return 1
+  done
+}
+ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and not active, nothing on :22
+  # inactive or failed: a gate refusal leaves the unit failed when on_err masks it (CI, 2026-12-05); either is not active.
+  grep -qxE 'service masked (inactive|failed)' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
+}
+healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   local out
   selftest_rk
   out="$(pred status_ok "$RD/f/status.json")"; rk "status done, errors []" $? "$out"
@@ -1986,7 +2263,25 @@ healthy_rk() { # the B1 check set, shared with B1-C (12 assertions)
   out="$(pred kmpost "$RD/logs-boot.log" "$SRC" && pred absent "$RD/capture-boot.log" "$SRC" "$HID" kernel_marker_first_post)"
   rk "the first marker post reached the Logs stub: an accepted POST / of a one-key {message: role=bastion grammar line}, no kernel_marker_first_post warning" $? "$out"
   rk "nftables, bastion-egress, bastion-egress.timer, bastion-heartbeat.timer and bastion-kernel-marker.timer active and enabled" "$([ "$(grep -cE '^[^ ]+ active enabled$' "$RD/f/units.out" 2>/dev/null)" = 5 ]; echo $?)" "$(rf units.out)"
-  rk "ssh.service and ssh.socket masked" "$([ "$(grep -cx masked "$RD/f/ssh.out" 2>/dev/null)" = 2 ]; echo $?)" "$(rf ssh.out)"
+  # (#12867 PR B) sshd is up through its gate, configured for the jump account only.
+  rk "ssh.socket masked; ssh.service enabled and active; a listener on :22; the armed marker present" \
+    "$(grep -qx 'service enabled active' "$RD/f/ssh.out" && grep -qx 'socket masked' "$RD/f/ssh.out" && grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 0; echo $?)" \
+    "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
+  rk "the gate ran as ssh.service's ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/gatepre.out"; echo $?)" "$(head -c 400 "$RD/f/gatepre.out" 2>/dev/null)"
+  rk "sshd -T: permitrootlogin no and exactly one hostkey" \
+    "$(grep -qx 'permitrootlogin no' "$RD/f/sshdT.out" && [ "$(grep -c '^hostkey ' "$RD/f/sshdT.out")" = 1 ]; echo $?)" "$(grep -E '^(permitrootlogin|hostkey) ' "$RD/f/sshdT.out" 2>/dev/null | tr '\n' ' ')"
+  rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
+    "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
+  rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"
+  rk "the ready event's detail records both units' state at the first bootcmd (ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>)" \
+    "$(python3 -c '
+import json, re, sys
+d = [((r.get("body") or {}).get("tags") or {}).get("detail", "") for r in map(json.loads, filter(str.strip, open(sys.argv[1])))
+     if r.get("src") == sys.argv[2] and ((r.get("body") or {}).get("tags") or {}).get("stage") == "fresh_boot_ready"]
+sys.exit(0 if len(d) == 1 and re.fullmatch(r"ssh_at_first_bootcmd=socket=[a-z-]+/[a-z-]+ service=[a-z-]+/[a-z-]+", d[0]) else 1)' "$RD/capture-boot.log" "$SRC" 2>/dev/null; echo $?)" \
+    "$(grep -o '"stage": "fresh_boot_ready"[^}]*' "$RD/capture-boot.log" 2>/dev/null | head -c 300)"
+  rk "soleur-jump is a system account (uid < 1000) with /usr/sbin/nologin" \
+    "$(awk -F: '$1 == "soleur-jump" && $3 < 1000 && $7 == "/usr/sbin/nologin" {ok = 1} END {exit !ok}' "$RD/f/jumpuser.out"; echo $?)" "$(rf jumpuser.out)"
   rk "every user the rules or IMAGE_ASSUMED name resolves (getent), systemd-timesync included" \
     "$(grep -q 'systemd-timesync ok' "$RD/f/users.out" 2>/dev/null && ! grep -q MISSING "$RD/f/users.out"; echo $?)" "$(rf users.out)"
 }
@@ -2009,8 +2304,27 @@ assert_B1() {
   rk "B1-E CLOSED: _apt -> the heartbeat stub:443 dropped (curl rc 28, nothing logged)" "$(closed apthb443 "$RD/hb/capture.log"; echo $?)" "rc=$(rf probe-apthb443.rc) $(rf probe-apthb443.err)"
   rk "B1-P: an nftables.service restart re-runs bastion-egress (new InvocationID) and the set is back within 10 s" "$(grep -q 'set_back=1' "$RD/f/partof.out" 2>/dev/null; echo $?)" "$(rf partof.out) $(rf restart.out)"
   rk "B1-P: bastion-egress-refresh.service exits 0" "$(rc_is refresh.rc 0; echo $?)" "rc=$(rf refresh.rc) $(rf refresh.out)"
-  local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
-  rk "the installed /usr/local/sbin/bastion-*.sh are exactly the three repo scripts, sha256-identical (no missing or extra script)" \
+  rk "B1-P: ssh.service came back through its gate after the nftables restart (Requires=), listening" \
+    "$(grep -q '^active=active listen=\[.*:22 ' "$RD/f/sshback.out" && grep -q 'code=exited ; status=0' "$RD/f/sshback.out"; echo $?)" "$(rf sshback.out)"
+  # (#12867 PR B) ORD: a fact line, never a verdict.
+  printf 'BRH_FACT %s\n' "$(rf ord.out | head -1)"
+  jf() { grep "^$1 rc=" "$RD/f/jf.out" 2>/dev/null; }
+  jfrc() { jf "$1" | sed -n 's/^[a-z]* rc=\([0-9]*\) .*/\1/p'; }
+  jfd() { printf '%s' "$(jf "$1")"; }
+  rk "JF: -W $JF_TARGET:22 from the rendered source reaches the target (its banner, rc 0, one target connection)" \
+    "$([ "$(jfrc fwd)" = 0 ] && grep -q 'tgt=1 out=\[BRH-JF-TARGET\]' < <(jf fwd); echo $?)" "$(jfd fwd) $(head -c 300 "$RD/f/jf.out" 2>/dev/null)"
+  rk "JF refused: -W to $JF_DENIED:22, outside the set (PermitOpen)" "$(grep -q 'tgt=1 out=\[\]' < <(jf denied) && [ "$(jfrc denied)" -ne 0 ]; echo $?)" "$(jfd denied)"
+  rk "JF refused: -W to a permitted address on another port ($JF_TARGET:2222)" "$(grep -q 'tgt=1 out=\[\]' < <(jf port) && [ "$(jfrc port)" -ne 0 ]; echo $?)" "$(jfd port)"
+  rk "JF refused: an exec request runs the forced nologin, never the command" "$(grep -q 'tgt=1 ' < <(jf exec) && ! grep -q BRH-EXEC < <(jf exec) && [ "$(jfrc exec)" -ne 0 ]; echo $?)" "$(jfd exec)"
+  rk "JF refused: a shell request runs the forced nologin" "$(grep -q 'tgt=1 ' < <(jf shell) && [ "$(jfrc shell)" -ne 0 ]; echo $?)" "$(jfd shell)"
+  rk "JF refused: -R (remote forward), and nothing listens on :2299" \
+    "$(grep -q 'tgt=1 ' < <(jf remote) && [ "$(jfrc remote)" -ne 0 ] && [ "$(jfrc remote)" -ne 124 ] && grep -qx 'listen2299 \[\]' "$RD/f/jf.out"; echo $?)" "$(jfd remote) $(grep listen2299 "$RD/f/jf.out" 2>/dev/null)"
+  rk "JF refused: -w (tunnel)" "$(grep -q 'tgt=1 ' < <(jf tun) && [ "$(jfrc tun)" -ne 0 ] && [ "$(jfrc tun)" -ne 124 ]; echo $?)" "$(jfd tun)"
+  rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
+  rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
+  rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
+  local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
+  rk "the installed /usr/local/sbin/bastion-*.sh are exactly the four repo scripts, sha256-identical (no missing or extra script)" \
     "$(rc_is scripts.rc 0 && [ "$(rf scripts.out)" = "$want_sums" ]; echo $?)" "guest=[$(rf scripts.out)] repo=[$want_sums]"
 }
 assert_B1-C() { healthy_rk; }
@@ -2026,6 +2340,51 @@ assert_B2() {
   rk "/var/lib/soleur/kernel-settle exists" "$(rc_is settle.rc 0; echo $?)" "rc=$(rf settle.rc)"
   first_beat_rk
   rk "the second boot ran on the settled kernel: boot one's cloud-init-output was copied and boot two ended terminal with no new reboot.log line" "$([ -s "$RD/cloud-init-output.boot1.log" ] && rc_is boot2.end terminal; echo $?)" "boot2=$(rf boot2.end)"
+  # (#12867 PR B) The settle boot never armed sshd; the settled one did.
+  rk "the settle boot ended with the kernel-settle marker written, no armed marker and ssh.service masked" \
+    "$(grep -qx 'marker=absent mask=/dev/null settle=present' "$RD/f/settle1.out"; echo $?)" "$(rf settle1.out)"
+  rk "after the settled boot: ssh.service active, a listener on :22, the armed marker present" \
+    "$(grep -qx 'service enabled active' "$RD/f/ssh.out" && grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 0; echo $?)" "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)]"
+  # stubl <tag> <want>: every stub line the run added is <want> (GET, or POST /fail with that body), and there is one.
+  stubl() { python3 -c '
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+mine = [r for r in recs if r.get("src") == sys.argv[2]]
+want = sys.argv[3]
+def ok(r):
+    if want == "GET": return r.get("method") == "GET" and not r.get("path", "").endswith("/fail")
+    return r.get("method") == "POST" and r.get("path", "").endswith("/fail") and r.get("body") == want and r.get("code") == 200
+sys.exit(0 if mine and all(ok(r) for r in mine) else 1)' "$RD/f/$1.stub" "$SRC" "$2" 2>/dev/null; }
+  stubn() { python3 -c 'import json,sys; print(len([1 for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("src") == sys.argv[2]]))' "$RD/f/$1.stub" "$SRC" 2>/dev/null || echo unread; }
+  rk "RL: a reload with a wrong pin is refused (rc != 0) while sshd stays active and listening; the verdict file reads hostkey_mismatch" \
+    "$(grep -q '^active=active .* listen=\[.*:22 .*verdict=\[\]' "$RD/f/rl-pre.ssh" && ! rc_is rl-reload.rc 0 && grep -q '^active=active .* listen=\[.*:22 .*verdict=\[hostkey_mismatch\]' "$RD/f/rl-bad.ssh"; echo $?)" \
+    "pre=$(rf rl-pre.ssh) reload=$(rf rl-reload.rc) bad=$(rf rl-bad.ssh)"
+  rk "RL: the heartbeat sends /fail reason=ssh_gate_hostkey_mismatch (from its sandbox)" \
+    "$(grep -q '^ran=yes status=0' "$RD/f/rl-bad.hb" && stubl rl-bad 'reason=ssh_gate_hostkey_mismatch'; echo $?)" "$(rf rl-bad.hb) $(head -c 300 "$RD/f/rl-bad.stub" 2>/dev/null)"
+  rk "RL: the pin restored, a reload succeeds and removes the verdict file; sshd still listening" \
+    "$(rc_is rl-restore.rc 0 && grep -q '^active=active .* listen=\[.*:22 .*verdict=\[\]' "$RD/f/rl-ok.ssh"; echo $?)" "restore=$(rf rl-restore.rc) $(rf rl-restore.out) ok=$(rf rl-ok.ssh)"
+  rk "RL: the next heartbeat is a clean GET" "$(grep -q '^ran=yes status=0' "$RD/f/rl-ok.hb" && stubl rl-ok GET; echo $?)" "$(rf rl-ok.hb) $(head -c 300 "$RD/f/rl-ok.stub" 2>/dev/null)"
+  rk "RB: the restart began from the original pin with bastion-egress made to fail, and egress did fail this boot (no stamp)" \
+    "$(grep -qx 'pin=orig egress=failing' "$RD/f/rb-pre.out" && grep -q '^egress=exit-code stamp=absent ' "$RD/f/rb.out"; echo $?)" "pre=$(rf rb-pre.out) $(rf rb.out) sysrun=$(rf rb.sysrun)"
+  rk "RB: sshd listens again on the closed chain (its connector row loaded); the marker persisted; bootcmd left ssh.service enabled" \
+    "$(grep -q '^active=active .* enabled=enabled listen=\[.*:22 .* marker=present ' "$RD/f/rb.ssh" && grep -q ' chain=\[1\]$' "$RD/f/rb.out"; echo $?)" "$(rf rb.ssh) $(rf rb.out)"
+  rk "RB: the gate ran as ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/rb.gate"; echo $?)" "$(head -c 400 "$RD/f/rb.gate" 2>/dev/null)"
+  rk "RB: the heartbeat (uptime pinned at 100 s) ran, exited 106 (no stamp yet) and sent nothing" \
+    "$(grep -qx 'ran=yes status=106' "$RD/f/rb.hb" && [ "$(stubn rb)" = 0 ]; echo $?)" "$(rf rb.hb) stub=$(stubn rb)"
+  rk "RB-G: began from the restored egress script without the uptime seam; the gate refused at least twice, systemd kept retrying (no start-limit line; StartLimitIntervalSec=0 itself is held by the static DROPIN_TEXT pin, since RestartSec=10s never reaches the default limit), the unit is activating (auto-restart), nothing listens and the verdict reads hostkey_mismatch" \
+    "$(grep -qx 'egress=orig seam=absent' "$RD/f/rbg-pre.out" && grep -q '^active=activating .* listen=\[\] .*verdict=\[hostkey_mismatch\]' "$RD/f/rbg.ssh" \
+       && grep -Eq '^stamp=[a-z]+ refused=([2-9]|[1-9][0-9]+) limit=0$' "$RD/f/rbg.out"; echo $?)" \
+    "pre=$(rf rbg-pre.out) $(rf rbg.ssh) $(rf rbg.out) sysrun=$(rf rbg.sysrun)"
+  rk "RB-G recovery: the pin restored, no manual start: a retry passed the gate, sshd listens on :22 and the verdict file is gone" \
+    "$(grep -q '^active=active .* listen=\[.*:22 .*\] marker=present verdict=\[\] ' "$RD/f/rbgr.ssh"; echo $?)" "$(rf rbgr.ssh)"
+  rk "RB-G: with a fresh stamp, the heartbeat sends /fail reason=ssh_gate_hostkey_mismatch, never ssh_down_*" \
+    "$(grep -q '^stamp=present ' "$RD/f/rbg.out" && grep -q '^ran=yes status=0' "$RD/f/rbg.hb" && stubl rbg 'reason=ssh_gate_hostkey_mismatch'; echo $?)" "$(rf rbg.hb) $(head -c 300 "$RD/f/rbg.stub" 2>/dev/null)"
+  rk "RB-M: began from the original pin with a baseline nft refuses, and nftables.service failed this boot (no soleur_bastion table)" \
+    "$(grep -qx 'pin=orig nftcheck=refused' "$RD/f/rbm-pre.out" && grep -qx 'nft=failed/exit-code ruleset=0' "$RD/f/rbm.out"; echo $?)" "pre=$(rf rbm-pre.out) $(rf rbm.out) sysrun=$(rf rbm.sysrun)"
+  rk "RB-M: ssh.service is not active (Requires=), nothing listens on :22 and no soleur-jump process remains" \
+    "$(grep -q '^active=inactive .* listen=\[\] .* jump=\[\]$' "$RD/f/rbm.ssh"; echo $?)" "$(rf rbm.ssh)"
+  rk "RB-M: the heartbeat (uptime pinned at 5000 s) sends /fail reason=egress_refresh_stale age_s=unknown and no beat" \
+    "$(grep -q '^ran=yes status=0' "$RD/f/rbm.hb" && stubl rbm 'reason=egress_refresh_stale age_s=unknown'; echo $?)" "$(rf rbm.hb) $(head -c 300 "$RD/f/rbm.stub" 2>/dev/null)"
 }
 assert_M1() {
   local out
@@ -2053,6 +2412,8 @@ assert_F1() {
   out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" egress_load 'lookup failed for nx-ingest.invalid')"
   rk "fatal fresh_boot_not_ready_egress_load reached the stub (the flush ran); its detail names 'lookup failed for nx-ingest.invalid'" $? "$out"
   rk "the ruleset is empty after the fatal (on_err flushed it)" "$(rc_is ruleset.rc 0 && ! grep -q '^table' "$RD/f/ruleset.out"; echo $?)" "$(head -c 300 "$RD/f/ruleset.out" 2>/dev/null)"
+  rk "after the fatal: ssh.service masked and not active, nothing listening on :22, no armed marker (#12867 PR B)" "$(ssh_down_masked; echo $?)" \
+    "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
 }
 assert_F1-M() {
   local out
@@ -2080,6 +2441,37 @@ assert_HB404() {
   out="$(pred beats "$RD/hb-boot.log" "$SRC" "$HB_PATH_404" 1 0)"
   rk "the refused request was a GET of $HB_PATH_404" $? "$out"
 }
+assert_HK() { # (#12867 PR B) the first-boot wiring: runcmd ssh_hostkey -> on_err -> Sentry stage
+  local out
+  selftest_rk
+  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_hostkey hostkey_mismatch)"
+  rk "fatal fresh_boot_not_ready_ssh_hostkey, detail hostkey_mismatch" $? "$out"
+  out="$(pred absent "$RD/capture-boot.log" "$SRC" "$HID" ssh_hostkey)"; rk "no ssh_hostkey breadcrumb (the proof failed)" $? "$out"
+  rk "status error; ssh.service masked and not active, nothing listening on :22, no armed marker" \
+    "$([ "$(pred status "$RD/f/status.json")" = error ] && ssh_down_masked; echo $?)" "status=$(pred status "$RD/f/status.json") $(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
+}
+assert_SL() { # a fatal after the listener exists
+  local out
+  selftest_rk
+  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_listen 'result=success')"
+  rk "fatal fresh_boot_not_ready_ssh_listen after the positive check; detail carries the unit's Result" $? "$out"
+  out="$(pred before_fatal "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start egress_load ssh_hostkey)"
+  rk "the trail passed ssh_hostkey first" $? "$out"
+  rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
+    "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
+  rk "the soleur-jump process started before the fatal was killed, and none remains" \
+    "$(grep -qx 'pid=[1-9][0-9]* gone' "$RD/f/slpid.out" && rc_is jumpps.rc 1; echo $?)" "$(rf slpid.out) jumpps=$(rf jumpps.rc) $(rf jumpps.out)"
+}
+assert_SL-G() { # the gate refuses at ssh_listen: the detail names its verdict word
+  local out
+  selftest_rk
+  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" ssh_listen 'verdict=chain_not_closed')"
+  rk "fatal fresh_boot_not_ready_ssh_listen; detail names the gate's verdict chain_not_closed" $? "$out"
+  out="$(pred before_fatal "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start egress_load ssh_hostkey)"
+  rk "the proof passed (ssh_hostkey breadcrumb) before the gate refused" $? "$out"
+  rk "after on_err: marker gone, ssh.service masked and not active, nothing listening on :22" "$(ssh_down_masked; echo $?)" \
+    "$(rf ssh.out | tr '\n' ' ') listen=[$(rf listen.out)] marker=$(rf marker.rc)"
+}
 for ROW in "${ROWS[@]}"; do
   selected "$ROW" || continue
   RD="$WORK/rows/$ROW"; SRC="198.18.${ROW_K[$ROW]:-0}.10"; HID="i-brh-$ROW"
@@ -2106,9 +2498,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 106 static assertions + 69 row assertions (B1 26, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
-# subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=175
+# 116 static assertions + 122 row assertions (B1 43, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 18, HB404 5, HK 4,
+# SL 5, SL-G 4; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); the static literal was one under its count before); a subset run (PARTIAL only) floors at
+# BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
+MIN_CASES=238
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1
