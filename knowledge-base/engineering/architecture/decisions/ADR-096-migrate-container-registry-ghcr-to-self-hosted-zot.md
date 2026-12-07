@@ -2252,16 +2252,23 @@ ADR-218 (see the rejected alternatives below).
 > **Superseded 2026-12-07 (#10464, #10462, #10463), in part.** Three bullets above no longer describe the leg; the
 > text above is kept as the 2026-10-16 record.
 >
-> - **Known seam: resolved (#10464).** The level FAIL now precedes the span gate: when both the trailing-12 and the
->   trailing-3 medians are at or over 85 percent, the probe FAILs from the trailing hour alone. Only the slope verdict
->   still needs 24 hours of history. After a reclaim or a host replace, a store back over the line FAILs again within
->   about an hour (12 samples), so this leg, not only the heartbeat, covers the refill. A store below the line still
->   reads `TRANSIENT` until the baseline rebuilds, so the breach close still lands about 25 hours after recovery.
+> - **Known seam: resolved (#10464).** A level FAIL is now checked before the span gate: when both the trailing-12 and
+>   the trailing-3 medians are at or over 85 percent, the probe FAILs from the trailing hour alone. On a boot younger
+>   than 24 hours, a store whose trailing-12 median is at or over 85 but whose trailing-3 median is under it still
+>   reads `TRANSIENT`, and the slope verdict still needs 24 hours. After a reclaim or a host replace, a store back over
+>   the line FAILs again within about an hour (12 samples). That is about an hour after the heartbeat itself stops
+>   pinging at 85 percent, so the early warning is still the heartbeat's and the slope's; this leg no longer goes blind
+>   for the day after. On a boot older than 24 hours the level check after the span gate stays median-only, by ruling,
+>   so a just-emptied store FAILs there for about 30 minutes. The close condition is unchanged: below the line the
+>   probe reads `TRANSIENT` (young boot) or `PASS` (beats 7 to 11 after an in-boot reclaim on an older boot, where the
+>   fit still spans the drop), and the breach issue closes only after the workflow's 6-hour hysteresis.
+> - **2026-10-16 parenthetical: superseded.** "unchanged apart from a bounded pcent parse and a future_dated gate" no
+>   longer holds: the parse moved into the shared lib (#10463) and the level check moved ahead of the span gate.
 > - **Moving the script: superseded (#10462).** The probe is renamed in place to
 >   `scripts/followthroughs/zot-fill-rate-probe.sh` (test: `zot-fill-rate-probe.test.sh`, suite id
 >   `scripts/zot-fill-rate-probe`) and stays under `scripts/followthroughs/`, where the exec-bit and sweep suites glob
 >   it. The two path references under `apps/web-platform/infra/**` are a `.md` and a `.test.sh` that no user_data
->   renders; the push-apply they fire is routine and plans no diff. The header token is now `zot-fill-rate:`
+>   renders; the push-apply they fire is routine and is expected to plan no diff (checked after merge, AC9). The header token is now `zot-fill-rate:`
 >   (was `zot-fill-rate[#7341]:`), changed in the probe and the workflow's header reads in one commit.
 > - **What pins it: plus one suite (#10463).** The probe no longer carries a private copy of the trusted-region parse.
 >   It sources `zot_samples_json` from `scripts/lib/zot-telemetry-parse.sh`, pinned by
