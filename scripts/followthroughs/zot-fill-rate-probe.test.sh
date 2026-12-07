@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exit-code harness for zot-fill-rate-probe.sh (#7341).
+# Exit-code harness for zot-fill-rate-probe.sh (born as the #7341 follow-through; standing probe since ADR-096).
 #
 # The probe's exit code auto-closes a P1 disk-exhaustion tracker, so every case below is a way the
 # verdict can be wrong in the PASS direction. The first live run returned
@@ -113,14 +113,34 @@ run() { # run <spec> [stub_rc] [extra] [tail] [glitch] [gcrows] [gc_rc]
   RC=$?
 }
 
-expect() { local l="$1" wrc="$2" wsub="$3"
+# The header the workflow classifies on (scheduled-zot-restart-loop.yml, the `headers=` sed): exactly
+# one column-0 line `zot-fill-rate: <VERDICT>` whose verdict agrees with the exit code. Every expect()
+# row is a headed exit, so each one pins the token on whichever of the probe's header lines it
+# reaches; the wiring suite pins the same literal on the workflow side (#10462).
+hdr_verdict() { printf '%s\n' "$OUT" | sed -n 's/^zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p'; }
+expect() { local l="$1" wrc="$2" wsub="$3" hv want
   # One assertion is about to be decided. Counted HERE, outside pass()/fail(), so it survives a
   # neutered verdict helper and the conservation check below can see the missing verdict.
   cases=$((cases + 1))
   if [[ "$RC" != "$wrc" ]]; then fail "$l — wanted rc=$wrc, got rc=$RC. Output: $OUT"; return; fi
   if [[ -n "$wsub" && "$OUT" != *"$wsub"* ]]; then fail "$l — rc ok but output lacks '$wsub'. Output: $OUT"; return; fi
+  case "$wrc" in 0) want=PASS ;; 1) want=FAIL ;; *) want=TRANSIENT ;; esac
+  hv="$(hdr_verdict)"
+  if [[ "$hv" != "$want" ]]; then fail "$l — rc ok but the header lines read '$hv', want exactly one '$want'. Output: $OUT"; return; fi
   pass "$l (rc=$RC)"
 }
+
+# Instrument self-test for expect(), which decides most rows below: a match and two mismatches (rc,
+# header) must move the counters by exactly that. Reported directly, never through the helpers.
+RC=0; OUT="zot-fill-rate: PASS x"
+expect "expect() self-test (match)" 0 "PASS" >/dev/null
+RC=1; expect "expect() self-test (rc mismatch)" 0 "" 2>/dev/null
+RC=0; OUT="zot-fill-rate[#7341]: PASS x"; expect "expect() self-test (header mismatch)" 0 "PASS" 2>/dev/null
+if (( passes != 1 || fails != 2 || cases != 3 )); then
+  printf 'expect() self-test failed: passes=%s fails=%s cases=%s\n' "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+passes=0; fails=0; cases=0
 
 GOOD=48f1c2ae-0000-4000-8000-000000000001
 OLD=48f1c2ae-0000-4000-8000-0000000000ff
@@ -433,9 +453,14 @@ expect "a pcent=99 zot_last_err tail behind a pcent=-1 sample cannot reach the v
 
 # 40. Structural: the probe holds no private copy of the parse; it calls the shared one.
 cases=$((cases + 1))
-# Comment lines are excluded: the header names the retired hand-rolled regex as history.
+# Comment lines are excluded: the header names the retired hand-rolled regex as history. The body is
+# captured first and searched from a here-string: `grep -v | grep -q` under pipefail lets the early
+# exit of `grep -q` SIGPIPE the reader, and `!` then turns a found private parse into a pass. The
+# private-parse pattern is any regex spelling of a pcent field (`"pcent=`, `'pcent=`, `pcent=(`,
+# `pcent=[`, `pcent=\`), not one call form; the probe's f-strings only ever print `pcent={`.
+probe_body="$(grep -v '^[[:space:]]*#' "$PROBE")"
 # shellcheck disable=SC2016  # the patterns are literal probe source text, not expansions
-if ! grep -v '^[[:space:]]*#' "$PROBE" | grep -qF 're.search(r"pcent=' && grep -qE '^samples=.*\| zot_samples_json "\$WORK_BOOT"\)" \|\| \{$' "$PROBE"
+if ! grep -qE "[\"']pcent=|pcent=[(\\[\\\\]" <<<"$probe_body" && grep -qE '^samples=.*\| zot_samples_json "\$WORK_BOOT"\)" \|\| \{$' "$PROBE"
 then pass "the probe calls zot_samples_json and carries no private pcent parse"
 else fail "the probe still hand-rolls the parse, or no longer calls zot_samples_json"
 fi
@@ -455,16 +480,44 @@ run_tree() { # run_tree <lib-body>
 headerless() { ! grep -q '^zot-fill-rate' <<<"$OUT"; }
 run_tree 'zot_trusted_region() { :; }'
 cases=$((cases + 1))
-if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *zot_samples_json* ]]
-then pass "a lib without zot_samples_json exits 2 with no header line"
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"does not define zot_samples_json and zot_envelope_anchor"* ]]
+then pass "a lib without zot_samples_json exits 2 with no header line, at the presence check"
 else fail "a lib without zot_samples_json: rc=$RC (want 2, headerless). Output: $OUT"
 fi
-run_tree 'zot_samples_json() { return 1; }'
+run_tree 'zot_envelope_anchor() { cat; }; zot_samples_json() { return 1; }'
 cases=$((cases + 1))
 if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"rc=1"* ]]
 then pass "a zot_samples_json that fails exits 2 with no header line, naming its rc"
 else fail "a failing zot_samples_json: rc=$RC (want 2, headerless, rc=1 named). Output: $OUT"
 fi
+
+# 43. A lib whose source FAILS (syntax error after the function) is refused at the load check even
+#     though the function got defined: the source rc is read, not only the function's presence.
+run_tree 'zot_samples_json() { cat >/dev/null; }
+fi'
+cases=$((cases + 1))
+if [[ "$RC" == 2 ]] && headerless && [[ "$OUT" == *"did not load"* ]]
+then pass "a lib that fails to source exits 2 with no header line, even with the function defined"
+else fail "a lib that fails to source: rc=$RC (want 2, headerless, 'did not load'). Output: $OUT"
+fi
+
+# 44. The probe USES the lib's output, not only calls it. A stub lib reports boot cafe0000 and an
+#     hour at 97 while the query carries a quiet store at 6-8: the verdict must be the stub's.
+run_tree 'zot_envelope_anchor() { cat; }
+zot_samples_json() { cat >/dev/null; printf cafe0000 > "$1"; local now i; now=$(date +%s)
+  for i in $(seq 30 -1 0); do echo "$((now - i * 300)) 97"; done; }'
+cases=$((cases + 1))
+if [[ "$RC" == 1 && "$OUT" == *"zot-fill-rate: FAIL pcent=97"* && "$OUT" == *"boot=cafe0000"* ]]
+then pass "the verdict is computed from zot_samples_json's output and boot"
+else fail "the probe did not use the lib's samples: rc=$RC (want 1, FAIL pcent=97, boot=cafe0000). Output: $OUT"
+fi
+
+# 45. The post-span level check, which the early check now shadows on every young boot. A 48h store
+#     at 95 with two post-reclaim beats at 10: the trailing-3 median is 10, so only the median-only
+#     check after the span gate can FAIL it. Disabled, this returns PASS and closes the tracker.
+run "$GOOD,48,0.2,95,95,144;$GOOD,0.1,0,10,10,2"
+expect "a 48h store at 95 two beats after a reclaim FAILs at the post-span level check" 1 "pcent=95_at_or_over_85"
+[[ "$OUT" == *"_level_check=post_span"* ]] || { cases=$((cases + 1)); fail "case 45 reached the wrong level check. Output: $OUT"; }
 
 # --- Anti-vacuity floor -----------------------------------------------------------------------
 # This harness's own dispatch. A stub that stops emitting, a `run()` that stops invoking the
@@ -476,10 +529,10 @@ fi
 # neutering the verdict machinery silenced the rows AND the floor that exists to notice the
 # silence. A floor enforced through the suspect cannot witness the suspect.
 #
-# Measured from a green run with ZERO slack: 46 assertions (34 expect() rows + 12 inline
-# if/else rows; #10464 added seven level-before-span rows, #10463 four shared-parse rows).
-# Ratchet upward only.
-MIN_CHECKS=46
+# Measured from a green run with ZERO slack: 49 assertions (35 expect() rows + 14 inline
+# if/else rows; #10464 added seven level-before-span rows and the post-span row, #10463 six
+# shared-parse rows). Ratchet upward only.
+MIN_CHECKS=49
 if (( cases < MIN_CHECKS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CHECKS" >&2

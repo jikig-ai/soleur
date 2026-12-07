@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Follow-through verification for #7341 — the post-recut FILL RATE.
+# Standing registry-store FILL RATE probe (born as the #7341 follow-through; #7341 closed 2026-08-14,
+# and since 2026-10-16 scheduled-zot-restart-loop.yml runs it every hour — ADR-096).
 #
 # WHY A FILL RATE AND NOT A DISK READING. The 2026-08-10 registry-luks-recut wiped a 100%-full
 # store and rebuilt on a fresh LUKS cpx22. Hours later `pcent` was 6 and `zot_restarts` 0. That
@@ -63,9 +64,9 @@
 #
 # Exit semantics (per sweep-followthroughs.sh contract):
 #   0 = PASS       pcent under threshold AND the trailing segment not projecting a breach
-#   1 = FAIL       breach, or projected breach — the refill is live; #7341 stays open
-#                  (a level breach FAILs from the trailing hour alone, ahead of the 24h span gate
-#                  that only the slope needs — #10464)
+#   1 = FAIL       breach, or projected breach — the refill is live; the workflow files or keeps
+#                  the [ci/zot-fill-rate] breach issue open (a level breach FAILs from the trailing
+#                  hour alone, ahead of the 24h span gate that only the slope needs — #10464)
 #   * = TRANSIENT  the store's state could not be established. Each cause prints a DISTINCT
 #                  message: "cannot measure" must never read as "fine", and an operator reading
 #                  only the sweeper's issue comment has no other instrument.
@@ -76,8 +77,11 @@
 #                              expand them; the constants they need arrive via the environment.
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# CDPATH is cleared so a caller's CDPATH cannot redirect (or echo into) these resolutions; an empty
+# root would point the lib path at /scripts/lib, so it is refused rather than sourced.
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(CDPATH='' cd -P -- "${SCRIPT_DIR}/../.." && pwd -P)"
+[[ -n "$SCRIPT_DIR" && -n "$REPO_ROOT" ]] || { echo "TRANSIENT: could not resolve the probe's own directory"; exit 2; }
 # The indirection is the test seam. `betterstack-query.sh` is reached by absolute path, not via
 # PATH, so the stub-a-binary harness the sibling soaks use cannot reach it. Production never sets
 # ZOT_FILL_QUERY: the sweeper runs `env -i` with a CLOSED allowlist and this name is absent from
@@ -100,13 +104,18 @@ command -v python3 >/dev/null || { echo "TRANSIENT: python3 is not on PATH"; exi
 # (zot_trusted_region / zot_newest_boot / zot_scope_to_boot cut to END OF LINE, which on a
 # JSONEachRow row removes the closing quote and brace, so the row no longer decodes). This probe
 # kept a private copy until the library grew that form; it no longer does.
-# The load and the call are both checked, and both refusals are HEADERLESS: with no
+# The load (source rc, then the function's presence) and the call are each checked, and every
+# refusal is HEADERLESS: with no
 # `zot-fill-rate` header line the workflow classifies the run UNEVALUATED and files the
 # probe-defect issue, where an ordinary TRANSIENT would be suppressed by ALARM_EXIT 2/3/4. This
 # probe has no `set -e`, so an unchecked call that crashed would read as `no_real_boot_id`.
 # shellcheck source=scripts/lib/zot-telemetry-parse.sh
-if ! source "$PARSE_LIB" || ! declare -F zot_samples_json >/dev/null; then
-  echo "TRANSIENT: ${PARSE_LIB} did not load or does not define zot_samples_json; refusing to hand-roll the parse"
+if ! source "$PARSE_LIB"; then
+  echo "TRANSIENT: ${PARSE_LIB} did not load (source rc non-zero); refusing to hand-roll the parse"
+  exit 2
+fi
+if ! declare -F zot_samples_json zot_envelope_anchor >/dev/null; then
+  echo "TRANSIENT: ${PARSE_LIB} does not define zot_samples_json and zot_envelope_anchor; refusing to hand-roll the parse"
   exit 2
 fi
 
@@ -126,14 +135,15 @@ trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT INT TERM
 raw="$("$QUERY" --since "$WINDOW" --grep SOLEUR_ZOT_DISK --limit 5000 2>"$qerr")"; qrc=$?
 if (( qrc != 0 )); then
   echo "zot-fill-rate: TRANSIENT query_rc=${qrc}"
-  echo "TRANSIENT: betterstack-query.sh exited ${qrc}: $(head -c 600 "$qerr")"
+  # Flattened: a newline in the query's stderr must not put a second `zot-fill-rate:` line at column 0.
+  echo "TRANSIENT: betterstack-query.sh exited ${qrc}: $(head -c 600 "$qerr" | tr '\n\r\t' '   ')"
   [[ "$qrc" == "3" ]] && echo "  rc=3 is the credential guard — BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} unset or EMPTY."
   echo "  NOT evidence about the store."
   exit 2
 fi
 
 rows_total="$(printf '%s\n' "$raw" | grep -c '[^[:space:]]' || true)"
-envelope="$(printf '%s\n' "$raw" | { grep -F '"raw":"{\"message\":\"SOLEUR_ZOT_DISK ' || true; })"   # guard 1
+envelope="$(printf '%s\n' "$raw" | zot_envelope_anchor)"   # guard 1 (the lib's anchor; it ends `|| true`)
 rows_env="$(printf '%s\n' "$envelope" | grep -c '[^[:space:]]' || true)"
 
 if [[ "${rows_env:-0}" -eq 0 ]]; then
@@ -229,14 +239,19 @@ proj=cur+slope*horizon
 ends=f"first={ys[0]:.0f}_last={ys[-1]:.0f}_median12={cur:.0f}_max12={mx_tail:.0f}_span={span*24:.0f}h"
 if segmented: ends += f"_fit_from_reclaim@{cut}"
 
+level_fail=f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}"
+
 # LEVEL BEFORE SPAN (#10464). A level reading needs only the trailing hour; only the SLOPE needs a
 # 24h baseline. Behind the span gate, a store back over the threshold within a day of a reclaim or
-# reboot read TRANSIENT for up to 25h. The trailing-3 median must agree: a reclaim registers as a
-# cut only after 12 following samples, so for its first few beats the trailing-12 median still
-# reads the pre-reclaim level and would FAIL a store that was just emptied.
+# reboot read TRANSIENT for up to 25h. The trailing-3 median must agree as well: a reclaim registers
+# as a cut only after 12 following samples, so for its first few beats the trailing-12 median still
+# reads the pre-reclaim level. What that buys is bounded (R4 refinement): on a boot YOUNGER than the
+# span gate, beats 2-11 after a reclaim read TRANSIENT instead of FAIL; beat 1 still FAILs here (two
+# of the last three samples are pre-reclaim). On an OLDER boot the post-span level check below is
+# median-only, so it still FAILs beats 1-6 after a reclaim.
 last3=sorted(ys[-3:])
 if cur >= pmax and last3[len(last3)//2] >= pmax:
-    print(f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}")
+    print(level_fail + "_level_check=early")
     raise SystemExit(0)
 
 if span < min_span:
@@ -244,8 +259,11 @@ if span < min_span:
     print(f"TRANSIENT span={span*24:.1f}h_{tag}_under_{min_span*24:.0f}h_pcent={ys[-1]:.0f}")
     raise SystemExit(0)
 
+# Median-only, by ruling (R4 refinement): with a 24h baseline a just-emptied store FAILs here until
+# the trailing-12 median falls, about 30 minutes. Harmless (the breach issue gets a comment), and the
+# early check above is the one the trailing-3 median protects.
 if cur >= pmax:
-    print(f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}")
+    print(level_fail + "_level_check=post_span")
 elif slope > 0 and proj >= pmax:
     days=(pmax-cur)/slope
     print(f"FAIL pcent={cur:.0f}_slope={slope:+.2f}pp/day_projects_{pmax:.0f}_in_{days:.1f}d_{ends}")

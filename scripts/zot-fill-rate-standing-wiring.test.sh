@@ -52,7 +52,12 @@ BASE_PATH="/usr/local/bin:/usr/bin:/bin"
 
 # One trap, one scratch root: every file this suite creates lives under $S.
 S="$(mktemp -d -t zot-fill-wiring.XXXXXXXX)" || { echo "FATAL: mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$S"' EXIT INT TERM HUP
+# A signal must END the suite after the cleanup: a trap that only cleans up lets the run continue
+# against a deleted $S and print a page of false "mutation did not apply" FAILs (seen under timeout).
+trap 'rm -rf "$S"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Canonical copy of the fixture-dir guard from plugins/soleur/test/test-helpers.sh (byte-identical
 # per fixture-dir-operand-assert.test.sh). Sourcing the helper file is not an option here: it sets
