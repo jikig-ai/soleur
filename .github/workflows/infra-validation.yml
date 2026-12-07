@@ -234,6 +234,15 @@ on:
       # decode-before-match. Same reason as the entry above: without this path a PR editing only
       # that workflow would not run the guard whose whole job is protecting it.
       - ".github/workflows/scheduled-inngest-health.yml"
+      # (#13534, #13660) The same two suites (inngest-dedicated-host-classify.test.sh and
+      # inngest-gate-witness-classify.test.sh) EXECUTE the dedicated arm's flip-guard evidence read
+      # through the shared emitter-row lib, unit-test both extracted classifiers, and EVALUATE the
+      # watchdog's step `if:`s with the repo's Actions-expression interpreter. A PR editing only one
+      # of these must run the suites that depend on it.
+      - "plugins/soleur/test/lib/gha-expr.py"
+      - "scripts/lib/bs-emitter-row.sh"
+      - "scripts/inngest-dedicated-host-classify.sh"
+      - "scripts/inngest-gate-witness-classify.sh"
       # (#6808) workspaces-luks-verify-workflow.test.sh asserts the classification contract OF
       # workspaces-luks-verify.yml -- that all four outcome classes are producible, that the alarm
       # step's `if:` is reachable on a failing run (a bare `failure()` would make it unreachable on
