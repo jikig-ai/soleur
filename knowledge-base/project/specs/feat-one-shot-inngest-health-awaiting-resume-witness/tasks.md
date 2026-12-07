@@ -6,15 +6,25 @@ Closes #13534, #13660. Ref #10390.
 ## Phase 1: Checkout id and classifiers (TDD)
 
 - [ ] 1.1 Add `id: checkout` to the probe job's checkout in `.github/workflows/scheduled-inngest-health.yml` (B1).
-- [ ] 1.2 Add T-D1 `c_case` rows (5th argument: `seen`, absent, `none`, `unread`) and watch them fail.
+- [ ] 1.2 Add T-D1 rows and watch them fail:
+  - [ ] 1.2.1 `c_case` rows with a 5th argument of `seen`, empty, `none` and `unread`.
+  - [ ] 1.2.2 A direct call with exactly 4 arguments.
 - [ ] 1.3 Add T-W1 `--file-refusal` rows and watch them fail.
-- [ ] 1.4 Implement A1: the `awaiting-resume` arm (exactly `seen`), the header, and the direct-execution mode.
+- [ ] 1.4 Implement A1:
+  - [ ] 1.4.1 The `awaiting-resume` arm (exactly `seen`).
+  - [ ] 1.4.2 The header.
+  - [ ] 1.4.3 The direct-execution mode, as an `if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then …; exit 0; fi` block and never a `&&` tail.
+  - [ ] 1.4.4 Confirm that sourcing under `set -e` with a non-empty `"$@"` returns 0.
 - [ ] 1.5 Implement B2: `--file-refusal` before the `*)` arm, the new `IGW_REFUSAL_FILE_STREAK=8`, selftest rows, usage.
 - [ ] 1.6 Run both suites green.
 
 ## Phase 2: Dedicated arm (#13534)
 
-- [ ] 2.1 Extend `run_arm` (T-D2): a stub reader routed on `--grep`, a real-shape `gh run list` stub, a `bs-emitter-row.sh` copy, and exports of `OWNER_WINDOW`, `OWNER_LIMIT`, `GH_REPO`, `GH_TOKEN`.
+- [ ] 2.1 Extend `run_arm` (T-D2):
+  - [ ] 2.1.1 A strict stub reader routed on `--grep`. It refuses unmodeled argv with exit 64 and a log line, and the suite asserts that log is empty.
+  - [ ] 2.1.2 A strict `gh` stub, placed via the PATH-prefix argument, with the live-captured shape.
+  - [ ] 2.1.3 A copy of `bs-emitter-row.sh` in the sandbox.
+  - [ ] 2.1.4 Exports of `OWNER_WINDOW`, `OWNER_LIMIT`, `GH_REPO` and `GH_TOKEN`.
 - [ ] 2.2 Add T-D3..T-D9 and T-D13 RED, covering the newest-row rule, host isolation, the emitter anchor, rc and lib failures, and Approve vs Dispatch.
 - [ ] 2.3 Implement A2:
   - [ ] 2.3.1 Producer gate on `dedicated`.
@@ -22,30 +32,50 @@ Closes #13534, #13660. Ref #10390.
   - [ ] 2.3.3 `seen`/`none`/`unread`.
   - [ ] 2.3.4 The waiting-run lookup filtered to `cutover-inngest resume`.
   - [ ] 2.3.5 The DETAIL arms.
-- [ ] 2.4 Implement A4: `run-name: cutover-inngest ${{ inputs.op }}` in `cutover-inngest.yml`.
+- [ ] 2.4 Implement A4:
+  - [ ] 2.4.1 Add `run-name: cutover-inngest ${{ inputs.op }}` to `cutover-inngest.yml`.
+  - [ ] 2.4.2 In the same commit, update `cutover-inngest-workflow.test.sh` L2 to allow the `OP:` line plus the exact `run-name:` line.
 - [ ] 2.5 Implement A3: title-filter the not-serving dedupe. Its `if:` stays byte-identical.
-- [ ] 2.6 Add T-D10 (gha-expr dedicated family), T-D11 (nolive), T-D12 (census plus verdict loop) and T-D14 (text pins).
+- [ ] 2.6 Add the remaining dedicated-arm tests:
+  - [ ] 2.6.1 T-D10: `gha-expr.py` over the dedicated family.
+  - [ ] 2.6.2 T-D11: nolive.
+  - [ ] 2.6.3 T-D12: the census plus the verdict loop.
+  - [ ] 2.6.4 T-D14: the text pins and sourcing.
+  - [ ] 2.6.5 T-D15: the executed not-serving filer under title collisions.
+  - [ ] 2.6.6 The feeder-suite row `activating 000 done` → `serving=not-serving`.
 
 ## Phase 3: Witness arm (#13660)
 
 - [ ] 3.1 Build the T-W2 `if:` matrix harness (`yaml.safe_load` plus `gha-expr.py`, `__job_status`, anti-vacuity, canary).
 - [ ] 3.2 Add T-W3 scenarios RED: W-S1..S3, W-R1..R2, W-D1..D2, W-H1..H2, W-C1..C2, W-X1.
-- [ ] 3.3 Implement B3: `FILE_REFUSAL=... || FILE_REFUSAL=false`, then output `file_refusal`.
+- [ ] 3.3 Implement B3:
+  - [ ] 3.3.1 `FILE_REFUSAL=... || FILE_REFUSAL=false`, capturing the rc.
+  - [ ] 3.3.2 Write every output.
+  - [ ] 3.3.3 On a failed or non-boolean helper result, emit `::error::#13660 file-refusal helper failed` and exit 1 as the last statement.
 - [ ] 3.4 Implement B4:
   - [ ] 3.4.1 Producer conjuncts and an invariant comment.
   - [ ] 3.4.2 The refusal filer `if:`.
   - [ ] 3.4.3 The storage filer (requires witness success).
-  - [ ] 3.4.4 The refusal, storage and crash closes.
+  - [ ] 3.4.4 The refusal, storage and crash closes. The storage close also fires on `suppressed && flag == 'done'`.
 - [ ] 3.5 Implement B5 bodies:
   - [ ] 3.5.1 Refusal body without the storage clause.
   - [ ] 3.5.2 Storage body naming the failed steps, with "no action unless still open after 1 hour".
   - [ ] 3.5.3 Close comments.
-- [ ] 3.6 Add T-W4..T-W8: executed storage body, count-based negative assert, text pins and shape checks, call-shape pin, selftest.
+- [ ] 3.6 Add T-W4..T-W8:
+  - [ ] 3.6.1 The executed storage body: failed ids present, the other ids absent, and a create despite an open refusal issue.
+  - [ ] 3.6.2 T-W4b: the helper-failure witness body.
+  - [ ] 3.6.3 The count-based negative assert.
+  - [ ] 3.6.4 The text pins and shape checks.
+  - [ ] 3.6.5 The call-shape pin.
+  - [ ] 3.6.6 Selftest.
 
 ## Phase 4: Cross-suite fallout
 
 - [ ] 4.1 `watchdog-workflow-idempotence.test.ts`: change the title-filtered count from 20 to 22 and update the label-only comment.
-- [ ] 4.2 `gha-expr.py` docstring. Add `scripts/lib/test-affected-paths.sh` declarations for `gha-expr.py`, `bs-emitter-row.sh` and `cutover-inngest.yml`.
+- [ ] 4.2 Update the dependency wiring:
+  - [ ] 4.2.1 The `gha-expr.py` docstring.
+  - [ ] 4.2.2 `scripts/lib/test-affected-paths.sh` declarations for `gha-expr.py`, `bs-emitter-row.sh` and `cutover-inngest.yml`.
+  - [ ] 4.2.3 `infra-validation.yml` `paths:` entries for `gha-expr.py`, `bs-emitter-row.sh` and both classifier scripts.
 - [ ] 4.3 Run:
   - [ ] 4.3.1 `alarm-issue-filing-guard.test.sh`
   - [ ] 4.3.2 `lint-gh-dedupe-shape.py`
