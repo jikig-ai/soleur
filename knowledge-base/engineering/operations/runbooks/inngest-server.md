@@ -1154,11 +1154,15 @@ The `*/15` dedicated-host arm on `scheduled-inngest-health.yml` now surfaces the
 (`[ci/inngest-dedicated-host]`, verdict `stopped-by-brake`, no restart dispatched). It reports the
 HOST, not the dispatch failure; the dispatch failure is tracked separately.
 
-The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart:
+The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart.
+To grade one row by hand, run the classifier directly:
+`bash scripts/inngest-dedicated-host-classify.sh <rows> <server_active> <http_code> <cutover_flag> [seen|none|unread]`
+(the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
 
 - `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
 - `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. Run log only,
-  no issue.
+  no issue filed — but it closes an open "Dedicated inngest host is not serving" issue, because the
+  brake now explains the stop and that issue's recovery advice no longer applies.
 - `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
   `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
   matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
@@ -1168,10 +1172,14 @@ The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which
   never recommended without that proof.
 - `not-serving`: not serving, and neither the flag nor the guard evidence explains it. The detail
   still says UNEXPLAINED; on an `activating` + `done` row it adds
-  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and its
-  newest row was not the done-owner `BLOCK`, `unread` means the read or its selector failed (a
-  `::warning::#13534` in the run log names why).
+  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and
+  either its newest row was not the done-owner `BLOCK` or there was **no guard row at all** within
+  the 30-minute window (the guard is not running, or its rows are not shipped to Better Stack);
+  `unread` means the read or its selector failed (a `::warning::#13534` in the run log names why).
 - `probe-unavailable`: no probe row in the window, or the read failed. Never read as healthy.
+
+The "Dedicated-host probe consumer is broken" issue (the arm itself crashed) closes on the next run
+whose dedicated-host step succeeds, whatever its verdict.
 
 ## Heartbeat-miss triage
 
@@ -1474,7 +1482,11 @@ the run prints `::error::`, files or comments `[ci/inngest-no-live-scheduler]` (
 `action-required`), and the Sentry check-in is `error`; the issue closes on the first tick without
 the alarm. Nothing is scheduling crons or reminders for any user while it is open. Remedy: finish the
 window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retired since #9927 item 8, so on a host that is not already `done` this needs the reviewed re-introduction in [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8)) if the dedicated host is coming up;
-otherwise dispatch `op=rollback` to bring the web scheduler back.
+otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
+`awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
+`[ci/inngest-dedicated-host]` issue names which), and the alarm and the issue body say so rather than
+offering `op=rollback`. A dedicated step that was skipped (the checkout failed) reads "the dedicated
+host was not measured (repository checkout failed)".
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
 `TimeoutStopSec=180`. A tick that lands inside it reads the unit mid-stop, before the shape
