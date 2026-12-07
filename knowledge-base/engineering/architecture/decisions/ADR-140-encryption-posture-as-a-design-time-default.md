@@ -326,3 +326,18 @@ any `#` that starts a word, which can only hide evidence (a false FAIL), never s
 `luks` row, and a Terraform resource spelled `*.tf.json` or with an unquoted label is invisible to every arm (pre-existing).
 The `apparatus` pin is review-anchored, like the floor it feeds (ADR-141): a diff can edit the row and the code it grades
 together.
+
+## Addendum — 2026-12-06 (#8620): `disclosed_as` is graded on every row; the 90-day ceiling is enforced
+
+Superseded as to the 2026-10-10 addendum's "`disclosed_as` is not graded for a `luks` row". Layer A now resolves every
+`disclosed_as` other than `not-publicly-claimed`, on every store mechanism and every connection, in the canonical
+`docs/legal/` file and in its published mirror (`check_disclosed_as_resolves`). It proves the anchor exists, not that the
+surrounding text is true, and one surviving occurrence satisfies it. An empty value, an anchor under 8 characters, or a
+citation outside `docs/legal/` (a symlink anywhere in the path counts as outside) FAILs, and so does a missing mirror file
+whenever the mirror directory exists. The sweep surface named in the 2026-09-23 addendum therefore now includes the
+published mirrors under `plugins/soleur/docs/pages/legal/`; it is still disjoint from the bot action's `ALLOWED_PATHS`.
+
+R3's "≤90 days, enforced by Layer A" is now true in code. `check_exception_block` FAILs an `expires_on` in the past, and
+one more than `EXCEPTION_MAX_DAYS` (90) days after the sweep date. The sweep date stands in for acceptance because the schema
+has no acceptance-date field, so this caps the horizon, not the total time a residual has been accepted. An `exception`
+block on a row that needs none also FAILs.

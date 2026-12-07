@@ -28,7 +28,7 @@ Modes
                         single-parser contract Layer B shells out to).
 
 Checks implemented (each independently mutation-testable; see
-lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-12)
+lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16)
 ------------------------------------------------------------------------
   a. Three-way *.tf resource-type partition (R7): every `resource "<type>"`
      found under apps/*/infra/**/*.tf (and top-level infra/**/*.tf, if present)
@@ -43,9 +43,20 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-12)
      (>365 days, R9) both FAIL.
   d. plaintext-exception / cert_verification:off require an exception block
      with justification, tracking_issue (^#\\d+$), reevaluate_when, expires_on;
-     an expired exception FAILs (R3, offline date arithmetic only).
-  e. disclosed_as (R5): a plaintext-exception row whose disclosed_as anchor
-     resolves to text asserting encryption FAILs (the exact `#6588` join gap).
+     an expired exception FAILs, and so does an expires_on more than
+     EXCEPTION_MAX_DAYS (90) after the sweep date (R3's horizon cap, #8620;
+     offline date arithmetic only), or one that is not a real calendar date. An
+     exception block on a row that needs none FAILs too (#8620).
+  e. disclosed_as (R5): every value other than not-publicly-claimed, on every
+     store mechanism and every connection that carries the key, must be a
+     docs/legal/<file>:<anchor> citation (relative, normalised, no symlink in the
+     path, anchor >= 8 characters) that resolves in the canonical file AND in its
+     published mirror plugins/soleur/docs/pages/legal/<file>; a missing mirror
+     file FAILs whenever that mirror directory exists (#8620). A
+     plaintext-exception row whose anchor (any occurrence, canonical or mirror)
+     sits in text asserting encryption FAILs (the exact `#6588` join gap); so
+     does a cert_verification:off connection whose anchor asserts secure
+     transport.
   f. does_not_defend is mandatory and rejected when empty/none/n/a (NOT a
      verbatim-restatement regex — R10 deleted that as a vacuous semantic check).
   g. Positive-work floor (R8): expected store count is computed from a *.tf
@@ -61,6 +72,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -80,8 +92,21 @@ STORE_CLASS_KIND_ENUM = {"guest-luks-volume", "provider-bucket", "provider-db"}
 CERT_VERIFICATION_VALUES = {"on", "off"}
 
 TRACKING_ISSUE_RE = re.compile(r"^#[0-9]+$")
-DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 LIVE_VERIFICATION_RE = re.compile(r"^(available|unavailable:.+)$")
+
+
+def iso_date(value) -> date | None:
+    """A real calendar date in exact YYYY-MM-DD form, else None. fullmatch, not `^...$`
+    (`$` also matches before a trailing newline); an impossible date such as 2027-02-30
+    is None, so the caller reports a FAIL line instead of the sweep dying on a traceback."""
+    if not isinstance(value, str) or not DATE_RE.fullmatch(value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
 
 # Bare "the provider handles it" boilerplate — never a valid attestation, no
 # matter how it's worded. Substring match on the lower-cased attestation name
@@ -1279,13 +1304,14 @@ def check_provider_managed(
             "attestation_url -> add the attestation URL"
         )
     retrieved_on = ar.get("retrieved_on")
-    if not retrieved_on or not DATE_RE.match(retrieved_on):
+    retrieved = iso_date(retrieved_on)
+    if retrieved is None:
         fails.append(
             f"FAIL: {store} mechanism provider-managed:{attestation} is missing "
             "a valid retrieved_on date -> add an ISO retrieved_on date"
         )
     else:
-        age = (today - date.fromisoformat(retrieved_on)).days
+        age = (today - retrieved).days
         if age > STALE_ATTESTATION_DAYS:
             fails.append(
                 f"FAIL: {store} retrieved_on {retrieved_on} is {age} days old "
@@ -1306,7 +1332,7 @@ def check_exception_block(
         return
     # MUTATION-TARGET: MB-4 start (tracking_issue requirement — never silence)
     ti = exc.get("tracking_issue", "")
-    if not TRACKING_ISSUE_RE.match(ti or ""):
+    if not TRACKING_ISSUE_RE.fullmatch(ti or ""):
         fails.append(
             f"FAIL: {label} exception.tracking_issue is missing or invalid "
             "(must match ^#[0-9]+$) -> add a tracking_issue like #1234"
@@ -1326,27 +1352,39 @@ def check_exception_block(
         )
     # MUTATION-TARGET: MB-9 start (expires_on requirement + expiry — R3's hard clock)
     expires_on = exc.get("expires_on")
-    if not expires_on or not DATE_RE.match(expires_on):
+    expires = iso_date(expires_on)
+    latest = date.fromordinal(today.toordinal() + EXCEPTION_MAX_DAYS)
+    if expires is None:
         fails.append(
-            f"FAIL: {label} exception.expires_on is missing or invalid -> add "
-            "an ISO expires_on date"
+            f"FAIL: {label} exception.expires_on {expires_on!r} is missing or not a real "
+            f"YYYY-MM-DD date -> set an expires_on on or before {latest.isoformat()}"
         )
-    elif date.fromisoformat(expires_on) < today:
+    elif expires < today:
         fails.append(
             f"FAIL: {label} exception.expires_on {expires_on} is in the past "
-            f"(as of {today.isoformat()}) -> renew the exception with a new "
-            "expires_on or remove the exception"
+            f"(as of {today.isoformat()}) -> renew the exception with an expires_on "
+            f"on or before {latest.isoformat()}, or, once the residual is actually closed, "
+            "change the mechanism (or cert_verification) and remove the exception"
         )
     else:
         # Advance notice, not a failure (#6907). The sweep blocks merge through
         # `test`, so an expiry is a repo-wide merge freeze on the day it lands;
         # this line is the only warning an operator gets before that day.
-        days_left = (date.fromisoformat(expires_on) - today).days
+        days_left = (expires - today).days
+        # MUTATION-TARGET: MB-15 start (ADR-140 R3 horizon cap: <=90 days out)
+        if days_left > EXCEPTION_MAX_DAYS:
+            fails.append(
+                f"FAIL: {label} exception.expires_on {expires_on} is {days_left} days out "
+                f"(> {EXCEPTION_MAX_DAYS} from this sweep's date; ADR-140 R3 horizon cap) "
+                f"-> set expires_on on or before {latest.isoformat()}"
+            )
+        # MUTATION-TARGET: MB-15 end
         if days_left <= EXPIRY_WARN_DAYS:
             print(
                 f"::warning::encryption-posture: {label} exception expires in "
                 f"{days_left} day(s) ({expires_on}); tracking {exc.get('tracking_issue', '?')} "
-                "-> renew or remove it before then, or every PR goes red on that date"
+                f"-> renew it (new expires_on on or before {latest.isoformat()}) or remove it "
+                "before then, or every PR goes red on that date"
             )
     # MUTATION-TARGET: MB-9 end
 
@@ -1354,15 +1392,43 @@ def check_exception_block(
 # Days before an exception's expires_on at which the sweep starts warning.
 EXPIRY_WARN_DAYS = 14
 
+# ADR-140 R3: an exception's expires_on sits at most 90 days from acceptance. The schema
+# has no acceptance-date field (R3 deleted accepted_by), so the sweep's own date stands in
+# for acceptance: this caps how far out a date may sit (a horizon), not how long a residual
+# has been accepted in total. Rolling renewals pass by design; each is a reviewed PR. The
+# sweep date is date.today() on the runner (UTC on GitHub-hosted runners) unless --today
+# or EP_TODAY is given. (#8620)
+EXCEPTION_MAX_DAYS = 90
+
+# Canonical legal docs and their published mirror (#8620, CLO 2026-12-06): readers see
+# the mirror, so a docs/legal/<file> citation must resolve in both; a missing mirror file
+# FAILs whenever the mirror directory exists.
+LEGAL_CANONICAL_PREFIX = "docs/legal/"
+LEGAL_MIRROR_PREFIX = "plugins/soleur/docs/pages/legal/"
+# An anchor shorter than this matches almost anywhere ("" matches at offset 0), so it
+# proves nothing about the claim. Same floor as the ledger's other free-text fields.
+MIN_ANCHOR_LEN = 8
+
+
+def _no_symlink(repo_root: Path, rel: str) -> bool:
+    """True when no component of repo_root/rel is a symlink (a symlinked
+    directory inside docs/legal/ would otherwise cite a file outside it)."""
+    try:
+        return (repo_root / rel).resolve() == repo_root.resolve() / rel
+    except OSError:
+        return False
+
 
 def resolve_disclosed_as(
     value: str, repo_root: Path
 ) -> tuple[str | None, str | None]:
-    """`path:anchor` -> (text region around the anchor, path) or (None, None)
-    if unresolvable. Hermetic: refuses to escape repo_root (h)."""
+    """`path:anchor` -> (text around EVERY occurrence of the anchor, path) or
+    (None, None) if unresolvable. Hermetic: refuses to escape repo_root (h)."""
     if ":" not in value:
         return None, None
     path_str, anchor = value.split(":", 1)
+    if not anchor.strip():
+        return None, None
     try:
         path = (repo_root / path_str).resolve()
         path.relative_to(repo_root.resolve())
@@ -1371,34 +1437,117 @@ def resolve_disclosed_as(
     if not path.is_file():
         return None, None
     text = read_text(path)
+    windows = []
     idx = text.find(anchor)
-    if idx == -1:
+    while idx != -1:
+        windows.append(text[max(0, idx - 300):min(len(text), idx + 300)])
+        idx = text.find(anchor, idx + 1)
+    if not windows:
         return None, None
-    start = max(0, idx - 300)
-    end = min(len(text), idx + 300)
-    return text[start:end], path_str
+    return "\n".join(windows), path_str
+
+
+def check_disclosed_as_resolves(
+    label: str, disclosed, repo_root: Path, fails: list[str]
+) -> list[str]:
+    """Every disclosed_as other than not-publicly-claimed resolves, on any store
+    mechanism and on any connection (#8620, CTO ruling 2026-12-06). Fails CLOSED:
+    a public claim the gate cannot find is a claim nobody verifies, and so is an
+    empty value, a trivial anchor, or a citation outside docs/legal/ (a symlink
+    anywhere in the path counts as outside). The citation must also resolve in
+    the published mirror plugins/soleur/docs/pages/legal/<file>, because the
+    mirror is what readers see (CLO, 2026-12-06); a missing mirror file FAILs
+    whenever that mirror directory exists (CTO T5). Returns the resolved text
+    regions (canonical, then mirror) for the encryption-assertion checks, or []
+    when the row claims nothing or the citation does not resolve."""
+    if disclosed == "not-publicly-claimed":
+        return []
+    fix = (
+        f"cite the claim as {LEGAL_CANONICAL_PREFIX}<file>:<anchor>, or write "
+        f"not-publicly-claimed only if no document under {LEGAL_CANONICAL_PREFIX} makes "
+        "a claim about it"
+    )
+    if not isinstance(disclosed, str) or not disclosed.strip():
+        fails.append(f"FAIL: {label} disclosed_as is empty or not a string -> {fix}")
+        return []
+    if ":" not in disclosed:
+        fails.append(f"FAIL: {label} disclosed_as {disclosed} has no ':<anchor>' -> {fix}")
+        return []
+    path_str, anchor = disclosed.split(":", 1)
+    norm = posixpath.normpath(path_str)
+    if (norm != path_str or not norm.startswith(LEGAL_CANONICAL_PREFIX)
+            or not _no_symlink(repo_root, norm)):
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} must cite a regular file under "
+            f"{LEGAL_CANONICAL_PREFIX}, written {LEGAL_CANONICAL_PREFIX}<file>:<anchor> "
+            "(relative, normalised, no symlink in the path, not the published mirror) -> "
+            "cite the canonical legal doc (its published mirror is checked automatically); "
+            f"if the claim appears only outside {LEGAL_CANONICAL_PREFIX} (a blog or "
+            "marketing page), keep this row truthful and file an issue to add the claim "
+            "to the matching legal doc"
+        )
+        return []
+    if len(anchor.strip()) < MIN_ANCHOR_LEN or "\n" in anchor:
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed!r} has an anchor shorter than "
+            f"{MIN_ANCHOR_LEN} characters or spanning lines -> quote a distinctive "
+            f"phrase of the claim from {norm}"
+        )
+        return []
+    if not (repo_root / norm).is_file():
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} does not resolve ({norm} does not "
+            "exist) -> fix the path"
+        )
+        return []
+    region, _cite = resolve_disclosed_as(disclosed, repo_root)
+    # MUTATION-TARGET: MB-14 start (the canonical citation resolves)
+    if region is None:
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} does not resolve (anchor not found "
+            f"in {norm}) -> change the anchor to the phrase in {norm} that makes the "
+            f"claim about this row; use not-publicly-claimed only if no document under "
+            f"{LEGAL_CANONICAL_PREFIX} makes a claim about it"
+        )
+        return []
+    # MUTATION-TARGET: MB-14 end
+    # Guarded so that the MB-14 mutant (branch deleted) still runs to a verdict, not a TypeError.
+    regions = [region] if region is not None else []
+    mirror_rel = LEGAL_MIRROR_PREFIX + norm[len(LEGAL_CANONICAL_PREFIX):]
+    if not (repo_root / mirror_rel).is_file() or not _no_symlink(repo_root, mirror_rel):
+        # Every docs/legal file is published (#8620, CTO T5): once the mirror tree exists,
+        # a missing copy is a FAIL, not a silent skip. No mirror tree at all (a fixture
+        # repo, or a checkout without the docs site) skips the mirror leg.
+        if (repo_root / LEGAL_MIRROR_PREFIX).is_dir():
+            fails.append(
+                f"FAIL: {label} disclosed_as {disclosed} has no published mirror "
+                f"{mirror_rel} -> add the mirror of {norm} or fix the citation"
+            )
+        return regions
+    mirror_region, _m = resolve_disclosed_as(f"{mirror_rel}:{anchor}", repo_root)
+    # MUTATION-TARGET: MB-16 start (the published mirror resolves too)
+    if mirror_region is None:
+        fails.append(
+            f"FAIL: {label} disclosed_as {disclosed} does not resolve in the "
+            f"published mirror {mirror_rel} -> add the passage containing '{anchor}' "
+            f"to {mirror_rel} (the published copy of {norm}), or change the anchor "
+            "to text present in both"
+        )
+        return regions
+    # MUTATION-TARGET: MB-16 end
+    regions.append(mirror_region)
+    return regions
 
 
 def check_disclosed_as_not_encrypted(
-    store: str, ar: dict, repo_root: Path, fails: list[str]
+    store: str, regions: list[str], disclosed, fails: list[str]
 ) -> None:
     """R5: a plaintext-exception row whose disclosed_as citation resolves to
-    text asserting encryption is exactly the `#6588` join gap."""
-    disclosed = ar.get("disclosed_as", "")
+    text asserting encryption is exactly the `#6588` join gap. `regions` comes
+    from check_disclosed_as_resolves() (every occurrence, canonical AND mirror),
+    which already reported an unresolvable citation once."""
     # MUTATION-TARGET: MB-11 start
-    if not disclosed or disclosed == "not-publicly-claimed":
-        return
-    region, _cite = resolve_disclosed_as(disclosed, repo_root)
-    if region is None:
-        # Fail CLOSED: a plaintext-exception naming a disclosure anchor that does
-        # not resolve cannot be verified against reality -- the exact join gap R5
-        # exists to close. A moved/bogus anchor must not pass silently.
-        fails.append(
-            f"FAIL: {store} disclosed_as {disclosed} does not resolve "
-            "(path/anchor not found) -> cannot verify the disclosure claim; "
-            "fix the anchor or set disclosed_as: not-publicly-claimed"
-        )
-    elif re.search(r"LUKS|encrypt", region, re.IGNORECASE):
+    if any(re.search(r"LUKS|encrypt", r, re.IGNORECASE) for r in regions):
         fails.append(
             f"FAIL: {store} disclosed_as {disclosed} asserts encryption while "
             "mechanism is plaintext-exception -> correct the disclosure to "
@@ -1412,6 +1561,14 @@ def check_at_rest(row: dict, today: date, repo_root: Path, fails: list[str]) -> 
     ar = row["at_rest"]
     mech = ar["mechanism"]
     does_not_defend_check(f"{store} at_rest", ar.get("does_not_defend", ""), fails)
+    regions = check_disclosed_as_resolves(store, ar.get("disclosed_as"), repo_root, fails)
+    if mech != "plaintext-exception" and "exception" in ar:
+        fails.append(
+            f"FAIL: {store} carries an exception block but needs none (mechanism {mech}) "
+            "-> if the store really is plaintext, set mechanism: plaintext-exception and "
+            "keep the exception; otherwise remove it and record any residual in "
+            "does_not_defend"
+        )
     if mech == "luks":
         return  # resolved separately by check_luks_row()
     if mech.startswith("provider-managed:"):
@@ -1419,7 +1576,7 @@ def check_at_rest(row: dict, today: date, repo_root: Path, fails: list[str]) -> 
         return
     if mech == "plaintext-exception":
         check_exception_block(store, ar, today, fails)
-        check_disclosed_as_not_encrypted(store, ar, repo_root, fails)
+        check_disclosed_as_not_encrypted(store, regions, ar.get("disclosed_as"), fails)
         return
     if mech.startswith("app-layer-envelope:"):
         if not ar.get("evidence"):
@@ -1439,23 +1596,26 @@ def check_connection(conn: dict, today: date, repo_root: Path, fails: list[str])
     label = conn["connection"]
     it = conn["in_transit"]
     does_not_defend_check(f"{label} in_transit", it.get("does_not_defend", ""), fails)
+    # disclosed_as is optional on a connection: an ABSENT key claims nothing, but a
+    # present one (even "" or null) is checked like any other.
+    regions = []
+    if "disclosed_as" in it:
+        regions = check_disclosed_as_resolves(label, it["disclosed_as"], repo_root, fails)
+    if it.get("cert_verification") != "off" and "exception" in it:
+        fails.append(
+            f"FAIL: {label} in_transit carries an exception block but needs none "
+            f"(cert_verification {it.get('cert_verification')}) -> if verification really "
+            "is off, set cert_verification: off and keep the exception; otherwise remove "
+            "it and record any residual in does_not_defend"
+        )
     if it.get("cert_verification") == "off":
         check_exception_block(f"{label} in_transit", it, today, fails)
-        disclosed = it.get("disclosed_as")
-        if disclosed and disclosed != "not-publicly-claimed":
-            region, _cite = resolve_disclosed_as(disclosed, repo_root)
-            if region is None:
-                fails.append(
-                    f"FAIL: {label} disclosed_as {disclosed} does not resolve "
-                    "(path/anchor not found) -> cannot verify the disclosure "
-                    "claim; fix the anchor or set disclosed_as: not-publicly-claimed"
-                )
-            elif re.search(r"LUKS|encrypt|TLS|verifi", region, re.IGNORECASE):
-                fails.append(
-                    f"FAIL: {label} disclosed_as {disclosed} asserts secure "
-                    "transport while cert_verification is off -> correct the "
-                    "disclosure to match reality or fix cert_verification"
-                )
+        if any(re.search(r"LUKS|encrypt|TLS|verifi", r, re.IGNORECASE) for r in regions):
+            fails.append(
+                f"FAIL: {label} disclosed_as {it.get('disclosed_as')} asserts secure "
+                "transport while cert_verification is off -> correct the "
+                "disclosure to match reality or fix cert_verification"
+            )
 
 
 # --- Hand-rolled schema validation (no jsonschema dependency) ---------------
@@ -1525,14 +1685,14 @@ def _validate_store(s: dict, i: int) -> list[str]:
         for f in ("mechanism", "defends_against", "does_not_defend", "disclosed_as", "live_verification"):
             if f not in ar:
                 errs.append(f"{prefix}.at_rest missing '{f}'")
-        if "live_verification" in ar and not LIVE_VERIFICATION_RE.match(
+        if "live_verification" in ar and not LIVE_VERIFICATION_RE.fullmatch(
             ar.get("live_verification") or ""
         ):
             errs.append(
                 f"{prefix}.at_rest.live_verification must match "
                 "^(available|unavailable:.+)$"
             )
-        if ar.get("retrieved_on") is not None and not DATE_RE.match(
+        if ar.get("retrieved_on") is not None and not iso_date(
             ar.get("retrieved_on") or ""
         ):
             errs.append(f"{prefix}.at_rest.retrieved_on must be YYYY-MM-DD")
