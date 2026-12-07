@@ -1,0 +1,49 @@
+---
+plan: knowledge-base/project/plans/2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md
+branch: feat-feat-12867-jump-pr
+issue: 12867
+lane: cross-domain
+---
+
+# Tasks — J-log (bastion off-host jump login log), first of the jump PR series
+
+## 1. Measure (Phase 1)
+
+- [ ] 1.1 Capture sshd accept / failed / invalid-user / preauth-close / forward-refusal strings from an ubuntu:24.04 openssh-server container (shape fixtures, synthesized values).
+- [ ] 1.2 Run the `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel --after-cursor … -o export` read on the same image; record the export shape and `__CURSOR`.
+- [ ] 1.3 `nft -c -f` the planned log-only row before the jump accept row.
+- [ ] 1.4 Record all of it in `knowledge-base/project/specs/feat-feat-12867-jump-pr/jlog-evidence.md`.
+
+## 2. RED (Phase 2)
+
+- [ ] 2.1 `apps/web-platform/infra/bastion-jump-log.test.sh`: grammar per event, cursor-after-2xx, refused, gap, 429/stall/reset, time cap, seam inert, post-block parity with `bastion-kernel-marker.sh`.
+- [ ] 2.2 `bastion.test.sh`: allowlist, exact chain (log row then accept row), stage, BUDGET.
+- [ ] 2.3 `lib/bastion-lint.py` rows: log-row pin, non-accept log refusal, STAGE_ORDER, egresswhy, two Logs consumers.
+- [ ] 2.4 `bastion-runcmd-rehearsal.test.sh`: kmpost per writer, start post required, render map, scripts_raw, B1 sha, units 7.
+
+## 3. GREEN (Phase 3)
+
+- [ ] 3.1 `bastion-jump-log.sh`, service, timer (StateDirectory, TimeoutStartSec=55).
+- [ ] 3.2 `bastion-cloud-init.yml` write_files, log row, runcmd `jump_log_timer` + warn-only `jump_log_first_post`.
+- [ ] 3.3 `bastion.tf` templatefile input and raw-script map; `bastion-egress.sh` comment.
+- [ ] 3.4 `scripts/bastion-jump-log-read.sh` (three-outcome verdict); run once read-only against the live source.
+- [ ] 3.5 `terraform-target-parity.test.ts`, `host-state.sh` + test fixture.
+
+## 4. Census (Phase 4)
+
+- [ ] 4.1 `run-registered-suites.sh` in full, detached; read the exit-code file.
+
+## 5. Docs (Phase 5)
+
+- [ ] 5.1 ADR-327 two-writer amendment (:389, :477-479).
+- [ ] 5.2 Breach runbook trigger + three outcomes (#13598); read the CLO answer first.
+- [ ] 5.3 Ledger bastion Logs row text, C4 edge text, `betterstack-log-query.md:755`; C4 tests + c4-count-parity.
+
+## 6. Draft PR (Phase 6)
+
+- [ ] 6.1 Draft PR, first body line on the push-apply/release triggers, `Ref #12867`, `Ref #13598`; not ready, no auto-merge.
+
+## Later PRs (own branches)
+
+- [ ] J-a: role map, generator, pin file + precondition, verifier, DR-1, CI-key guard, jump-dial-probe.yml.
+- [ ] J-b: the flip; J-c: the drain stacked on J-b.
