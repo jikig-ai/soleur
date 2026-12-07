@@ -403,11 +403,11 @@ Guards 3, 5, 6 and 7 are in the PR-3b plan (CTO F23, F27, F35). Guards 1-2 also 
 
 ## Operator Holds
 
-- Hold: Operator-authorizes: merging PR-3a. The merge applies mig 198 only; no Sentry write (CTO F23): `web-platform-release.yml`'s `migrate` job applies mig 198 to prd. The PR body's first line states this.
+- Done: merging PR-3a (PR #13692). The operator typed "go merge PR #13692" on 2026-12-07; the merge applies mig 198 to prd through `web-platform-release.yml`'s `migrate` job.
 - PR-3a0's merge writes nothing to production (CTO F22) and needs no production-write hold.
-- Hold: Operator-authorizes: dispatch the mirror workflow in mirror mode on main after PR-3a0 merges (signs the index at GHCR and zot), then a verify-mode dispatch at least 3 hours later, while PR-3a is in review. Under one go-ahead the agent dispatches the mirror, arms a watch, dispatches the verify run at ≥ 3 h, and posts both run ids on #11637.
-- Hold: Operator-authorizes: the optional verify dispatch of #13549 (CTO F9: not required for PR-3; stays the operator's choice).
-- Hold: Operator-authorizes: create the Flagsmith feature `credential-broker`, off in every environment, with `FLAG_CREDENTIAL_BROKER=0` mirrored in Doppler (2026-11-29 ACTION 1; needed before any flip, not at merge). Automation: `soleur:flag-create` (Flagsmith + Doppler mirror), run by the agent after the go-ahead.
+- Done: the mirror workflow dispatched in mirror mode on main after PR-3a0 merged (run 47706845678, 2026-12-06, success), then a verify-mode run 3 hours later (run 47725888587, 2026-12-07, success); both run ids are posted on #11637.
+- Done: the optional verify dispatch of #13549. The operator typed "go #13549 verify dispatch" on 2026-12-07; verify-mode run 47899732650 on main.
+- Hold: Operator-reserved: create the Flagsmith feature `credential-broker`, off in every environment (needed before any flip, not at merge). The operator typed "create the credential-broker flag" on 2026-12-07; the agent set the Doppler mirror `FLAG_CREDENTIAL_BROKER=0` in dev and prd. The flag is already code-wired, so the remaining step is `create.sh credential-broker --flagsmith-only` run by the operator at a terminal (typed `yes`, ADR-249).
 
 Gate (CLO): the re-screen of memo s13 item 5 on this plan before Phase A1, and on the PR-3b diff before PR-3b merges, with A-5 confirmed against the signed pair. PR-3b's own holds are in its plan.
 

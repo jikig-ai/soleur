@@ -53,12 +53,12 @@ Legend: [x] done · [~] partial · [ ] todo.
 - [x] 6.1 DONE 2026-12-07 (op approval-vend-unshown, reported by the route and the WS handler with the approval id) — 409 mapping's `reportSilentFallback` op (no Sentry rule in PR-3a, F23).
 - [ ] 6.2 MOVED 2026-12-07 to 9.1 (CLO ruling, decision-challenges.md "DSAR reason edit" row): the edit tripped the legal-doc cross-document CI gate, which needs docs/legal edits this PR may not make. The entry stays as on main; while the flag is off no vend row can exist (Gate A-3), so it stays true.
 - [x] 6.3 DONE 2026-12-07 (also records F51 fast_forward) — ADR-309 addendum (vend create RPC, per-class caps, shown-hash CHECK, adapter trigger moved to the follow-up PR).
-- [ ] 6.4 Image-pin Guard 3 CI job green; no new file names the registry proxy image (AC-A14).
+- [x] 6.4 Image-pin Guard 3 CI job green; no new file names the registry proxy image (AC-A14). Green in ci.yml run 47881585837 (234 tests).
 
 ### Ship
 
 - [x] 7.1 Review, QA, compound; gdpr-gate on the diff; user-impact-reviewer. Review DONE 2026-12-07 (15/15 seats incl. user-impact-reviewer and a re-run test-design seat; forks ruled F52-F65; fixes 91d0fa248f, 3b8bd5813c, d8abaede25, dde731f2ec; CI run 47858827674 green, flake #13380 re-run; #13683 filed). gdpr-gate on the diff: 0 findings. QA skipped (prose-only Test Scenarios; CI e2e green). Compound done (dc5b3908a1). PR #13692 opened as draft.
-- [ ] 7.2 Hold: operator authorizes merging PR-3a (merge applies mig 198 to prd). PR body's first line says so; `Ref #11637`.
+- [x] 7.2 Hold: operator authorizes merging PR-3a (go typed 2026-12-07) (merge applies mig 198 to prd). PR body's first line says so; `Ref #11637`.
 
 ## Follow-up PR (before any flip; F25)
 
