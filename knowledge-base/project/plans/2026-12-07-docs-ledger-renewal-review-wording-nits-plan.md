@@ -32,7 +32,7 @@ PR #13621 (merge `bb0a2dbee5`) review-evidence comment: "The verification pass c
 1. A one-path `git log` hides the rename or copy source, so the plan no longer claims the merged-in-side check shows `R`/`C` status.
 2. Empty output now means "merge resolution introduced it".
 3. Added the content check `git diff --quiet <merge>^2 <merge> -- <path>`.
-4. The existing `git diff --quiet <merge> HEAD` was wrong whenever a commit followed the merge (measured rc=1), so it is replaced by `ORIG_HEAD HEAD`.
+4. The existing `git diff --quiet <merge> HEAD` was wrong whenever a commit followed the merge (measured rc=1), so it is replaced by `ORIG_HEAD HEAD` (itself replaced at fix round 2, 2026-12-07, by a recorded `<pre>` SHA: ORIG_HEAD is stale when the rebase never ran).
 5. Added the "use the newest merge" clause.
 6. Every AC is now a command with a count.
 7. The archive-edit fork was ruled by the CTO agent (edit in place), and the ruling is recorded in this branch's `decision-challenges.md`.
@@ -66,7 +66,7 @@ PR #13621 (merge `bb0a2dbee5`) review-evidence comment: "The verification pass c
 - `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`: edit the bullet that starts `**A \`secret-guards\` red at the rename guard right after syncing \`main\` by MERGE**`.
   - (b) Replace `so a merge's first-parent diff carries every file \`main\` renamed or copied into an allowlisted path since the branch point` with: `so a merge's first-parent diff carries every file \`main\` brought into an allowlisted path since the branch point that 5% rename/copy detection pairs with a source, and a file \`main\` only added shows as a copy (\`C\`) of a file the same diff modified`.
   - (c) Replace `If every hit is main's own, rebase onto the same \`origin/main\` commit the merge used, confirm \`git diff --quiet <merge> HEAD\` (same tree), and force-push with a lease.` with: `Check each hit on the merged-in side: \`git log --oneline --name-status <merge>^1..<merge>^2 -- <path>\` names the \`main\` commit that created the path (status \`A\`, even for a rename on \`main\`, because a one-path log hides the source), and \`git diff --quiet <merge>^2 <merge> -- <path>\` confirms the merge kept main's content. Empty log output means the merge resolution introduced the path, which is a real finding. If every hit is main's own, rebase onto the main commit the merge used: \`git rebase <merge>^2\`. When several merges are listed, use the newest, which is the first line. Then confirm \`git diff --quiet ORIG_HEAD HEAD\` (same tree) and force-push with a lease.`
-    - Superseded at review, 2026-12-07: the replacement texts in (b) and (c) were the first draft. The shipped bullet is the five-step procedure that the amended AC2 and AC3 pin.
+    - Superseded at review and fix rounds 1 and 2, 2026-12-07: the replacement texts in (b) and (c) were the first draft. The shipped bullet is the five-step procedure that AC2 and the rewritten AC3 pin.
     - Two clauses here are inferred rather than asked for:
       - `ORIG_HEAD` replaces `<merge>`. `git diff --quiet <merge> HEAD` returns 1 whenever any commit follows the merge, which I measured in the scratch repo: `merge-vs-HEAD rc=1`, while `ORIG_HEAD` gave the same tree.
       - The "use the newest merge" clause. Rebasing onto an older merge's `^2` replays main's later commits as branch commits.
@@ -127,7 +127,7 @@ liveness_signal:
   configured_in: plugins/soleur/skills/ship/references/ci-run-diagnosis.md (rename-guard merge bullet)
 error_reporting:
   destination: GitHub required-check status on the PR (secret-guards / rename-guard.sh exit code)
-  fail_loud: rename-guard.sh prints its rename-pair error and exits non-zero; a wrong rebase target fails git merge-base --is-ancestor <merge>^2 HEAD
+  fail_loud: rename-guard.sh prints its rename-pair error and exits non-zero; a wrong rebase target fails git merge-base --is-ancestor <newest>^2 HEAD, with <newest> the newest sync merge kept in step 1
 failure_modes:
   - mode: an agent rebases past a hit that the merge resolution introduced
     detection: the merged-in-side log check prints nothing for that path, which the bullet defines as a real finding
@@ -139,7 +139,7 @@ logs:
   where: git history of ci-run-diagnosis.md and the PR's check-run logs
   retention: git history is permanent; GitHub Actions logs are kept 90 days
 discoverability_test:
-  command: grep -c -F 'ORIG_HEAD HEAD' plugins/soleur/skills/ship/references/ci-run-diagnosis.md
+  command: grep -c -F 'git diff --quiet <pre> HEAD' plugins/soleur/skills/ship/references/ci-run-diagnosis.md # amended at fix round 2, 2026-12-07: <pre> replaced ORIG_HEAD
   expected_output: "1"
 ```
 
@@ -147,9 +147,9 @@ discoverability_test:
 
 - [x] AC1: `grep -c 'on the T1, T2, T3, T4, T5, T2 follow-up and L5 follow-up rows' <archived decision-challenges.md>` = 1, and `git diff --stat origin/main...HEAD -- <archived decision-challenges.md>` reports `1 file changed, 1 insertion(+), 1 deletion(-)`.
 - [x] AC2: in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -c 'renamed or copied'` = 0 (the baseline is 1, so this check can fail) and `` grep -cF 'shows as a copy (`C`) only when' `` = 1 (amended at review, 2026-12-07: the reviewers measured that a file `main` adds is a `C` hit only when it is at least 5% similar to a file the same diff changed).
-- [x] AC3: the same file has a count of 1 for each of `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <merge>^2` and `git diff --quiet ORIG_HEAD HEAD`. Its count for `git diff --quiet <merge> HEAD` is 0. Amended at review, 2026-12-07: the per-merge listing is `diff-tree -r --diff-filter=RC --find-renames=5% --find-copies=5% --name-status` (count 1), because `git log -1 --diff-filter=RC <merge>` walks back to an earlier commit when the merge has no hit; `git merge-base --is-ancestor <merge>^2 origin/main` and `git merge-base --is-ancestor <merge>^2 HEAD` each have a count of 1. Amended again at fix round 1, 2026-12-07, superseding the per-merge listing and the two `<merge>` commands of steps 4 and 5: the guard's pairs are attributed to commits by one listing, `--format='commit %H %s' origin/main..HEAD` (count 1), because a pair the PR made and a merge also lists matched by name alone; steps 4 and 5 use the newest merge kept in step 1, so `git rebase "$newest^2"` and `git merge-base --is-ancestor "$newest^2" HEAD` each have a count of 1, and `git rebase <merge>^2` has a count of 0.
+- [x] AC3 (rewritten at fix round 2, 2026-12-07; the earlier counts and their two amendments are superseded by this text): in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -cF` gives 1 for each of `git log --first-parent --merges --format=%H origin/main..HEAD`, `git merge-base --is-ancestor <merge>^2 origin/main`, `--format='commit %H %s' origin/main..HEAD`, `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <newest>^2`, `git diff --quiet <pre> HEAD`, `git merge-base --is-ancestor <newest>^2 HEAD`, `git reset --hard <pre>` and `--force-with-lease=<branch>:<pre>`; and 0 for each of `git diff --quiet <merge> HEAD`, `git rebase <merge>^2`, `git diff --quiet ORIG_HEAD HEAD`, `$newest` and `diff-tree -r`.
 - [x] AC4: `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` prints `[PASS]` for this branch's `decision-challenges.md`.
-- [x] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`. Amended at review, 2026-12-07: plus `knowledge-base/engineering/operations/secret-scanning.md` and the two 2026-09 learnings that still prescribed the override label for this case, each given a pointer to the bullet. Amended at fix round 1, 2026-12-07: plus a third 2026-09 learning (`2026-09-19-i-classified-nineteen-failing-files-from-the-first-one-i-read.md`) and the 2026-12-07 sync-by-merge learning, each given the same pointer.
+- [x] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`. Amended at review, 2026-12-07: plus `knowledge-base/engineering/operations/secret-scanning.md` and the two 2026-09 learnings that still prescribed the override label for this case, each given a pointer to the bullet. Amended at fix round 1, 2026-12-07: plus a third 2026-09 learning (`2026-09-19-i-classified-nineteen-failing-files-from-the-first-one-i-read.md`) and the 2026-12-07 sync-by-merge learning, each given a pointer to the bullet. Amended at fix round 2, 2026-12-07: plus three more learnings that recorded the `Rename-Allowed-By:` trailer as the recovery for this case (`2026-09-26-trailer-key-must-sit-in-the-last-contiguous-trailer-block.md`, `2026-09-18-every-instrument-i-built-to-check-the-guards-needed-checking.md`, `security-issues/2026-09-28-every-grammar-rule-my-lexer-skipped-was-a-bypass-and-my-oracle-explained-its-own-flips.md`), each given a pointer to the bullet.
 
 ## Domain Review
 
