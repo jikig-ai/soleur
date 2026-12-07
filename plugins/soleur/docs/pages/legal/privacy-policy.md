@@ -1,6 +1,6 @@
 ---
 title: "Privacy Policy"
-description: "How Soleur handles data with its local-first architecture."
+description: "Soleur's Privacy Policy: how the platform handles personal data with its local-first architecture, what is collected on the documentation site, and your rights."
 layout: base.njk
 permalink: legal/privacy-policy/
 ---

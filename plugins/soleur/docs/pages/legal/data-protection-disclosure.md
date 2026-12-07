@@ -1,6 +1,6 @@
 ---
 title: "Data Protection Disclosure"
-description: "Data processing relationship clarification for Soleur under GDPR."
+description: "Soleur's Data Protection Disclosure: a clarification of the data processing relationship between Soleur, its users, and third parties under the GDPR."
 layout: base.njk
 permalink: legal/data-protection-disclosure/
 ---

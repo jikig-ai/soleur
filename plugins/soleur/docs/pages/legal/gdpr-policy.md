@@ -1,6 +1,6 @@
 ---
 title: "GDPR Policy"
-description: "EU General Data Protection Regulation compliance for Soleur."
+description: "Soleur's GDPR Policy: how the platform complies with the EU General Data Protection Regulation, including lawful bases, data subject rights, and contact details."
 layout: base.njk
 permalink: legal/gdpr-policy/
 ---
