@@ -548,6 +548,23 @@ no "seams off: the fixture state dir was not written" "$([[ -e "$STATE/boot_id" 
 eq "seams off: the default env file is the kernel marker's" "$(sed -n 's/^ENV_FILE=\(.*\)$/\1/p' "$SUT")" "/etc/soleur/bastion-kernel-marker.env"
 eq "seams off: the default state dir is the unit's StateDirectory" "$(sed -n 's/^STATE_DIR=\(.*\)$/\1/p' "$SUT")" "/var/lib/bastion-jump-log"
 
+echo "=== the selected MESSAGE_IDs, checked against systemd's own catalog (not against the stub) ==="
+# The journalctl stub pins the IDs by copying them, so an ID wrong in both the emitter and the stub passes every row
+# above (review of #13671: the OOM-killer ID shipped as "Suppressed"). The catalog is a source neither file writes.
+CATALOG=/usr/lib/systemd/catalog/systemd.catalog
+cat_subject() { awk -v id="-- $1" '$0 == id { f = 1; next } f && /^Subject: / { sub(/^Subject: /, ""); print; exit }' "$CATALOG"; }
+if [[ -r "$CATALOG" ]]; then
+  ids="$(grep -m1 '^args=(_EXE=' "$SUT" | grep -oE 'MESSAGE_ID=[0-9a-f]{32}' | cut -d= -f2 | tr '\n' ' ')"
+  eq "the emitter selects exactly two journald notices" "$(wc -w <<< "$ids" | tr -d ' ')" "2"
+  read -r id_a id_b <<< "$ids"
+  eq "first ID is journald's suppression notice" "$(cat_subject "$id_a")" "Messages from a service have been suppressed"
+  eq "second ID is journald's missed-messages notice" "$(cat_subject "$id_b")" "Journal messages have been missed"
+elif [[ -n "${CI:-}" ]]; then
+  fail "systemd catalog unreadable at $CATALOG on CI: the MESSAGE_ID cross-check cannot run"; cases=$((cases + 1))
+else
+  printf '  SKIP: no systemd catalog at %s (the MESSAGE_ID cross-check runs on CI)\n' "$CATALOG"
+fi
+
 echo "=== mutation rows: each edit to a copy of the emitter must break the row that names its property ==="
 mutate_copy() { # <from> <to> <dst>: exact single-occurrence edit
   python3 - "$SUT" "$3" "$1" "$2" <<'PY'
