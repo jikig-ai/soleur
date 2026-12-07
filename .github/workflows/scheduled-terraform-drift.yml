@@ -3194,7 +3194,8 @@ jobs:
   #
   # WHAT IT PROVES. No name of the deploy-channel credential family is present in soleur/prd_terraform, the Terraform
   # credential config every branch can reach. #9294 moved those credentials out of it; until #13461 a re-planted name
-  # also broke the PR plan ("No value for required variable"), and PR #13586 removed that signal (pr-plan-inert.tfvars).
+  # also broke the PR plan ("No value for required variable"), and PR #13586 removed that signal by giving the PR plan
+  # inert inputs.
   # This job is its replacement (CTO ruling F6 of the archived #13461 spec, specs/archive/20261205-233844-feat-one-shot-
   # 11927-13461-dev-key-skip-redeploy-plan-placeholders/; rulings F2-F8 and D1-D6 of the #13587 spec). The family is
   # derived at run time from the `@stems` record of tests/scripts/trio-baseline.tsv by
@@ -3227,10 +3228,15 @@ jobs:
   # is bounded by its step's timeout-minutes (3), not by curl's `--max-time 120`, which bounds a single attempt of a
   # `--retry 3` download. The notify step is bounded inside its own action and the gate is a case statement.
   #
-  # RETIREMENT. When the `@stems` record is retired: delete this job, scripts/check-deploy-channel-absent-prd-terraform.sh
-  # and its suite, plugins/soleur/test/deploy-channel-absent-check.test.sh, the follow-through probe and its suite, their
-  # test-all / affected-paths / shard rows, and the rows in cloudflare-service-token-rotation.md and
-  # infra-credential-tiers-8209.md; re-census with `git grep deploy-channel-absent`.
+  # RETIREMENT. When the `@stems` record is retired (the list mirrors the header of the check script): delete
+  # scripts/check-deploy-channel-absent-prd-terraform.sh and its suite scripts/check-deploy-channel-absent-prd-terraform.test.sh,
+  # this job, the wiring suite plugins/soleur/test/deploy-channel-absent-check.test.sh, the probe
+  # scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite; the scripts/test-all.sh run_suite lines of
+  # the two scripts/ suites (the wiring suite has none); the scripts/lib/test-affected-paths.sh arrays and the
+  # scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv rows of all three suites; the section "Names-only absence
+  # check" of knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
+  # (#names-only-absence-check-13587); and the row in infra-credential-tiers-8209.md. Re-census with
+  # `git grep deploy-channel-absent`.
   deploy-channel-absent-check:
     runs-on: ubuntu-24.04
     # Above the sum of the step bounds (2 + 3 + 2 + 1 + 2 + 2 + 2 = 14): the job cap must never fire before a step's own.
@@ -3382,6 +3388,11 @@ jobs:
           set -uo pipefail
           set +e
           RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          # The same closed set as the gate: anything else (empty included) is printed as none.
+          case "${VERDICT:-}" in
+            clean|present|could-not-read) ;;
+            *) VERDICT="none" ;;
+          esac
           if ! [[ "${REASON:-}" =~ ^deploy_channel_[a-z_]+$ ]]; then REASON="none"; fi
           TITLE="infra: the deploy-channel names-only check could not read the Terraform credential config"
           list_status=0
@@ -3411,6 +3422,8 @@ jobs:
             echo ""
             echo "Open the linked run and read the probe step (or the first failed step before it): its one error slug names the cause. deploy_channel_listing_failed: the names listing failed or timed out (check that the DOPPLER_TOKEN repository secret can still read soleur/prd_terraform). deploy_channel_listing_unparseable or deploy_channel_listing_not_names_only: the CLI answered in an unexpected shape, so the check refused to read it. deploy_channel_stems_unparseable: the @stems record of tests/scripts/trio-baseline.tsv is missing or malformed. deploy_channel_check_incomplete or an empty verdict: the probe ended without a verdict."
             echo ""
+            echo "Cause: none means the check step did not run or did not finish; read the first failed step of the run (for example the Doppler CLI install)."
+            echo ""
             echo "This workflow only reads names. A clean run closes this issue."
             echo ""
             echo "_Auto-created by the [terraform-drift workflow](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml)._"
@@ -3434,7 +3447,7 @@ jobs:
 
       # ── Clear step: a clean run CLOSES the could-not-read issue (bot-authored only) and only COMMENTS on an open
       # finding issue (the owner closes that one after rotating the planted credential), once: when the finding issue's
-      # last comment already carries the "name no longer present" note, it is not commented again. A human-opened issue
+      # last comment BY THIS WORKFLOW already carries the "name no longer present" note, it is not commented again. A human-opened issue
       # is left alone (a ::notice:: only). A list, author or comment lookup failure reds the step.
       - name: Clear the deploy-channel check issues on a clean run
         id: clear
@@ -3475,8 +3488,10 @@ jobs:
                 if ! gh issue comment "$N" --body "cleared in run ${RUN_URL}: verdict ${VERDICT}, the names-only check read the config"; then failed=1; continue; fi
                 if ! gh issue close "$N"; then failed=1; fi
               else
-                LAST="$(gh issue view "$N" --json comments --jq '.comments | last | .body // ""')" || {
-                  echo "::error::deploy_channel_clear_comment_lookup_failed — could not read the last comment of #${N}; it was not commented."
+                # Only this workflow's own comments count (the same logins as the author check above), so a human
+                # comment after the note does not re-arm it.
+                LAST="$(gh issue view "$N" --json comments --jq '.comments | map(select(.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | last | .body // ""')" || {
+                  echo "::error::deploy_channel_clear_comment_lookup_failed — could not read the bot comments of #${N}; it was not commented."
                   failed=1; continue
                 }
                 if [[ "$LAST" == *"name no longer present"* ]]; then

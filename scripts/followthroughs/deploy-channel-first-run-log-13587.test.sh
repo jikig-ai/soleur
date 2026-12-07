@@ -5,8 +5,10 @@
 # PROPERTY. The probe exits 0 only when at least 2 completed drift runs after `earliest` contain the
 # `deploy-channel-absent-check` job and EVERY line of each one's probe-step log is on the allowlist (the check script's
 # `--vocabulary`, rendered as ##[error]/##[notice], plus the runner preamble of that step); 5 on a confirmed off-list
-# line in any checked run (printing only `run <id> line <n>`); 2 when fewer than 2 such runs exist; 3 when it cannot
-# measure. It never prints a log line's content or length, and nothing at all on stderr.
+# line in any listed run (every listed run is read; it prints only `run <id> line <n>`, at most 20 of them, then the
+# leak-response pointer as the LAST line); 2 when fewer than 2 such runs exist (a cancelled or timed-out probe step
+# only makes its own run "not measured"); 3 when it cannot measure. It never prints a log line's content or length,
+# and nothing at all on stderr. The fixture listing is newest-first, as `gh run list` returns it.
 #
 # HOW. A stub `gh` serves a run listing, per-attempt jobs JSON and per-step logs from this suite's scratch dir, and
 # records its argv. The must-PASS fixture copies the SHAPE of a real per-step log (timestamps, a UTF-8 BOM, CRLF,
@@ -23,8 +25,8 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=51
-ASSERT_FLOOR=142
+ROW_FLOOR=57
+ASSERT_FLOOR=166
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
@@ -153,10 +155,11 @@ new_case() { # new_case <id> -- fresh fixture dir
   mkdir -p "$FX"; : >"$CASE/argv"
   printf '[]\n' >"$FX/runs.json"
 }
-# add_run <run id> <attempts> <createdAt>
+# add_run <run id> <attempts> <createdAt> -- PREPENDS, so a fixture added oldest-first is listed newest-first, as `gh run
+# list` returns it; the probe's own createdAt sort is what puts it back in order (row R3s pins that).
 add_run() {
   jq --argjson id "$1" --argjson a "$2" --arg c "$3" \
-    '. + [{databaseId: $id, attempt: $a, createdAt: $c, status: "completed", conclusion: "success", headBranch: "main", event: "workflow_dispatch"}]' \
+    '[{databaseId: $id, attempt: $a, createdAt: $c, status: "completed", conclusion: "success", headBranch: "main", event: "workflow_dispatch"}] + .' \
     "$FX/runs.json" >"$FX/runs.tmp" && mv "$FX/runs.tmp" "$FX/runs.json"
 }
 # jobs <run> <attempt> <job id> [<step conclusion>] [<job conclusion>] -- the job with its probe step as number 3,
@@ -188,6 +191,7 @@ PASS_LINE="PASS: 2 completed run(s) since ${EARLIEST} carry only the closed voca
 NOTYET0="NOT YET: 0 qualifying run(s) since ${EARLIEST}; PASS needs 2"
 NOTYET1="NOT YET: 1 qualifying run(s) since ${EARLIEST}; PASS needs 2"
 AR="ACTION REQUIRED: off-vocabulary line(s) in the deploy-channel-absent-check probe step log; follow the leak response: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md#leak-response-follow-through-exit-5"
+ar() { printf '%s\n%s' "$1" "$AR"; } # ar <location lines>: the exit-5 stdout, the pointer LAST
 
 two_clean() { # two clean runs 1001 (job 777) and 1002 (job 778)
   add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; clean_log "$FX/log-777-3.txt"
@@ -219,30 +223,30 @@ want_rc 0 MP2; want_out MP2 "$PASS_LINE"
 LEAK="dp.st.SYNTHLEAKVALUE0123456789"
 row "R1 a value-shaped line in the probe step"
 new_case r1; two_clean; printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-777-3.txt"; run_probe
-want_rc 5 R1; want_out R1 "$(printf '%s\nrun 1001 line 11' "$AR")"; want_err_empty R1; want_absent R1 "$LEAK"
+want_rc 5 R1; want_out R1 "$(ar 'run 1001 line 11')"; want_err_empty R1; want_absent R1 "$LEAK"
 
 row "R1b run 1 clean, run 2 carries the bad line"
 new_case r1b; two_clean; printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-778-3.txt"; run_probe
-want_rc 5 R1b; want_out R1b "$(printf '%s\nrun 1002 line 12' "$AR")"; want_absent R1b "$LEAK"
+want_rc 5 R1b; want_out R1b "$(ar 'run 1002 line 12')"; want_absent R1b "$LEAK"
 
 row "R2 a valid summary followed by a bad line"
 new_case r2; two_clean
 printf '%s deploy-channel-absent-check verdict=clean names_listed=196 matched=-\n%s AWS_SECRET=%s\n' "$TS" "$TS" "$LEAK" >>"$FX/log-777-3.txt"; run_probe
-want_rc 5 R2; want_out R2 "$(printf '%s\nrun 1001 line 12' "$AR")"; want_absent R2 "$LEAK"
+want_rc 5 R2; want_out R2 "$(ar 'run 1001 line 12')"; want_absent R2 "$LEAK"
 
 row "R2b an earlier attempt of a re-run carries the bad line"
 new_case r2b; two_clean
 jq '(.[] | select(.databaseId == 1002) | .attempt) = 2' "$FX/runs.json" >"$FX/runs.tmp" && mv "$FX/runs.tmp" "$FX/runs.json"
 jobs 1002 2 779; clean_log "$FX/log-779-3.txt"
 printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-778-3.txt"; run_probe
-want_rc 5 R2b; want_out R2b "$(printf '%s\nrun 1002 line 12' "$AR")"
+want_rc 5 R2b; want_out R2b "$(ar 'run 1002 line 12')"
 
 row "R2c the latest attempt of a re-run carries the bad line"
 new_case r2c; two_clean
 jq '(.[] | select(.databaseId == 1002) | .attempt) = 2' "$FX/runs.json" >"$FX/runs.tmp" && mv "$FX/runs.tmp" "$FX/runs.json"
 jobs 1002 2 779; clean_log "$FX/log-779-3.txt"
 printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-779-3.txt"; run_probe
-want_rc 5 R2c; want_out R2c "$(printf '%s\nrun 1002 line 11' "$AR")"
+want_rc 5 R2c; want_out R2c "$(ar 'run 1002 line 11')"
 
 # ── Row 3: cannot establish ──────────────────────────────────────────────────────────────────────────────────
 row "R3 the probe step log has zero lines"
@@ -291,12 +295,25 @@ add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; cnr_log "$FX/log-777-3.t
 add_run 1002 1 "2026-12-07T06:00:01Z"; jobs 1002 1 778; cnr_log "$FX/log-778-3.txt"
 run_probe
 want_rc 2 R5f; want_out R5f "$NOTYET0"; want_err_empty R5f
-row "R5g reading stops once 2 runs qualify (a later run is not read)"
+row "R5g every listed run is read: runs 1-2 qualify, run 3 carries an off-list line"
 new_case r5g; two_clean
 add_run 1003 1 "2026-12-07T18:00:01Z"; jobs 1003 1 781; clean_log "$FX/log-781-3.txt"; printf '%s %s\n' "$TS" "dp.st.SYNTHLATERRUN" >>"$FX/log-781-3.txt"
 run_probe
-want_rc 0 R5g; want_out R5g "$PASS_LINE"
-if ! grep -q 'actions/runs/1003/' "$CASE/argv"; then pass "R5g: run 1003 was never fetched"; else fail "R5g: run 1003 was fetched after 2 runs qualified"; fi
+want_rc 5 R5g; want_out R5g "$(ar 'run 1003 line 11')"; want_absent R5g "dp.st.SYNTHLATERRUN"
+if grep -q 'actions/jobs/781/steps/3/logs' "$CASE/argv"; then pass "R5g: run 1003's log was read after 2 runs qualified"; else fail "R5g: run 1003's log was never read"; fi
+row "R5h an unestablished run does not stop the reading: run 1 empty, runs 2-3 clean, run 4 off-list"
+new_case r5h
+add_run 1001 1 "2026-12-06T18:00:01Z"; jobs 1001 1 777; : >"$FX/log-777-3.txt"
+add_run 1002 1 "2026-12-07T06:00:01Z"; jobs 1002 1 778; clean_log "$FX/log-778-3.txt"
+add_run 1003 1 "2026-12-07T18:00:01Z"; jobs 1003 1 781; clean_log "$FX/log-781-3.txt"
+add_run 1004 1 "2026-12-08T06:00:01Z"; jobs 1004 1 782; clean_log "$FX/log-782-3.txt"; printf '%s %s\n' "$TS" "$LEAK" >>"$FX/log-782-3.txt"
+run_probe
+want_rc 5 R5h; want_out R5h "$(ar 'run 1004 line 11')"; want_err_empty R5h; want_absent R5h "$LEAK"
+row "R3s the probe reads runs in createdAt order, not in the listing's newest-first order"
+new_case r3s; two_clean; : >"$FX/log-777-3.txt"; : >"$FX/log-778-3.txt"
+if [[ "$(jq -r '.[0].databaseId' "$FX/runs.json")" == 1002 ]]; then pass "R3s: the fixture listing is newest-first"; else fail "R3s: the fixture listing is not newest-first"; fi
+run_probe
+want_rc 3 R3s; want_out R3s "CANNOT ESTABLISH: step-log-empty run 1001"
 row "R5d a run before earliest is ignored"
 new_case r5d; two_clean
 jq '(.[] | select(.databaseId == 1001) | .createdAt) = "2026-12-05T06:00:00Z"' "$FX/runs.json" >"$FX/runs.tmp" && mv "$FX/runs.tmp" "$FX/runs.json"; run_probe
@@ -310,7 +327,7 @@ want_rc 2 R5e; want_out R5e "$NOTYET1"
 r3c() { # <id> <label> <line content>
   row "R3c $2"
   new_case "$1"; two_clean; printf '%s %s\n' "$TS" "$3" >>"$FX/log-777-3.txt"; run_probe
-  want_rc 5 "R3c $2"; want_out "R3c $2" "$(printf '%s\nrun 1001 line 11' "$AR")"; want_err_empty "R3c $2"
+  want_rc 5 "R3c $2"; want_out "R3c $2" "$(ar 'run 1001 line 11')"; want_err_empty "R3c $2"
 }
 r3c r3c1 "a summary whose matched= carries a value-shaped token" "deploy-channel-absent-check verdict=present names_listed=3 matched=dp.st.abc123"
 r3c r3c2 "an env line with an unmasked token" "  DOPPLER_TOKEN: dp.st.abc123"
@@ -365,19 +382,41 @@ want_rc 0 R7b; want_out R7b "$PASS_LINE"
 n_fetch="$(grep -c -- 'actions/jobs/777/steps/3/logs' "$CASE/argv")"
 if [[ "$n_fetch" == "2" ]]; then pass "R7b: the log was fetched twice"; else fail "R7b: the log was fetched $n_fetch time(s)"; fi
 
-# ── Row 8: a cancelled or timed-out step is CANNOT ESTABLISH, never 5 on the runner's own lines ──────────────
+# ── Row 8: a cancelled or timed-out step makes ITS run "not measured" (never 5 on the runner's own lines, never a
+# probe-wide 3) ──────────────────────────────────────────────────────────────────────────────────────────────
 row "R8a the runner's cancel line"
 new_case r8a; two_clean; printf '%s ##[error]The operation was canceled.\n' "$TS" >>"$FX/log-777-3.txt"; run_probe
-want_rc 3 R8a; want_out R8a "CANNOT ESTABLISH: step-cancelled run 1001"; want_err_empty R8a
+want_rc 2 R8a; want_out R8a "$NOTYET1"; want_err_empty R8a
 row "R8b the runner's timeout line"
 new_case r8b; two_clean; printf '%s ##[error]The action has timed out.\n' "$TS" >>"$FX/log-777-3.txt"; run_probe
-want_rc 3 R8b; want_out R8b "CANNOT ESTABLISH: step-cancelled run 1001"
+want_rc 2 R8b; want_out R8b "$NOTYET1"
 row "R8c the probe step concluded cancelled"
 new_case r8c; two_clean; jobs 1001 1 777 cancelled cancelled; run_probe
-want_rc 3 R8c; want_out R8c "CANNOT ESTABLISH: step-cancelled run 1001"
+want_rc 2 R8c; want_out R8c "$NOTYET1"
+row "R8e one cancelled run, then two clean runs -> PASS"
+new_case r8e
+add_run 1000 1 "2026-12-06T13:00:01Z"; jobs 1000 1 776; clean_log "$FX/log-776-3.txt"
+printf '%s ##[error]The operation was canceled.\n' "$TS" >>"$FX/log-776-3.txt"
+two_clean; run_probe
+want_rc 0 R8e; want_out R8e "$PASS_LINE"; want_err_empty R8e
 row "R8d a cancel line does not hide an off-list line in the same log"
 new_case r8d; two_clean; printf '%s %s\n%s ##[error]The operation was canceled.\n' "$TS" "$LEAK" "$TS" >>"$FX/log-777-3.txt"; run_probe
-want_rc 5 R8d; want_out R8d "$(printf '%s\nrun 1001 line 11' "$AR")"; want_absent R8d "$LEAK"
+want_rc 5 R8d; want_out R8d "$(ar 'run 1001 line 11')"; want_absent R8d "$LEAK"
+
+# ── Row 10: many off-list lines -> 20 location lines, a count, and the pointer LAST (inside the sweeper's 4 KB tail)
+row "R10 400 off-list lines in one log"
+new_case r10; two_clean
+for ((i = 0; i < 400; i++)); do printf '%s %s%s\n' "$TS" "$LEAK" "$i"; done >>"$FX/log-777-3.txt"
+run_probe
+want_rc 5 R10; want_err_empty R10; want_absent R10 "$LEAK"
+if tail -c 4000 "$CASE/out" | grep -qxF -- "$AR"; then pass "R10: the pointer is within the last 4000 bytes of stdout"; else fail "R10: the pointer is not within the last 4000 bytes of stdout"; fi
+if [[ "$(tail -n 1 "$CASE/out")" == "$AR" ]]; then pass "R10: the pointer is the last line"; else fail "R10: the last line is [$(tail -n 1 "$CASE/out" | head -c 80)]"; fi
+if [[ "$(grep -c '^run 1001 line [0-9]*$' "$CASE/out")" == 20 ]] && grep -qx 'and 380 more' "$CASE/out" \
+  && [[ "$(head -n 1 "$CASE/out")" == "run 1001 line 11" ]]; then
+  pass "R10: 20 location lines (the first is line 11), then 'and 380 more'"
+else
+  fail "R10: location lines $(grep -c '^run ' "$CASE/out"), count line [$(grep '^and ' "$CASE/out")]"
+fi
 
 # ── Row 9: `earliest` derived from git history (no override) ─────────────────────────────────────────────────
 GITENV=(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$WORK" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -390,12 +429,19 @@ mk_git_repo() { # <dir> <commits: 1|2> -- the probe copy added in commit 1 at a 
   "${GITENV[@]}" git -C "$d" add scripts
   "${GITENV[@]}" GIT_AUTHOR_DATE="2026-11-01T00:00:00Z" GIT_COMMITTER_DATE="2026-12-06T09:30:00+01:00" git -C "$d" commit -q -m add
   if [[ "$2" == 2 ]]; then
-    printf 'x\n' >"$d/other"; "${GITENV[@]}" git -C "$d" add other
+    # A later commit that EDITS the probe copy (a comment line): the floor must stay at the adding commit's time.
+    printf '# a later edit\n' >>"$d/scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+    printf 'x\n' >"$d/other"; "${GITENV[@]}" git -C "$d" add other scripts
     "${GITENV[@]}" GIT_COMMITTER_DATE="2026-12-08T09:30:00Z" git -C "$d" commit -q -m later
   fi
 }
-row "R9a the floor is the committer time of the commit that added the probe"
-new_case r9a; mk_git_repo "$WORK/git-a" 1
+row "R9a the floor is the committer time of the commit that added the probe (a later commit edits it)"
+new_case r9a; mk_git_repo "$WORK/git-a" 2
+if [[ "$("${GITENV[@]}" git -C "$WORK/git-a" log --format=%H -- scripts/followthroughs/deploy-channel-first-run-log-13587.sh | wc -l)" == 2 ]]; then
+  pass "R9a: two commits touch the probe copy"
+else
+  fail "R9a: the fixture repo does not have two commits touching the probe copy"
+fi
 PROBE_UNDER_TEST="$WORK/git-a/scripts/followthroughs/deploy-channel-first-run-log-13587.sh" run_probe DCAC_PROBE_EARLIEST= DCAC_CHECK_SCRIPT="$CHECK"
 want_rc 2 R9a; want_out R9a "NOT YET: 0 qualifying run(s) since 2026-12-06T08:30:00Z; PASS needs 2"; want_err_empty R9a
 if grep -q -- '--created >=2026-12-06T08:30:00Z' "$CASE/argv"; then pass "R9a: the run lookup used the derived floor"; else fail "R9a: the run lookup argv was [$(grep '^run list' "$CASE/argv")]"; fi
@@ -405,6 +451,11 @@ new_case r9b; mk_git_repo "$WORK/git-b" 2
 if [[ "$("${GITENV[@]}" git -C "$WORK/git-b-shallow" rev-parse --is-shallow-repository)" == true ]]; then pass "R9b: the fixture clone is shallow"; else fail "R9b: the fixture clone is not shallow"; fi
 PROBE_UNDER_TEST="$WORK/git-b-shallow/scripts/followthroughs/deploy-channel-first-run-log-13587.sh" run_probe DCAC_PROBE_EARLIEST= DCAC_CHECK_SCRIPT="$CHECK"
 want_rc 3 R9b; want_out R9b "CANNOT ESTABLISH: history-shallow"; want_err_empty R9b
+row "R9c a checkout that is not a repository is refused as such (not as shallow)"
+new_case r9c; mkdir -p "$WORK/nogit/scripts/followthroughs"
+cp "$PROBE" "$WORK/nogit/scripts/followthroughs/deploy-channel-first-run-log-13587.sh"
+PROBE_UNDER_TEST="$WORK/nogit/scripts/followthroughs/deploy-channel-first-run-log-13587.sh" run_probe DCAC_PROBE_EARLIEST= DCAC_CHECK_SCRIPT="$CHECK" GIT_CEILING_DIRECTORIES="$WORK"
+want_rc 3 R9c; want_out R9c "CANNOT ESTABLISH: not-a-repository"; want_err_empty R9c
 
 # ── Row 6: a new slug in the check script is accepted with no probe edit ─────────────────────────────────────
 row "R6 the check script gains a slug -> the probe accepts it through --vocabulary"
@@ -420,6 +471,11 @@ want_rc 0 R6; want_out R6 "$PASS_LINE"
 row "R6b the check script's --vocabulary fails -> 3"
 new_case r6c; two_clean; run_probe DCAC_CHECK_SCRIPT="$WORK/no-such-script.sh"
 want_rc 3 R6b; want_out R6b "CANNOT ESTABLISH: vocabulary-unreadable"
+row "R6c an allowlist pattern grep cannot compile -> 3, never 'no off-list line'"
+BADVOCAB="$WORK/check-bad-vocab.sh"
+printf 'bash %q --vocabulary || exit 2\nprintf "%%s\\n" "^deploy_channel_(unclosed"\n' "$CHECK" >"$BADVOCAB"
+new_case r6d; two_clean; run_probe DCAC_CHECK_SCRIPT="$BADVOCAB"
+want_rc 3 R6c; want_out R6c "CANNOT ESTABLISH: vocabulary-unreadable"; want_err_empty R6c
 
 # ── xtrace refusal ───────────────────────────────────────────────────────────────────────────────────────────
 row "X the probe refuses to run under xtrace while GH_TOKEN is set"

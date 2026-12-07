@@ -1453,3 +1453,14 @@ continuous twice-daily control: the job `deploy-channel-absent-check` of `.githu
 the PR-plan signal that #13586 removed. Its input is the `@stems` record of `tests/scripts/trio-baseline.tsv`, read at
 run time, so neither the job nor its script spells a stem. Procedure: `cloudflare-service-token-rotation.md`, section
 "Names-only absence check".
+
+- **A new scheduled reader of the repository-level token.** The job is a new consumer of the repository-level
+  `DOPPLER_TOKEN`, run twice daily, and it reads names only. Its main-only job gate is hygiene, not a boundary: the
+  token's branch reachability is unchanged (any write-access branch can already reach it through the other steps of this
+  workflow that bind it), and this job neither widens nor narrows that reach.
+- **Reconciliation with the deferred scheduled check.** The 2026-10-04 (#9377) entry above deferred a scheduled or
+  Inngest-dispatched check ("Deferred, by decision, with its trigger"). That deferral concerned the escrow check and a
+  narrower names-read credential (#9461), which stay deferred. This job builds neither: it reads `soleur/prd_terraform`
+  with the same token the drift plan step of this workflow already uses, inside a workflow Inngest already dispatches.
+- **Expected first-run verdict: `clean`.** The #13587 plan measured zero family names in `soleur/prd_terraform` on
+  2026-12-06 (a names-only listing of 196 names). A first run that reports `present` is a re-plant, not a baseline.

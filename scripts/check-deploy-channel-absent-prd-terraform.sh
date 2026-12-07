@@ -18,8 +18,9 @@
 # a throwaway directory under RUNNER_TEMP and its version check off. Its stdout flows into ONE jq filter in the same
 # pipeline, so no value ever sits in a shell variable or on disk: only the key list reaches the scratch file. Its
 # stderr is discarded and replaced by a fixed slug. Every member's value must be exactly {} (the runtime catch for a
-# dropped --only-names or a CLI behaviour change), and every key a whole-string identifier (\A...\z: jq's ^/$ are
-# line anchors, so a key with a newline would otherwise pass); anything else is could-not-read with nothing echoed.
+# dropped --only-names or a CLI behaviour change), and every key a whole-string identifier (\A...\z: jq's `$` also
+# matches before a trailing newline, so a key ending in a newline would otherwise pass; an embedded newline already
+# fails); anything else is could-not-read with nothing echoed.
 # The token is unset straight after the listing. The script's own stderr is closed at the top (after `set +x`), so no
 # bash runtime or job-status line reaches the log; LC_ALL=C makes the case folding locale-independent.
 #
@@ -32,16 +33,19 @@
 #     closed slug set; the drift workflow's could-not-perform filer prints it as the issue's `Cause:`)
 #   exit: 0 clean, 1 present, 2 could-not-read. The EXIT trap publishes could-not-read only when no verdict was written.
 #
-# Local run (owner, read-only): export DOPPLER_TOKEN from a non-echoing source (`read -rs DOPPLER_TOKEN; export
-# DOPPLER_TOKEN`, a read token for soleur/prd_terraform; never inline on the command line), then `bash <this file>`.
+# Local run (owner-run, read-only; Linux, bash >= 4 with coreutils `timeout`), a read token for soleur/prd_terraform
+# read from a non-echoing source in a subshell, never inline on the command line:
+#   ( read -rs DOPPLER_TOKEN && export DOPPLER_TOKEN && bash scripts/check-deploy-channel-absent-prd-terraform.sh )
 # Suites: scripts/check-deploy-channel-absent-prd-terraform.test.sh (behaviour, stub doppler) and
 #         plugins/soleur/test/deploy-channel-absent-check.test.sh (job wiring and this file's static shape).
-# RETIREMENT: when the @stems record is retired, delete this file, its suite, the drift job, the wiring suite
+# RETIREMENT: when the @stems record is retired, delete this file and its suite
+# scripts/check-deploy-channel-absent-prd-terraform.test.sh, the drift job deploy-channel-absent-check, the wiring suite
 # plugins/soleur/test/deploy-channel-absent-check.test.sh, the probe
-# scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite, their scripts/test-all.sh run_suite lines,
-# scripts/lib/test-affected-paths.sh arrays, scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv rows, the
-# section "Names-only absence check" of knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
-# (#names-only-absence-check-13587) and the row in infra-credential-tiers-8209.md; re-census with
+# scripts/followthroughs/deploy-channel-first-run-log-13587.sh and its suite; the scripts/test-all.sh run_suite lines of
+# the two scripts/ suites (the wiring suite has none); the scripts/lib/test-affected-paths.sh arrays and the
+# scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv rows of all three suites; the section "Names-only absence
+# check" of knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md
+# (#names-only-absence-check-13587); and the row in infra-credential-tiers-8209.md. Re-census with
 # `git grep deploy-channel-absent`.
 
 set +x

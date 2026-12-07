@@ -9,7 +9,10 @@
 # could-not-perform filer as the COMPLEMENT of clean and present (an empty verdict files) and the email step firing
 # on a present verdict, on a NEWLY created could-not-read issue (`created=true`, written only as the filer's last line,
 # after a successful create) and when any filer or the clear step fails; the clear step closes exactly one kind of issue
-# (`gh issue close` once, inside the could-not-read branch); the gate's `clean` arm is its only arm without `exit 1`.
+# (`gh issue close` once, inside the could-not-read branch, and no `state=closed` API write anywhere in the step) and
+# dedupes its finding-issue note on a marker its own comment body carries, read from the bot's comments only; the
+# gate's `clean` arm is its only arm without `exit 1`. The script closes its stderr on the line right after `set +x`,
+# exports LC_ALL=C before its first `^^` case fold, and runs jq only as `env -u DOPPLER_TOKEN jq`.
 # Spelling no stem is the trio census's property, not this guard's.
 #
 # HOW. One python verdict function `check(wf, script_text)` returns every violation as (kind, detail). The pristine
@@ -26,8 +29,8 @@
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
-ROW_FLOOR=52
-ASSERT_FLOOR=53
+ROW_FLOOR=59
+ASSERT_FLOOR=60
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 case "$REPO_ROOT" in
@@ -62,6 +65,11 @@ EMAIL_TERMS = ("steps.probe.outputs.verdict == 'present'", "steps.file_cnp.outpu
 CREATED_LINE = 'echo "created=true" >> "$GITHUB_OUTPUT"'
 CLEAR_CNP_BRANCH = re.compile(r'if \[\[ "\$T" == "\$CNP" \]\]; then\n(.*?)\n[ \t]*else\n', re.S)
 CLOSE = re.compile(r"\bgh issue close\b")
+STATE_CLOSE = re.compile(r"state=closed|-f\s+state=")
+CLEAR_FINDING_BRANCH = re.compile(r'if \[\[ "\$T" == "\$CNP" \]\]; then\n.*?\n[ \t]*else\n(.*?)\n[ \t]*fi\n[ \t]*done', re.S)
+DEDUPE_TEST = re.compile(r'==\s*\*"([^"]+)"\*')
+FINDING_COMMENT = re.compile(r'gh issue comment\s+"\$N"\s+--body\s+"([^"]*)"')
+BOT_ONLY = 'map(select(.author.login == "github-actions"'
 
 PASSES = FAILS = ROWS = 0
 def ok(m):
@@ -222,6 +230,18 @@ def check(wf, script_text):
     if len(CLOSE.findall(crun)) != 1 or br is None or len(CLOSE.findall(br.group(1))) != 1:
         v.append(("clear-close", "gh issue close appears %d time(s) in the clear step, %s inside the could-not-read branch"
                   % (len(CLOSE.findall(crun)), "none" if br is None else len(CLOSE.findall(br.group(1))))))
+    if STATE_CLOSE.search(crun):
+        v.append(("clear-close", "the clear step writes state=closed through the API"))
+    # Row 5e: the finding-issue note is deduped on a marker that its own comment body carries, from bot comments only.
+    fb = CLEAR_FINDING_BRANCH.search(crun)
+    fbt = fb.group(1) if fb else ""
+    dm = DEDUPE_TEST.search(fbt)
+    fc = FINDING_COMMENT.search(fbt)
+    if fb is None or dm is None or fc is None or dm.group(1) not in fc.group(1):
+        v.append(("clear-dedupe", "the finding branch's dedupe marker %r is not in its comment body %r"
+                  % (dm and dm.group(1), fc and fc.group(1))))
+    elif BOT_ONLY not in fbt:
+        v.append(("clear-dedupe", "the finding branch's dedupe reads comments that are not the bot's"))
     # Row 5d: created=true only on the could-not-perform filer's successful create path (its last line).
     clines = [l.strip() for l in str((step_by_id(job, "file_cnp") or {}).get("run") or "").splitlines() if l.strip()]
     if sum("created=true" in l for l in clines) != 1 or not clines or clines[-1] != CREATED_LINE:
@@ -246,6 +266,18 @@ def check(wf, script_text):
             v.append(("script-auth", "script line %r authenticates the CLI another way" % l.strip()))
         if re.search(r"^\s*set\s+(-[a-z]*x|-o\s+xtrace)\b|\bbash\s+-[a-z]*x\b", l):
             v.append(("printer", "script line %r enables xtrace" % l.strip()))
+    # Row 6b: the prologue order and jq's environment.
+    nb = [l.strip() for l in code if l.strip()]
+    sx = nb.index("set +x") if "set +x" in nb else None
+    if sx is None or sx + 1 >= len(nb) or nb[sx + 1] != "exec 2>/dev/null":
+        v.append(("stderr-closed", "the line right after `set +x` is not `exec 2>/dev/null`"))
+    lc = next((i for i, l in enumerate(nb) if l == "export LC_ALL=C"), None)
+    fold = next((i for i, l in enumerate(nb) if "^^}" in l), None)
+    if lc is None or fold is None or lc > fold:
+        v.append(("locale", "`export LC_ALL=C` (line %s) does not precede the first ^^ case fold (line %s)" % (lc, fold)))
+    jql = [l for l in nb if re.search(r"(^|[\s|;&(])jq\b", l)]
+    if not jql or any("env -u DOPPLER_TOKEN jq " not in l for l in jql):
+        v.append(("jq-env", "a jq call is not `env -u DOPPLER_TOKEN jq`: %r" % jql))
     rng = emit_body_range(code)
     if rng is None:
         v.append(("printer", "no emit() printer function"))
@@ -387,6 +419,18 @@ mrow("R5c the clear step also closes the finding issue", "clear-close",
 mrow("R5c the close moves out of the could-not-read branch", "clear-close",
      lambda wf: S(wf, "clear").__setitem__("run", S(wf, "clear")["run"].replace(
          '      if ! gh issue close "$N"; then failed=1; fi\n', '', 1).replace('    fi\n  done\ndone', '    fi\n    gh issue close "$N"\n  done\ndone', 1)))
+mrow("R5c the clear step closes the finding issue through the API (state=closed)", "clear-close",
+     lambda wf: S(wf, "clear").__setitem__("run", S(wf, "clear")["run"].replace(
+         '; then failed=1; fi\n    fi\n  done', '; then failed=1; fi\n      gh api -X PATCH "repos/${GH_REPO}/issues/${N}" -f state=closed\n    fi\n  done', 1)))
+# Row 5e: the clear step's finding-issue dedupe
+mrow("R5e delete the clear step's dedupe test", "clear-dedupe",
+     lambda wf: S(wf, "clear").__setitem__("run", re.sub(
+         r'[ \t]*if \[\[ "\$LAST" == \*"[^"]+"\* \]\]; then\n.*?\n[ \t]*fi\n', '', S(wf, "clear")["run"], count=1, flags=re.S)))
+mrow("R5e the finding-issue comment body stops carrying the dedupe marker", "clear-dedupe",
+     lambda wf: S(wf, "clear").__setitem__("run", S(wf, "clear")["run"].replace(
+         '--body "name no longer present in run', '--body "clean in run', 1)))
+mrow("R5e the dedupe reads every comment, not only the bot's", "clear-dedupe",
+     lambda wf: S(wf, "clear").__setitem__("run", re.sub(r"\.comments \| map\(select\([^']*?\)\) \| last", ".comments | last", S(wf, "clear")["run"], count=1)))
 # Row 5d: created=true
 mrow("R5d created=true is also written on the comment path", "cnp-created",
      lambda wf: S(wf, "file_cnp").__setitem__("run", S(wf, "file_cnp")["run"].replace(
@@ -403,6 +447,14 @@ mrow("R6 a printf outside emit()", "printer", lambda wf: None,
      lambda s: s.replace(PS_LINE, PS_LINE + 'printf "%s\\n" "${ps[@]}"\n', 1))
 mrow("R6 cat of the key file", "printer", lambda wf: None,
      lambda s: s.replace(PS_LINE, PS_LINE + 'cat "$KEYS" >&2\n', 1))
+# Row 6b
+mrow("R6b a line between `set +x` and `exec 2>/dev/null`", "stderr-closed", lambda wf: None,
+     lambda s: s.replace("set +x\nexec 2>/dev/null\n", "set +x\nunset BASH_ENV ENV\nexec 2>/dev/null\n", 1))
+mrow("R6b `export LC_ALL=C` moved below the first ^^ case fold", "locale", lambda wf: None,
+     lambda s: s.replace("export LC_ALL=C\n", "", 1).replace(
+         '\nif [[ "${1:-}" == "--vocabulary" ]]; then\n', '\nexport LC_ALL=C\nif [[ "${1:-}" == "--vocabulary" ]]; then\n', 1))
+mrow("R6b jq runs with the token in its environment", "jq-env", lambda wf: None,
+     lambda s: s.replace("env -u DOPPLER_TOKEN jq", "jq", 1))
 # Row 7
 mrow("R7 drop the file_finding failure term from the email if:", "email",
      lambda wf: S(wf, "notify").__setitem__("if", S(wf, "notify")["if"].replace("steps.file_finding.outcome == 'failure'", "false")))
