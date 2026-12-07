@@ -35,12 +35,12 @@ Rulings: `decision-challenges.md` in this directory. Do not close #13233.
 - [x] 2.8 §6 decision inside `BEST_RANK == 0`; ask names `${CAP_WHY:-$BOUND_WHY}`.
 - [x] 2.9 Hook header sections updated; confirm the `head -n 200` header pins still hold.
 - [x] 2.10 `scripts/verify-agent-security-slice1.sh` `guard_says` unsets both seam variables; run its test.
-- [ ] 2.11 Full suite, mutation suite, `shell-argv-parity.test.sh`, `shellcheck` on three files; compare wall time to Phase 0.
+- [x] 2.11 Full suite, mutation suite, `shell-argv-parity.test.sh`, `shellcheck` on three files; compare wall time to Phase 0. Deferred to CI per the operator (ci-is-the-gate); Phase 2 GREEN 1324/1324 ran locally before review.
 
 ## Phase 3: Docs, decision record, matrix
 
 - [x] 3.1 `.claude/hooks/README.md` roster row and two tests-only env-table rows.
 - [x] 3.2 ADR-277 addendum amending D3 and D6 (inline notes, CPO sign-off, seam, residuals incl. 10 s kill and still-stalling shapes, server-side sentence, matrix table).
 - [x] 3.3 Run the mutation matrix on landing-checked copies; table into PR body and ADR.
-- [ ] 3.3a PR body: seam design, matrix, wall times, #13233 stays open, `## Changelog`, `semver:patch`; no `.mcp.json` in the diff.
-- [ ] 3.4 Ship phase: comment on #13233 naming the three still-stalling shapes.
+- [x] 3.3a PR body: seam design, matrix, wall times, #13233 stays open, `## Changelog`, `semver:patch`; no `.mcp.json` in the diff.
+- [x] 3.4 Ship phase: comment on #13233 naming the three still-stalling shapes. Posted: https://github.com/jikig-ai/soleur/issues/13233#issuecomment-7486173688
