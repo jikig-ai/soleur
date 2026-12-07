@@ -32,6 +32,7 @@ run_health_dir: .soleur/runs/feat-one-shot-guard-deadline-bound-retryable-deny-2
 - constraint: Work only in a fresh worktree based on origin/main.
 - constraint: Operator holds, each needs the operator's per-command go-ahead, none is in scope for this PR and none may be executed, the web-2 serve and AC13, the cf-lb-overlay.yml serve, and the WORKSPACE TREE ORPHAN SWEEP REAP true flip.
 - decision (operator, 2026-12-06): CI is the test gate for this PR. The full suite, mutation suite and `shell-argv-parity` run in CI when the PR is marked ready; they are not re-run locally on the contended host.
+- ci-is-the-gate: operator said rely on CI instead if possible, the host is contended
 
 ## Review Phase (PANEL_SHA 30d51b511b)
 

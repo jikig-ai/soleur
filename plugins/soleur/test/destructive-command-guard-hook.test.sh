@@ -1170,6 +1170,7 @@ _st_census() { # <ok|bad> <fixture file> <what>
   census_verdict "$WORK/selftest/$2"
   [[ "$CV" == "$1" ]] || _st_fatal "the census $([[ "$1" == ok ]] && echo failed || echo passed) $3 ($CV_WHY)"
 }
+assert_fixture_dir "$WORK"
 _cen_base > "$WORK/selftest/census-ok.sh"
 _st_census ok census-ok.sh "a compliant hook"
 _ci=0
