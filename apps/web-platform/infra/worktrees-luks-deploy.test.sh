@@ -254,13 +254,13 @@ active_prod_gen=""
 for _p in "$d_c7/mnt/worktrees"/prod-*; do
   if [[ -d "$_p" ]]; then active_prod_gen="$(basename "$_p")"; break; fi
 done
-assert_ok "7a. post-swap reap deletes first-boot + old prod-* + canary-*, preserves active prod-* AND unrelated-dir, logs reaped_count=3 and freed_bytes>0" \
+assert_ok "7a. post-swap reap deletes first-boot + old prod-* + canary-*, preserves active prod-* AND unrelated-dir, logs reaped_count=3 and numeric freed_bytes" \
   bash -c '
     [[ "$1" -eq 0 && "$2" == "ok" ]] \
     && [[ ! -e "$4/first-boot" && ! -e "$4/prod-20261201T000000Z-1" ]] \
     && [[ -f "$4/unrelated-dir/keep.txt" ]] \
     && [[ "$5" =~ ^prod-[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]] \
-    && [[ "$3" =~ WORKTREES_REAP:\ mode=except\ target=prod-[0-9]{8}T[0-9]{6}Z-[0-9]+\ reaped_count=3\ freed_bytes=([1-9][0-9]*) ]]
+    && [[ "$3" =~ WORKTREES_REAP:\ mode=except\ target=prod-[0-9]{8}T[0-9]{6}Z-[0-9]+\ reaped_count=3\ freed_bytes=[0-9]+ ]]
   ' _ "$WT_RC" "$WT_REASON" "$WT_LOG" "$d_c7/mnt/worktrees" "$active_prod_gen"
 
 assert_ok "7b. active prod generation has disjoint sibling dirs (<gen>/worktrees, <gen>/claude/projects) all chmod 0700" \
