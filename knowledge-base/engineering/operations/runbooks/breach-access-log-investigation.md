@@ -185,4 +185,3 @@ Its last line is `SOLEUR_JUMP_LOG_VERDICT outcome=<...>`. Map it onto Step 4:
 Scope: this reads the bastion only. While the jump is still held by web-1 (until #12867's flip), web-1's
 sshd is not in this source, and the read says nothing about that path. A CLEAN here never clears another
 path to the same hosts.
-

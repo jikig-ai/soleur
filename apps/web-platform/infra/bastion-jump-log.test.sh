@@ -176,7 +176,7 @@ exit "$rc"
 STUB
 chmod +x "$STUBS/journalctl" "$STUBS/curl"
 
-NFT_ROW='      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"'
+NFT_ROW='      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.12, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"'
 reset_fx() {
   rm -rf "${FX:?}"/* "${STATE:?}"/* "$STATE"/.[!.]* 2> /dev/null
   printf 'LOGS_TOKEN=%s\nLOGS_INGEST_URL=%s\n' "$TOKEN" "$URL" > "$FX/env"
