@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# tunnel-config-read.sh — the ONE read of the live Cloudflare tunnel ingress config (#12867 J-a, T5).
+#
+# Shared by apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh (the post-apply ingress verifier) and DR-1
+# (tests/scripts/lib/jump-holder-gate.sh, the bastion-replace refusal while the live ssh. ingress names the bastion):
+# two parsers of one credentialed read would drift (Ruled by CTO agent, 2026-12-07, T5).
+#
+#   tunnel_config_read <out-json>
+#     Reads GET /accounts/<TUNNEL_ACCOUNT_ID>/cfd_tunnel/<TUNNEL_ID>/configurations into <out-json>. The caller sets
+#     CF_API_TOKEN, TUNNEL_ACCOUNT_ID and TUNNEL_ID in its own shell (never on an argv), from the tunnel.tf outputs
+#     cf_tunnel_account_id / cf_tunnel_id and Doppler prd_terraform CF_API_TOKEN. Returns:
+#       0    the body is in <out-json> and its .success is true
+#       78   refused: xtrace is on (it would print the bearer)
+#       121  refused: a missing <out-json>, a token that fails the bearer shape check, or a malformed account/tunnel id
+#            (no request is made)
+#       120  the API answered without .success == true (the body is still in <out-json>, for its .errors)
+#       else curl's own exit code (the transfer failed)
+#     120/121 sit above every curl exit code, so a caller can tell the helper's verdicts from curl's.
+#   tunnel_config_route_services <cfg-json> <route>
+#     Prints the services of EVERY ingress rule whose hostname starts with "<route>.", joined by ",": a second rule after
+#     a compliant first makes the answer differ from the single expected service.
+#
+# Transport (#7797, #9597): the bearer rides curl's STDIN config (`--config -`), never its argument list; `--disable` first
+# (it aborts ~/.curlrc parsing) and `--noproxy '*'` keep a runner-level curlrc or proxy variable from redirecting the
+# credentialed request. Sourced, never executed: it defines functions and changes no shell option. It prints nothing.
+
+# The canonical bearer shape guard (byte-equal to the copies tests/scripts/argv-bearer-sweep/05 pins).
+_bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+
+tunnel_config_read() {
+  case "$-" in
+    *x*) printf '[FATAL] tunnel_config_read refuses to run under xtrace: it handles a live credential (see #7797)\n' >&2; return 78 ;;
+  esac
+  local out="${1:-}" rc=0
+  [[ -n "$out" ]] || return 121
+  _bearer_ok "${CF_API_TOKEN:-}" || return 121
+  [[ "${TUNNEL_ACCOUNT_ID:-}" =~ ^[0-9a-f]{32}$ && "${TUNNEL_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 121
+  curl --disable --noproxy '*' -sS --max-time 20 --config - \
+    "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/configurations" \
+    < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN") >"$out" || rc=$?
+  [[ "$rc" -eq 0 ]] || return "$rc"
+  [[ "$(jq -r '.success // false' <"$out" 2>/dev/null)" == "true" ]] || return 120
+}
+
+tunnel_config_route_services() {
+  jq -r --arg h "${2:?route}." '[.result.config.ingress[]?
+           | select((.hostname // "") | startswith($h))
+           | .service] | join(",")' <"${1:?cfg-json}"
+}

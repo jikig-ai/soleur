@@ -1,0 +1,10 @@
+# soleur-bastion SSH host-key pin (#12867 J-a, F5; ADR-327). ED25519: the Terraform-minted key
+# (bastion.tf tls_private_key.bastion_host_ssh), which a bastion replace does not rotate.
+# Read by the hcloud_server.bastion precondition (it must equal the Terraform key) and, from J-b, by the
+# bridge's ssh_config generator as the jump hop's pin.
+# capture method: scripts/capture-bastion-host-key.sh reads tls_private_key.bastion_host_ssh.public_key_openssh with one
+#   terraform console expression (never state show), cross-checks ssh-keygen -lf against terraform output
+#   bastion_ssh_host_key_fingerprint and --expect-fingerprint, and writes the key line below.
+# fingerprint source: #12867 comment 7485856633 (replace run 47843776211, 2026-12-07T14:51Z).
+# captured: not yet. The key line is written by the capture (the T2 hold); bastion-ssh-host-key.test.sh is red
+#   with "no key line" until then, and so is every plan that includes hcloud_server.bastion.

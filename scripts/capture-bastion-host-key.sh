@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# capture-bastion-host-key.sh --expect-fingerprint <SHA256:...> [--out <pin-file>]   (#12867 J-a, F5, T2; ADR-327)
+#
+# Writes the committed bastion host-key pin (default apps/web-platform/infra/bastion-ssh-host-key.pub): `#` header lines,
+# then exactly one ssh-ed25519 key line. The key is the Terraform-minted tls_private_key.bastion_host_ssh, so it is read
+# from Terraform state, not scanned: the bastion has no public inbound, and a scan through the tunnel would be circular.
+#
+#   1. Refuses under CI (CI or GITHUB_ACTIONS set), and refuses when this root's `terraform init` recorded no state
+#      backend ("no state backend: run from a session with prd_terraform access").
+#   2. Reads ONE `terraform console` expression, trimspace(tls_private_key.bastion_host_ssh.public_key_openssh), through
+#      scripts/lib/doppler-read.sh tf (the R3 pattern). Never `terraform state show`, which prints the whole resource,
+#      private half included. Refuses if the answer holds PRIVATE KEY or is not exactly one ssh-ed25519 line; the answer
+#      is never echoed.
+#   3. Prints the three-way result: ssh-keygen -lf of that key, `terraform output -raw bastion_ssh_host_key_fingerprint`
+#      (same wrapper), and --expect-fingerprint (the published value: #12867 comment 7485856633). Refuses unless all three
+#      are equal.
+#   4. Runs the key through the shared pin writer (.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh), the shape
+#      check every CI consumer applies, then writes the pin atomically.
+#   5. Prints the next commands: the pin-shape test, then git add + commit.
+#
+# Run from an operator session that can read prd_terraform, after `terraform init` of apps/web-platform/infra.
+# Env overrides (tests): DOPPLER_READ (default scripts/lib/doppler-read.sh); TF_DATA_DIR is terraform's own.
+#
+# Exit: 0 written; 1 refused/failed; 2 usage.
+set -euo pipefail
+
+usage() { echo "usage: $0 --expect-fingerprint <SHA256:...> [--out <pin-file>]" >&2; exit 2; }
+# The canonical fixture-dir assertion, byte-equal to plugins/soleur/test/test-helpers.sh
+# (fixture-dir-operand-assert.test.sh compares every tracked copy against it). It refuses an
+# empty, relative or `..`-bearing --out before the pin file is written.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+die() { printf 'capture-bastion-host-key: %s\n' "$*" >&2; exit 1; }
+
+if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
+  die "refusing to run under CI (CI/GITHUB_ACTIONS is set): the pin is captured from an operator session, reviewed and committed."
+fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INFRA="$REPO_ROOT/apps/web-platform/infra"
+WRITER="$REPO_ROOT/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+DOPPLER_READ="${DOPPLER_READ:-$REPO_ROOT/scripts/lib/doppler-read.sh}"
+OUT="$REPO_ROOT/apps/web-platform/infra/bastion-ssh-host-key.pub"
+EXPECT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --expect-fingerprint) [[ $# -ge 2 ]] || usage; EXPECT="$2"; shift 2 ;;
+    --out) [[ $# -ge 2 ]] || usage; OUT="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[[ -n "$EXPECT" ]] || usage
+[[ "$EXPECT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--expect-fingerprint must be a SHA256:<43 base64 characters> fingerprint"
+[[ "$OUT" == /* ]] || OUT="$PWD/$OUT"   # a relative --out is relative to the caller's cwd
+[[ -r "$WRITER" ]] || die "pin writer not found at $WRITER"
+[[ -r "$DOPPLER_READ" ]] || die "doppler-read wrapper not found at $DOPPLER_READ"
+command -v ssh-keygen >/dev/null || die "ssh-keygen is required"
+command -v jq >/dev/null || die "jq is required"
+
+# ── 1. a state backend must be configured (terraform init records it in <data dir>/terraform.tfstate) ──────────────
+DATA_DIR="${TF_DATA_DIR:-.terraform}"
+[[ "$DATA_DIR" == /* ]] || DATA_DIR="$INFRA/$DATA_DIR"
+jq -e '(.backend.type // "") | type == "string" and length > 0' "$DATA_DIR/terraform.tfstate" >/dev/null 2>&1 \
+  || die "no state backend: run from a session with prd_terraform access (terraform init of apps/web-platform/infra, with its backend)"
+
+WORK="$(mktemp -d)"
+trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+
+# ── 2. one console expression; the answer is never echoed ────────────────────────────────────────────────────────
+rc=0
+ANSWER="$(bash "$DOPPLER_READ" tf console <<<'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' 2>/dev/null)" || rc=$?
+[[ "$rc" -eq 0 ]] || die "console read failed (rc $rc, from doppler or terraform)"
+[[ "$ANSWER" != *"PRIVATE KEY"* ]] || die "the console answer holds PRIVATE KEY; refusing (nothing is printed or written)"
+lines="$(printf '%s\n' "$ANSWER" | awk 'NF' | wc -l | tr -d ' ')"
+KEY="$(printf '%s\n' "$ANSWER" | awk 'NF' | sed -E 's/^"(.*)"$/\1/')"
+if [[ "$lines" -ne 1 || "$KEY" != "ssh-ed25519 "* || "$KEY" == *$'\n'* ]]; then
+  die "the console answer is not exactly one ssh-ed25519 line ($lines non-empty lines)"
+fi
+
+# ── 3. three-way fingerprint ──────────────────────────────────────────────────────────────────────────────────────
+printf '%s\n' "$KEY" > "$WORK/candidate.pub"
+FP_KEYGEN="$(ssh-keygen -lf "$WORK/candidate.pub" 2>/dev/null | awk '{ print $2 }')" || FP_KEYGEN=""
+rc=0
+FP_TF="$(bash "$DOPPLER_READ" tf output -raw bastion_ssh_host_key_fingerprint 2>/dev/null)" || rc=$?
+[[ "$rc" -eq 0 ]] || FP_TF=""
+echo "bastion host key fingerprint, three ways:"
+echo "  ssh-keygen -lf:                      ${FP_KEYGEN:-<none>}"
+echo "  terraform output (Terraform state): ${FP_TF:-<none>}"
+echo "  --expect-fingerprint:               $EXPECT"
+if [[ -z "$FP_KEYGEN" || "$FP_KEYGEN" != "$FP_TF" || "$FP_KEYGEN" != "$EXPECT" ]]; then
+  die "the fingerprints differ; nothing written. Check that the state and the published value name the same bastion key."
+fi
+
+# ── 4. the shared pin writer, then an atomic write ───────────────────────────────────────────────────────────────
+bash "$WRITER" bastion "$WORK/candidate.pub" "$WORK/kh" >/dev/null \
+  || die "the key does not pass the pin writer's shape check"
+NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+{
+  echo "# soleur-bastion SSH host-key pin (#12867 J-a, F5; ADR-327). ED25519: the Terraform-minted key"
+  echo "# (bastion.tf tls_private_key.bastion_host_ssh), which a bastion replace does not rotate."
+  echo "# Read by the hcloud_server.bastion precondition (it must equal the Terraform key) and, from J-b, by the"
+  echo "# bridge's ssh_config generator as the jump hop's pin."
+  echo "# capture method: scripts/capture-bastion-host-key.sh reads tls_private_key.bastion_host_ssh.public_key_openssh with one"
+  echo "#   terraform console expression (never state show), cross-checks ssh-keygen -lf against terraform output"
+  echo "#   bastion_ssh_host_key_fingerprint and --expect-fingerprint, and writes the key line below."
+  echo "# fingerprint source: #12867 comment 7485856633 (replace run 47843776211, 2026-12-07T14:51Z)."
+  echo "# captured: $NOW by scripts/capture-bastion-host-key.sh (three-way fingerprint check passed)."
+  printf '%s\n' "$KEY"
+} > "$WORK/pin"
+assert_fixture_dir "$OUT"
+mkdir -p "$(dirname "$OUT")"
+OUT_TMP="$(mktemp "$(dirname "$OUT")/.pin.XXXXXX")"   # no predictable $$-suffixed write target
+cp "$WORK/pin" "$OUT_TMP" && mv -f "$OUT_TMP" "$OUT"
+
+# ── 5. next commands ─────────────────────────────────────────────────────────────────────────────────────────────
+echo "wrote $OUT"
+echo "Next, from the repository root:"
+echo "  bash apps/web-platform/infra/bastion-ssh-host-key.test.sh"
+echo "  git add apps/web-platform/infra/bastion-ssh-host-key.pub && git commit"

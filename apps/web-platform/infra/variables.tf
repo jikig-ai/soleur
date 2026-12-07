@@ -96,7 +96,8 @@ variable "web_hosts" {
   # Keyed role fields (#9421 Part 2a, ADR-327): every role a host holds is a field here, never a
   # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
   # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries each of
-  # luks_monitor_profile = "primary", jump (the ssh. ingress target) and tunnel_connector (ADR-114 I1).
+  # luks_monitor_profile = "primary" and tunnel_connector (ADR-114 I1). The ssh. ingress target is not a field here:
+  # it is var.jump_holder below (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
   # luks_monitor_profile is not yet wired into a host: cloud-init.yml writes LUKS_MONITOR_PROFILE=standby
   # for every birth, and web-1, the primary, is never re-born. The PR that first births a primary wires it
   # into the render. Today one thing reads it: the GA pool's ungated-host precondition (cloudflare-lb.tf),
@@ -107,7 +108,6 @@ variable "web_hosts" {
     server_type          = optional(string, "cx33")
     lb_weight            = optional(number, 0)
     luks_monitor_profile = optional(string, "standby")
-    jump                 = optional(bool, false)
     tunnel_connector     = optional(bool, false)
   }))
   # web-2 RE-ADDED 2026-07-24 as a FRESH cattle out-of-band standby (ADR-143, #6459) — a
@@ -198,7 +198,7 @@ variable "web_hosts" {
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
-    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
+    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary" }
     "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
   }
   validation {
@@ -228,12 +228,47 @@ variable "web_hosts" {
     error_message = "web_hosts luks_monitor_profile must be primary or standby, with exactly one primary host."
   }
   validation {
-    condition     = length([for h in values(var.web_hosts) : h if h.jump]) == 1
-    error_message = "web_hosts must mark exactly one host jump = true (the ssh. ingress target)."
+    condition     = !contains(keys(var.web_hosts), "bastion")
+    error_message = "web_hosts may not hold a key named bastion: var.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
   }
   validation {
     condition     = length([for h in values(var.web_hosts) : h if h.tunnel_connector]) == 1
     error_message = "web_hosts must mark exactly one host tunnel_connector = true (ADR-114 I1: one connector)."
+  }
+}
+
+# --- #12867 J-a (ADR-327) — the jump holder ----------------------------------------
+# The ONE value that names the host CI's ssh. ingress lands on (the jump): a var.web_hosts key, or "bastion" (the
+# dedicated host, bastion.tf). tunnel.tf resolves it to an address through local.jump_role_private_ips; the bridge's
+# ssh_config generator, the post-apply ingress verifier, DR-1 and the C2 gate read the same committed value
+# (scripts/lib/jump-holder.sh). J-a holds it at web-1; the J-b flip is a one-line edit of this default.
+#
+# A committed edit is the ONLY way to move it. The precondition on cloudflare_zero_trust_tunnel_cloudflared_config.web
+# (R12) refuses any value that differs from the default written below, so a planted TF_VAR_jump_holder (Doppler
+# prd_terraform is branch-writable) fails every plan that includes the tunnel config. That precondition reads this
+# block with a regex: keep exactly one `variable "jump_holder"` block, closed by a `}` in column 0, with exactly one
+# top-level `  default = "<value>"` line (the `terraform fmt` shape).
+variable "jump_holder" {
+  description = "The jump holder: a var.web_hosts key or \"bastion\" (#12867, ADR-327). Only the committed default is accepted (R12)."
+  type        = string
+  default     = "web-1"
+  validation {
+    condition     = var.jump_holder == "bastion" || contains(keys(var.web_hosts), var.jump_holder)
+    error_message = "jump_holder must be a var.web_hosts key or \"bastion\"."
+  }
+}
+
+# (#12867 J-a, F5) The committed bastion host-key pin the hcloud_server.bastion precondition compares with the Terraform
+# key, relative to this module. A variable only so the tftests can point it at synthesized pins under tests/fixtures/;
+# the validation keeps it inside the module. A planted TF_VAR_bastion_pin_path gains nothing: the precondition still
+# requires the file to equal the Terraform key, and the bridge reads the committed path, never this variable.
+variable "bastion_pin_path" {
+  description = "Module-relative path of the bastion SSH host-key pin (default the committed bastion-ssh-host-key.pub)."
+  type        = string
+  default     = "bastion-ssh-host-key.pub"
+  validation {
+    condition     = can(regex("^(tests/fixtures/)?[a-z0-9-]+\\.pub$", var.bastion_pin_path))
+    error_message = "bastion_pin_path must be a .pub file in this module, or in its tests/fixtures/."
   }
 }
 

@@ -43,7 +43,7 @@ INFRA_VALIDATION="$REPO_ROOT/.github/workflows/infra-validation.yml"
 # I2 exemption and must carry a rationale.
 ALLOW_CONNECTOR_RELATIVE=()
 
-# Routes that MUST resolve to web-1 via var.web_hosts (never a hardcoded IP).
+# Routes that MUST resolve via var.web_hosts (never a hardcoded IP): deploy. to web-1, ssh. to the jump holder.
 REQUIRE_WEB1_ORIGIN=(deploy ssh)
 
 fails=0
@@ -175,16 +175,17 @@ while IFS='|' read -r host svc; do
 done <<< "$rules"
 [[ "$connector_relative" -eq 0 ]] && pass "no ingress_rule is connector-relative (checked $rule_count)"
 
-# --- AC2: deploy./ssh. resolve to web-1 via var.web_hosts (never a hardcoded IP) ----
+# --- AC2: deploy. resolves to web-1, ssh. to the jump holder, via var.web_hosts (never a hardcoded IP) ----
 for want in "${REQUIRE_WEB1_ORIGIN[@]}"; do
   matched=0
   bad=0
   while IFS='|' read -r host svc; do
     [[ "$host" == "$want."* ]] || continue
     matched=$((matched + 1))
-    # #9421 Part 2a: ssh. targets the keyed jump host (exactly one, variables.tf), still derived from var.web_hosts.
-    if [[ "$svc" != *'var.web_hosts["web-1"].private_ip'* && ! ( "$want" == ssh && "$svc" == *'one([for h in values(var.web_hosts) : h.private_ip if h.jump])'* ) ]]; then
-      fail "$want.: service ($svc) does not derive its origin from var.web_hosts (the keyed jump host for ssh.) — never hardcode a web address"
+    # #12867 J-a: ssh. targets the jump holder's address, local.jump_holder_private_ip (tunnel.tf's role map over
+    # var.web_hosts plus the bastion literal, indexed by var.jump_holder; web-hosts-generic.test.sh pins its shape).
+    if [[ "$svc" != *'var.web_hosts["web-1"].private_ip'* && ! ( "$want" == ssh && "$svc" == 'ssh://${local.jump_holder_private_ip}:22' ) ]]; then
+      fail "$want.: service ($svc) does not derive its origin from var.web_hosts (the jump holder's role-map address for ssh.) — never hardcode a web address"
       bad=$((bad + 1))
     fi
   done <<< "$rules"
