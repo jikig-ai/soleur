@@ -139,7 +139,9 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // absorbed here so it is exact again); the Guard 3 describe adds four (live, reference closure, the mutation table, must-PASS).
 // Exact: grep -cE '^\s*test\(' = 420.
 // Merged 2026-12-02: main's 418 plus this branch's four Guard 3 declarations. Exact: grep -cE '^\s*test\(' = 422.
-const TEST_FLOOR = 423;
+// 423 -> 425 (#13623-A, 2026-12-07, +1): main declared 424 against this floor of 423 (1 row of slack, absorbed here so it is
+// exact again) and the pinned isolated-R2-token-project row adds one. Exact: grep -cE '^\s*test\(' = 425.
+const TEST_FLOOR = 425;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -2277,6 +2279,43 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
       expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
       expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
       expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+    }
+  });
+
+  test("#13623-A: the isolated R2-token Doppler project and its prd environment are created by the DEFAULT push apply", () => {
+    // Merging #13623-A IS the apply (r2-account-tokens-project.tf). Unlike the #13199 P2 row above, this one parses
+    // the workflow BY JOB: each -target= line must sit inside the push-triggered `apply` job, not merely somewhere
+    // outside the stripped dispatch jobs. Pinned by address so an exclusion, an audit-pending entry or a move into
+    // another job turns this row red.
+    const wfText = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+    const applyJob = extractJobBlock(wfText, "apply");
+    expect(stripComments(applyJob), "the `apply` job must carry the push clause in its if:").toContain(
+      "github.event_name == 'push'",
+    );
+    const applyTargets = extractAllTargets(applyJob);
+    const r2TokenProject = [
+      "doppler_project.r2_account_tokens",
+      "doppler_environment.r2_account_tokens_prd",
+    ];
+    for (const a of r2TokenProject) {
+      expect(allResources, `${a} must be a declared resource`).toContain(a);
+      expect(applyTargets.has(a), `${a} must have a -target= line inside the push-triggered apply job`).toBe(true);
+      expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
+      expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
+      expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+      expect(EXCLUSION_ALLOWLIST.has(a) || EXCLUSION_ALLOWLIST.has(a.split(".")[1]), `${a} must not be allowlisted`).toBe(false);
+      expect(MOVED_OPERATOR_CONSUMED.has(a), `${a} must not be a moved operator-consumed base`).toBe(false);
+    }
+    // The job scoping is load-bearing: the same two lines moved to the file's tail (the last job) still satisfy a
+    // whole-file grep, but leave the apply job without them. The mutation must land on exactly both lines.
+    const lines = wfText.split("\n");
+    const hits = lines.filter((l) => r2TokenProject.some((a) => l.trim() === `-target=${a} \\`));
+    expect(hits.length, "both -target= lines are found once each, so the mutation below can land").toBe(2);
+    const moved = lines.filter((l) => !hits.includes(l)).concat(hits).join("\n");
+    expect(moved.split("\n").length).toBe(lines.length);
+    for (const a of r2TokenProject) {
+      expect(extractAllTargets(moved).has(a), `${a}: the whole-file grep still sees the moved line`).toBe(true);
+      expect(extractAllTargets(extractJobBlock(moved, "apply")).has(a), `${a}: the moved line is outside apply`).toBe(false);
     }
   });
 

@@ -2000,7 +2000,8 @@ check("G6d: no workflow, action or reachable script mints a Doppler token on sol
 # for every possible HCL or shell spelling (a `local-exec` provisioner, a `data "external"`, a
 # remote module, an out-of-tree root, an inline `sh -c` mint). The boundary that holds for those is
 # the one ADR-241 D2/D11 state: the main-only environment policy plus review of main.
-G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel")
+G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens")
+G7_NAMES = ", ".join(G7_PROJECTS)
 G7_LIT = re.compile(r'"(?:%s)"' % "|".join(G7_PROJECTS))
 # Doppler resource types that hold a value, mint a credential, grant a reader or copy values out. The
 # G6 set (which also fails a stateful resource with NO project) plus the types that only matter when
@@ -2017,25 +2018,29 @@ for rel, t in g6_tf:
     t = re.sub(r"/\*.*?\*/", "", t, flags=re.S)  # block comments are not HCL; g6_code strips whole-line # and // only
     for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
         g7_blocks.append((rel, "data" if m.group(0).startswith("data") else "resource", m.group(1), m.group(2), b))
-g7_tainted = {"doppler_project.%s" % nm for _r, kind, typ, nm, b in g7_blocks
-              if kind == "resource" and typ == "doppler_project"
-              and re.search(r'^\s*name\s*=\s*"(?:%s)"\s*(?:(?:#|//).*)?$' % "|".join(G7_PROJECTS), b, re.M)}
 g7_declared = {p for p in G7_PROJECTS
                if any(kind == "resource" and typ == "doppler_project"
                       and re.search(r'^\s*name\s*=\s*"%s"\s*(?:(?:#|//).*)?$' % re.escape(p), b, re.M)
                       for _r, kind, typ, nm, b in g7_blocks)}
 # The tainted address set is derived from the declaring block, so a renamed label or an environment/config
-# aliasing the project does not leave a reference the guard cannot see.
-while True:
-    grown = set()
-    for _r, kind, typ, nm, b in g7_blocks:
-        addr = "doppler_%s.%s" % (typ[len("doppler_"):], nm)
-        if kind == "resource" and typ in ("doppler_environment", "doppler_config") and addr not in g7_tainted \
-           and (G7_LIT.search(b) or re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in g7_tainted), b)):
-            grown.add(addr)
-    if not grown:
-        break
-    g7_tainted |= grown
+# aliasing the project does not leave a reference the guard cannot see. One resolver, called with every G7
+# project for G7c and with one project at a time for G7k, so both rows read the same membership.
+def g7_resolve(projects):
+    lit = re.compile(r'"(?:%s)"' % "|".join(re.escape(p) for p in projects))
+    tainted = {"doppler_project.%s" % nm for _r, kind, typ, nm, b in g7_blocks
+               if kind == "resource" and typ == "doppler_project"
+               and re.search(r'^\s*name\s*=\s*"(?:%s)"\s*(?:(?:#|//).*)?$' % "|".join(re.escape(p) for p in projects), b, re.M)}
+    while True:
+        grown = set()
+        for _r, kind, typ, nm, b in g7_blocks:
+            addr = "doppler_%s.%s" % (typ[len("doppler_"):], nm)
+            if kind == "resource" and typ in ("doppler_environment", "doppler_config") and addr not in tainted \
+               and (lit.search(b) or (tainted and re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in tainted), b))):
+                grown.add(addr)
+        if not grown:
+            return tainted
+        tainted |= grown
+g7_tainted = g7_resolve(G7_PROJECTS)
 g7_addr = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_tainted))) if g7_tainted else None
 for rel, kind, typ, nm, b in g7_blocks:
     if not (G6_STATEFUL.match(typ) or G7_EXTRA.match(typ)):
@@ -2075,11 +2080,11 @@ for r in sorted(tf_root_files):
         if G7_GHA_TEXT.search(body) and G7_DC_SEED.search(body):
             g7_bad_gha.append("%s/%s (a .tf.json co-declares a github_* secret/variable and the "
                               "deploy-channel surface)" % (r, f))
-check("G7c: each narrow D11 project is declared (soleur-infra-app, soleur-deploy-channel; #9294 adds the "
-      "second) and no root declares a stateful doppler_* resource on either, through any alias of its "
+check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third) and no "
+      "root declares a stateful doppler_* resource on any of them, through any alias of its "
       "project/environment/config (or one whose project cannot be shown to be another project) "
       "[%d .tf files, declared=%s, %d tainted addresses]"
-      % (len(g6_tf), sorted(g7_declared), len(g7_tainted)),
+      % (G7_NAMES, len(g6_tf), sorted(g7_declared), len(g7_tainted)),
       len(g6_tf) >= 1 and g7_declared == set(G7_PROJECTS) and not g7_bad_c, "tf=%d bad=%s" % (len(g6_tf), g7_bad_c[:5]))
 
 # G7c2 (#9294 review round 1 + fix round, ADR-241 D11) -- two limbs around the same hazard:
@@ -2217,8 +2222,33 @@ check("G6n: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7_PROJECTS))
 g7_bad_e = sorted({rel for rel, t in g6_scan if G7_XREF.search(t)})
 check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file carries a Doppler reference "
-      "`${soleur-infra-app.` or `${soleur-deploy-channel.` [%d files scanned]" % len(g6_scan),
+      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7_PROJECTS), len(g6_scan)),
       not g7_bad_e, g7_bad_e[:5])
+
+# G7k (#13623-A, ADR-241 D11) -- a narrow D11 project and its environment cannot be destroyed by a plan. Each
+# G7 project, resolved ON ITS OWN by g7_resolve (so a renamed label or an environment alias stays a member), must
+# resolve at least one doppler_project and at least one doppler_environment, and every such member must carry
+# `prevent_destroy = true` inside its own `lifecycle` block (a whole-line comment is not HCL: g6_code drops it).
+# Per-project PRESENCE, not a total count and not an exact set: a second, protected environment stays GREEN, and
+# deleting one project's environment cannot hide behind another project's extra one. Only doppler_project and
+# doppler_environment are quantified over; a github_repository_environment in the same file is out of scope.
+G7_LIFECYCLE_OPEN = re.compile(r'^[ \t]*lifecycle\s*\{', re.M)
+G7_PREVENT = re.compile(r'^\s*prevent_destroy\s*=\s*true\s*(?:(?:#|//).*)?$', re.M)
+g7_bad_k, g7_k_members = [], 0
+for p in G7_PROJECTS:
+    p_res = g7_resolve((p,))
+    p_mem = [(rel, typ, nm, b) for rel, kind, typ, nm, b in g7_blocks
+             if kind == "resource" and typ in ("doppler_project", "doppler_environment") and "%s.%s" % (typ, nm) in p_res]
+    for need in ("doppler_project", "doppler_environment"):
+        if not any(typ == need for _rel, typ, _nm, _b in p_mem):
+            g7_bad_k.append("%s resolves no %s" % (p, need))
+    for rel, typ, nm, b in p_mem:
+        g7_k_members += 1
+        if not any(G7_PREVENT.search(lb) for _m, lb in block_bodies(b, G7_LIFECYCLE_OPEN)):
+            g7_bad_k.append("%s %s.%s (%s) has no lifecycle { prevent_destroy = true }" % (rel, typ, nm, p))
+check("G7k: every narrow D11 project (%s) resolves at least one doppler_project and one doppler_environment, "
+      "and each resolved member carries lifecycle { prevent_destroy = true } [%d members]" % (G7_NAMES, g7_k_members),
+      not g7_bad_k, g7_bad_k[:5])
 
 # G7f (#9321, ADR-241 D11) -- every call of the App-token composite is exactly ONE of two source shapes, and the
 # composite itself offers nothing else:
@@ -2748,7 +2778,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=55  # 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=56  # 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -3507,11 +3537,17 @@ cat > "$FIX/tree/apps/web-platform/infra/infra-app-project.tf" <<'EOF'
 resource "doppler_project" "infra_app" {
   name        = "soleur-infra-app"
   description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_environment" "infra_app_prd" {
   project = doppler_project.infra_app.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 EOF
 
@@ -3521,11 +3557,36 @@ cat > "$FIX/tree/apps/web-platform/infra/deploy-channel-environment.tf" <<'EOF'
 resource "doppler_project" "deploy_channel" {
   name        = "soleur-deploy-channel"
   description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_environment" "deploy_channel_prd" {
   project = doppler_project.deploy_channel.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+# The fixture mirror of the third narrow carrier (#13623-A): containers only, both protected (G7k).
+cat > "$FIX/tree/apps/web-platform/infra/r2-account-tokens-project.tf" <<'EOF'
+resource "doppler_project" "r2_account_tokens" {
+  name        = "soleur-r2-account-tokens"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "r2_account_tokens_prd" {
+  project = doppler_project.r2_account_tokens.name
+  slug    = "prd"
+  name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 EOF
 
@@ -5616,7 +5677,7 @@ if mutate g7f-h4-lowercase-narrow-token "$MUTDIR/tree/.github/workflows/release.
   fi
 fi
 # G7 row PRESENCE (a count floor cannot tell a renamed or dropped row from a duplicated one), as G6h2 does for Guard 6.
-G7_ROW_IDS="G7c G7c2 G7d G7e G7f G7i"
+G7_ROW_IDS="G7c G7c2 G7d G7e G7f G7i G7k"
 g7_present() { rows_present "$1" "$G7_ROW_IDS"; }
 if g7_present "$T/live.tsv" && g7_present "$T/control.tsv"; then
   pass "G7h2: every named G7 row id ($G7_ROW_IDS) is present in the live and the control census"
@@ -5638,6 +5699,101 @@ if [ "$(grep -c . "$T/mut/g7h2-f.tsv")" -eq "$(( $(grep -c . "$T/control.tsv") -
   mutant_red g7h2-g7f-row-missing g7_present "$T/mut/g7h2-f.tsv"
 else
   fail "M-g7h2-g7f-row-missing: the removal did not land on exactly one line"
+fi
+
+# ── #13623-A G7k mutants: every G7 project's doppler_project and doppler_environment carry prevent_destroy ──
+# Each mutant is pinned to its CAUSE (the member or the missing type named in G7k's detail), so a G7k that reds
+# for some other reason cannot pass a row. Rows 1-6 are Guard 4's mutation matrix in the plan.
+# shellcheck disable=SC2317,SC2329  # invoked indirectly through mutant_red
+g7k_red_because() { # <tsv> <detail substring> — 1 only when G7k is present, not ok, and its detail names the cause
+  [ -s "$1" ] || { printf 'UNRESOLVED: census TSV %s is missing or empty\n' "$1" >&2; return 2; }
+  awk -F'\t' -v w="$2" 'index($2, "G7k:") == 1 && $1 != "ok" && index($3, w) > 0 { f = 1 } END { exit f ? 1 : 0 }' "$1"
+}
+G7K_R2="apps/web-platform/infra/r2-account-tokens-project.tf"
+G7K_DC="apps/web-platform/infra/deploy-channel-environment.tf"
+G7K_R2_ENV='/^resource "doppler_environment" "r2_account_tokens_prd"/,/^}/'
+# 1 -- the new environment loses prevent_destroy.
+MUTDIR="$(fixcopy g7k-1)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-dropped "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}{/^    prevent_destroy = true\$/d}"; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-1.tsv" ""
+  mutant_red g7k-r2-env-prevent-destroy-dropped g7k_red_because "$T/mut/g7k-1.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 2 -- an EXISTING member (deploy-channel's environment) loses it: the row covers every G7 project, not only the new one.
+MUTDIR="$(fixcopy g7k-2)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-dc-env-prevent-destroy-dropped "$MUTDIR/tree/$G7K_DC" 1 '/^resource "doppler_environment" "deploy_channel_prd"/,/^}/{/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-2.tsv" ""
+  mutant_red g7k-dc-env-prevent-destroy-dropped g7k_red_because "$T/mut/g7k-2.tsv" "doppler_environment.deploy_channel_prd (soleur-deploy-channel) has no lifecycle"
+fi
+# 3 -- `prevent_destroy = false` on the new project.
+MUTDIR="$(fixcopy g7k-3)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-prevent-destroy-false "$MUTDIR/tree/$G7K_R2" 2 '/^resource "doppler_project" "r2_account_tokens"/,/^}/s/^(    prevent_destroy = )true$/\1false/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-3.tsv" ""
+  mutant_red g7k-r2-project-prevent-destroy-false g7k_red_because "$T/mut/g7k-3.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 4 -- the real line removed and a commented copy added in its place. The landing is asserted INSIDE the targeted
+# lifecycle block (one commented line there, no live one), and the project block's live line is left alone, so the
+# verdict cannot come from a mutation that merely changed the file somewhere else.
+MUTDIR="$(fixcopy g7k-4)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-only-in-comment "$MUTDIR/tree/$G7K_R2" 2 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1# prevent_destroy = true/"; then
+  if awk '/^resource "doppler_environment" "r2_account_tokens_prd"/ { r = 1 } r && /^  lifecycle \{$/ { l = 1 }
+          r && l && /^    # prevent_destroy = true$/ { c++ } r && l && /^    prevent_destroy = true$/ { u++ }
+          r && l && /^  \}$/ { l = 0 } r && /^\}$/ { r = 0 } END { exit (c == 1 && u == 0) ? 0 : 1 }' "$MUTDIR/tree/$G7K_R2" \
+     && [ "$(grep -c '^    prevent_destroy = true$' "$MUTDIR/tree/$G7K_R2")" -eq 1 ]; then
+    pass "M-g7k-r2-env-prevent-destroy-only-in-comment: both edits landed inside the environment's lifecycle block; the project's live line is intact"
+    fixcensus "$MUTDIR" "$T/mut/g7k-4.tsv" ""
+    mutant_red g7k-r2-env-prevent-destroy-only-in-comment g7k_red_because "$T/mut/g7k-4.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+  else
+    fail "M-g7k-r2-env-prevent-destroy-only-in-comment: the edits did not land inside the targeted lifecycle block"
+  fi
+fi
+# 5 -- the resolver's own dispatch: the project literal no longer matches, so it resolves 0 members. Per-project
+# presence (row 6's clause) is what reds it; a quantifier over the resolved members alone would be vacuously green.
+MUTDIR="$(fixcopy g7k-5)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-resolves-no-member "$MUTDIR/tree/$G7K_R2" 2 's/"soleur-r2-account-tokens"/"soleur-r2-account-tokens-x"/'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-5.tsv" ""
+  mutant_red g7k-r2-resolves-no-member g7k_red_because "$T/mut/g7k-5.tsv" "soleur-r2-account-tokens resolves no doppler_project"
+fi
+# 6 -- the new environment deleted and a second (protected) environment added to deploy-channel, so the TOTAL member
+# count stays 6. Per-project presence reds it; a total count would not.
+MUTDIR="$(fixcopy g7k-6)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-deleted "$MUTDIR/tree/$G7K_R2" 8 "${G7K_R2_ENV}d"; then
+  printf 'resource "doppler_environment" "deploy_channel_stg" {\n  project = doppler_project.deploy_channel.name\n  slug    = "stg"\n  name    = "Staging"\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n' >> "$MUTDIR/tree/$G7K_DC"
+  _g7k6="$(cat "$MUTDIR/tree/apps/web-platform/infra/infra-app-project.tf" "$MUTDIR/tree/$G7K_DC" "$MUTDIR/tree/$G7K_R2" | grep -cE '^resource "doppler_(project|environment)" ')"
+  if [ "$(grep -c '^resource "doppler_environment" ' "$MUTDIR/tree/$G7K_DC")" -eq 2 ] && [ "$_g7k6" -eq 6 ]; then
+    MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-dc-second-env-added: deploy-channel carries two environments and the carriers' member total stays 6"
+    fixcensus "$MUTDIR" "$T/mut/g7k-6.tsv" ""
+    mutant_red g7k-r2-env-deleted-count-unchanged g7k_red_because "$T/mut/g7k-6.tsv" "soleur-r2-account-tokens resolves no doppler_environment"
+  else
+    fail "M-g7k-dc-second-env-added: the second environment did not land (envs in deploy-channel / member total = $_g7k6)"
+  fi
+fi
+# Harness MUST-RED: the fixture carrier of the new project missing, so G7c reads the project as undeclared.
+MUTDIR="$(fixcopy g7k-h1)"; assert_fixture_dir "$MUTDIR"
+rm -f "$MUTDIR/tree/$G7K_R2"
+if [ ! -e "$MUTDIR/tree/$G7K_R2" ] && [ -s "$FIX/tree/$G7K_R2" ]; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-h1-carrier-missing: the r2-account-tokens fixture carrier removed from a pristine copy"
+  fixcensus "$MUTDIR" "$T/mut/g7k-h1.tsv" ""
+  mutant_red g7k-h1-carrier-missing wf_row "$T/mut/g7k-h1.tsv" "G7c:"
+else
+  fail "M-g7k-h1-carrier-missing: the carrier removal did not land"
+fi
+# Harness MUST-PASS: prevent_destroy after a create_before_destroy line in the same lifecycle block, and a
+# github_repository_environment (no prevent_destroy, as in the real deploy-channel-environment.tf) beside the
+# narrow carrier. G7k quantifies over doppler_project/doppler_environment only, so it stays GREEN.
+MUTDIR="$(fixcopy g7k-h2)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-h2-create-before-destroy-first "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1create_before_destroy = true\\n\\1prevent_destroy = true/"; then
+  printf 'resource "github_repository_environment" "deploy_channel" {\n  repository  = "soleur"\n  environment = "deploy-channel"\n}\n' >> "$MUTDIR/tree/$G7K_DC"
+  if grep -q '^resource "github_repository_environment" "deploy_channel"' "$MUTDIR/tree/$G7K_DC"; then
+    MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-h2-github-environment-beside: an unprotected github_repository_environment added to the deploy-channel carrier"
+    fixcensus "$MUTDIR" "$T/mut/g7k-h2.tsv" ""
+    if awk -F'\t' 'index($2, "G7k:") == 1 && $1 == "ok" { k = 1 } END { exit k ? 0 : 1 }' "$T/mut/g7k-h2.tsv"; then
+      pass "M-g7k-h2-must-pass: G7k stays GREEN on prevent_destroy after create_before_destroy and on an unprotected non-Doppler resource"
+    else
+      fail "M-g7k-h2-must-pass: G7k reds a compliant input" "$(grep -F 'G7k:' "$T/mut/g7k-h2.tsv" | cut -c1-240)"
+    fi
+  else
+    fail "M-g7k-h2-github-environment-beside: the github_repository_environment did not land"
+  fi
 fi
 
 # ── #9294 deploy-channel mutants: the second G7 project and the G7i narrow arm ────────
@@ -5963,7 +6119,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=217  # 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=227  # 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -6054,7 +6210,8 @@ _ran=$((passes + fails))
 # 507 -> 509 (#13471): g6s-repository-third-entry mutant (1 landing + 1 verdict).
 # 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
 # 525 -> 535 (#13199 P3 review): 5 mutants (landing + verdict each, 10). Measured: 535 ran.
-FLOOR=535
+# 535 -> 555 (#13623-A): live G7k (1), G7k mutants 1-6 and the two harness rows (10 landings + 7 verdicts + the mutant-4 placement check + the must-PASS verdict). Measured: 555 ran.
+FLOOR=555
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

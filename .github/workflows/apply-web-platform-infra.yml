@@ -518,6 +518,8 @@ jobs:
               -target=doppler_environment.infra_app_prd \
               -target=doppler_project.deploy_channel \
               -target=doppler_environment.deploy_channel_prd \
+              -target=doppler_project.r2_account_tokens \
+              -target=doppler_environment.r2_account_tokens_prd \
               -target=cloudflare_r2_bucket.terraform_state_privileged \
               -target=cloudflare_r2_bucket.workspaces_luks_header \
               -target=doppler_secret.workspaces_luks_header_bucket \
