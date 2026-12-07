@@ -51,7 +51,7 @@ Legend: [x] done · [~] partial · [ ] todo.
 ### Phase A4 — 409 op, DSAR, ADR-309
 
 - [x] 6.1 DONE 2026-12-07 (op approval-vend-unshown, reported by the route and the WS handler with the approval id) — 409 mapping's `reportSilentFallback` op (no Sentry rule in PR-3a, F23).
-- [x] 6.2 DONE 2026-12-07 (pinned in dsar-allowlist-completeness.test.ts) — DSAR exclusion reason names the flag and the vend `canonical_action` contents (AC-A11).
+- [ ] 6.2 MOVED 2026-12-07 to 9.1 (CLO ruling, decision-challenges.md "DSAR reason edit" row): the edit tripped the legal-doc cross-document CI gate, which needs docs/legal edits this PR may not make. The entry stays as on main; while the flag is off no vend row can exist (Gate A-3), so it stays true.
 - [x] 6.3 DONE 2026-12-07 (also records F51 fast_forward) — ADR-309 addendum (vend create RPC, per-class caps, shown-hash CHECK, adapter trigger moved to the follow-up PR).
 - [ ] 6.4 Image-pin Guard 3 CI job green; no new file names the registry proxy image (AC-A14).
 
@@ -63,3 +63,8 @@ Legend: [x] done · [~] partial · [ ] todo.
 ## Follow-up PR (before any flip; F25)
 
 - [ ] 8.1 Mig-180 P3s (inbox settle fyi, `lock_timeout` on 180 items, anonymise count), rollback docs for 189/198, adapter consolidation (AC-A12, A16).
+
+## Gate C-5 PR (before the flag goes on in any workspace Jikigai does not own)
+
+- [ ] 9.1 DPIA re-screen Gate C-5 (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`): amend Privacy Policy 4.15 (its closed action list has no credentialed REST request; check "What is stored" and the notification sentence against the vend card and notify paths), GDPR Policy 3.17 and section 9, and DPD 2.3(ah), canonical and mirror; update the compliance-posture.md Active Items row. Same PR: AC-A11, the `approval_request` reason in `DSAR_TABLE_EXCLUSIONS` plus its pin in `dsar-allowlist-completeness.test.ts` (needles: "migration 198", "credential-broker flag", "repository", "commit shas", "push options", "REST method", "SHA-256 of the body", "never the body"). It edits all four files the legal-doc gate requires. Not task 8.1: that PR does not touch docs/legal. Drafted reason text, to insert after "(scrubbed 30 days after the terminal state)." word for word:
+  "Since migration 198 (#11637) it also holds credential vend rows (the credential vend tool), dark behind the credential-broker flag: their canonical_action names the GitHub host and repository and either the pushed refs with their old and new commit shas, fast-forward state, capabilities and push options, or the REST method, path, query and the SHA-256 of the body (never the body or any token); same erasure and 30-day scrub."

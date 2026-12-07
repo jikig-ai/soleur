@@ -142,15 +142,6 @@ describe("DSAR allowlist completeness (AC28 + S6)", () => {
     }
   });
 
-  // #11637 PR-3a (AC-A11): migration 198 adds credential vend rows to approval_request; the exclusion reason must say so,
-  // name the flag that gates them, and list what their canonical_action holds (and that it never holds the body).
-  it("the approval_request reason names the credential-broker flag and the vend canonical_action contents", () => {
-    const reason = DSAR_TABLE_EXCLUSIONS.approval_request ?? "";
-    for (const needle of ["migration 198", "credential-broker flag", "repository", "commit shas", "push options", "REST method", "SHA-256 of the body", "never the body"]) {
-      expect(reason, needle).toContain(needle);
-    }
-  });
-
   it("allowlist and exclusions do not overlap", () => {
     const overlap = Object.keys(DSAR_TABLE_ALLOWLIST).filter(
       (t) => t in DSAR_TABLE_EXCLUSIONS,
