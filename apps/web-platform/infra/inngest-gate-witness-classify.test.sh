@@ -379,7 +379,9 @@ echo "  (if_rows harness canary OK — deliberate FAIL above is expected and sub
 
 echo "== #13660 producer gate and consumer shapes (AC5, CTO ruling R2) =="
 # Over the YAML: (1) the six producers each carry the literal checkout conjunct; (2) every
-# steps.<id> referenced in a job-probe if: names a step declared in job probe, and `checkout` is
+# steps.<id> referenced ANYWHERE in a job-probe step — its if:, every env: and with: value, and its
+# comment-stripped run: (#13660 review T5: a typo'd id in an env: reads as an empty string, silently)
+# — names a step declared in job probe, and `checkout` is
 # the probe job's own; (3) no named consumer (the 6 witness consumers + the dedicated step's 5) uses
 # failure(), or `steps.X.outcome != 'success'` without `steps.X.outcome != 'skipped'`. Each check
 # prints its offenders, so an empty list is the pass and the counts are non-vacuity pins.
@@ -400,10 +402,15 @@ consumers = ["File or comment gate-witness refusal issue", "File or comment gate
 bad_p = [p for p in producers if find(p) is None or "steps.checkout.outcome == '"'"'success'"'"'" not in str(find(p).get("if", ""))]
 refs, undeclared = 0, []
 for st in steps:
-    for ref in re.findall(r"steps\.([A-Za-z0-9_-]+)\.", str(st.get("if", ""))):
-        refs += 1
-        if ref not in ids:
-            undeclared.append(ref)
+    texts = [str(st.get("if", ""))]
+    for k in ("env", "with"):
+        texts += [str(v) for v in (st.get(k) or {}).values()]
+    texts.append("\n".join(l for l in str(st.get("run") or "").split("\n") if not re.match(r"^\s*#", l)))
+    for t in texts:
+        for ref in re.findall(r"steps\.([A-Za-z0-9_-]+)\.", t):
+            refs += 1
+            if ref not in ids:
+                undeclared.append(ref)
 bad_c, ncons = [], 0
 for c in consumers:
     st = find(c)
@@ -427,8 +434,8 @@ print("consumers_bad=%s" % ",".join(bad_c))
 shape_val() { grep -E "^$1=" <<<"$SHAPE" | cut -d= -f2-; }
 assert "#13660 every one of the six producers carries steps.checkout.outcome == 'success' (offenders: '$(shape_val producers_bad)')" \
   "[[ -z \"\$(shape_val producers_bad)\" && -n \"\$SHAPE\" ]]"
-assert "#13660 every steps.<id> in a job-probe if: is declared in job probe (refs $(shape_val refs), undeclared: '$(shape_val undeclared)')" \
-  "[[ -z \"\$(shape_val undeclared)\" && \"\$(shape_val refs)\" -ge 40 ]]"
+assert "#13660 every steps.<id> in a job-probe if:/env:/with:/run: is declared in job probe (refs $(shape_val refs), undeclared: '$(shape_val undeclared)')" \
+  "[[ -z \"\$(shape_val undeclared)\" && \"\$(shape_val refs)\" -ge 90 ]]"
 assert "#13660 steps.checkout names the probe job's own actions/checkout step" "[[ \"\$(shape_val checkout_is_probe_step)\" == yes ]]"
 assert "#13660 no named consumer uses failure() or a skip-unsafe != 'success' (consumers $(shape_val consumers), offenders: '$(shape_val consumers_bad)')" \
   "[[ -z \"\$(shape_val consumers_bad)\" && \"\$(shape_val consumers)\" -eq 11 ]]"

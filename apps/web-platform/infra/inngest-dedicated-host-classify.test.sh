@@ -576,6 +576,15 @@ GH_RUNS_BOTH="$(mktemp)"; SCRATCH+=("$GH_RUNS_BOTH")
 printf '[{"displayTitle":"cutover-inngest rollback","url":"%s"},{"displayTitle":"cutover-inngest resume","url":"%s"}]\n' "$RUN_URL_ROLLBACK" "$RUN_URL_RESUME" > "$GH_RUNS_BOTH"
 # A body gh returned with rc 0 that is not JSON: the jq stage fails, not the gh stage.
 GH_RUNS_GARBLED="$(mktemp)"; SCRATCH+=("$GH_RUNS_GARBLED"); printf 'not json\n' > "$GH_RUNS_GARBLED"
+# T1 (#13534 review): the GUARD-TEXT CONTRACT. `seen` is graded by substring: the newest guard row must
+# begin `BLOCK: ` and contain `no done-owner marker`. The fixtures above are synthesized to the guard's
+# text, so a reworded guard would leave every row green while production never grades `seen` again.
+# Pin the producer: exactly ONE non-comment `logger -t "$LOG_TAG" "BLOCK: …` call carries the substring,
+# and the arm still matches that exact substring.
+FLIP_GUARD_SH="$REPO_ROOT/apps/web-platform/infra/inngest-server-flip-guard.sh"
+GUARD_LOGGER_N="$(grep -v '^[[:space:]]*#' "$FLIP_GUARD_SH" | grep -cE '^[[:space:]]*logger -t "\$LOG_TAG" "BLOCK: [^"]*no done-owner marker' || true)"
+assert "#13534 guard-text contract: exactly one flip-guard logger BLOCK line carries 'no done-owner marker' (got $GUARD_LOGGER_N), and the arm matches that substring" \
+  "[[ '$GUARD_LOGGER_N' -eq 1 ]] && grep -qF '\"\$OWNER_LAST\" == *\"no done-owner marker\"*' '$ARM_BODY'"
 reader_calls() { grep -c . "$ARM_ARGV" 2>/dev/null || true; }
 gh_calls() { grep -c . "$ARM_GH_ARGV" 2>/dev/null || true; }
 
@@ -1046,7 +1055,7 @@ FILER_BODY="$(mktemp)"; SCRATCH+=("$FILER_BODY")
 extract_run '^      - name: File or comment dedicated-host issue' > "$FILER_BODY"
 FILER_N=$(wc -l < "$FILER_BODY" | tr -d '[:space:]')
 assert "#13534 the not-serving filer's run body extracted non-vacuously (>15 lines, got $FILER_N)" "[[ '$FILER_N' -gt 15 ]]"
-FILER_RC=0; FILER_GH=""; FILER_BODIES=""
+FILER_RC=0; FILER_BODIES=""
 run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resume)
   local ghargv bodies; ghargv="$(mktemp)"; bodies="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies")
   FILER_RC=0
@@ -1054,7 +1063,7 @@ run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resum
     export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$1" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
     export STUB_GH_RUNS="$GH_RUNS_NONE" PATH="$STUB_DIR/bin:$PATH"
     bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >/dev/null 2>&1 || FILER_RC=$?
-  FILER_GH="$ghargv"; FILER_BODIES="$bodies"
+  FILER_BODIES="$bodies"
 }
 ISSUES_BROKEN="$(mktemp)"; SCRATCH+=("$ISSUES_BROKEN")
 printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host","action-required"]}]\n' > "$ISSUES_BROKEN"
@@ -1161,7 +1170,9 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # the executed no-live-scheduler filer quotes that remedy (1).
 # 227 -> 228 (#13534 review C3, +1): direct execution with 0 or 3 operands is a usage error (rc 2).
 # The c5_case canary's deliberate FAIL is subtracted.
-EXPECTED_ASSERTIONS=228
+# 228 -> 229 (#13534 review T1, +1): the flip-guard logger line and the arm's match share the exact
+# `no done-owner marker` substring (T6 removed an unread variable; no assertion change).
+EXPECTED_ASSERTIONS=229
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
