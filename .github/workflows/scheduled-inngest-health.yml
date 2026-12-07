@@ -1141,7 +1141,7 @@ jobs:
             WAIT_URLS="$(strip_log_injection "$(printf '%s' "$WAIT_URLS" | tr '\n' ' ' | sed -E 's/ +$//')")"
             # Who may act (runbook inngest-server.md, A1b): the environment approval is a GitHub
             # required-reviewer action, never delegable; the dispatch is, only under a recorded delegation.
-            RESUME_AUTHORITY="Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a recorded delegation or an in-session per-command owner go (runbook A1b)."
+            RESUME_AUTHORITY="Approving the inngest-cutover environment is the owner's own required-reviewer action: an agent never approves it (pending_deployments) and dispatches op=resume only under a valid recorded Standing Delegation (delegation-verify.sh exits 0) or an in-session per-command owner go (runbook A1b)."
             if [[ -n "$WAIT_URLS" ]]; then
               NEXT_STEP="Approve ${WAIT_URLS} (the op=resume run already waiting on the inngest-cutover environment). ${RESUME_AUTHORITY}"
             else
@@ -1462,8 +1462,8 @@ jobs:
             gh issue comment "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
               echo "::warning::#8077 could not comment on issue #${EXISTING}"
             # The body is the issue's headline: keep its remedy current (a brake can become awaiting-resume
-            # under one open issue). Always edited — the detail carries a minutes-ago age, so it differs
-            # on every alarming run anyway; an edit notifies nobody.
+            # under one open issue). Always edited — the body carries the run URL and, when the quiesce
+            # epoch is known, a minutes-ago age; an edit notifies nobody.
             gh issue edit "$EXISTING" --repo "$GH_REPO" --body "$BODY" || \
               echo "::warning::#8077 could not refresh issue #${EXISTING} body"
           else
