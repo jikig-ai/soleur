@@ -1923,11 +1923,13 @@ run_mutation_inverse() {
   fi
   local mut_rc=0 out
   out="$(python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" 2>&1)" || mut_rc=$?
-  if [[ "$mut_rc" == "1" ]] && ! grep -q Traceback <<<"$out"; then
+  # exit 1 alone is not a lint FAIL: a crash or a .pyc the interpreter cannot load ("Bad magic
+  # number", no Traceback line) also exits 1. Require the lint's own FAIL summary as well.
+  if [[ "$mut_rc" == "1" ]] && grep -qF 'failing checks -> FAIL' <<<"$out" && ! grep -q Traceback <<<"$out"; then
     pass "$mb ($marker): deleting the permissive arm flips PASS->FAIL (arm is load-bearing)"
   else
     fail "$mb ($marker): deleting the permissive arm flips PASS->FAIL (arm is load-bearing)" \
-      "mutated exit=$mut_rc (expected 1, no traceback)"
+      "mutated exit=$mut_rc (expected 1 with the lint's FAIL summary, no traceback)"
   fi
 }
 
