@@ -25,6 +25,17 @@ const flat = (sql: string): string =>
     .join("")
     .trim();
 
+/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK). Quoted literals and
+ *  dollar-quoted bodies are blanked first: lexSql keeps `$$`/`$fn$` bodies as code, and their PL/pgSQL `END;` is a
+ *  block keyword, not a COMMIT. */
+const topLevelTxControl = (sql: string): string[] =>
+  lexSql(sql)
+    .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
+    .join("")
+    .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
+    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK)\b(?: (?:WORK|TRANSACTION))?\s*;/gi)
+    ?.map((s) => s.trim()) ?? [];
+
 /** The raw text from `start` through the first `end` after it ("" when absent). */
 function seg(src: string, start: string, end: string): string {
   const i = src.indexOf(start);
@@ -113,8 +124,14 @@ describe("198: Guard 1 CHECK, columns, grants (AC-A1, AC-A4, AC-A17, AC-L2)", ()
 
   it("the first statement sets the 5 s lock_timeout; no top-level BEGIN/COMMIT", () => {
     expect(f.startsWith("SET LOCAL lock_timeout = '5s';")).toBe(true);
-    expect(f).not.toMatch(/^BEGIN;/);
-    expect(f).not.toMatch(/COMMIT;\s*$/);
+    // A transaction-control statement anywhere at top level, not only at either end: a mid-file COMMIT ends the
+    // runner's transaction, so what follows runs without the lock_timeout and a later failure half-applies 198.
+    // Literals (dollar-quoted PL/pgSQL bodies included, whose BEGIN/END are block keywords) are blanked first.
+    expect(topLevelTxControl(up)).toEqual([]);
+    const midCommit = up.replace("SET LOCAL lock_timeout = '5s';", "SET LOCAL lock_timeout = '5s';\nCOMMIT;");
+    expect(midCommit).not.toBe(up);
+    expect(topLevelTxControl(midCommit)).toEqual(["COMMIT;"]);
+    expect(topLevelTxControl(`${up}\nbegin transaction;`)).toEqual(["begin transaction;"]);
   });
 
   it("each new column carries a LAWFUL_BASIS annotation directly above it (AC-A17, AC-L2)", () => {
