@@ -10,7 +10,7 @@
 import { ADMIN_KEYS, LABELS, LIMITS } from "./config.js";
 import { canonical, sha256Hex, adminRole } from "./crypto.js";
 import { decideAdmin, LABEL_RE, NONCE_RE } from "./policy.js";
-import { buildEvent, sendEvent, throttle } from "./telemetry.js";
+import { buildEvent, sendEvent, throttle, isThrottled, takeFailureReport } from "./telemetry.js";
 
 export const CONTROL = "_control";
 
@@ -66,14 +66,17 @@ export async function authorizeAdmin(storage, { op, label = "", sig, bodyText })
   return { body, role, nonces, now };
 }
 
-async function bumpFailures(storage) {
+async function bumpFailures(storage, n = 1) {
   const tf = (await storage.get("telemetry_failures")) ?? { count: 0, last_at: null };
-  await storage.put("telemetry_failures", { count: tf.count + 1, last_at: nowS() });
+  await storage.put("telemetry_failures", { count: tf.count + n, last_at: nowS() });
 }
 
 // Send one Sentry event; on failure count it in _control so /health degrades.
 // Runs under waitUntil when the runtime offers it (D9). An event suppressed by
-// the refusal throttle is never sent, so it is never counted as a failure.
+// the refusal throttle is never sent, so it is never counted as a failure. A
+// failed send of a throttled-class event is held in the isolate and reported
+// at most once per throttle window, so a flood during a Sentry outage cannot
+// turn into one _control call per request.
 // `state` only needs waitUntil (and storage when inControl): the Worker passes
 // its ctx.
 export function emit(state, env, fields, { inControl = false } = {}) {
@@ -81,9 +84,11 @@ export function emit(state, env, fields, { inControl = false } = {}) {
   if (!sent) return Promise.resolve();
   const p = (async () => {
     if (await sendEvent(buildEvent(sent))) return;
+    const n = isThrottled(fields) ? takeFailureReport() : 1;
+    if (n === 0) return;
     try {
-      if (inControl) await bumpFailures(state.storage);
-      else await doStub(env, CONTROL).fetch(internalRequest("control", "telemetry-failure"));
+      if (inControl) await bumpFailures(state.storage, n);
+      else await doStub(env, CONTROL).fetch(internalRequest("control", "telemetry-failure", { bodyText: JSON.stringify({ count: n }) }));
     } catch {
       // _control unreachable: /health already reports degraded in that case.
     }
@@ -105,10 +110,9 @@ export async function readControl(env) {
   }
 }
 
-// Ask _control to (re)read this label: it lists the label in status and pulls
-// the label's recovery-escrow state for the /health alarm. Enroll, window and
-// ack succeed without it, but a failure pages: an unregistered pending escrow
-// would never raise the alarm.
+// Ask _control to list this label in status. Enroll, window and ack succeed
+// without it, but a failure pages. The /health escrow alarm does not depend
+// on it: recoveryPending() asks every served label at read time.
 export async function registerLabel(state, env, label) {
   let ok = false;
   try {
@@ -120,30 +124,41 @@ export async function registerLabel(state, env, label) {
   return ok;
 }
 
-// _control pulls the escrow state from the label instance itself rather than
-// trusting the caller, so no in-account caller can clear the alarm.
-async function register(s, env, label) {
+async function register(s, label) {
   if (!LABEL_RE.test(label) || !LABELS.includes(label)) return refused(400, "label");
-  const r = await doStub(env, label).fetch(internalRequest("label", "recovery-pending", { label }));
-  if (!r.ok) return json(502, { error: "label_unreachable" });
-  const { since } = await r.json();
   const labels = (await s.get("labels")) ?? [];
-  const pending = (await s.get("recovery_pending")) ?? {};
-  if (Number.isSafeInteger(since)) pending[label] = since;
-  else delete pending[label];
-  await s.transaction(async (txn) => {
-    if (!labels.includes(label)) await txn.put("labels", [...labels, label].sort());
-    await txn.put("recovery_pending", pending);
-  });
+  if (!labels.includes(label)) await s.put("labels", [...labels, label].sort());
   return json(200, { ok: true });
 }
 
-async function degraded(s) {
+// The recovery-escrow state, read from every served label now rather than
+// from a cache a lost register could leave stale. _control pulls it from the
+// label instance itself, so no in-account caller can clear the alarm.
+// `unreachable` lists the labels that did not answer; /health fails closed on it.
+async function recoveryPending(env) {
+  const pending = {};
+  const unreachable = [];
+  await Promise.all(
+    LABELS.map(async (label) => {
+      try {
+        const r = await doStub(env, label).fetch(internalRequest("label", "recovery-pending", { label }));
+        const { since } = r.ok ? await r.json() : {};
+        if (!r.ok) unreachable.push(label);
+        else if (Number.isSafeInteger(since)) pending[label] = since;
+      } catch {
+        unreachable.push(label);
+      }
+    }),
+  );
+  return { pending, unreachable: unreachable.sort() };
+}
+
+async function degraded(s, env) {
   const now = nowS();
   const tf = await s.get("telemetry_failures");
   if (tf?.last_at && tf.last_at > now - LIMITS.telemetryDegradedS) return true;
-  const pending = (await s.get("recovery_pending")) ?? {};
-  return Object.values(pending).some((since) => since < now - LIMITS.recoveryPendingMaxS);
+  const { pending, unreachable } = await recoveryPending(env);
+  return unreachable.length > 0 || Object.values(pending).some((since) => since < now - LIMITS.recoveryPendingMaxS);
 }
 
 async function adminControl(state, env, op, req) {
@@ -184,10 +199,12 @@ async function adminControl(state, env, op, req) {
     }
   }
   emit(state, env, { event: "admin", op, key_role: a.role }, { inControl: true });
+  const rp = await recoveryPending(env);
   return json(200, {
     global_lock: (await s.get("global_lock")) ?? null,
     telemetry_failures: (await s.get("telemetry_failures")) ?? { count: 0, last_at: null },
-    recovery_pending: (await s.get("recovery_pending")) ?? {},
+    recovery_pending: rp.pending,
+    recovery_unreachable: rp.unreachable,
     labels,
   });
 }
@@ -198,12 +215,15 @@ export async function handleControl(state, env, op, req) {
     case "get-lock":
       return json(200, { global_lock: (await s.get("global_lock")) ?? null });
     case "health":
-      return json(200, { degraded: await degraded(s) });
+      return json(200, { degraded: await degraded(s, env) });
     case "register":
-      return register(s, env, req.headers.get("x-kw-label") ?? "");
-    case "telemetry-failure":
-      await bumpFailures(s);
+      return register(s, req.headers.get("x-kw-label") ?? "");
+    case "telemetry-failure": {
+      // A batched report from an isolate; anything else counts as one.
+      const n = parseJson(await req.text())?.count;
+      await bumpFailures(s, Number.isSafeInteger(n) && n >= 1 && n <= 1_000_000 ? n : 1);
       return json(200, { ok: true });
+    }
     case "lock":
     case "arm":
     case "status":

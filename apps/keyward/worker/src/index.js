@@ -85,6 +85,8 @@ export default {
         const j = await res.json();
         return json(200, { open: j.open === true });
       } catch {
+        // Unauthenticated, so the reason is throttled like forward()'s.
+        emit(ctx, env, { event: "refusal", reason: "do_unavailable", label: "prd", op: "window-open" });
         return json(503, { error: "unavailable" });
       }
     }

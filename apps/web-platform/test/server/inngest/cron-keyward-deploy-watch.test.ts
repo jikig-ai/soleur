@@ -34,6 +34,7 @@ vi.mock("@/server/observability", async () => {
 
 import { keywardModuleHash, KeywardHashInputError } from "@/server/inngest/_keyward-module-hash";
 import {
+  CF_RETRY,
   cronKeywardDeployWatch,
   cronKeywardDeployWatchHandler,
   KEYWARD_EXPECTED,
@@ -66,6 +67,10 @@ type World = {
   failCf?: string;
   failPathEnd?: string;
   failGithub?: boolean;
+  /** Per-URL scripted answers, consumed in order: an HTTP status, or "throw" for a timeout. Then the normal answer. */
+  flaky?: Array<{ match: string; responses: Array<number | "throw"> }>;
+  /** Delay on other scripts' settings reads, to observe how many run at once. */
+  settingsDelayMs?: number;
 };
 
 const SRC = { "index.js": "export default {}\n", "label-do.js": "// kek\n", "policy.js": "export const x = 1;\n" };
@@ -107,6 +112,7 @@ function page<T>(items: T[], u: URL) {
 }
 
 const fetched: string[] = [];
+const settingsLoad = { inFlight: 0, max: 0 };
 
 function installWorld(w: World) {
   h.requestSpy.mockImplementation(async (route: string, params: Record<string, string>) => {
@@ -124,6 +130,12 @@ function installWorld(w: World) {
   vi.stubGlobal("fetch", async (url: string) => {
     const u = new URL(String(url));
     fetched.push(`${u.pathname}${u.search}`);
+    const flaky = w.flaky?.find((f) => u.href.includes(f.match) && f.responses.length > 0);
+    if (flaky) {
+      const r = flaky.responses.shift();
+      if (r === "throw") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return new Response("{}", { status: r });
+    }
     if (w.failCf && u.href.includes(w.failCf)) return new Response("{}", { status: 500 });
     if (w.failPathEnd && u.pathname.endsWith(w.failPathEnd)) return new Response("{}", { status: 500 });
     const acct = `/client/v4/accounts/${ACCOUNT}`;
@@ -147,15 +159,24 @@ function installWorld(w: World) {
     if (p === `${acct}/workers/durable_objects/namespaces`) return page(w.namespaces, u);
     if (p === `${acct}/workers/scripts`) return cfOk(w.scripts.map((id) => ({ id })));
     const settings = new RegExp(`^${acct}/workers/scripts/([^/]+)/settings$`).exec(p);
-    if (settings && settings[1] in w.scriptBindings) return cfOk({ bindings: w.scriptBindings[settings[1]] });
+    if (settings && settings[1] in w.scriptBindings) {
+      settingsLoad.inFlight++;
+      settingsLoad.max = Math.max(settingsLoad.max, settingsLoad.inFlight);
+      try {
+        if (w.settingsDelayMs) await new Promise((r) => setTimeout(r, w.settingsDelayMs));
+        return cfOk({ bindings: w.scriptBindings[settings[1]] });
+      } finally {
+        settingsLoad.inFlight--;
+      }
+    }
     if (p === `${acct}/pages/projects`) return page(w.pages, u);
     if (p === `/client/v4/zones/${ZONE}/workers/routes`) return cfOk(w.routes);
     throw new Error(`unexpected fetch ${u.href}`);
   });
 }
 
-async function run() {
-  const r = await runLikeInngest(({ step }) => cronKeywardDeployWatchHandler({ step, logger }), { maxAttempts: 1 });
+async function run(event?: { name: string; ts?: number; data?: Record<string, unknown> }) {
+  const r = await runLikeInngest(({ step }) => cronKeywardDeployWatchHandler({ event, step, logger } as never), { maxAttempts: 1 });
   expect(r.outcome).toBe("returned");
   return r.value;
 }
@@ -176,12 +197,16 @@ beforeEach(() => {
   h.mintSpy.mockReset();
   h.mintSpy.mockImplementation(async () => "fake-installation-token");
   fetched.length = 0;
+  settingsLoad.inFlight = 0;
+  settingsLoad.max = 0;
+  CF_RETRY.delayMs = 0;
   process.env.KEYWARD_WATCH_CF_TOKEN = "cf-read-token";
   process.env.KEYWARD_WATCH_CF_ACCOUNT_ID = ACCOUNT;
   process.env.KEYWARD_WATCH_CF_ZONE_ID = ZONE;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("keywardModuleHash", () => {
@@ -426,6 +451,147 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     expect(raised()).toEqual([{ event: "watch_blind", cause: "config", component: "keyward" }]);
     expect(fetched).toEqual([]);
     expect(heartbeat()).toEqual([expect.objectContaining({ ok: false })]);
+  });
+
+  it("a plain_text or secret binding whose value is 'keyward' is not a foreign binding", async () => {
+    const w = greenWorld();
+    w.scriptBindings.chat.push(
+      { type: "plain_text", name: "SERVICE_LABEL", text: "keyward" },
+      { type: "plain_text", name: "keyward", text: "KeywardDO" },
+      { type: "json", name: "CFG", json: { target: "keyward", ns: NS_ID } },
+    );
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: true });
+    expect(raised()).toEqual([]);
+  });
+
+  it.each([
+    ["script_name", { type: "durable_object_namespace", name: "K", class_name: "OtherDO", script_name: "keyward" }],
+    ["class_name", { type: "durable_object_namespace", name: "K", class_name: "KeywardDO" }],
+    ["dispatch outbound service (nested)", { type: "dispatch_namespace", name: "D", namespace: "tenants", outbound: { worker: { service: "keyward" } } }],
+  ])("a binding naming keyward through %s is a foreign binding", async (_k, binding) => {
+    const w = greenWorld();
+    w.scriptBindings.chat.push(binding);
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: false });
+    expect(raised()).toEqual([{ event: "deploy_mismatch", cause: "foreign_binding", component: "keyward" }]);
+  });
+
+  describe("Cloudflare reads retry once", () => {
+    it.each([
+      ["a 500", [500]],
+      ["a 429", [429]],
+      ["a timeout", ["throw"]],
+    ] as Array<[string, Array<number | "throw">]>)("one %s then success is green", async (_n, responses) => {
+      const w = greenWorld();
+      w.flaky = [{ match: "/content/v2", responses: [...responses] }, { match: "/scripts/chat/settings", responses: [...responses] }];
+      installWorld(w);
+      expect(await run()).toMatchObject({ ok: true });
+      expect(raised()).toEqual([]);
+      expect(fetched.filter((f) => f.endsWith("/content/v2"))).toHaveLength(2);
+      expect(fetched.filter((f) => f.endsWith("/scripts/chat/settings"))).toHaveLength(2);
+    });
+
+    it.each([
+      ["500 then 503", [500, 503], "cf_content"],
+      ["429 then timeout", [429, "throw"], "cf_content"],
+    ] as Array<[string, Array<number | "throw">, string]>)("%s is watch_blind after exactly two tries", async (_n, responses, cause) => {
+      const w = greenWorld();
+      w.flaky = [{ match: "/content/v2", responses: [...responses] }];
+      installWorld(w);
+      expect(await run()).toMatchObject({ ok: false });
+      expect(raised()).toEqual([{ event: "watch_blind", cause, component: "keyward" }]);
+      expect(fetched.filter((f) => f.endsWith("/content/v2"))).toHaveLength(2);
+    });
+
+    it("a 403 is not retried and is watch_blind", async () => {
+      const w = greenWorld();
+      w.flaky = [{ match: "/scripts/chat/settings", responses: [403] }];
+      installWorld(w);
+      expect(await run()).toMatchObject({ ok: false });
+      expect(raised()).toEqual([{ event: "watch_blind", cause: "cf_script_settings", component: "keyward" }]);
+      expect(fetched.filter((f) => f.endsWith("/scripts/chat/settings"))).toHaveLength(1);
+    });
+  });
+
+  it("reads other scripts' settings at most 5 at a time, and still reads every one", async () => {
+    const w = greenWorld();
+    for (let i = 0; i < 17; i++) {
+      w.scripts.push(`s${i}`);
+      w.scriptBindings[`s${i}`] = [];
+    }
+    w.scriptBindings.s16 = [foreignDo];
+    w.settingsDelayMs = 5;
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: false });
+    expect(raised()).toEqual([{ event: "deploy_mismatch", cause: "foreign_binding", component: "keyward" }]);
+    expect(settingsLoad.max).toBeGreaterThan(1);
+    expect(settingsLoad.max).toBeLessThanOrEqual(5);
+    for (const s of ["chat", ...Array.from({ length: 17 }, (_, i) => `s${i}`)]) {
+      expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/${s}/settings`);
+    }
+  });
+
+  describe("deploy_seen window is anchored to the scheduled tick", () => {
+    // The 10:23 tick's run starts 40 minutes late, at 11:03. The 09:23 run covered up to at least 09:23,
+    // so this run must reach back to 09:18 (tick - 65 min), not 09:58 (start - 65 min).
+    const START = Date.parse("2026-12-07T11:03:00Z");
+    const TICK = Date.parse("2026-12-07T10:23:00Z");
+    const at = (iso: string) => ({ id: `d@${iso}`, created_on: iso, source: "wrangler", versions: [{ version_id: "vx", percentage: 100 }] });
+    const lateWorld = () => {
+      const w = greenWorld();
+      w.deployments.push(at("2026-12-07T09:53:00Z"), at("2026-12-07T09:10:00Z"));
+      return w;
+    };
+    const detail = () => (h.reportSilentFallbackSpy.mock.calls[0][1] as { extra: { detail: string } }).extra.detail;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"], now: START });
+    });
+
+    it("a cron run 40 minutes late sees a deployment 70 minutes before its start (event ts)", async () => {
+      installWorld(lateWorld());
+      await run({ name: "inngest/scheduled.timer", ts: TICK + 40, data: { cron: "23 * * * *" } });
+      expect(raised()).toEqual([{ event: "deploy_seen", cause: "recent_deploy", component: "keyward" }]);
+      expect(detail()).toContain("2026-12-07T09:53:00Z");
+      expect(detail()).not.toContain("2026-12-07T09:10:00Z");
+    });
+
+    it.each([
+      ["no ts", undefined],
+      ["a ts in the future", START + 3600_000],
+      ["a ts days old", START - 3 * 86400_000],
+    ])("a cron event with %s falls back to the :23 tick at or before now", async (_n, ts) => {
+      installWorld(lateWorld());
+      await run({ name: "inngest/scheduled.timer", ...(ts === undefined ? {} : { ts }), data: { cron: "23 * * * *" } });
+      expect(raised()).toEqual([{ event: "deploy_seen", cause: "recent_deploy", component: "keyward" }]);
+      expect(detail()).toContain("2026-12-07T09:53:00Z");
+      expect(detail()).not.toContain("2026-12-07T09:10:00Z");
+    });
+
+    it("a cron run more than an hour late still reaches back to its own tick via ts", async () => {
+      vi.setSystemTime(Date.parse("2026-12-07T12:13:00Z"));
+      installWorld(lateWorld());
+      await run({ name: "inngest/scheduled.timer", ts: TICK, data: { cron: "23 * * * *" } });
+      expect(detail()).toContain("2026-12-07T09:53:00Z");
+    });
+
+    it("a manual trigger looks back 65 minutes from now", async () => {
+      const w = lateWorld();
+      w.deployments.push(at("2026-12-07T10:00:00Z"));
+      installWorld(w);
+      await run({ name: "cron/keyward-deploy-watch.manual-trigger", ts: TICK, data: {} });
+      expect(detail()).toContain("2026-12-07T10:00:00Z");
+      expect(detail()).not.toContain("2026-12-07T09:53:00Z");
+    });
+
+    it("a deployment dated after now still pages (no upper bound)", async () => {
+      const w = greenWorld();
+      w.deployments.unshift(at("2026-12-07T11:30:00Z"));
+      installWorld(w);
+      await run({ name: "inngest/scheduled.timer", ts: TICK });
+      expect(detail()).toContain("2026-12-07T11:30:00Z");
+    });
   });
 
   it("never sends the read token anywhere but api.cloudflare.com", async () => {

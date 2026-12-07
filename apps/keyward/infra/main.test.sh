@@ -14,6 +14,32 @@
 # migrations. *.tf.json is refused outright. Anything new fails until this file
 # names it, so widening the root is a reviewed act in this file.
 #
+# The scan set is the deploy set (review round 2): worker/src is walked
+# recursively and may hold only top-level regular *.js files, and worker.tf's
+# module selection (`worker_src`, `worker_modules`) and the script's
+# `main_module`, `content_file`, `content_sha256`, `content_type` and `files`
+# are pinned token-for-token, so nothing uploads that this scanner did not read.
+# The script's `lifecycle` holds `prevent_destroy = true` and nothing else.
+# Outside label-do.js, storage access is an allowlist: every get/put/delete key
+# is a lone string literal from KEY_ALLOW (concatenation, fromCharCode, template
+# literals and variables all fail), method aliasing/bracket/destructuring and
+# the SQL/KV/bulk storage APIs are refused everywhere, and label-do.js's export
+# list is pinned to its current names.
+#
+# RESIDUALS - what Guard 3 does NOT prove:
+#   - label-do.js is trusted by name: keys it constructs at runtime, and what it
+#     does with the KEK it reads (derive, return, log, emit), are not checked
+#     here; Guard 1 (policy.js purity) and the worker tests own that behaviour.
+#   - Data flow, not syntax: a non-label module handed label-DO storage or a
+#     value label-do.js returned is outside a lexical scan; the export pin only
+#     limits which functions it can call.
+#   - Runtime globals (globalThis, a module-level cache) and the JS lexer's
+#     regex-literal heuristic: an input it cannot tokenise fails closed, but a
+#     tokenisation it gets wrong is not proven correct.
+#   - That the deployed bytes are these bytes: a determined adversary with
+#     deploy custody can upload anything. That is Guard 2 (the deploy watcher)
+#     and the custody audit's job, not this file's.
+#
 # Runs in CI from .github/workflows/infra-validation.yml (working directory =
 # this root, after `terraform init -backend=false && terraform validate`), from
 # scripts/test-all.sh's scripts shard as `--guard3-only` (no terraform there;
@@ -100,6 +126,25 @@ BINDING_TYPES = {"durable_object_namespace"}
 BINDING_KEYS = {"type", "name", "class_name"}
 BINDINGS_EXACT = [{"type": "durable_object_namespace", "name": "KEYWARD", "class_name": "KeywardDO"}]
 MIGRATIONS_EXACT = {"new_tag": "v1", "new_sqlite_classes": ["KeywardDO"]}
+# Deploy set == scan set: the module selection, the entry point and every path
+# the script uploads are pinned token-for-token (whitespace and comments aside),
+# so the upload can only be the top-level *.js files of worker/src.
+LOCALS_EXACT = {
+    "worker_src": '"${path.module}/../worker/src"',
+    "worker_modules": 'toset([for f in fileset(local.worker_src, "*.js") : f if f != "index.js"])',
+}
+SCRIPT_PINNED = {
+    "main_module": '"index.js"',
+    "content_file": '"${local.worker_src}/index.js"',
+    "content_sha256": 'filesha256("${local.worker_src}/index.js")',
+    "content_type": '"application/javascript+module"',
+    "files": """{
+    for f in local.worker_modules : f => {
+      content_file = "${local.worker_src}/${f}"
+      content_type = "application/javascript+module"
+    }
+  }""",
+}
 # Backstop: these never appear as a string anywhere in the root, in any case.
 DENY_STRINGS = {"secret_text", "plain_text", "secrets_store_secret", "secret_key", "json", "text_blob", "data_blob"}
 KEY = re.compile(r"kek|passphrase|luks|recovery|age_r", re.I)
@@ -132,9 +177,11 @@ def lex_string(t, i):
             buf.append(t[j + 1 : j + 3])
             j += 3
         elif t.startswith("${", j) or t.startswith("%{", j):
+            # Keep the raw interpolation text: pinned expressions compare it.
             interp = True
-            buf.append("\0")
-            j = skip_interp(t, j + 2)
+            k = skip_interp(t, j + 2)
+            buf.append(t[j:k])
+            j = k
         else:
             buf.append(c)
             j += 1
@@ -295,6 +342,14 @@ def lit_value(toks, pos):
     raise NonLiteral()
 
 
+def norm(expr):
+    return [k for k in expr if k[0] != "NL"]
+
+
+def pinned(expr, src_text):
+    return norm(expr) == norm(lex(src_text))
+
+
 def attrs(body):
     return {i["attr"]: i["expr"] for i in body if "attr" in i}
 
@@ -312,6 +367,7 @@ for p in files:
 if not tfs:
     out.append(f"floor: scanned 0 .tf files under {infra}")
 scripts = []
+local_defs = {}
 for p in tfs:
     rel = p.relative_to(infra)
     try:
@@ -338,6 +394,12 @@ for p in tfs:
                 out.append(f'{rel}: output "{name}" is not on the allowlist')
             if KEY.search(name) or any(KEY.search(str(k[1])) for i in b["body"] for k in i.get("expr", [])):
                 out.append(f'{rel}: output "{name}" carries key material')
+        elif kind == "locals":
+            for i in b["body"]:
+                if "block" in i:
+                    out.append(f"{rel}: locals: nested block {i['block']} is not allowed")
+                    continue
+                local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
         elif kind == "provider" and name not in PROVIDERS:
             out.append(f'{rel}: provider "{name}" is not allowed')
         elif kind == "terraform":
@@ -364,6 +426,13 @@ for p in tfs:
             if kind == "resource" and rtype == "cloudflare_workers_script":
                 scripts.append((rel, name, b["body"]))
 
+if tfs:
+    for ln in sorted(set(local_defs) - set(LOCALS_EXACT)):
+        out.append(f"local {ln} is not allowed (allowlist: {sorted(LOCALS_EXACT)})")
+    for ln, want in LOCALS_EXACT.items():
+        defs = local_defs.get(ln, [])
+        if len(defs) != 1 or not pinned(defs[0][1], want):
+            out.append(f"local {ln} must be exactly {want} (defined {len(defs)} time(s)); it selects what deploys")
 if tfs and len(scripts) != 1:
     out.append(f"exactly one cloudflare_workers_script must exist, found {len(scripts)}")
 for rel, name, body in scripts:
@@ -376,12 +445,19 @@ for rel, name, body in scripts:
             out.append(f'{where}: script_name must be the literal "keyward"')
     except NonLiteral:
         out.append(f'{where}: script_name must be the literal "keyward"')
+    for a, want in SCRIPT_PINNED.items():
+        if not pinned(at.get(a, []), want):
+            out.append(f"{where}: {a} must be exactly {' '.join(want.split())} (deploy set == Guard 3's scan set)")
     pd = False
-    for lc in blocks(body, "lifecycle"):
+    lcs = blocks(body, "lifecycle")
+    for lc in lcs:
         try:
             pd = pd or literal(attrs(lc["body"]).get("prevent_destroy", [])) is True
         except NonLiteral:
             pass
+        extra = [i.get("attr") or i.get("block") for i in lc["body"] if i.get("attr") != "prevent_destroy"]
+        if extra or len(lcs) != 1:
+            out.append(f"{where}: lifecycle may contain only prevent_destroy = true (found {extra or 'a second lifecycle block'})")
     if not pd:
         out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required (destroying the script destroys every KEK)")
     if "bindings" not in at:
@@ -524,7 +600,76 @@ JS_DENY = [
      "enumerating or destructuring env"),
 ]
 
-jss = sorted(src.glob("*.js"))
+# Storage access outside label-do.js is a closed set. Every get/put/delete
+# first argument is a lone string literal from KEY_ALLOW (the storage keys
+# control-do.js uses plus the header/query names index.js and control-do.js
+# read); the only non-literal calls are the pinned (file, receiver, args) rows.
+# A concatenation, fromCharCode, template literal or variable as a key fails.
+KEY_ALLOW = {
+    # control-DO storage keys
+    "nonces", "telemetry_failures", "labels", "global_lock",
+    # request header / search-param names (not storage, same call shape)
+    "x-kw-label", "content-length", "label", "cf-connecting-ip", "sig",
+}
+LABEL_ONLY_KEYS = {"kek", "meta", "window", "recovery", "release_log"}
+assert not KEY_ALLOW & LABEL_ONLY_KEYS
+NONLITERAL_CALLS = {
+    ("telemetry.js", "throttleState", "get", "key"),
+    ("control-do.js", "env.KEYWARD", "get", 'env.KEYWARD.jurisdiction("eu").idFromName(name)'),
+}
+LABEL_DO_EXPORTS = {"handleLabel"}
+STORE_CALL = re.compile(r"(\?\.|\.)\s*(get|put|delete)\s*(\?\.\s*)?\(")
+STORE_REF = re.compile(r"(\?\.|\.)\s*(get|put|delete|transaction)" + E + r"(?!\s*(\?\.\s*)?\()")
+LIT_ARG = re.compile(r"\s*(\"([^\"\\\n]*)\"|'([^'\\\n]*)')\s*[,)]")
+RECV = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*(\s*\??\.\s*[A-Za-z_$][A-Za-z0-9_$]*)*)\s*$")
+JS_DENY += [
+    (re.compile(r"\[\s*[\"'`](get|put|delete|transaction|transactionSync|sql|kv|deleteAll)[\"'`]\s*\]"),
+     "bracket access to a storage method"),
+    (re.compile(r"\{[^{}]*" + W + r"(get|put|delete|transaction)" + E + r"[^{}]*\}\s*=(?![=>])"),
+     "destructuring a storage method"),
+    (re.compile(r"\.\s*(sql|kv|deleteAll|transactionSync|getAlarm|setAlarm|deleteAlarm)" + E),
+     "SQL/KV/bulk storage API (only get/put/delete/transaction by literal key)"),
+]
+
+
+def call_args(t, i):
+    """Text of a call's arguments; i is just past the opening paren."""
+    depth, j = 1, i
+    while j < len(t):
+        c = t[j]
+        if c in "\"'`":
+            q, j = c, j + 1
+            while j < len(t) and t[j] != q:
+                j += 2 if t[j] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return t[i:j]
+        j += 1
+    raise Bad("unterminated call")
+
+
+def export_names(t):
+    names, bad_forms = set(), []
+    for m in re.finditer(W + r"export" + E, t):
+        f = re.compile(r"export\s+(async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(|export\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*[{]").match(t, m.start())
+        if f:
+            names.add(f.group(2) or f.group(3))
+        else:
+            bad_forms.append(" ".join(t[m.start() : m.start() + 30].split()))
+    return names, bad_forms
+
+
+census = sorted(src.rglob("*"))
+for p in census:
+    rel = p.relative_to(src)
+    if p.is_symlink():
+        out.append(f"worker/src/{rel}: symlink (the upload follows it; Guard 3 scans only regular files)")
+    elif len(rel.parts) != 1 or p.is_dir() or p.suffix != ".js":
+        out.append(f"worker/src/{rel}: only top-level *.js files may exist (deploy set == scan set)")
+jss = [p for p in census if len(p.relative_to(src).parts) == 1 and p.suffix == ".js" and p.is_file() and not p.is_symlink()]
 if not jss:
     out.append(f"floor: scanned 0 .js files under {src}")
 stub_sites = 0
@@ -539,6 +684,31 @@ for p in jss:
     for rx, why in JS_DENY:
         if rx.search(t):
             out.append(f"{p.name}: {why}")
+    for m in STORE_REF.finditer(t):
+        out.append(f"{p.name}: storage method {m.group(2)} referenced without a call (alias, bind, call or apply)")
+    if p.name == "label-do.js":
+        names, forms = export_names(t)
+        for f in forms:
+            out.append(f"label-do.js: export form {f!r} is not allowed (only `export [async] function NAME` / `export class NAME`)")
+        if names != LABEL_DO_EXPORTS:
+            out.append(f"label-do.js exports must be exactly {sorted(LABEL_DO_EXPORTS)}, got {sorted(names)}")
+    else:
+        for m in STORE_CALL.finditer(t):
+            meth = m.group(2)
+            lit = LIT_ARG.match(t, m.end())
+            if lit:
+                key = lit.group(2) if lit.group(2) is not None else lit.group(3)
+                if key not in KEY_ALLOW:
+                    out.append(f'{p.name}: storage key "{key}" is not on the allowlist (.{meth})')
+                continue
+            rv = RECV.search(t[max(0, m.start() - 200) : m.start()])
+            recv = re.sub(r"\s+", "", rv.group(1)) if rv else ""
+            try:
+                args = " ".join(call_args(t, m.end()).split())
+            except Bad:
+                args = "?"
+            if (p.name, recv, meth, args) not in NONLITERAL_CALLS:
+                out.append(f"{p.name}: storage key argument is not a lone string literal: {recv}.{meth}({args})")
     uses = len(re.findall(W + r"KEYWARD" + E, t))
     if p.name == "control-do.js" and len(DOSTUB.findall(t)) == 1 and uses == 2:
         stub_sites += 1
@@ -553,7 +723,7 @@ if jss and stub_sites != 1:
 
 for line in out:
     print(line)
-print(f"scanned tf={len(tfs)} js={len(jss)} scripts={len(scripts)} stub_sites={stub_sites}", file=sys.stderr)
+print(f"scanned tf={len(tfs)} js={len(jss)} src_entries={len(census)} scripts={len(scripts)} stub_sites={stub_sites}", file=sys.stderr)
 sys.exit(1 if out else 0)
 PY
 }
@@ -566,6 +736,10 @@ if [[ "$rc" -eq 0 ]]; then ok "guard3 clean on the real tree (${real_out})"; els
 SB_ROOT="$(mktemp -d -t soleur-run.keyward-g3.XXXXXXXX)"
 trap 'rm -rf "$SB_ROOT"' EXIT
 
+# Names and bytes of every file (and link) under a sandbox, recursively: a new
+# file in a new subdirectory changes it, so "did not land" cannot hide one.
+tree_sum() { (cd "$1" && find . \( -type f -o -type l \) -print0 | sort -z | xargs -0r cksum) | cksum; }
+
 # Usage: mutate <row> <expect-substring> <python that edits files under $SB>
 # Every row starts from a fresh copy of the real tree; the unmutated control
 # is the "real tree" assertion above, which must be green first.
@@ -573,11 +747,12 @@ mutate() {
   local row="$1" expect="$2" edit="$3" sb="$SB_ROOT/r$1"
   mkdir -p "$sb/infra" "$sb/src" || exit 2
   cp "$INFRA_DIR"/*.tf "$sb/infra/" || exit 2
-  cp "$SRC_DIR"/*.js "$sb/src/" || exit 2
+  # The whole source tree, subdirectories included: Guard 3 scans it recursively.
+  cp -R "$SRC_DIR"/. "$sb/src/" || exit 2
   local before after
-  before="$({ cat "$sb"/infra/* "$sb"/src/* 2>/dev/null || true; } | cksum)"
+  before="$(tree_sum "$sb")"
   SB="$sb" python3 -I -c "$edit" || { bad "row $row: mutation script failed"; return; }
-  after="$({ cat "$sb"/infra/* "$sb"/src/* 2>/dev/null || true; } | cksum)"
+  after="$(tree_sum "$sb")"
   if [[ "$before" == "$after" ]]; then bad "row $row: mutation did not land"; return; fi
   local out mrc=0
   out="$(guard3 "$sb/infra" "$sb/src" 2>/dev/null)" || mrc=$?
@@ -588,7 +763,9 @@ mutate() {
 # app(f, text) appends; sub(f, old, new) replaces exactly one occurrence.
 H='import os
 SB = os.environ["SB"]
-def add(f, s): open(SB + "/" + f, "w").write(s)
+def add(f, s):
+    os.makedirs(os.path.dirname(SB + "/" + f), exist_ok=True)
+    open(SB + "/" + f, "w").write(s)
 def app(f, s): open(SB + "/" + f, "a").write(s)
 def sub(f, old, new):
     p = SB + "/" + f
@@ -601,11 +778,17 @@ DO_BINDING='      class_name = \"KeywardDO\"\n    },\n'
 # Terraform rows.
 mutate 1 "random_password is not allowed" "$H"'add("infra/extra.tf", "resource \"random_password\" \"kek\" {\n  length = 32\n}\n")'
 mutate 2 "binding type 'secret_text' is not allowed" "$H"'sub("infra/worker.tf", "'"$DO_BINDING"'", "'"$DO_BINDING"'    {\n      type = \"secret_text\"\n      name = \"KEK\"\n      text = \"x\"\n    },\n")'
-mutate 3 "floor: scanned 0" "$H"'
+# Row 3 is one row per directory: each floor fires on its own, with its own text.
+mutate 3a "floor: scanned 0 .tf files" "$H"'
 import glob
-for f in glob.glob(SB + "/infra/*.tf") + glob.glob(SB + "/src/*.js"):
+for f in glob.glob(SB + "/infra/*.tf"):
     os.remove(f)
 add("infra/README", "path typo")'
+mutate 3b "floor: scanned 0 .js files" "$H"'
+import glob
+for f in glob.glob(SB + "/src/*.js"):
+    os.remove(f)
+add("src/README", "path typo")'
 mutate 6 "kek.tf.json: JSON/OpenTofu config is not allowed" "$H"'add("infra/kek.tf.json", "{\"resource\": {\"random_bytes\": {\"kek\": {\"length\": 32}}}}\n")'
 mutate 7 "random_bytes is not allowed" "$H"'add("infra/extra.tf", "resource random_bytes kek {\n  length = 32\n}\n")'
 mutate 8 'variable "kek" is not on the allowlist' "$H"'add("infra/extra.tf", "variable kek {\n  type = string\n}\n")'
@@ -629,6 +812,20 @@ mutate 25 "terraform_data is not allowed" "$H"'add("infra/extra.tf", "resource \
 mutate 26 "block kind check is not allowed" "$H"'add("infra/extra.tf", "check \"k\" {\n  data \"http\" \"k\" {\n    url = \"https://keyward.soleur.ai\"\n  }\n  assert {\n    condition     = true\n    error_message = \"x\"\n  }\n}\n")'
 mutate 27 "null_resource is not allowed" "$H"'add("infra/extra.tf", "resource null_resource k {}\n")'
 
+# Deploy set == scan set (rows 42-49, 61-62): the module selection, the entry
+# point and every path the script uploads are pinned values, and worker/src may
+# hold only top-level *.js files, so nothing deploys that Guard 3 did not read.
+mutate 42 "local worker_modules must be exactly" "$H"'sub("infra/worker.tf", "fileset(local.worker_src, \"*.js\")", "fileset(local.worker_src, \"**/*.js\")")'
+mutate 43 "worker/src/lib: only top-level *.js files may exist" "$H"'add("src/lib/k.js", "export const k = 1;\n")'
+mutate 44 "main_module must be exactly" "$H"'sub("infra/worker.tf", "main_module    = \"index.js\"", "main_module    = \"lib/k.js\"")'
+mutate 45 "lifecycle may contain only prevent_destroy = true" "$H"'sub("infra/worker.tf", "prevent_destroy = true\n", "prevent_destroy = true\n    ignore_changes  = [content_sha256]\n")'
+mutate 46 "content_file must be exactly" "$H"'sub("infra/worker.tf", "content_file   = \"${local.worker_src}/index.js\"", "content_file   = \"${local.worker_src}/../dist/index.js\"")'
+mutate 47 "files must be exactly" "$H"'sub("infra/worker.tf", "for f in local.worker_modules : f => {", "for f in fileset(local.worker_src, \"**\") : f => {")'
+mutate 48 "worker/src/x.mjs: only top-level *.js files may exist" "$H"'add("src/x.mjs", "export const k = 1;\n")'
+mutate 49 "local worker_src must be exactly" "$H"'sub("infra/worker.tf", "\"${path.module}/../worker/src\"", "\"${path.module}/../worker/dist\"")'
+mutate 61 "lifecycle may contain only prevent_destroy = true" "$H"'sub("infra/worker.tf", "prevent_destroy = true\n", "prevent_destroy = true\n    precondition {\n      condition     = true\n      error_message = \"x\"\n    }\n")'
+mutate 62 "worker/src/z.js: symlink" "$H"'os.symlink("../infra/worker.tf", SB + "/src/z.js")'
+
 # JS rows.
 mutate 4 "touches kek (any case" "$H"'app("src/index.js", "\nexport const leak = (s) => s.get(\"kek\").then((kek) => kek);\n")'
 mutate 5 "not derived through" "$H"'app("src/control-do.js", "\nexport const bare = (env, x) => env.KEYWARD_LABEL.get(env.KEYWARD_LABEL.idFromName(x));\n")'
@@ -644,11 +841,26 @@ mutate 38 "enumerating or destructuring env" "$H"'app("src/index.js", "\nexport 
 mutate 39 "computed access on env" "$H"'app("src/index.js", "\nexport const g = (env, k) => env[k];\n")'
 mutate 40 "doStub definition (the one env.KEYWARD site) is missing or altered" "$H"'sub("src/control-do.js", ".jurisdiction(\"eu\").idFromName(name)", ".jurisdiction(\"eu\").idFromName(name + \"x\")")'
 mutate 41 "storage .list(" "$H"'app("src/index.js", "\nexport const all = (s) => s[\"list\"]();\n")'
+mutate 50 "storage key argument is not a lone string literal" "$H"'app("src/index.js", "\nexport const leak = (s) => s.get(\"k\" + \"ek\");\n")'
+mutate 51 "storage key argument is not a lone string literal" "$H"'app("src/index.js", "\nexport const leak = (s) => s.get(String.fromCharCode(107, 101, 107));\n")'
+mutate 52 "label-do.js exports must be exactly" "$H"'app("src/label-do.js", "\nexport async function getKek(s) {\n  return s.get(\"kek\");\n}\n"); app("src/index.js", "\nimport { getKek } from \"./label-do.js\";\nexport const leak = (s) => getKek(s);\n")'
+mutate 53 "storage key argument is not a lone string literal" "$H"'app("src/index.js", "\nexport const leak = (s) => s.get(`k${\"ek\"}`);\n")'
+mutate 54 "storage key \"meta\" is not on the allowlist" "$H"'app("src/control-do.js", "\nexport const peek = (s) => s.get(\"meta\");\n")'
+mutate 55 "storage method get referenced without a call" "$H"'app("src/index.js", "\nexport const g = (s) => s.get.bind(s);\n")'
+mutate 56 "bracket access to a storage method" "$H"'app("src/index.js", "\nexport const g = (s) => s[\"get\"](\"nonces\");\n")'
+mutate 57 "destructuring a storage method" "$H"'app("src/index.js", "\nexport const g = (state) => {\n  const { get: rd } = state.storage;\n  return rd;\n};\n")'
+mutate 58 "SQL/KV/bulk storage API" "$H"'app("src/index.js", "\nexport const g = (state) => state.storage.sql.exec(\"SELECT value FROM _cf_KV\");\n")'
+mutate 59 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport * from \"./crypto.js\";\n")'
+mutate 60 "storage key argument is not a lone string literal" "$H"'app("src/index.js", "\nexport const g = (s, k) => s.get?.(k);\n")'
+mutate 63 "SQL/KV/bulk storage API" "$H"'app("src/control-do.js", "\nexport const wipe = (s) => s.deleteAll();\n")'
+mutate 64 "storage key argument is not a lone string literal" "$H"'app("src/control-do.js", "\nexport const w = (s, k, v) => s.put(k, v);\n")'
+mutate 65 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport const helper = 1, getKek = (s) => s.get(\"kek\");\n")'
 
 # --- verdict -----------------------------------------------------------------
-# fmt + validate (full mode only), the real tree, rows 1-27 and 30-41 (39 rows).
-EXPECTED_OK=42
-if [[ "$GUARD3_ONLY" -eq 1 ]]; then EXPECTED_OK=40; fi
+# fmt + validate (full mode only), the real tree, and 64 rows: 1-2, 3a, 3b,
+# 4-27, 30-65.
+EXPECTED_OK=67
+if [[ "$GUARD3_ONLY" -eq 1 ]]; then EXPECTED_OK=65; fi
 if [[ "$fail" -ne 0 ]]; then
   printf '%s passed, %s failed\n' "$pass" "$fail"
   exit 1

@@ -22,6 +22,9 @@
 #
 # Names are matched case-insensitively. A permission group or role without a
 # name means the audit cannot measure (exit 2), never "nothing dangerous".
+# So does a missing list: a token or user group without a `policies` array, a
+# policy without a `permission_groups` array, or a member with neither `roles`
+# nor `policies` (either one, when present, must be an array).
 #
 # Env: CF_AUDIT_TOKEN (needs Account API Tokens:Read, Account Settings:Read and
 #      read access to account members and user groups), CF_ACCOUNT_ID,
@@ -59,7 +62,10 @@ fetch_all() {
       || die "GET ${what} page ${page} failed: $(printf '%s' "${body:-}" | jq -c '.errors? // .' 2>/dev/null | head -c 300)"
     jq -e '.success == true and (.result | type == "array")' >/dev/null <<<"$body" || die "GET ${what}: unexpected response"
     acc="$(printf '%s\n%s\n' "$acc" "$body" | jq -ecs '.[0] + .[1].result')" || die "GET ${what}: could not merge page ${page}"
-    pages="$(jq -er '.result_info.total_pages // 1 | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
+    # No total_pages is one page only when that page is not full; a full page
+    # without it may hide more holders.
+    pages="$(jq -er '.result_info.total_pages // (if (.result | length) < 50 then 1 else "missing" end)
+      | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
       || die "GET ${what}: unreadable result_info.total_pages"
     page=$((page + 1))
   done
@@ -89,10 +95,13 @@ report="$(printf '%s\n%s\n%s\n' "$tokens" "$members" "$groups" | jq -ecs \
   | def dangerous: low | (test($dre) or test($drre));
     def named($where): if (.name | type) == "string" and (.name | length) > 0 then .name
       else error("could not measure: a permission group or role without a name (\($where))") end;
+    # A list the audit reads must be there: absent or renamed is "cannot measure".
+    def list($k; $where): if (.[$k] | type) == "array" then .[$k]
+      else error("could not measure: \($where) has no \($k) array") end;
     # Names of every permission group a policy list confers, deny excluded.
     # Every name is checked, deny policies included, before any filtering.
-    def grants($where): [ (.policies // [])[]
-      | [ (.permission_groups // [])[] | named($where) ] as $n
+    def grants($where): [ list("policies"; $where)[]
+      | [ list("permission_groups"; "a policy of \($where)")[] | named($where) ] as $n
       | select(((.access // .effect // "allow") | low) != "deny")
       | $n[] | select(dangerous) ] | unique;
   .[0] as $tokens | .[1] as $members | .[2] as $groups
@@ -109,7 +118,10 @@ report="$(printf '%s\n%s\n%s\n' "$tokens" "$members" "$groups" | jq -ecs \
         else empty end ] as $tl
   | [ $members[] | ((.id // "") | tostring) as $id | ((.user.email // .email // "") | tostring) as $em
       | select(((.status // "") | low) as $s | $s != "rejected" and $s != "removed")
-      | ([ (.roles // [])[] | named("member \($id) role") | select(dangerous) ] + grants("member \($id)") | unique) as $why
+      | if has("roles") or has("policies") then .
+        else error("could not measure: member \($id) has neither roles nor policies") end
+      | ([ (if has("roles") then list("roles"; "member \($id)")[] else empty end) | named("member \($id) role") | select(dangerous) ]
+         + (if has("policies") then grants("member \($id)") else [] end) | unique) as $why
       | if ($id != "" and any($C[]; . == ($id | ascii_downcase))) or ($em != "" and any($C[]; . == ($em | ascii_downcase)))
         then "ok   member \($id): named custodian"
         elif ($why | length) > 0 then "FLAG member \($id) (\($em)): \($why | join(", "))"

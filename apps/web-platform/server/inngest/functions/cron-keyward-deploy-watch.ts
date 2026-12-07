@@ -16,7 +16,9 @@
  *   - no other Worker script and no Pages project binds KeywardDO, its
  *     namespace, or the keyward script;
  *   - the active deployment is one version at 100% (no gradual split), and
- *     every deployment in the last 65 minutes raises deploy_seen;
+ *     every deployment created since 65 minutes before this run's scheduled
+ *     tick raises deploy_seen (see deploySince: consecutive windows overlap
+ *     however late a run starts);
  *   - no zone route on soleur.ai covers keyward.soleur.ai or runs keyward;
  *   - workers.dev and preview URLs are off;
  *   - the only custom domain is keyward.soleur.ai;
@@ -26,7 +28,8 @@
  * event=deploy_mismatch|watch_blind|deploy_seen, cause=<check>, grouped per
  * cause by its message. sentry_alert.keyward_refusal_or_watch pages on them.
  * A read that fails, returns nothing, or returns an unknown shape is
- * watch_blind, never a match. Every run ends with a Sentry cron check-in
+ * watch_blind, never a match (each Cloudflare read gets one retry on 429,
+ * 5xx or timeout first). Every run ends with a Sentry cron check-in
  * (sentry_cron_monitor.cron_keyward_deploy_watch), so a watcher that stops
  * running is visible too. There is no cross-run state.
  *
@@ -58,7 +61,13 @@ const CF_API = "https://api.cloudflare.com/client/v4";
 const TOKEN_MIN_LIFETIME_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
 const RECENT_DEPLOY_MS = 65 * 60 * 1000;
+const CRON_MINUTE = 23;
+const CRON_EVENT = "inngest/scheduled.timer";
+const HOUR_MS = 3600_000;
 const MAX_PAGES = 100;
+const SETTINGS_CONCURRENCY = 5;
+/** Backoff before the one retry of a Cloudflare read. Mutable only so tests need not wait. */
+export const CF_RETRY = { delayMs: 2_000 };
 const HEX32 = /^[0-9a-f]{32}$/;
 
 type Event = "deploy_mismatch" | "watch_blind" | "deploy_seen";
@@ -103,12 +112,64 @@ const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const absent = (v: unknown) => v === undefined || v === null || v === "";
 
-/** True when any string anywhere inside `v` equals one of `needles`. */
+/**
+ * Binding keys whose value can name a Durable Object namespace, a DO class, or
+ * a Worker script. A plain_text/json/secret value that happens to read
+ * "keyward" names nothing, so values under any other key are never matched.
+ */
+const REF_KEYS: ReadonlySet<string> = new Set(["namespace_id", "class_name", "script_name", "service", "dispatch_namespace", "namespace"]);
+
+/** True when a REF_KEYS value anywhere inside `v` (nested objects included, e.g. outbound.worker.service) equals one of `needles`. */
 function references(v: unknown, needles: ReadonlySet<string>): boolean {
-  if (typeof v === "string") return needles.has(v);
   if (Array.isArray(v)) return v.some((x) => references(x, needles));
-  if (isObj(v)) return Object.values(v).some((x) => references(x, needles));
-  return false;
+  if (!isObj(v)) return false;
+  return Object.entries(v).some(([k, x]) => (typeof x === "string" ? REF_KEYS.has(k) && needles.has(x) : references(x, needles)));
+}
+
+/** The latest :CRON_MINUTE tick (UTC) at or before `now`. */
+function floorTick(now: number): number {
+  const d = new Date(now);
+  d.setUTCMinutes(CRON_MINUTE, 0, 0);
+  const t = d.getTime();
+  return t > now ? t - HOUR_MS : t;
+}
+
+/**
+ * Lower bound of the deploy_seen window. A cron run reaches back 65 minutes
+ * from its SCHEDULED tick, not from when it started, so the previous run
+ * (which read no earlier than its own tick, one hour before) overlaps it by
+ * at least five minutes however late either starts; there is no upper bound.
+ * The tick is the earlier of the scheduler event's `ts` (when Inngest emitted
+ * the cron event; the SDK documents it only as "when this event occurred", so
+ * it is used only when it is within the last day and not in the future) and
+ * the :23 tick at or before now. A manual trigger has no tick: now - 65 min.
+ */
+export function deploySince(event: { name?: string; ts?: unknown } | undefined, now: number): number {
+  if (event?.name !== CRON_EVENT) return now - RECENT_DEPLOY_MS;
+  const tick = floorTick(now);
+  const ts = event.ts;
+  const sane = typeof ts === "number" && Number.isFinite(ts) && ts <= now && now - ts <= 24 * HOUR_MS;
+  return (sane ? Math.min(ts, tick) : tick) - RECENT_DEPLOY_MS;
+}
+
+/** `fn` over `items`, at most `limit` at a time, results in input order. The first failure stops new work and rejects. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        out[i] = await fn(items[i]);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
 }
 
 /** Does a Workers route pattern's host cover `host`? `*` is a wildcard, as in Cloudflare route patterns. */
@@ -143,15 +204,24 @@ async function readExpected(token: string): Promise<Side<Expected>> {
   }
 }
 
+/** One GET, retried once after CF_RETRY.delayMs on 429, 5xx, or a network error/timeout. A second failure, or any other non-2xx, is blind. */
 async function cf(path: string, token: string, cause: string): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch(`${CF_API}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  } catch (e) {
-    throw new Blind(cause, short(e));
+  let last = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt > 1) await new Promise((r) => setTimeout(r, CF_RETRY.delayMs));
+    let res: Response;
+    try {
+      res = await fetch(`${CF_API}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    } catch (e) {
+      last = short(e);
+      continue;
+    }
+    if (res.ok) return res;
+    last = `HTTP ${res.status}`;
+    await res.body?.cancel().catch(() => {});
+    if (res.status !== 429 && res.status < 500) break;
   }
-  if (!res.ok) throw new Blind(cause, `HTTP ${res.status}`);
-  return res;
+  throw new Blind(cause, last);
 }
 
 async function cfEnvelope(path: string, token: string, cause: string): Promise<{ result: unknown; result_info?: unknown }> {
@@ -186,7 +256,7 @@ async function cfPaged(path: string, perPage: number, token: string, cause: stri
   throw new Blind(cause, `more than ${MAX_PAGES} pages`);
 }
 
-async function readDeployed(token: string, account: string, now: number): Promise<Side<Deployed>> {
+async function readDeployed(token: string, account: string, since: number): Promise<Side<Deployed>> {
   const base = `/accounts/${account}/workers`;
   try {
     const content = await cf(`${base}/scripts/${SCRIPT}/content/v2`, token, "cf_content");
@@ -222,7 +292,7 @@ async function readDeployed(token: string, account: string, now: number): Promis
     for (const d of deployments) {
       const t = typeof d.created_on === "string" ? Date.parse(d.created_on) : NaN;
       if (Number.isNaN(t)) throw new Blind("cf_deployments", "deployment without created_on");
-      if (now - t <= RECENT_DEPLOY_MS) {
+      if (t >= since) {
         const by = typeof d.author_email === "string" ? d.author_email : "?";
         recentDeploys.push(`${String(d.id)} at ${d.created_on} by ${by} via ${String(d.source)}`);
       }
@@ -270,11 +340,14 @@ async function readAccount(token: string, account: string): Promise<Failure[]> {
     if (!names.every((n) => typeof n === "string" && n !== "")) throw new Blind("cf_scripts", "script without id");
     // Anti-vacuity: a token scoped to the wrong account would list no keyward.
     if (!names.includes(SCRIPT)) throw new Blind("cf_scripts", "keyward is not in the script list");
-    for (const name of names as string[]) {
-      if (name === SCRIPT) continue;
+    const others = (names as string[]).filter((n) => n !== SCRIPT);
+    const settings = await mapLimit(others, SETTINGS_CONCURRENCY, async (name) => {
       const s = await cfObject(`/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`, token, "cf_script_settings");
       if (!Array.isArray(s.bindings)) throw new Blind("cf_script_settings", `${name}: bindings is not a list`);
-      for (const b of s.bindings) {
+      return { name, bindings: s.bindings as unknown[] };
+    });
+    for (const { name, bindings } of settings) {
+      for (const b of bindings) {
         if (references(b, needles)) {
           out.push({ event: "deploy_mismatch", cause: "foreign_binding", detail: `worker ${name}: ${String(isObj(b) ? b.name : b)}` });
         }
@@ -363,7 +436,7 @@ export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Fai
   return out;
 }
 
-async function watch({ step }: Pick<HandlerArgs, "step">): Promise<Failure[]> {
+async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Promise<Failure[]> {
   const cfToken = process.env.KEYWARD_WATCH_CF_TOKEN ?? "";
   const account = process.env.KEYWARD_WATCH_CF_ACCOUNT_ID ?? "";
   const zone = process.env.KEYWARD_WATCH_CF_ZONE_ID ?? "";
@@ -379,14 +452,14 @@ async function watch({ step }: Pick<HandlerArgs, "step">): Promise<Failure[]> {
     }
   });
   const expected: Side<Expected> = gh.ok ? await step.run("read-main", async () => readExpected(gh.token)) : gh;
-  const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, account, Date.now()));
+  const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, account, deploySince(event, Date.now())));
   const accountFindings = await step.run("read-account", async () => readAccount(cfToken, account));
   const zoneFindings = await step.run("read-zone", async () => readZone(cfToken, zone));
   return [...compare(expected, deployed), ...accountFindings, ...zoneFindings];
 }
 
-export async function cronKeywardDeployWatchHandler({ step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
-  const failures = await watch({ step });
+export async function cronKeywardDeployWatchHandler({ event, step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
+  const failures = await watch({ event, step });
 
   // Inside a step so a replay does not raise twice.
   await step.run("report", async () => {
@@ -420,7 +493,7 @@ export const cronKeywardDeployWatch = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
-    triggers: [{ cron: "23 * * * *" }, { event: "cron/keyward-deploy-watch.manual-trigger" }],
+    triggers: [{ cron: `${CRON_MINUTE} * * * *` }, { event: "cron/keyward-deploy-watch.manual-trigger" }],
   },
   cronKeywardDeployWatchHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

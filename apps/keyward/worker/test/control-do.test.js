@@ -132,33 +132,64 @@ describe("/health", () => {
 });
 
 describe("recovery escrow alarm", () => {
-  test("enroll marks the label pending in _control; ack clears it", async () => {
+  const age = async (env, label, seconds) => {
+    const s = env.__storage(label);
+    await s.put("recovery", { ...(await s.get("recovery")), enrolled_at: now() - seconds });
+  };
+
+  test("status reads the pending escrow live from the label; ack clears it", async () => {
     const { env, admin } = await enrolledEnv();
-    const c = env.__storage("_control");
     const since = (await env.__storage("prd").get("recovery")).enrolled_at;
-    expect((await c.get("recovery_pending")).prd).toBe(since);
+    const st = await adminPost(env, "status", {}, admin.full);
+    expect(st.json.recovery_pending).toEqual({ prd: since });
+    expect(st.json.recovery_unreachable).toEqual([]);
     expect((await health(env)).json).toEqual({ status: "ok" });
     expect((await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64) }, admin.full, { label: "prd" })).status).toBe(200);
-    expect(await c.get("recovery_pending")).toEqual({});
+    expect((await adminPost(env, "status", {}, admin.full)).json.recovery_pending).toEqual({});
+    // _control keeps no escrow cache that could go stale.
+    expect(await env.__storage("_control").get("recovery_pending")).toBeUndefined();
   });
 
   test("/health degrades when a recovery stays unacknowledged for more than 24 h", async () => {
     const { env } = await enrolledEnv();
-    const c = env.__storage("_control");
-    await c.put("recovery_pending", { prd: now() - 86_401 });
+    await age(env, "prd", 86_401);
     expect((await health(env)).json).toEqual({ status: "degraded" });
-    await c.put("recovery_pending", { prd: now() - 86_000 });
+    await age(env, "prd", 86_000);
     expect((await health(env)).json).toEqual({ status: "ok" });
   });
 
-  test("_control reads the escrow state from the label, not from the caller", async () => {
+  test("a register that failed at window and enroll cannot hide the alarm", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    env.__beforeControl = async (p) => {
+      if (p === "/control/register") throw new Error("register down (injected)");
+    };
+    expect((await openWindow(env, admin)).status).toBe(200);
+    const host = await genKey();
+    expect((await enroll(env, host)).status).toBe(200);
+    // The exact retry does not register either.
+    expect((await enroll(env, host)).status).toBe(200);
+    expect(await env.__storage("_control").get("labels")).toBeUndefined();
+    await age(env, "prd", 25 * 3600);
+    // Sentry is healthy in this test, so telemetry_failures is not the cause.
+    expect(await env.__storage("_control").get("telemetry_failures")).toBeUndefined();
+    expect((await health(env)).json).toEqual({ status: "degraded" });
+  });
+
+  test("/health is degraded, and status names the label, when a label DO does not answer", async () => {
+    const { env, admin } = await enrolledEnv();
+    env.__down.add("rehearsal");
+    expect((await health(env)).json).toEqual({ status: "degraded" });
+    expect((await adminPost(env, "status", {}, admin.full)).json.recovery_unreachable).toEqual(["rehearsal"]);
+  });
+
+  test("an in-account register call cannot clear the alarm", async () => {
     const { env } = await enrolledEnv();
-    const c = env.__storage("_control");
-    await c.put("recovery_pending", {});
+    await age(env, "prd", 25 * 3600);
     const { internalRequest, doStub } = await import("../src/control-do.js");
     const r = await doStub(env, "_control").fetch(internalRequest("control", "register", { label: "prd" }));
     expect(r.status).toBe(200);
-    expect(Number.isSafeInteger((await c.get("recovery_pending")).prd)).toBe(true);
+    expect((await health(env)).json).toEqual({ status: "degraded" });
   });
 
   test("a failed register pages register_failed; the enroll still succeeds", async () => {
@@ -193,6 +224,44 @@ describe("silent 5xx are emitted", () => {
     const ev = cap.events().find((e) => e.tags.reason === "do_unavailable");
     expect(ev.tags).toMatchObject({ event: "refusal", label: "prd" });
   });
+
+  test("an unreachable prd DO behind /v1/window-open is 503 and emits refusal/do_unavailable", async () => {
+    const env = makeEnv();
+    env.__down.add("prd");
+    const r = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    expect([r.status, r.json]).toEqual([503, { error: "unavailable" }]);
+    const ev = cap.events().filter((e) => e.tags.reason === "do_unavailable");
+    expect(ev.length).toBe(1);
+    expect(ev[0].tags).toMatchObject({ event: "refusal", label: "prd" });
+    expect(ev[0].extra.op).toBe("window-open");
+  });
+
+  test("a 5xx flood is throttled, and a Sentry outage reports its failures to _control once per window", async () => {
+    cap.restore();
+    cap = captureFetch({ fail: true });
+    const { env, host } = await enrolledEnv();
+    const c = env.__storage("_control");
+    const base = (await c.get("telemetry_failures")).count;
+    const controlCalls = [];
+    env.__beforeControl = async (p) => {
+      controlCalls.push(p);
+    };
+    env.__down.add("prd");
+    const rogue = await genKey();
+    const sentBefore = cap.sent.length;
+    for (let i = 0; i < 20; i++) {
+      // Three throttle keys: prd|do_unavailable, rehearsal|no_window, _control|signature.
+      expect((await release(env, host, { counter: 1 })).status).toBe(503);
+      expect((await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"))).status).toBe(503);
+      expect((await enroll(env, rogue, { label: "rehearsal" })).status).toBe(409);
+      expect((await adminPost(env, "lock", {}, rogue)).status).toBe(401);
+    }
+    // One Sentry attempt per (label, reason) per window, not one per request.
+    expect(cap.sent.length - sentBefore).toBe(3);
+    // Three failed sends, one report to _control: the rest are held in the isolate.
+    expect(controlCalls.filter((p) => p === "/control/telemetry-failure").length).toBeLessThanOrEqual(1);
+    expect((await c.get("telemetry_failures")).count).toBe(base + 1);
+  });
 });
 
 describe("unauthenticated refusal throttle", () => {
@@ -209,6 +278,15 @@ describe("unauthenticated refusal throttle", () => {
     // Authenticated events are never throttled.
     for (let i = 0; i < 3; i++) await adminPost(env, "lock", {}, admin.lock);
     expect(cap.events().filter((e) => e.tags.event === "admin" && e.extra.op === "lock").length).toBe(3);
+  });
+});
+
+describe("test harness", () => {
+  test("with no captureFetch installed, fetch rejects with the no-network guard", async () => {
+    cap.restore();
+    expect(globalThis.fetch.keywardGuard).toBe(true);
+    await expect(fetch("https://example.invalid/")).rejects.toThrow(/keyward tests: network access refused/);
+    cap = captureFetch();
   });
 });
 

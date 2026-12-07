@@ -104,8 +104,26 @@ describe("enroll", () => {
     expect((await s.get("recovery")).age_ciphertext).toBe("age-ciphertext-AAAA");
     expect(cap.events().some((e) => e.tags.event === "refusal" && e.tags.reason === "recovery_unacked")).toBe(true);
     expect((await openWindow(env, admin, { expect_kek: true, discard_unacked_recovery: true })).status).toBe(200);
+    // Before the host enrolls, status and the window page both show the discard.
+    const st = await adminPost(env, "status", {}, admin.full);
+    expect(st.json.labels.find((l) => l.label === "prd").window.discard_unacked_recovery).toBe(true);
+    const win = cap.events().filter((e) => e.tags.event === "admin" && e.extra.op === "window");
+    expect(win.map((e) => e.extra.discard_unacked_recovery)).toEqual(["false", "false", "true"]);
     expect((await enroll(env, host2, { age_r: "age-ciphertext-BBBB", r_sha256: "b".repeat(64) })).status).toBe(200);
     expect((await s.get("recovery")).age_ciphertext).toBe("age-ciphertext-BBBB");
+    const enrolls = cap.events().filter((e) => e.tags.event === "enroll");
+    expect(enrolls.map((e) => e.tags.reason ?? null)).toEqual([null, "discarded_unacked_recovery"]);
+  });
+
+  test("an enroll over an acknowledged recovery does not report a discard; status shows discard false", async () => {
+    const { env, admin } = await enrolledEnv();
+    expect((await ack(env, admin)).status).toBe(200);
+    expect((await openWindow(env, admin, { expect_kek: true, discard_unacked_recovery: true })).status).toBe(200);
+    expect((await enroll(env, await genKey(), { r_sha256: "b".repeat(64) })).status).toBe(200);
+    expect(cap.events().filter((e) => e.tags.event === "enroll").every((e) => e.tags.reason === undefined)).toBe(true);
+    expect((await openWindow(env, admin, { expect_kek: true })).status).toBe(200);
+    const st = await adminPost(env, "status", {}, admin.full);
+    expect(st.json.labels.find((l) => l.label === "prd").window.discard_unacked_recovery).toBe(false);
   });
 
   test("a window with a non-boolean discard_unacked_recovery is refused", async () => {
@@ -120,14 +138,35 @@ describe("enroll", () => {
     const s = env.__storage("prd");
     const before = s.snapshot();
     const writes = s.writes;
+    const sent = cap.sent.length;
     const again = await enroll(env, host);
     expect(again.status).toBe(200);
     expect(again.json).toEqual({ enrolled: true, kek_version: 1 });
     expect(s.snapshot()).toBe(before);
     expect(s.writes).toBe(writes);
+    // It pages as a signed enroll, unthrottled: a second retry pages too.
+    expect((await enroll(env, host)).status).toBe(200);
+    const ev = cap.events().slice(sent);
+    expect(ev.map((e) => [e.tags.event, e.tags.reason, e.level])).toEqual([
+      ["enroll", "retry", "warning"],
+      ["enroll", "retry", "warning"],
+    ]);
     // Once a release has happened, the same body is no longer a retry.
     expect((await release(env, host, { counter: 1 })).status).toBe(200);
     expect((await enroll(env, host)).json.reason).toBe("no_window");
+  });
+
+  test("a retry is answered only within windowMaxS of the enroll", async () => {
+    const { env, host } = await enrolledEnv();
+    const s = env.__storage("prd");
+    const rec = await s.get("recovery");
+    await s.put("recovery", { ...rec, enrolled_at: now() - 1790 });
+    expect((await enroll(env, host)).status).toBe(200);
+    await s.put("recovery", { ...rec, enrolled_at: now() - 1801 });
+    const sent = cap.sent.length;
+    const r = await enroll(env, host);
+    expect([r.status, r.json.reason]).toEqual([409, "no_window"]);
+    expect(cap.events().slice(sent).map((e) => [e.tags.event, e.tags.reason])).toEqual([["refusal", "no_window"]]);
   });
 
   test("a retry with another R is not a retry", async () => {
@@ -312,27 +351,70 @@ describe("release", () => {
     expect(cap.sent.length).toBe(0);
   });
 
-  test("concurrent counters 6 and 5 after 4: last_counter never decreases, one of the pair succeeds", async () => {
+  // holdTransactions(2) makes both requests decide on the same meta before
+  // either commits, so the in-transaction re-check is what decides the loser.
+  const race = async (env, a, b) => {
+    env.__storage("prd").holdTransactions(2);
+    const [ra, rb] = await Promise.all([release(env, a.host, a.args), release(env, b.host, b.args)]);
+    const winner = [ra, rb].filter((r) => r.status === 200);
+    expect(winner.length).toBe(1);
+    return { winner: winner[0], loser: winner[0] === ra ? rb : ra, loserArgs: winner[0] === ra ? b.args : a.args };
+  };
+  const conflictEvents = () => cap.events().filter((e) => e.tags.event === "refusal" && e.tags.reason === "conflict");
+
+  test("concurrent counters 6 and 5 after 4: the loser is 503 conflict, last_counter is the winner's", async () => {
     const { env, host } = await enrolledEnv();
     expect((await release(env, host, { counter: 4 })).status).toBe(200);
-    // Hold the first get-lock so both requests pass readControl together.
-    const h = holdControl(env, "/control/get-lock");
-    const p6 = release(env, host, { counter: 6 });
-    await h.arrived;
-    const p5 = release(env, host, { counter: 5 });
-    h.release();
-    const [r6, r5] = await Promise.all([p6, p5]);
-    const ok = [r6, r5].filter((r) => r.status === 200);
-    expect(ok.length).toBe(1);
+    const { winner, loser, loserArgs } = await race(env, { host, args: { counter: 6 } }, { host, args: { counter: 5 } });
+    expect([loser.status, loser.json]).toEqual([503, { error: "refused", reason: "conflict" }]);
     const meta = await env.__storage("prd").get("meta");
-    expect(meta.last_counter).toBeGreaterThanOrEqual(5);
-    expect(meta.last_counter).toBe(ok[0] === r6 ? 6 : 5);
-    const loser = ok[0] === r6 ? r5 : r6;
-    expect([409, 503]).toContain(loser.status);
-    expect(loser.json.passphrase).toBeUndefined();
+    expect(meta.last_counter).toBe(loserArgs.counter === 5 ? 6 : 5);
+    expect(winner.json.passphrase).toMatch(/^[0-9a-f]{64}$/);
+    const ev = conflictEvents();
+    expect(ev.length).toBe(1);
+    expect(ev[0].extra.counter).toBe(loserArgs.counter);
   });
 
-  test("an enroll during a held readControl cannot be reverted by the in-flight release", async () => {
+  test("two identical concurrent releases: one 200, one 503 conflict, and the loser's retry is a 200 replay", async () => {
+    const { env, host } = await enrolledEnv();
+    const args = { counter: 5, boot_id: "boot-same" };
+    const { winner, loser } = await race(env, { host, args }, { host, args });
+    expect([loser.status, loser.json.reason]).toEqual([503, "conflict"]);
+    expect(conflictEvents().length).toBe(1);
+    const retry = await release(env, host, args);
+    expect(retry.status).toBe(200);
+    expect(retry.json.passphrase).toBe(winner.json.passphrase);
+    const last = cap.events().filter((e) => e.tags.event === "release").at(-1);
+    expect(last.tags.reason).toBe("replay");
+  });
+
+  test("two boots at the same counter: the loser gets 503 conflict, then clone_evidence on retry", async () => {
+    const { env, host } = await enrolledEnv();
+    const { loser, loserArgs } = await race(env, { host, args: { counter: 5, boot_id: "boot-a" } }, { host, args: { counter: 5, boot_id: "boot-b" } });
+    expect([loser.status, loser.json.reason]).toEqual([503, "conflict"]);
+    expect(conflictEvents().length).toBe(1);
+    const retry = await release(env, host, loserArgs);
+    expect([retry.status, retry.json.reason]).toEqual([409, "counter"]);
+    expect(retry.json.passphrase).toBeUndefined();
+    expect(cap.events().some((e) => e.tags.event === "clone_evidence" && e.tags.reason === "counter" && e.extra.boot_id === loserArgs.boot_id)).toBe(true);
+  });
+
+  test("two concurrent enrolls in one window: the loser is 503 conflict and the window is consumed once", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await openWindow(env, admin, { label: "rehearsal", pinned_ipv4: null })).status).toBe(200);
+    const [h1, h2] = [await genKey(), await genKey()];
+    env.__storage("rehearsal").holdTransactions(2);
+    const rs = await Promise.all([enroll(env, h1, { label: "rehearsal" }), enroll(env, h2, { label: "rehearsal" })]);
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 503]);
+    const loser = rs.find((r) => r.status === 503);
+    expect(loser.json.reason).toBe("conflict");
+    const winnerKey = rs[0].status === 200 ? h1 : h2;
+    expect((await env.__storage("rehearsal").get("meta")).host_pub).toBe(winnerKey.pub);
+    expect(await env.__storage("rehearsal").get("window")).toBeUndefined();
+  });
+
+  test("an enroll during a held readControl: the in-flight release re-reads meta and is 401 signature", async () => {
     const { env, admin, host } = await enrolledEnv();
     expect((await release(env, host, { counter: 4 })).status).toBe(200);
     expect((await ack(env, admin)).status).toBe(200);
@@ -344,12 +426,49 @@ describe("release", () => {
     expect((await enroll(env, host2, { r_sha256: "c".repeat(64) })).status).toBe(200);
     h.release();
     const r = await inflight;
-    expect(r.status).not.toBe(200);
-    expect(r.json.passphrase).toBeUndefined();
+    // The decision is retaken on meta read after readControl: the old key no
+    // longer verifies. Reading meta before readControl would give 503 conflict.
+    expect([r.status, r.json]).toEqual([401, { error: "refused", reason: "signature" }]);
+    expect(cap.events().some((e) => e.tags.event === "refusal" && e.tags.reason === "signature" && e.extra.counter === 5)).toBe(true);
     const meta = await env.__storage("prd").get("meta");
     expect(meta.host_pub).toBe(host2.pub);
     expect(meta.last_counter).toBe(0);
     expect((await release(env, host2, { counter: 1 })).status).toBe(200);
+  });
+
+  test("a flood of unsigned releases and enrolls never reaches _control", async () => {
+    const { env, admin, host } = await enrolledEnv();
+    expect((await release(env, host, { counter: 1 })).status).toBe(200);
+    const controlCalls = [];
+    env.__beforeControl = async (p) => {
+      controlCalls.push(p);
+    };
+    const rogue = await genKey();
+    for (let i = 0; i < 10; i++) {
+      // An empty and a garbage sig header (an absent one is covered by mutation 7).
+      for (const sig of ["", "AAAA"]) expect((await release(env, host, { counter: 50 + i, sig })).status).toBe(401);
+      expect((await release(env, rogue, { counter: 50 + i })).status).toBe(401);
+      // No window open: refused before any signature or control check.
+      expect((await enroll(env, rogue)).status).toBe(409);
+    }
+    expect(controlCalls).toEqual([]);
+    // With a window open, an enroll whose signature does not verify is refused
+    // before _control too.
+    env.__beforeControl = undefined;
+    expect((await openWindow(env, admin, { expect_kek: true })).status).toBe(200);
+    env.__beforeControl = async (p) => {
+      controlCalls.push(p);
+    };
+    for (let i = 0; i < 10; i++) {
+      const body = { label: "prd", host_pub: rogue.pub, counter: 0, age_r: "x", r_sha256: "e".repeat(64), boot_id: "b" };
+      const r = await call(env, await signedPost({ path: "/v1/enroll", label: "prd", counterOrNonce: 0, body, sig: "AAAA" }));
+      expect([r.status, r.json.reason]).toEqual([401, "signature"]);
+    }
+    expect(controlCalls).toEqual([]);
+    // One event per (label, reason), not one per request.
+    const reasons = cap.events().filter((e) => e.tags.event === "refusal").map((e) => e.tags.reason);
+    expect(reasons.filter((r) => r === "signature").length).toBe(1);
+    expect(reasons.filter((r) => r === "no_window").length).toBe(1);
   });
 
   test("the release ring keeps at most 64 entries", async () => {

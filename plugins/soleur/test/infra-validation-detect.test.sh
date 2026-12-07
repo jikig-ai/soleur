@@ -242,4 +242,45 @@ assert_eq 'plan_directories=["apps/web-platform/infra"]' "$(cat "$FIX_PLAN/ts18-
   "plan_directories excludes only the sentinel root"
 echo ""
 
+# --- TS19-TS21: the keyward append (#13620) — a worker- or CLI-only diff still validates apps/keyward/infra ---
+# Guard 3 (apps/keyward/infra/main.test.sh) scans apps/keyward/worker/src, but no .tf moves on a worker-only
+# PR, so detect_infra_dirs alone yields []. The dirs step appends the root when the diff touches
+# apps/keyward/(worker|bin)/. These rows run the SHIPPED append block (not a mirror) on that output.
+KW_BLOCK=$(awk '/^          if grep -qE .\^apps\/keyward\/\(worker\|bin\)\//{f=1} f{print} f&&/^          fi$/{exit}' \
+  "$REPO_ROOT/.github/workflows/infra-validation.yml" | sed -E 's/^          //')
+assert_contains "$KW_BLOCK" 'DIRS=$(printf '"'"'%s'"'"' "$DIRS" | jq -c '"'"'. + ["apps/keyward/infra"] | unique'"'"')' \
+  "extracted the shipped keyward append block"
+KW_SCRIPT="$FIX_PLAN/kw-block.sh"
+printf '%s\nprintf '"'"'%%s'"'"' "$DIRS"\n' "$KW_BLOCK" > "$KW_SCRIPT"
+# Usage: kw_dirs <newline-separated changed paths> — the dirs step's DIRS after the append.
+kw_dirs() {
+  local changed="$1" dirs
+  dirs=$(printf '%s\n' "$changed" | detect_infra_dirs)
+  CHANGED="$changed" DIRS="$dirs" bash -e "$KW_SCRIPT"
+}
+
+echo "TS19: worker-only diff (apps/keyward/worker/src/x.js) → [apps/keyward/infra]"
+assert_eq '[]' "$(printf '%s\n' "apps/keyward/worker/src/x.js" | detect_infra_dirs)" \
+  "the generic infra filter alone yields [] (why the append exists)"
+assert_eq '["apps/keyward/infra"]' "$(kw_dirs "apps/keyward/worker/src/x.js")" \
+  "worker-only diff validates apps/keyward/infra"
+echo ""
+
+echo "TS20: bin-only diff (apps/keyward/bin/keyward-admin.ts) → [apps/keyward/infra]"
+# bin/** runs `validate` for apps/keyward/infra (fmt, validate, and the Guard 3 suite), but Guard 3 itself
+# scans apps/keyward/worker/src only — it proves nothing about the operator CLI. Pin that scan root so a
+# future widening or narrowing is a visible edit here.
+assert_eq '["apps/keyward/infra"]' "$(kw_dirs "apps/keyward/bin/keyward-admin.ts")" \
+  "bin-only diff validates apps/keyward/infra"
+assert_eq "1" "$(grep -cxF 'SRC_DIR="$(cd "$INFRA_DIR/../worker/src" && pwd)"' "$REPO_ROOT/apps/keyward/infra/main.test.sh" || true)" \
+  "Guard 3's scan root is apps/keyward/worker/src (not bin/)"
+echo ""
+
+echo "TS21: keyward append controls — non-worker keyward path adds nothing; mixed diff dedups"
+assert_eq '[]' "$(kw_dirs "apps/keyward/README.md")" "apps/keyward/README.md → []"
+assert_eq '["apps/keyward/infra","apps/web-platform/infra"]' \
+  "$(kw_dirs "$(printf '%s\n' "apps/keyward/infra/worker.tf" "apps/keyward/worker/src/index.js" "apps/web-platform/infra/a.tf")")" \
+  "infra + worker diff → apps/keyward/infra once, sorted with the other root"
+echo ""
+
 print_results

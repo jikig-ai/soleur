@@ -94,6 +94,12 @@ describe("decideEnroll", () => {
     const retry = { window: null, hostPub: "pub", rSha256: "a", meta: { ...kekMeta, last_counter: 0 }, recovery: unacked, control: { error: true } };
     expect(decideEnroll({ ...base, ...retry }).decision).toBe("already_enrolled");
   });
+  test("a retry is answered only within windowMaxS (1800 s) of the enroll", () => {
+    const retry = { window: null, hostPub: "pub", rSha256: "a", meta: { ...kekMeta, last_counter: 0 } };
+    expect(decideEnroll({ ...base, ...retry, recovery: { ...unacked, enrolled_at: T - 1800 } }).decision).toBe("already_enrolled");
+    expect(decideEnroll({ ...base, ...retry, recovery: { ...unacked, enrolled_at: T - 1801 } }).reason).toBe("no_window");
+    expect(decideEnroll({ ...base, ...retry, recovery: { ...unacked, enrolled_at: undefined } }).reason).toBe("no_window");
+  });
 });
 
 describe("decideAdmin", () => {

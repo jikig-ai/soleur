@@ -3437,8 +3437,8 @@ resource "sentry_alert" "keyward_release" {
 }
 
 # Refusals, clone evidence, an unreachable control object, and the deploy watcher's drift, blind reads, and every
-# deployment it sees in the last 65 minutes (deploy_seen: attended or not, so a deploy-read-redeploy inside one hour
-# still pages). The operator's first move on any of these is `keyward-admin lock --lock-key` (apps/keyward/README.md),
+# deployment created since 65 minutes before its scheduled tick (deploy_seen: attended or not; consecutive runs'
+# windows overlap however late either starts, so a deploy-read-redeploy inside one hour still pages). The operator's first move on any of these is `keyward-admin lock --lock-key` (apps/keyward/README.md),
 # except a deploy_seen the operator just made.
 resource "sentry_alert" "keyward_refusal_or_watch" {
   organization      = var.sentry_org

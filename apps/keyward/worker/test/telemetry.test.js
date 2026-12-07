@@ -1,6 +1,6 @@
 // Telemetry: redaction (Guard 1 mutation 5), envelope shape, failure counting.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { buildEvent, parseDsn, throttle, resetThrottle } from "../src/telemetry.js";
+import { buildEvent, parseDsn, throttle, resetThrottle, takeFailureReport } from "../src/telemetry.js";
 import { enrolledEnv, release, adminPost, captureFetch } from "./helpers.js";
 
 let cap;
@@ -71,13 +71,43 @@ describe("refusal throttle", () => {
       { event: "refusal", reason: "expired", label: "prd" },
       { event: "refusal", reason: "key_role" },
       { event: "refusal", reason: "nonce_replay" },
-      { event: "refusal", reason: "internal", label: "prd" },
+      { event: "refusal", reason: "locked", label: "prd" },
+      { event: "control_unreachable", reason: "control_unreachable", label: "prd" },
       { event: "clone_evidence", reason: "signature", label: "prd" },
       { event: "release", reason: "replay", label: "prd" },
       { event: "enroll", label: "prd" },
       { event: "admin", op: "lock" },
+      // The unauthenticated flag never throttles a paging event.
+      { event: "enroll", reason: "retry", label: "prd", unauthenticated: true },
+      { event: "clone_evidence", reason: "counter", label: "prd", unauthenticated: true },
     ])
       for (let i = 0; i < 3; i++) expect(throttle(fields, T)).toEqual(fields);
+  });
+  test("the 5xx reasons and any refusal flagged unauthenticated are throttled", () => {
+    resetThrottle();
+    for (const fields of [
+      { event: "refusal", reason: "internal", label: "prd" },
+      { event: "refusal", reason: "do_unavailable", label: null, op: "lock" },
+      { event: "refusal", reason: "locked", label: "rehearsal", unauthenticated: true },
+      { event: "control_unreachable", reason: "control_unreachable", label: "rehearsal", unauthenticated: true },
+    ]) {
+      expect(throttle(fields, T)).toEqual(fields);
+      expect(throttle(fields, T + 1)).toBeNull();
+    }
+  });
+  test("a label outside LABELS shares the _control key, so a forged label header cannot grow the map", () => {
+    resetThrottle();
+    const f = { event: "refusal", reason: "internal" };
+    expect(throttle({ ...f, label: "forged-1" }, T)).toEqual({ ...f, label: "forged-1" });
+    expect(throttle({ ...f, label: "forged-2" }, T + 1)).toBeNull();
+    expect(throttle(f, T + 2)).toBeNull();
+  });
+  test("failed sends of throttled events are reported at most once per window, with the held count", () => {
+    resetThrottle();
+    expect(takeFailureReport(T)).toBe(1);
+    for (let i = 0; i < 5; i++) expect(takeFailureReport(T + 1000 + i)).toBe(0);
+    expect(takeFailureReport(T + 60_000)).toBe(6);
+    expect(takeFailureReport(T + 60_001)).toBe(0);
   });
 });
 

@@ -75,6 +75,6 @@ Slices B and C ship in later PRs. Tracking issues: #13620 (open until slice C) a
 - [ ] 6.3 Mint a short-lived minter token, run `keyward-admin deploy`, then revoke the minter token.
 - [ ] 6.4 Smoke test: `/health` returns ok, including from a Hetzner IP; an unsigned admin call returns 401; `status` returns empty; `lock --lock-key` then `arm` round-trips.
 - [ ] 6.4b Trigger a web-platform deploy so the container reads the new `KEYWARD_WATCH_CF_*` Doppler values (they are read only at deploy time).
-- [ ] 6.4c First deploy shows whether cloudflare 5.30 plans a `migrations` diff on every apply; if it does, `deploy` refuses every run (fail closed) and the migration check needs adjusting.
+- [ ] 6.4c First deploy shows whether cloudflare 5.30 plans a `migrations` diff on every apply; if it does, `deploy` refuses every run (fail closed) and the migration check needs adjusting. Likewise, the custody audit exits 2 (fail closed) if Cloudflare's account user-groups listing carries no `policies` array; both shapes are unverified until the first live run.
 - [ ] 6.4d After the first apply of `apps/web-platform/infra/sentry`, a follow-up PR moves `cron_keyward_deploy_watch` from the unrouted map into `cron_monitor_failure`'s `monitor_ids` and regenerates `alert-reference.json`.
 - [ ] 6.5 The watcher's next run is green (fire it with `soleur:trigger-cron --event cron/keyward-deploy-watch.manual-trigger`). If any of 6.1–6.5 cannot run (headless session), file an `action-required` issue with a `Gate:` line instead.

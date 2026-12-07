@@ -42,11 +42,15 @@ export function decideRelease({ meta, sigOk, sourceIp, counter, bodySha, control
 }
 
 // A lost enroll response is retried with the same signed body. When that body
-// matches what is stored and no release has happened since, the retry is
-// answered without a window and without a write.
-function isEnrollRetry({ sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery }) {
+// matches what is stored, no release has happened since, and the enroll is at
+// most LIMITS.windowMaxS old, the retry is answered without a window and
+// without a write. The age bound stops the stored bytes from serving as a
+// lasting oracle for "no release since enrollment".
+function isEnrollRetry({ now, sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery }) {
   return (
     sigOk === true &&
+    Number.isSafeInteger(recovery?.enrolled_at) &&
+    now - recovery.enrolled_at <= LIMITS.windowMaxS &&
     counter === 0 &&
     Boolean(meta?.has_kek) &&
     meta.host_pub === hostPub &&
@@ -58,7 +62,7 @@ function isEnrollRetry({ sigOk, counter, sourceIp, hostPub, rSha256, meta, recov
 }
 
 export function decideEnroll({ window, now, sourceIp, sigOk, counter, hostPub, rSha256, meta, recovery, control }) {
-  if (isEnrollRetry({ sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery })) return { decision: "already_enrolled" };
+  if (isEnrollRetry({ now, sigOk, counter, sourceIp, hostPub, rSha256, meta, recovery })) return { decision: "already_enrolled" };
   const hasKek = Boolean(meta?.has_kek);
   if (!window || !(window.not_after > now)) return refuse(409, "no_window");
   if (sigOk !== true) return refuse(401, "signature");

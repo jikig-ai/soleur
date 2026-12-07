@@ -118,6 +118,17 @@ UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" c
 UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_groups":[{"id":"pg"}]}]}]' \
   case_ user-group-nameless-permission-group-blind 2 "without a name" "[$DEPLOY]" "[$OWNER]" "m-owner"
 
+# --- a missing list is could-not-measure (exit 2), never "no grants" ----------------
+case_ token-without-policies-blind 2 "token ci4 has no policies array" "[$DEPLOY,{\"id\":\"ci4\",\"name\":\"x\",\"status\":\"active\"}]" "[$OWNER]" "m-owner"
+case_ token-policies-not-array-blind 2 "has no policies array" "[$DEPLOY,{\"id\":\"ci3\",\"status\":\"active\",\"policies\":{}}]" "[$OWNER]" "m-owner"
+case_ policy-without-permission-groups-blind 2 "has no permission_groups array" "[$DEPLOY,{\"id\":\"ci2\",\"status\":\"active\",\"policies\":[{\"effect\":\"allow\"}]}]" "[$OWNER]" "m-owner"
+case_ member-without-roles-or-policies-blind 2 "member m-12 has neither roles nor policies" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-12\",\"status\":\"accepted\",\"user\":{\"email\":\"t@example.test\"}}]" "m-owner"
+case_ member-null-roles-blind 2 "member m-13 has no roles array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-13\",\"status\":\"accepted\",\"roles\":null}]" "m-owner"
+case_ member-null-policies-blind 2 "member m-14 has no policies array" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-14\",\"status\":\"accepted\",\"roles\":[],\"policies\":null}]" "m-owner"
+case_ member-policies-only-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-15\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Analytics\"}]}]}]" "m-owner"
+case_ member-policies-only-flagged 1 "FLAG member m-16" "[$DEPLOY]" "[$OWNER,{\"id\":\"m-16\",\"status\":\"accepted\",\"policies\":[{\"access\":\"allow\",\"permission_groups\":[{\"id\":\"pg\",\"name\":\"Administrator\"}]}]}]" "m-owner"
+UGROUPS='[{"id":"ug6","name":"g"}]' case_ user-group-without-policies-blind 2 "user group ug6 has no policies array" "[$DEPLOY]" "[$OWNER]" "m-owner"
+
 # Could-not-measure: a fixture without .result must exit 2, never 0.
 mkdir -p "$T/broken" && echo '{}' >"$T/broken/tokens.json" && echo '{"result":[]}' >"$T/broken/members.json" && echo '{"result":[]}' >"$T/broken/user_groups.json"
 rc=0; CF_ACCOUNT_ID=$ACCT KEYWARD_AUDIT_FIXTURE_DIR="$T/broken" bash "$AUDIT" >/dev/null 2>&1 || rc=$?
@@ -174,8 +185,28 @@ mv "$FX/tokens.2.json" "$FX/tokens.2.held"
 rc=0; out="$(live)" || rc=$?
 if [[ "$rc" -eq 2 ]]; then ok "live path: missing page 2 exits 2"; else bad "live path missing page 2 exited $rc: $out"; fi
 mv "$FX/tokens.2.held" "$FX/tokens.2.json"
+# A 200 from curl is not an answer: success:false, or a page count the loop
+# cannot trust, exits 2.
+cp "$FX/tokens.1.json" "$FX/tokens.1.held"
+live_bad() {  # live_bad <name> <page-1 body> <want-substring>
+  printf '%s\n' "$2" >"$FX/tokens.1.json"
+  local rc=0 out
+  out="$(live)" || rc=$?
+  if [[ "$rc" -eq 2 && "$out" == *"$3"* ]]; then ok "live path: $1 exits 2"; else bad "live path $1: rc=$rc out=$out"; fi
+}
+live_bad "curl 0 with success:false" '{"success":false,"errors":[{"code":9109,"message":"x"}],"result":null}' "unexpected response"
+live_bad "curl 0 with success:false and a result" "{\"success\":false,\"errors\":[],\"result\":[$DEPLOY]}" "unexpected response"
+for tp in 0 1001 1.5 '"2"' -1; do
+  live_bad "total_pages=$tp" "$(jq -nc --argjson r "[$DEPLOY,$WATCH]" --argjson n "$tp" '{success:true, result:$r, result_info:{page:1, total_pages:$n}}')" "total_pages"
+done
+FULL="$(jq -nc --argjson t "$DEPLOY" '[range(50) as $i | $t | .id = (if $i == 0 then "deploy1" else "w\($i)" end) | .policies[0].permission_groups = [{id:"g", name:(if $i == 0 then "Workers Scripts Write" else "Workers Scripts Read" end)}]]')"
+live_bad "a full page without total_pages" "$(jq -nc --argjson r "$FULL" '{success:true, result:$r}')" "total_pages"
+printf '%s\n' "$(jq -nc --argjson r "[$DEPLOY]" '{success:true, result:$r}')" >"$FX/tokens.1.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"flags=0"* ]]; then ok "live path: a short page without total_pages is one page"; else bad "live path short page: rc=$rc out=$out"; fi
+mv "$FX/tokens.1.held" "$FX/tokens.1.json"
 
-EXPECTED=40
+EXPECTED=58
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
 if [[ "$pass" -lt "$EXPECTED" ]]; then printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED"; exit 1; fi
 printf '%s passed, 0 failed\n' "$pass"

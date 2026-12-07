@@ -3,6 +3,8 @@ terraform.tfstate
 terraform.tfstate.backup
 *.tfvars
 *.tfvars.json
-# keyward-admin deploy writes its plan here; a plan file carries the watcher
-# token and the doppler token in cleartext. Never commit it.
+# keyward-admin deploy keeps its plan in a private temp dir outside the repo.
+# This only guards a hand-run `terraform plan -out tfplan`: a plan file carries
+# every TF_VAR (deploy and doppler tokens) in cleartext. Never commit it; deploy
+# refuses while it is present (ignored-files check).
 tfplan*

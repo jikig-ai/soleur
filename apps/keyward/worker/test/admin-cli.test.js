@@ -1,13 +1,15 @@
 // keyward-admin builds the exact envelopes the DO verifies: round-trip them
 // through the in-memory Worker rather than re-deriving the canonical bytes.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AdminError,
   AdminRefusal,
+  FIRST_MIGRATIONS,
   HELP,
+  WATCH_TRIGGER_EVENT,
   UsageError,
   ackRecoveryCore,
   adminKeysCommitted,
@@ -23,6 +25,7 @@ import {
   readResponse,
   readSecretFile,
   recoveryRToBase64,
+  sweepKeygenTemps,
   tfvarsFiles,
   ttyLine,
   windowBody,
@@ -316,10 +319,18 @@ describe("keyward-admin exit codes", () => {
     expect(await readResponse("/x", new Response('{"ok":1}', { status: 200 }))).toEqual({ ok: 1 });
   });
 
-  test("--help documents exit codes, the agent-safe commands and the attended gates", () => {
-    for (const s of ["0   done", "1   error", "3   keyward refused", "64  bad command line", "status, and lock --lock-key", '"arm"', "--discard-unacked-recovery", "base64"]) {
+  test("--help documents exit codes, the agent-safe command and the attended gates", () => {
+    for (const s of ["0   done", "1   error", "3   keyward refused", "64  bad command line", "Agent-safe: only lock --lock-key", '"arm"', "--discard-unacked-recovery", "base64"]) {
       expect(HELP).toContain(s);
     }
+  });
+
+  test("--help never calls status agent-safe: it signs with admin-full.key (D3)", () => {
+    const statusLine = HELP.split("\n").findIndex((l) => /^\s+status\s/.test(l));
+    expect(HELP.split("\n").slice(statusLine, statusLine + 2).join(" ")).toMatch(/operator-only/);
+    const safe = HELP.slice(HELP.indexOf("Agent-safe"));
+    expect(safe.split(".")[0]).not.toMatch(/status/);
+    expect(safe).toMatch(/operator-only \(ADR-341 D3\): status too/);
   });
 });
 
@@ -355,6 +366,61 @@ describe("keyward-admin deploy checks", () => {
       "y.tfvars.json",
       "z.auto.tfvars.json",
     ]);
+  });
+
+  test("planRefusal reads after_unknown leaf by leaf: only a true leaf is unknown", () => {
+    const known = { new_tag: false, new_sqlite_classes: [false] };
+    expect(planRefusal(keyward(["update"], { migrations: MIG }, { migrations: MIG }, { migrations: known }))).toBeNull();
+    expect(planRefusal(keyward(["create"], null, { migrations: MIG }, { migrations: known, id: true }))).toBeNull();
+    expect(planRefusal(keyward(["update"], { migrations: MIG }, { migrations: MIG }, { migrations: { new_tag: false, new_sqlite_classes: [true] } }))).toMatch(/unknown/);
+    expect(planRefusal(keyward(["update"], { migrations: MIG }, { migrations: MIG }, { migrations: { steps: [{ new_tag: true }] } }))).toMatch(/unknown/);
+    expect(planRefusal(keyward(["create"], null, { migrations: MIG }, { migrations: { new_tag: true } }))).toMatch(/unknown/);
+    expect(planRefusal(keyward(["create"], null, { migrations: MIG }, true))).toMatch(/unknown/);
+  });
+
+  test("planRefusal: a create must carry exactly the first migrations", () => {
+    const tfShape = { ...MIG, old_tag: null, new_classes: null, deleted_classes: null, renamed_classes: null, transferred_classes: null, steps: null };
+    expect(planRefusal(keyward(["create"], null, { migrations: tfShape }))).toBeNull(); // null = unset in plan JSON
+    for (const m of [
+      { ...MIG, deleted_classes: ["KeywardDO"] },
+      { ...MIG, old_tag: "v0" },
+      { ...MIG, new_classes: ["KeywardDO"] },
+      { new_tag: "v2", new_sqlite_classes: ["KeywardDO"] },
+      { new_tag: "v1", new_sqlite_classes: ["KeywardDO", "Other"] },
+      { new_tag: "v1", new_classes: ["KeywardDO"] },
+      { new_tag: "v1" },
+      {},
+    ]) {
+      expect(planRefusal(keyward(["create"], null, { migrations: m }))).toMatch(/creates .* not exactly/);
+    }
+    expect(planRefusal(keyward(["create"], null, {}))).toMatch(/not exactly/);
+    expect(planRefusal(keyward(["create"], null, null))).toMatch(/not exactly/);
+  });
+
+  test("FIRST_MIGRATIONS is what infra/worker.tf declares", () => {
+    const tf = readFileSync(join(import.meta.dir, "../../infra/worker.tf"), "utf8");
+    const block = tf.match(/migrations = \{([^}]*)\}/)?.[1] ?? "";
+    expect(block.replace(/\s+/g, " ").trim()).toBe(`new_tag = "${FIRST_MIGRATIONS.new_tag}" new_sqlite_classes = ${JSON.stringify(FIRST_MIGRATIONS.new_sqlite_classes)}`);
+  });
+
+  test("keygen's sweep removes only stale .keygen-* temp dirs", () => {
+    const home = join(dir, "home");
+    expect(sweepKeygenTemps(home)).toEqual([]); // no home yet
+    mkdirSync(join(home, ".keygen-AbC123"), { recursive: true });
+    writeFileSync(join(home, ".keygen-AbC123", "admin-full.key"), "x", { mode: 0o600 });
+    writeFileSync(join(home, "admin-lock.key"), "keep", { mode: 0o600 });
+    writeFileSync(join(home, "keygen-notes"), "keep");
+    expect(sweepKeygenTemps(home)).toEqual([".keygen-AbC123"]);
+    expect(existsSync(join(home, ".keygen-AbC123"))).toBe(false);
+    expect(existsSync(join(home, "admin-lock.key"))).toBe(true);
+    expect(existsSync(join(home, "keygen-notes"))).toBe(true);
+  });
+
+  test("the watcher trigger event is the one the cron function listens on and the README names", () => {
+    const fn = readFileSync(join(import.meta.dir, "../../../web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"), "utf8");
+    const events = [...fn.matchAll(/triggers:[^\n]*\{\s*event:\s*"([^"]+)"\s*\}/g)].map((m) => m[1]);
+    expect(events).toEqual([WATCH_TRIGGER_EVENT]);
+    expect(readFileSync(join(import.meta.dir, "../../README.md"), "utf8")).toContain(`--event ${WATCH_TRIGGER_EVENT}`);
   });
 
   test("gitEnv drops inherited GIT_* redirections", () => {

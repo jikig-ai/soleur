@@ -30,9 +30,22 @@ export class MemStorage {
     this.writes++;
     return this.map.delete(k);
   }
+  // Hold every transaction until `n` have been requested, so concurrent
+  // requests all take their decision before any of them commits.
+  holdTransactions(n) {
+    let open;
+    const gate = new Promise((r) => (open = r));
+    this.txGate = { n, requested: 0, gate, open };
+  }
   // Transactions are serialized, as a Durable Object's are.
   transaction(fn) {
-    const run = this.txQueue.then(() => this.runTransaction(fn));
+    const g = this.txGate;
+    if (g && ++g.requested >= g.n) {
+      this.txGate = null;
+      g.open();
+    }
+    const prev = this.txQueue;
+    const run = Promise.all([g ? g.gate : null, prev]).then(() => this.runTransaction(fn));
     this.txQueue = run.catch(() => {});
     return run;
   }

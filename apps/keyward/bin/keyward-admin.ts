@@ -25,7 +25,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64 } from "../worker/src/crypto.js";
 import { ADMIN_KEYS } from "../worker/src/config.js";
@@ -36,7 +36,10 @@ const HERE = import.meta.dir;
 const REPO = resolve(HERE, "../../..");
 const INFRA = resolve(HERE, "../infra");
 const CF_API = "https://api.cloudflare.com/client/v4";
-const WATCH_TRIGGER = "soleur:trigger-cron --event cron/keyward-deploy-watch.manual-trigger";
+// The deploy watcher's manual trigger. admin-cli.test.js pins it to the
+// `event:` in cron-keyward-deploy-watch.ts and to the README.
+export const WATCH_TRIGGER_EVENT = "cron/keyward-deploy-watch.manual-trigger";
+const WATCH_TRIGGER = `soleur:trigger-cron --event ${WATCH_TRIGGER_EVENT}`;
 
 // Exit 1: any error that is not a keyward refusal (network, local checks).
 export class AdminError extends Error {}
@@ -241,8 +244,35 @@ function need(cmd: string) {
   if (spawnSync("sh", ["-c", 'command -v "$1"', "sh", cmd]).status !== 0) throw new AdminError(`${cmd} is not installed`);
 }
 
+// Run fn; cleanup runs on every exit path, SIGINT/SIGTERM/SIGHUP included
+// (a signal is handled at the next await, never inside a synchronous step).
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+async function withSignalCleanup<T>(cleanup: () => void, onSignalMsg: string, fn: () => Promise<T>): Promise<T> {
+  const onSignal = (sig: NodeJS.Signals) => {
+    cleanup();
+    console.error(`\nkeyward-admin: ${sig}; ${onSignalMsg}`);
+    process.exit(128 + (osConstants.signals[sig] ?? 1));
+  };
+  for (const s of SIGNALS) process.on(s, onSignal);
+  try {
+    return await fn();
+  } finally {
+    cleanup();
+    for (const s of SIGNALS) process.off(s, onSignal);
+  }
+}
+
 // --- commands -------------------------------------------------------------------
 const AGE_RECIPIENT_RE = /^age1[0-9a-z]{58}$/;
+
+// A keygen killed by SIGKILL (or a crash) leaves its .keygen-* temp dir, which
+// holds private keys: every keygen removes them first.
+export function sweepKeygenTemps(home: string): string[] {
+  if (!existsSync(home)) return [];
+  const stale = readdirSync(home).filter((n) => n.startsWith(".keygen-"));
+  for (const n of stale) rmSync(join(home, n), { recursive: true, force: true });
+  return stale;
+}
 
 async function keygen() {
   need("age-keygen");
@@ -252,11 +282,12 @@ async function keygen() {
   for (const n of names) if (existsSync(join(home, n))) throw new AdminError(`refusing to overwrite ${join(home, n)}`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   chmodSync(home, 0o700);
+  for (const n of sweepKeygenTemps(home)) console.error(`keyward-admin: removed ${join(home, n)} left by an interrupted keygen`);
   // Everything is generated in a private temp dir in $KEYWARD_HOME and moved
   // in only once every step succeeded: a failure leaves no partial key set.
   const tmp = mkdtempSync(join(home, ".keygen-"));
   chmodSync(tmp, 0o700);
-  try {
+  await withSignalCleanup(() => rmSync(tmp, { recursive: true, force: true }), "temporary keys removed, nothing written", async () => {
     const full = await newKeyPair();
     const lock = await newKeyPair();
     writeFileSync(join(tmp, "admin-full.key"), `${full.privB64}\n`, { mode: 0o600, flag: "wx" });
@@ -288,9 +319,7 @@ age recipient for the host's recovery R (slice B): ${recipient}
 
 Now: copy all three files to the password manager, move age-identity.txt OFFLINE
 (kept apart from the admin keys), then delete the local age-identity.txt.`);
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 }
 
 export function windowBody(f: Record<string, string | true>, nowS = Math.floor(Date.now() / 1000)) {
@@ -452,9 +481,26 @@ const stable = (v: unknown): string =>
           .map((k) => `${JSON.stringify(k)}:${stable((v as any)[k])}`)
           .join(",")}}`;
 
+// Terraform's after_unknown mirrors `after`: a true leaf is unknown until
+// apply; false (or absent) is known. {"new_sqlite_classes":[false]} is known.
+export const hasUnknown = (v: unknown): boolean =>
+  v === true || (v !== null && typeof v === "object" && Object.values(v as object).some(hasUnknown));
+
+// Plan JSON renders an unset optional attribute as null: null means "not set".
+const dropNulls = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(dropNulls)
+    : v !== null && typeof v === "object"
+      ? Object.fromEntries(Object.entries(v as object).filter(([, x]) => x !== null).map(([k, x]) => [k, dropNulls(x)]))
+      : v;
+
+// The only migrations a first create may carry (infra/worker.tf; the test pins both).
+export const FIRST_MIGRATIONS = { new_tag: "v1", new_sqlite_classes: ["KeywardDO"] };
+
 // `terraform show -json <plan>`: refuse anything that would delete, replace or
-// forget the keyward script, or change its migrations once it exists. Each
-// would destroy or move the KeywardDO namespace, which holds every KEK.
+// forget the keyward script, create it with other migrations than
+// FIRST_MIGRATIONS, or change its migrations once it exists. Each would
+// destroy or move the KeywardDO namespace, which holds every KEK.
 export function planRefusal(plan: any): string | null {
   const rcs = plan?.resource_changes;
   if (!Array.isArray(rcs)) return "the plan has no resource_changes list, so it cannot be checked";
@@ -464,12 +510,18 @@ export function planRefusal(plan: any): string | null {
   if (actions.length === 0) return "cloudflare_workers_script.keyward has no planned action list";
   if (actions.includes("delete") || actions.includes("forget"))
     return `the plan would ${actions.join("+")} cloudflare_workers_script.keyward: that destroys the KeywardDO namespace and every label's KEK`;
+  const unknown = rc.change?.after_unknown;
+  if (unknown === true || hasUnknown(unknown?.migrations)) return "the plan leaves the migrations of cloudflare_workers_script.keyward unknown until apply";
   const before = rc.change?.before;
-  if (before != null) {
-    if (rc.change?.after_unknown?.migrations) return "the plan leaves the migrations of cloudflare_workers_script.keyward unknown until apply";
-    if (stable(before.migrations) !== stable(rc.change?.after?.migrations))
-      return `the plan changes the migrations of cloudflare_workers_script.keyward (${stable(before.migrations)} -> ${stable(rc.change?.after?.migrations)}): a migration can delete, rename or transfer KeywardDO`;
+  const after = stable(dropNulls(rc.change?.after?.migrations ?? null));
+  if (before == null) {
+    if (after !== stable(FIRST_MIGRATIONS))
+      return `the plan creates cloudflare_workers_script.keyward with migrations ${after}, not exactly ${stable(FIRST_MIGRATIONS)}`;
+    return null;
   }
+  const was = stable(dropNulls(before.migrations ?? null));
+  if (was !== after)
+    return `the plan changes the migrations of cloudflare_workers_script.keyward (${was} -> ${after}): a migration can delete, rename or transfer KeywardDO`;
   return null;
 }
 
@@ -494,9 +546,8 @@ async function deploy(f: Record<string, string | true>) {
   if (!adminKeysCommitted()) throw new AdminError("ADMIN_KEYS in config.js are null: run keygen and merge the public keys first");
   process.umask(0o077);
 
-  // A plan left by an older CLI, and the init cache, are removed first so the
-  // ignored-files check below sees a clean tree.
-  rmSync(join(INFRA, "tfplan"), { force: true });
+  // The init cache is removed first so the ignored-files check below sees a
+  // clean tree. Any other ignored file (a hand-run tfplan included) refuses.
   rmSync(join(INFRA, ".terraform"), { recursive: true, force: true });
   const vars = tfvarsFiles(readdirSync(INFRA));
   if (vars.length) throw new AdminError(`refusing: ${vars.join(", ")} in ${INFRA} would override the deploy's variables; remove them`);
@@ -552,15 +603,8 @@ async function deploy(f: Record<string, string | true>) {
     cleanup();
     throw new AdminError(`TMPDIR resolves inside the repository (${planDir}); unset it`);
   }
-  const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  const onSignal = (sig: NodeJS.Signals) => {
-    cleanup();
-    console.error(`\nkeyward-admin: ${sig}; plan removed, nothing applied by this CLI`);
-    process.exit(128 + (sig === "SIGINT" ? 2 : sig === "SIGTERM" ? 15 : 1));
-  };
-  for (const s of SIGNALS) process.on(s, onSignal);
   const plan = join(planDir, "tfplan");
-  try {
+  await withSignalCleanup(cleanup, "plan removed, nothing applied by this CLI", async () => {
     if (run("terraform", ["init", "-input=false"], { env, cwd: INFRA }).status !== 0) throw new AdminError("terraform init failed");
     const p = run("terraform", ["plan", "-input=false", "-detailed-exitcode", "-out", plan], { env, cwd: INFRA });
     if (p.status === 0) {
@@ -581,10 +625,7 @@ async function deploy(f: Record<string, string | true>) {
       if ((await ttyLine('Type "deploy keyward" to apply this plan: ')) !== "deploy keyward") throw new AdminError("not confirmed; nothing applied");
       if (run("terraform", ["apply", "-input=false", plan], { env, cwd: INFRA }).status !== 0) throw new AdminError("terraform apply failed");
     } else throw new AdminError("terraform plan failed");
-  } finally {
-    cleanup();
-    for (const s of SIGNALS) process.off(s, onSignal);
-  }
+  });
   await smoke();
 }
 
@@ -616,9 +657,11 @@ commands:
                                --no-pin only for the rehearsal label; --discard-unacked-recovery
                                lets the next enroll replace an R that was never acknowledged
   lock [--lock-key] [--reason TEXT]
-                               global lock (non-interactive)
+                               global lock (non-interactive); without --lock-key it
+                               signs with admin-full.key
   arm                          lift the global lock (attended: type "arm")
-  status                       signed status as JSON (non-interactive)
+  status                       signed status as JSON (non-interactive, operator-only:
+                               it signs with admin-full.key)
   ack-recovery --label L       age identity on stdin; shows R as base64 (${R_BYTES} raw bytes) once,
                                then asks you to paste it back before acknowledging (attended)
   deploy [--minter-token-file F]
@@ -626,8 +669,11 @@ commands:
   smoke                        /health, one unsigned probe (one refusal page by design),
                                signed status; prints a JSON summary line
 
-Agent-safe (non-interactive): status, and lock --lock-key. Every other command
-that changes state needs a typed answer on the terminal and fails closed without one.
+Agent-safe: only lock --lock-key (it signs with admin-lock.key, which can do
+nothing but lock). Every other command uses admin-full.key, the deploy token or
+the age identity, so it is operator-only (ADR-341 D3): status too, though it is
+non-interactive. Every other command that changes state needs a typed answer on
+the terminal and fails closed without one.
 
 exit codes:
   0   done

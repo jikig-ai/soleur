@@ -14,31 +14,45 @@ function releaseShape(b, label) {
   return b && b.label === label && Number.isSafeInteger(b.counter) && b.counter >= 1 && str(b.boot_id, 64);
 }
 
-// The fields a release decision rests on. A transaction that finds any of
-// them changed since the decision aborts instead of writing over the change.
-const sameMeta = (a, b) =>
-  Boolean(a && b) && a.host_pub === b.host_pub && a.kek_version === b.kek_version && a.last_counter === b.last_counter;
+// Every stored record a decision rests on is compared whole at commit time,
+// so a field added later cannot silently escape the re-check. Records hold
+// scalars only; keys are sorted so the comparison does not depend on order.
+const stable = (v) => (v && typeof v === "object" ? JSON.stringify(Object.keys(v).sort().map((k) => [k, v[k]])) : JSON.stringify(v ?? null));
+const same = (a, b) => stable(a) === stable(b);
 
 class Conflict extends Error {}
+
+// A placeholder for "_control said: not locked". The pre-check runs the whole
+// policy with it, so every refusal that does not depend on _control is
+// answered without a subrequest: an unsigned flood never reaches _control.
+// The real answer is read only after the pre-check passes.
+const CONTROL_NOT_YET_READ = Object.freeze({ global_lock: null });
 
 async function handleRelease(state, env, label, ip, sig, bodyText) {
   const s = state.storage;
   const body = parseJson(bodyText);
   if (!releaseShape(body, label)) return refused(400, "body");
-  // _control first: awaiting a subrequest lets other requests to this
-  // instance run, so meta is read only after the last subrequest.
-  const control = await readControl(env);
   const bodySha = await sha256Hex(bodyText);
-  const meta = await s.get("meta");
   const msg = canonical({ method: "POST", path: "/v1/release", label, counterOrNonce: String(body.counter), bodySha256: bodySha });
-  const sigOk = meta?.host_pub ? await verifySignature(meta.host_pub, sig, msg) : false;
-  const d = decideRelease({ meta, sigOk, sourceIp: ip, counter: body.counter, bodySha, control });
   const ctx = { label, source_ip: ip, counter: body.counter, boot_id: body.boot_id };
-
-  if (d.decision === "refuse") {
+  const decide = async (control) => {
+    const meta = await s.get("meta");
+    const sigOk = meta?.host_pub ? await verifySignature(meta.host_pub, sig, msg) : false;
+    return { meta, d: decideRelease({ meta, sigOk, sourceIp: ip, counter: body.counter, bodySha, control }) };
+  };
+  const refuse = (d) => {
     if (d.reason !== "not_enrolled") emit(state, env, { event: d.event, reason: d.reason, ...ctx });
     return refused(d.status, d.reason);
-  }
+  };
+
+  let { d } = await decide(CONTROL_NOT_YET_READ);
+  if (d.decision === "refuse") return refuse(d);
+  // Awaiting a subrequest lets other requests to this instance run, so the
+  // decision is taken again, on meta read after the last subrequest.
+  const control = await readControl(env);
+  let meta;
+  ({ meta, d } = await decide(control));
+  if (d.decision === "refuse") return refuse(d);
   const conflict = () => {
     emit(state, env, { event: "refusal", reason: "conflict", ...ctx });
     return refused(503, "conflict");
@@ -54,7 +68,7 @@ async function handleRelease(state, env, label, ip, sig, bodyText) {
 
   if (d.decision === "replay") {
     // A replay writes nothing, but it is still a release and it pages.
-    if (!sameMeta(await s.get("meta"), meta)) return conflict();
+    if (!same(await s.get("meta"), meta)) return conflict();
     emit(state, env, { event: "release", reason: "replay", kek_version: meta.kek_version, ...ctx });
     return json(200, response);
   }
@@ -63,7 +77,7 @@ async function handleRelease(state, env, label, ip, sig, bodyText) {
   try {
     await s.transaction(async (txn) => {
       const current = await txn.get("meta");
-      if (!sameMeta(current, meta)) throw new Conflict();
+      if (!same(current, meta)) throw new Conflict();
       const log = (await txn.get("release_log")) ?? [];
       log.push({ at: nowS(), counter: body.counter, boot_id: body.boot_id, source_ip: ip });
       while (log.length > LIMITS.releaseLogSize) log.shift();
@@ -94,27 +108,41 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
     !str(b.boot_id, 64)
   )
     return refused(400, "body");
-  const control = await readControl(env);
-  const now = nowS();
   const msg = canonical({ method: "POST", path: "/v1/enroll", label, counterOrNonce: String(b.counter), bodySha256: await sha256Hex(bodyText) });
   const sigOk = await verifySignature(b.host_pub, sig, msg);
-  const window = await s.get("window");
-  const meta = await s.get("meta");
-  const recovery = await s.get("recovery");
-  const d = decideEnroll({ window, now, sourceIp: ip, sigOk, counter: b.counter, hostPub: b.host_pub, rSha256: b.r_sha256, meta, recovery, control });
   const ctx = { label, source_ip: ip, boot_id: b.boot_id };
-  if (d.decision === "already_enrolled") return json(200, { enrolled: true, kek_version: meta.kek_version });
-  if (d.decision !== "allow") {
-    emit(state, env, { event: d.event, reason: d.reason, ...ctx });
+  const decide = async (control) => {
+    const window = await s.get("window");
+    const meta = await s.get("meta");
+    const recovery = await s.get("recovery");
+    const now = nowS();
+    const d = decideEnroll({ window, now, sourceIp: ip, sigOk, counter: b.counter, hostPub: b.host_pub, rSha256: b.r_sha256, meta, recovery, control });
+    return { window, meta, recovery, now, d };
+  };
+  const answer = async ({ meta, d }) => {
+    if (d.decision === "already_enrolled") {
+      // Signed by the enrolled host key: it pages, unthrottled, but writes nothing.
+      emit(state, env, { event: "enroll", reason: "retry", kek_version: meta.kek_version, host_key_fp: await fingerprint(b.host_pub), ...ctx });
+      return json(200, { enrolled: true, kek_version: meta.kek_version });
+    }
+    // An enroll is signed by a key the caller chooses: every refusal is
+    // reachable without a trusted key, so every one is throttled.
+    emit(state, env, { event: d.event, reason: d.reason, unauthenticated: true, ...ctx });
     return refused(d.status, d.reason);
-  }
+  };
+
+  let v = await decide(CONTROL_NOT_YET_READ);
+  if (v.d.decision !== "allow") return answer(v);
+  const control = await readControl(env);
+  v = await decide(control);
+  if (v.d.decision !== "allow") return answer(v);
+  const { window, meta, recovery, now } = v;
   const hasKek = Boolean(meta?.has_kek);
   const kekVersion = hasKek ? meta.kek_version : 1;
+  const discarded = Boolean(recovery && !recovery.acked_at);
   try {
     await s.transaction(async (txn) => {
-      const w = await txn.get("window");
-      const m = await txn.get("meta");
-      if (!w || w.not_after !== window.not_after || Boolean(m?.has_kek) !== hasKek || (hasKek && !sameMeta(m, meta))) throw new Conflict();
+      if (!same(await txn.get("window"), window) || !same(await txn.get("meta"), meta) || !same(await txn.get("recovery"), recovery)) throw new Conflict();
       if (!hasKek) await txn.put("kek", newKeyMaterial());
       await txn.put("meta", {
         host_pub: b.host_pub,
@@ -129,11 +157,19 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
     });
   } catch (e) {
     const reason = e instanceof Conflict ? "conflict" : "enroll_write";
-    emit(state, env, { event: "refusal", reason, ...ctx });
+    emit(state, env, { event: "refusal", reason, unauthenticated: true, ...ctx });
     return refused(e instanceof Conflict ? 503 : 500, reason);
   }
   await registerLabel(state, env, label);
-  emit(state, env, { event: "enroll", kek_version: kekVersion, host_key_fp: await fingerprint(b.host_pub), ...ctx });
+  emit(state, env, {
+    event: "enroll",
+    // The window allowed this enroll to overwrite the only escrow of an R
+    // nobody acknowledged: say so in the page.
+    ...(discarded ? { reason: "discarded_unacked_recovery" } : {}),
+    kek_version: kekVersion,
+    host_key_fp: await fingerprint(b.host_pub),
+    ...ctx,
+  });
   return json(200, { enrolled: true, kek_version: kekVersion });
 }
 
@@ -176,7 +212,13 @@ async function handleWindow(state, env, label, sig, bodyText) {
     await txn.put("nonces", a.nonces);
   });
   await registerLabel(state, env, label);
-  emit(state, env, { event: "admin", op: "window", label, key_role: a.role });
+  emit(state, env, {
+    event: "admin",
+    op: "window",
+    label,
+    key_role: a.role,
+    discard_unacked_recovery: w.discard_unacked_recovery === true,
+  });
   return json(200, { window: true, not_after: w.window_not_after });
 }
 
@@ -195,7 +237,8 @@ async function handleAckRecovery(state, env, label, sig, bodyText) {
     await txn.put("recovery", { r_sha256: rec.r_sha256, acked_at: a.now, enrolled_at: rec.enrolled_at });
     await txn.put("nonces", a.nonces);
   });
-  // Clears this label's /health escrow alarm.
+  // The /health escrow alarm clears by itself (it is read live); this only
+  // heals a status listing an earlier failed register left out.
   await registerLabel(state, env, label);
   emit(state, env, { event: "admin", op: "ack-recovery", label, key_role: a.role });
   return json(200, { acked: true });
@@ -218,7 +261,15 @@ async function handleStatus(state, label, sig, bodyText) {
     host_key_fp: meta?.host_pub ? await fingerprint(meta.host_pub) : null,
     last_counter: meta?.last_counter ?? null,
     pinned_ipv4: meta?.pinned_ipv4 ?? null,
-    window: w ? { open: w.not_after > a.now, not_after: w.not_after, expect_kek: w.expect_kek, pinned_ipv4: w.pinned_ipv4 } : null,
+    window: w
+      ? {
+          open: w.not_after > a.now,
+          not_after: w.not_after,
+          expect_kek: w.expect_kek,
+          pinned_ipv4: w.pinned_ipv4,
+          discard_unacked_recovery: w.discard_unacked_recovery === true,
+        }
+      : null,
     recovery: rec
       ? { acked: Boolean(rec.acked_at), acked_at: rec.acked_at, r_sha256: rec.r_sha256, ...(rec.acked_at ? {} : { age_r: rec.age_ciphertext }) }
       : null,
@@ -244,7 +295,7 @@ export async function handleLabel(state, env, op, req) {
     case "status":
       return handleStatus(state, label, sig, bodyText);
     case "recovery-pending": {
-      // Read by _control for the /health escrow alarm: a timestamp, nothing else.
+      // Read by _control for /health and status: a timestamp, nothing else.
       const rec = await state.storage.get("recovery");
       return json(200, { since: rec && !rec.acked_at ? rec.enrolled_at : null });
     }

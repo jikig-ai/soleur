@@ -241,12 +241,12 @@ A failed send increments `_control.telemetry_failures`. Workers Logs is on, with
 
 ### Break-glass (keyward or KEK lost)
 
-1. The operator takes R from the password manager.
+1. The operator takes R from the password manager. R is stored as one line of standard base64 of the 32 raw bytes (work-time decision, #13620: `ack-recovery` prints it that way and acknowledges only after the operator pastes it back and its hash matches); it is decoded to a 32-byte key file before use.
 2. A one-shot rung-2 replace runs with `user_data` carrying R, tagged `break-glass`. The reopen opens the volume with R.
 3. A fresh `expect_kek:false` window opens. On Cloudflare loss, that means a new keyward deploy first.
 4. The host binds a new P and a new R and kills the old R slot, which Hetzner saw in `user_data`. The operator then acknowledges the new R.
 
-The slice-B rehearsal runs this end to end, using an age identity **restored from the password manager**.
+The slice-B rehearsal runs this end to end, using an age identity **restored from the password manager**, and opens the rehearsal volume with the **saved base64 R decoded to `--key-file`**, not with a fresh decryption of `age_r`.
 
 ### Slice C (removal)
 
@@ -321,7 +321,7 @@ Inngest cron-keyward-deploy-watch ──CF read token──▶ CF script content
      - `lock` (accepts `--lock-key`)
      - `arm`
      - `status`
-     - `ack-recovery`: decrypts `age_r` with the age identity piped from the password manager, checks `r_sha256`, prints "copy R to the password manager now", then acknowledges.
+     - `ack-recovery`: decrypts `age_r` with the age identity piped from the password manager, checks `r_sha256`, prints R once as base64 (32 raw bytes), and acknowledges only after the operator pastes it back and its hash matches (work-time change, #13620).
      - `deploy`:
        1. custody audit;
        2. verify the deploy token is the token in use (account-scoped verify endpoint, to be checked at work time);
