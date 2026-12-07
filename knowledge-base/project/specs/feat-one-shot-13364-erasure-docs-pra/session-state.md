@@ -21,3 +21,17 @@ None
 
 - constraint: Close #13364 first (docs PR-A; unblocks #12986), then #13366 (docs PR-B + Sentry mirror), then #13365 (LUKS PR-3 + docs PR-C).
 - constraint: Wait until #13364, #13365, and #13366 are all closed and verified in production before queueing external-counsel review.
+
+## Review Phase (PANEL_SHA=ca4b4d3a53cc225d2f096b22b81a6da70081b2bd)
+- 10-seat parallel panel + coverage consult complete (`Class: code`, `Tier: single-user incident`, `Design-risk: no`).
+- Security scan: `SOLEUR_REVIEW_SCAN_GATE skip` + `security-sentinel` semgrep (`files=1 rules=219 findings=0`).
+- Zero-finding seats (8): `agent-native-reviewer`, `architecture-strategist`, `data-integrity-guardian`, `git-history-analyzer`, `legal-compliance-auditor`, `pattern-recognition-specialist`, `security-sentinel`, `user-impact-reviewer` (CONCUR).
+
+### Dedup-Before-Fixing Ledger
+- dedup: 4 raw → 4 unique (plus 2 coverage-consult leads routed to CLO):
+  1. [P2, PR-introduced] `code-quality-analyst`: `WEB_HOST_ROSTER` → `SOLEUR_HOST_ROSTER` in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` Addendum (`R-L2-AUDIT-CODE-SYMBOLS`, CLO amended — FIXED).
+  2. [P3, PR-introduced] `code-quality-analyst`: `*.orphaned-*` → tenant-scoped `<id>.orphaned-<digits>` / `<slug>.orphaned-<digits>` via `isOrphanOf` in `2026-12-counsel-review-13173.md` Addendum (`R-L2-AUDIT-CODE-SYMBOLS`, CLO amended — FIXED).
+  3. [P3, style-convention] `code-quality-analyst`: `**]**` trailing bold bracket in `knowledge-base/legal/compliance-posture.md` matches existing L214/L220 convention — KEPT AS-IS (wontfix).
+  4. [P3, pre-existing] `performance-oracle`: unbounded single-line `**Last Updated:**` growth in legal docs — CLOSED AS WONTFIX (pre-existing repo convention).
+  5. [Coverage consult → CLO `R-L2-DPD-r1`, amended] DPD §10.3(b) & `**Last Updated:**` summary (canonical + mirror) tightened to list Dec 4 directory-check exclusions (conversation-resume directories, renamed/temporary directories, directories modified in preceding hour, non-directory entries, unused disk space) + `data-protection-disclosure` SHA re-pinned — FIXED.
+  6. [Coverage consult → CLO `R-L2-SEMANTIC-r1`, upheld] Keep `"whole-workspace deletion outside account deletion"` verbatim — NO CHANGE.
