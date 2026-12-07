@@ -229,7 +229,12 @@ if [[ "$rc" -eq 0 && "$out" != *"refusing to trace"* && "$out" == *"flags=0"* ]]
   ok "xtrace without a token runs the audit"
 else bad "xtrace without a token: rc=$rc"; fi
 
-EXPECTED=60
 if [[ "$fail" -ne 0 ]]; then printf '%s passed, %s failed\n' "$pass" "$fail"; exit 1; fi
-if [[ "$pass" -lt "$EXPECTED" ]]; then printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED"; exit 1; fi
+# The bound sits directly above a multi-line `if`: scripts/guard-vacuity-floor.test.sh slices back
+# through adjacent assignments only and forward to a `fi` on its own line.
+EXPECTED=60
+if [[ "$pass" -lt "$EXPECTED" ]]; then
+  printf 'anti-vacuity: %s < %s\n' "$pass" "$EXPECTED" >&2
+  exit 1
+fi
 printf '%s passed, 0 failed\n' "$pass"

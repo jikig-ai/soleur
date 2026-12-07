@@ -862,12 +862,13 @@ mutate 65 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport const
 # --- verdict -----------------------------------------------------------------
 # fmt + validate (full mode only), the real tree, and 64 rows: 1-2, 3a, 3b,
 # 4-27, 30-65.
-EXPECTED_OK=67
-if [[ "$GUARD3_ONLY" -eq 1 ]]; then EXPECTED_OK=65; fi
 if [[ "$fail" -ne 0 ]]; then
   printf '%s passed, %s failed\n' "$pass" "$fail"
   exit 1
 fi
+# The bound sits directly above its `if`, as one assignment: scripts/guard-vacuity-floor.test.sh
+# slices back through adjacent assignments only, so an `if` rebinding it would leave it unbound.
+EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))
 if [[ "$pass" -lt "$EXPECTED_OK" ]]; then
   printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK"
   exit 1

@@ -533,7 +533,7 @@ function gitPreflight() {
     return r.stdout.trim();
   };
   // The watcher hashes main's apps/keyward/worker/src; deploy exactly that.
-  git(["fetch", "--quiet", "origin", "main"], "fetch");
+  git(["fetch", "--quiet", "--no-tags", "origin", "main"], "fetch");
   const head = git(["rev-parse", "HEAD"], "rev-parse HEAD");
   const main = git(["rev-parse", "origin/main"], "rev-parse origin/main");
   if (!head || head !== main) throw new AdminError(`HEAD ${head.slice(0, 10)} is not origin/main ${main.slice(0, 10)}: deploy from main`);
