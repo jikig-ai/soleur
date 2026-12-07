@@ -1114,10 +1114,10 @@ _CEN_FLAG=(
 _CEN_DENY=(
   'if [[ "$1" == deny && "$fid" == bound-deadline ]]; then'
   'emit_fixed deny "guard-output-fallback: the destructive-command guard stopped this command under rule bound-deadline because it ran out of time while checking it, and jq could not build the full message.${SEAM_NOTE}${DEADLINE_TAIL}"'
-  'checked_emit deny "bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"'
+  'checked_emit deny "bound-deadline: the destructive-command guard ${3:-ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked}.${SEAM_NOTE}${DEADLINE_TAIL}"'
   "\"lexer alarm\") deny_deadline \"the parser's 2 s time limit was reached\" \"this machine is busy or the command is hard to parse\" ;;"
   '(( LE_CLOCK == 1 && BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"'
-  '(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "a path could not be resolved because a check process failed" "this machine is short of memory or processes"'
+  '(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "" "" "could not finish checking this command because a path in it could not be resolved: a check process failed, most likely because this machine is short of memory or processes; the command was not run unchecked, and any rule it matched was not applied"'
   '(( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"'
 )
 _CEN_FIX='read the clock only through clock_tripped (or record_trip); send every size cap through cap_bound; set BOUND_CLOCK, BOUND_CAP and CAP_WHY only in those helpers; review a new line that emits bound-deadline here; see the CLOCK AND CAPS comment above clock_tripped'
@@ -2526,7 +2526,7 @@ reason_has "bound-deadline R8-walk-home: the deny is recursive-delete-home" "Thi
 env_row "bound-deadline R8-walk-home-parent: with the path walk failing, rm -rf of the home's parent denies recursive-delete-home (not resolved to a path under /)" deny "$(mkjson "rm -rf $HOMEPARENT" "$TREE")" "$_PWD_FAIL"
 reason_has "bound-deadline R8-walk-home-parent: the deny is recursive-delete-home" "This command was NOT run. recursive-delete-home: "
 env_row "bound-deadline R8-walk-other: with the path walk failing, a recursive rm of a non-home path denies bound-deadline (never an allow)" deny "$(mkjson "rm -rf $TREE/build" "$TREE")" "$_PWD_FAIL"
-jqchk "bound-deadline R8-walk-other: the deny is bound-deadline and names the failed check process" '.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path could not be resolved because a check process failed") and contains("short of memory or processes")' --arg rx "$_BD_RX"
+jqchk "bound-deadline R8-walk-other: the deny is bound-deadline and names the failed check process" '.hookSpecificOutput.permissionDecisionReason | test($rx) and contains("a path in it could not be resolved: a check process failed") and contains("short of memory or processes") and (contains("ran out of time") | not) and (contains("nothing in the part it read") | not)' --arg rx "$_BD_RX"
 # R6: a deny body that holds a double quote, a backslash or a control character (the three classes checked_emit guards against) goes through
 # jq (the run-time body check), so the output stays valid JSON and a deny. The control character is a second AMARK: compose splits at the
 # first, and the one left in the text must reach the output escaped. catches M-n

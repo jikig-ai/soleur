@@ -260,7 +260,7 @@ esac
 # CLOCK AND CAPS. Every clock CHECK goes through clock_tripped (or the test seam record_trip, which counts records rather than
 # reading the clock), and each sets the trip flag where it is decided; the one other SECONDS read is the read-time extension
 # below (DEADLINE_S=SECONDS+2), which only moves the deadline; every lexer-path size cap goes through cap_bound. The decision denies `bound-deadline` only when a clock tripped
-# and no cap did. A new clock read or cap that bypasses these helpers, a new write of BOUND_CLOCK, BOUND_CAP or CAP_WHY, or a new
+# and no cap did, or when a path walk failed (WALK_FAIL). A new clock read or cap that bypasses these helpers, a new write of BOUND_CLOCK, BOUND_CAP or CAP_WHY, or a new
 # line that emits bound-deadline anywhere (a deny_deadline call or any other line naming the rule id) reds the suite's census.
 BOUND_CLOCK=0; BOUND_CAP=0; CAP_WHY=""
 clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }
@@ -456,8 +456,8 @@ ask_bound() { # <why>: a command too large to check in full
   checked_emit ask "bound: the destructive-command guard stopped checking this command because it is too large to check in full (${1}); it was not recognised as destructive, and the guard asks rather than guess.${SEAM_NOTE}${BOUND_TAIL}"
   exit 0
 }
-deny_deadline() { # <why> [<likely cause>]: a clock alone stopped the check, and nothing the guard decides on was found in what it read
-  checked_emit deny "bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"
+deny_deadline() { # <why> [<likely cause>] [<whole sentence>]: a clock alone stopped the check, and nothing the guard decides on was found in what it read; a third argument replaces that sentence for a stop that was not the clock
+  checked_emit deny "bound-deadline: the destructive-command guard ${3:-ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked}.${SEAM_NOTE}${DEADLINE_TAIL}"
   exit 0
 }
 ask_envelope() { # <cause text>
@@ -835,7 +835,7 @@ cwd_ready() {
 eff_home() {
   [[ "$EH_READY" -eq 1 ]] && return 0
   EH_READY=1
-  if [[ -n "${HOME:-}" ]]; then EH="$HOME"; else EH="$( ( unset HOME; cd ~ 2>/dev/null && pwd -P ) 2>/dev/null )"; fi
+  if [[ -n "${HOME:-}" ]]; then EH="$HOME"; else EH="$( ( unset HOME; cd ~ 2>/dev/null && pwd -P ) 2>/dev/null )"; [[ -z "$EH" ]] && WALK_FAIL=1; fi
 }
 
 home_ready() {
@@ -1434,7 +1434,7 @@ done
 # ---- 6. the decision -------------------------------------------------------------------------------
 # a failed path walk (phys_walk could not run its check process) left a path resolved literally: unless a deny was found, deny bound-deadline
 # (resend once, then split), never an ask or an allow, since nothing about that path is known to be outside the decision set
-(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "a path could not be resolved because a check process failed" "this machine is short of memory or processes"
+(( WALK_FAIL == 1 && BEST_RANK < 2 )) && deny_deadline "" "" "could not finish checking this command because a path in it could not be resolved: a check process failed, most likely because this machine is short of memory or processes; the command was not run unchecked, and any rule it matched was not applied"
 # a bound trip (a cap, or the deadline) is an ask unless a deny was already found, except a clock-only trip with nothing matched
 [[ -z "$BOUND_WHY" ]] && BOUND_WHY="$BOUND_SOFT"
 # A bound with nothing matched is a bare `bound` ask, except a trip that ONLY a wall clock caused (BOUND_CLOCK set, no cap): that

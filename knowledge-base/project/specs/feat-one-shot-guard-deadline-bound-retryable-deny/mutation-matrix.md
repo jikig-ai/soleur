@@ -75,7 +75,7 @@ This run used a scratch copy of the hook selected with `GUARD_HOOK`; the live ho
 | control | none | green: 135 of 135 checks, including the six R8 path-walk rows |
 | M-a | `clock_tripped` stops setting BOUND_CLOCK | KILLED, 25 checks red. The `deadline_row lexer-empty` row now goes red as well, because its condition also reads BOUND_CLOCK. |
 | M-b | `cap_bound` stops setting BOUND_CAP | KILLED: R3 and the census went red. The run then hit the 900 s timeout under load. |
-| M-h | the bound-deadline emit becomes `ask` | **OWED**: no row completed within 900 s at load 80+, so the result is inconclusive, not a survival |
-| M-o (the F4 mutant, called M-n in the ruling; M-n was already taken) | `phys_walk` drops the literal fallback for a failed walk | **OWED**: killed at 913 s with no rows complete, inconclusive |
+| M-h | the bound-deadline emit becomes `ask` | At load 80+: inconclusive (no row completed within 900 s). Re-run at load about 20: KILLED, 41 checks red (every deadline_row, R1, R1b, R1-text, R2-reorder, R2-zero, R4, the census). |
+| M-o (the F4 mutant, called M-n in the ruling; M-n was already taken) | `phys_walk` drops the literal fallback for a failed walk | At load 80+: inconclusive. Re-run at load about 20: KILLED. R8-walk-home-parent and R8-walk-other went red with `got=none`, which is the original allow reproduced. |
 
-M-h and M-o remain a blocker for marking the PR ready until they are re-run on a quieter host.
+The re-run on 2026-12-07 at load about 20 gave a green control (135 of 135), killed M-h and killed M-o, and the live hook was untouched. The F7 ruling is discharged.
