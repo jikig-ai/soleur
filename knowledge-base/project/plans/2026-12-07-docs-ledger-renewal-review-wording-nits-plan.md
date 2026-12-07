@@ -126,14 +126,14 @@ liveness_signal:
   configured_in: plugins/soleur/skills/ship/references/ci-run-diagnosis.md (rename-guard merge bullet)
 error_reporting:
   destination: GitHub required-check status on the PR (secret-guards / rename-guard.sh exit code)
-  fail_loud: rename-guard.sh prints its rename-pair error and exits non-zero; a wrong rebase target shows as a non-empty git diff --quiet ORIG_HEAD HEAD
+  fail_loud: rename-guard.sh prints its rename-pair error and exits non-zero; a wrong rebase target fails git merge-base --is-ancestor <merge>^2 HEAD
 failure_modes:
   - mode: an agent rebases past a hit that the merge resolution introduced
     detection: the merged-in-side log check prints nothing for that path, which the bullet defines as a real finding
     alert_route: secret-guards stays red on the PR after the rebase
   - mode: an agent rebases onto an older merge's ^2 when there are several merges
-    detection: git diff --quiet ORIG_HEAD HEAD returns 1
-    alert_route: the bullet tells the agent to stop before force-pushing
+    detection: git merge-base --is-ancestor <newest merge>^2 HEAD fails (git diff --quiet ORIG_HEAD HEAD still returns 0 here, measured at review 2026-12-07)
+    alert_route: the bullet's step 5 requires both checks before the force-push
 logs:
   where: git history of ci-run-diagnosis.md and the PR's check-run logs
   retention: git history is permanent; GitHub Actions logs are kept 90 days
@@ -145,10 +145,10 @@ discoverability_test:
 ## Acceptance Criteria
 
 - [x] AC1: `grep -c 'on the T1, T2, T3, T4, T5, T2 follow-up and L5 follow-up rows' <archived decision-challenges.md>` = 1, and `git diff --stat origin/main...HEAD -- <archived decision-challenges.md>` reports `1 file changed, 1 insertion(+), 1 deletion(-)`.
-- [x] AC2: in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -c 'renamed or copied'` = 0 (the baseline is 1, so this check can fail) and `grep -c 'only added shows as a copy'` = 1.
-- [x] AC3: the same file has a count of 1 for each of `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <merge>^2` and `git diff --quiet ORIG_HEAD HEAD`. Its count for `git diff --quiet <merge> HEAD` is 0. The guard-flags command `--find-renames=5% --find-copies=5% --name-status --pretty=format: <merge>` is unchanged.
+- [x] AC2: in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, `grep -c 'renamed or copied'` = 0 (the baseline is 1, so this check can fail) and `grep -c 'shows as a copy (\`C\`) only when'` = 1 (amended at review, 2026-12-07: the reviewers measured that a file `main` adds is a `C` hit only when it is at least 5% similar to a file the same diff changed).
+- [x] AC3: the same file has a count of 1 for each of `<merge>^1..<merge>^2 -- <path>`, `git diff --quiet <merge>^2 <merge> -- <path>`, `git rebase <merge>^2` and `git diff --quiet ORIG_HEAD HEAD`. Its count for `git diff --quiet <merge> HEAD` is 0. Amended at review, 2026-12-07: the per-merge listing is `diff-tree -r --diff-filter=RC --find-renames=5% --find-copies=5% --name-status` (count 1), because `git log -1 --diff-filter=RC <merge>` walks back to an earlier commit when the merge has no hit; `git merge-base --is-ancestor <merge>^2 origin/main` and `git merge-base --is-ancestor <merge>^2 HEAD` each have a count of 1.
 - [x] AC4: `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` prints `[PASS]` for this branch's `decision-challenges.md`.
-- [x] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`.
+- [x] AC5: `git diff --name-only origin/main...HEAD` lists only the two edited files plus this plan and the files under `knowledge-base/project/specs/feat-one-shot-ledger-renewal-doc-nits/`. Amended at review, 2026-12-07: plus `knowledge-base/engineering/operations/secret-scanning.md` and the two 2026-09 learnings that still prescribed the override label for this case, each given a pointer to the bullet.
 
 ## Domain Review
 
