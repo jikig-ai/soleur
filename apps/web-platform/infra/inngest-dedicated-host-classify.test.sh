@@ -1207,9 +1207,9 @@ ISSUES_BRAKE="$(mktemp)"; SCRATCH+=("$ISSUES_BRAKE")
 printf '[{"number":11,"title":"[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken","labels":["ci/inngest-dedicated-host"]},{"number":12,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `awaiting-resume`\\n\\nolder detail"},{"number":13,"title":"[ci/inngest-dedicated-host] Dedicated inngest host is not serving","labels":["ci/inngest-dedicated-host"],"body":"verdict: `probe-unavailable`\\n\\nolder detail"}]\n' > "$ISSUES_BRAKE"
 run_gh_step "$BRAKE_BODY" "$ISSUES_BRAKE"
 assert "#13534 brake note EXECUTED: closes #12 and #13 (both not-serving titled), never #11 (consumer-broken); #12 gets the brake comment (rc $STEP_RC)" \
-  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 2 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=13 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -A1 '^=== issue close num=12 ' '$STEP_BODIES' | grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\""
+  "[[ \$(grep -c '^=== issue close' '$STEP_BODIES') -eq 2 && \$(grep -c '^=== issue close num=12 ' '$STEP_BODIES') -eq 1 && \$(grep -c '^=== issue close num=13 ' '$STEP_BODIES') -eq 1 && '$STEP_RC' -eq 0 ]] && grep -qF \"Now stopped by a standing brake (cutover_flag=rolled-back), tracked by #7674 — this issue's earlier recovery advice no longer applies.\" < <(grep -A1 '^=== issue close num=12 ' '$STEP_BODIES')"
 assert "#7674 …#12's close comment ends with 'Auto-closed by <run url>.' (RUN_URL via env)" \
-  "grep -A1 '^=== issue close num=12 ' '$STEP_BODIES' | grep -qE '^Now stopped by a standing brake .* no longer applies\\. Auto-closed by https://example\\.invalid/run/2\\.\$'"
+  "grep -qE '^Now stopped by a standing brake .* no longer applies\\. Auto-closed by https://example\\.invalid/run/2\\.\$' < <(grep -A1 '^=== issue close num=12 ' '$STEP_BODIES')"
 # FLAG reaches the step through env: an inline ${{ }} left in run: would not expand under bash.
 assert "#13534 …and its ::notice:: carries the flag passed via env" \
   "grep -qF '::notice::#7674 dedicated host stopped by a standing brake (cutover_flag=rolled-back)' '$STEP_LOG'"
