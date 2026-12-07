@@ -3518,11 +3518,18 @@ AFFECTED_PLUGINS_SOLEUR_TEST_LINT_REJECTED_REGISTER_TEST_SH_PATHS=(
 )
 
 # plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh — pins the
-# archive-kb.sh partial-run warning (#8416); the SUT path is composed at runtime
-# ("$ROOT/../scripts/archive-kb.sh"), which derivation cannot expand.
+# archive-kb.sh partial-run warning (#8416) and the archive-commit-check.sh rows
+# (retro #13543 item 3); both SUT paths and the git-fixture-env.sh source are
+# composed at runtime ("$ROOT/../scripts/<name>.sh"), which derivation cannot expand.
+# The R rows also extract the evidence route from archive-kb SKILL.md and the arm
+# check's selector from review-evidence-comment.md, both read through composed paths.
 AFFECTED_PLUGINS_SOLEUR_SKILLS_ARCHIVE_KB_TEST_ARCHIVE_KB_PARTIAL_RUN_TEST_SH_PATHS=(
+  "plugins/soleur/skills/archive-kb/SKILL.md"
+  "plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh"
   "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
   "plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh"
+  "plugins/soleur/skills/review/references/review-evidence-comment.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
