@@ -14,10 +14,14 @@ const {
   mockResendSend,
   mockAdminGetUserById,
   mockSetVapidDetails,
+  mockCaptureException,
+  mockCaptureMessage,
 } = vi.hoisted(() => ({
   mockResendSend: vi.fn(),
   mockAdminGetUserById: vi.fn(),
   mockSetVapidDetails: vi.fn(),
+  mockCaptureException: vi.fn(),
+  mockCaptureMessage: vi.fn(),
 }));
 
 vi.mock("web-push", () => ({
@@ -58,8 +62,8 @@ vi.mock("@/server/logger", () => ({
 }));
 
 vi.mock("@sentry/nextjs", () => ({
-  captureException: vi.fn(),
-  captureMessage: vi.fn(),
+  captureException: mockCaptureException,
+  captureMessage: mockCaptureMessage,
 }));
 
 import {
@@ -221,14 +225,84 @@ describe("sendDsarExportFailedEmail", () => {
     expect(call.html).toContain("/settings/privacy");
   });
 
-  test("returns false silently when user lookup fails", async () => {
+  test("returns false and mirrors to Sentry when user lookup fails (no raw userId or email)", async () => {
     mockAdminGetUserById.mockResolvedValueOnce({
       data: null,
       error: { message: "user not found" },
     });
     await expect(
+      sendDsarExportFailedEmail(USER_ID, JOB_ID, "workspace_source_unavailable"),
+    ).resolves.toBe(false);
+    expect(mockResendSend).not.toHaveBeenCalled();
+    expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
+    const [msg, ctx] = mockCaptureMessage.mock.calls[0];
+    expect(ctx).toMatchObject({
+      level: "error",
+      tags: {
+        feature: "dsar-export",
+        op: "dsar-export-failed-email-missing-address",
+      },
+      extra: {
+        jobId: JOB_ID,
+        reason: "workspace_source_unavailable",
+      },
+    });
+    expect(ctx.extra.userId).toBeUndefined();
+    expect(typeof ctx.extra.userIdHash).toBe("string");
+    const serialized = JSON.stringify({ msg, ctx });
+    expect(serialized).not.toContain(USER_EMAIL);
+    expect(serialized).not.toContain(USER_ID);
+  });
+
+  test("returns false and mirrors to Sentry when user has no email address", async () => {
+    mockAdminGetUserById.mockResolvedValueOnce({
+      data: { user: { id: USER_ID, email: null } },
+      error: null,
+    });
+    await expect(
       sendDsarExportFailedEmail(USER_ID, JOB_ID, "job_timeout"),
     ).resolves.toBe(false);
     expect(mockResendSend).not.toHaveBeenCalled();
+    expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
+    expect(mockCaptureMessage.mock.calls[0][1]).toMatchObject({
+      level: "error",
+      tags: {
+        feature: "dsar-export",
+        op: "dsar-export-failed-email-missing-address",
+      },
+      extra: { jobId: JOB_ID, reason: "job_timeout" },
+    });
+  });
+
+  test("returns false and mirrors Resend errors to Sentry with zero email PII", async () => {
+    mockResendSend.mockResolvedValueOnce({
+      data: null,
+      error: {
+        name: "validation_error",
+        message: `Recipient rejected: ${USER_EMAIL}`,
+        statusCode: 422,
+      },
+    });
+    await expect(
+      sendDsarExportFailedEmail(USER_ID, JOB_ID, "workspace_source_unavailable"),
+    ).resolves.toBe(false);
+    expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
+    const [msg, ctx] = mockCaptureMessage.mock.calls[0];
+    expect(ctx).toMatchObject({
+      level: "error",
+      tags: {
+        feature: "dsar-export",
+        op: "dsar-export-failed-email-send-error",
+      },
+      extra: {
+        jobId: JOB_ID,
+        reason: "workspace_source_unavailable",
+      },
+    });
+    expect(ctx.extra.userId).toBeUndefined();
+    expect(typeof ctx.extra.userIdHash).toBe("string");
+    const serialized = JSON.stringify({ msg, ctx });
+    expect(serialized).not.toContain(USER_EMAIL);
+    expect(serialized).not.toContain(USER_ID);
   });
 });

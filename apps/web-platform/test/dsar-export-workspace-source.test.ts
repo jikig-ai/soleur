@@ -922,16 +922,45 @@ describe("runExport — the job row is re-read before upload and before complete
       expect(warnSilentFallback.mock.calls[0][1]).toMatchObject({ extra: { jobId: job.id, kind: "failed" } });
     });
 
-    it("an email send that throws never fails a completed job", async () => {
+    it("an email send that throws never fails a completed job and mirrors to Sentry", async () => {
       buildNone();
       okUpload();
+      const err = new Error("resend down");
       sendReady.mockImplementation(async () => {
-        throw new Error("resend down");
+        throw err;
       });
       await runExport(job);
       expect(jobStatus).toBe("completed");
       expect(statusUpdates().map((u) => u.payload.status)).toEqual(["completed"]);
       expect(sendFailed).not.toHaveBeenCalled();
+      expect(warnSilentFallback).toHaveBeenCalledWith(
+        err,
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          extra: { jobId: job.id, kind: "ready" },
+        }),
+      );
+    });
+
+    it("a failed email send that throws keeps the failed job status and mirrors to Sentry", async () => {
+      withSource.mockImplementation(async () => {
+        throw new WorkspaceSourceUnavailableError("transient", 3);
+      });
+      const err = new Error("resend unavailable");
+      sendFailed.mockImplementation(async () => {
+        throw err;
+      });
+      await runExport(job);
+      expect(jobStatus).toBe("failed");
+      expect(warnSilentFallback).toHaveBeenCalledWith(
+        err,
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          extra: { jobId: job.id, kind: "failed" },
+        }),
+      );
     });
   });
 

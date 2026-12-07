@@ -48,6 +48,7 @@ re_evaluation_triggers:
   - "Any account deletion while a web host other than the one that runs it holds, or may hold, a working copy of that workspace. Interim cure: redeploy that host; no SSH (ruling D28, #13364)."
   - "Any prd account not classified owner, alias or team member (#12983 re-ruling, comment 7342716040)."
 addendum_2026_12_07: "PR #13664 (docs PR-A; conditioned on merge): Finding B (D28) / #13364 discharged; DPD §10.3(b) L2 + #13311 7-location claim sweep; CPO C3 dialog & T&C §14.1b confirmed; #13350, #13351, #13352, #13365, #13366, #13388, #13389, #13390, #13418, #13419, #13453 stay open."
+addendum_2026_12_07_pr_b: "PR #13678 (docs PR-B; conditioned on merge): #13366 (PA-36 (h) / D33 / D37 DSAR export completeness) & #13390 (0-population re-offer) discharged; CLO L4 + 2026-12-06 Art. 12(3) sentence across all 6 copies + sibling sweep; CTO failed-email Sentry mirror; #13350, #13351, #13352, #13365, #13388, #13389, #13418, #13419, #13453 stay open."
 ---
 
 # Counsel review audit — #13173 / PR #13348 (web-2's November 2026 serving and the live git-data store)
@@ -583,3 +584,50 @@ deploy, now means December 4, 2026 UTC. If the merge slips again, apply conditio
 - **In-PR condition — Merge-Date Condition (1):** PR `#13664` merges on `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date only the newly added publication and amendment dates (`December 7, 2026`, `2026-12-07`, `addendum_2026_12_07`, and PA-2's `Authority:` heading reference) across canonical docs, Eleventy mirrors, mirror hero lines, Art. 30 PA-2, `compliance-posture.md`, and this addendum, re-pin `LEGAL_DOC_SHAS`, and re-run all legal CI gates before merge; fixed historical dates (`March 18, 2026`, `November 5, 2026`, `December 4, 2026`, and historical `**Amended:** December 3, 2026` notices) never move.
 
 *Recorded 2026-12-07 by `soleur:legal:clo` as the Phase 5.5 internal counsel-review attestation for PR `#13664` (Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). External counsel re-review follows the frontmatter re-evaluation triggers of this audit and of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`. Draft material for counsel review, not legal advice.*
+
+---
+
+## Addendum — 2026-12-07 (PR #13678; docs PR-B — #13366 & #13390 discharge)
+
+**Conditioned on the merge of PR #13678.** Every discharge, status change, and publication record in this addendum fires on the merge of PR #13678 (closing `#13366` and `#13390`). If PR #13678 closes unmerged, this addendum is void. Existing frontmatter keys and all sections above remain verbatim as the signed historical record.
+
+### 1. Preconditions verified for `#13366` (PA-36 `(h)` / D33 / D37) & `#13390` discharge
+
+1. **PR `#13387` merged and deployed to both serving web hosts:** `8301f2a57f364ca0f2d6193f0532bffe673a146c` merged `2026-12-04T14:57:05Z` and deployed to both `soleur-web-platform` and `soleur-web-2` on **December 4, 2026** (release run `47359980662`; migrations 195–197 applied; `/health` serving `8301f2a57f`).
+2. **Export code behavior verified by symbol:** `resolveDsarWorkspaceSource`, `withDsarWorkspaceSource`, `storeDisabledVerdict`, `materializeExportTrees`, and `WorkspaceSourceUnavailableError` in `apps/web-platform/server/dsar-workspace-source.ts`; `resolveDsarWorkspacePath`, `ManifestRoot` (`workspace_source`, `uncommitted_changes_not_included`, `workspace_aliases`, `workspace_source_reason`, `co_member_worktrees_excluded`), `renderDsarExportReadme`, `dsarFailureReasonFor`, `sendJobEmailBounded`, and `runExport` in `apps/web-platform/server/dsar-export.ts`; and `DSAR_FAILURE_COPY.workspace_source_unavailable` / `sendDsarExportFailedEmail` in `apps/web-platform/server/notifications.ts`.
+3. **Post-deploy count-only export read recorded (`0` rows):** `#13366` `issuecomment-7480822635` (`2026-12-07T11:36Z`, count-only PostgREST `Prefer: count=exact`, `Range: 0-0`, no row content, no SSH): `public.dsar_export_jobs` = **0 rows** total; WORM 24-month `public.dsar_export_audit_pii` = **0 rows** total (neither table deletes rows on account erasure per migration `041_dsar_export_jobs.sql`); positive control `public.users` = **23 rows**. Conclusive `0`-account affected population during `2026-11-05`–`2026-12-04` and post-deploy through `2026-12-07`.
+4. **AC-P5 Sentry rule and gap count closed:** `#13559` (`dsar_workspace_source_unavailable`) closed via PR `#13561` (rule live `2026-12-06T04:41:53Z`, `apply-sentry-infra` run `47609392036`); `#13601` closed `2026-12-06` (`issuecomment-7451720641`: `0` `workspace_source_unavailable` job rows, `0` `op:dsar-workspace-source-unavailable` Sentry events, `0` `pin_fault` events in the `2026-12-04T14:57Z`–`2026-12-06T04:41:53Z` unpaged window; discharges `2026-12-counsel-review-13559.md` trigger 2 without firing triggers 1 or 3 and without editing that signed record).
+5. **CTO failed-email Sentry mirror landed in PR `#13678`:** failed `sendDsarExportFailedEmail` (missing email address or Resend error) and thrown errors in `sendJobEmailBounded` are mirrored to Sentry via `reportSilentFallback` / `warnSilentFallback` with zero email-address interpolation and unit-test coverage, making the `"we email you"` failure statement operationally observable (with `knowledge-base/engineering/operations/runbooks/dsar-export-failed-job.md` updated in lockstep).
+
+### 2. Scope discharged on merge of PR `#13678`
+
+- **PA-36 `(h)` / D33 / D37 and `#13366`:** discharged and closed (`Closes #13366`).
+- **`#13390` (re-offer tracker):** discharged and closed (`Closes #13390` per CLO ruling `R-L4-13390`) because the `2026-11-05`–`2026-12-04` defect window is permanently closed and the post-deploy count-only read across `dsar_export_jobs` and WORM `dsar_export_audit_pii` proves `0` affected accounts (`0` emails owed).
+- **Published legal disclosures & register (canonical + Eleventy mirrors + `LEGAL_DOC_SHAS` re-pin x3):**
+  - CLO `R-L4-EXPORT` replacement in DPD §5.3(a), Privacy Policy §8.1, and GDPR Policy §5.3 (present-tense behavior anchored at `December 4, 2026`, verbatim CLO `2026-12-06` Art. 12(3) sentence `"We will still answer your original request within one month of receiving it."`, historical `November 5, 2026`–`December 4, 2026` defect window, and `December 7, 2026` count-only check + standing `<legal@jikigai.com>` contact fallback).
+  - CLO `R-L4-SIBLING-SWEEP` across DPD §2.3(l), §2.3(ak), §5.3(a) parent bullet & exclusion list; Privacy Policy §4.7 (both hosted KB semantic search and Right of access / portability); GDPR Policy §3.7 (both Data-subject-rights fulfilment and hosted KB semantic search) & §5.3 parent bullet (canonical + mirrors), plus append-only `Superseded` markers in Art. 30 PA-36 `(h)` and PA-2 (`#13311` amendment). Updates the `#13311` export-qualification cross-references without modifying `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`.
+  - Five L7 export-temp-copy sentences (`DPD §4.2/§6.4`, `PP §5.7/§11`, `GP §2.2`) intentionally kept untouched while `#13365` stays OPEN.
+- **T&C, `TC_VERSION`, and Privacy Settings UI (`R-L4-AUDIT-CLOSE`):** `docs/legal/terms-and-conditions.md`, `TC_VERSION` (`2.6.1`), `TC_DOCUMENT_SHA`, `apps/web-platform/app/(dashboard)/dashboard/settings/privacy/page.tsx`, `apps/web-platform/components/settings/dsar-export-dialog.tsx`, and `apps/web-platform/components/settings/dsar-export-job-list.tsx` verified accurate with no edit required.
+
+### 3. Scope that stays OPEN (NOT discharged by PR `#13678`)
+
+- `#13350` (PA-36 `(f)` retention, class (ii) LIA, `(g)`/`(h)` re-run, external counsel Q1–Q4)
+- `#13351` (web-2 pool / weight-gate / operational follow-up)
+- `#13352` (web-2 weight-0 request-driven row alert instrument and D32 triggers — `#13366` limb superseded in `compliance-posture.md`, row remains OPEN)
+- `#13365` (working copies, agent conversation-resume records, and export temp copies on each web server's unencrypted system disk; non-overwrite on delete; docs PR-C)
+- `#13388` (orphan-sweep live reap arm)
+- `#13389` (follow-up from PR `#13387`)
+- `#13418` (erasure when the last remaining member of a shared workspace leaves)
+- `#13419` (shared-workspace / co-member copy in Delete Account dialog, `account_delete_initiate`, and login notice)
+- `#13453` (`accept_workspace_invitation` RPC intended-invitee check when invitee email is NULL + revocation at anonymisation)
+- **Permanent CLO condition (unchanged):** removing a serving web host from `SOLEUR_HOST_ROSTER` / the serving fleet requires an Art. 5(2) destruction/decommission record before retirement.
+
+### 4. Pre-merge condition — Merge-Date Condition (1)
+
+PR `#13678` is drafted for merge on `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date **only** the newly added publication and amendment dates (`**Last Updated:**`, Eleventy mirror hero lines, inline `amended December 7, 2026` tags, `2026-12-07` register/posture/addendum headers, and the `addendum_2026_12_07_pr_b` frontmatter key) to the actual UTC merge date, re-pin `LEGAL_DOC_SHAS`, and re-run all five legal CI gates before merge. Fixed historical and measurement dates (`November 5, 2026`, `December 2, 2026`, `December 4, 2026`, `December 6, 2026`, `"A count-only check on December 7, 2026"`, and all `**Amended:** December 3, 2026` / `Previous:` entries) never move. Ship-time CLO attestation runs on the final PR `#13678` diff at Phase 5.5.
+
+### 5. Ship-time attestation
+
+*Pending Phase 5.5 Counsel-Review CLO-Attestation Gate on the final PR `#13678` diff.*
+
+*Drafted 2026-12-07 by `soleur:legal:clo` as the binding pre-work ruling record for PR `#13678` (Soleur-as-tenant-zero v1 posture; operator veto retained). External counsel re-review follows this audit's frontmatter re-evaluation triggers. Draft material for counsel review, not legal advice.*

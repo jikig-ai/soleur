@@ -2541,6 +2541,12 @@ async function sendJobEmailBounded(jobId: string, kind: "ready" | "failed", send
     });
     const sent = send().catch((err: unknown) => {
       log.error({ jobId, kind, err }, "DSAR job email threw");
+      warnSilentFallback(err, {
+        feature: "dsar-export",
+        op: "dsar-export-email-throw",
+        message: `DSAR ${kind} email threw`,
+        extra: { jobId, kind },
+      });
       return false;
     });
     if ((await Promise.race([sent, timedOut])) === "timeout") {
