@@ -138,4 +138,4 @@ Detection relied on a manual backlog sweep. Each review round added one lifecycl
 |---|---|---|
 | #13697 | Damp issue flapping and unify the five filers into one shared filer. The job's worst case is still about 571 s against its 480 s `timeout-minutes`. | open |
 | #13698 | A resume in progress reads as not-serving for up to an hour after approval. | open |
-| #13699 | The witness streak listing pages through every retained artifact on every run (3,701 on 2026-12-07, kept 90 days); stop at the newest eligible one or cut retention. | open |
+| #13699 | The witness streak listing pages through every retained artifact on every run (3,705 on 2026-12-07 by `gh api "repos/jikig-ai/soleur/actions/artifacts?name=inngest-gate-witness-streak&per_page=1" --jq .total_count`, kept 90 days); stop at the newest eligible one or cut retention. | open |
