@@ -1121,7 +1121,9 @@ jobs:
             # Bounded: this runs inside the producer, before its outputs are written, so an unbounded
             # stall past the job timeout would replace awaiting-resume with a false "consumer is
             # broken" filing. A timeout (rc 124) takes the stage=gh fallback like any other failure.
-            WAIT_JSON="$(timeout 60 gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --branch main --event workflow_dispatch \
+            # 20 s, not 60: with the probe and guard reads ahead of it, 60 s put the job's worst case
+            # (~611 s) past its 8-minute timeout-minutes.
+            WAIT_JSON="$(timeout 20 gh run list --repo "$GH_REPO" --workflow cutover-inngest.yml --branch main --event workflow_dispatch \
               --status waiting --limit 10 --json url,displayTitle 2>"$WAIT_ERR")" || WAIT_RC=$?
             if [[ "$WAIT_RC" -eq 0 ]]; then
               WAIT_URLS="$(printf '%s' "$WAIT_JSON" | jq -r '.[] | select(.displayTitle == "cutover-inngest resume") | .url' 2>/dev/null)" || WAIT_JQ_RC=$?

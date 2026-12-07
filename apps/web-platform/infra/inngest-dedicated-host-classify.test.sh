@@ -1067,8 +1067,8 @@ assert "#13534 the dedicated arm keeps only waiting runs titled exactly 'cutover
 # awaiting-resume with a false consumer-broken filing. Comment-stripped, anchored on the call form,
 # and the arm's ONLY `gh run list`.
 WAIT_CODE="$(grep -vE '^[[:space:]]*#' "$ARM_BODY")"
-assert "#13534 the waiting-run call is exactly once 'WAIT_JSON=\"\$(timeout 60 gh run list ', the arm's only gh run list" \
-  "[[ \$(grep -cF 'WAIT_JSON=\"\$(timeout 60 gh run list --repo ' <<<\"\$WAIT_CODE\") -eq 1 && \$(grep -c 'gh run list' <<<\"\$WAIT_CODE\") -eq 1 ]]"
+assert "#13534 the waiting-run call is exactly once 'WAIT_JSON=\"\$(timeout 20 gh run list ', the arm's only gh run list" \
+  "[[ \$(grep -cF 'WAIT_JSON=\"\$(timeout 20 gh run list --repo ' <<<\"\$WAIT_CODE\") -eq 1 && \$(grep -c 'gh run list' <<<\"\$WAIT_CODE\") -eq 1 ]]"
 
 # T-D12 CENSUS (Guard 1 row 6): exactly ONE non-test caller passes a 5th argument (the evidence) to
 # classify_dedicated_host — the workflow arm. A second caller passing a literal `seen` would grade
@@ -1307,6 +1307,7 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # live author shape.
 # 245 -> 246 (#7674 review Q3, +1): the no-live-scheduler lookup is title-filtered — a newer unrelated
 # issue under its label is never commented on or edited (1; #31's row now runs against both issues).
+# 246 (#13534 review E1, +0): the waiting-run pin now reads `timeout 20 gh run list` (in place).
 EXPECTED_ASSERTIONS=246
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
