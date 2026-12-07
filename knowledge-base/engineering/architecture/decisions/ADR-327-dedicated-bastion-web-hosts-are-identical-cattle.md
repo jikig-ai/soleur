@@ -528,3 +528,45 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 - **The stored budget.** Measured with B and its review round (terraform 1.17.2, fixture inputs, 2026-12-06):
   `bastion.test.sh` BUDGET printed raw 61,245 B, stored 26,132 B against the 32,768 B cap (the PR body's
   "user_data headroom" section); that row and the plan-time precondition hold the cap.
+
+## Addendum — 2026-12-07 (#12867 jump PR, J-a)
+
+**Status: adopting until J-b merges.** At J-a's merge the holder is still web-1 and every gate below is armed. The
+bastion path goes live only with J-b's flip of the holder. Plan:
+`knowledge-base/project/plans/2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
+Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `bastion-host.md`, "The jump holder".
+
+- **The split.** The jump PR is four PRs: J-log (#13671), J-a, J-b (the flip, and the ADR-220 D1a/D4 and ADR-114 I2
+  edits, T6), J-c. J-a amends only this ADR. It moves no caller onto the bastion and adds no CI SSH destination, so the
+  2026-12-07 "No re-read" clause covers it: `jump_holder` stays web-1, `tunnel_connector_holders` does not exist yet, and
+  no bastion user_data input changes.
+- **Role map (F1, R12).** `var.jump_holder` (default `"web-1"`) replaces the `jump` field of `var.web_hosts`, as the
+  2026-12-01 "Roles" bullet ruled. `local.jump_role_private_ips` in `tunnel.tf` maps every web host plus `bastion` to an
+  address; `bastion` resolves to the literal `local.bastion_private_ip`, so the per-merge `-target` set gains no bastion
+  resource. The `ssh.` ingress renders `ssh://10.0.1.10:22`, as before. A precondition on the tunnel config refuses any
+  value other than the committed default, so the holder moves only by a merged edit, never by a `TF_VAR_` override.
+  `scripts/lib/jump-holder.sh` reads the same default for every non-Terraform reader.
+- **The generator (F3, F4, R1, R8).** `.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh` is the bridge's only
+  ssh_config writer. One holder table maps a holder to its jump login, alias, algorithm and pin. It emits `Host jump` and
+  one `ProxyJump jump` block per other target, each with its own login and pin. The holder's own name and address are
+  aliases of `Host jump`, so the holder is never a hop to itself. Bash callers get `ssh -F <config>`, with no NAT. In
+  Terraform mode the bridge NATs the holder's public IP to the jump listener and each other web host's public IP to a
+  `-L` forward through `jump`. git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
+  `GIT_DATA_SSH`. A dropped forward fails loud and is not respawned (R5). `teardown.sh` undoes the bridge on every exit.
+- **The pin (F5, T2, R10, R11).** `apps/web-platform/infra/bastion-ssh-host-key.pub` pins the Terraform host key, written
+  by `scripts/capture-bastion-host-key.sh` after a three-way fingerprint match. A precondition on `hcloud_server.bastion`
+  requires the pin to equal the key. Until the capture it is red on every plan that includes the bastion, which is the
+  hold: J-a does not merge before the capture. The replace route refuses any plan that deletes or creates
+  `tls_private_key.bastion_host_ssh`, at the gate and again at TOCTOU, recovery included.
+- **DR-1 and C2 (T1, R4).** `tests/scripts/lib/jump-holder-gate.sh` gives one verdict from the committed holder and a live
+  read of the `ssh.` ingress; a failed read is never `clear`. A bastion replace refuses unless it is `clear` (recovery
+  exempt). `ci_key_rotation_gate` runs on the saved plan before every apply of this root and refuses a plan that deletes
+  or creates `tls_private_key.ci_ssh` unless it is `clear`, because the bastion bakes the CI key as `soleur-jump`'s and
+  is never re-rendered. A plan that does not touch the key passes with no live read. Rotation order: drain, rotate,
+  replace, flip back.
+- **The probe (F6, T7, R2).** `jump-dial-probe.yml` is dispatch-only, main-only and read-only. It checks the holder arm:
+  `jump`, then each other target's banner and pinned host key, with no identity offered to a target. Each dispatch needs
+  the owner's typed go. It does not call J-log's reader (T7). The bastion rehearsal arm, its generator hosts, a
+  `github -> bastion` C4 edge and a new ledger row move to J-b (R2), because that arm adds a CI SSH destination.
+- **Sequencing.** J-log and J-a both edit this ADR, `bastion.tf`, `model.c4`, the ledger and
+  `terraform-target-parity.test.ts`. Whichever merges second rebases and re-runs those checks.

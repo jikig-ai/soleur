@@ -109,9 +109,12 @@ Nothing is destroyed by any refusal before the apply, but the closing words diff
 | The birth-readiness interlock (`bastion-host-replace is HELD: ...`) | `Nothing was planned or created.` |
 | The plan itself failed, or its JSON could not be read for masking | `Nothing was destroyed.` / `Fail-closed: nothing was destroyed.` |
 | The replace gate | The gate's ABORT line ends `NOTHING HAS BEEN DESTROYED — this gate runs before the apply. Next: dispatch with plan_only=true and read the summary's live-id and next-dispatch lines.`; the step's own line ends `NOTHING HAS BEEN DESTROYED.` |
+| The jump-holder refusal, DR-1 (`bastion_replace_jump_refusal: ABORT — <verdict>: ...`; "The jump holder" below) | The ABORT line ends like the replace gate's; the step's own line ends `NOTHING HAS BEEN DESTROYED.` |
+| The CI-key rotation gate, C2 (`ci_key_rotation_gate: ABORT — <verdict>: ...`; "The jump holder" below) | The ABORT line ends `NOTHING HAS BEEN APPLIED.`; the step's own line ends `NOTHING HAS BEEN DESTROYED.` |
 | The stock preflight | `Nothing was destroyed. Read the ::error:: lines above before any re-dispatch.` |
 | The stock preflight could not read `HCLOUD_TOKEN` (`stock-preflight ABORT: cannot read HCLOUD_TOKEN — cannot PROVE stock.`) | `Fail-closed: an unreadable token is not evidence of availability.` |
 | The TOCTOU re-pin (the server or the firewall changed, or the re-read failed) | `Nothing applied.` |
+| The TOCTOU re-checks of R10 and DR-1 ("The jump holder" below) | `Nothing applied.` |
 
 A missing Doppler or R2 credential ends with no such clause; it also stops before any plan.
 
@@ -398,6 +401,117 @@ page is missed beats and then `reason=egress_refresh_stale` ("Heartbeat" above),
 beats until the next ready boot. Those pages are expected: record them on the `action-required` issue boot-verify filed
 for the not-ready boot (or on #12867 for a ready PR B replace), and close the mirror's `[ci/betterstack-incident]` P1
 issue for each with a link to that issue. Do not act on them separately.
+
+## The jump holder (#12867 J-a)
+
+Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds only the acts. No SSH: every reading
+below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
+
+**What it is.** `variable "jump_holder"` in `apps/web-platform/infra/variables.tf` names the host that CI's `ssh.`
+ingress lands on: a `var.web_hosts` key or `bastion`. It is `web-1` until J-b. Only a merged edit of that default moves
+it: the precondition on `cloudflare_zero_trust_tunnel_cloudflared_config.web` refuses any other value, so a
+`TF_VAR_jump_holder` override fails every plan (R12). Each merge that changes it needs the owner's typed go.
+
+**Reading it.**
+
+- Committed: `bash -c 'source scripts/lib/jump-holder.sh && jump_holder_committed .'` prints the default.
+- Committed and live, as DR-1 and C2 read them: `bash -c 'source tests/scripts/lib/jump-holder-gate.sh && jump_holder_verdict .'`
+  prints one word: `clear`, `bastion-committed`, `committed-unreadable`, `bastion-live` or `live-unreadable`. It reads
+  `CF_API_TOKEN` from Doppler `prd_terraform` and the tunnel ids from `terraform output` of an initialised
+  `apps/web-platform/infra`. A failed read is `live-unreadable`, never `clear`.
+- In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`.
+  Done is `reason=ok holder=web-1`. `jump_hostkey_mismatch` means `ssh.` lands on a host other than the holder: stop,
+  do not re-dispatch, and read `jump_holder_verdict`.
+
+### Capturing the bastion pin, and a birth
+
+`apps/web-platform/infra/bastion-ssh-host-key.pub` pins the bastion's Terraform-minted ED25519 host key
+(`tls_private_key.bastion_host_ssh`). A precondition on `hcloud_server.bastion` fails every plan that includes the
+bastion until the pin equals that key; its message names the capture script. A replace never changes the key (R10,
+below), so the pin is captured once per key. Before the first capture the pin holds only its header, and
+`bastion-ssh-host-key.test.sh` and any plan that includes the bastion are red by design (the T2 hold). Never fill the
+pin with any other key line.
+
+1. **Capture.** From a session that can read `prd_terraform`, after `terraform init` of `apps/web-platform/infra`, the
+   agent runs `bash scripts/capture-bastion-host-key.sh --expect-fingerprint <published fingerprint>`. For the key in
+   state today the published value is `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU` (#12867 comment 7485856633).
+   The script refuses under CI. It prints three fingerprints (`ssh-keygen -lf` of the key it read, `terraform output
+   bastion_ssh_host_key_fingerprint`, and the expected value) and writes the pin only when all three are equal.
+2. **Pin PR.** `bash apps/web-platform/infra/bastion-ssh-host-key.test.sh` must pass. Commit the pin in a PR and merge it.
+3. **Re-dispatch the birth (a fresh birth only).** A birth mints a new key, unknown at plan time, so the precondition
+   defers to the apply. It fails there, after the key is created and before the server is: the run is red and no
+   server exists. Publish the new key's fingerprint on the tracking issue, capture it (step 1), merge the pin (step 2),
+   then rehearse the birth again (`plan_only=true`; the commit moved, so copy the new `@<sha>`) and run the real birth
+   ("Birth" above). On the re-run the key plans as a no-op, which the birth gate admits (`key_touched` counts only
+   update, delete and forget).
+
+### Replacing the bastion: R10 and DR-1
+
+The replace's plan step and its TOCTOU step both run two refusals before the apply. Neither has a bypass.
+
+- **R10, the host key.** `bastion_host_replace_gate`, and `bastion_replace_host_key_refusal` at TOCTOU, refuse any plan
+  that deletes or creates `tls_private_key.bastion_host_ssh`, on both arms, recovery included. A replace never mints a
+  host key. Rotation is #13116's pin-first sequence ("Deliberate host-key rotation" below).
+- **DR-1, the jump holder.** `bastion_replace_jump_refusal <pin>` refuses unless `jump_holder_verdict` is `clear`.
+  Pin `none` (recovery) passes without a read. The ABORT line names the verdict:
+  - `bastion-committed`: the committed holder is the bastion. Merge the drain PR (`jump_holder` back to a web host) on
+    the owner's typed go, wait for its push-apply, check that `jump_holder_verdict` prints `clear`, then rehearse the
+    replace again.
+  - `bastion-live`: the committed holder is a web host, but the live `ssh.` ingress is still `ssh://10.0.1.70:22`. The
+    drain's push-apply has not landed or failed. Read that run; once it is green, read the verdict again.
+  - `live-unreadable`: the Cloudflare read failed. Read the step's log for the credential or API cause, fix it, then
+    rehearse again.
+  - `committed-unreadable`: the `jump_holder` block in `variables.tf` is not in the shape the reader accepts. Fix it in a PR.
+
+### CI-key rotation (C2)
+
+The bastion bakes the CI public key as `soleur-jump`'s authorized key and never re-renders it (ADR-327 addendum
+2026-12-05). Rotating `tls_private_key.ci_ssh` while the bastion holds the jump cuts every CI dial through it.
+`ci_key_rotation_gate` runs on the saved plan before every apply of `apps/web-platform/infra`. A plan that neither
+deletes nor creates `tls_private_key.ci_ssh` passes with no live read. One that does passes only on `clear`.
+
+Run the gate first, on the saved plan of the rotation:
+
+```bash
+terraform -chdir=apps/web-platform/infra show -json tfplan > plan.json && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json'
+```
+
+The order is drain, rotate, replace, flip back:
+
+1. **Drain.** Move the holder off the bastion: merge the drain PR on the owner's typed go. Done when
+   `jump_holder_verdict` prints `clear`. While the holder is web-1, this is already true.
+2. **Rotate.** The rotation in `ci-ssh-key.tf`'s "Rotation" comment. The gate passes.
+3. **Replace.** "Replacing the bastion" above, so the bastion bakes the new key.
+4. **Flip back.** The merge that sets the holder to `bastion` again, on the owner's typed go.
+
+An ABORT reads `ci_key_rotation_gate: ABORT — <verdict>: ...` and ends `NOTHING HAS BEEN APPLIED.` The verdict words
+mean what they mean for DR-1 above.
+
+### The jump-dial probe
+
+`jump-dial-probe.yml` checks the holder's path end to end. It runs only on dispatch, only from `main`, and is
+read-only: `Host jump` first, then each target that is not the holder (with holder web-1: web-2 and git-data). It logs
+in to no target: it reads each target's banner through the jump and checks that the target answers with its pinned
+host key, offering no identity. Each dispatch needs the owner's typed go naming the command. No bash-mode bridge caller
+(`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched after a change to
+the bridge or the holder until the probe prints `verdict=PASS`.
+
+```bash
+gh workflow run jump-dial-probe.yml --ref main
+gh run list --workflow jump-dial-probe.yml --event workflow_dispatch -L1 --json databaseId,url
+gh run watch <id> --exit-status
+gh run view <id> --log | grep -m1 'SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict='
+```
+
+Done is `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3` (`targets` counts `jump` too). One line per
+host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> banner=ok hostkey=ok`. On `FAIL`, read
+those lines. `hostkey=mismatch` on `jump` means `ssh.` lands on a host other than the holder. `hostkey=jump_refused`
+on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
+were not tried.
+
+### Reverting J-a
+
+<!-- revert recipe: filled by the J-a revert rehearsal -->
 
 ## First-boot window
 
