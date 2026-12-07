@@ -503,7 +503,8 @@ case "$verb" in
       shift 2
     done
     [[ "$repo" == "$STUB_GH_REPO" && -n "$label" && "$state" == open && -n "$json" ]] || refuse "issue list repo=$repo label=$label"
-    out="$(jq -c --arg l "$label" '[.[] | select(.labels | index($l)) | {number, title}]' "$STUB_GH_ISSUES")"
+    # Only the --json keys asked for are served (as gh does), so a lookup that drops `title` sees null.
+    out="$(jq -c --arg l "$label" --arg j "$json" '($j | split(",")) as $k | [.[] | select(.labels | index($l)) | with_entries(select(.key as $x | $k | index($x)))]' "$STUB_GH_ISSUES")"
     if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
     exit 0 ;;
   "issue create"|"issue comment"|"issue close"|"issue edit")
@@ -587,6 +588,29 @@ run_storage "$ISSUES_STORAGE_SEAL" SEAL_OUTCOME=failure STUB_GH_VIEW_RC=1
 SB="$(cat "$SF_BODIES")"
 assert "#13660 storage filer EXECUTED, the body read fails: comments and edits #22 anyway, and warns (rc $SF_RC)" \
   "[[ \$(grep -c '^=== issue comment num=22 ' <<<\"\$SB\") -eq 1 && \$(grep -c '^=== issue edit num=22 ' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]] && grep -qF '::warning::#13660 could not read issue #22 body (rc=1); commenting anyway' '$SF_OUT'"
+
+# E16: the refusal and crash filers' title-filtered dedupe, EXECUTED. #22 (storage, listed NEWEST) sits
+# under the same label as #21 (refusal): the refusal filer must comment on #21 only, and the crash filer
+# (no crash issue open) must file its own title — neither ever touches #22.
+ISSUES_STORAGE_FIRST="$FIXTURE_DIR/issues-storage-first.json"
+printf '[{"number":22,"title":"[ci/inngest-gate-witness] streak storage failed","labels":["ci/inngest-gate-witness"]},{"number":21,"title":"[ci/inngest-gate-witness] execute-gate unsatisfiable by cron","labels":["ci/inngest-gate-witness"]}]\n' > "$ISSUES_STORAGE_FIRST"
+WS_RC=0; WS_BODIES=""
+run_wstep() { # $1 = step name prefix; $2 = issues JSON; then KEY=VAL env overrides
+  local body="$FIXTURE_DIR/wstep-body.sh" issues="$2" name="$1"; shift 2
+  extract_run "$name" > "$body"
+  WS_BODIES="$(mktemp "$FIXTURE_DIR/ws-bodies.XXXX")"; WS_RC=0
+  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" RUN_URL=https://example.invalid/run/9
+    for kv in "$@"; do export "${kv?}"; done
+    export STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$issues" STUB_GH_BODIES="$WS_BODIES" STUB_REFUSALS="$REFUSALS"
+    export PATH="$FIXTURE_DIR/bin:$PATH"
+    bash --noprofile --norc -eo pipefail "$body" ) >/dev/null 2>&1 || WS_RC=$?
+}
+run_wstep "$F_REFUSAL" "$ISSUES_STORAGE_FIRST" TOKEN=stale_row FLAG=rolled-back STREAK=8
+assert "#8080 refusal filer EXECUTED beside a newer storage issue: comments on #21 only, never #22, no create (rc $WS_RC)" \
+  "[[ \$(grep -c '^=== issue comment num=21 ' '$WS_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$WS_BODIES') -eq 1 && '$WS_RC' -eq 0 ]]"
+run_wstep "$F_CRASH" "$ISSUES_STORAGE_FIRST" WITNESS_OUTCOME=failure CRASH_REASON=unknown
+assert "#8080 crash filer EXECUTED beside a storage and a refusal issue: files its own title, comments on neither (rc $WS_RC)" \
+  "[[ \$(grep -cxF '=== issue create title=[ci/inngest-gate-witness] witness consumer is broken' '$WS_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$WS_BODIES') -eq 1 && '$WS_RC' -eq 0 ]]"
 
 # T-W4b: the witness body with a --file-refusal helper that prints a TOKEN (the `*)` misdispatch).
 # The step must still write every output (seal needs its verdict), then fail LOUDLY so the crash
@@ -726,7 +750,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # 158 -> 161 (#13660 review E4, +3): the storage filer comments only on a failed-set change — same set
 # (no comment, one edit), different set (comment + edit, new set first), unreadable body (comment +
 # edit + warning).
-EXPECTED_ASSERTIONS=161
+# 161 -> 163 (#8080 review E16, +2): the refusal filer comments on its own issue beside a newer
+# storage issue (1), and the crash filer files its own title there (1). E15: the strict stub now serves
+# only the requested --json keys (no assertion change).
+EXPECTED_ASSERTIONS=163
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
