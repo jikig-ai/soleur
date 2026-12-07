@@ -361,7 +361,7 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
         return await as(t, "service_role", null, () =>
           t.savepoint(async (sp) => {
             const [r] = await sp.unsafe(`select public.${fn}(${list}) as r`, vals as never[]);
-            return { data: (r as { r: unknown }).r, error: null };
+            return { data: (r as unknown as { r: unknown }).r, error: null };
           }),
         );
       } catch (e) {
