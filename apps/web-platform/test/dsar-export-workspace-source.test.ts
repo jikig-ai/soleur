@@ -185,6 +185,27 @@ vi.mock("@/server/observability", async (importOriginal) => ({
   reportSilentFallback: (...a: unknown[]) => reportSilentFallback(...a),
   warnSilentFallback: (...a: unknown[]) => warnSilentFallback(...a),
 }));
+const childLogError = vi.fn();
+vi.mock("@/server/logger", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/server/logger")>();
+  return {
+    ...real,
+    createChildLogger: (name: string) => {
+      const child = real.createChildLogger(name);
+      return new Proxy(child, {
+        get(target, prop, receiver) {
+          if (prop === "error") {
+            return (...args: unknown[]) => {
+              childLogError(...args);
+              return (target.error as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+    },
+  };
+});
 const withSource = vi.fn();
 vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/server/dsar-workspace-source")>();
@@ -245,6 +266,7 @@ beforeEach(() => {
   onFailedUpdate = () => {};
   reportSilentFallback.mockReset();
   warnSilentFallback.mockReset();
+  childLogError.mockReset();
   statusReads = 0;
   storageRemoveHangs = false;
   onStorageRemove = () => {};
@@ -922,16 +944,121 @@ describe("runExport — the job row is re-read before upload and before complete
       expect(warnSilentFallback.mock.calls[0][1]).toMatchObject({ extra: { jobId: job.id, kind: "failed" } });
     });
 
-    it("an email send that throws never fails a completed job", async () => {
+    it("an email send that throws never fails a completed job and mirrors to Sentry via reportSilentFallback without redundant log.error (#8629)", async () => {
       buildNone();
       okUpload();
+      const err = new Error("resend down");
       sendReady.mockImplementation(async () => {
-        throw new Error("resend down");
+        throw err;
       });
       await runExport(job);
       expect(jobStatus).toBe("completed");
       expect(statusUpdates().map((u) => u.payload.status)).toEqual(["completed"]);
       expect(sendFailed).not.toHaveBeenCalled();
+      expect(warnSilentFallback).not.toHaveBeenCalled();
+      expect(childLogError).not.toHaveBeenCalled();
+      expect(reportSilentFallback).toHaveBeenCalledWith(
+        { name: "Error", message: "resend down" },
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: "DSAR ready email threw",
+          extra: { jobId: job.id, kind: "ready", afterTimeout: false },
+        }),
+      );
+      expect(reportSilentFallback.mock.calls[0][0]).not.toBeInstanceOf(Error);
+    });
+
+    it("a synchronous throw from the email helper is caught and mirrored via reportSilentFallback", async () => {
+      buildNone();
+      okUpload();
+      const err = new Error("sync throw before promise");
+      sendReady.mockImplementation(() => {
+        throw err;
+      });
+      await runExport(job);
+      expect(jobStatus).toBe("completed");
+      expect(warnSilentFallback).not.toHaveBeenCalled();
+      expect(childLogError).not.toHaveBeenCalled();
+      expect(reportSilentFallback).toHaveBeenCalledWith(
+        { name: "Error", message: "sync throw before promise" },
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: "DSAR ready email threw",
+          extra: { jobId: job.id, kind: "ready", afterTimeout: false },
+        }),
+      );
+      expect(reportSilentFallback.mock.calls[0][0]).not.toBeInstanceOf(Error);
+    });
+
+    it("an email rejection arriving after the 15 s timeout tags afterTimeout: true", async () => {
+      buildNone();
+      okUpload();
+      let rejectSend!: (e: Error) => void;
+      sendReady.mockImplementation(
+        () =>
+          new Promise<boolean>((_resolve, reject) => {
+            rejectSend = reject;
+          }),
+      );
+      const err = new Error("late resend rejection");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = runExport(job);
+        await vi.waitFor(() => expect(sendReady).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(15_000);
+        await run;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(warnSilentFallback).toHaveBeenCalledTimes(1);
+      expect(warnSilentFallback.mock.calls[0][1]).toMatchObject({
+        op: "dsar-export-email-timeout",
+        extra: { jobId: job.id, kind: "ready" },
+      });
+      rejectSend(err);
+      await vi.waitFor(() => expect(reportSilentFallback).toHaveBeenCalledTimes(1));
+      expect(childLogError).not.toHaveBeenCalled();
+      expect(reportSilentFallback).toHaveBeenCalledWith(
+        { name: "Error", message: "late resend rejection" },
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: "DSAR ready email threw",
+          extra: { jobId: job.id, kind: "ready", afterTimeout: true },
+        }),
+      );
+      expect(reportSilentFallback.mock.calls[0][0]).not.toBeInstanceOf(Error);
+    });
+
+    it("a failed email send that throws keeps the failed job status and mirrors to Sentry via reportSilentFallback without redundant log.error (#8629)", async () => {
+      withSource.mockImplementation(async () => {
+        throw new WorkspaceSourceUnavailableError("transient", 3);
+      });
+      const err = new Error("resend unavailable");
+      sendFailed.mockImplementation(async () => {
+        throw err;
+      });
+      await runExport(job);
+      expect(jobStatus).toBe("failed");
+      expect(warnSilentFallback).not.toHaveBeenCalled();
+      const emailThrowLogCalls = childLogError.mock.calls.filter(
+        (c) =>
+          c.includes("DSAR job email threw") ||
+          c.some((a) => typeof a === "object" && a !== null && (a as { err?: unknown }).err === err),
+      );
+      expect(emailThrowLogCalls).toEqual([]);
+      expect(reportSilentFallback).toHaveBeenCalledWith(
+        { name: "Error", message: "resend unavailable" },
+        expect.objectContaining({
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: "DSAR failed email threw",
+          extra: { jobId: job.id, kind: "failed", afterTimeout: false },
+        }),
+      );
+      expect(reportSilentFallback.mock.calls[0][0]).not.toBeInstanceOf(Error);
     });
   });
 
