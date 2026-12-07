@@ -642,6 +642,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_ARM_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/test/destructive-command-guard-hook.test.sh:1029
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # real read: the bound-deadline tail row (destructive-command-guard-hook.test.sh)
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -658,6 +659,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # real read: the bound-deadline tail row (one hop: the mutation suite runs the hook suite)
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )

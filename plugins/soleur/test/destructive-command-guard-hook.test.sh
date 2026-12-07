@@ -1405,7 +1405,8 @@ _readme_row "README: the line after it (prefer running the refused command yours
 # the ADR is flattened first, so a re-wrapped paragraph still passes)
 _TAILDOC_LABEL="README roster and ADR-277: each copy of the bound-deadline tail carries the absolute-cd split instruction"
 if want_row "$_TAILDOC_LABEL"; then
-  _adr277="$(ls "$REPO_ROOT"/knowledge-base/engineering/architecture/decisions/ADR-277-*.md 2>/dev/null | head -n 1)"
+  # Named literally, so the affected-tests edge on this exact file covers the read (test-affected-kb-consumers).
+  _adr277="$REPO_ROOT/knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"
   _td_why=""
   for _f in "$REPO_ROOT/.claude/hooks/README.md" "$_adr277"; do
     _flat=""; [[ -n "$_f" && -f "$_f" ]] && _flat="$(tr '\n' ' ' < "$_f" | tr -s ' ')"
