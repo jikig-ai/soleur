@@ -9,6 +9,8 @@
 #
 # USAGE:
 #   inngest-gate-witness-classify.sh <token> [cutover_flag]   → prints satisfy | refusal | suppressed
+#   inngest-gate-witness-classify.sh --file-refusal <action> <streak>
+#                                                             → prints true | false (#13660)
 #   inngest-gate-witness-classify.sh --selftest               → prints "inngest-gate-witness-classify selftest: ok"
 #
 # <token> is the stdout verdict of `inngest_execute_registry_gate`
@@ -39,6 +41,24 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _IGW_LIB="${INNGEST_HOST_DARK_GATE_LIB:-$REPO_ROOT/tests/scripts/lib/inngest-host-dark-gate.sh}"
 # shellcheck source=tests/scripts/lib/inngest-host-dark-gate.sh
 source "$_IGW_LIB" 2>/dev/null || true
+
+# #13660 (CTO rulings F6/R3): the refusal-FILING threshold. The witness step used to test
+# `steps.witness.outputs.streak >= 8` inside the workflow `if:`, where it could not be unit-tested
+# (the repo's gha-expr.py evaluator has no relational operators) and where it shared one `||` chain
+# with the streak-STORAGE failures, so a storage failure filed under the refusal title. The decision
+# boundary now lives here, where an off-by-one or string-vs-number bug reddens a table row.
+IGW_REFUSAL_FILE_STREAK=8
+
+# $1 = witness action, $2 = new streak. Prints exactly `true` or `false`, never a token: the filer
+# tests `== 'true'`. A non-decimal streak is `false` (nothing measured, nothing to file).
+inngest_gate_witness_file_refusal() {
+  local action="${1:-}" streak="${2:-}"
+  if [[ "$action" == "refusal" && "$streak" =~ ^[0-9]{1,9}$ ]] && (( 10#$streak >= IGW_REFUSAL_FILE_STREAK )); then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
 
 # $1 = gate verdict token, $2 = newest cutover flag (may be empty/unknown)
 inngest_gate_witness_classify() {
@@ -79,6 +99,16 @@ case "${1:-}" in
     [[ "$(inngest_gate_witness_classify stale_row armed)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify flag_armed rolled-back)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify not_a_token aborted)" == "refusal" ]] || ok=0
+    [[ "$(inngest_gate_witness_file_refusal refusal 8)" == "true" ]] || ok=0
+    [[ "$(inngest_gate_witness_file_refusal refusal 7)" == "false" ]] || ok=0
+    [[ "$(inngest_gate_witness_file_refusal suppressed 12)" == "false" ]] || ok=0
+    [[ "$(inngest_gate_witness_file_refusal refusal '')" == "false" ]] || ok=0
+    # The output is a boolean, never a token (a token would silence the `== 'true'` filer).
+    for _a in refusal suppressed satisfy x; do
+      for _s in 0 8 9 '' x; do
+        [[ "$(inngest_gate_witness_file_refusal "$_a" "$_s")" =~ ^(true|false)$ ]] || ok=0
+      done
+    done
     if [[ "$ok" -eq 1 ]]; then
       echo "inngest-gate-witness-classify selftest: ok"
       exit 0
@@ -86,8 +116,13 @@ case "${1:-}" in
     echo "inngest-gate-witness-classify selftest: FAILED" >&2
     exit 1
     ;;
+  # Dispatched BEFORE the `*)` token arm: there, `--file-refusal` would be classified as an
+  # unknown token and print `refusal`, and the `== 'true'` filer would never fire.
+  --file-refusal)
+    inngest_gate_witness_file_refusal "${2:-}" "${3:-}"
+    ;;
   "")
-    echo "usage: $0 <token> [cutover_flag] | --selftest" >&2
+    echo "usage: $0 <token> [cutover_flag] | --file-refusal <action> <streak> | --selftest" >&2
     exit 2
     ;;
   *)

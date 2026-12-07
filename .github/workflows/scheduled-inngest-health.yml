@@ -74,7 +74,12 @@ jobs:
       # unit-tested classifier/age-gate helpers (scripts/inngest-liveness-classify.sh,
       # scripts/inngest-restart-age-gate.sh) — the decision logic is out of the inline
       # workflow bash and under scripts/*.test.sh coverage.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # #13660: `id: checkout` so the six producer steps (`dedicated`, `witness-fetch`, `witness`,
+      # `witness-seal`, `witness-assert`, `witness-upload`) can gate on
+      # `steps.checkout.outcome == 'success'` — without the repository they cannot run, and an
+      # always() producer run without it files a false "consumer is broken" issue.
+      - id: checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Load deploy-channel credentials
         uses: ./.github/actions/infra-credentials
         with:

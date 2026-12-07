@@ -97,6 +97,33 @@ fi
 FAIL=$((FAIL - 1))
 echo "  (c_case harness canary OK — deliberate FAIL above is expected and subtracted)"
 
+echo "== --file-refusal threshold (#13660 T-W1) =="
+# The refusal-filing threshold lives in the classifier, not in a workflow `if:` (gha-expr.py has no
+# relational operators, and `>=` on an Actions string is a coercion trap). Every output must be
+# exactly `true` or `false` — a TOKEN (e.g. `refusal`, which the `*)` arm prints for an unknown
+# argument) would make the `== 'true'` filer never fire.
+FV=0
+fr_case() { # $1 action, $2 streak, $3 expected
+  local got; got="$(bash "$SUT" --file-refusal "$1" "$2" 2>/dev/null)"
+  FV=$((FV + 1))
+  assert "--file-refusal '$1' '$2' -> $3 (got '$got')" "[[ '$got' == '$3' ]]"
+}
+fr_case refusal    8   true
+fr_case refusal    7   false
+fr_case refusal    12  true
+fr_case suppressed 12  false
+fr_case satisfy    9   false
+fr_case refusal    ""  false
+fr_case refusal    1x  false
+assert "--file-refusal rows dispatched (got $FV)" "[[ '$FV' -eq 7 ]]"
+FR_ALL=""
+for a in refusal suppressed satisfy bogus ""; do
+  for s in 0 7 8 9 100 "" x -1 08; do FR_ALL+="$(bash "$SUT" --file-refusal "$a" "$s" 2>/dev/null)"$'\n'; done
+done
+FR_BAD="$(grep -cvxE 'true|false' <<<"${FR_ALL%$'\n'}" || true)"
+assert "--file-refusal output is always exactly true|false over a 45-input sweep (non-boolean lines: $FR_BAD)" \
+  "[[ '$FR_BAD' -eq 0 && \$(grep -c . <<<\"\$FR_ALL\") -eq 45 ]]"
+
 echo "== lib-token census (derived, not pinned) =="
 # Every `_ihdg_verdict "<token>"` literal the lib can emit. Guard-2 row 6: a
 # neutered census (zero tokens) is vacuity, not green — the floor below reds it.
@@ -167,7 +194,9 @@ echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
 # WHOLE-SUITE EXACT FLOOR (ordered comparison + contiguous simple assignment,
 # per guard-vacuity-floor's recognition contract).
-EXPECTED_ASSERTIONS=52
+# 52 -> 61 (#13660 phase 1, +9): --file-refusal table (7), its dispatch count (1), and the
+# 45-input true|false-only sweep (1).
+EXPECTED_ASSERTIONS=61
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

@@ -74,7 +74,47 @@ c_case "no probe row at all is probe-unavailable"   "0" "" "" ""                
 c_case "an unreadable query is probe-unavailable"   "__UNREADABLE__" "" "" ""           "probe-unavailable"
 c_case "a non-decimal rowcount is probe-unavailable" "n/a" "active" "200" "done"        "probe-unavailable"
 c_case "rows present but fields empty is probe-unavailable" "1" "" "" ""                "probe-unavailable"
-assert "classifier scenarios actually dispatched (>=11)" "[[ '$EV' -ge 11 ]]"
+# #13534 AWAITING-RESUME. After a host replace the new generation inherits INNGEST_CUTOVER_FLIP=done
+# from Doppler without its root-disk done-owner marker, so inngest-server-flip-guard refuses every
+# start (server_active=activating). The verdict names that state ONLY on a 5th argument of exactly
+# `seen` — op=resume writes `flushed`, so recommending it without proof the guard is the cause NOW
+# could push a host crash-looping for another reason down a state-changing path.
+c5_case() { # $1 desc, $2 rows, $3 server_active, $4 http_code, $5 cutover_flag, $6 owner_evidence, $7 expected
+  local got; got="$(classify_dedicated_host "$2" "$3" "$4" "$5" "$6")"
+  EV=$((EV + 1))
+  assert "classify5: $1 -> $7 (got '$got')" "[[ '$got' == '$7' ]]"
+}
+c5_case "#13534 activating + done + guard evidence seen is awaiting-resume" "1" "activating" "000" "done" "seen"   "awaiting-resume"
+c5_case "#13534 activating + done + EMPTY evidence stays not-serving"      "1" "activating" "000" "done" ""       "not-serving"
+c5_case "#13534 activating + done + evidence none stays not-serving"       "1" "activating" "000" "done" "none"   "not-serving"
+c5_case "#13534 activating + done + evidence unread stays not-serving"     "1" "activating" "000" "done" "unread" "not-serving"
+c5_case "#13534 inactive (not activating) + done + seen stays not-serving" "1" "inactive"   "000" "done" "seen"   "not-serving"
+c5_case "#13534 a brake flag still wins over seen"                         "1" "activating" "000" "rolled-back" "seen" "stopped-by-brake"
+c5_case "#13534 a serving host stays healthy whatever the evidence"        "1" "active"     "200" "done" "seen"   "healthy"
+c5_case "#13534 activating + armed + seen stays not-serving (flag must be done)" "1" "activating" "000" "armed" "seen" "not-serving"
+# The feeder's REAL call shape: exactly FOUR arguments (scripts/inngest-probe-heartbeat-feeder.sh).
+# c5_case always passes a 5th, so this row is written outside it (kills `${5-seen}` / `$# < 5` mutants).
+GOT4="$(classify_dedicated_host 1 activating 000 done)"
+EV=$((EV + 1))
+assert "#13534 a 4-argument call (the feeder's shape) on activating+done is not-serving (got '$GOT4')" \
+  "[[ '$GOT4' == 'not-serving' ]]"
+assert "classifier scenarios actually dispatched (>=20)" "[[ '$EV' -ge 20 ]]"
+# DIRECT EXECUTION (#13534, the plan's discoverability_test): executed, the script prints the verdict.
+DIRECT_OUT="$(bash "$SUT" 1 activating 000 done seen 2>&1)"; DIRECT_RC=$?
+assert "#13534 direct execution prints awaiting-resume and exits 0 (got '$DIRECT_OUT', rc $DIRECT_RC)" \
+  "[[ '$DIRECT_OUT' == 'awaiting-resume' && '$DIRECT_RC' -eq 0 ]]"
+DIRECT4_OUT="$(bash "$SUT" 1 activating 000 done 2>&1)"
+assert "#13534 direct execution with 4 arguments prints not-serving (got '$DIRECT4_OUT')" \
+  "[[ '$DIRECT4_OUT' == 'not-serving' ]]"
+# SOURCING IS INERT. The heartbeat feeder sources this file and fails closed on a non-zero `source`
+# (`if ! source "$_ic_lib" || …`). A `[[ … ]] && { … }` tail would return 1 when sourced and stop the
+# heartbeat. Sourced from a `set -e` script whose OWN "$@" is non-empty, it must return 0, print
+# nothing, and still define the function.
+SRC_PROBE="$(mktemp)"; SCRATCH+=("$SRC_PROBE")
+printf '#!/usr/bin/env bash\nset -e\nsource %q\necho "src_rc=$?"\ndeclare -F classify_dedicated_host >/dev/null && echo defined\n' "$SUT" > "$SRC_PROBE"
+SRC_OUT="$(bash "$SRC_PROBE" 1 activating 000 done seen 2>&1)"; SRC_RC=$?
+assert "#13534 sourcing under set -e with non-empty \"\$@\" returns 0, prints nothing, defines the fn (got rc $SRC_RC, '$(tr '\n' '|' <<<"$SRC_OUT")')" \
+  "[[ '$SRC_RC' -eq 0 && \"\$SRC_OUT\" == \$'src_rc=0\ndefined' ]]"
 
 # HARNESS CANARY. A c_case that stopped comparing against the real function would report every
 # row above as a PASS; prove it can FAIL, then subtract.
@@ -104,7 +144,7 @@ assert "the restart dispatch condition still exists (non-vacuity for the rows be
 # match the real dispatch condition and fail for a reason that has nothing to do with this arm.
 # That is the bare-token trap (cq-assert-anchor-not-bare-token) — the tokens below are all
 # hyphenated verdicts that no liveness mode can contain.
-for v in stopped-by-brake not-serving probe-unavailable dedicated_host DEDICATED; do
+for v in stopped-by-brake not-serving probe-unavailable awaiting-resume dedicated_host DEDICATED; do
   assert "restart dispatch cannot see the '$v' verdict" \
     "! grep -qE \"^ *if: .*failure_mode == '[^']*${v}\" '$WF'"
 done
@@ -658,7 +698,11 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # selector_unavailable/no-verdict (2); inherited permissive JQ + empty lib selector_unavailable/
 # no-verdict (2); load-contract order row, unset before the stderr-visible guarded source (1). The
 # jq-exit-3 crash_reason row was re-tokened to `selector_failed jq_rc=3` in place (count unchanged).
-EXPECTED_ASSERTIONS=134
+# 134 -> 147 (#13534 phase 1, +13): c5_case awaiting-resume table (8) + the 4-argument feeder-shape
+# row (1) + the raised dispatched-scenarios floor (re-thresholded in place, count unchanged); the
+# awaiting-resume token in the no-restart loop (1); direct execution 5-arg + 4-arg (2); sourcing
+# under set -e is inert (1).
+EXPECTED_ASSERTIONS=147
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

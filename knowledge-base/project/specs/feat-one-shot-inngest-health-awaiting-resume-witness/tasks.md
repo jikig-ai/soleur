@@ -5,18 +5,18 @@ Closes #13534, #13660. Ref #10390.
 
 ## Phase 1: Checkout id and classifiers (TDD)
 
-- [ ] 1.1 Add `id: checkout` to the probe job's checkout in `.github/workflows/scheduled-inngest-health.yml` (B1).
-- [ ] 1.2 Add T-D1 rows and watch them fail:
-  - [ ] 1.2.1 `c_case` rows with a 5th argument of `seen`, empty, `none` and `unread`.
-  - [ ] 1.2.2 A direct call with exactly 4 arguments.
-- [ ] 1.3 Add T-W1 `--file-refusal` rows and watch them fail.
-- [ ] 1.4 Implement A1:
-  - [ ] 1.4.1 The `awaiting-resume` arm (exactly `seen`).
-  - [ ] 1.4.2 The header.
-  - [ ] 1.4.3 The direct-execution mode, as an `if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then …; exit 0; fi` block and never a `&&` tail.
-  - [ ] 1.4.4 Confirm that sourcing under `set -e` with a non-empty `"$@"` returns 0.
-- [ ] 1.5 Implement B2: `--file-refusal` before the `*)` arm, the new `IGW_REFUSAL_FILE_STREAK=8`, selftest rows, usage.
-- [ ] 1.6 Run both suites green.
+- [x] 1.1 Add `id: checkout` to the probe job's checkout in `.github/workflows/scheduled-inngest-health.yml` (B1).
+- [x] 1.2 Add T-D1 rows and watch them fail:
+  - [x] 1.2.1 `c_case` rows with a 5th argument of `seen`, empty, `none` and `unread`.
+  - [x] 1.2.2 A direct call with exactly 4 arguments.
+- [x] 1.3 Add T-W1 `--file-refusal` rows and watch them fail.
+- [x] 1.4 Implement A1:
+  - [x] 1.4.1 The `awaiting-resume` arm (exactly `seen`).
+  - [x] 1.4.2 The header.
+  - [x] 1.4.3 The direct-execution mode, as an `if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then …; exit 0; fi` block and never a `&&` tail.
+  - [x] 1.4.4 Confirm that sourcing under `set -e` with a non-empty `"$@"` returns 0.
+- [x] 1.5 Implement B2: `--file-refusal` before the `*)` arm, the new `IGW_REFUSAL_FILE_STREAK=8`, selftest rows, usage.
+- [x] 1.6 Run both suites green.
 
 ## Phase 2: Dedicated arm (#13534)
 
