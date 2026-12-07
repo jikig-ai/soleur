@@ -108,7 +108,7 @@ reference for the rule table; this section records the decisions and why.
   repository's own sessions already defer a plain `terraform apply` through `prod-write-defer-gate.sh`, so the drop costs nothing here.
 - **D3 — Ask versus deny.** `deny` only where no legitimate use exists (delete of `/`, home or an ancestor); everything else `ask`.
   `ask` is never an implicit allow in any measured mode (Measurements).
-  **Amended 2026-12-06** (see "Addendum 2026-12-06" below; CPO sign-off 2026-12-06): a second, different `deny`. A lexer-path check
+  **Amended 2026-12-06** (see "Addendum 2026-12-06" below; CPO sign-off 2026-12-06 on the plan's three conditions (decision-challenges, Product sign-off), re-checked on the final tail and README text): a second, different `deny`. A lexer-path check
   that stopped ONLY because a wall clock ran out (`DEADLINE_S`, or the lexer's own 2 s alarm), with nothing matched in what was read,
   denies under the new rule id `bound-deadline`: the command was not judged, and the agent is told to send it again once, then split
   it, then report the task as blocked. A person at the prompt can no longer approve that case.
@@ -274,12 +274,13 @@ ask-as-block.
 - **A raw-scan miss with `jq` missing is an allow.** An implicit allow in the hook's own failure paths (a miss in the decoded scan with
   `perl` missing is the same), stated and tested. It has the shape of the raw-scan-miss residual ADR-165 accepted for its retired
   `.openhands` row.
-- **A hook killed at the harness's 10 s timeout is an implicit allow too.** The caps (256 KiB envelope, 4096 bytes a word, 128 path
+- **A hook killed at the harness's 30 s timeout is an implicit allow too.** (The timeout was 10 s until 2026-12-07; it was raised to
+  30 s so that a hook starved by a busy machine still reaches its own decision, which the 9 s cap on the judge extension bounds.) The caps (256 KiB envelope, 4096 bytes a word, 128 path
   components, 2000 records, 20000 words, 16 KiB a degraded segment and 64 KiB of them in all) and the 6 s deadline exist to keep every
   path inside it, and they hold on every shape the reviews measured. They do not hold by construction: a loaded machine can push a
   path of several seconds past the deadline into a `bound-deadline` deny (since 2026-12-06; a `bound` ask when a cap also tripped or
   in a degraded scan; never an allow), and a stall inside one bash expansion is not
-  interruptible. Round 2 found three shapes that ran past 10 s and closed them (a long word, a comment-only command of tens of
+  interruptible. Round 2 found three shapes that ran past the 10 s timeout of the time and closed them (a long word, a comment-only command of tens of
   thousands of lines, two near-cap degraded segments).
 - **A chdir wrapper around a shell or `eval` makes the directory unresolved after it** (`env -C /tmp bash -c 'rm -rf ./x'` asks): the
   lexer makes the inner string a record of its own, and the guard cannot place that record in the wrapper's directory. An over-ask,
@@ -296,11 +297,14 @@ ask-as-block.
   items. Each was considered and left out; none is hidden.
 - **Seatbelt, not boundary:** the settings-env route to the kill switch and everything in D2.
 - **The `bound-deadline` resend runs under the same load (2026-12-06).** The tail asks the agent to send the command again once; that
-  call can meet the harness's 10 s kill as the first did, and a killed hook is not a decision (the 10 s residual above). The "once" is
+  call can meet the harness's 30 s kill as the first did, and a killed hook is not a decision (the 30 s residual above). The "once" is
   advisory: the hook keeps no state, so an agent that ignores it keeps resending, and each resend is refused the same way.
 - **A clock trip between a rank-1 and a rank-2 command asks (2026-12-06).** `terraform destroy; rm -rf ~` whose clock runs out after
   the first command was read asks `infra-destroy` with the bound sentence instead of denying, as any load trip does; the test seam
   `SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD` makes that shape deterministic for the suite.
+- **Two timeout denies in a review seat (2026-12-07).** Inside a review agent, `review-seat-guard.sh` (6 s) and this guard can both
+  deny one call on a timeout; the call is refused either way, and splitting satisfies both instructions, so the cost is at most one
+  wasted resend.
 - **What still stalls an unattended run (2026-12-06, #13233).** An ask nobody can answer blocks a headless run until someone
   approves it. Still asks after this change: a cap trip (alone or followed by a clock trip), a rank-1 match followed by a clock trip,
   and the degraded scans' clock trip; also every other ask class (#13233's scope).
@@ -615,13 +619,16 @@ smaller commands" hint reaches the person, not the agent. The command was never 
 
 **Decision.** On the lexer path, a check that stopped ONLY because a wall clock ran out, with nothing matched in what was read,
 is a `deny` under the new rule id `bound-deadline`. The wall clocks are the hook's `DEADLINE_S` (every clock site: the frame loop
-and the per-record read check, the judging loop, one command, the targets of `rm`, the four `git push` loops, and the lexer-empty
+and the per-record read check, the judging loop, one command, the targets of `rm`, the git options loop and the three `git push` loops, and the lexer-empty
 text scan) and the Perl lexer's own 2 s alarm (`E alarm`, formerly a `command-not-parsed` ask; CTO Fork 3). The reason reads as a
 timeout, not as a blocked destructive command: "ran out of time while checking this command (...), most likely because this
 machine is busy; nothing in the part it read was recognised as destructive, and the rest was not checked". The alarm's cause
 says "busy or the command is hard to parse", because the alarm also fires on an idle machine for a command that is hard to parse.
-The agent's tail: send the same command again once, unchanged; if it is refused this way again, split it and send the parts one at
-a time; if it cannot be split, or the parts are refused too, stop and report the task as blocked. A deny never runs the command.
+The agent's tail: "Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands
+and send them one at a time, in order, stopping at the first one that fails, and keep each cd or variable assignment in the same
+command as the commands it applies to; if you cannot split it, or the parts are refused too, stop and report the task as blocked,
+saying which parts already ran." The person's part (the kill switch, their own terminal, the issues URL) follows. A deny never runs
+the command.
 
 Every other shape keeps its answer:
 
@@ -636,10 +643,14 @@ Every other shape keeps its answer:
 
 **How the cause is known.** Each clock site flags its own trip through `clock_tripped` (and the test seam `record_trip`), which
 set `BOUND_CLOCK`; each lexer-path cap goes through `cap_bound`, which sets `BOUND_CAP` and never clears `BOUND_CLOCK`. The
-decision denies only when `BOUND_CLOCK` is set and `BOUND_CAP` is not, so a trip of a kind added later defaults to the ask, not to
-the deny. The cause is a flag, never the message text: the long-word cap does not stop the read, so a later clock trip overwrote
-its text. A census in the hook suite holds this shape: every code line that mentions `SECONDS`, and every code line that assigns
-`BOUND_SOFT=`, must be one of a short reviewed list. A read-time extension clamp keeps a seam trip at 0 s from cutting the judging
+decision denies only when `BOUND_CLOCK` is set and `BOUND_CAP` is not. A later trip kind that goes through `cap_bound` asks; one
+that sets `BOUND_WHY` directly is not in the census, and asks with no clock trip but denies `bound-deadline` after one (the stricter
+direction, never an allow). The cause is a flag, never the message text: the long-word cap does not stop the read, so a later clock trip overwrote
+its text. A census in the hook suite holds this shape: every code line that reads the clock (`SECONDS`, `EPOCHSECONDS`, `EPOCHREALTIME`,
+`date +%s`, a `printf %(...)T`), every code line that assigns `BOUND_SOFT` (`=`, `+=`, `printf -v`), every code line that assigns
+`BOUND_CLOCK`, `BOUND_CAP` or `CAP_WHY`, and every call of `deny_deadline` must be one of a short reviewed list, so a new deny site
+or a new flag write reds the suite until it is reviewed. A constants check pins the alarm reason's "2 s" to the lexer's `ALARM_S`
+and checks that the lexer cancels its alarm before it prints the records. A read-time extension clamp keeps a seam trip at 0 s from cutting the judging
 from 6 s to 2 s (on a real trip the clamp changes nothing). The deny prints without `jq` (`emit_fixed`) unless a run-time pattern
 match finds a double quote, a backslash or a control character in the composed text, in which case `emit` (jq, then
 `emit_fallback`) builds it, so the output can never be malformed JSON the harness would read as no decision.
@@ -657,7 +668,9 @@ active seam is named in every bound reason with its fix ("unset it and restart t
 the same trust boundary as the D5 kill switch, which turns the guard off entirely.
 
 **Sign-off.** The ADR requires a recorded sign-off for a change to a D-decision: the CPO signed off on 2026-12-06 (single-user
-incident threshold), approved with conditions: (1) the retry stops after one resend, then split, then report blocked; (2) an active
+incident threshold) on the plan's three conditions (decision-challenges, Product sign-off), re-checked on the final tail and README
+text; CPO re-check 2026-12-07 (approved-with-conditions A and B, applied: A, the tail keeps each cd or variable assignment with the
+commands it applies to; B, the plugin README's `bound-deadline` sentence). Approved with conditions: (1) the retry stops after one resend, then split, then report blocked; (2) an active
 test seam is named in the reason; (3) the deny reads as a timeout, not as a blocked dangerous command. The CTO ruled the forks on
 2026-12-05 and 2026-12-06 (`knowledge-base/project/specs/feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`).
 #13233 (unattended asks on every other class) stays open; the shapes that still stall a run are under Residuals.

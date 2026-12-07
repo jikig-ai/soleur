@@ -23,10 +23,11 @@ suite 279 s at a load near 38. The change adds 48 checks (1276 -> 1324) and the 
 under 5 s; R1-R4 never wait on the clock), so no growth over 10% can be attributed to it from these runs; a like-for-like comparison
 needs an idle machine.
 
-The first GREEN run's 16 extra failures were `error(rc=124)` (a hook killed by the suite's 30 s `timeout`) and two wrong answers
+The first GREEN run's 18 failures were 16 `error(rc=124)` (a hook killed by the suite's 30 s `timeout`) and 2 wrong answers
 on `rm` rows whose path resolution runs subshells, all while a concurrent `shellcheck` of the 3000-line suite was using memory
-(30 GB host, 5 GB available; that shellcheck was killed). The same 17 rows passed in a reduced rerun and the full rerun was green
-with nothing else running. The two `in under 5 s` timing rows that failed in the baseline and RED runs are pre-existing rows
+(30 GB host, 5 GB available; that shellcheck was killed). A reduced rerun of the failing rows passed (the session record says
+17 rows; which row it left out was not recorded), and the full rerun was green with nothing else running, so all 18, the two
+`rm` rows included, pass on the unloaded run. (Count reconciled at review, 2026-12-07.) The two `in under 5 s` timing rows that failed in the baseline and RED runs are pre-existing rows
 that answered correctly and took 5-6 s at load 70-80.
 
 ## shellcheck (task 2.11)

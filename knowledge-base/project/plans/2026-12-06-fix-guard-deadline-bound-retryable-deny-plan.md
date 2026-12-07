@@ -37,7 +37,7 @@ user-impact-reviewer; live probes of the unchanged hook on `origin/main`.
    acceptance from `SEAM_NOTE`; R4-five proves acceptance without a 4 s real-time wait.
 2. The census is a closed list of reviewed lines for `SECONDS` and `BOUND_SOFT=`, so other clock spellings and
    the two resolver path caps cannot bypass `clock_tripped` / `cap_bound`.
-3. `deny_deadline` checks its body at run time and falls back to `emit` (jq) for a double quote, backslash or
+3. `deny_deadline` (through `checked_emit`) checks its body at run time and falls back to `emit` (jq) for a double quote, backslash or
    control character (R6, M-n): malformed JSON would be an implicit allow.
 4. Deterministic R7 for the extension clamp (M-l) replaces a load-dependent check.
 5. The RED list is corrected from probes: R2-ask and the R4 rows are RED on the unchanged hook; R2, R3 are
@@ -314,7 +314,7 @@ nothing is read).
 # once N (1-9) records have been read. Validated by case patterns: no arithmetic reads a raw value (ADR-156). SEAM_NOTE is set
 # when a valid seam value is present, and every bound reason carries it, so a value left in a shell is traceable.
 SEAM_NOTE=""
-SEAM_FIX="; the person must unset it and restart the session, until then commands are refused this way"
+SEAM_FIX="; the person must unset it and restart the session, until then the guard stops early on commands that reach that point"
 case "${SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S-}" in
   [0-5]) SEAM_DL="$SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S"   # copied after the match: arithmetic never reads the variable by name
          if (( SEAM_DL < DEADLINE_S )); then
@@ -327,9 +327,11 @@ case "${SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD-}" in
   [1-9]) TRIP_AT_REC="$SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD"
          SEAM_NOTE="${SEAM_NOTE} (the test variable SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD is set${SEAM_FIX})" ;;
 esac
-# CLOCK AND CAPS. The hook reads its clock ONLY through clock_tripped (and the test seam record_trip), which flag the trip where
-# it is decided; every lexer-path size cap goes through cap_bound. The decision denies `bound-deadline` only when a clock tripped
-# and no cap did. A new clock read or cap that bypasses these helpers reds the suite's census.
+# CLOCK AND CAPS. Every clock CHECK goes through clock_tripped (or the test seam record_trip, which counts records rather than
+# reading the clock), and each sets the trip flag where it is decided; the one other SECONDS read is the read-time extension
+# below (DEADLINE_S=SECONDS+2), which only moves the deadline; every lexer-path size cap goes through cap_bound. The decision denies `bound-deadline` only when a clock tripped
+# and no cap did. A new clock read or cap that bypasses these helpers, a new write of BOUND_CLOCK, BOUND_CAP or CAP_WHY, or a new
+# deny_deadline call reds the suite's census.
 BOUND_CLOCK=0; BOUND_CAP=0; CAP_WHY=""
 clock_tripped() { (( SECONDS >= DEADLINE_S )) || return 1; BOUND_CLOCK=1; }
 record_trip() { (( TRIP_AT_REC > 0 && ${#REC_N[@]} >= TRIP_AT_REC )) || return 1; BOUND_CLOCK=1; }
@@ -352,7 +354,7 @@ if [[ "$BOUND_READ" -eq 1 ]]; then
   DL_PRE="$DEADLINE_S"
   DEADLINE_S=$((SECONDS + 2))
   (( DEADLINE_S < DL_PRE )) && DEADLINE_S="$DL_PRE"   # a record-seam trip at 0 s must not cut the judging from 6 s to 2 s
-  (( DEADLINE_S > 9 )) && DEADLINE_S=9   # inside the harness's 10 s kill: a trip detected at 8 s or later leaves the judging one second or none
+  (( DEADLINE_S > 9 )) && DEADLINE_S=9   # the hook's own 9 s cap, well inside the harness's 30 s kill: a trip detected at 8 s or later leaves the judging one second or none
 fi
 ```
 
@@ -365,22 +367,26 @@ literals stay.
 
 ```bash
 # a wall clock ran out on a command where nothing matched: deny (never run), and the AGENT can act on it without a person
-DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time; if you cannot split it, or the parts are refused too, stop and report the task as blocked.${PERSON_TAIL}"
+DEADLINE_TAIL="${AMARK} Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands and send them one at a time, in order, stopping at the first one that fails, and keep each cd or variable assignment in the same command as the commands it applies to; if you cannot split it, or the parts are refused too, stop and report the task as blocked, saying which parts already ran.${PERSON_TAIL}"
 ```
 
 ```bash
+# checked_emit <ask|deny> <body>: emit_fixed (no jq: a jq fork costs time on a busy machine) when the composed text is safe to print
+# unescaped, else emit (jq, then emit_fallback, which keeps the decision). emit_fixed prints the body into JSON as it is: a double quote,
+# a backslash or a control character (a future site text built from input, a second AMARK) would make the output invalid, which the
+# harness reads as no decision. Checked at run time with a pattern match, no process.
+checked_emit() {
+  compose "$1" "$2"
+  if [[ "$COMPOSED" == *[![:print:]]* || "$COMPOSED" == *[\"\\]* ]]; then emit "$1" "$2"; else emit_fixed "$1" "$2"; fi
+}
 deny_deadline() { # <why> [<likely cause>]: a clock alone stopped the check, and nothing the guard decides on was found in what it read
-  local body="bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"
-  # emit_fixed skips jq (time on a busy machine), but prints the body into JSON unescaped: a quote, backslash or control character
-  # (a future site text built from input, a second AMARK) would make the output invalid, which the harness reads as no decision.
-  # Checked at run time, fork-free; an unsafe body goes through emit (jq, then emit_fallback), which keeps the deny.
-  compose deny "$body"
-  if [[ "$COMPOSED" == *[![:print:]]* || "$COMPOSED" == *[\"\\]* ]]; then emit deny "$body"; else emit_fixed deny "$body"; fi
+  checked_emit deny "bound-deadline: the destructive-command guard ran out of time while checking this command (${1}), most likely because ${2:-this machine is busy}; nothing in the part it read was recognised as destructive, and the rest was not checked.${SEAM_NOTE}${DEADLINE_TAIL}"
   exit 0
 }
 ```
 
-`ask_bound` appends `${SEAM_NOTE}` the same way, and `BOUND_NOTE` gains `${SEAM_NOTE}` at its end (Kieran
+`ask_bound` appends `${SEAM_NOTE}` the same way and also prints through `checked_emit ask` (its text is fixed apart from the
+hook's own `BOUND_WHY`/`CAP_WHY` strings, so no jq fork near the deadline), and `BOUND_NOTE` gains `${SEAM_NOTE}` at its end (Kieran
 finding 7; an append, not the rewording Fork 7 ruled out).
 
 The seam block, the flags and `DEADLINE_TAIL` sit at top level before the first function that reads them
@@ -396,7 +402,7 @@ harness treats as no decision) is possible. Every `bound-deadline` row parses th
     apostrophe in "parser's" is not a JSON metacharacter, so `emit_fixed` stays safe.)
 
 2.7 `lexer_empty_hit` caller:
-    `[[ "$LE_CLOCK" -eq 1 ]] && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"`
+    `(( LE_CLOCK == 1 && BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "the ${LIMIT_S} s time limit was reached while checking whether the lexer dropped a command"`
     (reached only with no record and `BOUND_SOFT` empty — CTO Fork 2).
 
 2.8 §6 decision, inside the existing `BEST_RANK == 0` arm only:
@@ -407,7 +413,7 @@ if [[ -n "$BOUND_WHY" && "$BEST_RANK" -lt 2 ]]; then
     (( BOUND_CLOCK == 1 && BOUND_CAP == 0 )) && deny_deadline "$BOUND_WHY"
     ask_bound "${CAP_WHY:-$BOUND_WHY}"   # a cap followed by a clock trip names the cap the person must split (spec-flow finding 5)
   fi
-  BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
+  BOUND_NOTE=" The guard also stopped checking the rest of this command because it is too large to check in full (${CAP_WHY:-$BOUND_WHY}), so other parts of it were not checked.${SEAM_NOTE}"
 fi
 ```
 
@@ -428,9 +434,10 @@ fi
 ### Phase 3 — Docs, decision record, matrix
 
 3.1 `.claude/hooks/README.md`: the guard's roster row lists `bound-deadline` with the denies ("a clock-only
-    trip on a command where nothing matched denies under `bound-deadline` and tells the agent to send it
-    again once; if it keeps recurring on an idle machine, report the command at the issues URL" — no advice
-    to turn the guard off); two env-table rows for the seam variables ("tests only; never set it in a session:
+    trip on a command where nothing matched denies under `bound-deadline`", then the deny's actual text: the
+    `DEADLINE_TAIL` instructions to the agent, followed by `PERSON_TAIL`, the person's part every reason carries
+    (own terminal, the kill switch, the issues URL); amended 2026-12-07 from an earlier wording the row did not
+    match); two env-table rows for the seam variables ("tests only; never set it in a session:
     every Bash call that reaches the parser would be refused, and the reason names the variable").
 
 3.2 ADR-277 addendum `## Addendum 2026-12-06 — clock-only trips deny (bound-deadline): amends D3 and D6`:
@@ -475,21 +482,21 @@ variable and never reaches `BOUND_SOFT` is outside the census; it would also be 
 | # | Mutation | Must red |
 |---|---|---|
 | M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows (lexer-empty decides through `LE_CLOCK`), `slow-none`, `slow-rec-empty` |
-| M-a2 | a raw clock read (any spelling) added or restored outside `clock_tripped` | census |
+| M-a2 | `decide_walk` reads `(( SECONDS >= DEADLINE_S ))` directly instead of `clock_tripped` | census |
 | M-a3 | `record_trip` no longer sets `BOUND_CLOCK` | R2-reorder, R4 loop (TRIP-paired rows) |
 | M-b | the decision drops `&& BOUND_CAP == 0` | R3 |
 | M-c | the long-word cap assigns `BOUND_SOFT` directly instead of calling `cap_bound` | R3, census |
 | M-d | the `deny_deadline` test moves outside the `BEST_RANK == 0` arm | R2-ask |
-| M-e | seam validation replaced by `(( v < 6 ))` arithmetic | R4 (`abc`, `-1`, `0x0`, ` 0`), R4-inject |
+| M-e | seam validation replaced by `(( v < 6 ))` arithmetic on the raw value | R4 (`abc`, `-1`, `0x0`, ` 0`), R4-inject |
 | M-f | the seam assigns without the `< DEADLINE_S` clamp | R4-lower-only |
-| M-g | the `record_trip` term dropped from the read check | R2-reorder (REORDER row: R2 alone stays green) |
-| M-h | `deny_deadline` emits `ask` (the pre-change behaviour) | R1, R1b, R1-text, R2-reorder, R2-zero, R4 loop, R4-five, the 9 `deadline_row` rows, `slow-none`, `slow-rec-empty`, the alarm row |
+| M-g | the `record_trip` term dropped from the per-record read check | R2-reorder (REORDER row: R2 alone stays green) |
+| M-h | `deny_deadline` emits `ask` | R1, R1b, R1-text, R2-reorder, R2-zero, R4 loop, R4-five, the 9 `deadline_row` rows, `slow-none`, `slow-rec-empty`, the alarm row |
 | M-i | the `ask_parse` alarm arm removed | lexer seam alarm row |
-| M-k | `hook_run` no longer strips the seam variables | R5-strip |
-| M-l | the extension clamp (2.4) removed | R7 |
+| M-k | `hook_run` no longer strips the seam variables (suite mutant) | R5-strip |
+| M-l | the read-time extension clamp removed | R7 |
 | M-m | `ask_bound` gets `$BOUND_WHY` instead of `${CAP_WHY:-$BOUND_WHY}` | R3 (`word longer than 4096`) |
-| M-n | `deny_deadline` always calls `emit_fixed` (the run-time body check removed) | R6 |
-| M-c2 | `cap_bound` clears `BOUND_CLOCK` | none: an EQUIVALENT mutant — `BOUND_CAP=1` alone blocks the deny; recorded, no row |
+| M-n | `checked_emit` always calls `emit_fixed` (the run-time body check removed) | R6 |
+| M-c2 | `cap_bound` also clears `BOUND_CLOCK` | none: an EQUIVALENT mutant — `BOUND_CAP=1` alone blocks the deny; recorded, no row |
 
 **Harness rows.** The stub self-test (1.5) drives each new row with stubs that answer right and wrong
 (decision or rule id) and requires exactly one pass or one fail; the census function is driven with an empty
@@ -577,6 +584,8 @@ that should ask is refused, or a clock trip after a real match is refused instea
   the one-resend cap means a deterministic alarm costs one extra call before the agent splits or stops.
 - The "once" in the tail is advisory: the hook keeps no state and no test can enforce it. An agent that
   ignores it keeps resending; each resend is refused the same way and can cost up to ~9 s.
+- The deadline deny, like every guard reason, names the session-wide kill switch as a human route; for a load
+  timeout the person should prefer running the command in their own terminal.
 
 **Scoped out, with reason:** a repository's `.claude/settings.json` `env` block (or any other route into the
 harness environment) can set the seam variables for a session; with `..._TRIP_AT_RECORD=1`,
@@ -587,7 +596,7 @@ strictly worse; the seam adds no new vector, only a weaker form of an existing o
 
 **If this leaks, the user's workflow is exposed via:** no data path. A seam variable left set in a person's
 shell refuses every Bash call that reaches the parser (fail-closed; the reason names the variable and the
-fix). The resend the tail asks for is one more call that the harness could kill at 10 s under the same load,
+fix). The resend the tail asks for is one more call that the harness could kill at 30 s under the same load,
 and a killed hook is not a decision (the pre-existing ADR-277 residual).
 
 **Brand-survival threshold:** single-user incident
@@ -726,7 +735,7 @@ carries the fix, and the normal tail ends in three rounds).
 - The record seam's term is OR-ed inside the existing read check so it sets `BOUND_READ`; the 2.4 clamp keeps
   the judging at the pre-trip deadline (without it, a seam trip at 0 s shortens the judging to 2 s and R2,
   R2-ask and R3 can flip under load).
-- `deny_deadline` prefers `emit_fixed`; a run-time check routes any body with a double quote, backslash or control
+- `deny_deadline` (through `checked_emit`) prefers `emit_fixed`; a run-time check routes any body with a double quote, backslash or control
   character through `emit` (jq) instead. Today every interpolated piece (`BOUND_WHY` site texts, `LIMIT_S`,
   `SEAM_NOTE`, `PERSON_TAIL`) is the hook's own text, so the check never fires and no row can red its removal:
   it is defense in depth against a future site text built from input (security review, Medium). R6 forces it

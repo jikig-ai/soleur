@@ -27,7 +27,7 @@
           {
             "type": "command",
             "command": "bash \"${SOLEUR_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },

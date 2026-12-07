@@ -113,7 +113,8 @@ EOF
             case "$v" in GIT_*) unset "$v" ;; esac
           done
           unset SOLEUR_DISABLE_DESTRUCTIVE_GUARD
-          # the guard's test seams (tests only) would flip these probes to a bound-deadline deny if left in the caller's environment
+          # the guard's test seams (tests only) are unset too: DEADLINE_S=0 left in the caller's environment would flip the terraform destroy
+          # probe to a bound-deadline deny (TRIP_AT_RECORD cannot change these one-record probes, but is stripped all the same)
           unset SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD
           cd "$tmp" && printf '%s' "$env_json" | HOME="$tmp" bash "$guard" 2>/dev/null
         )" || out=""

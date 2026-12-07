@@ -117,7 +117,7 @@ export const BASH_GUARDS: readonly { id: string; script: string }[] = [
   { id: "destructive-command-guard", script: "hooks/destructive-command-guard.sh" },
 ];
 
-/** Wall-clock bound for one guard spawn. `hooks.json` registers the same guards at 10 s. */
+/** Wall-clock bound for one guard spawn. `hooks.json` registers the same guards at 10 s, except the destructive-command guard at 30 s (#13614). */
 const GUARD_TIMEOUT_MS = 12_000;
 
 export interface ScriptRun {
