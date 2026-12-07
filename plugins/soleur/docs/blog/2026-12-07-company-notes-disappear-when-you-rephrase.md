@@ -1,6 +1,6 @@
 ---
 title: "Your Company's Notes Disappear the Moment You Ask in Different Words"
-seoTitle: "Private Semantic Memory for Solo Founders Without Cloud Fees"
+seoTitle: "Find Your Company's Past Decisions Without Cloud Search Fees"
 date: 2026-12-07
 description: "Keyword search misses two-thirds of your past decisions on heavy rephrasing. Here is how we tested cheaper fixes first, then built private search at $0/month."
 ogImage: "blog/og-company-notes-disappear-when-you-rephrase.png"
@@ -52,7 +52,7 @@ The search index itself lives in a single disposable file stored beside your pla
 
 ## What changed when we measured it
 
-We tested the local hybrid search across 4,500 questions — 1,500 sampled lessons asked three ways — searching against all 3,398 active lessons across exact phrasing, light rewording, and heavy rewording that avoids reusing the original phrasing and technical terms (keeping only canonical names).
+We tested the local hybrid search across 4,500 questions — 1,500 sampled lessons asked three ways — searching against all 3,398 active lessons across exact phrasing, light rewording, and heavy rewording that avoids reusing the original phrasing and technical terms (keeping only official product or proper names).
 
 - **Heavily reworded questions:** Found the right lesson in the top five results **86.7 percent** of the time — up from 20.4 percent for our earlier two-step keyword lookup and 33.5 percent for plain word matching. Look at the top ten results and it reached **90.4 percent**.
 - **Lightly reworded questions:** Reached **88.5 percent** in the top five — up from 47.8 percent for our earlier two-step keyword lookup and 75.6 percent for plain word matching.
@@ -76,7 +76,7 @@ We would rather tell you the boundaries plainly than round them into marketing.
 
 **What setup touches the internet.** Once set up, searches make zero outside network connections. Opting in on a local machine does require a one-time setup that downloads the open-source language model and its supporting software from public hosting. After that one-time setup, search runs offline on your machine.
 
-**What part of each note is matched by meaning.** Every active note (up to about 2 megabytes per file) is searchable through exact word matching. To keep the local index small and fast, the meaning-based layer covers roughly the first 9,800 characters (six chunks) of each note — 83.4 percent of all indexed chunks across our lessons. For a very long document, a detail buried past that point relies on exact word matching unless you summarize the key point near the top.
+**What part of each note is matched by meaning.** Every active note (up to about 2 megabytes per file) is searchable through exact word matching. To keep the local index small and fast, the meaning-based layer covers roughly the first 9,800 characters (six text sections) of each note — 83.4 percent of all indexed sections across our lessons. For a very long document, a detail buried past that point relies on exact word matching unless you summarize the key point near the top.
 
 ## What you decide, and what changes for your week
 
@@ -96,11 +96,11 @@ Keyword search looks for the exact words you typed. When your company library gr
 
 ### Do I need a paid cloud memory service so my AI team remembers past decisions?
 
-No. Pairing exact word matching with a compact open-source language model that runs directly on your own computer reached 86.7 percent top-five recall on heavily reworded questions, ran in 33 milliseconds on warm queries, fit in about 91 megabytes on disk, and cost $0 per month in external search fees.
+No. Pairing exact word matching with a compact open-source language model that runs directly on your own computer found the right note in the top five results 86.7 percent of the time on heavily reworded questions, ran in 33 milliseconds on warm searches, fit in about 91 megabytes on disk, and cost $0 per month in external search fees.
 
 ### Do my private business notes leave my computer during search?
 
-No. Once you complete the one-time opt-in setup to download the open-source language model and its supporting software, searches run entirely locally with zero outside network calls. The local index is a disposable cache beside your plain text notes and stores no search queries, no user IDs, and no history of what you asked.
+No. Once you complete the one-time opt-in setup to download the open-source language model and its supporting software, searches run entirely locally with zero outside network calls. The local index is a disposable index file beside your plain text notes and stores no search queries, no user IDs, and no history of what you asked.
 
 ### Is meaning-based search already turned on for hosted web accounts?
 
@@ -124,7 +124,7 @@ Not yet for customer accounts. It is live today as an opt-in capability for loca
       "name": "Do I need a paid cloud memory service so my AI team remembers past decisions?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. Pairing exact word matching with a compact open-source language model that runs directly on your own computer reached 86.7 percent top-five recall on heavily reworded questions, ran in 33 milliseconds on warm queries, fit in about 91 megabytes on disk, and cost $0 per month in external search fees."
+        "text": "No. Pairing exact word matching with a compact open-source language model that runs directly on your own computer found the right note in the top five results 86.7 percent of the time on heavily reworded questions, ran in 33 milliseconds on warm searches, fit in about 91 megabytes on disk, and cost $0 per month in external search fees."
       }
     },
     {
@@ -132,7 +132,7 @@ Not yet for customer accounts. It is live today as an opt-in capability for loca
       "name": "Do my private business notes leave my computer during search?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. Once you complete the one-time opt-in setup to download the open-source language model and its supporting software, searches run entirely locally with zero outside network calls. The local index is a disposable cache beside your plain text notes and stores no search queries, no user IDs, and no history of what you asked."
+        "text": "No. Once you complete the one-time opt-in setup to download the open-source language model and its supporting software, searches run entirely locally with zero outside network calls. The local index is a disposable index file beside your plain text notes and stores no search queries, no user IDs, and no history of what you asked."
       }
     },
     {

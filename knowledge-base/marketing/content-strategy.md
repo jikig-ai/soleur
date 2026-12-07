@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-04
+last_updated: 2026-12-07
 last_reviewed: 2026-06-08
 review_cadence: weekly
 owner: CMO
@@ -70,7 +70,7 @@ No content on how a founder is asked to approve what an AI agent does for them. 
 
 Stage 2 (`#13310`, `ADR-337`, building on Stage 1 PR `#13281`) ships user-facing CLI `kb-search --semantic`, bounded phase-boundary recall hooks, and atomic register-strict copy qualification over 3,398 Markdown learnings (`R@5(heavy) = 0.8667`, `33.1 ms` p50, `87 MiB` SQLite, `$0/mo`). Stage 3 (`#13311`, PR `#13450` + post-soak `#13632` + Layer 6 canary `#13644`) passed its 72h OOM soak (`#13455`, `#1715`, `#12525` closed 2026-12-06); external hosted rollout stays gated on `#13364`, `#13365`, `#13366`.
 
-- **Pipeline:** Beat 1 (Technical register: Hacker News link to `ADR-337`, GitHub release notes, Bluesky, Discord — skip Blog/LinkedIn/X) scheduled 2026-12-08 (`distribution-content/2026-12-02-kb-semantic-stage2-cli-and-recall.md`); Beat 2 (General founder register per `brand-guide.md` → `### Blog`: Founder Blog post `plugins/soleur/docs/blog/2026-12-07-company-notes-disappear-when-you-rephrase.md` + `distribution-content/2026-12-07-company-notes-disappear-when-you-rephrase.md`) drafted and operator-approved 2026-12-07.
+- **Pipeline:** Beat 1 (`channels: x, bluesky`, scheduled 2026-12-08 at `distribution-content/2026-12-02-kb-semantic-stage2-cli-and-recall.md`; Hacker News link to `ADR-337`); Beat 2 (General founder register per `brand-guide.md` → `### Blog`: Founder Blog post `plugins/soleur/docs/blog/2026-12-07-company-notes-disappear-when-you-rephrase.md`, automated `discord, x, bluesky, linkedin-personal` plus manual IndieHackers/Reddit/HN-ADR at `distribution-content/2026-12-07-company-notes-disappear-when-you-rephrase.md`) drafted and operator-approved 2026-12-07.
 - **Tracking:** `#13310` (Beat 1), `#13311` / `#4199` (Beat 2) (ship Phase 5.5 CMO gate, disposition `schedule`).
 
 ### Gap 1: Cross-Domain Compounding Narrative (Critical) [UPDATED 2026-03-20]

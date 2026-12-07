@@ -2,7 +2,7 @@
 title: "Your Company's Notes Disappear the Moment You Ask in Different Words"
 type: pillar
 publish_date: ""
-channels: discord, x, bluesky, linkedin-company
+channels: discord, x, bluesky, linkedin-personal
 status: draft
 issue_reference: "#4199"
 ---
@@ -18,7 +18,7 @@ We tested our own library of 3,398 saved lessons across 4,500 benchmark question
 → Cheaper fix 2 (mapping headings and links): failed because roughly 92% of our lessons use generic headings ("Problem" and "Solution")
 → What worked: pairing exact word matching with a ~24 MB open-source language model running locally on your own machine — 86.7% top-5 recall on heavily reworded questions (90.4% top-10), 7/7 hardest cases at #1, 33 ms typical warm search, ~91 MB on disk, $0/month, and zero runtime cloud egress
 
-Live today as an opt-in feature for local workflows (one-time setup downloads the model and supporting software; hosted web customer accounts stay off until three data-erasure, at-rest encryption, and data-export checks close).
+Live today as an opt-in feature for local workflows (one-time setup downloads the model and supporting software; hosted web customer accounts stay off until three data-erasure, workspace storage protection, and data-export checks close).
 
 Full post: https://soleur.ai/blog/company-notes-disappear-when-you-rephrase/?utm_source=discord&utm_medium=community&utm_campaign=company-notes-disappear-when-you-rephrase
 
@@ -46,8 +46,8 @@ Both shortcuts failed on real numbers.
 
 Across 4,500 questions searching 3,398 lessons: 86.7% top-5 on heavy rewording (90.4% top-10), 7/7 hardest cases #1, 33 ms warm, ~91 MB index, $0/mo, zero runtime calls.
 
-**Tweet 5 -- 259 chars:**
-5/ Opt-in locally today; hosted web accounts wait on erasure, encryption, and export checks.
+**Tweet 5 -- 267 chars:**
+5/ Opt-in locally today; hosted web accounts wait on erasure, storage protection, and export checks.
 
 https://soleur.ai/blog/company-notes-disappear-when-you-rephrase/?utm_source=x&utm_medium=social&utm_campaign=company-notes-disappear-when-you-rephrase
 
@@ -86,7 +86,7 @@ Results across 4,500 questions (1,500 sampled lessons asked three ways) searchin
 - **Warm latency:** 33 ms typical, 53 ms p95 (20 warm queries)
 - **Monthly cloud search bill:** $0/month, with zero runtime outside network calls after the one-time opt-in setup download
 
-Honest caveat: it is live today as an opt-in feature for local workflows. On our hosted web platform, internal stability checks have passed, and customer accounts stay turned off until three data-erasure, at-rest encryption, and data-export checks close.
+Honest caveat: it is live today as an opt-in feature for local workflows. On our hosted web platform, internal stability checks have passed, and customer accounts stay turned off until three data-erasure, workspace storage protection, and data-export checks close.
 
 Full write-up with the methodology and limits: https://soleur.ai/blog/company-notes-disappear-when-you-rephrase/?utm_source=indiehackers&utm_medium=community&utm_campaign=company-notes-disappear-when-you-rephrase
 
@@ -141,7 +141,7 @@ Before building meaning-based search, I tested two cheaper ideas against a 40% t
 
 Disproving both earned the build: exact word matching paired with a ~24 MB open-source language model running locally, backed by one disposable ~91 MB index beside our plain text files.
 
-Across 4,500 test questions searching all 3,398 lessons: 86.7% top-five on heavy rewording (90.4% top-ten), 33 ms on warm queries, $0/month, and zero runtime network calls after the one-time setup download. Live opt-in locally today; hosted web customer accounts stay off until three erasure, encryption, and export checks close.
+Across 4,500 test questions searching all 3,398 lessons: 86.7% top-five on heavy rewording (90.4% top-ten), 33 ms on warm queries, $0/month, and zero runtime network calls after the one-time setup download. Live opt-in locally today; hosted web customer accounts stay off until three erasure, workspace storage protection, and export checks close.
 
 The full breakdown and honest limits are here: https://soleur.ai/blog/company-notes-disappear-when-you-rephrase/?utm_source=linkedin-personal&utm_medium=social&utm_campaign=company-notes-disappear-when-you-rephrase
 
@@ -163,7 +163,7 @@ Rather than defaulting to a hosted cloud memory vendor, Soleur ran a staged benc
 
 Measured across 4,500 questions searching all 3,398 active lessons: 86.7% top-five recall on heavy rewording (90.4% top-ten), 88.5% on light rewording, 95.1% on exact phrasing, 33 ms warm median latency, $0/month in external search fees, and zero runtime cloud egress after one-time opt-in setup.
 
-Available today as an opt-in capability for local workflows; hosted web customer accounts remain off until three data-erasure, at-rest encryption, and data-export checks are closed.
+Available today as an opt-in capability for local workflows; hosted web customer accounts remain off until three data-erasure, workspace storage protection, and data-export checks are closed.
 
 Read the full post: https://soleur.ai/blog/company-notes-disappear-when-you-rephrase/?utm_source=linkedin-company&utm_medium=social&utm_campaign=company-notes-disappear-when-you-rephrase
 
