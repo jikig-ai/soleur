@@ -147,6 +147,10 @@ const READ_ONLY_PROBES = [
 // ledger through service-role RPCs and calls the git-data host removal, holding no git and opening no PR — the safe-commit
 // invariant does not apply and it needs no MIGRATED/EXEMPT entry (covered by invariant 1's directory walk). Acknowledged
 // here so the cron-tier2-parity sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+// `cron-keyward-deploy-watch` (#13620, ADR-341) is a read-only probe: GETs against the Cloudflare API with a Read-only
+// token and the keyward source at main, then Sentry. It holds no git and opens no PR, so the safe-commit invariant does
+// not apply and it needs no MIGRATED/EXEMPT entry (covered by invariant 1's directory walk). Acknowledged here so the
+// cron-tier2-parity sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
 
 // #6657: cron-gh-pages-cert-reissue is a fifth class — an EVENT-TRIGGERED
 // live-infra remediation. It flips CF DNS proxy state + re-orders the GitHub

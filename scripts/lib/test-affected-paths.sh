@@ -5596,3 +5596,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
   "plugins/soleur/test/pr-overlap-preflight.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# apps/keyward/infra/main.test.sh --guard3-only (#13620, ADR-341) — its `find .` runs inside
+# `cd "$1"` on a sandbox copy, so the scan is scoped to the keyward root it copies: the infra
+# root's .tf files and the worker sources the root uploads.
+AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
+  "apps/keyward/infra/"
+  "apps/keyward/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
