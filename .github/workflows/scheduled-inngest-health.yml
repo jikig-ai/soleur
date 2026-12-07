@@ -1586,16 +1586,23 @@ jobs:
           # via VERDICT=pass; `suppressed` leaves the restored file so the streak
           # is HELD — `VERDICT=broken` is the only carrier verdict that round-trips
           # the restored value unchanged (here it means "held", not "failed").
+          # EXCEPT at flag `done` (#13660 review): the witness is retired there, so
+          # the streak is RETIRED too — reset to 0 via VERDICT=pass (seal forces 0) —
+          # and a rollback that re-arms the witness starts counting from zero instead
+          # of resuming a pre-cutover streak that could file at once.
           PRIOR_N="${PRIOR:-0}"; [[ "$PRIOR_N" =~ ^[0-9]+$ ]] || PRIOR_N=0
           case "$ACTION" in
             refusal)    NEW_STREAK=$((PRIOR_N + 1)); SEAL_VERDICT="transient" ;;
             satisfy)    NEW_STREAK=0;                SEAL_VERDICT="pass" ;;
-            suppressed) NEW_STREAK=$PRIOR_N;         SEAL_VERDICT="broken" ;;
+            suppressed)
+              if [[ "$WFLAG" == "done" ]]; then NEW_STREAK=0; SEAL_VERDICT="pass"
+              else NEW_STREAK=$PRIOR_N; SEAL_VERDICT="broken"; fi ;;
           esac
           mkdir -p "$(dirname "$STREAK_FILE")"
           case "$ACTION" in
             refusal) printf '%s' "$NEW_STREAK" > "$STREAK_FILE" 2>/dev/null || true ;;
             satisfy) printf '%s' "0" > "$STREAK_FILE" 2>/dev/null || true ;;
+            suppressed) if [[ "$SEAL_VERDICT" == "pass" ]]; then printf '%s' "0" > "$STREAK_FILE" 2>/dev/null || true; fi ;;
           esac
           # #13660 (CTO rulings F6/R3): whether this run FILES the refusal issue is decided by the
           # classifier's --file-refusal (streak >= IGW_REFUSAL_FILE_STREAK), not by a relational
@@ -1647,9 +1654,12 @@ jobs:
           BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap }}
         run: bash scripts/monitor-streak-state.sh assert
 
+      # A failed fetch normally blocks the upload (an unread store must not be overwritten with a guess).
+      # `satisfy` is the exception: seal (VERDICT=pass) forces 0 whatever was restored, so the value is
+      # known, and publishing it is what lets the next run read a store again.
       - name: Upload gate-witness streak state (#8080)
         id: witness-upload
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.witness-fetch.outcome == 'success' && steps.witness-seal.outcome == 'success' && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.witness-fetch.outcome == 'success' || steps.witness.outputs.action == 'satisfy') && steps.witness-seal.outcome == 'success' && steps.checkout.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: inngest-gate-witness-streak
@@ -1722,8 +1732,14 @@ jobs:
           echo "::error::#13660 gate-witness streak storage failed (steps: ${FAILED}) — the refusal streak was not measured or persisted this run. Run: ${RUN_URL}"
           TITLE="[ci/inngest-gate-witness] streak storage failed"
           EXISTING=$(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title 2>/dev/null | jq -r --arg t "$TITLE" '[.[] | select(.title | contains($t))][0].number // empty' 2>/dev/null) || { echo "::error::gate-witness storage: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          # The remedy is split by cause, as scripts/monitor-streak-state.sh behaves: fetch dies on an
+          # unreadable store (listing or download) under EITHER bootstrap value, and discards only an
+          # unusable newest artifact under bootstrap=true (prior=0, so the streak restarts at 0).
           BODY="$(printf '%s\n' \
-            "**No action unless this issue is still open after 1 hour (4 runs).** It auto-closes on the next watchdog run whose four streak steps succeed. If it is still open after 1 hour, reseed the streak store: \`gh workflow run scheduled-inngest-health.yml --ref main -f bootstrap=true\`." "" \
+            "**A one-off failure needs no action:** this issue auto-closes on the next watchdog run whose four streak steps (fetch, seal, assert, upload) all succeed. If it stays open, read the failed step's log; the cause decides the fix:" "" \
+            "- The **fetch** step failed **listing or downloading** the artifact (the artifact API, or the token): \`bootstrap=true\` does **not** help — fetch treats an unreadable store as fatal under either value. Fix that cause; the issue closes on the next run whose four storage steps succeed." \
+            "- Only when the fetch step says the **newest streak artifact itself is unusable** (not an archive, wrong member, malformed value) does \`gh workflow run scheduled-inngest-health.yml --ref main -f bootstrap=true\` reseed it. That discards the artifact and resets the refusal streak to 0." \
+            "- The **assert** step alone (no prior generation: the artifact expired or was never written) self-heals: this run still uploads its value and the next run restores it." "" \
             "failed step(s): \`${FAILED}\`" "" \
             "This is **not** an execute-gate refusal. The gate-witness streak store (the ADR-296 artifact carrier, \`scripts/monitor-streak-state.sh\`) could not fetch, seal, assert or upload the streak this run, so the refusal streak was not measured or persisted." "" \
             "context: gate token \`${TOKEN:-<none>}\`, cutover flag \`${FLAG:-<none>}\`" "" \
@@ -1762,14 +1778,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          UPLOAD_OUTCOME: ${{ steps.witness-upload.outcome }}
+          ACTION: ${{ steps.witness.outputs.action }}
+          FLAG: ${{ steps.witness.outputs.flag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
-          if [[ "${UPLOAD_OUTCOME:-}" == "success" ]]; then
-            MSG="The gate-witness streak store is healthy again: fetch, seal, assert and upload all succeeded. Auto-closed by ${RUN_URL}."
-          else
+          # The comment names the clause that fired: retired at flag done (which wins when both hold —
+          # the streak is retired whether or not the store is healthy), else the healthy store.
+          if [[ "${ACTION:-}" == "suppressed" && "${FLAG:-}" == "done" ]]; then
             MSG="The cutover flag is terminal \`done\`, so the refusal streak this store carries is retired; a still-failing streak step stays visible as a failed step on the run, and files nothing. Auto-closed by ${RUN_URL}."
+          else
+            MSG="The gate-witness streak store is healthy again: fetch, seal, assert and upload all succeeded. Auto-closed by ${RUN_URL}."
           fi
           for n in $(gh issue list --repo "$GH_REPO" --label ci/inngest-gate-witness --state open --limit 100 --json number,title | jq -r '.[] | select(.title | contains("streak storage failed")) | .number' 2>/dev/null || true); do
             gh issue close "$n" --repo "$GH_REPO" --comment "$MSG" || true

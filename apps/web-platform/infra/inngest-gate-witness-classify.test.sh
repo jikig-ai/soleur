@@ -274,6 +274,20 @@ C_C2="$(ctx steps.checkout.outcome=cancelled __job_status=cancelled "${SKIPPED[@
 # file_refusal value is computed by the REAL helper, not typed here.
 FR12="$(bash "$SUT" --file-refusal refusal 12)"
 C_M12="$(ctx "${OKSTORE[@]}" steps.witness.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.flag=rolled-back steps.witness.outputs.streak=12 "steps.witness.outputs.file_refusal=$FR12")"
+# #13660 review T3: exactly ONE storage step failing (witness success, flag armed so not done). Each
+# must file the storage issue and must NOT close it — a clause dropped from either `||`/`&&` chain
+# reddens exactly one of these.
+WARMED=(steps.witness.outcome=success steps.witness.outputs.action=suppressed steps.witness.outputs.flag=armed steps.witness.outputs.file_refusal=false __job_status=failure)
+C_SF_FETCH="$(ctx steps.witness-fetch.outcome=failure steps.witness-seal.outcome=success steps.witness-assert.outcome=success steps.witness-upload.outcome=success "${WARMED[@]}")"
+C_SF_SEAL="$(ctx steps.witness-fetch.outcome=success steps.witness-seal.outcome=failure steps.witness-assert.outcome=success steps.witness-upload.outcome=success "${WARMED[@]}")"
+C_SF_ASSERT="$(ctx steps.witness-fetch.outcome=success steps.witness-seal.outcome=success steps.witness-assert.outcome=failure steps.witness-upload.outcome=success "${WARMED[@]}")"
+C_SF_UPLOAD="$(ctx steps.witness-fetch.outcome=success steps.witness-seal.outcome=success steps.witness-assert.outcome=success steps.witness-upload.outcome=failure "${WARMED[@]}")"
+# action=refusal at flag done (unreachable from the classifier, which suppresses at done — but the
+# close keys on action AND flag, so a refusal must never close the refusal issue).
+C_RD="$(ctx "${OKSTORE[@]}" steps.witness.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.flag=done steps.witness.outputs.file_refusal=false)"
+# #13660 review W12(b): a failed fetch still uploads on `satisfy` (seal forces 0), never otherwise.
+C_UP_SAT="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=satisfy steps.witness.outputs.flag=rolled-back __job_status=failure)"
+C_UP_REF="$(ctx steps.witness-fetch.outcome=failure steps.witness.outcome=success steps.witness-seal.outcome=success steps.witness.outputs.action=refusal steps.witness.outputs.flag=rolled-back __job_status=failure)"
 
 if_rows <<EOF
 W-S1 storage failure + witness ok: storage filer	$F_STORAGE	true	$C_WS1
@@ -317,8 +331,19 @@ W-C2 producers skipped (cancelled): crash filer	$F_CRASH	false	$C_C2
 W-C2 producers skipped (cancelled): refusal close	$X_REFUSAL	false	$C_C2
 W-C2 producers skipped (cancelled): storage close	$X_STORAGE	false	$C_C2
 W-C2 producers skipped (cancelled): crash close	$X_CRASH	false	$C_C2
+W-SF1 only fetch failed: storage filer	$F_STORAGE	true	$C_SF_FETCH
+W-SF1 only fetch failed: storage close	$X_STORAGE	false	$C_SF_FETCH
+W-SF2 only seal failed: storage filer	$F_STORAGE	true	$C_SF_SEAL
+W-SF2 only seal failed: storage close	$X_STORAGE	false	$C_SF_SEAL
+W-SF3 only assert failed: storage filer	$F_STORAGE	true	$C_SF_ASSERT
+W-SF3 only assert failed: storage close	$X_STORAGE	false	$C_SF_ASSERT
+W-SF4 only upload failed: storage filer	$F_STORAGE	true	$C_SF_UPLOAD
+W-SF4 only upload failed: storage close	$X_STORAGE	false	$C_SF_UPLOAD
+W-RD action refusal + flag done: refusal close	$X_REFUSAL	false	$C_RD
+W-UP1 fetch failed + satisfy + seal ok: upload	$P_UPLOAD	true	$C_UP_SAT
+W-UP2 fetch failed + refusal + seal ok: upload	$P_UPLOAD	false	$C_UP_REF
 EOF
-assert "#13660 witness if: matrix rows dispatched (got $IFV)" "[[ '$IFV' -eq 41 ]]"
+assert "#13660 witness if: matrix rows dispatched (got $IFV)" "[[ '$IFV' -eq 52 ]]"
 assert "#13660 the must-PASS row's file_refusal came from the real helper (got '$FR12')" "[[ '$FR12' == 'true' ]]"
 # HARNESS CANARY (Guard 2 row 11): a wrong expectation must FAIL, then subtract.
 _I_P=$PASS; _I_F=$FAIL
@@ -445,11 +470,15 @@ case "$verb" in
     if [[ -n "$q" ]]; then jq -r "$q" <<<"$out"; else printf '%s\n' "$out"; fi
     exit 0 ;;
   "issue create"|"issue comment"|"issue close")
-    title=""; body=""; a=("$@")
+    title=""; body=""; num=""; a=("$@")
     for ((i = 2; i < ${#a[@]}; i++)); do
-      case "${a[i]}" in --title) title="${a[i+1]}" ;; --body|--comment) body="${a[i+1]}" ;; esac
+      case "${a[i]}" in
+        --title) title="${a[i+1]}" ;; --body|--comment) body="${a[i+1]}" ;;
+        *) [[ "${a[i]}" =~ ^[0-9]+$ && "${a[i-1]}" != --* ]] && num="${a[i]}" ;;
+      esac
     done
-    printf '=== %s title=%s\n%s\n' "$verb" "$title" "$body" >> "$STUB_GH_BODIES"
+    # The number is recorded only when there is one (comment/close), so a create line is unchanged.
+    printf '=== %s%s title=%s\n%s\n' "$verb" "${num:+ num=$num}" "$title" "$body" >> "$STUB_GH_BODIES"
     exit 0 ;;
 esac
 refuse "$@"
@@ -479,8 +508,12 @@ run_storage "$ISSUES_NONE" FETCH_OUTCOME=failure ASSERT_OUTCOME=failure UPLOAD_O
 SB="$(cat "$SF_BODIES")"
 assert "#13660 storage filer EXECUTED: gh issue create with the storage title (rc $SF_RC)" \
   "[[ \$(grep -cxF '=== issue create title=[ci/inngest-gate-witness] streak storage failed' <<<\"\$SB\") -eq 1 && '$SF_RC' -eq 0 ]]"
-assert "#13660 …the body names the failed steps witness-fetch and witness-assert and the 1-hour action" \
-  "grep -qF 'witness-fetch' <<<\"\$SB\" && grep -qF 'witness-assert' <<<\"\$SB\" && grep -qF 'still open after 1 hour' <<<\"\$SB\""
+assert "#13660 …the body names the failed steps witness-fetch and witness-assert and the auto-close condition" \
+  "grep -qF 'witness-fetch' <<<\"\$SB\" && grep -qF 'witness-assert' <<<\"\$SB\" && grep -qF 'auto-closes on the next watchdog run whose four streak steps' <<<\"\$SB\""
+# #13660 review W7: the remedy is split by cause (monitor-streak-state.sh: an unreadable store is fatal
+# under either bootstrap value; only an unusable newest artifact is discarded by bootstrap=true).
+assert "#13660 …the remedy is cause-split: bootstrap=true does not help a listing/download failure, and reseeds (streak to 0) only an unusable artifact" \
+  "grep -qF 'failed **listing or downloading** the artifact (the artifact API, or the token): \`bootstrap=true\` does **not** help' <<<\"\$SB\" && grep -qF '**newest streak artifact itself is unusable** (not an archive, wrong member, malformed value) does \`gh workflow run scheduled-inngest-health.yml --ref main -f bootstrap=true\` reseed it. That discards the artifact and resets the refusal streak to 0.' <<<\"\$SB\" && [[ \$(grep -c 'still open after 1 hour' <<<\"\$SB\") -eq 0 ]]"
 assert "#13660 …the body names neither witness-seal nor witness-upload, and never says 'consecutive'" \
   "[[ \$(grep -cE 'witness-seal|witness-upload|consecutive' <<<\"\$SB\") -eq 0 ]]"
 assert "#13660 …and emits ::error::#13660 gate-witness streak storage failed (steps: witness-fetch, witness-assert)" \
@@ -505,18 +538,26 @@ WIT_N=$(wc -l < "$WIT_BODY" | tr -d '[:space:]')
 assert "#13660 the witness step's run body extracted non-vacuously (>60 lines, got $WIT_N)" "[[ '$WIT_N' -gt 60 ]]"
 WIT_WS="$FIXTURE_DIR/wit-ws"; mkdir -p "$WIT_WS/scripts/lib" "$WIT_WS/tests/scripts/lib"
 # The gate lib is stubbed: the gate call is not under test here. It answers $STUB_GATE_TOKEN.
+# With $STUB_GATE_FLAG set it also writes `flag=<value>` to the --emit-file, the witness's first flag source.
 cat > "$WIT_WS/tests/scripts/lib/inngest-host-dark-gate.sh" <<'STUB'
 INNGEST_PROBE_ROW_JQ='def inngest_probe_row: false;'
-inngest_execute_registry_gate() { echo "${STUB_GATE_TOKEN:-dark}"; }
+inngest_execute_registry_gate() {
+  local ef=""
+  while [[ $# -gt 0 ]]; do if [[ "$1" == --emit-file ]]; then ef="${2:-}"; fi; shift; done
+  if [[ -n "${STUB_GATE_FLAG:-}" && -n "$ef" ]]; then printf 'flag=%s\n' "$STUB_GATE_FLAG" >> "$ef"; fi
+  echo "${STUB_GATE_TOKEN:-dark}"
+}
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WIT_WS/scripts/betterstack-query.sh"
 WIT_RC=0; WIT_OUT=""; WIT_LOG=""
-run_witness() { # $1 = classifier mode (real | token-helper); $2 = gate token; $3 = PRIOR
+WIT_STREAK="$FIXTURE_DIR/wit-state/streak"
+run_witness() { # $1 = classifier mode (real | token-helper); $2 = gate token; $3 = PRIOR; $4 = gate flag (optional)
   WIT_OUT="$(mktemp "$FIXTURE_DIR/wit-out.XXXX")"; WIT_LOG="$(mktemp "$FIXTURE_DIR/wit-log.XXXX")"; WIT_RC=0
+  rm -f "$WIT_STREAK"  # each run starts from a fresh runner: no state file until fetch/witness write one
   if [[ "$1" == real ]]; then cp "$SUT" "$WIT_WS/scripts/inngest-gate-witness-classify.sh"
   else printf '#!/usr/bin/env bash\necho refusal\n' > "$WIT_WS/scripts/inngest-gate-witness-classify.sh"; fi
-  ( export GITHUB_OUTPUT="$WIT_OUT" GITHUB_WORKSPACE="$WIT_WS" STUB_GATE_TOKEN="$2" PRIOR="$3"
-    export INNGEST_HOST_DARK_GATE_LIB="$LIB" STREAK_FILE="$FIXTURE_DIR/wit-state/streak"
+  ( export GITHUB_OUTPUT="$WIT_OUT" GITHUB_WORKSPACE="$WIT_WS" STUB_GATE_TOKEN="$2" PRIOR="$3" STUB_GATE_FLAG="${4:-}"
+    export INNGEST_HOST_DARK_GATE_LIB="$LIB" STREAK_FILE="$WIT_STREAK"
     export BETTERSTACK_QUERY_HOST=x BETTERSTACK_QUERY_USERNAME=x BETTERSTACK_QUERY_PASSWORD=x
     export DEDICATED_HOST=soleur-inngest DEDICATED_HOST_NAME=soleur-inngest-prd
     bash --noprofile --norc -eo pipefail "$WIT_BODY" ) >"$WIT_LOG" 2>&1 || WIT_RC=$?
@@ -533,6 +574,68 @@ assert "#13660 witness EXECUTED with the real helper: refusal at streak 8 writes
 run_witness real stale_row 6
 assert "#13660 witness EXECUTED with the real helper: refusal at streak 7 writes file_refusal=false, rc 0 (got '$(wout file_refusal)', rc $WIT_RC)" \
   "[[ \"\$(wout file_refusal)\" == false && '$WIT_RC' -eq 0 ]]"
+# The REAL carrier's seal, run on the witness's own state file and seal_verdict (monitor-streak contract).
+STREAK_SH="$REPO_ROOT/scripts/monitor-streak-state.sh"
+SEAL_RC=0
+run_seal() { # $1 = VERDICT, $2 = RESTORED
+  SEAL_RC=0
+  ( export STREAK_FILE="$WIT_STREAK" VERDICT="$1" RESTORED="$2"; bash "$STREAK_SH" seal ) >/dev/null 2>&1 || SEAL_RC=$?
+}
+# #13660 review W12(a): at flag done the witness is retired AND so is its streak — suppressed writes
+# streak 0 with seal_verdict=pass, and the real seal stores 0 (a later rollback starts from zero).
+run_witness real host_serving 5 done
+run_seal "$(wout seal_verdict)" 5
+assert "#13660 witness EXECUTED at flag done: suppressed, streak 0, seal_verdict pass, and the real seal stores 0 (got '$(wout action)'/'$(wout streak)'/'$(wout seal_verdict)', seal rc $SEAL_RC, file '$(cat "$WIT_STREAK" 2>/dev/null)')" \
+  "[[ \"\$(wout action)\" == suppressed && \"\$(wout streak)\" == 0 && \"\$(wout seal_verdict)\" == pass && '$SEAL_RC' -eq 0 && \"\$(cat '$WIT_STREAK')\" == 0 && '$WIT_RC' -eq 0 ]]"
+# Control: an armed (not done) suppression still HOLDS the streak — seal_verdict broken keeps 5.
+run_witness real host_serving 5 armed
+run_seal "$(wout seal_verdict)" 5
+assert "#13660 witness EXECUTED at flag armed: suppressed, streak HELD at 5 via seal_verdict broken (got '$(wout streak)'/'$(wout seal_verdict)', file '$(cat "$WIT_STREAK" 2>/dev/null)')" \
+  "[[ \"\$(wout action)\" == suppressed && \"\$(wout streak)\" == 5 && \"\$(wout seal_verdict)\" == broken && '$SEAL_RC' -eq 0 && \"\$(cat '$WIT_STREAK')\" == 5 ]]"
+# #13660 review W12(b): the upload may run on satisfy after a FAILED fetch only because seal forces 0
+# with no restored value at all (RESTORED empty, no state file).
+rm -f "$WIT_STREAK"; run_seal pass ""
+assert "#13660 seal EXECUTED: verdict pass with no restored value and no state file stores 0 (rc $SEAL_RC, file '$(cat "$WIT_STREAK" 2>/dev/null)')" \
+  "[[ '$SEAL_RC' -eq 0 && \"\$(cat '$WIT_STREAK')\" == 0 ]]"
+
+echo "== #13660 close bodies, EXECUTED (T2) =="
+# The three witness close steps run under the strict gh stub against ONE fixture holding all three
+# titles: each closes exactly its own number, and the comment names the clause that fired.
+X_REFUSAL_BODY="$FIXTURE_DIR/x-refusal.sh"; extract_run "$X_REFUSAL" > "$X_REFUSAL_BODY"
+X_STORAGE_BODY="$FIXTURE_DIR/x-storage.sh"; extract_run "$X_STORAGE" > "$X_STORAGE_BODY"
+X_CRASH_BODY="$FIXTURE_DIR/x-crash.sh"; extract_run "$X_CRASH" > "$X_CRASH_BODY"
+assert "#13660 the three close run bodies extracted (each >=4 lines; got $(grep -c . "$X_REFUSAL_BODY")/$(grep -c . "$X_STORAGE_BODY")/$(grep -c . "$X_CRASH_BODY"))" \
+  "[[ \$(grep -c . '$X_REFUSAL_BODY') -ge 4 && \$(grep -c . '$X_STORAGE_BODY') -ge 4 && \$(grep -c . '$X_CRASH_BODY') -ge 4 ]]"
+ISSUES_ALL="$FIXTURE_DIR/issues-all.json"
+printf '[{"number":21,"title":"[ci/inngest-gate-witness] execute-gate unsatisfiable by cron","labels":["ci/inngest-gate-witness"]},{"number":22,"title":"[ci/inngest-gate-witness] streak storage failed","labels":["ci/inngest-gate-witness"]},{"number":23,"title":"[ci/inngest-gate-witness] witness consumer is broken","labels":["ci/inngest-gate-witness"]}]\n' > "$ISSUES_ALL"
+XC_RC=0; XC_BODIES=""
+run_close() { # $1 = close body; then KEY=VAL env overrides
+  local body="$1"; shift
+  XC_BODIES="$(mktemp "$FIXTURE_DIR/xc-bodies.XXXX")"; XC_RC=0
+  ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" RUN_URL=https://example.invalid/run/9
+    for kv in "$@"; do export "${kv?}"; done
+    export STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$ISSUES_ALL" STUB_GH_BODIES="$XC_BODIES" STUB_REFUSALS="$REFUSALS"
+    export PATH="$FIXTURE_DIR/bin:$PATH"
+    bash --noprofile --norc -eo pipefail "$body" ) >/dev/null 2>&1 || XC_RC=$?
+}
+closes_only() { # $1 = the one number expected closed
+  [[ "$(grep -c '^=== issue close' "$XC_BODIES")" -eq 1 && "$(grep -c "^=== issue close num=$1 " "$XC_BODIES")" -eq 1 && "$XC_RC" -eq 0 ]]
+}
+run_close "$X_REFUSAL_BODY" ACTION=satisfy
+assert "#13660 refusal close EXECUTED on satisfy: closes only #21, with the satisfied comment" \
+  "closes_only 21 && grep -qF 'The execute-gate satisfied on a cron witness run' '$XC_BODIES'"
+run_close "$X_REFUSAL_BODY" ACTION=suppressed
+assert "#13660 refusal close EXECUTED on suppressed (flag done): closes only #21, with the retired comment" \
+  "closes_only 21 && grep -qF 'so the witness is retired (suppressed)' '$XC_BODIES'"
+run_close "$X_STORAGE_BODY" ACTION=refusal FLAG=rolled-back
+assert "#13660 storage close EXECUTED (store healthy): closes only #22, with the healthy-again comment" \
+  "closes_only 22 && grep -qF 'streak store is healthy again' '$XC_BODIES' && [[ \$(grep -c 'is retired' '$XC_BODIES') -eq 0 ]]"
+run_close "$X_STORAGE_BODY" ACTION=suppressed FLAG=done
+assert "#13660 storage close EXECUTED (suppressed + flag done): closes only #22, with the retired comment (W8)" \
+  "closes_only 22 && grep -qF 'the refusal streak this store carries is retired' '$XC_BODIES' && [[ \$(grep -c 'healthy again' '$XC_BODIES') -eq 0 ]]"
+run_close "$X_CRASH_BODY"
+assert "#13660 crash close EXECUTED: closes only #23" \
+  "closes_only 23 && grep -qF 'the witness consumer works again' '$XC_BODIES'"
 assert "#13660 the strict gh stub refused no argv" "[[ ! -s '$REFUSALS' ]]"
 
 echo
@@ -547,7 +650,13 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # rows (4); the text pins (refusal-clause count, refusal if:, storage and crash title pairs,
 # --file-refusal call shape, no relational if:; 6); the executed storage filer (extraction + 7) and
 # witness body (extraction + 5); the strict-stub refusal log (1).
-EXPECTED_ASSERTIONS=130
+# 130 -> 151 (#13660 review, +21): the witness if: matrix gains 4 single-storage-failure contexts x
+# (storage filer, storage close) (8), refusal + flag done never closes the refusal issue (1) and the
+# fetch-failed upload on satisfy/refusal (2) — IFV re-pinned 41 -> 52 in place; the cause-split
+# storage remedy pin (1; the 1-hour pin re-worded in place); the executed witness at flag done/armed
+# with the real seal (2) and seal pass with no restored value (1); the three close bodies executed
+# (extraction + 5 close rows, 6).
+EXPECTED_ASSERTIONS=151
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
