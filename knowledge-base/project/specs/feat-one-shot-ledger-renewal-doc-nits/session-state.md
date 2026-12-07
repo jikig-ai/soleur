@@ -29,6 +29,7 @@
 ## Operator Constraints
 
 - constraint: no prod apply, no workflow dispatch, no credential change; never read secrets; never open doppler.json.
+- ci-is-the-gate: owner ruled 2026-12-07 to rely on CI, markdown-only diff, local affected gate memory-contended
 
 ## Review Dedup Ledger (fix round 1, 2026-12-07)
 
