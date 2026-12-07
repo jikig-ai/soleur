@@ -347,6 +347,8 @@ case "$verb" in
       esac
     done
     printf '=== %s num=%s title=%s\n%s\n' "$verb" "$num" "$title" "$body" >> "$STUB_GH_BODIES"
+    # A reopen is recorded as attempted, then fails with $STUB_GH_REOPEN_RC like an API error.
+    if [[ "$verb" == "issue reopen" && "${STUB_GH_REOPEN_RC:-0}" != 0 ]]; then echo "HTTP 502: stubbed failure" >&2; exit "$STUB_GH_REOPEN_RC"; fi
     exit 0 ;;
   "issue view")
     # Exactly the filer's body read; serves the numbered issue's body from $STUB_GH_ISSUES, or fails
@@ -1089,12 +1091,12 @@ extract_run '^      - name: File or comment dedicated-host issue' > "$FILER_BODY
 FILER_N=$(wc -l < "$FILER_BODY" | tr -d '[:space:]')
 assert "#13534 the not-serving filer's run body extracted non-vacuously (>15 lines, got $FILER_N)" "[[ '$FILER_N' -gt 15 ]]"
 FILER_RC=0; FILER_BODIES=""; FILER_LOG=""
-run_filer() { # $1 = open-issues JSON file; $2 = verdict (default awaiting-resume); $3 = issue-view rc (default 0)
+run_filer() { # $1 = issues JSON file; $2 = verdict (default awaiting-resume); $3 = issue-view rc (default 0); $4 = reopen rc (default 0)
   local ghargv bodies log; ghargv="$(mktemp)"; bodies="$(mktemp)"; log="$(mktemp)"; SCRATCH+=("$ghargv" "$bodies" "$log")
   FILER_RC=0
   ( export GH_TOKEN=x GH_REPO="$GH_REPO_FX" VERDICT="${2:-awaiting-resume}" DETAIL="NOT serving, and the cause is known" RUN_URL=https://example.invalid/run/1
     export STUB_GH_ARGV="$ghargv" STUB_GH_REPO="$GH_REPO_FX" STUB_GH_ISSUES="$1" STUB_GH_BODIES="$bodies" STUB_REFUSALS="$REFUSALS"
-    export STUB_GH_RUNS="$GH_RUNS_NONE" STUB_GH_VIEW_RC="${3:-0}" PATH="$STUB_DIR/bin:$PATH"
+    export STUB_GH_RUNS="$GH_RUNS_NONE" STUB_GH_VIEW_RC="${3:-0}" STUB_GH_REOPEN_RC="${4:-0}" PATH="$STUB_DIR/bin:$PATH"
     bash --noprofile --norc -eo pipefail "$FILER_BODY" ) >"$log" 2>&1 || FILER_RC=$?
   FILER_BODIES="$bodies"; FILER_LOG="$log"
 }
@@ -1147,12 +1149,15 @@ assert "#13534 not-serving footer keeps the cutover-window sentence and #7674, n
   "grep -qF 'and a standing rollback flag is released only by a cutover window. Restoration is tracked by #7674.' '$FILER_BODIES' && [[ \$(grep -c 'The recovery is op=resume' '$FILER_BODIES') -eq 0 && '$FILER_RC' -eq 0 ]]"
 # #7674 review R2: no OPEN not-serving issue, but one CLOSED within 24h (#14, e.g. by the brake note) is
 # reopened and commented on instead of filing a fresh issue. #16, a consumer-broken issue closed as
-# recently, must never be reopened (title filter); #15, closed 48h ago, is outside the window.
-closed_fx() { # $1 = #14's closedAt offset (a `date -d` phrase)
-  jq -n --arg r "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)" --arg o "$(date -u -d '-48 hours' +%Y-%m-%dT%H:%M:%SZ)" '[
-    {number: 16, title: "[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r},
-    {number: 14, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r, body: "verdict: `awaiting-resume`\n\nolder detail"},
-    {number: 15, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $o, body: "verdict: `not-serving`"}]'
+# recently, must never be reopened (title filter); #15, closed 48h ago, is outside the window. Every
+# issue carries the author shape gh returns for a workflow filing (read live 2026-12-07 from #13517:
+# {"is_bot":true,"login":"app/github-actions"}) and stateReason COMPLETED unless $2 rewrites #14.
+closed_fx() { # $1 = #14's closedAt offset (a `date -d` phrase); $2 = optional jq update applied to #14
+  jq -n --arg r "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)" --arg o "$(date -u -d '-48 hours' +%Y-%m-%dT%H:%M:%SZ)" '
+    {is_bot: true, login: "app/github-actions"} as $bot | [
+    {number: 16, title: "[ci/inngest-dedicated-host] Dedicated-host probe consumer is broken", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r, stateReason: "COMPLETED", author: $bot},
+    ({number: 14, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $r, stateReason: "COMPLETED", author: $bot, body: "verdict: `awaiting-resume`\n\nolder detail"} | '"${2:-.}"'),
+    {number: 15, title: "[ci/inngest-dedicated-host] Dedicated inngest host is not serving", labels: ["ci/inngest-dedicated-host"], state: "closed", closedAt: $o, stateReason: "COMPLETED", author: $bot, body: "verdict: `not-serving`"}]'
 }
 ISSUES_CLOSED_RECENT="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_RECENT"); closed_fx '-2 hours' > "$ISSUES_CLOSED_RECENT"
 ISSUES_CLOSED_OLD="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_OLD"); closed_fx '-30 hours' > "$ISSUES_CLOSED_OLD"
@@ -1162,6 +1167,18 @@ assert "#7674 filer EXECUTED, the not-serving issue closed 2h ago: reopens #14, 
 run_filer "$ISSUES_CLOSED_OLD"
 assert "#7674 filer EXECUTED, every not-serving issue closed over 24h ago: files a new issue, reopens nothing (rc $FILER_RC)" \
   "[[ \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]]"
+# #7674 review Q2: a deliberate "not planned" close, or an issue a human filed, is never reopened.
+ISSUES_CLOSED_NP="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_NP"); closed_fx '-2 hours' '.stateReason = "NOT_PLANNED"' > "$ISSUES_CLOSED_NP"
+run_filer "$ISSUES_CLOSED_NP"
+assert "#7674 filer EXECUTED, #14 closed 2h ago as NOT_PLANNED: not reopened, a new issue is filed (rc $FILER_RC)" \
+  "grep -qF 'NOT_PLANNED' '$ISSUES_CLOSED_NP' && [[ \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]]"
+ISSUES_CLOSED_HUMAN="$(mktemp)"; SCRATCH+=("$ISSUES_CLOSED_HUMAN"); closed_fx '-2 hours' '.author = {is_bot: false, login: "some-operator"}' > "$ISSUES_CLOSED_HUMAN"
+run_filer "$ISSUES_CLOSED_HUMAN"
+assert "#7674 filer EXECUTED, #14 closed 2h ago but filed by a human: not reopened, a new issue is filed (rc $FILER_RC)" \
+  "grep -qF 'some-operator' '$ISSUES_CLOSED_HUMAN' && [[ \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 1 && '$FILER_RC' -eq 0 ]]"
+run_filer "$ISSUES_CLOSED_RECENT" awaiting-resume 0 1
+assert "#7674 filer EXECUTED, the reopen of #14 fails: warns and files a new issue, no comment or edit (rc $FILER_RC)" \
+  "[[ \$(grep -c '^=== issue reopen num=14 ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue create num= ' '$FILER_BODIES') -eq 1 && \$(grep -c '^=== issue ' '$FILER_BODIES') -eq 2 && '$FILER_RC' -eq 0 ]] && grep -qF '::warning::#7674 could not reopen issue #14 — filing a new one' '$FILER_LOG'"
 
 # #13534 review W5/W6: the brake note's not-serving close and the consumer-broken close, EXECUTED under
 # the strict gh stub against ONE fixture holding both titles (#11 consumer-broken, #12 not-serving):
@@ -1282,7 +1299,10 @@ echo "=== Results: $PASS passed, $FAIL failed ==="
 # F6, the guard selector prints the BLOCK line then exits 5 -> not-serving with owner_evidence=unread (2).
 # 242 (#7674 review Q1, +0): the brake closes a probe-unavailable issue too, with the probe-recovered
 # comment — the two brake rows were flipped in place (count unchanged).
-EXPECTED_ASSERTIONS=242
+# 242 -> 245 (#7674 review Q2, +3): the reopen skips a NOT_PLANNED close (1) and a human-filed issue
+# (1), and a failed reopen warns and files anew (1). The closed fixtures now carry stateReason and the
+# live author shape.
+EXPECTED_ASSERTIONS=245
 if (( PASS + FAIL < EXPECTED_ASSERTIONS )) || (( PASS + FAIL > EXPECTED_ASSERTIONS )); then
   printf '  FAIL: suite dispatched %s assertions, expected exactly %s — an assertion was added, removed or skipped.\n' "$((PASS + FAIL))" "$EXPECTED_ASSERTIONS" >&2
   exit 1

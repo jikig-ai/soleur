@@ -1171,7 +1171,9 @@ To grade one row by hand, run the classifier directly:
   `probe-unavailable` closes too, with a comment saying the probe reads again: a brake verdict needs
   readable probe rows.
   If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
-  closed issue instead of filing a new one.
+  closed issue instead of filing a new one. The reopen covers any "completed" close of the workflow's
+  own issue within 24 hours (the brake, `healthy`, or a manual close as completed), never a "not
+  planned" close.
 - `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
   `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
   matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
