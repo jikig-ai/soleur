@@ -446,6 +446,10 @@ AC ids are stable: AC-A8 and AC-A10 moved here from the PR-3a plan.
 - [ ] AC-B11 CI rows: a push over 1 MiB (the `0000` probe) vends without an approval row (AC-L7 shapes only); a push over 3 MiB gets `body-too-large`; the hook's env and argv hold no `SENTRY_USERID_PEPPER`; the hook's env holds no Supabase key; a dead chain does not respawn.
 - [ ] AC-B13 A create-vend request over the socketpair sends exactly one card; an identical retry matching the live row sends none; a WS message missing `actionSha256` for the vend name is refused.
 - [ ] AC-B12 Guard 6 census: an inject-host literal in `server/` or the spike port not sourced from `inject-hosts.ts` lands in a red "unclassified" bucket.
+- [ ] AC-B14 A REST write vends only with exactly one `Content-Type` of `application/json` and no method-override header (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); anything else is refused before the approval read. The content type is not hashed, so this check is the control (PR-3a review, CTO F53).
+- [ ] AC-B15 A credentialed request never follows a redirect, and the hashed host equals the CONNECT target, the SNI and the single `Host` header; a mismatch or a second `Host` is refused (PR-3a review, CTO F63).
+- [ ] AC-B16 With `credential-broker` off, vend cards are not re-sent on attach and approve is refused on every surface (card, landing page, decide route); deny and revoke stay available (PR-3a review, CTO F64).
+- [ ] AC-B17 The policy's REST write rules equal PR-3a's `VEND_REST_ENDPOINTS` (`server/approval/canonical.ts`): a test reads both and fails on any difference (PR-3a review, CTO F52).
 
 ### Legal conditions (CLO re-screen 2026-12-05)
 
