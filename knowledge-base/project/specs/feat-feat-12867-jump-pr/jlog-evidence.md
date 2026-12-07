@@ -15,7 +15,7 @@ real host was used.
 | invalid user | `Invalid user <name> from <ip> port <n>`, then `Connection closed by invalid user <name> <ip> port <n> [preauth]` | first → `failed reason=invalid_user`; second skipped |
 | root / other | `User root from <ip> not allowed because not listed in AllowUsers`, then `Connection closed by invalid user root <ip> port <n> [preauth]` | `failed reason=not_allowed` (enum addition vs the plan); second skipped |
 | preauth drop | `error: kex_exchange_identification: read: Connection reset by peer`, `Connection reset by <ip> port <n>` (no `[preauth]`) | first skipped; second `failed reason=preauth` |
-| forward outside PermitOpen | `Received request from <ip> port <n> to connect to host <host> port <p>, but the request was denied.` | `denied src= dst=<jump-set member\|other>` |
+| forward outside PermitOpen | `Received request from <ip> port <n> to connect to host <host> port <p>, but the request was denied.` | `denied src=` (no dst: review D2) |
 | allowed forward, connect fails | `error: connect_to <ip> port <p>: failed.` | skipped |
 | session | `pam_unix(sshd:session): session opened/closed …` | skipped |
 
@@ -58,19 +58,32 @@ render, which carries the log-only row directly above the jump accept row: nft 1
 ## Design additions made while building (beyond the plan's grammar)
 
 - `failed reason=not_allowed` (the `User root … not listed in AllowUsers` line), measured above.
-- `event=alive`, posted when no line has been delivered for an hour. Without it the reader cannot tell an
+- `event=alive`, posted when no line has been delivered for an hour (re-ruled by the CTO in the review of #13671,
+  D1: a pull-side coverage line, not a monitor; posted only after a complete journal read). Without it the reader cannot tell an
   idle hour from an emitter that stopped, which P8 requires. Reader rule: lines at most 2 h apart across the
   window, edges included.
 - `close` stays dropped (as planned); the session-close lines are skipped.
+
+## UNKNOWN: journald's suppression notice (review D7)
+
+`MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef` (journald's "Suppressed N messages from <unit>") is selected, and the
+emitter maps it only when `_TRANSPORT=driver` and the text names `ssh.service` (bare or under `/system.slice/`). The
+transport journald stamps on its own notice, and the exact unit spelling in the text, were not measured in the
+container; the J-log boot rehearsal measures them. If either differs, the notice is skipped (no false gap), and
+the residual is the one ADR-327's 2026-12-07 addendum names.
 
 ## Live read (task 3.4), read-only, 2026-12-07
 
 `doppler run -p soleur -c prd_terraform -- bash scripts/bastion-jump-log-read.sh --since <now - 1 day>`
 returned `SOLEUR_JUMP_LOG_VERDICT outcome=not-flowing events=0 holes=1 gaps=0 refused=0 rows=0` (exit 2): the
-query reached source 2868384 and found no jump rows, as expected before a replace boots J-log.
+query reached source 2868384 and found no jump rows, as expected before a replace boots J-log. (That was the
+reader before the review of #13671; its verdict line now carries `reason=` and places lines by `ts`.)
 
 ## Budget (AC: stored bytes under 32,768 B)
 
 `bastion.test.sh` (429 assertions, PASS), 2026-12-07: raw 78,471 B, stored 31,528 B, headroom 1,240 B.
 With the emitter's comments in, the stored render was 32,724 B (44 B headroom), so the emitter ships without
 comments and its contract is in `bastion-jump-log.test.sh`'s header.
+
+After the review fixes of #13671 (jump-set parse removed, D7 notice added, reader unchanged in user_data),
+2026-12-07: raw 77,795 B, stored 31,268 B, headroom 1,500 B (`bastion.test.sh`, 429 assertions, PASS).

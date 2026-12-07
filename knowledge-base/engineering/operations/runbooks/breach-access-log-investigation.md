@@ -166,21 +166,26 @@ confirmed, count the 72 hours (Art. 33) from becoming aware of the intrusion, no
 data access. A compromise of the bastion alone, with no onward access, is a security incident, not by
 itself a breach: it holds no user data and relays SSH it cannot decrypt.
 
-**The read.** The bastion posts every `soleur-jump` login, failed login and new jump connection to its own
-Better Stack source within about a minute (ADR-327, 2026-12-07 addendum). Read the window, read-only:
+**The read.** From the replace that boots it, the bastion posts every `soleur-jump` login, failed login and
+new jump connection to its own Better Stack source, normally within about a minute (ADR-327, 2026-12-07
+addendum). A post that fails is retried, so a line can arrive late; the reader places every line by its own
+time, not by when it arrived. Read the window, read-only:
 
 ```bash
 doppler run -p soleur -c prd_terraform -- bash scripts/bastion-jump-log-read.sh --since '<UTC start>' [--until '<UTC end>']
 ```
 
-Its last line is `SOLEUR_JUMP_LOG_VERDICT outcome=<...>`. Map it onto Step 4:
+Its last line is `SOLEUR_JUMP_LOG_VERDICT outcome=<...> reason=<...> ... until=<epoch>`. Without `--until` the
+read covers up to the newest line that proves the log was flowing; `until=` says how far that is, and anything
+after it is not covered yet (re-read later). Map it onto Step 4:
 
 | Reader outcome | Step 4 verdict for the jump path |
 |---|---|
 | `jump-use`, and an `accept` or `open` line matches no workflow run that uses the jump (`gh run list` around its time) | **BREACH** path: route to the CLO now. Record each line (time, `src`, `key_fp`, `dst`). |
 | `jump-use`, every line matched to a run | **CLEAN** for the jump path, with the matched runs recorded. |
-| `no-jump-use` | **CLEAN** for the jump path: the log was flowing across the window (a line at least every hour, no `gap` or `refused`). |
-| `not-flowing`, or exit 3 (read failed, or a row outside the grammar) | **INCONCLUSIVE**: the window is not covered. Record the holes the reader names. |
+| `no-jump-use` | **CLEAN** for the jump path: the log covered the window (a line at or before its start and one after its end, a line at least every two hours, no `gap`, `refused` or new-host `start cursor=fresh`). Not under the bastion trigger after its earliest possible compromise time: next row. |
+| any outcome, under the "bastion may be compromised" trigger, for the part of the window after the earliest possible compromise time | **INCONCLUSIVE**: root on the bastion holds the ingest token, can stop the emitter and can post lines that pass the grammar, so the log proves nothing after that time. Lines posted before it still stand (the token cannot delete). The legal reading of this INCONCLUSIVE is the CLO's. |
+| `not-flowing`, or exit 3 (read failed, a row outside the grammar, or the read hit its row cap) | **INCONCLUSIVE**: the window is not covered. Record the `reason=` the reader names. |
 
 Scope: this reads the bastion only. While the jump is still held by web-1 (until #12867's flip), web-1's
 sshd is not in this source, and the read says nothing about that path. A CLEAN here never clears another

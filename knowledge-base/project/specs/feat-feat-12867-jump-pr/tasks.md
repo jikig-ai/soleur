@@ -43,6 +43,12 @@ lane: cross-domain
 
 - [x] 6.1 Draft PR, first body line on the push-apply/release triggers, `Ref #12867`, `Ref #13598`; not ready, no auto-merge.
 
+## 7. Review of #13671
+
+- [x] 7.1 Design-validity pass (simplicity, architecture); CTO rulings D1-D7 recorded in the plan's "Amendments from the review of #13671".
+- [x] 7.2 Reader places lines by `ts`, tail proof, fresh-start, row cap (D3); emitter: cut read, cursor-lookup failure exits 75 (D4), jump-set parse removed (D2), journald suppression notice as gap (D7), alive only after a complete read.
+- [ ] 7.3 Full panel on the fixed code; fixes; Review-Evidence comment.
+
 ## Later PRs (own branches)
 
 - [ ] J-a: role map, generator, pin file + precondition, verifier, DR-1, CI-key guard, jump-dial-probe.yml.

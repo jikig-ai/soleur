@@ -171,12 +171,40 @@ All Ruled by CTO agent, 2026-12-07, in this session.
   `gap`; `close` dropped; every line carries `boot_id` and `ts`. `open` stays because git-data ships no
   sshd log off-host (`cloud-init-git-data.yml:652`), so the bastion's `open dst=` line is the only
   off-host record of a jump to git-data:22 (web hosts already ship sshd lines, `vector.toml:577-597`).
-  `denied dst` is an enum (a jump-set member or `other`), never client text. Liveness: `start` once per
+  `denied dst` is an enum (a jump-set member or `other`), never client text (amended, D2 below). Liveness: `start` once per
   boot plus a warn-only first run in runcmd; J-b and DR-2 hard-gate on `start` for the live boot. No
   hourly line (that is the ruled-out heartbeat); residual: a timer that stalls after `start` is not
-  detected. Posting code copied from the kernel marker with a parity test (the repo's pattern), not a
+  detected (amended, D1 below: `alive` is a pull-side coverage line, and the reader detects a stall). Posting code copied from the kernel marker with a parity test (the repo's pattern), not a
   shared library. J-c stays (RC3, #13653). The J-log ADR addendum is the two-writer amendment only. One
   POST per line. Dissent: seven event kinds is more than the simplicity review wanted.
+
+### Amendments from the review of #13671
+
+Ruled by CTO agent, 2026-12-07, on the design-validity pass of PR #13671 (both seats' reports; the rulings above
+stand except where amended here).
+
+- **D1, `alive` (amends "No hourly line").** `event=alive` stays: an idle-only line at most hourly, posted only
+  after a complete journal read. It is a pull-side coverage line, not a monitor: no Better Stack heartbeat resource
+  and no alert. Without it an idle window and a stalled timer produce the same log, and the reader cannot meet P8.
+  The reader's hole limit (2 h) is held at twice the emitter's 3600 s by a test.
+- **D2, the jump set leaves the emitter (amends "`denied dst` is an enum").** `open dst=<ipv4>:22` (the log row
+  matches jump-set members only) and `denied src=<ip|unparsed>` with no dst, so client text cannot reach a line by
+  construction. The emitter no longer parses the nft baseline (one exit-78 dependency fewer, about 1 kB raw).
+- **D3, the reader places lines by `ts`.** Use, refused and gap lines by their own `ts`; a gap counts when
+  `[since, ts]` overlaps the window (`since=unknown`: `ts - 2 h`); coverage needs a line other than start/gap with
+  `ts >= --until` (else `tail-unproven`); a `start cursor=fresh` between `--since` and that line breaks coverage; no
+  upper fetch bound; the 2 h hole check stays as a backstop. `--until` defaults to the newest tail-proof line.
+- **D4, cursor lookup failure.** A lookup that fails or times out with nothing returned exits 75 and keeps the
+  cursor; `gap` only when the lookup succeeds and returns a different cursor or none. A real gap still clears the
+  cursor and reads from the journal head.
+- **D5, bastion-compromise trigger.** Under it, the log proves nothing after the earliest possible compromise time:
+  INCONCLUSIVE, with lines posted before that time still standing. Legal reading stays with the CLO.
+- **D6, the optional Logs row.** ADR-327 addendum bullet: the single optional Logs egress row now carries J-log too;
+  a skipped lookup delays J-log without losing it (cursor held, exit 75) and the reader reads the delay as
+  not-flowing. J-log's dependency on `bastion-kernel-marker.env` is named.
+- **D7, journald rate limiting.** journald's `Suppressed N messages from ssh.service` notice is selected
+  (`MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef`) and posted as `gap since=unknown`. Which `_TRANSPORT` journald
+  stamps on it is unverified; measured on the J-log boot rehearsal.
 
 ## Measurement
 
@@ -268,10 +296,11 @@ anchored grammar per kind, token classes that admit no `"`, `\` or control chara
 | start | first run per `_BOOT_ID` (recorded in the state dir after its 2xx) | `cursor=<fresh\|resumed>` |
 | accept | `_SYSTEMD_UNIT=ssh.service`: `Accepted publickey for soleur-jump from <ip> port <n> ssh2: ED25519 SHA256:<fp>` | `src=<ipv4> key_fp=SHA256:<b64> pid=<uint>` |
 | failed | sshd: `Failed publickey for …`, `Invalid user … from …`, `Connection closed by … [preauth]` | `reason=<publickey\|invalid_user\|preauth> src=<ipv4\|unparsed>` |
-| open | kernel (`_TRANSPORT=kernel`), prefix `soleur-jump-open ` on the new log-only row | `dst=<jump-set member\|other>:22` |
-| denied | sshd's refusal of a forward outside PermitOpen | `src=<ipv4\|unparsed> dst=<jump-set member\|other>` |
+| open | kernel (`_TRANSPORT=kernel`), prefix `soleur-jump-open ` on the new log-only row (it matches jump-set members only) | `dst=<ipv4>:22` (amended, review D2) |
+| denied | sshd's refusal of a forward outside PermitOpen | `src=<ipv4\|unparsed>`, no dst (amended, review D2) |
 | refused | a selected jump line the grammar cannot admit; its text never leaves the host | `unit=<ssh\|kernel>` |
-| gap | the stored cursor no longer exists in the journal (rotated away) | `since=<ts of the stored cursor>` |
+| gap | the stored cursor no longer exists in the journal (rotated away), or journald's `Suppressed N messages from ssh.service` notice (review D7) | `since=<ts of the stored cursor\|unknown>` |
+| alive | no post for an hour, after a complete read (review D1) | none |
 
 Every sshd string is captured from a real `ubuntu:24.04` openssh-server (accept, each failure, the
 forward refusal), kept as shape fixtures with synthesized values; the advisor's recollection that a
@@ -281,10 +310,11 @@ Non-jump lines from the two sources are skipped and the cursor advances past the
 ### Emitter (`bastion-jump-log.sh`)
 
 - Root, `bastion-jump-log.timer` (`OnBootSec=1min`, `OnUnitActiveSec=60`, `AccuracySec=10s`).
-- Read: `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel --after-cursor="$(cat cursor)" -o export`
-  (no `-n`), the loop stopping at 50 posted lines or 40 s elapsed. The script writes each delivered
+- Read: `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=<journald dropped> --after-cursor="$(cat cursor)" -o export`
+  (no `-n`), the loop stopping at 50 posted lines or 30 s elapsed. The script writes each delivered
   entry's `__CURSOR` with tmp+`mv` after its 2xx; a non-2xx stops the run (exit 75) with the cursor at the
-  last delivered line. A missing stored cursor posts `gap` once and restarts from the journal head.
+  last delivered line. A missing stored cursor posts `gap` once and restarts from the journal head; a cursor
+  lookup that fails or times out with nothing returned exits 75 and keeps the cursor (review D4).
 - Post: the kernel marker's block copied verbatim (one `{"message":…}` POST per line, `curl --disable
   --noproxy '*' --proto =https --tlsv1.2 -sS --max-time 20 -K -`, token on stdin), held equal by a parity
   test. Credential: the kernel marker's env file (no new secret). Refusals: xtrace 78, bad token or URL
@@ -402,7 +432,7 @@ error_reporting:
   fail_loud: exit 65/75/78 fail the unit; 75 holds the cursor so lines are retried, not dropped
 failure_modes:
   - mode: ingest unreachable or the optional Logs lookup empty
-    detection: no event=start for the live boot (scripts/bastion-jump-log-read.sh); event=gap after recovery if the journal rotated
+    detection: the reader's not-flowing (tail-unproven or hole) for any window past the last delivered line; event=gap after recovery if the journal rotated
     alert_route: J-b's merge gate and the post-replace read recorded on #12867
   - mode: a jump line the grammar refuses
     detection: event=refused line via scripts/bastion-jump-log-read.sh
@@ -410,9 +440,9 @@ failure_modes:
   - mode: timer not enabled
     detection: runcmd stage jump_log_timer fails boot-verify (not ready)
     alert_route: the replace run's boot-verify verdict
-  - mode: timer stalls after start (residual, accepted by ruling)
-    detection: none automated; the 6-hourly kernel marker proves only the Logs path
-    alert_route: none
+  - mode: timer stalls after start
+    detection: no alive line for over an hour, so the reader returns not-flowing (hole or tail-unproven); pull-side only (D1)
+    alert_route: none pushed; the breach runbook's INCONCLUSIVE outcome
 logs:
   where: Better Stack Logs source soleur-bastion-logs-prd (2868384)
   retention: 90 days

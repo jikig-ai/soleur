@@ -9,12 +9,15 @@
 # CONTRACT (the emitter's own header points here). Lines: `SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=<hex32>
 # ts=<µs> event=<kind> ...`, kinds start (once per boot, cursor=fresh|resumed), accept (src, key_fp, pid), failed
 # (reason=publickey|invalid_user|not_allowed|preauth, src=<ipv4|unparsed>), open (the nft log row's kernel line,
-# dst=<jump member|other>:22), denied (a forward outside PermitOpen, src, dst=<jump member|other>), refused
+# dst=<ipv4>:22; the row matches jump-set members only), denied (a forward outside PermitOpen: src only, never the
+# client's host text), refused
 # (unit=ssh|kernel|unknown: a selected line no mapper admits; its text never leaves the host), gap (the stored
-# cursor is gone: since=<µs|unknown>) and alive (no post for an hour: an idle hour is distinguishable from a stop). Read: `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel -o export`
+# cursor is gone: since=<µs|unknown>; or journald's "Suppressed N messages from ssh.service" notice: since=unknown)
+# and alive (no post for an hour, only after a complete read: an idle hour is distinguishable from a stop). Read:
+# `journalctl _SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=<journald dropped> -o export`
 # after the stored cursor, which is checked first with --cursor (journalctl seeks silently past a rotated cursor,
-# measured). The cursor moves (tmp + mv) only after a 2xx; at most 50 posts and 30 s of posting per run; a binary
-# export field is refused, passed and ends the run. Jump set: the installed nft baseline's soleur-jump accept row.
+# measured; a lookup that fails or times out with nothing returned exits 75 and keeps the cursor). The cursor moves (tmp + mv) only after a 2xx; at most 50 posts and 30 s of posting per run; a binary
+# export field is refused, passed and ends the run.
 # Exit: 0 clean, 75 not delivered or journalctl failed, 65 a refused line, 78 xtrace/config/state, 64 usage.
 #
 # INSTRUMENT. A PATH-shimmed journalctl serves a fixture journal in the export format and answers ONLY the two argv
@@ -129,15 +132,18 @@ emit_from() { # <mode: at|after|all> <cursor>: print whole entries from the fixt
 }
 if [[ $# -eq 5 && "$1" == --cursor=* && "$2" == -o && "$3" == export && "$4" == --no-pager && "$5" == --output-fields=__CURSOR ]]; then
   [[ -f "$BJL_FX/journalctl.seek_fail" ]] && { echo 'Failed to seek to cursor: Invalid argument' >&2; exit 1; }
+  [[ -f "$BJL_FX/journalctl.probe_rc" ]] && exit "$(cat "$BJL_FX/journalctl.probe_rc")"
   emit_from at "${1#--cursor=}" | sed -n '/^__CURSOR=/p'
   exit 0
 fi
-want=(_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel -o export --no-pager "$BJL_FIELDS_ARG")
+want=(_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef -o export --no-pager "$BJL_FIELDS_ARG")
 got=("$@")
 after=""
 if [[ "${#got[@]}" -eq $((${#want[@]} + 1)) && "${got[-1]}" == --after-cursor=* ]]; then after="${got[-1]#--after-cursor=}"; unset 'got[-1]'; fi
 if [[ "${got[*]}" == "${want[*]}" && "${#got[@]}" -eq "${#want[@]}" ]]; then
   [[ -f "$BJL_FX/journalctl.rc" ]] && exit "$(cat "$BJL_FX/journalctl.rc")"
+  # journal.raw: the read's bytes verbatim (a read cut mid-line, as timeout or head -c leaves it), then exit 124.
+  [[ -f "$BJL_FX/journal.raw" ]] && { cat "$BJL_FX/journal.raw"; exit 124; }
   if [[ -n "$after" ]]; then emit_from after "$after"; else emit_from all ""; fi
   exit 0
 fi
@@ -176,11 +182,9 @@ exit "$rc"
 STUB
 chmod +x "$STUBS/journalctl" "$STUBS/curl"
 
-NFT_ROW='      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.12, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"'
 reset_fx() {
   rm -rf "${FX:?}"/* "${STATE:?}"/* "$STATE"/.[!.]* 2> /dev/null
   printf 'LOGS_TOKEN=%s\nLOGS_INGEST_URL=%s\n' "$TOKEN" "$URL" > "$FX/env"
-  printf '%s\n' "$NFT_ROW" > "$FX/nft.conf"
   printf '%s\n' "${BOOT_A:0:8}-${BOOT_A:8:4}-${BOOT_A:12:4}-${BOOT_A:16:4}-${BOOT_A:20}" > "$FX/boot_id"
   : > "$FX/journal"
 }
@@ -188,7 +192,7 @@ cur() { printf 's=%s;i=%x;b=%s;m=%x;t=%x;x=%016x' "$SEQID" "$1" "$BOOT_A" "$((10
 ts_of() { printf '%s' "$((1796600000000000 + $1))"; }
 ent() { # <seq> <ssh|kernel|other> <message> [pid]: append one export entry to the fixture journal
   local tr=syslog unit=ssh.service
-  case "$2" in kernel) tr=kernel; unit="" ;; other) unit=cron.service ;; esac
+  case "$2" in kernel) tr=kernel; unit="" ;; other) unit=cron.service ;; driver) tr=driver; unit=systemd-journald.service ;; esac
   {
     printf '__CURSOR=%s\n__REALTIME_TIMESTAMP=%s\n__MONOTONIC_TIMESTAMP=%s\n_BOOT_ID=%s\n_TRANSPORT=%s\n' "$(cur "$1")" "$(ts_of "$1")" "$((1000 + $1))" "$BOOT_A" "$tr"
     [[ -n "$unit" ]] && printf '_SYSTEMD_UNIT=%s\n' "$unit"
@@ -199,7 +203,7 @@ acc() { printf 'Accepted publickey for soleur-jump from %s port %s ssh2: ED25519
 # run_bjl [extra env assignments...]: stdout -> OUT, stderr -> ERR, exit -> RC; the caller's PATH is a decoy.
 run_bjl() {
   OUT="$(env -i PATH=/nonexistent-caller-path HOME=/nonexistent BJL_TEST=1 BJL_FX="$FX" BJL_FIELDS_ARG="$FIELDS_ARG" \
-    BJL_STUB_BIN_DIR="$STUBS" BJL_ENV_FILE="$FX/env" BJL_STATE_DIR="$STATE" BJL_NFT_CONF="$FX/nft.conf" \
+    BJL_STUB_BIN_DIR="$STUBS" BJL_ENV_FILE="$FX/env" BJL_STATE_DIR="$STATE" \
     BJL_BOOT_ID_FILE="$FX/boot_id" "$@" "$BASH" "${BJL_SUT:-$SUT}" 2> "$WORK/stderr")"
   RC=$?
   ERR="$(cat "$WORK/stderr")"
@@ -231,7 +235,7 @@ eq "first run: stderr is empty" "$ERR" ""
 eq "first run: the read had no --after-cursor (the journal head)" "$(grep -c -- '--after-cursor' "$FX/journalctl.calls")" "0"
 new_run; run_bjl
 eq "second run: exit 0 and nothing posted" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
-eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
+eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
 eq "second run: the cursor was looked up first" "$(sed -n 2p "$FX/journalctl.calls" 2>/dev/null; true)" "--cursor=$(cur 1) -o export --no-pager --output-fields=__CURSOR"
 
 echo "=== the transport (the kernel marker's post) ==="
@@ -299,7 +303,9 @@ ent 11 kernel "soleur-jump-open IN= OUT=enp7s0 SRC=10.0.1.70 DST=10.0.1.20 LEN=6
 ent 12 kernel "soleur-jump-open IN= OUT=enp7s0 SRC=10.0.1.70 DST=10.0.1.99 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=1 DF PROTO=TCP SPT=40001 DPT=22 WINDOW=64240 RES=0x00 SYN URGP=0"
 ent 13 kernel "audit: type=1400 audit(0.0:1): some other kernel line"
 ent 14 other "Accepted publickey for soleur-jump from 6.6.6.6 port 1 ssh2: ED25519 $FP"
-ent 15 ssh "pam_unix(sshd:session): session closed for user soleur-jump"
+ent 15 driver "Suppressed 1234 messages from ssh.service"
+ent 16 driver "Suppressed 7 messages from cron.service"
+ent 17 ssh "pam_unix(sshd:session): session closed for user soleur-jump"
 run_bjl
 eq "mapping: exit 0" "$RC" "0"
 eq "mapping: one line per jump shape, in order, the rest skipped" "$(events)" "start cursor=fresh
@@ -308,13 +314,14 @@ failed reason=invalid_user src=$SRC
 failed reason=not_allowed src=$SRC
 failed reason=preauth src=$SRC
 failed reason=preauth src=$SRC
-denied src=$SRC dst=other
-denied src=$SRC dst=10.0.1.20
+denied src=$SRC
+denied src=$SRC
 open dst=10.0.1.20:22
-open dst=other:22"
-eq "mapping: the trailing skipped entries are passed (cursor at the last entry read)" "$(stored_cursor)" "$(cur 15)"
+open dst=10.0.1.99:22
+gap since=unknown"
+eq "mapping: the trailing skipped entries are passed (cursor at the last entry read)" "$(stored_cursor)" "$(cur 17)"
 MAPPED_N="$(events | grep -vc '^start ')"
-eq "mapping: 9 lines mapped from 15 fixtures (a mapper returning nothing reds here)" "$MAPPED_N" "9"
+eq "mapping: 10 lines mapped from 17 fixtures (a mapper returning nothing reds here)" "$MAPPED_N" "10"
 
 echo "=== client-supplied text never leaves the host ==="
 reset_fx
@@ -323,7 +330,7 @@ ent 2 ssh "Received request from $SRC port 1 to connect to host evil\"host port 
 ent 3 ssh "User x\"y from $SRC not allowed because not listed in AllowUsers"
 ent 4 ssh "Invalid user nobody"
 run_bjl
-eq "injection: exit 0 and the source read from the right" "$RC/$(events | tr '\n' '|')" "0/start cursor=fresh|failed reason=invalid_user src=$SRC|denied src=$SRC dst=other|failed reason=not_allowed src=$SRC|failed reason=invalid_user src=unparsed|"
+eq "injection: exit 0 and the source read from the right" "$RC/$(events | tr '\n' '|')" "0/start cursor=fresh|failed reason=invalid_user src=$SRC|denied src=$SRC|failed reason=not_allowed src=$SRC|failed reason=invalid_user src=unparsed|"
 no "injection: no posted line carries a quote or a user name" "$(all_msgs | grep -qE '"|nobody|evil|a.b|x.y'; echo $?)"
 
 echo "=== the grammar, alone (BJL_CHECK_LINE) ==="
@@ -336,8 +343,10 @@ gram "start fresh" "${G}start cursor=fresh" 0
 gram "accept" "${G}accept src=$SRC key_fp=$FP pid=1" 0
 gram "failed not_allowed" "${G}failed reason=not_allowed src=$SRC" 0
 gram "failed unparsed" "${G}failed reason=preauth src=unparsed" 0
-gram "open other" "${G}open dst=other:22" 0
-gram "denied" "${G}denied src=unparsed dst=10.0.1.20" 0
+gram "open" "${G}open dst=10.0.1.20:22" 0
+gram "open other (no longer a value)" "${G}open dst=other:22" 65
+gram "denied" "${G}denied src=unparsed" 0
+gram "denied with a dst" "${G}denied src=$SRC dst=10.0.1.20" 65
 gram "refused kernel" "${G}refused unit=kernel" 0
 gram "gap unknown" "${G}gap since=unknown" 0
 gram "alive" "${G}alive" 0
@@ -381,12 +390,19 @@ eq "binary: the cursor is the binary entry's" "$(stored_cursor)" "$(cur 2)"
 new_run; run_bjl
 eq "binary: the next run reads entry 3" "$RC/$(events | cut -d' ' -f1-2)" "0/accept src=$SRC"
 
+echo "=== a read cut mid-line (timeout or the byte cap) ==="
+reset_fx; ent 1 ssh "$(acc)"; cp "$FX/journal" "$FX/journal.raw"
+printf '__CURSOR=%s\n__REALTIME_TIMESTAMP=%s\n_TRANSPORT=syslog\n_SYSTEMD_UN' "$(cur 2)" "$(ts_of 2)" >> "$FX/journal.raw"
+run_bjl
+eq "cut read: exit 0, the partial entry is neither posted nor refused" "$RC/$(events | cut -d' ' -f1-2 | tr '\n' '|')" "0/start cursor=fresh|accept src=$SRC|"
+eq "cut read: the cursor stops at the last whole entry" "$(stored_cursor)" "$(cur 1)"
+
 echo "=== gap: the stored cursor is no longer in the journal ==="
 reset_fx; for i in 5 6; do ent "$i" ssh "$(acc "4000$i")"; done
 printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 2)" > "$STATE/cursor"
 run_bjl
 eq "gap: one gap line naming the stored cursor's time, then the head read" "$RC/$(events | cut -d' ' -f1-2 | tr '\n' '|')" "0/gap since=$(ts_of 2)|accept src=$SRC|accept src=$SRC|"
-eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel -o export --no-pager $FIELDS_ARG"
+eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef -o export --no-pager $FIELDS_ARG"
 eq "gap: the cursor is after the last entry" "$(stored_cursor)" "$(cur 6)"
 new_run; run_bjl
 eq "gap: posted once (the next run posts nothing)" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
@@ -396,6 +412,13 @@ eq "gap: a malformed stored cursor is a gap with since=unknown (no lookup)" "$RC
 reset_fx; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
 printf '503\n' > "$FX/codes"; run_bjl
 eq "gap: a failed gap post exits 75 and keeps the stored cursor (retried)" "$RC/$(stored_cursor)" "75/$(cur 1)"
+
+reset_fx; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"; printf '124' > "$FX/journalctl.probe_rc"; run_bjl
+eq "gap: a cursor lookup that timed out (124) exits 75, posts nothing and keeps the cursor" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)/$(stored_cursor)" "75/0/$(cur 1)"
+reset_fx; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"; : > "$FX/journalctl.seek_fail"; run_bjl
+eq "gap: a cursor lookup that fails (1) exits 75 and keeps the cursor" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)/$(stored_cursor)" "75/0/$(cur 1)"
+reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"; run_bjl
+eq "gap: a lookup that answers nothing (exit 0, the journal rotated empty) is a gap" "$RC/$(events | cut -d' ' -f1-2)" "0/gap since=$(ts_of 1)"
 
 echo "=== start: once per boot ==="
 reset_fx; ent 1 ssh "$(acc)"; printf '%s\n' "$BOOT_B" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"
@@ -417,6 +440,8 @@ reset_fx; run_bjl
 eq "alive: the first run's start is its post for the hour (no alive)" "$RC/$(events)" "0/start cursor=fresh"
 reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(( $(date +%s) - 4000 ))" > "$STATE/last_post"; printf '503\n' > "$FX/codes"; run_bjl
 eq "alive: an undelivered alive exits 75" "$RC" "75"
+reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(( $(date +%s) - 4000 ))" > "$STATE/last_post"; printf '124' > "$FX/journalctl.rc"; run_bjl
+eq "alive: not posted after an incomplete read (the read timed out)" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
 
 echo "=== the per-run caps ==="
 reset_fx; for i in $(seq 1 60); do ent "$i" ssh "$(acc "$((40000 + i))")"; done
@@ -451,18 +476,12 @@ c_two_tok() { printf 'LOGS_TOKEN=a\nLOGS_TOKEN=b\nLOGS_INGEST_URL=%s\n' "$URL" >
 c_bad_url() { printf 'LOGS_TOKEN=%s\nLOGS_INGEST_URL=https://s0000001.logs-fixture.test/\n' "$TOKEN" > "$FX/env"; }
 c_no_env() { rm -f "$FX/env"; }
 c_bad_boot() { printf 'not-a-boot-id\n' > "$FX/boot_id"; }
-c_no_nft() { rm -f "$FX/nft.conf"; }
-c_two_rows() { printf '%s\n%s\n' "$NFT_ROW" "$NFT_ROW" > "$FX/nft.conf"; }
-c_bad_member() { printf '%s\n' "${NFT_ROW/10.0.1.20/10.0.1.20x}" > "$FX/nft.conf"; }
 c_no_state() { rm -rf "$STATE"; }
 conf_row "a quote in the token" c_tok_quote
 conf_row "two token lines" c_two_tok
 conf_row "a host that is not a Better Stack ingest host" c_bad_url
 conf_row "the env file missing" c_no_env
 conf_row "an unreadable boot id" c_bad_boot
-conf_row "no nft baseline" c_no_nft
-conf_row "two jump rows" c_two_rows
-conf_row "a jump set member that is not an address" c_bad_member
 conf_row "no state dir" c_no_state
 mkdir -p "$STATE"
 
@@ -474,7 +493,7 @@ OUT="$(env -i PATH=/usr/bin:/bin BJL_TEST=1 BJL_FX="$FX" BJL_STUB_BIN_DIR="$STUB
 eq "xtrace is refused with 78" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "78/0"
 reset_fx; ent 1 ssh "$(acc)"
 OUT="$(env -i PATH=/usr/bin:/bin BJL_FX="$FX" BJL_FIELDS_ARG="$FIELDS_ARG" BJL_STUB_BIN_DIR="$STUBS" BJL_ENV_FILE="$FX/env" \
-  BJL_STATE_DIR="$STATE" BJL_NFT_CONF="$FX/nft.conf" BJL_BOOT_ID_FILE="$FX/boot_id" "$BASH" "$SUT" 2> /dev/null)"; RC=$?
+  BJL_STATE_DIR="$STATE" BJL_BOOT_ID_FILE="$FX/boot_id" "$BASH" "$SUT" 2> /dev/null)"; RC=$?
 no "seams off: the stub curl never ran" "$([[ -s "$FX/curl.n" ]]; echo $?)"
 no "seams off: the stub journalctl never ran" "$([[ -s "$FX/journalctl.calls" ]]; echo $?)"
 no "seams off: the fixture state dir was not written" "$([[ -e "$STATE/boot_id" ]]; echo $?)"
@@ -519,12 +538,16 @@ row_accept_maps() { reset_fx; ent 1 ssh "$(acc)" 9; BJL_SUT="$1" run_bjl; [[ "$R
 row_per_line_cursor() { reset_fx; for i in 1 2 3 4 5; do ent "$i" ssh "$(acc "4000$i")"; done; printf '202\n202\n202\n503\n' > "$FX/codes"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 75 && "$(stored_cursor)" == "$(cur 2)" ]]; }
 row_gap() { reset_fx; ent 5 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 2)" > "$STATE/cursor"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events | head -n 1)" == "gap since=$(ts_of 2)" ]]; }
 row_start_once() { reset_fx; ent 1 ssh "$(acc)"; BJL_SUT="$1" run_bjl; new_run; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && ! -s "$FX/curl.n" ]]; }
-row_denied_enum() { reset_fx; ent 1 ssh "Received request from $SRC port 1 to connect to host 10.0.1.99 port 22, but the request was denied."; BJL_SUT="$1" run_bjl; [[ "$(events | sed -n 2p)" == "denied src=$SRC dst=other" ]]; }
+row_denied_enum() { reset_fx; ent 1 ssh "Received request from $SRC port 1 to connect to host 6.6.6.6 port 22, but the request was denied."; BJL_SUT="$1" run_bjl; [[ "$(events | sed -n 2p)" == "denied src=$SRC" ]]; }
+row_suppressed() { reset_fx; ent 1 driver "Suppressed 9 messages from ssh.service"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events | sed -n 2p)" == "gap since=unknown" ]]; }
+row_probe_75() { reset_fx; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"; printf '124' > "$FX/journalctl.probe_rc"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 75 && "$(stored_cursor)" == "$(cur 1)" ]]; }
+row_alive_complete() { reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(( $(date +%s) - 4000 ))" > "$STATE/last_post"; printf '124' > "$FX/journalctl.rc"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && ! -s "$FX/curl.n" ]]; }
 row_binary_stop() { reset_fx; ent 1 ssh "$(acc)"; { printf '__CURSOR=%s\n_TRANSPORT=syslog\n_SYSTEMD_UNIT=ssh.service\nMESSAGE\n\x02\x00\x00\x00\x00\x00\x00\x00a\x01\n\n' "$(cur 2)"; } >> "$FX/journal"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 65 && "$(stored_cursor)" == "$(cur 2)" ]]; }
 row_src_from_right() { reset_fx; ent 1 ssh "Invalid user a from 6.6.6.6 port 1 from $SRC port 5555"; BJL_SUT="$1" run_bjl; [[ "$(events | sed -n 2p)" == "failed reason=invalid_user src=$SRC" ]]; }
 row_alive() { reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(( $(date +%s) - 4000 ))" > "$STATE/last_post"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events)" == alive ]] || return 1; new_run; BJL_SUT="$1" run_bjl; [[ ! -s "$FX/curl.n" ]]; }
+row_cut_read() { reset_fx; ent 1 ssh "$(acc)"; cp "$FX/journal" "$FX/journal.raw"; printf '__CURSOR=%s\n_TRANSPORT=syslog\n_SYSTEMD_UN' "$(cur 2)" >> "$FX/journal.raw"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(stored_cursor)" == "$(cur 1)" ]]; }
 row_budget() { reset_fx; for i in 1 2 3 4 5; do ent "$i" ssh "$(acc "4000$i")"; done; printf '1.2' > "$FX/curl.sleep"; BJL_SUT="$1" run_bjl BJL_BUDGET_S=2; [[ "$RC" -eq 0 && "$(cat "$FX/curl.n")" -lt 5 ]]; }
-ok "mutation instrument: every row passes on the real emitter" "$(row_quote_refused "$SUT" && row_one_curl "$SUT" && row_cursor_after_2xx "$SUT" && row_second_refused "$SUT" && row_accept_maps "$SUT" && row_per_line_cursor "$SUT" && row_gap "$SUT" && row_start_once "$SUT" && row_denied_enum "$SUT" && row_binary_stop "$SUT" && row_src_from_right "$SUT" && row_budget "$SUT" && row_alive "$SUT"; echo $?)"
+ok "mutation instrument: every row passes on the real emitter" "$(row_quote_refused "$SUT" && row_one_curl "$SUT" && row_cursor_after_2xx "$SUT" && row_second_refused "$SUT" && row_accept_maps "$SUT" && row_per_line_cursor "$SUT" && row_gap "$SUT" && row_start_once "$SUT" && row_denied_enum "$SUT" && row_binary_stop "$SUT" && row_src_from_right "$SUT" && row_budget "$SUT" && row_alive "$SUT" && row_cut_read "$SUT" && row_suppressed "$SUT" && row_probe_75 "$SUT" && row_alive_complete "$SUT"; echo $?)"
 eq "mutation instrument canary: a harmless edit is reported NOT caught" "$(mut_verdict 'local h m="$E_MSG"' 'local h m="$E_MSG"  ' row_accept_maps)" "NOT caught"
 ok "mutation instrument canary: an anchor not in the emitter reports did not land" "$([[ "$(mut_verdict 'no-such-anchor-in-the-emitter' 'x' row_accept_maps)" == "did not land"* ]]; echo $?)"
 # Guard 1's matrix, rows 1-6.
@@ -539,12 +562,16 @@ mut_row "G1-6: the cursor written once at the end of the run instead of per line
     save cursor "$2"' row_per_line_cursor
 mut_row "the gap check dropped (a rotated-away cursor read as present)" '  if [[ "$found" == "$stored" ]]; then' '  if true; then' row_gap
 mut_row "start posted on every run" '  save boot_id "$boot" ||' '  : ||' row_start_once
-mut_row "denied dst taken from the client's host text" '        if [[ "$port" == 22 && "$host" =~ ^${IP4}$ ]]; then dst="$(member_or_other "$host")"; fi' '        if [[ "$port" == 22 && "$host" =~ ^${IP4}$ ]]; then dst="$host"; fi' row_denied_enum
+mut_row "denied src read past the client's host text" '^Received\ request\ from\ $ip\ port\ [0-9]{1,5}\ to\ connect\ to\ host\  ]]' '^Received\ request\ from\ .*$ip\ port\ [0-9]{1,5} ]]' row_denied_enum
+mut_row "the journald suppression notice skipped" "&& printf '%sgap since=unknown' \"\$h\" || printf skip" "&& printf skip || printf skip" row_suppressed
+mut_row "a failed cursor lookup read as a gap" '    if [[ -z "$found" && "$prc" -ne 0 ]]; then' '    if false; then' row_probe_75
+mut_row "alive posted after an incomplete read" 'if [[ "${jrc[*]}" == "0 0" && "$walk" -eq 0 ]] && ' 'if ' row_alive_complete
 mut_row "a binary entry skipped without moving the cursor" '      handle_entry
       walk=$?' '      walk=2' row_binary_stop
 mut_row "the failed mapper loses its suffix anchor (the first address wins)" '[0-9]{1,3})$4"' '[0-9]{1,3})"' row_src_from_right
 mut_row "alive never posted" '(( EPOCHSECONDS - last >= 3600 ))' '(( 0 ))' row_alive
 mut_row "a delivered post does not record last_post" 'then save last_post "$EPOCHSECONDS" || :; return 0; fi' 'then return 0; fi' row_alive
+mut_row "a cut final line read as a field" 'while IFS= read -r l; do' 'while IFS= read -r l || [[ -n "$l" ]]; do' row_cut_read
 mut_row "the run budget ignored" '|| SECONDS - STARTED >= BUDGET_S ))' '))' row_budget
 
 echo "=== instrument: the stubs refused nothing the real emitter sent ==="
@@ -552,7 +579,7 @@ eq "no real-emitter run was refused by the modelled-argv stubs" "$(cat "$WORK/re
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=159
+MIN_CASES=162
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

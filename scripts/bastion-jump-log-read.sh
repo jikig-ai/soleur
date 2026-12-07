@@ -6,24 +6,30 @@
 #
 # Times are UTC, 'YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DDTHH:MM:SSZ'; --until defaults to now.
 #
-# OUTCOMES (the last line, SOLEUR_JUMP_LOG_VERDICT outcome=<...> ...):
-#   jump-use      accept/failed/open/denied lines fall in the window; each is printed. exit 0.
-#   no-jump-use   none fall in the window AND the log was flowing across it: the emitter posts at least one line an
-#                 hour (event=alive when idle), so consecutive lines, the window edges included, are at most
-#                 MAX_HOLE_S (2 h) apart, and no gap or refused line falls in the window. exit 0.
-#   not-flowing   no jump line, and a hole longer than MAX_HOLE_S or a gap/refused line: absence proves nothing. exit 2.
-# A read that fails, or a row outside the grammar (a forgery or writer drift), exits 3 with no verdict of use.
+# Every line is placed by its own ts= (the event's time on the bastion), never by when Better Stack received it: the
+# emitter delivers in order but can deliver late (a failed post keeps its cursor and retries every minute).
+#
+# OUTCOMES (the last line, SOLEUR_JUMP_LOG_VERDICT outcome=<...> reason=<...> ...):
+#   jump-use      accept/failed/open/denied lines have ts in the window; each is printed. exit 0.
+#   no-jump-use   none, AND the log is proven to cover the window: a line at or before --since; a line other than
+#                 start or gap with ts at or after --until (the tail proof: everything the bastion journalled before
+#                 it has been posted); consecutive lines at most MAX_HOLE_S (2 h, twice the emitter's hourly alive)
+#                 apart; no refused line in the window; no gap whose [since, ts] overlaps it (since=unknown: ts - 2 h);
+#                 and no `start cursor=fresh` (a new host or lost state) between --since and the tail proof. exit 0.
+#   not-flowing   no jump line and one of those fails (reason=tail-unproven|fresh-start|gap|refused|hole): absence
+#                 proves nothing. exit 2.
+# --until defaults to the newest tail-proof line, so the verdict covers what the log proves; the verdict's until=
+# says how far that is. A read that fails, a row outside the grammar (a forgery or writer drift), or a read that hit
+# the row cap exits 3 with no verdict.
 # Only rows whose message starts with the SOLEUR_BASTION_JUMP prefix are read; the kernel marker's rows are not.
 #
-# TEST SEAM (BJR_TEST=1 only): BJR_QUERY (a stub for scripts/betterstack-query.sh), BJR_NOW (epoch seconds).
+# TEST SEAM (BJR_TEST=1 only): BJR_QUERY (a stub for scripts/betterstack-query.sh).
 set -uo pipefail
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QUERY="$HERE/betterstack-query.sh"
-NOW="$(date -u +%s)"
 if [[ "${BJR_TEST:-}" == 1 ]]; then
   QUERY="${BJR_QUERY:-$QUERY}"
-  [[ "${BJR_NOW:-}" =~ ^[0-9]{1,12}$ ]] && NOW="$BJR_NOW"
 fi
 MAX_HOLE_S=7200
 # shellcheck source=lib/betterstack-sources.sh disable=SC1091
@@ -45,35 +51,49 @@ to_epoch() { # <UTC time>: epoch seconds, or nothing
   date -u -d "$t" +%s 2>/dev/null
 }
 S="$(to_epoch "$since")" || usage
-if [[ -n "$until" ]]; then U="$(to_epoch "$until")" || usage; else U="$NOW"; fi
-[[ "$S" -lt "$U" ]] || { echo "bastion-jump-log-read: --since must be before --until" >&2; exit 64; }
+U=""
+if [[ -n "$until" ]]; then
+  U="$(to_epoch "$until")" || usage
+  [[ "$S" -lt "$U" ]] || { echo "bastion-jump-log-read: --since must be before --until" >&2; exit 64; }
+fi
 
-# The margins let the edge holes be measured from lines just outside the window.
-lo="$(date -u -d "@$((S - MAX_HOLE_S))" '+%Y-%m-%d %H:%M:%S')"
-hi="$(date -u -d "@$((U + MAX_HOLE_S))" '+%Y-%m-%d %H:%M:%S')"
-pred="startsWith(JSONExtractString(raw,'message'),'SOLEUR_BASTION_JUMP v=1 role=bastion ') AND dt >= toDateTime('$lo') AND dt <= toDateTime('$hi')"
-SQL="SELECT dt, raw FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE $pred UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND $pred) ORDER BY dt LIMIT 20000 FORMAT JSONEachRow"
+# Rows arrive after their ts, so the fetch is bounded below by ts's floor less a margin and has no upper bound.
+LIMIT=20000
+lo="$(date -u -d "@$((S - MAX_HOLE_S - 600))" '+%Y-%m-%d %H:%M:%S')"
+pred="startsWith(JSONExtractString(raw,'message'),'SOLEUR_BASTION_JUMP v=1 role=bastion ') AND dt >= toDateTime('$lo')"
+SQL="SELECT dt, raw FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE $pred UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND $pred) ORDER BY dt LIMIT $LIMIT FORMAT JSONEachRow"
 rows="$(bash "$QUERY" --table "$BS_BASTION_TABLE" --table-s3 "$BS_BASTION_TABLE_S3" "$SQL" 2>/dev/null)" || {
   echo "bastion-jump-log-read: the query failed; no verdict" >&2; exit 3; }
+n_fetched="$(grep -c . <<< "$rows")"
+if [[ "$n_fetched" -ge "$LIMIT" ]]; then
+  echo "bastion-jump-log-read: the read hit its $LIMIT-row cap; narrow the window; no verdict" >&2; exit 3
+fi
 
-out="$(jq -n -r --argjson s "$S" --argjson u "$U" --argjson hole "$MAX_HOLE_S" '
-  def ep: sub("\\.[0-9]+$"; "") | strptime("%Y-%m-%d %H:%M:%S") | mktime;
-  "^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]{1,20} event=(?<e>start|accept|failed|open|denied|refused|gap|alive)( [a-z_]+=[A-Za-z0-9.:+/=_-]+)*$" as $g
-  | [inputs | {t: (.dt | ep), m: ((.raw | fromjson? // {}) | .message // "")}] as $all
-  | ($all | map(select(.m | test($g) | not))) as $bad
+out="$(jq -n -r --argjson s "$S" --arg u "$U" --argjson hole "$MAX_HOLE_S" '
+  "^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=(?<ts>[0-9]{1,20}) event=(?<e>start|accept|failed|open|denied|refused|gap|alive)( [a-z_]+=[A-Za-z0-9.:+/=_-]+)*$" as $g
+  | [inputs | (.raw | fromjson? // {}) | .message // ""] as $all
+  | ($all | map(select(test($g) | not))) as $bad
   | if ($bad | length) > 0 then "BAD \($bad | length)" else
-    ($all | map(. + {e: (.m | capture($g).e)})) as $r
-    | ($r | map(select(.t >= $s and .t <= $u))) as $in
-    | ($in | map(select(.e | IN("accept","failed","open","denied")))) as $use
-    | ($in | map(select(.e | IN("gap","refused")))) as $warn
-    # Coverage: the last line at or before since (none: a hole), every line inside, then the first line at or
-    # after until (none: until itself, so a log that stopped before "now" shows its tail as a hole).
+    ($all | map(capture($g) as $c | {m: ., e: $c.e, t: ($c.ts | tonumber / 1000000 | floor)}) | sort_by(.t)) as $r
+    | ($r | map(select(.e | IN("start", "gap") | not) | .t)) as $proofs
+    | (if $u == "" then ($proofs | max | if . != null and . >= $s then . else null end) else ($u | tonumber) end) as $u
+    | ($r | map(select(.t >= $s and ($u == null or .t <= $u)))) as $in
+    | ($in | map(select(.e | IN("accept", "failed", "open", "denied")))) as $use
+    | ($in | map(select(.e == "refused"))) as $ref
+    | ($r | map(select(.e == "gap")
+        | . + {sv: ((.m | capture(" since=(?<v>[0-9]{1,20})$").v | tonumber / 1000000 | floor) // (.t - $hole))}
+        | select(.t >= $s and ($u == null or .sv <= $u)))) as $gap
+    | (if $u == null then null else ($proofs | map(select(. >= $u)) | min) end) as $tail
+    | ($r | map(select((.m | endswith(" event=start cursor=fresh")) and .t >= $s and ($tail == null or .t <= $tail)))) as $fresh
     | ($r | map(.t)) as $ts
-    | ([($ts | map(select(. <= $s)) | max // -1e12)] + ($ts | map(select(. > $s and . < $u))) + [($ts | map(select(. >= $u)) | min // $u)]) as $pts
-    | ([range(1; $pts | length)] | map(select($pts[.] - $pts[. - 1] > $hole)) | length) as $holes
+    | (if $tail == null then 0 else
+        ([($ts | map(select(. <= $s)) | max // -1e12)] + ($ts | map(select(. > $s and . < $tail))) + [$tail]) as $pts
+        | [range(1; $pts | length)] | map(select($pts[.] - $pts[. - 1] > $hole)) | length end) as $holes
+    | (if $tail == null then "tail-unproven" elif ($fresh | length) > 0 then "fresh-start" elif ($gap | length) > 0 then "gap"
+       elif ($ref | length) > 0 then "refused" elif $holes > 0 then "hole" else "none" end) as $why
     | ($use[] | "EVENT \(.t | todate) \(.m)"),
-      ($warn[] | "WARN \(.t | todate) \(.m)"),
-      "SUM \($use | length) \($holes) \($warn | map(select(.e == "gap")) | length) \($warn | map(select(.e == "refused")) | length) \($r | length)"
+      (($gap + $ref + $fresh)[] | "WARN \(.t | todate) \(.m)"),
+      "SUM \($use | length) \($holes) \($gap | length) \($ref | length) \($r | length) \($why) \($u // "none")"
     end' <<< "$rows" 2>/dev/null)" || { echo "bastion-jump-log-read: the rows did not decode; no verdict" >&2; exit 3; }
 
 if [[ "$out" == BAD* ]]; then
@@ -81,11 +101,11 @@ if [[ "$out" == BAD* ]]; then
   exit 3
 fi
 grep -E '^(EVENT|WARN) ' <<< "$out" | cut -d' ' -f2-
-read -r _ n_use holes gaps refused n_rows < <(grep '^SUM ' <<< "$out")
-[[ "${n_use:-}" =~ ^[0-9]+$ ]] || { echo "bastion-jump-log-read: no summary; no verdict" >&2; exit 3; }
+read -r _ n_use holes gaps refused n_rows why U < <(grep '^SUM ' <<< "$out")
+[[ "${n_use:-}" =~ ^[0-9]+$ && "${why:-}" =~ ^[a-z-]+$ ]] || { echo "bastion-jump-log-read: no summary; no verdict" >&2; exit 3; }
 if [[ "$n_use" -gt 0 ]]; then outcome=jump-use; rc=0
-elif [[ "$holes" -eq 0 && "$gaps" -eq 0 && "$refused" -eq 0 ]]; then outcome=no-jump-use; rc=0
+elif [[ "$why" == none ]]; then outcome=no-jump-use; rc=0
 else outcome=not-flowing; rc=2; fi
-printf 'SOLEUR_JUMP_LOG_VERDICT outcome=%s events=%s holes=%s gaps=%s refused=%s rows=%s since=%s until=%s\n' \
-  "$outcome" "$n_use" "$holes" "$gaps" "$refused" "$n_rows" "$S" "$U"
+printf 'SOLEUR_JUMP_LOG_VERDICT outcome=%s reason=%s events=%s holes=%s gaps=%s refused=%s rows=%s since=%s until=%s\n' \
+  "$outcome" "$why" "$n_use" "$holes" "$gaps" "$refused" "$n_rows" "$S" "$U"
 exit "$rc"

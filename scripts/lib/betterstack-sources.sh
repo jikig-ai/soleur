@@ -60,7 +60,7 @@ BS_GIT_DATA_INGEST_URL="https://s${BS_GIT_DATA_SOURCE_ID}.eu-central-1a.betterst
 # Single-tenant: soleur-bastion-logs-prd (team 520508, platform http, eu-central-1a, 90 d). Its two
 # writers are on the bastion, direct POSTs (it ships no Vector): the kernel-marker emitter
 # (apps/web-platform/infra/bastion-kernel-marker.sh) and (#12867) the jump login log
-# (apps/web-platform/infra/bastion-jump-log.sh). Its readers: host-state.sh's isolated bastion read
+# (apps/web-platform/infra/bastion-jump-log.sh, from the replace that boots it). Its readers: host-state.sh's isolated bastion read
 # (SOLEUR_HOST_KERNEL rows only) and scripts/bastion-jump-log-read.sh (SOLEUR_BASTION_JUMP rows only). The ingest URL
 # lives only as the bastion.tf local (no script reads it); the ingest-parity host scan ties that
 # literal to this id. Minted 2026-12-03 by the #13157 bootstrap.sh mint stage (source 2868384); the values

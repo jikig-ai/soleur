@@ -14,7 +14,6 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 ENV_FILE=/etc/soleur/bastion-kernel-marker.env
 STATE_DIR=/var/lib/bastion-jump-log
-NFT_CONF=/etc/soleur/bastion-nftables.conf
 BOOT_ID_FILE=/proc/sys/kernel/random/boot_id
 BUDGET_S=30
 MAX_POSTS=50
@@ -22,7 +21,6 @@ if [[ "${BJL_TEST:-}" == 1 ]]; then
   if [[ -n "${BJL_STUB_BIN_DIR:-}" && -d "${BJL_STUB_BIN_DIR}" ]]; then PATH="${BJL_STUB_BIN_DIR}:${PATH}"; fi
   ENV_FILE="${BJL_ENV_FILE:-$ENV_FILE}"
   STATE_DIR="${BJL_STATE_DIR:-$STATE_DIR}"
-  NFT_CONF="${BJL_NFT_CONF:-$NFT_CONF}"
   BOOT_ID_FILE="${BJL_BOOT_ID_FILE:-$BOOT_ID_FILE}"
   if [[ "${BJL_BUDGET_S:-}" =~ ^([1-9]|[12][0-9]|30)$ ]]; then BUDGET_S="$BJL_BUDGET_S"; fi
 fi
@@ -37,8 +35,8 @@ HEAD='^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]{1,20} 
 GRAMMAR_START="${HEAD}start cursor=(fresh|resumed)\$"
 GRAMMAR_ACCEPT="${HEAD}accept src=${IP4} key_fp=SHA256:[A-Za-z0-9+/]{43} pid=[0-9]{1,10}\$"
 GRAMMAR_FAILED="${HEAD}failed reason=(publickey|invalid_user|not_allowed|preauth) src=(unparsed|${IP4})\$"
-GRAMMAR_OPEN="${HEAD}open dst=(other|${IP4}):22\$"
-GRAMMAR_DENIED="${HEAD}denied src=(unparsed|${IP4}) dst=(other|${IP4})\$"
+GRAMMAR_OPEN="${HEAD}open dst=${IP4}:22\$"
+GRAMMAR_DENIED="${HEAD}denied src=(unparsed|${IP4})\$"
 GRAMMAR_REFUSED="${HEAD}refused unit=(ssh|kernel|unknown)\$"
 GRAMMAR_GAP="${HEAD}gap since=(unknown|[0-9]{1,20})\$"
 GRAMMAR_ALIVE="${HEAD}alive\$"
@@ -77,22 +75,6 @@ if ! [[ "$boot" =~ ^[0-9a-f]{32}$ ]]; then
   printf 'bastion-jump-log: boot id unreadable\n' >&2
   exit 78
 fi
-
-jrow="$(grep -E '^[[:space:]]*add rule inet soleur_bastion output meta skuid soleur-jump ip daddr \{ [0-9., ]+ \} tcp dport 22 accept ' "$NFT_CONF" 2>/dev/null)"
-JUMP_SET=" "
-if [[ "$(printf '%s\n' "$jrow" | grep -c .)" -eq 1 ]]; then
-  members="${jrow#*\{ }"; members="${members%% \}*}"
-  for m in ${members//,/ }; do
-    if [[ "$m" =~ ^${IP4}$ ]]; then JUMP_SET+="$m "; else JUMP_SET=" "; break; fi
-  done
-fi
-if [[ "$JUMP_SET" == " " ]]; then
-  printf 'bastion-jump-log: the jump set is unreadable from %s\n' "$NFT_CONF" >&2
-  exit 78
-fi
-member_or_other() { # <ip>
-  if [[ "$JUMP_SET" == *" $1 "* ]]; then printf '%s' "$1"; else printf 'other'; fi
-}
 
 if [[ ! -d "$STATE_DIR" || ! -w "$STATE_DIR" ]]; then
   printf 'bastion-jump-log: state dir %s is not a writable directory\n' "$STATE_DIR" >&2
@@ -161,6 +143,11 @@ if [[ -n "$stored" ]]; then
   found=""
   if [[ "$stored" =~ $CURSOR_RE ]]; then
     found="$(timeout 5 journalctl --cursor="$stored" -o export --no-pager --output-fields=__CURSOR 2>/dev/null | sed -n '1{s/^__CURSOR=//p;q}')"
+    prc="${PIPESTATUS[0]}"
+    if [[ -z "$found" && "$prc" -ne 0 ]]; then
+      printf 'bastion-jump-log: the cursor lookup exited %s\n' "$prc" >&2
+      exit 75
+    fi
   fi
   if [[ "$found" == "$stored" ]]; then
     after="$stored"
@@ -176,7 +163,7 @@ fi
 JOURNAL="$(mktemp "${TMPDIR:-/tmp}/bastion-jump-log.XXXXXXXX")" || { printf 'bastion-jump-log: mktemp failed\n' >&2; exit 78; }
 trap 'rm -f "$JOURNAL"' EXIT
 FIELDS='__CURSOR,__REALTIME_TIMESTAMP,_TRANSPORT,_SYSTEMD_UNIT,_PID,MESSAGE'
-args=(_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel -o export --no-pager "--output-fields=$FIELDS")
+args=(_SYSTEMD_UNIT=ssh.service + _TRANSPORT=kernel + MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef -o export --no-pager "--output-fields=$FIELDS")
 [[ -n "$after" ]] && args+=(--after-cursor="$after")
 timeout 5 journalctl "${args[@]}" 2>/dev/null | head -c 8388608 > "$JOURNAL"
 jrc=("${PIPESTATUS[@]}")
@@ -191,10 +178,14 @@ map_entry() {
   if [[ "$E_TRANSPORT" == kernel ]]; then
     [[ "$m" == "soleur-jump-open "* ]] || { printf skip; return; }
     if [[ "$m" =~ \ DPT=22\  ]] && [[ "$m" =~ \ DST=$ip\  ]]; then
-      printf '%sopen dst=%s:22' "$h" "$(member_or_other "${BASH_REMATCH[1]}")"
+      printf '%sopen dst=%s:22' "$h" "${BASH_REMATCH[1]}"
     else
       printf '%srefused unit=kernel' "$h"
     fi
+    return
+  fi
+  if [[ "$E_TRANSPORT" == driver ]]; then
+    [[ "$m" =~ ^Suppressed\ [0-9]+\ messages\ from\ (/system\.slice/)?ssh\.service$ ]] && printf '%sgap since=unknown' "$h" || printf skip
     return
   fi
   [[ "$E_UNIT" == ssh.service ]] || { printf skip; return; }
@@ -219,12 +210,10 @@ map_entry() {
         printf '%sfailed reason=preauth src=unparsed' "$h"
       fi ;;
     "Received request from "*", but the request was denied.")
-      if [[ "$m" =~ ^Received\ request\ from\ $ip\ port\ [0-9]{1,5}\ to\ connect\ to\ host\ (.*)\ port\ ([0-9]{1,5}),\ but\ the\ request\ was\ denied\.$ ]]; then
-        local src="${BASH_REMATCH[1]}" host="${BASH_REMATCH[2]}" port="${BASH_REMATCH[3]}" dst=other
-        if [[ "$port" == 22 && "$host" =~ ^${IP4}$ ]]; then dst="$(member_or_other "$host")"; fi
-        printf '%sdenied src=%s dst=%s' "$h" "$src" "$dst"
+      if [[ "$m" =~ ^Received\ request\ from\ $ip\ port\ [0-9]{1,5}\ to\ connect\ to\ host\  ]]; then
+        printf '%sdenied src=%s' "$h" "${BASH_REMATCH[1]}"
       else
-        printf '%sdenied src=unparsed dst=other' "$h"
+        printf '%sdenied src=unparsed' "$h"
       fi ;;
     *) printf skip ;;
   esac
@@ -267,7 +256,7 @@ handle_entry() { # 0 continue, 1 stop at the budget (pass the skipped entries), 
   return 0
 }
 walk=0
-while IFS= read -r l || [[ -n "$l" ]]; do
+while IFS= read -r l; do
   if [[ -z "$l" ]]; then
     handle_entry || { walk=$?; break; }
     reset_entry
@@ -297,7 +286,7 @@ if [[ "$walk" -ne 2 && -n "$last_ok" ]]; then
 fi
 last="$(read_state last_post)"
 [[ "$last" =~ ^[0-9]{1,12}$ ]] || last=0
-if (( EPOCHSECONDS - last >= 3600 )); then post_or_die "$(head_of "$(now_us)")alive" ""; fi
+if [[ "${jrc[*]}" == "0 0" && "$walk" -eq 0 ]] && (( EPOCHSECONDS - last >= 3600 )); then post_or_die "$(head_of "$(now_us)")alive" ""; fi
 if [[ "$refused_seen" -eq 1 ]]; then
   printf 'bastion-jump-log: refused a line it could not admit (posted as event=refused)\n' >&2
   exit 65

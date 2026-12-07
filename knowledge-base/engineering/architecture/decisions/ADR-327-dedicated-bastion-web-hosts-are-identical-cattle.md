@@ -543,13 +543,27 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
   from the boot that runs it.
 - **What is logged.** `bastion-jump-log.sh`, run as root every minute by a timer, reads sshd and the kernel from the
   journal after a stored cursor and posts one `SOLEUR_BASTION_JUMP v=1 role=bastion` line per event: `accept`,
-  `failed` (publickey, invalid_user, not_allowed, preauth), `open` (a kernel log of a new soleur-jump connection,
-  from a log-only nft row directly above the jump accept row), `denied` (a forward outside PermitOpen), plus `start`
-  per boot, `alive` after an idle hour, `gap` when the cursor rotated away, and `refused` for a line no grammar
-  admits. Client text (user names, forward host names) is never posted. The post, token handling and egress are the
-  kernel marker's; no egress row is added.
+  `failed` (publickey, invalid_user, not_allowed, preauth), `open dst=<ip>:22` (a kernel log of a new soleur-jump
+  connection, from a log-only nft row directly above the jump accept row, which matches jump-set members only),
+  `denied src=` (a forward outside PermitOpen; no destination, which is client text), plus `start` per boot,
+  `alive` after an idle hour (a pull-side coverage line, not a monitor: no heartbeat resource, no alert), `gap` when
+  the cursor rotated away or journald suppressed sshd lines, and `refused` for a line no grammar admits. Client text
+  (user names, forward host names) is never posted. The post, token handling and egress are the kernel marker's; no
+  egress row is added.
+- **The optional Logs row now carries the jump log too.** The 2026-12-02 reasoning that the `optional` Logs egress
+  row "degrades the marker only" no longer holds: a skipped lookup also holds back the jump log. It delays without
+  losing (the cursor is held and the run exits 75 to retry each minute; the backlog drains when the lookup returns),
+  and `scripts/bastion-jump-log-read.sh` reads the delay as `not-flowing`, never as clean. The heartbeat stays
+  independent of the lookup, as ruled. The jump log reads its token and URL from `/etc/soleur/bastion-kernel-marker.env`:
+  renaming or removing the kernel marker's env file breaks it.
+- **Residuals.** Root on the bastion can stop the emitter and post lines that pass the grammar (the breach runbook
+  reads the log as INCONCLUSIVE after the earliest possible compromise time). journald's per-unit rate limit can drop
+  sshd lines; its `Suppressed N messages` notice is posted as `gap since=unknown` (which transport journald stamps on
+  it is measured on the J-log boot rehearsal). Above 30 new connections a minute the nft log row drops lines, but
+  every session also writes an unthrottled `accept`.
 - **Breach trigger.** The breach access-log runbook gained the jump-path / CI-key trigger and its three-outcome read
   (#13598).
 - **The stored budget.** `bastion.test.sh` BUDGET, fixture inputs, 2026-12-07: raw 78,471 B, stored 31,528 B against
-  the 32,768 B cap, 1,240 B of headroom (26,132 B before J-log). The emitter ships without comments to fit; its
+  the 32,768 B cap, 1,240 B of headroom (26,132 B before J-log); after the review fixes of #13671, stored 31,268 B,
+  1,500 B of headroom. The emitter ships without comments to fit; its
   contract lives in `bastion-jump-log.test.sh`'s header. The next bastion script must find bytes first.
