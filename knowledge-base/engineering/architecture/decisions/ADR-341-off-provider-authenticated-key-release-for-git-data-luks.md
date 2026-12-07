@@ -11,8 +11,8 @@ related_runbooks: []
 
 # ADR-341: Off-provider authenticated key release for git-data LUKS (keyward)
 
-Plan: `knowledge-base/project/plans/2026-12-06-feat-git-data-off-provider-key-release-plan.md` (threat model, CTO rulings D1–D9 and C1–C8, Guards 1–3, alternatives).
-Spec: `knowledge-base/project/specs/feat-git-data-nbde-unlock/spec.md`. Operating manual: `apps/keyward/README.md`.
+Plan: `knowledge-base/project/plans/archive/20261207-112020-2026-12-06-feat-git-data-off-provider-key-release-plan.md` (threat model, CTO rulings D1–D9 and C1–C8, Guards 1–3, alternatives).
+Spec: `knowledge-base/project/specs/archive/20261207-112020-feat-git-data-nbde-unlock/spec.md`. Operating manual: `apps/keyward/README.md`.
 
 ## Context
 
