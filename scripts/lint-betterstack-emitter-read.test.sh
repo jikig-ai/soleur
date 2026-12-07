@@ -302,7 +302,7 @@ MUSTS=(
   "scripts/registry-replace-preflight.sh"
   "scripts/probe-inngest-524-count.sh"
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/zot-fill-rate-7341.sh"
+  "scripts/followthroughs/zot-fill-rate-probe.sh"
   ".github/workflows/scheduled-inngest-health.yml"
   ".github/workflows/git-data-cutover.yml"
   ".github/workflows/inngest-config-drift.yml"
