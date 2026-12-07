@@ -344,8 +344,8 @@ describe("LUKS readiness enforcement for worktrees and transcripts (#13365 PR-3b
 
   it("NODE_ENV=production + worktrees absent → ready:false, emits workspaces-luks-drift with verified SOLEUR_HOST_KEY", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    process.env.SOLEUR_HOST_KEY = "web-1";
-    process.env.SOLEUR_HOST_ROSTER = JSON.stringify({ "web-1": "10.0.1.5" });
+    process.env.SOLEUR_HOST_KEY = "web-a";
+    process.env.SOLEUR_HOST_ROSTER = JSON.stringify({ "web-a": "10.0.1.5" });
     process.env.SOLEUR_HOST_PRIVATE_IP = "10.0.1.5";
     delete process.env.SOLEUR_HOST_ID;
     const { wtDir } = setupHealthyLuksLayout(tmpRoot, 1);
@@ -363,10 +363,10 @@ describe("LUKS readiness enforcement for worktrees and transcripts (#13365 PR-3b
       expect.objectContaining({
         feature: "workspaces-luks",
         op: "workspaces-luks-drift",
-        tags: { host: "web-1", reason: "worktrees_luks_not_on_luks" },
+        tags: { host: "web-a", reason: "worktrees_luks_not_on_luks" },
         extra: expect.objectContaining({
           enforced: true,
-          host: "web-1",
+          host: "web-a",
           reason: "worktrees_luks_not_on_luks",
           checks: r.checks,
         }),
