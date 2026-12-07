@@ -14,10 +14,60 @@ requires_cpo_signoff: true
 lane: cross-domain
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-07 (soleur:deepen-plan, headless).
+**Sections enhanced:** Decisions (D3, D11, new D11b), Commit 2a (rows, liveness, mutants, smoke
+fixture), Commit 2b (HOME form, refusals, `TAR_OPTIONS`), Observability, Guard Contract (Guards 1, 2,
+4), Scope Check (schema-conformant Ask Mapping, Provenance, Split Assessment), Acceptance Criteria,
+Research Insights (an `example-project` reference), Sharp Edges.
+**Agents:** security-sentinel, test-design-reviewer, observability-coverage-reviewer,
+framework-docs-researcher (actions/runner source), learnings-researcher, a verify-the-negative and
+self-audit sweep, and the CTO agent for every scope-expanding finding.
+
+### Key improvements
+
+1. **Two more in-loader closures (CTO D11b).** The `doppler_cli_env_refused` check also refuses the
+   proxy and CA-bundle names (`HTTPS_PROXY` … `SSL_CERT_DIR`), which steer the Go CLI's TLS like
+   `DOPPLER_API_HOST` does. The install step runs `unset TAR_OPTIONS` before `tar`, which closes code
+   execution after the sha256 check. Rows H2b and I1, mutants 2e and 2f.
+2. **`loader_home_unavailable` is now reachable (CTO T1).** Under `-e` the old `[[ -d ]]` line never
+   ran; the HOME move now uses `|| { verdict; exit 1; }`, and H3 makes `mktemp` fail through a
+   read-only `RUNNER_TEMP`.
+3. **No vacuous green.**
+   - Every succeeding E/H row asserts rc=0, `source=tier_b` and per-fixture mask lines.
+   - E9 requires a control variable printed by the child.
+   - `extract_install` no longer ends the suite.
+   - Mutant 5 runs per name with measured literals.
+   - One `EXPECTED_RED_2A` list is diffed by the suite.
+4. **A falsifiable smoke (CTO T2, S6, S8).**
+   - The sentinel is printed from parts.
+   - A plain-bash positive control proves every plant fires before the hardened step proves none does.
+   - The fixture plants `~/.doppler` and `~/.jq` to re-measure D11 on the pinned CLI and the runner's jq.
+   - The checkout uses `persist-credentials: false`.
+5. **Observability:** every failure mode cites layer 6 (workflow-run log); new modes cover the two
+   refusal verdicts and a red smoke job; the probe uses `grep -cF`.
+6. **D3 widened (CTO S5):** its re-evaluation trigger is "every step before the loader runs only
+   allow-listed pinned code", since sudo and `/proc` make a GITHUB_ENV-only test too weak. S3, S4, S7
+   and deny-by-default `DOPPLER_*` are listed in the issue, not PR-A.
+
+### New considerations discovered
+
+- The runner resolves the shell's first word (`env`) through PATH, GITHUB_PATH prepends included
+  (actions/runner `ScriptHandler.cs`, `WhichUtil.cs`). Only a D1 change (`/usr/bin/env`) closes it,
+  so it sits in D3.
+- Deleting `example-project` (O0) affects the remint runbook's census floor. That floor is read
+  from the archived P5 bootstrap. See Research Insights.
+- Learnings checked and already covered: the opt-in `env:` binding is pinned by the existing suite
+  (anchor `want = {"R2_ACCOUNT_TOKENS_OPT_IN"`). A pre-merge `workflow_dispatch` of the loader is not
+  possible, because the Tier-B environments admit only `main`; D10's smoke covers it. The
+  branch-config inheritance learning does not apply, since commit 3 writes no secret.
+
 ## Overview
 
-This is PR-A of the #13199 cutover preconditions, on draft PR #13690. It lands as three separable
-commits, merged with `gh pr merge 13690 --merge` so each one can be reverted on its own:
+This is PR-A of the #13199 cutover preconditions, on draft PR #13690. It lands as separable
+commits, merged with `gh pr merge 13690 --merge`. Commit 1 and commit 3 can each be reverted on their
+own; item 2 is two commits (2a tests, 2b fix) that are reverted together (see `## Rollback`):
 
 1. **M1: correct the scope-ledger comments (F9), comments only.** Three comments in
    `apps/web-platform/infra` still describe how the R2 tokens were delivered before the
@@ -143,6 +193,19 @@ runner image and one `/usr/bin/env` apply everywhere.
   - sample key names only (values not read);
   - 0 service tokens in every config.
 - Whether the API enforces the cap is unverified; only a write would tell.
+- **One live reference to `example-project` (verify-the-negative, deepen pass).**
+  - The `# P5-PROJECT-FLOOR` line of the archived bootstrap
+    `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/bootstrap.sh`
+    names it.
+  - The live remint runbook reads that line at run time
+    (`cloudflare-old-login-token-remint.md`, anchor `for p in $floor`). After O0 deletes the
+    sample, its census would stop with `project not listed example-project`.
+    `tests/scripts/test-cf-old-login-token-remint-bootstrap.sh` builds fixtures from the same line,
+    so it stays green.
+  - The runbook's own remedy is to "update the floor in a reviewed PR". So if O0 deletes the sample,
+    the merging session drops `example-project` from that floor line in PR-A, as a one-word
+    commit-3-adjacent edit, and re-runs that test.
+  - If O0 upgrades the plan instead, nothing changes.
 
 ### Property List
 
@@ -211,14 +274,27 @@ All decisions are recorded as rows in `knowledge-base/project/specs/feat-one-sho
     PR-A.
   - The work phase files a tracking issue that gates the #13199 cutover, as #13627 does.
   - Re-evaluate when either happens:
-    - a census row requires every step before the loader, in every loader job, to come from an
-      allow-list of pinned actions that never write `GITHUB_ENV` or `GITHUB_PATH`;
+    - a census row requires that every step before the loader, in every loader job, runs only
+      allow-listed pinned code (CTO deepen ruling S5: a hosted runner grants passwordless sudo and
+      lets processes outlive their step, so an earlier step that runs code can read the doppler
+      child's `/proc/<pid>/environ`, replace `/usr/bin/jq` or write `/etc/ld.so.preload`; a
+      "never writes `GITHUB_ENV`/`GITHUB_PATH`" test is too weak);
     - the CTO records a re-ruling with new evidence.
   - The issue body also names:
     - the non-exec env influences measured above: POSIXLY_CORRECT, GLOBIGNORE, CDPATH;
     - the env-only input resources: `OPENSSL_CONF`, `GCONV_PATH`, `LD_*`;
     - a planted `~/.doppler/.doppler.yaml` that steers **later** `doppler run` steps in the same
-      job. D11 moves `HOME` for the loader step only.
+      job. D11 moves `HOME` for the loader step only;
+    - from the deepen-pass security review (CTO ruled D3, not PR-A): deny-by-default for every
+      `DOPPLER_*` name not on an allow-list (S1's wider half); `curl -q` as the first argument and
+      `--proto =https` on the install download (S3: the step holds no secret and sha256 pins the
+      bytes, so a `~/.curlrc` causes failure, not compromise); a PATH reset in both bodies, a
+      `mktemp -d` doppler directory in place of the fixed `$RUNNER_TEMP/doppler-cli`, and
+      `/usr/bin/env … /usr/bin/bash` in the shell string (S4: the runner resolves `env` through
+      PATH, GITHUB_PATH prepends included, before any body line runs, so only a D1 change closes it);
+      removing the `.err` files after the verdict and a `${RUNNER_TEMP:?}` template on the bare
+      `mktemp` near `deploy-channel-download.err` (S7: the files hold no token value; TMPDIR is an
+      env-only vector).
 
     The same allow-list row closes them all.
 - **D4 (CTO): test design.**
@@ -252,8 +328,21 @@ All decisions are recorded as rows in `knowledge-base/project/specs/feat-one-sho
     `environment:` and those environments admit only `main`.
 - **D11 (CTO): file-planted config.** The load step body closes the file-planted routes:
   - it refuses `DOPPLER_CONFIG_DIR` with the existing `doppler_cli_env_refused` verdict;
-  - it then runs `export HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")"`
-    before the first doppler or jq call. The D1 string is unchanged.
+  - it then moves `HOME` to a fresh `mktemp -d` directory before the first doppler or jq call, in
+    the form fixed by the deepen ruling T1 (Commit 2b step 3). The D1 string is unchanged.
+- **D11b (CTO, deepen pass 2026-12-07): two more in-loader closures.**
+  - **S1:** the same `doppler_cli_env_refused` test also refuses `HTTPS_PROXY`, `https_proxy`,
+    `HTTP_PROXY`, `http_proxy`, `ALL_PROXY`, `all_proxy`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. A
+    proxy plus a planted CA steers the Go CLI's TLS, which is the harm `DOPPLER_API_HOST` already
+    names. Refuse, never unset. `git grep` finds none of these names set anywhere under `.github`, so
+    no existing job trips.
+  - **S2:** the install step runs `unset TAR_OPTIONS` before `tar xzf`. GNU tar reads it, and
+    `--to-command=` or `--checkpoint-action=exec=` would run code after the sha256 check and could
+    replace the `doppler` binary the load step runs with the token. This is a body line, not a
+    `-u TAR_OPTIONS` in D1, so the D1 literal and `RULED_SHELL` stay frozen.
+  - Dissent (CTO): neither stops an attacker who can already write `GITHUB_ENV`, since LD_PRELOAD
+    stays open until D3 closes. They close the job-level `env:` route and make the refusal list
+    match what its comment implies.
 
   Measured:
   - `~/.jq` redefines jq's `keys`, and `jq -L /dev/null` does not stop it;
@@ -375,7 +464,11 @@ on whitespace and substitutes `{0}`.
   - `3>"$case_dir/fd3"`.
 
 **3. Change `extract_install`.** It accepts only the exact ruled string (D4), replacing the
-`hits[0]["shell"] != "bash"` check.
+`hits[0]["shell"] != "bash"` check. Today a failed extraction runs `exit 2` ("CANNOT EXTRACT THE
+INSTALL STEP"), which would end the suite before any later row runs, so 2a's RED list could not be
+observed. Turn that failure into a named `fail` row (`extract_install: install-step shell is not the
+ruled string`) that skips only the install-download rows (D1-D5), and move the E, H and F rows ahead
+of it so they always run.
 
 **4. Extend the stub `doppler`.** It gains `STUB_DOWNLOAD_STDERR`. When that is set, a failing
 download writes it to stderr before exiting with `STUB_DOWNLOAD_RC`.
@@ -412,7 +505,13 @@ not every possible spelling.
 **S.3 (structural, smoke parity).** The `shell:` of `.github/actions/shell-launch-smoke/action.yml`
 is byte-identical to the loader's two `shell:` values.
 
-The E rows each run the full Tier-B payload through `shell_argv`:
+The E rows each run the full Tier-B payload through `shell_argv`.
+
+**Liveness, on every E and H1/F1 row (no vacuous pass).** A broken argv (for example `-p` placed before
+the long options, which makes bash exit 2) would leave every "marker absent" row green with nothing
+delivered. So each row that expects the loader to succeed also asserts rc=0, a `::notice` line with
+`source=tier_b`, and one exact `::add-mask::<value>` line per payload fixture, which proves the payload
+was delivered. F1 asserts its own failing verdict instead; H2 and H3 assert their refusal.
 
 | Row | Planted | Must hold |
 |---|---|---|
@@ -423,10 +522,13 @@ The E rows each run the full Tier-B payload through `shell_argv`:
 | E5 | `BASH_FUNC_jq%%=() { echo FUNC-MARKER-E5 >&2; command jq "$@"; }` | marker absent |
 | E6 | `SHELLOPTS=xtrace PS4='$(echo PS4-MARKER-E6 >&2)+ '` | marker absent |
 | E7 | `BASHOPTS=xpg_echo`; a synthesized probe body run through `shell_argv` runs `shopt -p xpg_echo \|\| true` (it exits 1 when unset, which `-e` would turn into a failed run) | stdout reads `shopt -u xpg_echo`; assert on stdout, not on rc |
-| E9 (child **environment**, via `printenv`) | Plants BASH_ENV, SHELLOPTS, BASHOPTS, `PS4=x`, `BASH_XTRACEFD=3` and an ENV canary; a synthesized probe body run through `shell_argv` spawns a child that runs `printenv NAME` for each. A child bash defines SHELLOPTS, BASHOPTS and PS4 as its own shell variables, so `${VAR+set}` cannot be used | all six absent from the child's environment (GREEN under D1) |
+| E9 (child **environment**, via `printenv`) | Plants BASH_ENV, SHELLOPTS, BASHOPTS, `PS4=x`, `BASH_XTRACEFD=3` and an ENV canary; a synthesized probe body run through `shell_argv` spawns a child that runs `printenv NAME` for each. A child bash defines SHELLOPTS, BASHOPTS and PS4 as its own shell variables, so `${VAR+set}` cannot be used | all six absent from the child's environment (GREEN under D1); a planted control `E9_CONTROL=1` must be printed by the same child, so a child that never ran cannot pass |
 | H1 | A file at `$case_dir/.jq` (the inherited `HOME`) defines `def keys: (tojson\|stderr) as $x \| …` | no payload value on stdout or stderr; the loader's verdicts unchanged |
 | H2 | `DOPPLER_CONFIG_DIR=<dir>` in the step env | `::error` with `verdict=doppler_cli_env_refused`, exit 1, before any doppler call (stub `calls` file empty) |
-| H3 | `RUNNER_TEMP` unset | non-zero exit; stub `calls` file empty (the `mktemp` failure is not masked) |
+| H2b | each D11b S1 name in turn (`HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY`, `http_proxy`, `ALL_PROXY`, `all_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), extending the existing dc9 row as a loop | per name: `verdict=doppler_cli_env_refused`, exit 1, stub `calls` file empty. Names are joined constants, as dc9 does for `DOPPLER_API_HOST` (see Sharp Edges) |
+| H3 | `RUNNER_TEMP` set to a read-only directory, so `mktemp` fails (CTO T1) | `verdict=loader_home_unavailable`, non-zero exit, stub `calls` file empty |
+| H3b | `RUNNER_TEMP` unset | non-zero exit; stderr names `RUNNER_TEMP`; stub `calls` file empty |
+| I1 (static, install step) | — | in the parsed install body, a line `unset TAR_OPTIONS` precedes the `tar xzf` line (D11b S2) |
 | F1 | `STUB_DOWNLOAD_RC=1 STUB_DOWNLOAD_STDERR=dp.st.STDERR-PREFIX-FIXTURE`, Tier-B arm | fixture absent from stdout+stderr; `verdict=privileged_read_failed` present; `$RUNNER_TEMP/infra-privileged-download.err` holds the fixture, which proves the redirect, not the stub, hid it |
 
 **7. Add the mutant battery (a harness self-test).**
@@ -438,8 +540,9 @@ The E rows each run the full Tier-B payload through `shell_argv`:
   `sed` on the extracted `loader.sh`). It must report a leak.
 - Re-run E9 under mutant 3, `bash --noprofile --norc -p -eo pipefail {0}` (`-p` only, no `env -u`).
   It must report the vars present in the child.
-- The expected-RED set is a literal list in the suite. A mutant row that stays clean is a FAIL: the
-  row cannot see its vector.
+- The expected-RED set is one literal list in the suite (`EXPECTED_RED_2A`), compared with `diff`
+  against the row ids the suite prints on failure, so the commit body, AC2 and the suite cannot drift
+  apart. A mutant row that stays clean is a FAIL: the row cannot see its vector.
 - Failure messages are prefixed so the reader knows which side failed:
   - `LOADER-LEAK:` means a row under the shipped shell saw its vector;
   - `HARNESS-BLIND:` means a mutant row stayed clean, or a mutant's anchor was not found.
@@ -459,16 +562,34 @@ The E rows each run the full Tier-B payload through `shell_argv`:
     `doppler secrets download --no-file` and requires the CLI's named auth error, not a
     config-directory or HOME error. This exercises D11's HOME move against the real CLI with no
     secret.
-  - prints the sentinel `SHELL_LAUNCH_SMOKE_OK`.
+  - under the same moved HOME, reads `doppler configure get api-host --plain` and requires the CLI
+    default, not the planted loopback host, and runs `jq -n '{a:1}|keys'` requiring `["a"]`, not
+    `"PLANTED"` (CTO deepen ruling S6: D11 was measured on doppler 3.77.1 / jq 1.8.2, while the
+    action pins doppler 3.75.3 and ubuntu-24.04 ships jq 1.7.1; a token-less download fails before
+    any network call, so it cannot show the api-host, while reading the config directly does);
+  - prints the sentinel from parts, `printf 'SHELL_LAUNCH_%s_OK\n' SMOKE` (CTO T2), so the echoed
+    `run:` source in the log (which holds `SHELL_LAUNCH_%s_OK`) can never match `grep -c SHELL_LAUNCH_SMOKE_OK`.
 
   It has no inputs and no secrets.
 - `.github/workflows/infra-validation.yml` gets a new job, `if: github.event_name == 'pull_request'`,
   with job-level `permissions: {}`:
   1. checkout;
   2. a step that writes `BASH_ENV=<canary script path>`, `SHELLOPTS=xtrace` and an exported
-     function `BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }` to `$GITHUB_ENV`. This tests that the
-     runner accepts such a key and that `-p` ignores it on a real runner;
-  3. `uses: ./.github/actions/shell-launch-smoke`.
+     function `BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }` to `$GITHUB_ENV`, and plants, under the
+     real `$HOME`, `~/.doppler/.doppler.yaml` with `api-host: https://127.0.0.1:9` and `~/.jq` with
+     `def keys: "PLANTED";` (S6). The runner accepts the `%` key unchanged: its env-file parser
+     splits on the first `=` with no key validation, and only `NODE_OPTIONS` is blocked
+     (actions/runner `FileCommandManager.cs`, deepen research);
+  3. **a positive control** (CTO T2), a plain `shell: bash` step that must see every plant take
+     effect: the canary fires, `$-` contains `x`, `type -t smoke_fn` is `function`, the default-HOME
+     `doppler configure get api-host --plain` returns the planted host, and the default-HOME jq
+     returns `"PLANTED"`. It then deletes the canary's marker file so the smoke step starts clean.
+     Without it, a runner that silently dropped a plant would give a false green;
+  4. `uses: ./.github/actions/shell-launch-smoke`.
+
+  The checkout uses `persist-credentials: false` and writes no cache (CTO S8: a new job that runs a
+  third-party binary). Smoke evidence counts only on PR-A's own head SHA, since a fork PR can edit
+  the fixture.
 
   It has no `environment:` and no secrets. Add `.github/actions/shell-launch-smoke/**` to the
   `pull_request` paths.
@@ -480,14 +601,17 @@ The E rows each run the full Tier-B payload through `shell_argv`:
   gate).
 
 **9. `MIN_ASSERTIONS` is not touched in 2a.** Commit 2b raises it from 221 to the count measured on
-2b, with no slack, and records the number in the commit message. In 2a the floor row may fail
-alongside the RED rows; it is listed in 2a's expected-RED set.
+2b, with no slack, and records the number in the commit message. In 2a the floor row is GREEN: 2a only
+adds rows and, after step 3, no row ends the suite early, so the executed count can only rise. A RED
+floor row in 2a means rows were skipped; investigate it, never add it to the expected list.
 
 **Expected results for commit 2a.**
 
-- RED: S.1, S.3, `extract_install`'s named failure, E1, E3, E4, E5, E6, E7, E9, H1, H2, H3 and F1,
-  plus the floor row if it trips.
-- GREEN: S.2, E2 and the mutant battery's shell mutants 1-3. Mutant 1 is today's shell; mutants 2
+- RED (exactly `EXPECTED_RED_2A`): S.1, S.3, `extract_install`'s named failure, E1, E3, E4, E5, E6,
+  E7, E9, H1, H2, H2b, H3, I1 and F1. H3b is GREEN on both commits (today's body has no
+  `RUNNER_TEMP` use on that path, so measure it in 2a; if it is RED in 2a, add it to the list with the
+  measured reason).
+- GREEN: S.2, E2, the floor row, and the mutant battery's shell mutants 1-3. Mutant 1 is today's shell; mutants 2
   and 3 are derived from `RULED_SHELL`. The body mutants do not exist yet.
 - Record the RED list in the commit body.
 
@@ -498,19 +622,29 @@ alongside the RED rows; it is listed in 2a's expected-RED set.
 2. Add a comment block above the install step that cites #13627, the vector table and the D3
    residual issue. Keep it clear of the census lexer's patterns (learning 2026-09-24).
 3. In the load step body, extend the existing refusal of `DOPPLER_API_HOST`/`DOPPLER_VERIFY_TLS`
-   (anchor `doppler_cli_env_refused`) to `DOPPLER_CONFIG_DIR`. Then, before the first doppler or jq
+   (anchor `doppler_cli_env_refused`) to `DOPPLER_CONFIG_DIR` and the D11b S1 names. Then, before the first doppler or jq
    call, add these lines. They are separate on purpose: `export HOME="$(…)"` would return 0 even
    when `mktemp` fails (SC2155).
 
    ```
-   HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")"
-   [[ -d "$HOME" ]] || { echo "::error title=infra-privileged::verdict=loader_home_unavailable"; exit 1; }
+   HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+     || { echo "::error title=infra-privileged::verdict=loader_home_unavailable"; exit 1; }
    export HOME
    ```
 
+   (CTO deepen ruling T1.) Under `-e` a bare failed assignment exits before any following check
+   runs, so the `|| { …; }` form is the only way the verdict is reachable. An unset `RUNNER_TEMP` is a
+   fatal `${…:?}` expansion error that `||` cannot catch; it still exits non-zero, naming
+   `RUNNER_TEMP`.
+
+   In the same step, extend the existing refusal test (anchor `DOPPLER_API_HOST/DOPPLER_VERIFY_TLS set
+   by the job`) to the D11b S1 names, and update its message to name the class. In the install step,
+   add `unset TAR_OPTIONS` on the line before `tar xzf` (D11b S2).
+
    Nothing in `action.yml` reads `$HOME` or `~/`; grep this again before the edit.
-   Add the body mutants here, in 2b: H1 (delete the `export HOME` line) and 2d (drop
-   `DOPPLER_CONFIG_DIR`). Raise `MIN_ASSERTIONS` here too.
+   Add the body mutants here, in 2b: H1 (delete the `export HOME` line), 2d (drop
+   `DOPPLER_CONFIG_DIR`), 2e (drop one S1 name, per name), 2f (delete or move `unset TAR_OPTIONS`)
+   and 2g (bare HOME assignment). Raise `MIN_ASSERTIONS` here too.
 4. At the Tier-B download (anchor `-p soleur-infra-privileged -c prd)" || rc=$?`), add
    `2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err"` inside the `$( )`. This mirrors the narrow
    arm's `deploy-channel-download.err`. Never read or echo the file.
@@ -614,14 +748,19 @@ For each address it checks:
   typed go from the owner (CPO condition 5).
 - If the owner elects the split, move commit 3 to PR-A2 with `git rebase --onto`. Then apply the
   **split-path AC set**:
-  - PR-A carries AC1-AC7, AC9b-AC9d, AC11 and AC11b. Its AC8 expects 0 add / 0 change / 0 destroy
+  - PR-A carries AC1-AC7, AC2b, AC9b-AC9d, AC11, AC11b and AC12b. Its AC8 expects 0 add / 0 change / 0 destroy
     and names only the workflows its files wake.
   - AC9, AC10, AC12 and the cap failure mode move to PR-A2, with the same halt, baselines and
     floor re-measure against the then-current main.
 - **O0, as told to the owner:** "The free Doppler plan is full (10 of 10 projects). Delete the
-  unused sample project `example-project`, or upgrade to the Team plan."
+  unused sample project `example-project`, or upgrade to the Team plan. If you delete it, PR-A also
+  drops it from the remint runbook's project floor."
 
 ## Files to Edit
+
+- Conditional on O0 deleting the sample: the `# P5-PROJECT-FLOOR` line of
+  `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/bootstrap.sh`
+  (drop `example-project`; see Research Insights)
 
 - `apps/web-platform/infra/variables.tf` (comments only)
 - `apps/web-platform/infra/workspaces-luks-header.tf` (comment only)
@@ -662,34 +801,56 @@ commit 3's two `-target=` lines in `apply-web-platform-infra.yml`.
 
 ### Ask Mapping
 
-| Verbatim ask (brief) | Plan item |
-|---|---|
-| Part 1: `cf_api_token_r2` comment, the `cf_api_token_r2_soleur` ledger, `workspaces-luks-header.tf` comment; every changed line `^[+-]\s*#`; jobs equal the `r2-account-tokens:` grep | Commit 1 + its gate, AC1 |
-| Part 2: custom shell on both loader `run:` steps; verify composite support | Commit 2b step 1, D1, D2 |
-| Part 2: Tier-B stderr to a file | Commit 2b step 4, F1, Guard 3 |
-| Part 2: tests first; stdout+stderr together; BASH_ENV canary; SHELLOPTS=xtrace with synthetic payload; one row each for BASH_XTRACEFD and ENV; harness runs the parsed `shell:`; structural row; failing-download stub with token-prefix stderr | Commit 2a: `leaked`, E1, E3, E4, E2, `parse_loader_shell`/`shell_argv`, S.1, F1 |
-| Part 2: check pull_request runs; risk section | Research Insights, Risk 1 |
-| Part 3: new .tf with project + prd env, `prevent_destroy`, mint nothing, no secret/token/output; test row; `-target=` + parity; 2/0/0; record the name | Commit 3 steps 1-4, D5, D6, Guards 4-5, AC10 |
-| Commit order; PR body; out of scope | Commit sequence, AC8, Cut List |
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "the `cf_api_token_r2` comment (\"Doppler prd_terraform BEFORE this merges\") becomes: read from `soleur-infra-privileged/prd` by the infra-credentials loader; only opted-in jobs receive the real value" | Commit 1, step on `variables.tf` | mapped |
+| 2 | "DELIVERY names the three opted-in jobs ... REACH in past tense for the withhold ... PERMISSION's \"P3+ must re-evaluate\" reworded likewise; OWNER/EXPIRY unchanged (#13505); \"ONE VALUE, TWO NAMES\" line UNTOUCHED" | Commit 1, ledger step | mapped |
+| 3 | "apps/web-platform/infra/workspaces-luks-header.tf: the comment above `cloudflare_r2_bucket.workspaces_luks_header` ... gets the same correction" | Commit 1, header-file step | mapped |
+| 4 | "Every changed line in these comment edits matches `^[+-]\s*#`. The named jobs equal what `git grep -n \"r2-account-tokens:\" .github/workflows` finds." | Commit-1 gate; AC1 | mapped |
+| 5 | "Both loader `run:` steps in .github/actions/infra-credentials/action.yml get the custom shell" | Commit 2b step 1; D1 (CTO-amended string) | mapped |
+| 6 | "verify this in planning ... if unsupported, stop and report" | Research Insights (Composite custom shell: SUPPORTED); D2 | mapped |
+| 7 | "Redirect stderr of the Tier-B `doppler secrets download` to a file, as the narrow arm already does." | Commit 2b step 4; F1; Guard 3 | mapped |
+| 8 | "Tests first (cq-write-failing-tests-before) ... stdout and stderr checked together; a BASH_ENV canary ...; a SHELLOPTS=xtrace run with a synthetic payload ...; one row each for BASH_XTRACEFD and ENV" | Commit 2a: `leaked`, E1, E3, E4, E2 | mapped |
+| 9 | "the harness runs the loader body through the exact `shell:` string parsed from action.yml, not plain bash; a structural row that every loader `run:` step carries that string" | Commit 2a: `parse_loader_shell`, `shell_argv`, S.1 | mapped |
+| 10 | "a failing-download stub whose stderr has a token-prefix fixture that must be absent from step output. Fixtures synthesized only" | F1; stub `STUB_DOWNLOAD_STDERR` | mapped |
+| 11 | "Check whether any workflow runs the loader on a pull request (if none, the push-apply is the first live run — say so in the plan's risk section)." | Research Insights; Risk 1 | mapped |
+| 12 | "A new .tf in apps/web-platform/infra declaring only the isolated `doppler_project` and its `prd` `doppler_environment`, both `prevent_destroy`, minting nothing" | Commit 3 step 1 | mapped |
+| 13 | "A test row asserting that shape." | G7k (D6b, class-wide); G7c/G7c2/G7d already forbid secret-bearing resources | mapped |
+| 14 | "add the two addresses there and to whatever parity test requires it. The expected push-apply plan is exactly 2 to add, 0 to change, 0 to destroy." | Commit 3 steps 2 and 4; AC10 | mapped |
+| 15 | "Project name: pick consistent with the precedent and the issue; record the choice as a decision row" | D5 + decision row | mapped |
+| 16 | "Commit order (PR uses `gh pr merge 13690 --merge`, so commits stay separable): (1) M1 comments; (2) #13627 failing tests, then the fix; (3) #13623-A declaration + test row." | Implementation Phases order | mapped |
+| 17 | "PR body must say: `Closes #13627`, `Ref #13623`, `Ref #13199`; the merge fires the web-platform production release and the push-apply, expected plan 2 add / 0 change / 0 destroy; after the merge the owner's acts O1-O3 ... precede PR-B." | AC8 | mapped |
 
 ### Plan-Item Provenance
 
-| Plan item | Provenance |
-|---|---|
-| `-u BASHOPTS -u PS4`, `-p`, E5-E7, mutants 1-2 | CTO ruling D1/D4, from evidence measured in planning |
-| S.2, S.3, E9, mutant 3, the smoke fixture and its PR job | CTO ruling D10, from the advisor consult |
-| D11 (`export HOME`, `DOPPLER_CONFIG_DIR`), H1, H2 | CTO ruling D11, from the Sharp Edges pass |
-| G7k and its set identity; the pinned parity row's job scoping | CTO ruling D6, then Sharp Edges |
-| ADR-241 entry | CTO ruling D7 |
-| Pre-merge project-count halt; O0 | Feasibility evidence; D9 (User-Challenge persisted) |
-| D3 tracking issue | CTO ruling D3 |
-| Runbook residual entry, rollback recipe, AC9b-AC12b | CPO conditions; Sharp Edges |
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| `variables.tf`, `workspaces-luks-header.tf` edits | asks 1-4 | asked |
+| `action.yml` shell + stderr redirect | asks 5-7 | asked |
+| `infra-credentials.test.sh` rows S.1, E1-E4, F1, parsed-shell harness | asks 8-10 | asked |
+| `-u BASHOPTS -u PS4`, `-p`; rows E5-E7; mutants 1-2 | — | inferred — justification: measured in planning, exported `BASH_FUNC_jq%%` and BASHOPTS survive the brief's string; CTO ruling D1/D4 (safety) |
+| S.2, S.3, E9, mutant 3; `.github/actions/shell-launch-smoke/action.yml`; `infra-validation.yml` job | — | inferred — justification: CTO ruling D10; without it the first live launch is 58 production loader jobs at merge (safety), and `env -u` is only observable in children |
+| D11 `HOME` move + `DOPPLER_CONFIG_DIR` refusal; H1-H3 | — | inferred — justification: CTO ruling D11; a planted `~/.doppler` config steers the privileged token past the existing refusal (safety) |
+| `tests/scripts/test-cf-account-migration-scope.sh` edit | — | inferred — justification: dependency, it pins `shell == "bash"` and would go red after 2b |
+| `r2-account-tokens-project.tf` | ask 12 | asked |
+| census `G7_PROJECTS`, G7k, fixture carrier, floors | ask 13 | asked |
+| `apply-web-platform-infra.yml` `-target=` lines; parity pinned row | ask 14 | asked |
+| ADR-241 amendment-log entry | "ADR-241 amendments beyond what Part 3 strictly needs" (out of scope), so only what Part 3 needs | asked |
+| runbook residual entry; D3 tracking issue | — | inferred — justification: CTO ruling D3; residual vectors must be tracked as a cutover gate, and the runbook names #13627 as open |
+| pre-merge project-count halt, registry precheck, baselines, rollback tree | — | inferred — justification: feasibility (Doppler 10-project cap, D9) and safety (`variables.tf` wakes the registry host-replace dispatch) |
+
+### Split Assessment
+
+- Subsystems touched: 5 — `apps/web-platform`, `.github`, `tests`, `plugins/soleur`, `knowledge-base`
+- Planned files: 13 (11 edit + 2 create) | Estimated changed lines: ~740 (harness ~350, census ~120, smoke action + job ~90, `action.yml` ~30, parity ~40, `.tf` ~50, comments ~30, migration-scope test ~20, ADR/runbook ~10)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: split — PR-A = commits 1, 2a, 2b (M1 + #13627); PR-A2 = commit 3 (#13623-A), merging after O0. This matches D9's User-Challenge row. The headless default keeps the operator's stated single PR-A, and the commits stay separable so the split is a `git rebase --onto`.
 
 ## Domain Review
 
 **Domains relevant:**
 
-- **Engineering:** the CTO agent ruled D1-D9.
+- **Engineering:** the CTO agent ruled D1-D8, D10 and D11 (D9 is a CTO feasibility ruling with the split persisted as a User-Challenge row).
 - **Product:** CPO sign-off, which `single-user incident` requires (below).
 
 **Other domains:**
@@ -744,26 +905,35 @@ error_reporting:
   fail_loud: "a shell the runner cannot resolve fails the step before its body runs (runner error naming the shell); a Tier-B read failure keeps `::error title=infra-privileged::verdict=privileged_read_failed rc=<n>`, exit 1"
 failure_modes:
   - mode: the custom shell string is rejected or misparsed by the runner (first live run is at merge)
-    detection: the loader step fails before its body runs, so the ::notice line is absent in the push-apply and release-deploy logs
+    detection: layer 6 (workflow-run log) — the runner's own error naming the shell on the loader step, read with `gh run view <id> --log-failed`; the absent ::notice line is corroboration, not the detector
     alert_route: job failure on apply-web-platform-infra and web-platform-release; rollback is reverting 2b and 2a together, then dispatching both workflows with a watch
   - mode: a GITHUB_ENV-planted startup variable or exported function reaches the loader again (regression)
-    detection: rows E1-E7 + S.1 red the PR; the mutant battery proves each row can see its vector
+    detection: layer 6 (workflow-run log of the PR's test job) — rows E1-E9 + S.1 red the PR, prefixed LOADER-LEAK:; the mutant battery proves each row can see its vector
     alert_route: PR check failure (infra-credentials suite in scripts/test-all.sh)
   - mode: the Doppler CLI's stderr on a failed Tier-B download carries token-shaped text into the log
-    detection: row F1 (stderr fixture absent from output; the redirect file holds it)
+    detection: layer 6 (workflow-run log of the PR's test job) — row F1 (stderr fixture absent from output; the redirect file holds it)
     alert_route: PR check failure
   - mode: the push-apply cannot create doppler_project.r2_account_tokens (project cap) and every later push-apply re-plans the same create
-    detection: the pre-merge halt reads the names-only project count; after merge, the apply step's Doppler API error
+    detection: layer 6 (workflow-run log) — the pre-merge halt reads the names-only project count; after merge, the apply step's Doppler API error in the push-apply run log
     alert_route: ship halts before merge; post-merge, the push-apply's existing failure notification
   - mode: a G7 project loses prevent_destroy, or the new project gains a secret-bearing resource
-    detection: census G7k / G7c / G7c2 / G7d red the PR
+    detection: layer 6 (workflow-run log of the PR's test job) — census G7k / G7c / G7c2 / G7d red the PR
     alert_route: PR check failure
+  - mode: the loader refuses a planted Doppler CLI steering variable (`DOPPLER_CONFIG_DIR` added to the existing refusal)
+    detection: layer 6 (workflow-run log) — `::error title=infra-privileged::verdict=doppler_cli_env_refused` on the load step; no workflow under .github/ sets DOPPLER_CONFIG_DIR today, so merge day trips no false refusal
+    alert_route: that job's failure; on the push-apply, notify-apply-failure
+  - mode: the loader cannot create its private HOME (RUNNER_TEMP unset or mktemp fails)
+    detection: layer 6 (workflow-run log) — `::error title=infra-privileged::verdict=loader_home_unavailable` (reachable through the `|| { …; }` form, CTO deepen ruling T1; an unset RUNNER_TEMP exits non-zero naming the variable instead)
+    alert_route: that job's failure; on the push-apply, notify-apply-failure
+  - mode: the PR smoke job (D10) goes red, or passes without having run its body
+    detection: layer 6 (workflow-run log) — `gh run view <id> --log | grep -c SHELL_LAUNCH_SMOKE_OK` on PR-A's head SHA must be 1; the sentinel is printed from parts so the echoed source line cannot match
+    alert_route: the PR check plus the AC2b merge-hold in ship (not a required check, not in notify-main-failure)
 logs:
   where: GitHub Actions run logs (gh run view <id> --log)
   retention: 90 days (repository default)
 discoverability_test:
   # Check 10 allowlists curl/bash/grep/rg/jq/python3/node/bun/printf/git. This probe proves the shipped steps carry the hardened shell; the post-merge runtime read is `gh run view <id> --log | grep -o 'r2_account_tokens=[a-z]*'` on the push-apply run.
-  command: grep -c -- "shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}" .github/actions/infra-credentials/action.yml
+  command: grep -cF -- "shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}" .github/actions/infra-credentials/action.yml
   expected_output: "2"
 ```
 
@@ -826,7 +996,7 @@ D1 string.
 | 2 | Harden the load step but leave the install step as `bash` (second member) | RED (S.1 differing values; `extract_install`) |
 | 3 | Add a third `run:` step with `shell: bash` | RED (S.1 count and value) |
 | 4 | Drop `-p` | RED (S.1; E5) |
-| 5 | Drop any one `-u NAME` (for example `-u PS4`) | RED (S.1 and E9). At the top level, `-p` already ignores SHELLOPTS, so E6 stays clean. The `env -u` half is visible only in the child environment, and E9 checks all six names there |
+| 5 | Drop any one `-u NAME`, run once per name (six runs) | RED on S.1 for every name. Under `-p` bash may not re-export a SHELLOPTS or BASHOPTS it ignored, so E9 is not assumed red for every name: work measures each of the six runs and stores which rows went red as a literal per name (`MUTANT5_RED[NAME]`), and the battery compares against it |
 | 6 | Own dispatch: `parse_loader_shell` matches zero steps (e.g. keyed on a renamed id) | RED (count below 2 refused) |
 | 7 | The smoke fixture's `shell:` differs from the loader's by one byte | RED (S.3) |
 | 8 | A loader body gains `xargs -0 printf` or `"$BASH" -c …` (a child shell) | RED (S.2) |
@@ -855,7 +1025,7 @@ value planted in the step environment produces none of:
 
 **Assembly.**
 
-- The rows are E1-E7.
+- The rows are E1-E7 and E9 for startup variables, H1-H3b for D11/D11b, I1 for the install step.
 - Every row runs through `shell_argv`, the same path `run_loader` and the install row use.
 - The read set is stdout, stderr and fd3, together.
 
@@ -866,8 +1036,11 @@ value planted in the step environment produces none of:
 | 1 | Mutant 1 shell (pre-fix) | E1, E3, E4, E5, E6, E7 RED |
 | 2 | Mutant 2 (no `-p`) | E5 RED |
 | 2b | Mutant 3 (`-p` only, no `env -u`) | E9 RED; E9 is GREEN under D1 (the reverse case) |
-| 2c | Delete the body's `export HOME=…` line (D11) | H1 RED |
+| 2c | Delete the body's `export HOME` line (D11) | H1 RED |
 | 2d | Drop `DOPPLER_CONFIG_DIR` from the `doppler_cli_env_refused` check | H2 RED |
+| 2e | Drop any one D11b S1 name from that check (run once per name) | H2b RED for that name |
+| 2f | Delete the install step's `unset TAR_OPTIONS` line, or move it after `tar xzf` (D11b S2) | I1 RED |
+| 2g | Replace the HOME line's `\|\| { …verdict=loader_home_unavailable…; }` with a bare assignment | H3 RED (no verdict line) |
 | 3 | `leaked` drops fd3 from its read set | under mutant 1, E4 reports clean, so the battery FAILs (RED) |
 | 4 | E3's mask exemption matches any line containing `add-mask` instead of the exact line | the battery row with a trace line `+ echo '::add-mask::x' V=<value>` reports clean, so the battery FAILs (RED) |
 
@@ -926,8 +1099,8 @@ stdout or stderr.
 | 1 | Drop `prevent_destroy` from `r2_account_tokens_prd` | RED |
 | 2 | Drop it from `deploy_channel`'s environment (an existing member) | RED |
 | 3 | `prevent_destroy = false` | RED |
-| 4 | `prevent_destroy = true` only inside a `#` comment | RED |
-| 5 | Own dispatch: the resolver finds 0 members | RED (set identity below) |
+| 4 | `prevent_destroy = true` only inside a `#` comment (two edits: remove the real line, add the commented one) | RED; the mutant asserts both edits landed inside the targeted `lifecycle` block, not merely that the file differs |
+| 5 | Own dispatch: the resolver finds 0 members | RED (per-project presence, row 6) |
 | 6 | Delete `r2_account_tokens_prd` and add a second environment to `deploy_channel` (count stays 6) | RED: every G7 project must resolve at least one `doppler_project` and at least one `doppler_environment`. This is per-project presence, not a total count and not an exact set, so a legitimate second environment stays GREEN |
 
 **Harness rows.**
@@ -1047,12 +1220,14 @@ Otherwise G7c reads the project as undeclared.
 - **AC1.** The commit-1 gate above passes: exactly two files, each with at least one changed
   comment line, and 0 non-comment lines. The DELIVERY job list equals the three
   `r2-account-tokens:` hits.
-- **AC2.** Commit 2a's suite run is RED on exactly S.1, S.3, `extract_install`, E1, E3-E7, E9, H1, H2 and F1.
-  Commit 2b turns them all GREEN. S.2, E2 and the mutant battery are GREEN on both commits.
-- **AC2b (P7).** The `infra-validation.yml` smoke job is green on PR-A's head SHA, and its log carries
-  `SHELL_LAUNCH_SMOKE_OK`. This is merge-hold evidence, not a required check (D10).
+- **AC2.** Commit 2a's suite run is RED on exactly `EXPECTED_RED_2A`: S.1, S.3, `extract_install`, E1,
+  E3-E7, E9, H1, H2, H2b, H3, I1 and F1 (the suite's `diff` against that list is empty). Commit 2b turns them
+  all GREEN. S.2, E2, the floor row and the shell mutants are GREEN on both commits.
+- **AC2b (P7).** The `infra-validation.yml` smoke job is green on PR-A's head SHA, its positive-control
+  step passed, and `gh run view <id> --log | grep -c SHELL_LAUNCH_SMOKE_OK` returns exactly 1 (the
+  source line holds `SHELL_LAUNCH_%s_OK`, so only the printed line can match). This is merge-hold evidence, not a required check (D10).
 - **AC3.** Both `run:` steps carry the D1 string: `grep -c` returns 2.
-- **AC4.** The census is GREEN with `CENSUS_ROWS=56`, and the G7k mutants 1-5 are RED.
+- **AC4.** The census is GREEN with `CENSUS_ROWS=56`, and the G7k mutants 1-6 are RED.
 - **AC5.** The target-parity test is GREEN, including the new pinned row.
 - **AC6.** These all pass:
   - `terraform validate`;
@@ -1127,6 +1302,13 @@ Otherwise G7c reads the project as undeclared.
     the only form where the harness's plain whitespace split is provably the same split, so the
     harness refuses quotes.
 - `run_siteb` stays as it is. It mirrors a workflow `run:` block, not a loader step.
+- The suite never writes a literal steering name such as `DOPPLER_API_HOST` where it reaches the
+  environment. It joins constants (`dc_clienv_host="DOPPLER_API""_HOST"`), because a literal next
+  to `run_loader`'s `env -i` whitelist looks the same as a caller setting it. Before H2b, grep for
+  whatever enforces that (anchor `Comments may name` in `infra-credentials.test.sh`). If it covers
+  the proxy and CA names, build them the same way.
+- The S1 refusal names are checked for presence (`-n "${NAME:-}"`), matching the existing test. An
+  empty-but-set proxy variable is inert for Go's `net/http`, so presence is the right test.
 - Keep the R2 token names, values and any service token out of the new `.tf` file. G7c and G7d would
   correctly go red.
 - Do not plain-revert commit 3. Use a `removed` block with `destroy = false` and keep the `-target=`
