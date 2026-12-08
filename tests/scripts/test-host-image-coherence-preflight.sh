@@ -156,13 +156,18 @@ t_missing_pinned_aborts() {
 #    runs render() on a probe and the whole check on known-bad edits of the real file.
 #    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
 #  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`;
-#    the user_data expression is the pinned opening line, balanced one-line attributes, `}))`.
+#    the user_data expression is the pinned opening line, one-line attributes in a checked subset
+#    (no `\`, no `<<`, no bracket in a string but `${name.attr}`, balanced code brackets), then
+#    `}))`; `user_data =` appears on one code line only.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
-# `for`, `printf -v`); and shell control flow (`if false; then` ... `fi`, an early `exit 0`)
-# around the verify lines, inside the block or wrapped around it from outside. The block's own
-# shell has loops and ifs, so this is not a closed list a line pin can state.
+# `for`, `printf -v`); shell control flow (`if false; then` ... `fi`, an early `exit 0`) around
+# the verify lines, inside the block or wrapped around it from outside (the block's own shell has
+# loops and ifs, so this is not a closed list a line pin can state); and server.tf HCL semantics
+# beyond these line pins (which resource and for_each hold user_data, `lifecycle` ignore_changes,
+# a construct Terraform accepts that the subset above does not model). server.tf is read line by
+# line, not as HCL; the `terraform plan` in apply-web-platform-infra.yml is its HCL judge.
 # Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
@@ -232,14 +237,26 @@ check("user_data renders cloud-init.yml through the one fixed templatefile() cal
 # The whole expression, not only its opening line: a rewritten tail (`}) == "" ? "" : "<other>")`)
 # or an args line that closes the call and opens another (`x = 1 })) == "" ? "" :
 # base64gzip(templatefile("other.yml", {`) replaces user_data with every other pin intact. So the
-# args are one-line `name = expr` attributes, each balanced in (), {} and [] with no prefix
-# closing more than it opened (closing the map takes a `}` first, so a splice goes below zero),
-# and the first other code line is exactly `}))`. A bracket inside a string counts too: a false
-# red, never a false green.
-def balanced(line):
+# args are one-line `name = expr` attributes in a subset this check reads exactly: no `\` and no
+# `<<` (an escaped quote shifts the string split; a heredoc body can hold a fake `}))`), and no
+# bracket inside a string except a plain `${name.attr}` interpolation (`"{(("` would pre-pay the
+# `}))` a splice needs). Outside strings, (), {} and [] balance with no prefix closing more than
+# it opened, so closing the map, which takes a `}` first, goes below zero. The first other code
+# line is exactly `}))`, and server.tf assigns `user_data` on that one line only (a decoy block
+# holding the pinned expression would otherwise leave the real host's user_data free).
+SIMPLE_INTERP = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_.]*\}")
+def arg_line_ok(line):
+    if "\\" in line or "<<" in line:
+        return False
+    parts = line.split('"')
+    if len(parts) % 2 == 0:
+        return False
+    if any(set("(){}[]") & set(SIMPLE_INTERP.sub("", p)) for p in parts[1::2]):
+        return False
+    code_part = "".join(parts[0::2])
     for a, z in ("()", "{}", "[]"):
         d = 0
-        for c in line:
+        for c in code_part:
             d += (c == a) - (c == z)
             if d < 0:
                 return False
@@ -253,12 +270,14 @@ if ud_ok:
     while k < len(server) and (not server[k] or is_comment(server[k])
                                or re.match(r"[a-z_][a-z0-9_]*\s*=", server[k])):
         l = server[k]
-        if l and not is_comment(l) and not balanced(l):
+        if l and not is_comment(l) and not arg_line_ok(l):
             ud_bad.append(k + 1)
         k += 1
     ud_ok = k < len(server) and server[k] == "}))" and not ud_bad
-check(f"user_data's templatefile() args are balanced one-line attributes closed by exactly `}}))` "
-      f"(unbalanced lines {ud_bad})", ud_ok)
+check(f"user_data's templatefile() args are one-line attributes in the checked subset, closed by "
+      f"exactly `}}))` (refused lines {ud_bad})", ud_ok)
+ud_lines = [i + 1 for i, l in enumerate(server) if not is_comment(l) and re.search(r"\buser_data\s*=", l)]
+check(f"server.tf assigns user_data on exactly one code line (found lines {ud_lines})", len(ud_lines) == 1)
 lst = exact(server, "host_script_files = [")
 items_ok = len(lst) == 1
 if items_ok:
