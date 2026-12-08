@@ -511,7 +511,14 @@ were not tried.
 
 ### Reverting J-a
 
-<!-- revert recipe: filled by the J-a revert rehearsal -->
+Use this when the first push-apply after J-a merges is red on its SSH stage, or logs `forward_down` or no `jump_up attempt=` line.
+
+1. Freeze merges to `main`. Nothing else lands until the revert's push-apply is green.
+2. Open the revert PR from the squash commit: `git revert --no-edit <J-a squash sha>` on a new branch, push, and open the PR with `Ref #12867`.
+3. The revert PR's own push-apply runs the old bridge. Watch it: `gh run watch <id> --exit-status`. Its SSH stage must be green.
+4. The pin file `bastion-ssh-host-key.pub` goes with the revert. Re-land it with J-a's re-try, not on its own.
+
+The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files (J-log #13671 overlaps on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`) can conflict: resolve toward main's newer text, keeping only J-a's lines out.
 
 ## First-boot window
 
