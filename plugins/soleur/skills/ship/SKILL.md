@@ -763,6 +763,9 @@ architectural-pivot-only hatch, which meant every other legitimate use had to be
 mis-described to fit — and a hatch that must be mis-described to be used gets
 reached for without being read.
 
+**A foreign issue citing this PR counts as FILED:** `Closes #N` (saying how) only if this PR resolves
+it, else override; never edit its body. **Why:** #13695.
+
 **Mandated-filing exemption (narrow, corpus-derived).** One case is resolved
 without the blanket hatch: an issue this repo's own rules REQUIRED you to file.
 `wg-block-pr-ready-on-undeferred-operator-steps` mandates a tracking issue before
