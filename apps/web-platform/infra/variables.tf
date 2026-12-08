@@ -408,13 +408,15 @@ variable "cf_api_token_bot_management" {
 
 # No default: Terraform resolves all root vars before -target pruning, so a job that plans this
 # root with neither the real value nor the stand-in fails the WHOLE apply. The infra-credentials
-# loader reads CF_API_TOKEN_R2 from Doppler soleur-infra-privileged/prd; only jobs that set
-# `r2-account-tokens: true` receive the real value, and every other loader job gets an inert
-# stand-in (#13199 P3). Scope: Workers R2 Storage:Edit only (no API Tokens:Edit — no
-# cloudflare_api_token resource is minted; the S3 creds are a separately-minted R2 API Token
-# written to prd_workspaces_luks). See workspaces-luks-header.tf.
+# loader reads CF_API_TOKEN_R2 from Doppler soleur-r2-account-tokens/prd, with the read token
+# DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); only jobs that set `r2-account-tokens: true` receive
+# the real value, and every other loader job gets an inert stand-in (#13199 P3). Until R2-O4 a
+# broad copy also sits in soleur-infra-privileged/prd; the loader never exports it. Scope:
+# Workers R2 Storage:Edit only (no API Tokens:Edit — no cloudflare_api_token resource is minted;
+# the S3 creds are a separately-minted R2 API Token written to prd_workspaces_luks). See
+# workspaces-luks-header.tf.
 variable "cf_api_token_r2" {
-  description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604"
+  description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604. Tier B: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2 (#13623)."
   type        = string
   sensitive   = true
 }
@@ -432,6 +434,8 @@ variable "cf_api_token_r2" {
 #   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
 #   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
 #   job gets an inert stand-in, and the PR plan gets a placeholder. Census row G8a pins that set.
+#   Since #13623-B the loader reads it from Doppler soleur-r2-account-tokens/prd, with the read
+#   token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS that only those three jobs name (census row G8e).
 # OWNER / EXPIRY: user-owned; expires 2027-03-02. The expiry is watched by
 #   scripts/followthroughs/r2-soleur-token-expiry-13505.sh (scheduled-followthrough-sweeper.yml);
 #   the drift scanner does not cover it (it reads project soleur unless DOPPLER_PROJECT overrides
@@ -440,23 +444,26 @@ variable "cf_api_token_r2" {
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
 # REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
-#   hands this token to every job. The remaining readers are any holder of
-#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), any holder of
-#   DOPPLER_TOKEN_TF (#13626), and the operator-only lever `scripts/lib/doppler-read.sh tfapply`,
-#   which injects the whole project into an operator's terraform run (no CI job calls it).
-# ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
+#   hands this token to every job. Since #13623-B and #13626 (2026-12-08) the readers are: the
+#   three jobs above; any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 jobs
+#   opted in with `doppler-token-tf`); any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad
+#   copy until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and workplace
+#   members. The operator-only lever `scripts/lib/doppler-read.sh tfapply` runs as a workplace
+#   member (no CI job calls it) and injects soleur-r2-account-tokens/prd ahead of the broad
+#   project. The exact statement is ADR-241's amendment "2026-12-08 (#13623-B, #13626)".
+# ONE VALUE, TWO NAMES: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
 #   before -target pruning, so a missing value fails the whole merge-triggered apply. Minted
 #   into Tier B on 2026-12-02 (#13199 comment 7358108628), before this merges (ADR-065).
 variable "cf_api_token_r2_soleur" {
-  description = "Cloudflare API token for R2 on the Soleur account only (provider alias cloudflare.r2_soleur; r2-soleur-account.tf) — #13199 P2. Tier B: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR. No default (hr-tf-variable-no-operator-mint-default)."
+  description = "Cloudflare API token for R2 on the Soleur account only (provider alias cloudflare.r2_soleur; r2-soleur-account.tf) — #13199 P2. Tier B: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR (#13623). No default (hr-tf-variable-no-operator-mint-default)."
   type        = string
   sensitive   = true
 
   validation {
     condition     = can(regex("^[A-Za-z0-9_-]{40,}$", var.cf_api_token_r2_soleur))
-    error_message = "cf_api_token_r2_soleur must be 40 or more characters from [A-Za-z0-9_-]. Its value comes from Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR (#13199)."
+    error_message = "cf_api_token_r2_soleur must be 40 or more characters from [A-Za-z0-9_-]. Its value comes from Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR (#13199, #13623)."
   }
 }
 
@@ -805,7 +812,7 @@ variable "anthropic_api_key_ci" {
 # CTO two-alias intent met via resource naming + explicit `config = "..."`.
 
 variable "doppler_token_tf" {
-  description = "Doppler workplace-scope personal token used by the doppler provider to write to both `prd` and `dev` configs. Operator-minted at dashboard.doppler.com/workplace/<ID>/tokens/personal."
+  description = "Doppler workplace-scope personal token used by the doppler provider to write to both `prd` and `dev` configs. Operator-minted at dashboard.doppler.com/workplace/<ID>/tokens/personal. The infra-credentials loader delivers the real value only to jobs that set `doppler-token-tf: true`; every other loader job gets an inert stand-in (#13626, ADR-241 amendment 2026-12-08)."
   type        = string
   sensitive   = true
 }

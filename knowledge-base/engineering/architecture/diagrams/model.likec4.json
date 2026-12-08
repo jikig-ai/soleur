@@ -1631,6 +1631,17 @@
 "id": "18qt3whw1zxxc",
 "title": "Step 3"
 },
+"18v8sk1eaj2ak": {
+"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "18v8sk1eaj2ak",
+"title": "Tier-B Terraform credentials (#8209, ADR-241 D2/D3): a Tier-B job loads the WHOLE soleur-infra-privileged/prd project through .github/actions/infra-credentials, using a read service token that is a GitHub ENVIRONMENT secret (DOPPLER_TOKEN_INFRA_PRIVILEGED) on an environment whose deployment-branch policy admits `main` ONLY — infra-privileged (no reviewers, for the unattended apply-on-merge and drift paths and, since #9262, the inngest pin bump and auto-mint, and, since #9454 item 4, the weekly weakness-digest PR author), web-platform-infra-apply, inngest-cutover and workspaces-luks-cutover; since #9294 PR-B deploy-channel joins the same main-only set, served by the NARROW arm on the next edge (DOPPLER_TOKEN_DEPLOY_CHANNEL), never by this whole-project arm. Since #10138 the `wipe` job of git-data-cutover.yml (environment web-platform-infra-apply) is a loader consumer too, and the first one in that workflow: it calls the loader once, with only the Tier-B token (no legacy token), and every step after the loader runs under an exec env -i allow-list (ADR-241 amendment 2026-10-14). Since #10540 inngest-key-rotate.yml (environment infra-privileged, dispatch-only, ADR-307) is a loader consumer in its apply1, apply2 and reboot jobs; its guard job holds the Tier-A token only, and its redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm (the next edge). Since #11294 key-rotate.yml (environment infra-privileged, dispatch-only, ADR-317) is a loader consumer in its apply and clear jobs: its guard, redeploy and notify jobs hold no whole-project Doppler credential (the guard reads the GitHub API only, the redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm in one step, the notify job holds the issues scope). The boundary is the BRANCH POLICY, not the reviewer gate: GitHub evaluates it before the job starts and before the secret is materialized, which is the one thing a repo secret cannot do (any workflow on any branch of this PUBLIC repo can name a repo secret, and that is how DOPPLER_TOKEN_TF, HCLOUD_TOKEN, CF_API_TOKEN_R2 and a soleur-ai App key became branch-reachable). A PROJECT, never a prd_* branch config: a branch config resolves its root's secrets, which is how prd_terraform inherited prd. Terraform declares the project and its environment and mints NOTHING into them — the web-platform root's state is Tier-A readable, so a doppler_secret or doppler_service_token declared there would land in exactly the tier this edge exists to evict it from; the containers are IaC, the values are supplied out of band. Every doppler run in a Tier-B job carries --preserve-env, so a value planted in the Tier-A-writable prd_terraform can never shadow a loaded Tier-B value (doppler run OVERRIDES the environment by default; the flag is what makes precedence a property of the code). Enforced on every PR by tests/scripts/test-infra-privileged-tier-census.sh, which derives the Tier-B job set from references to the secret and the environment set from what those jobs declare, never from a hand-kept list. NOMINAL UNTIL R1: a holder of a prd repo-secret token still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can therefore rewrite the branch policy this edge rests on — which is why ADR-241 D2 is `proposed`, not `accepted`. SINCE #8609 (ADR-241 D10) the project also carries GITHUB_APP_RUNTIME_DOPPLER_TOKEN, the web host's read token for the isolated soleur-github-app project (see the doppler -> hetzner edge). It is operator-minted into Tier B, never Terraform-minted (ADR-241 D3). The loader always exports its TF_VAR_ name and fills it only for the jobs that opt in (the deploy-pipeline push and the web-host create/replace jobs), so the Tier-A prd_terraform arm can never supply it. R1 is CLOSING with this mechanism; the NOMINAL clause above holds until the old key's JWT gets 401 (runbook R7) and D2 flips. SINCE #9262 two unattended App-token consumers on infra-privileged — build-inngest-bootstrap-image.yml's bump-cloud-init-pin and mint-inngest-bootstrap-tag.yml's mint — and, since #9454 item 4 (ADR-285), a third, weakness-miner.yml's open-pr, which mints a contents+pull_requests token to author, push and arm the weekly digest PR as the App, do NOT load the project through infra-credentials: the ./.github/actions/mint-infra-app-token composite makes a single-key read of GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY (doppler secrets get with --project and --config prd in argv, the project one of two validated names). SINCE #9321 (ADR-241 D11) those consumers read the NARROW Doppler project soleur-infra-app/prd, which holds a copy of only the two App values (Terraform declares the empty project; an operator-run script copies the values and mints its read token) and is reached with a read token that is the environment secret DOPPLER_TOKEN_INFRA_APP, so none of those jobs holds the whole-project token or can reach GITHUB_APP_RUNTIME_DOPPLER_TOKEN. scheduled-terraform-drift.yml's drift-check job is not a composite consumer: since #13457 its infra/github leg checks CLA pull_request_target run outcomes (scripts/cla-startup-failure-check.sh) with the job's own GITHUB_TOKEN (actions: read) and mints no App token. The composite's one broad-source caller, apply-github-infra.yml, names the whole project explicitly and keeps DOPPLER_TOKEN_INFRA_PRIVILEGED, which it already holds for Terraform. The narrowing is least privilege by reference under the main-only policy, not a boundary against a change merged to main. SINCE #13199 P3 and #13626 (ADR-241 amendments 2026-12-06 and 2026-12-08) the loader no longer hands the whole project to every job: it withholds the two R2 account tokens (opt-in r2-account-tokens, three jobs, read from their own project on the next edge) and DOPPLER_TOKEN_TF (opt-in doppler-token-tf, 35 of the 48 broad-arm jobs, census rows G8c and G8d); every other job gets an inert stand-in for each"
+},
 "1apgbd4u4mbk": {
 "source": {
 "model": "codex"
@@ -3411,17 +3422,6 @@
 "id": "9bc4egt92g8c",
 "title": "DSAR export (#13366, ADR-068 addendum 2026-12-02): when this host does not hold every live worktree lease, fetches every refs/soleur/worktrees/*/heads/* tip into a 0700 temp dir under WORKTREE_ROOT, dedupes by tree and exports it (manifest workspace_source; uncommitted changes not included); an unreadable store fails the job (workspace_source_unavailable), it never ships a partial archive. Host key pinned (ADR-237)"
 },
-"abntm4vtpzoa": {
-"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "doppler"
-},
-"id": "abntm4vtpzoa",
-"title": "Tier-B Terraform credentials (#8209, ADR-241 D2/D3): a Tier-B job loads the WHOLE soleur-infra-privileged/prd project through .github/actions/infra-credentials, using a read service token that is a GitHub ENVIRONMENT secret (DOPPLER_TOKEN_INFRA_PRIVILEGED) on an environment whose deployment-branch policy admits `main` ONLY — infra-privileged (no reviewers, for the unattended apply-on-merge and drift paths and, since #9262, the inngest pin bump and auto-mint, and, since #9454 item 4, the weekly weakness-digest PR author), web-platform-infra-apply, inngest-cutover and workspaces-luks-cutover; since #9294 PR-B deploy-channel joins the same main-only set, served by the NARROW arm on the next edge (DOPPLER_TOKEN_DEPLOY_CHANNEL), never by this whole-project arm. Since #10138 the `wipe` job of git-data-cutover.yml (environment web-platform-infra-apply) is a loader consumer too, and the first one in that workflow: it calls the loader once, with only the Tier-B token (no legacy token), and every step after the loader runs under an exec env -i allow-list (ADR-241 amendment 2026-10-14). Since #10540 inngest-key-rotate.yml (environment infra-privileged, dispatch-only, ADR-307) is a loader consumer in its apply1, apply2 and reboot jobs; its guard job holds the Tier-A token only, and its redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm (the next edge). Since #11294 key-rotate.yml (environment infra-privileged, dispatch-only, ADR-317) is a loader consumer in its apply and clear jobs: its guard, redeploy and notify jobs hold no whole-project Doppler credential (the guard reads the GitHub API only, the redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm in one step, the notify job holds the issues scope). The boundary is the BRANCH POLICY, not the reviewer gate: GitHub evaluates it before the job starts and before the secret is materialized, which is the one thing a repo secret cannot do (any workflow on any branch of this PUBLIC repo can name a repo secret, and that is how DOPPLER_TOKEN_TF, HCLOUD_TOKEN, CF_API_TOKEN_R2 and a soleur-ai App key became branch-reachable). A PROJECT, never a prd_* branch config: a branch config resolves its root's secrets, which is how prd_terraform inherited prd. Terraform declares the project and its environment and mints NOTHING into them — the web-platform root's state is Tier-A readable, so a doppler_secret or doppler_service_token declared there would land in exactly the tier this edge exists to evict it from; the containers are IaC, the values are supplied out of band. Every doppler run in a Tier-B job carries --preserve-env, so a value planted in the Tier-A-writable prd_terraform can never shadow a loaded Tier-B value (doppler run OVERRIDES the environment by default; the flag is what makes precedence a property of the code). Enforced on every PR by tests/scripts/test-infra-privileged-tier-census.sh, which derives the Tier-B job set from references to the secret and the environment set from what those jobs declare, never from a hand-kept list. NOMINAL UNTIL R1: a holder of a prd repo-secret token still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can therefore rewrite the branch policy this edge rests on — which is why ADR-241 D2 is `proposed`, not `accepted`. SINCE #8609 (ADR-241 D10) the project also carries GITHUB_APP_RUNTIME_DOPPLER_TOKEN, the web host's read token for the isolated soleur-github-app project (see the doppler -> hetzner edge). It is operator-minted into Tier B, never Terraform-minted (ADR-241 D3). The loader always exports its TF_VAR_ name and fills it only for the jobs that opt in (the deploy-pipeline push and the web-host create/replace jobs), so the Tier-A prd_terraform arm can never supply it. R1 is CLOSING with this mechanism; the NOMINAL clause above holds until the old key's JWT gets 401 (runbook R7) and D2 flips. SINCE #9262 two unattended App-token consumers on infra-privileged — build-inngest-bootstrap-image.yml's bump-cloud-init-pin and mint-inngest-bootstrap-tag.yml's mint — and, since #9454 item 4 (ADR-285), a third, weakness-miner.yml's open-pr, which mints a contents+pull_requests token to author, push and arm the weekly digest PR as the App, do NOT load the project through infra-credentials: the ./.github/actions/mint-infra-app-token composite makes a single-key read of GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY (doppler secrets get with --project and --config prd in argv, the project one of two validated names). SINCE #9321 (ADR-241 D11) those consumers read the NARROW Doppler project soleur-infra-app/prd, which holds a copy of only the two App values (Terraform declares the empty project; an operator-run script copies the values and mints its read token) and is reached with a read token that is the environment secret DOPPLER_TOKEN_INFRA_APP, so none of those jobs holds the whole-project token or can reach GITHUB_APP_RUNTIME_DOPPLER_TOKEN. scheduled-terraform-drift.yml's drift-check job is not a composite consumer: since #13457 its infra/github leg checks CLA pull_request_target run outcomes (scripts/cla-startup-failure-check.sh) with the job's own GITHUB_TOKEN (actions: read) and mints no App token. The composite's one broad-source caller, apply-github-infra.yml, names the whole project explicitly and keeps DOPPLER_TOKEN_INFRA_PRIVILEGED, which it already holds for Terraform. The narrowing is least privilege by reference under the main-only policy, not a boundary against a change merged to main"
-},
 "ajv7s70947f": {
 "technology": "Slack push",
 "source": {
@@ -3635,6 +3635,17 @@
 },
 "id": "mmbildxide7t",
 "title": "Pages the operator INDEPENDENTLY of Sentry — the second source. The apex uptime monitor, the database-readiness keyword monitor on app.soleur.ai/health (#7884/ADR-222: pages when the /health body stops reporting supabase connected, the 2026-09-15 outage shape that paged nobody for ~89 min and the 2026-09-28 shape that detected at +7 min but reached nobody because delivery was email-only) and the inngest + registry-disk heartbeats alert on downtime/missed beats (the git-data heartbeat does NOT — its FEEDER shipped (the web-host reachability probe, #6548) but the monitor itself is absent from live Better Stack and ships paused, so the beat has nowhere to land; #6548 alone owns arming it — #6982 examined and DECLINED to, see the betterstack element description; the registry LIVENESS heartbeat DOES — its #6537 feeder shipped and the monitor reads up/unpaused, re-measured 2026-09-24). DELIVERY since #9168/ADR-260: Slack via the native integration (betterstack -> slack -> founder, primary wake path) + push = true on the app_health monitor, with email to ops@jikigai.com (the org Admin, managed in the vendor UI since 2026-11-16, not Terraform) still on; Responder-tier policy escalation stays gated on var.betterstack_paid_tier, which is unset (a Responder seat is billed per expenses.md; enabling policies is #12817). This is the exit that survives a Sentry-side outage, which is the entire reason the vendor is duplicated"
+},
+"nen1x5pqm69v": {
+"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "nen1x5pqm69v",
+"title": "R2 account tokens (#13623-B, ADR-241 D11): the three jobs that set r2-account-tokens: true (apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check) read CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2 from the isolated soleur-r2-account-tokens/prd project, with the read service token gha-r2-account-tokens held as the environment secret DOPPLER_TOKEN_R2_ACCOUNT_TOKENS on infra-privileged. Only those three jobs name the secret, only on the loader step (census row G8e). There is no fallback to the broad copies in soleur-infra-privileged/prd, which stay until owner step R2-O4; every failure is a named refusal before anything is exported. The three-job holding is least privilege by reference under the main-only policy, not a boundary against a change merged to main. Reach, including DOPPLER_TOKEN_TF's route to this project: ADR-241 amendment 2026-12-08"
 },
 "nph1p3hmvtkx": {
 "technology": "Ephemeral git workspace → GitHub push/PR (safeCommitAndPr)",
@@ -9435,11 +9446,12 @@
 },
 "parent": null,
 "relations": [
+"18v8sk1eaj2ak",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",
-"abntm4vtpzoa",
-"b5wqsiskal5e"
+"b5wqsiskal5e",
+"nen1x5pqm69v"
 ],
 "color": "gray",
 "line": "dashed",
@@ -15329,11 +15341,12 @@
 },
 "parent": null,
 "relations": [
+"18v8sk1eaj2ak",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",
-"abntm4vtpzoa",
-"b5wqsiskal5e"
+"b5wqsiskal5e",
+"nen1x5pqm69v"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25068,11 +25081,12 @@
 },
 "parent": null,
 "relations": [
+"18v8sk1eaj2ak",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",
-"abntm4vtpzoa",
-"b5wqsiskal5e"
+"b5wqsiskal5e",
+"nen1x5pqm69v"
 ],
 "color": "gray",
 "line": "dashed",
