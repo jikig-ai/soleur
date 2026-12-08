@@ -28,8 +28,10 @@
 # The nine discriminating fields (read from the WL_* environment the caller exports):
 #   device_type mount_source mapper_present luks_open_result header_uuid_match
 #   cryptsetup_unit_result doppler_reachable mountpoint_ok host reason
-# plus the nine #6807 readiness/probe fields, plus three #9123 delivery-state
-# fields (fstab_mnt_data_lines fstab_mapper_line covered_inode_immutable) —
+# plus the nine #6807 readiness/probe fields, three #9123 delivery-state fields
+# (fstab_mnt_data_lines fstab_mapper_line covered_inode_immutable), and four
+# #13702 worktree/transcript LUKS readiness fields (readyz_worktrees_on_luks
+# readyz_worktrees_writable readyz_transcripts_on_luks readyz_transcripts_writable) —
 # all additive and `unknown`-defaulted, so a caller that sets none of them emits
 # the same envelope shape.
 #
@@ -133,7 +135,8 @@ wl_probe_http() {
 # the response is UNCLASSIFIABLE (no response at all — the container is still coming up); any
 # parseable answer, at either status, is terminal.
 #
-# Sets WL_READYZ_REASON (empty on success) + WL_READYZ_WRITABLE / _POPULATED. Returns 0 / 1.
+# Sets WL_READYZ_REASON (empty on success) + WL_READYZ_WRITABLE / _POPULATED /
+# _WORKTREES_ON_LUKS / _WORKTREES_WRITABLE / _TRANSCRIPTS_ON_LUKS / _TRANSCRIPTS_WRITABLE. Returns 0 / 1.
 # NO TEMPFILE, deliberately. The obvious shape here is to allocate a scratch file, have curl write
 # the body into it and report the status via -w — but this file is SOURCED into
 # workspaces-cutover.sh, whose
@@ -156,10 +159,12 @@ wl_probe_http() {
 # retries then deadlines (never a false green). Container name is overridable for tests.
 : "${WL_READYZ_CONTAINER:=soleur-web-platform}"
 wl_probe_readyz() {
-  local url="$1" i code body resp rc nl
+  local url="$1" i code body body_c resp rc nl
   _wl_probe_bounds
   nl=$'\n'
   WL_READYZ_REASON=""; WL_READYZ_WRITABLE=unknown; WL_READYZ_POPULATED=unknown
+  WL_READYZ_WORKTREES_ON_LUKS=unknown; WL_READYZ_WORKTREES_WRITABLE=unknown
+  WL_READYZ_TRANSCRIPTS_ON_LUKS=unknown; WL_READYZ_TRANSCRIPTS_WRITABLE=unknown
   WL_PROBE_LAST_CODE=000; WL_PROBE_ATTEMPTS=0
   rc=1
   i=1
@@ -167,23 +172,42 @@ wl_probe_readyz() {
     # Reset the per-attempt sub-signals INSIDE the loop. app_canary runs wl_probe_http first, which
     # leaves WL_PROBE_CLASS=success behind; without this reset a fatal readyz emission ships
     # `probe_class=success` next to its own failure reason — a mixed-provenance envelope that reads
-    # on the paging event as though the probe had succeeded. Same for a writable=false scraped on an
-    # early attempt persisting into a later unreachable verdict.
+    # on the paging event as though the probe had succeeded. Same for a writable=false or
+    # worktrees_on_luks=false scraped on an early attempt persisting into a later unreachable verdict.
     WL_READYZ_WRITABLE=unknown; WL_READYZ_POPULATED=unknown
+    WL_READYZ_WORKTREES_ON_LUKS=unknown; WL_READYZ_WORKTREES_WRITABLE=unknown
+    WL_READYZ_TRANSCRIPTS_ON_LUKS=unknown; WL_READYZ_TRANSCRIPTS_WRITABLE=unknown
     WL_PROBE_CLASS=readyz; WL_PROBE_ELAPSED_S=0
     resp="$(docker exec "$WL_READYZ_CONTAINER" curl -sS -w "\\n%{http_code}" --max-time 5 "$url" 2>/dev/null || printf '\n000')"
     code="${resp##*"$nl"}"
     body="${resp%"$nl"*}"
+    body_c="${body//[[:space:]]/}"
     [ -n "$code" ] || code=000
     WL_PROBE_LAST_CODE="$code"; WL_PROBE_ATTEMPTS="$i"
     # Sub-signals are read whenever present, so a not-ready emission can say WHICH check failed.
-    case "$body" in
+    case "$body_c" in
       *'"workspaces_writable":true'*)  WL_READYZ_WRITABLE=true ;;
       *'"workspaces_writable":false'*) WL_READYZ_WRITABLE=false ;;
     esac
-    case "$body" in
+    case "$body_c" in
       *'"workspaces_populated":true'*)  WL_READYZ_POPULATED=true ;;
       *'"workspaces_populated":false'*) WL_READYZ_POPULATED=false ;;
+    esac
+    case "$body_c" in
+      *'"worktrees_on_luks":true'*)  WL_READYZ_WORKTREES_ON_LUKS=true ;;
+      *'"worktrees_on_luks":false'*) WL_READYZ_WORKTREES_ON_LUKS=false ;;
+    esac
+    case "$body_c" in
+      *'"worktrees_writable":true'*)  WL_READYZ_WORKTREES_WRITABLE=true ;;
+      *'"worktrees_writable":false'*) WL_READYZ_WORKTREES_WRITABLE=false ;;
+    esac
+    case "$body_c" in
+      *'"transcripts_on_luks":true'*)  WL_READYZ_TRANSCRIPTS_ON_LUKS=true ;;
+      *'"transcripts_on_luks":false'*) WL_READYZ_TRANSCRIPTS_ON_LUKS=false ;;
+    esac
+    case "$body_c" in
+      *'"transcripts_writable":true'*)  WL_READYZ_TRANSCRIPTS_WRITABLE=true ;;
+      *'"transcripts_writable":false'*) WL_READYZ_TRANSCRIPTS_WRITABLE=false ;;
     esac
     case "$code" in
       # 307/401 belong here for the SAME reason 403/404/405 do, and their absence was #6807's own
@@ -195,7 +219,7 @@ wl_probe_readyz() {
       307|401|403|404|405)
         WL_READYZ_REASON=readyz_gate_regression; rc=1; break ;;
       200|503)
-        case "$body" in
+        case "$body_c" in
           *'"ready":true'*)  WL_READYZ_REASON=""; rc=0 ;;
           *'"ready":false'*) WL_READYZ_REASON=readyz_not_ready; rc=1 ;;
           *)                 WL_READYZ_REASON=readyz_unparseable; rc=1 ;;
@@ -208,7 +232,10 @@ wl_probe_readyz() {
     if [ "$i" -lt "$WL_ATTEMPTS_N" ]; then sleep "$WL_INTERVAL_N"; fi
     i=$((i + 1))
   done
-  export WL_READYZ_REASON WL_READYZ_WRITABLE WL_READYZ_POPULATED WL_PROBE_LAST_CODE WL_PROBE_ATTEMPTS
+  export WL_READYZ_REASON WL_READYZ_WRITABLE WL_READYZ_POPULATED \
+    WL_READYZ_WORKTREES_ON_LUKS WL_READYZ_WORKTREES_WRITABLE \
+    WL_READYZ_TRANSCRIPTS_ON_LUKS WL_READYZ_TRANSCRIPTS_WRITABLE \
+    WL_PROBE_LAST_CODE WL_PROBE_ATTEMPTS
   return "$rc"
 }
 
@@ -323,17 +350,20 @@ workspaces_luks_emit() {
 
     # feature/op are the sentry_issue_alert filter keys (DP-8). The nine fields discriminate the
     # failure modes; every value is scrubbed of JSON-structural bytes.
-    # #6807 adds nine READINESS/PROBE fields after the original nine, and #9123 three
+    # #6807 adds nine READINESS/PROBE fields after the original nine, #9123 three
     # DELIVERY-STATE fields after those (fstab_mnt_data_lines, fstab_mapper_line,
-    # covered_inode_immutable). Additive and defaulted, so an existing caller that sets
-    # none of them emits `unknown` and its envelope shape is unchanged.
+    # covered_inode_immutable), and #13702 four WORKTREE/TRANSCRIPT LUKS readiness
+    # fields (readyz_worktrees_on_luks, readyz_worktrees_writable,
+    # readyz_transcripts_on_luks, readyz_transcripts_writable). Additive and
+    # defaulted, so an existing caller that sets none of them emits `unknown` and
+    # its envelope shape is unchanged.
     # The `op` is NOT parameterized: sentry_issue_alert.workspaces_luks_drift
     # (issue-alerts.tf:1704-1740) matches `filter_match="all"` on op EQUAL workspaces-luks-drift and
     # is the SOLE PAGING op of the nine this feature emits. A distinct readiness op would page
     # nobody and would be invisible to the wipe gate (workspaces-luks-soak-6604.sh). De-conflation
     # lives in `reason` + these fields + the exit code, never in a new op.
     # Integers only for the counts — workspace directory NAMES are user-identifying.
-    body=$(printf '{"message":"workspaces LUKS at-rest drift","level":"%s","logger":"luks-monitor","tags":{"feature":"workspaces-luks","op":"workspaces-luks-drift","device_type":"%s","mount_source":"%s","mapper_present":"%s","luks_open_result":"%s","header_uuid_match":"%s","cryptsetup_unit_result":"%s","doppler_reachable":"%s","mountpoint_ok":"%s","host":"%s","reason":"%s","readyz_writable":"%s","readyz_populated":"%s","readyz_capacity":"%s","workspace_count":"%s","workspace_count_expected":"%s","probe_last_code":"%s","probe_attempts":"%s","probe_elapsed_s":"%s","probe_class":"%s","fstab_mnt_data_lines":"%s","fstab_mapper_line":"%s","covered_inode_immutable":"%s"}}' \
+    body=$(printf '{"message":"workspaces LUKS at-rest drift","level":"%s","logger":"luks-monitor","tags":{"feature":"workspaces-luks","op":"workspaces-luks-drift","device_type":"%s","mount_source":"%s","mapper_present":"%s","luks_open_result":"%s","header_uuid_match":"%s","cryptsetup_unit_result":"%s","doppler_reachable":"%s","mountpoint_ok":"%s","host":"%s","reason":"%s","readyz_writable":"%s","readyz_populated":"%s","readyz_capacity":"%s","workspace_count":"%s","workspace_count_expected":"%s","probe_last_code":"%s","probe_attempts":"%s","probe_elapsed_s":"%s","probe_class":"%s","fstab_mnt_data_lines":"%s","fstab_mapper_line":"%s","covered_inode_immutable":"%s","readyz_worktrees_on_luks":"%s","readyz_worktrees_writable":"%s","readyz_transcripts_on_luks":"%s","readyz_transcripts_writable":"%s"}}' \
       "$level" \
       "$(_wl_scrub "${WL_DEVICE_TYPE:-unknown}")" \
       "$(_wl_scrub "${WL_MOUNT_SOURCE:-unknown}")" \
@@ -356,7 +386,11 @@ workspaces_luks_emit() {
       "$(_wl_scrub "${WL_PROBE_CLASS:-unknown}")" \
       "$(_wl_scrub "${WL_FSTAB_MNT_DATA_LINES:-unknown}")" \
       "$(_wl_scrub "${WL_FSTAB_MAPPER_LINE:-unknown}")" \
-      "$(_wl_scrub "${WL_COVERED_INODE_IMMUTABLE:-unknown}")")
+      "$(_wl_scrub "${WL_COVERED_INODE_IMMUTABLE:-unknown}")" \
+      "$(_wl_scrub "${WL_READYZ_WORKTREES_ON_LUKS:-unknown}")" \
+      "$(_wl_scrub "${WL_READYZ_WORKTREES_WRITABLE:-unknown}")" \
+      "$(_wl_scrub "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown}")" \
+      "$(_wl_scrub "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}")")
 
     curl -m 10 --retry 3 -sf -X POST "https://$shost/api/$proj/store/" \
       -H 'Content-Type: application/json' \

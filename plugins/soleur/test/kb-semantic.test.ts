@@ -962,11 +962,101 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     store.close();
   });
 
+const AT4_PROBE_EXIT_MEANINGS: Record<number, string> = {
+  3: "EGRESS_VIOLATION",
+  4: 'HF_HUB_DISABLE_TELEMETRY !== "1"',
+  5: "ERR_MODULE_NOT_FOUND | E_OFFLINE_MODEL_MISSING",
+};
+const AT4_MAX_STREAM_CHARS = 2000;
+
+function canResolveTransformers(
+  libDir: string,
+  deps?: {
+    exists?: (p: string) => boolean;
+    resolve?: (spec: string, opts: { paths: string[] }) => string;
+  },
+): boolean {
+  const exists = deps?.exists ?? existsSync;
+  if (exists(path.join(libDir, "node_modules", "@huggingface", "transformers", "package.json"))) {
+    return true;
+  }
+  const resolve =
+    deps?.resolve ??
+    ((spec: string, opts: { paths: string[] }) => createRequire(import.meta.url).resolve(spec, opts));
+  for (const spec of ["@huggingface/transformers/package.json", "@huggingface/transformers"]) {
+    try {
+      resolve(spec, { paths: [libDir] });
+      return true;
+    } catch {
+      // Try next specifier (handles packages whose exports map blocks ./package.json)
+    }
+  }
+  return false;
+}
+
+function assertAt4TransformersAvailable(hasResolvable: boolean, isCi: boolean): void {
+  if (isCi && !hasResolvable) {
+    throw new Error(
+      "AT4 live @huggingface/transformers probe failed fast under CI=true: @huggingface/transformers is not resolvable from plugins/soleur/lib/kb-semantic. " +
+        "Run `npm ci --ignore-scripts` in plugins/soleur/lib/kb-semantic before running AT4 in CI (see #13641 / PR #13619).",
+    );
+  }
+}
+
+function formatBoundedAt4Stream(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (trimmed.length === 0) return "<empty>";
+  if (trimmed.length <= AT4_MAX_STREAM_CHARS) return trimmed;
+  return `...(truncated)\n${trimmed.slice(-AT4_MAX_STREAM_CHARS)}`;
+}
+
+function formatAt4SubprocessFailure(
+  label: string,
+  res: {
+    status: number | null;
+    signal: NodeJS.Signals | null;
+    error?: Error;
+    stdout?: string;
+    stderr?: string;
+  },
+  context?: {
+    hasResolvableTransformers?: boolean;
+    isCiEnv?: boolean;
+    probeExitCodes?: boolean;
+  },
+): string {
+  const meaning =
+    context?.probeExitCodes && res.status !== null ? AT4_PROBE_EXIT_MEANINGS[res.status] : undefined;
+  const headerParts = [
+    `${label} failed:`,
+    `status=${String(res.status)}`,
+    `signal=${String(res.signal)}`,
+  ];
+  if (meaning) headerParts.push(`meaning=${meaning}`);
+  if (res.error) headerParts.push(`error=${res.error.message}`);
+  if (context?.hasResolvableTransformers !== undefined) {
+    headerParts.push(`hasResolvableTransformers=${String(context.hasResolvableTransformers)}`);
+  }
+  if (context?.isCiEnv !== undefined) {
+    headerParts.push(`isCiEnv=${String(context.isCiEnv)}`);
+  }
+  return [
+    headerParts.join(" "),
+    `stderr: ${formatBoundedAt4Stream(res.stderr)}`,
+    `stdout: ${formatBoundedAt4Stream(res.stdout)}`,
+  ].join("\n");
+}
+
   test("AT4: live @huggingface/transformers zero-egress spy + sentinel $HOME zero-touch", () => {
     const tmp = makeTempDir();
     const ws = path.join(tmp, "ws");
     mkdirSync(ws, { recursive: true });
     writeKbFile(ws, "knowledge-base/project/learnings/a.md", "# Test\nlocal semantic check");
+
+    const isCiEnv =
+      process.env.CI === "true" ||
+      process.env.CI === "1" ||
+      process.env.GITHUB_ACTIONS === "true";
 
     // Non-writable sentinel $HOME (restored to 0700 in finally for clean afterEach teardown)
     const sentinelHome = path.join(tmp, "sentinel-home");
@@ -1006,6 +1096,9 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
         encoding: "utf8",
       });
 
+      if (run.status !== 0) {
+        throw new Error(formatAt4SubprocessFailure("AT4 CLI query (non-strict)", run, { isCiEnv }));
+      }
       expect(run.status).toBe(0);
       // Strict JSON on stdout even when bare node emits ExperimentalWarning on stderr
       const parsed = JSON.parse(run.stdout);
@@ -1013,7 +1106,7 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
       expect(parsed.reason).toBe("E_OFFLINE_MODEL_MISSING");
       expect(readdirSync(sentinelHome)).toEqual([]);
 
-      // Strict mode exits non-zero with zero egress
+      // Strict mode exits non-zero (and not signal-killed / spawn-failed) with zero egress
       const strictRun = spawnSync(
         "node",
         [CLI_PATH, "query", "local semantic", "--workspace", ws, "--strict-semantic"],
@@ -1027,35 +1120,26 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
           encoding: "utf8",
         },
       );
+      if (strictRun.status === 0 || strictRun.status === null) {
+        throw new Error(
+          formatAt4SubprocessFailure("AT4 CLI query (--strict-semantic)", strictRun, { isCiEnv }),
+        );
+      }
       expect(strictRun.status).not.toBe(0);
       expect(strictRun.stderr).toContain("E_OFFLINE_MODEL_MISSING");
 
       // Drive REAL createEmbedder() (no importTransformers injection!) against real @huggingface/transformers
-      // with a synthetic verified modelDir so embedder.mjs:256's real dynamic import + env pinning runs under spy!
+      // with a synthetic verified modelDir so embedder.mjs › createEmbedder() runs real dynamic import + env pinning under spy.
       // #13363: Local clean worktrees do not run `npm ci` inside plugins/soleur/lib/kb-semantic/,
       // whereas CI always installs it in test-bun. Skip locally with an explicit warning when
-      // absent (checking both in-repo and resolvable hydrated paths), and keep CI strictly fail-loud.
-      const isCiEnv =
-        process.env.CI === "true" ||
-        process.env.CI === "1" ||
-        process.env.GITHUB_ACTIONS === "true";
-      let hasResolvableTransformers = existsSync(
-        path.join(LIB_DIR, "node_modules", "@huggingface", "transformers", "package.json"),
-      );
-      if (!hasResolvableTransformers) {
-        try {
-          const req = createRequire(import.meta.url);
-          req.resolve("@huggingface/transformers/package.json", { paths: [LIB_DIR] });
-          hasResolvableTransformers = true;
-        } catch {
-          hasResolvableTransformers = false;
-        }
-      }
+      // absent (checking both in-repo and resolvable hydrated paths), and fail fast in CI (#13641).
+      const hasResolvableTransformers = canResolveTransformers(LIB_DIR);
       if (!hasResolvableTransformers && !isCiEnv) {
         console.warn(
           "[kb-semantic.test] Skipping AT4 live @huggingface/transformers probe locally (#13363): @huggingface/transformers is not installed (run npm ci in plugins/soleur/lib/kb-semantic or set CI=true to enforce)",
         );
       } else {
+        assertAt4TransformersAvailable(hasResolvableTransformers, isCiEnv);
         const synth = createSyntheticManifestAndDir(tmp);
         const probeScript = path.join(tmp, "probe-transformers.mjs");
         writeFileSync(
@@ -1087,8 +1171,28 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
           },
           encoding: "utf8",
         });
+        if (probeRun.status !== 0) {
+          throw new Error(
+            formatAt4SubprocessFailure("AT4 live @huggingface/transformers probe", probeRun, {
+              hasResolvableTransformers,
+              isCiEnv,
+              probeExitCodes: true,
+            }),
+          );
+        }
         expect(probeRun.status).toBe(0);
-        const probeOut = JSON.parse(probeRun.stdout);
+        let probeOut: { ok: boolean; sawExpectedLocalParseFailure: boolean };
+        try {
+          probeOut = JSON.parse(probeRun.stdout);
+        } catch (err) {
+          throw new Error(
+            `${formatAt4SubprocessFailure("AT4 live @huggingface/transformers probe (invalid JSON stdout)", probeRun, {
+              hasResolvableTransformers,
+              isCiEnv,
+              probeExitCodes: true,
+            })}\nparseError=${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
         expect(probeOut.ok).toBe(true);
         expect(probeOut.sawExpectedLocalParseFailure).toBe(true);
         expect(readdirSync(sentinelHome)).toEqual([]);
@@ -1096,6 +1200,108 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     } finally {
       chmodSync(sentinelHome, 0o700);
     }
+  });
+
+  test("AT4 diagnostic helpers: resolver fallback, CI fail-fast, and subprocess failure formatting (#13641)", () => {
+    // 1. canResolveTransformers falls back to bare specifier when package.json export is blocked
+    const calls: string[] = [];
+    const fallbackResolved = canResolveTransformers("/fake/kb-semantic", {
+      exists: () => false,
+      resolve: (spec: string) => {
+        calls.push(spec);
+        if (spec === "@huggingface/transformers/package.json") {
+          const err = new Error("Package subpath './package.json' is not defined by exports") as NodeJS.ErrnoException;
+          err.code = "ERR_PACKAGE_PATH_NOT_EXPORTED";
+          throw err;
+        }
+        return "/hoisted/node_modules/@huggingface/transformers/dist/index.js";
+      },
+    });
+    expect(fallbackResolved).toBe(true);
+    expect(calls).toEqual(["@huggingface/transformers/package.json", "@huggingface/transformers"]);
+
+    // Returns false when all 3 probes miss
+    const allMiss = canResolveTransformers("/fake/kb-semantic", {
+      exists: () => false,
+      resolve: () => {
+        throw new Error("Cannot find module");
+      },
+    });
+    expect(allMiss).toBe(false);
+
+    // 2. assertAt4TransformersAvailable fails fast under CI=true with actionable remediation
+    expect(() => assertAt4TransformersAvailable(false, true)).toThrow(/plugins\/soleur\/lib\/kb-semantic/);
+    expect(() => assertAt4TransformersAvailable(false, true)).toThrow(/npm ci --ignore-scripts/);
+    expect(() => assertAt4TransformersAvailable(false, false)).not.toThrow();
+    expect(() => assertAt4TransformersAvailable(true, true)).not.toThrow();
+
+    // 3. formatAt4SubprocessFailure: probeExitCodes=true maps 3, 4, 5
+    const exit5 = formatAt4SubprocessFailure(
+      "AT4 probe",
+      { status: 5, signal: null, stderr: "ERR_MODULE_NOT_FOUND: @huggingface/transformers", stdout: "" },
+      { hasResolvableTransformers: false, isCiEnv: true, probeExitCodes: true },
+    );
+    expect(exit5).toContain("status=5");
+    expect(exit5).toContain("ERR_MODULE_NOT_FOUND | E_OFFLINE_MODEL_MISSING");
+    expect(exit5).toContain("ERR_MODULE_NOT_FOUND: @huggingface/transformers");
+    expect(exit5).toContain("stdout: <empty>");
+
+    const exit3 = formatAt4SubprocessFailure(
+      "AT4 probe",
+      { status: 3, signal: null, stderr: "EGRESS_VIOLATION:fetch", stdout: "out" },
+      { probeExitCodes: true },
+    );
+    expect(exit3).toContain("EGRESS_VIOLATION");
+    expect(exit3).toContain("EGRESS_VIOLATION:fetch");
+
+    const exit4 = formatAt4SubprocessFailure(
+      "AT4 probe",
+      { status: 4, signal: null, stderr: "telemetry not disabled", stdout: "" },
+      { probeExitCodes: true },
+    );
+    expect(exit4).toContain('HF_HUB_DISABLE_TELEMETRY !== "1"');
+
+    // probeExitCodes=false must NOT mislabel exit 5 as a probe-specific exit code
+    const nonProbe5 = formatAt4SubprocessFailure(
+      "AT4 CLI",
+      { status: 5, signal: null, stderr: "generic cli failure", stdout: "" },
+      { probeExitCodes: false },
+    );
+    expect(nonProbe5).toContain("status=5");
+    expect(nonProbe5).not.toContain("E_OFFLINE_MODEL_MISSING");
+    expect(nonProbe5).toContain("generic cli failure");
+
+    // Signal kill and spawn error
+    const sigkill = formatAt4SubprocessFailure("AT4 strict", {
+      status: null,
+      signal: "SIGKILL",
+      stderr: "",
+      stdout: "",
+    });
+    expect(sigkill).toContain("status=null");
+    expect(sigkill).toContain("signal=SIGKILL");
+    expect(sigkill).toContain("stderr: <empty>");
+
+    const spawnErr = formatAt4SubprocessFailure("AT4 CLI", {
+      status: null,
+      signal: null,
+      error: new Error("spawnSync node ENOENT"),
+      stderr: "",
+      stdout: "",
+    });
+    expect(spawnErr).toContain("spawnSync node ENOENT");
+
+    // Tail-biased 2000-char truncation preserves tail and prefixes ...(truncated)
+    const longStderr = `${"A".repeat(2500)}TAIL_MARKER_13641`;
+    const truncated = formatAt4SubprocessFailure("AT4 probe", {
+      status: 1,
+      signal: null,
+      stderr: longStderr,
+      stdout: "",
+    });
+    expect(truncated).toContain("...(truncated)");
+    expect(truncated).toContain("TAIL_MARKER_13641");
+    expect(truncated.length).toBeLessThan(2400);
   });
 });
 

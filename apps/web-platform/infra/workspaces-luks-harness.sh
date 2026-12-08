@@ -790,6 +790,7 @@ case "$*" in
   # resolve to a real endpoint.
   *WORKSPACES_LUKS_HEARTBEAT_URL*) printf '%s' "${MON_HB_URL-https://uptime.betterstack.test/api/v1/heartbeat/stub-token}" ;;
   *WORKSPACES_LUKS_KEY*)           printf '%s' "${MON_KEY-k}" ;;
+  *SENTRY_DSN*)                    [ -n "${MON_SENTRY_DSN:-}" ] && printf '%s' "$MON_SENTRY_DSN" ;;
 esac
 STUB
   # Emulates `-o <file> -w %{http_code}`: body to the file, status to stdout — the shape
@@ -811,10 +812,11 @@ case " $* " in
     printf 'hbcfg %s\n' "$hb_line" >> "$CALLS"
     exit "${MON_HB_PUSH_RC:-0}" ;;
 esac
-outfile=""; wfmt=""; prev=""
+outfile=""; wfmt=""; data_arg=""; prev=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && outfile="$a"
   [ "$prev" = "-w" ] && wfmt="$a"
+  [ "$prev" = "-d" ] && data_arg="$a"
   prev="$a"
 done
 case "$*" in
@@ -822,6 +824,10 @@ case "$*" in
   # (MON_HB_PUSH_RC=7) and reach the heartbeat_push_failed arm; the catch-all's unconditional
   # `exit 0` below makes every push succeed and leaves that arm unreachable.
   *betterstack.test*|*heartbeat*) exit "${MON_HB_PUSH_RC:-0}" ;;
+  */api/*/store/*)
+    if [ -n "${MON_SENTRY_BODY_FILE:-}" ] && [ -n "$data_arg" ]; then
+      printf '%s' "$data_arg" > "$MON_SENTRY_BODY_FILE"
+    fi ;;
   *readyz*)
     body="${MON_READYZ_BODY-{\"ready\":true,\"checks\":{\"workspaces_writable\":true,\"workspaces_populated\":true\}\}}"
     if [ -n "$outfile" ]; then
