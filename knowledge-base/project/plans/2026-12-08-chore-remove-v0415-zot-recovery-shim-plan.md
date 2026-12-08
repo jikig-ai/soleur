@@ -15,6 +15,33 @@ lane: cross-domain
 
 # chore(infra): remove the temporary v0.415.0 zot recovery shim
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08
+**Sections enhanced:** Phase 1 (T7-T9), Guard Contract, Observability, Phase 3, Research Insights
+**Agents used:** soleur:engineering:cto (rulings F1-F6), soleur:engineering:review:dhh-rails-reviewer,
+soleur:engineering:review:kieran-rails-reviewer, soleur:engineering:review:code-simplicity-reviewer,
+soleur:engineering:review:test-design-reviewer, soleur:engineering:research:learnings-researcher
+
+### Key Improvements
+
+1. T7 matches the boot-hash definition and the templatefile argument with anchors bounded on both sides, so a
+   prefixed or appended ternary cannot pass; T8's stub is strict (exit 64 on any other argv/stdin) and checks `$PWD`.
+2. T9 sweeps `:(glob)` paths after joining continued lines, and each host job must hold exactly one non-echo console
+   call, so a second call cannot hide from the floor.
+3. Phase 3.1 now compares what main actually injects (`host_scripts_boot_hash`, default image) against the branch's
+   `host_scripts_content_hash`; the earlier form compared a value with itself and could not fail.
+4. The discoverability probe is a 1-command `git grep -c` with literal expected output (the suite form tripped the
+   Check 10 suite and prose-output rejects), and the Observability YAML now parses.
+
+### New Considerations Discovered
+
+- `terraform init` under `/tmp` (tmpfs) failed with `disk quota exceeded`; use `$HOME/.cache`.
+- Mutation row 6 can only go RED on a full run: `--affected` runs this suite only when one of its six declared paths
+  changes (ruling F4 keeps the edges).
+- A push-triggered apply could receive `image_name` through Doppler's tf-var transform rather than the
+  `variables.tf` default; either way no running host changes, because `user_data` is `ignore_changes`.
+
 ## Overview
 
 PR #13132 added an exact-digest exception to the web host boot-hash contract so web-2 could be rebuilt from the
@@ -120,6 +147,22 @@ provider. Use a directory under `$HOME/.cache` with `TF_PLUGIN_CACHE_DIR` set.
 - No ADR records the shim (`git grep -n 12937 knowledge-base/engineering/architecture/decisions` hits only
   ADR-329/331, which are about the tunnel). Removing it restores ADR-080's invariant; no ADR or C4 change.
 
+### Citations verified live (2026-12-08)
+
+```text
+gh pr view 13132  -> MERGED  fix(infra): admit the v0.415.0 zot image for web-2 recovery
+gh pr view 13708  -> OPEN    WIP: feat-one-shot-13134-remove-v0415-shim
+gh issue view 13134 -> OPEN; 12937 -> CLOSED; 12931 -> OPEN; 13688, 6126, 6897, 2197 -> OPEN
+gh run view 46198436203 -> Apply web-platform infra, success, 2026-11-28T22:47:55Z, 852b086502 (first replace)
+gh run view 46203954064 -> Apply web-platform infra, success, 2026-11-28T23:56:10Z, 7d736b7e59 (second replace)
+gh run view 46202756114 -> Web Platform Release, success, 2026-11-28T23:40:50Z (v0.415.1 mirrored)
+gh run view 47962253894 -> Web Platform Release, success, 2026-12-08T01:24:16Z, 599422a01e
+gh run view 47857249596 -> Apply deploy-pipeline-fix, success, 2026-12-07T15:41:58Z
+gh run view 47940896148 -> Apply web-platform infra, success, 2026-12-07T23:05:48Z, 8971711fe3
+comments 7262652848, 7247752783, 7247907311 -> on #12931, bodies match the convergence readings
+git merge-base --is-ancestor 852b086502 origin/main -> true
+```
+
 ### Institutional learnings applied
 
 - `knowledge-base/project/learnings/2026-12-01-i-pinned-the-template-source-and-each-round-found-a-new-escape-until-i-pinned-the-parsed-render.md`
@@ -153,11 +196,14 @@ provider. Use a directory under `$HOME/.cache` with `TF_PLUGIN_CACHE_DIR` set.
 Rewrite `tests/scripts/test-host-image-coherence-preflight.sh`: delete `t_recovery_shim_wired` (T7) and add:
 
 - **T7 `t_boot_hash_is_tree_hash` (static, comment-stripped `server.tf` and `cloud-init.yml`).**
-  - templatefile argument is exactly `host_scripts_content_hash = local.host_scripts_content_hash`;
+  - comments are stripped only as whole `^\s*#` lines (a `#.*$` strip would cut `${#x}` in cloud-init);
+  - the templatefile argument is bounded on both sides: the squashed text contains
+    `host_scripts_content_hash = local.host_scripts_content_hash tunnel_token =`, so an appended ternary is RED;
   - the whitespace-collapsed `host_scripts_content_hash` local equals exactly
     `host_scripts_content_hash = sha256(join("", sort([ for f in local.host_script_files : filesha256("${path.module}/${f}") ])))`
-    (`server.tf:378-380`); a missing anchor is RED, so a rewrite that prefixes a ternary, or routes through another
-    local, cannot pass silently;
+    (`server.tf:378-380`) and is followed directly by the `}` that closes the `locals` block (true once 381-407 are
+    deleted); a missing anchor is RED, so a ternary prefixed or appended to the definition, or a route through
+    another local, cannot pass silently;
   - the identifiers `host_scripts_boot_hash` and `zot_bridge_recovery` do not occur;
   - the three existing cloud-init checks stay (rendered hash variable, boot-identical recompute, compare before
     installer).
@@ -168,9 +214,11 @@ Rewrite `tests/scripts/test-host-image-coherence-preflight.sh`: delete `t_recove
   exported at test :44, and an empty stub answer would make the script die on an empty WANT). Add the stub dir to
   the existing `trap 'rm -rf "$SEED"' EXIT` rather than replacing it. Run the real preflight with
   `HOST_SCRIPTS_SEED_DIR="$SEED"`, `INFRA_DIR=<empty temp dir>`, no `HOST_SCRIPTS_WANT_HASH`, and
-  `PINNED=ghcr.io/jikig-ai/soleur-web-platform@sha256:<64 hex>`. Assert rc 0, the argv log is
-  `console -input=false` with no `image_name`, and stdin is `local.host_scripts_content_hash`. Assert the logs exist
-  and are non-empty (a missing stub must not pass).
+  `PINNED=ghcr.io/jikig-ai/soleur-web-platform@sha256:<64 hex>`, under
+  `env -u HOST_SCRIPTS_WANT_HASH -u TF_VAR_image_name`. The stub is strict: it exits 64 unless argv is exactly
+  `console -input=false` and stdin is exactly `local.host_scripts_content_hash`, and it logs `$PWD`. Assert rc 0,
+  the logged `$PWD` equals `INFRA_DIR` (so dropping `cd "$INFRA_DIR" &&` is RED), and the logs exist and are
+  non-empty (a missing stub must not pass).
 - **T9 `t_console_sites_evaluate_tree_hash` (sweep).** Over `git ls-files ':(glob).github/**/*.yml'
   ':(glob).github/**/*.sh' ':(glob)apps/**/*.sh' ':(glob)scripts/**/*.sh'` (excluding this test file; without
   `:(glob)`, `scripts/**/*.sh` skips every top-level script), after joining backslash-continued lines, every line containing both `terraform console` and `local.host_scripts_` (the
@@ -178,15 +226,19 @@ Rewrite `tests/scripts/test-host-image-coherence-preflight.sh`: delete `t_recove
   `host_scripts_content_hash=` key)
   must name `host_scripts_content_hash`, must not name any other `host_scripts_*` local, and must not contain
   `image_name`. Accept the heredoc-string forms `<<<'local.x'` and `<<<"local.x"`. Floors on executable sites (lines
-  with `<<<`): exactly one in the `web_host_create` job block (`^  web_host_create:` to the next `^  [A-Za-z0-9_]+:`)
-  and exactly one in `web_host_replace` (job-key regex `^  [A-Za-z0-9_-]+:`, since keys such as
-  `notify-apply-failure:` carry `-`); any floor miss is RED. Hint and error lines that name both strings (workflow
+  with `<<<`): exactly one in the `web_host_create` job block (from `^  web_host_create:` to the next line matching the one
+  job-key regex `^  [A-Za-z0-9_-]+:`, since keys such as `notify-apply-failure:` at :1453 carry `-`)
+  and exactly one in `web_host_replace`; additionally each of those two job blocks contains exactly one
+  `terraform console` line that is not an `echo` line, of any form (`<<<"$EXPR"`, a heredoc), so a second console
+  call in the same job cannot hide from the floor. Any floor miss is RED. Hint and error lines that name both strings (workflow
   :795, :4908, :5321; script :63, :72) are swept for content but carry no `<<<`, so they do not count toward floors. The standalone script needs no floor here: T8
   executes it.
 - **Case-count floor (iv).** Each of T7, T8 and T9 calls `_report` exactly once. After the case calls: `expected=9`; if `pass + fail != expected`, print
   `case-count floor: ran N of 9` and exit 1.
 
-Run the suite on the unedited tree and record the RED output (T7, T8, T9 fail; T1-T6 pass).
+Run the suite on the unedited tree and record the RED output (T7, T8, T9 fail; T1-T6 pass), including each failed
+assertion's detail: T8 must fail on the argv/stdin mismatch (stub exit 64), not on missing logs; T9 must fail on the
+content check, not on a floor.
 
 ### Phase 2 - GREEN (hand revert)
 
@@ -302,29 +354,29 @@ No other matches.
 
 ```yaml
 liveness_signal:
-  what: the "host-image coherence preflight" step of the web_host_create and web_host_replace jobs prints `host-image-coherence-preflight: COHERENT` or an `::error::` COHERENCE MISMATCH line (layer 6, workflow run log); at boot, the cloud-init verify stage on a new host emits the fresh-boot Sentry event on a hash mismatch
-  cadence: per web-host-create / web-host-replace dispatch; per host boot
-  alert_target: failed dispatch run (layer 6); fresh-boot Sentry event and Better Stack boot trail (source 2457081) for a boot mismatch
-  configured_in: .github/workflows/apply-web-platform-infra.yml (web_host_create, web_host_replace preflight steps); apps/web-platform/infra/cloud-init.yml (STAGE=verify)
+  what: 'the "host-image coherence preflight" step of the web_host_create and web_host_replace jobs prints `host-image-coherence-preflight: COHERENT` or an `::error::` COHERENCE MISMATCH line (layer 6, workflow run log); at boot, the cloud-init verify stage on a new host emits the fresh-boot Sentry event on a hash mismatch'
+  cadence: 'per web-host-create / web-host-replace dispatch; per host boot'
+  alert_target: 'failed dispatch run (layer 6); fresh-boot Sentry event and Better Stack boot trail (source 2457081) for a boot mismatch'
+  configured_in: '.github/workflows/apply-web-platform-infra.yml (web_host_create, web_host_replace preflight steps); apps/web-platform/infra/cloud-init.yml (STAGE=verify)'
 error_reporting:
-  destination: GitHub Actions run log `::error::host-image-coherence-preflight:` lines; Sentry fresh-boot event for a boot-time mismatch
-  fail_loud: the preflight exits 1 before any terraform apply, so a mismatch never destroys or creates a host
+  destination: 'GitHub Actions run log `::error::host-image-coherence-preflight:` lines; Sentry fresh-boot event for a boot-time mismatch'
+  fail_loud: 'the preflight exits 1 before any terraform apply, so a mismatch never destroys or creates a host'
 failure_modes:
-  - mode: a console call evaluates a missing or wrong local after the revert
-    detection: T8/T9 in tests/scripts/test-host-image-coherence-preflight.sh (CI); at dispatch, an empty or malformed WANT fails the step with `::error::terraform console returned an empty local.host_scripts_content_hash` (layer 6)
-    alert_route: CI failure on the PR; failed dispatch run
-  - mode: the resolved boot hash changed for running images
-    detection: Phase 3.1 value check before merge; host-image coherence preflight on the next birth/replace (layer 6)
-    alert_route: merge blocked; dispatch fails before destroy
-  - mode: an operator pins v0.415.0 again
-    detection: the preflight reports COHERENCE MISMATCH (baked hash 8b7b79ba... vs the tree hash) (layer 6)
-    alert_route: failed dispatch run, nothing destroyed
+  - mode: 'a console call evaluates a missing or wrong local after the revert'
+    detection: 'T8/T9 in tests/scripts/test-host-image-coherence-preflight.sh (CI); at dispatch, an empty or malformed WANT fails the step with `::error::terraform console returned an empty local.host_scripts_content_hash` (layer 6)'
+    alert_route: 'CI failure on the PR; failed dispatch run'
+  - mode: 'the resolved boot hash changed for running images'
+    detection: 'Phase 3.1 value check before merge; host-image coherence preflight on the next birth/replace (layer 6)'
+    alert_route: 'merge blocked; dispatch fails before destroy'
+  - mode: 'an operator pins v0.415.0 again'
+    detection: 'the preflight reports COHERENCE MISMATCH (baked hash 8b7b79ba... vs the tree hash) (layer 6)'
+    alert_route: 'failed dispatch run, nothing destroyed'
 logs:
-  where: GitHub Actions run logs for apply-web-platform-infra.yml; Sentry and Better Stack for host boots
-  retention: GitHub Actions 90 days; Sentry and Better Stack per project retention
+  where: 'GitHub Actions run logs for apply-web-platform-infra.yml; Sentry and Better Stack for host boots'
+  retention: 'GitHub Actions 90 days; Sentry and Better Stack per project retention'
 discoverability_test:
-  command: bash tests/scripts/test-host-image-coherence-preflight.sh
-  expected_output: "9 passed, 0 failed"
+  command: 'git grep -c -F "<<<''local.host_scripts_content_hash''" -- .github/workflows/apply-web-platform-infra.yml apps/web-platform/infra/scripts/host-image-coherence-preflight.sh'
+  expected_output: "apply-web-platform-infra.yml:2, host-image-coherence-preflight.sh:1"
 ```
 
 ## Encryption Posture
@@ -351,7 +403,10 @@ compare is `cloud-init.yml`'s `STAGE=verify` block.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Restore a `host_scripts_boot_hash` ternary on `var.image_name` and point the templatefile argument at it | RED (T7) |
-| 2 | Keep the argument name but inline `var.image_name == "x" ? "y" :` into the `host_scripts_content_hash` definition | RED (T7, `var.` in definition) |
+| 2 | Keep the argument name but prefix `var.image_name == "x" ? "y" :` to the `host_scripts_content_hash` definition | RED (T7, exact-definition anchor missing) |
+| 2b | Append `== "" ? var.image_name : sha256("")` after the definition's `])))` | RED (T7, definition not followed by `}`) |
+| 2c | `web_host_replace` asks for `<<<'local.host_scripts_boot_hash'` with no `-var` (only the local name changes) | RED (T9 content check) |
+| 2d | The script's stdin alone changes to `local.host_scripts_boot_hash` | RED (T8, stub exits 64) |
 | 3 | Preflight script console back to `-var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash'` | RED (T8 and T9) |
 | 4 | `web_host_create` compliant, `web_host_replace` re-adds `-var "image_name=${PINNED}"` (second member after a compliant first) | RED (T9) |
 | 5 | Delete the `t_console_sites_evaluate_tree_hash` call line (own dispatch) | RED (case-count floor) |
@@ -365,7 +420,9 @@ compare is `cloud-init.yml`'s `STAGE=verify` block.
 | H1 | Break T9's line matcher so it matches nothing (e.g. search for `terraform  console`) | RED (per-site floors) |
 | H2 | Remove the stub from `PATH` in T8 (real or no terraform runs) | RED (T8 asserts non-empty argv/stdin logs) |
 | H3 | A compliant console call written `<<<"local.host_scripts_content_hash"` (double quotes, permitted form) | PASS |
-| H4 | A `#` comment in `server.tf` that mentions `host_scripts_boot_hash` historically | PASS (comments stripped) |
+| H4 | A whole-line `#` comment in `server.tf` that mentions `host_scripts_boot_hash` historically | PASS (comment lines stripped; HCL `//` comments are not, by design) |
+| H5 | A compliant console call split with a trailing `\` so `<<<'local.host_scripts_content_hash'` sits on the next line | PASS (continued lines joined) |
+| H6 | A hint line that names `local.host_scripts_content_hash` and `terraform console` but has no `<<<` | PASS, and not counted toward the floors |
 
 **Anchor.** The guard compares identifier wiring, not a stored value; there is no hash or count it certifies. The
 case-count floor is a literal in the same file, so a PR that drops a case and lowers the floor passes; review of

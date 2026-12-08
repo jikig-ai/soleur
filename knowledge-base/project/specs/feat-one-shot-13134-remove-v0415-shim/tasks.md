@@ -5,11 +5,14 @@ Draft PR: #13708 · Lane: cross-domain (no spec.md; default) · Threshold: none
 
 ## Phase 1 - RED
 
-- [ ] 1.1 Replace T7 in `tests/scripts/test-host-image-coherence-preflight.sh` with T7 (static server.tf wiring +
-  exact collapsed definition + cloud-init checks), T8 (executed preflight, PATH-stub terraform with the hash baked in),
-  T9 (`:(glob)` console-site sweep over .github/apps/scripts, continued lines joined, floors on the two job blocks)
-  and the case-count floor (9)
-- [ ] 1.2 Run the suite on the unedited tree; record T7/T8/T9 RED, T1-T6 green
+- [ ] 1.1 Replace T7 in `tests/scripts/test-host-image-coherence-preflight.sh` with T7 (whole-line `#` strip; exact
+  collapsed definition followed by `}`; templatefile arg followed by `tunnel_token =`; absent identifiers; cloud-init
+  checks), T8 (real preflight, strict PATH-stub terraform with hash and log paths baked in, exits 64 on any other
+  argv/stdin, logs `$PWD`; run under `env -u HOST_SCRIPTS_WANT_HASH -u TF_VAR_image_name`), T9 (`:(glob)` sweep over
+  .github/apps/scripts after joining continued lines; per job exactly one `<<<` console line and exactly one non-echo
+  console line; job-key regex `^  [A-Za-z0-9_-]+:`) and the case-count floor (9)
+- [ ] 1.2 Run the suite on the unedited tree; record T7/T8/T9 RED with each failure's detail (T8 on stub exit 64, T9 on
+  content), T1-T6 green
 
 ## Phase 2 - GREEN (hand revert)
 
@@ -23,7 +26,7 @@ Draft PR: #13708 · Lane: cross-domain (no spec.md; default) · Threshold: none
   step-5 bullets marked done (ruling F2)
 - [ ] 2.6 Suite 9/9; shellcheck, actionlint, terraform fmt/validate, lint-orphan-test-suites,
   lint-infra-no-human-steps `--changed --base origin/main`, test-all `--affected`
-- [ ] 2.7 Run the mutation matrix rows 1-7 and harness rows H1-H4 by hand; record results
+- [ ] 2.7 Run mutation rows 1, 2, 2b, 2c, 2d, 3-7 and harness rows H1-H6 by hand; record results
 
 ## Phase 3 - Merge gates
 
