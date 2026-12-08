@@ -65,7 +65,8 @@ L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed 
 
 On `EVIDENCE_FORMAT unread` (exit 2) the block could not read the comment or the PR: no comment id in the URL (an
 unsubstituted `POSTED_URL`), a failed `gh pr view`, or two empty or failed reads. The comment may well exist, so
-substitute the URL or retry the block; never post again on `unread`, or the PR carries a duplicate. On
+substitute the URL or retry the block; never post again on `unread`, or the PR carries a duplicate. A second
+`unread` after substituting the URL ends the check: report the URL and the line, and stop; the arm check still gates. On
 `EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL;
 `bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
 number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third

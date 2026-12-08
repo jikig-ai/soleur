@@ -189,22 +189,28 @@ for _path in "${PATHS[@]}"; do if [[ "$_path" =~ $TEST_PATH_RE ]]; then ineligib
 # `^\+\+\+ ` prefix test: a content line whose added token run starts `++ ` would
 # render `+++ …` and be dropped by a prefix test — an undercount in the unsafe
 # direction. Measured on 77ac470c4e: 4 `+` lines, one of them the `+++ b/…` header.
-# FILES counts `diff --git` blocks that reached a hunk; it must equal the number of
-# changed paths, or something emptied the diff and the scan read nothing (fail closed).
+# NO-HUNK FAIL-CLOSED lives in ONE place, the per-path `-U0` check below (2026-12-08):
+# a files-level count here (`diff --git` blocks that reached a hunk == changed paths)
+# was removed as redundant. Both reads run on the same V..F with the same DIFF_FLAGS
+# and --no-renames, so no input was found that empties one and not the other (probed:
+# a mode-only change, whitespace-only edits, a dropped final newline). Every word-scan
+# verdict is ineligible, so an emptied word diff falls through to the per-path check
+# and fails there. Keep the two reads' flags identical: a flag added to this read alone
+# reopens the gap the count used to close.
 # LC_ALL=C: byte semantics, so the curly-quote byte sequences below match literally.
 git -c core.quotePath=false diff "${DIFF_FLAGS[@]}" --word-diff=porcelain --word-diff-regex='[^[:space:]]+' \
   --no-renames "$V" "$F" >"$TMPD/words" || git_error "word diff ${V} ${F}"
 WORDS="$(LC_ALL=C awk -v pw="$PROHIBITION_WORDS" '
   BEGIN {
     n = split(pw, w, " "); for (i = 1; i <= n; i++) P[w[i]] = 1
-    hdr = 0; files = 0; added = 0; hit = 0; code = 0
+    hdr = 0; added = 0; hit = 0; code = 0
     q = "\047"; ldq = "\342\200\234"; rdq = "\342\200\235"; lsq = "\342\200\230"; rsq = "\342\200\231"
     # A plain word: optional opening quote/paren, a letter, letters/apostrophes/hyphens,
     # optional closing punctuation (ruling RV1). Curly quotes are folded to ASCII first.
     word_re = "^[(\"" q "]*[A-Za-z][A-Za-z" q "-]*[)\"" q ".,;:!?]*$"
   }
   /^diff --git / { hdr = 1; next }
-  hdr && /^@@/  { hdr = 0; files++; next }
+  hdr && /^@@/  { hdr = 0; next }
   hdr           { next }
   /^\+/ { s = substr($0, 2); added += split(s, a, " "); next }
   /^-/  { s = substr($0, 2); m = split(s, t, " ")
@@ -216,12 +222,10 @@ WORDS="$(LC_ALL=C awk -v pw="$PROHIBITION_WORDS" '
           s = tolower(s); gsub("n(" q "|" rsq ")t", " not", s)
           gsub(/[^a-z]+/, " ", s); m = split(s, t, " ")
           for (i = 1; i <= m; i++) if (t[i] in P) hit = 1; next }
-  END { print files " " added " " hit " " code }' "$TMPD/words")" || git_error "word diff scan"
-read -r FILES ADDED HIT CODE <<<"$WORDS"
-[[ "${FILES:-x}" =~ ^[0-9]+$ && "${ADDED:-x}" =~ ^[0-9]+$ && "${HIT:-x}" =~ ^[01]$ && "${CODE:-x}" =~ ^[01]$ ]] \
+  END { print added " " hit " " code }' "$TMPD/words")" || git_error "word diff scan"
+read -r ADDED HIT CODE <<<"$WORDS"
+[[ "${ADDED:-x}" =~ ^[0-9]+$ && "${HIT:-x}" =~ ^[01]$ && "${CODE:-x}" =~ ^[01]$ ]] \
   || git_error "word diff scan output '${WORDS}'"
-[[ "$FILES" -eq "${#PATHS[@]}" ]] \
-  || git_error "word diff parsed a hunk for ${FILES} of ${#PATHS[@]} changed path(s)"
 [[ "$ADDED" -eq 0 ]] || ineligible added-words
 [[ "$HIT" -eq 0 ]] || ineligible prohibition-word
 [[ "$CODE" -eq 0 ]] || ineligible code-text
@@ -230,6 +234,8 @@ read -r FILES ADDED HIT CODE <<<"$WORDS"
 # Old-side lines come from the `@@ -a,b` headers of a -U0 diff (b omitted = 1; b = 0
 # is a pure insertion after line a, so line a is checked). A line matching
 # ^[[:space:]]*(```|~~~) opens or closes a fence and itself counts as inside.
+# `_hunks -gt 0` is the script's only no-hunk fail-closed (see the word-diff comment):
+# a changed path whose diff parsed no hunk means something emptied the reads.
 for _path in "${PATHS[@]}"; do
   git cat-file -p "${V}:${_path}" >"$TMPD/vblob" || git_error "read ${_path} at ${V}"
   git -c core.quotePath=false diff "${DIFF_FLAGS[@]}" -U0 --no-renames "$V" "$F" -- ":(literal)${_path}" \

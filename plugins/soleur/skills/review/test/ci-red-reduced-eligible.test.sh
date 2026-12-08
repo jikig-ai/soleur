@@ -16,9 +16,14 @@
 # (a shallow CI checkout lacks them): an absent object prints a counted SKIP, never a
 # silent pass.
 #
-# Mutation targets (plan Guard 5). This suite does NOT apply these mutations; they were
-# applied by hand when the rows were written, and each is the mutation that should
-# redden at least the named rows:
+# Mutation targets (plan Guard 5). THIS MATRIX IS APPLIED BY HAND: nothing in this suite
+# or in CI applies these mutations, so a later edit can silently let one survive until
+# someone re-applies the matrix. Procedure: copy the script, apply one mutation, point a
+# copy of this suite's SUT= at it, run it, and expect rc 1 with at least the named rows
+# red. Each item is the mutation that should redden at least the named rows.
+# LAST APPLICATION: 2026-12-08. All 22 mutants reddened their named rows (19 for items
+# 1-14, where items 11-14 hold two or three mutants each, plus the three of item 15);
+# the control run was green at 75 assertions, 0 failed.
 #   1 skip added-words              -> 77ac470c4e/5f073f2417 twins, added-words row
 #   2 skip the (P[1-3]) subject     -> f914b39541/c45b5c187f twins, closes-finding row
 #   3 drop a prohibition word       -> prohibition-word rows (+ review-tier-parity pin 4)
@@ -30,10 +35,17 @@
 #   8 skip no-full-panel            -> no-full-panel rows
 #   9 count the +++ b/... header    -> eligible control rows turn ineligible
 #  10 anchor on the EARLIEST panel  -> two-panels row (false uncovered-commit)
-#  11 drop a hermetic diff flag or the no-hunk fail-closed -> hermetic-diff rows
+#  11 drop a hermetic diff flag (--no-ext-diff) -> hermetic-diff rows
+#     skip the per-path -U0 no-hunk fail-closed (`_hunks -gt 0`) -> mode-only row. It is
+#     the script's ONLY no-hunk check: a files-level count on the word diff caught the
+#     same inputs (both reads share V..F, DIFF_FLAGS and --no-renames) and its mutant
+#     left every row green, so it was removed (2026-12-08) rather than given a row.
 #  12 skip contraction folding / code-text -> contraction rows, code-text rows
 #  13 count `full` as the escalation, or let `full` cover a CI-Red-Fix commit -> RV4 rows
 #  14 skip the merge ancestry or `diff-tree --cc` check -> side-branch / resolution rows
+#  15 let `degraded` cover -> 'degraded 2/3 agents' row; let `reduced` cover -> 'reduced
+#     2/2 agents' row; let `degraded` cover AND count as the escalation -> both of those
+#     plus the 'degraded 8/9 agents' escalation row (values as the trailer writer derives)
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -505,6 +517,32 @@ wfile docs/guide.md "$(printf '%s' "${GUIDE_V1/gamma delta /}" | sed 's/ beta//'
 candidate "review: drop another word (CI red)"
 expect "an earlier CI-red fix covered by an escalated attestation" eligible
 
+# Attestation values the trailer writer derives (N2): an escalation that ran fewer seats
+# than expected is recorded `degraded N/M agents`, never `escalated`, and the reduced
+# round records `reduced N/N agents`. Neither is coverage (^(full|escalated)( |$)), and
+# `degraded` is not the escalation.
+# (a) The escalation ran 8 of 9 seats; a later targeted `full` round covers every commit,
+# so the only thing missing is an `escalated` attestation.
+new_repo esc_degraded
+panel "full 9/9 agents"
+fix_commit 1; c1="$(gx rev-parse HEAD)"; attest "full 3/3 agents" "$PANEL_SNAP" "$c1"
+fix_commit 2; c2="$(gx rev-parse HEAD)"; attest "degraded 8/9 agents" "$PANEL_SNAP" "$c2"
+attest "full 3/3 agents" "$PANEL_SNAP" "$(gx rev-parse HEAD)"
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "the escalation attested 'degraded 8/9 agents'" escalation-owed
+
+# (b) A targeted fix commit after the escalation whose round ran 2 of 3 seats.
+standard_prefix cover_degraded
+fix_commit 3; c3="$(gx rev-parse HEAD)"; attest "degraded 2/3 agents" "$PANEL_SNAP" "$c3"
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "a fix commit covered only by 'degraded 2/3 agents'" uncovered-commit
+
+# (c) A plain (non-CI-red) fix commit inside a `reduced` attestation's range.
+standard_prefix cover_reduced
+fix_commit 3; c3="$(gx rev-parse HEAD)"; attest "reduced 2/2 agents" "$PANEL_SNAP" "$c3"
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "a plain fix commit inside a 'reduced 2/2 agents' range" uncovered-commit
+
 # ── sync-merge: main's commits inside the range are not branch commits ────────────
 standard_prefix syncmerge
 gx checkout -q main
@@ -674,7 +712,7 @@ fi
 # The floor counts only rows that always run: the 4 real-SHA replays are conditional.
 SELFTEST_CASES=2
 REAL=$((CASES - SELFTEST_CASES))
-CIRED_MIN_ASSERTIONS=68
+CIRED_MIN_ASSERTIONS=71
 if (( REAL < CIRED_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d real assertion(s) ran, expected >= %d.\n' \
     "$REAL" "$CIRED_MIN_ASSERTIONS" >&2

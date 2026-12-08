@@ -132,7 +132,7 @@ drift_check() {
     grep -qE -- "$ere" <<<"$anchor" 2>/dev/null \
       || { echo "DRIFT_FAIL[anchor-vs-ere] id=$id anchor [$anchor] does not match ere [$ere]; $hint"; row_bad=1; }
     want="bash $suite"
-    if [[ "$suite" == apps/web-platform/* ]]; then want="cd apps/web-platform && bunx vitest run ${suite#apps/web-platform/}"; fi
+    if [[ "$suite" == apps/web-platform/* ]]; then want="cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run ${suite#apps/web-platform/}"; fi
     [[ "$runner" == "$want" ]] \
       || { echo "DRIFT_FAIL[runner-form] id=$id runner [$runner] is not the validated form [$want]; $hint"; row_bad=1; }
     probes="$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' <<<"$SCOPE_PROBES")"
@@ -221,7 +221,7 @@ section_preflight() {
   else fail "P-twin: want [$ANCH $SBO] + selected=2 last, rc 0; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
   # P-line-shape: run= is LAST and carries the registry's runner verbatim.
   if grep -qxF "TOKEN_SWEEP suite=$SBO token=$SBO_ID hits=1 run=bash $SBO" <<<"$PF_OUT" \
-     && grep -qxF "TOKEN_SWEEP suite=$ANCH token=w4-plugin-root hits=1 run=cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts" <<<"$PF_OUT"; then
+     && grep -qxF "TOKEN_SWEEP suite=$ANCH token=w4-plugin-root hits=1 run=cd apps/web-platform && { [ -f node_modules/vitest/package.json ] || npm ci --ignore-scripts; } && bunx vitest run test/plugin-root-anchoring.test.ts" <<<"$PF_OUT"; then
     pass "P-line-shape: suite= token= hits= run= in that order, run= last and verbatim"
   else fail "P-line-shape: suite line shape drifted"; dump "$PF_OUT"; fi
   # P-commit: --commit <sha> diffs <sha>^ <sha> (R4).

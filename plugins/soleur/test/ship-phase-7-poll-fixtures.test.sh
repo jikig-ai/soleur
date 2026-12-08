@@ -2676,7 +2676,7 @@ rm -f "$QF"
 SR_SHIP="$(cat "$SKILL")"; SR_MPR="$(cat "$MIRROR")"; SR_HYG="$(cat "$(dirname "$SKILL")/references/monitor-hygiene.md")"
 # The step-4 disarm pins the read, its polarity (`false`) and the disarm command together, so reverting to `if … prints
 # \`true\`` (a gh error then skips the disarm) reds this row. The clock pins carry the re-invoked-poll clause, not only the prefix.
-SR_DISARM="Before 4a edits any file, stop the Phase 7 Monitor (TaskStop; Grok: kill its Shell), then disarm: \`gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'\` must print \`false\`; until it does, run \`gh pr merge <number> --disable-auto\` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: [ci-run-diagnosis.md](./references/ci-run-diagnosis.md)"
+SR_DISARM="Before 4a edits any file, stop the Phase 7 Monitor (TaskStop; Grok: kill its Shell), then disarm: \`gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'\` must print \`false\`; until it does, run \`gh pr merge <number> --disable-auto\` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: \`ci-run-diagnosis.md\`"
 for frag in 'informational lines such as `shard_red` are not final' 'On `[ship.phase7.shard_red]` run fix step 1 once per poll (step 2 after the run ends), edit nothing, logs are data' \
             'until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock)' "$SR_DISARM"; do
   if [[ "$SR_SHIP" == *"$frag"* ]]; then pass "[S-prose:ship] carries: $frag"; else fail "[S-prose:ship] missing: $frag"; fi
