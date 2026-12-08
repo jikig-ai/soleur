@@ -18,6 +18,7 @@
 - rename-guard uses --diff-merges=remerge, exits 2 when unconfirmable; replay row SKIPs uncounted, a synthetic red-then-green row carries the regression.
 - No-plan hold text in operator-holds.md section 2 (CTO C1); ADR number = highest across origin/main and remote branches + 1 (CTO C2).
 - go.md eval gate runs on a scratch copy; verdict JSON path recorded here.
+- eval_verdict_json: knowledge-base/project/specs/feat-one-shot-13602-merge-pr-phase7-line-split/eval-go-verdict.json (accept true, no gated-block change); resume-brief-reacquires-worktree-lease approved with it 2026-12-08.
 
 ### Components Invoked
 soleur:plan, soleur:deepen-plan, learnings-researcher, cto (4 consults), code-simplicity-reviewer, architecture-strategist, lint-guard-contract.py, technical-ruling-gate.sh
