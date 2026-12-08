@@ -441,7 +441,7 @@ async function ackRecovery(f: Record<string, string | true>) {
         const ct = join(dir, "r.age");
         writeFileSync(ct, ageR, { mode: 0o600 });
         const r = spawnSync("age", ["--decrypt", "-i", "/dev/stdin", ct], { input: identity, stdio: ["pipe", "pipe", "inherit"] });
-        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r with that identity");
+        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r with that identity (the recovery identity is post-quantum: decrypting needs age 1.3 or newer)");
         return new Uint8Array(r.stdout);
       },
       prompt: (q) => ttyLine(q),

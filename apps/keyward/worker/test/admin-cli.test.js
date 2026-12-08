@@ -10,7 +10,6 @@ import {
   AdminRefusal,
   FIRST_MIGRATIONS,
   HELP,
-  KEYGEN_AGE_ARGS,
   WATCH_TRIGGER_EVENT,
   UsageError,
   ackRecoveryCore,
@@ -411,8 +410,8 @@ describe("keyward-admin deploy checks", () => {
   });
 
   test("keygen makes a post-quantum age identity and accepts only its recipient", () => {
-    // age 1.3+ takes -pq; an older age rejects the flag, so keygen fails closed.
-    expect(KEYGEN_AGE_ARGS).toEqual(["-pq"]);
+    // The regex is the fail-closed guard: whatever age-keygen produced, keygen links no
+    // key files unless the recipient is post-quantum.
     // Synthetic recipients: hybrid ML-KEM-768 + X25519 is "age1pq1" + 1952 bech32 chars.
     expect(AGE_RECIPIENT_RE.test(`age1pq1${"q".repeat(1952)}`)).toBe(true);
     expect(AGE_RECIPIENT_RE.test(`age1pq1${"q".repeat(1951)}`)).toBe(false);

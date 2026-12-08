@@ -46,7 +46,7 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 
 One operator applies at a time: the R2 backend has no lock file.
 
-1. The public admin keys must be on `main`. `ADMIN_KEYS` in `worker/src/config.js` ships `null`, which fails every admin call closed. After the first `keygen`, a small PR commits the two public keys `keygen` printed. The watcher hashes `main`, so deploy only after that PR merges.
+1. The public admin keys must be on `main`. `ADMIN_KEYS` in `worker/src/config.js` shipped `null` until act 1 (#13670), which fails every admin call closed. After a `keygen` that replaces the keys, a small PR commits the two public keys `keygen` printed. The watcher hashes `main`, so deploy only after that PR merges.
 2. From a checkout of `main` with no local changes under `apps/keyward`:
 
    ```bash

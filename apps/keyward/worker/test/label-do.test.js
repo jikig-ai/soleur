@@ -197,6 +197,13 @@ describe("enroll", () => {
     expect((await enroll(env, await genKey(), { age_r: "x".repeat(2360) })).status).toBe(200);
   });
 
+  test("a maximal 4 KiB age_r fits the 8 KiB body cap (the whole enroll body is over 4 KiB)", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    await openWindow(env, admin);
+    expect((await enroll(env, await genKey(), { age_r: "x".repeat(4096) })).status).toBe(200);
+  });
+
   test("an age_r larger than 4 KiB is 413", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
