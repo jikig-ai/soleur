@@ -78,6 +78,8 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	5
 apps/cla-evidence/scripts/timestamp.test.sh	12
 apps/cla-evidence/scripts/upload-bypass.test.sh	2
 apps/cla-evidence/scripts/upload-evidence.test.sh	7
+apps/keyward/bin/keyward-custody-audit.test.sh	2
+apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2

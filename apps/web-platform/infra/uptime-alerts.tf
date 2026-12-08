@@ -300,6 +300,37 @@ resource "betteruptime_monitor" "app_health" {
   paused     = false
 }
 
+# ── keyward /health (#13620, ADR-341) ───────────────────────────────────────
+# keyward answers {"status":"ok"} or {"status":"degraded"}: degraded when its control object is unreachable or a
+# Sentry send failed in the last hour, so this monitor is also the page for "keyward's own Sentry went quiet". It is
+# applied with the rest of this root on merge, before the attended act-1 deploy: until then it pages "down", which is
+# true. /health reveals one field and nothing else.
+resource "betteruptime_monitor" "keyward_health" {
+  monitor_type       = "keyword"
+  url                = "https://keyward.soleur.ai/health"
+  pronounceable_name = "keyward key release health"
+
+  # Compact JSON, exactly as apps/keyward/worker/src/index.js serializes it.
+  required_keyword = "\"status\":\"ok\""
+
+  check_frequency     = 180
+  request_timeout     = 10
+  confirmation_period = 180
+  recovery_period     = 180
+  follow_redirects    = false
+
+  email = true
+  call  = false
+  sms   = false
+  push  = false
+
+  team_name = "Your team"
+  policy_id = var.betterstack_paid_tier ? betteruptime_policy.uptime[0].id : null
+
+  verify_ssl = true
+  paused     = false
+}
+
 # ── The www→apex 301 redirect alarm (#7798, ADR-204) ───────────────────────
 #
 # This monitor exists because the one that was supposed to hold this role never

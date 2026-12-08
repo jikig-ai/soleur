@@ -1997,6 +1997,88 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "keyward-refusal-or-watch": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "component",
+              "match": "eq",
+              "value": "keyward"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "event",
+              "match": "in",
+              "value": "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 7,
+    "name": "keyward-refusal-or-watch",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "keyward-release": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "component",
+              "match": "eq",
+              "value": "keyward"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "event",
+              "match": "in",
+              "value": "release,enroll,admin"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 6,
+    "name": "keyward-release",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "legal-acceptance-failure-burst": {
     "actionFilters": [
       {
