@@ -888,7 +888,7 @@ The expected rows are:
 | --- | --- | --- |
 | 1 | the dispatch: the emit function writes no Host blocks | "Host patterns parsed != listed rows" (zero parsed) |
 | 2 | holder bastion keeps `HostKeyAlgorithms ecdsa-sha2-nistp256` on `jump` | resolved-algorithm row for (bastion, jump) |
-| 3 | a second `Host web-1` block appended after the compliant first, adding `IdentityFile ~/.ssh/id_ed25519` (first-match lets a later block add to an accumulating option) | "exactly one identityfile" row |
+| 3 | a second `Host web-1` block appended after the compliant first, adding an `IdentityFile` line naming a second key (a path under the runner home's ssh directory) (first-match lets a later block add to an accumulating option) | "exactly one identityfile" row |
 | 4 | a later `Host web-2` block adds `RemoteCommand sh` | deny-list row |
 | 5 | `ProxyJump jump` dropped from `web-2` only, after a compliant `git-data` | per-host proxyjump row |
 | 6 | `ClearAllForwardings yes` on `Host jump` | jump-class `clearallforwardings no` row |

@@ -473,8 +473,8 @@ PY
 landed "${CFG[bastion]}" "$m"
 expect_red "M2: holder bastion keeps ECDSA on jump -> resolved-algorithm row (bastion, jump)" "$m" bastion key '^jump:.*hostkeyalgorithms=\[ecdsa-sha2-nistp256\]' "${CFG[bastion]}"
 
-# M3 a second `Host web-1` block appended, adding IdentityFile ~/.ssh/id_ed25519.
-m="$SANDBOX/m3.cfg"; cp "${CFG[web-1]}" "$m"; printf '\nHost web-1\n  IdentityFile ~/.ssh/id_ed25519\n' >> "$m"
+# M3 a second `Host web-1` block appended, adding an IdentityFile for a second (sandbox) key.
+m="$SANDBOX/m3.cfg"; cp "${CFG[web-1]}" "$m"; printf '\nHost web-1\n  IdentityFile %s\n' "$SANDBOX/second_key" >> "$m"
 landed "${CFG[web-1]}" "$m"
 expect_red "M3: a later Host web-1 adds an IdentityFile -> 'exactly one identityfile' row" "$m" web-1 key '^web-1:.*identityfile_count=\[2\]' "${CFG[web-1]}"
 
