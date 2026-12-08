@@ -883,6 +883,13 @@ jobs:
             grep -E 'will be destroyed|will be replaced|Plan:' tfplan.txt | head -40
             echo "::endgroup::"
           fi
+          # Last in the step, after the destroy-guard and its HALTs (whose statement order is pinned by
+          # plugins/soleur/test/terraform-target-parity.test.ts), and before anything is applied.
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
 
       # --- #6767: fail-closed PRE-APPLY ENTRYPOINT GATE ---
       # A `kind = "zone"` / `kind = "root"` cloudflare_ruleset OWNS its phase
@@ -1075,99 +1082,11 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
 
-      - name: SSH forward to web-2 through the web-1 bastion
-        if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
-        run: |
-          set -euo pipefail
-          command -v ssh >/dev/null || { echo "::error::ssh client not found on this runner — the web-2 forward cannot open."; exit 1; }
-          command -v iptables >/dev/null || { echo "::error::iptables not found — the web-2 NAT redirect cannot install."; exit 1; }
-
-          # `terraform output` reads STATE, and a new output is only recorded
-          # there by the first apply that contains it — the bootstrap apply this
-          # step exists to enable. Read the same attributes from state directly
-          # (hcloud_server.web["web-2"].ipv4_address is what the output renders;
-          # hcloud_server_network.web["web-2"].ip is the private side). Works
-          # identically before and after the outputs land in state, and each
-          # lookup fails closed on an empty/non-IPv4 result below.
-          WEB_2_STATE="$(terraform -chdir="$INFRA_DIR" show -json)" \
-            || { echo "::error::terraform show -json failed — cannot resolve web-2's addresses."; exit 1; }
-          WEB_2_IP="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-2\"]") | .values.ipv4_address // empty')"
-          WEB_2_PRIVATE="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server_network.web[\"web-2\"]") | .values.ip // empty')"
-          [[ "$WEB_2_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's public IPv4 — hcloud_server.web[\"web-2\"].ipv4_address absent from state."; exit 1; }
-          [[ "$WEB_2_PRIVATE" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's private IPv4 — hcloud_server_network.web[\"web-2\"].ip absent from state."; exit 1; }
-          echo "WEB_2_IP=$WEB_2_IP" >> "$GITHUB_ENV"
-
-          # 0600 keyfile from the bridge-exported key material. `ssh -i` requires a
-          # file; the variable itself is multi-line PEM and survives the round trip.
-          WEB2_KEYFILE="$(mktemp /tmp/web2-fwd-key.XXXXXX)"
-          chmod 600 "$WEB2_KEYFILE"
-          printf '%s\n' "${TF_VAR_ci_ssh_private_key:?bridge did not export the CI key}" > "$WEB2_KEYFILE"
-          ssh-keygen -yf "$WEB2_KEYFILE" >/dev/null \
-            || { echo "::error::the CI key material did not parse as a private key."; exit 1; }
-          echo "WEB2_KEYFILE=$WEB2_KEYFILE" >> "$GITHUB_ENV"
-
-          # Pinned host keys for BOTH hops — the writer is the shape check every
-          # CI consumer applies; -F /dev/null so no runner-side config can widen it.
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-1 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-1.known_hosts"
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-2 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-2-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-2.known_hosts"
-
-          : > /tmp/web2-forward.log
-          ssh -N -F /dev/null \
-              -o ExitOnForwardFailure=yes \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-1 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-1.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -o BatchMode=yes \
-              -o ServerAliveInterval=30 -o ServerAliveCountMax=6 \
-              -i "$WEB2_KEYFILE" \
-              -L 127.0.0.1:2223:"${WEB_2_PRIVATE}:22" \
-              root@127.0.0.1 -p 2222 2>>/tmp/web2-forward.log &
-          WEB2_FORWARD_PID=$!
-          echo "WEB2_FORWARD_PID=$WEB2_FORWARD_PID" >> "$GITHUB_ENV"
-
-          up=0
-          for i in $(seq 1 30); do
-            if ! kill -0 "$WEB2_FORWARD_PID" 2>/dev/null; then break; fi
-            if (exec 3<>"/dev/tcp/127.0.0.1/2223") 2>/dev/null; then exec 3>&- 3<&- || true; up=1; break; fi
-            sleep 1
-          done
-          if [[ "$up" != 1 ]]; then
-            echo "::error::web-2 SSH forward did not open 127.0.0.1:2223 within 30s. Usual causes: AllowTcpForwarding=no on web-1's sshd, web-2's :22 closed on the private net, or the bastion auth failing."
-            tail -n 50 /tmp/web2-forward.log >&2 || true
-            exit 1
-          fi
-          echo "web-2 forward is up on 127.0.0.1:2223 (attempt ${i:-?})"
-
-          # End-to-end probe: authenticate to web-2 through the forward with the
-          # web-2 PINNED host key — proves the full path (tunnel + bastion +
-          # private-net forward + sshd auth + host-key pin) before Terraform plans
-          # against it. A failure here is a broken route, not a slow one.
-          timeout 30 ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-2 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-2.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -i "$WEB2_KEYFILE" -p 2223 root@127.0.0.1 true \
-            || { echo "::error::end-to-end web-2 SSH probe failed — the forward is up but web-2 refused (auth, host key, or sshd config)."; tail -n 50 /tmp/web2-forward.log >&2 || true; exit 1; }
-          echo "end-to-end web-2 probe: root@web-2 ($WEB_2_PRIVATE) accepted the CI key and pinned host key"
-
-          sudo iptables -t nat -A OUTPUT -d "$WEB_2_IP" -p tcp --dport 22 \
-            -j REDIRECT --to-ports 2223
-          echo "NAT: $WEB_2_IP:22 → 127.0.0.1:2223 → $WEB_2_PRIVATE:22"
-
+      # web-2 is reached through the bridge itself (#12867 J-a): in Terraform mode it opens ONE forward
+      # through `Host jump` of the generated, pinned ssh_config (web-2 at 127.0.0.1:2232), checks it answers
+      # an SSH-2.0- banner (forward_down otherwise), and NATs each web host's public :22 (the holder's to the
+      # jump listener). The former inline "SSH forward to web-2" step and its -o pins are gone; teardown.sh
+      # below removes the recorded NAT rules and kills the forward.
 
       - name: Terraform apply (SSH-provisioned resources, over the bridge)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
@@ -1182,8 +1101,11 @@ jobs:
         # A future maintainer adding a destroy-provisioned SSH resource here MUST
         # add guard coverage.
         #
-        # This is a SEPARATE `terraform apply` (not the saved tfplan), so it runs
-        # its own internal plan against its target set. R2 backend creds persist
+        # This is a SEPARATE plan and apply (not the per-merge tfplan): it plans its own
+        # target set into ssh-stage.tfplan, grades that plan with the C2 gate (#12867 J-a, R4:
+        # -target=terraform_data.journald_persistent pulls tls_private_key.ci_ssh in
+        # transitively), then applies EXACTLY that saved plan. `terraform apply <planfile>`
+        # rejects -var and -target: both are baked into ssh-stage.tfplan. R2 backend creds persist
         # in $GITHUB_ENV from "Extract backend credentials" (same pattern as the
         # main apply above).
         # `-var="ssh_key_path=${CI_SSH_PUB}"` satisfies HCL file() parsing for the
@@ -1194,7 +1116,7 @@ jobs:
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform apply -auto-approve -input=false \
+            terraform plan -input=false -out=ssh-stage.tfplan \
               -var="ssh_key_path=${CI_SSH_PUB}" \
               -target=terraform_data.disk_monitor_install \
               -target=terraform_data.resource_monitor_install \
@@ -1224,6 +1146,14 @@ jobs:
               -target=terraform_data.nonlocal_bind_sysctl_web2 \
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
+          terraform show -json ssh-stage.tfplan > "$RUNNER_TEMP/ssh-stage-plan.json"
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/ssh-stage-plan.json" || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -auto-approve -input=false ssh-stage.tfplan 2>&1 | tf_redact_random_ids
 
       # --- #7539: the green-skip needs a CHANNEL, not a ::warning:: ---
       # When CI_SSH_ACCESS_TOKEN_ID is absent, `ssh_token_gate` sets ssh_apply_skip=true and the
@@ -1383,38 +1313,15 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         # Caller-side teardown (the composite action cannot register a post-job
-        # hook). The `-n` guards make this a clean no-op when the bridge never ran
-        # (gated-skip or pre-bridge failure → SERVER_IP/CLOUDFLARED_PID unset), so
-        # it is intentionally `if: always()` (not gated on ssh_apply_skip). A
-        # left-over OUTPUT NAT rule or orphaned cloudflared would corrupt a later
-        # job on a persistent runner (moot on GH-hosted ephemeral runners, but the
-        # discipline is required — SpecFlow 1a).
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${WEB_2_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$WEB_2_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2223 2>/dev/null || true
-          fi
-          if [[ -n "${WEB2_FORWARD_PID:-}" ]]; then
-            kill "$WEB2_FORWARD_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then
-            echo "=== /tmp/cloudflared.log (last 200 lines) ==="
-            if [[ -s /tmp/cloudflared.log ]]; then
-              tail -n 200 /tmp/cloudflared.log
-            else
-              echo "(log empty — cloudflared may have failed before writing any output)"
-            fi
-          fi
+        # hook): the bridge's own teardown.sh (T9, #12867 J-a). It reads only the
+        # variables the bridge recorded (BRIDGE_NAT_RULES, JUMP_FORWARD_PID,
+        # CLOUDFLARED_PID, CI_SSH_KEYFILE, BRIDGE_SSH_CONFIG), each optional, so it
+        # is a clean no-op when the bridge never ran (gated-skip or pre-bridge
+        # failure), which is why it is `if: always()` and not gated on
+        # ssh_apply_skip. It removes the NAT rules, kills the forward and
+        # cloudflared, shreds the key and the generated config, tails
+        # /tmp/cloudflared.log and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       - name: Post-apply summary
         if: always()
@@ -1804,6 +1711,11 @@ jobs:
           fi
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # #6894 (ADR-142 Guard 3) — the plan-SHAPE gate. The destroy-guard above only refuses
           # deletes; this grades every entry against a per-address permitted table (creates
           # permitted, never required) and refuses the LUKS passphrase pair's presence outright.
@@ -2051,6 +1963,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-inngest-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/inngest-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-host-replace-gate.sh"
@@ -2293,6 +2210,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-registry-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/registry-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/registry-host-replace-gate.sh"
@@ -2538,6 +2460,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-registry-region-migrate-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/registry-region-migrate-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/registry-region-migrate-gate.sh"
@@ -3230,6 +3157,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
 
           # HCLOUD_TOKEN: this step's env: is DOPPLER_TOKEN only and the sourced gates run
           # OUTSIDE the `doppler run` wrapper above — without this read they fail-close on EVERY
@@ -4013,6 +3945,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-git-data-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/git-data-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/git-data-host-replace-gate.sh"
@@ -4355,6 +4292,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-workspaces-luks-cutover-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/workspaces-luks-cutover-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/workspaces-luks-cutover-gate.sh"
@@ -4554,6 +4496,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-workspaces-luks-recut-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/workspaces-luks-recut-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/workspaces-luks-recut-gate.sh"
@@ -4952,6 +4899,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-web-host-birth-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/web-host-birth-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/web-host-birth-gate.sh"
@@ -5369,6 +5321,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-web-host-replace-gate.sh
           # exercises. It is NOT defense-in-depth behind the per-PR host_creates HALT: that
           # HALT is a separate inline copy in the `apply` job whose `if:` is mutually
@@ -5781,6 +5738,11 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Sourced gates — the SAME bytes tests/scripts/test-git-data-host-birth-gate.sh
           # exercises. An inline copy would be untestable and would break the parity test's
           # job-to-gate pairing assertion.
@@ -6174,9 +6136,17 @@ jobs:
 
       - name: Blast-radius gate (reads the PLAN, not the flags)
         working-directory: ${{ env.INFRA_DIR }}
+        env:
+          # The C2 gate's live tunnel read (only when the plan touches tls_private_key.ci_ssh).
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/ci-ssh-plan.json"
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/ci-ssh-plan.json" || exit 1
           # Enumerate what the plan will actually CHANGE. `-target` is transitive on
           # dependencies, so the flag list above is a request; this is the proof.
           # A no-op resource carries actions == ["no-op"] and is not a change.
@@ -6436,6 +6406,11 @@ jobs:
               -var="ssh_key_path=${CI_SSH_PUB}" \
               -target=doppler_secret.inngest_link_tls 2>&1 | tf_redact_random_ids
           terraform show -json tfplan > "$RUNNER_TEMP/flag-plan.json"
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/flag-plan.json" || exit 1
           # Blast-radius gate: only this address may change. `off` plans at most ONE delete (none = already absent);
           # any other value must plan EXACTLY ONE create or update (zero changes = the value did not land).
           jq -e --arg v "$LINK_VALUE" '
@@ -6677,8 +6652,9 @@ jobs:
         # BEFORE the plan, deliberately — see "STEP ORDER IS LOAD-BEARING" in the job header.
         # The bridge is read-only setup (a cloudflared forward, a NAT rule, and an assertion
         # that CF Access still ADMITS the ci_ssh token), and proving the channel before the
-        # consequential step is this file's own doctrine (:5209-5217). It reads
-        # `terraform output -raw server_ip` from R2 state, so it must follow `terraform init`.
+        # consequential step is this file's own doctrine (:5209-5217). It reads the web hosts'
+        # public IPs with one `terraform console` expression over R2 state (#12867 J-a, R3), so it
+        # must follow `terraform init`.
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
@@ -6714,9 +6690,17 @@ jobs:
       - name: Vector-redeliver plan gate (reads the PLAN, not the flags)
         id: vector_gate
         working-directory: ${{ env.INFRA_DIR }}
+        env:
+          # The C2 gate's live tunnel read (only when the plan touches tls_private_key.ci_ssh).
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/vector-redeliver-plan.json"
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/vector-redeliver-plan.json" || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-vector-redeliver-gate.sh exercises,
           # so the CI decision logic is never a re-derived inline copy that can drift.
           # shellcheck source=tests/scripts/lib/vector-redeliver-gate.sh
@@ -6770,28 +6754,12 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         # Caller-side teardown — the composite action cannot register a post-job hook and
-        # declares this MANDATORY (action.yml:33-58). The `-n` guards make it a clean no-op when
-        # the bridge never ran or failed before exporting. It is also where
-        # /tmp/cloudflared.log surfaces, which is the evidence the runbook's L3 "tunnel
-        # unhealthy" hypothesis runs on — without it that triage step has nothing to read.
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then
-            echo "=== /tmp/cloudflared.log (last 200 lines) ==="
-            if [[ -s /tmp/cloudflared.log ]]; then
-              tail -n 200 /tmp/cloudflared.log
-            else
-              echo "(log empty — cloudflared may have failed before writing any output)"
-            fi
-          fi
+        # declares this MANDATORY (its CALLER-SIDE TEARDOWN CONTRACT): the bridge's own
+        # teardown.sh (T9, #12867 J-a), a clean no-op when the bridge never ran or failed before
+        # recording anything. It is also where /tmp/cloudflared.log surfaces, which is the
+        # evidence the runbook's L3 "tunnel unhealthy" hypothesis runs on — without it that
+        # triage step has nothing to read.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
   entrypoint_audit:
     environment: infra-privileged

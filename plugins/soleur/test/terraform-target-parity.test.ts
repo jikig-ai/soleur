@@ -6933,7 +6933,7 @@ describe("#8754 inngest firewall attachment forget rides the per-merge saved pla
   const ADDR = "hcloud_firewall_attachment.inngest";
   const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
   const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
-  const postBridge = commandIn(applyJob, /^\s*terraform apply -auto-approve -input=false \\$/);
+  const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
 
   test("the address is -targeted inside the saved-plan command", () => {
     expect(extractAllTargets(savedPlan).has("hcloud_firewall_attachment.web")).toBe(true); // non-vacuity
@@ -7023,7 +7023,7 @@ describe("betteruptime_team_member.ops is forgotten, never destroyed (FIX B hand
   test("(c) the forget's exact -target rides the saved plan, not the post-bridge apply", () => {
     const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
     const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
-    const postBridge = commandIn(applyJob, /^\s*terraform apply -auto-approve -input=false \\$/);
+    const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
     expect(extractAllTargets(savedPlan).has("hcloud_firewall_attachment.web")).toBe(true); // non-vacuity
     expect(extractAllTargets(postBridge).has("terraform_data.disk_monitor_install")).toBe(true); // non-vacuity
     expect(savedPlan).toMatch(/-target=betteruptime_team_member\.ops(?=[ \t\\]|$)/m); // exact operand, no [key]
@@ -12108,7 +12108,8 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
   const EG_SCRIPT_LINE = new RegExp(String.raw`^[ \t]*bastion_egress_sh[ \t]*= ` + EG_SCRIPT_VALUE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "m").exec(tree.bastion)?.[0] ?? "<no live bastion_egress_sh line>";
   const KM_ENV_VALUE = String.raw`base64encode("LOGS_TOKEN=${"$"}{var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n")`;
   const KM_HOST_LINE = "bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host\n";
-  const SSH_STAGE = "            terraform apply -auto-approve -input=false \\\n";
+  // #12867 J-a: the SSH stage plans its -target set into a saved plan (graded by the C2 gate), then applies it.
+  const SSH_STAGE = "            terraform plan -input=false -out=ssh-stage.tfplan \\\n";
   const CALLEE_TARGET = /^( *)(-target=['"]?hcloud_server\.bastion['"]?)( \\)?$/m;
 
   test("the live tree holds every property", () => {

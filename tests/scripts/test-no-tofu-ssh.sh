@@ -53,6 +53,8 @@
 #                      An enumeration that silently returns nothing, or loses a top-level
 #                      directory, must not read green.
 #
+# Guards 2 and 7 (J-a, #12867) follow guard 1 below, each with its own PROPERTY block.
+#
 # Mutation harness: tests/scripts/test-no-tofu-ssh-mutation.sh.
 set -euo pipefail
 
@@ -155,8 +157,199 @@ for path in "${!HITS[@]}"; do
   _show "$path"
 done
 
+# ══ GUARD 2 (J-a, #12867, R9): no raw dial outside the generator, and no role field ══════════════
+# PROPERTY. Outside the generator (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh), the bridge's
+# teardown.sh, scripts/lib/jump-dial.sh and the exact-count allow-list below, no file in the DIAL universe carries:
+#   * a direct-tcpip hop to a private host (`-W 10.0.1.N:22`);
+#   * a host-key alias of a fleet host on a command line or in an ssh_config (HostKey-Alias web-1|web-2|bastion|git-data);
+#   * a proxy directive (Proxy-Jump, Proxy-Command);
+#   * a login to the runner-local jump listener (root at 127.0.0.1);
+#   * a NAT redirect to a runner-local 22NN port (`--to-ports 22NN`).
+# and (the OVERRIDE arm, zero allowed hits) no command-line override of the pin: `-o` with StrictHost-KeyChecking
+# no|accept-new|off, UserKnown-HostsFile=, GlobalKnown-HostsFile=, HostKey-Algorithms=, KnownHosts-Command=, or a
+# `-J` jump. A `-o` beats every config block, so one appended to `ssh -F <generated>` would silently unpin a hop.
+# The one exemption is a whole file that never dials through the bridge (named, with its reason, below).
+# A ROLE-FIELD census (zero allowed hits) finds no `jump = true|false` and no `h.jump` in any *.tf, *.tftest.hcl or
+# *.test.sh: the holder is var.jump_holder, never a field of a web host.
+# DIAL universe: the same enumeration as above minus *.md, *.test.sh, test-*.sh, *.test.ts and *.tftest.hcl (tests
+# build their literals by concatenation or assert the generator's resolved values instead). Counted per MATCH.
+# Every pattern literal in this file is built by concatenation, so it never counts against itself.
+#
+# Env: NO_TOFU_DIAL_MIN_FILES (default 4000, ~90% of the 4419 measured 2026-12-08), NO_TOFU_CENSUS_MIN_FILES
+# (default 900, ~87% of the 1030 measured 2026-12-08): an enumeration that returns nothing must not read green.
+DIAL_MIN_FILES="${NO_TOFU_DIAL_MIN_FILES:-4000}"
+CENSUS_MIN_FILES="${NO_TOFU_CENSUS_MIN_FILES:-900}"
+
+# The dial arm's allow-list (path|expected-count|reason). A zero-hit entry is RED; so is a count that grew.
+DIAL_ALLOWLIST="$(cat <<'ALLOW'
+.github/actions/cf-tunnel-ssh-bridge/action.yml|3|header and comments describing the generated ProxyJump/ProxyCommand route; the bridge dials only through the generated config
+apps/web-platform/infra/git-data-container-probe.sh|1|runs ON a web host (inside the app container) and dials git-data directly over the private NIC with its own pinned known_hosts; never a CI dial
+apps/web-platform/infra/server.tf|1|comment: Terraform's Go SSH client ignores ssh_config and its proxy directives
+scripts/encryption-posture-ledger.json|1|the git-data ledger row names the generated ProxyJump route (J-a)
+ALLOW
+)"
+# Whole files outside both dial arms: the generator, the teardown and the shared dial check ARE the dial.
+DIAL_EXEMPT=(
+  .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh
+  .github/actions/cf-tunnel-ssh-bridge/teardown.sh
+  scripts/lib/jump-dial.sh
+)
+# The override arm's only exemption: a whole file that never dials through the bridge.
+OVERRIDE_EXEMPT=(
+  "apps/web-platform/infra/git-data-container-probe.sh|runs ON a web host and dials git-data over the private NIC with a per-run known_hosts and its own -o pins; the bridge's generated config never reaches it"
+)
+
+DIAL_PATHSPEC=(-- . ':(exclude)knowledge-base/**' ':(exclude)*.md' ':(exclude)*.test.sh' ':(exclude)test-*.sh'
+  ':(exclude)*/test-*.sh' ':(exclude)*.test.ts' ':(exclude)*.tftest.hcl')
+for _x in "${DIAL_EXEMPT[@]}"; do DIAL_PATHSPEC+=(":(exclude)$_x"); done
+OVR_PATHSPEC=("${DIAL_PATHSPEC[@]}")
+for _x in "${OVERRIDE_EXEMPT[@]}"; do OVR_PATHSPEC+=(":(exclude)${_x%%|*}"); done
+
+# Patterns, split so this file never matches itself.
+P_W="-""W[[:space:]]*10\\.0\\.1\\.[0-9]{1,3}:22"
+P_HKA="host""keyalias[= ]+(web-1|web-2|bastion|git-data)"
+P_PROXY="proxy""(jump|command)"
+P_ROOTLO="root""@127\\.0\\.0\\.1"
+P_NAT="--to""-ports[[:space:]]+22[0-9]{2}"
+P_OVR="-""o[[:space:]]*[\"']?(strict""hostkeychecking[= ](no|accept-new|off)|user""knownhostsfile=|global""knownhostsfile=|host""keyalgorithms=|known""hostscommand=)"
+P_J="(^|[[:space:]\"'])-""J[[:space:]]"   # case-SENSITIVE: `-j REDIRECT` is iptables, not a jump
+P_ROLE="(^|[^A-Za-z0-9_])ju""mp[[:space:]]*=[[:space:]]*(true|false)"
+P_HJUMP="(^|[^A-Za-z0-9_])h\\.ju""mp([^A-Za-z0-9_]|\$)"
+
+dial_scanned="$(git -C "$ROOT" ls-files --cached --others --exclude-standard "${DIAL_PATHSPEC[@]}" | wc -l | tr -d ' ')"
+echo "guard 2 dial universe: $dial_scanned files scanned (floor $DIAL_MIN_FILES)"
+if (( dial_scanned < DIAL_MIN_FILES )); then
+  _red "guard 2 scanned-file floor: $dial_scanned < $DIAL_MIN_FILES under $ROOT (0 files scanned proves nothing)."
+fi
+
+declare -A DHITS=()
+while IFS= read -r -d '' path && IFS= read -r _m; do
+  DHITS["$path"]=$(( ${DHITS[$path]:-0} + 1 ))
+done < <(git -C "$ROOT" grep --untracked -I -i -E --no-color -o -z \
+  -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" "${DIAL_PATHSPEC[@]}" || true)
+
+declare -A DALLOWED=()
+while IFS='|' read -r a_path a_count a_reason; do
+  [[ -z "$a_path" ]] && continue
+  DALLOWED["$a_path"]=1
+  got="${DHITS[$a_path]:-0}"
+  if [[ "$got" != "$a_count" ]]; then
+    if [[ "$got" == 0 ]]; then
+      _red "guard 2 dial allow-list entry '$a_path' ($a_reason) expects $a_count hit(s) and has 0. A zero-hit exemption is a stale hole: delete it from DIAL_ALLOWLIST in ${SELF_REL}."
+    else
+      _red "guard 2 dial allow-list entry '$a_path' ($a_reason) expects $a_count hit(s) and has $got. Dial through the bridge's generated config (ssh -F \"\$BRIDGE_SSH_CONFIG\" <alias>) instead, or (with review) change the count in DIAL_ALLOWLIST."
+    fi
+  else
+    echo "[ok] guard 2 dial allow-list $a_path = $got"
+  fi
+done <<< "$DIAL_ALLOWLIST"
+for path in "${!DHITS[@]}"; do
+  [[ -n "${DALLOWED[$path]:-}" ]] && continue
+  _red "$path: ${DHITS[$path]} raw SSH dial hit(s) outside the generator (guard 2: -W to a private host, a fleet HostKey-Alias, a proxy directive, a login to 127.0.0.1, or a --to-ports 22NN NAT). Every CI hop is dialled through .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh's generated config."
+  git -C "$ROOT" grep --untracked -I -i -n -E --no-color -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" -- "$path" 2>/dev/null | sed 's/^/    /' >&2 || true
+done
+
+ovr="$( { git -C "$ROOT" grep --untracked -I -i -n -E --no-color -e "$P_OVR" "${OVR_PATHSPEC[@]}" || true
+          git -C "$ROOT" grep --untracked -I -n -E --no-color -e "$P_J" "${OVR_PATHSPEC[@]}" || true; } )"
+if [[ -n "$ovr" ]]; then
+  _red "guard 2 override arm: $(wc -l <<<"$ovr" | tr -d ' ') line(s) override the pin on an ssh command line (zero allowed; a -o beats every config block):"
+  sed 's/^/    /' <<<"$ovr" >&2
+else
+  echo "[ok] guard 2 override arm: no command-line pin override"
+fi
+for _x in "${OVERRIDE_EXEMPT[@]}"; do
+  _p="${_x%%|*}"
+  if ! git -C "$ROOT" ls-files --cached --others --exclude-standard --error-unmatch -- "$_p" >/dev/null 2>&1; then
+    _red "guard 2 override exemption '$_p' names no file in the tree: a stale exemption is a hole; delete it."
+  fi
+done
+
+census_scanned="$(git -C "$ROOT" ls-files --cached --others --exclude-standard -- '*.tf' '*.tftest.hcl' '*.test.sh' | wc -l | tr -d ' ')"
+echo "guard 2 role-field census: $census_scanned files scanned (floor $CENSUS_MIN_FILES)"
+if (( census_scanned < CENSUS_MIN_FILES )); then
+  _red "guard 2 role-field census floor: $census_scanned < $CENSUS_MIN_FILES (0 files scanned proves nothing)."
+fi
+role="$(git -C "$ROOT" grep --untracked -I -n -E --no-color -e "$P_ROLE" -e "$P_HJUMP" -- '*.tf' '*.tftest.hcl' '*.test.sh' || true)"
+if [[ -n "$role" ]]; then
+  _red "guard 2 role-field census: a web host carries a jump role field again (zero allowed; the holder is var.jump_holder):"
+  sed 's/^/    /' <<<"$role" >&2
+else
+  echo "[ok] guard 2 role-field census: no jump role field"
+fi
+
+# ══ GUARD 7 (J-a, T9): every bridge job tears the bridge down with teardown.sh, if: always() ═══════
+# PROPERTY. Every job under .github/workflows/ that `uses: ./.github/actions/cf-tunnel-ssh-bridge` has, after the
+# bridge step, a step with `if: always()` whose run invokes `bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh`;
+# no later step dials through the bridge (WEB_HOST_SSH, GIT_DATA_SSH, BRIDGE_SSH_CONFIG); and a teardown that runs
+# under `env -i` passes PATH, HOME and all five bridge variables on that same command. The bridge-job count has a
+# floor equal to the measured count (9 on 2026-12-08: the 8 callers plus jump-dial-probe.yml).
+# Env: NO_TOFU_MIN_BRIDGE_JOBS (default 9).
+MIN_BRIDGE_JOBS="${NO_TOFU_MIN_BRIDGE_JOBS:-9}"
+td_out="$(python3 -I - "$ROOT/.github/workflows" "$MIN_BRIDGE_JOBS" <<'PY'
+import glob, os, re, sys
+import yaml
+wfdir, floor = sys.argv[1], int(sys.argv[2])
+BRIDGE = "./.github/actions/cf-tunnel-ssh-bridge"
+TD = re.compile(r'(^|[\s;&|(])bash\s+("?\$\{?GITHUB_WORKSPACE\}?/)?\.github/actions/cf-tunnel-ssh-bridge/teardown\.sh"?(\s|$)')
+USE = re.compile(r'\b(WEB_HOST_SSH|GIT_DATA_SSH|BRIDGE_SSH_CONFIG)\b')
+NEED = ["PATH", "HOME", "BRIDGE_NAT_RULES", "JUMP_FORWARD_PID", "CLOUDFLARED_PID", "CI_SSH_KEYFILE", "BRIDGE_SSH_CONFIG"]
+def code(run):
+    # comments dropped, continuation lines joined: one logical command per line
+    out = []
+    for ln in run.replace("\\\n", " ").splitlines():
+        s = ln.strip()
+        if not s.startswith("#"): out.append(ln)
+    return "\n".join(out)
+jobs = 0; bad = []
+for path in sorted(glob.glob(os.path.join(wfdir, "*.yml"))):
+    base = os.path.basename(path)
+    try:
+        doc = yaml.safe_load(open(path))
+    except yaml.YAMLError as e:
+        bad.append("%s: UNPARSEABLE (%s)" % (base, e)); continue
+    if not isinstance(doc, dict): continue
+    for jn, job in (doc.get("jobs") or {}).items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list): continue
+        bi = [i for i, s in enumerate(steps) if isinstance(s, dict) and str(s.get("uses", "")).strip() == BRIDGE]
+        if not bi: continue
+        jobs += 1
+        where = "%s job=%s" % (base, jn)
+        tds = []
+        for i, s in enumerate(steps):
+            if i <= max(bi) or not isinstance(s, dict) or not isinstance(s.get("run"), str): continue
+            if TD.search(code(s["run"])): tds.append(i)
+        if not tds:
+            bad.append("%s: no step after the bridge runs bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh" % where); continue
+        t = tds[-1]; st = steps[t]
+        if "always()" not in str(st.get("if", "")):
+            bad.append("%s: the teardown step %r is not if: always() (a failed job would leave the bridge up)" % (where, st.get("name")))
+        c = code(st["run"])
+        for ln in c.splitlines():
+            if re.search(r'(^|\s)env\s+-i(\s|$)', ln) and TD.search(ln):
+                miss = [n for n in NEED if not re.search(r'(^|\s)%s=' % n, ln)]
+                if miss:
+                    bad.append("%s: the env -i teardown in %r does not pass %s" % (where, st.get("name"), ",".join(miss)))
+        for s in steps[t + 1:]:
+            if not isinstance(s, dict): continue
+            txt = code(s.get("run") or "") + " " + " ".join(str(v) for v in (s.get("env") or {}).values())
+            if USE.search(txt) or str(s.get("uses", "")).strip() == BRIDGE:
+                bad.append("%s: step %r dials through the bridge AFTER its teardown %r" % (where, s.get("name"), st.get("name")))
+for b in bad: print("TEARDOWN " + b)
+print("BRIDGE_JOBS=%d" % jobs)
+if jobs < floor: print("TEARDOWN floor: %d bridge job(s) found, floor %d (0 bridge jobs proves nothing)" % (jobs, floor))
+PY
+)" || _red "guard 7 teardown sweep: the parser failed (rc=$?)"
+td_jobs="$(sed -n 's/^BRIDGE_JOBS=//p' <<<"$td_out")"
+if grep -q '^TEARDOWN ' <<<"$td_out"; then
+  _red "guard 7 teardown sweep (${td_jobs:-?} bridge job(s)):"
+  grep '^TEARDOWN ' <<<"$td_out" | sed 's/^/    /' >&2
+else
+  echo "[ok] guard 7 teardown sweep: ${td_jobs} bridge job(s), each torn down by teardown.sh under if: always() after its last bridge use"
+fi
+
 if (( fail )); then
   echo "test-no-tofu-ssh: FAIL" >&2
   exit 1
 fi
-echo "test-no-tofu-ssh: PASS ($scanned files scanned, ${#HITS[@]} file(s) with hits, all allow-listed at exact counts)"
+echo "test-no-tofu-ssh: PASS ($scanned files scanned, ${#HITS[@]} file(s) with hits, all allow-listed at exact counts; guard 2: ${dial_scanned} dial files, ${census_scanned} census files; guard 7: ${td_jobs} bridge jobs)"

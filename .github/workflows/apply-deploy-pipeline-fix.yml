@@ -30,9 +30,10 @@
 #   - terraform_data.docker_seccomp_config and terraform_data.apparmor_bwrap_profile
 #     — SSH siblings riding the same bridge (web-1 only, #4829 follow-on).
 #   - terraform_data.deploy_pipeline_fix_web2 — SSH sibling for web-2 (#9151).
-#     It is reached through an `ssh -L 127.0.0.1:2223:<web-2-private>:22` forward
-#     ON the web-1 bastion session plus a second OUTPUT REDIRECT — so a down or
-#     mid-replace web-2 fails this job CLOSED before plan, and `[skip-deploy-fix-apply]`
+#     It is reached through the bridge's own Terraform-mode forward (127.0.0.1:2232 through
+#     `Host jump` of the generated, pinned ssh_config, #12867 J-a) plus a second OUTPUT
+#     REDIRECT — so a down or mid-replace web-2 fails this job CLOSED before plan
+#     (forward_down), and `[skip-deploy-fix-apply]`
 #     skips web-1 remediation too. Fail-closed is deliberate: a skipped web-2
 #     silently re-drifts into the #9151 defect.
 #   - terraform_data.infra_config_handler_bootstrap — root SSH (#4827). It
@@ -42,7 +43,7 @@
 #     job bridges SSH through the existing CF Tunnel SSH route (tunnel.tf's `ssh.`
 #     ingress, origin-relative to web-1 since #6594 + CF Access ci_ssh service token): install
 #     cloudflared, open a `cloudflared access tcp` localhost forward, and add an
-#     `iptables -t nat OUTPUT REDIRECT` rule rewriting SERVER_IP:22 → 127.0.0.1:2222
+#     `iptables -t nat OUTPUT REDIRECT` rule rewriting web-1's public :22 → 127.0.0.1:2222
 #     (transparent to terraform's Go SSH client, which ignores ~/.ssh/config —
 #     learning 2026-05-20-terraform-go-ssh-client-ignores-ssh-config-multi-agent-catch.md).
 #     The bridge authenticates with TF_VAR_ci_ssh_private_key (Doppler
@@ -334,109 +335,13 @@ jobs:
 
       # #9151 — the web-2 route. terraform_data.deploy_pipeline_fix_web2 dials
       # hcloud_server.web["web-2"].ipv4_address, which the runner cannot reach
-      # (web-2's :22 is admin_ips-restricted exactly like web-1's). Open a
-      # `ssh -L` forward THROUGH the pinned web-1 bastion the bridge just opened,
-      # then a second OUTPUT REDIRECT so Terraform's Go SSH client reaches it
-      # transparently — the ADR-220 second-private-host pattern, with no new
-      # Cloudflare ingress/Access/DNS objects.
-      #
-      # Requirements, each fail-closed rather than assumed: `ssh` on the runner;
-      # AllowTcpForwarding on web-1's sshd (a refusal shows up as the forward or
-      # the end-to-end probe dying); the CI private key (exported by the bridge
-      # as TF_VAR_ci_ssh_private_key — written to a 0600 file for the ssh client);
-      # and BOTH pinned host keys, verified through the same write-known-hosts.sh
-      # writer every CI consumer uses (no TOFU anywhere on this path).
-      - name: SSH forward to web-2 through the web-1 bastion
-        run: |
-          set -euo pipefail
-          command -v ssh >/dev/null || { echo "::error::ssh client not found on this runner — the web-2 forward cannot open."; exit 1; }
-          command -v iptables >/dev/null || { echo "::error::iptables not found — the web-2 NAT redirect cannot install."; exit 1; }
-
-          # `terraform output` reads STATE, and a new output is only recorded
-          # there by the first apply that contains it — the bootstrap apply this
-          # step exists to enable. Read the same attributes from state directly
-          # (hcloud_server.web["web-2"].ipv4_address is what the output renders;
-          # hcloud_server_network.web["web-2"].ip is the private side). Works
-          # identically before and after the outputs land in state, and each
-          # lookup fails closed on an empty/non-IPv4 result below.
-          WEB_2_STATE="$(terraform -chdir="$INFRA_DIR" show -json)" \
-            || { echo "::error::terraform show -json failed — cannot resolve web-2's addresses."; exit 1; }
-          WEB_2_IP="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-2\"]") | .values.ipv4_address // empty')"
-          WEB_2_PRIVATE="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server_network.web[\"web-2\"]") | .values.ip // empty')"
-          [[ "$WEB_2_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's public IPv4 — hcloud_server.web[\"web-2\"].ipv4_address absent from state."; exit 1; }
-          [[ "$WEB_2_PRIVATE" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's private IPv4 — hcloud_server_network.web[\"web-2\"].ip absent from state."; exit 1; }
-          echo "WEB_2_IP=$WEB_2_IP" >> "$GITHUB_ENV"
-
-          # 0600 keyfile from the bridge-exported key material. `ssh -i` requires a
-          # file; the variable itself is multi-line PEM and survives the round trip.
-          WEB2_KEYFILE="$(mktemp /tmp/web2-fwd-key.XXXXXX)"
-          chmod 600 "$WEB2_KEYFILE"
-          printf '%s\n' "${TF_VAR_ci_ssh_private_key:?bridge did not export the CI key}" > "$WEB2_KEYFILE"
-          ssh-keygen -yf "$WEB2_KEYFILE" >/dev/null \
-            || { echo "::error::the CI key material did not parse as a private key."; exit 1; }
-          echo "WEB2_KEYFILE=$WEB2_KEYFILE" >> "$GITHUB_ENV"
-
-          # Pinned host keys for BOTH hops — the writer is the shape check every
-          # CI consumer applies; -F /dev/null so no runner-side config can widen it.
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-1 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-1.known_hosts"
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-2 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-2-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-2.known_hosts"
-
-          : > /tmp/web2-forward.log
-          ssh -N -F /dev/null \
-              -o ExitOnForwardFailure=yes \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-1 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-1.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -o BatchMode=yes \
-              -o ServerAliveInterval=30 -o ServerAliveCountMax=6 \
-              -i "$WEB2_KEYFILE" \
-              -L 127.0.0.1:2223:"${WEB_2_PRIVATE}:22" \
-              root@127.0.0.1 -p 2222 2>>/tmp/web2-forward.log &
-          WEB2_FORWARD_PID=$!
-          echo "WEB2_FORWARD_PID=$WEB2_FORWARD_PID" >> "$GITHUB_ENV"
-
-          up=0
-          for i in $(seq 1 30); do
-            if ! kill -0 "$WEB2_FORWARD_PID" 2>/dev/null; then break; fi
-            if (exec 3<>"/dev/tcp/127.0.0.1/2223") 2>/dev/null; then exec 3>&- 3<&- || true; up=1; break; fi
-            sleep 1
-          done
-          if [[ "$up" != 1 ]]; then
-            echo "::error::web-2 SSH forward did not open 127.0.0.1:2223 within 30s. Usual causes: AllowTcpForwarding=no on web-1's sshd, web-2's :22 closed on the private net, or the bastion auth failing."
-            tail -n 50 /tmp/web2-forward.log >&2 || true
-            exit 1
-          fi
-          echo "web-2 forward is up on 127.0.0.1:2223 (attempt ${i:-?})"
-
-          # End-to-end probe: authenticate to web-2 through the forward with the
-          # web-2 PINNED host key — proves the full path (tunnel + bastion +
-          # private-net forward + sshd auth + host-key pin) before Terraform plans
-          # against it. A failure here is a broken route, not a slow one.
-          timeout 30 ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-2 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-2.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -i "$WEB2_KEYFILE" -p 2223 root@127.0.0.1 true \
-            || { echo "::error::end-to-end web-2 SSH probe failed — the forward is up but web-2 refused (auth, host key, or sshd config)."; tail -n 50 /tmp/web2-forward.log >&2 || true; exit 1; }
-          echo "end-to-end web-2 probe: root@web-2 ($WEB_2_PRIVATE) accepted the CI key and pinned host key"
-
-          sudo iptables -t nat -A OUTPUT -d "$WEB_2_IP" -p tcp --dport 22 \
-            -j REDIRECT --to-ports 2223
-          echo "NAT: $WEB_2_IP:22 → 127.0.0.1:2223 → $WEB_2_PRIVATE:22"
+      # (web-2's :22 is admin_ips-restricted exactly like web-1's). Since #12867 J-a
+      # the bridge above opens that route itself in Terraform mode: ONE forward through
+      # `Host jump` of its generated, pinned ssh_config (web-2 at 127.0.0.1:2232, checked
+      # for an SSH-2.0- banner, forward_down otherwise), and an OUTPUT REDIRECT per web
+      # host's public :22 so Terraform's Go SSH client reaches it transparently — the
+      # ADR-220 second-private-host pattern, with no new Cloudflare ingress/Access/DNS
+      # objects. Terraform's host_key check still authenticates web-2 end to end.
 
       - name: Terraform plan
         working-directory: ${{ env.INFRA_DIR }}
@@ -482,6 +387,11 @@ jobs:
           # invocations could in principle disagree, and one of them decides whether a
           # production write is expected.
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan.json || exit 1
           # Guarded capture: an unguarded `x=$(...)` under errexit dies AT THE ASSIGNMENT, so the
           # `::error::` below that exists to explain a filter failure would never print. Same
           # mute-abort class the stability capture in the verify step documents.
@@ -801,45 +711,14 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         # Remove the NAT redirects + kill the forward and cloudflared as soon as
-        # the apply is done (the post-apply verifies below are HTTPS, not SSH).
-        # `if: always()` so a failed apply still leaves no stray rule/process —
-        # a left-over OUTPUT NAT rule, orphaned forward, or on-disk CI keyfile
-        # would corrupt/leak into a later job on a persistent runner (moot on
-        # GH-hosted ephemeral runners, but the discipline is required). Every
-        # guard tolerates a run that failed before the forward step exported.
-        run: |
-          set +e
-          if [[ -n "${WEB_2_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$WEB_2_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2223 2>/dev/null || true
-          fi
-          if [[ -n "${WEB2_FORWARD_PID:-}" ]]; then
-            kill "$WEB2_FORWARD_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${WEB2_KEYFILE:-}" && -f "$WEB2_KEYFILE" ]]; then
-            shred -u "$WEB2_KEYFILE" 2>/dev/null || rm -f "$WEB2_KEYFILE"
-          fi
-          if [[ -f /tmp/web2-forward.log ]]; then
-            echo "=== /tmp/web2-forward.log ==="
-            tail -n 100 /tmp/web2-forward.log || true
-          fi
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then
-            echo "=== /tmp/cloudflared.log (last 200 lines) ==="
-            if [[ -s /tmp/cloudflared.log ]]; then
-              tail -n 200 /tmp/cloudflared.log
-            else
-              echo "(log empty — cloudflared may have failed before writing any output)"
-            fi
-          fi
+        # the apply is done (the post-apply verifies below are HTTPS, not SSH):
+        # the bridge's own teardown.sh (T9, #12867 J-a). `if: always()` so a failed
+        # apply still leaves no stray rule/process — a left-over OUTPUT NAT rule,
+        # orphaned forward, or on-disk CI keyfile would corrupt/leak into a later job
+        # on a persistent runner (moot on GH-hosted ephemeral runners, but the
+        # discipline is required). It reads only what the bridge recorded, so a run
+        # that failed before the bridge is a clean no-op; it always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       - name: Verify webhook is alive post-apply
         working-directory: ${{ env.INFRA_DIR }}
@@ -1084,6 +963,11 @@ jobs:
             echo "::error::Could not serialize the re-push plan for grading. Refusing to apply an ungraded plan."
             exit 1
           }
+          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan-repush.json || exit 1
 
           # THE GRADE. Measured 2026-08-13 against live prd state: this plan replaces exactly
           # ONE managed resource, terraform_data.deploy_pipeline_fix (delete,create), with
