@@ -1095,7 +1095,7 @@ jobs:
                 # newest selected row is the LAST line. The emitter + marker predicate is type-safe
                 # and runs before the host clause, as in the probe read.
                 OWNER_JQ_RC=0
-                OWNER_MSGS="$(printf '%s\n' "$OWNER_ROWS" | jq -R -r "$BS_EMITTER_MARKER_ROW_JQ"' fromjson? | .raw? | fromjson?
+                OWNER_MSGS="$(printf '%s\n' "$OWNER_ROWS" | jq -R -r "${BS_EMITTER_MARKER_ROW_JQ:?}"' fromjson? | .raw? | fromjson?
                           | select(bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:") or bs_emitter_marker_row("inngest-server-flip-guard"; "ALLOW:"))
                           | select(.host == env.DEDICATED_HOST and .host_name == env.DEDICATED_HOST_NAME)
                           | .message')" || OWNER_JQ_RC=$?

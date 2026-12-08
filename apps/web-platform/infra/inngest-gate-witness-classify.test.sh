@@ -35,7 +35,7 @@ assert_fixture_dir() {
   esac
 }
 
-FIXTURE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/igw-classify.XXXXXXXX")"
+FIXTURE_DIR="$(mktemp -d -t igw-classify.XXXXXXXX)"
 SCRATCH+=("$FIXTURE_DIR")
 assert_fixture_dir "$FIXTURE_DIR"
 
