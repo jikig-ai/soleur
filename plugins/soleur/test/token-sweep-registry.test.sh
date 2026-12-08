@@ -12,10 +12,11 @@
 # selection is one loop over the same rows. This file names no suite of its own.
 #
 # Sections:  bash token-sweep-registry.test.sh [all|preflight|drift]
-# Mutation rows (the driver run only): the preflight rows 5-11 run THIS suite's preflight section against a mutant
-# copy of the preflight (TSR_PREFLIGHT_OVERRIDE) and require the named row to FAIL; the drift rows 1-4 and 12 run
-# the drift checker over a sandbox copy of the registry and its suites. Every mutant must land (the replacement
-# must change the text) before it is scored, and the unmutated control must be green first.
+# Mutation rows (the driver run only): the preflight rows 5-11 and 15-20 run THIS suite's preflight section against a
+# mutant copy of the preflight (TSR_PREFLIGHT_OVERRIDE) and require the named row to FAIL; the registry rows 21-22 do
+# the same against a mutant copy of the registry (TSR_REGISTRY_OVERRIDE); the drift rows 1-4, 12-14 run the drift
+# checker over a sandbox copy of the registry and its suites. Every mutant must land (the replacement must change the
+# text) before it is scored, and the unmutated control must be green first.
 export TMPDIR="${TMPDIR:-/var/tmp}"
 set -uo pipefail
 
@@ -23,7 +24,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 case "$REPO_ROOT" in /?*) : ;; *) echo "FATAL: REPO_ROOT is not absolute: '$REPO_ROOT'" >&2; exit 2 ;; esac
 PREFLIGHT="${TSR_PREFLIGHT_OVERRIDE:-$REPO_ROOT/plugins/soleur/scripts/token-sweep-preflight.sh}"
-REGISTRY="$REPO_ROOT/scripts/token-sweep-registry.tsv"
+REGISTRY="${TSR_REGISTRY_OVERRIDE:-$REPO_ROOT/scripts/token-sweep-registry.tsv}"
 REG_REL="scripts/token-sweep-registry.tsv"
 SECTION="${1:-all}"
 case "$SECTION" in all|preflight|drift) : ;; *) echo "usage: $0 [all|preflight|drift]" >&2; exit 2 ;; esac
@@ -35,9 +36,10 @@ trap cleanup EXIT
 source "$HERE/test-helpers.sh" || { echo "FATAL: could not source test-helpers.sh" >&2; exit 2; }
 set +e -uo pipefail
 
-PASSES=0; FAILS=0
+PASSES=0; FAILS=0; SKIPS=0
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILS=$((FAILS + 1)); printf '[FAIL] %s\n' "$1"; }
+skip() { SKIPS=$((SKIPS + 1)); printf '[skip] %s\n' "$1"; }  # never a pass: counted apart and outside the floor
 dump() { sed 's/^/    /' <<<"${1:-}"; }
 
 # Instrument self-test: both verdict helpers must move their counters. The pass it records stays counted and is
@@ -59,10 +61,57 @@ data_rows() { [[ -f "$1" ]] || return 0; awk -F'\t' 'NR == 1 && $1 == "id" { nex
 # ---------------------------------------------------------------------------------------------------------------------
 # drift_check <root>: walks <root>/scripts/token-sweep-registry.tsv. Prints `DRIFT_OK id=<id>` per clean row and
 # `DRIFT_FAIL[<class>] id=<id> ...` per defect, plus `DRIFT_ROWS n=<n>`. Exit 0 clean, 1 any defect.
-# Classes: malformed, ere-invalid, suite-missing, anchor-not-found, anchor-vs-ere, runner-form, floor.
+# Classes: malformed, ere-invalid, suite-missing, anchor-not-found (absent from every NON-comment line of the suite),
+# anchor-vs-ere, runner-form, scope-root, floor.
 # ---------------------------------------------------------------------------------------------------------------------
+
+# SCOPE PROBES (T2). One representative path from EACH root the row's suite sweeps, read off the suite (cite by
+# content): a scope_ere narrower than the suite's population is how a token edit reaches CI unselected (#13657 shape).
+# A row with no probe line, or whose scope_ere misses one of its probes, fails drift:scope-root. Adding a row means
+# adding its probes here, from its suite's own enumeration.
+#   w4    plugin-root-anchoring.test.ts: commandFiles() over commands/**/*.md; skillFiles() and the ratchet's ls-files
+#         over skills/**; payloadDocFiles() over `plugins/soleur/**/*.md` (agents/, README, test fixtures); G8 reads
+#         .claude/settings.json.
+#   t19h  ship-battery-owed.test.sh: CALLERS19 (skills, scripts, .github/workflows) and the T19h negatives
+#         (lefthook.yml, scripts/test-all.sh, scripts/hooks/pre-push).
+#   a2b, a6  arm-check-sites.test.sh: the canonical `grep -rlF` and TOMB_RE both sweep plugins/soleur/skills/.
+#   cpr   changed-path-readers.test.sh: CODE_ROOTS, the tracked workflows and PROSE_FILES (skills and one agent).
+SCOPE_PROBES='w4-plugin-root	plugins/soleur/commands/go.md
+w4-plugin-root	plugins/soleur/skills/review/SKILL.md
+w4-plugin-root	plugins/soleur/skills/ship/references/ready-run-wait.md
+w4-plugin-root	plugins/soleur/agents/legal/clo.md
+w4-plugin-root	plugins/soleur/README.md
+w4-plugin-root	plugins/soleur/test/fixtures/x.md
+w4-plugin-root	.claude/settings.json
+t19h-gate-or-skip	plugins/soleur/skills/review/SKILL.md
+t19h-gate-or-skip	plugins/soleur/scripts/gate-or-skip.sh
+t19h-gate-or-skip	.github/workflows/ci.yml
+t19h-gate-or-skip	lefthook.yml
+t19h-gate-or-skip	scripts/test-all.sh
+t19h-gate-or-skip	scripts/hooks/pre-push
+a2b-arm-check-refused	plugins/soleur/skills/ship/references/settle-then-admin-merge.md
+a6-exempt-tombstone	plugins/soleur/skills/ship/SKILL.md
+cpr-name-only	.claude/hooks/x.sh
+cpr-name-only	scripts/x.sh
+cpr-name-only	plugins/soleur/scripts/x.sh
+cpr-name-only	apps/web-platform/scripts/x.ts
+cpr-name-only	.github/scripts/x.py
+cpr-name-only	plugins/soleur/skills/ship/scripts/x.mjs
+cpr-name-only	.github/workflows/x.yml
+cpr-name-only	plugins/soleur/skills/ship/SKILL.md
+cpr-name-only	plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md'
+
+# code_lines <file>: the suite's lines minus whole-line comments in its own language, so an anchor that survives only
+# in a comment (the sweep deleted, its description kept) reads as absent (PAT-3).
+code_lines() {
+  case "$1" in
+    *.ts|*.tsx|*.js|*.mjs) grep -vE '^[[:space:]]*(//|/\*|\*)' "$1" ;;
+    *) grep -vE '^[[:space:]]*#' "$1" ;;
+  esac
+}
+
 drift_check() {
-  local root="$1" reg="$1/$REG_REL" n=0 bad=0 id ere scope suite anchor runner extra row_bad want rc
+  local root="$1" reg="$1/$REG_REL" n=0 bad=0 id ere scope suite anchor runner extra row_bad want rc probes pr
   local hint="update the \`anchor\` column in \`$REG_REL\`"
   assert_fixture_dir "$root"
   if [[ ! -f "$reg" ]]; then echo "DRIFT_FAIL[floor] id=- the registry is absent; $hint"; return 1; fi
@@ -77,15 +126,24 @@ drift_check() {
     (( rc <= 1 )) || { echo "DRIFT_FAIL[ere-invalid] id=$id scope_ere does not compile: $scope; $hint"; row_bad=1; }
     if [[ ! -f "$root/$suite" ]]; then
       echo "DRIFT_FAIL[suite-missing] id=$id suite $suite does not exist; $hint"; row_bad=1
-    elif ! grep -qF -- "$anchor" "$root/$suite"; then
-      echo "DRIFT_FAIL[anchor-not-found] id=$id anchor [$anchor] is not in $suite; $hint"; row_bad=1
+    elif ! grep -qF -- "$anchor" <<<"$(code_lines "$root/$suite")"; then
+      echo "DRIFT_FAIL[anchor-not-found] id=$id anchor [$anchor] is on no non-comment line of $suite; $hint"; row_bad=1
     fi
-    printf '%s' "$anchor" | grep -qE -- "$ere" 2>/dev/null \
+    grep -qE -- "$ere" <<<"$anchor" 2>/dev/null \
       || { echo "DRIFT_FAIL[anchor-vs-ere] id=$id anchor [$anchor] does not match ere [$ere]; $hint"; row_bad=1; }
     want="bash $suite"
-    if [[ "$suite" == apps/web-platform/* ]]; then want="cd apps/web-platform && ./node_modules/.bin/vitest run ${suite#apps/web-platform/}"; fi
+    if [[ "$suite" == apps/web-platform/* ]]; then want="cd apps/web-platform && bunx vitest run ${suite#apps/web-platform/}"; fi
     [[ "$runner" == "$want" ]] \
       || { echo "DRIFT_FAIL[runner-form] id=$id runner [$runner] is not the validated form [$want]; $hint"; row_bad=1; }
+    probes="$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' <<<"$SCOPE_PROBES")"
+    if [[ -z "$probes" ]]; then
+      echo "DRIFT_FAIL[scope-root] id=$id has no scope probes; add one path per root its suite sweeps to SCOPE_PROBES in this test"; row_bad=1
+    else
+      while IFS= read -r pr; do
+        grep -qE -- "$scope" <<<"$pr" 2>/dev/null \
+          || { echo "DRIFT_FAIL[scope-root] id=$id scope_ere [$scope] misses [$pr], a root its suite sweeps; widen the \`scope_ere\` column in \`$REG_REL\`"; row_bad=1; }
+      done <<<"$probes"
+    fi
     if (( row_bad )); then bad=1; else echo "DRIFT_OK id=$id"; fi
   done < <(data_rows "$reg")
   echo "DRIFT_ROWS n=$n"
@@ -163,7 +221,7 @@ section_preflight() {
   else fail "P-twin: want [$ANCH $SBO] + selected=2 last, rc 0; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
   # P-line-shape: run= is LAST and carries the registry's runner verbatim.
   if grep -qxF "TOKEN_SWEEP suite=$SBO token=$SBO_ID hits=1 run=bash $SBO" <<<"$PF_OUT" \
-     && grep -qxF "TOKEN_SWEEP suite=$ANCH token=w4-plugin-root hits=1 run=cd apps/web-platform && ./node_modules/.bin/vitest run test/plugin-root-anchoring.test.ts" <<<"$PF_OUT"; then
+     && grep -qxF "TOKEN_SWEEP suite=$ANCH token=w4-plugin-root hits=1 run=cd apps/web-platform && bunx vitest run test/plugin-root-anchoring.test.ts" <<<"$PF_OUT"; then
     pass "P-line-shape: suite= token= hits= run= in that order, run= last and verbatim"
   else fail "P-line-shape: suite line shape drifted"; dump "$PF_OUT"; fi
   # P-commit: --commit <sha> diffs <sha>^ <sha> (R4).
@@ -217,8 +275,9 @@ section_preflight() {
   printf 'gate-or-skip\000\001\002 --token-only\n' > "$d/plugins/soleur/scripts/blob.bin"
   commit_all "$d" binary
   run_pf "$d" --base main
-  if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=0" ]]; then pass "P-binary: a binary hunk adds 0 lines (selected=0)"
-  else fail "P-binary: want selected=0; got rc=$PF_RC"; dump "$PF_OUT"; fi
+  # --text: the suites `grep -r` binary files too, so a binary in-scope hunk carrying the token is owed.
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-binary: a binary in-scope hunk is read as text and selects (selected=1)"
+  else fail "P-binary: want [$SBO] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
 
   # P-absent: no registry, no origin/main ref and a --base that cannot resolve -> registry=absent, selected=0, rc 0.
   d="$WORK/absent"; mk_repo "$d" noreg || { fail "P-absent: fixture build failed"; return; }
@@ -251,13 +310,67 @@ section_preflight() {
   if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=0" ]]; then pass "P-moved-main: main's own new commits select nothing (merge-base diff)"
   else fail "P-moved-main: want selected=0; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
 
+  # P-commands-scope (T2): the token in a commands/ file the suite sweeps selects it (scope wider than skills/).
+  d="$WORK/commands"; mk_repo "$d" || { fail "P-commands-scope: fixture build failed"; return; }
+  mkdir -p "$d/plugins/soleur/commands"
+  printf 'bash "${CLAUDE_PLUGIN_ROOT}/scripts/x.sh"\n' > "$d/plugins/soleur/commands/x.md"; commit_all "$d" commands
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$ANCH " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-commands-scope: the token added in a commands/ file selects plugin-root-anchoring"
+  else fail "P-commands-scope: want [$ANCH] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+
+  # P-rejected-spelling (T2): the spellings the suite reds on (a default arm on the token) select it.
+  d="$WORK/rejected"; mk_repo "$d" || { fail "P-rejected-spelling: fixture build failed"; return; }
+  printf 'bash "${CLAUDE_PLUGIN_ROOT:-.}/scripts/x.sh"\n' > "$d/plugins/soleur/skills/review/references/y.md"; commit_all "$d" rejected
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$ANCH " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-rejected-spelling: a default-arm spelling of the token selects plugin-root-anchoring"
+  else fail "P-rejected-spelling: want [$ANCH] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+
+  # P-noprefix / P-relative / P-attr-binary / P-textconv (T3): caller config and attributes cannot empty the selection.
+  d="$WORK/noprefix"; mk_repo "$d" || { fail "P-noprefix: fixture build failed"; return; }
+  G "$d" config diff.noprefix true; G "$d" config diff.mnemonicPrefix true
+  printf 'keep this line\n' > "$d/plugins/soleur/skills/review/SKILL.md"; commit_all "$d" noprefix
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-noprefix: diff.noprefix=true still selects (pinned a/ b/ prefixes)"
+  else fail "P-noprefix: want [$SBO] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+  d="$WORK/relative"; mk_repo "$d" || { fail "P-relative: fixture build failed"; return; }
+  G "$d" config diff.relative true
+  printf 'keep this line\n' > "$d/plugins/soleur/skills/review/SKILL.md"; commit_all "$d" relative
+  run_pf "$d/plugins/soleur" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-relative: diff.relative=true run from a subdirectory still selects (full paths)"
+  else fail "P-relative: want [$SBO] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+  d="$WORK/attr"; mk_repo "$d" || { fail "P-attr-binary: fixture build failed"; return; }
+  printf '*.md -diff\n' >> "$d/.git/info/attributes"
+  printf 'keep this line\n' > "$d/plugins/soleur/skills/review/SKILL.md"; commit_all "$d" attr
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-attr-binary: a '*.md -diff' attribute still selects (--text)"
+  else fail "P-attr-binary: want [$SBO] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+  d="$WORK/textconv"; mk_repo "$d" || { fail "P-textconv: fixture build failed"; return; }
+  printf '*.md diff=strip\n' >> "$d/.git/info/attributes"; G "$d" config diff.strip.textconv 'sed s/gate-or-skip/x/g'
+  printf 'keep this line\n' > "$d/plugins/soleur/skills/review/SKILL.md"; commit_all "$d" textconv
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-textconv: a textconv driver that rewrites the token away still selects (--no-textconv)"
+  else fail "P-textconv: want [$SBO] selected=1; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
+
+  # P-dedupe / P-hits2 (TD8): two rows sharing one suite list it once; two hit lines read hits=2.
+  d="$WORK/dedupe"; mk_repo "$d" || { fail "P-dedupe: fixture build failed"; return; }
+  printf 'echo "ARM_CHECK refused: x"\nEXEMPT_HEAD=1\n' > "$d/plugins/soleur/skills/review/references/z.md"; commit_all "$d" dedupe
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$PF_OUT" == $'TOKEN_SWEEP suite=plugins/soleur/test/arm-check-sites.test.sh token=a2b-arm-check-refused,a6-exempt-tombstone hits=2 run=bash plugins/soleur/test/arm-check-sites.test.sh\nTOKEN_SWEEP selected=1' ]]; then
+    pass "P-dedupe: two rows on one suite print one line (ids joined, hits summed) and selected=1"
+  else fail "P-dedupe: want one arm-check-sites line + selected=1; got rc=$PF_RC"; dump "$PF_OUT"; fi
+  d="$WORK/hits2"; mk_repo "$d" || { fail "P-hits2: fixture build failed"; return; }
+  printf 'one gate-or-skip\ntwo --token-only\n' > "$d/plugins/soleur/skills/review/references/z.md"; commit_all "$d" hits2
+  run_pf "$d" --base main
+  if (( PF_RC == 0 )) && grep -qxF "TOKEN_SWEEP suite=$SBO token=$SBO_ID hits=2 run=bash $SBO" <<<"$PF_OUT" && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]]; then pass "P-hits2: two hit lines read hits=2"
+  else fail "P-hits2: want hits=2; got rc=$PF_RC"; dump "$PF_OUT"; fi
+
   # P-replay: the real 2c2e7e2d03 (--commit), when this clone has it.
   if git -C "$REPO_ROOT" cat-file -e '2c2e7e2d03^{commit}' 2>/dev/null; then
     run_pf "$REPO_ROOT" --commit 2c2e7e2d03
     if (( PF_RC == 0 )) && [[ "$(suites_of)" == "$ANCH $SBO " ]] && [[ "$(last_line)" == "TOKEN_SWEEP selected=2" ]]; then pass "P-replay: the real 2c2e7e2d03 selects plugin-root-anchoring and ship-battery-owed"
     else fail "P-replay: want [$ANCH $SBO] selected=2; got rc=$PF_RC suites=[$(suites_of)]"; dump "$PF_OUT"; fi
   else
-    pass "P-replay: SKIP (counted) — 2c2e7e2d03 is not in this clone"
+    skip "P-replay: 2c2e7e2d03 is not in this clone"
   fi
 }
 
@@ -269,7 +382,7 @@ section_drift() {
   if (( rc == 0 )) && [[ "$n" == "$(data_rows "$REGISTRY" | grep -c .)" ]] && (( n >= 1 )); then pass "D-real: all $n registry rows pass the drift checks"
   else fail "D-real: the live registry drifted (rc=$rc)"; dump "$out"; fi
   while IFS=$'\t' read -r id _; do
-    if grep -qx "DRIFT_OK id=$id" <<<"$out"; then pass "D-row $id: suite exists, anchor present and matched by the ERE, runner validated"
+    if grep -qx "DRIFT_OK id=$id" <<<"$out"; then pass "D-row $id: suite exists, anchor on a code line and matched by the ERE, runner validated, scope covers the suite's roots"
     else fail "D-row $id: $(grep "id=$id " <<<"$out" | head -3 | tr '\n' ' ')"; fi
   done < <(data_rows "$REGISTRY")
   # D-hint: every failure line names the row id and the fix.
@@ -291,12 +404,13 @@ if [[ "$SECTION" == all && -z "${TSR_PREFLIGHT_OVERRIDE:-}" ]]; then
   MUT="$WORK/mut"; mkdir -p "$MUT" || { echo "FATAL: cannot create $MUT" >&2; exit 2; }
 
   # Drift rows: data mutations on a sandbox copy. drift_row <row> <class> <desc> <mutation-shell-fn>
+  sandbox_sum() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 cat) | cksum; }
   drift_row() {
     local row="$1" cls="$2" desc="$3" fn="$4" d="$MUT/drift-$1" out rc
     mk_drift_root "$d" || { fail "G3-$row: sandbox build failed"; return; }
-    local before; before="$(cat "$d/$REG_REL" "$d"/plugins/soleur/test/arm-check-sites.test.sh 2>/dev/null | cksum)"
+    local before; before="$(sandbox_sum "$d")"
     "$fn" "$d" || { fail "G3-$row: the mutation did not apply"; return; }
-    [[ "$(cat "$d/$REG_REL" "$d"/plugins/soleur/test/arm-check-sites.test.sh 2>/dev/null | cksum)" != "$before" ]] \
+    [[ "$(sandbox_sum "$d")" != "$before" ]] \
       || { fail "G3-$row: the mutation did not land"; return; }
     out="$(drift_check "$d")"; rc=$?
     if (( rc == 1 )) && grep -q "^DRIFT_FAIL\[$cls\]" <<<"$out"; then pass "G3-$row ($desc): RED on drift:$cls"
@@ -310,6 +424,15 @@ PY
   m3() { sed -i 's#^a2b-arm-check-refused\tARM_CHECK refused\t#a2b-arm-check-refused\tARM_CHECK_refused\t#' "$1/$REG_REL"; }
   m4() { sed -i '2,$d' "$1/$REG_REL"; }
   m12() { sed -i 's#\tbash plugins/soleur/test/arm-check-sites.test.sh$#\tbash -c true plugins/soleur/test/arm-check-sites.test.sh#' "$1/$REG_REL"; }
+  m13() { sed -i 's#^\(w4-plugin-root\t[^\t]*\t\)[^\t]*\t#\1^plugins/soleur/skills/.*\\.md$\t#' "$1/$REG_REL"; }
+  # m14: every code-line occurrence of the w4 anchor is rewritten and the literal kept only in a comment.
+  m14() { python3 -I - "$1/apps/web-platform/test/plugin-root-anchoring.test.ts" <<'PY'
+import re, sys
+p = sys.argv[1]; a = "${CLAUDE_PLUGIN_ROOT}/"
+out = [l if re.match(r"\s*(//|/\*|\*)", l) else l.replace(a, "${CLAUDE_PLUGIN_ROOT}|") for l in open(p).read().split("\n")]
+open(p, "w").write("\n".join(out) + "\n// " + a + "\n")
+PY
+  }
 
   # Control: the unmutated sandbox is green.
   d="$MUT/control"; mk_drift_root "$d" && out="$(drift_check "$d")"; rc=$?
@@ -328,6 +451,8 @@ PY
   drift_row 3 anchor-vs-ere "break a row's ERE so the anchor no longer matches" m3
   drift_row 4 floor "empty the registry to its header" m4
   drift_row 12 runner-form "accept a runner outside the two validated forms" m12
+  drift_row 13 scope-root "narrow the w4 scope_ere back to skills/ (misses commands/, agents/, settings)" m13
+  drift_row 14 anchor-not-found "keep the w4 anchor only in a comment of its suite" m14
 
   # Preflight rows: a mutant copy of the preflight, this suite's preflight section run against it.
   pf_row() {  # <row> <expected FAIL label> <desc> <python expression over s>
@@ -353,20 +478,48 @@ PY
   pf_row 9 "P-moved-main:" "diff ref..HEAD instead of the merge-base" 's.replace("RANGE=(\"$MB\" HEAD)", "RANGE=(\"$BASE\" HEAD)")'
   pf_row 10 "P-header-token:" "match +++ b/<path> headers" 's.replace("hdr { next }", "hdr && /^[-+]/ { print path \"\\t\" $0 } hdr { next }")'
   pf_row 11 "P-absent:" "resolve refs before the registry-absent check" 's.replace("if [[ ! -f \"$REG\" ]]; then", "git rev-parse --verify --quiet \"${BASE:-$COMMIT}^{commit}\" >/dev/null || die \"cannot resolve ref\"; if [[ ! -f \"$REG\" ]]; then", 1)'
+  pf_row 15 "P-noprefix:" "drop the pinned a/ b/ prefixes" 's.replace("--src-prefix=a/ --dst-prefix=b/ ", "")'
+  pf_row 16 "P-relative:" "drop --no-relative" 's.replace(" --no-relative", "")'
+  pf_row 17 "P-attr-binary:" "drop --text" 's.replace(" --text", "")'
+  pf_row 18 "P-textconv:" "drop --no-textconv" 's.replace(" --no-textconv", "")'
+  pf_row 19 "P-dedupe:" "print one line per row, not per suite" 's.replace("if [[ -n \"${s_ids[$suite]+x}\" ]]; then", "if false; then")'
+  pf_row 20 "P-hits2:" "count at most one hit line" 's.replace("hits=\"$(grep -acE", "hits=\"$(grep -m1 -acE")'
+
+  # Registry rows: a mutant copy of the registry the preflight fixtures carry. reg_row <row> <label> <desc> <python expr>
+  reg_row() {
+    local row="$1" label="$2" desc="$3" expr="$4" m="$MUT/reg-$1.tsv" out rc=0
+    cp "$REGISTRY" "$m" || { fail "G3-$row: copy failed"; return; }
+    if ! python3 -I - "$m" "$expr" <<'PY'
+import sys
+p, expr = sys.argv[1:3]
+s = open(p).read(); orig = s
+env = {"s": s}; exec("s = " + expr, {}, env); s = env["s"]
+if s == orig: sys.exit(7)
+open(p, "w").write(s)
+PY
+    then fail "G3-$row ($desc): the mutation did not land (the expression no longer matches the registry)"; return; fi
+    out="$(TSR_REGISTRY_OVERRIDE="$m" bash "${BASH_SOURCE[0]}" preflight 2>&1)" || rc=$?
+    if (( rc != 0 )) && grep -q "^\[FAIL\] $label" <<<"$out"; then pass "G3-$row ($desc): RED on $label"
+    else fail "G3-$row ($desc): survived or failed elsewhere (rc=$rc), want [FAIL] $label"; dump "$(grep -E '^\[FAIL\]' <<<"$out" | head -6)"; fi
+  }
+  reg_row 21 "P-commands-scope:" "w4 scope_ere back to skills/ only" 's.replace("\t^(plugins/soleur/.*\\.md|\\.claude/settings\\.json)$\t", "\t^plugins/soleur/skills/.*\\.md$\t")'
+  reg_row 22 "P-rejected-spelling:" "w4 ere back to the accepted spelling only" '__import__("re").sub(r"(?m)^(w4-plugin-root\t)[^\t]*", lambda m: m.group(1) + r"\$\{CLAUDE_PLUGIN_ROOT\}/", s)'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 16 preflight + 6 drift (D-real, 4 D-row, D-hint) + control + 12 mutation rows + the row-2 preflight half = 36.
+# The floor counts ALWAYS-RUN rows only; a skip (P-replay without 2c2e7e2d03) is neither a pass nor floor credit.
+# 23 always-run preflight + 7 drift (D-real, 5 D-row, D-hint) + control + 7 drift mutation rows + the row-2
+# preflight half + 13 preflight mutation rows + 2 registry mutation rows = 54. P-replay adds 1 when it runs.
 # A section run or a run against a mutant executes fewer rows and ends here by design: mutation rows score on the
 # named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=36
+FLOOR=54
 if (( TOTAL < FLOOR )); then
-  printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
+  printf '[FATAL] only %d assertions ran (floor %d, %d skipped) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR" "$SKIPS"
   exit 1
 fi
 echo ""
-echo "=== token-sweep-registry: $((PASSES - SELFTEST_PASSES)) passed, $FAILS failed ==="
+echo "=== token-sweep-registry: $((PASSES - SELFTEST_PASSES)) passed, $FAILS failed, $SKIPS skipped ==="
 (( FAILS == 0 )) || exit 1
 exit 0
