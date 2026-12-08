@@ -21,6 +21,7 @@
 run_health_dir: .soleur/runs/feat-one-shot-13199-r2-move-next-phase-20261207T171314Z
 
 ## Operator Constraints
+
 - ci-is-the-gate: owner chose CI over the local affected gate on 2026-12-08 ("shall we rely on CI instead?"); the local gate is not run again in this session.
 
 - constraint: Hard rules, never print token values.
