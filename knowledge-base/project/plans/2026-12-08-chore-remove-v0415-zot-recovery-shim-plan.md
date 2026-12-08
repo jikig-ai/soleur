@@ -633,3 +633,18 @@ local; shell control flow wrapped around the whole extraction block; a third job
 Battery: 48 mutants (the lead's battery plus every survivor the verification and escalated seats reported, each
 re-targeted at a dispatch job where its first spelling landed elsewhere) RED, control 9/9; origin/main's shim tree
 RED on T7, T8 and T9; `CI=1 SOLEUR_SUBAGENT=1` 9/9.
+
+## Review amendment 5 — 2026-12-08 (#13708 verification of the escalated round)
+
+Corrections to amendment 4: its `%{` check caught only lines starting with `%{`, and its count messages printed
+nothing (the regex matched a literal backslash). The verification seat also re-spelled the two remaining classes: a
+mid-line `%{ if }` or a `${...}` ternary that redefines `exit` inside the extraction block, and a
+`terraform -chdir=. apply` in the stamp step or a re-plan inside the apply step.
+
+Class fixes: T7 refuses any template logic inside the extraction block (every `%{`, and every `${...}` that is not a
+bare variable); T9 requires the job's only `terraform plan`/`apply` lines to be the plan step's and the apply step's,
+and refuses `BASH_ENV` in any step. The count messages now print the lines found. The T9 header's limits also
+include "edits outside these two jobs".
+
+Battery (a scratch harness, not committed; recorded here so the counts can be re-derived from the listed classes):
+54 mutants RED, control 9/9.

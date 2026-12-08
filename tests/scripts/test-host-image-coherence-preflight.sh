@@ -146,8 +146,8 @@ t_missing_pinned_aborts() {
 #    image-keyed exception identifiers remain.
 #  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
 #    adjacent lines; SEED, GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
-#    by its assignment and the compare only; no `%{` template directive inside the host-script
-#    extraction block, and no `/* */` block comment in server.tf.
+#    by its assignment and the compare only; no template logic inside the host-script extraction
+#    block (no `%{`, no `${...}` other than a bare variable), and no `/* */` comment in server.tf.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local, and shell control flow wrapped around the whole extraction block from outside it.
 # Tracked in #13737.
@@ -224,14 +224,18 @@ check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent line
 ci_code = [l for l in ci if not is_comment(l)]
 b = exact(ci, "# BEGIN host-script extraction (#5921) \u2014 verify + launch the baked bootstrap installer.")
 e = exact(ci, "# END host-script extraction (#5921)")
-check("cloud-init: one host-script extraction block with no %{ template directive inside it",
-      len(b) == len(e) == 1 and b[0] < e[0] and not any(l.startswith("%{") for l in ci[b[0]:e[0]]))
+block = [l for l in ci[b[0]:e[0]] if not is_comment(l)] if len(b) == len(e) == 1 and b[0] < e[0] else None
+check("cloud-init: exactly one host-script extraction block", block is not None)
+# Template logic inside the block is the exception's shape: refuse every %{ directive, and every
+# ${...} interpolation that is not a bare variable (a ternary or call can rewrite the boot check).
+logic = [l for l in (block or []) if "%{" in l
+         or any(not re.fullmatch(r"[a-z_]+", x) for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
+check(f"cloud-init: template logic inside the extraction block: {logic}", not logic)
 def where(rx):
     return [f"{i + 1}: {l}" for i, l in enumerate(ci) if not is_comment(l) and re.search(rx, l)]
-check(f"cloud-init: SEED assigned on exactly 1 code line (found {where(r'\\bSEED=')})",
-      len(where(r"\bSEED=")) == 1)
-check(f"cloud-init: GOT assigned on exactly 1 code line (found {where(r'\\bGOT=')})",
-      len(where(r"\bGOT=")) == 1)
+seed_at, got_at = where(r"\bSEED="), where(r"\bGOT=")
+check(f"cloud-init: SEED assigned on exactly 1 code line (found {seed_at})", len(seed_at) == 1)
+check(f"cloud-init: GOT assigned on exactly 1 code line (found {got_at})", len(got_at) == 1)
 check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
       len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
 check("cloud-init: host_scripts_content_hash on exactly 1 code line",
@@ -277,7 +281,8 @@ t_preflight_asks_for_tree_hash() {
 #    plan_only; the apply runs the saved `tfplan`;
 #  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
 #    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
-#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere.
+#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere and no
+#    step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
 # job discovery), and edits outside these two jobs. Tracked in #13737.
@@ -325,6 +330,7 @@ PIN_LINES = [
     'echo "pinned=${PINNED}" >> "$GITHUB_OUTPUT"',
 ]
 PLAN_VAR = '-var="image_name=${PINNED}" 2>&1 | tf_redact_random_ids'
+PLAN_LINE = "terraform plan -no-color -input=false -out=tfplan \\"
 APPLY_LINE = "terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then"
 STAMP_LINE = "printf 'BOOT_TRAIL_SINCE=%s\\n' \"$(date -u +%s)\" >> \"$GITHUB_ENV\""
 PLAN_ONLY = ("inputs.plan_only != true", "${{ inputs.plan_only != true }}")
@@ -362,7 +368,7 @@ for job in ("web_host_create", "web_host_replace"):
     want = [steps[p].get("name"), steps[q].get("name"), steps[r].get("name"),
             "Stamp boot-trail run anchor (" + ("create" if job == "web_host_create" else "replace") + ")",
             steps[a].get("name")]
-    check(f"{job}: steps from pin to apply are {names} (want {kinds} in that order)",
+    check(f"{job}: steps from pin to apply are {names} (want {kinds} in that order, the stamp named {want[3]!r})",
           (p, q, r, a) == (p, p + 1, p + 2, p + 4) and names == want)
 
     pre_step = steps[q]
@@ -399,8 +405,14 @@ for job in ("web_host_create", "web_host_replace"):
     env_writes = [l for st in steps[p + 1:a + 1] for l in lines(st) if "GITHUB_ENV" in l]
     check(f"{job}: GITHUB_ENV writes after the pin step: {env_writes} (want the boot-trail stamp only)",
           env_writes == [STAMP_LINE])
-    applies = [l for l in lines(steps[a]) if l.startswith("terraform apply")]
-    check(f"{job}: apply runs {applies} (want the saved tfplan: {APPLY_LINE!r})", applies == [APPLY_LINE])
+    tf = [(n, l) for n, st in enumerate(steps) for l in lines(st)
+          if re.search(r"\bterraform\b", l) and re.search(r"\b(plan|apply)\b", l) and not l.startswith("echo")]
+    want_tf = [(r, PLAN_LINE), (a, APPLY_LINE)]
+    check(f"{job}: terraform plan/apply invocations are {[l for _, l in tf]} (want the plan step's "
+          f"{PLAN_LINE!r} and the apply step's saved-tfplan {APPLY_LINE!r})", tf == want_tf)
+    benv = [l for st in steps for l in lines(st) if "BASH_ENV" in l] + \
+           [k for st in steps for k in (st.get("env") or {}) if "BASH_ENV" in str(k)]
+    check(f"{job}: BASH_ENV set or written: {benv}", not benv)
 
 if failures:
     print("; ".join(failures))
