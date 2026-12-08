@@ -19,22 +19,24 @@ gate's own contract, or in an open issue's newest comment.
 **What happened.** Workflows failed to start repo-wide on 2026-12-07. Measured afterwards with
 `gh api "repos/{owner}/{repo}/actions/runs?created=2026-12-07&status=startup_failure"`, the repo had 52
 `startup_failure` runs that day: 48 in the 19:00Z hour, 3 in the 20:00Z hour, and one isolated run at
-09:46Z. The last was at 20:50Z. Four of them were on PR-3a's branch. The PR body records that two verify
-dispatches "failed to start during GitHub's Actions outage". The ship session also saw `pull_request`
-events that produced no run at all. That came from the session's own observation and was not re-measured
-here.
+09:46Z. The last was at 20:50Z. Four of them were on PR-3a's branch, plus one CodeQL run on
+`refs/pull/13692/head`. The PR body records that two verify dispatches "failed to start during GitHub's
+Actions outage". Events were dropped too: the PR's `ready_for_review` at 19:35:19Z produced no `ci.yml`
+run at all (`gh api "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=<branch>&created=2026-12-07"`).
 
-**Recovery.** Once Actions recovered, `gh pr ready --undo` and then `gh pr ready` re-fired the event, so
-the PR got a fresh `ci.yml` run on the same head.
+**Recovery, from the run records.** `gh pr ready --undo` then `gh pr ready` at 19:42Z, still inside the
+burst, did produce `pull_request` runs (19:46Z, 19:47Z and 19:49Z, all on head `5009c9aa`), but all
+three ended `cancelled`. The first green `ci.yml` run was at 20:04Z on a later head, `d659a4d8`, after
+further pushes. So the re-fire works mid-burst in the sense that events arrive again; it is not by itself
+what produced the green run.
 
 **Already on file.** `plugins/soleur/skills/ship/references/ready-run-wait.md` documents this as the
 "`--undo` then ready" recovery (`RECOVERY pointer reason=stalled|stale-row`). It also has a separate
 re-fire procedure for a CLA check that hit `startup_failure` (close/reopen, or an empty commit on a
 bot-prefixed branch); see `workflow-patterns/2026-11-17-merge-queue-ate-byte-headroom-and-cla-startup-failure-needs-reopen.md`.
-The one thing to add: on a **repo-wide** `startup_failure` burst, the cause is on GitHub's side, so a
-re-fire during the burst has nothing to fix it. That is inferred and was not measured here. Count the
-burst first (the query above, narrowed to the current hour), and re-fire only after a new run elsewhere in
-the repo has started normally.
+Its warning to look at the Actions tab before undoing (an `--undo` cancels an in-flight ready run) applies
+here too. On a repo-wide burst, the `startup_failure` query above, narrowed to the current hour, tells
+you whether the cause is on GitHub's side before you spend a re-fire.
 
 ## 2. net-issue-flow counted another session's issue as this PR's filing
 
@@ -45,17 +47,15 @@ branch. The issue body names `#13692`. `net-issue-flow.sh` counts any issue that
 **and** whose body cites `#N`, so it counted #13695 as filed by PR-3a. That made NET = +1, and the gate
 blocked.
 
-**Resolution.** PR-3a really did fix #13695: it landed the test and the migration together, which is the
-issue's own resolution option 1. Adding `Closes #13695` to the PR body was therefore the honest fix, not a
-workaround. The gate then counted it as closed as well as filed, and passed.
+**Resolution.** PR-3a's own change resolved issue 13695: it landed the test and the migration together,
+which is that issue's resolution option 1. Adding the close keyword for that issue to the PR body was
+therefore the honest fix, not a workaround. The gate then counted it as closed as well as filed, and passed.
 
 **Already on file.** The gate's contract (`net-issue-flow.sh` header, attribution arm 1) says this is how
-it attributes filings. It cannot tell who filed an issue, only that its body cites the PR. When a foreign
-filing blocks a PR, use this rule:
-
-- The PR resolves the issue: write `Closes #N` with one clause saying how. That is what PR-3a did.
-- The PR does not resolve it: write no `Closes`. Use the documented override, with its justification
-  naming the foreign author or session. Never edit the other issue's body to drop the citation.
+it attributes filings. It cannot tell who filed an issue, only that its body cites the PR. The rule for a
+foreign filing (close it only if this PR resolves it, else override; never edit the other issue) is now in
+`plugins/soleur/skills/ship/SKILL.md`, after the net-issue-flow override section. That rule itself was
+new in this PR; only the attribution mechanism was already on file.
 
 The underlying cause, an unmerged migration applied to shared dev before merge, is covered by
 `2026-11-29-an-unmerged-migration-is-frozen-once-the-dev-lane-applied-it.md` and
@@ -76,34 +76,40 @@ and "the engine was killed" on any input. The ship session got past it by runnin
 | host **1.181.0** in a scratch venv, same input | rc 2, `-11`: **the version is not the cause** |
 | docker `semgrep/semgrep:1.181.0`, same input | rc 0 |
 | host 1.188.0 under `ulimit -s unlimited` | rc 0, `Ran 1 rule on 1 file` |
+| host 1.188.0 under `ulimit -s` 32768, 65536 or 262144 (review seat, same day) | rc 0 |
 
-The host's soft stack limit is 16384 KB, and the hard limit is unlimited. `-11` is SIGSEGV, a stack
-overflow in semgrep-core's OCaml runtime. It is not the SIGKILL `-9` from tmpfs pressure described in
+The host's soft stack limit is 16384 KB, and the hard limit is unlimited. `-11` is SIGSEGV. That it is a
+stack overflow is inferred from the table: raising only the stack limit makes it pass. Host 1.181.0 was
+not re-run under a raised limit. A doubled limit is already enough, which matters for #10082: the gate
+can raise the soft limit to a bounded value rather than `unlimited`. It is not the SIGKILL `-9` from
+tmpfs pressure described in
 `2026-12-03-eight-review-rounds-and-the-loop-had-no-total-cap.md`. Treat those two exit codes
 separately.
 
-**Already on file.** #10082 ("Required Semgrep review gate crashes before scanning files") has a newest
-comment, posted 2026-12-07T19:47Z by another session, that measured the same stack-size dependence and
-proposes the fix. The fix: raise the soft stack limit in `review-scan-gate.sh` before it invokes semgrep,
+**Already on file.** #10082 ("Required Semgrep review gate crashes before scanning files") already had,
+at ship time, a comment posted 2026-12-07T19:47Z that measured the same stack-size dependence and
+proposes the fix. (The issue's newest comment, 2026-12-08, is this session's re-measurement.) The fix: raise the soft stack limit in `review-scan-gate.sh` before it invokes semgrep,
 and record the limit in the receipt. The docker detour cost time that a search of open issues for the
 exact error string (`semgrep-core exited with -11`, or the gate's `refuse semgrep-status`) would have
 saved. Until #10082 lands, the local workaround is
-`(ulimit -s unlimited; bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <paths>)`.
+`(ulimit -s unlimited && bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <paths>)`; the
+`&&` keeps the gate from running at the old limit on a host whose hard limit refuses the raise.
 
 ## 4. live-verify cannot run on the ubuntu-26.04 runner (#13706)
 
 **What happened.** The `live-verify` job of `web-platform-release.yml` runs on `ubuntu-latest`, which now
 resolves to `ubuntu-26.04`. There, Playwright 1.58.2 refuses with
-`Playwright does not support chromium on ubuntu26.04-x64`. The gate records
-`CANT-RUN:no-result-line:outcome=skipped` and marks the release run red, even though the deploy itself
+`Playwright does not support chromium on ubuntu26.04-x64`. The gate records a
+`CANT-RUN:no-result-line` result (the exact token is quoted in #13706) and marks the release run red, even though the deploy itself
 succeeded (production served a descendant of the merge, and `/health` reported `supabase: connected`).
 
-**Why it is the one with no answer on file.** Unlike 1–3, this one blocks **every** deploy whose diff
-touches `apps/web-platform/scripts/live-verify/trigger-paths.txt`. Deploys that do not trigger it stay
-green only because the harness is skipped. Two older learnings had already noted that Playwright does not
+**On file, but never checked against the gate it blocks.** Unlike 1–3, this one blocks **every** deploy
+whose diff touches a path listed in `apps/web-platform/scripts/live-verify/trigger-paths.txt`. Deploys
+that do not trigger it stay green only because the harness is skipped. Two older learnings had already noted that Playwright does not
 support ubuntu26.04 (`test-failures/2026-06-29-playwright-tohaveclass-auto-retries-poll-swap-is-noop.md`,
 `best-practices/2026-06-17-column-relocation-sweep-multiline-and-injected-resolver-needs-direct-test.md`),
-both for local or e2e runs. Nobody connected that to a blocking post-deploy gate still on `ubuntu-latest`
+both for local or e2e runs, and `plugins/soleur/skills/qa/references/browser-preflight.md` covers it for
+QA. Nobody connected that to a blocking post-deploy gate still on `ubuntu-latest`
 until it fired. The fix is tracked in #13706.
 
 ## Key Insight
@@ -129,8 +135,8 @@ Errors from the 2026-12-08 compound session, plus the ship session's forwarded o
 2. **An inherited framing, "semgrep 1.188.0 engine killed", read as a version regression.** Measured: host
    1.181.0 fails the same way, and `ulimit -s unlimited` fixes 1.188.0. Recovery: re-measured with a local
    rule on an empty file. **Prevention:** before recording a version as the cause, run the previous
-   version on the same host. The Phase 0.5 inherited-framing gate already covers this, and it caught this
-   case.
+   version on the same host. compound's Phase 0.5 inventory bullet on "a framing INHERITED from a sibling
+   artifact" already asks for this.
 3. **The first semgrep re-measurement used a registry rule with `--quiet`, which returned rc 2 and no
    reason.** Recovery: re-ran with a local rule file and without `--quiet`, which printed `-11`.
    **Prevention:** probe the engine with a local rule file, so that registry access and engine health are
@@ -145,8 +151,12 @@ Errors from the 2026-12-08 compound session, plus the ship session's forwarded o
    from `origin/main`. **Prevention:** the flag-create skill already says to substitute the worktree that
    holds the change. For `--flagsmith-only`, that means a tree containing the merged wiring.
 7. **The forwarded ship-session stalls (sections 1, 2 and 4)** are recorded above with their recovery.
-   **Prevention:** section 1 adds the burst count before any re-fire, section 2 gives the
-   foreign-filing rule, and section 4 is fixed under #13706.
+   **Prevention:** section 1 points at the existing recovery and its Actions-tab warning, section 2's
+   foreign-filing rule is now in the ship skill, and section 4 is fixed under #13706.
+8. **This learning's first draft stated claims beyond what was measured**: a recovery it called successful
+   (the run records show the mid-burst runs cancelled), host 1.181.0 "passing under `unlimited`" (never
+   run), and a wrong "newest comment". The review panel caught all three. **Prevention:** in a learning,
+   attach the query to every timeline claim, as section 1 now does.
 
 ## Tags
 
