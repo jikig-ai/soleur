@@ -375,7 +375,7 @@ logs:
   where: 'GitHub Actions run logs for apply-web-platform-infra.yml; Sentry and Better Stack for host boots'
   retention: 'GitHub Actions 90 days; Sentry and Better Stack per project retention'
 discoverability_test:
-  command: 'git grep -c -F "<<<''local.host_scripts_content_hash''" -- .github/workflows/apply-web-platform-infra.yml apps/web-platform/infra/scripts/host-image-coherence-preflight.sh'
+  command: 'git grep -c -F "''local.host_scripts_content_hash''" -- .github/workflows/apply-web-platform-infra.yml apps/web-platform/infra/scripts/host-image-coherence-preflight.sh'
   expected_output: "apply-web-platform-infra.yml:2, host-image-coherence-preflight.sh:1"
 ```
 
