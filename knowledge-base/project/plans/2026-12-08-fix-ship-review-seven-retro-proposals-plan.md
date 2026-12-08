@@ -69,7 +69,7 @@ the Review-Evidence comment against the arm check's parser.
   second fence, gated on a type-check-input diff and unchained. Parts 2 and 3 are not on `main`.
 - **Set B p3(a)** belongs to open #13439; its evidence comment is already posted there ("More evidence from
   PR #13586 (retrospective proposal pr13586-p3, part a ...)", counted 1 matching comment). No code here.
-- **#13597** is OPEN; the deferral reason was ship/SKILL.md byte headroom only (CTO R3 on #13578).
+- **#13597** is OPEN; the deferral reason was ship/SKILL.md byte headroom (CTO R3 on #13578).
 - **#13439** OPEN, **#13578/#13657/#13586/#13111** MERGED (as the proposals state). Collision pre-check:
   #13597 and #13439 have no open PR; #13707 is this PR (self-hit).
 - **CTO ruling comment 7493468762** (A1-A7) read in full; the replay objects it names exist locally but are pre-squash branch commits, NOT ancestors of origin/main
@@ -77,7 +77,7 @@ the Review-Evidence comment against the arm check's parser.
   lack them and each replay has a counted SKIP plus a synthesized twin: 77ac470c4e (`M` one `.md`, `(CI red)`
   subject; it adds words and also strips markdown link syntax), 5f073f2417 (`M` one `.md`, adds words; exact counts
   are re-measured at implementation with the script's own word-diff), #13111's third fix is
-  `f914b39541` (two `scripts/*.tsv` plus `tests/scripts/test-bastion-host-replace-workflow.sh`, 4777 added
+  `f914b39541` (two `scripts/*.tsv` plus `tests/scripts/test-bastion-host-replace-workflow.sh`, 524 added
   words; identified by `8b7012551a` "Supersedes f6c4248997, whose full 4/4 covered f914b39541 unread").
 - **B-p1 root cause confirmed on this host:** `git config core.hooksPath` = `~/.local/share/soleur/git-hooks`,
   which holds only `pre-commit`, so lefthook's `pre-push: ratchet-lane` (`lefthook.yml` `ratchet-lane:

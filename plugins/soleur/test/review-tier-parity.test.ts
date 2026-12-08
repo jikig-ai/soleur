@@ -259,8 +259,12 @@ function eligibleVar(name: string): string {
   return all[0][1];
 }
 
-// The ruled A3 list (CTO amendment A3, decision-challenges.md).
-const A3_PROHIBITION_WORDS = "never not no only must unless except always refuse deny block forbid cannot";
+// The ruled A3 list (CTO amendment A3, inflected forms added by ruling RV1;
+// decision-challenges.md).
+const A3_PROHIBITION_WORDS =
+  "never not no nor none nothing neither only must unless except always without " +
+  "refuse refuses refused refusing deny denies denied denying block blocks blocked blocking " +
+  "forbid forbids forbade forbidden forbidding cannot";
 
 describe("CI-red reduced round parity (D5)", () => {
   test("pin 1: review.workflow.js still refuses --fix-round / --since", () => {
@@ -297,18 +301,17 @@ describe("CI-red reduced round parity (D5)", () => {
     ).toBe(canonical);
   });
 
-  test("pin 3: the script's 15 REASONS tokens equal item 4's ineligible:<reason> tokens", () => {
+  // Ruling RV2: item 4 no longer restates the ordered list; every reason it does name
+  // must be one the script can print (a subset, not an equality).
+  test("pin 3: every ineligible:<reason> item 4 names is one of the script's 16 REASONS", () => {
     const reasons = eligibleVar("REASONS").split(/\s+/);
-    expect(reasons.length).toBe(15);
-    expect(new Set(reasons).size, "REASONS has no duplicate").toBe(15);
+    expect(reasons.length).toBe(16);
+    expect(new Set(reasons).size, "REASONS has no duplicate").toBe(16);
     const item = item4(REF);
-    const written = new Set([...item.matchAll(/ineligible:([a-z][a-z-]*)/g)].map((m) => m[1]));
-    expect([...written].sort()).toEqual([...reasons].sort());
-    // And the "in check order" sentence lists them in the script's order.
-    const ordered = item.match(/The reasons, in check order: ([^\n]*?)\. /);
-    expect(ordered, "item 4 carries 'The reasons, in check order:'").not.toBeNull();
-    const seq = [...ordered![1].matchAll(/`ineligible:([a-z-]+)`/g)].map((m) => m[1]);
-    expect(seq).toEqual(reasons);
+    const written = [...item.matchAll(/ineligible:([a-z][a-z-]*)/g)].map((m) => m[1]);
+    expect(written.length, "item 4 names at least one reason").toBeGreaterThan(0);
+    const unknown = written.filter((r) => !reasons.includes(r));
+    expect(unknown, "item 4 names a reason the script cannot print").toEqual([]);
   });
 
   test("pin 4: the prohibition list equals item 4's A3 list", () => {

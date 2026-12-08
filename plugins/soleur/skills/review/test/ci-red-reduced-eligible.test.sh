@@ -16,7 +16,9 @@
 # (a shallow CI checkout lacks them): an absent object prints a counted SKIP, never a
 # silent pass.
 #
-# Mutation matrix (plan Guard 5) — each must redden at least the named rows:
+# Mutation targets (plan Guard 5). This suite does NOT apply these mutations; they were
+# applied by hand when the rows were written, and each is the mutation that should
+# redden at least the named rows:
 #   1 skip added-words              -> 77ac470c4e/5f073f2417 twins, added-words row
 #   2 skip the (P[1-3]) subject     -> f914b39541/c45b5c187f twins, closes-finding row
 #   3 drop a prohibition word       -> prohibition-word rows (+ review-tier-parity pin 4)
@@ -28,6 +30,10 @@
 #   8 skip no-full-panel            -> no-full-panel rows
 #   9 count the +++ b/... header    -> eligible control rows turn ineligible
 #  10 anchor on the EARLIEST panel  -> two-panels row (false uncovered-commit)
+#  11 drop a hermetic diff flag or the no-hunk fail-closed -> hermetic-diff rows
+#  12 skip contraction folding / code-text -> contraction rows, code-text rows
+#  13 count `full` as the escalation, or let `full` cover a CI-Red-Fix commit -> RV4 rows
+#  14 skip the merge ancestry or `diff-tree --cc` check -> side-branch / resolution rows
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -94,7 +100,8 @@ R=""
 gx() { assert_fixture_dir "$R"; git -C "$R" "$@"; }
 
 TEST_FILE="plugins/x/test/guide.test.sh"
-GUIDE_V1=$'# Guide\n\nThe guide explains alpha beta gamma delta epsilon.\nA rule: you must never skip the zeta step.\nReaders `cannot` see the eta note.\nSecond line with GUIDE_TOKEN here.\n'
+RSQ=$'\342\200\231'   # U+2019, the curly apostrophe, as bytes (locale-independent)
+GUIDE_V1=$'# Guide\n\nThe guide explains alpha beta gamma delta epsilon.\nA rule: you must never skip the zeta step.\nReaders `cannot` see the eta note.\nSecond line with GUIDE_TOKEN here.\nWriters don\'t touch theta and can'"$RSQ"$'t touch iota.\nThe check refused kappa.\nRun `lint-fast` then lambda ! mu || nu.\n\n```bash\necho omicron pi\n```\n'
 
 wfile() {  # $1 = repo-relative path, $2 = content
   assert_fixture_dir "$R"
@@ -164,14 +171,18 @@ attest() {
     "Reviewed-Fix-Round: $1" "Reviewed-Commit: $(gx rev-parse HEAD)" "Reviewed-Fix-Range: $2..$3"
 }
 
-# standard_prefix <name> — panel, one fix, a full attestation over it: the shape after a
-# first targeted round, ready for the CI-red candidate.
+# standard_prefix <name> — panel, one fix with a targeted `full` attestation, then the fix
+# after the verification pass with its `escalated` attestation over the cumulative range:
+# the shape after the first escalation, ready for the CI-red candidate (RV4).
 standard_prefix() {
   new_repo "$1"
   panel "full 9/9 agents"
   fix_commit 1
-  local c1; c1="$(gx rev-parse HEAD)"
+  local c1 c2; c1="$(gx rev-parse HEAD)"
   attest "full 3/3 agents" "$PANEL_SNAP" "$c1"
+  fix_commit 2
+  c2="$(gx rev-parse HEAD)"
+  attest "escalated 9/9 agents" "$PANEL_SNAP" "$c2"
 }
 
 # A word-deletion edit with no prohibition word: "gamma delta" leaves the first line.
@@ -181,13 +192,15 @@ edit_delete_words() {
 
 # candidate <subject> [trailer-mode] — stage the worktree edit and commit it as F with a
 # CI-Red-Fix trailer naming F's own tree (A6, local-pass=<F^{tree}>). trailer-mode:
-#   ok (default) | none | badtree | nokey | badtoken | notest
+#   ok (default) | none | badtree | nokey | badtoken | notest | two | dupkey
 candidate() {
   local subject="$1" mode="${2:-ok}" tree tr
   gx add -A
   tree="$(gx write-tree)" || { echo "FATAL: write-tree" >&2; exit 2; }
   case "$mode" in
     ok)       tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G1 token=GUIDE_TOKEN local-pass=$tree" ;;
+    two)      tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G1 token=GUIDE_TOKEN local-pass=$tree"$'\n'"CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G2 token=GUIDE_TOKEN local-pass=$tree" ;;
+    dupkey)   tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G1 row=G2 token=GUIDE_TOKEN local-pass=$tree" ;;
     badtree)  tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G1 token=GUIDE_TOKEN local-pass=0000000000000000000000000000000000000000" ;;
     nokey)    tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE token=GUIDE_TOKEN local-pass=$tree" ;;
     badtoken) tr="CI-Red-Fix: check=test-scripts test=$TEST_FILE row=G1 token=NOT_IN_THE_TEST local-pass=$tree" ;;
@@ -209,8 +222,18 @@ run_sut() {  # run in the current row repo (read-only); sets OUT/RC
 }
 # expect <row label> <expected: eligible | reason>
 expect() {
-  local label="$1" want="$2"
   run_sut --head "$F"
+  verdict "$1" "$2"
+}
+# expect_env <row label> <expected> <NAME=value...> — the SUT alone runs with the extra
+# environment (a hostile diff config); the fixture's own git writes never see it.
+expect_env() {
+  local label="$1" want="$2"; shift 2
+  OUT="$(cd "$R" && env "$@" bash "$SUT" --head "$F" 2>"$TMP/err")"; RC=$?
+  verdict "$label" "$want"
+}
+verdict() {
+  local label="$1" want="$2"
   if [[ "$want" == eligible ]]; then
     assert "$label -> eligible" \
       '[[ "$RC" -eq 0 && "$OUT" == "ci-red-reduced: eligible" ]]' \
@@ -327,6 +350,26 @@ wfile docs/guide.md "${GUIDE_V1/gamma/omega}"
 candidate "review: reword the cited line (CI red)"
 expect "a one-word rewording" added-words
 
+# ── hermetic diffs (E1): user diff config must not empty the word diff ────────────
+# Each row runs the SUT on a one-word rewording (it ADDS a word) under a config that,
+# without --no-ext-diff/--no-color/--text/--no-textconv, leaves the word diff with no
+# parsable hunk and the scan read nothing.
+standard_prefix hermetic
+wfile docs/guide.md "${GUIDE_V1/gamma/omega}"
+candidate "review: reword the cited line (CI red)"
+expect_env "GIT_EXTERNAL_DIFF set" added-words GIT_EXTERNAL_DIFF=true
+expect_env "diff.external via GIT_CONFIG_COUNT/KEY/VALUE" added-words \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=true
+expect_env "color.diff=always" added-words \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.diff GIT_CONFIG_VALUE_0=always
+ATTR="$(gx rev-parse --git-path info/attributes)"; [[ "$ATTR" == /* ]] || ATTR="$R/$ATTR"
+mkdir -p "$(dirname "$ATTR")"
+printf '*.md diff=flat\n' >"$ATTR"
+expect_env "a textconv driver that prints nothing" added-words \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.flat.textconv GIT_CONFIG_VALUE_0=true
+printf '*.md -diff\n' >"$ATTR"
+expect "'*.md -diff' in .git/info/attributes" added-words
+
 # ── prohibition-word ──────────────────────────────────────────────────────────────
 standard_prefix prohib
 wfile docs/guide.md "${GUIDE_V1/must never skip/must skip}"
@@ -337,6 +380,44 @@ standard_prefix prohib_punct
 wfile docs/guide.md "${GUIDE_V1/Readers \`cannot\` see/Readers see}"
 candidate "review: drop a word (CI red)"
 expect "deleting a backticked \`cannot\` (punctuation stripped)" prohibition-word
+
+# Contractions (E2): the tokenizer split "don't" into "don" + "t"; n't now reads " not".
+standard_prefix prohib_dont
+wfile docs/guide.md "${GUIDE_V1/"don't "/}"
+candidate "review: drop a word (CI red)"
+expect "deleting \"don't\"" prohibition-word
+
+standard_prefix prohib_cant
+wfile docs/guide.md "${GUIDE_V1/"can${RSQ}t "/}"
+candidate "review: drop a word (CI red)"
+expect "deleting \"can't\" with a curly apostrophe" prohibition-word
+
+# Inflected forms are listed explicitly (RV1): "refused" is not "refuse".
+standard_prefix prohib_inflected
+wfile docs/guide.md "${GUIDE_V1/"refused "/}"
+candidate "review: drop a word (CI red)"
+expect "deleting the inflected 'refused'" prohibition-word
+
+# ── code-text (RV1) ───────────────────────────────────────────────────────────────
+standard_prefix code_fence
+wfile docs/guide.md "${GUIDE_V1/"omicron pi"/omicron}"
+candidate "review: drop a word (CI red)"
+expect "deleting a plain word on a line inside a fenced block" code-text
+
+standard_prefix code_inline
+wfile docs/guide.md "${GUIDE_V1/"\`lint-fast\` "/}"
+candidate "review: drop a word (CI red)"
+expect "deleting an inline-code token" code-text
+
+standard_prefix code_bang
+wfile docs/guide.md "${GUIDE_V1/"! "/}"
+candidate "review: drop a token (CI red)"
+expect "deleting a bare '!'" code-text
+
+standard_prefix code_oror
+wfile docs/guide.md "${GUIDE_V1/"|| "/}"
+candidate "review: drop a token (CI red)"
+expect "deleting a bare '||'" code-text
 
 # ── test-file-changed ─────────────────────────────────────────────────────────────
 # The named test changed earlier in the range (a covered fix round edited it): the test
@@ -370,9 +451,17 @@ standard_prefix trailer_notest
 edit_delete_words; candidate "review: drop words (CI red)" notest
 expect "the named test file does not exist at F" trailer
 
+standard_prefix trailer_two
+edit_delete_words; candidate "review: drop words (CI red)" two
+expect "two CI-Red-Fix trailers" trailer
+
+standard_prefix trailer_dupkey
+edit_delete_words; candidate "review: drop words (CI red)" dupkey
+expect "a duplicate key inside one CI-Red-Fix trailer" trailer
+
 # ── uncovered-commit ──────────────────────────────────────────────────────────────
 standard_prefix uncovered
-fix_commit 2   # a fix commit after the full attestation, read by no seat
+fix_commit 3   # a fix commit after the escalated attestation, read by no seat
 edit_delete_words; candidate "review: drop words (CI red)"
 expect "a fix commit no full round covers" uncovered-commit
 
@@ -394,6 +483,28 @@ panel "full 9/9 agents"
 edit_delete_words; candidate "review: drop words (CI red)"
 expect "no full fix round since the anchor" escalation-owed
 
+# Only targeted `full` rounds since the anchor: the first escalation is still owed (RV4).
+new_repo esc_fullonly
+panel "full 9/9 agents"
+fix_commit 1; c1="$(gx rev-parse HEAD)"; attest "full 3/3 agents" "$PANEL_SNAP" "$c1"
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "targeted full rounds only, no escalated attestation" escalation-owed
+
+# A commit carrying CI-Red-Fix: is covered only by an `escalated` attestation (RV4).
+standard_prefix crf_full
+edit_delete_words; candidate "review: drop words (CI red)"
+f1="$F"; attest "full 3/3 agents" "$PANEL_SNAP" "$f1"
+wfile docs/guide.md "$(printf '%s' "${GUIDE_V1/gamma delta /}" | sed 's/ beta//')"$'\n'
+candidate "review: drop another word (CI red)"
+expect "an earlier CI-red fix covered only by a full attestation" uncovered-commit
+
+standard_prefix crf_escalated
+edit_delete_words; candidate "review: drop words (CI red)"
+f1="$F"; attest "escalated 9/9 agents" "$PANEL_SNAP" "$f1"
+wfile docs/guide.md "$(printf '%s' "${GUIDE_V1/gamma delta /}" | sed 's/ beta//')"$'\n'
+candidate "review: drop another word (CI red)"
+expect "an earlier CI-red fix covered by an escalated attestation" eligible
+
 # ── sync-merge: main's commits inside the range are not branch commits ────────────
 standard_prefix syncmerge
 gx checkout -q main
@@ -404,12 +515,35 @@ gx merge -q --no-edit main
 edit_delete_words; candidate "review: drop words (CI red)"
 expect "a sync merge of origin/main inside anchor..V (first-parent walk)" eligible
 
+# K1: a first-parent merge of a side branch not on origin/main brings in a commit no
+# round read (the merge itself is clean, so only the ancestry check can catch it).
+standard_prefix sidemerge
+gx checkout -q -b side
+wfile docs/notes.txt $'notes alpha beta gamma\nunreviewed side text\n'; wcommit "side: unreviewed change"
+gx checkout -q feat
+gx merge -q --no-ff --no-edit side
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "a first-parent merge of a side branch not on origin/main" uncovered-commit
+
+# K1: a sync merge of origin/main whose commit carries a resolution edit (the parent is
+# on origin/main, so only the `diff-tree --cc` check can catch it).
+standard_prefix syncresolve
+gx checkout -q main
+wfile other.md $'# Other\n\nmain-owned text, revised on main\n'; wcommit "main: someone else's change"
+gx update-ref refs/remotes/origin/main HEAD
+gx checkout -q feat
+gx merge -q --no-ff --no-commit main
+wfile docs/notes.txt $'notes alpha beta gamma\nslipped in during the merge\n'
+gx add -A; gx commit -q --no-edit
+edit_delete_words; candidate "review: drop words (CI red)"
+expect "a sync merge carrying a resolution edit" uncovered-commit
+
 # ── two panels: the LATEST Reviewed-Coverage: full commit is the anchor ───────────
 new_repo twopanels
 panel "full 9/9 agents"
 fix_commit 0   # an inline fix the SECOND panel read; no fix round covers it
 panel "full 9/9 agents"
-fix_commit 1; c1="$(gx rev-parse HEAD)"; attest "full 3/3 agents" "$PANEL_SNAP" "$c1"
+fix_commit 1; c1="$(gx rev-parse HEAD)"; attest "escalated 9/9 agents" "$PANEL_SNAP" "$c1"
 edit_delete_words; candidate "review: drop words (CI red)"
 expect "two full panels, anchored on the latest" eligible
 
@@ -447,6 +581,12 @@ edit_delete_words; candidate "review: drop words (CI red)"
 gx update-ref -d refs/remotes/origin/main
 expect "no refs/remotes/origin/main" git-error
 
+# A mode-only .md change is status M with no hunk: the scan read nothing, so fail closed.
+standard_prefix giterr_modeonly
+chmod +x "$R/docs/guide.md"
+candidate "review: mode only (CI red)"
+expect "a mode-only .md change parses no hunk" git-error
+
 R="$TMP/fx/notarepo"; mkdir -p "$R"
 F="HEAD"
 expect "not a git repository" git-error
@@ -461,13 +601,24 @@ done
 run_sut --help
 assert "--help -> rc 0 with a Usage line" '[[ "$RC" -eq 0 && "$OUT" == *Usage:* ]]' "rc=$RC out='$OUT'"
 
+# ── bash >= 4 guard (declare -A): run the guard block itself with a faked major ───
+guard="$(awk '/^if \(\( BASH_VERSINFO\[0\] < 4 \)\); then$/ { on = 1 } on { print } on && /^fi$/ { exit }' "$SUT")"
+g_line="$(grep -n '^if (( BASH_VERSINFO\[0\] < 4 )); then$' "$SUT" | head -1 | cut -d: -f1)"
+d_line="$(grep -n '^declare -A ' "$SUT" | head -1 | cut -d: -f1)"
+guard_fake="${guard//BASH_VERSINFO\[0\]/FAKE_MAJOR}"
+g3_out="$(FAKE_MAJOR=3 bash -c "$guard_fake" 2>/dev/null)"; g3_rc=$?
+g5_out="$(FAKE_MAJOR=5 bash -c "$guard_fake; echo through" 2>/dev/null)"; g5_rc=$?
+assert "bash < 4 exits 2 with empty stdout, before the first declare -A" \
+  '[[ -n "$guard" && "$g3_rc" -eq 2 && -z "$g3_out" && "$g5_rc" -eq 0 && "$g5_out" == through && -n "$g_line" && -n "$d_line" && "$g_line" -lt "$d_line" ]]' \
+  "guard='$guard' g3=$g3_rc/'$g3_out' g5=$g5_rc/'$g5_out' lines=$g_line<$d_line"
+
 # ── Every REASONS token has a row ─────────────────────────────────────────────────
-# Derived from the script, never restated: a 16th reason with no row reddens here.
+# Derived from the script, never restated: a 17th reason with no row reddens here.
 reasons_line="$(grep -E "^REASONS='[^']+'$" "$SUT")"
 REASONS="${reasons_line#REASONS=\'}"; REASONS="${REASONS%\'}"
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
 n_reasons="$(wc -w <<<"$REASONS" | tr -d ' ')"
-assert "the script declares exactly 15 REASONS tokens" '[[ "$n_reasons" -eq 15 ]]' "REASONS='$REASONS'"
+assert "the script declares exactly 16 REASONS tokens" '[[ "$n_reasons" -eq 16 ]]' "REASONS='$REASONS'"
 missing=""
 for r in $REASONS; do
   [[ " $SEEN " == *" $r "* ]] || missing="$missing $r"
@@ -523,7 +674,7 @@ fi
 # The floor counts only rows that always run: the 4 real-SHA replays are conditional.
 SELFTEST_CASES=2
 REAL=$((CASES - SELFTEST_CASES))
-CIRED_MIN_ASSERTIONS=47
+CIRED_MIN_ASSERTIONS=68
 if (( REAL < CIRED_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d real assertion(s) ran, expected >= %d.\n' \
     "$REAL" "$CIRED_MIN_ASSERTIONS" >&2

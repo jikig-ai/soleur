@@ -382,6 +382,33 @@ cov3="$(coverage_of "$d")"
 assert "--fix-round --mode reduced without counts records 'reduced' and no Reviewed-Coverage" \
   '[[ "$rc" -eq 0 && "$frr" == "reduced" && -z "$cov3" ]]' "rc=$rc fr='$frr' cov='$cov3' out=$out"
 
+# ── RV4 (ADR-267 addendum 2026-12-08): --mode escalated is fix-round only ─────────
+# The escalation round attests `escalated`, distinct from a targeted round's `full`, so the
+# CI-red eligibility gate can tell whether the first escalation already ran.
+d="$(new_repo escnofr)"
+assert_fixture_dir "$d"
+before="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --mode escalated --agents-ran 9 --agents-expected 9 2>&1)"; rc=$?
+after="$(git -C "$d" rev-parse HEAD)"
+assert "--mode escalated without --fix-round refused, no commit" \
+  '[[ "$rc" -eq 2 && "$out" == *"requires --fix-round"* && "$before" == "$after" ]]' \
+  "rc=$rc committed=$([[ "$before" != "$after" ]] && echo yes || echo no) out=$out"
+
+# Derivation: N/N keeps `escalated`, fewer is `degraded`, 0 is `inline-fallback`.
+for _row in "9 9|escalated 9/9 agents" "8 9|degraded 8/9 agents" "0 9|inline-fallback 0/9 agents"; do
+  _counts="${_row%%|*}"; _want="${_row#*|}"
+  read -r _ran _exp <<<"$_counts"
+  d="$(new_repo "esc${_ran}of${_exp}")"
+  base="$(git -C "$d" rev-parse HEAD)"
+  assert_fixture_dir "$d"
+  git -C "$d" commit -q --allow-empty -m "review: the fix after the verification pass (P2)"
+  out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode escalated \
+          --agents-ran "$_ran" --agents-expected "$_exp" 2>&1)"; rc=$?
+  frr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+  assert "--fix-round --mode escalated with ${_ran}/${_exp} seats records '${_want}'" \
+    '[[ "$rc" -eq 0 && "$frr" == "$_want" ]]' "rc=$rc fr='$frr' out=$out"
+done
+
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -413,8 +440,8 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-# 34 on main + 4 Guard 7 (--mode reduced) rows.
-TRAILER_MIN_ASSERTIONS=38
+# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows.
+TRAILER_MIN_ASSERTIONS=42
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2
