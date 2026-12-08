@@ -53,6 +53,7 @@ jump_holder_verdict() {
   [[ -n "$tok" ]] || tok="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null)" || tok=""
   [[ -n "$tun" ]] || tun="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_id 2>/dev/null)" || tun=""
   [[ -n "$acct" ]] || acct="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_account_id 2>/dev/null)" || acct=""
+  # lint-trap-ownership: ok — every return path below rm -f's it, and a sourced library must not trap EXIT over its caller's (ADR-129 rule (c))
   cfg="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jhg-cfg.XXXXXXXX")" || { echo live-unreadable; return 0; }
   CF_API_TOKEN="$tok" TUNNEL_ACCOUNT_ID="$acct" TUNNEL_ID="$tun" tunnel_config_read "$cfg" >/dev/null 2>&1 || rc=$?
   if [[ "$rc" -ne 0 ]]; then rm -f -- "$cfg"; echo live-unreadable; return 0; fi
