@@ -2,9 +2,9 @@
 # Sourced destroy-guard gate for the inngest-host-replace scoped -replace
 # (apply_target=inngest-host-replace in .github/workflows/apply-web-platform-infra.yml).
 #
-# EXTRACTED + SOURCED (mirrors registry-host-replace-gate.sh): both the workflow's
-# inngest_host_replace plan step AND tests/scripts/test-inngest-host-replace-gate.sh
-# source this file and call inngest_host_replace_gate directly, so the CI decision
+# EXTRACTED + SOURCED (mirrors registry-host-replace-gate.sh): the workflow's
+# inngest_host_replace plan step and apply step AND tests/scripts/test-inngest-host-replace-gate.sh
+# source this file and call its functions directly, so the CI decision
 # logic is the SAME bytes the test exercises (no re-derived inline copy to drift).
 #
 # SELF-CONTAINED jq (unlike web2's shared destroy-guard-filter-web-platform.jq): the
@@ -293,33 +293,39 @@ inngest_host_replace_gate() {
 
 # ──────────────────────────────────────────────────────────────────────────────────────────────────
 # GUARD 4 — id-pin identity (inngest_replace_identity), its live-read helper and the rehearsal report.
-# Modelled on bastion_replace_identity (bastion-host-replace-gate.sh, #13111); the differences are the
-# literals below and the refusal channel (`::error::[tag]`).
+# Modelled on bastion_replace_identity (bastion-host-replace-gate.sh, #13111). It differs in more than the
+# literals: the refusal channel (`::error::[tag]`, three tags), no `none` pin (an absent host is the birth
+# path, apply_target=inngest-host: this job's destroy-guard refuses a bare create), name and label values
+# clamped and `::`-stripped before they reach an annotation, and the apply-time recheck below. A fix to one
+# identity check is owed to the other.
 #
 # Usage:  inngest_replace_fetch_servers <out-file> [gate-name]            # GET the live soleur-inngest read
-#         inngest_replace_identity <pin|none> <servers-json-file> <before-id|none> [gate-name]   # 0 PASS, 1 REFUSE
+#         inngest_replace_identity <pin> <servers-json-file> <before-id|none> [gate-name]   # 0 PASS, 1 REFUSE
+#         inngest_replace_recheck <plan-time-doc> <apply-time-doc> [gate-name]           # 0 SAME, 1 REFUSE
+#         inngest_replace_before_id <tfplan.json>     # prints digits | none | <non-numeric> | <unreadable>
 #         inngest_replace_rehearsal_report <tfplan.json> <servers-doc>    # always 0
 #
 # THE LABEL. hcloud_server.inngest (apps/web-platform/infra/inngest-host.tf, `labels = {`) sets ONE label,
 # app=soleur-web-platform, and NO `role` label (unlike hcloud_server.bastion). The identity check therefore
 # pins the exact name AND that label; the ?name= filter is never trusted alone.
 #
-# Every refusal is `::error::[id-pin-missing]` (the pin is empty or malformed) or `::error::[id-pin-mismatch]`
-# (anything else), says no destroy has happened, and NEVER prints a ready-to-paste dispatch command: the
-# natural repair of a refusal must need a fresh read (the rehearsal) and a fresh typed go. Only digits, `none`,
-# or `<non-numeric>` are printed for an id; the pin itself is printed only once it is known to be a valid shape.
+# Every refusal is `::error::[id-pin-missing]` (the pin is empty or malformed), `::error::[id-pin-unreadable]`
+# (the live read failed or is not a server list: an instrument fault, never zero servers) or
+# `::error::[id-pin-mismatch]` (anything else), says no destroy has happened, and NEVER prints a ready-to-paste
+# dispatch command: the natural repair of a refusal must need a fresh read (the rehearsal) and a fresh typed go.
+# Only digits, `none` or `<non-numeric>` are printed for an id; the pin is printed only once its shape is valid.
 # ──────────────────────────────────────────────────────────────────────────────────────────────────
 _IRI_NAME="soleur-inngest"
 _IRI_LABEL_KEY="app"
 _IRI_LABEL_VAL="soleur-web-platform"
 _IRI_API_URL="https://api.hetzner.cloud/v1/servers?name=${_IRI_NAME}"
-_IRI_TAIL="NO DESTROY HAS HAPPENED — this check runs before the apply. Next: dispatch with plan_only=true and read the live id from the summary; a new real dispatch needs that fresh read."
+_IRI_TAIL="NO DESTROY HAS HAPPENED — this check runs before the apply. Next: dispatch with plan_only=true and read the live id from its ::notice::[inngest-rehearsal] line; a new real dispatch needs that fresh read."
 
 # _iri_refuse <gate> <tag> <message>
 _iri_refuse() { echo "::error::[${2}] ${1}: ${3} ${_IRI_TAIL}"; }
 
 # _iri_pin_ok <pin>: the pin's shape, under LC_ALL=C (a locale must not widen [0-9]).
-_iri_pin_ok() { local LC_ALL=C; [[ "${1:-}" =~ ^([1-9][0-9]{0,11}|none)$ ]]; }
+_iri_pin_ok() { local LC_ALL=C; [[ "${1:-}" =~ ^[1-9][0-9]{0,11}$ ]]; }
 
 # _iri_bearer_ok <token>: refuse an empty token or one that could inject a curl config line.
 _iri_bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
@@ -339,12 +345,12 @@ _inngest_servers_fetch() {
 inngest_replace_fetch_servers() {
   local out="${1:-}" g="${2:-inngest_replace_fetch_servers}" rc=0 body
   if [[ -z "$out" ]]; then
-    _iri_refuse "$g" id-pin-mismatch "HETZNER READ UNREADABLE: no output path was given. An unread answer is not zero servers."
+    _iri_refuse "$g" id-pin-unreadable "HETZNER READ UNREADABLE: no output path was given. An unread answer is not zero servers."
     return 1
   fi
   if ! _iri_bearer_ok "${HCLOUD_TOKEN:-}"; then
     rm -f -- "$out"
-    _iri_refuse "$g" id-pin-mismatch "HETZNER READ UNREADABLE: HCLOUD_TOKEN is empty or not token-shaped, so no request was made. An unread answer is not zero servers."
+    _iri_refuse "$g" id-pin-unreadable "HETZNER READ UNREADABLE: HCLOUD_TOKEN is empty or not token-shaped, so no request was made. An unread answer is not zero servers."
     return 1
   fi
   # The body is captured first and written only on success, so a half-written body never lands at the
@@ -354,50 +360,40 @@ inngest_replace_fetch_servers() {
   if [[ "$rc" -eq 0 ]] && ! printf '%s\n' "$body" | tee -- "$out" >/dev/null 2>&1; then rc=74; fi
   if [[ "$rc" -ne 0 ]]; then
     rm -f -- "$out"
-    _iri_refuse "$g" id-pin-mismatch "HETZNER READ UNREADABLE: the live server read failed (curl exit ${rc}). An unread answer is not zero servers."
+    _iri_refuse "$g" id-pin-unreadable "HETZNER READ UNREADABLE: the live server read failed (curl exit ${rc}). An unread answer is not zero servers."
     return 1
   fi
   return 0
 }
 
-# inngest_replace_identity <pin|none> <servers-doc> <before-id|none> [gate-name]
+# inngest_replace_identity <pin> <servers-doc> <before-id|none> [gate-name]
 # PASS iff the dispatch pin, the live Hetzner server and the plan's before.id name the same ONE server
-# (exact name, app label, numeric id, digit-string equality), or `none` with before == none AND zero live
-# servers (the bare-create recovery arm). An unreadable document refuses: it is not zero servers.
+# (exact name, app label, numeric id, digit-string equality). There is no `none` pin (F2): a lost host is
+# reborn by apply_target=inngest-host, and this job's destroy-guard refuses a bare create anyway.
+# An unreadable document refuses: it is not zero servers.
 inngest_replace_identity() {
   local pin="${1-}" doc="${2:-}" before="${3-}" g="${4:-inngest_replace_identity}" n ids bshow
   if ! _iri_pin_ok "$pin"; then
-    _iri_refuse "$g" id-pin-missing "the expected server id is empty or malformed: it must be a Hetzner server id (^[1-9][0-9]{0,11}\$) or the literal none."
+    _iri_refuse "$g" id-pin-missing "the expected server id is empty or malformed: it must be a Hetzner server id (^[1-9][0-9]{0,11}\$). A lost host is not replaced: it is reborn by apply_target=inngest-host."
     return 1
   fi
   if [[ -z "$doc" || ! -f "$doc" ]] || ! jq -e '.servers | arrays' < "$doc" >/dev/null 2>&1; then
-    _iri_refuse "$g" id-pin-mismatch "HETZNER DOCUMENT UNREADABLE: the server read has no .servers array (missing, unparseable or not an array). An unreadable answer is not zero servers."
+    _iri_refuse "$g" id-pin-unreadable "HETZNER DOCUMENT UNREADABLE: the server read has no .servers array (missing, unparseable or not an array). An unreadable answer is not zero servers."
     return 1
   fi
   n=$(jq '.servers | length' < "$doc" 2>/dev/null)
   plan_gate_assert_numeric "$g" "api_count=${n}" >/dev/null || {
-    _iri_refuse "$g" id-pin-mismatch "the live server count did not evaluate."
+    _iri_refuse "$g" id-pin-unreadable "the live server count did not evaluate."
     return 1
   }
   ids=$(jq -r '[.servers[] | (.id | tostring) | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end] | join(",")' < "$doc" 2>/dev/null)
   if [[ "$before" =~ ^[0-9]+$ || "$before" == none ]]; then bshow="$before"; else bshow="<non-numeric>"; fi
-  if [[ "$pin" == none ]]; then
-    if [[ "$n" -ne 0 ]]; then
-      _iri_refuse "$g" id-pin-mismatch "LOST STATE OR WRONG PIN: pin none but the Hetzner project holds ${n} ${_IRI_NAME} server(s) (ids ${ids:-none})."
-      return 1
-    fi
-    if [[ "$before" != none ]]; then
-      _iri_refuse "$g" id-pin-mismatch "RECOVERY REFUSED: pin none but the plan's hcloud_server.inngest carries a before (state holds it, before.id=${bshow}); none is only for a bare create with no live server."
-      return 1
-    fi
-    return 0
-  fi
   if [[ "$n" -gt 1 ]]; then
     _iri_refuse "$g" id-pin-mismatch "API COUNT: ${n} servers are named ${_IRI_NAME} (ids ${ids}); refusing to guess which one this dispatch may destroy. Inspect the Hetzner project now."
     return 1
   fi
   if [[ "$n" -eq 0 ]]; then
-    _iri_refuse "$g" id-pin-mismatch "IDENTITY MISMATCH: pin=${pin} but the Hetzner project holds no ${_IRI_NAME} (api_ids=none, before.id=${bshow})."
+    _iri_refuse "$g" id-pin-mismatch "IDENTITY MISMATCH: pin=${pin} but the Hetzner project holds no ${_IRI_NAME} (api_ids=none, before.id=${bshow}). A lost host is reborn by apply_target=inngest-host, not replaced."
     return 1
   fi
   if ! jq -e --arg n "$_IRI_NAME" '.servers[0].name == $n' < "$doc" >/dev/null 2>&1; then
@@ -419,32 +415,63 @@ inngest_replace_identity() {
   return 0
 }
 
+# inngest_replace_before_id <tfplan.json>
+# The plan's hcloud_server.inngest `change.before.id`, the plan-side leg of the id-pin and of the rehearsal report: ONE
+# reader for both. Prints the digit string, `none` (no before: a bare create), `<non-numeric>`, or `<unreadable>` (the
+# plan is missing or not JSON). Never `after.id`, never another address. Always returns 0.
+inngest_replace_before_id() {
+  local plan="${1:-}" v=""
+  if [[ -n "$plan" && -f "$plan" ]]; then
+    v=$(jq -r '[.resource_changes[]? | select(.address == "hcloud_server.inngest") | .change.before | select(type == "object") | .id | select(. != null) | tostring | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end][0] // "none"' < "$plan" 2>/dev/null) || v=""
+  fi
+  printf '%s\n' "${v:-<unreadable>}"
+}
+
+# inngest_replace_recheck <plan-time-doc> <apply-time-doc> [gate-name]
+# The apply step's TOCTOU re-read: the live soleur-inngest list (id, name, app label) must be byte-identical to
+# the one the identity check passed at plan time. A failed re-read or an unreadable document refuses.
+inngest_replace_recheck() {
+  local was="${1:-}" now="${2:-}" g="${3:-inngest_replace_recheck}" a b
+  local f='[.servers[] | {id, name, app: (.labels.app? // null)}]'
+  a=""; b=""
+  [[ -n "$was" && -f "$was" ]] && { a=$(jq -c "$f" < "$was" 2>/dev/null) || a=""; }
+  [[ -n "$now" && -f "$now" ]] && { b=$(jq -c "$f" < "$now" 2>/dev/null) || b=""; }
+  if [[ -z "$a" || -z "$b" ]]; then
+    _iri_refuse "$g" id-pin-unreadable "HETZNER READ UNREADABLE: the plan-time or apply-time server list is not readable. An unread answer is not an unchanged one."
+    return 1
+  fi
+  if [[ "$a" != "$b" ]]; then
+    _iri_refuse "$g" id-pin-mismatch "THE LIVE ${_IRI_NAME} CHANGED between plan and apply (id, name or ${_IRI_LABEL_KEY} label); the plan no longer describes the host it would destroy."
+    return 1
+  fi
+  return 0
+}
+
 # inngest_replace_rehearsal_report <tfplan.json> <servers-doc>
-# The plan_only rehearsal's summary: nothing was applied; the live host id (or none), the plan's before.id,
-# the interlock verdicts the preflight bundle wrote to "$RUNNER_TEMP/inngest-preflight-verdicts.txt" (one
+# The plan_only rehearsal's report: nothing was applied; the live host id, the plan's before.id, the interlock
+# verdicts the preflight wrote to "$RUNNER_TEMP/inngest-preflight-verdicts.txt" (one
 # `<check>=<ok|refused|would-refuse|instrument-fault>[:<tag>]` line each) and the exact real-dispatch command.
-# Appends to "$GITHUB_STEP_SUMMARY" when set, else prints to stdout. Always returns 0: it reports, it never grades.
-# When the live read is not exactly zero or one numeric-id server no command is printed (nothing to pin).
+# The details go to "$GITHUB_STEP_SUMMARY" when set, else stdout. ONE `::notice::[inngest-rehearsal]` line and
+# the command (when printed) ALWAYS go to stdout too: a step summary has no REST read, an annotation and the log do.
+# Always returns 0, under errexit too: it reports, it never grades. No command is printed when the live read is
+# not exactly one numeric-id server (none means the host is absent: the birth path) or when any interlock would
+# refuse or could not run (the real dispatch would stop there).
 inngest_replace_rehearsal_report() {
   local plan="${1:-}" doc="${2:-}" dest="${GITHUB_STEP_SUMMARY:-}" vf="${RUNNER_TEMP:-}/inngest-preflight-verdicts.txt"
-  local live before n line would=0 faults=0 bad=0 verdicts="" cmd=""
+  local live before n line would=0 faults=0 bad=0 verdicts="" cmd="" why=""
   live="<unreadable>"
   if [[ -n "$doc" && -f "$doc" ]] && jq -e '.servers | arrays' < "$doc" >/dev/null 2>&1; then
-    n=$(jq '.servers | length' < "$doc" 2>/dev/null)
+    n=$(jq '.servers | length' < "$doc" 2>/dev/null) || n=""
     if [[ "$n" == 0 ]]; then
       live=none
     elif [[ "$n" == 1 ]]; then
-      live=$(jq -r '.servers[0].id | tostring | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end' < "$doc" 2>/dev/null)
+      live=$(jq -r '.servers[0].id | tostring | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end' < "$doc" 2>/dev/null) || live=""
       [[ -n "$live" ]] || live="<unreadable>"
-    else
+    elif [[ "$n" =~ ^[0-9]+$ ]]; then
       live="<multiple:${n}>"
     fi
   fi
-  before=none
-  if [[ -n "$plan" && -f "$plan" ]]; then
-    before=$(jq -r '[.resource_changes[]? | select(.address == "hcloud_server.inngest") | .change.before | select(type == "object") | .id | select(. != null) | tostring | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end][0] // "none"' < "$plan" 2>/dev/null)
-    [[ -n "$before" ]] || before="<unreadable>"
-  fi
+  before=$(inngest_replace_before_id "$plan")
   if [[ -n "${RUNNER_TEMP:-}" && -f "$vf" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -n "$line" ]] || continue
@@ -461,7 +488,15 @@ inngest_replace_rehearsal_report() {
   else
     verdicts="- interlock verdicts unavailable (no verdicts file was written by the preflight bundle)"$'\n'
   fi
-  if [[ "$live" == none || "$live" =~ ^[1-9][0-9]{0,11}$ ]]; then
+  if [[ ! "$live" =~ ^[1-9][0-9]{0,11}$ ]]; then
+    if [[ "$live" == none ]]; then
+      why="the Hetzner project holds no soleur-inngest: there is nothing to replace. A lost host is reborn by apply_target=inngest-host."
+    else
+      why="the live read was ${live}, so there is no single id to pin. Inspect the Hetzner project, then re-run the rehearsal."
+    fi
+  elif [[ "$would" -gt 0 || "$faults" -gt 0 ]]; then
+    why="${would} interlock(s) would refuse and ${faults} could not run, so a real dispatch would stop before the destroy. Fix them, then re-run the rehearsal."
+  else
     cmd="gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=${live} -f reason=\"<why>\""
   fi
   {
@@ -475,7 +510,7 @@ inngest_replace_rehearsal_report() {
     [[ "$bad" -eq 0 ]] || echo "- ${bad} malformed verdict line(s) ignored"
     if [[ "$would" -gt 0 ]]; then
       echo ""
-      echo "**${would} interlock(s) WOULD REFUSE a real dispatch.** Fix those before typing the command below."
+      echo "**${would} interlock(s) WOULD REFUSE a real dispatch.**"
     fi
     [[ "$faults" -eq 0 ]] || echo "- ${faults} interlock(s) reported an instrument-fault (the check could not run)"
     echo ""
@@ -485,8 +520,10 @@ inngest_replace_rehearsal_report() {
       echo "$cmd"
       echo '```'
     else
-      echo "No command printed: the live read was ${live}, so there is no single id to pin. Inspect the Hetzner project, then re-run the rehearsal."
+      echo "No command printed: ${why}"
     fi
-  } >> "${dest:-/dev/stdout}"
+  } >> "${dest:-/dev/stdout}" 2>/dev/null || true
+  echo "::notice::[inngest-rehearsal] live_id=${live} before_id=${before} would_refuse=${would} instrument_faults=${faults} command=$([[ -n "$cmd" ]] && echo printed || echo withheld)"
+  if [[ -n "$cmd" ]]; then echo "real dispatch command: ${cmd}"; else echo "no real dispatch command: ${why}"; fi
   return 0
 }

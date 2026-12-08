@@ -555,8 +555,8 @@ fi
 
 # ── GUARD 4 (#10544): inngest_replace_identity — the id-pin ──────────────────────────────────────
 # A destroy proceeds only when the dispatch pin, the live Hetzner server and the plan's before.id name the
-# same single soleur-inngest server. Every ABORT row asserts the TAG (`::error::[id-pin-mismatch]` or
-# `[id-pin-missing]`), that the refusal says no destroy has happened, and that it never prints a
+# same single soleur-inngest server. Every ABORT row asserts the TAG (`::error::[id-pin-mismatch]`,
+# `[id-pin-missing]` or `[id-pin-unreadable]`), that the refusal says no destroy has happened, and that it never prints a
 # ready-to-paste dispatch command. Fixtures are synthesized. The hcloud_server.inngest label is
 # app=soleur-web-platform (inngest-host.tf): it carries NO `role` label.
 mk_live() { # <file> <id-json> [name] [app-label]
@@ -594,10 +594,12 @@ IDROW "G4-3: before.id differs (pin 123, live 123, before 124) => id-pin-mismatc
 IDROW "G4-4: the LIVE id differs (pin 123, live 124, before 123) => id-pin-mismatch" 1 id-pin-mismatch 123 "$LIVE_124" 123
 IDROW "G4-5: two live servers named soleur-inngest => id-pin-mismatch"              1 id-pin-mismatch 123 "$LIVE_TWO" 123
 IDROW "G4-6: zero live servers with a numeric pin => id-pin-mismatch"               1 id-pin-mismatch 123 "$LIVE_NONE" 123
-IDROW "G4-7 (must-PASS, recovery arm): bare create (before none, zero live, pin none) => PASS" 0 - none "$LIVE_NONE" none
-IDROW "G4-8: bare create (before none, pin none) but ONE live server => id-pin-mismatch" 1 id-pin-mismatch none "$LIVE_ONE" none
+IDROW "G4-7: the literal none is REFUSED (F2: an absent host is the birth path, not a replace) => id-pin-missing" 1 id-pin-missing none "$LIVE_NONE" none
+IDROW "G4-8: none with ONE live server => id-pin-missing" 1 id-pin-missing none "$LIVE_ONE" none
 IDROW "G4-8b: bare create with a numeric pin and one live server (before none) => id-pin-mismatch" 1 id-pin-mismatch 123 "$LIVE_ONE" none
-IDROW "G4-9: pin none but the plan carries a before (state holds the host), zero live => id-pin-mismatch" 1 id-pin-mismatch none "$LIVE_NONE" 123
+IDROW "G4-9: pin none but the plan carries a before (state holds the host), zero live => id-pin-missing" 1 id-pin-missing none "$LIVE_NONE" 123
+_o="$(inngest_replace_identity none "$LIVE_NONE" none 2>&1)" || true
+if [[ "$_o" == *"apply_target=inngest-host"* ]]; then pass; else fail "G4-9b: the none refusal names the birth path: $_o"; fi
 IDROW "G4-10: an EMPTY pin => id-pin-missing"                                      1 id-pin-missing "" "$LIVE_ONE" 123
 IDROW "G4-11a: a pin with a leading space is REFUSED (strict) => id-pin-missing"   1 id-pin-missing " 123" "$LIVE_ONE" 123
 IDROW "G4-11b: a pin with a trailing space is REFUSED (strict) => id-pin-missing"  1 id-pin-missing "123 " "$LIVE_ONE" 123
@@ -625,14 +627,46 @@ LIVE_ROLE="$TMP/live-role.json"; mk_live "$LIVE_ROLE" 123 soleur-inngest other-a
 IDROW "G4-15: the live server's app label differs => id-pin-mismatch"              1 id-pin-mismatch 123 "$LIVE_ROLE" 123
 printf '{"servers":[{"id":123,"name":"soleur-inngest"}]}' > "$TMP/live-nolabel.json"
 IDROW "G4-15b: the live server carries NO labels => id-pin-mismatch"               1 id-pin-mismatch 123 "$TMP/live-nolabel.json" 123
-IDROW "G4-16a: a MISSING document => id-pin-mismatch (unreadable is not zero servers)" 1 id-pin-mismatch none "$TMP/does-not-exist.json" none
+IDROW "G4-16a: a MISSING document => id-pin-unreadable (unreadable is not zero servers)" 1 id-pin-unreadable 123 "$TMP/does-not-exist.json" 123
 printf 'not json' > "$TMP/live-junk.json"
-IDROW "G4-16b: an unparseable document => id-pin-mismatch"                         1 id-pin-mismatch none "$TMP/live-junk.json" none
+IDROW "G4-16b: an unparseable document => id-pin-unreadable"                       1 id-pin-unreadable 123 "$TMP/live-junk.json" 123
 printf '{"error":{"code":"unauthorized"}}' > "$TMP/live-err.json"
-IDROW "G4-16c: an API error body (no .servers array) => id-pin-mismatch"           1 id-pin-mismatch none "$TMP/live-err.json" none
+IDROW "G4-16c: an API error body (no .servers array) => id-pin-unreadable"         1 id-pin-unreadable 123 "$TMP/live-err.json" 123
 printf '{"servers":null}' > "$TMP/live-null.json"
-IDROW "G4-16d: .servers null (not an array) is not zero servers => id-pin-mismatch" 1 id-pin-mismatch none "$TMP/live-null.json" none
-IDROW "G4-16e: an empty document argument => id-pin-mismatch"                      1 id-pin-mismatch 123 "" 123
+IDROW "G4-16d: .servers null (not an array) is not zero servers => id-pin-unreadable" 1 id-pin-unreadable 123 "$TMP/live-null.json" 123
+IDROW "G4-16e: an empty document argument => id-pin-unreadable"                    1 id-pin-unreadable 123 "" 123
+
+# ── The plan-side leg (inngest_replace_before_id): ONE reader for the id-pin and the rehearsal report ──
+BID() { # <label> <plan-json> <want>
+  printf '%s' "$2" > "$TMP/bid.json"
+  local got; got="$(inngest_replace_before_id "$TMP/bid.json")"
+  if [[ "$got" == "$3" ]]; then pass "$1"; else fail "$1: want '$3' got '$got'"; fi
+}
+_NET='{"address":"hcloud_server_network.inngest","change":{"actions":["delete","create"],"before":{"id":"777-net"}}}'
+_ATT='{"address":"hcloud_volume_attachment.inngest_redis_luks","change":{"actions":["delete","create"],"before":{"id":555}}}'
+BID "G4-22a: the real three-entry replace plan reads the SERVER's before.id" "{\"resource_changes\":[${_NET},{\"address\":\"hcloud_server.inngest\",\"change\":{\"actions\":[\"delete\",\"create\"],\"before\":{\"id\":123},\"after\":{\"id\":null}}},${_ATT}]}" 123
+BID "G4-22b: before.id, never after.id" '{"resource_changes":[{"address":"hcloud_server.inngest","change":{"before":{"id":123},"after":{"id":456}}}]}' 123
+BID "G4-22c: a bare create (before null) reads none" '{"resource_changes":[{"address":"hcloud_server.inngest","change":{"actions":["create"],"before":null,"after":{"id":456}}}]}' none
+BID "G4-22d: no hcloud_server.inngest entry reads none (another address's before.id is never borrowed)" "{\"resource_changes\":[${_ATT}]}" none
+BID "G4-22e: a non-numeric before.id prints <non-numeric>, never the raw string" '{"resource_changes":[{"address":"hcloud_server.inngest","change":{"before":{"id":"12;x"}}}]}' '<non-numeric>'
+BID "G4-22f: an unparseable plan reads <unreadable>" 'not json' '<unreadable>'
+_got="$(inngest_replace_before_id "$TMP/does-not-exist.json")"
+if [[ "$_got" == "<unreadable>" ]]; then pass "G4-22g: a missing plan reads <unreadable>"; else fail "G4-22g: got $_got"; fi
+IDROW "G4-22h: an <unreadable> before.id never matches a pin => id-pin-mismatch" 1 id-pin-mismatch 123 "$LIVE_ONE" "<unreadable>"
+
+# ── The apply-time recheck (inngest_replace_recheck): id, name and app label must not move ─────────
+RCROW() { # <label> <want_rc> <tag|-> <was> <now>
+  local label="$1" want="$2" tag="$3"; shift 3
+  if id_row_holds "$want" "$tag" inngest_replace_recheck "$@"; then pass "$label"
+  else fail "$label (want rc=${want} tag=${tag}): $(inngest_replace_recheck "$@" 2>&1 | head -c 400)"; fi
+}
+RCROW "G4-21a (must-PASS): the same live server at plan and apply => PASS" 0 - "$LIVE_ONE" "$LIVE_ONE"
+RCROW "G4-21b: the id moved between plan and apply => id-pin-mismatch" 1 id-pin-mismatch "$LIVE_ONE" "$LIVE_124"
+RCROW "G4-21c: the same id was RENAMED between plan and apply => id-pin-mismatch" 1 id-pin-mismatch "$LIVE_ONE" "$LIVE_NAME"
+RCROW "G4-21d: the same id was RELABELLED between plan and apply => id-pin-mismatch" 1 id-pin-mismatch "$LIVE_ONE" "$LIVE_ROLE"
+RCROW "G4-21e: a second server appeared => id-pin-mismatch" 1 id-pin-mismatch "$LIVE_ONE" "$LIVE_TWO"
+RCROW "G4-21f: the apply-time read is unreadable => id-pin-unreadable" 1 id-pin-unreadable "$LIVE_ONE" "$TMP/live-err.json"
+RCROW "G4-21g: the apply-time read is missing => id-pin-unreadable" 1 id-pin-unreadable "$LIVE_ONE" "$TMP/does-not-exist.json"
 
 # ── The live read (inngest_replace_fetch_servers): the injectable seam and the curl argv form ─────────
 _IRI_REAL_FETCH="$(declare -f _inngest_servers_fetch)"
@@ -643,8 +677,9 @@ _rc=0; inngest_replace_fetch_servers "$TMP/fetched.json" >/dev/null 2>&1 || _rc=
 if [[ "$_rc" -eq 0 && "$(cat "$TMP/fetched.json")" == '{"servers":[]}' ]]; then pass; else fail "G4-17a: a stubbed transport must write its body to the file and return 0 (rc=${_rc})"; fi
 # shellcheck disable=SC2329 # invoked indirectly
 _inngest_servers_fetch() { printf 'partial'; return 22; }
+printf '{"servers":[{"id":999}]}' > "$TMP/fetched2.json"  # a STALE body from an earlier read must not survive a failed one
 _rc=0; _o="$(inngest_replace_fetch_servers "$TMP/fetched2.json" 2>&1)" || _rc=$?
-if [[ "$_rc" -eq 1 && "$_o" == "::error::[id-pin-mismatch] "* && "$_o" == *"UNREADABLE"* && ! -e "$TMP/fetched2.json" ]]; then pass; else fail "G4-17b: a failing transport must refuse and remove the file (rc=${_rc}): $_o"; fi
+if [[ "$_rc" -eq 1 && "$_o" == "::error::[id-pin-unreadable] "* && "$_o" == *"UNREADABLE"* && ! -e "$TMP/fetched2.json" ]]; then pass; else fail "G4-17b: a failing transport must refuse and remove the file (rc=${_rc}): $_o"; fi
 # shellcheck disable=SC2329 # invoked indirectly
 _inngest_servers_fetch() { echo called > "$TMP/transport-called"; printf '{"servers":[]}'; }
 _rc=0; HCLOUD_TOKEN="" inngest_replace_fetch_servers "$TMP/fetched3.json" >/dev/null 2>&1 || _rc=$?
@@ -679,29 +714,37 @@ printf '{"resource_changes":[{"address":"hcloud_server.inngest","change":{"actio
 mkdir -p "$TMP/rt"
 printf 'scope=ok\nimage=would-refuse:image-version-mismatch\nnames=would-refuse:names-drift\nbundle=instrument-fault:x\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
 : > "$TMP/summary.md"
-_rc=0; GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" >/dev/null 2>&1 || _rc=$?
-_s="$(cat "$TMP/summary.md")"
+_rc=0
 _cmd='gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=123 -f reason="<why>"'
+_out="$(GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" 2>&1)" || _rc=$?
+_s="$(cat "$TMP/summary.md")"
 if [[ "$_rc" -eq 0 ]]; then pass; else fail "G4-19a: the report returns 0 (rc=${_rc})"; fi
 if [[ "$_s" == *"Rehearsal — nothing applied"* ]]; then pass; else fail "G4-19b: the summary names the rehearsal: $_s"; fi
 if [[ "$_s" == *'live soleur-inngest host id: `123`'* && "$_s" == *'before.id: `123`'* ]]; then pass; else fail "G4-19c: the summary carries the live id and the plan's before.id: $_s"; fi
-if [[ "$_s" == *"$_cmd"* ]]; then pass; else fail "G4-19d: the summary carries the exact real-dispatch command: $_s"; fi
+if [[ "$_s" != *"gh workflow run"* && "$_out" != *"gh workflow run"* && "$_s" == *"2 interlock(s) would refuse and 1 could not run"* ]]; then pass; else fail "G4-19d: an interlock that would refuse or could not run WITHHOLDS the command: $_s / $_out"; fi
 if [[ "$_s" == *"2 interlock(s) WOULD REFUSE a real dispatch"* ]]; then pass; else fail "G4-19e: two would-refuse lines must say 2 interlock(s) WOULD REFUSE: $_s"; fi
 if [[ "$_s" == *'`image=would-refuse:image-version-mismatch`'* && "$_s" == *"1 interlock(s) reported an instrument-fault"* ]]; then pass; else fail "G4-19f: the verdict lines and the instrument-fault count are listed: $_s"; fi
-printf 'scope=ok\nimage=ok\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
+if [[ "$_out" == *"::notice::[inngest-rehearsal] live_id=123 before_id=123 would_refuse=2 instrument_faults=1 command=withheld"* ]]; then pass; else fail "G4-19m: the log carries one ::notice:: verdict line even when the details go to the summary: $_out"; fi
+printf 'scope=ok\nimage=ok\nnames=ok\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
 : > "$TMP/summary.md"
-GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" >/dev/null 2>&1
+_out="$(GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" 2>&1)"
 if [[ "$(cat "$TMP/summary.md")" != *"WOULD REFUSE"* && "$(cat "$TMP/summary.md")" == *'`scope=ok`'* ]]; then pass; else fail "G4-19g: all-ok verdicts must be listed and must not claim any interlock would refuse"; fi
+if [[ "$(cat "$TMP/summary.md")" == *"$_cmd"* && "$_out" == *"real dispatch command: $_cmd"* && "$_out" == *"command=printed"* ]]; then pass; else fail "G4-19n: all-ok verdicts print the exact command to the summary AND the log: $_out"; fi
+if [[ "$_out" == *"-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id="* ]]; then pass; else fail "G4-19j: confirm must sit immediately after apply_target (the B10 recipe sweep order): $_out"; fi
 rm -f "$TMP/rt/inngest-preflight-verdicts.txt"; : > "$TMP/summary.md"
 GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" >/dev/null 2>&1
 if [[ "$(cat "$TMP/summary.md")" == *"verdicts unavailable"* && "$(cat "$TMP/summary.md")" != *"WOULD REFUSE"* ]]; then pass; else fail "G4-19h: a missing verdicts file says the verdicts are unavailable"; fi
 _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan-create.json' '$LIVE_NONE'" 2>&1)"
-if [[ "$_o" == *"expected_inngest_server_id=none "* && "$_o" == *'before.id: `none`'* ]]; then pass; else fail "G4-19i: with GITHUB_STEP_SUMMARY unset the report goes to stdout; a bare create pins none: $_o"; fi
-if [[ "$_o" == *"-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id="* ]]; then pass; else fail "G4-19j: confirm must sit immediately after apply_target (the B10 recipe sweep order): $_o"; fi
+if [[ "$_o" != *"gh workflow run"* && "$_o" != *"expected_inngest_server_id="* && "$_o" == *"apply_target=inngest-host."* && "$_o" == *'before.id: `none`'* ]]; then pass; else fail "G4-19i: no live host => no replace command; the report names the birth path: $_o"; fi
 _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_TWO'" 2>&1)"
 if [[ "$_o" != *"gh workflow run"* && "$_o" == *"<multiple:2>"* ]]; then pass; else fail "G4-19k: two live servers => no dispatch command is printed: $_o"; fi
 _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$TMP/does-not-exist.json'" 2>&1)"
 if [[ "$_o" != *"gh workflow run"* && "$_o" == *"<unreadable>"* ]]; then pass; else fail "G4-19l: an unreadable live read => no dispatch command is printed: $_o"; fi
+# Under the caller's errexit (the plan step re-arms set -e), a jq that fails on a hostile document must not
+# kill the report before it prints: it says <unreadable> and returns 0.
+printf '{"servers":[1]}' > "$TMP/live-scalar.json"; printf 'not json' > "$TMP/rh-plan-junk.json"
+_rc=0; _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -eo pipefail -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan-junk.json' '$TMP/live-scalar.json'; echo REPORT-RETURNED" 2>&1)" || _rc=$?
+if [[ "$_rc" -eq 0 && "$_o" == *"REPORT-RETURNED"* && "$_o" == *"::notice::[inngest-rehearsal]"* ]]; then pass; else fail "G4-19o: under set -eo pipefail the report survives hostile documents and returns 0 (rc=${_rc}): $_o"; fi
 
 # ── Harness row: the suite must RED when the pin is compared against itself ──────────────────────
 # Mutations on a COPY of the lib (the real lib stays loaded), each neutering ONE comparison. The row that
@@ -754,11 +797,11 @@ else pass; fi
 # equality, so a legitimately-added assertion does not redden the suite, but with no slack so a
 # deleted assertion does.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 144 ]]; then
+if [[ "$_ran" -lt 163 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 144. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 163. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 144)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 163)\n' "$_ran"
 fi
 
 echo ""

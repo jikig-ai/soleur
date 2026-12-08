@@ -81,7 +81,7 @@ on:
         required: false
         type: string
       expected_inngest_server_id:
-        description: "[inngest-host-replace] the live soleur-inngest's Hetzner id (from a plan_only run's summary), or none to recover a lost server."
+        description: "[inngest-host-replace] the live soleur-inngest's Hetzner id (from a plan_only run's ::notice::[inngest-rehearsal] line). A lost host is reborn by apply_target=inngest-host."
         required: false
         type: string
       inngest_link_value:
@@ -2098,12 +2098,12 @@ jobs:
             stock_abort_closing inngest-host-replace "Refusing to apply — the destroy would succeed and the create would not, stranding the inngest host with its Redis AOF volume detached (#6393, #6463). NO [ack-destroy] bypass on this path."
             exit 1
           fi
-          # A rehearsal records the verdict and still reaches its report; nothing below can apply.
-          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-replace-preflight.sh" scope --plan tfplan.json || [[ "$PLAN_ONLY" == true ]] || exit 1
+          # A rehearsal carries a recorded REFUSAL (never an instrument fault) on to its report; nothing below can apply.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-replace-preflight.sh" scope --plan tfplan.json \
+            || { [[ "$PLAN_ONLY" == true ]] && grep -q '^scope=refused:' "${RUNNER_TEMP}/inngest-preflight-verdicts.txt"; } || exit 1
           inngest_replace_fetch_servers servers.json || exit 1
           if [[ "$PLAN_ONLY" == true ]]; then inngest_replace_rehearsal_report tfplan.json servers.json; exit 0; fi
-          BEFORE_ID=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.inngest") | .change.before.id // "none" | tostring][0] // "none"' tfplan.json)
-          inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$BEFORE_ID" || exit 1
+          inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$(inngest_replace_before_id tfplan.json)" || exit 1
           echo "inngest-host-replace plan is the exact scoped recreate. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
@@ -2118,10 +2118,8 @@ jobs:
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           # shellcheck source=tests/scripts/lib/inngest-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-host-replace-gate.sh"
-          if ! inngest_replace_fetch_servers servers-now.json || [[ "$(jq -c '[.servers[].id]' servers.json)" != "$(jq -c '[.servers[].id]' servers-now.json)" ]]; then
-            echo "::error::[id-pin-mismatch] the live soleur-inngest changed (or could not be re-read) between plan and apply. NO DESTROY HAS HAPPENED."
-            exit 1
-          fi
+          inngest_replace_fetch_servers servers-now.json || exit 1
+          inngest_replace_recheck servers.json servers-now.json || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh

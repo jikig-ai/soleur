@@ -6122,15 +6122,19 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       "terraform show -json tfplan > tfplan.json",
       "inngest_host_replace_gate tfplan.json",
       `${PREFLIGHT_SH}" scope --plan tfplan.json`,
+      `|| { [[ "$PLAN_ONLY" == true ]] && grep -q '^scope=refused:' "\${RUNNER_TEMP}/inngest-preflight-verdicts.txt"; } || exit 1`,
       "inngest_replace_fetch_servers servers.json || exit 1",
       'if [[ "$PLAN_ONLY" == true ]]; then inngest_replace_rehearsal_report tfplan.json servers.json; exit 0; fi',
-      'inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$BEFORE_ID" || exit 1',
+      'inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$(inngest_replace_before_id tfplan.json)" || exit 1',
     ].map((n) => at(run, n, "plan step"));
     expect([...order].sort((a, b) => a - b), "plan step order").toEqual(order);
+    // A rehearsal may carry a recorded REFUSAL to its report, never an instrument fault or any other exit.
+    expect(run, "no blanket plan_only tolerance of the scope --plan exit").not.toMatch(/\|\|\s*\[\[\s*"\$PLAN_ONLY"\s*==\s*true\s*\]\]\s*\|\|\s*exit 1/);
     const apply = steps[ai];
     expect(apply.if, "the apply never runs in a rehearsal").toBe("inputs.plan_only != true");
     const arun = String(apply.run);
-    expect(at(arun, "inngest_replace_fetch_servers servers-now.json", "apply step")).toBeLessThan(at(arun, "terraform apply", "apply step"));
+    expect(at(arun, "inngest_replace_fetch_servers servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step"));
+    expect(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "terraform apply", "apply step"));
     const live = steps.find((s) => String(s.name).startsWith("Post-replace liveness gate"));
     expect(live?.if, "the liveness gate never runs in a rehearsal").toBe("inputs.plan_only != true");
     expect(JSON.stringify(steps.slice(0, idx(steps, "Validate typed confirm (inngest-host-replace)"))), "nothing before the confirm step reads it").not.toContain("inputs.confirm");
@@ -6165,10 +6169,14 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     for (const k of NO_GATE_KEYS) expect(k in j.steps[si], `scope step key ${k}`).toBe(false);
     expect(j.steps[si].env).toEqual({ GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
     const run = String(j.steps[si].run);
-    expect(run).toContain(`bash ${PREFLIGHT_SH} scope --image-tag "$TAG"`);
+    // The WHOLE line: nothing may follow the call (a trailing `|| true` would let a refused tag reach the webhook).
+    expect(run.trim(), "the scope step is exactly env -u ... bash <preflight> scope --image-tag \"$TAG\"").toMatch(
+      new RegExp(`^env( -u [A-Z_]+)+ bash ${PREFLIGHT_SH.replace(/[.]/g, "\\.")} scope --image-tag "\\$TAG"$`),
+    );
     // The unset names are derived, never spelled here: each must be a credential the webhook step itself reads.
     const unset = [...run.matchAll(/-u ([A-Z_]+)/g)].map((m) => m[1]);
-    expect(unset.length, "the scope step strips the deploy credentials").toBe(3);
+    expect(new Set(unset).size, "the scope step strips three DISTINCT deploy credentials").toBe(3);
+    expect(unset.length, "no credential is named twice").toBe(3);
     const hook = String(j.steps[ti].run);
     for (const v of unset) expect(hook, `the webhook step reads ${v}`).toContain(v);
   });

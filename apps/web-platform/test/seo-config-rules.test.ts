@@ -750,9 +750,15 @@ function sdkPollRowViolations(input: { rowCert: string | null; rowHasException: 
  * Hop 1 is measured for one CLI build and arch. When the pinned build moves (inngest.tf), the row must say so in
  * does_not_defend with a tracker until hop 1 is re-taken; an arch the row was never measured on is always a violation.
  */
+// A negated scope sentence verifies nothing. Mirrors RE_NEGATED in tests/scripts/lib/inngest-replace-preflight.sh; the
+// drift rows below run both readers on every fixture.
+const HOP1_NEGATED = /(^|[^A-Za-z])(not|never|no longer|un|[A-Za-z]+n't)\s*((been|yet|fully)\s+)*verified for Inngest/i;
 function hop1ScopeViolations(input: { doesNotDefend: string; pinnedVersion: string; pinnedArch: string }): string[] {
-  const m = /verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/.exec(input.doesNotDefend);
-  if (!m) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
+  const all = [...input.doesNotDefend.matchAll(/verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/g)];
+  if (all.length === 0) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
+  if (all.length > 1) return [`sdk_url poll row does_not_defend carries ${all.length} hop-1 scope sentences; exactly one names the verified build`];
+  if (HOP1_NEGATED.test(input.doesNotDefend)) return ["sdk_url poll row's hop-1 scope sentence is negated; a negated sentence verifies nothing"];
+  const m = all[0];
   const v: string[] = [];
   if (m[2] !== input.pinnedArch) v.push(`hop 1 measured on linux ${m[2]} but inngest_server_type derives ${input.pinnedArch} -> re-take hop 1 on ${input.pinnedArch} and update the row`);
   if (m[1] !== input.pinnedVersion && !new RegExp(`#\\d+[^.]*${escapeRegExp(input.pinnedVersion)}|${escapeRegExp(input.pinnedVersion)}[^.]*#\\d+`).test(input.doesNotDefend)) {
@@ -1001,7 +1007,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
   // #13535 drift row: the dispatch-time refusal (tests/scripts/lib/inngest-replace-preflight.sh scope) reads the same
   // sentence with its own shell regexes and its own cax->arm64 derivation. Each fixture runs through both; they must
   // agree, except that a pin moved under a named tracker passes the ledger lint and is still refused at dispatch.
-  const PF_LABEL = "dedicated inngest host -> web-platform app sdk_url poll";
+  const PF_LABEL = SDK_POLL_ROW_PREFIX;
   const runScope = (sentence: string, pin: string, serverType: string) => {
     const dir = mkdtempSync(path.join(tmpdir(), "pf-drift-"));
     try {
@@ -1025,6 +1031,10 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["arm64 row on an amd64 type", "verified for Inngest v1.45.1 linux arm64 only.", "v1.45.1", "ccx13", false],
     ["pin moved, not named", "verified for Inngest v1.45.1 linux amd64 only.", "v1.54.0", "cpx31", false],
     ["sentence lost", "Hop 1 is verified.", "v1.45.1", "cpx31", false],
+    ["sentence negated", "Hop 1 is NOT verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (un-)", "Hop 1 is unverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not yet)", "Hop 1 is not yet verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["two sentences", "verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
   ] as const)("hop-1 scope drift: the dispatch refusal and hop1ScopeViolations agree on %s", (_label, sentence, pin, stype, ok) => {
     const ts = hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: pin, pinnedArch: stype.startsWith("cax") ? "arm64" : "amd64" });
     const sh = runScope(sentence, pin, stype);

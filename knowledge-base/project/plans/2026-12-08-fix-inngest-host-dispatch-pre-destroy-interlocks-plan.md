@@ -133,7 +133,7 @@ One hardening PR for the Inngest host dispatch paths in `.github/workflows/apply
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** scheduled agents, reminders and crons stop firing for every user while the sole scheduler host is dark (a gate that wrongly refuses a needed replace, or one that fails open and lets a replace boot a build or a Doppler config the host rejects, leaves the scheduler down until a human recovers it; the 2026-12-02 and 2026-12-04 replaces cost minutes to hours).
-- **If this leaks, the user's workflow is exposed via:** nothing user-held. The new reads touch secret NAMES only (never values; a name is not sensitive), the private bootstrap image's `Env` (version and sha, no secret), and a Hetzner server id. No credential is added to a job beyond `GITHUB_TOKEN` `packages: read`.
+- **If this leaks, the user's workflow is exposed via:** nothing user-held. The new reads touch secret NAMES only (never values; a name is not sensitive), the private bootstrap image's `Env` (version and sha, no secret), and a Hetzner server id. No credential is added to a job beyond `GITHUB_TOKEN` `packages: read`. The artifact the `scope` gate protects is user-held: the hop-1 transit privacy of every user's job traffic (ledger row 6). Its stated residual: a pin bump that edits the ledger sentence without the hop-1 re-take still passes it.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** the failure is a platform-wide scheduler outage, recoverable from the retained Redis volume and a one-dispatch resume, not a single user's data breach; it is therefore aggregate, not single-user.
 

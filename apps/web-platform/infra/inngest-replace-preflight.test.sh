@@ -100,7 +100,7 @@ STUB
 refuse() { printf 'REFUSED crane %s\n' "$1" >> "${STUB_REFUSE_LOG:?}"; exit 64; }
 printf 'crane %s\n' "$*" >> "${STUB_CALL_LOG:?}"
 printf 'path %s\n' "$0" >> "${STUB_CALL_LOG:?}"
-for v in GH_TOKEN DOPPLER_TOKEN DOPPLER_TOKEN_INNGEST_FLIP_READ; do [ -z "${!v-}" ] || refuse "$v leaked into crane's environment"; done
+for v in GH_TOKEN DOPPLER_TOKEN DOPPLER_TOKEN_INNGEST_FLIP_READ HCLOUD_TOKEN TF_VAR_tierb_sentinel; do [ -z "${!v-}" ] || refuse "$v leaked into crane's environment"; done
 [ -n "${DOCKER_CONFIG-}" ] && [ "$DOCKER_CONFIG" != "${HOME-}/.docker" ] || refuse "DOCKER_CONFIG is not private"
 printf 'dockerconfig %s\n' "$DOCKER_CONFIG" >> "${STUB_CALL_LOG:?}"
 [ "${STUB_NOISE-}" != 1 ] || printf 'ghp_LEAKEDSTDERRTOKEN token=abc123\n' >&2
@@ -129,6 +129,7 @@ STUB
 { printf '#!%s\n' "$REAL_BASH"; cat <<'STUB'
 refuse() { printf 'REFUSED curl %s\n' "$1" >> "${STUB_REFUSE_LOG:?}"; exit 64; }
 printf 'curl %s\n' "$*" >> "${STUB_CALL_LOG:?}"
+for v in GH_TOKEN DOPPLER_TOKEN_INNGEST_FLIP_READ HCLOUD_TOKEN TF_VAR_tierb_sentinel; do [ -z "${!v-}" ] || refuse "$v leaked into curl's environment"; done
 [ "$#" -eq 7 ] && [ "$1 $2 $3 $4 $5" = "--fail --proto =https -sSL -o" ] || refuse "argv $*"
 [ "$7" = "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" ] || refuse "url $8"
 cp "${STUB_CURL_PAYLOAD:?}" "$6"
@@ -204,6 +205,8 @@ BASE_ENV=(
   "CRANE_BIN=$CRANE_STUB" "STUB_REFUSE_LOG=$REFLOG" "STUB_CALL_LOG=$CALLLOG" "STUB_ACTOR=$ACTOR" "STUB_GH_TOKEN=$GH_FAKE"
   "GH_TOKEN=$GH_FAKE" "GITHUB_ACTOR=$ACTOR" "DOPPLER_TOKEN_INNGEST_FLIP_READ=$FLIP_TOKEN" "STUB_DOP_TOKEN=$FLIP_TOKEN"
   "STUB_NAMES_FILE=$D7" "STUB_CONFIG_FILE=$CFG_OK" "STUB_DIGEST=$REAL_DIG" "STUB_TAG=$REAL_TAG"
+  # Tier-B sentinels: the job's loader exports every privileged key (#8209); no crane/curl child may inherit one.
+  "HCLOUD_TOKEN=tierb-sentinel-hcloud" "TF_VAR_tierb_sentinel=tierb-sentinel-tfvar"
 )
 OUT=""; RC=0
 # runpf <script> [VAR=val ...] -- <args> : always `env -i`, base env first so a later assignment wins.
@@ -285,6 +288,14 @@ ledger_mut "$SANDBOX/fx/l-twosent.json" '.connections |= map(if (.connection | s
   runpf "$SCRIPT" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-twosent.json" -- scope
   row_refused "G1 m4b: two sentences -> [scope-ledger-unreadable]" scope-ledger-unreadable
 }
+# A negated sentence verifies nothing (the substring match alone would read "NOT verified for ..." as scope=ok).
+for neg in "NOT " "never " "un" "hasn't been "; do
+  ledger_mut "$SANDBOX/fx/l-neg.json" ".connections |= map(if (.connection | startswith(\$p)) then .in_transit.does_not_defend |= sub(\"verified for Inngest\"; \"${neg}verified for Inngest\") else . end)" && {
+    runpf "$SCRIPT" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-neg.json" -- scope
+    row_refused "G1 negated: '${neg}verified for Inngest ...' -> [scope-ledger-unreadable]" scope-ledger-unreadable
+    a_has "G1 negated ('${neg}'): the refusal names the negation" "is negated"
+  }
+done
 ledger_mut "$SANDBOX/fx/l-zero.json" '.connections |= map(if (.connection | startswith($p)) then .connection = ("x " + .connection) else . end)' && {
   runpf "$SCRIPT" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-zero.json" -- scope
   row_refused "G1: zero rows with the prefix -> [scope-ledger-unreadable]" scope-ledger-unreadable
@@ -338,6 +349,10 @@ mkplan "$SANDBOX/fx/p-miss.json" '{"actions":["delete","create"],"before":{"id":
 mkplan "$SANDBOX/fx/p-null.json" '{"actions":["delete","create"],"before":{"id":"1"},"after":{"server_type":null},"after_unknown":{}}'
 mkplan "$SANDBOX/fx/p-unk.json" '{"actions":["delete","create"],"before":{"id":"1"},"after":{},"after_unknown":{"server_type":true}}'
 mkplan "$SANDBOX/fx/p-zz.json" '{"actions":["create"],"before":null,"after":{"server_type":"zz99"},"after_unknown":{}}'
+# The real replace plan carries three entries (server, network, attachment); only the server's is read.
+jq -c '.resource_changes = [{address: "hcloud_server_network.inngest", change: {actions: ["delete","create"], after: {server_type: "cax11"}}}] + .resource_changes + [{address: "hcloud_volume_attachment.inngest_redis_luks", change: {actions: ["delete","create"], after: {}}}]' "$SANDBOX/fx/p-cpx.json" > "$SANDBOX/fx/p-three.json"
+runpf "$SCRIPT" -- scope --plan "$SANDBOX/fx/p-three.json"
+a_has "G1 plan: a real-shaped three-entry plan reads only hcloud_server.inngest" "scope=ok version=$REAL_V arch=amd64"
 runpf "$SCRIPT" -- scope --plan "$SANDBOX/fx/p-cpx.json"
 a_has "G1 plan: after.server_type cpx22 -> scope=ok" "scope=ok version=$REAL_V arch=amd64"
 runpf "$SCRIPT" -- scope --plan "$SANDBOX/fx/p-cax.json"
@@ -367,11 +382,13 @@ row_fault "G1 plan: an absent plan file -> instrument-fault" scope-plan
 # usage, xtrace and seam gating
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash "$SCRIPT" 2>&1)" || RC=$?; a_rc "no subcommand exits 64" 64
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash "$SCRIPT" frobnicate 2>&1)" || RC=$?; a_rc "an unknown subcommand exits 64" 64
+a_has "a usage refusal is an annotation" "::error::[usage]"
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash "$SCRIPT" scope --bogus 2>&1)" || RC=$?; a_rc "an unknown scope option exits 64" 64
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash "$SCRIPT" scope --image-tag 1.2.3 2>&1)" || RC=$?; a_rc "a tag without the v exits 64" 64
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash "$SCRIPT" all extra 2>&1)" || RC=$?; a_rc "all with an argument exits 64" 64
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin bash -x "$SCRIPT" scope 2>&1)" || RC=$?; a_rc "bash -x refuses (exit 78)" 78
 RC=0; OUT="$(env -i PATH=/usr/bin:/bin SHELLOPTS=xtrace bash "$SCRIPT" scope 2>&1)" || RC=$?; a_rc "SHELLOPTS=xtrace refuses (exit 78)" 78
+a_has "the xtrace refusal is an annotation (the runbook grep finds it)" "::error::[xtrace]"
 a_lacks "the xtrace refusal runs before any token could be traced (no scope line)" "scope="
 mutate "$REAL_TF" "$SANDBOX/fx/tf-seam.tf" 1 "s/\"$REAL_V\"/\"v9.99.0\"/" && {
   runpf "$SCRIPT" "GITHUB_ACTIONS=true" "INNGEST_PF_TF=$SANDBOX/fx/tf-seam.tf" -- scope
@@ -506,6 +523,13 @@ a_has "scope --image-tag judges the image" "image=ok baked=$REAL_V image=$REAL_T
 if [ "$(grep -c '^crane digest ' "$CALLLOG")" = 1 ] && grep -q "^crane config ghcr.io/jikig-ai/soleur-inngest-bootstrap@$REAL_DIG\$" "$CALLLOG"; then pass "D7: crane digest ran once, then the config was read by digest"; else fail "D7 digest-once" "$(cat "$CALLLOG")"; fi
 runpf "$SCRIPT" "STUB_CONFIG_FILE=$SANDBOX/fx/c-old.json" -- scope --image-tag "$REAL_TAG"
 row_refused "scope --image-tag: an older baked image refuses" image-version-mismatch
+a_has "scope --image-tag OLDER: the message is about a deploy, not a destroy" "Nothing was deployed"
+a_has "scope --image-tag OLDER: names the rollback order (revert inngest.tf on main first)" "revert of the inngest.tf bump"
+a_lacks "scope --image-tag OLDER: never the replace-path wait-for-pin-PR message" "Wait for the auto-authored"
+runpf "$SCRIPT" "STUB_CONFIG_FILE=$SANDBOX/fx/c-new.json" -- scope --image-tag "$REAL_TAG"
+row_refused "scope --image-tag: a newer baked image refuses" image-version-mismatch
+a_has "scope --image-tag NEWER: says inngest.tf on this ref does not yet carry it" "Merge the inngest.tf bump"
+a_lacks "scope --image-tag NEWER: never the replace-path reverted-pin message" "reverted ahead"
 a_has "scope --image-tag: scope itself still reads ok in the same run" "scope=ok"
 runpf "$SCRIPT" "STUB_DIGEST_RC=1" -- scope --image-tag "$REAL_TAG"
 row_fault "scope --image-tag: crane digest failing -> instrument-fault" image-digest
@@ -533,6 +557,12 @@ mknames "$SANDBOX/fx/n-x.json" "${SEVEN[@]}" INNGEST_TRACE_RETENTION_MAX_BATCHES
 runpf "$SCRIPT" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" -- names
 row_refused "G2 m1: one extra name -> [foreign-secret-name]" foreign-secret-name
 a_has "G2 m1: the refusal names exactly that name" "INNGEST_TRACE_RETENTION_MAX_BATCHES_X"
+# Two foreign names, the second (in key order) one a different offender: both are named, not only the first.
+mknames "$SANDBOX/fx/n-xx.json" "${SEVEN[@]}" AAA_FOREIGN_FIRST ZZZ_FOREIGN_SECOND
+runpf "$SCRIPT" "STUB_NAMES_FILE=$SANDBOX/fx/n-xx.json" -- names
+row_refused "G2: two extra names -> [foreign-secret-name]" foreign-secret-name
+a_has "G2: the first foreign name is named" "AAA_FOREIGN_FIRST"
+a_has "G2: the second foreign name is named too" "ZZZ_FOREIGN_SECOND"
 a_lacks "G2 m1: and prints no value" "$VALUE_SENTINEL"
 mknames "$SANDBOX/fx/n-lc.json" "${SEVEN[@]}" lower-case.name
 runpf "$SCRIPT" "STUB_NAMES_FILE=$SANDBOX/fx/n-lc.json" -- names
@@ -615,14 +645,26 @@ mkmut selurl2 1 's/^CRANE_VERSION="v0.20.2"/CRANE_VERSION="v0.20.1"/' && {
   row_fault "D12: selector mutant (curl download URL) -> the stub exits 64, a fault" crane-install
   a_nonempty "D12: the wrong URL is logged as a refusal" "$SANDBOX/ref.url"
 }
-mkmut leakgh 1 's/-u GH_TOKEN -u DOPPLER_TOKEN -u DOPPLER_TOKEN_INNGEST_FLIP_READ DOCKER_CONFIG/DOCKER_CONFIG/' && {
+mkmut leakgh 1 's/^  child_env DOCKER_CONFIG="\$DCFG" timeout 60/  env DOCKER_CONFIG="$DCFG" timeout 60/' && {
   runpf "$MPATH" "STUB_REFUSE_LOG=$SANDBOX/ref.leak" -- image
-  a_nonempty "D2: removing the env -u strip from run_crane is caught (a token in crane's environment is logged)" "$SANDBOX/ref.leak"
+  a_nonempty "D2: run_crane inheriting the job environment is caught (a token in crane's environment is logged)" "$SANDBOX/ref.leak"
+}
+mkmut leakenv 1 's/^  env -i PATH="\$PATH" HOME=/  env PATH="$PATH" HOME=/' && {
+  runpf "$MPATH" "GITHUB_ACTIONS=true" "STUB_REFUSE_LOG=$SANDBOX/ref.leakenv" "STUB_CURL_PAYLOAD=$SANDBOX/fx/payload-bad.tgz" -- image
+  a_nonempty "S2/A3: child_env no longer starting from an empty environment is caught (a Tier-B key in curl's environment is logged)" "$SANDBOX/ref.leakenv"
 }
 mkmut leakdop 1 's/env -u GH_TOKEN -u DOPPLER_TOKEN_INNGEST_FLIP_READ DOPPLER_TOKEN=/DOPPLER_TOKEN=/' && {
   runpf "$MPATH" "STUB_REFUSE_LOG=$SANDBOX/ref.leakdop" -- names
   a_nonempty "D2: removing the env -u strip from the doppler read is caught" "$SANDBOX/ref.leakdop"
 }
+
+# Every file seam is ignored under GITHUB_ACTIONS, not only INNGEST_PF_TF: each fixture below would refuse or fault.
+runpf "$SCRIPT" "GITHUB_ACTIONS=true" "INNGEST_PF_VARS=$SANDBOX/fx/vars-cax.tf" -- scope
+a_has "D7: INNGEST_PF_VARS is ignored under GITHUB_ACTIONS (the real variables.tf is read)" "scope=ok version=$REAL_V arch=$REAL_ARCH"
+runpf "$SCRIPT" "GITHUB_ACTIONS=true" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-twosent.json" -- scope
+a_has "D7: INNGEST_PF_LEDGER is ignored under GITHUB_ACTIONS (the real ledger is read)" "scope=ok version=$REAL_V"
+runpf "$SCRIPT" "GITHUB_ACTIONS=true" "INNGEST_PF_CLOUDINIT=$SANDBOX/fx/ci-2pair.yml" -- names
+a_has "D7: INNGEST_PF_CLOUDINIT is ignored under GITHUB_ACTIONS (the real cloud-init is executed)" "names=ok"
 
 # ================================================================ the all subcommand, verdict file, rehearsal (D5)
 printf '\n== all / verdict file / rehearsal\n'
@@ -667,6 +709,7 @@ if [ "$(grep -c '^scope=' "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = 1 ] &
 # ================================================================ harness: mutants of the script copy
 printf '\n== mutants of the script (each scenario must stop behaving as the real script does)\n'
 sc_dup() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-dup.json" -- scope; is_refused scope-ledger-unreadable; }
+sc_neg() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-neg.json" -- scope; is_refused scope-ledger-unreadable; }
 sc_twosent() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-twosent.json" -- scope; is_refused scope-ledger-unreadable; }
 sc_arch() { runpf "$1" "INNGEST_PF_VARS=$SANDBOX/fx/vars-cax.tf" -- scope; is_refused scope-out-of-ledger; }
 sc_version() { runpf "$1" "INNGEST_PF_TF=$SANDBOX/fx/tf-bump.tf" -- scope; is_refused scope-out-of-ledger; }
@@ -688,13 +731,14 @@ sc_downgrade_fault() { runpf "$1" "${REH[@]}" "STUB_DOP_MODE=rc1" -- all; [ "$RC
 sc_foreign() { runpf "$1" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" -- names; is_refused foreign-secret-name; }
 
 # the real script satisfies every scenario (so a "killed" below is the mutant's doing, not a broken scenario)
-for sc in sc_dup sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign; do
+for sc in sc_dup sc_neg sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign; do
   if "$sc" "$SCRIPT"; then pass "mutant control: the real script satisfies $sc"; else fail "mutant control: $sc" "rc=$RC out: $(printf '%s' "$OUT" | head -c 300)"; fi
 done
 if sc_all "$SCRIPT"; then pass "mutant control: the real script satisfies sc_all"; else fail "mutant control: sc_all" "$(printf '%s' "$OUT" | head -c 300)"; fi
 if sc_xtrace "$SCRIPT"; then pass "mutant control: the real script satisfies sc_xtrace"; else fail "mutant control: sc_xtrace" "$RC"; fi
 
 mkmut g1a 1 's/if \[ "\$ledger_hits" != 1 \]; then/if false; then/' && killed "G1 harness (a): dropping the exactly-one-row check is caught by the duplicate-row fixture" sc_dup "$MPATH"
+mkmut g1neg 1 's/if printf .%s. "\$row" | grep -qiE "\$RE_NEGATED"; then/if false; then/' && killed "G1: dropping the negated-sentence check is caught" sc_neg "$MPATH"
 mkmut g1b 1 's/if \[ "\$n_sent" != 1 \]; then/if [ "$n_sent" -lt 1 ]; then/' && killed "G1: dropping the exactly-one-sentence check is caught" sc_twosent "$MPATH"
 mkmut g1c 1 's/ || \[ "\$larch" != "\$arch" \]//' && killed "G1 m5: comparing the version only (not the arch) is caught" sc_arch "$MPATH"
 mkmut g1d 1 's/\[ "\$lver" != "\$tfver" \] || //' && killed "G1 m1: comparing the arch only (not the version) is caught" sc_version "$MPATH"
@@ -722,12 +766,12 @@ a_empty "the control stub refusal log stayed empty for the whole run (every stub
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-MIN_ASSERTIONS=222
+MIN_ASSERTIONS=250
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=28
+MIN_MUTANTS=30
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

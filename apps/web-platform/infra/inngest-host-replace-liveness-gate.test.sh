@@ -90,7 +90,9 @@ PY
 
 # body_report <script>: one `ok <name>` / `bad <name>` line per script-body pin.
 body_report() {
-  local f="$1"
+  # Full-line comments are stripped first: a commented-out copy of a pinned line must not satisfy its pin.
+  local f="$SANDBOX/body-stripped.sh"
+  grep -v '^[[:space:]]*#' "$1" > "$f" || true
   chk() { if "${@:2}"; then echo "ok $1"; else echo "bad $1"; fi; }
   chk "set +e (bash -e would kill the gate on the first rc=4 read)" grep -qxF 'set +e' "$f"
   chk "the read is pinned to the NEW host's iid" grep -qF -- '--instance-id "$INNGEST_NEW_IID"' "$f"
@@ -147,6 +149,7 @@ PY
     || fail "mutation NOT observable (vacuous pin): $1"
 }
 mut_body "deleting --instance-id" '--instance-id "$INNGEST_NEW_IID"' ''
+mut_body "--instance-id only in a comment" '--instance-id "$INNGEST_NEW_IID" --no-errors' $'--no-errors\n# --instance-id "$INNGEST_NEW_IID"'
 mut_body "deleting set +e" $'\nset +e\n' $'\n'
 mut_body "deleting the 1200s deadline" 'SECONDS + 1200' 'SECONDS + 99'
 mut_body "reintroducing the GITHUB_ENV write" 'echo "new host iid=$INNGEST_NEW_IID"' 'echo "INNGEST_NEW_IID=$INNGEST_NEW_IID" >> "$GITHUB_ENV"'
@@ -196,12 +199,14 @@ cat > "$FW/scripts/inngest-host-state.sh" <<'STUB'
 printf '%s\n' "$*" >> "$STUB_ARGV_LOG"
 exit "${STUB_STATE_RC:-0}"
 STUB
-chmod +x "$FW/bin/doppler" "$FW/scripts/inngest-host-state.sh"
+printf '#!/bin/sh\nexec /bin/sleep 0.3\n' > "$FW/bin/sleep"  # the poll's 60s wait, shortened
+chmod +x "$FW/bin/doppler" "$FW/scripts/inngest-host-state.sh" "$FW/bin/sleep"
 GOOD_JSON='{"values":{"root_module":{"resources":[{"address":"hcloud_server.inngest","values":{"id":4242}}]}}}'
 run_gate() { # <mode> <state-json> <state-rc> [bash flags...]
   local mode="$1" json="$2" rc="$3"; shift 3
   : > "$FW/argv.log"
   env -i PATH="$FW/bin:/usr/bin:/bin" HOME="$FW" DOPPLER_TOKEN=dp.st.synthetic-not-a-secret GITHUB_WORKSPACE="$FW" \
+    ${DEADLINE_S:+INNGEST_PROBE_DEADLINE_S=$DEADLINE_S} ${GHA:+GITHUB_ACTIONS=$GHA} \
     STUB_STATE_JSON="$json" STUB_STATE_RC="$rc" STUB_ARGV_LOG="$FW/argv.log" \
     bash "$@" "$GATE" "$mode" > "$FW/out.log" 2>&1
 }
@@ -211,6 +216,23 @@ for mode in replace birth; do
     pass "smoke ($mode): a landed row for the resolved iid passes, the read pinned to --instance-id 4242"
   else fail "smoke ($mode): rc=$grc out=$(head -c 300 "$FW/out.log")"; fi
 done
+run_gate replace "$GOOD_JSON" 0; grep -qF -- '--since 30m --instance-id 4242' "$FW/argv.log" \
+  && pass "smoke: replace reads a 30m window (the new host emits at boot)" || fail "smoke: replace window: $(cat "$FW/argv.log")"
+run_gate birth "$GOOD_JSON" 0; grep -qF -- '--since 90m --instance-id 4242' "$FW/argv.log" \
+  && pass "smoke: birth reads a 90m window (an hourly timer on an existing host)" || fail "smoke: birth window: $(cat "$FW/argv.log")"
+# The failing arms (a dark host, an instrument that never reads) under a 1s window.
+DEADLINE_S=1 run_gate birth "$GOOD_JSON" 4; grc=$?
+if [ "$grc" -eq 1 ] && grep -qF '::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=4242' "$FW/out.log" && grep -qF 'BOOT_STAGE read: doppler run' "$FW/out.log"; then
+  pass "smoke: a host that never emits (rc=4) fails the gate (exit 1) and logs the BOOT_STAGE read"
+else fail "smoke: dark host: rc=$grc out=$(head -c 400 "$FW/out.log")"; fi
+DEADLINE_S=1 run_gate replace "$GOOD_JSON" 6; grc=$?
+if [ "$grc" -eq 1 ] && grep -qF 'UNMEASURED' "$FW/out.log" && ! grep -qF 'liveness gate PASSED' "$FW/out.log"; then
+  pass "smoke: an instrument that never reads (rc=6) fails as UNMEASURED, never a pass"
+else fail "smoke: unmeasured: rc=$grc out=$(head -c 400 "$FW/out.log")"; fi
+DEADLINE_S=0 GHA=true run_gate birth "$GOOD_JSON" 0; grc=$?
+if [ "$grc" -eq 0 ] && [ -s "$FW/argv.log" ]; then
+  pass "smoke: the deadline seam is ignored under GITHUB_ACTIONS (a 0s window still reads)"
+else fail "smoke: seam under GITHUB_ACTIONS: rc=$grc argv=$(cat "$FW/argv.log")"; fi
 run_gate birth "$GOOD_JSON" 0; grep -qF 'newly born host' "$FW/out.log" \
   && pass "smoke: birth mode words the pass for the newly born host" || fail "smoke: birth wording missing"
 run_gate replace "$GOOD_JSON" 0; grep -qF 'replacement host' "$FW/out.log" \
@@ -229,7 +251,7 @@ if [ "$grc" -eq 1 ] && grep -qF 'refusing to run under shell tracing' "$FW/out.l
 else fail "smoke: xtrace refusal rc=$grc"; fi
 
 printf '\nliveness-gate guard: %d pass / %d fail\n' "$passes" "$fails"
-MIN_PASSES=40
+MIN_PASSES=53
 if [ "$passes" -lt "$MIN_PASSES" ]; then
   printf 'FAIL: only %d assertions ran (floor %d) — a pin loop silently dropped rows\n' "$passes" "$MIN_PASSES" >&2
   exit 1

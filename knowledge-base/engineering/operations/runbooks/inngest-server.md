@@ -2911,22 +2911,42 @@ exact real-dispatch command is printed. It still needs the operator's go for thi
 gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: read the live id and the interlock verdicts"
 ```
 
-Its step summary carries the inherited-flag finding (from the #8252 step), each interlock verdict, the live host id
-and the real-dispatch command with `expected_inngest_server_id` filled in. A real replace is a second, separately
-approved dispatch of that printed command.
+Its log carries one `::notice::[inngest-rehearsal] live_id=<id> before_id=<id> would_refuse=<n> instrument_faults=<n>
+command=<printed|withheld>` line and, when every interlock passed, the real-dispatch command with
+`expected_inngest_server_id` filled in; the step summary repeats both with each verdict. The command is withheld while any
+interlock would refuse or could not run, and when the Hetzner project holds no `soleur-inngest` (a lost host is reborn by
+`apply_target=inngest-host`, never replaced). The inherited-flag step writes the summary only for `done`; every other
+value is a `::warning::` annotation. A real replace is a second, separately approved dispatch of that printed command.
+Read the line without the summary:
+`gh run view <run-id> --log | grep -F '[inngest-rehearsal]'`.
 
-**Reading a refusal.** `gh run view <run-id> --log | grep '::error::\['` gives one line per refusal; when the host was
-born or replaced but never emitted, the run log carries the `scripts/betterstack-query.sh` read for its first probe row.
+**Reading a refusal.** The runner renders `::error::` as `##[error]` in a log, and a step's own script text also lands
+there, so grep the rendered form of the failed steps: `gh run view <run-id> --log-failed | grep -F '##[error]['`. A
+rehearsal's downgraded refusals read `##[warning]would refuse: [`. The annotations themselves:
+`gh api repos/jikig-ai/soleur/check-runs/<job-id>/annotations --jq '.[].message'`, with the job id from
+`gh run view <run-id> --json jobs`. When the host was born or replaced but never emitted, the log carries a
+`BOOT_STAGE read:` line with the `scripts/betterstack-query.sh` command for its first failing stage.
 
 | Tag | Meaning | Remedy |
 |---|---|---|
-| `image-version-mismatch` | the pinned bootstrap image bakes a CLI version or sha different from `inngest.tf` | baked OLDER: wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch; baked NEWER: the pin was reverted ahead of the image, restore the previous known-good pin |
-| `scope-out-of-ledger` | the pinned CLI version or arch is not the build ledger row 6 names as verified | the hop-1 re-take and its evidence comment, then the ledger sentence; editing the sentence alone is not the remedy |
-| `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two verified sentences | repair the ledger row |
+| `image-version-mismatch` | the pinned bootstrap image (replace) or the dispatched tag (`deploy-inngest-image`) bakes a CLI version or sha different from `inngest.tf` | replace, baked OLDER: wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch; replace, baked NEWER: `inngest.tf` was reverted ahead of the image, finish the rollback (its IREF and ledger sentence too). `deploy-inngest-image`: the tag and `inngest.tf` on `main` must name the same build, so a patch or a rollback lands on `main` first |
+| `scope-out-of-ledger` | the pinned CLI version or arch is not the build ledger row 6 names as verified | a NEW build: the hop-1 re-take and its evidence comment on #12742, then the ledger sentence; editing the sentence alone is not the remedy. A ROLLBACK to a build already measured (v1.45.1 linux amd64, #12742 comment 7317031018): rotate the sentence back in the same revert commit, citing that comment (`inngest-cli.provenance.md`, Previous known-good pin) |
+| `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero, two or a negated ("not verified for ...") sentence | repair the ledger row |
 | `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
 | `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
-| `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, or disagrees with state or the live read | rehearse again, read the live id, approve the new printed command; no destroy happened |
-| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded | re-run; if it persists, the stage name and exit code in the line say which read |
+| `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
+| `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
+| `xtrace` / `usage` | the preflight was run under shell tracing (a credential is in scope) or with bad arguments | a workflow edit introduced it; revert it |
+
+**What the birth path runs.** `apply_target=inngest-host` runs `scope` (before terraform and on the plan) and the
+first-probe liveness gate, not `image` or `names`: it has no destroy to protect, its credential scope stays the birth
+job's, and a foreign name or a stale IREF shows as a failed liveness gate whose BOOT_STAGE read names the stage. A CLI
+patch reaches the live host only once its hop-1 re-take and ledger sentence land, by design (#13535).
+
+**Break-glass.** The owner-reserved local untargeted `terraform apply` (the `apply` job's host-create HALT text names it)
+runs none of these interlocks: no scope, image, names, id-pin or liveness gate. It is the last resort when an interlock
+itself is broken, never the route around a refusal it reports correctly.
 
 **The zot half of #13204 is not gated** (#13758). If the new host cannot pull the pinned digest from zot, backfill it:
 `gh workflow run build-inngest-bootstrap-image.yml --ref main -f ref=vinngest-v<X.Y.Z of the IREF pin> -f mirror_only=true` (digest-preserving; never the default rebuild, which moves the pinned digest).

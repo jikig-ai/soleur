@@ -9,20 +9,24 @@
 # Env:    DOPPLER_TOKEN (required; read-scope token for prd_terraform), GITHUB_WORKSPACE
 #         (repo root; falls back to this file's checkout), INFRA_DIR (default
 #         apps/web-platform/infra, relative to the repo root), GITHUB_STEP_SUMMARY (optional).
-# Mode:   changes the message wording only (the replacement host vs the newly born host).
+#         Test seam, ignored under GITHUB_ACTIONS: INNGEST_PROBE_DEADLINE_S (the 1200s window).
+# Mode:   the message wording, and the read window: replace reads 30m (the new host emits at boot),
+#         birth reads 90m (the probe timer is hourly, and a no-op birth re-dispatch reads an
+#         EXISTING host whose last row can be up to an hour old; 30m would red a healthy host
+#         about one dispatch in six).
 # Exit:   0 a probe row for the new iid landed | 1 the id did not resolve, or no row in 20min
 #         | 64 usage.
 #
 # A birth that is a no-op re-dispatch resolves the EXISTING host's iid and passes on its
-# live rows. The probe row is emitted unconditionally by inngest-bootstrap.sh (ADR-117), so
+# rows from the last 90 minutes. The probe row is emitted unconditionally by inngest-bootstrap.sh (ADR-117), so
 # a healthy host awaiting resume (#13534) still passes: the gate reads the row, not the server.
 
 set -euo pipefail
 
 MODE="${1:-}"
 case "$MODE" in
-  replace) WHAT="inngest-host-replace"; TAG="#12708"; NOUN="replacement host" ;;
-  birth)   WHAT="inngest-host (birth)"; TAG="#13663"; NOUN="newly born host" ;;
+  replace) WHAT="inngest-host-replace"; TAG="#12708"; NOUN="replacement host"; SINCE=30m ;;
+  birth)   WHAT="inngest-host (birth)"; TAG="#13663"; NOUN="newly born host"; SINCE=90m ;;
   *) echo "::error::inngest-first-probe-gate.sh: usage: $0 <replace|birth>"; exit 64 ;;
 esac
 
@@ -48,15 +52,18 @@ esac
 echo "new host iid=$INNGEST_NEW_IID"
 
 # --- the poll: set +e so the expected first rc=4 reads do not kill the step (ADR-170) ---
-set -uo pipefail
 set +e
 deadline=$(( SECONDS + 1200 ))
+# Test seam, honoured ONLY outside Actions: a short window lets the suite drive the failing arms.
+if [ -z "${GITHUB_ACTIONS-}" ] && [[ "${INNGEST_PROBE_DEADLINE_S-}" =~ ^[0-9]{1,4}$ ]]; then
+  deadline=$(( SECONDS + INNGEST_PROBE_DEADLINE_S ))
+fi
 last_rc=9
 verdict_reads=0
 while [ "$SECONDS" -lt "$deadline" ]; do
   timeout 90 doppler run --preserve-env -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
     env -u INNGEST_STATE_QUERY -u INNGEST_STATE_SINCE -u INNGEST_PROBE_ROW_LIB -u INNGEST_PROBE_EMITTER -u INNGEST_PROBE_MARKER \
-    "$STATE_SCRIPT" --since 30m --instance-id "$INNGEST_NEW_IID" --no-errors
+    "$STATE_SCRIPT" --since "$SINCE" --instance-id "$INNGEST_NEW_IID" --no-errors
   last_rc=$?
   if [ "$last_rc" -eq 0 ]; then
     echo "liveness gate PASSED: a SOLEUR_INNGEST_SERVER_PROBE row for iid=$INNGEST_NEW_IID has landed — the $NOUN is emitting."
@@ -96,8 +103,10 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo '```'
   } >> "$GITHUB_STEP_SUMMARY"
 fi
+# The read command goes to the log too: a step summary has no REST read.
+echo "BOOT_STAGE read: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30m --grep SOLEUR_INNGEST_BOOT_STAGE"
 if [ "$verdict_reads" -eq 0 ]; then
-  echo "::error::liveness gate: no verdict read completed within 20min of apply (last rc=$last_rc, instrument fault — the host's emission state is UNMEASURED, not confirmed dark). Run the betterstack-query above directly before re-dispatching."
+  echo "::error::liveness gate: no verdict read completed within 20min of apply (last rc=$last_rc, instrument fault — the host's emission state is UNMEASURED, not confirmed dark). Run the BOOT_STAGE read printed above directly before re-dispatching."
 else
   echo "::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=$INNGEST_NEW_IID within 20min of apply (last rc=$last_rc). The host is provisioned but not emitting — read SOLEUR_INNGEST_BOOT_STAGE rows for the failing stage before re-dispatching."
 fi

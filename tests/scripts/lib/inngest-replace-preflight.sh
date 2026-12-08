@@ -17,7 +17,9 @@
 #   all      scope, image, names in that order; every refusal is printed, then a verdict block; exit 1 if any refused.
 #
 # Rehearsal: INNGEST_PREFLIGHT_REHEARSAL exactly `true` AND GITHUB_EVENT_NAME exactly `workflow_dispatch` downgrade a
-# REFUSAL (never an instrument-fault) to `::warning::would refuse: [tag] ...` and exit 0, inside `all` only (D5).
+# REFUSAL (never an instrument-fault) to `::warning::would refuse: [tag] ...` and exit 0, inside `all` only (D5). The plan
+# step's later `scope --plan` is not downgraded: under plan_only the workflow carries a recorded `scope=refused:` verdict,
+# and nothing else, on to the rehearsal report.
 #
 # Environment: GH_TOKEN + GITHUB_ACTOR (image: GHCR login), DOPPLER_TOKEN_INNGEST_FLIP_READ (names), RUNNER_TEMP (verdict
 # file), GITHUB_STEP_SUMMARY (backfill command). Test seams, honoured ONLY when GITHUB_ACTIONS is unset: CRANE_BIN,
@@ -28,7 +30,7 @@
 #
 # Exit: 0 every check ok (or only downgraded refusals); 1 a refusal or an instrument-fault; 64 usage; 78 xtrace refused.
 case "$-" in
-  *x*) printf 'inngest-replace-preflight: refusing to run under xtrace (a credential is in scope)\n' >&2; exit 78 ;;
+  *x*) printf '::error::[xtrace] inngest-replace-preflight: refusing to run under xtrace (a credential is in scope)\n'; exit 78 ;;
 esac
 set -u
 set -o pipefail
@@ -53,8 +55,20 @@ IMAGE_REPO="ghcr.io/jikig-ai/soleur-inngest-bootstrap"
 RE_VER='^v[0-9]+\.[0-9]+\.[0-9]+$'
 RE_SHA='^[0-9a-f]{64}$'
 RE_STYPE='^(cax|cpx|cx|ccx)[0-9]+$'
+# A negated scope sentence ("not verified for Inngest ...", "unverified for Inngest ...") is not a verification. Mirrored
+# in hop1ScopeViolations (apps/web-platform/test/seo-config-rules.test.ts); the drift rows there run both.
+RE_NEGATED="(^|[^[:alpha:]])(not|never|no longer|un|[[:alpha:]]+n't)[[:space:]]*((been|yet|fully)[[:space:]]+)*verified for Inngest"
+# Every crane/curl/tar child starts from an EMPTY environment plus these: the job carries every Tier-B key (#8209).
+# STUB_* names pass through so the suite's stubs can read their fixtures; no workflow sets one.
+child_env() {
+  local -a keep=()
+  local v
+  while IFS= read -r v; do case "$v" in STUB_*) keep+=("$v=${!v}") ;; esac; done < <(compgen -e)
+  env -i PATH="$PATH" HOME="${PRIV:-/nonexistent}" LC_ALL=C ${keep[@]+"${keep[@]}"} "$@"
+}
 
 DOWNGRADE=0
+IMAGE_MODE=pinned
 PRIV=""
 CRANE=""
 DCFG=""
@@ -75,14 +89,7 @@ emit() { # $1 = error|warning, $2 = text
   printf '::%s::%s\n' "$1" "$m"
 }
 
-# A name that reaches an annotation: CR/LF stripped, only [A-Za-z0-9_], at most 64 characters, else <non-conforming>.
-clamp() {
-  local v="${1-}"
-  v="${v//[$'\n\r']/}"
-  if [[ -n "$v" && ${#v} -le 64 && "$v" =~ ^[A-Za-z0-9_]+$ ]]; then printf '%s' "$v"; else printf '<non-conforming>'; fi
-}
-
-refuse() { # $1 = tag, $2 = fixed message (dynamic parts already clamped)
+refuse() { # $1 = tag, $2 = message; every dynamic part is shape-validated before it reaches here, emit() strips the rest
   [ "$CHECK_STATE" = fault ] && return 0
   [ -n "$CHECK_TAG" ] || CHECK_TAG="$1"
   if [ "$DOWNGRADE" = 1 ]; then
@@ -228,10 +235,14 @@ check_scope() { # [--plan file]
     refuse scope-ledger-unreadable "the ledger row must carry exactly one \"verified for Inngest vX.Y.Z linux <arch> only\" sentence (found $n_sent) in $LEDGER_REL."
     return
   fi
+  if printf '%s' "$row" | grep -qiE "$RE_NEGATED"; then
+    refuse scope-ledger-unreadable "the ledger row's scope sentence is negated (\"not verified for Inngest ...\" or similar) in $LEDGER_REL: a negated sentence verifies nothing."
+    return
+  fi
   lver="$(printf '%s' "$sentences" | sed -n 's/^verified for Inngest \(v[0-9.]*\) linux .*$/\1/p')"
   larch="$(printf '%s' "$sentences" | sed -n 's/^verified for Inngest v[0-9.]* linux \(amd64\|arm64\) only$/\1/p')"
   if [ "$lver" != "$tfver" ] || [ "$larch" != "$arch" ]; then
-    refuse scope-out-of-ledger "this dispatch would boot Inngest $tfver linux $arch, but the ledger row names $lver linux $larch only (hop 1, the public-CA TLS leg). No destroy has happened. The remedy is the hop-1 re-take on this build and its evidence comment on #12742, then the sentence in $LEDGER_REL; editing the sentence alone does not make the leg verified."
+    refuse scope-out-of-ledger "this dispatch would boot Inngest $tfver linux $arch, but the ledger row names $lver linux $larch only (hop 1, the public-CA TLS leg). No destroy has happened. For a NEW build the remedy is the hop-1 re-take on it and its evidence comment on #12742, then the sentence in $LEDGER_REL; editing the sentence alone does not make the leg verified. For a ROLLBACK to a build already measured (v1.45.1 linux amd64, #12742 comment 7317031018), rotate the sentence back in the same revert commit, citing that comment (inngest-cli.provenance.md, Previous known-good pin)."
     return
   fi
   DETAIL="version=$tfver arch=$arch"
@@ -251,13 +262,13 @@ ensure_crane() {
     CRANE_SHA256="c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b"
     tgz="$d/crane.tgz"
     url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-    curl --fail --proto '=https' -sSL -o "$tgz" "$url" 2>"$errf" || rc=$?
+    child_env curl --fail --proto '=https' -sSL -o "$tgz" "$url" 2>"$errf" || rc=$?
     [ "$rc" -eq 0 ] || { fault crane-install "the pinned crane download failed" "$rc" "$errf"; return 1; }
     rc=0
     printf '%s  %s\n' "$CRANE_SHA256" "$tgz" | sha256sum -c - >/dev/null 2>"$errf" || rc=$?
     [ "$rc" -eq 0 ] || { fault crane-install "the pinned crane download failed its sha256 check" "$rc" "$errf"; return 1; }
     rc=0
-    tar -xzf "$tgz" -C "$d" crane 2>"$errf" || rc=$?
+    child_env tar -xzf "$tgz" -C "$d" crane 2>"$errf" || rc=$?
     [ "$rc" -eq 0 ] && [ -x "$d/crane" ] || { fault crane-install "the pinned crane archive did not yield a crane binary" "$rc" "$errf"; return 1; }
     CRANE="$d/crane"
   fi
@@ -267,9 +278,9 @@ ensure_crane() {
   CRANE_READY=1
 }
 
-# crane never sees a token in its environment: the GHCR login rides stdin, the Doppler tokens are removed (D2).
+# crane never sees a token in its environment: it starts from an empty one, and the GHCR login rides stdin (D2).
 run_crane() {
-  timeout 60 env -u GH_TOKEN -u DOPPLER_TOKEN -u DOPPLER_TOKEN_INNGEST_FLIP_READ DOCKER_CONFIG="$DCFG" "$CRANE" "$@"
+  child_env DOCKER_CONFIG="$DCFG" timeout 60 "$CRANE" "$@"
 }
 
 crane_login() {
@@ -313,10 +324,14 @@ image_judge() {
   fi
   if [ "$okv" = 1 ] && [ "$bver" != "$tfver" ]; then
     lo="$(printf '%s\n%s\n' "$bver" "$tfver" | sort -V | head -n 1)"
-    if [ "$lo" = "$bver" ]; then
+    if [ "$IMAGE_MODE" = tag ] && [ "$lo" = "$bver" ]; then
+      refuse image-version-mismatch "the dispatched tag $label bakes INNGEST_CLI_VERSION=$shown_v, OLDER than inngest_cli_version=$tfver on this ref. Nothing was deployed. A rollback is a revert of the inngest.tf bump (and the ledger sentence) on main first, then this dispatch."
+    elif [ "$IMAGE_MODE" = tag ]; then
+      refuse image-version-mismatch "the dispatched tag $label bakes INNGEST_CLI_VERSION=$shown_v, NEWER than inngest_cli_version=$tfver on this ref. Nothing was deployed. Merge the inngest.tf bump (with its hop-1 re-take and ledger sentence) first, then this dispatch."
+    elif [ "$lo" = "$bver" ]; then
       refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v, OLDER than inngest_cli_version=$tfver in the applied ref. No destroy has happened. Wait for the auto-authored pin PR (inngest-cli.provenance.md step 7) to merge, then re-dispatch."
     else
-      refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v, NEWER than inngest_cli_version=$tfver in the applied ref: the pin was reverted ahead of the image. No destroy has happened. See the Previous known-good pin section of inngest-cli.provenance.md; do not delete any tag."
+      refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v, NEWER than inngest_cli_version=$tfver in the applied ref: inngest.tf was reverted ahead of the image. No destroy has happened. Finish the rollback: the reverted pin's IREF must land too (inngest-cli.provenance.md, Previous known-good pin; its ledger sentence step keeps scope passing). Do not delete any tag."
     fi
   elif [ "$okv" = 1 ]; then
     refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v (equal to inngest.tf) but INNGEST_CLI_SHA256=$shown_s differs from inngest_cli_sha256=$tfsha. No destroy has happened. Wait for the auto-authored pin PR (inngest-cli.provenance.md step 7), then re-dispatch."
@@ -354,6 +369,7 @@ check_image() {
 
 check_image_tag() { # $1 = bootstrap image tag vX.Y.Z
   local tag="$1" dig errf rc=0
+  IMAGE_MODE=tag
   ensure_crane || return
   errf="$PRIV/crane-digest.err"
   crane_login || return
@@ -371,7 +387,8 @@ extract_chk_body() { # $1 = file ; prints the body, rc 1 on any contract break
   local i line opens=0 closes=0 oi=-1 ci=-1 indent="" re_open re_close
   re_open="<<'CHKEOF'[[:space:]]*\$"
   re_close='^([[:space:]]*)CHKEOF[[:space:]]*$'
-  mapfile -t L < <(tr -d '\r' < "$1")
+  L=()
+  while IFS= read -r line || [ -n "$line" ]; do L+=("$line"); done < <(tr -d '\r' < "$1")  # no mapfile: bash 3.2
   for i in "${!L[@]}"; do
     line="${L[$i]}"
     if [[ "$line" =~ $re_open ]]; then
@@ -445,7 +462,7 @@ check_names() {
     fs="${out%.n_total=*}"
     n_total="${out##*.n_total=}"; n_total="${n_total%%.n_inngest=*}"
     n_inngest="${out##*.n_inngest=}"
-    for f in ${fs//.foreign=/ }; do foreign+=("$(clamp "$f")"); done
+    for f in ${fs//.foreign=/ }; do foreign+=("$f"); done  # each already matched [A-Z0-9_]{1,64} in re_out
     if [ "$rc" -eq 0 ]; then
       [ "${#foreign[@]}" -eq 0 ] || { fault names-exec "the extracted check passed but reported foreign names" 0 "$berr"; return; }
       DETAIL="n_total=$n_total n_inngest=$n_inngest"
@@ -474,7 +491,7 @@ check_names() {
 }
 
 # ---------------------------------------------------------------- dispatch
-usage() { printf 'usage: %s scope [--plan <tfplan.json>] [--image-tag vX.Y.Z] | image | names | all\n' "$(basename "$0")" >&2; exit 64; }
+usage() { printf '::error::[usage] %s scope [--plan <tfplan.json>] [--image-tag vX.Y.Z] | image | names | all\n' "$(basename "$0")"; exit 64; }
 
 finish() {
   local r summary="" any=0
