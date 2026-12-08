@@ -351,7 +351,7 @@ no product, marketing, legal, finance, operations, sales or support surface.
 `F` is the new learning's path:
 `F=$(git diff --name-only --diff-filter=A origin/main...HEAD -- knowledge-base/project/learnings/)`.
 
-- [ ] **AC1, exactly one new learning, docs-only diff, no edits to existing learnings.**
+- [x] **AC1, exactly one new learning, docs-only diff, no edits to existing learnings.**
   `git diff --name-only origin/main...HEAD | grep -vE '^knowledge-base/project/(learnings|plans|specs)/'`
   prints nothing.
   `git diff --name-only --diff-filter=A origin/main...HEAD -- knowledge-base/project/learnings/ | wc -l`
@@ -359,31 +359,31 @@ no product, marketing, legal, finance, operations, sales or support surface.
   `git diff --name-only --diff-filter=a origin/main...HEAD -- knowledge-base/project/learnings/`
   prints nothing. This rules out modified, renamed or deleted learnings, such as a back-link that
   `soleur:compound` adds to a sibling.
-- [ ] **AC2, lesson 1 anchored on its distinctive evidence.** Each of the following returns a count
+- [x] **AC2, lesson 1 anchored on its distinctive evidence.** Each of the following returns a count
   of at least 1:
   - `grep -cF '47881391382' "$F"`
   - `grep -cF 'merging clears it' "$F"` (the in-flight warning text, not the bare token `in-flight`)
   - `grep -cF '198_approval_request_vend_surfaces.sql' "$F"`
   - `grep -cF '2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md' "$F"`
   - `grep -cF 'check-red-on-main.sh' "$F"` (step 1 names the existing probe)
-- [ ] **AC3, lesson 2 shape example present.**
+- [x] **AC3, lesson 2 shape example present.**
   `grep -cF 'build_mutant' "$F"` returns at least 1.
   The following exits 0, proving a bash fence that contains a standalone `fi`:
   ``awk '/^```bash/{f=1;next} /^```/{f=0} f && /^[[:space:]]*fi[[:space:]]*$/{c++} END{exit !c}' "$F"``
-- [ ] **AC4, lesson 3 cites both emitter sites and the incident.** Each of the following returns a
+- [x] **AC4, lesson 3 cites both emitter sites and the incident.** Each of the following returns a
   count of at least 1:
   - `grep -cF 'apps/web-platform/infra/ci-deploy.sh' "$F"`
   - `grep -cF 'web-platform-release.yml' "$F"`
   - `grep -cF '48001098569' "$F"`
   - `grep -cF '#13711' "$F"`
-- [ ] **AC5, content anchors, never line numbers** (`cq-cite-content-anchor-not-line-number`).
+- [x] **AC5, content anchors, never line numbers** (`cq-cite-content-anchor-not-line-number`).
   `grep -nE '\.(sh|yml|tf|ts|md):[0-9]+|#L[0-9]+|[Ll]ine [0-9]+' "$F"` prints nothing.
-- [ ] **AC6, relative links resolve.** The following prints nothing:
+- [x] **AC6, relative links resolve.** The following prints nothing:
   `d=$(dirname "$F"); grep -oE '\]\([^)#:]+\.md' "$F" | cut -c3- | while read -r p; do test -f "$d/$p" || echo "MISSING $p"; done`
   The `[^)#:]` class excludes `https:` links and drops `#anchor` suffixes before `test -f`.
-- [ ] **AC7, markdown lint clean.** `npx markdownlint-cli2 "$F"` exits 0, or the lefthook markdown
+- [x] **AC7, markdown lint clean.** `npx markdownlint-cli2 "$F"` exits 0, or the lefthook markdown
   step passes on commit.
-- [ ] **AC8, lesson 3 wording matches CTO ruling Item A.**
+- [x] **AC8, lesson 3 wording matches CTO ruling Item A.**
   `grep -cF 'correlated with an independent upstream serving outage' "$F"` returns at least 1.
   `grep -ciE 'not a code defect' "$F"` returns 0.
 - [ ] **AC9, the PR closes none of the context-only issues or the epic.**
