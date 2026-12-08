@@ -12,7 +12,7 @@ issues: ["#11637", "#13692", "#13695", "#10082", "#13706"]
 Ref #11637. PR-3a of the credential broker (#13692) was opened 2026-12-07T17:15Z and merged
 2026-12-07T21:53Z (merge `4957c52df4`). Four things stopped or slowed its ship. For three of them the
 repository already had the answer when the session hit the problem. It sat in a skill reference, in the
-gate's own contract, or in an open issue's newest comment.
+gate's own contract, or in a comment on an open issue.
 
 ## 1. GitHub Actions outage: `startup_failure` everywhere, `pull_request` events dropped
 
@@ -89,9 +89,9 @@ separately.
 **Already on file.** #10082 ("Required Semgrep review gate crashes before scanning files") already had,
 at ship time, a comment posted 2026-12-07T19:47Z that measured the same stack-size dependence and
 proposes the fix. (The issue's newest comment, 2026-12-08, is this session's re-measurement.) The fix: raise the soft stack limit in `review-scan-gate.sh` before it invokes semgrep,
-and record the limit in the receipt. The docker detour cost time that a search of open issues for the
-exact error string (`semgrep-core exited with -11`, or the gate's `refuse semgrep-status`) would have
-saved. Until #10082 lands, the local workaround is
+and record the limit in the receipt. A search of open issues for the exact error string (`semgrep-core
+exited with -11`, or the gate's `refuse semgrep-status`) finds it. Whether it would have saved the
+docker detour depends on when the detour started, which was not recorded. Until #10082 lands, the local workaround is
 `(ulimit -s unlimited && bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <paths>)`; the
 `&&` keeps the gate from running at the old limit on a host whose hard limit refuses the raise.
 
@@ -118,10 +118,10 @@ Before working around a blocking gate, look in three places that are cheap to ch
 
 1. The owning skill's reference for that failure (the ship recovery table).
 2. The gate's own contract header (the net-issue-flow attribution arms).
-3. The newest comments on open issues that quote the exact error string.
+3. Comments on open issues that quote the exact error string.
 
 In this ship, those three already held the answers to three of the four blockers. The fourth is the
-reverse case: a known platform gap (Playwright on ubuntu26.04) recorded twice as a local nuisance, and
+reverse case: a known platform gap (Playwright on ubuntu26.04) recorded three times as a local or QA nuisance, and
 never checked against the job that blocks deploys.
 
 ## Session Errors
@@ -129,7 +129,8 @@ never checked against the job that blocks deploys.
 Errors from the 2026-12-08 compound session, plus the ship session's forwarded ones.
 
 1. **The ship session built a docker semgrep workaround before searching open issues.** #10082 already
-   held the measured cause and fix, posted the same evening. Recovery: the docker 1.181.0 run worked.
+   held the measured cause and fix, in a comment posted 19:47Z the same evening (whether before the
+   detour began is not recorded). Recovery: the docker 1.181.0 run worked.
    **Prevention:** when `review-scan-gate.sh` refuses with `semgrep-status`, search open issues for the
    exact error line before building a workaround. Not routed into the review skill: that file had 6
    bytes of headroom under its ADR-229 ceiling. The durable route is #10082 (the gate raises the limit
@@ -154,7 +155,7 @@ Errors from the 2026-12-08 compound session, plus the ship session's forwarded o
    holds the change. For `--flagsmith-only`, that means a tree containing the merged wiring.
 7. **The forwarded ship-session stalls (sections 1, 2 and 4)** are recorded above with their recovery.
    **Prevention:** section 1 points at the existing recovery and its Actions-tab warning, section 2's
-   foreign-filing rule is now in the ship skill, and section 4 is fixed under #13706.
+   foreign-filing rule is now in the ship skill, and section 4 is tracked in #13706.
 8. **This learning's first draft stated claims beyond what was measured**: a recovery it called successful
    (the run records show the mid-burst runs cancelled), host 1.181.0 "passing under `unlimited`" (never
    run), and a wrong "newest comment". The review panel caught all three. **Prevention:** in a learning,
