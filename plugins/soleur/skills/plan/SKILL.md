@@ -899,14 +899,14 @@ Examples:
 plan file is complete (Acceptance Criteria land last, so this is the first
 point at which there is a finished plan to check) — and apply it as a
 verification pass over the plan before handing it to Plan Review.** It is a
-~150 KB / ~58k-token catalogue of plan-writing traps, each written against a
+~294 KB catalogue (about 113k tokens at ADR-229's measured ratio) of plan-writing traps, each written against a
 concrete past failure; most entries (diff-scope ACs, census-over-enumeration,
 universal-negative claims, verification commands that cannot fail) apply to
 ANY plan, so the load is not conditional on the plan's shape. It sits here, at
-the end of the run, deliberately: the Read tool pages it in three ~25k-token
-pages, and a block loaded at turn k is re-sent on every turn after k — loading
+the end of the run, deliberately: the Read tool pages it in ~25k-token
+pages (about five at this size), and a block loaded at turn k is re-sent on every turn after k — loading
 it last is what keeps it off every earlier turn (ADR-229 records the ledger).
-Read all three pages; the paging notice on page 1 is not the catalogue. **If
+Read every page to the end of the file; the paging notice on page 1 is not the catalogue. **If
 the file is not present, STOP and report that the plugin install is
 incomplete**: a silently-absent catalogue is the ADR-151 failure mode this repo
 has already paid for once.

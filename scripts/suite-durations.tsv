@@ -405,6 +405,7 @@ scripts/assert-dependabot-drain-live	97	measured
 scripts/assert-dependabot-drain-unit	1564	measured
 scripts/audit-dev-scheduled-shapes	418	measured
 scripts/audit-suite-reads	61727	measured
+scripts/bastion-jump-log-read	1532	floor
 scripts/battery-ref-guard	114	measured
 scripts/battery-tag-authorship	27366	measured
 scripts/bearer-curl-s4-first-runs-9905	26181	measured

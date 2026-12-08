@@ -3,7 +3,7 @@ title: "Meaning-based knowledge recall right inside your workflow"
 type: feature-launch
 publish_date: 2026-12-08
 channels: x, bluesky
-status: scheduled
+status: published
 pr_reference: "#13344"
 issue_reference: "#13310"
 ---

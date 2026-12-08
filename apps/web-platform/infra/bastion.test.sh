@@ -67,6 +67,7 @@ TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
 BEAT_SH="$DIR/bastion-heartbeat.sh"
 BKM_SH="$DIR/bastion-kernel-marker.sh"
+BJL_SH="$DIR/bastion-jump-log.sh"
 TF="$DIR/bastion.tf"
 WEB_TPL="$DIR/cloud-init.yml"
 LINT="$DIR/lib/bastion-lint.py"
@@ -225,7 +226,7 @@ if [[ "${#SET_RED[@]}" -eq 5 && "$h1" == "0 5" ]]; then pass "settle H1: all 5 R
 # (#13414) The repo scripts the render installs raw, one list for every site here: the SCRIPT BYTES loop,
 # hb_render_ok (HB_SCRIPTS) and tfpin's precondition path map. bastion-cloud-init.yml names the other
 # change-together sites.
-SCRIPTS=(bastion-egress.sh bastion-heartbeat.sh bastion-kernel-marker.sh bastion-hostkey-proof.sh)
+SCRIPTS=(bastion-egress.sh bastion-heartbeat.sh bastion-kernel-marker.sh bastion-jump-log.sh bastion-hostkey-proof.sh)
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
 BEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/Fixture_Token-1"
 # (#13157) The kernel marker's env file: a synthesized token and a fixture Logs ingest host in the Better Stack
@@ -245,8 +246,8 @@ JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 # The template inputs, in bastion.tf's order. render() and render_stored() share them, so the BUDGET row
 # measures the same render the other rows check. PROOF_SH may be overridden per row, as EGRESS_SH is.
 tpl_inputs() { # <egress-script> <private-key> <public-key>
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
-    "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB"
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
+    "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$BJL_SH" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB"
 }
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
@@ -297,7 +298,9 @@ WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_publ
                # (#12867 PR B) the proof script raw, the pin and the gate env's two addresses, the jump inputs.
                "indent(6, bastion_hostkey_proof_sh)", "host_ssh_ed25519_public_key", "private_ip", "private_ip",
                "bastion_permitopen", "bastion_jump_set", "ssh_source_ip", "ssh_source_ip", "ssh_source_ip",
-               "jump_authorized_key"])
+               "jump_authorized_key",
+               # (#12867 J-log) the jump login log raw, and the log row's copy of the jump set.
+               "indent(6, bastion_jump_log_sh)", "bastion_jump_set"])
 got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
 if got != WANT: sys.exit("template expressions: extra %r, missing %r" % ([e for e in got if e not in WANT or got.count(e) > WANT.count(e)], [e for e in WANT if e not in got]))
 keys = sorted(k for k in re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]) if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
@@ -429,12 +432,25 @@ egress_row "25: the optional flag moved to the heartbeat row" RED sh 'uptime.bet
 @BASTION_LOGS_INGEST_HOST@  soleur-egress: bastion-kernel-marker.service' "only bastion-kernel-marker.service's Logs row may be optional"
 egress_row "25: an unknown fourth field" RED sh 'soleur-egress: bastion-kernel-marker.service  optional' 'soleur-egress: bastion-kernel-marker.service  maybe' "the only fourth field is 'optional'"
 egress_row "25: the kernel-marker unit removed while the Logs row remains" RED tpl '  - path: /etc/systemd/system/bastion-kernel-marker.service' '  - path: /etc/systemd/system/bastion-kernel-marker.service.off' "does not install"
+# (#12867 J-log, Guard 2) The one jump log row: verdict-free, exact, directly above the jump accept row.
+JLOG_ROW='      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 ct state new limit rate 30/minute burst 10 packets log prefix "soleur-jump-open " level info
+'
+JACC_ROW='      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"
+'
+egress_row "J2-1: the jump log row deleted" RED tpl "$JLOG_ROW" '' "0 jump log rows"
+egress_row "J2-2: the jump log row also accepts" RED tpl "$JLOG_ROW" "${JLOG_ROW/level info/level info accept}" "0 jump log rows"
+egress_row "J2-3: the jump log row drops" RED tpl "$JLOG_ROW" "${JLOG_ROW/level info/level info drop}" "carries a verdict"
+egress_row "J2-4: the jump log row loses its user qualifier" RED tpl "$JLOG_ROW" "${JLOG_ROW/meta skuid soleur-jump /}" "the jump log row is not exactly"
+egress_row "J2-5: the jump log row loses its rate limit" RED tpl "$JLOG_ROW" "${JLOG_ROW/limit rate 30\/minute burst 10 packets /}" "the jump log row is not exactly"
+egress_row "J2-6: the jump log row moved below the jump accept row" RED tpl "$JLOG_ROW$JACC_ROW" "$JACC_ROW$JLOG_ROW" "not directly above the jump accept row"
+egress_row "J2-7: a second verdict-free row (a counter)" RED tpl "$JACC_ROW" "$JACC_ROW      add rule inet soleur_bastion output tcp dport 22 counter
+" "neither the metadata drop nor the jump log row"
 # (#12867 PR B, Guards 3-4) The jump row and the connector row: exactly the derived set and source, one of each.
 # "Another address" is the web-3 fixture literal 10.0.1.12 (web-hosts-generic.test.sh's #12910 convention).
 JUMP_TPL='add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"'
 CONN_TPL='add rule inet soleur_bastion input ip saddr ${ssh_source_ip} ip daddr ${private_ip} tcp dport 22 accept comment "soleur-egress: ssh.service"'
-egress_row "G4-1: the jump row loses its skuid" RED tpl 'meta skuid soleur-jump ip daddr { ${bastion_jump_set} }' 'ip daddr { ${bastion_jump_set} }' "private, loopback or link-local destination"
-egress_row "G4-2: the jump set gains the registry address" RED tpl '{ ${bastion_jump_set} }' '{ ${bastion_jump_set}, 10.0.1.30 }' "is not exactly"
+egress_row "G4-1: the jump row loses its skuid" RED tpl 'meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept' 'ip daddr { ${bastion_jump_set} } tcp dport 22 accept' "private, loopback or link-local destination"
+egress_row "G4-2: the jump set gains the registry address" RED tpl '{ ${bastion_jump_set} } tcp dport 22 accept' '{ ${bastion_jump_set}, 10.0.1.30 } tcp dport 22 accept' "is not exactly"
 egress_row "G4-4: a second private-destination row after the compliant jump row" RED tpl "$JUMP_TPL" "$JUMP_TPL
       add rule inet soleur_bastion output meta skuid soleur-jump ip daddr 10.0.1.30 tcp dport 5000 accept comment \"soleur-egress: ssh.service\"" "a second private-destination row"
 egress_row "G4-5: a private row for another user" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output meta skuid _apt ip daddr 10.0.1.20 tcp dport 22 accept comment "soleur-egress: cloud-init"')" "private, loopback or link-local destination 10.0.1.20"
@@ -449,8 +465,9 @@ egress_row "G3: the connector row removed" RED tpl "
 egress_row "G4: the jump account is not created by the render (system: false)" RED tpl '    system: true
 ' '    system: false
 ' "names user soleur-jump, which is not in IMAGE_ASSUMED_USERS"
-egress_row "G4-H: the jump set in another order" PASS tpl '{ ${bastion_jump_set} }' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') }"
-EG_RED_N=57
+egress_row "G4-H: the jump set in another order" PASS tpl '{ ${bastion_jump_set} } tcp dport 22 accept' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') } tcp dport 22 accept"
+egress_row "J2-H: the log row's jump set in another order" PASS tpl '{ ${bastion_jump_set} } tcp dport 22 ct state new' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') } tcp dport 22 ct state new"
+EG_RED_N=64
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
@@ -1018,6 +1035,7 @@ hb_scripts() {
       bastion-egress.sh) printf '%s=%s\n' "$s" "$EGRESS_SH" ;;
       bastion-heartbeat.sh) printf '%s=%s\n' "$s" "$BEAT_SH" ;;
       bastion-kernel-marker.sh) printf '%s=%s\n' "$s" "$BKM_SH" ;;
+      bastion-jump-log.sh) printf '%s=%s\n' "$s" "$BJL_SH" ;;
       bastion-hostkey-proof.sh) printf '%s=%s\n' "$s" "$PROOF_SH" ;;
       *) printf '%s=%s\n' "$s" "$DIR/$s" ;;
     esac
@@ -1064,6 +1082,9 @@ assert [w["path"] for w in doc["write_files"]] == """
 /usr/local/sbin/bastion-kernel-marker.sh
 /etc/systemd/system/bastion-kernel-marker.service
 /etc/systemd/system/bastion-kernel-marker.timer
+/usr/local/sbin/bastion-jump-log.sh
+/etc/systemd/system/bastion-jump-log.service
+/etc/systemd/system/bastion-jump-log.timer
 """.split(), "the written paths"
 e = f["/etc/soleur/bastion-heartbeat.env"]
 assert (e["permissions"], e["owner"], e.get("encoding")) == ("0600", "root:root", "b64"), "heartbeat env mode %r" % [e["permissions"], e["owner"], e.get("encoding")]
@@ -1209,6 +1230,49 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """,
+# (#12867 J-log) The jump login log: the marker's hardening, ProtectSystem=strict and its own state dir.
+"bastion-jump-log.service": """[Unit]
+Description=soleur-bastion jump login log (#12867)
+After=bastion-egress.service network-online.target systemd-journald.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/bastion-jump-log.sh
+SyslogIdentifier=bastion-jump-log
+StateDirectory=bastion-jump-log
+StateDirectoryMode=0700
+TimeoutStartSec=55
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=128M
+OOMPolicy=continue
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+""",
+"bastion-jump-log.timer": """[Unit]
+Description=soleur-bastion jump login log
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+[Install]
+WantedBy=timers.target
+""",
 }
 # The whole baseline ruleset: an extra user, rule, set or element is red whatever its spelling.
 n = f["/etc/soleur/bastion-nftables.conf"]
@@ -1229,8 +1293,9 @@ add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } udp dp
 add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } tcp dport 53 accept comment "soleur-egress: systemd-resolved"
 add rule inet soleur_bastion output meta skuid systemd-timesync udp dport 123 accept comment "soleur-egress: systemd-timesyncd"
 add rule inet soleur_bastion input ip saddr %s ip daddr 10.0.1.70 tcp dport 22 accept comment "soleur-egress: ssh.service"
+add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { %s } tcp dport 22 ct state new limit rate 30/minute burst 10 packets log prefix "soleur-jump-open " level info
 add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { %s } tcp dport 22 accept comment "soleur-egress: ssh.service"
-""" % (os.environ["SSH_SOURCE_IP"], os.environ["JUMP_SET"]), "the nftables baseline"
+""" % (os.environ["SSH_SOURCE_IP"], os.environ["JUMP_SET"], os.environ["JUMP_SET"]), "the nftables baseline"
 for name, want in UNITS.items():
     w = f["/etc/systemd/system/" + name]
     assert (w["permissions"], w["owner"]) == ("0644", "root:root"), name + " mode"
@@ -1258,11 +1323,27 @@ timeout 90 systemctl start bastion-kernel-marker.service || {
   rm -f $D
 }
 """
+# (#12867 J-log) The jump log's stage follows the marker's, before ssh_listen: fatal enable, one non-fatal run.
+JBOOT = """STAGE=jump_log_timer
+systemctl enable --now bastion-jump-log.timer || {
+  timeout 10 systemctl show -p LoadState -p Result bastion-jump-log.timer 2>&1 | tr '\\n' ' ' > $D || :; exit 1; }
+timeout 70 systemctl start bastion-jump-log.service || {
+  timeout 10 systemctl show -p Result -p ExecMainStatus bastion-jump-log.service 2>&1 | tr '\\n' ' ' > $D || :
+  timeout 10 journalctl --sync 2>/dev/null || :
+  _jl_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-jump-log.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-jump-log: ' | tail -1 | tr -d '\\n' | head -c 80) || _jl_l=unread
+  printf ' last=%s' "$_jl_l" >> $D || :
+  _emit "soleur-cloud-init boot stage" jump_log_first_post warning
+  rm -f $D
+}
+STAGE=ssh_listen
+"""
 live = "\n".join(l for l in "\n".join(doc["runcmd"]).splitlines() if not l.lstrip().startswith("#")) + "\n"
 assert live.count("\n" + BOOT) == 1, "the heartbeat boot stage"
 assert live.count("bastion-heartbeat") == BOOT.count("bastion-heartbeat"), "another runcmd line names a heartbeat unit"
 assert live.count("\n" + BOOT + KBOOT) == 1, "the kernel-marker boot stage"
 assert live.count("bastion-kernel-marker") == KBOOT.count("bastion-kernel-marker"), "another runcmd line names a kernel-marker unit"
+assert live.count("\n" + KBOOT + JBOOT) == 1, "the jump-log boot stage"
+assert live.count("bastion-jump-log") == JBOOT.count("bastion-jump-log"), "another runcmd line names a jump-log unit"
 # The only runcmd and bootcmd lines that name nft, the soleur files or the installed scripts (/usr/local/sbin,
 # bastion-*.sh, #13414: none may edit them after write_files). Reads literal command text only: a line that
 # spells none of `nft <lowercase word>`, `/etc/soleur`, `/usr/local/sbin` or `bastion-<x>.sh` is not seen.
@@ -1387,7 +1468,7 @@ runcmd" "      WantedBy=timers.target
     owner: root:root
     permissions: '0666'
 
-runcmd" "bastion-kernel-marker.timer mode"
+runcmd" "bastion-jump-log.timer mode"
 hbr_mut "the beat script not executable" "    permissions: '0755'
   # Root with no capability" "    permissions: '0644'
   # Root with no capability" "bastion-heartbeat.sh mode"
@@ -1480,6 +1561,32 @@ hbr_mut "the marker unit gains EnvironmentFile=" '      ExecStart=/usr/local/sbi
 ' '      ExecStart=/usr/local/sbin/bastion-kernel-marker.sh
       EnvironmentFile=/etc/soleur/bastion-kernel-marker.env
 ' "bastion-kernel-marker.service text"
+# (#12867 J-log) The jump login log's render pins.
+hbr_mut "the jump-log slot carries another file" '${indent(6, bastion_jump_log_sh)}' '${indent(6, bastion_kernel_marker_sh)}' "bastion-jump-log.sh bytes"
+hbr_mut "the jump-log timer enable made non-fatal" '> $D || :; exit 1; }
+    timeout 70 systemctl start bastion-jump-log.service' '> $D || :; }
+    timeout 70 systemctl start bastion-jump-log.service' "the jump-log boot stage"
+hbr_mut "the first jump-log run made fatal" '      _emit "soleur-cloud-init boot stage" jump_log_first_post warning
+      rm -f $D
+    }' '      _emit "soleur-cloud-init boot stage" jump_log_first_post warning
+      rm -f $D; exit 1
+    }' "the jump-log boot stage"
+hbr_mut "the jump-log stage moved after ssh_listen" '    STAGE=jump_log_timer
+' '    STAGE=jump_log_timer_late
+' "the jump-log boot stage"
+hbr_mut "the jump-log unit loses its state dir" '      StateDirectory=bastion-jump-log
+' '' "bastion-jump-log.service text"
+hbr_mut "the jump-log unit gains EnvironmentFile=" '      ExecStart=/usr/local/sbin/bastion-jump-log.sh
+' '      ExecStart=/usr/local/sbin/bastion-jump-log.sh
+      EnvironmentFile=/etc/soleur/bastion-kernel-marker.env
+' "bastion-jump-log.service text"
+hbr_mut "the jump timer every 10 minutes" 'OnUnitActiveSec=1min
+' 'OnUnitActiveSec=10min
+' "bastion-jump-log.timer text"
+hbr_mut "the nft log row loses its rate limit" 'tcp dport 22 ct state new limit rate 30/minute burst 10 packets log prefix' 'tcp dport 22 ct state new log prefix' "the nftables baseline"
+hbr_mut "the nft log row accepts" 'log prefix "soleur-jump-open " level info
+' 'log prefix "soleur-jump-open " level info accept
+' "the nftables baseline"
 hbr_mut "the egress env loses the Logs host" '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
 ' '' "the egress env"
 hbr_mut "the timer enable made non-fatal" '> $D || :; exit 1; }
@@ -1675,7 +1782,8 @@ ew_row "the nftables.service enable site loses its capture" '    systemctl enabl
 ew_row "a journal read added outside _egress_why" "$EW_START" "$EW_START    journalctl -b -n 5 --no-pager >/dev/null 2>&1 || :
 " "journalctl outside _egress_why"
 # (#13157, B14) The first marker post's failure arm is the one other journal reader, and only bounded.
-ew_row "the first-post arm's emitter read loses its timeout 10" '_km_l=$(timeout 10 journalctl' '_km_l=$(journalctl' "an unbounded journalctl in the kernel_marker_first_post arm"
+ew_row "the first-post arm's emitter read loses its timeout 10" '_km_l=$(timeout 10 journalctl' '_km_l=$(journalctl' "an unbounded journalctl in a first-post arm"
+ew_row "the jump-log first-run arm's read loses its timeout 10" '_jl_l=$(timeout 10 journalctl' '_jl_l=$(journalctl' "an unbounded journalctl in a first-post arm"
 # A dead copy of a site must not satisfy the pin: the live site loses its capture, an exact copy sits
 # where it never runs on the failure path (CTO Q29 review, decoy shapes D03/D04).
 ew_row "the start site loses its capture; an exact copy sits in an unused function" "$EW_START" "    systemctl start bastion-egress.service || exit 1
@@ -1701,7 +1809,7 @@ for _ew in 'W=$(timeout 10 journalctl -b -u|W=$(journalctl -b -u|the reason read
 done
 h1="$(passes=0; fails=0; for r in "${EW_RED[@]}"; do check x RED true "$r" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#EW_RED[@]}" -eq 12 && "$h1" == "0 12" ]]; then pass "egress-why H1: all 12 RED rows fail against a lint replaced by true"; else fail "egress-why H1: rows=${#EW_RED[@]} neutered=$h1"; fi
+if [[ "${#EW_RED[@]}" -eq 13 && "$h1" == "0 13" ]]; then pass "egress-why H1: all 13 RED rows fail against a lint replaced by true"; else fail "egress-why H1: rows=${#EW_RED[@]} neutered=$h1"; fi
 
 # ── HOSTKEY (Guard 4) ───────────────────────────────────────────────────────────────────────
 echo "HOSTKEY"
@@ -2005,6 +2113,7 @@ assert tf_keys == test_keys, "template inputs differ: tf=%s test=%s" % (tf_keys,
 one(r'^\s*bastion_kernel_marker_sh\s*=\s*file\("\$\{path\.module\}/bastion-kernel-marker\.sh"\)\s*$', "the kernel-marker script value (raw, #13414)")
 one(r'^\s*bastion_kernel_marker_env_b64\s*=\s*base64encode\("LOGS_TOKEN=\$\{var\.bastion_betterstack_logs_token\}\\nLOGS_INGEST_URL=\$\{local\.bastion_betterstack_ingest_url\}\\n"\)\s*$', "the kernel-marker env value")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*local\.bastion_betterstack_ingest_host\s*$', "the egress Logs host value")
+one(r'^\s*bastion_jump_log_sh\s*=\s*file\("\$\{path\.module\}/bastion-jump-log\.sh"\)\s*$', "the jump-log script value (raw, #12867 J-log)")
 # (#12867 PR B) The proof script raw, and the jump inputs derived only from var.web_hosts, git-data and the CI key.
 one(r'^\s*bastion_hostkey_proof_sh\s*=\s*file\("\$\{path\.module\}/bastion-hostkey-proof\.sh"\)\s*$', "the proof script value (raw)")
 one(r'^\s*bastion_permitopen\s*=\s*join\(" ", \[for ip in local\.bastion_jump_targets : "\$\{ip\}:22"\]\)\s*$', "the PermitOpen value")
@@ -2052,6 +2161,9 @@ tfpin_mut "the raw-script precondition deleted" "$PC_BLOCK" '
 tfpin_mut "the raw-script precondition falls back to true" '== true, false)]))' '== true, true)]))'
 tfpin_mut "the raw-script precondition drops the kernel-marker path" '        "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
 ' ''
+tfpin_mut "the raw-script precondition drops the jump-log path" '        "/usr/local/sbin/bastion-jump-log.sh"      = "bastion-jump-log.sh"
+' ''
+tfpin_mut "the jump-log key bakes the kernel marker" 'file("${path.module}/bastion-jump-log.sh")' 'file("${path.module}/bastion-kernel-marker.sh")'
 # Anti-vacuity: the precondition's condition, lifted verbatim from bastion.tf (with this suite's render as
 # local.bastion_user_data_plain and the repo scripts beside it), is true on the real render and false on two
 # broken ones. tfpin pins the same text, so the lifted condition is the shipped one.
@@ -2135,7 +2247,7 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 406 unconditional rows (399 before review round 2: 4 lint rows, 2 auto-restart rows and a mutant; 387 before round 1: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
+# 427 unconditional rows (406 before #12867 J-log's 21: its script-bytes, render, tfpin, egress J2 and first-run rows; 399 before review round 2: 4 lint rows, 2 auto-restart rows and a mutant; 387 before round 1: 12 lint, heartbeat and bootcmd rows; 386 before #12867 PR B's G1-8b, a socket masked without being disabled; 360 before its heartbeat ssh arms: 19 rows and 7 mutants; 317 before PR B's egress
 # connector/jump, SSHD, JUMP and pin rows; 309 before #12867's grace-boundary row, its review round's six timer-pin rows and grace-361
 # control; 288 before #13414's second review round, CTO rulings A-C: six script-byte classes, the
 # template-expression trio, six writer rows, three precondition pins and its three lifted-condition rows; 282 before its
@@ -2145,7 +2257,7 @@ echo
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((406 + 2 * NFT_RAN))
+MIN_CASES=$((427 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

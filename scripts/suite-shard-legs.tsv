@@ -407,6 +407,7 @@ scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	2
 scripts/audit-dev-scheduled-shapes	1
 scripts/audit-suite-reads	2
+scripts/bastion-jump-log-read	2
 scripts/battery-ref-guard	5
 scripts/battery-tag-authorship	4
 scripts/bearer-curl-s4-first-runs-9905	12
