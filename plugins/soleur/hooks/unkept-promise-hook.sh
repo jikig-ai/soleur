@@ -477,7 +477,7 @@ CLOSING=$(printf '%s' "$SENTENCES" | tail -n 4)
 # operator under the very label this hook offers as an exit. The object set is a CLOSED list of those acts and
 # deliberately omits spawn, cost, budget and send, so the rule-mandated gates stay untouched.
 PARKED_GO_RE='(your|the[[:space:]]+operator.?s?)[[:space:]]+(go|go-?ahead|approval|ok|okay|permission|say-?so|nod)([[:space:]]|[.,;:]|$)[^.]{0,80}(mark(ing)?[^.]{0,30}ready|pr[[:space:]]+ready|ready[[:space:]]+for[[:space:]]+review|(edit|update|editing|updating)[^.]{0,20}(pr[[:space:]]+)?body|follow-?up[[:space:]]+issue|remaining[[:space:]]+(items|steps|work)|compound|ship)'
-PARKED_RE='(awaiting|waiting[[:space:]]+(on|for)|pending|needs?|requires?)[^.]{0,60}(your|operator|the[[:space:]]+operator|human|a[[:space:]]+human)[^.]{0,60}(merge|review|ship)|awaiting[[:space:]]+(review|merge)([[:space:]]|[.,;:]|$)|needs?[[:space:]]+a[[:space:]]+human([[:space:]]|[.,;:]|$)|ready[[:space:]]+(for[[:space:]]+(you|your)|to[[:space:]]+merge[[:space:]]+when[[:space:]]+you)|(yours|over[[:space:]]+to[[:space:]]+you|handing[[:space:]]+(it[[:space:]]+)?off[[:space:]]+to[[:space:]]+you)[^.]{0,40}(merge|review|ship)'
+PARKED_RE='(awaiting|waiting[[:space:]]+(on|for)|pending|needs?|requires?)[^.]{0,60}(your|operator|the[[:space:]]+operator|owner|the[[:space:]]+owner|human|a[[:space:]]+human)[^.]{0,60}(merge|review|ship)|awaiting[[:space:]]+(review|merge)([[:space:]]|[.,;:]|$)|needs?[[:space:]]+a[[:space:]]+human([[:space:]]|[.,;:]|$)|ready[[:space:]]+(for[[:space:]]+(you|your)|to[[:space:]]+merge[[:space:]]+when[[:space:]]+you)|(yours|over[[:space:]]+to[[:space:]]+you|handing[[:space:]]+(it[[:space:]]+)?off[[:space:]]+to[[:space:]]+you)[^.]{0,40}(merge|review|ship)'
 
 # The sanctioned pause survives: `hr-menu-option-ack-not-prod-write-auth` requires
 # per-command confirmation before a destructive production write.
@@ -489,7 +489,7 @@ PARKED_RE='(awaiting|waiting[[:space:]]+(on|for)|pending|needs?|requires?)[^.]{0
 # a promise anywhere else in it"). Measured on the first revision: "I revoked the
 # old token as part of cleanup. Paused: PR #8244 is green and awaiting
 # your merge." ALLOWED, because `revoke` appeared in an unrelated sentence.
-PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|prod(uction)?[[:space:]]+(write|mutation|apply))'
+PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|session[[:space:]]+hold|prod(uction)?[[:space:]]+(write|mutation|apply))'
 
 # ALL THREE TERMS ARE TESTED ON THE MARKER'S OWN SENTENCE, not on the window.
 #
@@ -518,13 +518,14 @@ PARKED_SEATLESS=$(sed -E 's/[Rr][Ee][Vv][Ii][Ee][Ww][[:space:]]+([Ss][Ee][Aa][Tt
 # PARKED_AUTH_RE. "Paused: waiting for CI to finish on <sha> before running your approved merge." is the agent's own wait on
 # an in-flight run, with the merge its OWN next act; PARKED_RE read `waiting for ... your ... merge` as a hand-off. Exempt
 # only when, in the label's own sentence, EVERY waited-on object (the text right after each `awaiting` / `waiting on|for`) is
-# CI / checks / the required checks / a or the (CI) run / a workflow / the merge queue, and no operator object follows:
-#   (a) on|for|and + your / the operator / the owner      ("then for your merge", "and your go to merge")
-#   (b) and|then|, + your / you                           ("then your merge")
-#   (c) before|until|once|so + your / you / the operator / the owner   ("before your merge" -- the operator acts; "before
-#       running your approved merge" names the agent's act and is NOT cancelled)
-# There is deliberately NO `your (approved|recorded) (go|merge)` exemption: "awaiting your merge" still blocks. Lower-cased
-# with tr and matched with awk / grep -E bracket classes, never GNU-only flags, because this hook runs on macOS too.
+# CI / checks / the required checks / a or the (CI) run / a workflow / the merge queue, AND the sentence names no other
+# party at all: any you / your / yours / operator / owner / human cancels the exemption, wherever it sits in the sentence.
+# Enumerating hand-off phrasings ("then your merge", "over to you to merge", "pending your merge", "ask the operator to
+# merge", ...) was measured to leak (#13709 review: seven wordings passed three cancel arms), so the cancel is the bare
+# party noun. The ONE carve-out is the agent's own act on a go it already holds: `running|arming|issuing|executing your
+# approved|recorded|authorized <x>` is removed before the party check (any tense: run / runs / running, arm, issue, execute), so "Paused: waiting for CI to finish on <sha> before
+# running your approved merge." is exempt while "awaiting your merge" still blocks. Lower-cased with tr and matched with
+# awk / grep -E bracket classes, never GNU-only flags, because this hook runs on macOS too.
 PARKED_CI_WAIT=0
 _pw_lc=$(printf '%s\n' "$PARKED_SENTENCE" | tr '[:upper:]' '[:lower:]')
 _pw_rest=$(printf '%s\n' "$_pw_lc" | awk '{
@@ -538,10 +539,9 @@ _pw_rest=$(printf '%s\n' "$_pw_lc" | awk '{
   if (ok) print rest
   exit
 }')
+_pw_party=$(printf '%s\n' "$_pw_lc" | sed -E 's/(run(ning|s)?|arm(ing|s)?|issu(e|es|ing)|execut(e|es|ing))[[:space:]]+your[[:space:]]+(approved|recorded|authori[sz]ed)[[:space:]]+[[:alnum:]_-]+//g')
 if [ -n "$_pw_rest" ] &&
-   ! grep -qE '(^|[^[:alnum:]_])(on|for|and)[[:space:]]+(your|the[[:space:]]+operator|the[[:space:]]+owner)([^[:alnum:]_]|$)' <<<"$_pw_rest" &&
-   ! grep -qE '((^|[^[:alnum:]_])(and|then)|,)[[:space:]]+(your|you)([^[:alnum:]_]|$)' <<<"$_pw_rest" &&
-   ! grep -qE '(^|[^[:alnum:]_])(before|until|once|so)[[:space:]]+(your|you|the[[:space:]]+operator|the[[:space:]]+owner)([^[:alnum:]_]|$)' <<<"$_pw_rest"; then
+   ! grep -qE '(^|[^[:alnum:]_])(you|your|yours|operator|owner|human)([^[:alnum:]_]|$)' <<<"$_pw_party"; then
   PARKED_CI_WAIT=1
 fi
 if [ -n "$PARKED_SENTENCE" ] &&
