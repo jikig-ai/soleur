@@ -248,14 +248,14 @@ runs:
         # Two statements on purpose: `export HOME="$(…)"` returns 0 even when mktemp fails. An
         # unset RUNNER_TEMP is a fatal expansion error that names it. This moves HOME for THIS
         # step only; later steps of the job still read the inherited one (#13696).
-        HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+        loader_home="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
           || { echo "::error title=infra-privileged::verdict=loader_home_unavailable — could not create a fresh HOME under RUNNER_TEMP, so the Doppler CLI and jq would read the inherited one. Refused."; exit 1; }
+        HOME="$loader_home"
         export HOME
         # Removed on every exit: nothing after this step reads it, and it is where the CLI
-        # writes its config and any fallback copy (row H5). Only a directory this step made is
-        # removed, so an edit that drops the HOME move above cannot turn this into removing the
-        # runner's own HOME (mutant G2.2c).
-        trap '[[ "$HOME" == "${RUNNER_TEMP:?}"/infra-credentials-home.* ]] && rm -rf -- "$HOME"' EXIT
+        # writes its config and any fallback copy (row H5). The trap names the directory mktemp
+        # returned, never $HOME, so nothing a job plants can choose what is removed.
+        trap 'rm -rf -- "$loader_home"' EXIT
 
         # ---- #9294 / ADR-241: the project allowlist ----------------------------
         #

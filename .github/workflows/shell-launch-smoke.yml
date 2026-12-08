@@ -33,7 +33,14 @@ concurrency:
 
 jobs:
   shell-launch-smoke:
-    runs-on: ubuntu-24.04
+    # One leg per runner label a loader job uses (row S.4 derives that set from the workflows and
+    # requires it here). ubuntu-latest is NOT ubuntu-24.04: on 2026-12-08 it already ran ubuntu-26.04
+    # (#13627 review), and 7 loader jobs run on it, the release deploy and the Inngest watchdog among them.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     permissions: {}
     steps:

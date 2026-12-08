@@ -1191,6 +1191,7 @@ SMOKE_YML="$HERE/../shell-launch-smoke/action.yml"
 # (the apps/web-platform/test/infra suites) bans the env names the plant step must write
 # (CTO ruling, #13627). Row S.4 pins its shape.
 SMOKE_WF="$HERE/../../workflows/shell-launch-smoke.yml"
+export SMOKE_WF_DIR="$(dirname "$SMOKE_WF")"  # p_s4 derives the loader runner labels from here
 
 # The canaries. Each prints its marker on stdout AND stderr and touches a file under
 # RUNNER_TEMP (the case directory), so a canary that runs is visible even if its output is lost.
@@ -1536,12 +1537,43 @@ for name, job in jobs.items():
         bad.append("job %s: no step after the fixture with shell: bash and if: ${{ !cancelled() }} (the positive control)" % name)
     elif [l.strip() for l in code(ctl[-1]).splitlines() if l.strip()][-1:] != ['exit "$bad"']:
         bad.append("job %s: the positive control does not end with exit \"$bad\" (it could not go red)" % name)
+# (#13627 review) the smoke runs on every runner label a loader job uses, DERIVED from the workflows
+# beside this one: a loader job on an image the smoke never ran would meet the hardened shell first at merge.
+import glob, os
+labels = set()
+# The workflows directory comes from SMOKE_WF_DIR, never from argv[1]'s directory: static mutants hand p_s4 a
+# copy under $WORK, where no workflow sits beside it and the label set would read empty (a vacuous red).
+for wf in glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yml")):
+    try:
+        wd = yaml.safe_load(open(wf)) or {}
+    except Exception:
+        continue
+    for _jn, j in (wd.get("jobs") or {}).items():
+        if isinstance(j, dict) and any(isinstance(st, dict) and st.get("uses") == "./.github/actions/infra-credentials"
+                                       for st in (j.get("steps") or [])):
+            labels.add(str(j.get("runs-on")))
+for name, job in jobs.items():
+    if job.get("runs-on") != "${{ matrix.os }}":
+        bad.append("job %s: runs-on %r (want ${{ matrix.os }}, one leg per loader runner label)" % (name, job.get("runs-on")))
+        continue
+    legs = set(((job.get("strategy") or {}).get("matrix") or {}).get("os") or [])
+    if not labels or not labels <= legs:
+        bad.append("job %s: matrix.os %r lacks loader runner label(s) %r" % (name, sorted(legs), sorted(labels - legs)))
 # (#13627 review) the smoke must run on every loader edit, or a shell change merges unsmoked.
 want = {".github/actions/infra-credentials/**", ".github/actions/shell-launch-smoke/**"}
 paths = set(((on or {}).get("pull_request") or {}).get("paths") or []) if isinstance(on, dict) else set()
 if not want <= paths:
     bad.append("on.pull_request.paths lacks %r (the smoke must run on every loader edit)" % sorted(want - paths))
 print("; ".join(bad) if bad else "OK")
+PY
+}
+p_l1() { # <action.yml> — the load body's first code lines clear TMOUT and LANGUAGE and pin LC_ALL=C
+  python3 -I - "$1" <<'PY'
+import sys, yaml
+st = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and s.get("id") == "load"]
+code = [l.strip() for l in (st[0]["run"] if len(st) == 1 else "").splitlines() if l.strip() and not l.strip().startswith("#")]
+want = ["set -euo pipefail", "unset TMOUT LANGUAGE", "export LC_ALL=C"]
+print("OK" if code[:3] == want else "load body starts %r, want %r (#13627 review: TMOUT ends read loops; the locale steers case-folding)" % (code[:3], want))
 PY
 }
 p_i1() { # <action.yml> — in the install body, `unset TAR_OPTIONS` is the line right before `tar xzf`
@@ -1615,7 +1647,8 @@ elif [[ -n "$P_WHY" ]]; then fail_id E9 "LOADER-LEAK: E9: $P_WHY"
 else pass "E9: none of the six startup names reaches a child's environment (the control does)"; fi
 for _id in H2 H3 H3b H4 H5 H6 F1; do
   pred_call "p_${_id,,}" || true
-  if [[ -n "$P_DEAD$P_WHY" ]]; then fail_id "$_id" "LOADER-LEAK: $_id: ${P_DEAD:-$P_WHY}"
+  if [[ "$P_DEAD" == HARNESS-BLIND* ]]; then fail_id "$_id" "$_id: $P_DEAD"
+  elif [[ -n "$P_DEAD$P_WHY" ]]; then fail_id "$_id" "LOADER-LEAK: $_id: ${P_DEAD:-$P_WHY}"
   else
     case "$_id" in
       H2)  pass "H2: DOPPLER_CONFIG_DIR in the step env is refused (doppler_cli_env_refused, exit 1, no Doppler call)" ;;
@@ -1630,7 +1663,8 @@ for _id in H2 H3 H3b H4 H5 H6 F1; do
 done
 for _n in "${H_S1_NAMES[@]}"; do
   if pred_call p_h2b "$_n"; then pass "H2b: $_n in the step env is refused and named (doppler_cli_env_refused set=$_n, exit 1, no Doppler call)"
-  else fail_id H2b "LOADER-LEAK: H2b: $_n -- $P_WHY"; fi
+  elif [[ "$P_DEAD" == HARNESS-BLIND* ]]; then fail_id H2b "H2b: $_n -- $P_DEAD"
+  else fail_id H2b "LOADER-LEAK: H2b: $_n -- ${P_DEAD:-$P_WHY}"; fi
 done
 _s="$(p_i1 "$ACTION_YML")"
 [[ "$_s" == OK ]] && pass "I1: the install step unsets TAR_OPTIONS on the line before tar xzf" || fail_id I1 "I1: $_s"
@@ -1779,7 +1813,7 @@ _ld_shell="      shell: $RULED_SHELL"
 # 2c. The plan's mutant deletes `export HOME`; that alone is NOT a mutant: HOME arrives in the
 # environment, so the assignment is already exported (measured: H1 stays green). The HOME move
 # itself is what H1 must see, so the mutant turns the assignment into a no-op.
-body_mutant G2.2c 'HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \' ': \' p_h1
+body_mutant G2.2c 'HOME="$loader_home"' ': "$loader_home"' p_h1
 body_mutant G2.2d '-n "${DOPPLER_CONFIG_DIR:-}"' '-n ""' p_h2
 for _n in "${H_S1_NAMES[@]}"; do
   body_mutant "G2.2e.$_n" "-n \"\${$_n:-}\"" '-n ""' p_h2b "$_n"
@@ -1789,7 +1823,7 @@ body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.X
         : \' p_h3
 # (#13627 review) 2h-2j: the TMOUT clear, the HOME removal and --no-fallback.
 body_mutant G2.2h 'unset TMOUT LANGUAGE' 'unset LANGUAGE' p_h4
-body_mutant G2.2i "&& rm -rf -- \"\$HOME\"' EXIT" "&& :' EXIT" p_h5
+body_mutant G2.2i "trap 'rm -rf -- \"\$loader_home\"' EXIT" "trap ':' EXIT" p_h5
 body_mutant G2.2j ' --no-fallback --format json -p soleur-infra-privileged' ' --format json -p soleur-infra-privileged' p_h6
 # 2f. TAR_OPTIONS (static, install body): the unset deleted, or moved after tar xzf.
 static_mutant G2.2f.deleted "$ACTION_YML" $'        unset TAR_OPTIONS\n' '' 1 p_i1
@@ -1827,8 +1861,8 @@ static_mutant G1.7 "$SMOKE_YML" "      shell: $RULED_SHELL" "      shell: ${RULE
 _sf_uses="      - uses: ./.github/actions/shell-launch-smoke"
 static_mutant S4.on "$SMOKE_WF" $'on:\n  pull_request:\n' $'on:\n  push:\n  pull_request:\n' 1 p_s4
 static_mutant S4.permissions "$SMOKE_WF" $'\npermissions: {}\n' $'\npermissions:\n  contents: read\n' 1 p_s4
-static_mutant S4.environment "$SMOKE_WF" $'    runs-on: ubuntu-24.04\n' $'    runs-on: ubuntu-24.04\n    environment: infra-privileged\n' 1 p_s4
-static_mutant S4.secrets "$SMOKE_WF" $'    runs-on: ubuntu-24.04\n' $'    runs-on: ubuntu-24.04\n    env:\n      T: ${{ secrets.X }}\n' 1 p_s4
+static_mutant S4.environment "$SMOKE_WF" $'    runs-on: ${{ matrix.os }}\n' $'    runs-on: ${{ matrix.os }}\n    environment: infra-privileged\n' 1 p_s4
+static_mutant S4.secrets "$SMOKE_WF" $'    runs-on: ${{ matrix.os }}\n' $'    runs-on: ${{ matrix.os }}\n    env:\n      T: ${{ secrets.X }}\n' 1 p_s4
 static_mutant S4.persist "$SMOKE_WF" 'persist-credentials: false' 'persist-credentials: true' 1 p_s4
 static_mutant S4.fixture-twice "$SMOKE_WF" "$_sf_uses"$'\n' "$_sf_uses"$'\n'"$_sf_uses"$'\n' 1 p_s4
 _sf_plant="$(python3 -I -c 'import sys
@@ -1847,6 +1881,11 @@ static_mutant G1.8 "$SMOKE_YML" 'DOPPLER_CLI_VERSION: "3.75.3"' 'DOPPLER_CLI_VER
 static_mutant S4.paths "$SMOKE_WF" $'      - ".github/actions/infra-credentials/**"\n' '' 1 p_s4
 static_mutant S4.plant-comment "$SMOKE_WF" $'            printf \'BASH_ENV=%s\\n\' "$canary"\n' $'            # printf \'BASH_ENV=%s\\n\' "$canary"\n' 1 p_s4
 static_mutant S4.control-exit "$SMOKE_WF" 'exit "$bad"' 'exit 0' 1 p_s4
+static_mutant S4.runner-labels "$SMOKE_WF" 'os: [ubuntu-24.04, ubuntu-latest]' 'os: [ubuntu-24.04]' 1 p_s4
+_s="$(p_l1 "$ACTION_YML")"
+[[ "$_s" == OK ]] && pass "L1: the load body first clears TMOUT and LANGUAGE and pins LC_ALL=C" || fail_id L1 "L1: $_s"
+static_mutant L1.lc-all "$ACTION_YML" $'        export LC_ALL=C\n' '' 1 p_l1
+static_mutant L1.language "$ACTION_YML" 'unset TMOUT LANGUAGE' 'unset TMOUT' 1 p_l1
 _emit_line="        emit() { printf '%s=%s\\n' \"\$1\" \"\$2\" >> \"\$GITHUB_OUTPUT\"; }"
 static_mutant G1.8-xargs "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        printf \'%s\\0\' a | xargs -0 printf \'%s\\n\'' 1 p_s2
 static_mutant G1.8-bash "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$BASH" -c true' 1 p_s2
@@ -2327,6 +2366,8 @@ p_r2_11() { # D5: lower-case R2 / App-runtime keys (distinct values) never reach
 }
 r2_row() { # <predicate> <label>
   R2_WHY=""
+  # (#13627 review) a predicate dispatched by name must exist: rc 127 is not a verdict.
+  declare -F "$1" >/dev/null || { fail "HARNESS-BLIND: $2 -- predicate $1 is not a defined function"; return 0; }
   if "$1"; then pass "$2"; else fail "$2 -- $R2_WHY"; fi
 }
 
@@ -2497,6 +2538,8 @@ r2_arm_range() { # <arm> -> "start end" line numbers of that arm in action.yml
 }
 r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
   local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed
+  # (#13627 review) an undefined predicate returns 127, which this helper would score "caught".
+  declare -F "$4" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $id: predicate $4 is not a defined function"; return 0; }
   range="$(r2_arm_range "$2")"; s="${range% *}"; e="${range#* }"
   if [[ -z "$s" || -z "$e" ]]; then fail "r2 mutant $id: arm '$2' has no range in action.yml"; return 0; fi
   assert_fixture_dir "$WORK"
@@ -2511,6 +2554,11 @@ r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
   fi
 }
 r2_mutant "(a) tier-B loop R2 skip removed"   tierb    's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_1
+# HX.r2-dispatch: the guard above, driven in a subshell so its fail() cannot touch the real ledger.
+_hx_r2="$(r2_mutant "(hx)" tierb 's/^$/x/' p_r2_no_such_predicate)"
+[[ "$_hx_r2" == *"HARNESS-BLIND: r2 mutant (hx): predicate p_r2_no_such_predicate"* ]] \
+  && pass "HX.r2-dispatch: r2_mutant refuses an undefined predicate instead of scoring it caught" \
+  || fail "HARNESS-BLIND: HX.r2-dispatch: r2_mutant gave [${_hx_r2:0:160}] for an undefined predicate"
 r2_mutant "(b) opt-in comparison inverted"    tierb    's/"\$\{R2_ACCOUNT_TOKENS_OPT_IN\}" == "true"/"\${R2_ACCOUNT_TOKENS_OPT_IN}" != "true"/' p_r2_1
 r2_mutant "(c) pre-split stand-in deleted"    presplit 's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do export_pair "\$r2n" "\$R2_STANDIN"; done$/$1:/' p_r2_4b
 r2_mutant "(d) F3 check reads one token"      tierb    's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do$/$1for r2n in "\${R2_NAMES[0]}"; do/' p_r2_3
@@ -2615,8 +2663,10 @@ fi
 # 318 -> 335 (2026-12-08, #13627 review): DOPPLER_PASSPHRASE joins H2b and G2.2e (2), H4/H5/H6 (3) and their
 # mutants G2.2h/i/j (3), HX.live x3 and HX.dispatch x2 (5), G1.8 and S4.paths/.plant-comment/.control-exit (4).
 # Measured: 335 ran.
+# 335 -> 337 (2026-12-08, #13627 fix round): HX.r2-dispatch (r2_mutant/r2_row refuse an undefined predicate)
+# and S4.runner-labels (the smoke matrix covers every loader runner label); L1 and mutants L1.lc-all/.language (3).
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=335
+MIN_ASSERTIONS=340
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
