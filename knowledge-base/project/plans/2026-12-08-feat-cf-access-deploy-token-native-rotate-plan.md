@@ -165,6 +165,19 @@ or a secret equal to the current one) -> `write_all` (privileged holder first, d
 each) -> `verdict=ok action=rotate-secret token_id=<uuid> written=2 expires_at=<ts>`. Output never carries a client
 id, a secret or the API token.
 
+Hardening added by plan review (Kieran findings 1, 5, 8; mechanical, no ruling needed):
+
+- After the POST succeeds the script runs `trap '' INT TERM HUP`, so Ctrl-C or SIGTERM between the POST and the two writes
+  cannot discard the only copy of the new secret (the `EXIT` cleanup trap stays).
+- The `rotate-failed` and `rotate-response-invalid` refusals no longer say "nothing was written"; they say a rotation
+  MAY have occurred (a timeout or 5xx can follow a server-side rotate) and point at the runbook's partial-write section.
+- `write_all` prints recovery text per case: `written=` non-empty -> "converge the failed holder from the written one";
+  `written=` empty (first write failed, or a digest mismatch on holder 1) -> "the new secret exists nowhere; the
+  original secret is still accepted until the previous-secret expiry; follow the runbook". Tests assert each text.
+- `validate_expiry` adds a round-trip check (`date -u -d "$X" +%Y-%m-%dT%H:%M:%SZ` equals `$X`) and the tool check
+  refuses with a clear `missing-gnu-date` reason when `date -d` is unavailable.
+- The holders' client id reaches `jq` through the environment (`$ENV`), not `--arg`, so it never sits in a process argv.
+
 The banner (CTO F3, new relative to the WIP) is one line printed in both dry-run and apply, in the same
 `<script> <word>=...` register as the existing verdict lines, naming the hazard: Cloudflare keeps one previous
 secret, so a second rotation revokes the first secret at once; converge a partial write instead of re-running.
@@ -177,11 +190,13 @@ fallback for a NEW token id; and add what the WIP lacks, per CTO F3/F4 and the r
 
 1. **One-previous-secret hazard** paragraph.
 2. **Partial-write recovery:** `written=` non-empty -> copy the holder-1 value to holder 2 through a no-print pipe
-   and re-verify (an owner-named command); `written=` empty -> re-run only when no deploy is in flight and accept
+   and re-verify (an owner-named command); `written=` empty and `cause` not `digest-mismatch` -> re-run only when no deploy is in flight and accept
    the seconds-long window until the next successful write, because the re-run revokes the original secret at once;
+   `written=` empty with `cause=digest-mismatch` (holder 1 now holds a wrong value, so a re-run refuses as
+   `current-pair-skewed`) -> first restore holder 1 from holder 2 through the same no-print pipe, then re-run;
    if that run also fails to write, both holders carry a dead secret and the last resort is the existing
    delete-and-remint path (new token id, so the two-PR swap).
-3. **Leaked token:** not a case for this script (it refuses an expiry under 1 hour and a leaked token takes no
+3. **Leaked-token fallback** (a heading distinct from the existing `Leak response (follow-through exit 5)` heading so that anchor stays unique): not a case for this script (it refuses an expiry under 1 hour and a leaked token takes no
    grace); point to the delete-and-remint fallback (item 2's last resort) instead of repeating its steps: it changes the
    token id, so it is the two-PR swap with `[ack-deploy-policy]`. That fallback is written once, in the runbook's existing
    id-swap section, and items 2 and 3 link to it.
@@ -220,7 +235,11 @@ outside the helpers; an instrument self-test) with these changes against the WIP
 - the two doppler-stub log lines become `printf 'dp %s\n' "$*"` (CTO F2), the assertions that scan `argv.log`/`refused.log` follow;
 - add ONE Guard 1 parity row (the script's `DEPLOY_TOKEN_UUID` is a member of the list that `deploy_policy_committed_ids` parses from `tunnel.tf`; zero parsed ids fails), reusing the committed reader, plus a row that the rotate reader refuses when both `CF_API_TOKEN_ACCESS_ROTATE` and its `_NEXT` exist (CTO Q2: `read_rotate_token` stays a separate copy of `read_mint_token`, which is untouched);
 - add a banner row (dry-run and apply both print the hazard line) and a `--rotate-secret` without `--expires-at` usage row;
-- fix the WIP's mislabelled row text ("a second --expires-after shape" is actually a malformed `--expires-at` after a valid one).
+- relabel the WIP's `badexp` row as "a repeated `--expires-at` exits 2" (`run()` already supplies a valid expiry, so the row can only prove the duplicate-flag refusal; the separate `malformed` row covers a malformed value);
+- add the rows the WIP lacks (Kieran finding 2; measured: mutating `delta > 2592000` and `delta < 3600` and removing the name check each left the suite green): an expiry of +30 minutes, +31 days, and exactly +1 hour and +30 days (boundary accepted); a renamed token on the GET and a renamed token in the rotate response;
+- add rows for the new hardening: per-case recovery text (`written=` empty vs non-empty vs `digest-mismatch`), the `rotate-failed` wording ("may have occurred"), the round-trip date check;
+- replace `! has 'CF_ACCESS_CLIENT_ID,'` with an exact assertion of the `names=CF_ACCESS_CLIENT_SECRET` line;
+- set `MIN_CASES` to the exact case count (the sibling mint suite does the same), so deleting any row, including the parity rows, fails the suite.
 Run it RED against the unmodified script (the rotate mode does not exist yet), then implement.
 
 ### Phase 2 — Script
@@ -394,8 +413,9 @@ writes only to two existing Doppler projects.
 
 ### Guard 1 — the script's token id equals the committed admitted id
 
-**Property.** The token id the rotation script targets is exactly the single UUID committed in
-`local.deploy_service_token_ids`, so a rotation can never be pointed at a token the Access policy does not admit.
+**Property.** The token id the rotation script targets is a MEMBER of the list committed in
+`local.deploy_service_token_ids` (the id-swap fallback holds two ids), so a rotation script can never drift to a token the
+Access policy does not admit.
 
 **Assembly.** Two sources must agree: the `readonly DEPLOY_TOKEN_UUID` literal in
 `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` and the list on the one non-comment
@@ -412,13 +432,18 @@ this row does, at CI time. The runtime GET is the second, independent line that 
 |---|---|---|
 | 1 | change one hex digit of `DEPLOY_TOKEN_UUID` in a copy of the script | RED (id not a member of the list) |
 | 2 | a `tunnel.tf` copy with the declaration line commented out, so the reader parses zero ids (the guard's own dispatch: zero parsed must fail, never pass) | RED |
-| 3 | a `tunnel.tf` copy whose list is `[<an unrelated id>, <the script id with one digit changed>]`: a wrong first member then a near-miss second (a check that stops at the first member, or at a prefix, would pass it) | RED |
+| 3 | the script copy carries a decoy comment line holding the right UUID while the `readonly DEPLOY_TOKEN_UUID=` constant is changed (the script parse anchors on `readonly DEPLOY_TOKEN_UUID=`, not on any UUID in the file) | RED |
+| 4 | the script copy has no `readonly DEPLOY_TOKEN_UUID=` line (zero constants parsed fails, never passes) | RED |
+| 5 | a `tunnel.tf` copy with two non-comment declaration lines (the gate itself treats n other than 1 as unreadable; the row must fail too) | RED |
+| 6 | a `tunnel.tf` copy whose list is `[<an unrelated id>, <the script id with one digit changed>]`: a wrong first member then a near-miss second (a check that stops at the first member, or at a prefix, would pass it) | RED |
 
 **Harness rows.** (a) delete the parity call from a copy of the suite: the case count drops under `MIN_CASES` and the suite
 exits 1; (b) a must-PASS input that is NOT the canonical: a `tunnel.tf` copy holding two ids with the script id second.
 
-**Anchor.** The suite compares two committed values, so one diff could edit both; the independent anchors are the
-deploy-policy gate (it judges the planned include list against the committed list on every apply) and the live GET.
+**Anchor.** Only this suite ties the script's constant to `tunnel.tf`: the deploy-policy gate compares the planned include
+list against the committed list and never reads the script, and the live GET proves only that the hard-coded id names a
+token whose client id matches the holders. The suite compares two committed values, so one diff could edit both; that
+residual is accepted (a wrong id then fails closed at the GET before the POST).
 
 ## Scope Check
 
@@ -466,17 +491,19 @@ deploy-policy gate (it judges the planned include list against the committed lis
 ### Pre-merge (PR)
 
 - [ ] `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --rotate-secret --expires-at <ts>` is a read-only dry run; `--apply` rotates once, writes only `CF_ACCESS_CLIENT_SECRET` to `soleur-infra-privileged/prd` then `soleur-deploy-channel/prd`, digest-verifies each; no client id, secret or API token appears in any output (`apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh`, the "no credential value" rows).
-- [ ] `bash apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh` passes with the case count at or above its `MIN_CASES`, and the same file run against the UNMODIFIED script is RED (tests-first evidence recorded in the PR body).
-- [ ] `bash apps/web-platform/infra/cf-access-deploy-token-mint.test.sh` still passes (35/35 on the scratch tree).
+- [ ] `bash apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh` passes with `MIN_CASES` equal to its case count, and the same file run against the UNMODIFIED script is RED (tests-first evidence recorded in the PR body).
+- [ ] `bash apps/web-platform/infra/cf-access-deploy-token-mint.test.sh` still passes (35/35 on the scratch tree; evidence only, the criterion is a zero exit).
 - [ ] `bash tests/scripts/test-trio-baseline-census.sh` is green on the committed PR tree with NO edit to `tests/scripts/trio-baseline.tsv` (the new test file computes no key; verified with `--emit-baseline | grep rotate.test` printing nothing).
 - [ ] `bash .claude/hooks/grep-q-pipe-guard.test.sh` is green on a committed tree after the `PRODUCER_JOIN` row and `PJ_TRIPLES=437`.
 - [ ] `python3 scripts/regenerate-shard-manifest.py --group infra --incremental` (dry run) reports `0 new`, and `bash scripts/test-all-weight-drift.test.sh` passes.
-- [ ] Guard Contract Guard 1: the four mutation rows and two harness rows exist in the suite and each mutation reds exactly its row.
-- [ ] `git diff origin/main...HEAD` (merge-base form) for `apps/web-platform/infra/tunnel.tf` shows only comment-line changes; `terraform fmt -check` clean; `tests/scripts/test-deploy-access-token-forget.sh` passes (215/215 on scratch).
+- [ ] Guard Contract Guard 1: the six mutation rows and two harness rows exist in the suite and each mutation reds exactly its row.
+- [ ] `git diff origin/main...HEAD` (merge-base form) for `apps/web-platform/infra/tunnel.tf` shows only comment-line changes; `terraform fmt -check` clean; `tests/scripts/test-deploy-access-token-forget.sh` passes (215/215 on scratch; evidence only).
 - [ ] The runbook states: `/rotate` routine path, two-PR swap as the new-token-id fallback, the one-previous-secret hazard and both partial recoveries, the leaked-token fallback, "merging does not rotate", and keeps anchors `#names-only-absence-check-13587` and `#leak-response-follow-through-exit-5`.
 - [ ] No trio name (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `WEBHOOK_DEPLOY_SECRET` and their `_NEXT`/`TF_VAR_` forms) is written to `soleur/prd_terraform` or a repository-level Actions secret by any new code (the script's write targets are exactly the two Tier-B holders; the suite asserts the stub refused no other target).
+- [ ] The no-op claim holds before merge: with `tests/scripts/lib/deploy-policy-gate.sh` sourced, `deploy_policy_committed_ids` prints identical output for this branch's `tunnel.tf` and `origin/main`'s, and `git diff -U0 origin/main...HEAD -- apps/web-platform/infra/tunnel.tf` shows no added or removed line that is not a comment (the post-merge run only confirms it).
+- [ ] A tracking issue exists for the `2027-01-31` expiry exit (de-shape `read_pair` through `doppler-read.sh` as `read_rotate_token` already does, or obtain a durable-class ruling), milestoned, before PR-0 merges (`wg-when-deferring-a-capability-create-a`).
 - [ ] The PR body says `Ref #9294` (not `Closes`), names PR-0, and carries the Operator Hold.
-- [ ] PR-0 is merged (or at least approved and green) before this PR is marked ready; this PR merges after #13751 and by 2026-12-12.
+- [ ] PR-0 merges before 2026-12-15 (a date dependency, not an order one: this PR edits no baseline row). Ordering and date for this PR (after #13751, by 2026-12-12) are in Dependencies & Risks.
 
 ### Post-merge (operator-visible, no rotation run)
 
@@ -497,9 +524,10 @@ Pyramid labels: all `integration` (PATH-stub harness over the real script), exce
 - Given the rotation token staged as `_NEXT`, when it is the only one present, then it is used; given both, then `rotate-token-ambiguous`; given neither, `rotate-token-missing`. (integration)
 - Given skewed, unreadable or missing current pairs in either holder, then refuse before any POST (`current-pair-skewed` / `current-pair-unreadable`). (integration)
 - Given the live token is missing, disabled, renamed, a different id, or has a different client id, then `token-target-mismatch`, nothing rotated. (integration)
-- Given an expiry in the past, under one hour, over thirty days, malformed, or `--expires-at` supplied twice or without `--rotate-secret`, then refuse or exit 2 before touching anything. (integration)
+- Given an expiry in the past, +30 minutes, +31 days, or a non-round-tripping date, then refuse; given exactly +1 hour and exactly +30 days, then accept; given an expiry under one hour, over thirty days, malformed, or `--expires-at` supplied twice or without `--rotate-secret`, then refuse or exit 2 before touching anything. (integration)
 - Given the POST fails, returns no secret, a changed client id, or the SAME secret, then refuse with nothing written and no value printed. (integration)
 - Given the first write fails, then `verdict=partial ... written= failed=<h1> not_attempted=<h2>`; given the second fails, `written=<h1> failed=<h2>`; given a digest mismatch, `cause=digest-mismatch` and the second holder is not attempted. (integration)
+- Given a failure AFTER the POST (the first write fails, or `rotate-failed`/`rotate-response-invalid`), then the printed text says a rotation may have occurred and, for an empty `written=`, that the new secret exists nowhere; given SIGINT after a successful POST, then the script still reaches the writes. (integration)
 - Given an ambient `CF_API_TOKEN`, then `ambient-token-present`; given xtrace, then exit 78 before any call. (integration)
 - Given any run, then no credential value is in the output or any recorded argv, and no stub recorded a refused (unmodeled) call. (integration)
 - Given the script's id and a `tunnel.tf` list, then membership holds; each Guard 1 mutation reds its row. (unit)

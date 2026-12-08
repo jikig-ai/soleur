@@ -16,12 +16,15 @@ Ref #9294 (do not close). Draft PR #13756. Merge order: PR-0, then #13751, then 
 - 1.2 Rename the two doppler stub-log literals to `printf 'dp %s\n'` and keep the doppler argv assertions
 - 1.3 Add the single Guard 1 parity row (membership via `deploy_policy_committed_ids`; zero parsed fails) and its two design rows plus the harness rows
 - 1.4 Add rows: rotate reader refuses when both `CF_API_TOKEN_ACCESS_ROTATE` and `_NEXT` exist; the hazard banner prints in dry run and apply; `--rotate-secret` without `--expires-at` exits 2; fix the mislabelled "--expires-after" row text
+- 1.4b Add boundary rows (+30 min, +31 d, exact +1 h / +30 d), name-mismatch rows (GET and rotate response), per-case recovery-text rows, round-trip date row, exact `names=CF_ACCESS_CLIENT_SECRET` assertion; set `MIN_CASES` to the exact case count; relabel `badexp` as a repeated-flag row
+- 1.4c Guard 1 has six mutation rows (digit change, decoy comment in the script, no constant in the script, two declaration lines, wrong-first-then-near-miss, zero ids parsed)
 - 1.5 Run the suite RED against the unmodified script and record the evidence for the PR body
 
 ## Phase 2: Script
 
 - 2.1 Hand-apply the rotate hunks to `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` (header, constants, `parse_args`, `validate_expiry`, `read_rotate_token`, `read_pair`, `read_current_pair`, `check_rotate_target`, `rotate_service_token`, `write_all`, `main`)
 - 2.2 Reword the expiry comment (1h to 30d is script policy mirroring the dashboard, not a Cloudflare API limit)
+- 2.2b Hardening: `trap '' INT TERM HUP` after a successful POST; post-POST refusals say a rotation may have occurred; per-case recovery text in `write_all`; round-trip expiry check and `missing-gnu-date` refusal; client id reaches jq via `$ENV`
 - 2.3 Add the one-line one-previous-secret hazard banner (dry run and apply)
 - 2.4 Keep first-mint behaviour unchanged except the `token-exists` message; run the existing mint suite (35 rows) and the new suite green; shellcheck shows no new finding beyond the two SC2100 that pre-exist
 
@@ -46,6 +49,8 @@ Ref #9294 (do not close). Draft PR #13756. Merge order: PR-0, then #13751, then 
 
 - 6.1 Census, pipe-guard, `fixture-relative-assert`, `test-affected-kb-consumers`, the S4 argv-bearer sweep, `guard-vacuity-floor`, `test-all-weight-drift`
 - 6.2 Execute the revert recipe once in a scratch detached worktree (Rollback section) and record the result
+- 6.2b Deterministic no-op proof before merge: `deploy_policy_committed_ids` output identical for branch and main `tunnel.tf`; non-comment diff empty
+- 6.2c File the tracking issue for the 2027-01-31 expiry exit (milestoned) before PR-0 merges
 - 6.3 Run the plan's literal probe command once and confirm it prints `action=rotate-secret`
 - 6.4 PR body: first line "Does merging THIS alone mutate production? No: a no-op apply", `Ref #9294`, the Operator Hold, the PR-0 link
 
