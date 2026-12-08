@@ -16,6 +16,52 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08
+**Sections enhanced:** 5 (Research Insights, Phase 1, Acceptance Criteria, Sharp Edges, tasks.md)
+**Agents used:** `soleur:engineering:research:learnings-researcher` (overlap sweep), plus the
+plan-time CTO ruling and the 3-agent plan-review panel. Context7 `/websites/betterstack_uptime` was
+used for heartbeat semantics.
+
+Gates: 4.6 passed (threshold `none`, no sensitive path); 4.12 passed (one unfenced Scope Check, three
+subsections, no unmapped rows). 4.7, 4.9, 4.10, 4.11 and 4.13 were skipped (pure-docs; no UI, store,
+guard or new task). 4.8 passed (no PAT-shaped tokens). Both cited rule IDs are active in `AGENTS.md`.
+
+### Key Improvements
+
+1. **Lesson 1 points at the existing mechanism instead of inventing one.**
+   `plugins/soleur/scripts/check-red-on-main.sh` (`ship` Phase 7, `red-on-main-quarantine.md`)
+   already does "check main's own run". The 2026-12-03 learning adds the caveat that red-on-main is
+   a job verdict, so the failing assertion must be compared. Here it matched exactly: the same test
+   and the same `expected false to be true` on main's run 47881391382 and PR #13622's run
+   47886109595.
+2. **Lesson 2 is a recurrence.** The 2026-10-06 prefixed-assignment learning, item 3, already states
+   the contiguous-assignment rule. The new learning adds only the conditions that learning lacks
+   (standalone same-indent `fi`, no one-line `if`, no `;`/`$(`, no comment or blank line between) and
+   links it as primary.
+3. **The lesson 3 timing inference is backed by vendor docs.** Better Stack's API docs say a
+   heartbeat "opens an incident when your cron job or service doesn't request its URL within the
+   specified period plus grace seconds". With 60 + 30, the last ping was no later than about
+   06:29:06Z, before the deploy job started at about 06:29:18Z.
+
+### New Considerations Discovered
+
+- ADR-061 (`ADR-061-per-ref-behavioural-schema-gate-over-shared-dev.md`) states the per-ref goal
+  that "`main` and unrelated PRs stay green despite the leave-behind on shared dev". Its per-ref
+  scoping is implemented for the named gates (WORM preflight, ledger classifier), not for the
+  tenant-integration suite's own assertions. The learning names that gap as an observation only. It
+  does not prescribe or claim a new check (docs-only), and ADR-061 already lists "Ephemeral
+  throwaway DB per CI run" as a considered alternative.
+- More cross-links found: `2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md`
+  (same class; its dev-revert procedure is #13695's resolution option 2) and
+  `2026-12-03-a-red-on-main-job-is-not-a-pre-existing-assertion.md`.
+  `2026-11-29-an-unmerged-migration-is-frozen-once-the-dev-lane-applied-it.md` is a partial overlap
+  and optional.
+- The AC commands were dry-run on a synthetic fixture (a good file and a bad file in the
+  scratchpad). The fence check, the line-number grep and the link resolver each pass the good
+  fixture and flag the bad one.
+
 ## Overview
 
 Docs-only change. Write ONE learning file under `knowledge-base/project/learnings/` (through
@@ -53,12 +99,13 @@ commented on, or edited by this work.
 | "the draft credential-broker PR carrying migration 198 … closed" | PR #13692 was a draft when it reddened main; it has since **MERGED** (2026-12-07T21:53:49Z, merge `4957c52df4`), and that merge closed #13695 (`closedByPullRequestsReferences: [13692]`, resolution option 1 of the issue). | Learning says "draft at the time, merged 2026-12-07T21:53Z, which cleared it". Do not call it "closed unmerged". |
 | "the slicer only walks adjacent assignments" | Confirmed, with two more conditions the brief does not state: an assignment line is carried only when it matches `^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$` (no `;`) and holds no `$(` command substitution (`$((` arithmetic is allowed). A comment line between the bound and the `if` stops the walk. | Learning states every condition (six disqualifiers, see Sharp Edges), citing `build_mutant()` in `scripts/guard-vacuity-floor.test.sh`. |
 | "needs `fi` on its own line" | Confirmed: the end search is `awk … -v ind="^${indent}fi[[:space:]]*$"`, the first line at or after the `if` that is a bare `fi` at the **same indentation** as the `if`. | Learning adds the same-indentation condition. |
-| "a one-line `if …; then …; fi` is not recognised" | Confirmed by the in-file history note (search `which build_mutant cannot slice (it needs a standalone \`fi\`)`): such a floor scored CONSTRUCTION until split across lines. | Learning states only the measured CONSTRUCTION outcome (plan-review: no unobserved behaviour in a learning). Two more disqualifiers follow from the same regex: a blank line, and a prefixed assignment (`local X=…`). |
+| "a one-line `if …; then …; fi` is not recognised" | Confirmed by the in-file history note (search ``which build_mutant cannot slice (it needs a standalone `fi`)``): such a floor scored CONSTRUCTION until split across lines. | Learning states only the measured CONSTRUCTION outcome (plan-review: no unobserved behaviour in a learning). Two more disqualifiers follow from the same regex: a blank line, and a prefixed assignment (`local X=…`). |
 | Lesson 3 is "transient upstream heartbeat, not a code defect" | Evidence: same SHA failed then passed; an independent signal (60 s heartbeat, 30 s grace) declared a serving miss 4 s before the gate failure and cleared 11 min before the passing re-run; slice A touched no `ci-deploy.sh`, stunnel or Inngest-host file. Not established: what caused the outage. | Wording per the CTO ruling in `decision-challenges.md` (Item A). |
 
 ## Research Insights
 
 **Premise Validation (Phase 0.6).**
+
 - #13620 OPEN (epic). PR #13622 MERGED 2026-12-08T06:15:01Z; `64860a3213` is `origin/main` HEAD and
   this branch's base (`HEAD~1 == origin/main`).
 - #13692 MERGED (see Reconciliation). #13695 CLOSED 2026-12-07T21:53:51Z by #13692.
@@ -71,6 +118,7 @@ commented on, or edited by this work.
   reuses it and does not open a second one.
 
 **Evidence, lesson 1 (tenant-integration).**
+
 - Main push `73590392b4` (docs-only), Tenant integration run 47881391382: failure. Its log, from
   `apps/web-platform/scripts/dev-ledger-parity.sh` `classify-missing`, prints
   `ledger-classify: in-flight=11 stale=0 merged=0 orphan=0 …` and the warning row
@@ -91,6 +139,7 @@ commented on, or edited by this work.
   (the per-ref ownership classifier that printed the owner here).
 
 **Evidence, lesson 2 (slicer).**
+
 - `scripts/guard-vacuity-floor.test.sh`, function `build_mutant()` (content anchor:
   `build_mutant() { # <suite> <floor-lineno> <out>`) and its header comment
   `The slice is widened BACKWARD over contiguous simple assignments`.
@@ -98,10 +147,10 @@ commented on, or edited by this work.
   `` `apps/keyward/bin/keyward-custody-audit.test.sh` and `apps/keyward/infra/main.test.sh` added by #13620 ``,
   records both floors as `-lt` over `$pass` with the bound "on the line directly above its multi-line `if`".
 - In-suite notes that carry the rule: `apps/keyward/bin/keyward-custody-audit.test.sh` (anchor
-  `# The bound sits directly above a multi-line \`if\``, `EXPECTED=60`) and
-  `apps/keyward/infra/main.test.sh` (anchor `# The bound sits directly above its \`if\`, as one assignment`,
+  ``# The bound sits directly above a multi-line `if` ``, `EXPECTED=60`) and
+  `apps/keyward/infra/main.test.sh` (anchor ``# The bound sits directly above its `if`, as one assignment``,
   `EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))`: arithmetic `$((`, so it is carried).
-- Precedent of the same shape failure: the history note `which build_mutant cannot slice (it needs a standalone \`fi\`)`
+- Precedent of the same shape failure: the history note ``which build_mutant cannot slice (it needs a standalone `fi`)``
   in `scripts/guard-vacuity-floor.test.sh`. Related learnings:
   `knowledge-base/project/learnings/2026-10-06-a-line-anchored-extractor-cannot-see-a-prefixed-assignment.md`
   (item 3 covers the same slicer from the prefixed-assignment side) and
@@ -110,6 +159,7 @@ commented on, or edited by this work.
   state the shape.
 
 **Evidence, lesson 3 (self-gate).**
+
 - Run 48001098569 (Web Platform Release, head `64860a3213`). Attempt 1: deploy job failed;
   `##[error]ci-deploy.sh exited 1 (reason=inngest_link_selfgate_failed, tag=v0.425.0)` at
   06:30:39Z; state dump `"inngest_link_selfgate_phase": "request"`. Attempt 2 started 06:57:35Z:
@@ -143,6 +193,7 @@ commented on, or edited by this work.
 Exoneration wording in a learning is out of its scope, but the wording still follows the CTO ruling.
 
 **Property List (Phase 0.6b).**
+
 - P1: an agent facing a red `tenant-integration` on an unrelated PR finds a three-step diagnosis
   order: main's own run, then its in-flight ledger rows, then the test subject matched to a
   migration name.
@@ -154,6 +205,7 @@ Exoneration wording in a learning is out of its scope, but the wording still fol
 - P4: no source, workflow, `AGENTS.md`, or runbook file changes (brief: "Docs-only").
 
 **Cut List (Phase 0.6b).**
+
 - New AGENTS.md rule → P1/P3 → cut. The brief forbids AGENTS.md edits, and a learning is the
   requested vehicle.
 - Runbook amendment for lesson 3 → P3 → cut. The runbook already covers the decode. The learning
@@ -198,13 +250,25 @@ Run `soleur:compound` with the three lessons and the evidence above. The file mu
 - **Problem / Solution / Key Insight / Prevention** per lesson. Use content anchors for every code
   citation, never line numbers (`cq-cite-content-anchor-not-line-number`).
 - **Lesson 1:** the three-step diagnosis order (P1) with the run IDs and the in-flight warning line.
-  Add one sentence on why ADR-061's in-flight tolerance does not extend to behaviour tests, and a
-  "recurrence of" link to the 2026-07-03 learning.
-- **Lesson 2:** the accepted shape as a short fenced bash example (bound directly above, multi-line
-  `if`, standalone `fi` at the same indentation) and the six disqualifiers listed in Sharp Edges.
-  Cite `build_mutant()` and link the 2026-10-06 prefixed-assignment learning for the `local`/`export`
-  case.
-- **Lesson 3:** the timeline (about 06:29:06 last heartbeat ping, an inference from period + grace;
+  - Step 1 is the existing red-on-main probe (`plugins/soleur/scripts/check-red-on-main.sh`, used by
+    `soleur:ship` Phase 7 via `plugins/soleur/skills/ship/references/red-on-main-quarantine.md`).
+    Name it rather than describing a manual hunt.
+  - Add the 2026-12-03 caveat: "red on main" is a job verdict, so compare the failing assertion. Here
+    main's run 47881391382 and PR #13622's run 47886109595 failed on the same test and the same
+    `expected false to be true` line.
+  - Add one sentence on why ADR-061's per-ref scoping (it keeps "`main` and unrelated PRs … green
+    despite the leave-behind on shared dev" for the named gates) does not reach the suite's own
+    assertions against live RPC semantics.
+  - Add a "recurrence of" link to the 2026-07-03 learning, and links to 2026-05-21 (same class; its
+    dev-revert procedure was resolution option 2 in #13695) and 2026-12-03.
+- **Lesson 2:** frame it as a recurrence. The 2026-10-06 prefixed-assignment learning, item 3,
+  already says "The floor operands must sit on contiguous assignment lines directly above the `if`".
+  Add what that learning does not cover: a standalone `fi` at the `if`'s indentation, no one-line
+  `if`, no `;`, no `$(`, no comment or blank line between. Give the accepted shape as a short fenced
+  bash example. Cite `build_mutant()` and link the 2026-10-06 learning.
+- **Lesson 3:** the timeline (last heartbeat ping no later than about 06:29:06, from Better Stack's
+  documented rule that a heartbeat "opens an incident when your cron job or service doesn't request
+  its URL within the specified period plus grace seconds", here 60 + 30;
   about 06:29:18 deploy job start; 06:30:35 incident open; 06:30:39 gate fail; 06:46:43 incident
   close; 06:57:35 re-run pass). Use the CTO-ruled wording (decision-challenges Item A): the failure
   is correlated with an independent upstream serving outage; the same-SHA re-run passed after
@@ -270,7 +334,7 @@ no product, marketing, legal, finance, operations, sales or support surface.
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | Learning file | "capture ONE learning file" | asked |
-| Cross-links to 2026-07-03, 2026-09-23, 2026-10-06, 2026-12-04, 2026-12-07 learnings | "cross-link rather than duplicate" | asked |
+| Cross-links to 2026-05-21, 2026-07-03, 2026-09-23, 2026-10-06, 2026-12-03, 2026-12-04, 2026-12-07 learnings | "cross-link rather than duplicate" | asked |
 | Runbook section links (inngest-server.md) | "cross-link rather than duplicate" | asked |
 | `decision-challenges.md` | "Persist every decision as a row of the `\| Item \| Class \| Ruling \|` table" | asked |
 | Reuse draft PR #13720 | "ship it as a docs PR" | inferred — justification: #13720 is this branch's existing WIP draft PR. A second PR for the same branch is not possible. |
@@ -301,6 +365,7 @@ no product, marketing, legal, finance, operations, sales or support surface.
   - `grep -cF 'merging clears it' "$F"` (the in-flight warning text, not the bare token `in-flight`)
   - `grep -cF '198_approval_request_vend_surfaces.sql' "$F"`
   - `grep -cF '2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md' "$F"`
+  - `grep -cF 'check-red-on-main.sh' "$F"` (step 1 names the existing probe)
 - [ ] **AC3, lesson 2 shape example present.**
   `grep -cF 'build_mutant' "$F"` returns at least 1.
   The following exits 0, proving a bash fence that contains a standalone `fi`:
