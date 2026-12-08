@@ -3,38 +3,49 @@
 # Guard (#13706) — no workflow job installs Playwright browsers on a runner OS
 # the lockfile's Playwright cannot serve.
 #
-# WHAT THIS EXISTS TO CATCH. The post-deploy `live-verify` job in
-# web-platform-release.yml ran `npx playwright install --with-deps chromium` on
-# the floating `ubuntu-latest` label. GitHub moved that label to ubuntu-26.04,
-# Playwright 1.58.2 (the lockfile pin) ships no chromium build for it, the
-# install failed, the harness was skipped, and every triggering release went red
-# with `CANT-RUN:no-result-line` having verified nothing (run 47928496359).
+# WHAT THIS EXISTS TO CATCH: #13706 (ADR-064, Amendment 2026-12-08). The
+# live-verify job installed Playwright browsers on the floating `ubuntu-latest`
+# label, the label moved to an OS the lockfile's Playwright has no build for, and
+# every triggering release went red having verified nothing.
 #
-# PROPERTY. A job with no `container:` whose `run:` text installs Playwright
-# browsers must run on a member of the closed allowlist below, written either as
-# a string or as a one-element list. Anything else is RED: a floating label, a
-# literal pin outside the list, a `${{ }}` expression, a mapping, a multi-label
-# list. The allowlist is valid only for the Playwright version it was written
-# for, so the suite also fails when the lockfile's `@playwright/test` moves off
-# PINNED, and when the ci.yml `e2e` job's container tag stops matching the
-# lockfile (that job only: two other jobs deliberately run newer images).
+# PROPERTY. A job that installs Playwright browsers must either run in a literal
+# `mcr.microsoft.com/playwright:` container image (the browsers ship in the
+# image) or, with no container, run on a member of the closed allowlist below,
+# written as a string or a one-element list, with any version named at the install site equal to
+# PINNED. Anything else is RED: a floating label, a literal pin outside the list,
+# a `${{ }}` expression, a mapping, a multi-label list, any other container image,
+# an expression-valued container. The allowlist is valid only for the Playwright
+# version it was written for, so the suite also fails when the lockfile's
+# `@playwright/test` moves off PINNED, and when the ci.yml `e2e` job's container
+# tag stops matching the lockfile (that job only: two other jobs deliberately run
+# newer images).
 #
 # ASSEMBLY. Every tracked `*.yml`/`*.yaml` directly under the repo-root
 # `.github/workflows/` (the only directory GitHub executes; a reusable workflow
 # is itself a file in that set). Each step's `run:` text is normalised by
-# dropping shell comment lines, then joining backslash-continued lines. Two
-# census inputs cover indirection the per-job scan cannot resolve: every tracked
-# `package.json` `scripts` entry, and every non-comment line under
-# `.github/actions/` and `scripts/`. A hit in either is RED with a message to
-# extend this guard.
+# dropping shell comment lines, then joining backslash-continued lines. An
+# install is any Playwright-family package or bin (`playwright`,
+# `playwright-core`, `playwright-chromium`, `@playwright/test`, a
+# `playwright/cli.js` path) followed by `install`. Two census inputs cover
+# indirection the per-job scan cannot resolve: every tracked `package.json`
+# `scripts` entry, and every non-comment line of every tracked script or YAML
+# file outside the workflows directory, tests, `knowledge-base/` and Markdown. A
+# hit in either is RED with a message to extend this guard. Dockerfiles are out
+# of scope: a `docker build` runs on its own pinned base image, and
+# c4-likec4-version-pin and playwright-mcp-version-pin cover that line.
+# ACCEPTED LIMITS, which no static scan resolves: an install assembled at run
+# time (`eval`, `${{ inputs.* }}` in the command), a remote `uses:` action or
+# reusable workflow, a `docker://` step, and a browser download from a package's
+# own npm install script.
 #
-# BUMP CHECKLIST (printed on a lockfile or container mismatch): the lockfile,
-# the ci.yml `e2e` container tag AND digest, the live-verify `runs-on` pin and
-# its comment, ALLOW and PINNED below, the pinned label in
-# scripts/followthroughs/live-verify-runner-pin-13706.sh, and the ADR-064
-# amendment. The anchor is that ALLOW and PINNED are literals here: widening the
-# allowlist or moving the tripwire is an edit to this file, reviewed beside the
-# lockfile change that justifies it.
+# BUMP CHECKLIST (printed when the lockfile or the e2e tag READ cleanly and
+# differ): the lockfile, the ci.yml `e2e` container tag AND digest, the
+# live-verify `runs-on` pin and its comment, ALLOW and PINNED below, the ADR-064
+# amendment, and, if it still exists, delete
+# scripts/followthroughs/live-verify-runner-pin-13706.sh with its registrations
+# (its LIFETIME note lists them; #13753). The anchor is that ALLOW and PINNED
+# are literals here: widening the allowlist or moving the tripwire is an edit to
+# this file, reviewed beside the lockfile change that justifies it.
 #
 # MODES. `bash <this> [ROOT]` runs the real-tree check (ROOT defaults to the
 # repo root) and the mutation battery below. `PWPIN_SCAN_ONLY=1 bash <this> ROOT`
@@ -54,9 +65,10 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 
 # The analyser. Prints tab-separated records, one per finding:
 #   SCANNED <path>                         (PWPIN_LIST=1 only)
-#   HOSTJOB OK|BAD <file> <job> <runs-on as JSON>
-#   LOCKFILE OK|BAD <version>
-#   E2E OK|BAD <container tag version>
+#   HOSTJOB OK|BAD <file> <job> <runs-on as JSON> [<why>]
+#   CONTAINERJOB OK|BAD <file> <job> <container as JSON>
+#   LOCKFILE OK|BAD <version, or unreadable:<why>>
+#   E2E OK|BAD <container tag version, or unreadable:<why>>
 #   PKGSCRIPT BAD <file> <script key>
 #   CENSUS BAD <file> <line>
 #   ERROR <what> <detail>
@@ -69,8 +81,14 @@ import yaml
 root, listing = sys.argv[1], sys.argv[2] == "1"
 ALLOW = {"ubuntu-22.04", "ubuntu-24.04"}
 PINNED = "1.58.2"
-INSTALL = re.compile(r"playwright(@\S+)?\s+install")
-COMMENT = re.compile(r"^[ \t]*#")
+INSTALL = re.compile(
+    r"(?:@playwright/test|\bplaywright(?:-core|-chromium)?)(?:@(\S+))?\s+install"
+    r"|\bplaywright(?:-core)?/cli\.js\s+install"
+)
+COMMENT = re.compile(r"^[ \t]*(?:#|//)")
+PW_IMAGE = re.compile(r"mcr\.microsoft\.com/playwright:")
+CENSUS_EXT = re.compile(r"\.(?:sh|bash|js|mjs|cjs|ts|tsx|py|ya?ml)$")
+CENSUS_SKIP = re.compile(r"^\.github/workflows/|^knowledge-base/|(?:^|/)(?:test|tests|__tests__)/|\.test\.|\.spec\.")
 LOCK = "apps/web-platform/package-lock.json"
 CI = ".github/workflows/ci.yml"
 
@@ -85,6 +103,10 @@ env["GIT_CONFIG_GLOBAL"] = os.devnull
 
 def out(*fields):
     print("\t".join(str(f) for f in fields))
+
+
+def why(e):
+    return "unreadable:%s:%s" % (type(e).__name__, re.sub(r"\s+", " ", str(e))[:120])
 
 
 def git(*args):
@@ -103,7 +125,7 @@ if rc != 0:
     sys.exit(0)
 files = [f for f in listed.split("\0") if f]
 workflows = [f for f in files if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f)]
-census = [f for f in files if f.startswith(".github/actions/") or f.startswith("scripts/")]
+census = [f for f in files if CENSUS_EXT.search(f) and not CENSUS_SKIP.search(f)]
 pkgs = [f for f in files if f == "package.json" or f.endswith("/package.json")]
 if listing:
     for f in workflows + census + pkgs + [LOCK]:
@@ -114,32 +136,46 @@ for f in workflows:
         with open(os.path.join(root, f), encoding="utf-8") as fh:
             doc = yaml.load(fh, Loader=Loader)
     except Exception as e:  # noqa: BLE001 - any unreadable workflow is a finding
-        out("ERROR", "parse", f, type(e).__name__)
+        out("ERROR", "parse", f, why(e))
         continue
     jobs = (doc or {}).get("jobs") if isinstance(doc, dict) else None
     if not isinstance(jobs, dict):
         continue
     for job_name, job in jobs.items():  # per-job-check
-        if not isinstance(job, dict) or job.get("container"):
+        if not isinstance(job, dict):
             continue
         text = "\n".join(
             norm(s["run"])
             for s in (job.get("steps") or [])
             if isinstance(s, dict) and isinstance(s.get("run"), str)
         )
-        if not INSTALL.search(text):
+        hits = list(INSTALL.finditer(text))
+        if not hits:
+            continue
+        c = job.get("container")
+        if c:
+            # Exempt only a literal Playwright image: an expression, or any other image, may run
+            # the install on an OS nobody pinned.
+            img = c.get("image") if isinstance(c, dict) else c
+            ok = isinstance(img, str) and "${{" not in img and bool(PW_IMAGE.match(img))
+            out("CONTAINERJOB", "OK" if ok else "BAD", f, job_name, json.dumps(c))
             continue
         ro = job.get("runs-on")
-        ok = (isinstance(ro, str) and ro in ALLOW) or (
+        vers = sorted({m.group(1) for m in hits if m.group(1)} - {PINNED})
+        if not ((isinstance(ro, str) and ro in ALLOW) or (
             isinstance(ro, list) and len(ro) == 1 and isinstance(ro[0], str) and ro[0] in ALLOW
-        )
-        out("HOSTJOB", "OK" if ok else "BAD", f, job_name, json.dumps(ro))
+        )):
+            out("HOSTJOB", "BAD", f, job_name, json.dumps(ro))
+        elif vers:
+            out("HOSTJOB", "BAD", f, job_name, json.dumps(ro), "install-site version %s is not PINNED %s" % (",".join(vers), PINNED))
+        else:
+            out("HOSTJOB", "OK", f, job_name, json.dumps(ro))
 
 try:
     with open(os.path.join(root, LOCK), encoding="utf-8") as fh:
         ver = json.load(fh)["packages"]["node_modules/@playwright/test"]["version"]
-except Exception:  # noqa: BLE001
-    ver = None
+except Exception as e:  # noqa: BLE001
+    ver = why(e)
 out("LOCKFILE", "OK" if ver == PINNED else "BAD", ver)
 
 tag = None
@@ -148,33 +184,37 @@ try:
         c = yaml.load(fh, Loader=Loader)["jobs"]["e2e"]["container"]
     img = c.get("image") if isinstance(c, dict) else c
     m = re.match(r"mcr\.microsoft\.com/playwright:v([^-@]+)-", img or "")
-    tag = m.group(1) if m else None
-except Exception:  # noqa: BLE001
-    tag = None
-out("E2E", "OK" if tag is not None and tag == ver else "BAD", tag)
+    tag = m.group(1) if m else "unreadable:no-playwright-image-tag"
+except Exception as e:  # noqa: BLE001
+    tag = why(e)
+if ver.startswith("unreadable:") and not tag.startswith("unreadable:"):
+    tag = "unreadable:no-lockfile-version-to-compare-%s-with" % tag
+out("E2E", "OK" if tag == ver and not tag.startswith("unreadable:") else "BAD", tag)
 
 for f in pkgs:
     try:
         with open(os.path.join(root, f), encoding="utf-8") as fh:
             scripts = json.load(fh).get("scripts") or {}
     except Exception as e:  # noqa: BLE001
-        out("ERROR", "parse", f, type(e).__name__)
+        out("ERROR", "parse", f, why(e))
         continue
     for key, val in scripts.items():
         if isinstance(val, str) and INSTALL.search(val):
             out("PKGSCRIPT", "BAD", f, key)
 
-p = subprocess.run(
-    ["git", "-C", root, "grep", "-nE", r"playwright(@[^ ]+)?[[:space:]]+install", "--", ".github/actions", "scripts"],
-    env=env, capture_output=True, text=True,
-)
-if p.returncode not in (0, 1):
-    out("ERROR", "census-grep", p.returncode)
-for line in p.stdout.splitlines():
-    path, lineno, content = line.split(":", 2)
-    if COMMENT.match(content):
+for f in census:
+    try:
+        with open(os.path.join(root, f), "rb") as fh:
+            raw = fh.read(2_000_000)
+    except OSError as e:
+        out("ERROR", "census-read", f, why(e))
         continue
-    out("CENSUS", "BAD", path, lineno)
+    if b"\0" in raw:
+        continue  # a binary file holds no shell line
+    text = raw.decode("utf-8", errors="replace")
+    for lineno, ln in enumerate(norm(text).split("\n"), 1):
+        if INSTALL.search(ln):
+            out("CENSUS", "BAD", f, "line~%d" % lineno)
 PY
 }
 
@@ -185,6 +225,7 @@ if [[ "${PWPIN_SCAN_ONLY:-}" == 1 ]]; then
     printf 'FATAL: the analyser crashed on %s\n' "$root"; exit 2; }
   bad=0
   bump=0
+  errors=0
   hostjobs=0
   while IFS=$'\t' read -r kind verdict rest; do
     case "$kind" in
@@ -193,18 +234,29 @@ if [[ "${PWPIN_SCAN_ONLY:-}" == 1 ]]; then
         hostjobs=$((hostjobs + 1))
         if [[ "$verdict" != OK ]]; then
           bad=$((bad + 1))
-          printf 'BAD HOSTJOB: a job installs Playwright browsers on a runner outside {ubuntu-22.04, ubuntu-24.04}: %s\n' "$rest"
+          printf 'BAD HOSTJOB: a job installs Playwright browsers on a runner outside {ubuntu-22.04, ubuntu-24.04}, or names a version other than PINNED: %s\n' "$rest"
+        fi
+        ;;
+      CONTAINERJOB)
+        if [[ "$verdict" != OK ]]; then
+          bad=$((bad + 1))
+          printf 'BAD CONTAINERJOB: a job installs Playwright browsers in a container that is not a literal mcr.microsoft.com/playwright image: %s\n' "$rest"
         fi
         ;;
       LOCKFILE|E2E)
         if [[ "$verdict" != OK ]]; then
-          bad=$((bad + 1)); bump=1
+          bad=$((bad + 1))
+          case "$rest" in unreadable:*) errors=$((errors + 1)) ;; *) bump=1 ;; esac
           printf 'BAD %s: %s (lockfile @playwright/test must be the version the allowlist was written for, and the ci.yml e2e container tag must match it)\n' "$kind" "$rest"
         fi
         ;;
       PKGSCRIPT|CENSUS)
         bad=$((bad + 1))
         printf 'BAD %s: a Playwright browser install outside a workflow step (%s); this guard cannot resolve that indirection, so extend it before adding one\n' "$kind" "$rest"
+        ;;
+      ERROR)
+        bad=$((bad + 1)); errors=$((errors + 1))
+        printf 'BAD ERROR: %s %s\n' "$verdict" "$rest"
         ;;
       *)
         bad=$((bad + 1))
@@ -213,10 +265,10 @@ if [[ "${PWPIN_SCAN_ONLY:-}" == 1 ]]; then
     esac
   done <<<"$records"
   if (( bump == 1 )); then
-    printf 'BUMP CHECKLIST: lockfile; ci.yml e2e container tag AND digest; live-verify runs-on pin and its comment; ALLOW and PINNED in %s; the pinned label in scripts/followthroughs/live-verify-runner-pin-13706.sh; the ADR-064 amendment.\n' "plugins/soleur/test/playwright-host-runner-pin.test.sh"
+    printf 'BUMP CHECKLIST: lockfile; ci.yml e2e container tag AND digest; live-verify runs-on pin and its comment; ALLOW and PINNED in %s; the ADR-064 amendment; if it still exists, delete scripts/followthroughs/live-verify-runner-pin-13706.sh with the registrations its LIFETIME note lists (#13753).\n' "plugins/soleur/test/playwright-host-runner-pin.test.sh"
   fi
   MIN_HOSTJOBS=1
-  if [[ "$hostjobs" -lt "$MIN_HOSTJOBS" ]]; then
+  if (( errors == 0 )) && [[ "$hostjobs" -lt "$MIN_HOSTJOBS" ]]; then
     printf 'FLOOR: found %s host-installing job(s), expected at least 1; the scan saw nothing, which is not a pass (anti-vacuity floor)\n' "$hostjobs"
     exit 1
   fi
@@ -314,26 +366,31 @@ write_file() {
 # tree_of <dir>: stage everything and print the staged tree id.
 tree_of() {
   assert_fixture_dir "$1"
-  ( git_fixture_env "$1" && cd "$1" && git add -A && git write-tree )
+  (
+    git_fixture_env "$1" || exit 2
+    cd "$1" && git add -A && git write-tree
+  )
 }
 
 # Base fixture: the tracked guard inputs at HEAD, with live-verify normalised to a
-# compliant pin so every row below differs from a GREEN control by one edit. Of
-# `scripts/` it carries only the file holding today's one census hit (a comment the
-# filter must drop); the real-tree check above already scans all of `scripts/`, and
-# a full copy per row cost ~19 MB and several seconds.
+# compliant pin so every row below differs from a GREEN control by one edit. It
+# carries no census tree: the real-tree check above already reads all of it, a full
+# copy per row cost ~19 MB and several seconds, and H6 proves the comment filter on
+# a synthesized file.
 BASE="$SANDBOX/base"
 assert_fixture_dir "$BASE"
 mkdir -p -- "$BASE" || { printf 'FATAL: mkdir failed\n'; exit 2; }
 mapfile -t PKG_JSONS < <(git -C "$REPO_ROOT" ls-files | grep -E '(^|/)package\.json$')
-ARCHIVE_PATHS=(.github/workflows .github/actions scripts/watch-live-verify-pass.sh
-  apps/web-platform/package-lock.json "${PKG_JSONS[@]}")
+ARCHIVE_PATHS=(.github/workflows .github/actions apps/web-platform/package-lock.json "${PKG_JSONS[@]}")
 git -C "$REPO_ROOT" archive HEAD -- "${ARCHIVE_PATHS[@]}" | tar -x -C "$BASE"
 archive_rc=("${PIPESTATUS[@]}")
 [[ "${archive_rc[0]}" == 0 && "${archive_rc[1]}" == 0 ]] || {
   printf 'FATAL: git archive | tar failed (%s)\n' "${archive_rc[*]}"; exit 2; }
 set_runs_on "$BASE" ubuntu-24.04 || { printf 'FATAL: could not normalise the base fixture\n'; exit 2; }
-( git_fixture_env "$BASE" && cd "$BASE" && git init -q && git add -A ) || {
+(
+  git_fixture_env "$BASE" || exit 2
+  cd "$BASE" && git init -q && git add -A
+) || {
   printf 'FATAL: could not initialise the base fixture repository\n'; exit 2; }
 
 # row <id> <GREEN|RED> <reason regex> <path that must be scanned> <mutator> [args...]
@@ -354,6 +411,7 @@ row() {
   fi
   out="$(PWPIN_SCAN_ONLY=1 PWPIN_LIST=1 bash "$SELF" "$fx" 2>&1)"
   rc=$?
+  LAST_OUT="$out"
   check "$id: $path is in the scanned set" grep -qxF "SCANNED	$path" <<<"$out"
   if [[ "$want" == GREEN ]]; then
     check "$id: verdict GREEN (rc=$rc)" test "$rc" = 0
@@ -432,6 +490,29 @@ row M12 RED 'BAD E2E: 0\.0\.0' .github/workflows/ci.yml set_e2e_tag 0.0.0
 row M13 RED 'BAD HOSTJOB.*live-verify.*self-hosted' "$REL" set_runs_on '[ubuntu-24.04, self-hosted]'
 row M14 RED 'BAD HOSTJOB.*live-verify.*\["ubuntu-latest"\]' "$REL" set_runs_on '[ubuntu-latest]'
 row M15 RED 'BAD HOSTJOB.*live-verify.*group' "$REL" set_runs_on '{group: x}'
+row M10b RED 'BAD LOCKFILE: 1\.61\.0' apps/web-platform/package-lock.json \
+  set_json apps/web-platform/package-lock.json 'd["packages"]["node_modules/@playwright/test"]["version"] = "1.61.0"'
+check "M10b: the bump checklist is printed" grep -qE '^BUMP CHECKLIST: .*delete scripts/followthroughs/live-verify-runner-pin-13706\.sh' <<<"$LAST_OUT"
+row M16 RED 'BAD HOSTJOB.*pwpin-m16\.yml' .github/workflows/pwpin-m16.yml \
+  write_file .github/workflows/pwpin-m16.yml "$(host_wf ubuntu-latest '          npx @playwright/test install --with-deps chromium')"
+row M17 RED 'BAD HOSTJOB.*pwpin-m17\.yml' .github/workflows/pwpin-m17.yml \
+  write_file .github/workflows/pwpin-m17.yml "$(host_wf ubuntu-latest '          npx playwright-core install chromium')"
+row M18 RED 'BAD HOSTJOB.*pwpin-m18\.yml' .github/workflows/pwpin-m18.yml \
+  write_file .github/workflows/pwpin-m18.yml "$(host_wf ubuntu-latest '          node node_modules/playwright/cli.js install chromium')"
+row M19 RED 'BAD CENSUS.*apps/web-platform/scripts/pwpin-m19\.sh' apps/web-platform/scripts/pwpin-m19.sh \
+  write_file apps/web-platform/scripts/pwpin-m19.sh "$(printf '#!/usr/bin/env bash\nnpx playwright install --with-deps chromium')"
+row M20 RED 'BAD CONTAINERJOB.*pwpin-m20\.yml.*ubuntu:26\.04' .github/workflows/pwpin-m20.yml \
+  write_file .github/workflows/pwpin-m20.yml "$(printf 'name: pwpin\non: workflow_dispatch\njobs:\n  browsers:\n    runs-on: ubuntu-24.04\n    container: ubuntu:26.04\n    steps:\n      - run: npx playwright install chromium')"
+row M21 RED 'BAD CONTAINERJOB.*pwpin-m21\.yml.*matrix' .github/workflows/pwpin-m21.yml \
+  write_file .github/workflows/pwpin-m21.yml "$(printf 'name: pwpin\non: workflow_dispatch\njobs:\n  browsers:\n    runs-on: ubuntu-latest\n    container:\n      image: ${{ matrix.c }}\n    steps:\n      - run: npx playwright install chromium')"
+row M22 RED 'BAD HOSTJOB.*pwpin-m22\.yml.*install-site version 1\.40\.0' .github/workflows/pwpin-m22.yml \
+  write_file .github/workflows/pwpin-m22.yml "$(host_wf ubuntu-24.04 '          npx -y playwright@1.40.0 install --with-deps chromium')"
+row M23 RED 'BAD ERROR: parse.*pwpin-m23\.yml' .github/workflows/pwpin-m23.yml \
+  write_file .github/workflows/pwpin-m23.yml "$(printf 'name: pwpin\njobs: [unclosed')"
+row M24 RED 'BAD LOCKFILE: unreadable:KeyError' apps/web-platform/package-lock.json \
+  set_json apps/web-platform/package-lock.json 'del d["packages"]["node_modules/@playwright/test"]'
+check "M24: an unreadable version prints no bump checklist" bash -c '! grep -q "^BUMP CHECKLIST" <<<"$1"' _ "$LAST_OUT"
+check "M24: an unreadable version does not blame an empty scan" bash -c '! grep -q "^FLOOR" <<<"$1"' _ "$LAST_OUT"
 
 echo "=== Must-PASS rows (non-canonical but compliant) ==="
 row H2 GREEN - .github/workflows/pwpin-h2.yml write_file .github/workflows/pwpin-h2.yml \
@@ -457,7 +538,7 @@ check "H1: RED through the host-job floor" grep -qE '^FLOOR: found 0 host-instal
 echo ""
 SELFTEST_PASSES=1
 REAL=$((passes - SELFTEST_PASSES))
-MIN_CASES=79
+MIN_CASES=122
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'anti-vacuity floor tripped: only %s case(s) ran, expected at least %s\n' "$cases" "$MIN_CASES"
   exit 1
