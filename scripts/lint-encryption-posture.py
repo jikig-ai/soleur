@@ -28,8 +28,8 @@ Modes
                         single-parser contract Layer B shells out to).
 
 Checks implemented (each independently mutation-testable; see
-lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16)
-------------------------------------------------------------------------
+lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16, MB-P1..MB-P7)
+--------------------------------------------------------------------------------------
   a. Three-way *.tf resource-type partition (R7): every `resource "<type>"`
      found under apps/*/infra/**/*.tf (and top-level infra/**/*.tf, if present)
      must be classified in ledger.store_classes or ledger.non_store_types, else
@@ -41,18 +41,19 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16)
   c. provider-managed:<attestation> requires a named attestation + URL +
      retrieved_on; boilerplate ("the provider handles it" etc.) and staleness
      (>365 days, R9) both FAIL.
-  d. plaintext-exception / cert_verification:off require an exception block
-     with justification, tracking_issue (^#\\d+$), reevaluate_when, expires_on;
-     an expired exception FAILs, and so does an expires_on more than
-     EXCEPTION_MAX_DAYS (90) after the sweep date (R3's horizon cap, #8620;
-     offline date arithmetic only), or one that is not a real calendar date. An
-     exception block on a row that needs none FAILs too (#8620).
+  d. plaintext-exception / cert_verification:off / owned classical-exception
+     require an exception/pqc_exception block with justification, tracking_issue
+     (^#\\d+$), reevaluate_when, expires_on; an expired exception FAILs, and so
+     does an expires_on more than EXCEPTION_MAX_DAYS (90) after the sweep date
+     (R3's horizon cap, #8620; offline date arithmetic only), or one that is not
+     a real calendar date. An exception/pqc_exception block on a row that needs
+     none (including vendor-blocked connections) FAILs too (#8620, #13767).
   e. disclosed_as (R5): every value other than not-publicly-claimed, on every
-     store mechanism and every connection that carries the key, must be a
-     docs/legal/<file>:<anchor> citation (relative, normalised, no symlink in the
-     path, anchor >= 8 characters) that resolves in the canonical file AND in its
-     published mirror plugins/soleur/docs/pages/legal/<file>; a missing mirror
-     file FAILs whenever that mirror directory exists (#8620). A
+     store mechanism, connection, and asymmetric primitive carrying the key,
+     must be a docs/legal/<file>:<anchor> citation (relative, normalised, no
+     symlink in the path, anchor >= 8 characters) that resolves in the canonical
+     file AND in its published mirror plugins/soleur/docs/pages/legal/<file>; a
+     missing mirror file FAILs whenever that mirror directory exists (#8620). A
      plaintext-exception row whose anchor (any occurrence, canonical or mirror)
      sits in text asserting encryption FAILs (the exact `#6588` join gap); so
      does a cert_verification:off connection whose anchor asserts secure
@@ -63,6 +64,24 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16)
      scan + the committed non_iac_stores catalog, NEVER from the ledger's own
      row count (so deleting a row cannot silently lower the floor).
   h. Hermeticity: no network calls, no `gh`/`curl`, no reads outside --repo-root.
+  i. Guard 1 — PQC anti-overclaim & pqc_exception polarity (ADR-343, MB-P1/MB-P1b/MB-P2):
+     fails if any unverified row cites PQC wording in docs/legal/ or its mirror,
+     if any unlinked legal doc passage matches PQC wording (including multi-line
+     wraps, HTML comments/tags, CommonMark escapes, NFKC/ZWSP), or if owned vs.
+     vendor-blocked pqc_exception / min_tls_version / completeness rules fail.
+  j. Guard 2 — Provider DPA & expenses parity (ADR-343, MB-P3/MB-P4/MB-P4b):
+     cross-checks providers[] against Vendor DPA Status (preventing cross-vendor
+     laundering, not-in-dpa-table dodges, and omitted open DPAs), Tier-1
+     Recurring expenses (active-status allowlist + not-in-expenses dodge guard),
+     and 180-day retrieved_on freshness with 14-day advance warnings.
+  k. Guard 3 — Code resolution (ADR-343, MB-P5/MB-P6): resolves every explicit
+     repo-relative code path in connections[].enforced_at and
+     asymmetric_primitives[].enforced_at (blocking self-certification/docs/tests)
+     and verifies app-layer-envelope:<scheme> evidence anchor(s) in
+     comment-stripped non-test application code.
+  l. Guard 4 — LUKS weak cipher/key-size guard (ADR-343, MB-P7): unconditionally
+     rejects explicit weak --cipher/-c (other than aes-xts-plain64) or
+     --key-size/-s (other than 512) across non-test cryptsetup luksFormat sites.
 
 Exit codes: 0 PASS (or a graceful skip), 1 one or more FAIL, 2 argument/IO error.
 """
@@ -78,7 +97,7 @@ import re
 import shlex
 import sys
 import unicodedata
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
 
 # --- Shared constants --------------------------------------------------------
@@ -168,12 +187,20 @@ def read_text(path: Path) -> str:
 
 
 def find_tf_files(repo_root: Path) -> list[Path]:
-    """apps/**/*.tf + (top-level) infra/**/*.tf — the R7 scan scope."""
+    """apps/**/*.tf + (top-level) infra/**/*.tf — the R7 scan scope (pruning
+    vendored/generated directories via `_PKG_SKIP_DIRS`)."""
     files: list[Path] = []
     for base in ("apps", "infra"):
         root = repo_root / base
-        if root.is_dir():
-            files.extend(sorted(p for p in root.rglob("*.tf") if p.is_file()))
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in _PKG_SKIP_DIRS)
+            for fn in sorted(filenames):
+                if fn.endswith(".tf"):
+                    p = Path(dirpath) / fn
+                    if p.is_file():
+                        files.append(p)
     return files
 
 
@@ -332,14 +359,23 @@ def _luksopen_positionals(tail: str) -> list[str]:
     return positionals
 
 
-_TEST_FILE_RE = re.compile(r"(?:\.(?:test|spec)\.[^/]+|_test\.sh)$")
+_TEST_FILE_RE = re.compile(r"(?:\.(?:test|spec)\.[^/]+|_test\.[^/]+|^test_[^/]+)$", re.IGNORECASE)
+_TEST_DIR_PARTS = frozenset({"test", "tests", "__tests__", "__mocks__", "fixtures"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_CMD_SEPS = frozenset({";", ";;", "|", "||", "&&", "&", "(", ")"})
-_REDIR_OPS = frozenset({">", ">>", "<", "<<", "<>", ">&", "<&", ">|"})
+_CMD_SEPS = frozenset({";", ";;", "|", "||", "|&", "&&", "&", "(", ")", "{", "}"})
+_REDIR_OPS = frozenset({">", ">>", "<", "<<", "<<<", "<>", ">&", "<&", ">|", "&>", "&>>"})
+_SHELL_LEAD_KEYWORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "time", "builtin"})
 
 
 def _is_test_file(path: Path) -> bool:
     return bool(_TEST_FILE_RE.search(path.name))
+
+
+def _is_test_path(rel_path: str) -> bool:
+    pp = PurePosixPath(rel_path)
+    if _TEST_FILE_RE.search(pp.name):
+        return True
+    return any(part.lower() in _TEST_DIR_PARTS for part in pp.parts[:-1])
 
 
 def _strip_shell_comment_quote_aware(line: str) -> str:
@@ -441,54 +477,66 @@ def _unwrap_yaml_inline_array(s: str) -> list[str] | None:
 
 
 def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, str | None]:
-    """For YAML files, unwrap `- "cmd..."`, `- 'cmd...'`, or `- [cmd, arg, ...]`.
-    Returns (shell_line, execve_argv, error)."""
+    """For YAML files, unwrap `- "cmd..."`, `- 'cmd...'`, `- [cmd, arg, ...]`,
+    or unquoted `- cmd ...`. Returns (shell_line, execve_argv, error)."""
     s = line.strip()
+    stripped_dash = False
     if s.startswith("- ") or s.startswith("-\t"):
         s = s[1:].strip()
+        stripped_dash = True
+    s_clean = _strip_shell_comment_quote_aware(s).strip()
     if s.startswith("["):
-        # Strip trailing comment outside quotes/brackets
-        stripped = _strip_shell_comment_quote_aware(s).strip()
-        if stripped.endswith("]"):
-            arr = _unwrap_yaml_inline_array(stripped)
+        if s_clean.endswith("]"):
+            arr = _unwrap_yaml_inline_array(s_clean)
             if arr is None:
                 return None, None, "unclosed quote in YAML inline execve array"
             return None, arr, None
-    if len(s) >= 2 and s[0] == '"' and _strip_shell_comment_quote_aware(s).strip().endswith('"'):
-        s_clean = _strip_shell_comment_quote_aware(s).strip()
+    if len(s_clean) >= 2 and s_clean[0] == '"' and s_clean.endswith('"'):
         try:
             unwrapped = json.loads(s_clean)
             if isinstance(unwrapped, str):
                 return unwrapped, None, None
         except ValueError:
             pass
-    if len(s) >= 2 and s[0] == "'" and _strip_shell_comment_quote_aware(s).strip().endswith("'"):
-        s_clean = _strip_shell_comment_quote_aware(s).strip()
+    if len(s_clean) >= 2 and s_clean[0] == "'" and s_clean.endswith("'"):
         return s_clean[1:-1].replace("''", "'"), None, None
-    return line, None, None
+    return (s if stripped_dash else line), None, None
 
 
 _WRAPPER_ARG_OPTS = {
-    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"}),
-    "env": frozenset({"-u", "-C", "-S"}),
+    "sudo": frozenset(
+        {
+            "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U",
+            "--user", "--group", "--close-from", "--chdir", "--host", "--prompt",
+            "--role", "--type", "--command-timeout", "--other-user",
+        }
+    ),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
     "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
     "nice": frozenset({"-n", "--adjustment"}),
-    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"}),
     "command": frozenset(),
     "exec": frozenset({"-a"}),
     "nohup": frozenset(),
+    "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
 }
 
 
 def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
-    """Strip redirections, leading `VAR=val` env assignments, and standard command
-    wrappers (`sudo`, `env`, `timeout`, `command`, `exec`, `nice`, `ionice`, `nohup`)
-    from one simple command."""
+    """Strip redirections (including fd-prefixed `2>>"$LOG"` / `&>` / `<<<`),
+    leading POSIX shell control keywords (`if`, `!`, `{`, `then`, `do`, `time`),
+    `VAR=val` env assignments, `doppler run --`, and standard command wrappers
+    (`sudo`, `env`, `timeout`, `command`, `exec`, `nice`, `ionice`, `nohup`,
+    `setsid`, `stdbuf`) from one simple command."""
     cleaned: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
         t = tokens[i]
-        if t in _REDIR_OPS or re.fullmatch(r"\d*(?:>>?|<<?)", t):
+        if t.isdigit() and i + 1 < n and tokens[i + 1] in _REDIR_OPS:
+            i += 3
+            continue
+        if t in _REDIR_OPS:
             i += 2
             continue
         if _REDIRECT_RE.match(t):
@@ -498,10 +546,18 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
         i += 1
     cmd = cleaned
     while cmd:
+        if cmd[0] in _SHELL_LEAD_KEYWORDS:
+            cmd = cmd[1:]
+            continue
         if _ENV_ASSIGN_RE.match(cmd[0]):
             cmd = cmd[1:]
             continue
         base = posixpath.basename(cmd[0])
+        if base == "doppler" and len(cmd) >= 3 and cmd[1] == "run":
+            if "--" in cmd[2:]:
+                cmd = cmd[cmd.index("--", 2) + 1 :]
+                continue
+            break
         if base not in _WRAPPER_ARG_OPTS:
             break
         arg_opts = _WRAPPER_ARG_OPTS[base]
@@ -512,6 +568,14 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
                 break
             if cmd[j] in arg_opts:
                 j += 2
+            elif (
+                cmd[j].startswith("-")
+                and not cmd[j].startswith("--")
+                and len(cmd[j]) > 2
+                and f"-{cmd[j][-1]}" in arg_opts
+            ):
+                # Combined short options ending with an arg-taking option (e.g. `sudo -Eu root`)
+                j += 2
             elif cmd[j].startswith("-") or (base == "env" and _ENV_ASSIGN_RE.match(cmd[j])):
                 j += 1
             else:
@@ -520,6 +584,75 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
             j += 1  # skip duration positional arg
         cmd = cmd[j:]
     return cmd
+
+
+def _join_shell_continuations(raw_text: str) -> list[str]:
+    """Join trailing `\\` shell line continuations ONLY when the current line's
+    quote-aware comment-stripped form ends with an odd number of backslashes
+    (in POSIX shell, `# comment \\` does NOT continue the comment onto the next line)."""
+    phys = raw_text.splitlines()
+    out: list[str] = []
+    i, n = 0, len(phys)
+    while i < n:
+        cur = phys[i]
+        while i + 1 < n:
+            stripped = _strip_shell_comment_quote_aware(cur)
+            if len(stripped) == len(cur) and cur.endswith("\\"):
+                bs = 0
+                k = len(cur) - 1
+                while k >= 0 and cur[k] == "\\":
+                    bs += 1
+                    k -= 1
+                if bs % 2 == 1:
+                    cur = cur[:-1] + phys[i + 1]
+                    i += 1
+                    continue
+            break
+        out.append(cur)
+        i += 1
+    return out
+
+
+def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
+    """Extract multi-line YAML flow arrays (`- [\\n ...\\n]`) and folded/literal
+    scalar items (`- >-\\n ...` / `- |\\n ...`) that mention `cryptsetup` and
+    `luksFormat` into single-line forms for `_extract_luksformat_invocations`."""
+    extra: list[str] = []
+    i, n = 0, len(lines)
+    while i < n:
+        ln = lines[i]
+        s = ln.strip()
+        if (s.startswith("- [") or s.startswith("[")) and "]" not in _strip_shell_comment_quote_aware(s):
+            buf = [s]
+            j = i + 1
+            while j < n:
+                part = _strip_shell_comment_quote_aware(lines[j]).strip()
+                buf.append(part)
+                if part.endswith("]"):
+                    break
+                j += 1
+            merged = " ".join(buf)
+            if "cryptsetup" in merged and "luksFormat" in merged:
+                extra.append(merged)
+            i = j + 1
+            continue
+        if re.match(r"^-\s+[>|][+-]?\s*(?:#.*)?$", s):
+            base_indent = len(ln) - len(ln.lstrip(" "))
+            buf = []
+            j = i + 1
+            while j < n:
+                nxt = lines[j]
+                if nxt.strip() and (len(nxt) - len(nxt.lstrip(" "))) <= base_indent:
+                    break
+                buf.append(nxt.strip())
+                j += 1
+            merged = " ".join(b for b in buf if b)
+            if "cryptsetup" in merged and "luksFormat" in merged:
+                extra.append(merged)
+            i = j
+            continue
+        i += 1
+    return extra
 
 
 def _is_luksformat_argv(cmd: list[str]) -> bool:
@@ -533,18 +666,42 @@ def _is_luksformat_argv(cmd: list[str]) -> bool:
     return False
 
 
+def _extract_shell_c_payload(cmd: list[str]) -> str | None:
+    """If `cmd` is `sh|bash|dash ... -c <payload>`, return `<payload>`."""
+    if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
+        return None
+    j = 1
+    while j < len(cmd):
+        t = cmd[j]
+        if t == "--":
+            return None
+        if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
+            if j + 1 < len(cmd):
+                return cmd[j + 1]
+            return None
+        if not t.startswith("-"):
+            return None
+        j += 1
+    return None
+
+
 def _extract_luksformat_invocations(
-    raw_text: str, is_yaml: bool = False
+    raw_text: str, is_yaml: bool = False, _depth: int = 0
 ) -> tuple[list[list[str]], list[str]]:
     """Shared quote-aware command extractor used by BOTH `apparatus_mappers()`
-    (router) and `check_luks_cipher_flags()` (arm). Joins backslash line
-    continuations, unwraps YAML list-item strings/inline arrays, strips `#`
-    comments outside quotes, splits simple commands on shell separators, strips
-    env/wrapper prefixes, and returns `(invocations, parse_errors)`."""
-    joined = re.sub(r"\\\r?\n", "", raw_text)
+    (router) and `check_luks_cipher_flags()` (arm). Joins non-comment backslash
+    continuations, unwraps YAML list-item strings/inline arrays/multiline blocks,
+    strips `#` comments outside quotes, splits simple commands on shell
+    separators, strips env/keyword/wrapper prefixes (and recurses into
+    `sh`/`bash -c`), and returns `(invocations, parse_errors)`."""
+    if "cryptsetup" not in raw_text or "luksFormat" not in raw_text:
+        return [], []
+    lines = _join_shell_continuations(raw_text)
+    if is_yaml:
+        lines = lines + _collect_yaml_multiline_commands(lines)
     invocations: list[list[str]] = []
     parse_errors: list[str] = []
-    for raw_line in joined.splitlines():
+    for raw_line in lines:
         if "cryptsetup" not in raw_line or "luksFormat" not in raw_line:
             continue
         line_to_parse: str | None = raw_line
@@ -557,6 +714,14 @@ def _extract_luksformat_invocations(
                 cmd = _strip_cmd_wrappers(execve_argv)
                 if _is_luksformat_argv(cmd):
                     invocations.append(cmd)
+                elif _depth < 2:
+                    payload = _extract_shell_c_payload(cmd)
+                    if payload:
+                        sub_inv, sub_err = _extract_luksformat_invocations(
+                            payload, is_yaml=False, _depth=_depth + 1
+                        )
+                        invocations.extend(sub_inv)
+                        parse_errors.extend(sub_err)
                 continue
         assert line_to_parse is not None
         stripped = _strip_shell_comment_quote_aware(line_to_parse)
@@ -576,10 +741,30 @@ def _extract_luksformat_invocations(
                     cmd = _strip_cmd_wrappers(segment)
                     if _is_luksformat_argv(cmd):
                         invocations.append(cmd)
+                    elif _depth < 2:
+                        payload = _extract_shell_c_payload(cmd)
+                        if payload:
+                            sub_inv, sub_err = _extract_luksformat_invocations(
+                                payload, is_yaml=False, _depth=_depth + 1
+                            )
+                            invocations.extend(sub_inv)
+                            parse_errors.extend(sub_err)
                     segment = []
             else:
                 segment.append(tok)
     return invocations, parse_errors
+
+
+def _cached_luksformat(
+    f: Path, raw: str, cache: dict
+) -> tuple[list[list[str]], list[str]]:
+    key = (f, "luksformat")
+    res = cache.get(key)
+    if res is None:
+        is_yaml = f.suffix.lower() in (".yml", ".yaml")
+        res = _extract_luksformat_invocations(raw, is_yaml=is_yaml)
+        cache[key] = res
+    return res
 
 
 def _parse_cryptsetup_cipher_flags(
@@ -591,8 +776,9 @@ def _parse_cryptsetup_cipher_flags(
     ciphers: list[str] = []
     key_sizes: list[str] = []
     errors: list[str] = []
+    long_targets = {"--cipher": ciphers, "--key-size": key_sizes}
     # Other cryptsetup short options that take a required argument
-    short_arg_opts = frozenset({"d", "h", "i", "l", "o", "S", "t", "T"})
+    short_arg_opts = frozenset({"d", "h", "i", "l", "o", "S", "t", "T", "M", "p", "b"})
     i = 1
     n = len(argv)
     while i < n:
@@ -602,34 +788,19 @@ def _parse_cryptsetup_cipher_flags(
         if tok == "luksFormat":
             i += 1
             continue
-        if tok == "--cipher":
+        if tok in long_targets:
             if i + 1 >= n:
-                errors.append("dangling --cipher flag with no value")
+                errors.append(f"dangling {tok} flag with no value")
                 break
-            ciphers.append(argv[i + 1])
+            long_targets[tok].append(argv[i + 1])
             i += 2
             continue
-        if tok.startswith("--cipher="):
-            val = tok.split("=", 1)[1]
+        if tok.startswith(("--cipher=", "--key-size=")):
+            flag, val = tok.split("=", 1)
             if not val:
-                errors.append("empty --cipher= value")
+                errors.append(f"empty {flag}= value")
             else:
-                ciphers.append(val)
-            i += 1
-            continue
-        if tok == "--key-size":
-            if i + 1 >= n:
-                errors.append("dangling --key-size flag with no value")
-                break
-            key_sizes.append(argv[i + 1])
-            i += 2
-            continue
-        if tok.startswith("--key-size="):
-            val = tok.split("=", 1)[1]
-            if not val:
-                errors.append("empty --key-size= value")
-            else:
-                key_sizes.append(val)
+                long_targets[flag].append(val)
             i += 1
             continue
         if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
@@ -637,29 +808,22 @@ def _parse_cryptsetup_cipher_flags(
             while j < len(tok):
                 ch = tok[j]
                 if ch in ("c", "s"):
+                    target = ciphers if ch == "c" else key_sizes
                     rest = tok[j + 1 :]
                     if rest.startswith("="):
                         val = rest[1:]
                         if not val:
                             errors.append(f"empty -{ch}= value")
-                        elif ch == "c":
-                            ciphers.append(val)
                         else:
-                            key_sizes.append(val)
+                            target.append(val)
                     elif rest:
-                        if ch == "c":
-                            ciphers.append(rest)
-                        else:
-                            key_sizes.append(rest)
+                        target.append(rest)
                     else:
                         if i + 1 >= n:
                             errors.append(f"dangling -{ch} flag with no value")
                             break
                         i += 1
-                        if ch == "c":
-                            ciphers.append(argv[i])
-                        else:
-                            key_sizes.append(argv[i])
+                        target.append(argv[i])
                     break
                 if ch in short_arg_opts:
                     if j + 1 >= len(tok) and i + 1 < n:
@@ -703,8 +867,7 @@ def check_luks_cipher_flags(
             raw = read_text(f)
             cache[f] = raw
         rel = f.relative_to(repo_root).as_posix() if f.is_relative_to(repo_root) else str(f)
-        is_yaml = f.suffix.lower() in (".yml", ".yaml")
-        invocations, p_errs = _extract_luksformat_invocations(raw, is_yaml=is_yaml)
+        invocations, p_errs = _cached_luksformat(f, raw, cache)
         for pe in p_errs:
             fails.append(
                 f"FAIL: {label} ({rel}) unparseable cryptsetup luksFormat line ({pe}) -> "
@@ -733,7 +896,11 @@ def check_luks_cipher_flags(
 
 
 def apparatus_mappers(
-    text: str, resolve, raw_text: str | None = None, is_yaml: bool = False
+    text: str,
+    resolve,
+    raw_text: str | None = None,
+    is_yaml: bool = False,
+    invocations: list[list[str]] | None = None,
 ) -> set[str]:
     """Every mapper a `cryptsetup luksOpen ... <device> <mapper>` site in `text` resolves to, for a
     text that ALSO carries a `cryptsetup ... luksFormat` (parsed via the shared quote-aware
@@ -741,9 +908,10 @@ def apparatus_mappers(
     (re.finditer): a file may carry a second, mapper-less luksOpen (a `--test-passphrase` escrow
     probe) ahead of or behind the real one. `resolve(text, operand)` is the operand resolver."""
     mappers: set[str] = set()
-    invocations, _errs = _extract_luksformat_invocations(
-        raw_text if raw_text is not None else text, is_yaml=is_yaml
-    )
+    if invocations is None:
+        invocations, _errs = _extract_luksformat_invocations(
+            raw_text if raw_text is not None else text, is_yaml=is_yaml
+        )
     if not invocations:
         return mappers
     for m in re.finditer(r"cryptsetup\s+luksOpen\b([^\n]*)", text):
@@ -770,9 +938,11 @@ def scan_apparatus(
             if raw is None:
                 raw = read_text(f)
                 cache[f] = raw
-            is_yaml = f.suffix.lower() in (".yml", ".yaml")
+            invocations, _errs = _cached_luksformat(f, raw, cache)
+            if not invocations:
+                continue
             for mapper in apparatus_mappers(
-                _infra_view(f, cache), resolve_mapper_operand, raw_text=raw, is_yaml=is_yaml
+                _infra_view(f, cache), resolve_mapper_operand, invocations=invocations
             ):
                 result.setdefault(mapper, []).append(f)
         cache[key] = result
@@ -1022,28 +1192,20 @@ def check_luks_row(
             store_addr, db, kc_ctx, infra_files, repo_root, cache, fails
         ):
             return
-        check_luks_cipher_flags(
-            store_addr,
-            [repo_root / db["apparatus"]],
-            repo_root,
-            cache,
-            fails,
-            require_non_empty=True,
-            checked_files=checked_luks_cipher_files,
-        )
+        apparatus_files = [repo_root / db["apparatus"]]
     else:
         if not check_global_apparatus(store_addr, mapper, infra_files, cache, fails):
             return
-        resolved_app = scan_apparatus(infra_files, cache).get(mapper, [])
-        check_luks_cipher_flags(
-            store_addr,
-            resolved_app,
-            repo_root,
-            cache,
-            fails,
-            require_non_empty=True,
-            checked_files=checked_luks_cipher_files,
-        )
+        apparatus_files = scan_apparatus(infra_files, cache).get(mapper, [])
+    check_luks_cipher_flags(
+        store_addr,
+        apparatus_files,
+        repo_root,
+        cache,
+        fails,
+        require_non_empty=True,
+        checked_files=checked_luks_cipher_files,
+    )
 
 
 # --- #9372 / #9572: web-class (indexed) luks rows ----------------------------
@@ -1153,7 +1315,7 @@ def line_comment_view(text: str) -> str:
     return re.sub(r"(?m)(^|[\s;&|()])#.*$", r"\1", text)
 
 
-_C_COMMENT_EXTS = frozenset({".ts", ".tsx", ".js", ".mjs", ".cjs"})
+_C_COMMENT_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".go", ".rs"})
 
 
 def _skip_js_quoted(text: str, i: int, quote: str) -> int:
@@ -1245,6 +1407,9 @@ def _skip_js_regex(text: str, i: int) -> int:
     return n
 
 
+_JS_CTRL_PAREN_KEYWORDS = frozenset({"if", "while", "for", "with"})
+
+
 def _scan_js_code(
     text: str, start: int, out: list[str], stop_on_rbrace: bool = False
 ) -> int:
@@ -1252,12 +1417,15 @@ def _scan_js_code(
     i = start
     depth = 0
     regex_allowed = True
+    prev_kw: str | None = None
+    paren_is_ctrl: list[bool] = []
     while i < n:
         c = text[i]
         if stop_on_rbrace:
             if c == "{":
                 depth += 1
                 regex_allowed = True
+                prev_kw = None
                 i += 1
                 continue
             if c == "}":
@@ -1265,6 +1433,7 @@ def _scan_js_code(
                     return i + 1
                 depth -= 1
                 regex_allowed = True
+                prev_kw = None
                 i += 1
                 continue
         if text.startswith("//", i):
@@ -1287,10 +1456,12 @@ def _scan_js_code(
         if c in ('"', "'"):
             i = _skip_js_quoted(text, i, c)
             regex_allowed = False
+            prev_kw = None
             continue
         if c == "`":
             i = _scan_js_template(text, i, out)
             regex_allowed = False
+            prev_kw = None
             continue
         if c == "/":
             if regex_allowed:
@@ -1299,22 +1470,44 @@ def _scan_js_code(
             else:
                 regex_allowed = True
                 i += 1
+            prev_kw = None
+            continue
+        if c in ("+", "-") and i + 1 < n and text[i + 1] == c:
+            # Postfix `x++ / 2` leaves `regex_allowed=False`; prefix `++x` keeps `regex_allowed`
+            prev_kw = None
+            i += 2
+            continue
+        if c == "(":
+            paren_is_ctrl.append(prev_kw in _JS_CTRL_PAREN_KEYWORDS)
+            regex_allowed = True
+            prev_kw = None
+            i += 1
+            continue
+        if c == ")":
+            is_ctrl = paren_is_ctrl.pop() if paren_is_ctrl else False
+            regex_allowed = is_ctrl
+            prev_kw = None
+            i += 1
             continue
         if c.isalpha() or c in ("_", "$"):
             j = i + 1
             while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
                 j += 1
-            regex_allowed = text[i:j] in _JS_REGEX_PREFIX_KEYWORDS
+            word = text[i:j]
+            regex_allowed = word in _JS_REGEX_PREFIX_KEYWORDS
+            prev_kw = word
             i = j
             continue
         if c.isdigit():
             regex_allowed = False
+            prev_kw = None
             i += 1
             continue
         if c in (" ", "\t", "\r"):
             i += 1
             continue
         regex_allowed = c in _JS_REGEX_PREFIX_PUNCT
+        prev_kw = None
         i += 1
     return n
 
@@ -2172,21 +2365,13 @@ def check_provider_managed(
             f"FAIL: {store} mechanism provider-managed:{attestation} is missing "
             "attestation_url -> add the attestation URL"
         )
-    retrieved_on = ar.get("retrieved_on")
-    if iso_date(retrieved_on) is None:
-        fails.append(
-            f"FAIL: {store} mechanism provider-managed:{attestation} is missing "
-            "a valid retrieved_on date -> add an ISO retrieved_on date"
-        )
-    else:
-        check_retrieved_on_age(
-            store,
-            retrieved_on,
-            today,
-            STALE_ATTESTATION_DAYS,
-            fails,
-            remediation="re-fetch the attestation and update retrieved_on",
-        )
+    check_retrieved_on_age(
+        store,
+        ar.get("retrieved_on"),
+        today,
+        STALE_ATTESTATION_DAYS,
+        fails,
+    )
 
 
 def check_exception_block(
@@ -2206,20 +2391,20 @@ def check_exception_block(
         return
     # MUTATION-TARGET: MB-4 start (tracking_issue requirement — never silence)
     ti = exc.get("tracking_issue", "")
-    if not TRACKING_ISSUE_RE.fullmatch(ti or ""):
+    if not isinstance(ti, str) or not TRACKING_ISSUE_RE.fullmatch(ti):
         fails.append(
             f"FAIL: {label} {key}.tracking_issue is missing or invalid "
             "(must match ^#[0-9]+$) -> add a tracking_issue like #1234"
         )
     # MUTATION-TARGET: MB-4 end
     justification = exc.get("justification", "")
-    if not justification or len(justification) < 8:
+    if not isinstance(justification, str) or len(justification.strip()) < 8:
         fails.append(
             f"FAIL: {label} {key}.justification is missing or too short -> "
             "add a one-sentence justification"
         )
     reevaluate_when = exc.get("reevaluate_when", "")
-    if not reevaluate_when or len(reevaluate_when) < 8:
+    if not isinstance(reevaluate_when, str) or len(reevaluate_when.strip()) < 8:
         fails.append(
             f"FAIL: {label} {key}.reevaluate_when is missing or too short "
             "-> add the concrete condition that reopens the decision"
@@ -2234,11 +2419,16 @@ def check_exception_block(
             f"YYYY-MM-DD date -> set an expires_on on or before {latest.isoformat()}"
         )
     elif expires < today:
+        close_out = (
+            "update pqc_kex (with pqc_evidence) and remove pqc_exception"
+            if key == "pqc_exception"
+            else "change the mechanism (or cert_verification) and remove the exception"
+        )
         fails.append(
             f"FAIL: {label} {key}.expires_on {expires_on} is in the past "
             f"(as of {today.isoformat()}) -> renew the {key} with an expires_on "
             f"on or before {latest.isoformat()}, or, once the residual is actually closed, "
-            "change the mechanism (or cert_verification) and remove the exception"
+            f"{close_out}"
         )
     else:
         # Advance notice, not a failure (#6907). The sweep blocks merge through
@@ -2295,11 +2485,28 @@ def _no_symlink(repo_root: Path, rel: str) -> bool:
         return False
 
 
+def _read_cached(path: Path, cache: dict | None) -> str:
+    if cache is None:
+        return read_text(path)
+    text = cache.get(path)
+    if text is None:
+        text = read_text(path)
+        cache[path] = text
+    return text
+
+
 def resolve_disclosed_as(
-    value: str, repo_root: Path
+    value: str,
+    repo_root: Path,
+    *,
+    cache: dict | None = None,
+    out_lines: list[str] | None = None,
+    out_spans: set[tuple[int, int]] | None = None,
 ) -> tuple[str | None, str | None]:
     """`path:anchor` -> (text around EVERY occurrence of the anchor, path) or
-    (None, None) if unresolvable. Hermetic: refuses to escape repo_root (h)."""
+    (None, None) if unresolvable. Hermetic: refuses to escape repo_root (h).
+    When `out_lines`/`out_spans` are supplied, also collects every exact
+    `\\n`-delimited enclosing line and its `(line_start, line_end)` char span."""
     if ":" not in value:
         return None, None
     path_str, anchor = value.split(":", 1)
@@ -2312,11 +2519,20 @@ def resolve_disclosed_as(
         return None, None
     if not path.is_file():
         return None, None
-    text = read_text(path)
+    text = _read_cached(path, cache)
     windows = []
     idx = text.find(anchor)
     while idx != -1:
         windows.append(text[max(0, idx - 300):min(len(text), idx + len(anchor) + 300)])
+        if out_lines is not None or out_spans is not None:
+            line_start = text.rfind("\n", 0, idx) + 1
+            nl = text.find("\n", idx + len(anchor))
+            line_end = len(text) if nl == -1 else nl
+            line_text = text[line_start:line_end].rstrip("\r")
+            if out_lines is not None:
+                out_lines.append(line_text)
+            if out_spans is not None:
+                out_spans.add((line_start, line_start + len(line_text)))
         idx = text.find(anchor, idx + 1)
     if not windows:
         return None, None
@@ -2324,7 +2540,14 @@ def resolve_disclosed_as(
 
 
 def check_disclosed_as_resolves(
-    label: str, disclosed, repo_root: Path, fails: list[str]
+    label: str,
+    disclosed,
+    repo_root: Path,
+    fails: list[str],
+    *,
+    cache: dict | None = None,
+    cited_lines: list[str] | None = None,
+    cited_line_spans: dict[str, set[tuple[int, int]]] | None = None,
 ) -> list[str]:
     """Every disclosed_as other than not-publicly-claimed resolves, on any store
     mechanism and on any connection (#8620, CTO ruling 2026-12-06). Fails CLOSED:
@@ -2376,7 +2599,10 @@ def check_disclosed_as_resolves(
             "exist) -> fix the path"
         )
         return []
-    region, _cite = resolve_disclosed_as(disclosed, repo_root)
+    canon_spans = cited_line_spans.setdefault(norm, set()) if cited_line_spans is not None else None
+    region, _cite = resolve_disclosed_as(
+        disclosed, repo_root, cache=cache, out_lines=cited_lines, out_spans=canon_spans
+    )
     # MUTATION-TARGET: MB-14 start (the canonical citation resolves)
     if region is None:
         fails.append(
@@ -2400,7 +2626,16 @@ def check_disclosed_as_resolves(
                 f"{mirror_rel} -> add the mirror of {norm} or fix the citation"
             )
         return regions
-    mirror_region, _m = resolve_disclosed_as(f"{mirror_rel}:{anchor}", repo_root)
+    mirror_spans = (
+        cited_line_spans.setdefault(mirror_rel, set()) if cited_line_spans is not None else None
+    )
+    mirror_region, _m = resolve_disclosed_as(
+        f"{mirror_rel}:{anchor}",
+        repo_root,
+        cache=cache,
+        out_lines=cited_lines,
+        out_spans=mirror_spans,
+    )
     # MUTATION-TARGET: MB-16 start (the published mirror resolves too)
     if mirror_region is None:
         fails.append(
@@ -2417,97 +2652,138 @@ def check_disclosed_as_resolves(
 
 # --- Guard 1: PQC Anti-Overclaim (MB-P1, MB-P1b) -----------------------------
 
-PQC_OVERCLAIM_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    r"post[\s-]?quantum|"
-    r"quantum[\s-]?(?:safe|resistant|proof|resilient|secure)|"
-    r"ML[\s_-]?KEM|ML[\s_-]?DSA|SLH[\s_-]?DSA|FN[\s_-]?DSA|"
-    r"Kyber|Dilithium|SPHINCS\+?|"
-    r"PQC|"
-    r"X25519MLKEM\d*|mlkem\d+\w*|sntrup761\w*|age1pq1|"
-    r"FIPS[\s-]?(?:203|204|205)|"
-    r"CNSA[\s-]?2\.0"
-    r")(?![A-Za-z0-9])",
-    re.IGNORECASE,
+# Single source of truth for asymmetric/blanket PQC claim tokens.
+# `PQC_OVERCLAIM_RE` adds `quantum-resistant` on top; `PQC_ASYM_OVERCLAIM_RE`
+# omits bare `quantum-resistant` so symmetric-256-grover-safe stores may cite
+# Grover-scoped wording without authorizing asymmetric or blanket PQC claims.
+_PQC_ASYM_TERMS = (
+    r"post(?:[\s_-]+|\s*-\s*)?quantum|"
+    r"quantum(?:[\s_-]+|\s*-\s*)?(?:safe|proof|resilient|secure|ready|hardened|protected|grade|cryptography)|"
+    r"resistant\s+to\s+quantum(?:\s+computers?)?|"
+    r"PQ[\s_-]?(?:TLS|KEX|safe|crypto\w*)|"
+    r"(?:X25519|SecP\d+r1|P\d+|X448)?(?:ML[\s_-]?KEM|Kyber)(?:[\s_-]?\d+\w*)?|"
+    r"(?:ML[\s_-]?DSA|SLH[\s_-]?DSA|FN[\s_-]?DSA|Dilithium)(?:[\s_-]?\d+)?|"
+    r"SPHINCS\+?|Falcon(?:[\s_-]?\d+)?|HQC|"
+    r"sntrup(?:761)?(?:x25519\w*)?|age1pq1[0-9a-z]*|"
+    r"FIPS(?:[\s_-]+|\s*-\s*)?(?:203|204|205|206)|"
+    r"CNSA(?:[\s_-]+|\s*-\s*)?2\.0|"
+    r"RFC(?:[\s_-]+|\s*-\s*)?10024|"
+    r"harvest[\s_-]+now[\s,_-]+decrypt[\s_-]+later|"
+    r"store[\s_-]+now[\s,_-]+decrypt[\s_-]+later|"
+    r"HNDL|SNDL|CRQC|PQC"
 )
 
-# symmetric-256-grover-safe stores may cite Grover-scoped "quantum-resistant"
-# wording ONLY; asymmetric tokens and blanket "post-quantum"/"quantum-safe"/"PQC"
-# claims remain blocked.
 PQC_ASYM_OVERCLAIM_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    r"post[\s-]?quantum|"
-    r"quantum[\s-]?(?:safe|proof|resilient|secure)|"
-    r"ML[\s_-]?KEM|ML[\s_-]?DSA|SLH[\s_-]?DSA|FN[\s_-]?DSA|"
-    r"Kyber|Dilithium|SPHINCS\+?|"
-    r"PQC|"
-    r"X25519MLKEM\d*|mlkem\d+\w*|sntrup761\w*|age1pq1|"
-    r"FIPS[\s-]?(?:203|204|205)|"
-    r"CNSA[\s-]?2\.0"
-    r")(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9])(?:{_PQC_ASYM_TERMS})(?![A-Za-z0-9])",
     re.IGNORECASE,
+)
+PQC_OVERCLAIM_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(?:quantum(?:[\s_-]+|\s*-\s*)?resistant|{_PQC_ASYM_TERMS})(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# Transport/asymmetric keywords that must not co-occur with `quantum-resistant`
+# on a `symmetric-256-grover-safe` store's cited legal line.
+_GROVER_TRANSPORT_BLEED_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:TLS|SSH|in[\s-]+transit|key[\s-]+exchange|KEX|signature|PKI)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# Fast C-level prefilter tokens covering every branch of PQC_OVERCLAIM_RE (lowered)
+_PQC_PREFILTER_NEEDLES = (
+    "quantum",
+    "pq",
+    "kem",
+    "kyber",
+    "dsa",
+    "dilithium",
+    "sphincs",
+    "falcon",
+    "hqc",
+    "sntrup",
+    "age1pq1",
+    "fips",
+    "cnsa",
+    "10024",
+    "harvest",
+    "store",
+    "hndl",
+    "sndl",
+    "crqc",
 )
 
 _INLINE_HTML_TAG_RE = re.compile(
-    r"</?(?:span|strong|em|b|i|code|a|u|mark|small|sub|sup|wbr)(?:\s[^>]*)?>",
+    r"</?(?:span|strong|em|b|i|code|a|u|mark|small|sub|sup|wbr|abbr|ins|del|s|q|cite|dfn|kbd|samp|var|bdi|bdo|data|time)(?:\s[^<>]*)?/?>",
     re.IGNORECASE,
 )
-_BLOCK_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
-_ZERO_WIDTH_RE = re.compile(r"[\u00ad\u200b-\u200d\ufeff]")
+_BLOCK_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>")
+_ZERO_WIDTH_RE = re.compile(r"[\u00ad\u034f\u180e\u200b-\u200f\u2060\ufeff]")
 _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
-_MD_EMPH_RE = re.compile(r"[*~`]+")
 _BOUNDARY_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])")
+_CMARK_ESCAPE_RE = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])")
+_MD_LINK_RE = re.compile(r"\[([^\[\]]+)\]\([^()]*\)")
+_LEGAL_CORPUS_EXTS = (".md", ".mdx", ".html", ".njk")
+
+
+def _strip_html_comments_linear(text: str, *, preserve_newlines: bool = False) -> str:
+    """Linear-time `<!-- ... -->` remover (avoids O(N^2) backtracking on
+    unclosed `<!--` sequences)."""
+    if "<!--" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        end = text.find("-->", start + 4)
+        if end == -1:
+            out.append(text[start:])
+            break
+        if preserve_newlines:
+            out.append("\n" * text[start : end + 3].count("\n"))
+        pos = end + 3
+    return "".join(out)
 
 
 def _normalize_legal_text(text: str) -> str:
-    """Normalize legal markdown so inline HTML, entities, zero-width chars,
-    Unicode dashes, and markdown emphasis wrappers (`**post**-quantum`, `_PQC_`)
-    cannot evade `PQC_OVERCLAIM_RE`. Frontmatter and HTML comments stay intact."""
-    s = html.unescape(text)
-    s = _INLINE_HTML_TAG_RE.sub("", s)
-    s = _BLOCK_HTML_TAG_RE.sub(" ", s)
-    s = _ZERO_WIDTH_RE.sub("", s)
-    s = _UNICODE_DASH_RE.sub("-", s)
-    s = _MD_EMPH_RE.sub("", s)
-    s = _BOUNDARY_UNDERSCORE_RE.sub("", s)
+    """Normalize legal markdown so inline HTML/comments, entities, NFKC forms,
+    zero-width chars, Unicode dashes, CommonMark backslash escapes, markdown
+    links, and emphasis wrappers (`**post**-quantum`, `_PQC_`) cannot evade
+    `PQC_OVERCLAIM_RE`."""
+    s = text
+    if not s.isascii():
+        s = unicodedata.normalize("NFKC", s)
+        s = _ZERO_WIDTH_RE.sub("", s)
+        s = _UNICODE_DASH_RE.sub("-", s)
+    if "&" in s:
+        s = html.unescape(s)
+        if not s.isascii():
+            s = _ZERO_WIDTH_RE.sub("", s)
+            s = _UNICODE_DASH_RE.sub("-", s)
+    if "<!--" in s:
+        s = _strip_html_comments_linear(s, preserve_newlines=False)
+    if "<" in s:
+        s = _INLINE_HTML_TAG_RE.sub("", s)
+        s = _BLOCK_HTML_TAG_RE.sub(" ", s)
+    if "\\" in s:
+        s = _CMARK_ESCAPE_RE.sub(r"\1", s)
+    if "](" in s:
+        s = _MD_LINK_RE.sub(r"\1", s)
+    if "*" in s:
+        s = s.replace("*", "")
+    if "~" in s:
+        s = s.replace("~", "")
+    if "`" in s:
+        s = s.replace("`", "")
+    if "_" in s:
+        s = _BOUNDARY_UNDERSCORE_RE.sub("", s)
     return s
 
 
-def _disclosed_anchor_lines(
-    disclosed, repo_root: Path, cited_line_spans: dict[str, set[tuple[int, int]]] | None
-) -> list[str]:
-    """Return every exact `\\n`-delimited enclosing line for all occurrences of
-    `disclosed`'s anchor in both canonical `docs/legal/` and (when present) its
-    published mirror under `plugins/soleur/docs/pages/legal/`, and record their
-    exact `(line_start, line_end)` byte/char spans in `cited_line_spans`."""
-    if not isinstance(disclosed, str) or disclosed == "not-publicly-claimed" or ":" not in disclosed:
-        return []
-    path_str, anchor = disclosed.split(":", 1)
-    norm = posixpath.normpath(path_str)
-    if norm != path_str or not norm.startswith(LEGAL_CANONICAL_PREFIX) or not _no_symlink(repo_root, norm):
-        return []
-    if len(anchor.strip()) < MIN_ANCHOR_LEN or "\n" in anchor:
-        return []
-    rels = [norm]
-    mirror_rel = LEGAL_MIRROR_PREFIX + norm[len(LEGAL_CANONICAL_PREFIX) :]
-    if (repo_root / mirror_rel).is_file() and _no_symlink(repo_root, mirror_rel):
-        rels.append(mirror_rel)
-    lines_found: list[str] = []
-    for rel in rels:
-        p = repo_root / rel
-        if not p.is_file():
-            continue
-        text = read_text(p)
-        idx = text.find(anchor)
-        while idx != -1:
-            line_start = text.rfind("\n", 0, idx) + 1
-            nl = text.find("\n", idx + len(anchor))
-            line_end = len(text) if nl == -1 else nl
-            lines_found.append(text[line_start:line_end])
-            if cited_line_spans is not None:
-                cited_line_spans.setdefault(rel, set()).add((line_start, line_end))
-            idx = text.find(anchor, idx + 1)
-    return lines_found
+def _has_pqc_prefilter_hit(norm_text: str) -> bool:
+    low = norm_text.lower()
+    return any(tok in low for tok in _PQC_PREFILTER_NEEDLES)
 
 
 def check_pqc_overclaim(
@@ -2520,13 +2796,17 @@ def check_pqc_overclaim(
 ) -> None:
     """Guard 1 per-row check (#13767 / ADR-343): fail if a row lacking verified
     PQC posture cites a legal passage matching `PQC_OVERCLAIM_RE`, or if a
-    `symmetric-256-grover-safe` store cites `PQC_ASYM_OVERCLAIM_RE`."""
+    `symmetric-256-grover-safe` store cites `PQC_ASYM_OVERCLAIM_RE` or pairs
+    `quantum-resistant` with transport/asymmetric terms."""
     if not cited_lines or pqc_tier == "full-pqc":
         return
     pattern = PQC_ASYM_OVERCLAIM_RE if pqc_tier == "grover-symmetric" else PQC_OVERCLAIM_RE
     # MUTATION-TARGET: MB-P1 start (per-row PQC anti-overclaim check across canonical + mirror legal anchors)
     for line in cited_lines:
-        m = pattern.search(_normalize_legal_text(line))
+        norm = _normalize_legal_text(line)
+        if not _has_pqc_prefilter_hit(norm):
+            continue
+        m = pattern.search(norm)
         if m:
             fails.append(
                 f"FAIL: {label} disclosed_as {disclosed} asserts PQC ('{m.group(0)}') "
@@ -2534,25 +2814,53 @@ def check_pqc_overclaim(
                 "from docs/legal/ (and its published mirror) until verified per ADR-343"
             )
             return
+        if pqc_tier == "grover-symmetric":
+            qm = PQC_OVERCLAIM_RE.search(norm)
+            if qm and _GROVER_TRANSPORT_BLEED_RE.search(norm):
+                fails.append(
+                    f"FAIL: {label} disclosed_as {disclosed} asserts PQC ('{qm.group(0)}') "
+                    f"alongside transport/asymmetric wording while posture is {posture_desc} "
+                    "-> scope Grover quantum-resistant wording to symmetric at-rest storage only"
+                )
+                return
     # MUTATION-TARGET: MB-P1 end
+
+
+def _join_wrapped_lines(lines: list[str]) -> str:
+    """Join contiguous markdown paragraph lines for cross-line PQC detection
+    (joining hyphen-wrapped `post-\\nquantum` without extra spaces)."""
+    if not lines:
+        return ""
+    buf: list[str] = [lines[0]]
+    for ln in lines[1:]:
+        prev = buf[-1].rstrip()
+        if prev.endswith("-") and ln.lstrip():
+            buf[-1] = prev + ln.lstrip()
+        else:
+            buf.append(ln)
+    return " ".join(buf)
 
 
 def check_legal_corpus_unlinked_pqc(
     repo_root: Path,
     cited_line_spans: dict[str, set[tuple[int, int]]],
     fails: list[str],
+    *,
+    cache: dict | None = None,
 ) -> None:
     """Guard 1 corpus-wide check (#13767 / ADR-343): walk `docs/legal/` and
     `plugins/soleur/docs/pages/legal/` recursively with `followlinks=False`
-    (failing closed on any symlink) and reject any `PQC_OVERCLAIM_RE` match on
-    lines outside `cited_line_spans`."""
+    (failing closed on any symlink at root, ancestor, dir, or file level) and
+    reject any `PQC_OVERCLAIM_RE` match on single lines or multi-line wrapped
+    runs outside `cited_line_spans`."""
     # MUTATION-TARGET: MB-P1b start (corpus-wide unlinked legal PQC scan across canonical + mirror docs)
     for prefix in (LEGAL_CANONICAL_PREFIX, LEGAL_MIRROR_PREFIX):
-        base = repo_root / prefix.rstrip("/")
-        if base.is_symlink():
+        rel_prefix = prefix.rstrip("/")
+        base = repo_root / rel_prefix
+        if base.is_symlink() or not _no_symlink(repo_root, rel_prefix):
             fails.append(
-                f"FAIL: legal corpus root {prefix} is a symlink -> replace with a "
-                "real directory under repo root"
+                f"FAIL: legal corpus root {prefix} is a symlink (or traverses a symlink) "
+                "-> replace with a real directory under repo root"
             )
             continue
         if not base.is_dir():
@@ -2580,36 +2888,77 @@ def check_legal_corpus_unlinked_pqc(
                         "replace symlink with a regular file"
                     )
                     continue
-                if not fn.endswith(".md"):
+                if not fn.lower().endswith(_LEGAL_CORPUS_EXTS):
                     continue
-                text = read_text(fp)
+                text = _read_cached(fp, cache)
                 exempt_spans = cited_line_spans.get(rel_f, set())
                 pos = 0
-                for raw_line in text.splitlines(keepends=True):
-                    line_body = raw_line.rstrip("\r\n")
+                matched = False
+                run_lines: list[str] = []
+                run_start_lineno = 1
+                raw_lines = text.split("\n")
+                for lineno, raw_line in enumerate(raw_lines, start=1):
+                    line_body = raw_line.rstrip("\r")
                     span = (pos, pos + len(line_body))
-                    pos += len(raw_line)
-                    if span in exempt_spans:
+                    pos += len(raw_line) + 1
+                    is_exempt = span in exempt_spans
+                    if is_exempt or not line_body.strip():
+                        if len(run_lines) >= 2:
+                            joined_norm = _normalize_legal_text(_join_wrapped_lines(run_lines))
+                            if _has_pqc_prefilter_hit(joined_norm):
+                                jm = PQC_OVERCLAIM_RE.search(joined_norm)
+                                if jm:
+                                    fails.append(
+                                        f"FAIL: unlinked legal doc {rel_f}:{run_start_lineno} "
+                                        f"asserts PQC ('{jm.group(0)}') without a verified "
+                                        "ledger row -> remove the unverified PQC wording or "
+                                        "link it to a verified hybrid/PQC ledger row per ADR-343"
+                                    )
+                                    matched = True
+                                    break
+                        run_lines = []
                         continue
-                    m = PQC_OVERCLAIM_RE.search(_normalize_legal_text(line_body))
-                    if m:
-                        fails.append(
-                            f"FAIL: unlinked legal doc {rel_f} asserts PQC "
-                            f"('{m.group(0)}') without a verified ledger row -> "
-                            "remove the unverified PQC wording or link it to a "
-                            "verified hybrid/PQC ledger row per ADR-343"
-                        )
-                        break
+                    if not run_lines:
+                        run_start_lineno = lineno
+                    run_lines.append(line_body)
+                    norm_line = _normalize_legal_text(line_body)
+                    if _has_pqc_prefilter_hit(norm_line):
+                        m = PQC_OVERCLAIM_RE.search(norm_line)
+                        if m:
+                            fails.append(
+                                f"FAIL: unlinked legal doc {rel_f}:{lineno} asserts PQC "
+                                f"('{m.group(0)}') without a verified ledger row -> "
+                                "remove the unverified PQC wording or link it to a "
+                                "verified hybrid/PQC ledger row per ADR-343"
+                            )
+                            matched = True
+                            break
+                if not matched and len(run_lines) >= 2:
+                    joined_norm = _normalize_legal_text(_join_wrapped_lines(run_lines))
+                    if _has_pqc_prefilter_hit(joined_norm):
+                        jm = PQC_OVERCLAIM_RE.search(joined_norm)
+                        if jm:
+                            fails.append(
+                                f"FAIL: unlinked legal doc {rel_f}:{run_start_lineno} "
+                                f"asserts PQC ('{jm.group(0)}') without a verified ledger "
+                                "row -> remove the unverified PQC wording or link it to a "
+                                "verified hybrid/PQC ledger row per ADR-343"
+                            )
     # MUTATION-TARGET: MB-P1b end
 
 
 # --- Guard 3: enforced_at & app-layer-envelope code resolution (MB-P5/MB-P6) -
 
 _ENFORCED_AT_PATH_RE = re.compile(
-    r"(?:^|[\s,;(\[\"'`])((?:\.github|apps|scripts|infra|plugins)/[^\s,;()\"'`]+)"
+    r"(?:^|[\s,;(\[\"'`:=*<{])(?:\./)?((?:\.github|apps|scripts|infra|plugins)/[^\s,;()\"'`*<>]+)"
 )
 _TRAILING_PATH_PUNCT = ":;,.)]\"'`"
-_FORBIDDEN_ENVELOPE_EXTS = (".md", ".json", ".tsx")
+_ALLOWED_ENVELOPE_EXTS = frozenset(
+    {".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".py", ".go", ".rs", ".sh"}
+)
+_FORBIDDEN_ENFORCED_AT_RE = re.compile(
+    r"(?:^scripts/encryption-posture-ledger(?:\.schema)?\.json$|\.md$)", re.IGNORECASE
+)
 
 
 def check_enforced_at_paths(
@@ -2617,10 +2966,19 @@ def check_enforced_at_paths(
 ) -> None:
     """Guard 3a (#13767 / ADR-343): extract every repo-prefixed code path
     (`.github/`, `apps/`, `scripts/`, `infra/`, `plugins/`) from `enforced_at`,
-    enforce `>= 1` path floor, reject brace globs / traversal / NUL, and verify
-    each resolves to a confined regular file under `repo_root`."""
+    enforce `>= 1` path floor, reject brace globs / traversal / NUL /
+    self-certifying ledger JSON / markdown docs / test files, and verify each
+    resolves to a confined regular file under `repo_root`."""
     # MUTATION-TARGET: MB-P5 start (enforced_at code path resolution + >=1 floor)
-    raw_matches = _ENFORCED_AT_PATH_RE.findall(enforced_at or "")
+    if not isinstance(enforced_at, str):
+        fails.append(
+            f"FAIL: {label} enforced_at must be a string -> cite at least one real "
+            "repo-relative code file"
+        )
+        return
+    # Exclude paths embedded inside URLs (`https://.../apps/...`)
+    sanitized = re.sub(r"https?://\S+", " ", enforced_at)
+    raw_matches = _ENFORCED_AT_PATH_RE.findall(sanitized)
     paths = [m.rstrip(_TRAILING_PATH_PUNCT) for m in raw_matches]
     paths = [p for p in paths if p]
     if not paths:
@@ -2630,11 +2988,19 @@ def check_enforced_at_paths(
             "least one real repo-relative code file"
         )
         return
+    prod_count = 0
     for p in paths:
         if "{" in p or "}" in p or ".." in p or "\x00" in p:
             fails.append(
                 f"FAIL: {label} enforced_at path '{p}' contains brace globs or "
                 "traversal -> list explicit repo-relative paths, no brace globs"
+            )
+            continue
+        if _FORBIDDEN_ENFORCED_AT_RE.search(p):
+            fails.append(
+                f"FAIL: {label} enforced_at path '{p}' must cite production "
+                "code/config (not the ledger or markdown docs) -> cite "
+                "real enforcement code"
             )
             continue
         if _resolve_confined_path(p, repo_root) is None:
@@ -2643,6 +3009,16 @@ def check_enforced_at_paths(
                 "confined regular file under repo root -> fix enforced_at to cite "
                 "real code"
             )
+            continue
+        if not _is_test_path(p):
+            prod_count += 1
+    if prod_count == 0 and paths and not any(
+        f.startswith(f"FAIL: {label} enforced_at") for f in fails
+    ):
+        fails.append(
+            f"FAIL: {label} enforced_at ({enforced_at!r}) cites only test files -> "
+            "cite at least one non-test production code/config file"
+        )
     # MUTATION-TARGET: MB-P5 end
 
 
@@ -2650,8 +3026,8 @@ def check_app_layer_envelope(
     store: str, ar: dict, repo_root: Path, cache: dict, fails: list[str]
 ) -> None:
     """Guard 3b (#13767 / ADR-343): validate `app-layer-envelope:<scheme>`
-    mechanism and resolve `evidence` (`<apps/...>:<anchor>`) verbatim in the
-    comment-stripped view of non-test application code."""
+    mechanism and resolve `evidence` (`<apps/...>:<anchor>[ && <anchor2>...]`)
+    verbatim in the comment-stripped view of non-test application code."""
     mech = ar["mechanism"]
     scheme = mech.split(":", 1)[1].strip() if ":" in mech else ""
     if not scheme:
@@ -2667,42 +3043,51 @@ def check_app_layer_envelope(
             "'apps/<app>/<file>:<anchor>' citation -> add evidence"
         )
         return
-    path_str, anchor = evidence.split(":", 1)
-    if len(anchor.strip()) < MIN_ANCHOR_LEN or "\n" in anchor or "\r" in anchor:
+    path_str, anchor_spec = evidence.split(":", 1)
+    if "\n" in anchor_spec or "\r" in anchor_spec:
         fails.append(
             f"FAIL: {store} app-layer-envelope evidence anchor in {evidence!r} "
-            f"must be a single-line string (>= {MIN_ANCHOR_LEN} chars) -> quote a "
-            f"distinctive code anchor from {path_str}"
+            f"must be single-line -> quote distinctive code anchor(s) from {path_str}"
+        )
+        return
+    anchors = [a.strip() for a in anchor_spec.split(" && ")]
+    if not anchors or any(len(a) < MIN_ANCHOR_LEN for a in anchors):
+        fails.append(
+            f"FAIL: {store} app-layer-envelope evidence anchor in {evidence!r} "
+            f"must be a single-line string (>= {MIN_ANCHOR_LEN} chars per anchor) -> "
+            f"quote distinctive code anchor(s) from {path_str}"
         )
         return
     # MUTATION-TARGET: MB-P6 start (app-layer-envelope code-file confinement + comment-stripped anchor resolution)
     target = _resolve_confined_path(path_str, repo_root, require_apps=True)
     if (
         target is None
-        or path_str.lower().endswith(_FORBIDDEN_ENVELOPE_EXTS)
-        or _is_test_file(Path(path_str))
+        or Path(path_str).suffix.lower() not in _ALLOWED_ENVELOPE_EXTS
+        or _is_test_path(path_str)
     ):
         fails.append(
             f"FAIL: {store} app-layer-envelope evidence file '{path_str}' must be "
-            "a confined non-test code file under apps/ (not .md/.json/.tsx/*.test.*/*.spec.*) "
+            "a confined non-test server code file under apps/ "
+            f"({', '.join(sorted(_ALLOWED_ENVELOPE_EXTS))}, outside test dirs) "
             "-> cite the application encryption module under apps/"
         )
         return
     view = _enforcement_view(target, cache)
-    if anchor not in view:
-        fails.append(
-            f"FAIL: {store} app-layer-envelope evidence anchor '{anchor}' not "
-            f"found in comment-stripped {path_str} -> restore the encryption call "
-            "or update evidence"
-        )
+    for anchor in anchors:
+        if anchor not in view:
+            fails.append(
+                f"FAIL: {store} app-layer-envelope evidence anchor '{anchor}' not "
+                f"found in comment-stripped {path_str} -> restore the encryption call "
+                "or update evidence"
+            )
     # MUTATION-TARGET: MB-P6 end
 
 
 # --- Guard 2: Provider DPA & Expenses Cross-Check (MB-P3, MB-P4, MB-P4b) -----
 
-_MD_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _MD_SEP_CELL_RE = re.compile(r"^:?-+:?$")
+_EXPENSES_ACTIVE_STATUSES = frozenset({"active", "free-tier", "test-mode", "unmetered"})
+_OPEN_DPA_STATUSES = frozenset({"not-executed", "pending", "auto-verification-pending"})
 _CORP_SUFFIX_TOKENS = frozenset(
     {
         "inc",
@@ -2744,18 +3129,17 @@ _GENERIC_VENDOR_FIRST_TOKENS = frozenset(
 
 
 def _strip_md_comments_and_fences(text: str) -> str:
-    """Strip HTML comments (preserving newlines) and fenced code blocks."""
-    no_comments = _MD_HTML_COMMENT_RE.sub(
-        lambda m: "\n" * m.group(0).count("\n"), text
-    )
+    """Strip fenced code blocks first (so `<!--` inside a code fence cannot
+    swallow a real table outside it), then strip HTML comments linearly while
+    preserving newlines."""
     out: list[str] = []
     fence_char: str | None = None
     fence_len = 0
-    for line in no_comments.splitlines():
+    for line in text.splitlines():
         s = line.lstrip(" ")
         if fence_char is None:
-            m = re.match(r"^(`{3,}|~{3,})", s)
-            if m:
+            m = re.match(r"^(`{3,}|~{3,})(.*)$", s)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
                 fence_char = m.group(1)[0]
                 fence_len = len(m.group(1))
                 out.append("")
@@ -2766,7 +3150,7 @@ def _strip_md_comments_and_fences(text: str) -> str:
                 fence_char = None
                 fence_len = 0
             out.append("")
-    return "\n".join(out)
+    return _strip_html_comments_linear("\n".join(out), preserve_newlines=True)
 
 
 def _split_md_table_row(line: str) -> list[str]:
@@ -2872,14 +3256,16 @@ def _parse_md_section_table(
                 f"expected {len(headers)}"
             )
         rows.append({headers[k]: _clean_md_cell(cells[k]) for k in range(len(headers))})
-    if not rows:
-        return None, f"0 data rows parsed under '## {section_title}'"
     return rows, None
 
 
 def _classify_dpa_status(cell: str) -> str | None:
     """Classify `DPA Status` strictly by leading token anchored at cell start
-    (before `[` amendment markers)."""
+    (before `[` amendment markers); fail closed on `[Superseded` reversals and
+    detect `verification pending` / `pending verification` anywhere in `AUTO`
+    head text (including nested parens or dashes)."""
+    if re.search(r"\[\s*superseded\b", cell, re.IGNORECASE):
+        return None
     head = cell.split("[", 1)[0].strip()
     if re.match(r"^NOT\s+EXECUTED\b", head, re.IGNORECASE):
         return "not-executed"
@@ -2887,10 +3273,10 @@ def _classify_dpa_status(cell: str) -> str | None:
         return "pending"
     if re.match(r"^SIGNED\b", head, re.IGNORECASE):
         return "signed"
-    m_auto = re.match(r"^AUTO\s*\(([^()\[\]]*)\)", head, re.IGNORECASE)
-    if m_auto and "verification pending" in m_auto.group(1).lower():
-        return "auto-verification-pending"
     if re.match(r"^AUTO\b", head, re.IGNORECASE):
+        low_head = head.lower()
+        if "verification pending" in low_head or "pending verification" in low_head:
+            return "auto-verification-pending"
         return "auto"
     return None
 
@@ -2898,8 +3284,8 @@ def _classify_dpa_status(cell: str) -> str | None:
 def _vendor_norm_variants(name: str) -> list[str]:
     """Extract base + parenthetical aliases, NFKD-fold diacritics, strip
     punctuation & corporate suffixes for `not-in-dpa-table` dodge detection."""
-    raw_variants = [re.sub(r"\([^)]*\)", " ", name)]
-    raw_variants.extend(re.findall(r"\(([^)]+)\)", name))
+    raw_variants = [re.sub(r"\([^()]*\)", " ", name)]
+    raw_variants.extend(re.findall(r"\(([^()]+)\)", name))
     out: list[str] = []
     for v in raw_variants:
         folded = unicodedata.normalize("NFKD", v)
@@ -2928,10 +3314,14 @@ def _vendor_names_match(candidate: str, table_vendor: str) -> bool:
             if cv == tv:
                 return True
             short, long_ = (cv, tv) if len(cv) <= len(tv) else (tv, cv)
-            if len(short) >= 3 and re.search(rf"\b{re.escape(short)}\b", long_):
+            if (
+                len(short) >= 3
+                and short not in _GENERIC_VENDOR_FIRST_TOKENS
+                and re.search(rf"\b{re.escape(short)}\b", long_)
+            ):
                 return True
             sc, lc = (c_col, t_col) if len(c_col) <= len(t_col) else (t_col, c_col)
-            if len(sc) >= 4 and sc in lc:
+            if len(sc) >= 4 and sc not in _GENERIC_VENDOR_FIRST_TOKENS and sc in lc:
                 return True
             if (
                 c_toks
@@ -2950,8 +3340,14 @@ def check_providers(
     """Guard 2 (#13767 / ADR-343): cross-check `providers[]` against
     `compliance-posture.md` (`## Vendor DPA Status`), `expenses.md`
     (`## Recurring`), and 180-day `retrieved_on` freshness."""
-    providers = ledger.get("providers")
+    if "providers" not in ledger:
+        return
+    providers = ledger["providers"]
     if not providers:
+        fails.append(
+            "FAIL: providers[] is empty -> remove the empty array only in minimal "
+            "fixtures or populate providers[] in scripts/encryption-posture-ledger.json"
+        )
         return
 
     cp_path = _resolve_confined_path("knowledge-base/legal/compliance-posture.md", repo_root)
@@ -2975,14 +3371,16 @@ def check_providers(
             )
         else:
             dpa_by_vendor = {}
+            seen_vendors: set[str] = set()
             for r in cp_rows:
                 vendor = r["Vendor"]
-                if vendor in dpa_by_vendor:
+                if vendor in seen_vendors:
                     fails.append(
                         f"FAIL: compliance-posture.md '## Vendor DPA Status' has "
                         f"duplicate Vendor row '{vendor}' -> deduplicate Vendor rows"
                     )
                     continue
+                seen_vendors.add(vendor)
                 status_val = _classify_dpa_status(r["DPA Status"])
                 if status_val is None:
                     fails.append(
@@ -3015,12 +3413,20 @@ def check_providers(
             for r in exp_rows:
                 exp_statuses.setdefault(r["Provider"], set()).add(r["Status"].lower())
 
+    linked_cp_keys: dict[str, str] = {}
+    all_cp_keys: set[str] = set()
     for row in providers:
         pname = row["provider"]
         cp_key = row["compliance_posture_key"]
         dpa_status = row["dpa_status"]
+        if cp_key != "not-in-dpa-table":
+            all_cp_keys.add(cp_key)
+        exp_p = row.get("expenses_provider")
+        name_candidates = [pname]
+        if exp_p and exp_p != "not-in-expenses" and exp_p not in name_candidates:
+            name_candidates.append(exp_p)
 
-        # MUTATION-TARGET: MB-P3 start (Provider DPA parity & not-in-dpa-table dodge guard)
+        # MUTATION-TARGET: MB-P3 start (Provider DPA parity, cross-vendor laundering & not-in-dpa-table dodge guard)
         if dpa_by_vendor is not None:
             if cp_key == "not-in-dpa-table":
                 if dpa_status != "not-in-dpa-table":
@@ -3031,12 +3437,8 @@ def check_providers(
                         "Vendor row in compliance-posture.md"
                     )
                 else:
-                    candidates = [pname]
-                    exp_p = row.get("expenses_provider")
-                    if exp_p and exp_p != "not-in-expenses" and exp_p not in candidates:
-                        candidates.append(exp_p)
                     matched_vendor = None
-                    for cand in candidates:
+                    for cand in name_candidates:
                         for tbl_vendor in dpa_by_vendor:
                             if _vendor_names_match(cand, tbl_vendor):
                                 matched_vendor = tbl_vendor
@@ -3049,45 +3451,93 @@ def check_providers(
                             f"but matches Vendor '{matched_vendor}' in "
                             "compliance-posture.md '## Vendor DPA Status' -> set "
                             f"compliance_posture_key to '{matched_vendor}' and "
-                            f"dpa_status to '{dpa_by_vendor[matched_vendor]}'"
+                            f"dpa_status to '{dpa_by_vendor[matched_vendor]}' in "
+                            "scripts/encryption-posture-ledger.json"
                         )
             else:
+                if cp_key in linked_cp_keys:
+                    fails.append(
+                        f"FAIL: provider '{pname}' reuses compliance_posture_key "
+                        f"'{cp_key}' already linked by '{linked_cp_keys[cp_key]}' -> "
+                        "link each provider to its own Vendor row in compliance-posture.md"
+                    )
+                else:
+                    linked_cp_keys[cp_key] = pname
                 if cp_key not in dpa_by_vendor:
                     fails.append(
                         f"FAIL: provider '{pname}' compliance_posture_key '{cp_key}' "
                         "not found in compliance-posture.md '## Vendor DPA Status' -> "
                         "use the exact Vendor name from compliance-posture.md or "
-                        "'not-in-dpa-table'"
+                        "'not-in-dpa-table' in scripts/encryption-posture-ledger.json"
                     )
-                elif dpa_status != dpa_by_vendor[cp_key]:
-                    fails.append(
-                        f"FAIL: provider '{pname}' claims dpa_status '{dpa_status}' "
-                        f"but compliance-posture.md ('{cp_key}') records "
-                        f"'{dpa_by_vendor[cp_key]}' -> update dpa_status in the "
-                        "ledger to match compliance-posture.md"
-                    )
+                else:
+                    if not any(_vendor_names_match(cand, cp_key) for cand in name_candidates):
+                        fails.append(
+                            f"FAIL: provider '{pname}' links compliance_posture_key "
+                            f"'{cp_key}' which does not match vendor name '{pname}' -> "
+                            "link the provider's own Vendor row in compliance-posture.md"
+                        )
+                    if dpa_status != dpa_by_vendor[cp_key]:
+                        fails.append(
+                            f"FAIL: provider '{pname}' claims dpa_status '{dpa_status}' "
+                            f"but compliance-posture.md ('{cp_key}') records "
+                            f"'{dpa_by_vendor[cp_key]}' -> update dpa_status in "
+                            "scripts/encryption-posture-ledger.json to match compliance-posture.md"
+                        )
         # MUTATION-TARGET: MB-P3 end
 
-        # MUTATION-TARGET: MB-P4 start (Tier-1 expenses.md Recurring parity)
+        # MUTATION-TARGET: MB-P4 start (Tier-1 expenses.md Recurring parity & not-in-expenses dodge guard)
         if exp_statuses is not None and row["tier"] == "tier-1":
             exp_key = row.get("expenses_provider") or pname
-            if exp_key != "not-in-expenses":
+            if exp_key == "not-in-expenses":
+                exp_cands = [pname]
+                if cp_key != "not-in-dpa-table" and cp_key not in exp_cands:
+                    exp_cands.append(cp_key)
+                matched_exp = None
+                for cand in exp_cands:
+                    for tbl_exp in exp_statuses:
+                        if _vendor_names_match(cand, tbl_exp):
+                            matched_exp = tbl_exp
+                            break
+                    if matched_exp is not None:
+                        break
+                if matched_exp is not None:
+                    fails.append(
+                        f"FAIL: tier-1 provider '{pname}' uses 'not-in-expenses' "
+                        f"but matches Provider '{matched_exp}' in expenses.md "
+                        "'## Recurring' -> set expenses_provider to "
+                        f"'{matched_exp}' (or omit when equal to provider) in "
+                        "scripts/encryption-posture-ledger.json"
+                    )
+            else:
                 statuses = exp_statuses.get(exp_key)
                 if not statuses:
                     fails.append(
                         f"FAIL: tier-1 provider '{pname}' (expenses key '{exp_key}') "
                         "is missing from expenses.md '## Recurring' -> add the "
-                        "provider to expenses.md or set expenses_provider"
+                        "provider to expenses.md, set expenses_provider (or "
+                        "'not-in-expenses' if genuinely zero-cost) in "
+                        "scripts/encryption-posture-ledger.json"
                     )
-                elif not any(s not in {"retired", "deferred"} for s in statuses):
+                elif not any(s in _EXPENSES_ACTIVE_STATUSES for s in statuses):
                     fails.append(
                         f"FAIL: tier-1 provider '{pname}' (expenses key '{exp_key}') "
-                        f"has only retired/deferred rows in expenses.md ({sorted(statuses)}) "
-                        "-> confirm whether this provider is still active in expenses.md"
+                        f"has no active status in expenses.md ({sorted(statuses)}; "
+                        f"expected one of {sorted(_EXPENSES_ACTIVE_STATUSES)}) -> "
+                        "reactivate the row in expenses.md or remove/downgrade the "
+                        "provider row in scripts/encryption-posture-ledger.json"
                     )
         # MUTATION-TARGET: MB-P4 end
 
         # MUTATION-TARGET: MB-P4b start (providers[].retrieved_on freshness & future-date rejection)
+        ti = row.get("tracking_issue")
+        remedy = (
+            f"re-verify provider DPA and PQC posture (tracking {ti}) and update retrieved_on "
+            "in scripts/encryption-posture-ledger.json"
+            if ti
+            else "re-verify provider DPA and PQC posture and update retrieved_on "
+            "in scripts/encryption-posture-ledger.json"
+        )
         check_retrieved_on_age(
             f"provider '{pname}'",
             row["retrieved_on"],
@@ -3095,9 +3545,20 @@ def check_providers(
             PROVIDER_STALE_DAYS,
             fails,
             warn_days=EXPIRY_WARN_DAYS,
-            remediation="re-verify provider DPA and PQC posture and update retrieved_on",
+            remediation=remedy,
         )
         # MUTATION-TARGET: MB-P4b end
+
+    # MUTATION-TARGET: MB-P3b start (reverse completeness: every open DPA in compliance-posture.md must appear in providers[])
+    if dpa_by_vendor is not None:
+        for tbl_vendor, tbl_status in dpa_by_vendor.items():
+            if tbl_status in _OPEN_DPA_STATUSES and tbl_vendor not in all_cp_keys:
+                fails.append(
+                    f"FAIL: compliance-posture.md open DPA vendor '{tbl_vendor}' "
+                    f"({tbl_status}) is omitted from providers[] -> add a providers[] "
+                    f"row linking '{tbl_vendor}' in scripts/encryption-posture-ledger.json"
+                )
+    # MUTATION-TARGET: MB-P3b end
 
 
 def check_asymmetric_primitives(
@@ -3105,15 +3566,34 @@ def check_asymmetric_primitives(
     repo_root: Path,
     cited_line_spans: dict[str, set[tuple[int, int]]],
     fails: list[str],
+    *,
+    cache: dict | None = None,
 ) -> None:
     """Validate optional `asymmetric_primitives[]` rows: `does_not_defend`,
     `disclosed_as` resolution + Guard 1 anti-overclaim, and Guard 3 `enforced_at`."""
-    for row in ledger.get("asymmetric_primitives") or ():
+    if "asymmetric_primitives" not in ledger:
+        return
+    prims = ledger["asymmetric_primitives"]
+    if not prims:
+        fails.append(
+            "FAIL: asymmetric_primitives[] is empty -> populate asymmetric_primitives[] "
+            "in scripts/encryption-posture-ledger.json"
+        )
+        return
+    for row in prims:
         label = f"asymmetric_primitive {row['primitive']}"
         does_not_defend_check(label, row.get("does_not_defend", ""), fails)
         disclosed = row.get("disclosed_as")
-        check_disclosed_as_resolves(label, disclosed, repo_root, fails)
-        cited_lines = _disclosed_anchor_lines(disclosed, repo_root, cited_line_spans)
+        cited_lines: list[str] = []
+        check_disclosed_as_resolves(
+            label,
+            disclosed,
+            repo_root,
+            fails,
+            cache=cache,
+            cited_lines=cited_lines,
+            cited_line_spans=cited_line_spans,
+        )
         pqc_status = row["pqc_status"]
         pqc_tier = "full-pqc" if pqc_status in {"hybrid-pqc", "pqc-only"} else "unverified"
         check_pqc_overclaim(
@@ -3156,10 +3636,10 @@ def check_at_rest(
     ar = row["at_rest"]
     mech = ar["mechanism"]
     does_not_defend_check(f"{store} at_rest", ar.get("does_not_defend", ""), fails)
+    cited_lines: list[str] = []
     regions: list[str] = []
-    regions = check_disclosed_as_resolves(store, ar.get("disclosed_as"), repo_root, fails)
+    regions = check_disclosed_as_resolves(store, ar.get("disclosed_as"), repo_root, fails, cache=cache, cited_lines=cited_lines, cited_line_spans=cited_line_spans)
     pqc_status = ar.get("pqc_status")
-    cited_lines = _disclosed_anchor_lines(ar.get("disclosed_as"), repo_root, cited_line_spans)
     if pqc_status == "hybrid-pqc":
         pqc_tier = "full-pqc"
     elif pqc_status == "symmetric-256-grover-safe":
@@ -3184,19 +3664,30 @@ def check_at_rest(
             f"FAIL: {store} at_rest.pqc_status is 'plaintext-exception' but mechanism "
             f"is {mech!r} -> set mechanism to 'plaintext-exception' or fix pqc_status"
         )
-    if (mech == "plaintext-exception" or pqc_status == "plaintext-exception") and "symmetric_key_bits" in ar:
+    if (
+        mech == "plaintext-exception"
+        or pqc_status in {"plaintext-exception", "unverified", "classical-only"}
+    ) and "symmetric_key_bits" in ar:
         fails.append(
-            f"FAIL: {store} plaintext-exception row must not carry symmetric_key_bits "
-            "-> omit symmetric_key_bits on plaintext-exception rows"
+            f"FAIL: {store} ({pqc_status or mech}) row must not carry symmetric_key_bits "
+            "-> omit symmetric_key_bits on plaintext-exception/unverified/classical-only rows"
         )
-    if pqc_status == "symmetric-256-grover-safe":
+    if pqc_status in {"symmetric-256-grover-safe", "hybrid-pqc"}:
         bits = ar.get("symmetric_key_bits")
         if not isinstance(bits, int) or isinstance(bits, bool) or bits < 256:
             fails.append(
-                f"FAIL: {store} at_rest.pqc_status 'symmetric-256-grover-safe' requires "
+                f"FAIL: {store} at_rest.pqc_status {pqc_status!r} requires "
                 f"symmetric_key_bits >= 256 (got {bits!r}) -> set symmetric_key_bits to 256 "
                 "or downgrade pqc_status to 'unverified'"
             )
+        if pqc_status == "hybrid-pqc":
+            ev = ar.get("evidence")
+            if mech == "luks" or not isinstance(ev, str) or len(ev.strip()) < MIN_ANCHOR_LEN:
+                fails.append(
+                    f"FAIL: {store} at_rest.pqc_status 'hybrid-pqc' requires verified "
+                    f"non-luks evidence (>= {MIN_ANCHOR_LEN} chars) -> provide verified "
+                    "hybrid-pqc evidence or downgrade pqc_status"
+                )
     if mech != "plaintext-exception" and "exception" in ar:
         fails.append(
             f"FAIL: {store} carries an exception block but needs none (mechanism {mech}) "
@@ -3229,6 +3720,7 @@ def check_connection(
     repo_root: Path,
     fails: list[str],
     cited_line_spans: dict[str, set[tuple[int, int]]] | None = None,
+    cache: dict | None = None,
 ) -> None:
     label = conn["connection"]
     it = conn["in_transit"]
@@ -3238,8 +3730,16 @@ def check_connection(
     # present one (even "" or null) is checked like any other.
     regions = []
     if "disclosed_as" in it:
-        regions = check_disclosed_as_resolves(label, it["disclosed_as"], repo_root, fails)
-        cited_lines = _disclosed_anchor_lines(it["disclosed_as"], repo_root, cited_line_spans)
+        cited_lines: list[str] = []
+        regions = check_disclosed_as_resolves(
+            label,
+            it["disclosed_as"],
+            repo_root,
+            fails,
+            cache=cache,
+            cited_lines=cited_lines,
+            cited_line_spans=cited_line_spans,
+        )
         pqc_kex = it.get("pqc_kex")
         pqc_tier = "full-pqc" if pqc_kex in {"hybrid-mlkem", "hybrid-sntrup"} else "unverified"
         check_pqc_overclaim(
@@ -3295,12 +3795,12 @@ def check_connection(
             f"FAIL: {label} in_transit sets min_tls_version 'none' while cert_verification "
             f"is {cert_v!r} -> set min_tls_version to 1.2|1.3|ssh-2 or cert_verification 'off'"
         )
-    if pqc_kex == "hybrid-mlkem" and min_tls is not None and min_tls != "1.3":
+    if pqc_kex == "hybrid-mlkem" and min_tls not in {"1.3", "ssh-2"}:
         fails.append(
             f"FAIL: {label} in_transit sets pqc_kex 'hybrid-mlkem' with min_tls_version "
-            f"{min_tls!r} -> hybrid-mlkem requires min_tls_version '1.3'"
+            f"{min_tls!r} -> hybrid-mlkem requires min_tls_version '1.3' or 'ssh-2'"
         )
-    if pqc_kex == "hybrid-sntrup" and min_tls is not None and min_tls != "ssh-2":
+    if pqc_kex == "hybrid-sntrup" and min_tls != "ssh-2":
         fails.append(
             f"FAIL: {label} in_transit sets pqc_kex 'hybrid-sntrup' with min_tls_version "
             f"{min_tls!r} -> hybrid-sntrup requires min_tls_version 'ssh-2'"
@@ -3313,6 +3813,31 @@ def check_connection(
                 f"pqc_evidence (>= {MIN_ANCHOR_LEN} chars) -> add pqc_evidence"
             )
     # MUTATION-TARGET: MB-P2 end
+
+
+def check_pqc_completeness(ledger: dict, fails: list[str]) -> None:
+    """All-or-nothing PQC metadata completeness: once any store sets `pqc_status`
+    (or any connection sets `pqc_kex`), every sibling row in that array must set
+    it too — preventing silent evasion of a 90-day `pqc_exception` clock by
+    deleting `pqc_kex` from a single row while keeping minimal legacy fixtures
+    backwards-compatible."""
+    stores = ledger.get("stores") or []
+    if any("pqc_status" in s.get("at_rest", {}) for s in stores):
+        for s in stores:
+            if "pqc_status" not in s["at_rest"]:
+                fails.append(
+                    f"FAIL: {s['store']} at_rest omits pqc_status while sibling stores "
+                    "populate PQC metadata -> set at_rest.pqc_status on every store"
+                )
+    conns = ledger.get("connections") or []
+    if any("pqc_kex" in c.get("in_transit", {}) for c in conns):
+        for c in conns:
+            if "pqc_kex" not in c["in_transit"]:
+                fails.append(
+                    f"FAIL: {c['connection']} in_transit omits pqc_kex while sibling "
+                    "connections populate PQC metadata -> set in_transit.pqc_kex on "
+                    "every connection"
+                )
 
 
 # --- Hand-rolled schema validation (no jsonschema dependency) ---------------
@@ -3387,23 +3912,28 @@ PROVIDER_ALLOWED_KEYS = frozenset(PROVIDER_REQUIRED_KEYS) | {
 KEY_CHAIN_FIELDS = ("consumer", "token", "secret", "password")
 
 
+EXCEPTION_ALLOWED_KEYS = frozenset(
+    {"justification", "tracking_issue", "reevaluate_when", "expires_on"}
+)
+STORE_ALLOWED_KEYS = frozenset(
+    {"store", "kind", "at_rest", "device_binding", "bind_mounted_onto", "records"}
+)
+CONNECTION_ALLOWED_KEYS = frozenset({"connection", "enforced_at", "in_transit"})
+STORE_CLASS_ALLOWED_KEYS = frozenset({"kind", "mechanisms"})
+
+
 def _validate_exception(exc: dict, prefix: str, key: str = "exception") -> list[str]:
-    # Deliberately shallow: only the STRUCTURAL "is this an object" shape is a
-    # schema concern here. The exception's substantive required-ness
-    # (justification/tracking_issue/reevaluate_when/expires_on, the
-    # tracking_issue pattern, and the expires_on-in-the-past business rule) is
-    # enforced ONE time, at sweep time, by check_exception_block() below —
-    # which ALSO covers the conditional "exception required at all" rule a
-    # static schema cannot express (present only when mechanism is
-    # plaintext-exception / cert_verification is off / classical-exception). Splitting
-    # the same requirement across schema validation AND the sweep would make the
-    # tracking_issue-requirement branch structurally unreachable in isolation
-    # (schema would always catch it first), which is exactly the kind of
-    # doubled-but-untestable enforcement the mutation battery (MB-4) exists to
-    # catch.
+    # Deliberately shallow on required-ness: only object type and unexpected keys
+    # (additionalProperties: false — e.g. blocking re-introduction of deleted
+    # `accepted_by`) are schema concerns here. Required-ness and values
+    # (justification/tracking_issue/reevaluate_when/expires_on) stay in
+    # check_exception_block() so MB-4 remains independently killable.
     if not isinstance(exc, dict):
         return [f"{prefix}.{key} must be an object"]
-    return []
+    return [
+        f"{prefix}.{key} has unexpected key '{f}'"
+        for f in sorted(set(exc) - EXCEPTION_ALLOWED_KEYS)
+    ]
 
 
 def _validate_store(s: dict, i: int) -> list[str]:
@@ -3414,6 +3944,8 @@ def _validate_store(s: dict, i: int) -> list[str]:
     for f in ("store", "kind", "at_rest"):
         if f not in s:
             errs.append(f"{prefix} missing '{f}'")
+    for f in sorted(set(s) - STORE_ALLOWED_KEYS):
+        errs.append(f"{prefix} has unexpected key '{f}'")
     if "kind" in s and s["kind"] not in STORE_KIND_ENUM:
         errs.append(f"{prefix}.kind invalid: {s.get('kind')!r}")
     # #8624: `records` is the optional register-citation field the JSON schema
@@ -3443,9 +3975,7 @@ def _validate_store(s: dict, i: int) -> list[str]:
                 f"{prefix}.at_rest.live_verification must match "
                 "^(available|unavailable:.+)$"
             )
-        if ar.get("retrieved_on") is not None and not iso_date(
-            ar.get("retrieved_on") or ""
-        ):
+        if "retrieved_on" in ar and not iso_date(ar.get("retrieved_on")):
             errs.append(f"{prefix}.at_rest.retrieved_on must be YYYY-MM-DD")
         if "symmetric_key_bits" in ar:
             bits = ar["symmetric_key_bits"]
@@ -3605,6 +4135,10 @@ def _validate_connection(c: dict, i: int) -> list[str]:
     for f in ("connection", "enforced_at", "in_transit"):
         if f not in c:
             errs.append(f"{prefix} missing '{f}'")
+    for f in sorted(set(c) - CONNECTION_ALLOWED_KEYS):
+        errs.append(f"{prefix} has unexpected key '{f}'")
+    if "enforced_at" in c and not isinstance(c["enforced_at"], str):
+        errs.append(f"{prefix}.enforced_at must be a string")
     if "in_transit" in c and isinstance(c["in_transit"], dict):
         it = c["in_transit"]
         for f in ("tls", "cert_verification", "does_not_defend"):
@@ -3712,7 +4246,8 @@ def validate_ledger(ledger) -> list[str]:
     if errs:
         return errs  # can't safely walk further
 
-    if ledger.get("schema_version") != 1:
+    sv = ledger.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
         errs.append("schema_version must be 1")
 
     if "live_coverage_floor" in ledger:
@@ -3728,10 +4263,18 @@ def validate_ledger(ledger) -> list[str]:
             if not isinstance(v, dict) or "kind" not in v or "mechanisms" not in v:
                 errs.append(f"store_classes.{t} missing kind/mechanisms")
                 continue
+            for f in sorted(set(v) - STORE_CLASS_ALLOWED_KEYS):
+                errs.append(f"store_classes.{t} has unexpected key '{f}'")
             if v["kind"] not in STORE_CLASS_KIND_ENUM:
                 errs.append(f"store_classes.{t}.kind invalid: {v['kind']!r}")
-            if not isinstance(v["mechanisms"], list) or not v["mechanisms"]:
-                errs.append(f"store_classes.{t}.mechanisms must be a non-empty list")
+            if (
+                not isinstance(v["mechanisms"], list)
+                or not v["mechanisms"]
+                or any(not isinstance(m, str) or not m for m in v["mechanisms"])
+            ):
+                errs.append(
+                    f"store_classes.{t}.mechanisms must be a non-empty list of strings"
+                )
 
     if not isinstance(ledger["non_store_types"], list):
         errs.append("non_store_types must be a list")
@@ -3796,6 +4339,30 @@ def print_parity_table(
         led_n = ledgered_by_type.get(t, 0)
         print(f"{t:32} {tf_n:>8} {led_n:>9}")
     print(f"non_iac_stores catalog: {len(ledger['non_iac_stores'])}")
+    print("\n-- encryption-posture PQC summary --")
+    store_pqc: dict[str, int] = {}
+    for s in ledger["stores"]:
+        k = s["at_rest"].get("pqc_status", "(unset)")
+        store_pqc[k] = store_pqc.get(k, 0) + 1
+    conn_pqc: dict[str, int] = {}
+    for c in ledger["connections"]:
+        k = c["in_transit"].get("pqc_kex", "(unset)")
+        conn_pqc[k] = conn_pqc.get(k, 0) + 1
+    prims = ledger.get("asymmetric_primitives") or []
+    prim_pqc: dict[str, int] = {}
+    for p in prims:
+        k = p["pqc_status"]
+        prim_pqc[k] = prim_pqc.get(k, 0) + 1
+    provs = ledger.get("providers") or []
+    prov_dpa: dict[str, int] = {}
+    for p in provs:
+        k = p["dpa_status"]
+        prov_dpa[k] = prov_dpa.get(k, 0) + 1
+    fmt = lambda d: ", ".join(f"{k}={v}" for k, v in sorted(d.items())) or "none"
+    print(f"stores.pqc_status ({len(ledger['stores'])}): {fmt(store_pqc)}")
+    print(f"connections.pqc_kex ({len(ledger['connections'])}): {fmt(conn_pqc)}")
+    print(f"asymmetric_primitives ({len(prims)}): {fmt(prim_pqc)}")
+    print(f"providers.dpa_status ({len(provs)}): {fmt(prov_dpa)}")
 
 
 # --- Sweep orchestration ------------------------------------------------------
@@ -3818,7 +4385,7 @@ def run_sweep(
         )
         return fails, summary
 
-    cache: dict[Path, str] = {}
+    cache: dict = {}
     tf_files = find_tf_files(repo_root)
     infra_files = find_infra_files(repo_root)
     tf_inventory = scan_tf_inventory(tf_files, cache)
@@ -3826,6 +4393,7 @@ def run_sweep(
     check_positive_work_floor(ledger, tf_store_count, fails)
     check_redis_client_dependency(ledger, repo_root, fails)
     check_live_coverage_floor(ledger, fails)
+    check_pqc_completeness(ledger, fails)
     check_password_claims(ledger, tf_files, cache, fails)
     check_apparatus_pins(ledger, fails)
 
@@ -3883,10 +4451,12 @@ def run_sweep(
     )
 
     for conn in ledger["connections"]:
-        check_connection(conn, today, repo_root, fails, cited_line_spans=cited_line_spans)
+        check_connection(
+            conn, today, repo_root, fails, cited_line_spans=cited_line_spans, cache=cache
+        )
 
-    check_asymmetric_primitives(ledger, repo_root, cited_line_spans, fails)
-    check_legal_corpus_unlinked_pqc(repo_root, cited_line_spans, fails)
+    check_asymmetric_primitives(ledger, repo_root, cited_line_spans, fails, cache=cache)
+    check_legal_corpus_unlinked_pqc(repo_root, cited_line_spans, fails, cache=cache)
     check_providers(ledger, repo_root, today, fails)
 
     n_stores = len(ledger["stores"])
@@ -3992,7 +4562,11 @@ def main(argv: list[str]) -> int:
 
     repo_root = Path(args.repo_root).resolve()
 
-    today_str = args.today or os.environ.get("EP_TODAY") or date.today().isoformat()
+    today_str = (
+        args.today
+        or os.environ.get("EP_TODAY")
+        or datetime.now(timezone.utc).date().isoformat()
+    )
     try:
         today = date.fromisoformat(today_str)
     except ValueError:
