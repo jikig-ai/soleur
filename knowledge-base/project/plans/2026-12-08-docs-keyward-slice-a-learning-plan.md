@@ -43,7 +43,8 @@ guard or new task). 4.8 passed (no PAT-shaped tokens). Both cited rule IDs are a
 3. **The lesson 3 timing inference is backed by vendor docs.** Better Stack's API docs say a
    heartbeat "opens an incident when your cron job or service doesn't request its URL within the
    specified period plus grace seconds". With 60 + 30, the last ping was no later than about
-   06:29:06Z, before the deploy job started at about 06:29:18Z.
+   06:29:06Z: after the deploy job started (06:28:59Z) but before its first host contact (Deploy via
+   webhook, 06:29:21Z). (Corrected at review: 06:29:18Z was a step start, not the job start.)
 
 ### New Considerations Discovered
 
@@ -133,8 +134,9 @@ commented on, or edited by this work.
   check red.
 - Prior learnings on the same class (cross-link, do not restate):
   `knowledge-base/project/learnings/workflow-patterns/2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md`
-  (a behaviour-changing migration applied to shared dev before merge reds other PRs; its
-  Prevention section did not stop this recurrence), and
+  (a behaviour-changing migration applied to shared dev before merge reds other PRs; this time the
+  migration arrived through the owning PR's own CI apply under `ALLOW_UNMERGED_DEV_APPLY=1`, a path
+  its /work-time Prevention does not cover), and
   `knowledge-base/project/learnings/2026-09-23-a-blocking-gate-over-shared-dev-must-say-who-owns-each-row.md`
   (the per-ref ownership classifier that printed the owner here).
 
@@ -269,10 +271,11 @@ Run `soleur:compound` with the three lessons and the evidence above. The file mu
 - **Lesson 3:** the timeline (last heartbeat ping no later than about 06:29:06, from Better Stack's
   documented rule that a heartbeat "opens an incident when your cron job or service doesn't request
   its URL within the specified period plus grace seconds", here 60 + 30;
-  about 06:29:18 deploy job start; 06:30:35 incident open; 06:30:39 gate fail; 06:46:43 incident
-  close; 06:57:35 re-run pass). Use the CTO-ruled wording (decision-challenges Item A): the failure
-  is correlated with an independent upstream serving outage; the same-SHA re-run passed after
-  recovery, so the code is not the cause; what caused the outage is not established. Add the rule:
+  06:28:59 deploy job start; 06:29:21 first host contact; 06:30:35 incident open; 06:30:39 gate
+  fail; 06:46:43 #13711 close; 06:57:35 re-run pass). Use the CTO-ruled wording (decision-challenges
+  Item A as amended by D1–D3): the failure is correlated with a missed `inngest_prd` heartbeat from
+  our own host's timer; the same-SHA re-run passed, so the failure did not reproduce on the same
+  code; what made the beat stop is not established. Add the rule:
   re-run the release once, same SHA, after the
   `[ci/betterstack-incident] soleur-inngest-server-prd` mirror issue auto-closes; a second failure
   points to a real cause; never apply this to an `inngest_link` flag flip. Link the runbook
@@ -383,9 +386,9 @@ no product, marketing, legal, finance, operations, sales or support surface.
   The `[^)#:]` class excludes `https:` links and drops `#anchor` suffixes before `test -f`.
 - [x] **AC7, markdown lint clean.** `npx markdownlint-cli2 "$F"` exits 0, or the lefthook markdown
   step passes on commit.
-- [x] **AC8, lesson 3 wording matches CTO ruling Item A.**
-  `grep -cF 'correlated with an independent upstream serving outage' "$F"` returns at least 1.
-  `grep -ciE 'not a code defect' "$F"` returns 0.
+- [x] **AC8, lesson 3 wording matches CTO ruling Item A (as amended at review, D2).**
+  `grep -cF 'correlated with a missed' "$F"` returns at least 1.
+  `grep -ciE 'not a code defect|not the cause' "$F"` returns 0.
 - [ ] **AC9, the PR closes none of the context-only issues or the epic.**
   `gh pr view 13720 --json closingIssuesReferences --jq '[.closingIssuesReferences[].number|select(.==13620 or .==13670 or .==13712)]|length'`
   prints `0`.

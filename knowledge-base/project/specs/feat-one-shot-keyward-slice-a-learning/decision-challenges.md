@@ -8,3 +8,15 @@
 | B. Framing of lesson 1 | technical | Ruled by CTO agent, 2026-12-08: use the three-step diagnosis order. (1) Check main's own tenant-integration run: red on a docs-only push means shared-dev state, not your diff. (2) Read that run's `in-flight` ledger warnings. (3) Match the failing test's subject to an in-flight migration name to find the owning PR. Cross-link the 2026-07-03 learning. Precise wording: ADR-061's per-ref classifier (`dev-ledger-parity.sh` `classify-missing`) **detected it as a warning on main's run but does not block by design**, and the 2026-07-03 prevention is advisory, so the class recurred. Avoid "did not prevent". State that the fix for shared state was the owning PR merging (#13692), not a change on the affected branch. Docs-only: the learning must not describe any new check as being in force. |
 | C. Learning file location (root of `learnings/` vs a category subdirectory) | taste | Follow the 2026-12-07 keyward sibling: date-prefixed at the root of `knowledge-base/project/learnings/`, unless `soleur:compound`'s schema mapping places it in a subdirectory. AC1 counts both. |
 | D. Ship vehicle: reuse WIP draft PR #13720 vs open a new PR | taste | Reuse #13720. It is this branch's existing draft PR. |
+
+## Addendum — 2026-12-08, review of PR #13720
+
+Four review seats dissented from Items A and B; the CTO agent re-ruled each (all AMEND). The rows
+above are kept as ruled; these supersede them where they differ.
+
+| Dissent | Ruling |
+|---|---|
+| D1. Item A's "so the PR's code is not the cause" restates "not a code defect" | Superseded: "the same-SHA re-run passed after the incident closed, so the failure did not reproduce on the same code". `not the cause` joins the banned phrases. |
+| D2. "independent upstream serving outage" overstates a timer-only heartbeat on our own host | Superseded: "correlated with a missed `inngest_prd` heartbeat"; the beat shows the host, timer or outbound path failed, not serving. AC8 now greps `correlated with a missed`. |
+| D3. Item A's "deploy job began at about 06:29:18Z" | Superseded: job start 06:28:59Z, first host contact (Deploy via webhook) 06:29:21Z; the inferred last ping (about 06:29:06Z) falls between them. |
+| D4. Item B's "the 2026-07-03 prevention is advisory, so the class recurred" | Superseded: same class, different path. Migration 198 reached dev through #13692's own CI run under `ALLOW_UNMERGED_DEV_APPLY=1`; the incident meets ADR-061's "reconsider" trigger. Reopening ADR-061 is tracked separately, not in this learning. |

@@ -2,6 +2,7 @@
 title: "keyward slice A: three reds whose cause was not the diff"
 date: 2026-12-08
 module: keyward, tenant-integration, guard-vacuity-floor, ci-deploy
+category: workflow-issues
 problem_type: workflow_issue
 component: development_workflow
 symptoms:
@@ -11,7 +12,7 @@ symptoms:
 root_cause: config_error
 resolution_type: documentation_update
 severity: medium
-tags: [keyward, tenant-integration, dev-supabase, migration-drift, guard-vacuity-floor, build-mutant, inngest-link, selfgate, betterstack-heartbeat]
+tags: [keyward, tenant-integration, dev-supabase, migration-drift, guard-vacuity-floor, inngest-link, selfgate, betterstack-heartbeat]
 issues: ["#13620", "#13695", "#13711", "#13692"]
 pr: 13622
 ---
@@ -52,14 +53,17 @@ Diagnose in this order:
    [check-red-on-main.sh](../../../plugins/soleur/scripts/check-red-on-main.sh), used by
    `soleur:ship` Phase 7 through
    [red-on-main-quarantine.md](../../../plugins/soleur/skills/ship/references/red-on-main-quarantine.md).
-   A red on a docs-only push to main means shared-dev state, not your diff. Here main push
+   A red on a docs-only push to main points to shared state, not your diff. Here main push
    `73590392b4` (docs-only) failed in Tenant integration run 47881391382. "Red on main" is a job
    verdict, so compare the failing assertion too
    ([2026-12-03-a-red-on-main-job-is-not-a-pre-existing-assertion.md](2026-12-03-a-red-on-main-job-is-not-a-pre-existing-assertion.md)).
    Main's run 47881391382 and PR #13622's run 47886109595 failed on the same test and the same
-   `expected false to be true`.
+   `expected false to be true`. If main's own run is green, or fails on a different assertion, the
+   red belongs to the PR's diff: stop here and debug the branch.
 2. **Read that run's `in-flight` ledger warnings.** `dev-ledger-parity.sh` `classify-missing`
-   printed `ledger-classify: in-flight=11 stale=0 merged=0 orphan=0 …` and this row:
+   printed `ledger-classify: in-flight=11 stale=0 merged=0 orphan=0 …`, and
+   `.github/actions/dev-migration-drift-probe/action.yml` (anchor `inflight_lines+=`) printed this
+   row:
 
    ```text
    198_approval_request_vend_surfaces.sql (in-flight: unmerged on live branch feat-credential-broker-pr3-11637 via exact name — merging clears it; deleting the branch unmerged turns main red)
@@ -83,11 +87,18 @@ observation, not a new check: no new check is in force.
 ### Prevention
 
 Treat a tenant-integration red on unrelated PRs as shared-dev state until main's own run says
-otherwise, and follow the three steps above before touching the branch. This is a recurrence of
-[2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md](workflow-patterns/2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md):
-that learning's prevention is advisory, so the class came back. Same class:
+otherwise, and follow the three steps above before touching the branch.
+
+This is the same class as
+[2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md](workflow-patterns/2026-07-03-dev-apply-during-work-broke-shared-tenant-integration-and-sibling-collision.md),
+reached by a different path. Migration 198 got onto shared dev through #13692's own
+tenant-integration CI run (run 47876641380, under `ALLOW_UNMERGED_DEV_APPLY=1`), not through an
+agent during /work, so that learning's prevention would not have stopped it. ADR-061 says an open
+PR's applied migrations do not red main while its branch still holds them. This incident is a
+counterexample for the tenant-integration behaviour tests, and it meets ADR-061's own "Reconsider if
+shared-dev coupling causes further incidents" trigger. Same class:
 [2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md](2026-05-21-dev-supabase-drift-from-unmerged-feature-branch-migrations.md)
-(its dev-revert procedure was #13695's resolution option 2). The classifier that printed the owner:
+(its revert procedures are the background to #13695's resolution option 2). The classifier that printed the owner:
 [2026-09-23-a-blocking-gate-over-shared-dev-must-say-who-owns-each-row.md](2026-09-23-a-blocking-gate-over-shared-dev-must-say-who-owns-each-row.md).
 
 ## Lesson 2: the guard-vacuity-floor slicer accepts one floor shape
@@ -96,7 +107,8 @@ that learning's prevention is advisory, so the class came back. Same class:
 
 Promoting a suite's anti-vacuity floor into `PROMOTED_FILES` in `scripts/guard-vacuity-floor.test.sh`
 only works when `build_mutant()` can slice the floor block. A floor in any other shape is scored
-CONSTRUCTION (the mutant could not be built) instead of FIRES.
+CONSTRUCTION instead of FIRES: either the slice leaves the bound out, so the mutant dies on an
+unbound variable, or `build_mutant()` finds no closing `fi` and builds no mutant.
 
 ### Solution
 
@@ -108,20 +120,24 @@ floor like this:
 ```bash
 EXPECTED=60
 if [[ "$pass" -lt "$EXPECTED" ]]; then
-  printf 'anti-vacuity: %s assertions ran, expected at least %s\n' "$pass" "$EXPECTED"
+  printf 'anti-vacuity: %s assertions ran, expected at least %s\n' "$pass" "$EXPECTED" >&2
   exit 1
 fi
 ```
 
-Both slice A floors follow it: `apps/keyward/bin/keyward-custody-audit.test.sh` (anchor
+The `>&2` is ADR-193 Decision 1 (a floor reports with `printf >&2` and `exit 1`); the slicer
+scores a stdout floor FIRES anyway, so it will not catch a missing `>&2`. Both slice A floors
+follow the slicing shape: `apps/keyward/bin/keyward-custody-audit.test.sh` (anchor
 ``# The bound sits directly above a multi-line `if` ``, `EXPECTED=60`) and
 `apps/keyward/infra/main.test.sh` (anchor ``# The bound sits directly above its `if`, as one
-assignment``, `EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))`).
+assignment``, `EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))`). Only the first reports on stderr; the
+second prints to stdout.
 
 ### Key Insight
 
-The slicer's carry test is the regex `^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$` plus a rejection
-of `$(` command substitution. That gives six disqualifiers between the bound and the `if`:
+The slicer has two tests. Going backward, its carry test is the regex
+`^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$` plus a rejection of `$(` command substitution. Any of
+these between the bound and the `if` stops the walk, so the bound is left out of the mutant:
 
 - a comment line;
 - a blank line;
@@ -129,11 +145,12 @@ of `$(` command substitution. That gives six disqualifiers between the bound and
   start the line;
 - a `;` in the assignment;
 - `$(` command substitution in the assignment (`$((` arithmetic IS carried, which is why
-  `EXPECTED_OK=$(( … ))` works);
-- a one-line `if …; then …; fi`, which scored CONSTRUCTION until it was split across lines (the
-  in-file history note ``which build_mutant cannot slice (it needs a standalone `fi`)``).
+  `EXPECTED_OK=$(( … ))` works).
 
-And the closing `fi` must sit on its own line at the `if`'s indentation.
+Going forward, it looks for a bare `fi` on its own line at the `if`'s indentation. A one-line
+`if …; then …; fi` has none: it scored CONSTRUCTION until it was split across lines (the in-file
+history note ``which build_mutant cannot slice (it needs a standalone `fi`)``). If a later block
+at the same indentation does end in a bare `fi`, the slice runs on through that block instead.
 
 ### Prevention
 
@@ -144,7 +161,7 @@ which already says the operands must sit on contiguous assignment lines directly
 this learning adds the `fi`, one-line-`if`, `;`, `$(`, comment and blank-line conditions. See also
 [2026-10-06-a-new-anti-vacuity-floor-joins-the-meta-guard-and-a-fix-pass-must-be-audited-in-every-run.md](test-failures/2026-10-06-a-new-anti-vacuity-floor-joins-the-meta-guard-and-a-fix-pass-must-be-audited-in-every-run.md).
 
-## Lesson 3: the release self-gate failed during an upstream Inngest serving outage
+## Lesson 3: the release self-gate failed during a missed Inngest host heartbeat
 
 ### Problem
 
@@ -166,35 +183,48 @@ Timeline (UTC, 2026-12-08):
 
 | Time | Event |
 |---|---|
+| 06:28:59 | deploy job starts |
 | no later than about 06:29:06 | last `soleur-inngest-server-prd` heartbeat ping (inferred below) |
-| about 06:29:18 | deploy job starts |
+| 06:29:21 | "Deploy via webhook" step, the job's first contact with the host |
 | 06:30:35 | Better Stack incident 1064631366 "Missed heartbeat" opens, mirrored as #13711 |
 | 06:30:39 | self-gate fails with `phase=request` |
-| 06:46:43 | incident auto-closes; #13711 auto-closes |
+| 06:46 | incident resolves |
+| 06:46:43 | #13711 auto-closes |
 | 06:57:35 | attempt 2 of the same run, same SHA, starts and passes |
 
 The heartbeat is `resource "betteruptime_heartbeat" "inngest_prd"` in
-`apps/web-platform/infra/inngest.tf` (`period = 60`, `grace = 30`). Better Stack's API docs say a
-heartbeat "opens an incident when your cron job or service doesn't request its URL within the
-specified period plus grace seconds", so the last ping came no later than about 06:29:06Z, before
-the deploy job started.
+`apps/web-platform/infra/inngest.tf` (a 60 s period and a 30 s grace). Better Stack's API docs say
+a heartbeat "opens an incident when your cron job or service doesn't request its URL within the
+specified period plus grace seconds". Inferred, not measured: the last ping arrived by about
+06:29:06Z. That is about 7 s after the deploy job started (06:28:59Z) but about 15 s before its
+first contact with the host (Deploy via webhook, 06:29:21Z). So the beat stopped before the deploy
+touched the host.
 
 ### Key Insight
 
-The failure is correlated with an independent upstream serving outage. The same-SHA re-run passed
-after the outage cleared, so the PR's code is not the cause. Slice A touched no `ci-deploy.sh`,
-`inngest.tf` or stunnel file; its Inngest changes were app-side functions under
-`apps/web-platform/server/inngest/`. What caused the outage is not established here.
+The failure is correlated with a missed `inngest_prd` heartbeat. That heartbeat comes from a
+systemd timer on our own Inngest host (the `inngest.tf` comment: it "asserts A TIMER FIRED"), so a
+missed beat shows the host, its timer or its outbound path failed, not that serving failed. The
+release's migrate step applied nothing (`0 applied, 202 skipped`). The same-SHA re-run passed after
+the incident closed, so the failure did not reproduce on the same code. Slice A touched no
+`ci-deploy.sh`, `inngest.tf` or stunnel file; its Inngest changes were app-side (functions under
+`apps/web-platform/server/inngest/` and their registration in
+`apps/web-platform/app/api/inngest/route.ts`). What made the beat stop is not established here.
 
 ### Prevention
 
-On `inngest_link_selfgate_failed phase=request`, check for an open
-`[ci/betterstack-incident] soleur-inngest-server-prd` issue first. If one is open, wait for it to
-auto-close, then re-run the release once on the same SHA. A second failure points to a real cause.
-Never apply this to an `inngest_link` flag-flip deploy. The decode lives in the runbook and is not
+On `inngest_link_selfgate_failed phase=request`, first read the `selfgate_failed` event as the
+runbook says. Then check for a Better Stack incident on the `soleur-inngest-server-prd` heartbeat
+open around the failure time. The `[ci/betterstack-incident]` mirror issue lags: #13711 was filed at
+06:32:06, about 90 s after the failure, so no issue yet does not mean no incident. If an incident is
+open, wait for it to close, then re-run the newest refused release once
+(`gh run rerun <run-id> --failed`); older refused releases are superseded. A second failure points
+to a real cause. If there is no incident, follow the runbook. Never apply this to an `inngest_link`
+flag-flip deploy. The decode lives in the runbook and is not
 copied here: [inngest-server.md](../../engineering/operations/runbooks/inngest-server.md),
 §"Reading `selfgate_failed`" (the `phase=request` row: "TLS completed and verified, no HTTP response
-came back"; "Do not re-flip on the run-log reason alone") and the paragraph "While the flag is on,
+came back" and "Do not re-flip on `phase=request` alone"; the section's own "Do not re-flip on the
+run-log reason alone") and the paragraph "While the flag is on,
 a broken gate blocks ordinary releases." Same refusal class during a host replace:
 [2026-12-04-a-precondition-that-lives-in-a-comment-does-not-gate-a-dispatch.md](2026-12-04-a-precondition-that-lives-in-a-comment-does-not-gate-a-dispatch.md).
 
