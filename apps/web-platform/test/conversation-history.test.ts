@@ -462,17 +462,23 @@ describe("conversation-history — formatConversationHistoryBlock & buildReplayP
     expect(inner.length).toBeLessThanOrEqual(MAX_REPLAY_MESSAGE_CHARS);
   });
 
-  it("executes DELIMITER_TAG_RE and FAKE_SPEAKER_LINE_RE in linear time on adversarial 20KB payloads (CWE-1333)", () => {
-    const tagBomb = "<" + " ".repeat(20_000) + "x";
-    const nlBomb = "\n".repeat(20_000) + "x";
+  it("executes DELIMITER_TAG_RE and FAKE_SPEAKER_LINE_RE in linear time across 20 adversarial 4KB messages (CWE-1333)", () => {
+    const tagBomb = "<" + " ".repeat(MAX_REPLAY_MESSAGE_CHARS - 20) + "x";
+    const nlBomb = "\n".repeat(MAX_REPLAY_MESSAGE_CHARS - 20) + "x";
+    const batch: ConversationHistoryMessage[] = Array.from(
+      { length: MAX_REPLAY_MESSAGES },
+      (_, i) => ({
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: i % 2 === 0 ? tagBomb : nlBomb,
+        status: "complete",
+      }),
+    );
     const t0 = performance.now();
-    const formatted = formatConversationHistoryBlock([
-      { role: "user", content: tagBomb, status: "complete" },
-      { role: "assistant", content: nlBomb, status: "complete" },
-    ]);
+    const formatted = formatConversationHistoryBlock(batch);
     const elapsed = performance.now() - t0;
     expect(formatted).not.toBeNull();
-    expect(elapsed).toBeLessThan(200);
+    expect(formatted!.messageCount).toBeGreaterThan(1);
+    expect(elapsed).toBeLessThan(50);
   });
 
   it("sorts mixed-precision Z-suffixed ISO-8601 timestamps chronologically via Date.parse", async () => {

@@ -1293,6 +1293,12 @@ export interface QueryFactoryArgs {
    * empty-history rebuild), so the runner seeds `ActiveQuery.sessionId = null`.
    */
   onResumeDropped?: () => void;
+  /**
+   * #13389 — true when the caller pre-supplied `DispatchArgs.replayContext`
+   * (e.g. `onStaleResume` Branch B retry), so `realSdkQueryFactory` can attach
+   * the same system-tier `<prior-conversation>` data-framing reinforcement.
+   */
+  hasReplayContext?: boolean;
 }
 
 export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
@@ -2059,7 +2065,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   // spawn dual SDK subprocesses or steal `pendingReplayContext`.
   const startingQueries = new Map<
     string,
-    { promise: Promise<void>; cancelled: boolean }
+    { promise: Promise<void>; cancelled: boolean; cancelReason?: CloseQueryReason }
   >();
   const now = deps.now ?? (() => Date.now());
   const idleReapMs = deps.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
@@ -3258,7 +3264,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       const barrierPromise = new Promise<void>((res) => {
         resolveBarrier = res;
       });
-      const startEntry = { promise: barrierPromise, cancelled: false };
+      const startEntry: {
+        promise: Promise<void>;
+        cancelled: boolean;
+        cancelReason?: CloseQueryReason;
+      } = { promise: barrierPromise, cancelled: false };
       startingQueries.set(conversationId, startEntry);
       releaseStartBarrier = () => {
         if (startingQueries.get(conversationId) === startEntry) {
@@ -3342,6 +3352,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           contextResetNotice: args.contextResetNotice,
           // #13389 / #9544 — current turn message id + replay capture + resume-drop hook.
           currentMessageId: args.currentMessageId,
+          hasReplayContext: Boolean(args.replayContext),
           ...(args.replayContext
             ? {}
             : {
@@ -3387,14 +3398,39 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
       // If Stop / WS disconnect / SIGTERM cancelled this conversation while
       // `queryFactory` was awaiting DB/workspace startup, tear down the newly
-      // constructed SDK query immediately without registering or pushing a turn.
+      // constructed SDK query AND fire `deps.onCloseQuery` so worktree
+      // write-leases, egress forwarders, and per-conversation registries
+      // registered inside `queryFactory` are cleaned up without leaking.
       if (startEntry.cancelled) {
         try {
           query.close();
+        } catch (err) {
+          reportSilentFallback(err, {
+            feature: "soleur-go-runner",
+            op: "close",
+            extra: { conversationId },
+          });
+        }
+        try {
+          inputQueue.close();
         } catch {
           // Best-effort close on cancelled cold start
         }
-        inputQueue.close();
+        if (deps.onCloseQuery) {
+          try {
+            deps.onCloseQuery({
+              conversationId,
+              userId,
+              reason: startEntry.cancelReason,
+            });
+          } catch (err) {
+            reportSilentFallback(err, {
+              feature: "soleur-go-runner",
+              op: "onCloseQuery",
+              extra: { conversationId },
+            });
+          }
+        }
         return {
           queryReused: false,
           resumeSessionId: undefined,
@@ -3708,6 +3744,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       },
       candidateDocumentTitles,
     });
+    if (state.closed) return;
 
     // Synthetic-text branches (ambiguous, deletion copy, slice
     // failure) prepend the rotation notice directly. The "selected"
@@ -4094,6 +4131,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const pendingStart = startingQueries.get(conversationId);
     if (pendingStart) {
       pendingStart.cancelled = true;
+      pendingStart.cancelReason = reason;
     }
     const state = activeQueries.get(conversationId);
     if (!state) return;

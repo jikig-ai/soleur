@@ -442,10 +442,11 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
     runner.closeAllForShutdown();
   });
 
-  it("cancels in-flight startingQueries on closeConversation/closeAllForShutdown and exposes hasWarmQuery=false while starting", async () => {
+  it("cancels in-flight startingQueries on closeConversation/closeAllForShutdown, fires onCloseQuery teardown, and exposes hasWarmQuery=false while starting", async () => {
     let resolveFactory!: (q: ReturnType<typeof createMockQuery>["query"]) => void;
     const mock = createMockQuery();
     const closeSpy = vi.spyOn(mock.query, "close");
+    const onCloseQuery = vi.fn();
     const pushed: unknown[] = [];
 
     const runner = createSoleurGoRunner({
@@ -457,6 +458,7 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
           resolveFactory = res;
         });
       },
+      onCloseQuery,
       now: () => Date.now(),
       wallClockTriggerMs: 30_000,
     });
@@ -473,6 +475,11 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
     await flushMicrotasks(10);
 
     expect(closeSpy).toHaveBeenCalledOnce();
+    expect(onCloseQuery).toHaveBeenCalledWith({
+      conversationId: "conv-stale",
+      userId: "user-A",
+      reason: "disconnected",
+    });
     expect(runner.hasActiveQuery("conv-stale")).toBe(false);
     expect(runner.activeQueriesSize()).toBe(0);
     expect(pushed).toHaveLength(0);
