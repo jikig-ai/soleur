@@ -156,7 +156,9 @@ SCAN=$(strip_command_bodies "$CMD")
 #     A run is `pr merge|ready` as two words, a `pulls/<n>/merge` path or a GraphQL mutation outside quotes,
 #     the same inside `$(...)`/backticks, or inside quoted text or a heredoc that a listed executor runs. The
 #     executor is judged per segment (`;` `&&` `||` `|` newline, subshell): only that segment's quoted text is
-#     code, plus a segment piped into a shell that reads its stdin (`... | bash`). Without perl there is no
+#     code, plus every earlier stage of a pipeline (a group, subshell or block is one stage) whose later stage runs
+#     stdin as code: a shell or interpreter with no script operand, inline code that reads stdin and runs it, or
+#     xargs/parallel running a shell, an interpreter or gh (`... | tee f | bash`). Without perl there is no
 #     tokenizer: a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match while a hold exists is refused.
 #     A help invocation (`--help`/`-h` as a standalone unquoted word in operand position) runs nothing and is
 #     not a run. A word that cannot be parsed is a run with an unknown head. The one other exemption is a
@@ -204,7 +206,19 @@ my $GQL = qr/mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mark
 my ($BAD, $SEEN, @REC) = (0, 0);
 my %WRAP = map { $_ => 1 } qw(sudo env command exec nice nohup time timeout gtimeout rtk builtin stdbuf ionice then do else elif if while until ! { } --);
 my %SHELL = map { $_ => 1 } qw(bash sh zsh dash ksh);
-my %INTERP = map { $_ => 1 } qw(python python3 node perl);
+my %INTERP = map { $_ => 1 } qw(python python3 node perl ruby);
+# A pipe stage reading its stdin as code (fix round 3): each interpreter's inline-code switch, the words that
+# show inline code reads stdin, and the xargs/parallel options that take the next word as their value.
+my %ICODE = (python => qr/^-[A-Za-z]*c/, python3 => qr/^-[A-Za-z]*c/, node => qr/^-[A-Za-z]*[ep]$|^--(eval|print)$/,
+             perl => qr/^-[A-Za-z]*[eE]/, ruby => qr/^-[A-Za-z]*e/);
+my %IVAL = map { $_ => 1 } qw(-W -X -r -I --require);
+my $STDIN = qr/stdin|ARGF|\bgets\b|readFileSync\(\s*0|<>/i;
+my $RUN = qr/system|\bexec|popen|subprocess|spawn|child_process|\beval\b|\bqx|`/;
+my %XVAL = map { $_ => 1 } qw(-a -d -E -I -L -n -P -s -J -R -S --arg-file --delimiter --max-lines --max-args
+  --max-procs --max-chars --process-slot-var);
+my %PVAL = map { $_ => 1 } qw(-j -P -S -a -d -E -I -n -N -L -s -C --jobs --sshlogin --arg-file --delimiter
+  --colsep --max-args --max-lines --max-chars --joblog --results --tmpdir --workdir --env);
+my $REDIR = qr/^\d*(?:<|<<<|>|>>|>\||&>|&>>|<>|<&|>&)$/;
 my %ALWAYS = map { $_ => 1 } ("eval", "xargs", "watch");  # quoted keys: hook-input-contract A1 greps for a bare one
 sub strip { my $v = shift; $v =~ tr/"\x27\\`//d; $v =~ s/\$\(/ /g; return $v }
 sub rec { push @REC, [@_]; $SEEN++ }
@@ -322,34 +336,83 @@ sub is_exec {  # this segment runs a string as shell or script code
   return 1 if grep { $_->{lit} =~ $fl } @a;
   return (grep { $_->{lit} !~ /^-/ && $_->{lit} !~ /^(\d*[<>]|&>)/ } @a) ? 0 : 1;
 }
-sub pipesh {  # a pipe successor that runs its stdin as shell code: a shell with no -c, no script operand (or -s)
-  my ($sg) = @_; my $w = $sg->{w}; my $k = cmdidx($w); return 0 if $k >= @$w || !$SHELL{base($w->[$k]{lit})};
-  my @a = @$w[$k + 1 .. $#$w];
-  return 0 if grep { $_->{lit} =~ /^-[A-Za-z]*c[A-Za-z]*$/ } @a;
-  return 1 if grep { $_->{lit} =~ /^-[A-Za-z]*s[A-Za-z]*$/ } @a;
-  return (grep { $_->{lit} !~ /^-/ && $_->{lit} !~ /^(\d*[<>]|&>)/ } @a) ? 0 : 1;
+sub opnd {  # (words, value-taking options) -> index of the first operand; redirections and their targets skipped
+  my ($a, $V) = @_; my $i = 0;
+  while ($i < @$a) { my $l = $a->[$i]{lit};
+    if ($l =~ $REDIR) { $i += 2; next }
+    if ($l =~ /^(\d*[<>]|&>)/) { $i++; next }
+    if ($l eq "--") { $i++; last }
+    last if $l eq "-" || $l !~ /^[-+]./;
+    $i += $V->{$l} ? 2 : 1 }
+  while ($i < @$a) { my $l = $a->[$i]{lit}; last unless $l =~ /^(\d*[<>]|&>)/; $i += $l =~ $REDIR ? 2 : 1 }
+  return $i }
+sub stdin_code {  # a pipe stage that runs its stdin as code (fix round 3; R6 dissent: an executor found is added):
+  # a shell or interpreter with no script operand (`-o pipefail` is an option value, not a script), an
+  # interpreter whose inline code reads stdin and runs something, or xargs/parallel whose utility is a shell, an
+  # interpreter or gh (no utility: xargs runs echo, parallel runs each stdin line as a command).
+  my ($sg) = @_; my $w = $sg->{w}; my $k = cmdidx($w); return 0 if $k >= @$w;
+  my $c = base($w->[$k]{lit}); my @a = @$w[$k + 1 .. $#$w];
+  if ($c eq "xargs" || $c eq "parallel") {
+    my @u = @a[opnd(\@a, $c eq "xargs" ? \%XVAL : \%PVAL) .. $#a]; my $j = cmdidx(\@u);
+    return $c eq "parallel" ? 1 : 0 if $j >= @u;
+    my $uc = base($u[$j]{lit}); return ($SHELL{$uc} || $INTERP{$uc} || $uc eq "gh") ? 1 : 0 }
+  if ($SHELL{$c}) { my %v = ("--rcfile" => 1, "--init-file" => 1);
+    for my $x (@a) { $v{$x->{lit}} = 1 if $x->{lit} =~ /^[-+][A-Za-z]*[oO]$/ }
+    my $i = opnd(\@a, \%v);
+    return 1 if grep { $_->{lit} =~ /^-[A-Za-z]*s[A-Za-z]*$/ } @a[0 .. $i - 1];  # -c's string is an operand
+    return ($i < @a && $a[$i]{lit} ne "-") ? 0 : 1 }
+  return 0 unless $INTERP{$c};
+  my $i = opnd(\@a, \%IVAL);
+  if (grep { $_->{lit} =~ $ICODE{$c} } @a[0 .. $i - 1]) { return (grep { $_->{lit} =~ $STDIN && $_->{lit} =~ $RUN } @a) ? 1 : 0 }
+  return ($i < @a && $a[$i]{lit} ne "-") ? 0 : 1;
 }
 sub segs { my ($t) = @_; my @it; my $cur = {w => [], hd => []};
   for my $k (@$t) {
-    if (exists $k->{op}) { $cur->{after} = $k->{op}; push @it, $cur if @{$cur->{w}} || @{$cur->{hd}};
+    if (exists $k->{op}) { $cur->{after} = $k->{op};
+      if (@{$cur->{w}} || @{$cur->{hd}}) { push @it, $cur }
+      elsif (@it && ($it[-1]{paren} // "") eq ")" && $k->{op} !~ /^[()]$/) { $it[-1]{after} = $k->{op} }  # `) | bash`
       push @it, {paren => $k->{op}} if $k->{op} eq "(" || $k->{op} eq ")";
       $cur = {w => [], hd => []}; next }
     if ($k->{hd}) { push @{$cur->{hd}}, $k } else { push @{$cur->{w}}, $k } }
   $cur->{after} = ""; push @it, $cur if @{$cur->{w}} || @{$cur->{hd}};
   return @it }
+# pipes(@items) -> per item, 1 when a LATER stage of its pipeline runs stdin as code (fix round 3): a pipeline is
+# one unit, a `( )` subshell, `{ }` group or if/for/while/until/select/case block counting as one of its stages.
+my %OPEN = ("{" => "}", if => "fi", for => "done", while => "done", until => "done", select => "done", case => "esac");
+my %KEEP = map { $_ => 1 } qw(then do else elif ! time);
+sub pipes { my @it = @_; my @pex = (0) x @it; my @fr;
+  my $fin = sub { my $f = shift; my @g = @{$f->{st}}; my $j = 0;
+    for my $x (1 .. $#g) { $j = $x if grep { stdin_code($it[$_]) } @{$g[$x]} }
+    for my $x (0 .. $j - 1) { $pex[$_] = 1 for @{$g[$x]} }
+    $f->{st} = [[]] };
+  my $open = sub { push @fr, {close => shift, st => [[]]} };
+  my $close = sub { my $c = shift; return unless @fr && $fr[-1]{close} eq $c; $fin->($fr[-1]); pop @fr };
+  my $sep = sub { my $op = shift // ""; return unless @fr;
+    if ($op =~ /^\|&?$/) { push @{$fr[-1]{st}}, [] } elsif ($op ne "") { $fin->($fr[-1]) } };
+  $open->("");
+  for my $n (0 .. $#it) { my $x = $it[$n];
+    if (($x->{paren} // "") eq "(") { $open->(")"); next }
+    if (($x->{paren} // "") eq ")") { $close->(")"); $sep->($x->{after}); next }
+    for my $y (@{$x->{w}}) { last if $y->{q} || $y->{raw} ne $y->{lit}; my $l = $y->{lit};
+      if ($l =~ /^(\}|fi|done|esac)$/) { $close->($l); next }
+      if ($OPEN{$l}) { $open->($OPEN{$l}); next if $l eq "{"; last }
+      last unless $KEEP{$l} }
+    push @{$_->{st}[-1]}, $n for @fr;
+    $sep->($x->{after}) }
+  $fin->($_) for reverse @fr;
+  return @pex }
 sub relex {  # quoted text a string executor runs: analyze it as code; nothing recognisable is a BAD
   my ($text, $d, $st) = @_; my $before = $SEEN;
   my ($t) = lex($text, 0, 0, $d + 1); my $s2 = $$st; analyze($t, 1, $d + 1, 0, \$s2);
   rec("BAD") if $SEEN == $before }
 sub analyze {  # (tokens, executor context inherited, depth, top level, \cd-state) -> records
-  my ($t, $ein, $d, $top, $st) = @_; my @it = segs($t); my @stack;
+  my ($t, $ein, $d, $top, $st) = @_; my @it = segs($t); my @stack; my @pex = pipes(@it);
   my ($last) = grep { !$_->{paren} } reverse @it;
   for my $n (0 .. $#it) { my $it = $it[$n];
     if ($it->{paren}) { if ($it->{paren} eq "(") { push @stack, $$st } elsif (@stack) { $$st = pop @stack } next }
     # Executor context is judged per segment (R6: quoted text given to any other command is a mention): this
-    # segment is a listed executor, or it pipes into a shell that reads its stdin as code (`printf '...' | bash`).
-    my ($nx) = grep { !$_->{paren} } @it[$n + 1 .. $#it];
-    my $ex = ($ein || is_exec($it) || ($it->{after} =~ /^\|&?$/ && $nx && pipesh($nx))) ? 1 : 0;
+    # segment is a listed executor, or a later stage of its pipeline runs stdin as code (`printf '...' | bash`).
+    my $ex = ($ein || is_exec($it) || $pex[$n]) ? 1 : 0;
     my $w = $it->{w}; my $k = cmdidx($w); my $cw = $k < @$w ? base($w->[$k]{lit}) : "";
     my $api = ($cw =~ /^(curl|wget|http|https|xh)$/ || grep { $_->{lit} eq "api" } @$w) ? 1 : 0;
     for my $x (@$w) { for my $sub (@{$x->{subs}}) { my $s2 = $$st; analyze($sub, $ein, $d + 1, 0, \$s2) } }
@@ -875,15 +938,21 @@ fi
 # The selector of each invocation from the shared tokenizer (`_sh_tok args`, Q1), the gate's own classifier: the
 # first operand that is not a flag or a flag's value, so `--squash 4242` and `4242 --squash` resolve alike. A
 # trailing `# ...` is a shell comment, so `gh pr merge #4242` names no selector (gh merges the cwd's branch: state
-# L). "-" marks none; a tokenizer failure leaves no line, which no check below accepts (state L).
-_tok_scan=$(_sh_tok args <<<"$_scan_args" | cut -f1 | sed 's/^$/-/' || true)
-_tok_cmd=$(_sh_tok args <<<"$_cmd_args" | cut -f1 | sed 's/^$/-/' || true)
+# L). "-" marks none; a tokenizer failure leaves no line, which no check below accepts (state L). Without perl
+# there is no tokenizer: each residue's first word is the selector, as before the shared tokenizer (fix round 3).
+if command -v perl >/dev/null 2>&1; then
+  _tok_scan=$(_sh_tok args <<<"$_scan_args" | cut -f1 | sed 's/^$/-/' || true)
+  _tok_cmd=$(_sh_tok args <<<"$_cmd_args" | cut -f1 | sed 's/^$/-/' || true)
+else
+  _tok_scan=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_scan_args" || true)
+  _tok_cmd=$(awk '{ print ($1 == "" ? "-" : $1) }' <<<"$_cmd_args" || true)
+fi
 _pr_nums=$(sed 's/^#//' <<<"$_tok_scan" | grep -E '^[0-9]+$' | sort -u || true)
 MERGE_TARGET_WHY=""
 if [[ "$_tok_scan" != "$_tok_cmd" ]]; then
   MERGE_TARGET_WHY="the gh pr merge invocations differ once quoted text is removed"
 elif grep -qvE '^#?[0-9]+$' <<<"$_tok_scan"; then
-  MERGE_TARGET_WHY="a gh pr merge invocation does not name a bare PR number; put the number right after 'gh pr merge'"
+  MERGE_TARGET_WHY="a gh pr merge invocation does not name a bare PR number; name one PR number as its only operand"
 elif [[ "$(grep -c . <<<"$_pr_nums" || true)" != "1" ]]; then
   MERGE_TARGET_WHY="more than one PR number; merge one PR per command"
 elif [[ "$_REPO_PTR" == "1" && "$_REPO_SAME" != "1" ]]; then

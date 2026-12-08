@@ -33,6 +33,9 @@ R6 set the contract and its residuals:
 
 > The gate refuses a command that would run `gh pr merge|ready`, a GraphQL merge, arm, enqueue or ready mutation, or a `pulls/<n>/merge` call against a held PR: the words appear outside quotes, or in a quoted string or heredoc handed to `bash|sh|zsh -c`, `eval`, `xargs`, `watch`, or a `python|node|perl` `-c`/`-e` or heredoc. Quoted text given to any other command is a mention and passes. Out of scope, because the record and transcript are agent-writable and these shapes are deliberate: a quoted subcommand word; a command stored in a variable or a script file and run later; an executor not on that list; the REST branch-merge endpoint `repos/<o>/<r>/merges`; a PR in another repository (holds are per repository); and a go reused after a new push unless the command carries `--match-head-commit`.
 
+Under R6's dissent (a missing ordinary executor is added to the list), fix rounds 2 and 3 added: executors are judged per pipeline, not per command, so an `xargs` in one segment does not turn another segment's quoted text into a run; and a pipeline stage that runs stdin as code (a shell or interpreter, `ruby` included, with no script operand; `xargs` or `parallel` running a shell, an interpreter or `gh`; a bare `parallel`) makes every earlier stage's quoted text a run.
+Inline interpreter code that runs stdin lines as data (`perl -ne 'system $_'`) stays out of scope as a deliberate shape.
+
 - **Store.** `session-state.sh record_hold <branch> <text>` writes one file per branch under `$(git rev-parse --git-common-dir)/soleur-session-state/holds/`, beside the existing lease files and outside the worktree.
   It holds the `Operator-authorizes:` line, the exact branch name and `recorded_at`.
   The write is a same-directory temp file renamed into place and read back whole, so a stale record or a concurrent writer reads as a failure.

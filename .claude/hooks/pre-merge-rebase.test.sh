@@ -3686,6 +3686,52 @@ t_sh50_selector_after_flag() {
   _verdict "T-SH50 'gh pr merge --squash 4242' reaches the same review/sync verdict" "$ok" "out=${PRF_OUT:0:300}"
 }
 
+# --- T-SH51..T-SH52: fix-round 3 of the #13709 review ----------------------------------------------------
+t_sh51_pipeline_is_one_unit() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # A pipeline is one unit (groups and subshells included): every earlier stage's quoted text is code when ANY
+  # later stage runs stdin as code -- a shell or interpreter with no script operand, inline code that reads stdin
+  # and runs it, or xargs/parallel whose utility is a shell, an interpreter or gh.
+  _sh_each "T-SH51 a pipeline whose later stage runs stdin as code" "$tmp" "$tmp/wt-feat-o" "" \
+    "echo 'pr merge 4242' | xargs gh" "echo 'gh pr merge 4242' | xargs -I{} bash -c '{}'" \
+    "{ echo 'gh pr merge 4242'; } | bash" "(echo 'gh pr merge 4242') | bash" \
+    "echo 'gh pr merge 4242' | tee /dev/null | bash" \
+    "echo 'gh pr merge 4242' | python3 -c 'import sys,os; os.system(sys.stdin.read())'" \
+    "echo 'gh pr merge 4242' | bash -o pipefail" "for i in 1; do echo 'gh pr merge 4242'; done | bash" \
+    "echo 'gh pr merge 4242' | parallel" "echo 'gh pr merge 4242' | xargs -n 1 sh -c" \
+    "echo 'gh pr merge 4242' | bash -s x" "echo 'gh pr merge 4242' | python3 -" "echo 'gh pr merge 4242' | node"
+  # printf's format is relexed as shell text (`\0` reads as `0`), so the selector is not a PR number.
+  _sh_each "T-SH51 printf into xargs -0 bash -c" "$tmp" "$tmp/wt-feat-o" "cannot be resolved" \
+    "printf 'gh pr merge 4242\\0' | xargs -0 bash -c"
+  local c
+  for c in "echo 'gh pr merge 4242' | bash -c cat" "echo 'gh pr merge 4242' | bash script.sh" \
+           "echo 'gh pr merge 4242' | xargs echo" "echo 'gh pr merge 4242'; echo x | bash" \
+           "(echo 'gh pr merge 4242'); echo x | bash" \
+           "echo 'gh pr merge 4242' | python3 -c 'import sys; print(sys.stdin.read().upper())'"; do
+    rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+    _sh_run "$tmp" "$tmp/wt-feat-x" "$c"
+    _sh_passes "T-SH51 a later stage that does not run stdin as code, or another pipeline, in the held session: '$c' -> allowed"
+  done
+}
+t_sh52_no_perl_review_sync_selector() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat-x -
+  _sh_path_without "$tmp/nop" perl
+  local ok=1; PATH="$tmp/nop" command -v perl >/dev/null 2>&1 && ok=0
+  _verdict "T-SH52 precondition: the PATH has no perl" "$ok" "perl=$(PATH="$tmp/nop" command -v perl)"
+  # No hold: without perl the review/sync path reads the selector as the residue's first word (no tokenizer).
+  _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
+  local first="$PRF_RC|$PRF_OUT"
+  ok=1; [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" && "$(_prf_context)" == *"is not PR #4242's checkout"* ]] || ok=0
+  _verdict "T-SH52 with perl, 'gh pr merge 4242 --squash' from the root resolves PR 4242 (state P)" "$ok" "out=${PRF_OUT:0:300}"
+  PATH="$tmp/nop" _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
+  ok=1; [[ "$PRF_RC|$PRF_OUT" == "$first" ]] || ok=0
+  _verdict "T-SH52 without perl and no hold, the same command reaches the same verdict" "$ok" "out=${PRF_OUT:0:300}"
+}
+
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _verdict_selftest() {
@@ -3854,7 +3900,9 @@ for _case in \
   t_sh47_executor_per_segment \
   t_sh48_no_perl \
   t_sh49_watchdog_without_timeout \
-  t_sh50_selector_after_flag; do
+  t_sh50_selector_after_flag \
+  t_sh51_pipeline_is_one_unit \
+  t_sh52_no_perl_review_sync_selector; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -3874,7 +3922,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=133
+EXPECTED_CASES=135
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2
