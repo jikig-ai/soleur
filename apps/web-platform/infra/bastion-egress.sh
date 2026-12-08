@@ -37,6 +37,7 @@ STAMP=/run/bastion-egress.ok
 # <hostname> soleur-egress: <consumer> [optional]. @SENTRY_INGEST_HOST@ and @BASTION_LOGS_INGEST_HOST@
 # are read from $ENV_FILE (rendered from var.sentry_dsn and bastion.tf's Logs ingest URL), so a DSN or
 # source change is a replace input, not a script edit. bastion-lint.py requires exactly one optional row.
+# The Logs row's root-only rule also carries bastion-jump-log.service's posts (#12867 J-log); it cites one unit.
 ALLOW='
 archive.ubuntu.com    soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
 security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
