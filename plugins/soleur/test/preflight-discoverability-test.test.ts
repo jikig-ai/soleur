@@ -3209,7 +3209,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/zot-fill-rate-probe.sh`)
   // reads the SOLEUR_ZOT_DISK stream through Better Stack's authenticated query API. NO SUBSTITUTE: the store's fill
   // level is emitted only into that telemetry, which has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 111;
+  // 111 -> 112 on 2026-12-08 (#12867, PR #13763 J-b/J-c jump-flip plan): the new entry is
+  // `2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/bastion-jump-log-read.sh`)
+  // reads the bastion's J-log lines through `scripts/betterstack-query.sh` with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}.
+  // NO SUBSTITUTE: the jump log lives only in the bastion's Better Stack source, which has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 112;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

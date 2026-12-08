@@ -1,0 +1,61 @@
+# Tasks: J-b1 / J-b2 / J-c jump-holder flip (Ref #12867)
+
+Plan: `knowledge-base/project/plans/2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`.
+Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner's typed go naming the exact command.
+
+## 0. Plan update at J-a merge (blocked: `Gate: pr-merged 13684`)
+
+- [ ] 0.1 Confirm `apps/web-platform/infra/bastion-ssh-host-key.pub` on main carries the key line (J-a T2); stop if not.
+- [ ] 0.2 Resolve every [at J-a merge] item: rehearsal input name, alias names, probe function and reason words, tftest run names, the `User` of the web-2 hop.
+- [ ] 0.3 Derive the F7 set from `on:` triggers (bridge callers ∪ `terraform` on `apps/web-platform/infra`), map `workflow_call`-only files to callers, pin the count in a test.
+- [ ] 0.4 Measure the per-PR merge-trigger table (push workflows' `paths` vs each PR's files).
+- [ ] 0.5 Copy UF-a/UF-b/UF-c commands and the "after" delay from the archived plan's UF table.
+- [ ] 0.6 Cite J-a's C2 refusal of a CI-key rotation while the holder is `bastion` (R11), or note J-b2 adds it.
+- [ ] 0.7 Run Guard 2's mutations against `terraform-target-parity.test.ts` and `web-hosts-generic.test.sh`.
+- [ ] 0.8 Record a dated plan update; any moved Rulings premise goes back to the CTO.
+
+## 1. J-b1 RED
+
+- [ ] 1.1 Guard 1 rows in `write-ssh-config.test.sh` (`ssh -G` resolved values per hop; rehearsal-off golden; mutation rows).
+- [ ] 1.2 Census row in `tests/scripts/test-no-tofu-ssh.sh`: only `jump-dial-probe.yml` sets the rehearsal input.
+- [ ] 1.3 Probe rows: each `SOLEUR_JUMP_REHEARSAL` terminal state; holder-not-web-1 refusal; `targets=3`; `SOLEUR_JUMP_DIAL` lines byte-unchanged.
+- [ ] 1.4 `jump-flip-preflight.test.sh` rows per act over fixtures; unreadable is `unverified`.
+
+## 2. J-b1 GREEN
+
+- [ ] 2.1 Generator rehearsal mode (`--holder bastion`, `jump` block via web-1 entry and web-2 hop).
+- [ ] 2.2 Probe `arm` input and the `via-web-2` arm; header text updated.
+- [ ] 2.3 `apps/web-platform/infra/scripts/jump-flip-preflight.sh`.
+- [ ] 2.4 Docs: ledger rehearsal row and `/13` fix; C4 `hetzner -> bastion` edge (regenerate `model.likec4.json`); one ADR-327 line; `bastion-host.md` and `breach-access-log-investigation.md` (rehearsal windows; "merge J-c" line).
+- [ ] 2.5 Full battery, run detached; read the exit-code files.
+
+## 3. J-b1 revert
+
+- [ ] 3.1 Inverse-diff branch on J-b1's head, rehearsed against every gate in a scratch worktree, opened as a draft.
+
+## 4. J-b1 ship
+
+- [ ] 4.1 Draft PR body: first line answers "does merging this alone change production?"; Ref #12867.
+- [ ] 4.2 File the removal issue for the arm and the rehearsal input, triggered by #12871.
+- [ ] 4.3 Ready only after `jump-flip-preflight.sh --act jb1-merge` is all `ok`.
+
+## 5. J-b1 merge and dispatch (one typed go naming both commands)
+
+- [ ] 5.1 Post-merge push-apply prints `jump_up ... reason=ok holder=web-1` (red: merge the revert).
+- [ ] 5.2 Rebuild the revert as `git revert <squash>` on main, patch-id check, green.
+- [ ] 5.3 `--act jb1-dispatch`, then the dispatch; record the staleness tuple, verdict and run window in `jb-evidence.md`.
+- [ ] 5.4 J-log read at least one `alive` interval later: `outcome=jump-use reason=none`, every event inside the window.
+
+## 6. J-b2 and J-c
+
+- [ ] 6.1 J-b2 from main: tftest RED→GREEN; Guard 2 assertions; docs worded against the variable (ADR-220 sweep, ADR-114, ADR-327, ledger, C4, breach runbook); legal sweep recorded.
+- [ ] 6.2 J-b2: the R13 keeper workflow and its tests; the R11 `bastion.test.sh` JUMP lock row; file the R12 follow-up issue.
+- [ ] 6.3 J-c from J-b2's head: `variables.tf`, two tftest rows, one ADR-327 sentence; draft, green.
+- [ ] 6.4 Rehearse J-c's `rebase --onto` rebuild in a scratch worktree; record CI wall-clock.
+- [ ] 6.5 Copy `## Holds carried to J-b2 and J-c` into J-b2's plan.
+
+## 7. J-b2 merge and UF-d (one typed go naming both commands)
+
+- [ ] 7.1 `--act jb2-merge` all `ok`; ask once whether the J-c go is given in advance.
+- [ ] 7.2 "During" read; J-c rebuilt on the squash and green; `--act post-flip`; UF-d within 1 h.
+- [ ] 7.3 UF-a/UF-b/UF-c "during" and "after"; close J-b1's revert PR; the stop rule decides J-c.
