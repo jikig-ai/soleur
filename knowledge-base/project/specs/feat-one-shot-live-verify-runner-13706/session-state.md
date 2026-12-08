@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-08-fix-live-verify-runner-ubuntu-2604-playwright-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-live-verify-runner-13706-20261208T173514Z
-- cto_spawns=1
+- cto_spawns=2
 
 ### Errors
 

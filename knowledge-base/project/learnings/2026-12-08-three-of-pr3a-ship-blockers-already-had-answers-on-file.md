@@ -95,6 +95,17 @@ docker detour depends on when the detour started, which was not recorded. Until 
 `(ulimit -s unlimited && bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <paths>)`; the
 `&&` keeps the gate from running at the old limit on a host whose hard limit refuses the raise.
 
+> **Correction 2026-12-08 (#10082 fix PR, #13738).** The 32768/65536/262144 row above does not
+> reproduce, and the sentence after the table that says a doubled limit is enough is superseded.
+> Same host, semgrep 1.188.0, soft limit set with `ulimit -S -s N`, hard limit unlimited: every
+> finite N tested, 8192 through 4194304 KB, segfaults with `semgrep-core exited with -11`. Only
+> `unlimited` passes. The workaround above also has a trap: a bare `ulimit -s N` sets the HARD limit
+> too, so a later raise in the same shell fails with "Operation not permitted". Use `ulimit -S -s`.
+> `review-scan-gate.sh` now raises the soft limit to `unlimited` (falling back to the hard limit)
+> inside the subshell that runs semgrep. The plan's Research Reconciliation holds the measurement;
+> `knowledge-base/project/specs/feat-one-shot-live-verify-runner-13706/ac9-evidence.md` holds the
+> gate run and the negative control.
+
 ## 4. live-verify cannot run on the ubuntu-26.04 runner (#13706)
 
 **What happened.** The `live-verify` job of `web-platform-release.yml` runs on `ubuntu-latest`, which now
