@@ -315,11 +315,11 @@ GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{pr
 BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
 END_LINE = "# END host-script extraction (#5921)"
 # The block's template variables: names server.tf's pinned templatefile() call passes (UD_ARGS),
-# and exactly BLOCK_VAR_COUNT distinct ones. Adding a `${name}` to the block changes the count
-# (review it, then update the count); replacing one with another arg does not, and only changes
-# a value, which is the "variable values" limit above. (Derived, not listed: a literal list would name a
-# deploy-channel credential in a file that also pins a `doppler run` line, which the trio census
-# reads as a new consumer needing a baseline row; tests/scripts/test-trio-baseline-census.sh.)
+# and exactly BLOCK_VAR_COUNT distinct ones. Adding a new `${name}` to the block changes the count
+# (review it, then update the count); replacing one with an unused arg does not, and only changes
+# a value, which is the "values server.tf passes" limit above. (Derived, not listed: a literal
+# list would name a deploy-channel credential in a file that also pins a `doppler run` line,
+# which the deploy-channel trio census reads as a new consumer needing a baseline row.)
 BLOCK_VARS = UD_ARGS
 BLOCK_VAR_COUNT = 9
 # The closed template subset this test models exactly. cloud-init.yml uses nothing else today. A
