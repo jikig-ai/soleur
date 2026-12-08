@@ -196,6 +196,23 @@ describe("pr-merge-poll BEHIND contract", () => {
     expect(item).toMatch(/a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]`;/);
   });
 
+  // One predicate for the sweep and its known negatives, so neither can drift from the other.
+  const pollExitBad = (t: string): string[] => {
+    const bad: string[] = [];
+    for (const m of t.matchAll(/any poll exit(.{0,40})/gi)) {
+      if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.disarmed\]|disarmed)\\?`/.test(m[1])) bad.push(`any poll exit${m[1]}`);
+    }
+    return bad;
+  };
+
+  test("the poll-exit sweep predicate refuses a capitalised, an unclosed and a look-alike carve-out", () => {
+    expect(pollExitBad("Any poll exit: run sync.")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `disarmed and sync")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `[ship.phase7.disarmedX]`")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `[ship.phase7.disarmed]` (a stop)")).toEqual([]);
+    expect(pollExitBad("any poll exit but `disarmed`), then")).toEqual([]);
+  });
+
   test("every 'any poll exit' clause in lib/ and skills/ carves out [ship.phase7.disarmed] (sweep, not a site list)", () => {
     // c106363381 fixed seven of these by hand; a new copy of the old wording would reopen the sync-after-disarm window.
     const roots = ["lib", "skills"].map((d) => resolve(PLUGIN_ROOT, d));
@@ -212,10 +229,8 @@ describe("pr-merge-poll BEHIND contract", () => {
     const bad: string[] = [];
     for (const f of files) {
       const t = readFileSync(f, "utf-8");
-      for (const m of t.matchAll(/any poll exit(.{0,40})/gi)) {
-        sites.push(f);
-        if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.disarmed\]|disarmed)\\?`/.test(m[1])) bad.push(`${f}: any poll exit${m[1]}`);
-      }
+      for (const _ of t.matchAll(/any poll exit/gi)) sites.push(f);
+      for (const b of pollExitBad(t)) bad.push(`${f}: ${b}`);
     }
     expect(sites.length).toBeGreaterThanOrEqual(11);
     expect(bad).toEqual([]);

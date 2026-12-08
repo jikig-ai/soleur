@@ -359,6 +359,11 @@ if (( EXTRACT_OK )); then
     [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" && "$(git -C "$REPO" rev-parse HEAD)" != "$HEADSHA" ]] \
       && grep -qx 'TOKEN_SWEEP blocked: HEAD moved during the sweep; run this block again on the new head' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
     row "T12 HEAD moved during the sweep -> blocked, no receipt for either head" $?; fi
+  if want T14; then mk_row t14; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=sh -c "echo z >> sub/dir/f"\nTOKEN_SWEEP selected=1'
+    run_block token
+    [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] \
+      && grep -qx 'TOKEN_SWEEP blocked: a tracked file changed during the sweep; restore it, then run this block again' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
+    row "T14 a suite modifies a tracked file during the sweep -> blocked, no receipt" $?; fi
   if want T13; then mk_row t13; printf 'node_modules/\n' > "$REPO/.gitignore"; git -C "$REPO" add -A && git -C "$REPO" commit -q -m ignore
     mkdir -p "$REPO/node_modules/pkg" && echo m > "$REPO/node_modules/pkg/index.js"; pf_says 0 'TOKEN_SWEEP selected=0'
     run_block token; H13="$(git -C "$REPO" rev-parse HEAD)"
@@ -444,9 +449,10 @@ PY
   mrow 47 R22 "liveness always tests a process group (the nohup fallback has none)" 's.replace("if [ -f \"$D/pg\" ]; then kill -0 -- -\"$1\"; else kill -0 \"$1\"; fi", "kill -0 -- -\"$1\"")'
   mrow 48 R18 "the launcher keeps an earlier run's pg file" 's.replace(" \"$D/verdict\" \"$D/pg\" || exit 2", " \"$D/verdict\" || exit 2")'
   mrow 49 T9 "token sweep skips the origin/main fetch" 's.replace("git fetch --no-tags --quiet origin main || {", "true || {")'
-  mrow 50 T10 "token sweep runs on a dirty tree" 's.replace("[ -z \"$(git status --porcelain --untracked-files=all)\" ] || {", "true || {")'
+  mrow 50 T10 "token sweep runs on a dirty tree" 's.replace("[ -z \"$GS\" ] || { echo \"TOKEN_SWEEP blocked: uncommitted", "true || { echo \"TOKEN_SWEEP blocked: uncommitted")'
   mrow 51 T11 "token sweep ignores untracked files" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=no")'
   mrow 52 T12 "token sweep writes the receipt after HEAD moved" 's.replace("[ \"$(git rev-parse HEAD)\" = \"$H\" ] || {", "true || {")'
+  mrow 54 T14 "token sweep ignores a tracked file the sweep changed" 's.replace("GS=\"$(git status --porcelain --untracked-files=no)\" && [ -z \"$GS\" ] || {", "true || {")'
   mrow 53 T13 "token sweep counts ignored files as dirty" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=all --ignored")'
 fi
 
@@ -455,7 +461,7 @@ fi
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=97
+FLOOR=99
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1

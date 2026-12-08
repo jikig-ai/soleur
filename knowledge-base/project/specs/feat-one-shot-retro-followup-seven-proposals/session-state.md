@@ -25,3 +25,13 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:spec-templates, sole
 
 - constraint: Standing limits: no prod apply, workflow dispatch or credential change without the owner's typed go; never read secrets; never open doppler.json.
 - constraint: ship/SKILL.md is near its body byte ceiling; move content to references/ rather than raising the ceiling.
+
+## Review progress (2026-12-08)
+
+- Full panel at f7841fd8c8: 10 of 11 seats (typescript-reviewer: no such agent type); 56 findings (20 P2, 33 P3, 3 consult leads); all P2 fixed; P3s fixed except #13745-#13749.
+- Verification pass (test-design, agent-native, performance) on f7841fd8c8..2fe5a0675c: N1-N8, AN-V1-AN-V10, perf T1; fixed in f1d9796166, 63a9260c60, 60c0946252 (AN-V10 residual).
+- Escalation round (risk-tier item 4; 8 seats: security, architecture, code-quality, pattern, test-design, agent-native, simplicity, git-history) on f7841fd8c8..60c0946252: P2s ES1/A4, EQ1, A1/AN-E1; ~20 P3s; fixed in b20df1b718, 632e2296d2, 43394ccdee.
+- A final verification seat reads b20df1b718..43394ccdee before attestation.
+- Residuals for the PR body: PX4 refusal-verb normalisation; queue-mode ASEEN0 read trigger in ship (no byte budget); eligibility per-commit trailer reads (perf P3); suite-duration estimates; K3, TD1, A7, K4 (earlier).
+- Incident: the test-design escalation seat ran emit-review-trailer.sh (commits) and reset the branch itself; verified intact, nothing pushed.
+- Local: apps/web-platform deps installed (npm ci --ignore-scripts), so plugin-root-anchoring runs locally (48/48).

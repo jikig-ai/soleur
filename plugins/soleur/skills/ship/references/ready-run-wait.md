@@ -40,7 +40,8 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 2
   F="$(git rev-parse --absolute-git-dir)/token-sweep.out"; PF="${CLAUDE_PLUGIN_ROOT}/scripts/token-sweep-preflight.sh"
   D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; mkdir -p "$D" && rm -f "$D/token-sweep" || exit 2
-  [ -z "$(git status --porcelain --untracked-files=all)" ] || { echo "TOKEN_SWEEP blocked: uncommitted or untracked changes — the sweep runs on the working tree but attests HEAD; commit or remove them, then run this block again"; exit 1; }
+  GS="$(git status --porcelain --untracked-files=all)" || { echo "TOKEN_SWEEP blocked: git status failed; fix the checkout, then run this block again"; exit 2; }
+  [ -z "$GS" ] || { echo "TOKEN_SWEEP blocked: uncommitted or untracked changes — the sweep runs on the working tree but attests HEAD; commit or remove them, then run this block again"; exit 1; }
   [ -n "${CLAUDE_PLUGIN_ROOT}" ] || { echo "TOKEN_SWEEP blocked: plugin root unset — set it as the top of this file says (export CLAUDE_PLUGIN_ROOT=<root>), then run this block again"; exit 2; }
   [ -f "$PF" ] || { echo "TOKEN_SWEEP blocked: preflight-missing — update the Soleur plugin"; exit 1; }
   if [ -f scripts/token-sweep-registry.tsv ]; then git fetch --no-tags --quiet origin main || { echo "TOKEN_SWEEP blocked: fetching origin/main failed; a stale base can select too few sweeps. Fix the fetch (network, credentials), then run this block again"; exit 1; }; fi
@@ -52,6 +53,7 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   red=0; while IFS= read -r run; do echo "TOKEN_SWEEP running: $run"; ( cd "$TOP" && bash -c "$run" ) < /dev/null || { echo "TOKEN_SWEEP red: $run"; red=1; }; done < "$F.runs"
   [ "$red" -eq 0 ] || { echo "TOKEN_SWEEP blocked: a selected suite is red"; exit 1; }
   [ "$(git rev-parse HEAD)" = "$H" ] || { echo "TOKEN_SWEEP blocked: HEAD moved during the sweep; run this block again on the new head"; exit 1; }
+  GS="$(git status --porcelain --untracked-files=no)" && [ -z "$GS" ] || { echo "TOKEN_SWEEP blocked: a tracked file changed during the sweep; restore it, then run this block again"; exit 1; }
   echo "ok head=$H" > "$D/token-sweep" || exit 2; echo "TOKEN_SWEEP ok"
   ```
   <!-- ready-token-sweep:end -->
@@ -159,7 +161,7 @@ On `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale
 
 - `push first, then re-run this guard` or `head moved, re-run this guard`: push, then run all the steps again.
 - `headRefOid-unreadable`: `gh` could not read the PR's head. Check `gh auth status` and the PR number, then run all the steps again.
-- `lane-running pid=<N>` (launcher) or `lane still running pid=<N>` (verdict): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor (`timeout_ms: 1800000`) running `until ! kill -0 -- -<N> 2>/dev/null && ! kill -0 <N> 2>/dev/null; do sleep 15; done; echo "RATCHET_READY lane-gone"` (it waits while the lane's process group or its pid lives), then run all the steps again; Grok Build: run the same loop as a background Shell and AwaitShell on `pattern` `RATCHET_READY lane-gone` with the same bound. If that wait expires with the pid still alive, report the line and leave the PR a draft. If `ps -o args= -p <N>` shows that pid is not a lane run, delete `$D/pid` first. A second expiry of the step 2 wait ends here too: report the line and leave the PR a draft.
+- `lane-running pid=<N>` (launcher) or `lane still running pid=<N>` (verdict): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor (`timeout_ms: 1800000`) running `until ! kill -0 -- -<N> 2>/dev/null && ! kill -0 <N> 2>/dev/null; do sleep 15; done; echo "RATCHET_READY lane-gone"` (it waits while the lane's process group or its pid lives), then run all the steps again; Grok Build: run the same loop as a background Shell and AwaitShell on `pattern` `RATCHET_READY lane-gone` with the same bound. If that wait expires with the pid still alive, report the line and leave the PR a draft. If neither `ps -o args= -p <N>` nor, when `$D/pg` exists, `ps -o args= -g <N>` shows a lane run (the wrapper can die while its process group runs on), delete `$D/pid` first. A second expiry of the step 2 wait ends here too: report the line and leave the PR a draft.
 - `lane ABORT reason=<r>` or `no verdict line`: nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the steps again; you re-running the guard is the retry.
 - `RATCHET_LANE verdict=RED members=0 … dispatch=nothing-ran`: the lane measured nothing, so it cannot pass. List its members (`bash "$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh" --print-members`); if this diff selects none, report the line and leave the PR a draft.
 - RED with members: each `red-on-main member=<m>` line means main's latest completed ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line (a member that went RED or TIMEOUT) is this branch's defect: fix it, push, and re-run the guards. Never bypass the lane.

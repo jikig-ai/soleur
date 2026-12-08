@@ -43,6 +43,9 @@
 #                      a fix that moves or re-indents text is not a pure word deletion
 #                      either (a hunk with no removed token, a line join or split, an
 #                      inserted line, a deleted blank-only line, a changed indent)
+#                      Known residual: trailing or inner spacing changed beside a word
+#                      deletion still reads eligible (rendering-only); a whole-line plus
+#                      word deletion reads added-words (fails closed, wrong reason).
 #   prohibition-word   a removed word is a prohibition word; `n't` reads as ` not` (A3)
 #   code-text          a changed old-side line sits inside a fenced block (``` or ~~~,
 #                      fence lines included) in V's copy, or a removed token is not a
