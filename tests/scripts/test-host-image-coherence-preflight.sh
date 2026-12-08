@@ -155,7 +155,8 @@ t_missing_pinned_aborts() {
 #    code line; HOST_SCRIPTS_HASH is touched by its assignment and the compare only. A self-test
 #    runs render() on a probe and the whole check on known-bad edits of the real file.
 #    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
-#  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`.
+#  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`;
+#    the user_data expression is the pinned opening line, balanced one-line attributes, `}))`.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
@@ -228,6 +229,36 @@ check("tree-hash definition is the exact three-line form",
 check("user_data renders cloud-init.yml through the one fixed templatefile() call",
       len(exact(server, 'user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {')) == 1
       and len([l for l in code if "templatefile(" in l and "cloud-init.yml" in l]) == 1)
+# The whole expression, not only its opening line: a rewritten tail (`}) == "" ? "" : "<other>")`)
+# or an args line that closes the call and opens another (`x = 1 })) == "" ? "" :
+# base64gzip(templatefile("other.yml", {`) replaces user_data with every other pin intact. So the
+# args are one-line `name = expr` attributes, each balanced in (), {} and [] with no prefix
+# closing more than it opened (closing the map takes a `}` first, so a splice goes below zero),
+# and the first other code line is exactly `}))`. A bracket inside a string counts too: a false
+# red, never a false green.
+def balanced(line):
+    for a, z in ("()", "{}", "[]"):
+        d = 0
+        for c in line:
+            d += (c == a) - (c == z)
+            if d < 0:
+                return False
+        if d:
+            return False
+    return True
+ud = exact(server, 'user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {')
+ud_ok, ud_bad = len(ud) == 1, []
+if ud_ok:
+    k = ud[0] + 1
+    while k < len(server) and (not server[k] or is_comment(server[k])
+                               or re.match(r"[a-z_][a-z0-9_]*\s*=", server[k])):
+        l = server[k]
+        if l and not is_comment(l) and not balanced(l):
+            ud_bad.append(k + 1)
+        k += 1
+    ud_ok = k < len(server) and server[k] == "}))" and not ud_bad
+check(f"user_data's templatefile() args are balanced one-line attributes closed by exactly `}}))` "
+      f"(unbalanced lines {ud_bad})", ud_ok)
 lst = exact(server, "host_script_files = [")
 items_ok = len(lst) == 1
 if items_ok:
