@@ -1,0 +1,48 @@
+# Tasks: Inngest host dispatch pre-destroy interlocks
+
+Plan: `knowledge-base/project/plans/2026-12-08-fix-inngest-host-dispatch-pre-destroy-interlocks-plan.md`
+
+Closes #10544, #13360, #13535, #13663 and #13204 (version half; the zot half is carried by #13758).
+
+## Phase 0 - RED first
+
+- [ ] 0.1 Add refusal, must-pass and instrument-fault rows for `image`, `scope`, `names` in `apps/web-platform/infra/inngest-replace-preflight.test.sh` (stubbed `doppler`, `crane`, `curl`); see RED because the script is absent
+- [ ] 0.2 Add `inngest_replace_identity` rows to `tests/scripts/test-inngest-host-replace-gate.sh` (match, mismatch, no pin, bare-create recovery arm, non-numeric id, two live servers)
+- [ ] 0.3 Add wiring rows to `plugins/soleur/test/terraform-target-parity.test.ts` (bundle step position, key set, no `if`, env names, permissions; both jobs and `deploy-inngest-image`)
+- [ ] 0.4 Add the drift row to `apps/web-platform/test/seo-config-rules.test.ts`
+
+## Phase 1 - pre-destroy bundle
+
+- [ ] 1.1 Create `tests/scripts/lib/inngest-replace-preflight.sh` with `scope`, `image`, `names`, `all`; every refusal is `::error::[tag]` before any destroy; CR/LF strip and `[A-Za-z0-9_]` clamp on printed names
+- [ ] 1.2 `names`: extract the whole `CHKEOF` heredoc body from `cloud-init-inngest.yml` (indentation-tolerant, exactly one pair) and run it against a stub `doppler`
+- [ ] 1.3 `image`: install crane with the pinned `CRANE_SHA256` literal (guarded by `command -v crane`), read the baked `INNGEST_CLI_VERSION` and compare to `inngest.tf`; print the `mirror_only=true` backfill command for the zot half
+- [ ] 1.4 `scope --plan tfplan.json`: re-derive the arch from the plan's `after.server_type`
+
+## Phase 2 - id-pin and rehearsal
+
+- [ ] 2.1 Add input `expected_inngest_server_id`; extend `plan_only` and `apply_target` descriptions
+- [ ] 2.2 Add `inngest_replace_identity` (digits-only pin check first) and `inngest_replace_rehearsal_report` to `tests/scripts/lib/inngest-host-replace-gate.sh`
+- [ ] 2.3 Guard the apply, iid and liveness steps with `if: inputs.plan_only != true`; add `PLAN_ONLY` to the plan step and `Dispatch summary` env
+- [ ] 2.4 Add `inngest_host_replace` to `PLAN_ONLY_JOBS` in `tests/scripts/test-infra-privileged-tier-census.sh`; edit `inngest-host-replace-preflight.test.sh` for the second flip-read reference
+
+## Phase 3 - shared first-probe gate
+
+- [ ] 3.1 Create `tests/scripts/lib/inngest-first-probe-gate.sh <replace|birth>` from the two inline steps (five seams in the plan)
+- [ ] 3.2 Replace the inline steps in the replace job; add `Post-birth liveness gate` and `timeout-minutes: 40` to `inngest_host`
+- [ ] 3.3 Re-point `inngest-host-replace-liveness-gate.test.sh` and the B10 rows
+
+## Phase 4 - deploy-inngest-image
+
+- [ ] 4.1 Add job `permissions` and the `Scope preflight (#13535)` step before the webhook; pin by a wiring suite
+
+## Phase 5 - disclosure and docs
+
+- [ ] 5.1 Amend ledger row 6 in `scripts/encryption-posture-ledger.json`; run `lint-encryption-posture.py`, `web-hosts-generic.test.sh`, `seo-config-rules.test.ts`
+- [ ] 5.2 Update `inngest-server.md`, `apply-web-platform-infra-job-rationale.md`, ADR-100 addendum
+- [ ] 5.3 Add the script path to the `CRANE_SHA256` parity loop in `inngest-bootstrap-mirror-only.test.sh`
+
+## Phase 6 - registration and byte budget
+
+- [ ] 6.1 `python3 scripts/regenerate-shard-manifest.py --incremental --write`
+- [ ] 6.2 `wc -c` the apply workflow before and after; delta must be at most 0 (ceiling 488,000, counter 485,000)
+- [ ] 6.3 Run `actionlint`, `shellcheck`, `plugins/soleur/test/c4-count-parity.test.sh`, the tier census; PR body carries the byte delta and no operator checklist
