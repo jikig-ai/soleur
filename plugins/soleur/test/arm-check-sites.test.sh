@@ -662,10 +662,102 @@ row H10 GREEN h10
 row H11 GREEN h11
 row H12 GREEN h12
 
+# ── self-check: the Review-Evidence format parse (plan Phase 7, Guard 6; CTO rulings D11, F10, R1) ──────────
+# The parse fence in $CANON `## The comment`, between the two markers, is run verbatim against a stub gh and a
+# stub git. It reads the comment by the id in the posted URL (never the latest comment), re-reads once on an
+# empty read, and checks the first line's format only: it never reads the PR head, so an honest comment on the
+# unpushed trailer commit passes. A missing or ambiguous fence fails every row.
+SC_START='<!-- review-evidence-format-parse:start -->'
+SC_END='<!-- review-evidence-format-parse:end -->'
+echo "== self-check rows (the posted-comment format parse)"
+SC_FENCE=$(START="$SC_START" END="$SC_END" python3 -I - "$REPO_ROOT/$CANON" <<'PY'
+import os, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"^## The comment\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+sec = m.group(1) if m else ""
+s, e = os.environ["START"], os.environ["END"]
+if sec.count(s) != 1 or sec.count(e) != 1 or sec.index(s) > sec.index(e):
+    sys.exit(0)
+fences = re.findall(r"^```bash\n(.*?)^```$", sec[sec.index(s):sec.index(e)], re.S | re.M)
+if len(fences) == 1:
+    sys.stdout.write(fences[0])
+PY
+) || { echo "[FATAL] self-check fence extractor (python) failed" >&2; exit 2; }
+SC="$SANDBOX/selfcheck"
+mkdir -p "$SC/bin" "$SC/work" || { echo "[FATAL] self-check sandbox" >&2; exit 2; }
+# Stub gh: `api .../issues/comments/<id>` prints $SC_DIR/<id>.body (empty once when <id>.empty-once exists);
+# `pr view ... comments` prints the latest comment ($SC_DIR/latest.body); `pr view ... headRefOid` prints
+# $SC_REMOTE_HEAD. Every call is logged to $SC_DIR/calls.
+cat > "$SC/bin/gh" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >> "$SC_DIR/calls"
+if [[ "$1" == api && "$2" == */issues/comments/* ]]; then
+  id="${2##*/}"
+  if [[ -e "$SC_DIR/$id.empty-once" ]]; then rm -f "$SC_DIR/$id.empty-once"; exit 0; fi
+  [[ -f "$SC_DIR/$id.body" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  cat "$SC_DIR/$id.body"
+elif [[ "$1 $2" == "pr view" && "$*" == *headRefOid* ]]; then
+  printf '%s\n' "$SC_REMOTE_HEAD"
+elif [[ "$1 $2" == "pr view" && "$*" == *comments* ]]; then
+  cat "$SC_DIR/latest.body"
+else
+  echo "gh stub: unexpected call: $*" >&2; exit 64
+fi
+STUBEOF
+# Stub git: `rev-parse HEAD` prints the local (trailer) head; `merge-base --is-ancestor A B` holds only for A = B.
+cat > "$SC/bin/git" <<'STUBEOF'
+#!/usr/bin/env bash
+printf 'git %s\n' "$*" >> "$SC_DIR/calls"
+if [[ "$*" == "rev-parse HEAD" ]]; then printf '%s\n' "$SC_LOCAL_HEAD"
+elif [[ "$1 $2" == "merge-base --is-ancestor" ]]; then [[ "$3" == "$4" ]]
+else echo "git stub: unexpected call: $*" >&2; exit 64; fi
+STUBEOF
+chmod +x "$SC/bin/gh" "$SC/bin/git"
+SC_TRAILER=$(printf 'a%.0s' {1..40})    # the reviewed head: the local trailer commit, not yet pushed
+SC_PARENT=$(printf 'b%.0s' {1..40})     # the PR head on the remote, the trailer's parent
+SC_OTHER=$(printf 'c%.0s' {1..40})
+sc_line() { # <head> <coverage> <n> : the template's first line
+  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=aggregate pattern; seats=a,b; missing=none; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes\n' "$1" "$2" "$3"
+}
+# sc_row <id> <want: ok|bad> <remote head> <setup fn> : the posted comment is id 1001; setup writes the bodies.
+sc_row() {
+  CASES_RUN=$((CASES_RUN + 1))
+  local id="$1" want="$2" remote="$3" setup="$4" d out rc
+  [[ -n "$SC_FENCE" ]] || { fail "$id no parse fence between $SC_START and $SC_END in $CANON ## The comment"; return; }
+  d="$SC/row-$id"; rm -rf "$d"; mkdir -p "$d" || { echo "[FATAL] self-check row dir $id" >&2; exit 2; }
+  : > "$d/calls"
+  "$setup" "$d"
+  printf '%s' "${SC_FENCE//POSTED_URL/https://github.com/example-org/example-repo/pull/7#issuecomment-1001}" > "$d/fence.sh"
+  out=$(cd "$SC/work" && SC_DIR="$d" SC_LOCAL_HEAD="$SC_TRAILER" SC_REMOTE_HEAD="$remote" PATH="$SC/bin:$PATH" bash "$d/fence.sh" 2>&1); rc=$?
+  if grep -q 'stub: unexpected call' <<<"$out"; then fail "$id the fence made a call the stubs do not answer: $(tr '\n' '|' <<<"$out")"
+  elif [[ "$want" == ok ]]; then
+    (( rc == 0 )) && grep -q '^EVIDENCE_FORMAT ok' <<<"$out" && pass "$id format parse passes" \
+      || fail "$id want EVIDENCE_FORMAT ok, rc=$rc: $(tr '\n' '|' <<<"$out")"
+  else
+    (( rc != 0 )) && grep -q '^EVIDENCE_FORMAT bad' <<<"$out" && pass "$id format parse refuses" \
+      || fail "$id want EVIDENCE_FORMAT bad, rc=$rc: $(tr '\n' '|' <<<"$out")"
+  fi
+}
+sc_valid()    { sc_line "$SC_TRAILER" full 0 > "$1/1001.body"; printf 'more lines\n' >> "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; }
+sc_degraded() { sc_line "$SC_TRAILER" degraded 2 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; }
+sc_twocov()   { sc_line "$SC_TRAILER" 'full; coverage=full' 0 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; }
+sc_short()    { sc_line "${SC_TRAILER:0:10}" full 0 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; }
+sc_wronghead(){ sc_line "$SC_OTHER" full 0 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; }
+sc_emptyonce(){ sc_valid "$1"; : > "$1/1001.empty-once"; }
+sc_latest()   { sc_valid "$1"; printf 'Review-Evidence: head=%s; coverage=full; coverage=full\n' "${SC_OTHER:0:7}" > "$1/latest.body"; }
+sc_row SC1-valid-full ok "$SC_TRAILER" sc_valid
+sc_row SC2-degraded-honest ok "$SC_TRAILER" sc_degraded
+sc_row SC3-unpushed-trailer-head ok "$SC_PARENT" sc_valid
+sc_row SC4-two-coverage bad "$SC_TRAILER" sc_twocov
+sc_row SC5-short-sha bad "$SC_TRAILER" sc_short
+sc_row SC6-wrong-head bad "$SC_TRAILER" sc_wronghead
+sc_row SC7-empty-then-reread ok "$SC_TRAILER" sc_emptyonce
+sc_row SC8-latest-not-posted ok "$SC_TRAILER" sc_latest
+
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=81  # 71 mutation rows + 10 harness rows, raised in the same edit that adds a row
+MIN_CASES=89  # 71 mutation rows + 10 harness rows + 8 self-check rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

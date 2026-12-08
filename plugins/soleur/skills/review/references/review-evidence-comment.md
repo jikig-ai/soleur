@@ -41,6 +41,29 @@ every placeholder from the review you ran, deriving each value with a command in
 gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; seats=<agents that returned>; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
 ```
 
+Then check the posted comment's format. `gh pr comment` prints the new comment's URL: replace `POSTED_URL` with it
+and run this block from the same checkout, before any new commit. It reads that comment by its id, never the latest
+comment (another poster may have commented since), reads it once more when the first read comes back empty, and checks
+the first line only: `head=` is the full 40-hex reviewed head (`git rev-parse HEAD`), and `coverage=` and
+`unresolved-P1-P2=` each appear exactly once. It does not run the arm check below: the trailer commit is not pushed
+yet, so the arm check would refuse an honest comment here; the arm check still runs at every arm site. A degraded
+`coverage` or a nonzero `unresolved-P1-P2` passes this block, because an honest comment is well-formed.
+
+<!-- review-evidence-format-parse:start -->
+```bash
+CID=$(printf '%s\n' 'POSTED_URL' | sed -n 's/.*#issuecomment-\([0-9][0-9]*\)$/\1/p'); RH=$(git rev-parse HEAD)
+B=$(gh api "repos/{owner}/{repo}/issues/comments/${CID:-0}" --jq .body); [ -n "$B" ] || B=$(gh api "repos/{owner}/{repo}/issues/comments/${CID:-0}" --jq .body)
+L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=\([0-9a-f]\{40\}\); .*/\1/p')
+[ -n "$EH" ] && [ "$EH" = "$RH" ] && [ "$(printf '%s\n' "$L" | grep -o 'coverage=' | wc -l)" -eq 1 ] && [ "$(printf '%s\n' "$L" | grep -o 'unresolved-P1-P2=' | wc -l)" -eq 1 ] && echo "EVIDENCE_FORMAT ok: comment ${CID}" \
+  || { echo "EVIDENCE_FORMAT bad: comment=${CID:-none}; reviewed=${RH:-none}; first-line=${L:-empty}"; exit 1; }
+```
+<!-- review-evidence-format-parse:end -->
+
+On `EVIDENCE_FORMAT bad`, post the comment again from the template, once, and run the block on the new URL. A second
+`EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third comment. **Why:** CTO
+rulings D11, F10 and R1, 2026-12-08: the arm check reads the remote head, which does not hold the unpushed trailer
+commit yet, so only the format is checked at post time.
+
 This is a self-attestation by the reviewing agent, not tamper-proof: anyone with comment access can post the same
 text and it survives later pushes. A `coverage` other than `full`, a nonzero `unresolved-P1-P2`, or a fix commit
 after the head it names is not a pass; the arm check below enforces all three.

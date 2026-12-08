@@ -4,10 +4,14 @@
 # eval-harness gated-skills.json classifier gating, and append-only audit.jsonl trail.
 # Usage:
 #   proposal-queue.sh enqueue --id <id> --category <cat> --title <title> [--target-file <path>] [--run-id <id>] [--reviewed-coverage <full|sequential-fallback>] --body-file <path> [--queue-dir <dir>]
-#   proposal-queue.sh list [--status <pending-operator|approved|rejected|all>] [--queue-dir <dir>] [--json]
+#   proposal-queue.sh list [--status <pending-operator|approved|rejected|applied|all>] [--queue-dir <dir>] [--json]
 #   proposal-queue.sh show --id <id> [--queue-dir <dir>]
 #   proposal-queue.sh decide --id <id> --decision <approve|reject> --rationale <text> [--eval-verdict-file <path>] [--queue-dir <dir>]
+#   proposal-queue.sh apply --id <id> --pr <N> --rationale <text> [--queue-dir <dir>]
 #   proposal-queue.sh --discover
+# decide acts on pending-operator only and refuses approval headless. apply moves an approved proposal to applied
+# once its PR has merged (check `gh pr view <N> --json state` = MERGED first); it runs headless, because it records
+# an approval the operator already gave and grants none.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -16,12 +20,24 @@ REDACT_SH="${SOLEUR_RETROSPECTIVE_REDACT_SH:-$SCRIPT_DIR/retrospective-redact.sh
 GATED_SKILLS_JSON="${SOLEUR_GATED_SKILLS_JSON:-$SCRIPT_DIR/../../eval-harness/gated-skills.json}"
 
 if [[ $# -eq 0 ]]; then
-  echo "proposal-queue: subcommand required (enqueue|list|show|decide|--discover)" >&2
+  echo "proposal-queue: subcommand required (enqueue|list|show|decide|apply|--discover)" >&2
   exit 2
 fi
 
+usage() {
+  cat <<'EOF'
+usage: proposal-queue.sh <enqueue|list|show|decide|apply|--discover> [options]
+  enqueue --id <id> --category <cat> --title <title> --body-file <path> [--target-file <path>] [--run-id <id>] [--reviewed-coverage <full|sequential-fallback>]
+  list [--status <pending-operator|approved|rejected|applied|all>] [--json]
+  show --id <id>
+  decide --id <id> --decision <approve|reject> --rationale <text> [--eval-verdict-file <path>]   (pending-operator only; approve refused headless)
+  apply --id <id> --pr <N> --rationale <text>   (approved -> applied after PR N merged; runs headless)
+  every verb takes [--queue-dir <dir>]
+EOF
+}
+
 if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-  echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+  usage
   exit 0
 fi
 
@@ -66,6 +82,7 @@ JSON_OUT=0
 DECISION=""
 RATIONALE=""
 EVAL_VERDICT_FILE=""
+PR_NUMBER=""
 HEADLESS_FLAG=0
 
 while [[ $# -gt 0 ]]; do
@@ -108,10 +125,13 @@ while [[ $# -gt 0 ]]; do
     --eval-verdict-file)
       [[ $# -ge 2 ]] || { echo "proposal-queue: --eval-verdict-file requires a value" >&2; exit 2; }
       EVAL_VERDICT_FILE="$2"; shift 2 ;;
+    --pr)
+      [[ $# -ge 2 ]] || { echo "proposal-queue: --pr requires a value" >&2; exit 2; }
+      PR_NUMBER="$2"; shift 2 ;;
     --headless)
       HEADLESS_FLAG=1; shift ;;
     -h|--help)
-      echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+      usage
       exit 0 ;;
     --auto-apply)
       echo "proposal-queue: --auto-apply refused — all proposals are pending-operator only" >&2
@@ -131,7 +151,7 @@ trap 'rm -rf "$SCRATCH_DIR"' EXIT
 
 python3 - "$SUBCMD" "$QUEUE_DIR" "$REDACT_SH" "$GATED_SKILLS_JSON" "$SCRATCH_DIR" \
   "$PROP_ID" "$CATEGORY" "$TITLE" "$TARGET_FILE" "$RUN_ID" "$REVIEWED_COVERAGE" \
-  "$BODY_FILE" "$STATUS_FILTER" "$JSON_OUT" "$DECISION" "$RATIONALE" "$EVAL_VERDICT_FILE" <<'PY'
+  "$BODY_FILE" "$STATUS_FILTER" "$JSON_OUT" "$DECISION" "$RATIONALE" "$EVAL_VERDICT_FILE" "$PR_NUMBER" <<'PY'
 import datetime
 import fcntl
 import glob
@@ -159,7 +179,8 @@ import sys
     decision,
     rationale,
     eval_verdict_file,
-) = sys.argv[1:18]
+    pr_number,
+) = sys.argv[1:19]
 
 json_out = (json_out_s == "1")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -337,6 +358,8 @@ def render_proposal(meta: dict, body: str) -> str:
         "created_at",
         "decided_at",
         "decision_rationale",
+        "applied_at",
+        "applied_pr",
     ]
     lines = ["---"]
     for k in keys:
@@ -476,7 +499,10 @@ elif subcmd == "decide":
     meta, body = parse_proposal(prop_path)
     old_status = meta.get("status", "pending-operator")
     if old_status != "pending-operator":
-        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' is already in terminal status '{old_status}'\n")
+        sys.stderr.write(
+            f"proposal-queue: proposal '{prop_id}' is already decided (status '{old_status}'); "
+            "decide acts only on pending-operator proposals\n"
+        )
         sys.exit(1)
     live_req, live_target = check_gated_target(meta.get("target_file", "none"))
     eval_req = (meta.get("eval_gate_required") == "true") or live_req
@@ -528,6 +554,50 @@ elif subcmd == "decide":
             "eval_gate_required": eval_req,
             "eval_accepted": eval_accepted,
             "eval_target": eff_target,
+            "rationale": scrubbed_rat,
+        },
+    )
+    sys.exit(0)
+
+elif subcmd == "apply":
+    # The one transition apply makes: approved -> applied. No headless refusal here: apply records a merged PR
+    # against an approval the operator already gave and grants none (CTO ruling E3).
+    validate_id(prop_id)
+    if not re.match(r"^[1-9][0-9]{0,9}$", pr_number):
+        sys.stderr.write("proposal-queue: apply requires --pr <N>, the merged PR number\n")
+        sys.exit(2)
+    if not rationale:
+        sys.stderr.write("proposal-queue: --rationale is required for apply\n")
+        sys.exit(2)
+    prop_path = os.path.join(queue_dir, f"{prop_id}.md")
+    if not os.path.isfile(prop_path) or os.path.islink(prop_path):
+        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' not found\n")
+        sys.exit(2)
+    meta, body = parse_proposal(prop_path)
+    old_status = meta.get("status", "pending-operator")
+    if old_status != "approved":
+        sys.stderr.write(
+            f"proposal-queue: apply refused: proposal '{prop_id}' has status '{old_status}'; "
+            "only an approved proposal can be applied\n"
+        )
+        sys.exit(1)
+    scrubbed_rat = scrub_text(rationale, "file")
+    now = utc_now()
+    meta["status"] = "applied"
+    meta["applied_at"] = now
+    meta["applied_pr"] = pr_number
+    atomic_write(prop_path, render_proposal(meta, body))
+    append_audit(
+        queue_dir,
+        {
+            "timestamp": now,
+            "event": "applied",
+            "id": prop_id,
+            "category": meta.get("category", "skill"),
+            "target_file": meta.get("target_file", "none"),
+            "from_status": old_status,
+            "to_status": "applied",
+            "pr": int(pr_number),
             "rationale": scrubbed_rat,
         },
     )
