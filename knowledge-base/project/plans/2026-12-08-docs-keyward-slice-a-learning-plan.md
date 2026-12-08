@@ -43,8 +43,8 @@ guard or new task). 4.8 passed (no PAT-shaped tokens). Both cited rule IDs are a
 3. **The lesson 3 timing inference is backed by vendor docs.** Better Stack's API docs say a
    heartbeat "opens an incident when your cron job or service doesn't request its URL within the
    specified period plus grace seconds". With 60 + 30, the last ping was no later than about
-   06:29:06Z: after the deploy job started (06:28:59Z) but before its first host contact (Deploy via
-   webhook, 06:29:21Z). (Corrected at review: 06:29:18Z was a step start, not the job start.)
+   06:29:06Z: after the deploy job started (06:28:59Z) but before its first call to any host (Pre-rerun
+   lock probe, 06:29:18Z, to the web host). (Corrected at review: 06:29:18Z was a step start, not the job start.)
 
 ### New Considerations Discovered
 
@@ -224,7 +224,7 @@ Exoneration wording in a learning is out of its scope, but the wording still fol
 - `knowledge-base/project/learnings/2026-12-08-<slug>.md`. One learning, written by
   `soleur:compound`. Default location is the root of `learnings/`, date-prefixed, matching the
   2026-12-07 keyward sibling. `soleur:compound` picks the final slug and category. Suggested slug:
-  `keyward-slice-a-three-reds-whose-cause-was-not-the-diff`.
+  `keyward-slice-a-three-reds-whose-cause-was-not-the-diff` (renamed at review to `keyward-slice-a-three-reds-to-diagnose-outside-the-diff-first`, because lesson 3's cause is not established).
 - `knowledge-base/project/specs/feat-one-shot-keyward-slice-a-learning/tasks.md` (plan artifact).
 - `knowledge-base/project/specs/feat-one-shot-keyward-slice-a-learning/decision-challenges.md` (decision table).
 
@@ -271,13 +271,13 @@ Run `soleur:compound` with the three lessons and the evidence above. The file mu
 - **Lesson 3:** the timeline (last heartbeat ping no later than about 06:29:06, from Better Stack's
   documented rule that a heartbeat "opens an incident when your cron job or service doesn't request
   its URL within the specified period plus grace seconds", here 60 + 30;
-  06:28:59 deploy job start; 06:29:21 first host contact; 06:30:35 incident open; 06:30:39 gate
+  06:28:59 deploy job start; 06:29:18 first host call (lock probe); 06:30:35 incident open; 06:30:39 gate
   fail; 06:46:43 #13711 close; 06:57:35 re-run pass). Use the CTO-ruled wording (decision-challenges
   Item A as amended by D1–D3): the failure is correlated with a missed `inngest_prd` heartbeat from
   our own host's timer; the same-SHA re-run passed, so the failure did not reproduce on the same
   code; what made the beat stop is not established. Add the rule:
-  re-run the release once, same SHA, after the
-  `[ci/betterstack-incident] soleur-inngest-server-prd` mirror issue auto-closes; a second failure
+  re-run the newest refused release once, same SHA, after the Better Stack incident on the
+  `soleur-inngest-server-prd` heartbeat closes (the mirror issue lags; amended at review); a second failure
   points to a real cause; never apply this to an `inngest_link` flag flip. Link the runbook
   sections.
 - **Lesson 1 wording (decision-challenges Item B):** the per-ref classifier "detected it as a

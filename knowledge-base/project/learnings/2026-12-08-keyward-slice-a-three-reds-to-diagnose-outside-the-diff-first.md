@@ -1,5 +1,5 @@
 ---
-title: "keyward slice A: three reds whose cause was not the diff"
+title: "keyward slice A: three reds to diagnose outside the diff first"
 date: 2026-12-08
 module: keyward, tenant-integration, guard-vacuity-floor, ci-deploy
 category: workflow-issues
@@ -17,10 +17,10 @@ issues: ["#13620", "#13695", "#13711", "#13692"]
 pr: 13622
 ---
 
-# Learning: keyward slice A — three reds whose cause was not the diff
+# Learning: keyward slice A — three reds to diagnose outside the diff first
 
 Shipping keyward slice A (epic #13620, PR #13622, merge commit `64860a3213`, merged
-2026-12-08T06:15:01Z) hit three red signals whose cause sat outside the PR's own code path. Each
+2026-12-08T06:15:01Z) hit three red signals that pointed outside the PR's own code path. Each
 lesson below is about where to look first, so the next session does not debug its own diff.
 
 Sibling learning for the same PR (review fix rounds, a different topic):
@@ -148,8 +148,8 @@ these between the bound and the `if` stops the walk, so the bound is left out of
   `EXPECTED_OK=$(( … ))` works).
 
 Going forward, it looks for a bare `fi` on its own line at the `if`'s indentation. A one-line
-`if …; then …; fi` has none: it scored CONSTRUCTION until it was split across lines (the in-file
-history note ``which build_mutant cannot slice (it needs a standalone `fi`)``). If a later block
+`if …; then …; fi` has none: it scored CONSTRUCTION until it was split across lines (the history note
+in `scripts/guard-vacuity-floor.test.sh` ``which build_mutant cannot slice (it needs a standalone `fi`)``). If a later block
 at the same indentation does end in a bare `fi`, the slice runs on through that block instead.
 
 ### Prevention
@@ -185,10 +185,10 @@ Timeline (UTC, 2026-12-08):
 |---|---|
 | 06:28:59 | deploy job starts |
 | no later than about 06:29:06 | last `soleur-inngest-server-prd` heartbeat ping (inferred below) |
-| 06:29:21 | "Deploy via webhook" step, the job's first contact with the host |
+| 06:29:18 | "Pre-rerun lock probe" step, the job's first call to a host (the web host's `deploy-status` hook) |
 | 06:30:35 | Better Stack incident 1064631366 "Missed heartbeat" opens, mirrored as #13711 |
 | 06:30:39 | self-gate fails with `phase=request` |
-| 06:46 | incident resolves |
+| 06:46 | incident resolves (per #13711's resolve comment) |
 | 06:46:43 | #13711 auto-closes |
 | 06:57:35 | attempt 2 of the same run, same SHA, starts and passes |
 
@@ -196,9 +196,10 @@ The heartbeat is `resource "betteruptime_heartbeat" "inngest_prd"` in
 `apps/web-platform/infra/inngest.tf` (a 60 s period and a 30 s grace). Better Stack's API docs say
 a heartbeat "opens an incident when your cron job or service doesn't request its URL within the
 specified period plus grace seconds". Inferred, not measured: the last ping arrived by about
-06:29:06Z. That is about 7 s after the deploy job started (06:28:59Z) but about 15 s before its
-first contact with the host (Deploy via webhook, 06:29:21Z). So the beat stopped before the deploy
-touched the host.
+06:29:06Z. That is about 7 s after the deploy job started (06:28:59Z) but about 12 s before its
+first call to any host (Pre-rerun lock probe, 06:29:18Z, to the web host). The deploy reaches the
+Inngest host only later, through `ci-deploy.sh`'s self-gate. So the beat stopped before the deploy
+touched either host.
 
 ### Key Insight
 
