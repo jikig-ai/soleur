@@ -2939,6 +2939,269 @@ gh pr merge 4242 --disable-auto" \
   _verdict "T-D2 helper judges a 1 MB command inside 10 s (refused)" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc (124 = timed out)"
 }
 
+# =============================================================================
+# T-SH: session-hold gate (#13602 plan items 10/11, Guard 2). A record written by the real
+# `session-state.sh record_hold` under the fixture's git common dir; transcripts are synthesized
+# JSONL in the measured record shapes (typed prompt: type=user, origin.kind=human, isSidechain=false).
+# The deny rows assert the byte-exact refusal text, so a deny from any other gate fails them.
+# =============================================================================
+SS_CLI="$SCRIPT_DIR/../../plugins/soleur/scripts/lib/session-state.sh"
+SH_TEXT="session hold: ask the owner for a typed go naming this exact command."
+SH_GO_CMD="gh pr merge 4242 --squash"
+
+# _sh_rec <type-json-fields> <content-json> — one transcript line.
+_sh_rec() { jq -nc --argjson f "$1" --argjson c "$2" '{type: "user"} + $f + {message: {role: "user", content: $c}}'; }
+_sh_human() { _sh_rec '{"origin":{"kind":"human"},"isSidechain":false}' "$(jq -nc --arg t "$1" '$t')"; }
+
+# _sh_fixture <tmp> [branch=feat-x] [hold-branch=<branch>] — root + reviewed worktree pushed as PR 4242, and a
+# hold recorded for <hold-branch> ("-" = no record) through the real CLI, from inside the worktree.
+_sh_fixture() {
+  local tmp="$1" br="${2:-feat-x}" hb="${3:-${2:-feat-x}}"
+  _prf_setup "$tmp"
+  _prf_wt "$tmp" "$br"
+  local wt="$tmp/wt-$br"
+  _prf_commit "$wt" "chore: checkpoint" "Reviewed-By-Soleur: soleur:review"
+  git -C "$wt" push -q origin "$br"
+  _prf_pr "$tmp" 4242 "$br" "$(git -C "$wt" rev-parse HEAD)"
+  if [[ "$hb" != "-" ]]; then
+    (cd "$wt" && env -u SOLEUR_SESSION_STATE_ROOT bash "$SS_CLI" record_hold "$hb" "Operator-authorizes: $SH_GO_CMD") >/dev/null
+  fi
+  : > "$tmp/transcript.jsonl"
+}
+
+# _sh_run <tmp> <session-cwd> <command> [transcript-path; "-" = omit the field] — sets PRF_OUT/PRF_RC/PRF_REASON.
+_sh_run() {
+  local tmp="$1" cwd="$2" cmd="$3" tp="${4:-$1/transcript.jsonl}" payload
+  if [[ "$tp" == "-" ]]; then
+    payload=$(make_payload "$cwd" "$cmd")
+  else
+    payload=$(jq -nc --arg c "$cwd" --arg x "$cmd" --arg t "$tp" '{tool_input: {command: $x}, cwd: $c, transcript_path: $t}')
+  fi
+  PRF_RC=0
+  PRF_OUT=$(printf '%s' "$payload" | env -u SOLEUR_SESSION_STATE_ROOT -u CLAUDECODE PATH="$tmp/stub:$PATH" \
+    INCIDENTS_REPO_ROOT="$tmp/incidents" "$HOOK" 2>"$tmp/hook.err") || PRF_RC=$?
+  PRF_REASON=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"${PRF_OUT:-}" 2>/dev/null || true)
+}
+
+# _sh_held <label> <tmp> — refused by the session hold: deny, exact text, one incident row.
+_sh_held() {
+  local ok=1
+  [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" == "deny" && "$PRF_REASON" == "$SH_TEXT" ]] || ok=0
+  [[ "$(wc -l < "$2/incidents/.claude/.rule-incidents.jsonl" 2>/dev/null | tr -d ' ')" == "1" ]] || ok=0
+  _verdict "$1" "$ok" "rc=$PRF_RC decision=$(_prf_decision) reason=${PRF_REASON:0:200}"
+}
+# _sh_passes <label> — not refused by the hold, and the rest of the hook allowed it.
+_sh_passes() {
+  local ok=1
+  [[ "$PRF_REASON" != "$SH_TEXT" ]] || ok=0
+  [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" ]] || ok=0
+  _verdict "$1" "$ok" "rc=$PRF_RC decision=$(_prf_decision) reason=${PRF_REASON:0:200}"
+}
+
+t_sh1_hold_no_go() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good, carry on" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_held "T-SH1 hold + no go -> refused" "$tmp"
+  # The log line (stderr), not the refusal text, names the record file.
+  local ok=1; grep -qF "soleur-session-state/holds/feat-x.hold" "$tmp/hook.err" || ok=0
+  grep -qF "holds/feat-x.hold" <<<"$PRF_REASON" && ok=0
+  _verdict "T-SH1 the stderr line, not the refusal text, names the record file" "$ok" "err=$(head -c 300 "$tmp/hook.err")"
+}
+t_sh2_go_other_pr() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 4243 --squash`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_held "T-SH2 hold + go naming a different PR -> refused" "$tmp"
+}
+t_sh3_go_other_flags() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 4242 --merge`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_held "T-SH3 hold + go naming different flags -> refused" "$tmp"
+}
+t_sh4_exact_go_allows() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  { _sh_human "not yet"; _sh_human "go \`$SH_GO_CMD\`"; } > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_passes "T-SH4 hold + exact go -> falls through to the other gates (allowed)"
+}
+t_sh5_go_only_in_non_human_records() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  local go; go=$(jq -nc --arg t "go \`$SH_GO_CMD\`" '$t')
+  local shape name
+  while IFS='|' read -r name shape; do
+    { _sh_human "hold on"; _sh_rec "$shape" "$go"; } > "$tmp/transcript.jsonl"
+    rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+    _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+    _sh_held "T-SH5 hold + the go only in a $name record -> refused" "$tmp"
+  done <<'SHAPES'
+isMeta|{"origin":null,"isMeta":true,"isSidechain":false}
+compaction-summary|{"origin":null,"isCompactSummary":true,"isSidechain":false}
+task-notification|{"origin":{"kind":"task-notification","producer":"session-task"},"isSidechain":false}
+subagent-brief|{"origin":null,"isSidechain":true}
+peer-handback|{"origin":{"kind":"peer","handback":true},"isMeta":true,"isSidechain":false}
+SHAPES
+}
+t_sh6_transcript_unreadable() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD" -
+  _sh_held "T-SH6 hold + no transcript_path -> refused" "$tmp"
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD" "$tmp/missing.jsonl"
+  _sh_held "T-SH6 hold + a missing transcript file -> refused" "$tmp"
+}
+t_sh7_sidechain_human_go() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  { _sh_human "hold on"
+    _sh_rec '{"origin":{"kind":"human"},"isSidechain":true}' "$(jq -nc --arg t "go \`$SH_GO_CMD\`" '$t')"; } > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_held "T-SH7 hold + the exact go in an isSidechain human-shaped record -> refused" "$tmp"
+}
+t_sh8_older_go_then_newer_message() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  { _sh_human "go \`$SH_GO_CMD\`"; _sh_human "wait, one more thing first"; } > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_held "T-SH8 hold + an older go then a newer message without it -> refused" "$tmp"
+}
+t_sh9_slash_record_on_dash_branch() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" a-b "a/b"
+  local ok=1; [[ -f "$tmp/root/.git/soleur-session-state/holds/a-b.hold" ]] || ok=0
+  _verdict "T-SH9 precondition: the a/b record shares the a-b file name" "$ok" "$(ls "$tmp/root/.git/soleur-session-state/holds" 2>&1)"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-a-b && $SH_GO_CMD"
+  _sh_passes "T-SH9 a hold recorded for a/b does not apply to branch a-b"
+}
+t_sh10_chained_second_invocation() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _prf_wt "$tmp" feat-o
+  _prf_pr "$tmp" 4241 feat-o "$(git -C "$tmp/wt-feat-o" rev-parse HEAD)"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 4241 --squash`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "gh pr merge 4241 --squash && $SH_GO_CMD"
+  _sh_held "T-SH10 chained merge, the go names only the first (unheld) one -> refused" "$tmp"
+}
+t_sh11_near_miss_number() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _prf_pr "$tmp" 1370 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 13`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && gh pr merge 1370 --squash"
+  _sh_held "T-SH11 go names gh pr merge 13, command merges 1370 -> refused" "$tmp"
+}
+t_sh12_prefix_of_the_go() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _prf_pr "$tmp" 137 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 1370 --squash --auto --match-head-commit abc123`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && gh pr merge 137"
+  _sh_held "T-SH12 command is a prefix of the go (gh pr merge 137) -> refused" "$tmp"
+}
+t_sh13_subset_of_flags() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _prf_pr "$tmp" 1370 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)"
+  # shellcheck disable=SC2016  # literal backticks: the owner's go quotes the command
+  _sh_human 'go `gh pr merge 1370 --squash --auto --match-head-commit abc123`' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && gh pr merge 1370 --squash"
+  _sh_held "T-SH13 command drops flags the go named -> refused" "$tmp"
+}
+t_sh14_redirection_normalized() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "go \`$SH_GO_CMD\`" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD 2>&1"
+  _sh_passes "T-SH14 hold + exact go, command carries 2>&1 -> allowed"
+}
+t_sh15_session_on_main() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  git -C "$tmp/root" checkout -q main
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "$SH_GO_CMD"
+  _sh_held "T-SH15 session on main merging a held PR head -> refused" "$tmp"
+}
+t_sh16_head_unresolvable() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  printf 'fail\n' > "$tmp/stub/mode"
+  _sh_human "go \`$SH_GO_CMD\`" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "$SH_GO_CMD"
+  _sh_held "T-SH16 a hold exists and gh pr view fails for the head -> refused" "$tmp"
+}
+t_sh17_rest_merge_spelling() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --disable-auto; gh api -X PUT repos/o/r/pulls/4242/merge"
+  _sh_held "T-SH17 disarm chained with gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/root" "gh api -X PUT repos/o/r/pulls/4242/merge -f merge_method=squash"
+  _sh_held "T-SH17 a bare gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+}
+t_sh18_text_block_content() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_rec '{"origin":{"kind":"human"},"isSidechain":false}' \
+    "$(jq -nc --arg t "go \`$SH_GO_CMD\`" '[{type: "text", text: $t}]')" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_passes "T-SH18 hold + exact go as a list of text blocks -> allowed"
+}
+t_sh19_no_hold_unchanged() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat-x -
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD" -
+  _sh_passes "T-SH19 no record, no transcript -> allowed as before"
+  _sh_run "$tmp" "$tmp/root" "gh api -X PUT repos/o/r/pulls/4242/merge" -
+  local ok=1; [[ "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
+  _verdict "T-SH19 no record: a bare REST merge is not intercepted" "$ok" "rc=$PRF_RC out=${PRF_OUT:0:200}"
+}
+t_sh20_disarm_and_help_pass() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  local c ok
+  for c in "gh pr merge 4242 --disable-auto" "gh pr merge --help"; do
+    _sh_run "$tmp" "$tmp/root" "$c" -
+    ok=1; [[ "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
+    _verdict "T-SH20 hold present: '$c' passes through" "$ok" "rc=$PRF_RC out=${PRF_OUT:0:200}"
+  done
+}
+t_sh21_targetless_merge_uses_cwd_branch() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "gh pr merge --squash"
+  _sh_held "T-SH21 target-less gh pr merge in the held branch's checkout -> refused" "$tmp"
+}
+t_sh23_slash_branch_held() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat/sl
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat/sl && $SH_GO_CMD"
+  _sh_held "T-SH23 a hold on a slash branch (feat/sl, file feat-sl.hold) -> refused" "$tmp"
+}
+t_sh22_noncanonical_go_text() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human $'\n  Go:   run `gh pr merge   4242  --squash` now, thanks' > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
+  _sh_passes "T-SH22 go with trailing text and whitespace differences -> allowed"
+}
+
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _verdict_selftest() {
@@ -3057,7 +3320,30 @@ for _case in \
   t_h1_help_forms_pass_through \
   t_h2_mixed_and_quoted_still_run \
   t_d1_disarm_passes_through \
-  t_d2_disarm_lookalikes_still_run; do
+  t_d2_disarm_lookalikes_still_run \
+  t_sh1_hold_no_go \
+  t_sh2_go_other_pr \
+  t_sh3_go_other_flags \
+  t_sh4_exact_go_allows \
+  t_sh5_go_only_in_non_human_records \
+  t_sh6_transcript_unreadable \
+  t_sh7_sidechain_human_go \
+  t_sh8_older_go_then_newer_message \
+  t_sh9_slash_record_on_dash_branch \
+  t_sh10_chained_second_invocation \
+  t_sh11_near_miss_number \
+  t_sh12_prefix_of_the_go \
+  t_sh13_subset_of_flags \
+  t_sh14_redirection_normalized \
+  t_sh15_session_on_main \
+  t_sh16_head_unresolvable \
+  t_sh17_rest_merge_spelling \
+  t_sh18_text_block_content \
+  t_sh19_no_hold_unchanged \
+  t_sh20_disarm_and_help_pass \
+  t_sh21_targetless_merge_uses_cwd_branch \
+  t_sh22_noncanonical_go_text \
+  t_sh23_slash_branch_held; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -3077,7 +3363,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=83
+EXPECTED_CASES=106
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

@@ -50,7 +50,8 @@ _session_state_init_dirs() {
   LOCK_DIR="$root/locks"
   LEASE_DIR="$root/leases"
   LOG_DIR="$root/logs"
-  mkdir -p "$LOCK_DIR" "$LEASE_DIR" "$LOG_DIR" 2>/dev/null || true
+  HOLD_DIR="$root/holds"
+  mkdir -p "$LOCK_DIR" "$LEASE_DIR" "$LOG_DIR" "$HOLD_DIR" 2>/dev/null || true
 }
 
 # Hard-fail predicate. flock from util-linux is required. macOS polyfill
@@ -699,6 +700,101 @@ _lease_release_safe() {
 }
 
 # ---------------------------------------------------------------------------
+# Session-hold record (#13602 plan items 10/11). One file per branch:
+#   $(git rev-parse --git-common-dir)/soleur-session-state/holds/<branch, / -> ->.hold
+# holding one `Operator-authorizes: ...` line (ship/references/operator-holds.md
+# grammar) and `branch=<full branch>`. `a/b` and `a-b` share a file name, so every
+# reader compares the stored `branch=` exactly. While a record exists for a PR's
+# head branch, .claude/hooks/pre-merge-rebase.sh refuses `gh pr merge` unless the
+# owner's latest typed message is a go naming that exact command.
+#
+# None of the three honours the SOLEUR_DISABLE_SESSION_STATE kill switch: a
+# disabled layer must not silently drop, hide or keep a hold (the lease lesson,
+# where acquire_lease returns 0 and writes nothing when disabled).
+#
+#   record_hold <branch> <text>  0 written and verified; 2 bad args (empty branch,
+#                                a key outside [A-Za-z0-9._-], empty or multi-line
+#                                text); 3 key collision (prints
+#                                SOLEUR_SESSION_HOLD_KEY_COLLISION branch=<new> existing=<old>);
+#                                1 the file is absent after the write.
+#   read_hold <branch>           0 and prints the Operator-authorizes line when a record
+#                                exists for exactly <branch>; 1 none; 2 a record file
+#                                exists but cannot be read or has no Operator-authorizes line.
+#   clear_hold <branch>          0 removed, or no record for <branch> (gh not called);
+#                                4 refused (prints SOLEUR_SESSION_HOLD_CLEAR_REFUSED
+#                                branch=<b> state=<s>) unless `gh pr view <branch>`
+#                                reads MERGED, so an agent cannot lift its own hold
+#                                mid-run. The owner removes the file by hand otherwise.
+# ---------------------------------------------------------------------------
+_hold_file() {  # <branch> -> path; 1 when the branch cannot be a key
+  local branch="$1" key
+  [[ -n "$branch" ]] || return 1
+  key="${branch//\//-}"
+  _validate_worktree_name "$key" || return 1
+  _session_state_init_dirs
+  printf '%s/%s.hold\n' "$HOLD_DIR" "$key"
+}
+
+record_hold() {
+  local branch="${1:-}" text="${2:-}" file existing tmp
+  if [[ -z "$text" || "$text" == *$'\n'* || "$text" == *$'\r'* ]]; then
+    echo "session-state: record_hold needs one non-empty line of hold text" >&2
+    return 2
+  fi
+  file=$(_hold_file "$branch") || {
+    echo "session-state: record_hold: branch '$branch' cannot be a hold key" >&2
+    return 2
+  }
+  [[ "$text" == Operator-authorizes:* ]] || text="Operator-authorizes: $text"
+  if [[ -f "$file" ]]; then
+    existing=$(grep -m1 '^branch=' "$file" 2>/dev/null | cut -d= -f2-)
+    if [[ "$existing" != "$branch" ]]; then
+      echo "SOLEUR_SESSION_HOLD_KEY_COLLISION branch=$branch existing=${existing:-unreadable}"
+      return 3
+    fi
+  fi
+  tmp="$file.tmp.$$"
+  if ! printf '%s\nbranch=%s\n' "$text" "$branch" > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$file" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+  fi
+  if [[ ! -f "$file" ]] || ! grep -qxF "branch=$branch" "$file" 2>/dev/null; then
+    echo "SOLEUR_SESSION_HOLD_WRITE_FAILED branch=$branch file=$file"
+    return 1
+  fi
+  return 0
+}
+
+read_hold() {
+  local branch="${1:-}" file stored line
+  file=$(_hold_file "$branch") || return 1
+  [[ -e "$file" ]] || return 1
+  [[ -r "$file" ]] || return 2
+  stored=$(grep -m1 '^branch=' "$file" 2>/dev/null | cut -d= -f2-)
+  [[ "$stored" == "$branch" ]] || return 1
+  line=$(grep -m1 '^Operator-authorizes:' "$file" 2>/dev/null) || return 2
+  printf '%s\n' "$line"
+  return 0
+}
+
+clear_hold() {
+  local branch="${1:-}" file rc=0 state=""
+  file=$(_hold_file "$branch") || return 0
+  read_hold "$branch" >/dev/null || rc=$?
+  [[ "$rc" == 1 ]] && return 0
+  local to=()
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 20)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 20); fi
+  state=$(${to[@]+"${to[@]}"} gh pr view "$branch" --json state --jq .state 2>/dev/null) || state=""
+  state=$(printf '%s' "$state" | tr -cd 'A-Z_' | head -c 32)
+  if [[ "$state" != "MERGED" ]]; then
+    echo "SOLEUR_SESSION_HOLD_CLEAR_REFUSED branch=$branch state=${state:-unknown}"
+    return 4
+  fi
+  rm -f "$file"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # Headless visibility helper (sub-PR 2 will reuse this).
 # ---------------------------------------------------------------------------
 # If fd 2 is not a TTY AND CLAUDECODE is set (we are running under `claude --bg`
@@ -733,7 +829,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   fn="${1:-}"
   shift || true
   case "$fn" in
-    acquire_lock|release_lock|acquire_lock_shared|acquire_lease|release_lease|is_lease_active|sweep_orphan_leases|headless_or_stderr|with_lock)
+    acquire_lock|release_lock|acquire_lock_shared|acquire_lease|release_lease|is_lease_active|sweep_orphan_leases|headless_or_stderr|with_lock|record_hold|read_hold|clear_hold)
       "$fn" "$@"
       ;;
     "")

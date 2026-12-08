@@ -183,7 +183,7 @@ queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 # `parameters` object, beside unrelated rule types) and runs the `--jq` the SUT passed, so a selector mutation
 # (`.[0].type`) changes the answer. Modes (rules-mode, re-read every call): none ([]) | queue | queue2 (two merge_queue
 # entries) | queue_first / queue_last (merge_queue at the first / last position: a positional selector reads one of them
-# wrong) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
+# wrong) | queue_norsc (a merge_queue rule and no required_status_checks rule: an empty required set) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
 # that FAILED must not be graded on its stdout) | ctl (exit 1 with an ESC sequence and a forged tag line on stderr) | hang (sleeps past the read timeout) | empty (rc 0, no output) | garbage (rc 0, not JSON) |
 # flip ([] on the first call, queue after: the counter is the line count of rules-calls). Every call appends its argv to
 # rules-calls. install_gh defaults the mode to none, so every pre-existing row keeps its meaning.
@@ -229,6 +229,7 @@ case "$mode" in
   queue2) body="[$RSC,$MQ,$MQ,$REST]" ;;
   queue_first) body="[$MQ,$RSC,$RSC,$REST]" ;;
   queue_last)  body="[$RSC,$RSC,$REST,$MQ]" ;;
+  queue_norsc) body="[$MQ,$REST]" ;;
   other)  body="[$RSC,$RSC,$REST]" ;;
   none)   body='[]' ;;
 esac
@@ -236,6 +237,51 @@ if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
 printf '%s' "$body" | jq -r "$jqx"
 STUB
   chmod +x "$bin/rules-stub"
+}
+
+# `gh pr view <pr> --json statusCheckRollup` stub (#13602 item 6: the standalone held-green arm). Serves the RAW rollup body and runs the
+# `--jq` the SUT passed; every call appends to checks-calls. Modes (checks-mode, env knob QCHECKS, default none): none (empty rollup) |
+# green (required `test` completed SUCCESS, plus an unrelated failing status context) | red (`test` completed FAILURE) | mixed (`test`
+# twice: one SUCCESS, one FAILURE) | fail (exit 1).
+install_checks() {  # <bin> <mode>
+  local bin="$1" mode="$2"
+  assert_fixture_dir "$bin"
+  mkdir -p "$bin"
+  printf '%s\n' "$mode" > "$bin/checks-mode"
+  cat > "$bin/checks-stub" <<'STUB'
+#!/usr/bin/env bash
+d="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >> "$d/checks-calls"
+jqx=""; prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && jqx="$a"; prev="$a"; done
+OK='{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}'
+BAD='{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"}'
+OTHER='{"__typename":"StatusContext","context":"unrelated","state":"FAILURE"}'
+case "$(cat "$d/checks-mode")" in
+  fail)  echo "gh: HTTP 502 from fixture (checks)" >&2; exit 1 ;;
+  green) body="{\"statusCheckRollup\":[$OK,$OTHER]}" ;;
+  red)   body="{\"statusCheckRollup\":[$BAD,$OTHER]}" ;;
+  mixed) body="{\"statusCheckRollup\":[$OK,$BAD]}" ;;
+  *)     body='{"statusCheckRollup":[]}' ;;
+esac
+if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
+printf '%s' "$body" | jq -r "$jqx"
+STUB
+  chmod +x "$bin/checks-stub"
+}
+# hold_setup <dir> <QHOLD: rec | lib | ""> — the session-hold side of a fixture: `lib` copies session-state.sh beside the copied SUT
+# (where the SUT looks for it), `rec` also records a hold for the fixture branch through the real CLI, from inside the worktree.
+hold_setup() {
+  local d="$1" mode="${2:-}"
+  assert_fixture_dir "$d"
+  [[ -n "$mode" ]] || return 0
+  mkdir -p "$d/work/plugins/soleur/scripts/lib"
+  cp "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh" "$d/work/plugins/soleur/scripts/lib/session-state.sh"
+  if [[ "$mode" == rec ]]; then
+    ( cd "$d/work" && assert_in_fixture "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT \
+        bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" record_hold feat "Operator-authorizes: gh pr merge $QUEUE_PR --squash" ) >/dev/null \
+      || { echo "FATAL: hold_setup could not record the hold" >&2; exit 97; }
+  fi
 }
 
 # `git` PATH shim for the merge-queue rows: logs every argv to git-calls, then execs the REAL git (resolved to an
@@ -277,6 +323,7 @@ install_gh() {
   mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   install_rules "$bin" none
+  install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "0" > "$bin/gh-n"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
@@ -297,6 +344,7 @@ case "\$*" in *headRefName*)
   echo "$head"; exit 0 ;; esac
 case "\$1 \$2" in "api graphql") $(queue_arm "$queue") ;; esac
 case "\$*" in *rules/branches/*) exec bash "\$(dirname "\$0")/rules-stub" "\$@" ;; esac
+case "\$*" in *statusCheckRollup*) exec bash "\$(dirname "\$0")/checks-stub" "\$@" ;; esac
 nfile=\$(dirname "\$0")/gh-n
 n=\$(cat "\$nfile")
 n=\$((n+1))
@@ -1220,13 +1268,14 @@ qw_run() {
   export QPR="$QUEUE_PR"
   install_gh "$QW_D/bin" "$s1" "$s2" "${QHEAD:-feat}" "${QGHMODE:-ok}" "$gmode"
   printf '%s\n' "$rmode" > "$QW_D/bin/rules-mode"
+  hold_setup "$QW_D" "${QHOLD:-}"
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
   h="$(git -C "$QW_D/work" rev-parse HEAD)"
   r="$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)"
   m="$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)"
   run_loop "$QW_D" "$@"; QW_RC=$?
-  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT
+  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT QHOLD QCHECKS
   QW_MOVED=no
   [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
      && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
@@ -1400,6 +1449,7 @@ install_gh_wait() {
   mkdir -p "$bin"
   install_gql "$bin" "$gmode" "${QPR:-1}"
   install_rules "$bin" "$rmode"
+  install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "$pv" > "$bin/pr-view-mode"; : > "$bin/wait-calls"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   cat > "$bin/gh" <<'STUB'
@@ -1408,6 +1458,7 @@ d="$(cd "$(dirname "$0")" && pwd)"
 echo "$*" >> "$d/wait-calls"
 case "$1 $2" in "api graphql") exec bash "$d/gql-stub" "$@" ;; esac
 case "$*" in *rules/branches/*) exec bash "$d/rules-stub" "$@" ;; esac
+case "$*" in *statusCheckRollup*) exec bash "$d/checks-stub" "$@" ;; esac
 if [[ "$1 $2" == "pr view" ]]; then
   case "$*" in *headRefName*) echo feat; exit 0 ;; esac
   if [[ "$3" != "$(cat "$d/gql-pr")" ]]; then echo "gh: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; fi
@@ -1456,6 +1507,7 @@ fw_run() {
   sut="$QW_D/work/plugins/soleur/scripts/sync-pr-behind.sh"
   export QPR="$QUEUE_PR"
   install_gh_wait "$QW_D/bin" "$gmode" "$pv" "$rmode"
+  hold_setup "$QW_D" "${QHOLD:-}"
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
   if [[ "${FW_MARKER:-}" == 1 ]]; then touch "$QW_D/work/.git/pr-queue-seen-$QUEUE_PR"; fi
@@ -1470,7 +1522,7 @@ fw_run() {
     *) echo "FATAL: fw_run: unknown runner '$runner'" >&2; exit 97 ;;
   esac
   QW_RC=$?
-  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH
+  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHOLD QCHECKS
   QW_MOVED=no
   [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
      && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
@@ -1647,6 +1699,70 @@ export QPR="$QUEUE_PR"; run_step_bare "$QW_D"; QW_RC=$?; unset QPR
 if ! f1_ok && [[ "$QW_RC" -eq 14 ]] && grep -qE '^\[pr-behind-sync\] kind=queue_wait rc=14 — ' "$QW_D/out" && [[ ! -s "$QW_D/bin/git-calls" ]]; then
   pass "H1 harness: with a non-recording git shim f1_ok goes red (the flagless 'no push' assertions need the recorded log)"
 else fail "H1 harness (flagless): f1_ok stayed green with a non-recording git shim"; fi
+qw_done
+
+# =============================================================================
+# Held-green arm (#13602 item 6, Guard 6, CTO F1): the STANDALONE loop does not fetch, merge or push for an OPEN BEHIND, DISARMED PR on a
+# merge-queue base whose every required context is green, while a session-hold record (session-state.sh record_hold) holds its branch for
+# the owner's typed merge go. The record is the only trigger; everything else syncs as before. --step and --queue-wait are unchanged.
+# =============================================================================
+HG_TEXT='a session hold on its branch keeps the merge for the owner'
+hg_held_ok() {  # the arm fired: kind=queue_wait rc 0 with the held text, nothing fetched/merged/pushed, the git shim provably recorded
+  [[ "$QW_RC" -eq 0 && "$QW_MOVED" == no ]] && grep -qE "$QW_LINE" "$QW_D/out" && grep -qF "$HG_TEXT" "$QW_D/out" \
+    && ! grep -q 'auto-merge is armed' "$QW_D/out" && grep -q '^rev-parse' "$QW_D/bin/git-calls" 2>/dev/null && ! qw_wrote
+}
+hg_synced_ok() {  # the loop synced and pushed as before, and the held arm did not fire
+  [[ "$QW_RC" -eq 0 && "$QW_MOVED" == yes ]] && grep -q 'auto-sync 1 pushed' "$QW_D/out" && [[ "$(qw_pushes)" -ge 1 ]] \
+    && ! grep -q 'kind=queue_wait' "$QW_D/out"
+}
+hg_checkscalls() { { cat "$QW_D/bin/checks-calls" 2>/dev/null || true; } | wc -l | tr -d ' '; }
+hg_why() { echo "rc=$QW_RC moved=$QW_MOVED rules=$(qw_rulescalls) checks=$(hg_checkscalls) out=$(tr '\n' ' ' < "$QW_D/out" | cut -c1-300) err=$(tr '\n' ' ' < "$QW_D/err" | cut -c1-200)"; }
+
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_held_ok && [[ "$(qw_rulescalls)" == 1 && "$(hg_checkscalls)" == 1 ]] \
+   && grep -qF -- '--json statusCheckRollup' "$QW_D/bin/checks-calls"; then
+  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one checks read"
+else fail "HG1 held green: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=red qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG2 a required check is red + hold: still syncs"
+else fail "HG2 red + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=mixed qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG3 the required check has a green and a red run + hold: still syncs (green means every run of it)"
+else fail "HG3 mixed + hold: $(hg_why)"; fi
+qw_done
+QHOLD=lib QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(qw_rulescalls)" == 0 && "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG4 green, disarmed, no hold record: still syncs, and neither the rules nor the checks are read (the record is the trigger)"
+else fail "HG4 no record: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue notqueued "OPEN BEHIND" "OPEN BEHIND"
+if q1_ok && grep -q 'auto-merge is armed (not in the queue yet)' "$QW_D/out" && ! grep -qF "$HG_TEXT" "$QW_D/out" \
+   && [[ "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG5 armed + hold: the existing armed refusal text, unchanged (the held arm never runs for an armed PR)"
+else fail "HG5 armed + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue_norsc dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG6 an empty required set + hold: still syncs (green needs at least one required check)"
+else fail "HG6 empty required set: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN DIRTY" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG7 DIRTY + hold: still resolves and syncs (the arm is BEHIND-only)"
+else fail "HG7 DIRTY + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=fail qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(hg_checkscalls)" -ge 1 ]]; then pass "HG8 the checks read fails + hold: still syncs (an unreadable input proceeds as before)"
+else fail "HG8 checks read fails: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green fw_run bare dequeued "ok:OPEN BEHIND:disarmed" queue
+if fsync_ok && [[ "$(hg_checkscalls)" == 0 ]]; then pass "HG9 flagless --step, disarmed green PR with a hold: syncs as before (the arm is standalone-only)"
+else fail "HG9 --step with a hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green fw_run wait_in dequeued "ok:OPEN BEHIND:disarmed" queue
+if [[ "$QW_RC" -eq 0 && "$(cat "$QW_D/out")" == proceed && "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG10 --queue-wait, disarmed green PR with a hold: prints proceed as before"
+else fail "HG10 --queue-wait with a hold: $(hg_why)"; fi
 qw_done
 
 # MUTATION ROWS (in-suite, permanent): each mutant of the SUT must turn its scenario red; the control is the real SUT. Each
@@ -2623,7 +2739,8 @@ echo "=== $PASS passed, $FAIL failed ==="
 # G8-1/2; 1 control) = 267, plus 5 mutants of the fix round (G3-9, G3-10, G6-7, G6-8, G9-1) = 272, plus the 4 armed-classification rows of #11789
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
-# plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284.
+# plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
+# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 284 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 294 ]]
 exit $?

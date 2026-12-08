@@ -1078,6 +1078,141 @@ kill "$T23_HOLDER" 2>/dev/null || true
 wait "$T23_HOLDER" 2>/dev/null || true
 
 # ------------------------------------------------------------------------
+# T24-T32: session-hold record (record_hold / read_hold / clear_hold), items
+# 10/11 of the #13602 plan. Driven through the CLI shim, the way the hook,
+# one-shot and cleanup-merged call it.
+# ------------------------------------------------------------------------
+echo "T24-T32: session-hold record"
+# The suite above leaves `set -e` on; these rows read non-zero exits on purpose.
+set +e
+HROOT=$(make_root); ROOTS+=("$HROOT")
+HSTUB="$HROOT/stub"; mkdir -p "$HSTUB"
+# gh stub: `gh pr view <branch> --json state --jq .state` answers from $HSTUB/state
+# (default OPEN; `fail` exits 1). Every call is logged so "gh not called" is checkable.
+cat > "$HSTUB/gh" <<'STUB'
+#!/usr/bin/env bash
+d="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$d/gh.log"
+st="$(cat "$d/state" 2>/dev/null || echo OPEN)"
+[[ "$st" == fail ]] && { echo "HTTP 502" >&2; exit 1; }
+[[ "$1 $2" == "pr view" ]] || { echo "STUB-MISS $*" >&2; exit 64; }
+printf '%s\n' "$st"
+STUB
+chmod +x "$HSTUB/gh"
+hcli() { SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HSTUB:$PATH" bash "$HELPER" "$@"; }
+
+# T24: record_hold writes holds/<branch with / -> ->.hold, one Operator-authorizes line + branch=.
+out=$(hcli record_hold feat/x "Operator-authorizes: gh pr merge 4242 --squash" 2>&1); rc=$?
+if [[ "$rc" == 0 && -f "$HROOT/holds/feat-x.hold" ]] \
+   && [[ "$(cat "$HROOT/holds/feat-x.hold")" == $'Operator-authorizes: gh pr merge 4242 --squash\nbranch=feat/x' ]]; then
+  pass "T24: record_hold wrote holds/feat-x.hold with the line and branch=feat/x"
+else
+  fail "T24: rc=$rc out=$out file=$(cat "$HROOT/holds/feat-x.hold" 2>&1)"
+fi
+# T24b: read_hold prints the line, rc 0, for the exact branch.
+out=$(hcli read_hold feat/x 2>/dev/null); rc=$?
+if [[ "$rc" == 0 && "$out" == "Operator-authorizes: gh pr merge 4242 --squash" ]]; then
+  pass "T24b: read_hold feat/x -> rc 0 and the Operator-authorizes line"
+else
+  fail "T24b: rc=$rc out=$out"
+fi
+
+# T25: the same file name, a different stored branch: no hold for feat-x (rc 1).
+out=$(hcli read_hold feat-x 2>/dev/null); rc=$?
+if [[ "$rc" == 1 && -z "$out" ]]; then
+  pass "T25: read_hold feat-x against a feat/x record -> rc 1 (stored branch= compared exactly)"
+else
+  fail "T25: rc=$rc out=$out"
+fi
+
+# T26: record_hold refuses a key collision and leaves the existing record alone.
+out=$(hcli record_hold feat-x "Operator-authorizes: other" 2>&1); rc=$?
+if [[ "$rc" != 0 && "$out" == *"SOLEUR_SESSION_HOLD_KEY_COLLISION branch=feat-x existing=feat/x"* ]] \
+   && grep -qxF 'branch=feat/x' "$HROOT/holds/feat-x.hold"; then
+  pass "T26: record_hold feat-x over a feat/x record -> refused with the collision marker"
+else
+  fail "T26: rc=$rc out=$out"
+fi
+
+# T27: the kill switch does not drop a hold: record and read still work.
+out=$(SOLEUR_DISABLE_SESSION_STATE=1 hcli record_hold k/s "Operator-authorizes: gh pr merge 7" 2>&1); rc=$?
+out2=$(SOLEUR_DISABLE_SESSION_STATE=1 hcli read_hold k/s 2>/dev/null); rc2=$?
+if [[ "$rc" == 0 && -f "$HROOT/holds/k-s.hold" && "$rc2" == 0 && "$out2" == "Operator-authorizes: gh pr merge 7" ]]; then
+  pass "T27: SOLEUR_DISABLE_SESSION_STATE=1 still records and reads a hold"
+else
+  fail "T27: record rc=$rc out=$out; read rc=$rc2 out=$out2"
+fi
+
+# T28: no record -> read_hold rc 1; a multi-line text and an empty text are refused (nothing written).
+out=$(hcli read_hold nope 2>/dev/null); rc=$?
+out2=$(hcli record_hold ml $'Operator-authorizes: a\nbranch=main' 2>&1); rc2=$?
+out3=$(hcli record_hold em "" 2>&1); rc3=$?
+if [[ "$rc" == 1 && "$rc2" != 0 && "$rc3" != 0 && ! -e "$HROOT/holds/ml.hold" && ! -e "$HROOT/holds/em.hold" ]]; then
+  pass "T28: no record -> rc 1; multi-line or empty hold text refused"
+else
+  fail "T28: read rc=$rc; multi-line rc=$rc2 ($out2); empty rc=$rc3 ($out3)"
+fi
+
+# T29: clear_hold refuses unless the PR reads MERGED; a failed read refuses too.
+: > "$HSTUB/gh.log"
+echo OPEN > "$HSTUB/state"
+out=$(hcli clear_hold feat/x 2>&1); rc=$?
+echo fail > "$HSTUB/state"
+out2=$(hcli clear_hold feat/x 2>&1); rc2=$?
+if [[ "$rc" != 0 && "$rc2" != 0 && -f "$HROOT/holds/feat-x.hold" \
+      && "$out" == *"SOLEUR_SESSION_HOLD_CLEAR_REFUSED branch=feat/x state=OPEN"* \
+      && "$out2" == *"SOLEUR_SESSION_HOLD_CLEAR_REFUSED branch=feat/x state=unknown"* ]]; then
+  pass "T29: clear_hold refuses on OPEN and on a failed read; the record stays"
+else
+  fail "T29: open rc=$rc ($out); failed-read rc=$rc2 ($out2)"
+fi
+
+# T30: clear_hold removes the record on MERGED; a branch with no record clears without calling gh.
+echo MERGED > "$HSTUB/state"
+out=$(hcli clear_hold feat/x 2>&1); rc=$?
+: > "$HSTUB/gh.log"
+out2=$(hcli clear_hold never-held 2>&1); rc2=$?
+if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-x.hold" && "$rc2" == 0 && ! -s "$HSTUB/gh.log" ]]; then
+  pass "T30: clear_hold on MERGED removes the record; no record -> rc 0 with no gh call"
+else
+  fail "T30: merged rc=$rc ($out) exists=$([[ -e "$HROOT/holds/feat-x.hold" ]] && echo yes || echo no); none rc=$rc2 ($out2) gh.log=$(cat "$HSTUB/gh.log")"
+fi
+
+# T31: production path: with no SOLEUR_SESSION_STATE_ROOT the record lands in
+# $(git rev-parse --git-common-dir)/soleur-session-state/holds/, shared by every worktree.
+# hgit / hcln: a constructed env, so an exported GIT_DIR / GIT_INDEX_FILE (a linked worktree's
+# hook environment) cannot point the fixture's git, or the SUT's own rev-parse, at another repository.
+HREPO=$(mktemp -d); ROOTS+=("$HREPO")
+hcln() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
+  -u SOLEUR_SESSION_STATE_ROOT GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$(dirname "$HREPO")" "$@"; }
+hgit() { hcln git -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+hgit -C "$HREPO" init -q -b main 2>/dev/null
+hgit -C "$HREPO" commit -q --allow-empty -m init
+hgit -C "$HREPO" worktree add -q -b feat/y "$HREPO/wt" main 2>/dev/null
+out=$(cd "$HREPO/wt" && hcln bash "$HELPER" record_hold feat/y "Operator-authorizes: gh pr merge 9" 2>&1); rc=$?
+out2=$(cd "$HREPO" && hcln bash "$HELPER" read_hold feat/y 2>/dev/null); rc2=$?
+if [[ "$rc" == 0 && -f "$HREPO/.git/soleur-session-state/holds/feat-y.hold" && "$rc2" == 0 \
+      && "$out2" == "Operator-authorizes: gh pr merge 9" ]]; then
+  pass "T31: record lands under the git common dir and reads back from another checkout"
+else
+  fail "T31: rc=$rc ($out) read rc=$rc2 ($out2)"
+fi
+
+# T32: cleanup-merged clears the hold of every branch it reaps, so a record never outlives its
+# branch: a clear_hold call on the reaped branch sits inside cleanup_merged_worktrees, after the
+# SOLEUR_WORKTREE_REAPED marker (a reap that really happened) and as a code line, not prose.
+# Body captured first, never `awk | grep -q` (T18's SIGPIPE note).
+_t32_body="$(awk '/^cleanup_merged_worktrees\(\)/,/^}/' "$(cd "$SCRIPT_DIR/../../.." && pwd)/plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh")"
+_t32_after="$(awk '/echo "SOLEUR_WORKTREE_REAPED /{f=1} f' <<<"$_t32_body")"
+# shellcheck disable=SC2016  # a literal `$branch` in the pattern: the source text being pinned
+if grep -qE '^[[:space:]]*[^#[:space:]].*clear_hold "\$branch"' <<<"$_t32_after"; then
+  pass "T32: cleanup_merged_worktrees calls clear_hold \"\$branch\" after the REAPED marker"
+else
+  fail "T32: no clear_hold \"\$branch\" call after SOLEUR_WORKTREE_REAPED in cleanup_merged_worktrees"
+fi
+set -e
+
+# ------------------------------------------------------------------------
 echo
 echo "=== Results ==="
 echo "PASS: $PASS"
@@ -1093,7 +1228,7 @@ echo "FAIL: $FAIL"
 # A FLOOR, never `-eq`: equality turns every added assertion into a spurious
 # failure, which is how a floor gets deleted rather than maintained. Raise it
 # when you add assertions; the number below is the count on a green run.
-MIN_ASSERTIONS=39
+MIN_ASSERTIONS=49
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only $PASS assertions ran, expected >= $MIN_ASSERTIONS — the suite did not execute what it claims to cover."
   exit 1

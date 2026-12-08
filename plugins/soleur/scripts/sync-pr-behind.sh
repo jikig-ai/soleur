@@ -143,7 +143,9 @@ exit codes (each non-zero exit prints one tagged `kind=<k> rc=<n>` line on stdou
       the PR is in the merge queue — standalone only: skipped, nothing merged or pushed
       (kind=queued; --step exits 11 for it, see below), or BEHIND + armed on a merge-queue
       repo — standalone only: skipped, nothing fetched, merged or pushed (kind=queue_wait;
-      a flagless --step exits 14 for it, see below)
+      a flagless --step exits 14 for it, see below), or BEHIND + disarmed + every required
+      check green on a merge-queue base while a session-hold record holds the branch for the
+      owner's merge go — standalone only, kind=queue_wait, nothing fetched, merged or pushed
   2   usage error or unknown argument (kind=usage)
   3   not inside a work tree (kind=not_worktree)
   4   a gh call failed (kind=gh): gh pr view (standalone, flagless --step, --queue-wait), the merge-queue
@@ -368,11 +370,22 @@ queue_read_settled() {
 # an authorization boundary: a PR author can retarget between the snapshot and the read.
 queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <base>
   qb_bounds
-  local am="$2" base="${3:-}" out="" rc=0 n=0 detail="" errf owner='{owner}' repo='{repo}' bp="" to=()
+  local am="$2" base="${3:-}"
   QW_VERDICT=proceed; QW_DETAIL=""; QW_BASE=""
   [[ "$1" == OPEN\ * ]] || return 0
   [[ ( "$1" == *BEHIND* || "$1" == *UNKNOWN* ) && "$1" != *DIRTY* ]] || return 0
   [[ "$am" == armed ]] || return 0
+  qw_rules_eval "$base"
+}
+
+# qw_rules_eval <base> — THE ONE rules read (base-path check, bounded retry, timeout, sanitised cause), shared by queue_wait_eval and the
+# standalone loop's held_green_gate (#13602 item 6), so the read and its failure grading exist once. Reads the QB_* bounds its caller set
+# (both call qb_bounds first). Sets QW_VERDICT (wait | proceed | foreign | badbase | unreadable), QW_DETAIL and QW_BASE exactly as
+# queue_wait_eval documents, plus QW_REQ: the base's required status-check contexts from the SAME response (one per line, unique; empty
+# when the base requires none or the read failed). Always returns 0.
+qw_rules_eval() {  # <base>
+  local base="${1:-}" out="" rc=0 n=0 detail="" errf owner='{owner}' repo='{repo}' bp="" to=()
+  QW_VERDICT=proceed QW_DETAIL="" QW_BASE="" QW_REQ=""
   if ! bp="$(qw_base_path "$base")"; then
     QW_VERDICT=badbase; QW_DETAIL="base branch '$(printf '%s' "$base" | qb_clean | cut -c1-60)' is empty or not a supported branch name"
     return 0
@@ -381,12 +394,13 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
   if [[ "${PR_QUEUE_REPO:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then owner="${PR_QUEUE_REPO%%/*}"; repo="${PR_QUEUE_REPO#*/}"; fi
   if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 "$QB_TIMEOUT")
   elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 "$QB_TIMEOUT"); fi
-  errf="$(mktemp)" || { QW_VERDICT=unreadable; QW_DETAIL="rule read not attempted (mktemp failed)"; return 0; }  # lint-trap-ownership: ok — removed by rm -f on every return path of queue_wait_eval; a kill leaves one tiny file
+  errf="$(mktemp)" || { QW_VERDICT=unreadable; QW_DETAIL="rule read not attempted (mktemp failed)"; return 0; }  # lint-trap-ownership: ok — removed by rm -f on every return path of qw_rules_eval; a kill leaves one tiny file
   while [[ "$n" -lt "$QB_ATTEMPTS" ]]; do
     n=$((n + 1)); rc=0
     # shellcheck disable=SC2016  # $1..$4 are bash -c's own positional parameters, not this shell's
     out="$(${to[@]+"${to[@]}"} bash -c 'gh api "repos/$1/$2/rules/branches/$4?per_page=100" --jq "$3"' \
-            _ "$owner" "$repo" '[.[] | select(.type == "merge_queue")] | length' "$bp" 2>"$errf")" || rc=$?
+            _ "$owner" "$repo" '([.[] | select(.type == "merge_queue")] | length), ([.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | .context | strings] | unique | .[])' "$bp" 2>"$errf")" || rc=$?
+    QW_REQ=""; [[ "$out" != *$'\n'* ]] || QW_REQ="${out#*$'\n'}"
     out="${out%%$'\n'*}"
     if [[ "$rc" -eq 0 && "$out" =~ ^[0-9]{1,6}$ ]]; then break; fi
     detail="rc=$rc answered=${out:0:40} $(gh_err_line "$rc" "$errf" no-rc)"
@@ -398,6 +412,7 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
     elif [[ "$QW_BASE" != main ]]; then QW_VERDICT=foreign; fi
     return 0
   fi
+  QW_REQ=""
   detail="$(printf '%s' "$detail" | qb_clean)"
   QW_VERDICT=unreadable; QW_DETAIL="rule read failed after $n attempt(s) ($detail)"
   return 0
@@ -624,6 +639,42 @@ queue_wait_gate() {  # <state_line>
   esac
 }
 
+# Go-held green gate for the standalone loop ONLY (#13602 item 6, CTO F1): the second arm, reached after queue_wait_gate returned
+# (so never for an armed PR, whose refusal text is unchanged). A PR that is OPEN and BEHIND (never DIRTY; UNKNOWN already left the loop as
+# not_behind), DISARMED, whose head branch carries a session-hold record (session-state.sh read_hold: the owner merges it only on a typed
+# go), whose base has a merge_queue rule, and whose every required context is green on the head (green count == required count > 0, the
+# contexts from the same rules response) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge is the
+# owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
+# record is the only trigger; every unreadable input (no library, no record, a failed rules or checks read, an empty required set)
+# proceeds to the sync as before. Not in queue_wait_eval: --step, --step --fence and --queue-wait are unchanged.
+held_green_gate() {  # <state_line>
+  local am lib out rc=0 errf n_req n_green to=()
+  read -r _ _ am _ <<<"$QS_OUT"
+  [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
+  lib="$(dirname "${BASH_SOURCE[0]}")/lib/session-state.sh"
+  [[ -r "$lib" ]] || return 0
+  bash "$lib" read_hold "$BRANCH" >/dev/null 2>&1 || return 0
+  qb_bounds
+  qw_rules_eval "$LOOP_BASEREF"
+  [[ "$QW_VERDICT" == wait && -n "$QW_REQ" ]] || return 0
+  n_req="$(grep -c . <<<"$QW_REQ" || true)"
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 "${QB_TIMEOUT}")
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 "${QB_TIMEOUT}"); fi
+  errf="$(mktemp)" || return 0  # lint-trap-ownership: ok — removed by rm -f right after the one read; a kill leaves one tiny file
+  # One line per rollup entry: `<1|0> <context>`, 1 when that run is green (a completed check run that succeeded, was neutral or
+  # skipped; a status context in SUCCESS).
+  out="$(${to[@]+"${to[@]}"} gh pr view "$PR" --json statusCheckRollup --jq '.statusCheckRollup[]? | "\(if ((.__typename // "") == "StatusContext" and .state == "SUCCESS") or (.status == "COMPLETED" and (.conclusion == "SUCCESS" or .conclusion == "NEUTRAL" or .conclusion == "SKIPPED")) then 1 else 0 end) \(.name // .context // "")"' 2>"$errf")" || rc=$?
+  rm -f "$errf"
+  [[ "$rc" -eq 0 ]] || return 0
+  # A required context is green when the rollup has it and every entry for it is green.
+  n_green="$(awk 'NR == FNR { if ($0 != "") req[$0] = 1; next }
+                  { k = $0; sub(/^[01] /, "", k); if (!(k in req)) next; seen[k] = 1; if ($1 != "1") bad[k] = 1 }
+                  END { n = 0; for (k in seen) if (!(k in bad)) n++; print n }' <(printf '%s\n' "$QW_REQ") <(printf '%s\n' "$out"))" || return 0
+  [[ "$n_req" =~ ^[0-9]+$ && "$n_green" =~ ^[0-9]+$ && "$n_req" -gt 0 && "$n_green" -eq "$n_req" ]] || return 0
+  tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. Ask the owner for a typed go naming the exact merge command. Red required check? Push the fix itself, not a resync."
+  exit 0
+}
+
 # One sync attempt. Returns the exit code documented in usage() and prints the tagged
 # line for every non-zero outcome. Every git rc is captured with `|| rc=$?` before any
 # display. Callers run it as `sync_step || rc=$?` (errexit is suspended inside); the
@@ -763,6 +814,8 @@ while [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; do
   queue_gate
   # An armed BEHIND PR on a merge-queue repo is not synced either (queue_wait_gate exits kind=queue_wait, or 4).
   queue_wait_gate "$state_line"
+  # A disarmed, green PR held for the owner's merge go is not synced either (held_green_gate exits kind=queue_wait).
+  held_green_gate "$state_line"
 
   tag behind 0 "BEHIND detected — auto-sync attempt ${attempt}/${MAX_ATTEMPTS}"
 
