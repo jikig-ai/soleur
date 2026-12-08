@@ -544,7 +544,7 @@ probe, and on its `FAIL` revert J-a.
 ### Reverting J-a
 
 Use this when, after J-a merges, the first push-apply is red on its SSH stage, or its log lacks `jump_up attempt=` with
-`reason=ok holder=web-1`, or lacks `forward_up target=web-2 port=2232` and `target_login_ok target=web-2`; or when the
+`reason=ok holder=web-1`, or lacks `forward_up target=web-2 port=2232` and `target_login_ok target=jump` then `target_login_ok target=web-2`; or when the
 probe prints `verdict=FAIL` twice ("The jump-dial probe" above). The positive lines are the check: the step's script is
 echoed into the log, so the absence of `forward_down` proves nothing.
 

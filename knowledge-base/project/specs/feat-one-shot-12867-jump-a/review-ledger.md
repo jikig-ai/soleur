@@ -46,3 +46,22 @@ Status legend: TODO / FIXED <sha> / FILED #N / REJECTED <why>.
 P3s not listed above are in the seat reports; triaged at fix time (fix inline if <=100 lines/<=4 files in touched subsystem, else file).
 
 P3 triage (2026-12-08): fixed inline: capture-bastion-host-key.sh `cp && mv` under set -e (P3-b), the stale `-l root` comment in workspaces-luks-cutover.yml, ssh-stage.tfplan ignored. The rest are consolidated in #13764 (meta/machinery, Post-MVP / Later).
+
+## Fix round 2026-12-08 (verifier seat on 1ec57879c9..e32a6df13b)
+
+One security-sentinel verifier seat (the other nine fix-round seats were not spawned: subagent budget). Its findings, all fixed:
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| V1 | P1 | C2 sweep missed `"$TF"`, `$TERRAFORM`, `bash -c '...'`, an absolute terraform path and `eval` (row 16 not closed) | fixed: the sweep's contract is ruled in its header (every apply the shell runs is a site or a violation: any command word, then only -options, then apply; quoted text counts when handed to an evaluator; heredocs fed to one too; runtime-composed applies are review's). Rows C2-qtf, -tfname, -abspath, -bashc, -eval, -heredoc, C2-msg (must-PASS) |
+| V2 | P1 | `gate || true` counted as blocking (row 19 not closed) | fixed: only `if !` or `|| exit/return` non-zero blocks. C2-ortrue, C2-exit0, C2-orblock (must-PASS) |
+| V3 | P2 | the gate step's own `if:` ignored | fixed: a gate step whose if: the apply does not share, and the apply's if: does not read the gate step's outputs, is skippable. C2-gateif, C2-gatedep (must-PASS; the real re-push shape) |
+| V4 | P2 | a cp/mv/ln/tee/redirect onto the plan after the gate swapped the graded plan | fixed: any write to the plan file restarts it. C2-cpswap |
+| V5 | P2 | the bastion arm covered only hcloud_server.bastion | fixed: any `hcloud_*.bastion` delete (network and firewall attachments). C-bnet, C-bfwa, LM11 |
+| V6 | P3 | a present null/false resource_changes read as zero-change | fixed: `has()`, not `//`. C-rcnull, C-rcfalse, LM12 |
+| V7 | P3 | no authenticated login to a web holder itself | fixed: `jump` logs in first when the holder is a web host. T10c |
+| V8 | P3 | bastion-host-replace.yml C2 abort text stale | fixed |
+| V9 | P3 | login log created without umask 077 | fixed |
+
+Real workflows after the round: FILES=113 SITES=24 VIOLATIONS=0 (c2 and dr1). Suites: jump-holder-gate 137/0, bridge-run-bodies 59/0.
+

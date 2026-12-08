@@ -522,9 +522,15 @@ runs:
           done
           # Authenticated login per forwarded target, BEFORE any NAT and so before terraform plan (review 2026-12-08,
           # #7; restores #9151/#9534's end-to-end probe): a banner proves a listener, not that the CI key logs in
-          # with the target's pinned host key. The route is the generated config's ProxyJump through `jump`.
-          for f in "${fwds[@]}"; do
-            t="${f%%:*}" lrc=0
+          # with the target's pinned host key. The route is the generated config's ProxyJump through `jump`. A web holder
+          # is itself a Terraform target reached at `jump` with no forward, so it logs in first (fix round 2026-12-08);
+          # the bastion holder is never a Terraform target (soleur-jump has no shell).
+          logins=()
+          [[ "$HOLDER" == bastion ]] || logins+=(jump)
+          for f in "${fwds[@]}"; do logins+=("${f%%:*}"); done
+          ( umask 077; : > "$CFG.login.log" )
+          for t in "${logins[@]}"; do
+            lrc=0
             timeout 30 ssh -F "$CFG" -o BatchMode=yes "$t" true </dev/null >/dev/null 2>"$CFG.login.log" || lrc=$?
             if (( lrc != 0 )); then
               tail -n 3 "$CFG.login.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/target_login_log: /' || true

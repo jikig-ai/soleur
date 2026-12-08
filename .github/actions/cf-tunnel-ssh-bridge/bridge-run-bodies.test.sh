@@ -171,9 +171,10 @@ if [[ "$fwd" == 1 ]]; then
   trap 'kill "${kids[@]}" 2>/dev/null; exit 143' TERM INT
   while :; do /usr/bin/sleep 1 & wait $!; done
 fi
-# An authenticated login (`<alias> true` with no -v; jump_dial_check always passes -v) reads $SB/login.mode.
+# An authenticated login (`<alias> true` with no -v; jump_dial_check always passes -v) reads its alias's mode from the
+# `<alias> <mode>` lines of $SB/login.mode (default ok).
 if [[ "${args[-1]}" == true ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- -v; then
-  case "$(cat "$SB/login.mode" 2>/dev/null || echo ok)" in
+  case "$(awk -v a="${args[-2]}" '$1 == a { print $2; f = 1; exit } END { if (!f) print "ok" }' "$SB/login.mode" 2>/dev/null || echo ok)" in
     ok) exit 0 ;;
     denied) echo "root@10.0.1.11: Permission denied (publickey)." >&2; exit 255 ;;
     hkfail) echo "Host key verification failed." >&2; exit 255 ;;
@@ -594,7 +595,7 @@ else _report "T9: auth_denied" bad "rc=$BRC $(grep -iE 'forward|auth' <<<"$OUT" 
 run_teardown "$ST"
 printf 'banner\n' > "$SB/fwd.mode"
 # T10 (#7): the forward answers a banner but the CI key cannot log in to web-2 / web-2 presents another key.
-printf 'denied\n' > "$SB/login.mode"
+printf 'web-2 denied\n' > "$SB/login.mode"
 run_bridge t10 web-1 "{$BASE_IN}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '^::error::target_login_failed target=web-2 rc=255 ' <<<"$OUT" \
@@ -602,12 +603,21 @@ if [[ "$BRC" != 0 ]] && grep -q '^::error::target_login_failed target=web-2 rc=2
   _report "T10a: web-2 refuses the CI key -> target_login_failed with its log tail, before any NAT" ok
 else _report "T10a: target_login_failed" bad "rc=$BRC $(grep -E 'target_' <<<"$OUT" | head -3)"; fi
 run_teardown "$ST"
-printf 'hkfail\n' > "$SB/login.mode"
+printf 'web-2 hkfail\n' > "$SB/login.mode"
 run_bridge t10h web-1 "{$BASE_IN}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '^::error::target_hostkey_mismatch target=web-2 ' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
   _report "T10b: web-2 answers with another key -> target_hostkey_mismatch, before any NAT" ok
 else _report "T10b: target_hostkey_mismatch" bad "rc=$BRC $(grep -E 'target_' <<<"$OUT" | head -3)"; fi
+run_teardown "$ST"
+# T10c (fix round 2026-12-08): the web holder is a Terraform target with no forward; it logs in at `jump` first.
+printf 'jump denied\n' > "$SB/login.mode"
+run_bridge t10j web-1 "{$BASE_IN}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 ]] && grep -q '^::error::target_login_failed target=jump rc=255 ' <<<"$OUT" \
+   && ! grep -q '^target_login_ok target=web-2' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
+  _report "T10c: the web-1 holder refuses the CI key at jump -> target_login_failed target=jump, before web-2 and any NAT" ok
+else _report "T10c: target_login_failed target=jump" bad "rc=$BRC $(grep -E 'target_' <<<"$OUT" | head -3)"; fi
 run_teardown "$ST"
 rm -f "$SB/login.mode"
 
@@ -831,7 +841,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=58  # review 2026-12-08: Q14, T1b, T10a, T10b added (measured 58)
+FLOOR=59  # review 2026-12-08: Q14, T1b, T10a, T10b added (measured 58); fix round: T10c (59)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

@@ -48,8 +48,12 @@ JUMP_GATE_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
 JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"
 # A plan that DELETES the bastion server (a replace: user_data, image and location are ForceNew) cuts the jump just as a
 # key rotation does, wherever it is applied, so C2 covers it too (review 2026-12-08, #21: the DR-1 sweep marks only a
-# literal -replace). A create alone (birth, recovery of a server already gone) deletes nothing and needs no read.
-JUMP_GATE_BASTION_ADDR="hcloud_server.bastion"
+# literal -replace). So does deleting the bastion's network attachment (an ip change is ForceNew) or its firewall or
+# firewall attachment (fix round 2026-12-08): every hcloud_* resource named `bastion` in apps/web-platform/infra/bastion.tf,
+# matched by type prefix so a new one is covered. A create alone (birth, recovery of a server already gone) deletes
+# nothing and needs no read. Residual: a move into a module (module.x.hcloud_server.bastion) is not matched (#13764).
+JUMP_GATE_BASTION_RE='^hcloud_[a-z0-9_]+[.]bastion([[]|$)'
+JUMP_GATE_BASTION_DESC="the bastion (an hcloud_*.bastion resource)"
 
 # _jhg_say <verdict> <cause>: the verdict on stdout, its measured cause on stderr.
 _jhg_say() { printf 'jump_holder_verdict: %s cause=%s\n' "$1" "$2" >&2; echo "$1"; }
@@ -117,37 +121,40 @@ _jhg_remedy() {
 }
 
 ci_key_rotation_gate() {
-  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched bdel v what
+  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched bdel bnames v what
   local tail="This apply has not run."
   # A real zero-change plan has NO resource_changes key (`terraform show -json` omits the empty list; measured on
   # Terraform 1.17.2 with a -target that resolves to nothing), so absence reads as []. What is refused is a file that is
   # not a plan document at all: missing, unparseable, not an object, no format_version, or a resource_changes that is
-  # present but not a list.
-  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e 'type == "object" and has("format_version") and ((.resource_changes // []) | type == "array")' < "$plan" >/dev/null 2>&1; then
+  # present but not a list. `has`, not `// []`: `//` also turns a present null or false into [] (fix round 2026-12-08).
+  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e 'type == "object" and has("format_version") and ((if has("resource_changes") then .resource_changes else [] end) | type == "array")' < "$plan" >/dev/null 2>&1; then
     echo "::error::${g}: ABORT — unreadable-plan: the plan JSON is missing, unparseable, not a terraform show -json document, or its resource_changes is not a list; an unreadable plan is not a plan without the key. ${tail}"
     return 1
   fi
   touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" '[(.resource_changes // [])[]
       | select(.address == $k or (.address | startswith($k + "[")))
       | select(.change.actions | any(. == "delete" or . == "create"))] | length' < "$plan" 2>/dev/null)" || touched=""
-  bdel="$(jq --arg k "$JUMP_GATE_BASTION_ADDR" '[(.resource_changes // [])[]
-      | select(.address == $k or (.address | startswith($k + "[")))
+  bdel="$(jq --arg r "$JUMP_GATE_BASTION_RE" '[(.resource_changes // [])[]
+      | select(.address | test($r))
       | select(.change.actions | any(. == "delete"))] | length' < "$plan" 2>/dev/null)" || bdel=""
+  bnames="$(jq -r --arg r "$JUMP_GATE_BASTION_RE" '[(.resource_changes // [])[]
+      | select(.address | test($r)) | select(.change.actions | any(. == "delete")) | .address] | join(",")' < "$plan" 2>/dev/null \
+      | tr -cd 'a-z0-9_.,[]"-' | cut -c1-200)" || bnames=""
   if [[ ! "$touched" =~ ^[0-9]+$ || ! "$bdel" =~ ^[0-9]+$ ]]; then
-    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_BASTION_ADDR} actions did not evaluate. ${tail}"
+    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_BASTION_DESC} actions did not evaluate. ${tail}"
     return 1
   fi
   if [[ "$touched" -eq 0 && "$bdel" -eq 0 ]]; then
-    echo "${g}: PASS — the plan neither deletes nor creates ${JUMP_GATE_CI_KEY_ADDR} and deletes no ${JUMP_GATE_BASTION_ADDR} (no live read)."
+    echo "${g}: PASS — the plan neither deletes nor creates ${JUMP_GATE_CI_KEY_ADDR} and deletes no part of ${JUMP_GATE_BASTION_DESC} (no live read)."
     return 0
   fi
   v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT
   if [[ "$v" == clear ]]; then
-    echo "${g}: PASS — the plan changes ${JUMP_GATE_CI_KEY_ADDR} (${touched}) or deletes ${JUMP_GATE_BASTION_ADDR} (${bdel}) and the jump holder is clear: committed a web host, every live ssh. rule its address."
+    echo "${g}: PASS — the plan changes ${JUMP_GATE_CI_KEY_ADDR} (${touched}) or deletes ${bnames:-part of the bastion} (${bdel}) and the jump holder is clear: committed a web host, every live ssh. rule its address."
     return 0
   fi
   if [[ "$bdel" -gt 0 ]]; then
-    what="the plan deletes ${JUMP_GATE_BASTION_ADDR} (a replace) while $(_jhg_why "$v"); destroying the host that may hold the jump cuts every CI jump."
+    what="the plan deletes ${bnames:-part of the bastion} (a replace or detach) while $(_jhg_why "$v"); destroying the host that may hold the jump cuts every CI jump."
   else
     what="the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump."
   fi

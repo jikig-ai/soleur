@@ -95,8 +95,22 @@ CMDPOS = r"""(?:^|[;&|(!{]|\$\(|\bthen\b|\bdo\b|\belse\b|\bif\b|\btime\b|\s--)\s
 WRAP = r"""(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&)]*)\s+)*(?:timeout(?:\s+-[ks]\s*[^\s;|&)]+|\s+--[^\s;|&)]+)*\s+[0-9.]+[smhd]?\s+)?"""
 TF = re.compile(CMDPOS + WRAP + r"""(?P<kw>(?:terraform|tofu)(?P<chdir>(?:\s+-chdir=(?:"[^"]*"|'[^']*'|[^\s;|&)]+))?)"""
                 r"""|(?:bash\s+)?["']?[^\s"']*doppler-read\.sh["']?\s+(?:tf|tfapply))\s+(?P<sub>apply|plan|show)\b""")
-CALL = r"""(?:^|[;&|{(]|\bthen\b|\bdo\b|\belse\b)\s*(if\s+!\s*|!\s*)?(?P<kw>%s)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)(\s*\|\|)?"""
-APPLYISH = re.compile(r"""(?<![\w./$-])(?P<kw>terraform|tofu|\$\{?[A-Za-z_]*TF[A-Za-z0-9_]*\}?)(?=\s)[^;|&\n]*?\s(?P<a>apply)\b""")
+CALL = r"""(?:^|[;&|{(]|\bthen\b|\bdo\b|\belse\b)\s*(if\s+!\s*|!\s*)?(?P<kw>%s)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)(?P<or>\s*\|\|[^\n]*)?"""
+# A gate is blocking only through `if !` or an `||` arm that exits or returns non-zero: `|| true`, `|| echo`, `|| exit 0`
+# let the apply run after a refusal (fix round 2026-12-08, #19's class).
+ORBLOCK = re.compile(r"""\s*\|\|\s*(?:\{[^}]*?;\s*)?(?:exit|return)(?:\s+(?:[1-9][0-9]*|"?\$\?"?))?\s*(?:[;}]|$)""")
+# The sweep's contract (fix round 2026-12-08, ruling the class of #16): every apply the shell runs from a run: block is
+# either read as a site by TF above or is a violation. An apply is a command word (terraform or tofu at any path, or any
+# shell variable: `$TF`, `"${TERRAFORM}"`), then only -options, then `apply`, which is terraform's own grammar. It counts
+# in code, in quoted text handed to an evaluator (eval, a shell's -c, ssh, sudo, env, xargs, timeout, doppler run), and in
+# a heredoc fed to one (HDAPPLY). Quoted text handed to anything else (echo, an alert function, an assignment) is a
+# message. Outside the contract, and owned by review: an apply composed at runtime from parts (`CMD="terraform apply";
+# $CMD`), or run from a script file the workflow writes.
+APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:[\w./-]*/)?(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
+EVALCMD = re.compile(r"""^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:eval|(?:\S*/)?(?:ba|z|da|k)?sh|ssh|sudo|su|env|xargs|nohup|timeout|doppler|setsid|script|parallel|watch)\b""")
+# A write to the saved plan between its gate and its apply swaps the plan the gate graded (fix round 2026-12-08).
+WRITECMD = re.compile(r"""(?:^|[;&|(!{]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?P<kw>cp|mv|ln|install|rsync|tee|dd)\s""")
+REDIR = re.compile(r"""(?<![<>&0-9])[0-9]?>>?\s*(?P<t>"[^"]*"|'[^']*'|[^\s"'<>|;&)]+)""")
 GATE = re.compile(CALL % "ci_key_rotation_gate")
 DR1 = re.compile(CALL % "bastion_replace_jump_refusal")
 CD = re.compile(r"""(?:^|[;&(]|\bthen\b|\bdo\b)\s*(?P<kw>cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)""")
@@ -138,11 +152,14 @@ def strip_comment(line):
         i += 1
     return line
 
+HDBODY = []  # (heredoc opener line, body line) of the run block being read; see HDAPPLY in events_of
 def logical_lines(body):
     out, buf, hd = [], "", None
+    del HDBODY[:]
     for raw in body.split("\n"):
         if hd is not None:
             if raw.strip() == hd: hd = None
+            else: HDBODY.append((opener, raw))
             continue
         line = (buf + " " + raw.lstrip()) if buf else raw
         if line.rstrip().endswith("\\") and not line.rstrip().endswith("\\\\"):
@@ -151,10 +168,17 @@ def logical_lines(body):
         line = strip_comment(line)
         if not line.strip(): continue
         m = HEREDOC.search(line)
-        if m: hd = m.group(2)
+        if m: hd = m.group(2); opener = line
         out.append(line)
     if buf: out.append(buf)
     return out
+
+def command_text(line, pos, code):
+    """The text of the command a position belongs to: back to the last code-position ; & | ( or the line start."""
+    i = pos
+    while i > 0 and not (code[i - 1] and line[i - 1] in ";&|("):
+        i -= 1
+    return line[i:pos]
 
 def code_mask(line):
     """True at each offset that the shell reads as code: not inside a quoted string, except inside $( ) there."""
@@ -239,12 +263,26 @@ def events_of(run, wd, env, coe=False):
             ws = words(seg)
             found.append((m.start(), m.group("sub"), (eff, ws, out)))
         for m in APPLYISH.finditer(line):
-            if code[m.start("kw")] and m.start("a") not in tf_applies:
-                found.append((m.start(), "unread", m.group(0)[:80]))
+            if m.start("a") in tf_applies: continue
+            ct = command_text(line, m.start("kw"), code)
+            # A quote that opens the command (`"$TF" apply`) quotes the command word itself, which is code.
+            if not code[m.start("kw")] and ct.strip() not in ('"', "'") and not EVALCMD.match(ct): continue
+            found.append((m.start(), "unread", m.group(0)[:80]))
+        for m in WRITECMD.finditer(line):
+            if not code[m.start("kw")]: continue
+            seg, out = segment(line[m.end():])
+            ws = words(seg) or []
+            dst = [w[3:] for w in ws if w.startswith("of=")] if m.group("kw") == "dd" else positional(ws) if m.group("kw") == "tee" else positional(ws)[-1:]
+            for d in dst + ([out] if out else []):
+                found.append((m.start(), "write", unq(d)))
+        for m in REDIR.finditer(line):
+            if code[m.start()] and not m.group("t").startswith("&"):
+                found.append((m.start(), "write", unq(m.group("t"))))
         for kind, rx in (("gate", GATE), ("dr1", DR1)):
             for m in rx.finditer(line):
                 if code[m.start("kw")]:
-                    found.append((m.start(), kind, (unq(m.group(3)), bool(m.group(1) and "!" in m.group(1)) or bool(m.group(4)))))
+                    orb = bool(m.group("or")) and bool(ORBLOCK.match(m.group("or")))
+                    found.append((m.start(), kind, (unq(m.group(3)), bool(m.group(1) and "!" in m.group(1)) or orb)))
         for _, kind, data in sorted(found, key=lambda t: t[0]):
             if kind == "cd":
                 wd = norm(data, wd)
@@ -268,10 +306,17 @@ def events_of(run, wd, env, coe=False):
                     if pos: ev.append({"k": "show", "wd": eff, "plan": norm(pos[0], eff), "json": norm(out, wd)})
             elif kind == "unread":
                 ev.append({"k": "unread", "text": data})
+            elif kind == "write":
+                ev.append({"k": "write", "plan": norm(data, wd)})
             else:
                 arg, blocking = data
                 # A gate in a continue-on-error step cannot stop the job (review 2026-12-08, #19).
                 ev.append({"k": kind, "wd": wd, "arg": norm(arg, wd) if kind == "gate" else arg, "blocking": blocking and not coe})
+    # HDAPPLY: an apply in the body of a heredoc fed to an evaluator (bash <<EOF, ssh host <<EOF, ... | bash) is unread.
+    for opener, raw in list(HDBODY):
+        if not (EVALCMD.match(opener) or re.search(r"""\|\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:eval|(?:\S*/)?(?:ba|z|da|k)?sh|ssh|sudo|xargs)\b""", opener)): continue
+        for m in APPLYISH.finditer(raw):
+            ev.append({"k": "unread", "text": "heredoc: " + m.group(0)[:70]})
     return ev
 
 def load(path):
@@ -311,6 +356,8 @@ for path in files:
             for e in events_of(st["run"], wd, senv, coe):
                 e["step"] = st.get("name") or st.get("id") or "<unnamed>"
                 e["runs_after_failure"] = bool(re.search(r"\b(always|failure)\(\)|!\s*cancelled\(\)", cond))
+                e["cond"] = cond.strip()
+                e["sid"] = str(st.get("id") or "")
                 ev.append(e)
         for i, e in enumerate(ev):
             where = "%s job=%s step=%r" % (base, jname, e.get("step"))
@@ -337,14 +384,19 @@ for path in files:
                 if mode == "c2": viol.append("C2 %s: applies %s without a saved plan (convert to plan -out, show -json, gate, apply <plan>)" % (where, ROOT_DIR))
                 if mode == "list": print("SITE %s job=%s step=%r plan=- %s" % (base, jname, e["step"], "NO-SAVED-PLAN"))
                 continue
-            start = max([j for j in range(i) if ev[j]["k"] == "planout" and ev[j]["plan"] == e["plan"]], default=-1)
-            ok = False; other = False; unblocked = False
+            # A new plan -out, or any write to the plan file (cp, mv, ln, tee, a redirect), starts the plan over.
+            start = max([j for j in range(i) if ev[j]["k"] in ("planout", "write") and ev[j]["plan"] == e["plan"]], default=-1)
+            ok = False; other = False; unblocked = False; skippable = False
             for s in range(start + 1, i):
                 if ev[s]["k"] != "show" or ev[s]["plan"] != e["plan"]: continue
                 for g in range(s + 1, i):
                     if ev[g]["k"] != "gate": continue
                     if ev[g]["arg"] == ev[s]["json"]:
-                        if ev[g]["blocking"]: ok = True
+                        # A gate step whose own if: the apply's step does not share can be skipped while the apply runs.
+                        # An apply whose if: reads the gate step's own outputs depends on that step, which is not skippable.
+                        dep = ev[g]["sid"] and re.search(r"\bsteps\.%s\." % re.escape(ev[g]["sid"]), e["cond"])
+                        if ev[g]["cond"] not in ("", e["cond"]) and not dep: skippable = True
+                        elif ev[g]["blocking"]: ok = True
                         else: unblocked = True
             if not ok:
                 other = any(ev[g]["k"] == "gate" for g in range(start + 1, i))
@@ -353,7 +405,8 @@ for path in files:
             if mode == "c2" and ok and e["runs_after_failure"]:
                 viol.append("C2 %s: applies %s in a step whose if: runs after a failure (always()/failure()/!cancelled()), so a refusing gate does not stop it" % (where, e["plan"]))
             if mode == "c2" and not ok:
-                why = ("its ci_key_rotation_gate call is not blocking (use `|| exit 1` or `if !`)" if unblocked
+                why = ("its ci_key_rotation_gate step has an if: the apply's step does not share, so the gate can be skipped" if skippable
+                       else "its ci_key_rotation_gate call is not blocking (use `|| exit 1` or `if !`)" if unblocked
                        else "a ci_key_rotation_gate runs on a different plan JSON than the one this apply applies" if other
                        else "no ci_key_rotation_gate on the show -json of the plan it applies precedes it in this job")
                 viol.append("C2 %s: applies %s: %s" % (where, e["plan"], why))
@@ -482,6 +535,11 @@ P_EMPTY="$(mkplan empty '[]')"
 P_BREPL="$(mkplan brepl "[$(rc_entry hcloud_server.bastion bastion '["delete","create"]')]")"
 P_BBIRTH="$(mkplan bbirth "[$(rc_entry hcloud_server.bastion bastion '["create"]')]")"
 P_BUPD="$(mkplan bupd "[$(rc_entry hcloud_server.bastion bastion '["update"]')]")"
+# Fix round 2026-12-08: the bastion's network attachment and firewall attachment cut the jump too.
+P_BNET="$(mkplan bnet "[$(rc_entry hcloud_server_network.bastion bastion '["delete","create"]')]")"
+P_BFWA="$(mkplan bfwa "[$(rc_entry hcloud_firewall_attachment.bastion bastion '["delete"]')]")"
+printf '{"format_version":"1.2","resource_changes":null}\n' > "$WORK/plan-rcnull.json"; P_RCNULL="$WORK/plan-rcnull.json"
+printf '{"format_version":"1.2","resource_changes":false}\n' > "$WORK/plan-rcfalse.json"; P_RCFALSE="$WORK/plan-rcfalse.json"
 printf '{"format_version":"1.2"}\n' > "$WORK/plan-norc.json"; P_NORC="$WORK/plan-norc.json"
 printf '{}\n' > "$WORK/plan-obj.json"; P_OBJ="$WORK/plan-obj.json"
 printf '{"format_version":"1.2","resource_changes":{"a":1}}\n' > "$WORK/plan-rcobj.json"; P_RCOBJ="$WORK/plan-rcobj.json"
@@ -635,6 +693,8 @@ grow "C-bupd (#21): an in-place bastion update deletes nothing and passes with n
 with "$CFG_W1" 0
 grow "G5-1: the key replaced while the committed holder is bastion refuses" ci_key_rotation_gate RED "bastion-committed" 0 "$P_REPL" "$REPO_B"
 grow "C-brepl (#21): a plan replacing hcloud_server.bastion while the committed holder is bastion refuses, naming the server" ci_key_rotation_gate RED "deletes hcloud_server.bastion" 0 "$P_BREPL" "$REPO_B"
+grow "C-bnet (fix round): replacing the bastion's network attachment while the committed holder is bastion refuses, naming it" ci_key_rotation_gate RED "deletes hcloud_server_network.bastion" 0 "$P_BNET" "$REPO_B"
+grow "C-bfwa (fix round): deleting the bastion's firewall attachment while the committed holder is bastion refuses, naming it" ci_key_rotation_gate RED "deletes hcloud_firewall_attachment.bastion" 0 "$P_BFWA" "$REPO_B"
 with "$CFG_W1" 7
 grow "G5-2: the key replaced and the read fails refuses" ci_key_rotation_gate RED "live-unreadable" 1 "$P_REPL" "$REPO_W1"
 with "$CFG_B" 0
@@ -650,6 +710,8 @@ grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "
 grow "C-norc: a real zero-change plan (terraform show -json omits resource_changes) passes with no read" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
 grow "C-notplan: a JSON object with no format_version is not a plan and refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_OBJ" "$REPO_W1"
 grow "C-rcobj: a resource_changes that is not a list refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCOBJ" "$REPO_W1"
+grow "C-rcnull (fix round): a present null resource_changes is not an absent one and refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCNULL" "$REPO_W1"
+grow "C-rcfalse (fix round): a present false resource_changes refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCFALSE" "$REPO_W1"
 grow "C-tail: a refusal ends This apply has not run." ci_key_rotation_gate RED "This apply has not run." 0 "$P_REPL" "$REPO_B"
 with "$CFG_W1" 7
 grow "C-remedy: a live-unreadable refusal names the failing read, not the drain" ci_key_rotation_gate RED "do not drain on this verdict alone" 1 "$P_REPL" "$REPO_W1"
@@ -757,6 +819,10 @@ lmrow "LM3 the instance match narrowed to the bare address" '(.address | startsw
   grow "G5-3 under LM3" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
 lmrow "LM10 (#21) the bastion-delete count dropped (a replace of the bastion is never read)" '| select(.change.actions | any(. == "delete"))] | length' '| select(false)] | length' \
   grow "C-brepl under LM10" ci_key_rotation_gate RED "deletes hcloud_server.bastion" 0 "$P_BREPL" "$REPO_B"
+lmrow "LM11 (fix round) the bastion match narrowed to the server" "JUMP_GATE_BASTION_RE='^hcloud_[a-z0-9_]+[.]bastion([[]|\$)'" "JUMP_GATE_BASTION_RE='^hcloud_server[.]bastion([[]|\$)'" \
+  grow "C-bnet under LM11" ci_key_rotation_gate RED "deletes hcloud_server_network.bastion" 0 "$P_BNET" "$REPO_B"
+lmrow "LM12 (fix round) a present null resource_changes read as absent again" 'then .resource_changes else [] end' 'then (.resource_changes // []) else [] end' \
+  grow "C-rcnull under LM12" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCNULL" "$REPO_W1"
 lmrow "LM4 the committed-bastion short-circuit dropped" '[[ "$committed" == bastion ]]' '[[ "$committed" == nobody ]]' \
   vrow "G4-3 under LM4" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
 lmrow "LM5 every ssh. service compared, not only the first: first-only" 'for s in $svcs; do' 'for s in ${svcs%%,*}; do' \
@@ -767,7 +833,7 @@ lmrow "LM7 create dropped from the touched actions" 'any(. == "delete" or . == "
   grow "G5-3 under LM7" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
 lmrow "LM8 the holder-address comparison dropped (any non-bastion service read as clear)" '[[ "$s" == "$want" ]] || bad=1' 'true' \
   vrow "V-other under LM8" "$REPO_W1" "$CFG_OTHER" 0 live-unexpected 1
-lmrow "LM9 an absent resource_changes refused again" '((.resource_changes // []) | type == "array")' '(.resource_changes | type == "array")' \
+lmrow "LM9 an absent resource_changes refused again" '((if has("resource_changes") then .resource_changes else [] end) | type == "array")' '(.resource_changes | type == "array")' \
   grow "C-norc under LM9" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
 
 # ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
@@ -856,6 +922,19 @@ swrow "C2-pushd: an apply after pushd is a site (#17)" c2 "$(fx 'n = s.count("  
 swrow "C2-inputs-wd: an apply whose working-directory is an unresolved expression reds (#17)" c2 "$(fx 'n = s.count("      - name: Apply\n        working-directory: ${{ env.INFRA_DIR }}\n"); s = s.replace("      - name: Apply\n        working-directory: ${{ env.INFRA_DIR }}\n", "      - name: Apply\n        working-directory: ${{ inputs.dir }}\n")')" 1 "does not resolve"
 swrow "C2-coe: a gate step with continue-on-error is not blocking (#19)" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        continue-on-error: true\n")')" 1 "not blocking"
 swrow "C2-always: an apply step with if: always() runs past a refusing gate (#19)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply\n        if: always()\n")')" 1 "runs after a failure"
+swrow "C2-qtf (fix round): a quoted variable command word is read, and unread is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          \"$TF\" -chdir=apps/web-platform/infra apply tfplanQ\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-tfname (fix round): a variable without TF in its name is a command word too" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: $TERRAFORM apply tfplanT\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-abspath (fix round): terraform at an absolute path is read as an apply" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: /usr/local/bin/terraform -chdir=apps/web-platform/infra apply tfplanA\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-bashc (fix round): an apply in quoted text handed to bash -c is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: bash -c \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-eval (fix round): an apply in quoted text handed to eval is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: eval \"terraform -chdir=apps/web-platform/infra apply tfplanV\"\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-heredoc (fix round): an apply in a heredoc fed to bash is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          bash <<\x27EOS\x27\n          terraform -chdir=apps/web-platform/infra apply tfplanH\n          EOS\n      - name: Apply\n")')" 1 "heredoc"
+swrow "C2-msg (fix round, must-PASS): an apply named in an assignment or alert argument is a message" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: LEVER=\"run terraform apply tfplan by hand\"; notify \"$LEVER\" \"terraform -chdir=x apply\"\n      - name: Apply\n")')" 0 ""
+swrow "C2-ortrue (fix round): a gate under || true is not blocking" c2 "$(fx 'n = s.count("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n"); s = s.replace("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n", "          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || true\n")')" 1 "not blocking"
+swrow "C2-exit0 (fix round): a gate under || exit 0 is not blocking" c2 "$(fx 'n = s.count("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n"); s = s.replace("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n", "          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 0\n")')" 1 "not blocking"
+swrow "C2-orblock (fix round, must-PASS): a gate under || { echo; exit 1; } is blocking" c2 "$(fx 'n = s.count("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n"); s = s.replace("          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || exit 1\n", "          ci_key_rotation_gate \"$RUNNER_TEMP/plan.json\" || { echo refused; exit 1; }\n")')" 0 ""
+swrow "C2-gateif (fix round): a gate step with an if: the apply does not share can be skipped" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        if: inputs.skip != \x27yes\x27\n")')" 1 "can be skipped"
+swrow "C2-gatedep (fix round, must-PASS): an apply whose if: reads the gate step's outputs depends on it" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        id: gate\n        if: inputs.go == \x27yes\x27\n").replace("      - name: Apply\n", "      - name: Apply\n        if: steps.gate.outcome == \x27success\x27\n")')" 0 ""
+swrow "C2-cpswap (fix round): a cp onto the plan after its gate swaps the graded plan" c2 "$(fx 'n = s.count("          echo \"::error::terraform apply (synthetic)"); s = s.replace("          echo \"::error::terraform apply (synthetic)", "          cp \"$RUNNER_TEMP/other.tfplan\" tfplan\n          echo \"::error::terraform apply (synthetic)")')" 1 "no ci_key_rotation_gate on the show -json"
 
 echo "Sweep (1) DR-1: the synthetic matrix"
 DR_FIX_OK='n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh\"\n          bastion_replace_jump_refusal \"$EXPECTED_ID\" || exit 1\n")'
@@ -918,7 +997,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=20  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21)
+MIN_RED=24  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21)
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -951,7 +1030,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=118  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10)
+MIN_CASES=137  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows))
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1
