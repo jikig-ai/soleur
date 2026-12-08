@@ -788,8 +788,21 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   loop over the payload).
 - #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
   read every Doppler project, the R2 tokens' included.
-- #13627 — the loader's shell launch honours `BASH_ENV`/`SHELLOPTS` a job could set, and the Tier-B
-  download's stderr is not redirected.
+- #13627 — closed for the loader's own two steps by PR-A (one route, not every route: what it protects
+  is `DOPPLER_TOKEN_INFRA_PRIVILEGED` while the loader holds it). Both loader steps launch
+  under `env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile
+  --norc -p -eo pipefail {0}`, the load step clears `TMOUT`, refuses `DOPPLER_CONFIG_DIR`,
+  `DOPPLER_PASSPHRASE` and the proxy and `SSL_CERT_*` names (naming the one set), moves `HOME` to a
+  fresh directory it removes on exit, and the Tier-B download passes `--no-fallback` (the deploy-channel
+  download does not: its fallback copy is token-keyed and removed with the directory); the install step unsets `TAR_OPTIONS`,
+  and the Tier-B download's stderr goes to `$RUNNER_TEMP/infra-privileged-download.err`. Pinned by
+  `infra-credentials.test.sh` (rows S.1-S.4, E1-E7, E9, H1-H6, I1, F1 and their mutants) and proven on
+  a real runner by `shell-launch-smoke.yml` (its own advisory, secretless workflow: `infra-validation.yml`'s
+  guard seam bans the env names it must plant).
+- #13696 — the #13627 residuals, still open, and the one place their list is kept. Among them: every
+  value the loader EXPORTS to `$GITHUB_ENV` is held by every later step of the job under the runner's
+  default shell, which honours a planted `BASH_ENV`, `SHELLOPTS` or `BASH_FUNC_*`; and
+  `mint-infra-app-token` holds the same Tier-B token under plain `bash`.
 
 ## Release-job App source (#9321)
 
@@ -1113,6 +1126,32 @@ The backend credentials are the `AWS_*` pair for whichever bucket is named — T
 before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_*` for the
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
+
+## R2 account-token project owner steps (#13623)
+
+The isolated `soleur-r2-account-tokens` project (`apps/web-platform/infra/r2-account-tokens-project.tf`, ADR-241
+2026-12-07 entry) has its own owner steps. They are prefixed `R2-` because O0-O12 above already name the Tier-B
+rollout's steps. Each production-mutating step needs the owner's own typed go naming the exact command; an agent
+checks names and sha256 digests only and never prints a value.
+
+| Step | What | Done when |
+|---|---|---|
+| R2-O0 | Before PR-A merges: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` must show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | The listing meets all four conditions. |
+| R2-O1 + R2-O2 | After the merge's push apply is green: mint a read-only service token for `soleur-r2-account-tokens/prd` and store it straight into the GitHub environment secret PR-B names, in one pipe so the value is never printed: `doppler configs tokens create <name> -p soleur-r2-account-tokens -c prd --access read --plain \| gh secret set <SECRET> --env <ENV>`. PR-B fixes `<SECRET>` and `<ENV>`; do not run this before PR-B is reviewed. | `gh secret list --env <ENV>` shows `<SECRET>`. |
+| R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` and in the `cf_api_token_r2_soleur` description in `variables.tf`. Then delete both names from `soleur-infra-privileged/prd`. | #13623 closes. |
+
+**If the push apply fails on the project.**
+
+- **The free plan is full:** the create fails. Then every later push apply stops at `Terraform apply`, and steps after
+  it are skipped, among them the CF Access CI-SSH token sync, the tunnel verify, the SSH bridge and the SSH-provisioned
+  apply. So host-provisioning changes merged after it are not delivered. Recover by freeing a slot (R2-O0) and
+  re-running the push apply, or by merging a PR that drops only the two `-target=` lines (reverting the whole merge
+  would also undo the #13627 loader hardening).
+- **A project with that name already exists** (made by hand, or a create that succeeded at Doppler but timed out in the
+  client): Terraform does not adopt it. Import the project, and its `prd` environment if one exists, rather than deleting them,
+  with an `import` block in the same PR-and-apply path as any other change. The import ID format is given at the
+  bottom of each resource's page in the DopplerHQ/doppler provider docs; it was not checked when this was written.
 
 ## Rollback
 
