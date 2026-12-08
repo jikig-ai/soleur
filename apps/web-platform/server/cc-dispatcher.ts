@@ -44,7 +44,13 @@ import {
   applyPrefillGuard,
   CONTEXT_RESET_NOTICE_GENERIC,
   CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN,
+  type ContextResetReason,
 } from "./agent-prefill-guard";
+import {
+  loadConversationHistory,
+  formatConversationHistoryBlock,
+  type LoadConversationHistoryResult,
+} from "./messages/conversation-history";
 
 import type { WSMessage, Conversation, AttachmentRef } from "@/lib/types";
 import { KeyInvalidError, STATUS_LABELS } from "@/lib/types";
@@ -57,6 +63,203 @@ import { persistAndDownloadAttachments } from "./attachment-pipeline";
  * map flows through automatically.
  */
 const CONVERSATION_STATUS_VALUES = new Set(Object.keys(STATUS_LABELS));
+
+/**
+ * #13389 / #9544 — Single source of truth for all Command Center session-resume
+ * history-rebuild telemetry ops. Every entry carries a pairwise-distinct static
+ * message literal (#11115) and is emitted with `rawErr: null` (#8629) at warn+
+ * (reaching both Sentry and Better Stack past Vector's `level < 40` drop).
+ */
+export const REBUILD_TELEMETRY_OPS = {
+  prefillGuardRebuilt: {
+    feature: "cc-concierge",
+    op: "prefill-guard-history-rebuilt",
+    message:
+      "Prefill guard empty history — rebuilt conversation context from database messages",
+  },
+  prefillGuardEmpty: {
+    feature: "cc-concierge",
+    op: "prefill-guard-history-rebuild-empty",
+    message:
+      "Prefill guard empty history — no prior database messages available; fell back to context reset",
+  },
+  prefillGuardFailed: {
+    feature: "cc-concierge",
+    op: "prefill-guard-history-rebuild-failed",
+    debounceKey: "cc-concierge:prefill-guard-history-rebuild-failed",
+    message:
+      "Prefill guard empty history — failed to load database messages; fell back to context reset",
+  },
+  coldStartRebuilt: {
+    feature: "cc-concierge",
+    op: "cold-start-history-rebuilt",
+    message:
+      "Cold start without session ID — rebuilt conversation context from database messages",
+  },
+  coldStartFailed: {
+    feature: "cc-concierge",
+    op: "cold-start-history-rebuild-failed",
+    debounceKey: "cc-concierge:cold-start-history-rebuild-failed",
+    message:
+      "Cold start without session ID — failed to load database messages; starting without prior history",
+  },
+  staleResumeRebuilt: {
+    feature: "cc-dispatcher",
+    op: "stale-resume-history-rebuilt",
+    message:
+      "Stale resume recovery — rebuilt conversation context from database messages",
+  },
+  staleResumeEmpty: {
+    feature: "cc-dispatcher",
+    op: "stale-resume-history-rebuild-empty",
+    message:
+      "Stale resume recovery — no prior database messages available; fell back to context reset",
+  },
+  staleResumeFailed: {
+    feature: "cc-dispatcher",
+    op: "stale-resume-history-rebuild-failed",
+    debounceKey: "cc-dispatcher:stale-resume-history-rebuild-failed",
+    message:
+      "Stale resume recovery — failed to load database messages; fell back to context reset",
+  },
+  staleResumeSuperseded: {
+    feature: "cc-dispatcher",
+    op: "stale-resume-recovery-superseded",
+    message:
+      "Stale resume recovery — superseded by newer dispatch; skipped retry",
+  },
+} as const;
+
+type RebuildSurface = "prefill-guard" | "cold-start" | "stale-resume";
+
+function applyHistoryRebuildResult(
+  surface: RebuildSurface,
+  result: LoadConversationHistoryResult,
+  meta: {
+    userId: string;
+    conversationId: string;
+    resumeSessionId?: string;
+    deadSessionId?: string;
+  },
+): { outcome: "rebuilt"; block: string } | { outcome: "empty" | "failed" } {
+  const baseExtra: Record<string, unknown> = {
+    userId: meta.userId,
+    conversationId: meta.conversationId,
+    elapsedMs: result.elapsedMs,
+  };
+  if (meta.resumeSessionId !== undefined) {
+    baseExtra.resumeSessionId = meta.resumeSessionId;
+  }
+  if (meta.deadSessionId !== undefined) {
+    baseExtra.deadSessionId = meta.deadSessionId;
+  }
+
+  if (!result.ok) {
+    const failedSpec =
+      surface === "prefill-guard"
+        ? REBUILD_TELEMETRY_OPS.prefillGuardFailed
+        : surface === "cold-start"
+          ? REBUILD_TELEMETRY_OPS.coldStartFailed
+          : REBUILD_TELEMETRY_OPS.staleResumeFailed;
+    mirrorWithDebounce(
+      null,
+      {
+        feature: failedSpec.feature,
+        op: failedSpec.op,
+        message: failedSpec.message,
+        tags: result.pgCode ? { pg_code: result.pgCode } : undefined,
+        extra: {
+          ...baseExtra,
+          errName: result.errName,
+          pgCode: result.pgCode,
+          timedOut: result.timedOut,
+        },
+      },
+      meta.userId,
+      failedSpec.debounceKey,
+    );
+    return { outcome: "failed" };
+  }
+
+  const formatted = formatConversationHistoryBlock(result.messages, {
+    hadMoreThanLimit: result.hadMoreThanLimit,
+  });
+  if (!formatted) {
+    if (surface !== "cold-start") {
+      const emptySpec =
+        surface === "prefill-guard"
+          ? REBUILD_TELEMETRY_OPS.prefillGuardEmpty
+          : REBUILD_TELEMETRY_OPS.staleResumeEmpty;
+      warnSilentFallback(null, {
+        feature: emptySpec.feature,
+        op: emptySpec.op,
+        message: emptySpec.message,
+        extra: {
+          ...baseExtra,
+          messageCount: 0,
+        },
+      });
+    }
+    return { outcome: "empty" };
+  }
+
+  const rebuiltSpec =
+    surface === "prefill-guard"
+      ? REBUILD_TELEMETRY_OPS.prefillGuardRebuilt
+      : surface === "cold-start"
+        ? REBUILD_TELEMETRY_OPS.coldStartRebuilt
+        : REBUILD_TELEMETRY_OPS.staleResumeRebuilt;
+  warnSilentFallback(null, {
+    feature: rebuiltSpec.feature,
+    op: rebuiltSpec.op,
+    message: rebuiltSpec.message,
+    extra: {
+      ...baseExtra,
+      messageCount: formatted.messageCount,
+      totalChars: formatted.totalChars,
+      truncated: formatted.truncated,
+    },
+  });
+  return { outcome: "rebuilt", block: formatted.block };
+}
+
+// #13389 / CTO T7 & Security P0-1 — bounded per-conversation latches for
+// stale-resume supersede detection and tool_use_orphan cold-start protection.
+const MAX_DISPATCH_LATCH_ENTRIES = 10_000;
+const TOOL_ORPHAN_PENDING_TTL_MS = 30 * 60 * 1_000;
+let _dispatchGenSeq = 0;
+const dispatchGeneration = new Map<string, number>();
+const _toolOrphanResetPending = new Map<string, number>();
+
+function setFifoCapped<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_DISPATCH_LATCH_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function recordDispatchGeneration(conversationId: string): number {
+  const gen = ++_dispatchGenSeq;
+  setFifoCapped(dispatchGeneration, conversationId, gen);
+  return gen;
+}
+
+function markToolOrphanResetPending(conversationId: string): void {
+  setFifoCapped(_toolOrphanResetPending, conversationId, Date.now());
+}
+
+function isToolOrphanResetPending(conversationId: string): boolean {
+  const ts = _toolOrphanResetPending.get(conversationId);
+  if (ts === undefined) return false;
+  if (Date.now() - ts > TOOL_ORPHAN_PENDING_TTL_MS) {
+    _toolOrphanResetPending.delete(conversationId);
+    return false;
+  }
+  return true;
+}
 import {
   createSoleurGoRunner,
   type SoleurGoRunner,
@@ -2375,6 +2578,16 @@ export const realSdkQueryFactory: QueryFactory = async (
 
     // #12585 (CTO R4) — the toggle-off epoch, read before the grant: a toggle-off after this read wins over the spawn.
     const egressEpochAtGrant = egressRevocationEpoch(activeWorkspaceId);
+    // #13389 / CTO T6 & Security P0-1 — check pending tool_use_orphan latch
+    // and kick off cold-start DB history load in the first Promise.all (outside
+    // `mode.runRepoLifecycle`) so both command_center and support overlap it
+    // with workspace/token reads at zero added sequential latency.
+    const hasToolOrphanPending = isToolOrphanResetPending(args.conversationId);
+    const shouldLoadColdStartHistory =
+      !args.resumeSessionId &&
+      !args.contextResetNotice &&
+      args.setReplayContext !== undefined &&
+      !hasToolOrphanPending;
     // installationId joins the existing Promise.all; all four workspace-keyed
     // consumers now receive the ONE resolved id (no second divergent resolve).
     const [
@@ -2388,6 +2601,7 @@ export const realSdkQueryFactory: QueryFactory = async (
       repoReadinessRow,
       webEgressEntitled,
       kbSyncHeld,
+      coldStartHistoryResult,
     ] =
       await Promise.all([
         fetchUserWorkspacePath(args.userId, activeWorkspaceId),
@@ -2444,6 +2658,12 @@ export const realSdkQueryFactory: QueryFactory = async (
         // one warning. Support never writes code, so it never reads it.
         mode.runRepoLifecycle
           ? readStoredKbSyncHeld(dispatchTenant, { userId: args.userId, workspaceId: activeWorkspaceId, runner: "cc" })
+          : Promise.resolve(null),
+        shouldLoadColdStartHistory
+          ? loadConversationHistory(args.userId, args.conversationId, {
+              tenant: dispatchTenant,
+              excludeMessageId: args.currentMessageId,
+            })
           : Promise.resolve(null),
       ]);
 
@@ -3352,13 +3572,10 @@ export const realSdkQueryFactory: QueryFactory = async (
     conversationId: args.conversationId,
     feature: "cc-concierge",
     leaderId: CC_ROUTER_LEADER_ID,
-    // #9538 — `[]` for a known resumeSessionId is the deleted/rotated-file
-    // shape and the cc path has no `messages`-replay primitive, so passing
-    // `resume:` through dies mid-stream in the SDK iterator. Drop it
-    // in-turn instead — the `context_reset` notice + frame below cover the
-    // honesty contract. Legacy `agent-runner` keeps pass-through (its
-    // `.catch` replay restores full `messages` history).
-    dropResumeOnEmptyHistory: true,
+    // #13389 / #9544 — delegate empty local transcript handling to this factory
+    // so we rebuild prior context from Supabase `public.messages` without
+    // emitting a premature context_reset notice or double-warning.
+    emptyHistoryMode: "caller-rebuild",
   });
   const prefillGuardResult = mode.runRepoLifecycle
     ? (await Promise.all([patchWorkspacePermissions(workspacePath), prefillGuardPromise]))[1]
@@ -3367,23 +3584,73 @@ export const realSdkQueryFactory: QueryFactory = async (
     safeResumeSessionId,
     contextResetNotice,
     reason: contextResetReason,
+    emptyHistory,
   } = prefillGuardResult;
+
+  // #13389 / CTO T7 — tell the runner whenever a truthy resumeSessionId was
+  // dropped so ActiveQuery.sessionId starts at null instead of dead "sess-A".
+  if (args.resumeSessionId && safeResumeSessionId === undefined) {
+    args.onResumeDropped?.();
+  }
+
+  let effectiveContextResetNotice = contextResetNotice;
+  let effectiveContextResetReason: ContextResetReason | undefined =
+    contextResetReason;
+
+  if (emptyHistory === true) {
+    const historyResult = await loadConversationHistory(
+      args.userId,
+      args.conversationId,
+      {
+        tenant: dispatchTenant,
+        excludeMessageId: args.currentMessageId,
+      },
+    );
+    const outcome = applyHistoryRebuildResult("prefill-guard", historyResult, {
+      userId: args.userId,
+      conversationId: args.conversationId,
+      resumeSessionId: args.resumeSessionId,
+    });
+    if (outcome.outcome === "rebuilt") {
+      args.setReplayContext?.(outcome.block);
+    } else {
+      effectiveContextResetNotice = CONTEXT_RESET_NOTICE_GENERIC;
+      effectiveContextResetReason = "prefill-guard";
+    }
+  } else if (!args.resumeSessionId && hasToolOrphanPending) {
+    // Security P0-1: a pending tool_use_orphan reset (from a superseded or
+    // failed stale-resume Branch A) must NEVER bypass into cold-start DB replay.
+    if (!args.contextResetNotice && !effectiveContextResetNotice) {
+      effectiveContextResetNotice = CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN;
+    }
+  } else if (coldStartHistoryResult !== null) {
+    const outcome = applyHistoryRebuildResult(
+      "cold-start",
+      coldStartHistoryResult,
+      {
+        userId: args.userId,
+        conversationId: args.conversationId,
+      },
+    );
+    if (outcome.outcome === "rebuilt") {
+      args.setReplayContext?.(outcome.block);
+    }
+  }
 
   // #3269 — context-reset signal. The notice is appended to systemPrompt
   // for THIS SDK call only (single-turn; not persisted across turns).
   // The WS event is the user-side signal; emitted exactly once per guard
-  // fire. SDK retries are internal to the returned Query AsyncGenerator
-  // (sdk.d.ts:1678-1681) and re-enter `query()`, not the factory — so
-  // `applyPrefillGuard` is naturally per-fire and a single emit suffices.
-  if (contextResetReason) {
+  // fire. ADR-113: support persona uses per-request SSE, never WS
+  // `defaultSendToClient`.
+  if (effectiveContextResetReason && args.persona !== "support") {
     defaultSendToClient(args.userId, {
       type: "context_reset",
-      reason: contextResetReason,
+      reason: effectiveContextResetReason,
       conversationId: args.conversationId,
     });
   }
-  let effectiveSystemPrompt = contextResetNotice
-    ? `${args.systemPrompt}\n\n${contextResetNotice}`
+  let effectiveSystemPrompt = effectiveContextResetNotice
+    ? `${args.systemPrompt}\n\n${effectiveContextResetNotice}`
     : args.systemPrompt;
   // #9538 — dispatcher-driven stale-resume re-dispatch carries its own
   // notice (the guard did not fire on this invocation — the session died
@@ -3747,6 +4014,11 @@ export const realSdkQueryFactory: QueryFactory = async (
     _ccRegisteredKbSemanticTools.set(makeAckPostureKey(args.userId, args.conversationId), kbSemanticToolNames);
   }
 
+  // Save any pending tool_use_orphan latch timestamp before sdkQuery so we can
+  // clear it on the happy path while keeping `return tapAgentAuthFailure(sdkQuery({`
+  // verbatim (structural pin in cc-dispatcher-real-factory.test.ts) and
+  // restoring the latch in `catch` if sdkQuery construction throws.
+  const pendingToolOrphanTs = _toolOrphanResetPending.get(args.conversationId);
   try {
     // Build SDK options through the shared `buildAgentQueryOptions`
     // helper (#2922). Drift between this cc path and the legacy
@@ -3948,6 +4220,11 @@ export const realSdkQueryFactory: QueryFactory = async (
       warnAgentAuthProbeUnavailable();
     }
 
+    // Clear the tool_use_orphan latch right before returning; `catch` restores
+    // `pendingToolOrphanTs` if `sdkQuery(...)` throws.
+    if (pendingToolOrphanTs !== undefined) {
+      _toolOrphanResetPending.delete(args.conversationId);
+    }
     return tapAgentAuthFailure(sdkQuery({
       prompt: args.prompt,
       options: authProbe.bindOptions(recordCcSeccompArtifact(args.userId, args.conversationId, buildAgentQueryOptions({
@@ -3961,7 +4238,7 @@ export const realSdkQueryFactory: QueryFactory = async (
         mode,
         // #5863 — outer-wrap rollout cohort key + log correlation.
         workspaceId: activeWorkspaceId,
-        sessionId: args.sessionId ?? undefined,
+        sessionId: safeResumeSessionId,
         credential,
         serviceTokens,
         // Issue A — minted GH_TOKEN (or undefined when no repo connected).
@@ -4114,6 +4391,9 @@ export const realSdkQueryFactory: QueryFactory = async (
       }))),
     }), authProbe);
   } catch (err) {
+    if (pendingToolOrphanTs !== undefined) {
+      setFifoCapped(_toolOrphanResetPending, args.conversationId, pendingToolOrphanTs);
+    }
     // #5274 PR B — release the write-lease if it was acquired just above before
     // `sdkQuery` threw. Without this, the lease's only release path
     // (`handleCcCloseQuery`, which fires once the Query is in `activeQueries`)
@@ -4907,6 +5187,10 @@ async function dispatchSoleurGoInner(
       "cc-dispatcher: assertWriteScope halted user-message persistence",
     );
   }
+  // #13389 / CTO T7 — stamp monotonic dispatch generation AFTER ownership and
+  // write-scope verification so an unauthorized caller can never supersede an
+  // in-flight stale-resume recovery.
+  const myGen = recordDispatchGeneration(conversationId);
   // PR-C §2.11 (#3244): tenant-scoped message INSERTs. Post-migration 059,
   // RLS on `messages` requires `workspace_id` to be a workspace the caller is
   // a member of (`messages_workspace_member_insert` WITH CHECK
@@ -5934,48 +6218,72 @@ async function dispatchSoleurGoInner(
       });
     },
     onStaleResume: (info) => {
-      // #9538 — mid-stream stale-resume recovery. The runner's
-      // `consumeStream` catch fired this instead of a terminal
-      // `internal_error` (which would leave `conversations.session_id`
-      // pointing at the dead session and wedge every subsequent send).
-      // The payload's `deadSessionId` (runner-side `state.sessionId` at
-      // throw time) is the authoritative discriminator — it rebinds
-      // mid-stream on an SDK session-id change, so keying on the
-      // dispatch arg would silently drop recovery in the
-      // arg-falsy/state-truthy divergence.
-      // A turn that died mid-`tool_use` gets the re-confirmation copy +
-      // reason — a proposed action the user saw must not silently re-run.
+      // #9538 / #9544 / #13389 — mid-stream stale-resume recovery.
+      // Synchronously reset buffered assistant text and invalidate the WS
+      // session_id cache BEFORE async work so any concurrent Turn 5 enters
+      // cold-start cleanly instead of retrying `deadSessionId`.
       const isToolOrphan = info.lastBlockKind === "tool_use";
-      const retry = () => {
-        // A concurrent send that claimed `activeQueries` between the
-        // dying close and now owns the conversation — the user's newer
-        // turn supersedes; re-dispatching would clobber it.
-        if (hasActiveCcQuery(conversationId)) return;
+      try {
+        state.setText("");
+        onSessionIdPersisted?.(null);
+      } catch (syncTailErr) {
+        reportSilentFallback(syncTailErr, {
+          feature: "cc-dispatcher",
+          op: "stale-resume-recovery-tail",
+          extra: { conversationId, userId },
+        });
+      }
+
+      const emitContextResetSafe = (reason: ContextResetReason): void => {
+        if (args.persona === "support") return;
+        try {
+          sendToClient(userId, {
+            type: "context_reset",
+            reason,
+            conversationId,
+          });
+        } catch (tailErr) {
+          reportSilentFallback(tailErr, {
+            feature: "cc-dispatcher",
+            op: "stale-resume-recovery-tail",
+            extra: { conversationId, userId },
+          });
+        }
+      };
+
+      const clearWithTimeout = (): Promise<void> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 10_000);
+          timer.unref?.();
+        });
+        return Promise.race([
+          clearCcSessionId({ userId, conversationId }).catch(() => {}),
+          timeoutPromise,
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+      };
+
+      const dispatchRetry = (
+        replayContext: string | undefined,
+        contextResetNotice: string | undefined,
+      ): void => {
         void runner
           .dispatch({
             ...dispatchArgs,
             sessionId: undefined,
-            // Strip the recovery listener — a repeat signature on the
-            // retried turn degrades to the normal `internal_error` path,
-            // which is what BOUNDS the recovery to one re-dispatch
-            // (state.sessionId rebinds on the first result, so the arm
-            // would otherwise be armed again for the iterator's lifetime).
+            replayContext,
+            // Strip the recovery listener — bounds recovery to one re-dispatch.
             events: { ...events, onStaleResume: undefined },
-            contextResetNotice: isToolOrphan
-              ? CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN
-              : CONTEXT_RESET_NOTICE_GENERIC,
+            contextResetNotice,
           })
           .catch(async (retryErr) => {
-            // Same taxonomy as the primary dispatch catch — this is the
-            // retry's sole error boundary, so it must discriminate
-            // (key_invalid / byok_key_missing / session_revoked / benign
-            // blocks with no mirror), not collapse to a generic frame.
             try {
               await reportDispatchSoleurGoError(retryErr, {
                 userId,
                 conversationId,
                 sendToClient,
-                // Already cleared above — never re-clear for the retry.
                 sessionId: undefined,
                 onSessionIdPersisted,
                 mirrorOp: "stale-resume-retry",
@@ -5990,55 +6298,85 @@ async function dispatchSoleurGoInner(
             }
           });
       };
-      // Durable recovery FIRST — a throwing `sendToClient`/cache callback
-      // must not strand the clear+retry (the listener try/catch in the
-      // runner would mirror the throw but leave `session_id` wedged).
-      // `clearCcSessionId` resolves before the retry so its persist can
-      // never lose the ordering race; on its own failure it mirrors
-      // internally and the retry still runs (persist heals the column).
-      // Bounded: a black-holed UPDATE would otherwise stall the
-      // `.then` forever — no retry, no error frame, the same wedge this
-      // path exists to break. 10s keeps ordering for sane latencies;
-      // on timeout the retry still runs (persist heals the column).
-      void Promise.race([
-        clearCcSessionId({ userId, conversationId }),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 10_000);
-          t.unref?.();
-        }),
-      ])
-        .then(retry, retry)
-        .catch((retryErr) =>
+
+      const isSuperseded = (): boolean =>
+        dispatchGeneration.get(conversationId) !== myGen ||
+        hasActiveCcQuery(conversationId);
+
+      const emitSuperseded = (): void => {
+        warnSilentFallback(null, {
+          feature: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.feature,
+          op: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.op,
+          message: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.message,
+          extra: {
+            userId,
+            conversationId,
+            deadSessionId: info.deadSessionId,
+            isToolOrphan,
+          },
+        });
+      };
+
+      if (isToolOrphan) {
+        // Branch A (CTO T3 / CLO floor / Security P0-1): NEVER replay prior
+        // conversation history around an orphaned tool_use proposal. Latch
+        // synchronously so any superseding Turn 5 or failed retry cannot bypass
+        // into cold-start DB replay.
+        markToolOrphanResetPending(conversationId);
+        emitContextResetSafe("tool_use_orphan");
+        void (async () => {
+          await clearWithTimeout();
+          if (isSuperseded()) {
+            emitSuperseded();
+            return;
+          }
+          dispatchRetry(undefined, CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN);
+        })().catch((retryErr) => {
           reportSilentFallback(retryErr, {
             feature: "cc-dispatcher",
             op: "stale-resume-retry-schedule",
             extra: { conversationId, userId },
-          }),
-        );
-      // Cosmetic tail LAST and self-contained: `onSessionIdPersisted` is
-      // caller-installed and `sendToClient` can throw on a closing socket —
-      // either escaping would hit the runner's listener-fallback and emit
-      // a lying `internal_error` over the already-armed retry.
-      try {
-        // Drop the dead turn's buffered assistant text — without this a
-        // zero-text retry would persist the partial as a `complete` row.
-        state.setText("");
-        onSessionIdPersisted?.(null);
-        // Honesty frame — the client sees the existing `context_reset`
-        // contract (reusing the prefill-guard/tool-orphan reasons), not
-        // silent amnesia or an `internal_error`.
-        sendToClient(userId, {
-          type: "context_reset",
-          reason: isToolOrphan ? "tool_use_orphan" : "prefill-guard",
-          conversationId,
+          });
         });
-      } catch (tailErr) {
-        reportSilentFallback(tailErr, {
+        return;
+      }
+
+      // Branch B (#9544 / #13389): run session_id clear + DB history rebuild
+      // in parallel. Suppress context_reset when prior context is delivered;
+      // fall back honestly on empty/failed DB load.
+      void (async () => {
+        const [, historyResult] = await Promise.all([
+          clearWithTimeout(),
+          loadConversationHistory(userId, conversationId, {
+            excludeMessageId: messageId,
+          }),
+        ]);
+        if (isSuperseded()) {
+          emitSuperseded();
+          return;
+        }
+        const outcome = applyHistoryRebuildResult(
+          "stale-resume",
+          historyResult,
+          {
+            userId,
+            conversationId,
+            deadSessionId: info.deadSessionId,
+          },
+        );
+        if (outcome.outcome === "rebuilt") {
+          dispatchRetry(outcome.block, undefined);
+        } else {
+          emitContextResetSafe("prefill-guard");
+          dispatchRetry(undefined, CONTEXT_RESET_NOTICE_GENERIC);
+        }
+      })().catch((retryErr) => {
+        reportSilentFallback(retryErr, {
           feature: "cc-dispatcher",
-          op: "stale-resume-recovery-tail",
+          op: "stale-resume-retry-schedule",
           extra: { conversationId, userId },
         });
-      }
+      });
     },
   };
 
@@ -6074,6 +6412,7 @@ async function dispatchSoleurGoInner(
     conversationId,
     userId,
     userMessage,
+    currentMessageId: messageId,
     currentRouting,
     events,
     persistActiveWorkflow,
@@ -6248,6 +6587,9 @@ export function __resetDispatcherForTests(): void {
   _ccHeldRefreshContext.clear();
   _ccRegisteredReadTools.clear();
   _ccRegisteredKbSemanticTools.clear();
+  dispatchGeneration.clear();
+  _toolOrphanResetPending.clear();
+  _dispatchGenSeq = 0;
   // Held worktree-lease records registered via the
   // `__registerCcWorktreeLeaseForTests` seam must not leak across tests.
   _ccWorktreeLeases.clear();

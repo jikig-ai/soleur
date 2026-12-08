@@ -106,6 +106,10 @@ import { selectChapter } from "./pdf-chapter-router";
 import { extractPdfText } from "./pdf-text-extract";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { applyPrefillGuard } from "./agent-prefill-guard";
+import {
+  loadConversationHistory,
+  buildReplayPrompt,
+} from "./messages/conversation-history";
 import { updateConversationFor } from "./conversation-writer";
 import { releaseSlot, SLOT_STALENESS_THRESHOLD_SECONDS } from "./concurrency";
 import { buildAgentQueryOptions } from "./agent-runner-query-options";
@@ -686,70 +690,10 @@ async function updateConversationStatusIfIn(
 }
 
 // ---------------------------------------------------------------------------
-// Conversation history for replay fallback
+// Conversation history for replay fallback — moved to
+// `server/messages/conversation-history.ts` (#13389, #9544) so legacy
+// `agent-runner` and `cc-dispatcher` share one bounded, sanitized helper.
 // ---------------------------------------------------------------------------
-const MAX_REPLAY_MESSAGES = 20;
-
-async function loadConversationHistory(
-  userId: string,
-  conversationId: string,
-): Promise<Array<{ role: string; content: string }>> {
-  // PR-B §1.5.1 (#3244): tenant-scoped read. RLS on `messages` enforces
-  // ownership via FK-join to `conversations.user_id`. A cross-founder
-  // read returns zero rows (silent filter) — the empty replay is safe
-  // (no plaintext leak) but also useless to the caller. The
-  // RLS-deny vs. no-history distinction is downstream's problem; here
-  // we mirror DB errors and return [] on any fetch error per the prior
-  // contract.
-  const tenant = await getFreshTenantClient(userId);
-  // mig 068 #4318 service-role-sweep AC13: metadata-only today (filename,
-  // content_type, size_bytes). If this transition to a byte-fetch path
-  // (e.g., embed image bytes for LLM replay), insert an explicit
-  // assertReaderMayAccessAttachment(...) call before the fetch — same
-  // shape as the url-route Phase 3 widening (conv lookup → is_workspace_
-  // member → reportSilentFallback on cutover-deny). Tenant-scope alone
-  // is insufficient as defense-in-depth for byte reads.
-  const { data, error } = await tenant
-    .from("messages")
-    .select("role, content, created_at, message_attachments(filename, content_type, size_bytes)")
-    .eq("conversation_id", conversationId)
-    .order("created_at", { ascending: true });
-
-  if (error) {
-    log.error({ err: error }, "Failed to load conversation history");
-    return [];
-  }
-
-  // Augment user messages with attachment context for replay
-  return (data ?? []).map((m) => {
-    const atts = (m as Record<string, unknown>).message_attachments as
-      | Array<{ filename: string; content_type: string; size_bytes: number }>
-      | undefined;
-    if (atts && atts.length > 0 && m.role === "user") {
-      const attList = atts
-        .map((a) => `- ${a.filename} (${a.content_type}, ${a.size_bytes} bytes)`)
-        .join("\n");
-      return { role: m.role, content: `${m.content}\n\n[Attached files:\n${attList}]` };
-    }
-    return { role: m.role, content: m.content };
-  });
-}
-
-function buildReplayPrompt(
-  history: Array<{ role: string; content: string }>,
-  newMessage: string,
-): string {
-  // Keep only the last N messages to stay within context budget
-  const recent = history.slice(-MAX_REPLAY_MESSAGES);
-
-  if (recent.length === 0) return newMessage;
-
-  const formatted = recent
-    .map((m) => `[${m.role === "user" ? "User" : "Assistant"}]: ${m.content}`)
-    .join("\n\n");
-
-  return `Previous conversation:\n${formatted}\n\nNew message from user: ${newMessage}`;
-}
 
 // ---------------------------------------------------------------------------
 // Orphaned conversation cleanup (runs on server startup)
@@ -3466,9 +3410,34 @@ async function sendUserMessageInner(
         log.error({ conversationId }, "Failed to clear session_id");
       }
 
-      // Load history and build replay prompt
-      const history = await loadConversationHistory(userId, conversationId);
-      const replayPrompt = buildReplayPrompt(history, augmentedContent);
+      // Load history and build replay prompt (#13389 / #9544 shared helper)
+      const historyResult = await loadConversationHistory(
+        userId,
+        conversationId,
+        { excludeMessageId: messageId },
+      );
+      if (!historyResult.ok) {
+        reportSilentFallback(null, {
+          feature: "agent-runner",
+          op: "stale-resume-history-rebuild-failed",
+          message:
+            "Legacy agent-runner stale resume — failed to load database messages; continuing without prior history",
+          tags: historyResult.pgCode ? { pg_code: historyResult.pgCode } : undefined,
+          extra: {
+            userId,
+            conversationId,
+            elapsedMs: historyResult.elapsedMs,
+            errName: historyResult.errName,
+            pgCode: historyResult.pgCode,
+            timedOut: historyResult.timedOut,
+          },
+        });
+      }
+      const replayPrompt = historyResult.ok
+        ? buildReplayPrompt(historyResult.messages, augmentedContent, {
+            hadMoreThanLimit: historyResult.hadMoreThanLimit,
+          })
+        : augmentedContent;
 
       startAgentSession(
         userId,
@@ -3484,11 +3453,35 @@ async function sendUserMessageInner(
     // AFTER loadConversationHistory (the last awaited throw-eligible step in
     // this branch) — a mint/history failure leaves status untouched instead
     // of falsely `active`.
-    const history = await loadConversationHistory(userId, conversationId);
+    const historyResult = await loadConversationHistory(
+      userId,
+      conversationId,
+      { excludeMessageId: messageId, tenant: sendTenant },
+    );
+    if (!historyResult.ok) {
+      reportSilentFallback(null, {
+        feature: "agent-runner",
+        op: "cold-start-history-rebuild-failed",
+        message:
+          "Legacy agent-runner cold start — failed to load database messages; continuing without prior history",
+        tags: historyResult.pgCode ? { pg_code: historyResult.pgCode } : undefined,
+        extra: {
+          userId,
+          conversationId,
+          elapsedMs: historyResult.elapsedMs,
+          errName: historyResult.errName,
+          pgCode: historyResult.pgCode,
+          timedOut: historyResult.timedOut,
+        },
+      });
+    }
     await markTurnStarted();
-    const prompt = history.length > 0
-      ? buildReplayPrompt(history, augmentedContent)
-      : augmentedContent;
+    const prompt =
+      historyResult.ok && historyResult.messages.length > 0
+        ? buildReplayPrompt(historyResult.messages, augmentedContent, {
+            hadMoreThanLimit: historyResult.hadMoreThanLimit,
+          })
+        : augmentedContent;
 
     startAgentSession(
       userId,
