@@ -427,21 +427,37 @@ if [ "${#sources[@]}" -gt 0 ]; then
   fi
   out="$TMP/sem.json"
   err="$TMP/sem.err"
+  lim="$TMP/sem.stack"
   attempt=0
   sem_rc=0
   while [ "$attempt" -lt 2 ]; do
     attempt=$((attempt + 1))
-    if [ "$attempt" -eq 2 ]; then
-      EIO_BACKEND=posix "$(type -P semgrep)" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
-    else
-      "$(type -P semgrep)" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
-    fi
+    # #10082: semgrep segfaults on .ts input under any finite soft stack limit measured on the operator's
+    # host (8192 to 4194304 KB); only `unlimited` passes. Raise the SOFT limit only (the flagless stack form
+    # also lowers the hard one) inside a subshell, so nothing else the gate runs inherits it. The
+    # redirections sit on the `exec`, not on the subshell, so the diagnostic reaches the gate's own stderr
+    # and never `$err`, which summary_rules and the io_uring retry grep read.
+    (
+      ulimit -S -s unlimited 2>/dev/null || ulimit -S -s "$(ulimit -H -s)" 2>/dev/null || true
+      printf '%s\n' "$(ulimit -S -s)" >"$lim"
+      if [ "$(ulimit -S -s)" != unlimited ]; then
+        printf 'review-scan-gate: semgrep stack soft=%s hard=%s\n' "$(ulimit -S -s)" "$(ulimit -H -s)" >&2
+      fi
+      if [ "$attempt" -eq 2 ]; then
+        EIO_BACKEND=posix exec "$(type -P semgrep)" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
+      fi
+      exec "$(type -P semgrep)" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
+    )
     sem_rc=$?
     if [ "$attempt" -eq 1 ] && grep -q 'io_uring_queue_init: Cannot allocate memory' "$err"; then
       continue
     fi
     break
   done
+  # A failure the raise did not prevent: say so, once, for the attempt whose result stands.
+  if [ "$sem_rc" -ne 0 ] && [ "$sem_rc" -ne 1 ] && [ "$(cat "$lim" 2>/dev/null)" = unlimited ]; then
+    printf 'review-scan-gate: semgrep rc=%s stack soft=unlimited\n' "$sem_rc" >&2
+  fi
   if [ "$sem_rc" -ne 0 ] && [ "$sem_rc" -ne 1 ]; then
     refuse semgrep-status
   fi

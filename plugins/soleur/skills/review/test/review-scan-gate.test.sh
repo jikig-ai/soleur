@@ -68,6 +68,10 @@ new_arm() {
   printf '%s\n' "$dir"
 }
 
+# The stub records `ulimit -S -s` (the soft stack limit semgrep runs under) and, via /proc, what the gate's
+# semgrep stderr file already held when semgrep started (it must be empty: the stack diagnostic belongs on
+# the gate's own stderr, never in the file summary_rules and the io_uring retry grep read).
+READLINK="$(command -v readlink)"
 write_semgrep() {
   local arm="$1" mode="$2"
   assert_fixture_dir "$arm"
@@ -78,6 +82,9 @@ if [ "\$1" = "--version" ]; then
   printf '1.181.0\\n'
   exit 0
 fi
+ulimit -S -s >>"$arm/semgrep.limit"
+e=\$($READLINK /proc/\$\$/fd/2 2>/dev/null || true)
+[ -f "\$e" ] && cat -- "\$e" >>"$arm/err.at-start"
 printf '%s %s\\n' "\${SEMGREP_BASELINE_COMMIT-unset}" "\${SEMGREP_RULES-unset}" >>"$arm/semgrep.env"
 pwd -P >>"$arm/semgrep.cwd"
 : >"$arm/targets"
@@ -606,6 +613,90 @@ if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first" && 
   ok "io_uring retry that stays empty refuses"
 else
   no "io_uring retry that stays empty refuses (rc=$rc scans=$scan_lines line=$first)"
+fi
+
+# --- #10082: semgrep runs with its soft stack limit raised, in a subshell scoped to semgrep alone ---
+# Host preamble: H is the hard limit every arm below starts under. On a host whose hard limit is finite and
+# below 16384 the arms cannot construct their starting state, so they are reported as one SKIP line and the
+# floor below does not count them.
+H="$(ulimit -H -s)"
+STACK_GATED_CASES=0
+if [ "$H" = unlimited ] || [ "$H" -ge 16384 ]; then
+  STACK_GATED_CASES=15
+  if [ "$H" = unlimited ]; then want_t7_err=""; else want_t7_err="review-scan-gate: semgrep stack soft=$H hard=$H"; fi
+
+  # Control: the same scan with no stack-limit change, for the receipt comparison.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" plural
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  printf 'export const b = 1;\n' >"$arm/work/b.ts"
+  control_out="$(run_gate "$arm" "$arm/work/a.ts" "$arm/work/b.ts" 2>/dev/null)"
+
+  # T7: a 16384 KB soft limit is raised to the hard limit for semgrep.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" plural
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  printf 'export const b = 1;\n' >"$arm/work/b.ts"
+  out="$( ( ulimit -S -s 16384; run_gate "$arm" "$arm/work/a.ts" "$arm/work/b.ts" 2>"$arm/gate.err" ) )"
+  lim="$(cat "$arm/semgrep.limit" 2>/dev/null || true)"
+  if [ "$lim" = "$H" ]; then ok "T7 semgrep ran under soft stack $H (one scan)"; else no "T7 semgrep ran under soft stack $H (got: $lim)"; fi
+  if [ "$(cat "$arm/gate.err")" = "$want_t7_err" ]; then ok "T7 gate stderr is the expected diagnostic or empty"; else no "T7 gate stderr ($(cat "$arm/gate.err"))"; fi
+  if [ -n "$control_out" ] && [ "$out" = "$control_out" ]; then ok "T7 receipt unchanged from the control"; else no "T7 receipt unchanged from the control (got=$out control=$control_out)"; fi
+
+  # T8: hard limit 16384, soft 8192 -> the unlimited raise fails and the fallback moves soft to the hard limit.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" plural
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  printf 'export const b = 1;\n' >"$arm/work/b.ts"
+  out="$( ( ulimit -S -s 8192; ulimit -H -s 16384 || exit 99; run_gate "$arm" "$arm/work/a.ts" "$arm/work/b.ts" 2>"$arm/gate.err" ) )"
+  rc=$?
+  lim="$(cat "$arm/semgrep.limit" 2>/dev/null || true)"
+  if [ "$lim" = 16384 ]; then ok "T8 the fallback raised soft to the hard limit 16384"; else no "T8 the fallback raised soft to the hard limit 16384 (rc=$rc got: $lim)"; fi
+  if [ "$(cat "$arm/gate.err")" = "review-scan-gate: semgrep stack soft=16384 hard=16384" ]; then ok "T8 one finite-limit diagnostic on the gate's stderr"; else no "T8 one finite-limit diagnostic on the gate's stderr ($(cat "$arm/gate.err"))"; fi
+  if [ "$rc" -eq 0 ] && [ "$out" = "$control_out" ]; then ok "T8 the gate still prints its normal receipt"; else no "T8 the gate still prints its normal receipt (rc=$rc out=$out)"; fi
+
+  # T11: the io_uring retry (attempt 2) is covered too.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" iouring
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  t11_out="$( ( ulimit -S -s 16384; run_gate "$arm" "$arm/work/a.ts" 2>"$arm/gate.err" ) )"
+  lim="$(cat "$arm/semgrep.limit" 2>/dev/null || true)"
+  if [ "$lim" = "$(printf '%s\n%s' "$H" "$H")" ]; then ok "T11 both semgrep attempts ran under soft stack $H"; else no "T11 both semgrep attempts ran under soft stack $H (got: $lim)"; fi
+  if [ "$H" != unlimited ] || ! grep -q 'review-scan-gate: semgrep' "$arm/gate.err"; then ok "T11 no stack diagnostic when the raise reached unlimited"; else no "T11 no stack diagnostic when the raise reached unlimited ($(cat "$arm/gate.err"))"; fi
+  if ! grep -q 'review-scan-gate:' "$arm/err.at-start" 2>/dev/null; then ok "T11 the semgrep stderr file never carried a diagnostic"; else no "T11 the semgrep stderr file never carried a diagnostic"; fi
+
+  # T8b: T8's limits on the io_uring path: both attempts get the fallback, and the diagnostic stays out of $err.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" iouring
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  out="$( ( ulimit -S -s 8192; ulimit -H -s 16384 || exit 99; run_gate "$arm" "$arm/work/a.ts" 2>"$arm/gate.err" ) )"
+  lim="$(cat "$arm/semgrep.limit" 2>/dev/null || true)"
+  scan_lines="$(grep -c -- '--json' "$arm/semgrep.args" || true)"
+  if [ "$lim" = "$(printf '16384\n16384')" ]; then ok "T8b both attempts ran under the fallback 16384"; else no "T8b both attempts ran under the fallback 16384 (got: $lim)"; fi
+  if [ "$scan_lines" = 2 ]; then ok "T8b two scan invocations"; else no "T8b two scan invocations (got $scan_lines)"; fi
+  if [ -n "$t11_out" ] && [ "$out" = "$t11_out" ]; then ok "T8b receipt equals T11's"; else no "T8b receipt equals T11's (got=$out t11=$t11_out)"; fi
+  if [ "$(grep -c '^review-scan-gate: semgrep stack soft=16384 hard=16384$' "$arm/gate.err")" = 2 ]; then ok "T8b one diagnostic per attempt on the gate's stderr"; else no "T8b one diagnostic per attempt on the gate's stderr ($(cat "$arm/gate.err"))"; fi
+  if ! grep -q 'review-scan-gate:' "$arm/err.at-start" 2>/dev/null; then ok "T8b the semgrep stderr file never carried a diagnostic"; else no "T8b the semgrep stderr file never carried a diagnostic"; fi
+
+  # T10 (regression guard): the raise is scoped to the semgrep subshell; the gate's python step keeps 16384.
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  write_semgrep "$arm" short
+  real_python="$(command -v python3)"
+  rm -f -- "$arm/bin/python3"
+  printf '#!/bin/sh\nulimit -S -s >>"%s/python.limit"\nexec "%s" "$@"\n' "$arm" "$real_python" >"$arm/bin/python3"
+  chmod +x "$arm/bin/python3"
+  printf 'export const a = 1;\n' >"$arm/work/a.ts"
+  printf 'export const b = 1;\n' >"$arm/work/b.ts"
+  ( ulimit -S -s 16384; run_gate "$arm" "$arm/work/a.ts" "$arm/work/b.ts" >/dev/null 2>&1 )
+  if [ -s "$arm/python.limit" ] && ! grep -qvx 16384 "$arm/python.limit"; then ok "T10 the python step keeps the starting 16384 soft limit"; else no "T10 the python step keeps the starting 16384 soft limit ($(cat "$arm/python.limit" 2>/dev/null))"; fi
+else
+  printf 'SKIP: stack-limit arms (T7 T8 T8b T10 T11): hard stack limit %s < 16384\n' "$H"
 fi
 
 # --- finding line has no matched source ---
@@ -1784,7 +1875,7 @@ else
 fi
 
 printf '\n=== review-scan-gate.test.sh: %s passed, %s failed (%s assertions) ===\n' "$PASS" "$FAIL" "$TOTAL"
-MIN_TOTAL=$((156 + FLOCK_GATED_CASES))
+MIN_TOTAL=$((156 + FLOCK_GATED_CASES + STACK_GATED_CASES))
 if [ "$TOTAL" -lt "$MIN_TOTAL" ]; then
   printf '[FATAL] assertion floor: only %s assertion(s) ran, floor is %s\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1
