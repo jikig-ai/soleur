@@ -341,6 +341,47 @@ fixsha="$(git -C "$d" rev-parse 'HEAD^')"
 assert "a review:-subjected fix commit extends the range (not excluded)" \
   '[[ "$rc" -eq 0 && "$fr3" == "$base".."$fixsha" ]]' "rc=$rc range='$fr3' want-end=$fixsha out=$out"
 
+# ── Guard 7 (ADR-267 addendum 2026-12-08): --mode reduced is fix-round only ──────
+#
+# The CI-red reduced round attests as `Reviewed-Fix-Round: reduced`. Without --fix-round it
+# would land on the main trailer as `Reviewed-Coverage: reduced` — refused before any commit.
+d="$(new_repo reducednofr)"
+assert_fixture_dir "$d"
+before="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --mode reduced --agents-ran 2 --agents-expected 2 2>&1)"; rc=$?
+after="$(git -C "$d" rev-parse HEAD)"
+assert "--mode reduced without --fix-round refused, no commit" \
+  '[[ "$rc" -eq 2 && "$out" == *"requires --fix-round"* && "$before" == "$after" ]]' \
+  "rc=$rc committed=$([[ "$before" != "$after" ]] && echo yes || echo no) out=$out"
+
+# The reduced round runs all of ITS seats; N/N must not be derived up to `full`.
+d="$(new_repo reducednn)"
+base="$(git -C "$d" rev-parse HEAD)"
+(cd "$d" && bash "$SUT" --agents-ran 7 --agents-expected 7 >/dev/null 2>&1)   # main-panel trailer
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: drop stale words (CI red)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode reduced \
+        --agents-ran 2 --agents-expected 2 2>&1)"; rc=$?
+frr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+assert "--fix-round --mode reduced with N/N seats records 'reduced 2/2 agents', not full" \
+  '[[ "$rc" -eq 0 && "$frr" == "reduced 2/2 agents" ]]' "rc=$rc fr='$frr' out=$out"
+# Coverage-absent: no commit the reduced run made carries Reviewed-Coverage: reduced, and the
+# branch's only Reviewed-Coverage value is still the main panel's.
+covs="$(git -C "$d" log main..HEAD --format='%(trailers:key=Reviewed-Coverage,valueonly)' | grep -v '^$' | tr '\n' '|')"
+assert "the reduced round writes no Reviewed-Coverage (branch keeps only 'full 7/7 agents')" \
+  '[[ "$covs" == "full 7/7 agents|" ]]' "Reviewed-Coverage values on the branch: '$covs'"
+
+# Without counts the value is the bare mode.
+d="$(new_repo reducedbare)"
+base="$(git -C "$d" rev-parse HEAD)"
+assert_fixture_dir "$d"
+git -C "$d" commit -q --allow-empty -m "review: drop stale words (CI red)"
+out="$(cd "$d" && bash "$SUT" --fix-round --since "$base" --mode reduced 2>&1)"; rc=$?
+frr="$(git -C "$d" log -1 --format='%(trailers:key=Reviewed-Fix-Round,valueonly)' | tr -d '\n')"
+cov3="$(coverage_of "$d")"
+assert "--fix-round --mode reduced without counts records 'reduced' and no Reviewed-Coverage" \
+  '[[ "$rc" -eq 0 && "$frr" == "reduced" && -z "$cov3" ]]' "rc=$rc fr='$frr' cov='$cov3' out=$out"
+
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -372,7 +413,8 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-TRAILER_MIN_ASSERTIONS=34
+# 34 on main + 4 Guard 7 (--mode reduced) rows.
+TRAILER_MIN_ASSERTIONS=38
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

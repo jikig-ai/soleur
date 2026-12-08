@@ -42,3 +42,44 @@ lives in the skill. It has no `SEAT_REGISTRY` row and no `fix-round-seats.sh` ar
 does not re-run it (`--finding-seats nextjs-react` prints `unknown-seat`). Accepted for now: the seat
 is advisory framework guidance, and a fix round still runs the path-mapped seats that own
 correctness. Revisit if a second lens-only seat lands or a fix round misses a Next.js regression.
+
+## Addendum 2026-12-08: CI-red reduced round
+
+Decision 3 says a third needed round, and any fix made after the verification pass, escalates to the full class
+panel over the cumulative fix diff. One exception now exists. A fix commit F that turns a red required check green
+by deleting words from `.md` files takes a reduced round (one fresh verification seat plus the path-mapped seats)
+when `skills/review/scripts/ci-red-reduced-eligible.sh --head <F>` prints `ci-red-reduced: eligible`. The script
+anchors on the latest first-parent `Reviewed-Coverage: full` commit since the merge-base with `origin/main` (the
+caller passes no panel sha), takes V as F's parent, and checks the CTO's bounds A1-A7 in one fixed order:
+
+- **A1:** the word diff V..F adds no word, and every changed path has status `M`.
+- **A2:** only `.md` paths, none under `SENSITIVE_PATH_RE` (a fifth byte-pinned copy), `docs/legal/`,
+  `knowledge-base/legal/` or a test or fixture path; the test the fix names is byte-identical between the anchor
+  and F.
+- **A3:** no removed word is a prohibition word (`never not no only must unless except always refuse deny block
+  forbid cannot`); the verifier re-reads each sentence that lost words.
+- **A4:** F closes no review finding (its subject does not end `(P1)`/`(P2)`/`(P3)`), every other first-parent
+  commit since the anchor is covered by a `Reviewed-Fix-Round: full` attestation, and at least one such attestation
+  exists, so the reduced round never replaces the first escalation.
+- **A5:** any P1 or P2 from the reduced round brings back the full class panel over the cumulative fix diff.
+- **A6:** F carries `CI-Red-Fix: check=<check> test=<test-file> row=<row-id> token=<token> local-pass=<F^{tree}>`.
+  `local-pass` names F's tree, not a commit sha, because a commit cannot name its own sha (a ruled deviation). The
+  round attests `emit-review-trailer.sh --fix-round --mode reduced` (`Reviewed-Fix-Round: reduced`, never `full`,
+  never `Reviewed-Coverage:`).
+- **A7:** the script prints `eligible` or `ineligible:<reason>` from 15 reasons; any git failure is
+  `ineligible:git-error`. `review-tier-parity.test.ts` pins its reasons, prohibition list and regex copy to item 4
+  of `references/risk-tier-and-fix-rounds.md` and to `fix-round-seats.sh`, and pins `review.workflow.js`'s refusal
+  of `--fix-round`.
+
+A Review-Evidence comment posted after a reduced round keeps `coverage=full`, which there means the branch panel's
+coverage; its `unresolved-P1-P2` comes from the reduced round and its `seats=` lists only the seats the reduced
+round ran. No comment field is added. A second CI-red fix after a reduced round is always `ineligible:uncovered-commit`,
+because a commit covered only by a reduced round is not covered by a full one.
+
+Alternatives rejected: a mode of `fix-round-seats.sh` (its git reads would break that script's pure argv-to-seats
+map); a `coverage=reduced` Review-Evidence value (it would change the one pinned Arm check and every arm site); a
+caller-supplied `--panel` sha (the latest `Reviewed-Coverage: full` commit already marks the panel and also covers
+its inline fixes, and a passed sha could be wrong). Replays: the two motivating CI-red rewordings, 77ac470c4e and
+5f073f2417, are `ineligible:added-words`; the finding fixes f914b39541 (`(P2)`) and c45b5c187f (`(P3)`) are
+`ineligible:closes-finding` as synthesized twins and `ineligible:no-full-panel` as real commits, because their branch
+carries no `Reviewed-Coverage: full` commit.

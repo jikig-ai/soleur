@@ -87,8 +87,14 @@
 #   emit-review-trailer.sh [--findings <n>] [--summary <text>]
 #                          [--agents-ran <n>] [--agents-expected <n>]
 #                          [--agents-missing <comma-separated-names>]
-#                          [--mode full|degraded|inline-fallback|sequential-fallback]
+#                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced]
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
+#
+# `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
+# (one fresh verification seat plus the path-map seats, gated by
+# ci-red-reduced-eligible.sh). It is accepted ONLY with --fix-round, so it lands
+# on `Reviewed-Fix-Round:` and never on `Reviewed-Coverage:`, and it is exempt
+# from the count derivation: N/N seats must not rewrite it to `full`.
 #
 # `Reviewed-Risk-Tier:` (ADR-267) records the risk tier the review panel was
 # scaled to — the resolved 3-value enum only; `undeclared` is a classifier
@@ -128,9 +134,13 @@ usage() {
 Usage: emit-review-trailer.sh [--findings <n>] [--summary <text>]
                              [--agents-ran <n>] [--agents-expected <n>]
                              [--agents-missing <comma-separated-names>]
-                             [--mode full|degraded|inline-fallback|sequential-fallback]
+                             [--mode full|degraded|inline-fallback|sequential-fallback|reduced]
                              [--risk-tier 'none|single-user incident|aggregate pattern']
                              [--fix-round --since <sha>]
+
+--mode reduced: the CI-red reduced fix round only — requires --fix-round,
+records `Reviewed-Fix-Round: reduced`, never `Reviewed-Coverage:`, and is never
+rewritten to `full` by the seat counts.
 
 Pass --agents-ran AND --agents-expected or the trailer records
 `Reviewed-Coverage: unknown`, and nothing downstream can distinguish a
@@ -200,8 +210,15 @@ done
 # roles ran sequentially inline, the latter that there was no agent surface at
 # all. Both are degraded coverage, but a consumer weighting review strength can
 # legitimately score them differently.
-if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback)$ ]]; then
-  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback (got '${MODE}')" >&2
+if [[ -n "$MODE" && ! "$MODE" =~ ^(full|degraded|inline-fallback|sequential-fallback|reduced)$ ]]; then
+  echo "emit-review-trailer: --mode must be one of full|degraded|inline-fallback|sequential-fallback|reduced (got '${MODE}')" >&2
+  exit 2
+fi
+# `reduced` attests the CI-red reduced FIX round (ADR-267 addendum 2026-12-08). On the
+# main trailer it would become `Reviewed-Coverage: reduced`, a branch-coverage value no
+# consumer defines; refuse it before any commit exists.
+if [[ "$MODE" == "reduced" && "$FIX_ROUND" -ne 1 ]]; then
+  echo "emit-review-trailer: --mode reduced requires --fix-round (it attests the CI-red reduced fix round only)" >&2
   exit 2
 fi
 # Only the resolved 3-value enum reaches main's history — `undeclared` is a
@@ -227,7 +244,11 @@ fi
 # "upgrade" to `full` — silently defeating the /ship gate that keys on the
 # sequential-fallback prefix. An explicit `--mode sequential-fallback` survives
 # derivation; the counts still annotate the coverage string.
-if [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" ]]; then
+#
+# Same exception for `reduced`: the reduced round runs all of ITS seats, so N/N would
+# "upgrade" it to `full` and the attestation would claim the full panel A6 says it
+# never ran. An explicit `--mode reduced` survives derivation too.
+if [[ -n "$AGENTS_RAN" && -n "$AGENTS_EXPECTED" && "$MODE" != "sequential-fallback" && "$MODE" != "reduced" ]]; then
   if [[ "$AGENTS_RAN" -eq 0 ]]; then
     MODE="inline-fallback"
   elif [[ "$AGENTS_RAN" -lt "$AGENTS_EXPECTED" ]]; then
