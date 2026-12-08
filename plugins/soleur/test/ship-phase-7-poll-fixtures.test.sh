@@ -292,7 +292,8 @@ else
                '(( qidle > QUEUE_GRACE_TICKS ))' '[[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && qidle=0' \
                '(( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0' 'real_behind=0; [[ "$s" == "OPEN BEHIND" ]] && real_behind=1' \
                '[ship.phase7.disarmed]' 'aseen=1' 'aseen=$ASEEN0' 'ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0' \
-               '(( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '"'"'.autoMergeRequest != null'"'"' 2>/dev/null || echo ERR)' \
+               '(( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(' \
+               'gh pr view "$PR" --json autoMergeRequest --jq '"'"'.autoMergeRequest != null'"'"' 2>/dev/null || echo ERR)' \
                'if [[ "$amr" == true ]]; then' 'if (( aseen == 1 )) && [[ -n "$amr" && "$amr" != true ]]; then' \
                'q=ERR; [[ "$amr" == ERR ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""' 'ERR|*" MERGED "*|*" CLOSED "*) dq=skip ;;' \
                'queued*|"not_queued "*" armed "*) ;;' 'dequeued*) dq_stop "$q"; break ;;' 'elif [[ "$dq" == skip ]]; then :' \

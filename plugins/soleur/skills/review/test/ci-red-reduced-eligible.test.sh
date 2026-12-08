@@ -665,7 +665,7 @@ expect "twin of f914b39541" closes-finding
 # c45b5c187f: a (P3) finding fix that only touched an .md.
 standard_prefix twin_c45b5c187f
 edit_delete_words
-candidate "review: quote the masked-field glob in the ruling row so markdownlint reads it as text (P3)" none
+candidate "review: quote the masked-field glob in the ruling row so the markdown linter reads it as text (P3)" none
 expect "twin of c45b5c187f" closes-finding
 
 # ── git-error ─────────────────────────────────────────────────────────────────────

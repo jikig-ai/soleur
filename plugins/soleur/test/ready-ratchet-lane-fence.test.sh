@@ -362,8 +362,21 @@ if (( EXTRACT_OK )); then
   if want T14; then mk_row t14; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=sh -c "echo z >> sub/dir/f"\nTOKEN_SWEEP selected=1'
     run_block token
     [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] \
-      && grep -qx 'TOKEN_SWEEP blocked: a tracked file changed during the sweep; restore it, then run this block again' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
-    row "T14 a suite modifies a tracked file during the sweep -> blocked, no receipt" $?; fi
+      && grep -qx 'TOKEN_SWEEP blocked: a tracked file changed during the sweep (listed above); restore it, then run this block again. If the same suite changes it again, that suite is the defect: fix it on the branch, never loop' <<<"$OUT" \
+      && grep -qx ' M sub/dir/f' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
+    row "T14 a suite modifies a tracked file during the sweep -> blocked naming the file, no receipt" $?; fi
+  # T15/T16: a git status that fails is a refusal with its own cause, before and after the run (a corrupt index fails
+  # `git status` while `git rev-parse` still works).
+  if want T15; then mk_row t15; mkdir -p "$STATE_DIR"; echo "ok head=$HEADSHA" > "$STATE_DIR/token-sweep"; pf_says 0 'TOKEN_SWEEP selected=0'
+    printf 'junk' > "$REPO/.git/index"; run_block token
+    [[ "$RC" == 2 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qx 'TOKEN_SWEEP blocked: git status failed; fix the checkout, then run this block again' <<<"$OUT" \
+      && ! grep -q '^TOKEN_SWEEP selected=\|^TOKEN_SWEEP ok' <<<"$OUT"
+    row "T15 git status fails before the sweep -> blocked rc 2 naming git status, the preflight never runs, no receipt" $?; fi
+  if want T16; then mk_row t16; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=sh -c "printf junk > .git/index"\nTOKEN_SWEEP selected=1'
+    run_block token
+    [[ "$RC" == 2 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qx 'TOKEN_SWEEP blocked: git status failed after the sweep; fix the checkout, then run this block again' <<<"$OUT" \
+      && ! grep -q '^TOKEN_SWEEP ok\|tracked file changed' <<<"$OUT"
+    row "T16 git status fails after the sweep -> blocked rc 2 naming git status, not a changed file, no receipt" $?; fi
   if want T13; then mk_row t13; printf 'node_modules/\n' > "$REPO/.gitignore"; git -C "$REPO" add -A && git -C "$REPO" commit -q -m ignore
     mkdir -p "$REPO/node_modules/pkg" && echo m > "$REPO/node_modules/pkg/index.js"; pf_says 0 'TOKEN_SWEEP selected=0'
     run_block token; H13="$(git -C "$REPO" rev-parse HEAD)"
@@ -452,16 +465,18 @@ PY
   mrow 50 T10 "token sweep runs on a dirty tree" 's.replace("[ -z \"$GS\" ] || { echo \"TOKEN_SWEEP blocked: uncommitted", "true || { echo \"TOKEN_SWEEP blocked: uncommitted")'
   mrow 51 T11 "token sweep ignores untracked files" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=no")'
   mrow 52 T12 "token sweep writes the receipt after HEAD moved" 's.replace("[ \"$(git rev-parse HEAD)\" = \"$H\" ] || {", "true || {")'
-  mrow 54 T14 "token sweep ignores a tracked file the sweep changed" 's.replace("GS=\"$(git status --porcelain --untracked-files=no)\" && [ -z \"$GS\" ] || {", "true || {")'
+  mrow 54 T14 "token sweep ignores a tracked file the sweep changed" 's.replace("[ -z \"$GS\" ] || { printf", "true || { printf")'
+  mrow 55 T15 "token sweep fails open when git status fails before the run" 's.replace("GS=\"$(git status --porcelain --untracked-files=all)\" || {", "GS=\"$(git status --porcelain --untracked-files=all)\"; true || {")'
+  mrow 56 T16 "token sweep fails open when git status fails after the run" 's.replace("GS=\"$(git status --porcelain --untracked-files=no)\" || {", "GS=\"$(git status --porcelain --untracked-files=no)\"; true || {")'
   mrow 53 T13 "token sweep counts ignored files as dirty" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=all --ignored")'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 5 extraction rows + 42 behaviour rows (R01-R25, R12b, G1, G5, G7, T1-T13) + 50 mutation rows = 97. A mutant run (RLF_ONLY)
+# 5 extraction rows + 46 behaviour rows (R01-R25, R12b, G1, G5, G7, T1-T16) + 52 mutation rows = 103. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=99
+FLOOR=103
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1

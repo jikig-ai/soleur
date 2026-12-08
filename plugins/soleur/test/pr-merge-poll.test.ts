@@ -199,7 +199,8 @@ describe("pr-merge-poll BEHIND contract", () => {
   // One predicate for the sweep and its known negatives, so neither can drift from the other.
   const pollExitBad = (t: string): string[] => {
     const bad: string[] = [];
-    for (const m of t.matchAll(/any poll exit(.{0,40})/gi)) {
+    // The lookahead reads the 40-char window without consuming it, so a second clause inside it is still checked.
+    for (const m of t.matchAll(/any poll exit(?=(.{0,40}))/gi)) {
       if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.disarmed\]|disarmed)\\?`/.test(m[1])) bad.push(`any poll exit${m[1]}`);
     }
     return bad;
@@ -211,6 +212,8 @@ describe("pr-merge-poll BEHIND contract", () => {
     expect(pollExitBad("any poll exit except `[ship.phase7.disarmedX]`")).toHaveLength(1);
     expect(pollExitBad("any poll exit except `[ship.phase7.disarmed]` (a stop)")).toEqual([]);
     expect(pollExitBad("any poll exit but `disarmed`), then")).toEqual([]);
+    expect(pollExitBad("any poll exit: sync, except `disarmed`")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `disarmed` and any poll exit: sync now")).toHaveLength(1);
   });
 
   test("every 'any poll exit' clause in lib/ and skills/ carves out [ship.phase7.disarmed] (sweep, not a site list)", () => {
