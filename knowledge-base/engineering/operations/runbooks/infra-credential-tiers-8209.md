@@ -1142,6 +1142,7 @@ checks names and sha256 digests only and never prints a value.
 | R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` and in the `cf_api_token_r2_soleur` description in `variables.tf`. Then delete both names from `soleur-infra-privileged/prd`. | #13623 closes. |
 
 **If the push apply fails on the project.**
+
 - **The free plan is full:** the create fails. Then every later push apply stops at `Terraform apply`, and steps after
   it are skipped, among them the CF Access CI-SSH token sync, the tunnel verify, the SSH bridge and the SSH-provisioned
   apply. So host-provisioning changes merged after it are not delivered. Recover by freeing a slot (R2-O0) and
