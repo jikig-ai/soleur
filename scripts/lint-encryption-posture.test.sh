@@ -3023,6 +3023,8 @@ for tag, body in (
     ("norm-cmark", r"Uses post\-quantum and ML\-KEM."),
     ("norm-comment", "Uses post<!-- -->-quantum and P<wbr/>QC."),
     ("norm-nfkc", "Uses \uff30\uff31\uff23 and post\u2060quantum."),
+    ("norm-html-nfkc", "Uses &#xFB01;ps 203 and &#xFF50;&#xFF51;&#xFF43;."),
+    ("norm-unicode-fold", "Uses F\u0131PS 203 and &#383;ntrup761."),
     ("norm-algos", "Uses age1pq1qpzry9x8gf2tvdw0s3jn54khce6mua7l and SecP256r1MLKEM768."),
     ("norm-hndl", "Defends against harvest-now-decrypt-later (Kyber768, RFC 10024)."),
 ):
@@ -3036,6 +3038,13 @@ for tag, body in (
 mk_base_files("g1-wrap")
 w("g1-wrap/docs/legal/privacy-policy.md", "# Privacy\nOur platform ships post-\nquantum cryptography.\n")
 jw("g1-wrap.json", mk_base_ledger(conns=[mk_conn()]))
+
+mk_base_files("g1-wrap-cited")
+w("g1-wrap-cited/docs/legal/privacy-policy.md", "# Privacy\nOur DB uses AES-256 encryption for post-\nquantum resistance across storage.\n")
+jw("g1-wrap-cited.json", mk_base_ledger(conns=[mk_conn(
+    disclosed="docs/legal/privacy-policy.md:AES-256 encryption",
+    pqc_kex="classical-exception", pqc_exc=mk_exc(),
+)]))
 
 mk_base_files("g1-wrap-soft")
 w("g1-wrap-soft/docs/legal/privacy-policy.md", "# Privacy\nOur transport is quantum\nsafe everywhere.\n")
@@ -3075,7 +3084,7 @@ jw("g1-grover-qsafe.json", mk_base_ledger(stores=[mk_env_store(
 )]))
 
 mk_base_files("g1-grover-tls")
-w("g1-grover-tls/docs/legal/privacy-policy.md", "- **At rest:** User keys use AES-256-GCM and travel over quantum-resistant TLS.\n")
+w("g1-grover-tls/docs/legal/privacy-policy.md", "- **At rest:** User keys use AES-256-GCM and HTTPS signatures are quantum-resistant.\n")
 jw("g1-grover-tls.json", mk_base_ledger(stores=[mk_env_store(
     disclosed="docs/legal/privacy-policy.md:User keys use AES-256-GCM"
 )]))
@@ -3235,7 +3244,9 @@ jw("g2-dodge-hetzner.json", mk_base_ledger(provs=[
 jw("g2-dodge-collapsed.json", mk_base_ledger(provs=[
     mk_prov("BetterStack", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Better Stack"),
     mk_prov("ProtonMail", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Proton"),
-    mk_prov("MailProxy", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Proton"),
+] + open_dpas()))
+jw("g2-exp-launder.json", mk_base_ledger(provs=[
+    mk_prov("RetiredVendor", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Hetzner"),
 ] + open_dpas()))
 jw("g2-dodge-exp.json", mk_base_ledger(provs=[
     mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed", exp_p="not-in-expenses"),
@@ -3262,8 +3273,8 @@ w("g2-sym-exp/outside-exp.md", EXP_GOOD)
 os.symlink("../../outside-exp.md", pqc_fixture / "g2-sym-exp/knowledge-base/operations/expenses.md")
 mk_g2_repo("g2-dup-vendor", cp=CP_GOOD.replace("| Proton AG |", "| Hetzner Online GmbH | SIGNED | dup |\n| Proton AG |"))
 mk_g2_repo("g2-auto-dash", cp=CP_GOOD.replace(
-    "AUTO (MSA + DPA addendum — verification pending)", "AUTO — verification pending"
-).replace("| Hetzner Online GmbH | SIGNED |", "| Hetzner Online GmbH | SIGNED [Superseded: NOT EXECUTED] |"))
+    "AUTO (MSA + DPA addendum — verification pending)", "AUTO (ToS) [verification pending]"
+).replace("| Hetzner Online GmbH | SIGNED |", "| Hetzner Online GmbH | SIGNED [2026-12-08: Superseded — NOT EXECUTED] |"))
 mk_g2_repo("g2-fence-comment", cp="```md\n<!--\n```\n" + CP_GOOD + "\n```md\n-->\n```\n")
 
 # --- Guard 3 fixtures ---
@@ -3361,13 +3372,21 @@ mk_luks_repo("g4-shell-yaml-hardened", "prov.sh",
     '{ cryptsetup luksFormat --cipher des "$DEV"; }\n'
     '2>>"$LOG" cryptsetup luksFormat --cipher des "$DEV"\n'
     'doppler run -- cryptsetup luksFormat --key-size 256 "$DEV"\n'
-    "sh -c 'cryptsetup luksFormat --cipher des \"$DEV\"'" + LUKS_OPEN_TAIL,
+    "sh -c 'cryptsetup luksFormat --cipher des \"$DEV\"'\n"
+    'timeout 30 >/dev/null cryptsetup luksFormat --cipher des "$DEV"\n'
+    'sudo -uroot cryptsetup luksFormat --cipher des "$DEV"\n'
+    'bash -euo pipefail -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'cryptsetup luks\\\nFormat --cipher des "$DEV"' + LUKS_OPEN_TAIL,
     extra_files=[
-        ("cloud.yml", 'runcmd:\n  - cryptsetup luksFormat --cipher des "$DEV"\n'),
+        ("cloud.yml",
+         'runcmd:\n'
+         '  - cryptsetup luksFormat --cipher des "$DEV"\n'
+         '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des "$DEV" && [ -e "$DEV" ]\n'),
     ],
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
     'cryptsetup luksFormat \\\n  --batch-mode --type luks2 --cipher=aes-xts-plain64 --key-size=512 --key-file - "$DEV" 2>>"$LOG" || fatal "luks"\n'
+    'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 >/dev/null "$DEV"\n'
     'echo "do not run cryptsetup luksFormat --cipher des"' + LUKS_OPEN_TAIL,
     extra_files=[("neg.test.sh", 'cryptsetup luksFormat --cipher des --key-size 128 "$DEV"\n')],
 )
@@ -3446,9 +3465,12 @@ run_inproc("PQC-G1-5d normalization defeats HTML entity & inline span -> FAIL", 
 run_inproc("PQC-G1-5e normalization defeats CommonMark backslash escapes -> FAIL", "g1-norm-cmark", "g1-norm-cmark.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5f normalization defeats inline HTML comment & <wbr/> -> FAIL", "g1-norm-comment", "g1-norm-comment.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5g normalization defeats NFKC fullwidth & word joiner -> FAIL", "g1-norm-nfkc", "g1-norm-nfkc.json", 1, "asserts PQC", 1)
+run_inproc("PQC-G1-5g2 normalization defeats HTML-entity NFKC ligatures/fullwidth -> FAIL", "g1-norm-html-nfkc", "g1-norm-html-nfkc.json", 1, "asserts PQC", 1)
+run_inproc("PQC-G1-5g3 prefilter catches Unicode case-fold dotless-i & long-s -> FAIL", "g1-norm-unicode-fold", "g1-norm-unicode-fold.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5h detects age1pq1 Bech32 & SecP256r1MLKEM768 -> FAIL", "g1-norm-algos", "g1-norm-algos.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5i detects harvest-now-decrypt-later & Kyber768 & RFC 10024 -> FAIL", "g1-norm-hndl", "g1-norm-hndl.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5j detects hyphen-wrapped multi-line post-\\nquantum -> FAIL", "g1-wrap", "g1-wrap.json", 1, "asserts PQC", 1)
+run_inproc("PQC-G1-5j2 detects hyphen-wrap across cited unverified line -> FAIL", "g1-wrap-cited", "g1-wrap-cited.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5k detects soft-wrapped multi-line quantum\\nsafe -> FAIL", "g1-wrap-soft", "g1-wrap-soft.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-6a adjacent-line unlinked PQC claim next to cited line -> FAIL", "g1-adj-fail", "g1-adj-fail.json", 1, "unlinked legal doc docs/legal/privacy-policy.md:2 asserts PQC", 1)
 run_inproc("PQC-G1-6b Grover quantum-resistant on cited line 1 does not bleed into cited classical line 2 -> PASS", "g1-adj-pass", "g1-adj-pass.json", 0, "encryption-posture:", 0)
@@ -3478,12 +3500,13 @@ run_inproc("PQC-G2-2 duplicate Vendor row in compliance-posture.md -> FAIL", "g2
 run_inproc("PQC-G2-3 Tier-1 retired-only provider in expenses.md -> FAIL", "g2-ok", "g2-retired-only.json", 1, "has no active status in expenses.md", 1)
 run_inproc("PQC-G2-3b Tier-1 cancelled status rejected by expenses allowlist -> FAIL", "g2-ok", "g2-cancelled-only.json", 1, "has no active status in expenses.md", 1)
 run_inproc("PQC-G2-3c Tier-1 not-in-expenses dodge guard -> FAIL", "g2-ok", "g2-dodge-exp.json", 1, "uses 'not-in-expenses' but matches Provider 'Hetzner'", 1)
+run_inproc("PQC-G2-3d expenses_provider cross-vendor laundering -> FAIL", "g2-ok", "g2-exp-launder.json", 1, "does not match provider name 'RetiredVendor'", 1)
 run_inproc("PQC-G2-4 One-Time section does not bleed into Recurring -> FAIL", "g2-ok", "g2-onetime-bleed.json", 1, "is missing from expenses.md '## Recurring'", 1)
 run_inproc("PQC-G2-5a missing compliance-posture.md while providers[] non-empty -> FAIL closed", "g2-missing-cp", "g2-pass.json", 1, "cannot read compliance-posture.md", 1)
 run_inproc("PQC-G2-5b symlinked expenses.md while providers[] non-empty -> FAIL closed", "g2-sym-exp", "g2-pass.json", 1, "cannot read expenses.md", 1)
 run_inproc("PQC-G2-6a not-in-dpa-table dodge via Hetzner Cloud -> FAIL", "g2-ok", "g2-dodge-hetzner.json", 1, "matches Vendor 'Hetzner Online GmbH'", 1)
-run_inproc("PQC-G2-6b not-in-dpa-table dodge via BetterStack/ProtonMail/expenses_provider -> FAIL 3", "g2-ok", "g2-dodge-collapsed.json", 1, "matches Vendor", 3)
-run_inproc("PQC-G2-6c AUTO — verification pending dash & [Superseded] fail closed -> FAIL", "g2-auto-dash", "g2-pass.json", 1, "unrecognized DPA Status leading token", 2)
+run_inproc("PQC-G2-6b not-in-dpa-table dodge via BetterStack/ProtonMail -> FAIL 2", "g2-ok", "g2-dodge-collapsed.json", 1, "matches Vendor", 2)
+run_inproc("PQC-G2-6c AUTO [verification pending] & dated [Superseded] fail closed -> FAIL", "g2-auto-dash", "g2-pass.json", 1, "unrecognized DPA Status leading token", 2)
 run_inproc("PQC-G2-6d fenced <!-- ... --> cannot swallow real table -> PASS", "g2-fence-comment", "g2-pass.json", 0, "encryption-posture:", 0)
 run_inproc("PQC-G2-7 future retrieved_on 2099-01-01 -> FAIL", "g2-ok", "g2-future.json", 1, "is in the future", 1)
 run_inproc("PQC-G2-8 non-canonical must-PASS (GitHub multi-row, Sentry in Notes, Proton escaped pipe, Doppler auto-verification-pending) -> PASS", "g2-ok", "g2-pass.json", 0, "encryption-posture:", 0)
@@ -3512,7 +3535,7 @@ run_inproc("PQC-G3-9 non-canonical must-PASS (SDK_URL prose + URL + trailing pun
 run_inproc("PQC-G4-1 weak LUKS --key-size 256 -> FAIL", "g4-weak-ks", "g4-luks.json", 1, "passes weak key-size '256'", 1)
 run_inproc("PQC-G4-2 weak LUKS flag-before-subcommand --cipher aes-cbc-essiv:sha256 -> FAIL", "g4-flag-before", "g4-luks.json", 1, "passes weak cipher 'aes-cbc-essiv:sha256'", 1)
 run_inproc("PQC-G4-3 short clusters, dangling flag, quoted #, conflicting --key-size, YAML list/array -> FAIL 7", "g4-tricky-weak", "g4-luks.json", 1, "passes weak", 7)
-run_inproc("PQC-G4-3b unquoted YAML list, comment \\, if !, brace group, 2>> redirect, doppler run, sh -c -> FAIL 7", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 7)
+run_inproc("PQC-G4-3b unquoted YAML, shell [], comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, bash -euo pipefail -c, luks\\nFormat -> FAIL 12", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 12)
 run_inproc("PQC-G4-4a multiline compliant luksFormat + echo prose + sibling *.test.sh negative fixture -> PASS", "g4-test-excluded-ok", "g4-luks.json", 0, "encryption-posture:", 0)
 run_inproc("PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed", "g4-test-only", "g4-luks.json", 1, "contains only test files", 1)
 
@@ -3660,7 +3683,7 @@ run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIX
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=351  # measured TOTAL (248 before #13767 + 103 for PQC Wave 0 Guards 1-4, parity & MB-P1..MB-P7); raise with every added case (slack is attack budget)
+MIN_CASES=355  # measured TOTAL (248 before #13767 + 107 for PQC Wave 0 Guards 1-4, parity & MB-P1..MB-P7); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

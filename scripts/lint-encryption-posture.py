@@ -476,6 +476,59 @@ def _unwrap_yaml_inline_array(s: str) -> list[str] | None:
     return [it for it in items if it != ""]
 
 
+def _strip_shell_fd_prefixes(line: str) -> str:
+    """Remove unquoted numeric file-descriptor prefixes immediately adjacent to
+    a redirection operator (`2>>"$LOG"` -> `>>"$LOG"`, `2>&1` -> `>&1`) BEFORE
+    `shlex` tokenization so `512 >/dev/null` (space-separated integer arg) is
+    never confused with `2>/dev/null` (fd-prefixed redirect)."""
+    out: list[str] = []
+    in_sq = False
+    in_dq = False
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if in_sq:
+            out.append(ch)
+            if ch == "'":
+                in_sq = False
+            i += 1
+            continue
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                out.append(line[i : i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if ch == "'":
+            in_sq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch.isdigit() and (i == 0 or line[i - 1] in " \t;|&(){}"):
+            j = i
+            while j < n and line[j].isdigit():
+                j += 1
+            if j < n and line[j] in "<>":
+                i = j
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, str | None]:
     """For YAML files, unwrap `- "cmd..."`, `- 'cmd...'`, `- [cmd, arg, ...]`,
     or unquoted `- cmd ...`. Returns (shell_line, execve_argv, error)."""
@@ -485,8 +538,26 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
         s = s[1:].strip()
         stripped_dash = True
     s_clean = _strip_shell_comment_quote_aware(s).strip()
-    if s.startswith("["):
-        if s_clean.endswith("]"):
+    if stripped_dash and s.startswith("[") and s_clean.endswith("]"):
+        # Distinguish YAML flow array `[a, b]` from shell `[ -b "$DEV" ] && ... && [ -e "$DEV" ]`
+        # by confirming no unquoted `]` closes before the final character.
+        in_sq = in_dq = False
+        early_close = False
+        for k_idx, ch in enumerate(s_clean[:-1]):
+            if in_sq:
+                if ch == "'":
+                    in_sq = False
+            elif in_dq:
+                if ch == '"':
+                    in_dq = False
+            elif ch == "'":
+                in_sq = True
+            elif ch == '"':
+                in_dq = True
+            elif ch == "]" and k_idx > 0:
+                early_close = True
+                break
+        if not early_close:
             arr = _unwrap_yaml_inline_array(s_clean)
             if arr is None:
                 return None, None, "unclosed quote in YAML inline execve array"
@@ -533,9 +604,6 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
     i, n = 0, len(tokens)
     while i < n:
         t = tokens[i]
-        if t.isdigit() and i + 1 < n and tokens[i + 1] in _REDIR_OPS:
-            i += 3
-            continue
         if t in _REDIR_OPS:
             i += 2
             continue
@@ -563,20 +631,25 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
         arg_opts = _WRAPPER_ARG_OPTS[base]
         j = 1
         while j < len(cmd):
-            if cmd[j] == "--":
+            tok = cmd[j]
+            if tok == "--":
                 j += 1
                 break
-            if cmd[j] in arg_opts:
+            if tok in arg_opts:
                 j += 2
-            elif (
-                cmd[j].startswith("-")
-                and not cmd[j].startswith("--")
-                and len(cmd[j]) > 2
-                and f"-{cmd[j][-1]}" in arg_opts
-            ):
-                # Combined short options ending with an arg-taking option (e.g. `sudo -Eu root`)
-                j += 2
-            elif cmd[j].startswith("-") or (base == "env" and _ENV_ASSIGN_RE.match(cmd[j])):
+            elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+                # Scan short-option cluster left-to-right: if an earlier char
+                # takes an argument (`-uroot`), it consumes the rest of `tok`
+                # (`j += 1`); only consume the next token (`j += 2`) when the
+                # first arg-taking char sits at the very end (`-Eu root`).
+                step = 1
+                for idx_c, ch in enumerate(tok[1:]):
+                    if f"-{ch}" in arg_opts:
+                        if idx_c == len(tok) - 2:
+                            step = 2
+                        break
+                j += step
+            elif tok.startswith("-") or (base == "env" and _ENV_ASSIGN_RE.match(tok)):
                 j += 1
             else:
                 break
@@ -667,7 +740,8 @@ def _is_luksformat_argv(cmd: list[str]) -> bool:
 
 
 def _extract_shell_c_payload(cmd: list[str]) -> str | None:
-    """If `cmd` is `sh|bash|dash ... -c <payload>`, return `<payload>`."""
+    """If `cmd` is `sh|bash|dash ... -c <payload>`, return `<payload>` (handling
+    arg-taking shell options like `-o pipefail` / `-euo pipefail` before `-c`)."""
     if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
         return None
     j = 1
@@ -675,13 +749,27 @@ def _extract_shell_c_payload(cmd: list[str]) -> str | None:
         t = cmd[j]
         if t == "--":
             return None
-        if t == "-c" or (t.startswith("-") and not t.startswith("--") and "c" in t[1:]):
-            if j + 1 < len(cmd):
-                return cmd[j + 1]
-            return None
-        if not t.startswith("-"):
-            return None
-        j += 1
+        if t in ("-o", "+o"):
+            j += 2
+            continue
+        if t == "-c":
+            return cmd[j + 1] if j + 1 < len(cmd) else None
+        if t.startswith(("-", "+")) and not t.startswith("--") and len(t) > 1:
+            flags = t[1:]
+            if t.startswith("-") and "c" in flags:
+                # If `o` precedes `c` (e.g. `-oc pipefail`), skip `pipefail`
+                extra = 1 if ("o" in flags and flags.index("o") < flags.index("c")) else 0
+                target_idx = j + 1 + extra
+                return cmd[target_idx] if target_idx < len(cmd) else None
+            if "o" in flags:
+                j += 2
+                continue
+            j += 1
+            continue
+        if t.startswith("--"):
+            j += 1
+            continue
+        return None
     return None
 
 
@@ -694,7 +782,7 @@ def _extract_luksformat_invocations(
     strips `#` comments outside quotes, splits simple commands on shell
     separators, strips env/keyword/wrapper prefixes (and recurses into
     `sh`/`bash -c`), and returns `(invocations, parse_errors)`."""
-    if "cryptsetup" not in raw_text or "luksFormat" not in raw_text:
+    if "cryptsetup" not in raw_text:
         return [], []
     lines = _join_shell_continuations(raw_text)
     if is_yaml:
@@ -727,6 +815,7 @@ def _extract_luksformat_invocations(
         stripped = _strip_shell_comment_quote_aware(line_to_parse)
         if "cryptsetup" not in stripped or "luksFormat" not in stripped:
             continue
+        stripped = _strip_shell_fd_prefixes(stripped)
         try:
             lex = shlex.shlex(stripped, posix=True, punctuation_chars=";|&<>()")
             lex.whitespace_split = True
@@ -2531,6 +2620,17 @@ def resolve_disclosed_as(
             line_text = text[line_start:line_end].rstrip("\r")
             if out_lines is not None:
                 out_lines.append(line_text)
+                # Also inspect a soft/hyphen-wrapped continuation line inside
+                # the same markdown paragraph (without crossing blank lines or
+                # sibling bullet items starting with `- ` / `* ` / `#`).
+                if line_end < len(text):
+                    nxt_start = line_end + 1
+                    nxt_nl = text.find("\n", nxt_start)
+                    nxt_end = len(text) if nxt_nl == -1 else nxt_nl
+                    nxt_text = text[nxt_start:nxt_end].rstrip("\r")
+                    nxt_l = nxt_text.lstrip()
+                    if nxt_l and not nxt_l.startswith(("- ", "* ", "+ ", "#", "|")):
+                        out_lines.append(_join_wrapped_lines([line_text, nxt_text]))
             if out_spans is not None:
                 out_spans.add((line_start, line_start + len(line_text)))
         idx = text.find(anchor, idx + 1)
@@ -2684,7 +2784,7 @@ PQC_OVERCLAIM_RE = re.compile(
 # Transport/asymmetric keywords that must not co-occur with `quantum-resistant`
 # on a `symmetric-256-grover-safe` store's cited legal line.
 _GROVER_TRANSPORT_BLEED_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:TLS|SSH|in[\s-]+transit|key[\s-]+exchange|KEX|signature|PKI)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])(?:TLS|HTTPS|SSH|in[\s-]+transit|key[\s-]+exchange|KEX|signatures?|signing|PKI|asymmetric)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 # Fast C-level prefilter tokens covering every branch of PQC_OVERCLAIM_RE (lowered)
@@ -2759,6 +2859,7 @@ def _normalize_legal_text(text: str) -> str:
     if "&" in s:
         s = html.unescape(s)
         if not s.isascii():
+            s = unicodedata.normalize("NFKC", s)
             s = _ZERO_WIDTH_RE.sub("", s)
             s = _UNICODE_DASH_RE.sub("-", s)
     if "<!--" in s:
@@ -2781,8 +2882,15 @@ def _normalize_legal_text(text: str) -> str:
     return s
 
 
+# Python `re.IGNORECASE` matches these 3 non-ASCII chars against ASCII [a-z]
+# without NFKC decomposition; fold them so the prefilter never misses a regex hit.
+_PQC_PREFILTER_FOLD = str.maketrans({"İ": "i", "ı": "i", "ſ": "s"})
+
+
 def _has_pqc_prefilter_hit(norm_text: str) -> bool:
-    low = norm_text.lower()
+    low = (
+        norm_text if norm_text.isascii() else norm_text.translate(_PQC_PREFILTER_FOLD)
+    ).lower()
     return any(tok in low for tok in _PQC_PREFILTER_NEEDLES)
 
 
@@ -3261,10 +3369,10 @@ def _parse_md_section_table(
 
 def _classify_dpa_status(cell: str) -> str | None:
     """Classify `DPA Status` strictly by leading token anchored at cell start
-    (before `[` amendment markers); fail closed on `[Superseded` reversals and
-    detect `verification pending` / `pending verification` anywhere in `AUTO`
-    head text (including nested parens or dashes)."""
-    if re.search(r"\[\s*superseded\b", cell, re.IGNORECASE):
+    (before `[` amendment markers); fail closed on `[... superseded ...]`
+    reversals and detect `verification pending` / `pending verification`
+    anywhere in an `AUTO` cell (including nested parens, dashes, or brackets)."""
+    if re.search(r"\[[^\]]*\bsuperseded\b", cell, re.IGNORECASE):
         return None
     head = cell.split("[", 1)[0].strip()
     if re.match(r"^NOT\s+EXECUTED\b", head, re.IGNORECASE):
@@ -3274,8 +3382,8 @@ def _classify_dpa_status(cell: str) -> str | None:
     if re.match(r"^SIGNED\b", head, re.IGNORECASE):
         return "signed"
     if re.match(r"^AUTO\b", head, re.IGNORECASE):
-        low_head = head.lower()
-        if "verification pending" in low_head or "pending verification" in low_head:
+        low_cell = cell.lower()
+        if "verification pending" in low_cell or "pending verification" in low_cell:
             return "auto-verification-pending"
         return "auto"
     return None
@@ -3422,8 +3530,17 @@ def check_providers(
         if cp_key != "not-in-dpa-table":
             all_cp_keys.add(cp_key)
         exp_p = row.get("expenses_provider")
+        exp_p_matches_pname = bool(
+            exp_p and exp_p != "not-in-expenses" and _vendor_names_match(pname, exp_p)
+        )
+        if exp_p and exp_p != "not-in-expenses" and not exp_p_matches_pname:
+            fails.append(
+                f"FAIL: provider '{pname}' sets expenses_provider '{exp_p}' which "
+                f"does not match provider name '{pname}' -> set expenses_provider to "
+                "this provider's own row in expenses.md (or 'not-in-expenses')"
+            )
         name_candidates = [pname]
-        if exp_p and exp_p != "not-in-expenses" and exp_p not in name_candidates:
+        if exp_p_matches_pname and exp_p not in name_candidates:
             name_candidates.append(exp_p)
 
         # MUTATION-TARGET: MB-P3 start (Provider DPA parity, cross-vendor laundering & not-in-dpa-table dodge guard)
