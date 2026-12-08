@@ -31,11 +31,11 @@ While building and hardening the four Wave 0 Post-Quantum Cryptography (PQC) ant
 
 1. **Pre-`shlex` quote-aware fd-prefix stripping (`_strip_shell_fd_prefixes`):** Strip redirections at the raw character level *before* `shlex.split()`, treating `2>` as an fd redirect only when `<digits>` is directly adjacent to `>`/`<` with no intervening whitespace and outside single/double quotes. Keep `512 >/dev/null` intact so `shlex.split()` preserves `512` as the value of `--key-size`.
 2. **POSIX option-state parsing and quote-aware YAML flow-array scanning:**
-   - Parse `sh`/`bash`/`dash`/`zsh` `-c` payloads with a `seen_c` boolean across all flags (`--`, `-o`/`+o`/`-O`/`+O`, combined short clusters like `-co pipefail`, `-euo pipefail -c`), returning the first positional operand after options.
+   - Parse `sh`/`bash`/`dash` `-c` payloads with a `seen_c` boolean across all flags (`--`, `-`, `-o`/`+o`/`-O`/`+O`, `--rcfile`/`--init-file`, combined short clusters like `-co pipefail`, `-oO pipefail extglob`, `-euo pipefail -c`), returning the first positional operand after options.
    - Scan YAML flow arrays with an explicit `while` loop honoring `\"` escapes and `''` doubled single quotes, supporting both dashed (`- [...]`) and dashless multiline flow arrays while letting shell test expressions (`[ -b "$DEV" ] && ...`) fall through to the shell extractor.
    - Widen the raw-text prefilter to pass files containing `cryptsetup` OR line continuations (`\\\n`, `\\\r\n`).
 3. **Post-unescape NFKC + case-folded prefilter + bounded prev/next wrap:**
-   - Run `html.unescape()` before `unicodedata.normalize("NFKC", ...)` and invisible-character stripping; fold the prefilter using `.casefold()` and include Unicode case-fold equivalents.
+   - Run `html.unescape()` before `unicodedata.normalize("NFKC", ...)` and invisible-character stripping; fold the prefilter via explicit Unicode case-fold translation (`_PQC_PREFILTER_FOLD` for `İ`/`ı`/`ſ`) + `.lower()`.
    - In `resolve_disclosed_as`, check the exact line first, then bounded preceding and following wrapped lines without crossing blank lines, headings, table rows, or sibling list bullets (`- `, `* `, `+ `, `#`, `|`).
 4. **Provider-key matching + `enforced_at` prod-path floor + totality assertions:**
    - Require every `providers` entry's `compliance_posture_key` to match its vendor identity and verify every non-empty open-DPA row in `compliance-posture.md` is ledgered.
@@ -44,7 +44,7 @@ While building and hardening the four Wave 0 Post-Quantum Cryptography (PQC) ant
 
 ## Key Insight
 
-Never strip shell syntax (redirections, fd prefixes, continuations) *after* `shlex.split()` — tokenization erases the whitespace boundary that distinguishes `512 >/dev/null` (argument + redirect) from `2>/dev/null` (fd-prefixed redirect). Likewise, in any static guard that combines a fast prefilter with a full parser or regex, the prefilter must account for every normalization transform (line continuations, HTML entity unescaping, NFKC, Unicode `.casefold()`) that the full matcher applies, or adversarial inputs will bypass the prefilter before the guard runs.
+Never strip shell syntax (redirections, fd prefixes, continuations) *after* `shlex.split()` — tokenization erases the whitespace boundary that distinguishes `512 >/dev/null` (argument + redirect) from `2>/dev/null` (fd-prefixed redirect). Likewise, in any static guard that combines a fast prefilter with a full parser or regex, the prefilter must account for every normalization transform (line continuations, HTML entity unescaping, NFKC, Unicode case-fold equivalents `İ`/`ı`/`ſ`) that the full matcher applies, or adversarial inputs will bypass the prefilter before the guard runs.
 
 ## Session Errors
 

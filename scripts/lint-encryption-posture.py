@@ -529,6 +529,35 @@ def _strip_shell_fd_prefixes(line: str) -> str:
     return "".join(out)
 
 
+def _has_unquoted_close_bracket(s_clean: str, end_idx: int) -> bool:
+    """Return True if an unquoted `]` appears at index `1 <= k < end_idx`
+    (honoring `\\"`/`\\\\` inside double quotes and `''` inside single quotes)."""
+    in_sq = in_dq = False
+    k_idx = 0
+    while k_idx < end_idx:
+        ch = s_clean[k_idx]
+        if in_sq:
+            if ch == "'" and k_idx + 1 < end_idx and s_clean[k_idx + 1] == "'":
+                k_idx += 2
+                continue
+            if ch == "'":
+                in_sq = False
+        elif in_dq:
+            if ch == "\\" and k_idx + 1 < end_idx:
+                k_idx += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        elif ch == "'":
+            in_sq = True
+        elif ch == '"':
+            in_dq = True
+        elif ch == "]" and k_idx > 0:
+            return True
+        k_idx += 1
+    return False
+
+
 def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, str | None]:
     """For YAML files, unwrap `- "cmd..."`, `- 'cmd...'`, `- [cmd, arg, ...]`,
     or unquoted `- cmd ...`. Returns (shell_line, execve_argv, error)."""
@@ -541,33 +570,7 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
     if s.startswith("[") and s_clean.endswith("]"):
         # Distinguish YAML flow array `[a, b]` from shell `[ -b "$DEV" ] && ... && [ -e "$DEV" ]`
         # by confirming no unquoted `]` closes before the final character (honoring `\"` and `''`).
-        in_sq = in_dq = False
-        early_close = False
-        k_idx = 0
-        end_idx = len(s_clean) - 1
-        while k_idx < end_idx:
-            ch = s_clean[k_idx]
-            if in_sq:
-                if ch == "'" and k_idx + 1 < end_idx and s_clean[k_idx + 1] == "'":
-                    k_idx += 2
-                    continue
-                if ch == "'":
-                    in_sq = False
-            elif in_dq:
-                if ch == "\\" and k_idx + 1 < end_idx:
-                    k_idx += 2
-                    continue
-                if ch == '"':
-                    in_dq = False
-            elif ch == "'":
-                in_sq = True
-            elif ch == '"':
-                in_dq = True
-            elif ch == "]" and k_idx > 0:
-                early_close = True
-                break
-            k_idx += 1
-        if not early_close:
+        if not _has_unquoted_close_bracket(s_clean, len(s_clean) - 1):
             arr = _unwrap_yaml_inline_array(s_clean)
             if arr is None:
                 return None, None, "unclosed quote in YAML inline execve array"
@@ -670,28 +673,71 @@ def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
 
 
 def _join_shell_continuations(raw_text: str) -> list[str]:
-    """Join trailing `\\` shell line continuations ONLY when the current line's
-    quote-aware comment-stripped form ends with an odd number of backslashes
-    (in POSIX shell, `# comment \\` does NOT continue the comment onto the next line)."""
+    """Join trailing `\\` shell line continuations in O(N) time ONLY when the
+    current line ends with an unescaped trailing backslash outside `#` comments
+    and single quotes (in POSIX shell, `# comment \\` does NOT continue onto
+    the next line)."""
     phys = raw_text.splitlines()
     out: list[str] = []
     i, n = 0, len(phys)
     while i < n:
-        cur = phys[i]
-        while i + 1 < n:
-            stripped = _strip_shell_comment_quote_aware(cur)
-            if len(stripped) == len(cur) and cur.endswith("\\"):
-                bs = 0
-                k = len(cur) - 1
-                while k >= 0 and cur[k] == "\\":
-                    bs += 1
-                    k -= 1
-                if bs % 2 == 1:
-                    cur = cur[:-1] + phys[i + 1]
-                    i += 1
-                    continue
+        seg = phys[i]
+        if i + 1 >= n or not seg.endswith("\\"):
+            out.append(seg)
+            i += 1
+            continue
+        parts: list[str] = []
+        in_sq = in_dq = False
+        prev_ch = ""
+        while True:
+            m = len(seg)
+            k = 0
+            comment_hit = False
+            odd_trail_bs = False
+            while k < m:
+                ch = seg[k]
+                if in_sq:
+                    if ch == "'":
+                        in_sq = False
+                    prev_ch = ch
+                    k += 1
+                elif in_dq:
+                    if ch == "\\":
+                        if k + 1 < m:
+                            prev_ch = seg[k + 1]
+                            k += 2
+                            continue
+                        odd_trail_bs = True
+                        break
+                    if ch == '"':
+                        in_dq = False
+                    prev_ch = ch
+                    k += 1
+                else:
+                    if ch == "\\":
+                        if k + 1 < m:
+                            prev_ch = seg[k + 1]
+                            k += 2
+                            continue
+                        odd_trail_bs = True
+                        break
+                    if ch == "'":
+                        in_sq = True
+                    elif ch == '"':
+                        in_dq = True
+                    elif ch == "#" and (prev_ch == "" or prev_ch in " \t;|&()<>"):
+                        comment_hit = True
+                        break
+                    prev_ch = ch
+                    k += 1
+            if not comment_hit and odd_trail_bs and i + 1 < n:
+                parts.append(seg[:-1])
+                i += 1
+                seg = phys[i]
+                continue
+            parts.append(seg)
             break
-        out.append(cur)
+        out.append("".join(parts))
         i += 1
     return out
 
@@ -705,13 +751,21 @@ def _collect_yaml_multiline_commands(lines: list[str]) -> list[str]:
     while i < n:
         ln = lines[i]
         s = ln.strip()
-        if (s.startswith("- [") or s.startswith("[")) and "]" not in _strip_shell_comment_quote_aware(s):
-            buf = [s]
+        s_clean = _strip_shell_comment_quote_aware(s).strip()
+        item = (
+            s_clean[1:].strip()
+            if (s_clean.startswith("- ") or s_clean.startswith("-\t"))
+            else s_clean
+        )
+        if item.startswith("[") and not _has_unquoted_close_bracket(item, len(item)):
+            buf = [item]
             j = i + 1
             while j < n:
                 part = _strip_shell_comment_quote_aware(lines[j]).strip()
                 buf.append(part)
-                if part.endswith("]"):
+                if part.endswith("]") and not _has_unquoted_close_bracket(
+                    part, len(part) - 1
+                ):
                     break
                 j += 1
             merged = " ".join(buf)
@@ -752,24 +806,24 @@ def _is_luksformat_argv(cmd: list[str]) -> bool:
 def _extract_shell_c_payload(cmd: list[str]) -> str | None:
     """If `cmd` is `sh|bash|dash ... -c ... <payload>`, return the first
     non-option positional operand `<payload>` (matching POSIX sh/bash where `-c`
-    is a boolean flag that may appear before `-o`/`-O`/`--` options)."""
+    is a boolean flag that may appear before `-o`/`-O`/`--`/`-` options)."""
     if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
         return None
     seen_c = False
     j = 1
     while j < len(cmd):
         t = cmd[j]
-        if t == "--":
+        if t in ("--", "-"):
             j += 1
             break
-        if t in ("-o", "+o", "-O", "+O"):
+        if t in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
             j += 2
             continue
         if t.startswith(("-", "+")) and not t.startswith("--") and len(t) > 1:
             flags = t[1:]
             if t.startswith("-") and "c" in flags:
                 seen_c = True
-            j += 2 if ("o" in flags or "O" in flags) else 1
+            j += 1 + flags.count("o") + flags.count("O")
             continue
         if t.startswith("--"):
             j += 1
@@ -787,13 +841,31 @@ def _extract_luksformat_invocations(
     strips `#` comments outside quotes, splits simple commands on shell
     separators, strips env/keyword/wrapper prefixes (and recurses into
     `sh`/`bash -c`), and returns `(invocations, parse_errors)`."""
-    if "cryptsetup" not in raw_text and "\\\n" not in raw_text and "\\\r\n" not in raw_text:
-        return [], []
+    if "cryptsetup" not in raw_text:
+        if (
+            ("\\\n" not in raw_text and "\\\r\n" not in raw_text)
+            or "cryptsetup" not in raw_text.replace("\\\r\n", "").replace("\\\n", "")
+        ):
+            return [], []
     lines = _join_shell_continuations(raw_text)
     if is_yaml:
         lines = lines + _collect_yaml_multiline_commands(lines)
     invocations: list[list[str]] = []
     parse_errors: list[str] = []
+
+    def _dispatch(argv: list[str]) -> None:
+        cmd = _strip_cmd_wrappers(argv)
+        if _is_luksformat_argv(cmd):
+            invocations.append(cmd)
+        elif _depth < 2:
+            payload = _extract_shell_c_payload(cmd)
+            if payload:
+                sub_inv, sub_err = _extract_luksformat_invocations(
+                    payload, is_yaml=False, _depth=_depth + 1
+                )
+                invocations.extend(sub_inv)
+                parse_errors.extend(sub_err)
+
     for raw_line in lines:
         if "cryptsetup" not in raw_line or "luksFormat" not in raw_line:
             continue
@@ -804,17 +876,15 @@ def _extract_luksformat_invocations(
                 parse_errors.append(yerr)
                 continue
             if execve_argv is not None:
-                cmd = _strip_cmd_wrappers(execve_argv)
-                if _is_luksformat_argv(cmd):
-                    invocations.append(cmd)
-                elif _depth < 2:
-                    payload = _extract_shell_c_payload(cmd)
-                    if payload:
-                        sub_inv, sub_err = _extract_luksformat_invocations(
-                            payload, is_yaml=False, _depth=_depth + 1
-                        )
-                        invocations.extend(sub_inv)
-                        parse_errors.extend(sub_err)
+                _dispatch(execve_argv)
+                continue
+            assert line_to_parse is not None
+            if "\n" in line_to_parse and _depth < 2:
+                sub_inv, sub_err = _extract_luksformat_invocations(
+                    line_to_parse, is_yaml=False, _depth=_depth + 1
+                )
+                invocations.extend(sub_inv)
+                parse_errors.extend(sub_err)
                 continue
         assert line_to_parse is not None
         stripped = _strip_shell_comment_quote_aware(line_to_parse)
@@ -832,17 +902,7 @@ def _extract_luksformat_invocations(
         for tok in tokens + [";"]:
             if tok in _CMD_SEPS:
                 if segment:
-                    cmd = _strip_cmd_wrappers(segment)
-                    if _is_luksformat_argv(cmd):
-                        invocations.append(cmd)
-                    elif _depth < 2:
-                        payload = _extract_shell_c_payload(cmd)
-                        if payload:
-                            sub_inv, sub_err = _extract_luksformat_invocations(
-                                payload, is_yaml=False, _depth=_depth + 1
-                            )
-                            invocations.extend(sub_inv)
-                            parse_errors.extend(sub_err)
+                    _dispatch(segment)
                     segment = []
             else:
                 segment.append(tok)
@@ -2628,7 +2688,10 @@ def resolve_disclosed_as(
                 # Also inspect soft/hyphen-wrapped continuation lines inside
                 # the same markdown paragraph (without crossing blank lines or
                 # sibling bullet items starting with `- ` / `* ` / `+ ` / `#` / `|`).
-                if line_start > 0 and not line_text.lstrip().startswith(
+                line_l = line_text.lstrip()
+                prev_joined: str | None = None
+                nxt_joined: str | None = None
+                if line_start > 0 and not line_l.startswith(
                     ("- ", "* ", "+ ", "#", "|")
                 ):
                     prev_end = line_start - 1
@@ -2636,15 +2699,21 @@ def resolve_disclosed_as(
                     prev_text = text[prev_start:prev_end].rstrip("\r")
                     prev_l = prev_text.lstrip()
                     if prev_l and not prev_l.startswith(("#", "|")):
+                        prev_joined = prev_text
                         out_lines.append(_join_wrapped_lines([prev_text, line_text]))
-                if line_end < len(text):
+                if line_end < len(text) and not line_l.startswith(("#", "|")):
                     nxt_start = line_end + 1
                     nxt_nl = text.find("\n", nxt_start)
                     nxt_end = len(text) if nxt_nl == -1 else nxt_nl
                     nxt_text = text[nxt_start:nxt_end].rstrip("\r")
                     nxt_l = nxt_text.lstrip()
                     if nxt_l and not nxt_l.startswith(("- ", "* ", "+ ", "#", "|")):
+                        nxt_joined = nxt_text
                         out_lines.append(_join_wrapped_lines([line_text, nxt_text]))
+                if prev_joined is not None and nxt_joined is not None:
+                    out_lines.append(
+                        _join_wrapped_lines([prev_joined, line_text, nxt_joined])
+                    )
             if out_spans is not None:
                 out_spans.add((line_start, line_start + len(line_text)))
         idx = text.find(anchor, idx + 1)

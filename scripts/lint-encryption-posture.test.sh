@@ -3386,20 +3386,39 @@ mk_luks_repo("g4-shell-yaml-hardened", "prov.sh",
     'bash -co pipefail "cryptsetup luksFormat --cipher des /dev/sdb"\n'
     'bash -c -o pipefail -- "cryptsetup luksFormat --cipher des /dev/sdb"\n'
     'bash -O extglob -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'crypt\\\nsetup luks\\\nFormat --cipher des "$DEV"' + LUKS_OPEN_TAIL,
+    'sh -c - "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'bash -oO pipefail extglob -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'bash --rcfile /dev/null -c "cryptsetup luksFormat --cipher des /dev/sdb"' + LUKS_OPEN_TAIL,
     extra_files=[
+        # Standalone file with ZERO literal "cryptsetup" so the prefilter
+        # `crypt\\\nsetup` branch is genuinely discriminated (no fixture bleed).
+        ("split.sh", 'crypt\\\nsetup luks\\\nFormat --cipher des "$DEV"\n'),
         ("cloud.yml",
          'runcmd:\n'
          '  - cryptsetup luksFormat --cipher des "$DEV"\n'
          '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des "$DEV" && [ -e "$DEV" ]\n'
          '  - [sh, -c, "echo \\"[ok]\\" && cryptsetup luksFormat --cipher des /dev/sdb"]\n'
+         "  - [sh, -c, 'echo ''[ok]'' && cryptsetup luksFormat --cipher des /dev/sdb']\n"
          '  -\n'
          '    [\n'
          '      cryptsetup,\n'
          '      luksFormat,\n'
          '      --cipher, des,\n'
          '      /dev/sdb\n'
-         '    ]\n'),
+         '    ]\n'
+         '  - [ # init luks\n'
+         '      cryptsetup,\n'
+         '      luksFormat,\n'
+         '      --cipher, des,\n'
+         '      /dev/sdb\n'
+         '    ]\n'
+         '  -  [\n'
+         '      cryptsetup,\n'
+         '      luksFormat,\n'
+         '      --cipher, des,\n'
+         '      /dev/sdb\n'
+         '    ]\n'
+         '  - "true\\ncryptsetup luksFormat --cipher des /dev/sdb"\n'),
     ],
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
@@ -3446,7 +3465,7 @@ jw("pqc-schema-errs.json", {
 # --- In-process PQC-* assertion runner (1 Python process for all unit + parity checks) ---
 results = []
 
-def run_inproc(label, repo_sub, ledger_rel, exp_rc, needle, exp_nfail=None, warn_mode=None):
+def run_inproc(label, repo_sub, ledger_rel, exp_rc, needle, exp_nfail=None, warn_mode=None, all_match=False):
     led = json.loads((pqc_fixture / ledger_rel).read_text(encoding="utf-8"))
     out_buf = io.StringIO()
     with contextlib.redirect_stdout(out_buf):
@@ -3460,6 +3479,8 @@ def run_inproc(label, repo_sub, ledger_rel, exp_rc, needle, exp_nfail=None, warn
         errs.append(f"missing needle {needle!r}")
     if exp_nfail is not None and len(fails) != exp_nfail:
         errs.append(f"nfail={len(fails)} (exp {exp_nfail})")
+    if all_match and needle and sum(needle in f for f in fails) != len(fails):
+        errs.append(f"all_match failed: {sum(needle in f for f in fails)}/{len(fails)} matched {needle!r}")
     if warn_mode == "silent" and "::warning::" in out:
         errs.append("unexpected ::warning::")
     if warn_mode == "warn" and "::warning::" not in out:
@@ -3554,7 +3575,7 @@ run_inproc("PQC-G3-9 non-canonical must-PASS (SDK_URL prose + URL + trailing pun
 run_inproc("PQC-G4-1 weak LUKS --key-size 256 -> FAIL", "g4-weak-ks", "g4-luks.json", 1, "passes weak key-size '256'", 1)
 run_inproc("PQC-G4-2 weak LUKS flag-before-subcommand --cipher aes-cbc-essiv:sha256 -> FAIL", "g4-flag-before", "g4-luks.json", 1, "passes weak cipher 'aes-cbc-essiv:sha256'", 1)
 run_inproc("PQC-G4-3 short clusters, dangling flag, quoted #, conflicting --key-size, YAML list/array -> FAIL 7", "g4-tricky-weak", "g4-luks.json", 1, "passes weak", 7)
-run_inproc("PQC-G4-3b unquoted YAML, shell [], escaped-quote flow array, dashless flow array, comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, bash -c/-co/-O/--, crypt\\nsetup -> FAIL 17", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 17)
+run_inproc("PQC-G4-3b unquoted YAML, shell [], escaped-quote/comment/double-space/dashless flow arrays, JSON \\n, standalone crypt\\nsetup, comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, sh/bash -c/-co/-oO/-O/--/- --rcfile -> FAIL 24", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 24, all_match=True)
 run_inproc("PQC-G4-4a multiline compliant luksFormat + echo prose + sibling *.test.sh negative fixture -> PASS", "g4-test-excluded-ok", "g4-luks.json", 0, "encryption-posture:", 0)
 run_inproc("PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed", "g4-test-only", "g4-luks.json", 1, "contains only test files", 1)
 
