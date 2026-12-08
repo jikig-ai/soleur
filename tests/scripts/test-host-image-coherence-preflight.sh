@@ -157,8 +157,9 @@ t_missing_pinned_aborts() {
 #    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
 #  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`;
 #    the user_data expression is the pinned opening line, one-line attributes in a checked subset
-#    (no `\`, no `<<`, no comment, no bracket in a string but `${name.attr}`, balanced code
-#    brackets), then `}))`; `user_data =` appears on one code line only.
+#    (one item per line under a bare-identifier key, no `\`, no `<<`, no comment, no bracket in a
+#    string but `${name.attr}`, balanced code brackets), then `}))`; `user_data =` appears on one
+#    code line only.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
@@ -264,6 +265,13 @@ def arg_line_ok(line):
             if d < 0:
                 return False
         if d:
+            return False
+    # One item per line: a comma outside every bracket starts a second item, and a later duplicate
+    # key (`zz = 1, "host_scripts_${local.sfx}" = "evil"`) silently overrides a pinned argument.
+    depth = 0
+    for c in code_part:
+        depth += (c in "({[") - (c in ")}]")
+        if c == "," and depth == 0:
             return False
     return True
 ud = exact(server, 'user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {')
