@@ -101,13 +101,21 @@ done
 
 # op is passed via env, never interpolated into a run: command (injection-safe).
 # FIX L2 — scan the WHOLE file, not `grep -A200 'run:'` from the FIRST run: (the body is
-# ~640 lines, so the old window missed most of it). Assert there is EXACTLY ONE
-# `${{ inputs.op }}` occurrence in the entire workflow AND it is the `env: OP:` assignment.
+# ~640 lines, so the old window missed most of it). Assert there are EXACTLY TWO
+# `${{ inputs.op }}` occurrences in the entire workflow: the `env: OP:` assignment, and the
+# display-only `run-name: cutover-inngest ${{ inputs.op }}` line (#13534, CTO ruling R4: the
+# watchdog offers a waiting run for approval only when its title is exactly
+# `cutover-inngest resume`; run-name is not a shell context, so it adds no injection path).
 # Any other occurrence (e.g. a raw `${{ inputs.op }}` interpolated into a run shell — the
-# injection vector) would push the count above 1 or move the sole ref off the OP: line.
+# injection vector) would push the count above 2 or show up as a line that is neither of the two.
 OP_REFS=$(grep -cE '\$\{\{[[:space:]]*inputs\.op' "$WF" || true)
-assert "exactly one \${{ inputs.op }} reference in the whole workflow (L2)" "[[ '$OP_REFS' -eq 1 ]]"
-assert "op passed via env (the sole ref is OP: \${{ inputs.op }})" "grep -qE 'OP:[[:space:]]*\\\$\{\{[[:space:]]*inputs\.op[[:space:]]*\}\}' '$WF'"
+assert "exactly two \${{ inputs.op }} references in the whole workflow: OP: and run-name: (L2)" "[[ '$OP_REFS' -eq 2 ]]"
+assert "op passed via env (one ref is OP: \${{ inputs.op }})" "grep -qE 'OP:[[:space:]]*\\\$\{\{[[:space:]]*inputs\.op[[:space:]]*\}\}' '$WF'"
+assert "#13534 the other ref is exactly the top-level line run-name: cutover-inngest \${{ inputs.op }} (L2)" \
+  "grep -qxF 'run-name: cutover-inngest \${{ inputs.op }}' '$WF'"
+OP_OTHER=$(grep -E '\$\{\{[[:space:]]*inputs\.op' "$WF" | grep -vxF 'run-name: cutover-inngest ${{ inputs.op }}' \
+  | grep -cvE '^[[:space:]]*OP:[[:space:]]*\$\{\{[[:space:]]*inputs\.op[[:space:]]*\}\}[[:space:]]*$' || true)
+assert "#13534 no \${{ inputs.op }} reference outside the OP: line and the run-name: line (got $OP_OTHER) (L2)" "[[ '$OP_OTHER' -eq 0 ]]"
 
 # least privilege + registration + serialization
 assert "permissions: contents: read" "grep -qE 'contents:[[:space:]]*read' '$WF'"
@@ -5079,7 +5087,9 @@ _DISPATCHED=$((PASS + FAIL))
 # 1046 -> 1051 (+5) at #12742 review round 2, measured from the STALE FLOOR FATAL line: the archive hook's structural
 #   trigger-rule row and its `or`-wrapper mutation row (+2), and Guard 2 MUTATIONS 10-12 (an upper-case host with :443, a
 #   variable host behind https://, a scheme-less variable host; +3). The census site count stays exactly 32.
-_EXACT_FLOOR=1051
+# 1051 -> 1053 (+2) at #13534 (run-name: cutover-inngest ${{ inputs.op }}): L2 now counts exactly two refs (reworded in place),
+#   plus the exact run-name line row and the no-other-ref row.
+_EXACT_FLOOR=1053
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

@@ -80,7 +80,11 @@
   "supabase_project",
   "terraform_data",
   "tls_private_key",
-  "tls_self_signed_cert"
+  "tls_self_signed_cert",
+  "cloudflare_account_token",
+  "cloudflare_workers_custom_domain",
+  "cloudflare_workers_script",
+  "cloudflare_workers_script_subdomain"
  ],
  "non_iac_stores": [
   "supabase.prd",
@@ -88,6 +92,7 @@
   "doppler.secrets",
   "betterstack.logs",
   "r2.terraform_state_backend",
+  "keyward.durable_objects",
   "web_host.container_writable_layer"
  ],
  "stores": [
@@ -521,6 +526,20 @@
     "disclosed_as": "docs/legal/data-protection-disclosure.md:kept on that server's **LUKS-encrypted volume**",
     "live_verification": "available"
    }
+  },
+  {
+   "store": "keyward.durable_objects",
+   "kind": "secret-store",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-Durable-Objects-LUKS-AES-256",
+    "evidence": "KeywardDO SQLite storage in the EU jurisdiction (apps/keyward/worker/src/control-do.js doStub, migration new_sqlite_classes in apps/keyward/infra/worker.tf). Cloudflare: \"All Durable Object data, including metadata, is encrypted at rest\" with LUKS / AES-256. Holds each label's KEK (32 random bytes), the enrolled host public key and counter, a 64-entry release log, and the host's recovery secret R only as age (X25519) ciphertext to the operator's offline recipient, deleted on ack-recovery (apps/keyward/worker/src/label-do.js). The KEK is never a Terraform input, output or state attribute (apps/keyward/infra/main.test.sh Guard 3).",
+    "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
+    "retrieved_on": "2026-12-06",
+    "defends_against": "a seized or retired Cloudflare disk holding Durable Object storage; a reader of DO storage alone learns R only with the operator's offline age identity",
+    "does_not_defend": "anyone who can deploy code to the keyward script (deploy custody is KEK custody: ADR-341, apps/keyward/bin/keyward-custody-audit.sh, cron-keyward-deploy-watch); Cloudflare itself, which runs the code and holds the disk keys; a stolen full admin key, which cannot read the KEK but can open an expect_kek window pinned to an IPv4 it controls, enroll its own host key and then receive the passphrase (the window, the enrollment and the release each page)",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage, and the Trust Hub names no certification scoped to Durable Objects"
+   }
   }
  ],
  "connections": [
@@ -713,6 +732,46 @@
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
     "does_not_defend": "a leaked token: its holder can write bastion rows to the bastion-only source; certificate validation trusts the system CA bundle with no pin, so a CA in that bundle can impersonate the vendor; root on the bastion can exfiltrate to any tenant's source on Better Stack's multi-tenant AS10922 ingest addresses",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "operator machine -> keyward.soleur.ai",
+   "enforced_at": "apps/keyward/bin/keyward-admin.ts assertHttps(): every request goes to an https:// origin, non-https KEYWARD_URL refused before any key is read",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally)",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "keyward Worker -> Sentry ingest",
+   "enforced_at": "apps/keyward/worker/src/telemetry.js parseDsn() accepts only an https:// DSN; buildEvent() is an allowlist",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "Sentry itself; certificate validation is the Workers runtime's default CA trust with no pin. Payloads carry no passphrase, KEK, R or age ciphertext (worker/test/telemetry.test.js)",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "Inngest cron-keyward-deploy-watch -> api.cloudflare.com",
+   "enforced_at": "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts CF_API = https://api.cloudflare.com/client/v4",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read and Pages Read on the account and Workers Routes Read on the soleur.ai zone, so its holder can read script code, Pages project configuration and route patterns, none of which holds a secret; no certificate pin",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "Inngest cron-keyward-deploy-watch -> api.github.com",
+   "enforced_at": "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts via @octokit/core (https://api.github.com) with a contents:read installation token",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a compromise of main itself: the expected hash follows main, so review and the ruleset are the control; no certificate pin",
     "disclosed_as": "not-publicly-claimed"
    }
   }
