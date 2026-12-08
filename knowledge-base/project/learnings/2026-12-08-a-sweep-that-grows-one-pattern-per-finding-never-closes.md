@@ -90,7 +90,14 @@ violation, and test the exemptions as must-PASS rows against the real tree.
 25. **Only 1 of 10 fix-round seats could run** (subagent budget). Recovery: attested `coverage=degraded` for both the panel and the fix round. **Prevention:** never attest full coverage; the full fix round is owed before ready.
 26. **A grep over action.yml printed 42 KB** (hr-never-run-commands-with-unbounded-output). Recovery: the output was persisted to a file. **Prevention:** cap every grep over a large file with `| head` or `-c`.
 
-27. **A gate tightening broke a suite in another subsystem, and CI could not show it for two commits.** `has("format_version")` refused the repo's synthesized plan fixtures (`{"resource_changes":[...]}`), which turned `inngest-link-flip-workflow.test.sh` red. The PR was CONFLICTING when the change landed, so no pull_request check ran. Recovery: ruled the gate's input contract to match terraform's real shapes, and kept the `{}`/null refusals. **Prevention:** before tightening a shared gate's input contract, grep every suite that feeds it a stub (`git grep -l '"resource_changes"'`) and run the ones that reach it.
+27. **A gate tightening broke a suite in another subsystem, and CI could not show it for two commits.** `has("format_version")` refused the repo's synthesized plan fixtures (`{"resource_changes":[...]}`), which turned `inngest-link-flip-workflow.test.sh` red. The PR was CONFLICTING when the change landed, so no pull_request check ran. Recovery (V10): loosened the gate so the fixtures passed, which also let a `{"resource_changes":[]}` with no `format_version` and a `terraform show -json` of state through. That was wrong: fix round 2 restored the `format_version` requirement, made the absent-`resource_changes` arm require `planned_values`, and fixed the fixtures instead (see #31). **Prevention:** before tightening a shared gate's input contract, grep every suite that feeds it a stub (`git grep -l '"resource_changes"'`) and run the ones that reach it.
+
+28. **I ran `git checkout -q --detach origin/main` inside the worktree by mistake.** Recovery: `git switch -q feat-one-shot-12867-jump-a` at once; the tree was clean at 6756f2c199, so nothing was lost. **Prevention:** inspect another ref with `git show <ref>:<path>` or `git diff <ref>`, never by moving HEAD in a working worktree.
+29. **The scan gate refused: semgrep 1.188.0 segfaulted (rc -11) under the default 16 MB stack.** Recovery: ran the gate under `(ulimit -s 65536; ...)`; tracked on #10082. **Prevention:** that issue's fix; until then, raise the stack limit before the scan gate.
+30. **Fix round 2's sweep findings were sibling shapes of round 1's** (`!` prefix, `|| { echo; exit; }`, a quoted command word mid-line, a loose dependency exemption, writes to the graded JSON). Recovery: re-ruled the contract to three whole-line blocking shapes and read every other spelling as not blocking. **Prevention:** the sibling-shapes bullet in the fix-round reference; a sweep should whitelist the blocking forms, never blacklist the non-blocking ones.
+31. **V10 loosened a production gate to make test fixtures pass.** The fixtures were wrong (Terraform always emits `format_version`); the gate was right. A second suite, `test-git-data-wipe-wedge.sh`, had the same fixture shape and went red when the gate was tightened again: its analyzer feeds every gate a synthetic plan, and a refusal reads as "gated", so three mutation rows lost their RED. Recovery: `"format_version":"1.2"` in both suites' fixtures. **Prevention:** when a gate change reddens a fixture, ask which one matches the real producer before changing either; fix the fixture when the gate matches the producer.
+32. **The ci-ssh-key.tf rotation recipe was ruled with an RB1 negative check `apply[^"]*-replace` that matched `tfapply plan -replace`.** Recovery: `[[:space:]]apply`. **Prevention:** anchor a negative regex on the token boundary of the word it names.
+33. **One parity test (B10, inngest) failed on a bun per-test timeout at load 20** (11.4 s against the 5 s default). It passed on rerun with `--timeout 60000`. **Prevention:** none beyond reading a no-message `(fail)` with a duration over 5 s as a timeout, not a defect.
 
 ## Triage
 
@@ -101,6 +108,9 @@ violation, and test the exemptions as must-PASS rows against the real tree.
 | 19 (conflict suppresses CI) | recurring | covered by review's mergeable check |
 | 15 (filing gate) | recurring | covered by the hook's own message |
 | 25 (seat budget) | recurring | disclosed in the Review-Evidence comment |
+| 29 (semgrep stack segfault) | recurring | file-tracked: #10082 |
+| 30 (sibling shapes in round 2) | recurring | covered by the fix-round reference's sibling-shapes bullet; applied this round |
+| 31 (gate loosened for fixtures) | recurring | prevention line above; both fixture sets fixed this round |
 | the rest | one-off | noted |
 
 ## Related

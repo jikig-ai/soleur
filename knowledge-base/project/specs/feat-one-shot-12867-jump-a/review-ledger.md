@@ -64,5 +64,50 @@ One security-sentinel verifier seat (the other nine fix-round seats were not spa
 | V9 | P3 | login log created without umask 077 | fixed |
 | V10 | P2 | CI at 370f5f1998 (first run since the PR stopped conflicting): `inngest-link-flip-workflow.test.sh` A34-A43 red. The gate had required `format_version` since 5dee89f074, and the repo's synthesized plan fixtures omit it | fixed: the gate's input contract is ruled. A present `resource_changes` must be a list; an absent one needs `format_version`; `{}`, null, false and objects are refused. C-bare (must-PASS), C-barenull. inngest-link-flip 192/0. Also md038 in bastion-host.md |
 
-Real workflows after the round: FILES=113 SITES=24 VIOLATIONS=0 (c2 and dr1). Suites: jump-holder-gate 137/0, bridge-run-bodies 59/0.
+Real workflows after the round: FILES=113 SITES=24 VIOLATIONS=0 (c2 and dr1). Suites: jump-holder-gate 139/0 (the count at 6756f2c199; 137 was the count before C-bare and C-barenull), bridge-run-bodies 59/0.
+
+## Fix round 2 2026-12-09 (`--fix-round --since 1ec57879c9`, head 6756f2c199)
+
+Scan gate on the fix range: `ok engine=mixed files=23 findings=265 scanned=22 unscannable=0` (semgrep 0 findings under
+`ulimit -s 65536`, #10082; shellcheck info/style only). Seats: security, code-quality, pattern, architecture,
+performance, data-integrity, agent-native, user-impact, observability, git-history, semgrep-sast and test-design.
+typescript-reviewer is not available in this install: the one `.ts` change (the parity test's ladder term) had no
+TypeScript-specialist seat. Seat reports: /var/tmp/ja-run/fr2/ (not committed).
+
+Round 2's sweep findings (S1/P1/Q1, S2/P4/Q4, S3/P3/Q5, Q2, P2) were sibling shapes of round 1's. Per the fix-round
+reference, the sweep's contract was re-ruled instead of growing a pattern per finding: a gate call blocks only in three
+whole-line shapes (`<gate> <arg> || exit 1`; `if ! <gate> <arg>; then` with only `echo` lines before `exit 1` and `fi`;
+the same on one line). Everything else reads as not blocking.
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| S1/P1/Q1 | P2 | `!` prefix and `\|\| { echo; exit; }` / `exit $?` read as blocking | fixed: three-shape contract. C2-bang, C2-ifnoexit, C2-exitq, C2-orblock (now RED), C2-ifblock (must pass) |
+| S2/P4/Q4 | P2 | gate-dependency exemption accepted any `steps.<gate>.` read | fixed: no `\|\|`, and `outputs.X == '<literal>'` or `outcome`/`conclusion == 'success'` only. C2-depne |
+| S3/P3/Q5 | P2 | writes to the graded JSON between show and gate untracked; `uses:` steps skipped | fixed: json-write exclusion (except the show line's own redirect), a non-local `uses:` restarts. C2-jsonswap, C2-artifact |
+| Q2 | P2 | a quoted command word counted only at command start | fixed: a quoted command word is code wherever it sits. C2-ifq |
+| P2 | P2 | DR-1 lacked C2's gate-step `if:` and `always()` rules | fixed: parity. DR-gateif, DR-always |
+| D1 | P2 | rotation recipe: whole-root plan, bare terraform, bastion force-replaced from a laptop | fixed: one copy in ci-ssh-key.tf, `-target` scoped, `doppler-read.sh tfapply`, a jq scope check, then the gate; the bastion goes through step 3. RB1 (order), RB2 (no second copy) |
+| F1 | P2 | apply job budget had no bridge term (slack 39 s against ~255 s more worst case) | fixed: bridge step `timeout-minutes: 6`, a term of (2); job 53 -> 59 min, mutex 59 -> 65 min. Parity test reads the cap live; J-a RED row |
+| S4/R3 | P3 | state JSON and bare `{"resource_changes":[]}` passed as zero-change; V10 loosened the gate for fixtures | fixed: `format_version` required again, absent arm needs `planned_values`; fixtures fixed instead (inngest-link-flip, git-data-wipe-wedge). C-state, C-bare (now RED) |
+| S5 | P3 | `.previous_address` and `forget` bypassed both arms | fixed. C-kmoved, C-kforget, C-bmoved |
+| P7 | P3 | bastion regex vs the canonical bastion-resources.txt | fixed: the table is read too. C-bhk |
+| S6 | P3 | unquoted `for s in $svcs` | fixed: `read -ra` |
+| A2/O4 | P3 | bastion-committed printed no cause; committed-unreadable dropped the reader's reason; no rc legend | fixed. V-cause-bcommitted, V-cause-reader; runbook rc legend |
+| O3 | P3 | no row asserts the `::error::` prefix | fixed. C-annot |
+| F2/V7 | P3 | bastion exclusion of the jump login untested; login inside the forwards branch | fixed: login loop moved out; T7 asserts no `jump true` login |
+| F3 | P3 | port lock path from TMPDIR, silent wait, reap continued on a held port | fixed: fixed lock path, announced wait, reap exits 2 |
+| F4 | P3 | sweep YAML parse slow | fixed: CSafeLoader (c2out reuse not done) |
+| A5 | P3 | dropped forward's log shredded unread | fixed: sanitized tail printed. D1 |
+| P5/Q9 | P3 | login.log shred untested | fixed: F4 list and seed |
+| Q11/D2 | P3 | failed write left `.pin.*` | fixed: trap removes it. W1 |
+| A3/P10 | P3 | DR-1 abort: missing separator, C2-only remedy, wrong set -e comment | fixed (the ABORT line stays plain text; the workflow's own `::error::` follows it) |
+| A4/V8 | P3 | bastion-host-create/replace C2 annotations | fixed |
+| A1/A6/A7/O2/U2 | P3 | runbook: tfapply, `gh pr list` default 30, thresholds, hostkey mismatch is breach triage, cron timing | fixed |
+| R1/R2/O5/D3/P8 | P3 | ADR-327, C4 edge, runbook, ci-ssh-key.tf described C2 as server-only / every apply | fixed: ADR-327 2026-12-09 addendum (append-only), C4 edge, runbook, tf comment, per-site comments |
+| O1/U1 | P3 | plan acceptance box, vector_redeliver web-2 dependency | fixed: plan, vector-redeliver.md |
+| H1 | P3 | encryption ledger pointed at variables.tf | fixed |
+| Q8 | P3 | "jump through jump" wording | fixed: route text |
+| Q3 | P3 | HDBODY global side effect, duplicate evaluator list | residual: left as is (no behaviour defect) |
+| Q10 | P3 | duplicated ci_ssh_access_denied remedy text | residual: left as is |
+| O6/P9 | P3 | missed P3s not on #13764 | commented on #13764 |
 

@@ -83,8 +83,9 @@ fi
 # shellcheck source=tests/scripts/lib/bastion-gate-common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bastion-gate-common.sh"
 _BHRG_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bastion-resources.txt"
-# DR-1's verdict (and C2): sourced UNCONDITIONALLY from this file's own directory, like bastion-gate-common.sh above. A
-# failed source leaves jump_holder_verdict undefined, the call returns 127 with an empty verdict, and DR-1 refuses.
+# DR-1's verdict (and C2): sourced UNCONDITIONALLY from this file's own directory, like bastion-gate-common.sh above.
+# Under the workflow's `bash -e` a failed source stops the step at this line. Without -e it leaves jump_holder_verdict
+# undefined: the call returns 127 with an empty verdict, DR-1 refuses, and the declare -F fallback below names why.
 # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jump-holder-gate.sh"
 # The one copy of the dispatch command template (_bbv_dispatch_line), loaded by next_dispatch only.
@@ -168,7 +169,7 @@ bastion_replace_jump_refusal() {
     echo "${g}: PASS — the jump holder is clear (committed a web host, every live ssh. rule is its address): replacing the bastion cuts no CI dial."
     return 0
   fi
-  if declare -F _jhg_why >/dev/null 2>&1; then why="$(_jhg_why "$v") $(_jhg_remedy "$v")"; else why="the jump-holder gate did not load."; fi
+  if declare -F _jhg_why >/dev/null 2>&1; then why="$(_jhg_why "$v"). $(_jhg_remedy "$v")"; else why="the jump-holder gate did not load."; fi
   _bhrg_abort "$g" "${v:-<empty verdict>}: replacing the bastion while it may hold the jump would cut every CI jump through it. ${why}"
   return 1
 }

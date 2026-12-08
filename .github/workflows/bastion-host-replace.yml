@@ -306,7 +306,7 @@ jobs:
           # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh, or deletes an hcloud_*.bastion
           # resource, applies only while the holder is clear.
           if ! ci_key_rotation_gate "$PLAN_DIR/tfplan.json"; then
-            echo "::error::bastion-host-replace C2 ABORTED: the plan deletes or creates tls_private_key.ci_ssh, or deletes part of the bastion, while the jump holder is not clear. NOTHING HAS BEEN DESTROYED."
+            echo "::error::bastion-host-replace C2 ABORTED: the ABORT line above names the cause (a plan that changes tls_private_key.ci_ssh or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read). NOTHING HAS BEEN DESTROYED."
             exit 1
           fi
           HCLOUD_TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)

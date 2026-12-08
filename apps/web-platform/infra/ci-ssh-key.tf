@@ -23,22 +23,34 @@
 # subsequent dispatch of `apply-deploy-pipeline-fix.yml` uses the new
 # `DEPLOY_SSH_PRIVATE_KEY` and authenticates successfully.
 #
-# Rotation gate (#12867 J-a, C2): every CI apply of this root runs
-# ci_key_rotation_gate on the JSON of the saved plan it applies, which
-# refuses any plan that deletes or creates tls_private_key.ci_ssh unless
-# the jump holder is clear (committed a web host, every live ssh. rule its
-# address). The order is drain (local.jump_holder off the bastion), rotate,
-# bastion-host-replace, flip back.
+# Rotation gate (#12867 J-a, C2): every workflow apply of this root runs
+# ci_key_rotation_gate on the JSON of the saved plan it applies (the sweep in
+# tests/scripts/test-jump-holder-gate.sh states which applies; the applies in
+# scripts/inngest-key-rotate.sh are guarded by its own exact-table kk_gate,
+# which admits no change to this key). The gate refuses any plan that deletes,
+# creates or forgets tls_private_key.ci_ssh unless the jump holder is clear
+# (committed a web host, every live ssh. rule its address). The order is
+# drain (local.jump_holder off the bastion), rotate, bastion-host-replace,
+# flip back.
 #
-# Rotation: the keypair rolls only through a SAVED plan the gate graded,
-# applied as saved, from the repo root under the operator's prd_terraform
-# credentials. The plan and its JSON hold every root variable in clear, so
-# they live in a mktemp dir, never in the repo:
-#   d="$(mktemp -d)"
-#   terraform -chdir=apps/web-platform/infra plan -replace=tls_private_key.ci_ssh -out="$d/tfplan"
-#   terraform -chdir=apps/web-platform/infra show -json "$d/tfplan" > "$d/plan.json"
-#   bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$d/plan.json" && terraform -chdir=apps/web-platform/infra apply "$d/tfplan"
+# Rotation (the ONE copy of the recipe; runbooks/bastion-host.md points here):
+# a SAVED plan, scoped by -target to the key and the two resources that roll
+# with it, gated, checked to touch nothing else, and applied as saved, through
+# scripts/lib/doppler-read.sh tfapply (the operator state-writing lever). The
+# bastion is NOT in the plan: its user_data bakes this key, so it rolls in the
+# next step, bastion-host-replace, with that workflow's preflight and TOCTOU.
+# The plan and its JSON hold root variables in clear, so they live in a
+# mktemp dir, never in the repo. From the repo root:
+#   d="$(mktemp -d)"; R=scripts/lib/doppler-read.sh
+#   bash "$R" tfapply plan -replace=tls_private_key.ci_ssh -target=tls_private_key.ci_ssh -target=doppler_secret.deploy_ssh_private_key -target=terraform_data.root_authorized_keys -out="$d/tfplan"
+#   bash "$R" tfapply show -json "$d/tfplan" > "$d/plan.json"
+#   jq -e '[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] - ["tls_private_key.ci_ssh", "doppler_secret.deploy_ssh_private_key", "terraform_data.root_authorized_keys"] == []' "$d/plan.json"
+#   TUNNEL_ID="$(bash "$R" tfapply output -raw cf_tunnel_id)" TUNNEL_ACCOUNT_ID="$(bash "$R" tfapply output -raw cf_tunnel_account_id)" bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$d/plan.json"
+#   bash "$R" tfapply apply "$d/tfplan"
 #   rm -rf "$d"
+# Run each line only after the one before it succeeded; a non-zero exit on
+# the jq or gate line means stop (the plan touches more than the key, or the
+# holder is not clear) and do not apply.
 # This rolls the keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
 # same apply (no `ignore_changes`). `terraform_data.root_authorized_keys`
 # re-fires because its `triggers_replace` hash changes; the new public

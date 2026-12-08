@@ -420,7 +420,11 @@ typed go.
   prints one word on stdout: `clear`, `bastion-committed`, `committed-unreadable`, `bastion-live`, `live-unexpected`
   or `live-unreadable`. Every word but `clear` also prints `jump_holder_verdict: <verdict> cause=<word>` on stderr,
   which names the failing read (`doppler_cf_api_token_rc`, `terraform_output_*_rc`, `tunnel_config_read_rc=<n>`,
-  `no_ssh_route`) or the live services against the holder's address. `clear` means the committed holder is a web host
+  `no_ssh_route`), the committed reader's own reason (`holder_line_refused(<reason>)`), or the live services against
+  the holder's address. `tunnel_config_read_rc`: 121 means the read refused before any request (a token or id has the
+  wrong shape: fix the input), 120 means Cloudflare answered without success (an expired or under-scoped
+  `CF_API_TOKEN`, or a wrong tunnel or account id), 78 means xtrace was on, and any other value is curl's exit code (a
+  network fault: re-run). `clear` means the committed holder is a web host
   and every live `ssh.` rule is exactly that host's `ssh://<ip>:22`. It reads `CF_API_TOKEN` from Doppler
   `prd_terraform` and the tunnel ids from `terraform output` of an initialised `apps/web-platform/infra`. A failed read
   is `live-unreadable`, never `clear`.
@@ -478,25 +482,23 @@ Neither refusal has a bypass.
 
 The bastion bakes the CI public key as `soleur-jump`'s authorized key and never re-renders it (ADR-327 addendum
 2026-12-05). Rotating `tls_private_key.ci_ssh` while the bastion holds the jump cuts every CI dial through it.
-`ci_key_rotation_gate` runs on the saved plan before every apply of `apps/web-platform/infra`. A plan that neither
-deletes nor creates `tls_private_key.ci_ssh`, and deletes no `hcloud_server.bastion`, passes with no live read. One
-that does passes only on `clear`: a plan that replaces the bastion (a `user_data`, image or location change forces a
-new server) cuts the jump as surely as a key rotation, wherever it is applied. A bastion create alone passes.
+`ci_key_rotation_gate` runs on the saved plan before every workflow apply of `apps/web-platform/infra` (the sweep in
+`tests/scripts/test-jump-holder-gate.sh` finds them). The applies in `scripts/inngest-key-rotate.sh` are guarded by
+that script's own exact-table `kk_gate` instead, which admits no change to the CI key or the bastion. A plan passes
+with no live read when it neither deletes, creates nor forgets `tls_private_key.ci_ssh`, and deletes or forgets no
+part of the bastion: no `hcloud_*.bastion` resource (server, network attachment, firewall, firewall attachment) and no
+address in `tests/scripts/lib/bastion-resources.txt` (the host key included), matched on the address or its
+`previous_address`. Any other plan passes only on `clear`: a plan that replaces or detaches the bastion cuts the jump
+as surely as a key rotation, wherever it is applied. A bastion create alone passes.
 
-Run the rotation as a saved plan in a scratch directory, gate it, and apply that same plan (`ci-ssh-key.tf`'s
-"Rotation" comment holds the same lines). The plan JSON carries secrets, so it never lands in the repo:
+The rotation recipe lives in one place, `apps/web-platform/infra/ci-ssh-key.tf`'s "Rotation" comment. It uses a saved
+plan scoped by `-target` to the key and the two resources that roll with it. It checks that the plan touches nothing
+else, gates it, and applies that same plan through `scripts/lib/doppler-read.sh tfapply`. The bastion is not in that
+plan: it rolls in step 3 below, through `bastion-host-replace.yml`.
 
-```bash
-d="$(mktemp -d)"
-terraform -chdir=apps/web-platform/infra plan -replace=tls_private_key.ci_ssh -out="$d/tfplan"
-terraform -chdir=apps/web-platform/infra show -json "$d/tfplan" > "$d/plan.json"
-bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$d/plan.json" \
-  && terraform -chdir=apps/web-platform/infra apply "$d/tfplan"
-rm -rf "$d"
-```
-
-A zero-change plan (no `resource_changes` key) passes; a file that is not a `terraform show -json` document is
-`unreadable-plan`.
+The input contract: a plan document has `format_version`. Its `resource_changes`, when present, is a list. A real
+zero-change plan has no `resource_changes` key but does have `planned_values`. A `terraform show -json` of state
+(`format_version` only) and any other document are `unreadable-plan`.
 
 The order is drain, rotate, replace, flip back:
 
@@ -531,26 +533,41 @@ host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> bann
 - **No `SOLEUR_JUMP_DIAL` line at all.** The probe runs behind the bridge, and the bridge's own jump up-check failed
   first. Read the bridge step's `::error::` line: `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
   holder: stop, breach triage per ADR-237), `jump_unreachable` or `jump_kex_closed` with `cause=cf_access_token_<v>`,
-  and, for a dead token, `ci_ssh_access_denied` with its remedy (runbooks/ci-ssh-token-replace.md).
+  and, for a dead token, `ci_ssh_access_denied` with its remedy (runbooks/ci-ssh-token-replace.md). With
+  `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not
+  answer. Dispatch the probe once more after 10 minutes (one typed go); a second run with no `SOLEUR_JUMP_DIAL` line
+  counts as a `FAIL` for the revert trigger below.
 - **`verdict=FAIL`.** Read the per-host lines. `hostkey=mismatch` on a target: stop, breach triage. `hostkey=jump_refused`
   on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
   were not tried. `unreachable` on a target: dispatch the probe once more after 10 minutes (one typed go). A second
   `FAIL` after J-a merged is a revert trigger ("Reverting J-a" below).
 
-`workspaces-luks-verify.yml` also runs on a daily cron (04:41 UTC), which no hold can stop. Dispatch the probe on the
-day J-a merges, before 04:41 UTC the next day. A red cron run on that day is read as a bridge fault first: run the
-probe, and on its `FAIL` revert J-a.
+`workspaces-luks-verify.yml` also runs on a daily cron (04:41 UTC), which no hold can stop. Dispatch the probe right
+after J-a's push-apply is green, before the next 04:41 UTC cron run (if J-a merges between 00:00 and 04:41 UTC, that is
+the same day's run). A red cron run before the probe has passed is read as a bridge fault first: run the probe, and on
+one `FAIL` revert J-a.
 
 ### Reverting J-a
 
 Use this when, after J-a merges, the first push-apply is red on its SSH stage, or its log lacks `jump_up attempt=` with
-`reason=ok holder=web-1`, or lacks `forward_up target=web-2 port=2232` and `target_login_ok target=jump` then `target_login_ok target=web-2`; or when the
-probe prints `verdict=FAIL` twice ("The jump-dial probe" above). The positive lines are the check: the step's script is
-echoed into the log, so the absence of `forward_down` proves nothing.
+`reason=ok holder=web-1`, or lacks `forward_up target=web-2 port=2232` and `target_login_ok target=jump` then
+`target_login_ok target=web-2`; or when the probe reads `FAIL` twice (a run with no `SOLEUR_JUMP_DIAL` line counts as
+one), or once after a red `workspaces-luks-verify.yml` cron run ("The jump-dial probe" above). The positive lines are
+the check: the step's script is echoed into the log, so the absence of `forward_down` proves nothing.
+
+First read the run's `ssh_token_gate` step. With `ssh_apply_skip=true` (the CI-SSH token is absent, #7539) the bridge
+never ran, so a missing `jump_up` line is not a J-a signal: that condition has its own remedy
+(runbooks/ci-ssh-token-replace.md).
+
+Never revert on a host-key mismatch: `target_hostkey_mismatch`, `jump_hostkey_mismatch` or a probe line with
+`hostkey=mismatch` means a host answered with a key that is not its committed pin. Stop, freeze merges and run breach
+triage (ADR-237). A revert would dial the same host again.
 
 1. Freeze merges to `main`. Nothing else lands until the revert's push-apply is green. Disarm auto-merge on every open
-   PR that touches either apply workflow's `paths`: list them with `gh pr list --json number,autoMergeRequest,files`,
-   then `gh pr merge <n> --disable-auto` each. Re-arm them after the green watch.
+   PR that touches either apply workflow's `paths`: list every open PR with auto-merge armed (`gh pr list --state open
+   -L 500 --json number,autoMergeRequest --jq '.[] | select(.autoMergeRequest != null) | .number'`), and for each,
+   `gh pr view <n> --json files --jq '.files[].path'` against the `paths` lists in `apply-web-platform-infra.yml` and
+   `apply-deploy-pipeline-fix.yml`; then `gh pr merge <n> --disable-auto` each match. Re-arm them after the green watch.
 2. Open the revert PR from the squash commit: `git revert --no-edit <J-a squash sha>` on a new branch, push, and open the PR with `Ref #12867`.
 3. The revert PR's own push-apply runs the old bridge. Watch it: `gh run watch <id> --exit-status`. Its SSH stage must be green.
 4. The pin file `bastion-ssh-host-key.pub` goes with the revert. Re-land it with J-a's re-try, not on its own.

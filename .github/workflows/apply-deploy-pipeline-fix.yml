@@ -387,8 +387,8 @@ jobs:
           # invocations could in principle disagree, and one of them decides whether a
           # production write is expected.
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -963,8 +963,8 @@ jobs:
             echo "::error::Could not serialize the re-push plan for grading. Refusing to apply an ungraded plan."
             exit 1
           }
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan-repush.json || exit 1

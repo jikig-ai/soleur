@@ -138,7 +138,7 @@ alive() {
 # seed_files <cfg> <keyfile>: the files a bridge run leaves (known_hosts 0444 as write-known-hosts.sh does).
 seed_files() {
   local cfg="$1" kf="$2" f
-  for f in "$kf" "$cfg" "$cfg.dial.log" "$cfg.forward.log"; do assert_fixture_dir "$f"; printf 'secret\n' > "$f"; chmod 600 "$f"; done
+  for f in "$kf" "$cfg" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log"; do assert_fixture_dir "$f"; printf 'secret\n' > "$f"; chmod 600 "$f"; done
   printf 'web-1 x\n' > "$cfg.known_hosts"; chmod 444 "$cfg.known_hosts"
 }
 
@@ -204,8 +204,8 @@ if ! alive "$FWD_PID" && ! alive "$CF_PID" && grep -qx 'forward_exit=143' <<<"$F
 else _report "F3: processes killed, forward_exit logged" bad "fwd_alive=$(alive "$FWD_PID" && echo y) cf_alive=$(alive "$CF_PID" && echo y) out=[$F1_OUT]"; fi
 cases=$((cases + 1))
 left=""
-for f in "$KF" "$CFG" "$CFG.known_hosts" "$CFG.dial.log" "$CFG.forward.log" "$CFG.forward.rc" "$CFG.forward.pid"; do [[ -e "$f" ]] && left+=" $f"; done
-if [[ -z "$left" ]]; then _report "F4: keyfile, config, known_hosts (0444), dial log and forward files are shredded" ok
+for f in "$KF" "$CFG" "$CFG.known_hosts" "$CFG.dial.log" "$CFG.login.log" "$CFG.forward.log" "$CFG.forward.rc" "$CFG.forward.pid"; do [[ -e "$f" ]] && left+=" $f"; done
+if [[ -z "$left" ]]; then _report "F4: keyfile, config, known_hosts (0444), dial and login logs and forward files are shredded" ok
 else _report "F4: files shredded" bad "left:$left"; fi
 cases=$((cases + 1))
 if ! grep -q 'kill' <<<"$F1_LOG"; then _report "F5: no kill went through sudo" ok
@@ -221,13 +221,14 @@ if [[ "$RC" == 0 ]] && second_run_ok "$(<"$LOG")" "$OUT" && [[ "$(grep -c '^nat_
 else _report "F6: second run deletes nothing" bad "rc=$RC log=[$(<"$LOG")] out=[$OUT]"; fi
 
 # ── D: the forward dropped during the run ─────────────────────────────────────────────────────
-CFG2="$SB/rt/d-config"; seed_files "$CFG2" "$SB/rt/d-key"
+CFG2="$SB/rt/d-config"; seed_files "$CFG2" "$SB/rt/d-key"; printf 'Timeout, server jump not responding.\n' > "$CFG2.forward.log"
 start_forward "$FAKE/early/ssh" 0 "$CFG2"
 for _ in $(seq 1 50); do [[ -s "$CFG2.forward.rc" ]] && break; sleep 0.1; done
 run_td "$TDC" JUMP_FORWARD_PID="$FWD_PID" BRIDGE_SSH_CONFIG="$CFG2"
 cases=$((cases + 1))
-if [[ "$RC" == 0 ]] && grep -qx 'forward_dropped_during_run forward_exit=3' <<<"$OUT"; then
-  _report "D1: a forward that exited before teardown logs forward_dropped_during_run forward_exit=<rc>" ok
+if [[ "$RC" == 0 ]] && grep -qx 'forward_dropped_during_run forward_exit=3' <<<"$OUT" \
+   && grep -qx 'forward_log: Timeout server jump not responding.' <<<"$OUT"; then
+  _report "D1: a forward that exited before teardown logs forward_dropped_during_run forward_exit=<rc> and its log tail" ok
 else _report "D1: dropped forward" bad "out=[$OUT]"; fi
 
 # ── N: a PID whose comm is not ssh / cloudflared is never killed ─────────────────────────────

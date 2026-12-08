@@ -1050,9 +1050,9 @@ source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/cf-lb-overlay-gate.sh"
   terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
   exit 1
 }}
-# C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
+# C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
 # holder is clear; any other plan passes without a live read (this step carries no Doppler token, so a
-# key-rotating plan here refuses as live-unreadable: rotate through the per-merge apply instead).
+# key-rotating plan here refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe instead).
 # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
 source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/jump-holder-gate.sh"
 ci_key_rotation_gate "$RUNNER_TEMP/{slug}-plan.json" || exit 1

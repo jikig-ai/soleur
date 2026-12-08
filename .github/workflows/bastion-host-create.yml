@@ -231,12 +231,13 @@ jobs:
             grep -E 'will be destroyed|must be replaced|will be updated in-place|Plan:' tfplan.txt | head -30 >&2
             exit 1
           fi
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump holder
-          # is clear (committed a web host, live ssh. not the bastion); any other plan passes without a live read.
+          # C2 (#12867 J-a, R4): a plan that deletes, creates or forgets tls_private_key.ci_ssh, or deletes or forgets part
+          # of the bastion, applies only while the jump holder is clear (committed a web host, every live ssh. rule its
+          # address); any other plan passes without a live read.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           if ! ci_key_rotation_gate tfplan.json; then
-            echo "::error::bastion-host-create C2 ABORTED: the plan deletes or creates tls_private_key.ci_ssh while the jump holder is not clear. Nothing was created."
+            echo "::error::bastion-host-create C2 ABORTED: the ABORT line above names the cause (a plan that changes tls_private_key.ci_ssh or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read). Nothing was created."
             exit 1
           fi
           HCLOUD_TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)

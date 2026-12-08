@@ -637,3 +637,22 @@ The bullets above stand as ruled on 2026-12-07. The review's CTO rulings (2026-1
   stderr. C2 is called at every apply site (D3, upheld), reads a zero-change plan (no `resource_changes`) as a pass, and
   its ABORT is a `::error::` line with the verdict's remedy. C2 also refuses a plan that deletes `hcloud_server.bastion`
   unless `clear`, since `user_data` is ForceNew and the DR-1 sweep sees only a literal `-replace`; a create alone passes.
+
+### Addendum: 2026-12-09, J-a fix round 2 (#12867)
+
+This amends the 2026-12-08 entries "The generator" and "DR-1 and C2" above. Those entries are left as written.
+
+- **The login before NAT** also covers a web holder at `Host jump`. It runs whether or not there is a forwarded target.
+  The bastion holder is never logged in to, because `soleur-jump` has no shell.
+- **C2's scope.**
+  - C2 refuses, unless `clear`, a plan that deletes or forgets any part of the bastion. That means any
+    `hcloud_*.bastion` resource or any address in `tests/scripts/lib/bastion-resources.txt`, matched on `.address` or
+    `.previous_address`. It also refuses a plan that deletes, creates or forgets the CI key.
+  - Its input contract is `format_version` plus a list `resource_changes`, or no `resource_changes` together with
+    `planned_values`. A `terraform show -json` of state is refused.
+  - "C2 is called at every apply site" means every workflow apply that the sweep in
+    `tests/scripts/test-jump-holder-gate.sh` reads. The applies in `scripts/inngest-key-rotate.sh` are a second guard
+    surface: that script's exact-table `kk_gate` admits no change to the key or the bastion.
+- **The sweep's contract.** A gate call blocks only in one of three whole-line shapes: `<gate> <arg> || exit 1`, a
+  multi-line `if ! <gate> <arg>; then` that has only `echo` lines before `exit 1` and `fi`, or the same `if !` form on
+  one line. Every other spelling is read as not blocking.

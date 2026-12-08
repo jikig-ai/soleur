@@ -84,8 +84,13 @@ trap cleanup EXIT
 # REPEATABILITY (review 2026-12-08, test-design F-REPEAT-1). The bridge's ports (2222 jump, 2231/2232 forwards)
 # and /tmp/cloudflared.log are fixed by the action itself, so two runs of this suite on one host contend for
 # them: serialize on a host-wide lock (bounded wait; a lock that never frees is a harness failure, exit 2).
-exec 9>"${TMPDIR:-/var/tmp}/bridge-run-bodies.ports.lock"
-flock -w 900 9 || { printf 'FATAL: another bridge-run-bodies run held the port lock for 900 s\n' >&2; exit 2; }
+# The ports are host-wide, so the lock path is fixed, not $TMPDIR-relative (fix round 2: two runs with different
+# TMPDIRs did not block each other), and a wait is announced instead of silent.
+exec 9>"/var/tmp/bridge-run-bodies.ports.lock"
+if ! flock -n 9; then
+  printf 'bridge-run-bodies: waiting for another run to release the port lock (up to 900 s)\n' >&2
+  flock -w 900 9 || { printf 'FATAL: another bridge-run-bodies run held the port lock for 900 s\n' >&2; exit 2; }
+fi
 STUB="$SB/stub"; mkdir -p "$STUB" "$SB/keys" "$SB/home"
 LOG="$SB/argv.log"; STATE="$SB/nat.state"; Q="$SB/ssh.queue"; : > "$SB/bg.pids"
 
@@ -373,10 +378,12 @@ reap_bg() {
   while read -r p; do kill "$p" 2>/dev/null || true; done < "$SB/bg.pids"
   : > "$SB/bg.pids"
   for port in 2222 2231 2232; do
-    for i in $(seq 1 50); do
-      (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+    for _ in $(seq 1 50); do
+      (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || continue 2
       /usr/bin/sleep 0.1
     done
+    # A port still answering after 5 s is a foreign listener: the rows would read its banner (fix round 2).
+    printf 'FATAL: 127.0.0.1:%s is still held after 5 s; another process owns a bridge port\n' "$port" >&2; exit 2
   done
 }
 run_bridge() {
@@ -571,8 +578,9 @@ want_adds="iptables -t nat -A OUTPUT -d 198.51.100.10 -p tcp --dport 22 -j REDIR
 iptables -t nat -A OUTPUT -d 198.51.100.11 -p tcp --dport 22 -j REDIRECT --to-ports 2232"
 fwdl="$(grep -E '^ssh .* -N ' <<<"$T7_LOG" || true)"
 if [[ "$BRC" == 0 && "$adds" == "$want_adds" && "$fwdl" == *"-L 127.0.0.1:2231:$W1IP:22 -L 127.0.0.1:2232:10.0.1.11:22 jump" ]] \
-   && grep -qx 'jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).' <<<"$OUT"; then
-  _report "T7: holder bastion: forwards web-1 at 2231 and web-2 at 2232, NATs both public IPs to them, none to 2222" ok
+   && grep -qx 'jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).' <<<"$OUT" \
+   && ! grep -qE '^ssh -F [^ ]+ -o BatchMode=yes jump true$' <<<"$T7_LOG"; then
+  _report "T7: holder bastion: forwards web-1 at 2231 and web-2 at 2232, NATs both public IPs to them, none to 2222, no login at jump (soleur-jump has no shell)" ok
 else _report "T7: holder bastion" bad "rc=$BRC step=[$(failed_step)] adds=[$adds] fwd=[$fwdl]"; fi
 run_teardown "$ST"
 

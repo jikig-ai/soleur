@@ -254,12 +254,15 @@ jobs:
     #   (1) arm_step_timeout ≥ Σ over call sites of
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
-    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + post-gate budget
-    #       → 3180 − 2820 = 360 ≥ 111 + 210 = 321                               ✓ slack 39 s
+    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + bridge step cap + post-gate budget
+    #       → 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681                         ✓ slack 39 s
+    #   (2026-12-09, #12867 J-a: the generated bridge's worst case (jump check retries, forwards, logins before NAT) is
+    #    about 330 s against ~75 s before; the bridge step now carries timeout-minutes: 6 and its full 360 s is a term
+    #    of its own, on top of the measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 53 + notify-apply-failure 5 = 59 min.
-    timeout-minutes: 53
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 59 + notify-apply-failure 5 = 65 min.
+    timeout-minutes: 59
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -886,8 +889,8 @@ jobs:
           fi
           # Last in the step, after the destroy-guard and its HALTs (whose statement order is pinned by
           # plugins/soleur/test/terraform-target-parity.test.ts), and before anything is applied.
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -1076,6 +1079,8 @@ jobs:
 
       - name: CF Tunnel SSH bridge (gated)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
+        # A term of the job's budget ladder above (#12867 J-a): the bridge's worst case is about 330 s.
+        timeout-minutes: 6
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
@@ -1148,8 +1153,8 @@ jobs:
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
           terraform show -json ssh-stage.tfplan > "$RUNNER_TEMP/ssh-stage-plan.json"
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate "$RUNNER_TEMP/ssh-stage-plan.json" || exit 1
@@ -1223,7 +1228,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3180 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3540 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it
@@ -1372,7 +1377,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 53 + this 5 = 59 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 59 + this 5 = 65 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -1712,8 +1717,8 @@ jobs:
           fi
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -1964,8 +1969,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -2211,8 +2216,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -2461,8 +2466,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -3016,7 +3021,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 53 + notify 5 = 59 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 59 + notify 5 = 65 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'
@@ -3158,8 +3163,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -3946,8 +3951,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -4293,8 +4298,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -4497,8 +4502,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -4900,8 +4905,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -5322,8 +5327,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -5739,8 +5744,8 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate tfplan.json || exit 1
@@ -6143,8 +6148,8 @@ jobs:
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/ci-ssh-plan.json"
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate "$RUNNER_TEMP/ci-ssh-plan.json" || exit 1
@@ -6407,8 +6412,8 @@ jobs:
               -var="ssh_key_path=${CI_SSH_PUB}" \
               -target=doppler_secret.inngest_link_tls 2>&1 | tf_redact_random_ids
           terraform show -json tfplan > "$RUNNER_TEMP/flag-plan.json"
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate "$RUNNER_TEMP/flag-plan.json" || exit 1
@@ -6697,8 +6702,8 @@ jobs:
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/vector-redeliver-plan.json"
-          # C2 (#12867 J-a, R4): a plan that deletes or creates tls_private_key.ci_ssh applies only while the jump
-          # holder is clear; no live read when the key is untouched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
+          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           ci_key_rotation_gate "$RUNNER_TEMP/vector-redeliver-plan.json" || exit 1

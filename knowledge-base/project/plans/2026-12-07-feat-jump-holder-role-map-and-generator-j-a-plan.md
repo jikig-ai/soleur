@@ -725,6 +725,7 @@ The jump port is the constant `2222` (today's cloudflared port, kept so the luks
 **If this lands broken, the user experiences:**
 - The next merge's push-apply cannot reach web-1 or web-2, so SSH-delivered fixes stop landing until a revert. These include the disk and resource monitors, the egress gateway, the kernel marker and the deploy pipeline fix.
 - The LUKS verify, the git-data cutover and the deploy-pipeline fix cannot run.
+- The `vector_redeliver` arm, which delivers only to web-1, also stops while web-2 is down or refuses the CI key: the bridge forwards and logs in to every non-holder web host before any NAT. A `vector.toml` fix (for example to its PII redaction) then waits for web-2 (runbooks/vector-redeliver.md).
 - The web app keeps serving: no host, tunnel route or app container changes.
 - A broken DR-1, R10 or C2 either blocks a needed bastion replace or CI-key rotation (fail-closed, visible as a named ABORT), or, if it is vacuous, lets a later rotation or replace cut CI off from every host once the bastion holds the jump.
 - A wrong R12 regex would red every per-merge plan, again fail-closed.
@@ -1123,7 +1124,7 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
   Gate: no-inflight-run apply-deploy-pipeline-fix.yml
 - Hold: Operator-authorizes: the merge of J-a (one typed go naming `gh pr merge 13684 --squash`)
 - Hold: after the merge, no other PR merges to main until the push-apply's SSH stage is green on the generator: auto-merge is disarmed (`gh pr merge <n> --disable-auto`) on every open PR touching either apply workflow's `paths` before the merge, then `gh run watch <id> --exit-status`, then the log holds `jump_up attempt=` with `reason=ok holder=web-1`, `forward_up target=web-2 port=2232` and `target_login_ok target=jump`, `target_login_ok target=web-2` (positive lines: the step body is echoed, so an absent `forward_down` proves nothing); red means the rehearsed revert PR, whose own push-apply runs the old bridge
-- Hold: no bash-mode bridge caller (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched until the probe prints `verdict=PASS`; the probe is dispatched on the merge day, before the next 04:41 UTC `workspaces-luks-verify.yml` cron (which no hold stops); a second `verdict=FAIL`, or a red cron run that day with the probe failing, is a revert trigger (runbook "Reverting J-a")
+- Hold: no bash-mode bridge caller (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched until the probe prints `verdict=PASS`; the probe is dispatched right after the push-apply is green, before the next 04:41 UTC `workspaces-luks-verify.yml` cron run (the same day's when the merge lands between 00:00 and 04:41 UTC; no hold stops it); a second `verdict=FAIL`, or a red cron run that day with the probe failing, is a revert trigger (runbook "Reverting J-a")
 - Hold: Operator-authorizes: the dispatch of `jump-dial-probe.yml` (`gh workflow run jump-dial-probe.yml --ref main`, then `gh run watch <id> --exit-status` and `gh run view <id> --log | grep -m1 'SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict='`), its own typed go
 
 ## Class R Checks
@@ -1209,7 +1210,7 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
 
 ### After the merge (owner-gated)
 
-- [ ] The push-apply run's per-merge plan shows no change to `cloudflare_zero_trust_tunnel_cloudflared_config`. Its SSH stage logs `jump_up attempt=1 reason=ok holder=web-1` and no `forward_down`.
+- [ ] The push-apply run's per-merge plan shows no change to `cloudflare_zero_trust_tunnel_cloudflared_config`. Its SSH stage logs `jump_up attempt=<n>` with `reason=ok holder=web-1`, `forward_up target=web-2 port=2232`, `target_login_ok target=jump` and `target_login_ok target=web-2` (positive lines; the step body is echoed, so an absent `forward_down` proves nothing).
 - [ ] On the owner's dispatch, `jump-dial-probe.yml` prints `SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok` first, and `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3` last.
 
 ## Test Scenarios

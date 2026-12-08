@@ -2602,13 +2602,15 @@ resource "terraform_data" "deploy_pipeline_fix" {
 #
 # THE SHAPE. A second SSH terraform_data sibling — the guarded pattern #7103-B4 pre-decided
 # for #9151 — delivering the SAME non-credential file set, reached in CI through the web-1
-# bastion: apply-deploy-pipeline-fix.yml opens `ssh -L 127.0.0.1:2223:<web-2-private>:22`
-# through the pinned bridge and NAT-redirects web-2's public :22 at it (ADR-220's
+# bastion: apply-deploy-pipeline-fix.yml opens `ssh -L 127.0.0.1:2232:<web-2-private>:22`
+# (2223 before #12867 J-a's generated config) through the pinned bridge and NAT-redirects
+# web-2's public :22 at it (ADR-220's
 # second-private-host precedent — no new Cloudflare ingress/Access/DNS objects).
 #
-# CARRIER. Only apply-deploy-pipeline-fix.yml may target this resource: it alone opens the
-# forward. apply-web-platform-infra.yml never lists it in -target (its bridge carries no
-# web-2 route); terraform-target-parity.test.ts pins the union.
+# CARRIER. Only apply-deploy-pipeline-fix.yml may target this resource.
+# apply-web-platform-infra.yml never lists it in -target; terraform-target-parity.test.ts pins
+# the union. Since #12867 J-a every Terraform-mode bridge opens the web-2 forward, so the
+# target sets, not the bridge, are what keep this resource on its one carrier.
 #
 # CREDENTIAL BOUNDARY. The full-prd Doppler token is NOT in this set — #7103's constraint,
 # made mechanical by web-host-provisioner-parity.test.sh §1: no reference to

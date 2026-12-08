@@ -131,6 +131,21 @@ cases=$((cases + 1))
 env -u CI -u GITHUB_ACTIONS bash "$SUT" >/dev/null 2>&1; rc=$?
 [[ "$rc" -eq 2 ]] && ok "R14: no --expect-fingerprint is a usage error (exit 2)" || no "R14: rc=$rc"
 
+# W1 (fix round 2): a failing write leaves the old pin, prints no "wrote", and leaves no .pin.* temp file behind.
+mkdir -p "$S/cpfail"; printf '#!/usr/bin/env bash\nexit 1\n' > "$S/cpfail/cp"; chmod +x "$S/cpfail/cp"
+cases=$((cases + 1)); run "\"$ED\"\n" "$FP" "$FP"; cp "$S/out.pub" "$S/out.pub.before"
+cases=$((cases - 1))
+rm -f "$S/out.pub"; cp "$S/out.pub.before" "$S/keep.pub"
+env -u CI -u GITHUB_ACTIONS DOPPLER_READ="$S/doppler-read" TF_DATA_DIR="$S/tfdata" \
+  STUB_LOG="$S/log" STUB_REFUSED="$S/refused" STUB_CONSOLE_STDIN="$S/console.stdin" \
+  STUB_CONSOLE_OUT="\"$ED\"\n" STUB_TF_FP="$FP" PATH="$S/cpfail:$PATH" \
+  bash "$SUT" --expect-fingerprint "$FP" --out "$S/keep.pub" >"$S/stdout" 2>"$S/stderr"; RC=$?
+cases=$((cases + 1))
+if [[ "$RC" -ne 0 ]] && ! grep -q '^wrote ' "$S/stdout" && cmp -s "$S/keep.pub" "$S/out.pub.before" \
+   && [[ -z "$(find "$S" -maxdepth 1 -name '.pin.*' -print -quit)" ]]; then
+  ok "W1: a failing write exits non-zero, prints no wrote, keeps the old pin and leaves no .pin.* temp file"
+else no "W1: failing write rc=$RC stdout=[$(<"$S/stdout")] leftovers=[$(find "$S" -maxdepth 1 -name '.pin.*' | tr '\n' ' ')]"; fi
+
 # Constants the stub repeats, against their defining sources.
 cases=$((cases + 1))
 if grep -qE '^[[:space:]]*algorithm[[:space:]]*=[[:space:]]*"ED25519"[[:space:]]*$' < <(awk '/^resource "tls_private_key" "bastion_host_ssh" \{/,/^\}/' "$BTF"); then
@@ -152,7 +167,7 @@ else no "X4: the default --out or the pin-shape test moved"; fi
 if (( pass + fail != cases )); then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=30
+FLOOR=31  # fix round 2 of 2026-12-08: +W1 (failing write)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

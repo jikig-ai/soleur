@@ -9308,6 +9308,16 @@ function heartbeatWindows(): Record<string, number> {
 }
 
 /** Minutes from a `timeout-minutes:` value, failing closed on a missing budget. */
+/**
+ * The apply job's ONE bridge step's timeout-minutes, in seconds (#12867 J-a). No bridge step, two of them, or one with no
+ * usable timeout-minutes throws: the ladder must not read an unbounded bridge as zero.
+ */
+function bridgeStepCapS(steps: Array<Record<string, unknown>>): number {
+  const bridges = steps.filter((s) => s.uses === "./.github/actions/cf-tunnel-ssh-bridge");
+  if (bridges.length !== 1) throw new Error(`the apply job has ${bridges.length} bridge steps, expected exactly 1`);
+  return timeoutSeconds(bridges[0]["timeout-minutes"], "the bridge step");
+}
+
 function timeoutSeconds(v: unknown, what: string): number {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
     throw new Error(`${what} declares no usable timeout-minutes (got ${JSON.stringify(v)})`);
@@ -9320,6 +9330,8 @@ interface LadderTerms {
   curlMaxTimeS: number;
   rollbackAttempts: number;
   maxPreGateS: number;
+  /** The bridge step's own timeout-minutes (#12867 J-a): a term of (2) on top of the measured pre-gate maximum. */
+  bridgeCapS: number;
   mintTimeoutS: number;
 }
 
@@ -9354,8 +9366,8 @@ function ladderViolations(jobS: number, stepS: number, deadlines: number[], t: L
   // (2) the job must have room for what runs BEFORE the gate AND for what runs after it. The
   // sweep is the last-chance rollback and it runs precisely when the ARM step was cut.
   const post = postGateBudgetS(deadlines.length, t);
-  if (jobS - stepS < t.maxPreGateS + post) {
-    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + post-gate ${post}s`);
+  if (jobS - stepS < t.maxPreGateS + t.bridgeCapS + post) {
+    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
   }
   // …and the step ceiling must be STRICTLY below the job's, or the gate is cancelled WITH the job
   // rather than failing inside it, which is #7587's shape.
@@ -9400,6 +9412,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       curlMaxTimeS: scriptConst(script, "ARM_CURL_MAX_TIME_S"),
       rollbackAttempts: scriptConst(script, "ARM_ROLLBACK_ATTEMPTS"),
       maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
+      bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
     };
   }
@@ -9529,7 +9542,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(59);
+    expect(mutexMin).toBe(65);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9665,11 +9678,12 @@ describe("Guard 2 mutation battery (#7587)", () => {
     curlMaxTimeS: scriptConst(script, "ARM_CURL_MAX_TIME_S"),
     rollbackAttempts: scriptConst(script, "ARM_ROLLBACK_ATTEMPTS"),
     maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
+    bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
   };
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(53 * 60);
+    expect(JOB_S).toBe(59 * 60);
     expect(STEP_S).toBe(47 * 60);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
   });
@@ -9758,12 +9772,21 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("M7 RED: a post-gate budget of zero — the shape the old inequality shipped — is caught", () => {
     // Term (2) used to read `jobS - stepS >= p95(pre-gate)` and nothing else, so 129 s were left
     // for the sweep, the bridge teardown and the post-apply summary combined (#7657 D3).
-    const noPost = JOB_S - STEP_S - T.maxPreGateS;
+    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.bridgeCapS;
     expect(noPost).toBeGreaterThanOrEqual(postGateBudgetS(REAL_DEADLINES.length, T));
     // A job sized on the OLD inequality: room for the pre-gate window and nothing else.
-    const tight = STEP_S + T.maxPreGateS + 10;
+    const tight = STEP_S + T.maxPreGateS + T.bridgeCapS + 10;
     const v = ladderViolations(tight, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes("post-gate"))).toBe(true);
+  });
+
+  test("J-a RED: a bridge step with no timeout-minutes, or the old 53-min job with the bridge cap, is caught", () => {
+    const steps = (applyJob.steps ?? []).map((st) =>
+      st.uses === "./.github/actions/cf-tunnel-ssh-bridge" ? { ...st, "timeout-minutes": undefined } : st,
+    );
+    expect(() => bridgeStepCapS(steps)).toThrow(/no usable timeout-minutes/);
+    const v = ladderViolations(53 * 60, STEP_S, REAL_DEADLINES, T);
+    expect(v.some((x) => x.includes("bridge cap"))).toBe(true);
   });
 
   test("H3 RED: a job with NO timeout-minutes must fail CLOSED, never read as unbounded-and-fine", () => {

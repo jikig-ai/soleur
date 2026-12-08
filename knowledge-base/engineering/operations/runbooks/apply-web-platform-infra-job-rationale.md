@@ -1318,6 +1318,13 @@ notify-apply-failure 5 = 59 min, so the worst-case wait for an emergency dispatc
 (it was 47 in the 2026-08-20 accounting above). The sweep step keeps its 3 min ceiling: it covers one re-PATCH per call site (8 × 15 s)
 plus the 30 s mint = 150 s, with 30 s of slack inside the 210 s post-gate term.
 
+> **Addendum 2026-12-09 (#12867 J-a).** The generated bridge (jump up-check with retries, forwards, logins before NAT)
+> has a worst case of about 330 s, against about 75 s before; the measured 111 s pre-gate maximum predates it. The bridge
+> step now carries `timeout-minutes: 6`, and its full 360 s is a separate term of (2), on top of the measured maximum:
+> 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681, slack 39 s. The job goes from 53 to 59 min and the mutex sum from 59 to
+> 65 min, so an emergency dispatch behind a merge apply can now wait up to 65 minutes. The paragraphs above are left as
+> written. `terraform-target-parity.test.ts` reads the bridge cap live (`bridgeStepCapS`).
+
 WHY 300 s AND NOT `period + grace − 40` FOR THE NEW ARMS. The sibling formula would give 900 + 1800 − 40 = 2660 s per host, about 90
 minutes of worst-case wall clock in every merge's ARM step whenever no beat can land. 300 s stays far inside the first absence alert
 (2700 s). The cost is that arming is PROBABILISTIC: the synthetic's cadence is 900 s (start-based, plus `RandomizedDelaySec` jitter,

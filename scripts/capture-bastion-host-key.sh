@@ -72,7 +72,10 @@ jq -e '(.backend.type // "") | type == "string" and length > 0' "$DATA_DIR/terra
   || die "no state backend: run from a session with prd_terraform access (terraform init of apps/web-platform/infra, with its backend)"
 
 WORK="$(mktemp -d)"
-trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+OUT_TMP=""
+# OUT_TMP sits beside the pin (outside WORK) so the final mv is a same-filesystem rename; a failed cp leaves it behind
+# unless the trap removes it too (fix round 2: a stray .pin.* is not gitignored and could be committed).
+trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"; [[ -n "$OUT_TMP" ]] && rm -f -- "$OUT_TMP"' EXIT
 
 # ── 2. one console expression; the answer is never echoed ────────────────────────────────────────────────────────
 rc=0

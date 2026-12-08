@@ -116,6 +116,9 @@ if [[ -n "$fwd_pid" ]]; then
     echo "forward_pid_not_ssh=$fwd_pid (left alone)"
   elif [[ "$cfg_ok" == 1 && -f "$cfg.forward.rc" ]]; then
     echo "forward_dropped_during_run forward_exit=$(fwd_rc)"
+    # The forward's own stderr names why it died (a keepalive timeout, a reset): print its tail before the shred below
+    # (fix round 2), filtered as the bridge's banner check filters it, so remote text cannot start a workflow command.
+    tail -n 5 "$cfg.forward.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/forward_log: /' || true
   else
     echo "forward_gone=$fwd_pid"
   fi
