@@ -180,6 +180,16 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/hold-gate-eval.sh" --plan <plan 
 | 3 | No `Delegation:` line is recorded and no non-reserved hold carries a `web-acceptance` gate: legacy prose holds | Evaluate by hand per section 3 |
 | any other status (127 script not found, 124 timed out, 137 killed) | The check did not run | Treat it as 2: the hold STANDS and was not checked. Say so; never read it as a no-op |
 
+**Exit 2 with no readable plan: read the session-hold record.**
+The evaluator exits 2 (`cannot read <plan file>, so no hold can be checked`) before it parses any section, so a missing plan never reaches section 3.
+When that is why it exited 2, read the session-hold record for the PR's head branch: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" read_hold <branch>`.
+A record is a standing `Operator-authorizes:` hold on merging; name its `Operator-authorizes:` line as the hold.
+Holds are never read from the conversation or from a compaction summary.
+The arm step stops and shows the exact command, `gh pr merge <N> --squash --auto --match-head-commit <sha>`.
+It waits for the operator's typed go naming that command.
+A "continue without asking" after a compaction never discharges this hold.
+With no record and no plan, the exit-2 row above still applies: the hold STANDS.
+
 Before naming a standing hold (exit 1 or 2), class it per section 8.1b of [technical-ruling-delegation.md](../../brainstorm-techniques/references/technical-ruling-delegation.md): a hold that rests on an evidence judgement is a technical ruling and goes to the CTO first; a plain unmet gate (a date, CI, a missing tool) and an `Operator-reserved:` hold are named as they are.
 
 Exit 3 is decided before every other structure and tool check, so a plan written in the earlier prose format keeps the prose
