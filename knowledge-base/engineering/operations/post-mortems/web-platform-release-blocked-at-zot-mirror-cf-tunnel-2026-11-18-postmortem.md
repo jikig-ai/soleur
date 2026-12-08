@@ -22,7 +22,7 @@ art_33_deadline: "n/a — no personal data involved"
 
 # Incident Overview
 
-From 2026-11-18 the Web Platform Release workflow failed at its zot mirror step on most pushes to `main`, so no merge reached production for ten days. Production kept serving release `43234154a2` (v0.415.0) and stayed healthy; it was stale, not down. Tracked as #12937.
+From 2026-11-18 the Web Platform Release workflow failed at its zot mirror step on every push to `main` (37 of 37 push releases), so no merge reached production for ten days. Production kept serving release `43234154a2` (v0.415.0) and stayed healthy; it was stale, not down. Tracked as #12937.
 
 ## Status
 
@@ -30,7 +30,7 @@ resolved — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the
 
 ## Symptom
 
-The release job's step `Mirror image GHCR→zot (crane) + cosign-sign the zot digest` ended with `zot mirror FAILED at stage 'bridge'`. The cloudflared registry bridge logged `ERR failed to connect to origin error="websocket: bad handshake" originURL=https://registry.soleur.ai`. Every matching deploy arm then stopped in `resolve-target` with `deploy blocked [skip_reason=release_failed]`. The failure was intermittent rather than continuous: the release for `1ae2e00ca9` on 2026-11-26 at 15:36Z succeeded.
+The release job's step `Mirror image GHCR→zot (crane) + cosign-sign the zot digest` ended with `zot mirror FAILED at stage 'bridge'`. The cloudflared registry bridge logged `ERR failed to connect to origin error="websocket: bad handshake" originURL=https://registry.soleur.ai`. Every matching deploy arm then stopped in `resolve-target` with `deploy blocked [skip_reason=release_failed]`.
 
 ## Incident Timeline
 
@@ -72,7 +72,7 @@ Triage-time competing hypotheses; the post-resolution final root cause lives in 
 
 | Hypothesis | Supporting evidence | Disconfirming evidence | Status |
 |---|---|---|---|
-| The tunnel's origin side failed after the account move | cloudflared `websocket: bad handshake` against `https://registry.soleur.ai`; the bridge diagnosis said `gate-indeterminate`, the shape of a tunnel outage | Releases kept failing for three pushes after #12958 merged | Accepted as the trigger; the exact moment the bridge recovered was not measured |
+| The tunnel's origin side failed after the account move | cloudflared `websocket: bad handshake` against `https://registry.soleur.ai`; the bridge diagnosis said `gate-indeterminate`, the shape of a tunnel outage | Releases kept failing for four pushes after #12958 merged (19bd251d05, 92f06248b8, 71cbf50efa, 852b086502) | Accepted as the trigger; the exact moment the bridge recovered was not measured |
 | A rotated or wrong registry credential | none | The bridge diagnosis graded no credential and said not to rotate | Rejected |
 | A merged diff broke the release | none | #12935 and later merges touched docs and scripts only | Rejected |
 

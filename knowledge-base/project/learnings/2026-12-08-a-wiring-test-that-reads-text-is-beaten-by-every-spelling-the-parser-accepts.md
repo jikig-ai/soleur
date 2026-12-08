@@ -33,15 +33,18 @@ Python 3.12.
 
 Read the structure the consumer reads, and close the lists:
 
-- T9 parses the workflow with `python3 -I` + `yaml.safe_load` (18 sibling suites already did). Per job: a closed
+- T9 parses the workflow with `python3 -I` + `yaml.safe_load`, as its sibling suites under `tests/scripts/` already did. Per job: a closed
   step list from pin to apply; an exact key set, env and run block for the preflight; an allowlist for every run
   line naming PINNED; one `GITHUB_ENV` write after the pin; a denylist of env keys at workflow, job and step level;
   and every `terraform plan|apply` line in the job, joined over backslash continuations, equal to the two reviewed
   lines.
 - T7 treats **every** line of the cloud-init extraction block as template code, comments included: no `%{`, and
-  `${...}` only for the nine variable names the block uses today.
+  `${...}` only for the nine variable names the block uses today. It also tracks `%{ if|for }` nesting over the
+  whole file and requires depth 0 at BEGIN, since a directive opened before the block and closed after it drops
+  the block from the rendered user_data (found by the review round on the archive commit).
 - Each header names what it does not guard (another `.tf` render site, a third web-host job, deliberate
-  obfuscation such as a split literal or a PATH shim), tracked in #13737.
+  obfuscation such as a split literal or a PATH shim, the values passed for the block's other template variables,
+  shell control flow wrapped around the block), tracked in #13737.
 
 A 59-mutant battery (every survivor any seat reported) went RED with the control 9/9; origin/main's shim tree is
 RED on T7-T9.
@@ -81,5 +84,6 @@ occurrence in the file.
 18. **The push runs on 9e3eac9b4c sat stuck in "queued" after the Actions outage.** Recovery: read later main shas. **Prevention:** none; an environment event.
 
 ## Tags
+
 category: test-failures
 module: tests/scripts/test-host-image-coherence-preflight.sh
