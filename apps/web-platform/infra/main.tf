@@ -75,12 +75,12 @@ terraform {
       version = "~> 1.11"
     }
   }
-  # >= 1.9 (#12867 J-a, T3): var.jump_holder's validation refers to var.web_hosts, and a validation that
-  # names another variable is a Terraform 1.9.0 feature (earlier versions refuse it at parse). The older
-  # floor it replaces was 1.7: seo-config-rules.tf uses `for_each` inside an `import` block, which landed
-  # in Terraform 1.7.0 ("import: for_each can now be used to expand the import block", v1.7.0 CHANGELOG).
-  # CI pins 1.10.5.
-  required_version = ">= 1.9"
+  # >= 1.7, not 1.6: seo-config-rules.tf uses `for_each` inside an `import` block,
+  # which landed in Terraform 1.7.0 ("import: for_each can now be used to expand the
+  # import block", v1.7.0 CHANGELOG). Plain `import` is 1.5. CI pins 1.10.5 so CI
+  # never exercised the floor; an operator on 1.6.x hit a parse error the constraint
+  # promised would not happen.
+  required_version = ">= 1.7"
 }
 
 provider "doppler" {

@@ -183,7 +183,7 @@ for want in "${REQUIRE_WEB1_ORIGIN[@]}"; do
     [[ "$host" == "$want."* ]] || continue
     matched=$((matched + 1))
     # #12867 J-a: ssh. targets the jump holder's address, local.jump_holder_private_ip (tunnel.tf's role map over
-    # var.web_hosts plus the bastion literal, indexed by var.jump_holder; web-hosts-generic.test.sh pins its shape).
+    # var.web_hosts plus the bastion literal, indexed by local.jump_holder; web-hosts-generic.test.sh pins its shape).
     if [[ "$svc" != *'var.web_hosts["web-1"].private_ip'* && ! ( "$want" == ssh && "$svc" == 'ssh://${local.jump_holder_private_ip}:22' ) ]]; then
       fail "$want.: service ($svc) does not derive its origin from var.web_hosts (the jump holder's role-map address for ssh.) — never hardcode a web address"
       bad=$((bad + 1))

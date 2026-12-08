@@ -370,14 +370,13 @@ if [[ -f "$JLIB" && -f "$RGATE" ]]; then
   # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
   source "$RGATE"
   declare -F jump_holder_verdict >/dev/null && declare -F ci_key_rotation_gate >/dev/null \
-    && declare -F bastion_replace_jump_refusal >/dev/null && declare -F bastion_replace_host_key_refusal >/dev/null && LIB_PRESENT=1
+    && declare -F bastion_replace_jump_refusal >/dev/null && LIB_PRESENT=1
 fi
 # RED until the libraries exist: every row then fails on the stub, never skips.
 if [[ "$LIB_PRESENT" != 1 ]]; then
   jump_holder_verdict() { echo "NOT-IMPLEMENTED"; return 99; }
   ci_key_rotation_gate() { echo "ci_key_rotation_gate: NOT IMPLEMENTED"; return 99; }
   bastion_replace_jump_refusal() { echo "bastion_replace_jump_refusal: NOT IMPLEMENTED"; return 99; }
-  bastion_replace_host_key_refusal() { echo "bastion_replace_host_key_refusal: NOT IMPLEMENTED"; return 99; }
 fi
 
 READS="$WORK/reads.log"
@@ -397,17 +396,24 @@ install_read_stub
 nreads() { grep -c '^read ' "$READS" 2>/dev/null || true; }
 
 # ── Synthesized fixtures ─────────────────────────────────────────────────────────────────────────────────────────
-mkrepo() { # <name> <variables.tf body> -> path of a fixture repo root
-  local d="$WORK/repo-$1"
-  mkdir -p "$d/apps/web-platform/infra" || harness "mkdir $d"
-  printf '%s\n' "$2" > "$d/apps/web-platform/infra/variables.tf"
+# A fixture repo root: tunnel.tf holding the committed holder line(s), and a stand-in for the bridge generator's
+# --print-web-targets (the verdict reads the holder's address from <root>/.github/actions/cf-tunnel-ssh-bridge/
+# write-ssh-config.sh). The stand-in's addresses are synthetic (#12910: no live web-1 literal); row V-real drives the
+# real generator against this repository.
+mkrepo() { # <name> <tunnel.tf body> -> path of a fixture repo root
+  local d="$WORK/repo-$1" g
+  mkdir -p "$d/apps/web-platform/infra" "$d/.github/actions/cf-tunnel-ssh-bridge" || harness "mkdir $d"
+  printf '%s\n' "$2" > "$d/apps/web-platform/infra/tunnel.tf"
+  g="$d/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  printf '%s\n' '[[ "${1:-}" == --print-web-targets ]] || exit 2' 'printf "web-1 10.0.1.12 2231\nweb-2 10.0.1.11 2232\n"' > "$g"
   printf '%s' "$d"
 }
-holder_tf() { printf 'variable "jump_holder" {\n  description = "synthetic"\n  type        = string\n  default     = "%s"\n}\n' "$1"; }
+holder_tf() { printf 'locals {\n  jump_holder = "%s"\n}\n' "$1"; }
 REPO_W1="$(mkrepo w1 "$(holder_tf web-1)")"
 REPO_W2="$(mkrepo w2 "$(holder_tf web-2)")"
 REPO_B="$(mkrepo b "$(holder_tf bastion)")"
 REPO_BAD="$(mkrepo bad "$(holder_tf web-1; holder_tf bastion)")"
+REPO_W9="$(mkrepo w9 "$(holder_tf web-9)")"
 REPO_NONE="$WORK/repo-none"; mkdir -p "$REPO_NONE"
 mkcfg() { # <name> <ssh-service...> -> a tunnel configurations body with one ssh. rule per service
   local f="$WORK/cfg-$1.json" s rules='[{"hostname":"deploy.example.test","service":"http://10.0.1.12:9000"}'
@@ -424,6 +430,10 @@ CFG_W1B="$(mkcfg w1b 'ssh://10.0.1.12:22' 'ssh://10.0.1.70:22')"
 CFG_NOSSH="$(mkcfg nossh)"
 CFG_B71="$(mkcfg b71 'ssh://10.0.1.71:22')"
 CFG_BPORT="$(mkcfg bport 'ssh://10.0.1.70:2222')"
+CFG_NOPORT="$(mkcfg noport 'ssh://10.0.1.70')"
+CFG_TCP="$(mkcfg tcp 'tcp://10.0.1.70:22')"
+CFG_OTHER="$(mkcfg other 'ssh://10.0.1.99:22')"
+CFG_W1X="$(mkcfg w1x 'ssh://10.0.1.12:22' 'ssh://10.0.1.99:22')"
 
 mkplan() { # <name> <resource_changes json> -> a plan JSON
   local f="$WORK/plan-$1.json"
@@ -443,12 +453,10 @@ P_PREFIX="$(mkplan prefix "[$(rc_entry tls_private_key.ci_ssh_other ci_ssh_other
 P_READ="$(mkplan read "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["read"]')]")"
 P_EMPTY="$(mkplan empty '[]')"
 printf '{"format_version":"1.2"}\n' > "$WORK/plan-norc.json"; P_NORC="$WORK/plan-norc.json"
+printf '{}\n' > "$WORK/plan-obj.json"; P_OBJ="$WORK/plan-obj.json"
+printf '{"format_version":"1.2","resource_changes":{"a":1}}\n' > "$WORK/plan-rcobj.json"; P_RCOBJ="$WORK/plan-rcobj.json"
 printf 'not json' > "$WORK/plan-garbage.json"; P_GARBAGE="$WORK/plan-garbage.json"
 P_MISSING="$WORK/plan-missing.json"
-K_NOOP="$(mkplan knoop "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["no-op"]')]")"
-K_CREATE="$(mkplan kcreate "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["create"]')]")"
-K_REPL="$(mkplan krepl "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["delete","create"]')]")"
-K_DEL="$(mkplan kdel "[$(rc_entry tls_private_key.bastion_host_ssh bastion_host_ssh '["delete"]')]")"
 
 # ── Row helpers (each owns a verdict; CONTROLS below drive each with a must-fail input) ──────────────────────────
 RED_ROWS=()
@@ -491,10 +499,31 @@ vrow "G4-2b: the API answered success != true (120) is live-unreadable" "$REPO_W
 vrow "G4-2c: the read refused its input (121) is live-unreadable" "$REPO_W1" "$CFG_W1" 121 live-unreadable 1
 vrow "G4-2d: a config with NO ssh. rule is live-unreadable (an absent route attests nothing)" "$REPO_W1" "$CFG_NOSSH" 0 live-unreadable 1
 vrow "G4-3: committed bastion is bastion-committed and the read is never attempted" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
-vrow "G4-3b: two jump_holder blocks (the committed value unreadable) is committed-unreadable, no read" "$REPO_BAD" "$CFG_W1" 0 committed-unreadable 0
-vrow "G4-3c: no variables.tf is committed-unreadable, no read" "$REPO_NONE" "$CFG_W1" 0 committed-unreadable 0
-vrow "V-exact: ssh://10.0.1.71:22 is not the bastion (exact address)" "$REPO_W1" "$CFG_B71" 0 clear 1
-vrow "V-exact: ssh://10.0.1.70:2222 is not the bastion's ssh service (exact port)" "$REPO_W1" "$CFG_BPORT" 0 clear 1
+vrow "G4-3b: two jump_holder lines (the committed value unreadable) is committed-unreadable, no read" "$REPO_BAD" "$CFG_W1" 0 committed-unreadable 0
+vrow "G4-3c: no tunnel.tf is committed-unreadable, no read" "$REPO_NONE" "$CFG_W1" 0 committed-unreadable 0
+vrow "G4-3d: a committed holder that is no generator web target (web-9) is committed-unreadable, no read" "$REPO_W9" "$CFG_W1" 0 committed-unreadable 0
+# Fail closed on every service that is not exactly the committed holder's (review 2026-12-08: data-integrity, security).
+vrow "V-exact: ssh://10.0.1.71:22 (neither the holder nor the bastion) is live-unexpected, never clear" "$REPO_W1" "$CFG_B71" 0 live-unexpected 1
+vrow "V-exact: ssh://10.0.1.70:2222 is live-unexpected, never clear" "$REPO_W1" "$CFG_BPORT" 0 live-unexpected 1
+vrow "V-spelling: ssh://10.0.1.70 (no port) is live-unexpected, never clear" "$REPO_W1" "$CFG_NOPORT" 0 live-unexpected 1
+vrow "V-spelling: tcp://10.0.1.70:22 is live-unexpected, never clear" "$REPO_W1" "$CFG_TCP" 0 live-unexpected 1
+vrow "V-other: an unknown address ssh://10.0.1.99:22 is live-unexpected" "$REPO_W1" "$CFG_OTHER" 0 live-unexpected 1
+vrow "V-second: a second ssh. rule with an unknown address after the holder's is live-unexpected" "$REPO_W1" "$CFG_W1X" 0 live-unexpected 1
+cases=$((cases + 1))
+: > "$READS"
+err="$(STUB_CFG="$CFG_W1" STUB_READ_RC=7 jump_holder_verdict "$REPO_W1" 2>&1 >/dev/null)"
+if [[ "$err" == "jump_holder_verdict: live-unreadable cause=tunnel_config_read_rc=7" ]]; then pass "V-cause: a failed read names its measured cause on stderr (the helper's code)"; else fail "V-cause: want the cause line for rc 7 (got '$err')"; fi
+cases=$((cases + 1))
+err="$(STUB_CFG="$CFG_W1" STUB_READ_RC=0 jump_holder_verdict "$REPO_W1" 2>&1 >/dev/null)"
+if [[ -z "$err" ]]; then pass "V-cause-clear: clear prints no cause line"; else fail "V-cause-clear: clear must print nothing on stderr (got '$err')"; fi
+# The wire: THIS repository's committed holder and the REAL generator's address for it (no address literal here).
+cases=$((cases + 1))
+real_holder="$(source "$ROOT/scripts/lib/jump-holder.sh"; jump_holder_committed "$ROOT" 2>/dev/null)"
+real_ip="$(bash "$ROOT/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --print-web-targets | awk -v h="$real_holder" '$1 == h { print $2 }')"
+CFG_REAL="$(mkcfg real "ssh://${real_ip}:22")"
+: > "$READS"
+out="$(STUB_CFG="$CFG_REAL" STUB_READ_RC=0 jump_holder_verdict "$ROOT" 2>/dev/null)"
+if [[ -n "$real_ip" && "$out" == clear && "$(nreads)" == 1 ]]; then pass "V-real: this repo's holder (${real_holder}) at the real generator's address (${real_ip}) is clear"; else fail "V-real: want clear for ${real_holder} at '${real_ip}' (got '$out')"; fi
 cases=$((cases + 1))
 out="$(set -x; jump_holder_verdict "$REPO_W1" 2>/dev/null)"
 if [[ "$out" == live-unreadable ]]; then pass "V-xtrace: under xtrace the verdict reads no credential and is live-unreadable"; else fail "V-xtrace: under xtrace the verdict must be live-unreadable (got '$out')"; fi
@@ -561,17 +590,8 @@ out="$(jump_holder_verdict() { echo cleared; }; bastion_replace_jump_refusal "$P
 if [[ "$rc" -eq 1 && "$out" == *ABORT* ]]; then pass "G4-6b: an unknown verdict word (cleared) refuses: only the exact word clear passes"; else fail "G4-6b: an unknown verdict must refuse (rc=$rc)" "$out"; fi
 cases=$((cases + 1))
 : > "$READS"
-out="$(cd "$WORK" && STUB_CFG="$CFG_W1" STUB_READ_RC=0 bastion_replace_jump_refusal "$PIN" 2>&1)"; rc=$?
+out="$(cd "$WORK" && STUB_CFG="$CFG_REAL" STUB_READ_RC=0 bastion_replace_jump_refusal "$PIN" 2>&1)"; rc=$?
 if [[ "$rc" -eq 0 && "$out" == *PASS* ]]; then pass "R-root: with no repo-root argument the refusal reads THIS repo's committed holder (from the library's own location, not the cwd)"; else fail "R-root: the default repo root is the library's repo (rc=$rc)" "$out"; fi
-
-echo "Guard 4: R10, bastion_replace_host_key_refusal (the TOCTOU re-check)"
-grow "R10-pass: the host key no-op passes" bastion_replace_host_key_refusal PASS "" 0 "$K_NOOP"
-grow "G4-7: a plan that creates tls_private_key.bastion_host_ssh refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_CREATE"
-grow "R10-b: a plan that replaces the host key refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_REPL"
-grow "R10-c: a plan that deletes the host key refuses" bastion_replace_host_key_refusal RED "a replace never mints a host key" 0 "$K_DEL"
-grow "R10-d: an unreadable plan refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_GARBAGE"
-grow "R10-e: a missing plan refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_MISSING"
-grow "R10-f: a plan with no resource_changes refuses" bastion_replace_host_key_refusal RED "unreadable" 0 "$P_NORC"
 
 echo "Guard 5: ci_key_rotation_gate (C2)"
 with "$CFG_B" 0
@@ -593,8 +613,13 @@ with "$CFG_W1" 0
 grow "C-pass (must-PASS): the key replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_REPL" "$REPO_W1"
 grow "C-unread: an unreadable plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_GARBAGE" "$REPO_W1"
 grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_MISSING" "$REPO_W1"
-grow "C-norc: a plan with no resource_changes refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_NORC" "$REPO_W1"
-grow "C-tail: a refusal ends NOTHING HAS BEEN APPLIED" ci_key_rotation_gate RED "NOTHING HAS BEEN APPLIED." 0 "$P_REPL" "$REPO_B"
+grow "C-norc: a real zero-change plan (terraform show -json omits resource_changes) passes with no read" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
+grow "C-notplan: a JSON object with no format_version is not a plan and refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_OBJ" "$REPO_W1"
+grow "C-rcobj: a resource_changes that is not a list refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCOBJ" "$REPO_W1"
+grow "C-tail: a refusal ends This apply has not run." ci_key_rotation_gate RED "This apply has not run." 0 "$P_REPL" "$REPO_B"
+with "$CFG_W1" 7
+grow "C-remedy: a live-unreadable refusal names the failing read, not the drain" ci_key_rotation_gate RED "do not drain on this verdict alone" 1 "$P_REPL" "$REPO_W1"
+with "$CFG_W1" 0
 cases=$((cases + 1))
 out="$(jump_holder_verdict() { :; }; ci_key_rotation_gate "$P_REPL" "$REPO_W1" 2>&1)"; rc=$?
 if [[ "$rc" -eq 1 && "$out" == *ABORT*"<empty verdict>"* ]]; then pass "C-empty-verdict: an empty verdict refuses"; else fail "C-empty-verdict: an empty verdict must refuse (rc=$rc)" "$out"; fi
@@ -626,25 +651,35 @@ if grep -qE '^resource "tls_private_key" "bastion_host_ssh" \{$' "$ROOT/apps/web
 else
   fail "A4: R10's key address must equal bastion.tf's host key resource"
 fi
-
-echo "Runbook: ci-ssh-key.tf names the C2 gate's runnable command first, and it runs"
-RUNBOOK_CMD="terraform -chdir=apps/web-platform/infra show -json tfplan > plan.json && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json'"
 cases=$((cases + 1))
-cmd_line="$(grep -nF -- "$RUNBOOK_CMD" "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" | head -1 | cut -d: -f1)"
-rot_line="$(grep -nE '^# Rotation: ' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" | head -1 | cut -d: -f1)"
-if [[ -n "$cmd_line" && -n "$rot_line" && "$cmd_line" -lt "$rot_line" ]]; then
-  pass "RB1: ci-ssh-key.tf's rotation comment names the gate command (line ${cmd_line}) before the -replace lever (line ${rot_line})"
+if ! grep -rqE '^variable "jump_holder"' "$ROOT/apps/web-platform/infra"/*.tf; then
+  pass "A5: no variable \"jump_holder\" exists in the infra root (the holder is a local: no TF_VAR_ override channel)"
 else
-  fail "RB1: ci-ssh-key.tf must name '${RUNBOOK_CMD}' before its '# Rotation:' line (cmd ${cmd_line:-absent}, rotation ${rot_line:-absent})"
+  fail "A5: a variable \"jump_holder\" reopens the TF_VAR_ override channel (CTO 2026-12-08, D2)"
+fi
+
+echo "Runbook: ci-ssh-key.tf's rotation recipe gates the saved plan it applies, and the gate half runs"
+TFC="$ROOT/apps/web-platform/infra/ci-ssh-key.tf"
+GATE_LINE="bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate \"\$1\"' _ \"\$d/plan.json\""
+cases=$((cases + 1))
+if grep -qF -- 'plan -replace=tls_private_key.ci_ssh -out="$d/tfplan"' "$TFC" \
+   && grep -qF -- 'show -json "$d/tfplan" > "$d/plan.json"' "$TFC" \
+   && grep -qF -- "$GATE_LINE" "$TFC" \
+   && grep -qF -- 'apply "$d/tfplan"' "$TFC" \
+   && ! grep -qE 'apply[^"]*-replace=tls_private_key\.ci_ssh' "$TFC" \
+   && ! grep -qE '> plan\.json|show -json tfplan' "$TFC"; then
+  pass "RB1: ci-ssh-key.tf rotates only through a saved plan in a temp dir: plan -replace -out, show -json, the gate, apply that file (no unsaved apply -replace, no plan.json in the repo)"
+else
+  fail "RB1: ci-ssh-key.tf's rotation recipe must be plan -out -> show -json -> ci_key_rotation_gate -> apply the same file, in a mktemp dir"
 fi
 cases=$((cases + 1))
-cp "$P_NOOP" "$WORK/plan.json"
+d="$WORK/rb"; mkdir -p "$d"; cp "$P_NOOP" "$d/plan.json"
 : > "$READS"
-out="$(cd "$ROOT" && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$WORK/plan.json" 2>&1)"; rc=$?
+out="$(cd "$ROOT" && d="$d" bash -c "$(printf '%s' "$GATE_LINE")" 2>&1)"; rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"PASS"*"no live read"* ]]; then
-  pass "RB2: the runbook's gate half runs from the repo root and passes an untouched plan without a read"
+  pass "RB2: the recipe's gate line runs from the repo root and passes an untouched plan without a read"
 else
-  fail "RB2: the runbook gate command must run from the repo root (rc=$rc)" "$out"
+  fail "RB2: the recipe's gate line must run from the repo root (rc=$rc)" "$out"
 fi
 
 # ── Lib mutants: one exact edit in a scratch copy of the gate must turn the named row RED ────────────────────────
@@ -686,12 +721,16 @@ lmrow "LM3 the instance match narrowed to the bare address" '(.address | startsw
   grow "G5-3 under LM3" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
 lmrow "LM4 the committed-bastion short-circuit dropped" '[[ "$committed" == bastion ]]' '[[ "$committed" == nobody ]]' \
   vrow "G4-3 under LM4" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
-lmrow "LM5 every ssh. service compared, not only the first: first-only" 'split(",")[]' 'split(",")[0]' \
+lmrow "LM5 every ssh. service compared, not only the first: first-only" 'for s in $svcs; do' 'for s in ${svcs%%,*}; do' \
   vrow "G4-1b under LM5" "$REPO_W1" "$CFG_W1B" 0 bastion-live 1
-lmrow "LM6 an empty ssh. route read as clear" 'echo live-unreadable; return 0; fi # no ssh. route' 'echo clear; return 0; fi # no ssh. route' \
+lmrow "LM6 an empty ssh. route read as clear" '_jhg_say live-unreadable no_ssh_route; return 0; fi' 'echo clear; return 0; fi' \
   vrow "G4-2d under LM6" "$REPO_W1" "$CFG_NOSSH" 0 live-unreadable 1
 lmrow "LM7 create dropped from the touched actions" 'any(. == "delete" or . == "create")' 'any(. == "delete")' \
   grow "G5-3 under LM7" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
+lmrow "LM8 the holder-address comparison dropped (any non-bastion service read as clear)" '[[ "$s" == "$want" ]] || bad=1' 'true' \
+  vrow "V-other under LM8" "$REPO_W1" "$CFG_OTHER" 0 live-unexpected 1
+lmrow "LM9 an absent resource_changes refused again" '((.resource_changes // []) | type == "array")' '(.resource_changes | type == "array")' \
+  grow "C-norc under LM9" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
 
 # ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
 # swrow <label> <dr1|c2> <workflows-dir> <0|1 want rc> <substring of the output, or ""> [forbidden substring]
@@ -822,7 +861,6 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
   ( if [[ "$1" == 1 ]]; then
       bastion_replace_jump_refusal() { echo "neutered: PASS"; return 0; }
       ci_key_rotation_gate() { echo "neutered: PASS"; return 0; }
-      bastion_replace_host_key_refusal() { echo "neutered: PASS"; return 0; }
     fi
     passes=0; fails=0; cases=0
     for r in "${RED_ROWS[@]}"; do
@@ -833,7 +871,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=23  # the literal number of grow RED rows above (never derived)
+MIN_RED=19  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added)
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -866,7 +904,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=97  # the literal assertion count (never derived from the rows)
+MIN_CASES=104  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104)
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

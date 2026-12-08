@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # write-ssh-config.sh -- the cf-tunnel-ssh-bridge's ONLY ssh_config writer (J-a, #12867, ADR-327).
 #
-#   write-ssh-config.sh --holder <web-1|bastion> --ci-key <file> --out <file>
+#   write-ssh-config.sh --holder <web-N|bastion> --ci-key <file> --out <file>
 #                       [--git-data-key <file> --git-data-pin <file>]
 #   write-ssh-config.sh --print-jump-port
 #   write-ssh-config.sh --print-web-targets     (one "<target> <private-ip> <forward-port>" per web host)
@@ -38,11 +38,12 @@ set -euo pipefail
 # stay true). Defined here once; the bridge reads it with --print-jump-port.
 JUMP_PORT=2222
 
-# ONE holder table, the only place in the repo that maps a holder to its jump login.
+# The holder set (Ruled by CTO agent, 2026-12-08, D4) is tunnel.tf's local.jump_role_private_ips keys: every web host
+# plus "bastion". A WEB holder is any row of the target table below with a forward port (every web host; git-data has
+# none and is never a holder), and takes its login, alias, algorithm, pin and address from that row. The bastion,
+# which is no target, has the one row of this table. Anything else is holder_unknown.
 #   holder | User | HostKeyAlias | HostKeyAlgorithms | pin (repo-relative) | private address
-# A web holder's address is `target`: its row of the target table below is the one literal site.
 HOLDERS=(
-  "web-1|root|web-1|ecdsa-sha2-nistp256|apps/web-platform/infra/web-1-ssh-host-key.pub|target"
   "bastion|soleur-jump|bastion|ssh-ed25519|apps/web-platform/infra/bastion-ssh-host-key.pub|10.0.1.70"
 )
 # ONE target table. Keys == variables.tf web_hosts keys + git-data (Guard 1 row C6).
@@ -116,13 +117,16 @@ done
 
 H_ROW=""
 for row in "${HOLDERS[@]}"; do [[ "${row%%|*}" == "$holder" ]] && H_ROW="$row"; done
-[[ -n "$H_ROW" ]] || die holder_unknown "--holder must name a row of the holder table"
-IFS='|' read -r _h H_USER H_ALIAS H_ALG H_PIN H_IP <<<"$H_ROW"
-if [[ "$H_IP" == target ]]; then
-  H_IP=""
-  for row in "${TARGETS[@]}"; do [[ "${row%%|*}" == "$holder" ]] && H_IP="$(cut -d'|' -f2 <<<"$row")"; done
-  [[ -n "$H_IP" ]] || die holder_unknown "the holder's address is not in the target table"
+if [[ -n "$H_ROW" ]]; then
+  IFS='|' read -r _h H_USER H_ALIAS H_ALG H_PIN H_IP <<<"$H_ROW"
+else
+  for row in "${TARGETS[@]}"; do
+    IFS='|' read -r t ip user alg pinf fwd <<<"$row"
+    [[ "$t" == "$holder" && "$fwd" != - ]] || continue
+    H_ROW="$row"; H_USER="$user"; H_ALIAS="$t"; H_ALG="$alg"; H_PIN="$pinf"; H_IP="$ip"
+  done
 fi
+[[ -n "$H_ROW" ]] || die holder_unknown "--holder must be bastion or a web target of the target table (a forward port; git-data is never a holder)"
 
 safe_path "$out" || die out_path_invalid "--out must match $PATH_RE with no dot or empty segment"
 safe_path "$ci_key" || die ci_key_path_invalid "--ci-key must match $PATH_RE"
@@ -147,9 +151,14 @@ trap 'chmod -R u+w "$SCRATCH" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
 safe_path "$SCRATCH" || die write_failed "the scratch directory path is not path-safe"
 
 # pin <alias> <pin-file>: one validated known_hosts line through the shared writer.
+# The writer's success line stays quiet; on a refusal its `::error ... alias=<a> reason=<r>` annotation is re-printed.
 pin() {
-  bash "$WRITER" "$1" "$2" "$SCRATCH/kh" >/dev/null \
-    || die pin_refused "write-known-hosts.sh refused the $1 pin (its annotation above names the reason)"
+  local o rc=0
+  o="$(bash "$WRITER" "$1" "$2" "$SCRATCH/kh")" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    printf '%s\n' "$o" | grep -E '^::error' || true
+    die pin_refused "write-known-hosts.sh refused the $1 pin (its annotation above names the alias and reason)"
+  fi
 }
 
 # Every jump and target block carries these (Guard 1's per-host rows).

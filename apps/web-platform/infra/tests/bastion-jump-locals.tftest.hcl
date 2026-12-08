@@ -9,9 +9,6 @@
 #
 # The mock and variable blocks are web-hosts-eu-pin.tftest.hcl's (each test file is self-contained); read the
 # reasons for each override there. Lists compare through jsonencode (sort() returns a list, a literal is a tuple).
-#
-# Each run sets jump_holder = "web-a": var.jump_holder must be a var.web_hosts key or "bastion" (#12867 J-a, T3), and
-# these fixtures key their hosts web-a/web-b/web-c, so the web-1 default would fail that validation, not the rows here.
 
 mock_provider "cloudflare" {}
 mock_provider "hcloud" {
@@ -173,7 +170,6 @@ run "jump_locals_follow_a_third_web_host" {
     target = [hcloud_server.bastion]
   }
   variables {
-    jump_holder = "web-a"
     web_hosts = {
       "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
       "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
@@ -193,7 +189,6 @@ run "jump_locals_follow_a_third_web_host" {
 run "reject_zero_connectors" {
   command = plan
   variables {
-    jump_holder = "web-a"
     web_hosts = {
       "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
       "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1 }
@@ -205,7 +200,6 @@ run "reject_zero_connectors" {
 run "reject_two_connectors" {
   command = plan
   variables {
-    jump_holder = "web-a"
     web_hosts = {
       "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary", tunnel_connector = true }
       "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
@@ -222,7 +216,6 @@ run "reject_a_target_equal_to_the_bastion" {
     target = [hcloud_server.bastion]
   }
   variables {
-    jump_holder = "web-a"
     web_hosts = {
       "web-a" = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
       "web-b" = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }

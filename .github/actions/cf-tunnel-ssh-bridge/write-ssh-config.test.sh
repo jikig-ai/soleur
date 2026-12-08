@@ -415,6 +415,25 @@ set +e; bash "$TGEN" --holder web-1 --ci-key "$CI_KEY" --out relative.cfg >/dev/
 if [[ "$rc" -ne 0 && ! -e relative.cfg ]]; then _report "R9: a relative --out path" ok
 else rm -f relative.cfg relative.cfg.known_hosts; _report "R9: a relative --out path" bad "rc=$rc"; fi
 
+# ── D4 (Ruled by CTO agent, 2026-12-08): the holder set is every web target plus bastion ─────────
+# A committed flip to any web host must generate (web-2 is the drain's only flip target once web-1 retires), and
+# git-data (a target with no forward port) or a name in no table must refuse as holder_unknown with nothing written.
+cases=$((cases + 1)); d4bad=""; d4n=0
+for h in $(bash "$TGEN" --print-web-targets | awk '{ print $1 }') bastion; do
+  d4n=$((d4n + 1))
+  gen "$TGEN" "$SANDBOX/d4-$h.cfg" --holder "$h" --ci-key "$CI_KEY"
+  [[ "$RC" -eq 0 && -s "$SANDBOX/d4-$h.cfg" ]] && grep -qE "^Host jump $h " "$SANDBOX/d4-$h.cfg" || d4bad+=" $h:rc=$RC"
+done
+if [[ -z "$d4bad" && "$d4n" -ge 3 ]]; then _report "D4-1: every web target and bastion generates as the holder (${d4n} holders)" ok
+else _report "D4-1: every web target and bastion generates as the holder" bad "n=$d4n${d4bad}"; fi
+cases=$((cases + 1)); d4bad=""
+for h in git-data web-9; do
+  gen "$TGEN" "$SANDBOX/d4x-$h.cfg" --holder "$h" --ci-key "$CI_KEY"
+  [[ "$RC" -ne 0 && "$ERR" == *"refused (holder_unknown)"* && ! -e "$SANDBOX/d4x-$h.cfg" ]] || d4bad+=" $h:rc=$RC"
+done
+if [[ -z "$d4bad" ]]; then _report "D4-2: git-data and web-9 refuse as holder_unknown, nothing written" ok
+else _report "D4-2: git-data and web-9 refuse as holder_unknown" bad "$d4bad"; fi
+
 # ── L1: in place, the committed pins, the real writer and the real ssh -G ────────────────────
 out="$SANDBOX/inplace.cfg"
 gen "$GEN" "$out" --holder web-1 --ci-key "$CI_KEY"

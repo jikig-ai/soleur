@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# jump-holder.test.sh — suite for scripts/lib/jump-holder.sh `jump_holder_committed` (#12867 J-a, F1, R12).
+# jump-holder.test.sh — suite for scripts/lib/jump-holder.sh `jump_holder_committed` (#12867 J-a, F1).
 #
+# The holder is tunnel.tf's `local.jump_holder` (a local since the CTO's 2026-12-08 D2 ruling: no TF_VAR_ channel).
 # Three layers:
-#   1. Lexer rows: synthesized variables.tf fixtures (a default of bastion, two jump_holder blocks, a commented-out
-#      default above the real one, a nested default, ...) each give the committed default or a refusal.
-#   2. R12 agreement rows: the three `jump_holder_*` locals are read OUT OF tunnel.tf (never restated here), the
-#      `file("${path.module}/variables.tf")` operand is swapped for each fixture, and `terraform console` evaluates them
-#      in a scratch module. For every fixture the precondition's value and the lexer's must be the same answer, or the
-#      precondition's "" exactly where the lexer refuses. No production variable points the regex at another file.
-#   3. Mutation rows: a mutated copy of the lexer, or of the extracted regex, is driven through the fixture whose row
-#      pins that guard, and the row's own predicate must go red.
+#   1. Lexer rows: synthesized tunnel.tf fixtures (a bastion holder, two holder lines, a commented line, a nested
+#      line, jump_holder_private_ip beside it, a holder outside any locals block, ...) each give the value or a refusal.
+#   2. Wire rows over the committed tree: tunnel.tf's role-map index and ssh. service go through local.jump_holder,
+#      and no `variable "jump_holder"` exists. Terraform's own evaluation of local.jump_holder is
+#      apps/web-platform/infra/tests/jump-holder-role.tftest.hcl (infra-validation runs it), so this suite needs no
+#      terraform binary (the test-scripts CI job has none).
+#   3. Mutation rows: a mutated copy of the lexer is driven through the fixture whose row pins that guard, and the
+#      row's own predicate must go red.
 #
 # ANTI-VACUITY. `cases` moves at the call site of every assertion helper; the floor and the passes+fails==cases
 # identity are checked with printf + exit 1, never through fail().
@@ -21,7 +22,6 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="$REPO_ROOT/scripts/lib/jump-holder.sh"
 TUN="$REPO_ROOT/apps/web-platform/infra/tunnel.tf"
-VARS="$REPO_ROOT/apps/web-platform/infra/variables.tf"
 
 cases=0
 passes=0
@@ -61,113 +61,72 @@ fi
 passes="$ST_P"; fails="$ST_F"; cases="$ST_C"
 
 harness() { printf '[HARNESS] %s\n' "$1" >&2; exit 2; }
-for f in "$LIB" "$TUN" "$VARS"; do [[ -f "$f" ]] || harness "missing $f"; done
-command -v terraform >/dev/null 2>&1 || harness "terraform is not installed (the R12 agreement rows are the property, not an option)"
+for f in "$LIB" "$TUN"; do [[ -f "$f" ]] || harness "missing $f"; done
 
 W="$(mktemp -d "${TMPDIR}/jump-holder-test.XXXXXXXX")" || harness "mktemp failed"
 trap 'rm -rf "${W:?}"' EXIT
 
-# ── Fixtures: each is a repo root holding apps/web-platform/infra/variables.tf ───────────────────────────────────
-# fx <name> <variables.tf text>
-fx() {
+# ── Fixtures: each is a repo root holding apps/web-platform/infra/tunnel.tf ──────────────────────────────────────
+fx() { # <name> <tunnel.tf text>
   mkdir -p "$W/fx/$1/apps/web-platform/infra"
-  printf '%s\n' "$2" >"$W/fx/$1/apps/web-platform/infra/variables.tf"
+  printf '%s\n' "$2" >"$W/fx/$1/apps/web-platform/infra/tunnel.tf"
 }
-WH_BLOCK='variable "web_hosts" {
-  type = map(object({ private_ip = string }))
-  default = {
-    "web-3" = { private_ip = "10.0.1.12" }
-  }
+RES='resource "x" "y" {
+  name = "z"
 }'
-# A realistic block: description, a commented default, a // default, a validation block, then the default.
-fx default_bastion "$WH_BLOCK
+fx default_bastion "$RES
 
-variable \"jump_holder\" {
-  description = \"The jump holder (\${var.x} is not a brace that ends the block).\"
-  type        = string
-  # default = \"web-1\"
-  // default = \"web-3\"
-  validation {
-    condition     = var.jump_holder == \"bastion\" || contains(keys(var.web_hosts), var.jump_holder)
-    error_message = \"unknown holder\"
-  }
-  default = \"bastion\"
+locals {
+  # jump_holder = \"web-1\"
+  // jump_holder = \"web-3\"
+  jump_holder            = \"bastion\"
+  jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
+  jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }"
-fx two_blocks "$WH_BLOCK
-
-variable \"jump_holder\" {
-  default = \"web-1\"
+fx two_lines "locals {
+  jump_holder = \"web-1\"
 }
 
-variable \"jump_holder\" {
-  default = \"bastion\"
+locals {
+  jump_holder = \"bastion\"
 }"
-fx commented_above "$WH_BLOCK
-
-variable \"jump_holder\" {
-  type = string
-  # default = \"bastion\"
-  default = \"web-1\"
+fx commented_only "locals {
+  # jump_holder = \"bastion\"
+  // jump_holder = \"web-1\"
 }"
-fx nested_ignored "$WH_BLOCK
-
-variable \"jump_holder\" {
-  type = string
-  validation {
-    default = \"bastion\"
+fx commented_one "locals {
+  # jump_holder = \"bastion\"
+}"
+fx nested_ignored "locals {
+  m = {
+    jump_holder = \"bastion\"
   }
-  default     = \"web-1\"
+  jump_holder = \"web-2\"
 }"
-fx commented_only "$WH_BLOCK
-
-variable \"jump_holder\" {
-  type = string
-  # default = \"bastion\"
-  // default = \"web-1\"
-}"
-fx nested_only "$WH_BLOCK
-
-variable \"jump_holder\" {
-  validation {
-    default = \"bastion\"
+fx nested_only "locals {
+  m = {
+    jump_holder = \"bastion\"
   }
 }"
-fx two_defaults "$WH_BLOCK
-
-variable \"jump_holder\" {
-  default = \"web-1\"
-  default = \"bastion\"
+fx bad_value "locals {
+  jump_holder = \"web-x\"
 }"
-fx bad_value "$WH_BLOCK
-
-variable \"jump_holder\" {
-  default = \"web-x\"
+fx none "$RES"
+fx trailing_comment "locals {
+  jump_holder = \"bastion\" # the holder
 }"
-fx no_block "$WH_BLOCK"
-fx commented_block "$WH_BLOCK
-
-# variable \"jump_holder\" {
-#   default = \"bastion\"
-# }
-variable \"jump_holder\" {
-  default = \"web-2\"
+fx private_ip_only "locals {
+  jump_holder_private_ip = \"bastion\"
 }"
-fx trailing_comment "$WH_BLOCK
-
-variable \"jump_holder\" {
-  default = \"bastion\" # the holder
-}"
-fx other_var_default "$WH_BLOCK
-
-variable \"other\" {
-  default = \"bastion\"
+fx outside_locals "resource \"x\" \"y\" {
+  jump_holder = \"bastion\"
 }
 
-variable \"jump_holder\" {
-  default = \"web-1\"
+locals {
+  jump_holder = \"web-1\"
 }"
 mkdir -p "$W/fx/real/apps/web-platform/infra"
-cp "$VARS" "$W/fx/real/apps/web-platform/infra/variables.tf"
+cp "$TUN" "$W/fx/real/apps/web-platform/infra/tunnel.tf"
 
 # jh <lib> <fixture-name> -> JH_OUT (stdout), JH_RC, JH_ERR (stderr)
 jh() {
@@ -184,71 +143,51 @@ answer() {
 
 # ── 1. Lexer rows ──────────────────────────────────────────────────────────────────────────────────────────────
 declare -A WANT=(
-  [real]=web-1 [default_bastion]=bastion [two_blocks]=REFUSED [commented_above]=web-1 [nested_ignored]=web-1
-  [commented_only]=REFUSED [nested_only]=REFUSED [two_defaults]=REFUSED [bad_value]=REFUSED [no_block]=REFUSED
-  [commented_block]=web-2 [trailing_comment]=REFUSED [other_var_default]=web-1
+  [real]=web-1 [default_bastion]=bastion [two_lines]=REFUSED [commented_only]=REFUSED [commented_one]=REFUSED [nested_ignored]=web-2
+  [nested_only]=REFUSED [bad_value]=REFUSED [none]=REFUSED [trailing_comment]=REFUSED [private_ip_only]=REFUSED
+  [outside_locals]=web-1
 )
 declare -A WHY=(
-  [real]="the committed variables.tf gives web-1 (J-a holds the value)"
-  [default_bastion]="default = \"bastion\" after a description, # and // defaults and a validation block prints bastion"
-  [two_blocks]="two variable \"jump_holder\" blocks refuse"
-  [commented_above]="a commented-out # default = \"bastion\" above the real default prints the real default"
-  [nested_ignored]="a nested block's default is ignored; the top-level default is read"
-  [commented_only]="comment-only defaults refuse (no default)"
-  [nested_only]="only a nested default refuses (no top-level default)"
-  [two_defaults]="two top-level defaults refuse"
+  [real]="the committed tunnel.tf gives web-1 (J-a holds the value)"
+  [default_bastion]="jump_holder = \"bastion\" beside # and // holder lines and jump_holder_private_ip prints bastion"
+  [two_lines]="two holder lines (two locals blocks) refuse"
+  [commented_only]="comment-only holder lines refuse"
+  [commented_one]="one commented holder line refuses (the mutant row's fixture)"
+  [nested_ignored]="a nested map's jump_holder is ignored; the top-level line is read"
+  [nested_only]="only a nested jump_holder refuses"
   [bad_value]="a value outside bastion|web-N refuses"
-  [no_block]="no jump_holder block refuses"
-  [commented_block]="a commented-out jump_holder block is not a block"
-  [trailing_comment]="a default line with a trailing comment is not the default (the regex twin reads it the same way)"
-  [other_var_default]="another variable's top-level default is not read"
+  [none]="no holder line refuses"
+  [trailing_comment]="a holder line with a trailing comment is not the holder line"
+  [private_ip_only]="jump_holder_private_ip is not the holder"
+  [outside_locals]="a jump_holder argument outside any locals block is not read"
 )
-FIXTURES=(real default_bastion two_blocks commented_above nested_ignored commented_only nested_only two_defaults bad_value no_block commented_block trailing_comment other_var_default)
+FIXTURES=(real default_bastion two_lines commented_only commented_one nested_ignored nested_only bad_value none trailing_comment private_ip_only outside_locals)
 for n in "${FIXTURES[@]}"; do
   eq "lexer: ${WHY[$n]}" "$(answer "$LIB" "$n")" "${WANT[$n]}"
 done
-jh "$LIB" two_blocks
-eq "lexer: the two-block refusal names its reason on stderr" "$JH_ERR" "jump_holder_committed: refused (blocks=2)"
+jh "$LIB" two_lines
+eq "lexer: the two-line refusal names its reason on stderr" "$JH_ERR" "jump_holder_committed: refused (holder_lines=2)"
 JH_OUT="$( (source "$LIB"; jump_holder_committed "$W/fx/absent") 2>"$W/jh.err")"; JH_RC=$?
-ok "lexer: an absent variables.tf refuses (non-zero, nothing on stdout)" "$([[ "$JH_RC" -ne 0 && -z "$JH_OUT" ]] && grep -qF 'refused (unreadable)' "$W/jh.err"; echo $?)"
+ok "lexer: an absent tunnel.tf refuses (non-zero, nothing on stdout)" "$([[ "$JH_RC" -ne 0 && -z "$JH_OUT" ]] && grep -qF 'refused (unreadable)' "$W/jh.err"; echo $?)"
 JH_OUT="$( (source "$LIB"; jump_holder_committed) 2>/dev/null)"; JH_RC=$?
 ok "lexer: no repo-root argument is a usage refusal (rc 2)" "$([[ "$JH_RC" -eq 2 && -z "$JH_OUT" ]]; echo $?)"
+# A caller under set -e still gets the documented refusal line and rc 1 (review 2026-12-08, code-quality).
+out="$(bash -ec 'source "$1"; jump_holder_committed "$2" || echo "rc=$?"' _ "$LIB" "$W/fx/two_lines" 2>&1)"
+eq "lexer: under a caller's set -e a refusal prints its reason and returns 1" "$out" "jump_holder_committed: refused (holder_lines=2)
+rc=1"
 
-# ── 2. R12 agreement: the precondition's regex, read out of tunnel.tf, against the same fixtures ───────────────────
-extract_local() { # <name>: the one `<name> = ...` line of tunnel.tf, leading whitespace dropped
-  grep -E "^[[:space:]]*$1[[:space:]]*=" "$TUN" | sed -E 's/^[[:space:]]+//'
-}
-L_BLOCKS="$(extract_local jump_holder_var_blocks)"
-L_DEFAULTS="$(extract_local jump_holder_defaults)"
-L_COMMITTED="$(extract_local jump_holder_committed)"
-eq "R12: tunnel.tf defines each of the three jump_holder locals exactly once" \
-  "$(printf '%s\n' "$L_BLOCKS" | grep -c .)$(printf '%s\n' "$L_DEFAULTS" | grep -c .)$(printf '%s\n' "$L_COMMITTED" | grep -c .)" "111"
-FILE_OPERAND='file("${path.module}/variables.tf")'
-ok "R12: the block regex reads the committed variables.tf through \${path.module} (the operand the rows swap)" \
-  "$([[ "$L_BLOCKS" == *"$FILE_OPERAND"* && "$(grep -oF "$FILE_OPERAND" <<<"$L_BLOCKS" | wc -l)" -eq 1 ]]; echo $?)"
-ok "R12: the precondition compares var.jump_holder with local.jump_holder_committed" \
-  "$(grep -qE '^[[:space:]]*condition[[:space:]]*=[[:space:]]*var\.jump_holder == local\.jump_holder_committed[[:space:]]*$' < <(awk '/^resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web"/,/^}/' "$TUN"); echo $?)"
-
-# console_answer <fixture> [blocks-line] [defaults-line]: the precondition's committed value for the fixture, or "".
-console_answer() {
-  local fxf="$W/fx/$1/apps/web-platform/infra/variables.tf" b="${2:-$L_BLOCKS}" d="${3:-$L_DEFAULTS}" m="$W/mod-$1"
-  rm -rf "$m"; mkdir -p "$m"
-  [[ -f "$fxf" ]] || { printf 'NOFILE'; return; }
-  printf 'locals {\n  %s\n  %s\n  %s\n}\n' "${b/"$FILE_OPERAND"/"file(\"$fxf\")"}" "$d" "$L_COMMITTED" >"$m/main.tf"
-  local out
-  out="$(cd "$m" && printf '%s\n' 'local.jump_holder_committed' | timeout 120 env CHECKPOINT_DISABLE=1 terraform console -no-color 2>&1)" || { printf 'CONSOLE-ERR'; return; }
-  printf '%s' "$out"
-}
-# agree <lexer-answer> <console-answer>: same value, or REFUSED against "".
-agree() { [[ "$2" == "\"$1\"" || ( "$1" == REFUSED && "$2" == '""' ) ]]; }
-for n in "${FIXTURES[@]}"; do
-  la="$(answer "$LIB" "$n")"; ca="$(console_answer "$n")"
-  ok "R12 agreement ($n): lexer [$la] and the tunnel.tf regex [$ca] give the same answer" "$(agree "$la" "$ca"; echo $?)"
-done
+# ── 2. Wire rows over the committed tree ────────────────────────────────────────────────────────────────────────
+ok "wire: tunnel.tf indexes the role map with local.jump_holder" \
+  "$(grep -qE '^  jump_holder_private_ip[[:space:]]*=[[:space:]]*local\.jump_role_private_ips\[local\.jump_holder\][[:space:]]*$' "$TUN"; echo $?)"
+ok "wire: the ssh. ingress service is ssh://\${local.jump_holder_private_ip}:22" \
+  "$(grep -qF 'service = "ssh://${local.jump_holder_private_ip}:22"' "$TUN"; echo $?)"
+ok "wire: no variable \"jump_holder\" in the infra root (no TF_VAR_ override channel)" \
+  "$(! grep -qE '^variable "jump_holder"' "$REPO_ROOT"/apps/web-platform/infra/*.tf; echo $?)"
+ok "wire: local.jump_holder is defined in tunnel.tf only (Terraform refuses a duplicate local; the reader reads tunnel.tf)" \
+  "$([[ "$(grep -lE '^  jump_holder[[:space:]]*=' "$REPO_ROOT"/apps/web-platform/infra/*.tf | wc -l)" -eq 1 ]]; echo $?)"
 
 # ── 3. Mutation rows ───────────────────────────────────────────────────────────────────────────────────────────
-# mut_lib <name> <python edits s>: a mutated copy of the lexer; FATAL when the edit does not land.
-mut_lib() {
+mut_lib() { # <name> <python edits s>: a mutated copy of the lexer; FATAL when the edit does not land.
   python3 -I - "$LIB" "$W/$1.sh" "$2" <<'PY' || harness "lexer mutation $1 did not land"
 import sys
 s = open(sys.argv[1]).read(); old = s
@@ -257,35 +196,25 @@ assert s != old
 open(sys.argv[2], "w").write(s)
 PY
 }
-# A row's predicate goes red on the mutant: the mutant's answer for that fixture is not the row's want.
-mut_row() { # <label> <mutant> <fixture>
+mut_row() { # <label> <mutant> <fixture>: the mutant's answer for that fixture is not the row's want
   local got; got="$(answer "$W/$2.sh" "$3")"
   ok "mutant $1: row [$3] goes red (mutant answers [$got], the row wants [${WANT[$3]}])" "$([[ "$got" != "${WANT[$3]}" ]]; echo $?)"
 }
-mut_lib m_blocks 's = s.replace("if (blocks != 1)", "if (blocks < 1)", 1)'
-mut_row "the block-count refusal dropped" m_blocks two_blocks
-mut_lib m_indent 's = s.replace("/^  default[ \\t]*=", "/^[ \\t]*default[ \\t]*=", 1)'
-mut_row "the two-space (top-level) anchor loosened to any indent" m_indent nested_ignored
-mut_lib m_comment 's = s.replace("/^  default[ \\t]*=", "/^  (# |\\/\\/ )?default[ \\t]*=", 1)'
-mut_row "a commented default admitted" m_comment commented_above
-mut_lib m_value 's = s.replace("\"(bastion|web-[0-9]+)\"", "\"([^\"]+)\"", 1)'
-mut_row "the value set dropped" m_value bad_value
 mut_lib m_count 's = s.replace("if (n != 1)", "if (n < 1)", 1)'
-mut_row "the default-count refusal dropped" m_count two_defaults
-mut_lib m_scope 's = s.replace("inb == 1 && blocks == 1 && match", "match", 1)'
-mut_row "the default read outside the block" m_scope other_var_default
-# The regex side: a mutated extracted local must break agreement on the fixture that pins it.
-R_INDENT="${L_DEFAULTS/'(?m)^  default'/'(?m)^[ \\t]*default'}"
-ok "R12 regex mutant (indent anchor loosened) landed" "$([[ "$R_INDENT" != "$L_DEFAULTS" ]]; echo $?)"
-ok "R12 regex mutant (indent anchor loosened): the nested-default agreement row goes red" \
-  "$(! agree "$(answer "$LIB" nested_ignored)" "$(console_answer nested_ignored "$L_BLOCKS" "$R_INDENT")"; echo $?)"
-R_BRACE="${L_BLOCKS/'(.*?)^\\}$'/'([^}]*?)^\\}$'}"
-ok "R12 regex mutant (single-brace body) landed" "$([[ "$R_BRACE" != "$L_BLOCKS" ]]; echo $?)"
-ok "R12 regex mutant (single-brace body, the form the deepen pass measured never matching past a validation block): the default-bastion agreement row goes red" \
-  "$(! agree "$(answer "$LIB" default_bastion)" "$(console_answer default_bastion "$R_BRACE" "$L_DEFAULTS")"; echo $?)"
+mut_row "the line-count refusal dropped" m_count two_lines
+mut_lib m_indent 's = s.replace("/^  jump_holder[ \\t]*=", "/^[ \\t]*jump_holder[ \\t]*=", 1)'
+mut_row "the two-space (top-level) anchor loosened to any indent" m_indent nested_ignored
+mut_lib m_comment 's = s.replace("/^  jump_holder[ \\t]*=", "/^  (# |\\/\\/ )?jump_holder[ \\t]*=", 1)'
+mut_row "a commented holder line admitted" m_comment commented_one
+mut_lib m_value 's = s.replace("\"(bastion|web-[0-9]+)\"", "\"([^\"]+)\"", 1)'
+mut_row "the value syntax dropped" m_value bad_value
+mut_lib m_scope 's = s.replace("inb == 1 && match", "match", 1)'
+mut_row "the holder read outside a locals block" m_scope outside_locals
+mut_lib m_word 's = s.replace("/^  jump_holder[ \\t]*=", "/^  jump_holder[a-z_]*[ \\t]*=", 1)'
+mut_row "the name widened to jump_holder_*" m_word private_ip_only
 
 # ── Anti-vacuity floor ───────────────────────────────────────────────────────────────────────────────────────────
-MIN_CASES=42
+MIN_CASES=26
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-holder: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

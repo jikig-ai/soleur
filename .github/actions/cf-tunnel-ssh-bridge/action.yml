@@ -6,7 +6,7 @@
 # SSH key, and write ONE pinned ssh_config through which every hop is dialled (J-a, #12867, ADR-327).
 #
 # ── THE JUMP (J-a) ─────────────────────────────────────────────────────────
-# `jump_holder` (apps/web-platform/infra/variables.tf, read here with scripts/lib/jump-holder.sh's
+# `local.jump_holder` (apps/web-platform/infra/tunnel.tf, read here with scripts/lib/jump-holder.sh's
 # jump_holder_committed) names the host the `ssh.` ingress reaches: web-1 today. The generator next to
 # this file (write-ssh-config.sh, the bridge's ONLY ssh_config writer) emits `Host jump` for the holder
 # and one ProxyJump block per other target (web-1, web-2, git-data), each with its own pinned host key,
@@ -253,8 +253,8 @@ runs:
         SERVER_IP_INPUT: ${{ inputs.server-ip }}
         INFRA_DIR_INPUT: ${{ inputs.infra-dir }}
         ACTION_PATH: ${{ github.action_path }}
-      # The holder is the COMMITTED default of variable "jump_holder" (scripts/lib/jump-holder.sh; the R12
-      # precondition refuses any other value at plan). Terraform mode also reads every web host's public
+      # The holder is the committed `local.jump_holder` line of tunnel.tf (scripts/lib/jump-holder.sh; a local has
+      # no TF_VAR_ channel, so the committed line is the value Terraform uses). Terraform mode also reads every web host's public
       # IPv4 with ONE `terraform console` expression under the prd_terraform tf-var wrapper (R3,
       # scripts/lib/doppler-read.sh tf): never state JSON, never `terraform output`. Piped console prints
       # only the last result (#13149), so it is one expression. Its stderr is not printed and its answer
@@ -264,9 +264,10 @@ runs:
         set -euo pipefail
         # shellcheck source=/dev/null
         source "$GITHUB_WORKSPACE/scripts/lib/jump-holder.sh"
-        holder="$(jump_holder_committed "$GITHUB_WORKSPACE" 2>/dev/null)" || holder=""
+        # The reader's own refusal line (`jump_holder_committed: refused (<reason>)`) goes to the log: no secret in it.
+        holder="$(jump_holder_committed "$GITHUB_WORKSPACE")" || holder=""
         if ! [[ "$holder" =~ ^(bastion|web-[0-9]+)$ ]]; then
-          echo "::error::jump_holder_unreadable — the committed default of variable \"jump_holder\" (apps/web-platform/infra/variables.tf) could not be read; refusing to guess which host the ssh. ingress reaches."
+          echo "::error::jump_holder_unreadable — the committed local.jump_holder line (apps/web-platform/infra/tunnel.tf) could not be read (the reader's reason is the line above); refusing to guess which host the ssh. ingress reaches."
           exit 1
         fi
         printf 'holder=%s\n' "$holder" >> "$GITHUB_OUTPUT"

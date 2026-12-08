@@ -72,11 +72,11 @@ if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0
 fi
 
 # --- The ssh. origin: the jump holder's address (#12867 J-a, J-8) ---------------------------------------------------
-# tunnel.tf renders ssh. at local.jump_holder_private_ip (var.jump_holder indexed into the role map: a web host's
+# tunnel.tf renders ssh. at local.jump_holder_private_ip (local.jump_holder indexed into the role map: a web host's
 # private_ip, or the bastion's). Its own read, kept apart from the two-value read above so that read, its annotation
 # and its checks are unchanged. Decoded as the FIRST JSON document only, then required to equal that one encoding, so
-# a second document or trailing text reds; the holder's name comes from the committed default (scripts/lib/jump-holder.sh,
-# the R12 lexer: a TF_VAR_jump_holder override is refused at plan, so the applied holder is the committed one).
+# a second document or trailing text reds; the holder's name comes from the committed local.jump_holder line
+# (scripts/lib/jump-holder.sh). A local has no TF_VAR_ channel, so the console and the reader see the same value.
 JUMP_RC=0
 JUMP_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
   console <<<'local.jump_holder_private_ip' 2>/dev/null) || JUMP_RC=$?

@@ -429,14 +429,11 @@ jobs:
               fi
             done
           fi
-          # R10 and DR-1 again, immediately before the apply (#12867 J-a): the graded plan still mints no host key, and the
-          # bastion still does not hold the jump (a fresh live read; DOPPLER_TOKEN above carries the CF_API_TOKEN read).
+          # DR-1 again, immediately before the apply (#12867 J-a): the bastion still does not hold the jump (a fresh live
+          # read; DOPPLER_TOKEN above carries the CF_API_TOKEN read). R10 needs no re-check: the plan file is the one the
+          # plan step graded, and its per-address table already holds the host key to exactly no-op (CTO 2026-12-08, D1).
           # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh"
-          if ! bastion_replace_host_key_refusal "$PLAN_DIR/tfplan.json"; then
-            echo "::error::bastion-host-replace: the TOCTOU R10 re-check refused the plan (it deletes or creates the bastion host key). Nothing applied."
-            exit 1
-          fi
           if ! bastion_replace_jump_refusal "$EXPECTED_ID"; then
             echo "::error::bastion-host-replace: the TOCTOU DR-1 re-check refused (the bastion holds or may hold the jump). Nothing applied."
             exit 1

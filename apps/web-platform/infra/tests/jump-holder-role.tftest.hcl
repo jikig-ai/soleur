@@ -1,5 +1,5 @@
-# #12867 J-a: the jump holder is one value (F1), the committed default is the only value a plan accepts (R12), and
-# no plan that includes hcloud_server.bastion passes unless the committed pin equals the Terraform host key (F5, Guard 3).
+# #12867 J-a: the jump holder is one value, local.jump_holder (F1; a local since the CTO's 2026-12-08 D2 ruling, so
+# it has no TF_VAR_ override channel to test), and no plan that includes hcloud_server.bastion passes unless the committed pin equals the Terraform host key (F5, Guard 3).
 #
 # Run: terraform -chdir=apps/web-platform/infra test -filter=tests/jump-holder-role.tftest.hcl
 # (after `terraform init -backend=false`). infra-validation.yml runs every tests/*.tftest.hcl.
@@ -155,15 +155,15 @@ run "default_holder_is_web_1" {
   }
   # The one web-1 literal of this file (web-hosts-generic.test.sh ratchets them); the rows below index by the holder.
   assert {
-    condition     = var.jump_holder == "web-1" && local.jump_holder_committed == var.jump_holder
-    error_message = "J-a holds the value: the default and the committed default read by the R12 regex are both web-1."
+    condition     = local.jump_holder == "web-1"
+    error_message = "J-a holds the value: local.jump_holder is web-1."
   }
   assert {
-    condition     = local.jump_holder_private_ip == var.web_hosts[var.jump_holder].private_ip
+    condition     = local.jump_holder_private_ip == var.web_hosts[local.jump_holder].private_ip
     error_message = "The default holder resolves to web-1's private address (today's ssh. target)."
   }
   assert {
-    condition     = one([for r in cloudflare_zero_trust_tunnel_cloudflared_config.web.config[0].ingress_rule : r.service if startswith(coalesce(r.hostname, "-"), "ssh.")]) == "ssh://${var.web_hosts[var.jump_holder].private_ip}:22"
+    condition     = one([for r in cloudflare_zero_trust_tunnel_cloudflared_config.web.config[0].ingress_rule : r.service if startswith(coalesce(r.hostname, "-"), "ssh.")]) == "ssh://${var.web_hosts[local.jump_holder].private_ip}:22"
     error_message = "The ssh. ingress renders ssh://<web-1 private ip>:22, byte-identical to before J-a."
   }
   assert {
@@ -180,26 +180,14 @@ run "default_holder_is_web_1" {
   }
 }
 
-run "reject_an_unknown_holder" {
-  command = plan
-  plan_options {
-    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
-  }
-  variables {
-    jump_holder = "web-9"
-  }
-  expect_failures = [var.jump_holder]
-}
-
-# The holder is "bastion" here so that only the web_hosts key is wrong (the default web-1 is not a key of this map);
-# targeted at the bastion, so the R12 precondition on the tunnel config is not in the plan.
+# A web_hosts key "bastion" would shadow the bastion's role-map entry. Targeted at the bastion, so the role map (whose
+# web-1 index this map lacks) is not in the plan and only the web_hosts validation can be what fails.
 run "reject_a_web_host_keyed_bastion" {
   command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
   variables {
-    jump_holder = "bastion"
     web_hosts = {
       "web-a"   = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
       "web-b"   = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", tunnel_connector = true }
@@ -207,30 +195,6 @@ run "reject_a_web_host_keyed_bastion" {
     }
   }
   expect_failures = [var.web_hosts]
-}
-
-# R12: a value other than the committed default (a planted TF_VAR_jump_holder) fails every plan that includes the
-# tunnel config, even when the value itself is a valid holder.
-run "reject_an_override_to_bastion" {
-  command = plan
-  plan_options {
-    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
-  }
-  variables {
-    jump_holder = "bastion"
-  }
-  expect_failures = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
-}
-
-run "reject_an_override_to_web_2" {
-  command = plan
-  plan_options {
-    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
-  }
-  variables {
-    jump_holder = "web-2"
-  }
-  expect_failures = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
 }
 
 # The pin path stays inside the module (the committed pin, or a fixture). The refused path names the committed pin

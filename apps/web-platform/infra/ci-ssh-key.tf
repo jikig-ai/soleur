@@ -23,16 +23,23 @@
 # subsequent dispatch of `apply-deploy-pipeline-fix.yml` uses the new
 # `DEPLOY_SSH_PRIVATE_KEY` and authenticates successfully.
 #
-# Rotation gate first (#12867 J-a, C2): every apply of this root runs, on
-# the saved plan it applies,
-#   terraform -chdir=apps/web-platform/infra show -json tfplan > plan.json && bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json'
-# which refuses any plan that deletes or creates tls_private_key.ci_ssh
-# unless the jump holder is clear (committed a web host, live ssh. ingress
-# not the bastion). The order is drain (jump_holder off the bastion),
-# rotate, bastion-host-replace, flip back.
+# Rotation gate (#12867 J-a, C2): every CI apply of this root runs
+# ci_key_rotation_gate on the JSON of the saved plan it applies, which
+# refuses any plan that deletes or creates tls_private_key.ci_ssh unless
+# the jump holder is clear (committed a web host, every live ssh. rule its
+# address). The order is drain (local.jump_holder off the bastion), rotate,
+# bastion-host-replace, flip back.
 #
-# Rotation: `terraform apply -replace=tls_private_key.ci_ssh` rolls the
-# keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
+# Rotation: the keypair rolls only through a SAVED plan the gate graded,
+# applied as saved, from the repo root under the operator's prd_terraform
+# credentials. The plan and its JSON hold every root variable in clear, so
+# they live in a mktemp dir, never in the repo:
+#   d="$(mktemp -d)"
+#   terraform -chdir=apps/web-platform/infra plan -replace=tls_private_key.ci_ssh -out="$d/tfplan"
+#   terraform -chdir=apps/web-platform/infra show -json "$d/tfplan" > "$d/plan.json"
+#   bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1"' _ "$d/plan.json" && terraform -chdir=apps/web-platform/infra apply "$d/tfplan"
+#   rm -rf "$d"
+# This rolls the keypair. `doppler_secret.deploy_ssh_private_key.value` rolls in the
 # same apply (no `ignore_changes`). `terraform_data.root_authorized_keys`
 # re-fires because its `triggers_replace` hash changes; the new public
 # key is appended. The OLD public key remains in `authorized_keys` until

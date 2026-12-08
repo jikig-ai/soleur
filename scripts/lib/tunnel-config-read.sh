@@ -11,7 +11,7 @@
 #     cf_tunnel_account_id / cf_tunnel_id and Doppler prd_terraform CF_API_TOKEN. Returns:
 #       0    the body is in <out-json> and its .success is true
 #       78   refused: xtrace is on (it would print the bearer)
-#       121  refused: a missing <out-json>, a token that fails the bearer shape check, or a malformed account/tunnel id
+#       121  refused: a missing or relative <out-json>, a token that fails the bearer shape check, or a malformed account/tunnel id
 #            (no request is made)
 #       120  the API answered without .success == true (the body is still in <out-json>, for its .errors)
 #       else curl's own exit code (the transfer failed)
@@ -43,10 +43,15 @@ tunnel_config_read() {
     *x*) printf '[FATAL] tunnel_config_read refuses to run under xtrace: it handles a live credential (see #7797)\n' >&2; return 78 ;;
   esac
   local out="${1:-}" rc=0
-  [[ -n "$out" ]] || return 121
-  assert_fixture_dir "$out"   # the output path must be absolute; a relative one is refused (exit 2)
+  # A relative or empty path is the documented 121, refused BEFORE assert_fixture_dir: that canonical copy exits 2,
+  # and an `exit` in a sourced library ends the CALLER's shell.
+  [[ "$out" == /* ]] || return 121
+  assert_fixture_dir "$out"
   _bearer_ok "${CF_API_TOKEN:-}" || return 121
-  [[ "${TUNNEL_ACCOUNT_ID:-}" =~ ^[0-9a-f]{32}$ && "${TUNNEL_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || return 121
+  # Both ids are path segments under the literal api.cloudflare.com host. These anchored shape pins are what keep an
+  # env-set value from steering the bearer (lint-shell-trace-credential-refusal Rule D reads them as the pin).
+  [[ -n "${TUNNEL_ACCOUNT_ID:-}" && -n "${TUNNEL_ID:-}" ]] || return 121
+  [[ "$TUNNEL_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ && "$TUNNEL_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || return 121
   curl --disable --noproxy '*' -sS --max-time 20 --config - \
     "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/configurations" \
     < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN") >"$out" || rc=$?

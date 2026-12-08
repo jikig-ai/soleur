@@ -2,21 +2,25 @@
 # jump-holder-gate.sh — DR-1's verdict and the C2 gate (#12867 J-a; Guards 4 and 5; ADR-327).
 #
 #   jump_holder_verdict <repo-root>
-#     Prints exactly one word and returns 0 (2, and nothing printed, on a missing argument):
-#       bastion-committed     the committed jump holder (variables.tf `variable "jump_holder"` default, read by
-#                             scripts/lib/jump-holder.sh) is `bastion`. The live config is NOT read.
-#       committed-unreadable  the committed default could not be read (jump_holder_committed refused). Not read live.
-#       bastion-live          the live ssh. ingress (any rule whose hostname starts with "ssh.") is exactly the bastion's
-#                             ssh service, JUMP_GATE_BASTION_SSH_SERVICE (bastion.tf local.bastion_private_ip, port 22;
-#                             tests/scripts/test-jump-holder-gate.sh row A1 cross-checks it).
-#       live-unreadable       the live read failed, refused (xtrace, a bad token or id shape), or found no ssh. rule.
-#       clear                 none of the above: the committed holder is a web host and the live ssh. names no bastion.
+#     Prints exactly one word on stdout and returns 0 (2, and nothing printed, on a missing argument):
+#       bastion-committed     the committed jump holder (tunnel.tf `local.jump_holder`, read by scripts/lib/jump-holder.sh)
+#                             is `bastion`. The live config is NOT read.
+#       committed-unreadable  the committed holder could not be read, or names no web target of the bridge's generator
+#                             (write-ssh-config.sh --print-web-targets). Not read live.
+#       bastion-live          some live ssh. rule (any hostname starting "ssh.") is the bastion's ssh service,
+#                             JUMP_GATE_BASTION_SSH_SERVICE (bastion.tf local.bastion_private_ip, port 22; row A1 cross-checks it).
+#       live-unexpected       some live ssh. rule is neither the committed holder's ssh://<ip>:22 nor the bastion's (an
+#                             out-of-band edit, another spelling of an address): never read as clear.
+#       live-unreadable       the live read failed or was refused, or found no ssh. rule.
+#       clear                 the committed holder is a web host and EVERY live ssh. rule is exactly its ssh://<ip>:22.
+#     Every verdict but `clear` also prints ONE line on stderr, `jump_holder_verdict: <verdict> cause=<word>`, naming what
+#     was measured (a loader's exit code, the read helper's code, the services seen). It never holds a credential.
 #     The live read is scripts/lib/tunnel-config-read.sh's tunnel_config_read (T5, shared with the ingress verifier).
 #     Its credentials come from the caller's CF_API_TOKEN / TUNNEL_ACCOUNT_ID / TUNNEL_ID when set; any that is unset is
 #     read the way verify-tunnel-ingress-origin.sh reads it: CF_API_TOKEN from Doppler soleur/prd_terraform (DOPPLER_TOKEN
 #     from the caller's env), the two ids from `terraform output -raw cf_tunnel_id|cf_tunnel_account_id` of
 #     <repo-root>/apps/web-platform/infra (an initialised root with the state backend credentials in env). The loaded values
-#     ride only the one read call's environment: nothing is exported to the caller and nothing is printed.
+#     ride only the one read call's environment: nothing is exported to the caller.
 #
 #   ci_key_rotation_gate <plan.json> [repo-root]      (C2, R4)
 #     PASS (0) when the plan neither deletes nor creates any instance of tls_private_key.ci_ssh, WITHOUT a live read, so
@@ -29,7 +33,8 @@
 #     The step needs DOPPLER_TOKEN in env only for the rare plan that touches the key (the loader above).
 #     Rotation order (bastion-host.md): drain (holder off the bastion), rotate, replace, flip back.
 #
-# [repo-root] defaults to the repository this file lives in (never the cwd). Every ABORT names the verdict.
+# [repo-root] defaults to the repository this file lives in (never the cwd). Every ABORT is a `::error::` annotation that
+# names its verdict (or `unreadable-plan` / `unevaluated`) and a per-verdict remedy.
 # Sourced, never executed: it defines functions and two constants and changes no shell option.
 
 _JHG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,64 +47,98 @@ source "${_JHG_REPO}/scripts/lib/tunnel-config-read.sh"
 JUMP_GATE_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
 JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"
 
+# _jhg_say <verdict> <cause>: the verdict on stdout, its measured cause on stderr.
+_jhg_say() { printf 'jump_holder_verdict: %s cause=%s\n' "$1" "$2" >&2; echo "$1"; }
+
 jump_holder_verdict() {
-  local root="${1:-}" committed tok acct tun cfg rc=0 svcs hit
+  local root="${1:-}" committed want tok acct tun cfg rc=0 svcs s n=0 bad="" bas=0
   [[ -n "$root" ]] || return 2
-  committed="$(jump_holder_committed "$root" 2>/dev/null)" || { echo committed-unreadable; return 0; }
+  committed="$(jump_holder_committed "$root" 2>/dev/null)" || { _jhg_say committed-unreadable holder_line_refused; return 0; }
   if [[ "$committed" == bastion ]]; then echo bastion-committed; return 0; fi
+  want="$(bash "${root}/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --print-web-targets 2>/dev/null \
+    | awk -v h="$committed" '$1 == h { print "ssh://" $2 ":22" }')" || want=""
+  [[ "$want" =~ ^ssh://[0-9.]+:22$ ]] || { _jhg_say committed-unreadable "holder_not_a_web_target(${committed})"; return 0; }
   # xtrace would print a loaded token: refuse before any credential read.
-  case "$-" in *x*) echo live-unreadable; return 0 ;; esac
+  case "$-" in *x*) _jhg_say live-unreadable xtrace_on; return 0 ;; esac
   tok="${CF_API_TOKEN:-}"; acct="${TUNNEL_ACCOUNT_ID:-}"; tun="${TUNNEL_ID:-}"
-  [[ -n "$tok" ]] || tok="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null)" || tok=""
-  [[ -n "$tun" ]] || tun="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_id 2>/dev/null)" || tun=""
-  [[ -n "$acct" ]] || acct="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_account_id 2>/dev/null)" || acct=""
+  if [[ -z "$tok" ]]; then
+    tok="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null)" || { _jhg_say live-unreadable "doppler_cf_api_token_rc=$?"; return 0; }
+  fi
+  if [[ -z "$tun" ]]; then
+    tun="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_id 2>/dev/null)" || { _jhg_say live-unreadable "terraform_output_cf_tunnel_id_rc=$?"; return 0; }
+  fi
+  if [[ -z "$acct" ]]; then
+    acct="$(terraform -chdir="${root}/apps/web-platform/infra" output -raw cf_tunnel_account_id 2>/dev/null)" || { _jhg_say live-unreadable "terraform_output_cf_tunnel_account_id_rc=$?"; return 0; }
+  fi
   # lint-trap-ownership: ok — every return path below rm -f's it, and a sourced library must not trap EXIT over its caller's (ADR-129 rule (c))
-  cfg="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jhg-cfg.XXXXXXXX")" || { echo live-unreadable; return 0; }
+  cfg="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jhg-cfg.XXXXXXXX")" || { _jhg_say live-unreadable mktemp_failed; return 0; }
   CF_API_TOKEN="$tok" TUNNEL_ACCOUNT_ID="$acct" TUNNEL_ID="$tun" tunnel_config_read "$cfg" >/dev/null 2>&1 || rc=$?
-  if [[ "$rc" -ne 0 ]]; then rm -f -- "$cfg"; echo live-unreadable; return 0; fi
+  # 78 xtrace, 121 refused before any request (token or id shape), 120 the API answered without success, else curl's code.
+  if [[ "$rc" -ne 0 ]]; then rm -f -- "$cfg"; _jhg_say live-unreadable "tunnel_config_read_rc=${rc}"; return 0; fi
   svcs="$(tunnel_config_route_services "$cfg" ssh 2>/dev/null)" || svcs=""
   rm -f -- "$cfg"
-  if [[ -z "$svcs" ]]; then echo live-unreadable; return 0; fi # no ssh. route
-  hit="$(jq -Rr --arg b "$JUMP_GATE_BASTION_SSH_SERVICE" '[split(",")[] | select(. == $b)] | length' <<<"$svcs" 2>/dev/null)" || hit=""
-  if [[ ! "$hit" =~ ^[0-9]+$ ]]; then echo live-unreadable; return 0; fi
-  if [[ "$hit" -gt 0 ]]; then echo bastion-live; return 0; fi
+  if [[ -z "$svcs" ]]; then _jhg_say live-unreadable no_ssh_route; return 0; fi
+  local IFS=,
+  for s in $svcs; do
+    n=$((n + 1))
+    [[ "$s" == "$JUMP_GATE_BASTION_SSH_SERVICE" ]] && bas=$((bas + 1))
+    [[ "$s" == "$want" ]] || bad=1
+  done
+  unset IFS
+  if [[ "$bas" -gt 0 ]]; then _jhg_say bastion-live "ssh_rules=${n}"; return 0; fi
+  # The services are printed sanitized (address characters only): the ingress is ours, but a row is never free text.
+  if [[ -n "$bad" ]]; then _jhg_say live-unexpected "ssh_services=$(printf '%s' "$svcs" | tr -c 'A-Za-z0-9.:/,_-' '?' | head -c 200)_want=${want}"; return 0; fi
   echo clear
 }
 
-# _jhg_why <verdict>: the one-line reason an ABORT prints.
+# _jhg_why <verdict>: the one-line reason an ABORT prints. _jhg_remedy <verdict>: what to do next, per verdict.
 _jhg_why() {
   case "${1:-}" in
-    bastion-committed) echo "the committed jump holder (apps/web-platform/infra/variables.tf jump_holder default) is bastion" ;;
-    committed-unreadable) echo "the committed jump holder could not be read (scripts/lib/jump-holder.sh refused variables.tf)" ;;
-    bastion-live) echo "the LIVE ssh. tunnel ingress is ${JUMP_GATE_BASTION_SSH_SERVICE}, the bastion" ;;
-    live-unreadable) echo "the live tunnel ingress could not be read, so it may name the bastion (a failed read is never clear)" ;;
+    bastion-committed) echo "the committed jump holder (apps/web-platform/infra/tunnel.tf local.jump_holder) is bastion" ;;
+    committed-unreadable) echo "the committed jump holder could not be read or names no bridge web target (scripts/lib/jump-holder.sh, write-ssh-config.sh)" ;;
+    bastion-live) echo "the LIVE ssh. tunnel ingress names ${JUMP_GATE_BASTION_SSH_SERVICE}, the bastion" ;;
+    live-unexpected) echo "the LIVE ssh. tunnel ingress names a service other than the committed holder's (see the jump_holder_verdict cause line above)" ;;
+    live-unreadable) echo "the live tunnel ingress could not be read, so it may name the bastion (a failed read is never clear; the cause line above names the failing read)" ;;
     *) echo "the verdict is not the word clear" ;;
+  esac
+}
+_jhg_remedy() {
+  case "${1:-}" in
+    bastion-committed|bastion-live) echo "Order: drain (flip tunnel.tf local.jump_holder to a web host and apply), then this change, then bastion-host-replace if the key rotated, then flip back (runbooks/bastion-host.md)." ;;
+    live-unexpected) echo "Reconcile the ssh. ingress with tunnel.tf (an apply of the tunnel config re-renders it) and re-run." ;;
+    committed-unreadable) echo "Fix tunnel.tf's one top-level \`  jump_holder = \"<web-N|bastion>\"\` line (scripts/lib/jump-holder.sh states the rule) and re-run." ;;
+    live-unreadable) echo "Fix the failing read named by the cause line (DOPPLER_TOKEN, the state backend credentials, CF_API_TOKEN, or Cloudflare's API) and re-run; do not drain on this verdict alone." ;;
+    *) echo "Re-run; if it repeats, read jump_holder_verdict's cause line." ;;
   esac
 }
 
 ci_key_rotation_gate() {
   local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched v
-  local tail="NOTHING HAS BEEN APPLIED."
-  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e '.resource_changes | arrays' < "$plan" >/dev/null 2>&1; then
-    echo "${g}: ABORT — the plan JSON is unreadable (missing, unparseable or without a resource_changes array); an unreadable plan is not a plan without the key. ${tail}"
+  local tail="This apply has not run."
+  # A real zero-change plan has NO resource_changes key (`terraform show -json` omits the empty list; measured on
+  # Terraform 1.17.2 with a -target that resolves to nothing), so absence reads as []. What is refused is a file that is
+  # not a plan document at all: missing, unparseable, not an object, no format_version, or a resource_changes that is
+  # present but not a list.
+  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e 'type == "object" and has("format_version") and ((.resource_changes // []) | type == "array")' < "$plan" >/dev/null 2>&1; then
+    echo "::error::${g}: ABORT — unreadable-plan: the plan JSON is missing, unparseable, not a terraform show -json document, or its resource_changes is not a list; an unreadable plan is not a plan without the key. ${tail}"
     return 1
   fi
-  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" '[.resource_changes[]
+  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" '[(.resource_changes // [])[]
       | select(.address == $k or (.address | startswith($k + "[")))
       | select(.change.actions | any(. == "delete" or . == "create"))] | length' < "$plan" 2>/dev/null)" || touched=""
   if [[ ! "$touched" =~ ^[0-9]+$ ]]; then
-    echo "${g}: ABORT — the plan's ${JUMP_GATE_CI_KEY_ADDR} actions did not evaluate. ${tail}"
+    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} actions did not evaluate. ${tail}"
     return 1
   fi
   if [[ "$touched" -eq 0 ]]; then
     echo "${g}: PASS — the plan neither deletes nor creates ${JUMP_GATE_CI_KEY_ADDR} (no live read)."
     return 0
   fi
-  v="$(jump_holder_verdict "$root" 2>/dev/null)"
+  v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT
   if [[ "$v" == clear ]]; then
     echo "${g}: PASS — the plan rotates ${JUMP_GATE_CI_KEY_ADDR} (${touched} instance change(s)) and the jump holder is clear: committed a web host, live ssh. not the bastion."
     return 0
   fi
-  echo "${g}: ABORT — ${v:-<empty verdict>}: the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it now cuts every CI jump. Order: drain (flip jump_holder to a web host), rotate, bastion-host-replace, flip back. ${tail}"
+  echo "::error::${g}: ABORT — ${v:-<empty verdict>}: the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump. $(_jhg_remedy "$v") ${tail}"
   return 1
 }

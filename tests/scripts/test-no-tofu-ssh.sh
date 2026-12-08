@@ -170,7 +170,7 @@ done
 # `-J` jump. A `-o` beats every config block, so one appended to `ssh -F <generated>` would silently unpin a hop.
 # The one exemption is a whole file that never dials through the bridge (named, with its reason, below).
 # A ROLE-FIELD census (zero allowed hits) finds no `jump = true|false` and no `h.jump` in any *.tf, *.tftest.hcl or
-# *.test.sh: the holder is var.jump_holder, never a field of a web host.
+# *.test.sh: the holder is tunnel.tf local.jump_holder, never a field of a web host.
 # DIAL universe: the same enumeration as above minus *.md, *.test.sh, test-*.sh, *.test.ts and *.tftest.hcl (tests
 # build their literals by concatenation or assert the generator's resolved values instead). Counted per MATCH.
 # Every pattern literal in this file is built by concatenation, so it never counts against itself.
@@ -271,7 +271,7 @@ if (( census_scanned < CENSUS_MIN_FILES )); then
 fi
 role="$(git -C "$ROOT" grep --untracked -I -n -E --no-color -e "$P_ROLE" -e "$P_HJUMP" -- '*.tf' '*.tftest.hcl' '*.test.sh' || true)"
 if [[ -n "$role" ]]; then
-  _red "guard 2 role-field census: a web host carries a jump role field again (zero allowed; the holder is var.jump_holder):"
+  _red "guard 2 role-field census: a web host carries a jump role field again (zero allowed; the holder is local.jump_holder):"
   sed 's/^/    /' <<<"$role" >&2
 else
   echo "[ok] guard 2 role-field census: no jump role field"

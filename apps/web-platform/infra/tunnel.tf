@@ -32,20 +32,15 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
 # reader (the ssh. ingress below). local.bastion_private_ip stays a literal in bastion.tf, so reading it here adds no
 # bastion resource to the per-merge -target set (ADR-327 "Roles"); web-hosts-generic.test.sh pins the literal.
 #
-# (R12) jump_holder_committed is the default written in the committed variables.tf, read with file() + regex(): the
-# precondition on the tunnel config below refuses any var.jump_holder that differs from it, so a planted
-# TF_VAR_jump_holder fails the plan. The block regex spans to the first `}` in column 0 (a single-brace [^}]*? body stops
-# at the validation block's `}` and never matches); the default regex reads only a two-space-indented (top-level,
-# `terraform fmt`) line, so a nested or commented default is not read. Two blocks, or no single top-level default, give
-# "" and the precondition fails. scripts/lib/jump-holder.sh reads the same line, and scripts/lib/jump-holder.test.sh
-# evaluates these three expressions against its fixtures and requires the same answer or the same refusal.
+# local.jump_holder is the ONE value that names the host CI's ssh. ingress lands on: a var.web_hosts key or "bastion".
+# A local, not a variable, so a committed edit of this line is the only way to move it: a local has no TF_VAR_ channel
+# (Ruled by CTO agent, 2026-12-08, D2). An unknown name fails the plan at the map index below. J-b's flip is a one-line
+# edit of it. scripts/lib/jump-holder.sh reads the same line for the bridge, DR-1 and C2: keep exactly one top-level
+# `  jump_holder = "<bastion|web-N>"` line in a locals block of this file (the `terraform fmt` shape).
 locals {
+  jump_holder            = "web-1"
   jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
-  jump_holder_private_ip = local.jump_role_private_ips[var.jump_holder]
-
-  jump_holder_var_blocks = regexall("(?ms)^variable \"jump_holder\" \\{$(.*?)^\\}$", file("${path.module}/variables.tf"))
-  jump_holder_defaults   = length(local.jump_holder_var_blocks) == 1 ? regexall("(?m)^  default[ \\t]*=[ \\t]*\"(bastion|web-[0-9]+)\"[ \\t]*$", local.jump_holder_var_blocks[0][0]) : []
-  jump_holder_committed  = length(local.jump_holder_defaults) == 1 ? local.jump_holder_defaults[0][0] : ""
+  jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
@@ -93,7 +88,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # public SERVER_IP).
     ingress_rule {
       hostname = "ssh.${var.app_domain_base}"
-      # The jump holder's address (#12867 J-a): var.jump_holder through local.jump_role_private_ips, so a web host key
+      # The jump holder's address (#12867 J-a): local.jump_holder through local.jump_role_private_ips, so a web host key
       # or the bastion. web-1 today, which renders the same ssh://<web-1 private ip>:22 as before J-a.
       service = "ssh://${local.jump_holder_private_ip}:22"
     }
@@ -155,15 +150,6 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # Catch-all rule (required by Cloudflare)
     ingress_rule {
       service = "http_status:404"
-    }
-  }
-
-  lifecycle {
-    # (#12867 J-a, R12) Only the committed default of var.jump_holder is accepted. The message never names where the
-    # value came from.
-    precondition {
-      condition     = var.jump_holder == local.jump_holder_committed
-      error_message = "jump_holder differs from the committed default; a TF_VAR_jump_holder override is refused (R12)"
     }
   }
 }
@@ -249,7 +235,7 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 # carrying TUNNEL_SERVICE_TOKEN_ID + TUNNEL_SERVICE_TOKEN_SECRET. CF Access
 # validates the headers and bridges the raw TCP forward into the tunnel,
 # where the answering cloudflared connector delivers to the jump holder's sshd
-# (var.jump_holder, web-1 today) — origin-relative since #6594, so the
+# (local.jump_holder, web-1 today) — origin-relative since #6594, so the
 # bridge lands on the jump host no matter which connector replica CF selects.
 
 resource "cloudflare_zero_trust_access_application" "ssh" {

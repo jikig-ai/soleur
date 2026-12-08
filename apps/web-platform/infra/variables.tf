@@ -97,7 +97,7 @@ variable "web_hosts" {
   # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
   # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries each of
   # luks_monitor_profile = "primary" and tunnel_connector (ADR-114 I1). The ssh. ingress target is not a field here:
-  # it is var.jump_holder below (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
+  # it is local.jump_holder in tunnel.tf (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
   # luks_monitor_profile is not yet wired into a host: cloud-init.yml writes LUKS_MONITOR_PROFILE=standby
   # for every birth, and web-1, the primary, is never re-born. The PR that first births a primary wires it
   # into the render. Today one thing reads it: the GA pool's ungated-host precondition (cloudflare-lb.tf),
@@ -229,32 +229,11 @@ variable "web_hosts" {
   }
   validation {
     condition     = !contains(keys(var.web_hosts), "bastion")
-    error_message = "web_hosts may not hold a key named bastion: var.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
+    error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
   }
   validation {
     condition     = length([for h in values(var.web_hosts) : h if h.tunnel_connector]) == 1
     error_message = "web_hosts must mark exactly one host tunnel_connector = true (ADR-114 I1: one connector)."
-  }
-}
-
-# --- #12867 J-a (ADR-327) — the jump holder ----------------------------------------
-# The ONE value that names the host CI's ssh. ingress lands on (the jump): a var.web_hosts key, or "bastion" (the
-# dedicated host, bastion.tf). tunnel.tf resolves it to an address through local.jump_role_private_ips; the bridge's
-# ssh_config generator, the post-apply ingress verifier, DR-1 and the C2 gate read the same committed value
-# (scripts/lib/jump-holder.sh). J-a holds it at web-1; the J-b flip is a one-line edit of this default.
-#
-# A committed edit is the ONLY way to move it. The precondition on cloudflare_zero_trust_tunnel_cloudflared_config.web
-# (R12) refuses any value that differs from the default written below, so a planted TF_VAR_jump_holder (Doppler
-# prd_terraform is branch-writable) fails every plan that includes the tunnel config. That precondition reads this
-# block with a regex: keep exactly one `variable "jump_holder"` block, closed by a `}` in column 0, with exactly one
-# top-level `  default = "<value>"` line (the `terraform fmt` shape).
-variable "jump_holder" {
-  description = "The jump holder: a var.web_hosts key or \"bastion\" (#12867, ADR-327). Only the committed default is accepted (R12)."
-  type        = string
-  default     = "web-1"
-  validation {
-    condition     = var.jump_holder == "bastion" || contains(keys(var.web_hosts), var.jump_holder)
-    error_message = "jump_holder must be a var.web_hosts key or \"bastion\"."
   }
 }
 

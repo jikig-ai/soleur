@@ -53,10 +53,10 @@
 # only once the whole value is digits (anything else prints <non-numeric>, which equals no pin). Every
 # ABORT ends with "NOTHING HAS BEEN DESTROYED — this gate runs before the apply."
 #
-# R10 (#12867 J-a, Ruled by CTO agent 2026-12-07). Before the per-address table, the gate refuses any plan that deletes
-# or creates tls_private_key.bastion_host_ssh (any instance, deposed included), on BOTH arms, recovery included: a replace
-# never mints a host key; rotation is #13116's pin-first sequence. bastion_replace_host_key_refusal is that one check, and
-# the workflow's TOCTOU step re-runs it on the same plan JSON immediately before the apply.
+# R10 (#12867 J-a; Ruled by CTO agent 2026-12-07, amended 2026-12-08 D1). A replace never mints a host key; rotation is
+# #13116's pin-first sequence. The per-address table enforces it on BOTH arms, recovery included: the host key's row is
+# exactly ["no-op"], an indexed key address is out of scope, and a deposed second entry fails "exactly once". There is no
+# separate host-key function: it refused only plans this gate already refuses.
 #
 # DR-1 (#12867 J-a). bastion_replace_jump_refusal <pin> [repo-root] runs after this gate in the plan step and again in the
 # TOCTOU step: pin `none` (recovery) returns 0 without a read; any other pin refuses unless
@@ -66,7 +66,6 @@
 #
 # Usage:  source tests/scripts/lib/bastion-host-replace-gate.sh
 #         bastion_host_replace_gate <plan-json> <expected-id|none> <hetzner-servers-json-file>  # 0 PASS, 1 ABORT
-#         bastion_replace_host_key_refusal <plan-json>                                        # R10: 0 PASS, 1 ABORT
 #         bastion_replace_jump_refusal <pin|none> [repo-root]                                 # DR-1: 0 PASS, 1 ABORT
 #         bastion_replace_identity <pin|none> <hetzner-servers-json-file> <before-id|none>     # the gate's identity check
 #         bastion_replace_next_dispatch <pre-ids|none> <hetzner-servers-json-file|-> <0|1|unread>
@@ -84,11 +83,10 @@ fi
 # shellcheck source=tests/scripts/lib/bastion-gate-common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bastion-gate-common.sh"
 _BHRG_LIST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bastion-resources.txt"
-# DR-1's verdict (and C2): sourced from this file's own directory when present. A scratch copy without it leaves
-# jump_holder_verdict undefined, and bastion_replace_jump_refusal then refuses on the empty verdict (fail closed).
-_BHRG_JHG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jump-holder-gate.sh"
+# DR-1's verdict (and C2): sourced UNCONDITIONALLY from this file's own directory, like bastion-gate-common.sh above. A
+# failed source leaves jump_holder_verdict undefined, the call returns 127 with an empty verdict, and DR-1 refuses.
 # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
-if [[ -f "$_BHRG_JHG" ]]; then source "$_BHRG_JHG"; fi
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jump-holder-gate.sh"
 # The one copy of the dispatch command template (_bbv_dispatch_line), loaded by next_dispatch only.
 _BHRG_BBV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../../scripts/lib/bastion-boot-verify.sh"
 _BHRG_TAIL="NOTHING HAS BEEN DESTROYED — this gate runs before the apply. Next: dispatch with plan_only=true and read the summary's live-id and next-dispatch lines."
@@ -153,27 +151,6 @@ bastion_replace_identity() {
   return 0
 }
 
-# bastion_replace_host_key_refusal <plan-json> [gate-name]: R10. Any delete or create on the host key refuses.
-bastion_replace_host_key_refusal() {
-  local plan_json="${1:-}" g="${2:-bastion_replace_host_key_refusal}" key="$_BGC_KEY_ADDR" n
-  if [[ -z "$plan_json" || ! -f "$plan_json" ]] || ! jq -e '.resource_changes | arrays' < "$plan_json" >/dev/null 2>&1; then
-    _bhrg_abort "$g" "the plan JSON is unreadable (missing, unparseable or without a resource_changes array)."
-    return 1
-  fi
-  n=$(jq --arg k "$key" '[.resource_changes[] | select(.address == $k or (.address | startswith($k + "[")))
-    | select(.change.actions | any(. == "delete" or . == "create"))] | length' < "$plan_json" 2>/dev/null)
-  if [[ ! "$n" =~ ^[0-9]+$ ]]; then
-    _bhrg_abort "$g" "the plan's ${key} actions did not evaluate."
-    return 1
-  fi
-  if [[ "$n" -ne 0 ]]; then
-    _bhrg_abort "$g" "HOST KEY (R10): the plan deletes or creates ${key} (entries: ${n}). a replace never mints a host key; rotation is #13116's pin-first sequence (recovery included)."
-    return 1
-  fi
-  [[ "$g" != bastion_replace_host_key_refusal ]] || echo "${g}: PASS — no delete or create on ${key} (R10)."
-  return 0
-}
-
 # bastion_replace_jump_refusal <pin|none> [repo-root]: DR-1 (header). The repo root defaults to this file's repository.
 bastion_replace_jump_refusal() {
   local pin="${1-}" root="${2:-}" g=bastion_replace_jump_refusal v why
@@ -186,13 +163,13 @@ bastion_replace_jump_refusal() {
     return 0
   fi
   [[ -n "$root" ]] || root="${_JHG_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-  v="$(jump_holder_verdict "$root" 2>/dev/null)"
+  v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT
   if [[ "$v" == clear ]]; then
-    echo "${g}: PASS — the jump holder is clear (committed a web host, live ssh. not the bastion): replacing the bastion cuts no CI dial."
+    echo "${g}: PASS — the jump holder is clear (committed a web host, every live ssh. rule is its address): replacing the bastion cuts no CI dial."
     return 0
   fi
-  if declare -F _jhg_why >/dev/null 2>&1; then why="$(_jhg_why "$v")"; else why="the jump-holder gate did not load"; fi
-  _bhrg_abort "$g" "${v:-<empty verdict>}: ${why}. Replacing the bastion now would cut every CI jump through it: flip jump_holder to a web host and merge (the drain) first."
+  if declare -F _jhg_why >/dev/null 2>&1; then why="$(_jhg_why "$v") $(_jhg_remedy "$v")"; else why="the jump-holder gate did not load."; fi
+  _bhrg_abort "$g" "${v:-<empty verdict>}: replacing the bastion while it may hold the jump would cut every CI jump through it. ${why}"
   return 1
 }
 
@@ -267,8 +244,6 @@ bastion_host_replace_gate() {
     _bhrg_abort "$g" "${missing} is not in the plan exactly once. Every bastion address must appear in a scoped replace: one missing means the -target set is mis-scoped."
     return 1
   fi
-  # R10 before the per-address table: any delete or create on the host key, on either arm (header).
-  bastion_replace_host_key_refusal "$plan_json" "$g" || return 1
   if [[ -n "$bad_actions" ]]; then
     if [[ "$bad_actions" == *"$key"* ]]; then
       _bhrg_abort "$g" "ACTION NOT ALLOWED: ${bad_actions}. The host key is exactly no-op on this route (ADR-327, F5); a deliberate rotation is #13116 and a key regenerated after lost state is #13117."
