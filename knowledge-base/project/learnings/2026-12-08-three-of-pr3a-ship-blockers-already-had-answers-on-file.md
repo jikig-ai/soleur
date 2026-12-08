@@ -131,7 +131,9 @@ Errors from the 2026-12-08 compound session, plus the ship session's forwarded o
 1. **The ship session built a docker semgrep workaround before searching open issues.** #10082 already
    held the measured cause and fix, posted the same evening. Recovery: the docker 1.181.0 run worked.
    **Prevention:** when `review-scan-gate.sh` refuses with `semgrep-status`, search open issues for the
-   exact error line before building a workaround (routed to the review skill's scan-gate guidance).
+   exact error line before building a workaround. Not routed into the review skill: that file had 6
+   bytes of headroom under its ADR-229 ceiling. The durable route is #10082 (the gate raises the limit
+   itself).
 2. **An inherited framing, "semgrep 1.188.0 engine killed", read as a version regression.** Measured: host
    1.181.0 fails the same way, and `ulimit -s unlimited` fixes 1.188.0. Recovery: re-measured with a local
    rule on an empty file. **Prevention:** before recording a version as the cause, run the previous
@@ -157,6 +159,11 @@ Errors from the 2026-12-08 compound session, plus the ship session's forwarded o
    (the run records show the mid-burst runs cancelled), host 1.181.0 "passing under `unlimited`" (never
    run), and a wrong "newest comment". The review panel caught all three. **Prevention:** in a learning,
    attach the query to every timeline claim, as section 1 now does.
+9. **Both SKILL.md additions broke the `lint-skill-body-budget` ceiling** (review by 685 bytes, ship by
+   127), found only at ship's merge-base lint. Recovery: dropped the review bullet, cut the ship
+   paragraph to fit. **Prevention:** before adding prose to a lifecycle SKILL.md, run
+   `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` to read the
+   headroom.
 
 ## Tags
 
