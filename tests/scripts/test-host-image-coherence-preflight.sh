@@ -157,8 +157,8 @@ t_missing_pinned_aborts() {
 #    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
 #  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`;
 #    the user_data expression is the pinned opening line, one-line attributes in a checked subset
-#    (no `\`, no `<<`, no bracket in a string but `${name.attr}`, balanced code brackets), then
-#    `}))`; `user_data =` appears on one code line only.
+#    (no `\`, no `<<`, no comment, no bracket in a string but `${name.attr}`, balanced code
+#    brackets), then `}))`; `user_data =` appears on one code line only.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
@@ -254,6 +254,9 @@ def arg_line_ok(line):
     if any(set("(){}[]") & set(SIMPLE_INTERP.sub("", p)) for p in parts[1::2]):
         return False
     code_part = "".join(parts[0::2])
+    # No comment on an arg line: its text is not code, and `{ # }))` would balance the count.
+    if "#" in code_part or "//" in code_part or "/*" in code_part:
+        return False
     for a, z in ("()", "{}", "[]"):
         d = 0
         for c in code_part:
